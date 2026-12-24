@@ -1086,15 +1086,23 @@ pub fn swatch_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
 }
 
 /// The background colour as the Eraser paints it where it can't remove opacity (the Background, a layer with locked
-/// transparency). In a Duotone document with one or two inks that is the colour's gray in the document's gray profile
+/// transparency). In an 8-bit Duotone document with one or two inks that is the colour's gray in the document's gray profile
 /// (Working Gray when untagged): RGB 0,200,0 becomes 171 with Gray Gamma 2.2 and 153 with Dot Gain 20 %, whatever the
-/// inks (#28503, measured). Every other document, three and four inks (not measured) included, takes
-/// [`swatch_in_doc`], as Edit › Fill does.
+/// inks (#28503, measured). Every other document, including the unmeasured three and four inks and deeper Duotones,
+/// takes [`swatch_in_doc`], as Edit › Fill does. So does an automation session whose working space here is a profile
+/// file, which it may not read (see [`ColorState::working_reads_file`]).
 pub fn eraser_swatch_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
     s.active()
-        .filter(|st| st.doc.mode == ColorMode::Duotone && st.doc.duotone.as_ref().is_some_and(|d| matches!(d.inks.len(), 1 | 2)))
+        .filter(|st| {
+            st.doc.mode == ColorMode::Duotone && st.doc.depth == SampleType::U8 && st.doc.duotone.as_ref().is_some_and(|d| matches!(d.inks.len(), 1 | 2))
+        })
         .and_then(|st| {
-            let gray = embedded_profile(&st.doc).unwrap_or_else(|| s.color().working(ColorMode::Grayscale));
+            let embedded = embedded_profile(&st.doc);
+            let reads_file = |mode| s.authorize.is_some() && s.color().working_reads_file(None, mode);
+            if reads_file(ColorMode::Rgb) || (embedded.is_none() && reads_file(ColorMode::Grayscale)) {
+                return None;
+            }
+            let gray = embedded.unwrap_or_else(|| s.color().working(ColorMode::Grayscale));
             swatch_to_gray(&s.color().working(ColorMode::Rgb), &gray, c)
         })
         .unwrap_or_else(|| swatch_in_doc(s, c))

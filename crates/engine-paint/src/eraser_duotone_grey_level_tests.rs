@@ -84,6 +84,43 @@ fn an_untagged_document_takes_the_working_gray() {
 }
 
 #[test]
+fn automation_does_not_read_a_working_gray_file() {
+    let path = std::env::temp_dir().join(format!("photocraft-28503-{}.icc", std::process::id()));
+    std::fs::write(&path, craft_cms::Builtin::GrayGamma22.profile().to_bytes().as_slice()).unwrap();
+    for (automation, want) in [(false, 171), (true, 117)] {
+        let mut s = session("duotone", None, GREEN);
+        s.edit("Untag", |doc, _| {
+            doc.icc_profile = None;
+            Ok(())
+        })
+        .unwrap();
+        s.execute("edit.colorSettings", json!({"workingGray": path.to_str().unwrap()})).unwrap();
+        s.tools.background = rgba(GREEN);
+        if automation {
+            s.authorize = Some(|_, _| Ok(()));
+        }
+        assert_near(erased(s, "paint.stroke", 1.0), want, &format!("automation {automation}"));
+    }
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn a_16_bit_duotone_keeps_the_shared_conversion() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 32, "mode": "grayscale", "depth": 16, "background": "white", "profile": GAMMA})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#7f7f7f"})).unwrap();
+    let inks = session("duotone", Some(GAMMA), GREEN).active().unwrap().doc.duotone.clone();
+    s.edit("Duotone", |doc, _| {
+        doc.mode = photocraft_color::ColorMode::Duotone;
+        doc.duotone = inks;
+        Ok(())
+    })
+    .unwrap();
+    s.tools.background = rgba(GREEN);
+    assert_near(erased(s, "paint.stroke", 1.0), 117, "16 bit");
+}
+
+#[test]
 fn opacity_50_is_halfway_to_the_old_level() {
     assert_near(erased(session("duotone", Some(GAMMA), GREEN), "paint.stroke", 0.5), 149, "Opacity 50");
 }
