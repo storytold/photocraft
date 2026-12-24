@@ -598,6 +598,15 @@ fn a_sample_elsewhere_in_the_keys_pass_leaves_the_key_with_the_window_sampled_be
     let mut desktop = Desktop::fallback();
     let state = desktop.h.state_mut();
     state.run("file.new", json!({"name":"Source C","width":400,"height":300,"background":"#10c010"})).unwrap();
+    // A layer with pixels above the background, which Delete clears as it does B's.
+    state.run("layer.new.layer", json!({"name":"Extra"})).unwrap();
+    state
+        .session
+        .edit("Original extra patch", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 400, 300), &[0.1, 0.2, 0.9, 1.0]);
+            Ok(())
+        })
+        .unwrap();
     state.run("document.activate", json!({"document":0})).unwrap();
     state.sync_views();
     state.ui.views[2].center = [200.0, 150.0];
@@ -624,6 +633,12 @@ fn a_sample_elsewhere_in_the_keys_pass_leaves_the_key_with_the_window_sampled_be
     assert!(untouched(&desktop, &before, 0), "the key came before the press on C, after the sample in B");
     assert!(untouched(&desktop, &before, 2), "the key must not edit C");
     assert!(!untouched(&desktop, &before, 1), "the key edits the sampled B");
+    // The sample on C is the last one, so it keeps its mark past the pass and owns the next key.
+    desktop.inside_main(Event::Key { key: egui::Key::Delete, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
+    let before = contents(&desktop);
+    desktop.delete_inside_main();
+    assert_eq!(desktop.h.state().session.active_index(), Some(2), "the next key promotes C, sampled last");
+    assert!(!untouched(&desktop, &before, 2), "the next key edits C");
 }
 
 #[test]
