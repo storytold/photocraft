@@ -878,7 +878,11 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
         .flatten();
     let (stops, ink_stops) = match cmyk.as_ref().zip(ink_ends) {
         Some((space, ends)) => {
-            let (rgb, inks) = classic_ink_stops(&s.tools, space, ends);
+            let picked = match gradients::tool_stop_roles(s, p)?[..] {
+                [a, b] => [a, b].map(|role| role.and_then(|role| s.tools.picked_role_cmyk(role))),
+                _ => [None; 2],
+            };
+            let (rgb, inks) = classic_ink_stops(space, ends, picked);
             (rgb, Some(inks))
         }
         None => (stops, None),
@@ -936,18 +940,18 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// A Classic gradient's ramp in a CMYK document whose profile is `space` (#28532), as RGB and as inks.
-/// The two `ends` become inks first, a colour picked as CMYK keeping the inks it was picked as; then
-/// each ink runs on its own from one end to the other.
+/// The two `ends` become inks first, unless `picked` has the inks an end was picked as; then each ink
+/// runs on its own from one end to the other.
 fn classic_ink_stops(
-    tools: &photocraft_engine_core::ToolState,
     space: &std::sync::Arc<photocraft_color::convert::CmykSpace>,
     [(t0, a), (t1, b)]: [(f32, [f32; 4]); 2],
+    picked: [Option<[f32; 4]>; 2],
 ) -> (gradients::Stops, gradients::Stops) {
     use photocraft_color::convert::{cmyk_to_rgb, rgb_to_cmyk, with_cmyk_space};
     const STEPS: usize = 96;
     with_cmyk_space(Some(space), || {
-        let inks = |[r, g, b, _]: [f32; 4]| tools.matching_cmyk([r, g, b]).unwrap_or_else(|| rgb_to_cmyk([r, g, b]));
-        let (a, b) = (inks(a), inks(b));
+        let inks = |[r, g, b, _]: [f32; 4], picked: Option<[f32; 4]>| picked.unwrap_or_else(|| rgb_to_cmyk([r, g, b]));
+        let (a, b) = (inks(a, picked[0]), inks(b, picked[1]));
         (0..=STEPS)
             .map(|k| {
                 let u = k as f32 / STEPS as f32;

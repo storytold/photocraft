@@ -107,6 +107,20 @@ fn stops_picked_as_inks_keep_them() {
     }
 }
 
+/// A fixed stop is its RGB colour, also when the foreground was picked as inks with the same RGB.
+#[test]
+fn a_fixed_stop_does_not_take_the_foregrounds_inks() {
+    for way in [json!({"stops": [[0, "#000000"], [1, "#ffffff"]]}), json!({"colors": PAIRS[0]})] {
+        let mut s = session(16, fogra39());
+        drag(&mut s, &way);
+        let black = row(&s)[0].clone();
+        let mut s = session(16, fogra39());
+        s.execute("tools.setColors", json!({"foreground": "#000000", "foregroundCmyk": [0.0, 0.0, 0.0, 1.0]})).unwrap();
+        drag(&mut s, &way);
+        assert!(black[0] > 0.5 && row(&s)[0] == black, "{way}: {:?}, want {black:?}", row(&s)[0]);
+    }
+}
+
 /// On an empty layer a lower Opacity changes the alpha, not the inks, and Reverse swaps the ends.
 #[test]
 fn opacity_and_reverse_keep_the_inks() {
@@ -174,6 +188,7 @@ fn gradients_that_were_not_measured_blend_in_rgb() {
 fn a_fill_layer_keeps_the_ink_blend_through_edits_and_a_save() {
     let mut s = session(8, fogra39());
     fill_layer(&mut s, PAIRS[2], &json!({}));
+    assert!(per_ink(&s));
     let before = row(&s);
     for dither in [true, false] {
         s.execute("gradient.fill.set", json!({"dither": dither})).unwrap();
