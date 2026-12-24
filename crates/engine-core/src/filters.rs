@@ -464,6 +464,17 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         m.remove("__kind");
     }
     let colors = crate::color_channels::target(s, p)?;
+    // Field Blur on a layer's pixels is a "Blur Gallery" state, as in the reference (#29914); on a mask, a
+    // channel or a smart object it keeps its own name.
+    let label = if id == "filter.blurGallery.fieldBlur"
+        && colors.is_none()
+        && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+        && s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)))
+    {
+        "Blur Gallery".to_string()
+    } else {
+        label
+    };
     let id = id.to_string();
     let p = p.clone();
     let layer_id = layer.0;
