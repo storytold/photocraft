@@ -39,7 +39,7 @@ CLDR provides `one` and `other`. Both catalog forms use the same counted noun, f
 keys, command IDs, placeholders, escapes and trailing dialog ellipses retain their meaning.
 
 The catalog was prepared from public PhotoCraft English labels, using Google Translate for
-drafts and edits to core terminology and contextual/count messages. No proprietary
+drafts and AI-assisted revisions to terminology, commands and help text. No proprietary
 localization resources were consulted or copied. The shared repository records provenance
 and the MIT OR Apache-2.0 license. Native-speaker and image-editor terminology review remains
 pending, especially for long help strings and rare filters. Key coverage is not a measure of
@@ -47,27 +47,22 @@ linguistic quality. Engine errors and parameter help can still appear in English
 
 ## Verification
 
-The tests cover registration, regional and system locale matching, counted nouns (including
-extreme counts), fallback, live switching, persistence/restart, default-font Cyrillic glyphs
-(including Өө and Үү), and Camera Raw controls and retained state. The Camera Raw test reuses
-the existing all-language scenario. Catalog-dependent checks skip when Mongolian is absent;
-the registry assertion and fixture plural test run even in English-only builds.
+The locale tests cover the picker, regional and system locale matching, counted nouns,
+fallback, language switching and persistence through the settings store. The live test
+checks the File menu in the model shared by the native and in-window menus and verifies
+default-font coverage of Mongolian Cyrillic, including Өө and Үү. The RAW Develop test
+changes exposure, switches from English to Mongolian and back, and checks the visible
+exposure label and the retained edits.
 
-Test the proposed catalog checkout with `CRAFT_I18N_DIR` set to its absolute path, then run
-`cargo xtask i18n-report`. Validate the catalogs with the shared repository's own checker.
-The source report is informational: missing entries always show in English.
+Set `CRAFT_I18N_DIR` to the absolute path of the proposed catalog checkout and
+`CRAFT_I18N_REQUIRED=1` to require the catalogs. Run the focused checks with:
 
-On 2026-11-11, the proposed catalogs resolved 2,521/2,521 measured source keys. The three
-Mongolian unit/live tests and the focused RAW Develop integration test passed with those
-catalogs embedded. Strict UI clippy, wasm (23 crates plus optional HEIF), formatting, layering
-and panel-command checks passed. English/Mongolian offscreen editor renders were visually
-inspected. The shared catalog checker, strict clippy, formatting and all 41 Python 3.14 tool
-tests passed in the catalog checkout. These translated results use the proposed catalogs,
-not the unchanged release pin; they do not remove the merge/pin dependency.
+```sh
+cargo test --locked -p photocraft-ui-egui --lib --test it -- mongolian bundled_catalogs_are_consistent picker_lists_english_first_then_names_alphabetically
+cargo xtask i18n-report
+```
 
-The complete translated UI library run is not green: 6,984 passed, 25 failed and 24 ignored.
-Failures include missing CJK/Arabic glyphs, font/focus assertions and a native-menu structure
-assertion. These are not claimed to be a clean baseline. The obsolete fill-rasterization
-source key discovered during migration was removed and its replacement translated; the
-specific regression passes. The app change remains a draft until the catalog/pin dependency
-and CI are resolved.
+The report counts source keys in the current build. At PhotoCraft revision `8514f6e448`,
+the proposed catalog resolves 2,349 of 3,366 measured keys. The remaining 1,017 fall back
+to English. The source set changes with the app, so this count cannot be compared
+directly with earlier versions. The shared catalog checker runs in craft-i18n.

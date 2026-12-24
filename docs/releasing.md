@@ -34,7 +34,24 @@ changes are required: publishing a newer stable GitHub Release makes it discover
    ```
 
    Commit the change (`Cargo.toml` + `Cargo.lock`) through the normal review flow.
-2. **Merge `main` into `release`** (or fast-forward it) and push. The workflow starts by itself.
+2. **Review the release trust boundary, then merge `main` into `release`** (or fast-forward it)
+   and push. The stable workflow starts by itself. Compare the proposed tree with the
+   **previous trusted release**, not a manifest from main. Review and preserve:
+   - every transitive reusable workflow/action pin. The nightly signer no longer rides this sync:
+     it runs on the dedicated `nightly-signer` branch (see below), but the `release` environment
+     trusts both branches, so this review still covers everything that can reach it;
+   - `packaging/windows/sign.ps1`, its signing configuration, tool installers and imports;
+   - the macOS nightly signing scripts (`packaging/macos/nightly-sign.sh`, `nightly-verify.sh`,
+     `nightly-lib.sh`, `import-cert.sh`) and entitlements, and the Linux public key
+     `.github/nightly-linux-signing-key.asc`;
+   - **every other workflow that can reach the `release` environment**, including reusable
+     callees, dynamic environment selection and changed executable dependencies. A new
+     workflow outside the named nightly paths is not exempt.
+
+   Stop the sync if that closure is unreviewed. Actual top-level repository/event/branch checks
+   and the existing environment restrictions provide authority, not permanent branch divergence.
+   Main CI changes do not need a separate blanket review gate. This procedure does not repair
+   the stable workflow's existing mutable dependencies, builds or caches.
 3. **Wait for the draft.** After about 30 to 45 minutes (notarization is the slow part), the
    Releases page has a draft `PhotoCraft v0.2.0`, tagged `v0.2.0` on the pushed commit, with
    every artifact and `SHA256SUMS.txt`. The notes are generated from the merged PRs.
@@ -48,6 +65,11 @@ changes are required: publishing a newer stable GitHub Release makes it discover
    Quote numbers with the baseline's machine and load average.
 6. **Publish** the draft in the GitHub UI. Publishing creates the `v0.2.0` tag. Versions with a
    pre-release suffix (`-rc.1`) are marked as pre-releases.
+   Publishing also starts the Release workflow's `flatpak-oci` job, which pushes the Flatpak OCI
+   images the build staged to `ghcr.io/storytold/photocraft` (`<version>-<arch>` and, for a stable
+   version, `stable-<arch>`). The build itself pushes no registry tag, so nothing reaches Flatpak
+   users while the release is a draft. If that job fails, rerun it, or run the workflow by hand on
+   `release` with `flatpak-oci-tag` set to the tag (`v0.2.0`).
 
 Pushing to `release` again before you publish rebuilds the same draft and replaces its assets.
 After the draft is published, the workflow refuses to touch that version again, so bump it first.
@@ -58,23 +80,63 @@ it with `cargo xtask version set` before building, so the binaries report it too
 needs the `release` environment, which only the `release` branch can use, so pick that branch
 in the dialog.
 
+## Release-ref nightly preparation
+
+The Windows, Linux and macOS source preparation is documented in
+[`nightly-release-preparation.md`](nightly-release-preparation.md). It is not an activated
+signing or publication pipeline. Stable `release.yml`, its schedule, tags, concurrency,
+environment values and environment rules are unchanged.
+
+Stable releases still come only from `refs/heads/release`. The nightly signer runs on
+`refs/heads/nightly-signer` instead, so signer and policy
+updates never need a stable release sync or a release-branch push. That branch is created once at
+a reviewed main commit and later only fast-forwards to main commits, by a release manager running
+the settings script in craft-common-actions (from a checkout of that repo, with PyYAML installed):
+
+```sh
+gh repo clone storytold/craft-common-actions && cd craft-common-actions
+python3 -m pip install --user pyyaml
+python3 scripts/nightly_signer_settings.py advance --repos photocraft --sha <main commit>          # preview
+python3 scripts/nightly_signer_settings.py advance --repos photocraft --sha <main commit> --apply
+```
+
+It refuses while a `nightly-sign` run is queued or
+running, scans the tree so only the pinned `nightly-sign.yml` caller can reach an environment, and
+prints the full diff of `.github/` and `packaging/` for review before `--apply`. That diff is the
+trust closure, including `packaging/env.sh`, which `import-cert.sh` sources with the Apple keys.
+Org rulesets let only release managers create or update the branch and forbid force-pushes and
+deletion. Pausing never requires a push: cancel or disable the nightly workflows. Verify the
+actual environment permits only the `release` and `nightly-signer` **branches**, excludes main
+and same-name tags, and introduces no per-run approval requirement before activation; unresolved
+protection or secret-scope collisions are blockers, not permission to change settings.
+
+Nightlies share the existing Windows signing identity with stable. A suspected key or signing
+service compromise therefore affects **both channels**: stop/cancel nightlies immediately,
+notify the release maintainers/security owner privately, and have the identity's authorized
+owner revoke/rotate it and assess already-signed stable and nightly packages. Stopping one
+workflow does not revoke signatures or make stable safe. No credentials or identity values
+are recorded in this procedure.
+
 ## What gets built
 
 | Platform | Artifacts | Built on |
 |---|---|---|
-| macOS 11+ (universal: Apple silicon + Intel) | `photocraft-<v>-macos-universal.dmg`, `photocraft-cli-<v>-macos-universal.zip` | `macos-15` |
+| macOS 11+ (Apple silicon, Intel, and universal) | `photocraft-<v>-macos-<arch>.dmg`, `photocraft-cli-<v>-macos-<arch>.zip` | `macos-15` |
 | Windows 10+ x64 | `photocraft-<v>-windows-x64.msi`, `photocraft-<v>-windows-x64-portable.zip`, `photocraft-<v>-windows-x64-symbols.zip` | `windows-latest` |
 | Windows 10+ x86 (32-bit) | `photocraft-<v>-windows-x86.msi`, `photocraft-<v>-windows-x86-portable.zip`, `photocraft-<v>-windows-x86-symbols.zip` | `windows-latest` |
 | Linux x86_64 | `photocraft-<v>-linux-x86_64.{AppImage,AppImage.zsync,deb,rpm,tar.gz,flatpak}` | `ubuntu-22.04` (Flatpak: `ubuntu-24.04`) |
 | Linux aarch64 | `photocraft-<v>-linux-aarch64.{AppImage,AppImage.zsync,deb,rpm,tar.gz,flatpak}` | `ubuntu-22.04-arm` (Flatpak: `ubuntu-24.04-arm`) |
 | Linux riscv64 (glibc 2.39+) | `photocraft-<v>-linux-riscv64.tar.gz` | cross-compiled on `ubuntu-24.04` (ports.ubuntu.com riscv64 libs); CLI smoke-tested under QEMU |
-| FreeBSD 14 x86_64 | `photocraft-<v>-freebsd-x86_64.tar.gz` | FreeBSD 14.3 VM on `ubuntu-latest` |
+| FreeBSD 15.1+ x86_64 | `photocraft-<v>-freebsd-x86_64.tar.gz` | FreeBSD 15.1 VM (shared 15.1-STABLE target) on `ubuntu-latest` |
 | Web | `photocraft-web-<v>.zip` (static site; see [`packaging/web/README.md`](../packaging/web/README.md)) | `ubuntu-latest` |
+
+For macOS, `<arch>` is `aarch64` for Apple silicon, `x86_64` for Intel, or `universal` during the transition.
 
 Every binary reports its version, the commit and the build date: `photocraft --version`,
 `photocraft-cli --version`, and *Help › About PhotoCraft*. CI sets `PHOTOCRAFT_BUILD_SHA` and
-`PHOTOCRAFT_BUILD_DATE`, and `crates/engine/src/build_info.rs` reads them at compile time. A plain
-`cargo build` doesn't set them and reports `0.2.0 (dev build)`.
+`PHOTOCRAFT_BUILD_DATE`, and `crates/engine-core/src/build_info.rs` reads them at compile time. A plain
+`cargo build` doesn't set them and reports `0.2.0 (dev build)`; from a git checkout the desktop and CLI
+build scripts add the commit, `0.2.0 (dev build, 3f2a9c1d0)` (a source tarball stays `(dev build)`).
 
 Every desktop build job (macOS, Windows, Linux, FreeBSD) also checks out [craft-fonts](https://github.com/storytold/craft-fonts)
 at the `craft-fonts-ref` commit in `.github/workflows/release.yml` and builds with `CRAFT_FONTS_DIR` and
@@ -86,8 +148,10 @@ in `ci.yml`. Build option: `docs/development.md` › Fonts.
 
 ### macOS
 
-`packaging/macos/package.sh` builds `aarch64-apple-darwin` and `x86_64-apple-darwin` with
-`MACOSX_DEPLOYMENT_TARGET=11.0`, joins them with `lipo`, and assembles `PhotoCraft.app`:
+`packaging/macos/package.sh --arch aarch64|x86_64|universal` builds with
+`MACOSX_DEPLOYMENT_TARGET=11.0` and assembles `PhotoCraft.app`. For `aarch64` or `x86_64` it builds
+only that target and uses its binaries as they are; for `universal` (the default) it builds
+`aarch64-apple-darwin` and `x86_64-apple-darwin` and joins them with `lipo`:
 
 - `Info.plist` is generated from `Info.plist.in`. The bundle id is `ai.storyteller.photocraft`.
   The plist sets `LSMinimumSystemVersion` 11.0, `NSHighResolutionCapable`, and document types:
@@ -97,9 +161,11 @@ in `ci.yml`. Build option: `docs/development.md` › Fonts.
   is signed first, then the bundle. There's no `--deep` on the final signature. The
   entitlements (`entitlements.plist`) are deliberately empty.
 - **Notarization:** the app is zipped and sent with `xcrun notarytool submit --wait`, then the
-  ticket is stapled to the app. The app goes on a DMG (`hdiutil`, with an `Applications` link
-  to drag onto). The DMG is signed, notarized and stapled too. The script checks the results
-  with `codesign --verify --strict`, `stapler validate` and `spctl -a -vvv`.
+  ticket is stapled to the app. The app goes on a DMG (`hdiutil create`, with an `Applications`
+  link to drag onto). The DMG is signed, notarized and stapled too. The script checks the results
+  with `codesign --verify --strict`, `stapler validate` and `spctl -a -vvv`, and mounts the signed
+  DMG to check the app in it, and a copy installed from it, with `codesign --verify --strict --deep`
+  (an image made with `makehybrid` failed that, #3034; `packaging/macos/dmg-test.sh` tests it).
   Its Finder window (background, icon size and positions) comes from
   [`packaging/macos/dmg/`](../packaging/macos/dmg/README.md), and its volume is named `PhotoCraft`
   without the version, which the window's background needs; the DMG file name keeps the version.
@@ -107,17 +173,19 @@ in `ci.yml`. Build option: `docs/development.md` › Fonts.
   droplet scripts can run without installing the separate CLI download. The scripts prefer
   `PHOTOCRAFT_CLI` when set, then the bundled CLI in `/Applications` or `~/Applications`, then
   `photocraft-cli` on `PATH`. Finder drag-and-drop onto droplets still requires an app wrapper.
-  The universal standalone `photocraft-cli` is signed with the same Developer ID, the hardened
-  runtime and a secure timestamp (identifier `ai.storyteller.photocraft-cli`), zipped, and the zip
+  The standalone `photocraft-cli`, single-architecture or universal, is signed with the same
+  Developer ID, the hardened runtime and a secure timestamp (identifier `ai.storyteller.photocraft-cli`), zipped, and the zip
   is sent to `notarytool`. Only `.app`, `.dmg` and `.pkg` can hold a stapled ticket, not a bare
   Mach-O, so Gatekeeper looks the CLI's ticket up online the first time a downloaded
   (quarantined) copy runs. Offline, that first run can be refused until the Mac is online again.
 - **Verification:** `packaging/macos/verify.sh` checks the artifacts as users download them. It
-  unpacks the CLI zip and requires, for the binary inside, `codesign --verify --strict`, both
-  architectures, the hardened runtime flag, a `Developer ID Application` authority from
+  unpacks the CLI zip and requires, for the binary inside, `codesign --verify --strict`, exactly
+  the architectures of its `--arch` (one for `aarch64` or `x86_64`, both for `universal`), the
+  hardened runtime flag, a `Developer ID Application` authority from
   `APPLE_TEAM_ID`, a timestamp, and `spctl --assess --type install` reporting
   `source=Notarized Developer ID` (the same online lookup Gatekeeper does). For the DMG it runs
-  `codesign --verify`, `stapler validate` and `spctl --type open`. The release workflow runs it
+  `codesign --verify`, `stapler validate` and `spctl --type open`, and checks the app in it, and a
+  copy installed from it, with `codesign --verify --strict --deep`. The release workflow runs it
   as its own step after packaging. With signing secrets it fails the job on any miss; without
   them it only checks signature integrity and warns, like `package.sh`. Run it locally after a
   build: `packaging/macos/verify.sh --arch aarch64`.
@@ -158,8 +226,8 @@ goes in `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`, so host build scripts aren't affected
   it installs per-user by default, without a UAC prompt, into `%LOCALAPPDATA%\Programs\ArtCraft\PhotoCraft`
   (Windows Installer redirects the ProgramFiles folder in a per-user install); the setup
   wizard's "Everyone on this computer" option, or `msiexec ... ALLUSERS=1`, installs per-machine into
-  `Program Files\ArtCraft\PhotoCraft` (`Program Files (x86)` for the 32-bit build). It installs an advertised Start Menu shortcut associated with the
-  `PhotocraftExe` file component. PhotoCraft
+  `Program Files\ArtCraft\PhotoCraft` (`Program Files (x86)` for the 32-bit build). It installs a plain (not advertised) Start Menu shortcut to
+  `photocraft.exe` in the `PhotocraftExe` file component. PhotoCraft
   becomes the default app for `.pcraft` and is listed under "Open with" for PSD/PSB and image
   files (in a per-user install those registrations and the `InstallDir` record live under
   HKCU instead of HKLM; the package's registry roots follow the context automatically). It also
@@ -179,9 +247,13 @@ goes in `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`, so host build scripts aren't affected
   existing installation context, and a major upgrade of an existing per-machine installation without
   `ALLUSERS=1` is rejected rather than installed per-user. Building needs the WiX UI
   and Util extensions: `wix extension add -g WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2`.
-- Shortcut icon identifiers keep the executable's `.exe` extension: MSI uses the identifier
-  as the cached icon filename, and an extensionless filename can render as a blank document
-  icon. `packaging/windows/check-icons.ps1` checks the references and extensions in CI;
+- The Start Menu shortcut is plain and shows the icon embedded in `photocraft.exe`. An advertised
+  shortcut, or one with an MSI Icon-table icon, depends on `%WINDIR%\Installer\{ProductCode}`;
+  every update is a major upgrade with a new ProductCode, so a desktop or taskbar copy of such a
+  shortcut stops opening after an update ("The parameter is incorrect").
+  `packaging/windows/check-icons.ps1` (run by `package.ps1`) refuses either, and checks that
+  `ARPPRODUCTICON` names an Icon element. The Add/Remove Programs icon identifier keeps the
+  `.exe` extension, because MSI uses it as the cached icon filename.
   `package.ps1` also validates the built MSI with ICE50 before signing it.
 - **Portable zip:** it ships `packaging/windows/portable.txt` beside `photocraft.exe`. That
   marker (or a `PhotoCraft.portable` file) switches on portable mode: preferences, presets,
@@ -242,7 +314,15 @@ Why these formats:
   `~/.local/share/applications/ai.storyteller.photocraft.desktop` with `Exec` rewritten to
   the AppImage's path (`TryExec` dropped, the binary isn't on the host PATH) and the
   hicolor icons beside it, rewriting only when the content changed, and any failure leaves
-  the launch untouched. `PHOTOCRAFT_NO_DESKTOP_INTEGRATION=1` opts out; to uninstall, `rm
+  the launch untouched. Launcher refresh uses a hidden generated snapshot to preserve
+  user edits, comments and deleted keys while updating untouched packaged metadata and
+  known executable paths. Missing or damaged snapshots use a conservative fallback.
+  External integration removes a duplicate only when a regular launcher exactly matches
+  a valid regular snapshot. Symlinked launchers or snapshots (including dangling links)
+  and special files are left alone during both refresh and deduplication; icons still
+  install. These checks do not synchronize concurrent changes by other processes.
+  This overlaps the deduplication protection proposed in #5168 without depending on it.
+  `PHOTOCRAFT_NO_DESKTOP_INTEGRATION=1` opts out; to uninstall, `rm
   ~/.local/share/applications/ai.storyteller.photocraft.desktop` and `find
   ~/.local/share/icons/hicolor -name 'ai.storyteller.photocraft*' -delete`. The script is
   covered by `packaging/linux/apprun-test.sh` in the packaging-lint workflow.
@@ -347,7 +427,7 @@ compile Rust, build a real AppImage, or run a Flatpak sandbox.
 ### FreeBSD
 
 GitHub has no FreeBSD runners, so the `freebsd` job runs `packaging/freebsd/package.sh` in a
-FreeBSD 14.3 VM (`vmactions/freebsd-vm`, pinned by commit), with the same packages as the
+FreeBSD 15.1 VM (shared 15.1-STABLE target) (`vmactions/freebsd-vm`, pinned by commit), with the same packages as the
 FreeBSD CI workflow (`.github/workflows/freebsd.yml`) plus `bash`. The script builds both
 binaries with `CARGO_BUILD_JOBS=4` (more runs the 12 GB VM out of memory) and writes
 `photocraft-<v>-freebsd-x86_64.tar.gz`. FreeBSD's `uname -m` says `amd64`; the file name uses
@@ -390,9 +470,11 @@ caching, the iframe snippet and the `?webgl` / `?cpu` flags.
 ## Secrets
 
 All secrets live in the repository's **`release` environment** (*Settings → Environments →
-release*). Restrict its deployment branches to `release`. Every job in `release.yml` that
-signs or publishes declares `environment: release` (the Flatpak and FreeBSD jobs sign nothing
-and don't), so only pushes to that branch, or manual runs on it, can read the secrets. Each secret is optional. If one is missing, that platform's artifacts are unsigned and
+release*). Restrict its deployment branches to `release` and the nightly signer's
+`nightly-signer`. Every job in the shared stable `release.yml` that signs or publishes binds the
+environment only for a non-dry run on `refs/heads/release` (the Flatpak and FreeBSD jobs sign
+nothing and don't), so only stable runs on that branch, or the pinned nightly signer on
+`nightly-signer`, can read the secrets. Each secret is optional. If one is missing, that platform's artifacts are unsigned and
 the run shows a `::warning::`.
 
 | Secret | Used for |

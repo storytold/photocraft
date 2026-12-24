@@ -67,7 +67,7 @@ fn manual_and_off_kerning_round_trip_through_psd() {
     let LayerContent::Text(b) = &back.layers[0].content else { panic!("not text") };
     assert_eq!(chars(b), chars(&t));
 
-    let tysh = photocraft_text::psd::build_tysh(&t, 72.0, None);
+    let tysh = photocraft_text::psd::build_tysh(&t, 72.0, None).unwrap();
     let f = kerning_fields(&tysh);
     // 11 characters + the trailing paragraph break.
     assert_eq!(f.len(), 12);
@@ -183,7 +183,7 @@ fn duplicate_preserved_text_indices_get_distinct_txt2_objects() {
     for (name, text, mode) in cases {
         let mut t = layer(text, &[(text.len(), mode, 0.0)]);
         photocraft_text::TextEngine::new().render_layer(&mut t, doc.resolution_dpi, doc.pixel_format());
-        let raw = photocraft_text::psd::build_tysh(&t, doc.resolution_dpi, None);
+        let raw = photocraft_text::psd::build_tysh(&t, doc.resolution_dpi, None).unwrap();
         t.psd_raw = Some(std::sync::Arc::new(photocraft_text::psd::set_text_index(&raw, 0).unwrap()));
         doc.layers.push(Layer::new(name, LayerContent::Text(t)));
     }
@@ -207,7 +207,7 @@ fn new_text_layer_below_keeps_the_preserved_text_indices() {
     for (i, text) in ["AV", "BC"].into_iter().enumerate() {
         let mut t = layer(text, &[(2, Kerning::Optical, 0.0)]);
         photocraft_text::TextEngine::new().render_layer(&mut t, doc.resolution_dpi, doc.pixel_format());
-        let raw = photocraft_text::psd::build_tysh(&t, doc.resolution_dpi, None);
+        let raw = photocraft_text::psd::build_tysh(&t, doc.resolution_dpi, None).unwrap();
         t.psd_raw = Some(std::sync::Arc::new(photocraft_text::psd::set_text_index(&raw, i as i32).unwrap()));
         doc.layers.push(Layer::new(text, LayerContent::Text(t)));
     }
@@ -264,7 +264,7 @@ fn add_type_layer(objects: &[(&str, &str)], kept: &[(&str, i32)], at: usize) -> 
         t.runs[0].style.postscript_name = Some("MyriadPro-Regular".into());
         t.sync_summary();
         photocraft_text::TextEngine::new().render_layer(&mut t, doc.resolution_dpi, doc.pixel_format());
-        let raw = photocraft_text::psd::set_text_index(&photocraft_text::psd::build_tysh(&t, doc.resolution_dpi, None), *index).unwrap();
+        let raw = photocraft_text::psd::set_text_index(&photocraft_text::psd::build_tysh(&t, doc.resolution_dpi, None).unwrap(), *index).unwrap();
         // As opening the file does: a kept layer's style holds what its `Txt2` object says (#8415:
         // a layer whose style disagrees with its object is saved as a style edit).
         photocraft_text::psd::apply_txt2(&mut t, &raw, &photocraft_text::psd::parse_txt2(&photoshop_txt2(objects)).unwrap());
@@ -275,7 +275,7 @@ fn add_type_layer(objects: &[(&str, &str)], kept: &[(&str, i32)], at: usize) -> 
     let mut t = layer("Hi", &[(2, Kerning::Metrics, 0.0)]);
     t.runs[0].style.size_pt = 30.0;
     photocraft_text::TextEngine::new().render_layer(&mut t, doc.resolution_dpi, doc.pixel_format());
-    t.psd_raw = Some(std::sync::Arc::new(photocraft_text::psd::build_tysh(&t, doc.resolution_dpi, None)));
+    t.psd_raw = Some(std::sync::Arc::new(photocraft_text::psd::build_tysh(&t, doc.resolution_dpi, None).unwrap()));
     doc.layers.insert(at, Layer::new("Hi", LayerContent::Text(t)));
     let bytes = photocraft_io::export(&doc, "k.psd", &Default::default()).unwrap().bytes;
     let file = craft_psd::PsdFile::from_bytes(&bytes).unwrap();
@@ -348,7 +348,7 @@ fn edited_text_layer_takes_its_own_style_runs() {
     let mut doc = Document::new("k", photocraft_geom::Size::new(64, 32), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
     let mut t = layer("world", &[(5, Kerning::Metrics, 0.0)]);
     photocraft_text::TextEngine::new().render_layer(&mut t, doc.resolution_dpi, doc.pixel_format());
-    let raw = photocraft_text::psd::build_tysh(&t, doc.resolution_dpi, None);
+    let raw = photocraft_text::psd::build_tysh(&t, doc.resolution_dpi, None).unwrap();
     t.psd_raw = Some(std::sync::Arc::new(photocraft_text::psd::set_text_index(&raw, 0).unwrap()));
     doc.layers.push(Layer::new("edited", LayerContent::Text(t)));
     doc.metadata.psd_global_blocks = vec![(*b"8BIM", *b"Txt2", std::sync::Arc::new(photoshop_txt2(&[("Hello world", "/28 true")])))];
@@ -370,7 +370,7 @@ fn edited_text_layer_keeps_its_stylistic_sets() {
     }
     t.sync_summary();
     photocraft_text::TextEngine::new().render_layer(&mut t, doc.resolution_dpi, doc.pixel_format());
-    let raw = photocraft_text::psd::build_tysh(&t, doc.resolution_dpi, None);
+    let raw = photocraft_text::psd::build_tysh(&t, doc.resolution_dpi, None).unwrap();
     t.psd_raw = Some(std::sync::Arc::new(photocraft_text::psd::set_text_index(&raw, 0).unwrap()));
     doc.layers.push(Layer::new("sets", LayerContent::Text(t)));
     doc.metadata.psd_global_blocks = vec![(*b"8BIM", *b"Txt2", std::sync::Arc::new(photoshop_txt2(&[("Il36", "")])))];
@@ -396,7 +396,7 @@ fn hostile_text_index_never_sizes_the_save() {
     let mut r = t.clone();
     photocraft_text::TextEngine::new().render_layer(&mut r, doc.resolution_dpi, doc.pixel_format());
     // An invalid index is remapped into the saved Txt2 rather than preserved.
-    r.psd_raw = Some(std::sync::Arc::new(photocraft_text::psd::set_text_index(&photocraft_text::psd::build_tysh(&r, 72.0, None), i32::MAX).unwrap()));
+    r.psd_raw = Some(std::sync::Arc::new(photocraft_text::psd::set_text_index(&photocraft_text::psd::build_tysh(&r, 72.0, None).unwrap(), i32::MAX).unwrap()));
     doc.layers.push(Layer::new("hostile", LayerContent::Text(r)));
     let bytes = photocraft_io::export(&doc, "k.psd", &Default::default()).unwrap().bytes;
     let file = craft_psd::PsdFile::from_bytes(&bytes).unwrap();
@@ -429,7 +429,7 @@ fn txt2_extras_survive_a_resave_of_unchanged_text() {
         let mut r = t.clone();
         photocraft_text::TextEngine::new().render_layer(&mut r, doc.resolution_dpi, doc.pixel_format());
         // The file's layer: its `TySh` names object 0.
-        let raw = photocraft_text::psd::build_tysh(&r, doc.resolution_dpi, None);
+        let raw = photocraft_text::psd::build_tysh(&r, doc.resolution_dpi, None).unwrap();
         r.psd_raw = Some(std::sync::Arc::new(photocraft_text::psd::set_text_index(&raw, 0).unwrap()));
         doc.layers.push(Layer::new("kept", LayerContent::Text(r)));
         doc.metadata.psd_global_blocks.push((*b"8BIM", *b"Txt2", std::sync::Arc::new(prev.clone())));
@@ -449,13 +449,13 @@ fn txt2_extras_survive_a_resave_of_unchanged_text() {
 #[test]
 fn hostile_kerning_values() {
     let t = layer("AV", &[(1, Kerning::Off, f32::NAN), (1, Kerning::Metrics, f32::INFINITY)]);
-    let tysh = photocraft_text::psd::build_tysh(&t, 72.0, None);
+    let tysh = photocraft_text::psd::build_tysh(&t, 72.0, None).unwrap();
     assert!(kerning_fields(&tysh).iter().all(|f| f.1 == 0));
     let back = photocraft_text::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
     assert!(chars(&back).iter().all(|c| c.1 == 0.0));
     // Huge values clamp.
     let t = layer("AV", &[(1, Kerning::Off, 1e30), (1, Kerning::Metrics, 0.0)]);
-    let f = kerning_fields(&photocraft_text::psd::build_tysh(&t, 72.0, None));
+    let f = kerning_fields(&photocraft_text::psd::build_tysh(&t, 72.0, None).unwrap());
     assert_eq!(f[1].1, 10_000);
 }
 
@@ -522,7 +522,7 @@ fn photoshop_kerning_oracles() {
 
         let original = t.psd_raw.as_ref().map(|r| r.to_vec()).unwrap();
         let tysh = photocraft_text::psd::parse_tysh(&original).unwrap();
-        let rebuilt = photocraft_text::psd::build_tysh(t, doc.resolution_dpi, None);
+        let rebuilt = photocraft_text::psd::build_tysh(t, doc.resolution_dpi, None).unwrap();
         if same_fields {
             assert_eq!(kerning_fields(&rebuilt), kerning_fields(&original), "{name}");
         }
@@ -563,7 +563,7 @@ fn psd_keeps_a_text_path_range() {
 
     let mut doc = Document::new("range", photocraft_geom::Size::new(64, 32), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
     let mut text = layer("hello", &[]);
-    text.shape = TextShape::Path { path: Subpath::polyline(&[(0.0, 0.0), (60.0, 0.0)]), start: 5.0, end: Some(20.0), flip: false };
+    text.shape = TextShape::Path { path: Subpath::polyline(&[(0.0, 0.0), (60.0, 0.0)]), start: 5.0, end: Some(20.0), flip: false, lower_half: false };
     doc.layers.push(Layer::new("limited", LayerContent::Text(text)));
     let result = photocraft_io::export(&doc, "range.psd", &Default::default()).unwrap();
     assert!(!result.warnings.iter().any(|w| w.contains("limited")), "{:?}", result.warnings);
@@ -572,7 +572,30 @@ fn psd_keeps_a_text_path_range() {
         LayerContent::Text(t) => Some(t.shape.clone()),
         _ => None,
     });
-    let Some(TextShape::Path { path, start, end: Some(end), flip: false }) = shape else { panic!("{shape:?}") };
+    let Some(TextShape::Path { path, start, end: Some(end), flip: false, .. }) = shape else { panic!("{shape:?}") };
     assert!(!path.closed && path.knots.len() == 2, "the whole path is saved: {path:?}");
     assert!((start - 5.0).abs() < 0.01 && (end - 20.0).abs() < 0.01, "{start} {end}");
+}
+
+/// A PSD save warns that type with `lowerHalf` loses its lower-half lines only when a closed path's type has a line
+/// after the first with something on it (#19136): a trailing paragraph or forced line break leaves nothing to lose.
+#[test]
+fn psd_warns_about_lower_half_lines_only_when_there_are_some() {
+    use photocraft_doc::text::TextShape;
+    use photocraft_doc::vector::Subpath;
+
+    let warned = |s: &str| {
+        let mut doc = Document::new("lower", photocraft_geom::Size::new(64, 64), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+        let mut text = layer(s, &[]);
+        let square = Subpath::polygon(&[(4.0, 4.0), (60.0, 4.0), (60.0, 60.0), (4.0, 60.0)]);
+        text.shape = TextShape::Path { path: square, start: 0.0, end: None, flip: false, lower_half: true };
+        doc.layers.push(Layer::new("ring", LayerContent::Text(text)));
+        let result = photocraft_io::export(&doc, "lower.psd", &Default::default()).unwrap();
+        result.warnings.iter().any(|w| w.contains("ring") && w.contains("lower half"))
+    };
+    assert!(warned("top\nbottom"), "a second paragraph is on the lower half");
+    assert!(warned("top\u{3}bottom"), "so is a line after a forced line break");
+    assert!(!warned("top"), "a single line has no lower half");
+    assert!(!warned("top\n"), "nor has an empty second line");
+    assert!(!warned("top\u{3}\n "), "or blank ones");
 }

@@ -1,0 +1,189 @@
+//! The Tool Presets panel menu's preset sets (#17820): Reset, Load, Save and Replace Tool Presets…, the bundled sets
+//! and the sets saved through Save Tool Presets…, listed by name.
+//!
+//! Reset, a bundled set and a saved set first ask whether to replace the list (OK), leave it (Cancel) or add the set
+//! after it (Append). OK then asks whether to save the current presets first (Yes, No, Cancel), also when nothing
+//! changed; Yes opens the save dialog and goes on once the file is written. Replace Tool Presets… asks the save question
+//! first and then opens the Load dialog, whose file takes the list's place; Load Tool Presets… appends with no question.
+//! A file that is not a tool preset file is refused in an alert and changes nothing.
+//!
+//! Every change runs an engine command (`tool.presets.reset`, `tool.presets.loadSet`, `tool.presets.load`,
+//! `tool.presets.save`), so the control channel and MCP do the same without the questions.
+
+use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
+use photocraft_engine::presets::tools::{SET_EXTENSION, TYPE_SET, saved_set_name};
+use serde_json::{Value, json};
+
+use crate::PhotocraftApp;
+use crate::dialogs::alerts;
+
+/// The file name Save Tool Presets… suggests.
+pub(crate) const SUGGESTED_FILE: &str = "Untitled Tool Presets.pcpresets";
+
+/// What a Replace / Append question puts into the list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// The default presets (`tool.presets.reset`).
+    Defaults,
+    /// A bundled set by its `tool.presets.loadSet` id.
+    Bundled(&'static str),
+    /// A saved set by its path.
+    Saved(String),
+}
+
+/// What comes after the save question.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Then {
+    /// The source in place of the list.
+    Replace(Source),
+    /// The Load dialog, whose file takes the list's place (Replace Tool Presets…).
+    LoadInstead,
+}
+
+/// The tag of the Replace / Cancel / Append question.
+pub(crate) struct ReplaceQuestion(pub(crate) Source);
+
+/// The tag of the Yes / No / Cancel save question.
+pub(crate) struct SaveQuestion(pub(crate) Then);
+
+/// A bundled set's translated menu label.
+pub(crate) fn bundled_label(set: &str) -> &'static str {
+    if set == TYPE_SET { tl!("Type Size Presets") } else { tl!("Print Size Presets") }
+}
+
+/// Opens `prompt`, or says why it could not open: another question is up.
+fn ask(app: &mut PhotocraftApp, prompt: StandardPrompt) {
+    if alerts::open_prompt(app, prompt).is_err() {
+        alerts::report_error(app, tl!("Answer the open question first, then try again."));
+    }
+}
+
+/// Reset Tool Presets…, a bundled set or a saved set: asks whether to replace the list or append `source` to it.
+pub(crate) fn ask_replace(app: &mut PhotocraftApp, source: Source) {
+    let message = match &source {
+        Source::Defaults => tl!("Replace the current tool presets with the default tool presets?").to_owned(),
+        Source::Bundled(set) => crate::i18n::fmt(tl!("Replace the current tool presets with the {set} set?"), &[("set", bundled_label(set))]),
+        Source::Saved(path) => crate::i18n::fmt(tl!("Replace the current tool presets with the {set} set?"), &[("set", &saved_set_name(path))]),
+    };
+    let prompt = StandardPrompt::custom(message)
+        .title(tl!("Tool Presets").to_owned())
+        .paragraph(tl!("Append adds them after the current tool presets.").to_owned())
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .button(PromptChoice::Alternate, tl!("Append").to_owned())
+        .tag(ReplaceQuestion(source));
+    ask(app, prompt);
+}
+
+/// Asks whether to save the current tool presets before `then` replaces them.
+pub(crate) fn ask_save(app: &mut PhotocraftApp, then: Then) {
+    let prompt = StandardPrompt::custom(tl!("Save the current tool presets before they are replaced?").to_owned())
+        .title(tl!("Tool Presets").to_owned())
+        .button(PromptChoice::Proceed, tl!("Yes").to_owned())
+        .button(PromptChoice::Alternate, tl!("No").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .tag(SaveQuestion(then));
+    ask(app, prompt);
+}
+
+/// The `PROMPTS` entry of both questions; `false` for another family's answer.
+pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    if let Some(ReplaceQuestion(source)) = answer.take_tag::<ReplaceQuestion>() {
+        match answer.choice {
+            PromptChoice::Proceed => ask_save(app, Then::Replace(source)),
+            PromptChoice::Alternate => take_in(app, &source, "append"),
+            _ => {}
+        }
+        return true;
+    }
+    if let Some(SaveQuestion(then)) = answer.take_tag::<SaveQuestion>() {
+        match answer.choice {
+            PromptChoice::Proceed => save(app, Some(then)),
+            PromptChoice::Alternate => go_on(app, then),
+            _ => {}
+        }
+        return true;
+    }
+    false
+}
+
+/// What follows the save question once it is answered (and a Yes has saved).
+fn go_on(app: &mut PhotocraftApp, then: Then) {
+    match then {
+        Then::Replace(source) => take_in(app, &source, "replace"),
+        Then::LoadInstead => load(app, "replace"),
+    }
+}
+
+/// Runs the command that puts `source` into the list in `mode`; a refusal shows in an alert.
+fn take_in(app: &mut PhotocraftApp, source: &Source, mode: &str) {
+    let result = match source {
+        Source::Defaults => app.run("tool.presets.reset", json!({"mode": mode})),
+        Source::Bundled(set) => app.run("tool.presets.loadSet", json!({"set": set, "mode": mode})),
+        Source::Saved(path) => app.run("tool.presets.load", json!({"path": path, "mode": mode})),
+    };
+    if let Err(error) = result {
+        alerts::alert(app, error);
+    }
+}
+
+/// Load Tool Presets… (`mode` "append") and the Load dialog of Replace Tool Presets… (`mode` "replace"): the chosen
+/// file's tool presets; a file that is not one is refused in an alert and changes nothing.
+pub(crate) fn load(app: &mut PhotocraftApp, mode: &'static str) {
+    let picked = app.pick_file_bytes_filtered(&[SET_EXTENSION], move |app, name, bytes| {
+        let data = photocraft_engine::paint::tile::b64_encode(&bytes);
+        match app.run("tool.presets.load", json!({"data": data, "mode": mode})) {
+            Ok(reply) => {
+                app.ui.status_error = false;
+                app.ui.status = crate::i18n::fmt(tl!("Loaded tool presets from {file}"), &[("file", &crate::file_open::display_name(&name))]);
+                Ok(reply)
+            }
+            Err(error) => {
+                let message = crate::i18n::fmt(tl!("{file} is not a tool preset file."), &[("file", &crate::file_open::display_name(&name))]);
+                alerts::alert(app, format!("{message}\n{error}"));
+                Ok(Value::Null)
+            }
+        }
+    });
+    report_pick(app, picked);
+}
+
+/// Save Tool Presets…: every tool preset into the file the save dialog names, which the menu then lists; `then` goes
+/// on once the file is written (Yes in the save question).
+pub(crate) fn save(app: &mut PhotocraftApp, then: Option<Then>) {
+    let bytes = match app.run("tool.presets.save", json!({})) {
+        Ok(reply) => reply["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode),
+        Err(error) => {
+            alerts::report_error(app, error);
+            return;
+        }
+    };
+    let Some(bytes) = bytes else {
+        alerts::report_error(app, tl!("The tool presets could not be saved."));
+        return;
+    };
+    let picked = app.pick_save(SUGGESTED_FILE, move |app, path| {
+        let write = app.services.write.as_mut().ok_or("no writer configured")?;
+        write(&path, &bytes)?;
+        // A browser download is no file the app can load again: only a file on disk is listed.
+        if !app.services.write_unconfirmed {
+            app.run("tool.presets.save", json!({"path": path, "listOnly": true}))?;
+        }
+        app.ui.status_error = false;
+        app.ui.status = crate::i18n::fmt(tl!("Saved tool presets to {file}"), &[("file", &crate::file_open::display_name(&path))]);
+        if let Some(then) = then {
+            go_on(app, then);
+        }
+        Ok(json!({"path": path}))
+    });
+    report_pick(app, picked);
+}
+
+/// A file dialog that could not open says why; one that opened reports through its own answer.
+fn report_pick(app: &mut PhotocraftApp, picked: Result<Value, String>) {
+    if let Err(error) = picked
+        && error != crate::file_dialog::CANCELLED
+    {
+        alerts::report_error(app, error);
+    }
+}

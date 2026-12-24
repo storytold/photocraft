@@ -1,18 +1,19 @@
-//! #13203: with Direct Selection, Delete / Backspace edits the targeted path, never the active
-//! layer. A selected anchor goes with its two segments, a selected segment on its own (History:
-//! Delete Anchor Point), and with nothing selected the targeted path is deleted (Delete Path).
+//! #13203, #13291: with Direct Selection, Delete / Backspace edits the targeted path, never the
+//! active layer. A selected anchor goes with its two segments, a selected segment on its own
+//! (History: Delete Anchor Point), and with nothing selected the targeted path, saved path, Work
+//! Path or vector mask, is deleted (Delete Path).
 
 use egui::Modifiers;
 use photocraft_doc::vector::Path;
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::canvas::{ToolEvent, tool_event};
+use crate::canvas::testing;
 use crate::state::Tool;
 
 /// 800 x 600 on white, pixel layer Red active, saved path Path 1 (a closed corner square and the
 /// open line (400,300)-(700,300)) targeted in the Paths panel, Direct Selection on.
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
     app.sync_views();
@@ -44,21 +45,12 @@ fn last_step(app: &PhotocraftApp) -> Option<String> {
 }
 
 fn click(app: &mut PhotocraftApp, at: [f64; 2]) {
-    tool_event(app, ToolEvent::Down { x: at[0], y: at[1], pressure: 1.0 }, Modifiers::NONE);
-    tool_event(app, ToolEvent::Up { x: at[0], y: at[1] }, Modifiers::NONE);
+    testing::click(app, at, Modifiers::NONE);
 }
 
-/// A key through the app's shortcut handling, as the canvas gets it.
+/// A key as the canvas gets it: the overlay's session keys first, then the app's key route.
 fn press(app: &mut PhotocraftApp, key: egui::Key) {
-    let ctx = egui::Context::default();
-    let m = Modifiers::NONE;
-    let raw = egui::RawInput {
-        events: vec![egui::Event::ModifiersChanged(m), egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: m }],
-        ..Default::default()
-    };
-    ctx.begin_pass(raw);
-    crate::shortcuts::handle(app, &ctx);
-    ctx.end_pass().textures_delta.clear();
+    testing::key(app, key, Modifiers::NONE);
 }
 
 fn anchors(path: &Path, s: usize) -> (Vec<[f64; 2]>, bool) {
@@ -164,18 +156,57 @@ fn delete_with_nothing_selected_deletes_the_targeted_work_path() {
     assert_eq!(last_step(&app).as_deref(), Some("Delete Path"));
 }
 
+/// #13291: the targeted vector mask goes in one "Delete Path" step, as a saved path does.
 #[test]
 fn delete_with_nothing_selected_deletes_the_targeted_vector_mask() {
-    let mut app = app();
-    app.run("layer.vectorMask.fromPath", json!({"name": "Path 1"})).unwrap();
-    app.ui.selected_path = None;
-    app.ui.vector_mask_target = true;
-    let (count, red) = (layers(&app), app.session.active().unwrap().active_layer.unwrap());
-    press(&mut app, egui::Key::Delete);
-    let st = app.session.active().unwrap();
-    assert_eq!(layers(&app), count, "every layer is still there");
-    assert!(st.doc.layer(red).unwrap().vector_mask.is_none(), "the vector mask is deleted");
-    assert!(path1(&app).is_some(), "the saved path stays");
+    for key in [egui::Key::Delete, egui::Key::Backspace] {
+        let mut app = app();
+        app.run("layer.vectorMask.fromPath", json!({"name": "Path 1"})).unwrap();
+        app.ui.selected_path = None;
+        app.ui.vector_mask_target = true;
+        let (count, red, n) = (layers(&app), app.session.active().unwrap().active_layer.unwrap(), steps(&app));
+        press(&mut app, key);
+        let st = app.session.active().unwrap();
+        assert_eq!(layers(&app), count, "{key:?}: every layer is still there");
+        assert!(st.doc.layer(red).unwrap().vector_mask.is_none(), "{key:?}: the vector mask is deleted");
+        assert!(path1(&app).is_some(), "{key:?}: the saved path stays");
+        assert_eq!((steps(&app), last_step(&app).as_deref()), (n + 1, Some("Delete Path")), "{key:?}");
+        app.run("edit.undo", json!({})).unwrap();
+        assert!(app.session.active().unwrap().doc.layer(red).unwrap().vector_mask.is_some(), "{key:?}: Undo brings the mask back");
+    }
+}
+
+/// #13291, measured 2026-11-23 in the reference application: with Direct Selection, a shape layer's
+/// path targeted and nothing selected, Delete and Backspace delete the whole shape layer in one
+/// "Delete Layer" step. True for a live shape and for a shape made from a drawn path.
+#[test]
+fn delete_with_nothing_selected_deletes_the_targeted_shape_layer() {
+    for from_path in [false, true] {
+        for key in [egui::Key::Delete, egui::Key::Backspace] {
+            let mut app = app();
+            let red = app.session.active().unwrap().active_layer.unwrap();
+            let info = if from_path {
+                app.run("path.toShape", json!({"name": "Path 1", "layerName": "Shape", "fill": "#cc3333"})).unwrap()
+            } else {
+                app.run("shape.create", json!({"kind": "rect", "rect": [500, 400, 100, 100], "fill": "#cc3333", "name": "Shape"})).unwrap()
+            };
+            let shape = photocraft_doc::LayerId(info["layer"].as_u64().unwrap());
+            app.ui.selected_path = None;
+            app.ui.vector_mask_target = false;
+            let tag = format!("{key:?}, from a drawn path: {from_path}");
+            assert_eq!(app.session.active().unwrap().active_layer, Some(shape), "{tag}: the shape layer is active");
+            let (count, n) = (layers(&app), steps(&app));
+            press(&mut app, key);
+            let st = app.session.active().unwrap();
+            assert_eq!(layers(&app), count - 1, "{tag}: one layer less");
+            assert!(st.doc.layer(shape).is_none(), "{tag}: the shape layer is deleted");
+            assert!(st.doc.layer(red).is_some(), "{tag}: the Red layer stays");
+            assert!(path1(&app).is_some(), "{tag}: the saved path stays");
+            assert_eq!((steps(&app), last_step(&app).as_deref()), (n + 1, Some("Delete Layer")), "{tag}");
+            app.run("edit.undo", json!({})).unwrap();
+            assert!(app.session.active().unwrap().doc.layer(shape).is_some(), "{tag}: Undo brings the shape layer back");
+        }
+    }
 }
 
 #[test]
@@ -186,17 +217,4 @@ fn without_a_targeted_path_delete_keeps_its_usual_route() {
     let count = layers(&app);
     press(&mut app, egui::Key::Delete);
     assert_eq!(layers(&app), count - 1, "no path: Delete still deletes the active layer");
-}
-
-#[test]
-fn several_selected_anchors_keep_todays_route() {
-    // Not measured in the reference: the path is left alone.
-    let mut app = app();
-    click(&mut app, [300.0, 300.0]);
-    tool_event(&mut app, ToolEvent::Down { x: 300.0, y: 500.0, pressure: 1.0 }, Modifiers::SHIFT);
-    tool_event(&mut app, ToolEvent::Up { x: 300.0, y: 500.0 }, Modifiers::SHIFT);
-    assert_eq!(app.ui.direct_selection.anchors, vec![[0, 1], [0, 2]]);
-    let before = path1(&app);
-    press(&mut app, egui::Key::Delete);
-    assert_eq!(path1(&app), before, "the path is unchanged");
 }

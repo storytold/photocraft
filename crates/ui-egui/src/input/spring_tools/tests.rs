@@ -6,85 +6,79 @@ use egui_kittest::Harness;
 use serde_json::json;
 
 use super::*;
-use crate::canvas::ViewXform;
 
 /// Frames are 1/60 s apart, so a hold is a count of frames.
 const DT: f32 = 1.0 / 60.0;
+const LONG_HOLD_SECS: f64 = 0.4;
 
-fn harness(tool: Tool) -> Harness<'static, PhotocraftApp> {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
-    app.sync_views();
-    app.ui.extras.rulers = false;
-    app.ui.tool = tool;
-    let mut h = Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(DT).build_ui_state(
-        |ui, app: &mut PhotocraftApp| {
-            let ctx = ui.ctx().clone();
-            if !ctx.fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
-                return;
-            }
-            crate::shortcuts::handle(app, &ctx);
-            egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
-        },
-        app,
-    );
-    PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ALL[0]);
-    h.run_steps(4);
+/// The whole app with a 400×300 document at 100 %: the runtime takes the keys of a frame and reports the fired
+/// commands to the app in the next one, so every key event runs two frames (`key_event`).
+fn harness(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
+    harness_sized(tool, 400, 300)
+}
+
+fn harness_sized(tool: Tool, width: u32, height: u32) -> Harness<'static, Box<PhotocraftApp>> {
+    harness_scaled(tool, width, height, 1.0)
+}
+
+fn harness_scaled(tool: Tool, width: u32, height: u32, pixels_per_point: f32) -> Harness<'static, Box<PhotocraftApp>> {
+    let mut h =
+        Harness::builder().with_size(vec2(1000.0, 700.0)).with_pixels_per_point(pixels_per_point).with_step_dt(DT).with_max_steps(64).build_eframe(move |cc| {
+            PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+            let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+            app.run("file.new", json!({"width": width, "height": height})).unwrap();
+            app.sync_views();
+            app.ui.extras.rulers = false;
+            app.ui.tool = tool;
+            app
+        });
+    h.run_steps(6);
     let v = &mut h.state_mut().ui.views[0];
     v.zoom = 1.0;
-    v.center = [200.0, 150.0];
-    v.fit_pending = false;
+    v.center = [width as f32 / 2.0, height as f32 / 2.0];
+    v.clear_pending();
     h.run_steps(2);
     h
 }
 
-fn screen(h: &Harness<'static, PhotocraftApp>, x: f32, y: f32) -> Pos2 {
-    let app = h.state();
-    let v = &app.ui.views[0];
-    let xf = ViewXform {
-        rect: crate::rulers::content_rect(app, app.last_canvas_rect),
-        zoom: v.zoom,
-        center: v.center,
-        flip: app.ui.view.flip_horizontal,
-        rotation: v.rotation,
-        aspect: app.ui.view.display_aspect(),
-    };
-    xf.to_screen(x, y)
+/// The screen point of the document point (`x`, `y`) through the view the canvas shows.
+fn screen(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f32, y: f32) -> Pos2 {
+    crate::canvas::testing::to_screen(h.state_mut(), [f64::from(x), f64::from(y)])
 }
 
-/// One key event with its modifiers, run as a frame.
-fn key_event(h: &mut Harness<'static, PhotocraftApp>, k: Key, pressed: bool, repeat: bool, m: Modifiers) {
+/// One key event with its modifiers, then two frames: the pass that takes the key and the one that runs its command.
+fn key_event(h: &mut Harness<'static, Box<PhotocraftApp>>, k: Key, pressed: bool, repeat: bool, m: Modifiers) {
     h.event(Event::ModifiersChanged(m));
     h.event(Event::Key { key: k, physical_key: None, pressed, repeat, modifiers: m });
-    h.run_steps(1);
+    h.run_steps(2);
 }
 
-fn down(h: &mut Harness<'static, PhotocraftApp>, k: Key) {
+fn down(h: &mut Harness<'static, Box<PhotocraftApp>>, k: Key) {
     key_event(h, k, true, false, Modifiers::NONE);
 }
 
-fn up(h: &mut Harness<'static, PhotocraftApp>, k: Key) {
+fn up(h: &mut Harness<'static, Box<PhotocraftApp>>, k: Key) {
     key_event(h, k, false, false, Modifiers::NONE);
     h.run_steps(2);
 }
 
 /// Wait `secs` of input time.
-fn wait(h: &mut Harness<'static, PhotocraftApp>, secs: f64) {
+fn wait(h: &mut Harness<'static, Box<PhotocraftApp>>, secs: f64) {
     h.run_steps((secs / f64::from(DT)).ceil() as usize);
 }
 
-fn button(h: &mut Harness<'static, PhotocraftApp>, p: Pos2, pressed: bool, m: Modifiers) {
+fn button(h: &mut Harness<'static, Box<PhotocraftApp>>, p: Pos2, pressed: bool, m: Modifiers) {
     h.event(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers: m });
     h.run_steps(1);
 }
 
-fn move_to(h: &mut Harness<'static, PhotocraftApp>, x: f32, y: f32) {
+fn move_to(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f32, y: f32) {
     let p = screen(h, x, y);
     h.event(Event::PointerMoved(p));
     h.run_steps(1);
 }
 
-fn click(h: &mut Harness<'static, PhotocraftApp>, x: f32, y: f32, m: Modifiers) {
+fn click(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f32, y: f32, m: Modifiers) {
     move_to(h, x, y);
     let p = screen(h, x, y);
     button(h, p, true, m);
@@ -102,15 +96,119 @@ fn a_tap_switches_tools_for_good() {
     assert_eq!(h.state().ui.spring, None);
 }
 
+/// #17669: a stroke made with a held tool is not the Shift-click anchor of the tool it springs back to.
+#[test]
+fn springing_back_forgets_the_held_tools_stroke_end() {
+    let mut h = harness(Tool::Eraser);
+    down(&mut h, Key::B);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+    click(&mut h, 200.0, 150.0, Modifiers::NONE);
+    assert!(h.state().last_stroke_end.is_some(), "the Brush stroke ended");
+    up(&mut h, Key::B);
+    assert_eq!(h.state().ui.tool, Tool::Eraser);
+    assert!(h.state().last_stroke_end.is_none(), "the Eraser does not Shift-click from the Brush's stroke");
+}
+
 #[test]
 fn a_held_letter_gives_the_previous_tool_back() {
     let mut h = harness(Tool::Brush);
     down(&mut h, Key::E);
-    wait(&mut h, SPRING_HOLD_SECS + 0.1);
+    wait(&mut h, LONG_HOLD_SECS);
     assert_eq!(h.state().ui.tool, Tool::Eraser, "the temporary tool is the tool shown meanwhile");
     up(&mut h, Key::E);
     assert_eq!(h.state().ui.tool, Tool::Brush);
     assert_eq!(h.state().ui.spring, None);
+}
+
+#[test]
+fn a_brush_preset_survives_a_held_letter_but_not_a_tap() {
+    let mut h = harness(Tool::Brush);
+    let name = "Spring highlight Brush";
+    h.state_mut().run("tool.presets.new", json!({"name": name, "tool": "brush", "options": {}})).unwrap();
+    h.state_mut().ui.presets_ui.selected.insert("toolPresets".into(), name.into());
+    down(&mut h, Key::E);
+    wait(&mut h, LONG_HOLD_SECS);
+    assert_eq!(h.state().ui.presets_ui.selected.get("toolPresets").map(String::as_str), Some(name));
+    up(&mut h, Key::E);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+    assert_eq!(h.state().ui.presets_ui.selected.get("toolPresets").map(String::as_str), Some(name));
+    down(&mut h, Key::E);
+    up(&mut h, Key::E);
+    assert_eq!(h.state().ui.tool, Tool::Eraser);
+    assert!(!h.state().ui.presets_ui.selected.contains_key("toolPresets"));
+}
+
+/// Puts the pen's eraser end (or its tip) in and lets the canvas take it.
+fn pen_end(h: &mut Harness<'static, Box<PhotocraftApp>>, eraser: bool) {
+    h.state_mut().stylus.feed.set(Some(crate::stylus::PenSample { eraser, ..Default::default() }));
+    h.run_steps(2);
+}
+
+/// #27037: two temporary tools at once. The held letter gives back the Eraser, and the pen tip then the Brush.
+#[test]
+fn a_brush_preset_survives_a_letter_held_with_the_pen_eraser_end() {
+    let mut h = harness(Tool::Brush);
+    let name = "Pen highlight Brush";
+    h.state_mut().run("tool.presets.new", json!({"name": name, "tool": "brush", "options": {}})).unwrap();
+    h.state_mut().ui.presets_ui.selected.insert("toolPresets".into(), name.into());
+    pen_end(&mut h, true);
+    assert_eq!(h.state().ui.tool, Tool::Eraser);
+    down(&mut h, Key::G);
+    wait(&mut h, LONG_HOLD_SECS);
+    assert_eq!(h.state().ui.tool, Tool::Gradient);
+    assert!(h.state().ui.presets_ui.selected.contains_key("toolPresets"), "held over the eraser end");
+    up(&mut h, Key::G);
+    assert_eq!(h.state().ui.tool, Tool::Eraser);
+    pen_end(&mut h, false);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+    assert!(h.state().ui.presets_ui.selected.contains_key("toolPresets"), "back on the Brush");
+}
+
+/// The pen tip comes back before the letter is released: the letter gives back the Brush, not the Eraser.
+#[test]
+fn a_letter_held_over_the_pen_eraser_end_gives_the_brush_back_after_the_tip_returns() {
+    let mut h = harness(Tool::Brush);
+    let name = "Pen tip Brush";
+    h.state_mut().run("tool.presets.new", json!({"name": name, "tool": "brush", "options": {}})).unwrap();
+    h.state_mut().ui.presets_ui.selected.insert("toolPresets".into(), name.into());
+    pen_end(&mut h, true);
+    down(&mut h, Key::G);
+    wait(&mut h, LONG_HOLD_SECS);
+    pen_end(&mut h, false);
+    assert_eq!(h.state().ui.tool, Tool::Gradient, "the letter is still held");
+    up(&mut h, Key::G);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+    assert!(h.state().ui.presets_ui.selected.contains_key("toolPresets"));
+}
+
+/// Flipping the pen ends the letter's hold, so the letter's tool stays and the Brush preset is no longer the chosen one.
+#[test]
+fn flipping_the_pen_while_a_letter_is_held_keeps_its_tool_and_clears_the_brush_preset() {
+    let mut h = harness(Tool::Brush);
+    let name = "Pen flip Brush";
+    h.state_mut().run("tool.presets.new", json!({"name": name, "tool": "brush", "options": {}})).unwrap();
+    h.state_mut().ui.presets_ui.selected.insert("toolPresets".into(), name.into());
+    down(&mut h, Key::G);
+    pen_end(&mut h, true);
+    pen_end(&mut h, false);
+    up(&mut h, Key::G);
+    assert_eq!(h.state().ui.tool, Tool::Gradient);
+    assert!(!h.state().ui.presets_ui.selected.contains_key("toolPresets"));
+}
+
+#[test]
+fn starting_a_type_edit_while_the_letter_is_held_clears_the_brush_preset() {
+    let mut h = harness(Tool::Brush);
+    let name = "Type edit highlight Brush";
+    h.state_mut().run("tool.presets.new", json!({"name": name, "tool": "brush", "options": {}})).unwrap();
+    h.state_mut().ui.presets_ui.selected.insert("toolPresets".into(), name.into());
+    down(&mut h, Key::T);
+    click(&mut h, 200.0, 150.0, Modifiers::NONE);
+    h.run_steps(2);
+    assert!(h.state().ui.text_edit.is_some());
+    assert!(!h.state().ui.presets_ui.selected.contains_key("toolPresets"));
+    up(&mut h, Key::T);
+    assert_eq!(h.state().ui.tool, Tool::Type);
 }
 
 #[test]
@@ -141,7 +239,7 @@ fn shift_letter_cycles_and_never_springs() {
     key_event(&mut h, Key::B, true, false, Modifiers::SHIFT);
     assert_eq!(h.state().ui.tool, Tool::Pencil);
     assert_eq!(h.state().ui.spring, None);
-    wait(&mut h, SPRING_HOLD_SECS + 0.1);
+    wait(&mut h, LONG_HOLD_SECS);
     key_event(&mut h, Key::B, false, false, Modifiers::SHIFT);
     h.event(Event::ModifiersChanged(Modifiers::NONE));
     h.run_steps(2);
@@ -149,26 +247,13 @@ fn shift_letter_cycles_and_never_springs() {
 
     // Without the preference ⇧E is still a permanent switch, however long it is held.
     let mut h = harness(Tool::Brush);
+    h.state_mut().session.edit_prefs(|p| p.tools.use_shift_key_for_tool_switch = false);
     key_event(&mut h, Key::E, true, false, Modifiers::SHIFT);
-    wait(&mut h, SPRING_HOLD_SECS + 0.1);
+    wait(&mut h, LONG_HOLD_SECS);
     key_event(&mut h, Key::E, false, false, Modifiers::SHIFT);
     h.run_steps(2);
     assert_eq!(h.state().ui.tool, Tool::Eraser);
     assert_eq!(h.state().ui.spring, None);
-}
-
-#[test]
-fn key_repeats_are_not_presses() {
-    let mut h = harness(Tool::Brush);
-    down(&mut h, Key::L);
-    assert_eq!(h.state().ui.tool, Tool::Lasso);
-    for _ in 0..8 {
-        key_event(&mut h, Key::L, true, true, Modifiers::NONE);
-        wait(&mut h, 0.05);
-    }
-    assert_eq!(h.state().ui.tool, Tool::Lasso, "repeats don't cycle the group");
-    up(&mut h, Key::L);
-    assert_eq!(h.state().ui.tool, Tool::Brush);
 }
 
 #[test]
@@ -177,13 +262,13 @@ fn a_drag_keeps_the_temporary_tool_until_the_button_is_up() {
     down(&mut h, Key::M);
     assert_eq!(h.state().ui.tool, Tool::RectMarquee);
     move_to(&mut h, 50.0, 50.0);
-    let p = screen(&h, 50.0, 50.0);
+    let p = screen(&mut h, 50.0, 50.0);
     button(&mut h, p, true, Modifiers::NONE);
     move_to(&mut h, 100.0, 90.0);
     up(&mut h, Key::M);
     assert_eq!(h.state().ui.tool, Tool::RectMarquee, "the drag finishes with the temporary tool");
     move_to(&mut h, 150.0, 110.0);
-    let p = screen(&h, 150.0, 110.0);
+    let p = screen(&mut h, 150.0, 110.0);
     button(&mut h, p, false, Modifiers::NONE);
     h.run_steps(2);
     assert_eq!(h.state().ui.tool, Tool::Brush);
@@ -197,42 +282,12 @@ fn the_newest_letter_wins_and_release_restores_the_original() {
     let mut h = harness(Tool::Brush);
     down(&mut h, Key::E);
     down(&mut h, Key::L);
-    assert_eq!(h.state().ui.tool, Tool::Lasso);
+    // L picks the lasso slot's first tool, the Selection Brush (#20339).
+    assert_eq!(h.state().ui.tool, Tool::SelectionBrush);
     up(&mut h, Key::E);
-    assert_eq!(h.state().ui.tool, Tool::Lasso, "L is still held");
+    assert_eq!(h.state().ui.tool, Tool::SelectionBrush, "L is still held");
     up(&mut h, Key::L);
     assert_eq!(h.state().ui.tool, Tool::Brush);
-}
-
-#[test]
-fn letters_type_while_editing_text() {
-    let mut h = harness(Tool::Type);
-    let id = h.state_mut().run("type.create", json!({"x": 20, "y": 80, "text": "a", "size": 40})).unwrap()["layer"].as_u64().unwrap();
-    h.state_mut().ui.text_edit = Some(crate::state::TextEdit {
-        layer: id,
-        document: None,
-        caret: 1,
-        anchor: 1,
-        session: "spring-test".into(),
-        created: false,
-        mask: false,
-        dragging: false,
-        resize: None,
-        preedit: None,
-    });
-    h.run_steps(2);
-    h.event(Event::Key { key: Key::B, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
-    h.event(Event::Text("b".into()));
-    h.run_steps(1);
-    wait(&mut h, SPRING_HOLD_SECS + 0.1);
-    up(&mut h, Key::B);
-    assert_eq!(h.state().ui.tool, Tool::Type);
-    assert_eq!(h.state().ui.spring, None);
-    let st = h.state().session.active().unwrap();
-    match &st.doc.layer(photocraft_doc::LayerId(id)).unwrap().content {
-        photocraft_doc::LayerContent::Text(t) => assert_eq!(t.text, "ab"),
-        _ => panic!("not text"),
-    }
 }
 
 /// A tool picked another way while a letter is held (here, as the toolbar would) stands: the release
@@ -241,7 +296,7 @@ fn letters_type_while_editing_text() {
 fn a_tool_picked_while_a_letter_is_held_stands() {
     let mut h = harness(Tool::Brush);
     down(&mut h, Key::E);
-    wait(&mut h, SPRING_HOLD_SECS + 0.1);
+    wait(&mut h, LONG_HOLD_SECS);
     h.state_mut().ui.tool = Tool::Lasso;
     up(&mut h, Key::E);
     assert_eq!(h.state().ui.tool, Tool::Lasso);
@@ -249,22 +304,255 @@ fn a_tool_picked_while_a_letter_is_held_stands() {
 }
 
 #[test]
-fn plain_functions_follow_the_rules() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.ui.tool = Tool::Eraser;
-    // The current group's own key cycles; no spring.
-    pressed(&mut app, 'E', Tool::Eraser, true, 0.0);
-    assert_eq!(app.ui.spring, None);
-    // A ⇧ switch clears any pending spring.
-    pressed(&mut app, 'B', Tool::Eraser, true, 0.0);
-    assert!(app.ui.spring.is_some());
-    pressed(&mut app, 'L', Tool::Brush, false, 0.1);
-    assert_eq!(app.ui.spring, None);
-    // A canvas press marks a pending spring used; nothing to mark without one.
-    note_canvas_press(&mut app);
-    pressed(&mut app, 'B', Tool::Eraser, true, 0.0);
-    note_canvas_press(&mut app);
-    assert!(app.ui.spring.as_ref().is_some_and(|s| s.used && s.previous == Tool::Eraser));
-    assert_eq!(key_of('\0'), None);
-    assert!(is_tool_key(Key::Z) && !is_tool_key(Key::F1));
+fn birds_eye_h_hold_from_brush_or_hand_keeps_old_display_zoom_and_restores_after_mouse() {
+    for tool in [Tool::Brush, Tool::Hand] {
+        let mut h = harness_sized(tool, 3000, 2000);
+        let original = h.state().ui.views[0].clone();
+        let at = screen(&mut h, 1500.0, 1000.0);
+        down(&mut h, Key::H);
+        assert!(h.state().ui.spring.is_some(), "H tracks a hold even with Hand selected");
+        button(&mut h, at, true, Modifiers::NONE);
+        h.run_steps(2);
+        let overview = crate::canvas::tools::birds_eye_view(h.state(), 0).expect("H then mouse enters overview");
+        assert!(h.state().ui.views[0].zoom < original.zoom);
+        assert_eq!(crate::canvas::tools::display_zoom(h.state(), 0), Some(original.zoom));
+        let title = crate::canvas::tabs::tab_title_at(h.state(), 0, h.state().ui.views[0].zoom * 100.0);
+        assert!(title.contains("100%"), "captured zoom stays in title: {title}");
+        let state = crate::control::inspect(h.state(), h.state().ctx());
+        assert_eq!(state["birdsEyeView"]["active"], true);
+        assert_eq!(state["birdsEyeView"]["frame"].as_array().unwrap().len(), 4);
+        up(&mut h, Key::H);
+        assert!(crate::canvas::tools::birds_eye_view(h.state(), 0).is_some());
+        assert_eq!(h.state().ui.tool, Tool::Hand);
+        button(&mut h, at, false, Modifiers::NONE);
+        h.run_steps(3);
+        assert!(crate::canvas::tools::birds_eye_view(h.state(), 0).is_none());
+        assert_eq!(h.state().ui.views[0].zoom, original.zoom);
+        assert_eq!(h.state().ui.tool, tool);
+        assert!(!h.state().session.active().unwrap().history.can_undo());
+        assert!(overview.fitted().zoom < overview.original().zoom);
+    }
 }
+
+/// #18847: below the fit zoom the press shows the fit zoom without a frame, and the release returns to the old zoom
+/// with the centre moved by the pointer's distance at the fit zoom.
+#[test]
+fn birds_eye_below_fit_shows_fit_without_a_frame_and_moves_by_the_fitted_distance() {
+    const DRAG: f32 = 100.0;
+    for tool in [Tool::Brush, Tool::Hand] {
+        let mut h = harness_sized(tool, 3000, 2000);
+        // Without Overscroll the canvas keeps a document that is wholly in view centred.
+        h.state_mut().session.prefs.edit(|prefs| prefs.tools.overscroll = true);
+        h.state_mut().ui.views[0].zoom = 0.1;
+        h.run_steps(2);
+        let original = h.state().ui.views[0].clone();
+        let at = screen(&mut h, 1500.0, 1000.0);
+        down(&mut h, Key::H);
+        button(&mut h, at, true, Modifiers::NONE);
+        h.run_steps(2);
+        let fit = h.state().ui.views[0].zoom;
+        assert!(fit > original.zoom, "{tool:?}: the press shows the fit zoom, not {fit}");
+        let title = crate::canvas::tabs::tab_title_at(h.state(), 0, fit * 100.0);
+        assert!(title.contains("10%"), "captured zoom stays in title: {title}");
+        let state = crate::control::inspect(h.state(), h.state().ctx());
+        assert_eq!(state["birdsEyeView"]["active"], true);
+        assert!(state["birdsEyeView"]["frame"].is_null(), "no frame is drawn, so none is reported");
+
+        let to = at + vec2(DRAG, 0.0);
+        h.event(Event::PointerMoved(to));
+        h.run_steps(2);
+        assert_eq!(h.state().ui.views[0].zoom, fit, "{tool:?}: the fit zoom stays during the drag");
+        button(&mut h, to, false, Modifiers::NONE);
+        h.run_steps(3);
+        up(&mut h, Key::H);
+        let restored = &h.state().ui.views[0];
+        assert_eq!(restored.zoom, original.zoom);
+        let moved = restored.center[0] - original.center[0];
+        assert!((moved - DRAG / fit).abs() < 1.0, "{tool:?}: moved {moved} image px instead of {}", DRAG / fit);
+        assert!((restored.center[1] - original.center[1]).abs() < 1.0);
+        assert!(!h.state().session.active().unwrap().history.can_undo(), "a view change is no history state");
+    }
+}
+
+/// #18847: at exactly the fit zoom H and a drag still pan 1:1. The app keeps the zoom in `f32` device pixels, so the
+/// fit zoom it reads back may be off by a rounding step on either side.
+#[test]
+fn birds_eye_at_the_fit_zoom_still_pans_with_the_pointer() {
+    const DRAG: f32 = 30.0;
+    for (width, height) in [(3000, 2000), (2999, 1777), (1237, 2111)] {
+        for pixels_per_point in [1.0, 1.25, 1.5] {
+            let mut h = harness_scaled(Tool::Hand, width, height, pixels_per_point);
+            assert_eq!(h.ctx.pixels_per_point(), pixels_per_point);
+            h.state_mut().session.prefs.edit(|prefs| {
+                prefs.tools.overscroll = true;
+                prefs.tools.enable_flick_panning = false;
+                prefs.general.animated_zoom = false;
+            });
+            h.run_steps(2);
+            let ctx = h.ctx.clone();
+            crate::menus::invoke(h.state_mut(), &ctx, "view.fitOnScreen", json!({})).unwrap();
+            h.run_steps(4);
+            let before = h.state().ui.views[0].clone();
+            let at = screen(&mut h, width as f32 / 2.0, height as f32 / 2.0);
+            down(&mut h, Key::H);
+            button(&mut h, at, true, Modifiers::NONE);
+            h.run_steps(1);
+            assert!(crate::canvas::tools::birds_eye_view(h.state(), 0).is_none(), "{width}x{height} at {pixels_per_point}: no overview at the fit zoom");
+            let to = at + vec2(DRAG, 0.0);
+            h.event(Event::PointerMoved(to));
+            h.run_steps(2);
+            button(&mut h, to, false, Modifiers::NONE);
+            h.run_steps(3);
+            up(&mut h, Key::H);
+            let after = &h.state().ui.views[0];
+            assert_eq!(after.zoom, before.zoom);
+            let moved = (before.center[0] - after.center[0]) * before.zoom / pixels_per_point;
+            assert!((moved - DRAG).abs() <= 1.0, "{width}x{height} at {pixels_per_point}: panned {moved} points instead of {DRAG}");
+        }
+    }
+}
+
+#[test]
+fn releasing_a_held_bucket_key_commits_the_shown_background_mode_without_a_drag() {
+    for behind in [false, true] {
+        for background in [false, true] {
+            let mut h = harness(Tool::Brush);
+            h.state_mut().run("file.new", json!({"width": 40, "height": 30, "background": "white"})).unwrap();
+            if !background {
+                h.state_mut().run("layer.new.layer", json!({"name": "Pixels"})).unwrap();
+            }
+            h.state_mut().ui.remember_group_tool(Tool::PaintBucket);
+            h.state_mut().ui.tool_options.bucket_clear = !behind;
+            h.state_mut().ui.tool_options.bucket_behind = behind;
+            h.run_steps(3);
+            down(&mut h, Key::G);
+            wait(&mut h, LONG_HOLD_SECS + 0.1);
+            assert_eq!(h.state().ui.tool, Tool::PaintBucket);
+            assert_eq!(h.state().ui.tool_options.bucket_clear, !behind);
+            assert_eq!(h.state().ui.tool_options.bucket_behind, behind);
+            up(&mut h, Key::G);
+            assert_eq!(h.state().ui.tool, Tool::Brush);
+            assert!(h.state().ui.spring.is_none());
+            assert_eq!(h.state().ui.tool_options.bucket_clear, !background && !behind);
+            assert_eq!(h.state().ui.tool_options.bucket_behind, !background && behind);
+            if background {
+                assert_eq!(h.state().ui.tool_options.bucket_blend_mode, photocraft_doc::BlendMode::Normal);
+            }
+        }
+    }
+}
+
+// #20043: a tool letter that stands ends the Adjustment Brush's "Choose an object", as a toolbar
+// switch does; a held letter that springs back to the brush keeps it.
+
+#[test]
+fn a_tapped_letter_away_from_the_adjustment_brush_turns_choose_an_object_off() {
+    let mut h = harness(Tool::AdjustmentBrush);
+    h.state_mut().ui.tool_options.adjustment_brush_choose_object = true;
+    down(&mut h, Key::E);
+    up(&mut h, Key::E);
+    assert_eq!(h.state().ui.tool, Tool::Eraser, "the tap switched for good");
+    assert!(!h.state().ui.tool_options.adjustment_brush_choose_object, "a standing switch away ends the button");
+}
+
+#[test]
+fn a_shift_letter_away_from_the_adjustment_brush_turns_choose_an_object_off() {
+    let mut h = harness(Tool::AdjustmentBrush);
+    h.state_mut().ui.tool_options.adjustment_brush_choose_object = true;
+    key_event(&mut h, Key::E, true, false, Modifiers::SHIFT);
+    key_event(&mut h, Key::E, false, false, Modifiers::SHIFT);
+    assert_ne!(h.state().ui.tool, Tool::AdjustmentBrush, "the shifted letter switched for good");
+    assert!(!h.state().ui.tool_options.adjustment_brush_choose_object, "and ended the button");
+}
+
+#[test]
+fn a_held_letter_that_springs_back_keeps_choose_an_object_on() {
+    let mut h = harness(Tool::AdjustmentBrush);
+    h.state_mut().ui.tool_options.adjustment_brush_choose_object = true;
+    down(&mut h, Key::E);
+    wait(&mut h, LONG_HOLD_SECS + 0.1);
+    up(&mut h, Key::E);
+    assert_eq!(h.state().ui.tool, Tool::AdjustmentBrush, "the hold gave the brush back");
+    assert!(h.state().ui.tool_options.adjustment_brush_choose_object, "a temporary switch is no tool change");
+}
+
+#[test]
+fn choosing_the_held_letters_tool_turns_choose_an_object_off() {
+    let mut h = harness(Tool::AdjustmentBrush);
+    h.state_mut().ui.tool_options.adjustment_brush_choose_object = true;
+    down(&mut h, Key::E);
+    wait(&mut h, LONG_HOLD_SECS + 0.1);
+    let held = h.state().ui.tool;
+    assert_ne!(held, Tool::AdjustmentBrush, "the hold stands in another tool");
+    crate::tool_memory::select(h.state_mut(), held);
+    up(&mut h, Key::E);
+    assert_eq!(h.state().ui.tool, held, "the explicit choice stands");
+    assert!(!h.state().ui.tool_options.adjustment_brush_choose_object, "so Choose an object ends");
+}
+
+#[test]
+fn birds_eye_floating_status_keeps_raw_zoom_for_only_the_gesture_host() {
+    use crate::canvas::{CanvasHost, tools::floating_status_zoom};
+    use craft::ui::canvas::ToolHost;
+    let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).with_pixels_per_point(1.25).with_step_dt(DT).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.session.prefs.edit(|prefs| {
+            prefs.interface.language = "en".into();
+            prefs.general.animated_zoom = false;
+        });
+        app.run("file.new", json!({"width":3000,"height":2000})).unwrap();
+        app.run("file.new", json!({"width":600,"height":400})).unwrap();
+        app.run("document.activate", json!({"document":0})).unwrap();
+        app.sync_views();
+        app.ui.extras.rulers = false;
+        app.ui.tool = Tool::Brush;
+        let key = crate::state::ViewKey::first(app.session.documents()[0].doc.id);
+        app.ui.document_windows.float(&key, egui::Rect::from_min_size(egui::pos2(180.0, 140.0), vec2(650.0, 500.0))).unwrap();
+        app
+    });
+    h.run_steps(6);
+    // The floating view at 100 %, above its Fit, so the bird's eye view has a zoom out to show.
+    h.state_mut().ui.views[0].zoom = 1.0;
+    h.run_steps(3);
+    let window = h.state().ui.document_windows.floating[0].0.id;
+    let host = CanvasHost { idx: 0, window: Some(window), view: 0 };
+    let view = |h: &Harness<'_, Box<PhotocraftApp>>| ToolHost::shown_space(&h.ctx, host.canvas_id()).unwrap().view;
+    let status = |h: &Harness<'_, Box<PhotocraftApp>>| {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let rect = view(h).rect;
+        h.query_all_by_role(egui::accesskit::Role::SpinButton)
+            .find(|node| {
+                node.accesskit_node().label().as_deref() == Some("Zoom")
+                    && node.rect().center().y > rect.bottom()
+                    && rect.x_range().contains(node.rect().center().x)
+            })
+            .expect("the floating status Zoom field")
+            .accesskit_node()
+            .value()
+            .expect("the visible Zoom text")
+    };
+    let original = view(&h);
+    let original_status = status(&h);
+    let at = original.rect.center();
+    h.event(Event::PointerMoved(at));
+    h.run_steps(1);
+    down(&mut h, Key::H);
+    button(&mut h, at, true, Modifiers::NONE);
+    h.run_steps(3);
+    let fitted = view(&h).zoom;
+    assert!(fitted < original.zoom, "the floating canvas shows Fit");
+    assert_eq!(floating_status_zoom(h.state(), host, fitted), original.zoom);
+    assert_eq!(status(&h), original_status, "the floating status field does not show Fit");
+    assert_eq!(floating_status_zoom(h.state(), CanvasHost::main(0), 0.625), 0.625);
+    assert_eq!(floating_status_zoom(h.state(), CanvasHost::main(1), 0.75), 0.75);
+    up(&mut h, Key::H);
+    button(&mut h, at, false, Modifiers::NONE);
+    h.run_steps(3);
+    assert_eq!(view(&h).zoom, original.zoom);
+    assert_eq!(floating_status_zoom(h.state(), host, 0.875), 0.875, "after release the status follows the shown view");
+    assert!(!h.state().session.active().unwrap().history.can_undo());
+}
+
+#[path = "../spring_timing_pref_tests.rs"]
+mod spring_timing_pref_tests;

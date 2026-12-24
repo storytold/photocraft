@@ -167,8 +167,8 @@ impl BandChol {
         let n = a.diag.len();
         let mut p = 0;
         for i in 0..n {
-            for &j in &a.cols[a.rows[i]..a.rows[i + 1]] {
-                p = p.max(i.abs_diff(j));
+            for &col in a.cols.iter().take(a.rows[i + 1]).skip(a.rows[i]) {
+                p = p.max(i.abs_diff(col));
             }
         }
         if n.saturating_mul(p + 1) > 40_000_000 {
@@ -304,6 +304,22 @@ pub(crate) fn par_map<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -
     (0..n).map(f).collect()
 }
 
+/// [`par_map`] whose result buffer is reserved fallibly: `Err` when `n` results cannot be had,
+/// before `f` runs once.
+pub(crate) fn try_par_map<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Result<Vec<T>, photocraft_raster::AllocationError> {
+    let mut out: Vec<T> = Vec::new();
+    out.try_reserve_exact(n).map_err(|_| photocraft_raster::AllocationError::NotEnoughMemory { bytes: n.saturating_mul(std::mem::size_of::<T>()) })?;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rayon::prelude::*;
+        // The capacity is already there, so this does not allocate the result again.
+        (0..n).into_par_iter().map(f).collect_into_vec(&mut out);
+    }
+    #[cfg(target_arch = "wasm32")]
+    out.extend((0..n).map(f));
+    Ok(out)
+}
+
 /// Advances `state` one SplitMix64 step and returns the mixed output.
 pub(crate) fn splitmix64(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -326,6 +342,7 @@ impl Rng {
 }
 
 /// Integer hash → `0..1` (position-keyed noise, independent of tiling).
+#[cfg(test)]
 pub(crate) fn hash01(x: i64, y: i64, seed: u64) -> f32 {
     let mut z = (x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (y as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F) ^ seed.wrapping_mul(0x1656_67B1_9E37_79F9);
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -337,6 +354,7 @@ pub(crate) fn hash01(x: i64, y: i64, seed: u64) -> f32 {
 pub(crate) use photocraft_color::convert::{linear_to_srgb, srgb_to_linear};
 
 /// Bilinear sample of channel `c` of a `w × h × ch` buffer, clamped to the edges.
+#[cfg(test)]
 pub(crate) fn bilinear(buf: &[f32], w: usize, h: usize, ch: usize, c: usize, x: f32, y: f32) -> f32 {
     let x = x.clamp(0.0, (w - 1) as f32);
     let y = y.clamp(0.0, (h - 1) as f32);

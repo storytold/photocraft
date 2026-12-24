@@ -11,8 +11,8 @@
 //! * [`rpc`]: a headless JSON-lines server (stdio or loopback TCP) with the
 //!   control protocol's envelope, used by `photocraft-cli serve`.
 //! * [`files`]: open/save any supported format, `.pcraft` natively.
-//! * [`agent_link`] and [`live`]: connecting agents to the desktop app without a terminal
-//!   (the ArtCraft Launcher's agents switch and plain `photocraft-cli mcp`).
+//! * [`agent_link`] and [`live`]: plain `photocraft-cli mcp` in the open desktop app, over the
+//!   framework's agents switch and connection file (`craft::automation::agents`).
 //!
 //! L6, no UI-toolkit dependencies.
 #![forbid(unsafe_code)]
@@ -23,8 +23,10 @@ pub mod app_dirs;
 pub mod args;
 pub mod bridge;
 pub mod budgets;
+mod error_code;
 pub mod files;
 pub mod headless;
+pub mod in_app;
 pub mod live;
 pub mod rpc;
 pub mod security;
@@ -33,6 +35,7 @@ pub mod workspace;
 
 pub use bridge::BridgeClient;
 pub use headless::Headless;
+pub use photocraft_engine::error::AutomationErrorCode;
 pub use server::{Backend, PhotocraftMcp};
 pub use workspace::AuthorizedWorkspace;
 
@@ -45,6 +48,16 @@ pub use gpu::GpuRenderer;
 pub enum AutomationError {
     #[error("{0}")]
     BadRequest(String),
+    #[error("{0}")]
+    PathNotAuthorized(String),
+    #[error("{message}")]
+    PathNotAuthorizedWithPartial { message: String, partial_result: serde_json::Value },
+    #[error("I/O: {0}")]
+    FileNotFound(String),
+    #[error("{0}")]
+    BudgetExceeded(String),
+    #[error("cancelled; partial result: {0}")]
+    CancelledWithPartial(serde_json::Value),
     #[error("I/O: {0}")]
     Io(String),
     #[error(transparent)]
@@ -57,6 +70,24 @@ pub enum AutomationError {
     Bridge(String),
     #[error("app: {0}")]
     App(String),
+    #[error("app: {message}")]
+    ReportedApp {
+        code: AutomationErrorCode,
+        message: String,
+        reason: Option<String>,
+        memory: Option<Box<photocraft_engine::error::AutomationMemoryError>>,
+        partial_result: Option<serde_json::Value>,
+    },
     #[error("{0}")]
     Other(String),
+}
+
+/// The control channel's own errors (its token files and handshake, `craft::automation::security`).
+impl From<craft::automation::AutomationError> for AutomationError {
+    fn from(e: craft::automation::AutomationError) -> Self {
+        match e {
+            craft::automation::AutomationError::BadRequest(m) => Self::BadRequest(m),
+            craft::automation::AutomationError::Io(m) => Self::Io(m),
+        }
+    }
 }

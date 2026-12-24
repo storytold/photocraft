@@ -8,10 +8,59 @@ use photocraft_io::*;
 
 const NS: &str = "xmlns=\"http://www.w3.org/2000/svg\"";
 
-fn open(svg: &str) -> ImportResult {
-    import("drawing.svg", svg.as_bytes()).unwrap_or_else(|e| panic!("{e}\n{svg}"))
+fn svg_input_diagnostic(svg: &str) -> String {
+    // Generated data URLs can be megabytes long; dumping one line can stall a CI log reader.
+    // Keep a UTF-8-safe, escaped prefix and the full byte length without changing the failure.
+    const MAX_PREVIEW_CHARS: usize = 256;
+    let prefix: String = svg.chars().take(MAX_PREVIEW_CHARS).collect();
+    let truncated = if prefix.len() < svg.len() { " [truncated]" } else { "" };
+    format!("SVG input ({} bytes): {prefix:?}{truncated}", svg.len())
 }
 
+fn open(svg: &str) -> ImportResult {
+    import("drawing.svg", svg.as_bytes()).unwrap_or_else(|e| panic!("{e}\n{}", svg_input_diagnostic(svg)))
+}
+
+#[test]
+fn svg_diagnostic_keeps_short_input_and_byte_length() {
+    for source in ["", "<svg/>\n", "<svg><!-- é界🙂 --></svg>", "\r\n\0"] {
+        assert_eq!(svg_input_diagnostic(source), format!("SVG input ({} bytes): {source:?}", source.len()));
+    }
+    for count in [255, 256] {
+        let source = "界".repeat(count);
+        assert_eq!(svg_input_diagnostic(&source), format!("SVG input ({} bytes): {source:?}", source.len()));
+    }
+}
+
+#[test]
+fn svg_diagnostic_bounds_large_ascii_utf8_and_control_inputs() {
+    for prefix in ["A".repeat(256), format!("{}🙂", "界".repeat(255)), "\0".repeat(256), "\u{10ffff}".repeat(256)] {
+        for tail in ["Z".to_owned(), "DO_NOT_DUMP_TAIL".repeat(128_000)] {
+            let source = format!("{prefix}{tail}");
+            let diagnostic = svg_input_diagnostic(&source);
+            // Check the size before assert_eq! so a regressed cap cannot dump the whole fixture.
+            assert!(diagnostic.len() < 4096, "{} diagnostic bytes", diagnostic.len());
+            assert_eq!(diagnostic, format!("SVG input ({} bytes): {prefix:?} [truncated]", source.len()));
+            assert!(!diagnostic.contains("DO_NOT_DUMP_TAIL"));
+        }
+    }
+}
+
+#[test]
+fn failed_svg_import_keeps_the_error_and_fixture_context() {
+    let source = "<svg";
+    let error = match import("drawing.svg", source.as_bytes()) {
+        Err(error) => error.to_string(),
+        Ok(_) => panic!("the malformed SVG must fail to import"),
+    };
+    let failure = match std::panic::catch_unwind(|| open(source)) {
+        Err(failure) => failure,
+        Ok(_) => panic!("the test helper must still fail on an import error"),
+    };
+    let message = failure.downcast_ref::<String>().map(String::as_str).or_else(|| failure.downcast_ref::<&str>().copied()).expect("string panic");
+    assert!(message.starts_with(&format!("{error}\n")), "{message}");
+    assert!(message.contains(&svg_input_diagnostic(source)), "{message}");
+}
 fn px(doc: &photocraft_doc::Document, x: i32, y: i32) -> [f32; 4] {
     photocraft_compose::flatten(doc).get(x, y)
 }
@@ -147,6 +196,87 @@ fn gradients_are_approximated_with_a_warning() {
 }
 
 #[test]
+fn radial_gradient_fill_and_stroke_keep_their_svg_appearance() {
+    // Original drawings exercising a transformed fill, an off-centre stroke and object units.
+    let cases = [
+        (
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="48" viewBox="0 0 40 24">
+          <defs><radialGradient id="g" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1"
+            gradientTransform="translate(10 6) rotate(30) scale(8)">
+            <stop offset="0.15" stop-color="red"/><stop offset="0.75" stop-color="blue"/>
+          </radialGradient></defs>
+          <g transform="translate(4 3)">
+            <rect id="gradient" x="2.25" y="2.375" width="22.125" height="15" fill="url(#g)" fill-opacity="0.8"/>
+            <rect id="solid" x="28" y="3" width="6" height="6" fill="lime"/>
+          </g>
+        </svg>"##
+                .as_slice(),
+            photocraft_geom::Rect::new(15, 13, 55, 39),
+        ),
+        (
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="48" viewBox="0 0 40 24">
+          <defs><radialGradient id="g" gradientUnits="userSpaceOnUse" cx="9" cy="10" r="6">
+            <stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/>
+          </radialGradient></defs>
+          <g transform="translate(2 1)">
+            <path id="gradient" d="M4 10 H25" fill="none" stroke="url(#g)" stroke-width="6" stroke-linecap="round"/>
+            <rect id="solid" x="28" y="3" width="6" height="6" fill="lime"/>
+          </g>
+        </svg>"##
+                .as_slice(),
+            photocraft_geom::Rect::new(13, 17, 52, 27),
+        ),
+        (
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="48">
+          <defs><radialGradient id="g" cx="25%" cy="70%" r="40%">
+            <stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/>
+          </radialGradient></defs>
+          <rect x="8" y="6" width="36" height="36" fill="url(#g)"/>
+          <rect x="64" y="6" width="12" height="12" fill="lime"/>
+        </svg>"##
+                .as_slice(),
+            photocraft_geom::Rect::new(9, 7, 43, 41),
+        ),
+    ];
+    for (svg, interior) in cases {
+        let opened = import("gradients.svg", svg).unwrap();
+        let (width, height, expected) = svg::rasterize_rgba8(svg).unwrap();
+        let actual = photocraft_compose::flatten(&opened.document).to_rgba8();
+        assert_eq!((actual.width, actual.height), (width, height));
+        // Compare interior pixels so the two path renderers' edge coverage is irrelevant.
+        for y in interior.y0..interior.y1 {
+            for x in interior.x0..interior.x1 {
+                let start = 4 * (y as usize * width as usize + x as usize);
+                let actual = &actual.pixels[start..start + 4];
+                let expected = &expected[start..start + 4];
+                assert!(
+                    actual.iter().zip(expected).all(|(&a, &b)| a.abs_diff(b) <= 3),
+                    "the layer composite differs from the SVG at ({x}, {y}): {actual:?} vs {expected:?}"
+                );
+            }
+        }
+        assert_eq!(opened.document.layers.len(), 2);
+        assert!(opened.document.layers.iter().all(|l| matches!(l.content, LayerContent::Shape(_))));
+        assert!(opened.warnings.is_empty(), "{:?}", opened.warnings);
+    }
+}
+
+#[test]
+fn unsupported_radial_gradient_geometry_keeps_a_warning() {
+    for attrs in [r#"gradientTransform="scale(2 1)""#, r#"fx="10%""#, r#"spreadMethod="repeat""#] {
+        let opened = open(&format!(
+            r##"<svg {NS} width="32" height="32">
+              <defs><radialGradient id="g" {attrs}>
+                <stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/>
+              </radialGradient></defs>
+              <rect width="32" height="32" fill="url(#g)"/>
+            </svg>"##
+        ));
+        assert!(opened.warnings.iter().any(|w| w.contains("radial gradient was approximated")), "{attrs}: {:?}", opened.warnings);
+    }
+}
+
+#[test]
 fn clip_paths_masks_filters_patterns_and_images_are_rasterised() {
     // A clip of one path becomes a vector mask (#4266); one of two shapes is still rasterised.
     let r = open(&format!(
@@ -254,7 +384,8 @@ fn text_becomes_outline_shapes_or_warns_without_a_font() {
     assert_eq!(d.layers[0].name, "II", "the text names its group");
     let LayerContent::Group(g) = &d.layers[0].content else { panic!("{:?}", d.layers[0].content.kind_name()) };
     assert!(g.children.iter().all(|l| matches!(l.content, LayerContent::Shape(_))));
-    let dark = (0..120).filter(|&x| px(d, x, 30)[3] > 0.5).count();
+    let rendered = photocraft_compose::flatten(d);
+    let dark = (0..120).filter(|&x| rendered.get(x, 30)[3] > 0.5).count();
     assert!(dark > 4, "glyph strokes cross the middle row: {dark}");
 }
 
@@ -268,7 +399,10 @@ fn size_comes_from_the_viewbox_and_huge_drawings_shrink_to_fit() {
     assert!(r.warnings.iter().any(|w| w.contains("scaled")), "{:?}", r.warnings);
     // The right half is still the right half.
     let (w, h) = (d.size.width as i32, d.size.height as i32);
-    assert!(px(d, w / 4, h / 2)[3] < 0.01 && px(d, 3 * w / 4, h / 2)[3] > 0.99);
+    let y = h / 2;
+    let alpha_at = |x| photocraft_compose::render(d, photocraft_geom::Rect::from_xywh(x, y, 1, 1)).get(x, y)[3];
+    assert!(alpha_at(w / 4) < 0.01, "the left half stays transparent");
+    assert!(alpha_at(3 * w / 4) > 0.99, "the right half stays opaque");
 }
 
 fn nested(depth: usize) -> String {
@@ -354,6 +488,12 @@ fn deeply_nested_embedded_svg_is_dropped_not_a_stack_overflow() {
             // drawing still renders (its rect is black).
             let r = open(&embed(&base64_data_url("image/svg+xml", nested(svg::MAX_XML_DEPTH - 2).as_bytes())));
             assert!(close(px(&r.document, 4, 4), [0.0, 0.0, 0.0, 1.0]), "{:?}", px(&r.document, 4, 4));
+            // One more child level fits in isolation, but exceeds the shared
+            // allowance once the outer drawing's ancestor is included.
+            let beyond = nested(svg::MAX_XML_DEPTH - 1);
+            let r = open(&embed(&base64_data_url("image/svg+xml", beyond.as_bytes())));
+            assert!(close(px(&r.document, 4, 4), [0.0; 4]), "over-limit child must remain transparent: {:?}", px(&r.document, 4, 4));
+            assert!(r.warnings.iter().any(|warning| warning.contains("omitted")), "over-limit child must be disclosed: {:?}", r.warnings);
         })
         .unwrap()
         .join()
@@ -747,7 +887,9 @@ fn an_svg_round_trips_through_pcraft_as_shapes() {
 fn image_hrefs_to_local_files_are_never_read() {
     // A real PNG on disk, referenced by absolute path and as a file URL: opening an untrusted
     // drawing must not pull it in (only `data:` URLs resolve).
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("svg-local-image");
+    // A directory of this run's own, found at run time: the test archive is built on Linux, so a path
+    // the compiler saw is not one a Windows shard can write.
+    let dir = std::env::temp_dir().join(format!("photocraft-svg-local-image-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("secret.png");
     let img = photocraft_codecs::Image::from_u8(2, 2, photocraft_codecs::ChannelLayout::Rgb, vec![255; 12]).unwrap();
@@ -764,4 +906,15 @@ fn image_hrefs_to_local_files_are_never_read() {
         open(&format!("<svg {NS} width=\"20\" height=\"20\"><image width=\"20\" height=\"20\" href=\"{}\"/></svg>", png_data_url())).document.layers[0].content,
         LayerContent::Raster(_)
     ));
+}
+
+#[test]
+fn warning_bearing_raster_preserves_readable_artwork_without_relaxing_strict_api() {
+    let bytes = br##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><image width="4" height="4" href="data:image/bmp,BM"/><rect x="4" width="4" height="8" fill="#ff0000"/></svg>"##;
+    let (pixels, warnings) = svg::rasterize_bounded_with_warnings(bytes, 1.0, 24_000_000).unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("embedded image was omitted"));
+    assert_eq!(pixels.px[4 * 8 + 6], [1.0, 0.0, 0.0, 1.0]);
+    assert!(svg::rasterize_bounded(bytes, 1.0, 24_000_000).is_err());
+    assert!(svg::rasterize(bytes, 1.0).is_err());
 }

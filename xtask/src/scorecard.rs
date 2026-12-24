@@ -7,10 +7,11 @@
 //! - `crates/io/tests/it/corpus.rs`: the corpus floors (`Source { .. }` constants).
 //! - `xtask/*-corpus.sha256`: file counts for the pinned corpora.
 //! - `scorecard/*.toml`: per-area checklists (id, target, status, issue, note).
-//! - the prefs audit: `Preferences` fields that no code outside `prefs.rs` / `prefs_ui.rs` reads.
+//! - the prefs audit: `Preferences` leaves (nested settings structs walked to their fields) that
+//!   no code outside the prefs model reads.
 //! - counted from the tree: never-crash attribute coverage, `docs/parity-checklist.md`'s live count.
 //!
-//! `--check` fails when `docs/scorecard.md` differs from what would be generated.
+//! `--check` fails when `docs/scorecard.md` differs from what would be generated; the CI step only warns.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,7 +24,7 @@ use crate::perf;
 
 pub const OUT: &str = "docs/scorecard.md";
 const CORPUS_RS: &str = "crates/io/tests/it/corpus.rs";
-const PREFS_RS: &str = "crates/engine/src/prefs.rs";
+const PREFS_RS: &str = "crates/engine-core/src/prefs.rs";
 
 // ---- checklists ------------------------------------------------------------------------------
 
@@ -107,6 +108,7 @@ fn load_checklists(root: &Path) -> Result<Vec<Checklist>, String> {
 #[derive(Debug, Default, PartialEq)]
 pub struct Corpus {
     pub label: String,
+    /// Directory under `corpus/`, as the corpus tests and `corpus_pins` name it.
     pub dir: String,
     pub files: Option<u32>,
     pub pass_floor: Option<u32>,
@@ -164,21 +166,23 @@ pub fn parse_corpus(src: &str) -> Vec<Corpus> {
 
 // ---- prefs audit -----------------------------------------------------------------------------
 
-/// A preference: `section.field` (`section` is the `Preferences` field holding a section
-/// struct), or a top-level `Preferences` field when `section` is `None`.
+/// A preference leaf: a `Preferences` field (`parent` is `None`), a field of a settings struct
+/// held by `parent` (`section.field`), or deeper (`section.disks.path`). Settings structs are
+/// walked down to their leaves, `Vec<..>` and `Option<..>` included, so every leaf counts as one
+/// setting; a type the audit can't see (one from craft-libs, an enum, a JSON value) is a leaf.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PrefField {
-    pub section: Option<String>,
+    pub parent: Option<Box<PrefField>>,
     pub field: String,
-    /// Methods of the section type (in `prefs.rs`) that read this field through `self.field`:
-    /// calling `section.method()` reads it too.
+    /// Methods of the parent's type that read this field through `self.field`: calling
+    /// `parent.method()` reads it too.
     pub helpers: BTreeSet<String>,
 }
 
 impl PrefField {
     pub fn path(&self) -> String {
-        match &self.section {
-            Some(s) => format!("{s}.{}", self.field),
+        match &self.parent {
+            Some(p) => format!("{}.{}", p.path(), self.field),
             None => self.field.clone(),
         }
     }
@@ -254,25 +258,106 @@ fn helper_methods(src: &str, ty: &str) -> BTreeMap<String, BTreeSet<String>> {
     out
 }
 
-/// The leaves of `pub struct Preferences` in `prefs.rs`, with the section helper methods that
-/// read each one.
-pub fn pref_fields(src: &str) -> Vec<PrefField> {
-    let s = structs(src);
-    let mut out = Vec::new();
-    for (name, ty) in s.get("Preferences").cloned().unwrap_or_default() {
-        match s.get(&ty) {
-            Some(sub) => {
-                let helpers = helper_methods(src, &ty);
-                out.extend(sub.iter().map(|(f, _)| PrefField {
-                    section: Some(name.clone()),
-                    field: f.clone(),
-                    helpers: helpers.iter().filter(|(_, used)| used.contains(f)).map(|(m, _)| m.clone()).collect(),
-                }))
+/// How deep the walk follows settings structs inside `Preferences` (today: 3 levels, e.g.
+/// `raw_defaults.workflow_presets.name`); a deeper or cyclic type stays one leaf.
+const MAX_PREF_DEPTH: usize = 6;
+
+/// Settings struct types the walk can resolve: the prefs model (`prefs.rs` and `prefs/*.rs`),
+/// and, for a type written `photocraft_<crate>::Name`, that workspace crate's sources.
+struct PrefTypes<'a> {
+    model: TypeSource<'a>,
+    external: BTreeMap<&'a str, TypeSource<'a>>,
+}
+
+/// A struct's `pub` fields `(name, type)`.
+type Fields = Vec<(String, String)>;
+/// A source and its structs (see [`structs`]).
+type TypeSource<'a> = (&'a str, BTreeMap<String, Fields>);
+/// Where a struct is declared: `None` for the prefs model, else the `photocraft_<crate>` it comes from.
+type Origin<'a> = Option<&'a str>;
+/// A resolved settings struct: where it is declared, its source, its name and its fields.
+type Resolved<'a> = (Origin<'a>, &'a str, String, Fields);
+
+impl<'a> PrefTypes<'a> {
+    fn new(model: &'a str, external: &'a BTreeMap<String, String>) -> Self {
+        Self { model: (model, structs(model)), external: external.iter().map(|(k, v)| (k.as_str(), (v.as_str(), structs(v)))).collect() }
+    }
+
+    /// `ty` (as written in a field of a struct declared in `from`, wrappers like `Vec<..>`
+    /// removed) → where it is declared, its source, struct name and fields, when it is a struct
+    /// with `pub` fields. A `photocraft_<crate>::` path names that crate; any other name is one
+    /// of the declaring source's own types.
+    fn resolve(&self, ty: &str, from: Origin<'a>) -> Option<Resolved<'a>> {
+        let ty = elem_type(ty);
+        let name = ty.rsplit("::").next()?.trim();
+        let (origin, (src, types)) = match (ty.split_once("::"), from) {
+            (Some((krate, _)), _) if krate.starts_with("photocraft_") => {
+                let (k, v) = self.external.get_key_value(krate)?;
+                (Some(*k), v)
             }
-            None => out.push(PrefField { section: None, field: name, helpers: BTreeSet::new() }),
+            (_, Some(krate)) => (from, self.external.get(krate)?),
+            (_, None) => (None, &self.model),
+        };
+        let fields = types.get(name).filter(|f| !f.is_empty())?;
+        Some((origin, *src, name.to_string(), fields.clone()))
+    }
+}
+
+/// `Vec<T>`, `Option<T>`, `Box<T>` (nested too) → `T`.
+fn elem_type(ty: &str) -> &str {
+    let mut t = ty.trim();
+    for _ in 0..MAX_PREF_DEPTH {
+        let inner = ["Vec<", "Option<", "Box<"].iter().find_map(|w| t.strip_prefix(w)).and_then(|r| r.strip_suffix('>'));
+        match inner {
+            Some(i) => t = i.trim(),
+            None => break,
         }
     }
+    t
+}
+
+/// The leaves of `pub struct Preferences` in `prefs.rs`, with the helper methods that read each
+/// one. Only structs in `src` are walked; [`pref_fields_with`] also resolves other crates.
+#[cfg(test)]
+pub fn pref_fields(src: &str) -> Vec<PrefField> {
+    pref_fields_with(src, &BTreeMap::new())
+}
+
+/// The leaves of `pub struct Preferences` in `model`. `external` maps `photocraft_<crate>` to
+/// that crate's sources, for settings types written as `photocraft_doc::GlobalLight`.
+pub fn pref_fields_with(model: &str, external: &BTreeMap<String, String>) -> Vec<PrefField> {
+    let types = PrefTypes::new(model, external);
+    let mut out = Vec::new();
+    let Some((_, _, _, top)) = types.resolve("Preferences", None) else { return out };
+    for (name, ty) in top {
+        let field = PrefField { parent: None, field: name, helpers: BTreeSet::new() };
+        walk_pref(&types, field, &ty, None, &mut vec![(None, "Preferences".to_string())], &mut out);
+    }
     out
+}
+
+/// Push `field` (of type `ty`, written in a struct declared in `from`) as a leaf, or, when `ty`
+/// is a settings struct, its leaves. `seen` holds the structs on the path, each with where it is
+/// declared, so two sources' structs of one name are no cycle.
+fn walk_pref<'a>(types: &PrefTypes<'a>, field: PrefField, ty: &str, from: Origin<'a>, seen: &mut Vec<(Origin<'a>, String)>, out: &mut Vec<PrefField>) {
+    let Some((origin, src, name, fields)) =
+        types.resolve(ty, from).filter(|(o, _, n, _)| seen.len() < MAX_PREF_DEPTH && !seen.iter().any(|(so, sn)| so == o && sn == n))
+    else {
+        out.push(field);
+        return;
+    };
+    let helpers = helper_methods(src, &name);
+    let parent = Box::new(field);
+    seen.push((origin, name));
+    for (f, fty) in fields {
+        let child = PrefField {
+            parent: Some(parent.clone()),
+            helpers: helpers.iter().filter(|(_, used)| used.contains(&f)).map(|(m, _)| m.clone()).collect(),
+            field: f,
+        };
+        walk_pref(types, child, &fty, origin, seen, out);
+    }
+    seen.pop();
 }
 
 /// The engine code inside `prefs.rs`: its `impl Session` blocks (e.g. `apply_prefs`, which
@@ -286,40 +371,57 @@ fn ident_char(c: u8) -> bool {
 }
 
 /// Field accesses in one source file: every `.ident` and every `a.b` pair.
-#[derive(Default)]
-pub struct Accesses {
-    singles: BTreeSet<String>,
-    pairs: BTreeSet<String>,
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Accesses<'a> {
+    singles: BTreeSet<&'a str>,
+    pairs: BTreeSet<&'a str>,
     mentions_prefs: bool,
 }
 
-pub fn accesses(src: &str) -> Accesses {
+impl<'a> Accesses<'a> {
+    fn merge(&mut self, other: &Self) {
+        self.singles.extend(other.singles.iter().copied());
+        self.pairs.extend(other.pairs.iter().copied());
+        self.mentions_prefs |= other.mentions_prefs;
+    }
+}
+
+pub fn accesses(src: &str) -> Accesses<'_> {
     let b = src.as_bytes();
     let mut a = Accesses { mentions_prefs: src.contains("prefs"), ..Default::default() };
     for (i, &c) in b.iter().enumerate() {
         if c != b'.' {
             continue;
         }
-        let end = b.iter().skip(i + 1).take_while(|&&x| ident_char(x)).count();
+        let end = b[i + 1..].iter().take_while(|&&x| ident_char(x)).count();
         let Some(name) = src.get(i + 1..i + 1 + end).filter(|n| n.bytes().next().is_some_and(|x| x.is_ascii_alphabetic() || x == b'_')) else { continue };
-        a.singles.insert(name.to_string());
-        let start = b.iter().take(i).rev().take_while(|&&x| ident_char(x)).count();
-        if let Some(prev) = src.get(i - start..i).filter(|p| !p.is_empty()) {
-            a.pairs.insert(format!("{prev}.{name}"));
+        a.singles.insert(name);
+        let start = b[..i].iter().rev().take_while(|&&x| ident_char(x)).count();
+        if start != 0 {
+            a.pairs.insert(&src[i - start..i + 1 + end]);
         }
     }
     a
 }
 
-/// Whether some file reads `f`: `section.field` appears, or both `.section` and `.field` appear
-/// in the same file (a section bound to a variable first). Top-level fields: `.field` in a file
-/// that mentions `prefs`. Generic names (`enabled`) can be counted as read by accident, never
-/// the other way round, so the count is a lower bound.
-pub fn is_read(f: &PrefField, files: &[Accesses]) -> bool {
-    let reads = |a: &Accesses, s: &str, name: &str| a.pairs.contains(&format!("{s}.{name}")) || (a.singles.contains(s) && a.singles.contains(name));
-    files.iter().any(|a| match &f.section {
-        Some(s) => reads(a, s, &f.field) || f.helpers.iter().any(|m| reads(a, s, m)),
-        None => a.mentions_prefs && a.singles.contains(&f.field),
+/// Whether some file reads `f`: `parent.field` appears, or both `.parent` and `.field` appear
+/// in the same file (a parent bound to a variable first, or a `Vec` iterated), or a method of the
+/// parent's type that reads `self.field` is called the same way. A leaf below a section
+/// (`section.disks.path`) also needs its parent read. Top-level fields: `.field` in a file that
+/// mentions `prefs`. Generic names (`enabled`) can be counted as read by accident, never the
+/// other way round, so the count is a lower bound.
+pub fn is_read(f: &PrefField, files: &[Accesses<'_>]) -> bool {
+    let Some(parent) = f.parent.as_deref() else {
+        return files.iter().any(|a| a.mentions_prefs && a.singles.contains(f.field.as_str()));
+    };
+    if parent.parent.is_some() && !is_read(parent, files) {
+        return false;
+    }
+    let section = parent.field.as_str();
+    let names: Vec<_> = std::iter::once(&f.field).chain(f.helpers.iter()).map(|name| (name.as_str(), format!("{section}.{name}"))).collect();
+    files.iter().any(|a| {
+        let section_accessed = a.singles.contains(section);
+        names.iter().any(|(name, pair)| a.pairs.contains(pair.as_str()) || (section_accessed && a.singles.contains(*name)))
     })
 }
 
@@ -376,7 +478,7 @@ fn audit_sources(root: &Path) -> Vec<(PathBuf, String)> {
     walk(&root.join("apps"), &mut files);
     files.sort();
     let model = root.join(PREFS_RS);
-    let prefs_dir = root.join("crates/engine/src/prefs");
+    let prefs_dir = root.join("crates/engine-core/src/prefs");
     files
         .into_iter()
         .filter(|p| *p != model && !p.starts_with(&prefs_dir))
@@ -387,30 +489,93 @@ fn audit_sources(root: &Path) -> Vec<(PathBuf, String)> {
         .collect()
 }
 
-/// Each `foo.rs` that has a `foo/` directory, joined with every file under it, so a module split
-/// into child files still counts `.section` and `.field` as being in the same file.
-fn split_modules(sources: &[(PathBuf, String)]) -> Vec<String> {
-    sources
+/// Combine accesses from each `foo.rs` and the files under its `foo/` directory, so a section
+/// in one file and a field in another count as a read. A newline between files cannot form a
+/// field access, so combining scanned sets gives the same result as scanning joined source.
+fn split_module_accesses<'a>(files: &[(&Path, Accesses<'a>)]) -> Vec<Accesses<'a>> {
+    files
         .iter()
-        .filter_map(|(path, src)| {
+        .filter_map(|(path, parent)| {
             let dir = path.with_extension("");
-            let children: Vec<&str> = sources.iter().filter(|(p, _)| p.starts_with(&dir)).map(|(_, s)| s.as_str()).collect();
-            (!children.is_empty()).then(|| [src.as_str()].into_iter().chain(children).collect::<Vec<_>>().join("\n"))
+            // The source paths are sorted by component, so descendants occupy one range.
+            let first = files.partition_point(|(path, _)| *path < dir.as_path());
+            let mut children = files[first..].iter().take_while(|(path, _)| path.starts_with(&dir));
+            let (_, first_child) = children.next()?;
+            let mut module = parent.clone();
+            module.merge(first_child);
+            for (_, child) in children {
+                module.merge(child);
+            }
+            Some(module)
         })
         .collect()
 }
 
+/// `.rs` files under `dir` (sorted), skipping test files (`tests.rs`, `*_tests.rs`) and test
+/// directories; each with its `#[cfg(test)]` items removed.
+fn model_sources(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for p in paths {
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if p.is_dir() {
+            if !matches!(name.as_str(), "tests" | "examples" | "benches" | "fuzz") && !name.starts_with('.') {
+                model_sources(&p, out);
+            }
+        } else if name.ends_with(".rs")
+            && name != "tests.rs"
+            && !name.ends_with("_tests.rs")
+            && let Ok(s) = std::fs::read_to_string(&p)
+        {
+            out.push((p, strip_tests(&s.replace("\r\n", "\n"))));
+        }
+    }
+}
+
+/// The sources the prefs walk resolves settings types from: the model (`prefs.rs` plus the
+/// files under `prefs/`, joined), and each workspace crate a model field names as
+/// `photocraft_<crate>::Type` (its `src/`, joined). Types from outside the workspace
+/// (craft-libs' `AgentSettings`) are not resolved and count as one setting each.
+fn pref_type_sources(root: &Path, prefs_rs: &str) -> (String, BTreeMap<String, String>) {
+    let mut files = Vec::new();
+    model_sources(&root.join(PREFS_RS).with_extension(""), &mut files);
+    let mut model = strip_tests(prefs_rs);
+    for (_, s) in &files {
+        model.push('\n');
+        model.push_str(s);
+    }
+    let crates: BTreeSet<String> = structs(&model)
+        .values()
+        .flatten()
+        .filter_map(|(_, ty)| elem_type(ty).split_once("::").map(|(k, _)| k.to_string()))
+        .filter(|k| k.starts_with("photocraft_") && k.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
+        .collect();
+    let mut external = BTreeMap::new();
+    for krate in crates {
+        let dir = root.join("crates").join(krate.trim_start_matches("photocraft_").replace('_', "-")).join("src");
+        let mut files = Vec::new();
+        model_sources(&dir, &mut files);
+        if !files.is_empty() {
+            external.insert(krate, files.into_iter().map(|(_, s)| s).collect::<Vec<_>>().join("\n"));
+        }
+    }
+    (model, external)
+}
+
 /// Preferences that nothing reads (sorted paths).
 pub fn prefs_audit(root: &Path) -> Result<(usize, Vec<String>), String> {
-    let src = std::fs::read_to_string(root.join(PREFS_RS)).map_err(|e| format!("read {PREFS_RS}: {e}"))?;
-    let fields = pref_fields(&src);
+    let src = std::fs::read_to_string(root.join(PREFS_RS)).map_err(|e| format!("read {PREFS_RS}: {e}"))?.replace("\r\n", "\n");
+    let (model, external) = pref_type_sources(root, &src);
+    let fields = pref_fields_with(&model, &external);
     if fields.is_empty() {
         return Err(format!("{PREFS_RS}: no `pub struct Preferences` fields found (did the struct move?)"));
     }
     let sources = audit_sources(root);
-    let mut files: Vec<Accesses> = sources.iter().map(|(_, s)| accesses(s)).collect();
-    files.extend(split_modules(&sources).iter().map(|s| accesses(s)));
-    files.push(accesses(&session_code(&strip_tests(&src))));
+    let scanned: Vec<_> = sources.iter().map(|(p, s)| (p.as_path(), accesses(s))).collect();
+    let modules = split_module_accesses(&scanned);
+    let session = session_code(&strip_tests(&src));
+    let files: Vec<_> = scanned.into_iter().map(|(_, a)| a).chain(modules).chain([accesses(&session)]).collect();
     let unread: Vec<String> = fields.iter().filter(|f| !is_read(f, &files)).map(PrefField::path).collect();
     Ok((fields.len(), unread))
 }
@@ -488,7 +653,7 @@ pub struct Inputs {
 /// the number its doc comment in `corpus.rs` gives; other corpora keep the doc comment's count.
 fn pinned_file_counts(corpora: &mut [Corpus], root: &Path) -> Result<(), String> {
     for corpus in corpora {
-        let Some(pinned) = crate::corpus_pins::ALL.iter().find(|p| corpus.dir == format!("corpus/{}", p.dest)) else { continue };
+        let Some(pinned) = crate::corpus_pins::ALL.iter().find(|p| corpus.dir == p.dest) else { continue };
         let manifest = std::fs::read_to_string(root.join(pinned.manifest)).map_err(|e| format!("read {}: {e}", pinned.manifest))?;
         corpus.files = Some(
             u32::try_from(manifest.lines().filter(|line| !line.trim().is_empty()).count())
@@ -554,7 +719,7 @@ pub fn render(inp: &Inputs) -> String {
     let mut s = String::from(
         "# PhotoCraft scorecard\n\nGenerated by `cargo xtask scorecard` from `perf/budgets.toml`, `perf/baseline.json`, \
 `crates/io/tests/it/corpus.rs`, `xtask/*-corpus.sha256`, `scorecard/*.toml` and the source tree. Do not edit by hand: change the sources and \
-regenerate (CI runs `cargo xtask scorecard --check`). Checklist statuses are verified against the code; numbers \
+regenerate (CI warns when this file is out of date, so it can lag behind the code). Checklist statuses are verified against the code; numbers \
 here supersede estimates elsewhere.\n\n## Summary\n\n| Area | Done | Partial | Missing | Key numbers |\n|---|---:|---:|---:|---|\n",
     );
     let perf_key = match &base_date {
@@ -635,7 +800,7 @@ code doesn't meet yet: they are reported, and only their regressions fail.\n\n",
                 s.push_str("Corpus floors (`crates/io/tests/it/corpus.rs`): the enforced minimums; the corpus tests (cargo feature `corpus`, `cargo xtask test-corpus`, always run in CI) fail below them.\n\n| Corpus | Directory | Files | Oracle pass floor | Round-trip floor |\n|---|---|---:|---:|---:|\n");
                 for k in &inp.corpora {
                     let n = |v: Option<u32>| v.map_or_else(|| "–".into(), |x| x.to_string());
-                    s.push_str(&format!("| {} | `{}` | {} | {} | {} |\n", k.label, k.dir, n(k.files), n(k.pass_floor), n(k.roundtrip_floor)));
+                    s.push_str(&format!("| {} | `corpus/{}` | {} | {} | {} |\n", k.label, k.dir, n(k.files), n(k.pass_floor), n(k.roundtrip_floor)));
                 }
                 s.push('\n');
             }
@@ -645,7 +810,9 @@ code doesn't meet yet: they are reported, and only their regressions fail.\n\n",
 (`xtask/src/scorecard.rs`): a `Preferences` field counts as read when code outside the prefs model (`prefs.rs` \
 except its `impl Session` blocks; tests excluded; the schema-driven dialog never names a field) accesses \
 `section.field`, or `.section` and `.field` in the same file, or calls a section method that reads `self.field`. \
-It is a heuristic lower bound: a generic name can look read when it isn't.\n\n"
+Settings structs are counted leaf by leaf, `Vec`s of them included (`scratch_disks.disks.path`; a leaf below a \
+section also needs its parent read); a type from outside the workspace (craft-libs' `integrations.agents`) or an \
+opaque JSON value counts as one setting. It is a heuristic lower bound: a generic name can look read when it isn't.\n\n"
                 ));
                 if !inp.prefs.1.is_empty() {
                     s.push_str(&format!("Unread: {}.\n\n", inp.prefs.1.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>().join(", ")));
@@ -671,6 +838,27 @@ It is a heuristic lower bound: a generic name can look read when it isn't.\n\n"
     s
 }
 
+const STALE: &str = "docs/scorecard.md is stale: run `cargo xtask scorecard` and commit the result";
+
+fn is_stale(path: &Path, text: &str) -> Result<bool, String> {
+    let committed = std::fs::read_to_string(path).map_err(|e| format!("read {OUT}: {e}; run `cargo xtask scorecard` and commit the result"))?;
+    Ok(committed.replace("\r\n", "\n") != text)
+}
+
+/// The CI step: a stale file is a warning, because pull requests that are each current can be stale once merged together.
+/// A missing file, or sources the scorecard can't be generated from, are an error.
+pub fn ci_step(root: &Path) -> Result<(), String> {
+    let text = render(&gather(root)?);
+    if !is_stale(&root.join(OUT), &text)? {
+        println!("{OUT} is up to date");
+    } else if std::env::var_os("GITHUB_ACTIONS").is_some() {
+        println!("::warning file={OUT}::{STALE}");
+    } else {
+        eprintln!("warning: {STALE}");
+    }
+    Ok(())
+}
+
 pub fn run(root: &Path, rest: &[&str]) -> Result<(), String> {
     let check = rest.contains(&"--check");
     if let Some(bad) = rest.iter().find(|a| **a != "--check") {
@@ -680,9 +868,8 @@ pub fn run(root: &Path, rest: &[&str]) -> Result<(), String> {
     let text = render(&inp);
     let path = root.join(OUT);
     if check {
-        let current = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
-        if current != text {
-            return Err(format!("{OUT} is stale: run `cargo xtask scorecard` and commit the result"));
+        if is_stale(&path, &text)? {
+            return Err(STALE.to_owned());
         }
         println!("{OUT} is up to date");
         return Ok(());
@@ -777,11 +964,110 @@ pub struct Preferences {
         assert!(code.contains("general.beep_when_done") && !code.contains("grid_colors"));
     }
 
+    /// A section whose fields are settings structs, a `Vec` of one, and a top-level struct field.
+    const NESTED: &str = r#"
+pub struct Disk {
+    pub path: String,
+    pub enabled: bool,
+}
+
+pub struct Preset {
+    pub name: String,
+    pub depth: Depth,
+}
+
+impl Preset {
+    pub fn label(&self) -> String {
+        self.name.clone()
+    }
+}
+
+pub struct Scratch {
+    pub disks: Vec<Disk>,
+    pub preset: Preset,
+    pub size_limit_mb: u32,
+}
+
+pub struct Formats {
+    pub enabled: Vec<String>,
+    pub disabled: Vec<String>,
+}
+
+pub struct Preferences {
+    pub scratch: Scratch,
+    pub save_formats: formats::Formats,
+    pub agents: AgentSettings,
+}
+"#;
+
+    #[test]
+    fn nested_settings_structs_count_each_leaf() {
+        let fields = pref_fields(NESTED);
+        let f: Vec<String> = fields.iter().map(PrefField::path).collect();
+        assert_eq!(
+            f,
+            [
+                "scratch.disks.path",
+                "scratch.disks.enabled",
+                "scratch.preset.name",
+                "scratch.preset.depth",
+                "scratch.size_limit_mb",
+                "save_formats.enabled",
+                "save_formats.disabled",
+                // A type defined outside the scanned sources (craft-libs) stays one setting.
+                "agents",
+            ]
+        );
+        let files = [
+            // The disks are read element by element; only `path` is used.
+            accesses("for d in &prefs.scratch.disks { open(&d.path); }"),
+            // The preset's name is read through its helper.
+            accesses("let l = p.scratch.preset.label();"),
+            accesses("let fm = &prefs.save_formats; fm.enabled.len()"),
+        ];
+        let unread: Vec<String> = fields.iter().filter(|f| !is_read(f, &files)).map(PrefField::path).collect();
+        assert_eq!(unread, ["scratch.disks.enabled", "scratch.preset.depth", "scratch.size_limit_mb", "save_formats.disabled", "agents"]);
+        // A leaf whose parent is never read is not read either, even when its name appears.
+        let files = [accesses("let p = prefs.scratch; x.enabled; y.name")];
+        let unread: Vec<String> = fields.iter().filter(|f| !is_read(f, &files)).map(PrefField::path).collect();
+        assert!(unread.contains(&"scratch.disks.enabled".to_string()) && unread.contains(&"scratch.preset.name".to_string()));
+    }
+
+    /// The external sources of [`pref_fields_with`]: `photocraft_doc` holding `src`.
+    fn doc_crate(src: &str) -> BTreeMap<String, String> {
+        BTreeMap::from([("photocraft_doc".to_string(), src.to_string())])
+    }
+
+    /// CodeRabbit on #23903: a bare type name inside an external struct is that crate's type, not one of the prefs
+    /// model's.
+    #[test]
+    fn a_nested_type_resolves_in_its_declaring_crate() {
+        let model = "pub struct Preferences {\n    pub light: photocraft_doc::LightSettings,\n}\n";
+        let doc = "pub struct LightSettings {\n    pub direction: Direction,\n}\n\npub struct Direction {\n    pub angle: f32,\n    pub altitude: f32,\n}\n";
+        let f: Vec<String> = pref_fields_with(model, &doc_crate(doc)).iter().map(PrefField::path).collect();
+        assert_eq!(f, ["light.direction.angle", "light.direction.altitude"]);
+        // A model struct of the same name doesn't stand in for the crate's.
+        let model = format!("{model}\npub struct Direction {{\n    pub x: u8,\n}}\n");
+        let f: Vec<String> = pref_fields_with(&model, &doc_crate(doc)).iter().map(PrefField::path).collect();
+        assert_eq!(f, ["light.direction.angle", "light.direction.altitude"]);
+    }
+
+    /// CodeRabbit on #23903: a model `Settings` holding `photocraft_doc::Settings` is no cycle; a real cycle still
+    /// stops.
+    #[test]
+    fn same_named_structs_of_two_sources_are_no_cycle() {
+        let model = "pub struct Settings {\n    pub inner: photocraft_doc::Settings,\n    pub own: u8,\n}\n\npub struct Node {\n    pub next: Option<Box<Node>>,\n    pub v: u8,\n}\n\npub struct Preferences {\n    pub settings: Settings,\n    pub node: Node,\n}\n";
+        let doc = "pub struct Settings {\n    pub a: u8,\n    pub b: u8,\n}\n";
+        let f: Vec<String> = pref_fields_with(model, &doc_crate(doc)).iter().map(PrefField::path).collect();
+        assert_eq!(f, ["settings.inner.a", "settings.inner.b", "settings.own", "node.next", "node.v"]);
+    }
+
     #[test]
     fn prefs_audit_rules() {
         let fields = pref_fields(PREFS);
+        let session = session_code(PREFS);
         let files = [
-            accesses(&session_code(PREFS)),
+            accesses(&session),
             // Reads through a section helper.
             accesses("let [a, b] = app.session.prefs().interface.colors();"),
             // Section bound first, field read later in the same file.
@@ -813,24 +1099,24 @@ pub struct Preferences {
     fn corpus_floors_parse() {
         let src = r#"
 /// Hand-picked mix in `corpus/psd` (170 files: 121 vs the merged image + 12 vs the thumbnail).
-const MIXED: Source = Source { label: "io corpus", env: "PHOTOCRAFT_CORPUS", default_dir: "corpus/psd", pass_floor: 133, roundtrip_floor: 169 };
+const MIXED: Source = Source { label: "io corpus", env: "PHOTOCRAFT_CORPUS", default_dir: "psd", pass_floor: 133, roundtrip_floor: 169 };
 
 /// The full psd-tools test set (309 files at the pinned commit):
 /// 202 vs the merged image.
 const PSD_TOOLS: Source =
-    Source { label: "psd-tools corpus", env: "X", default_dir: "corpus/psd-tools", pass_floor: 212, roundtrip_floor: 307, extra: 5 };
+    Source { label: "psd-tools corpus", env: "X", default_dir: "psd-tools", pass_floor: 212, roundtrip_floor: 307, extra: 5 };
 
 /// Ours (256 files; https://github.com/storytold/photocraft-corpus), grouped by feature.
-const PHOTOSHOP: Source = Source { label: "photoshop oracles", dir: "corpus/photoshop", group_depth: 2, pass_floor: 74, roundtrip_floor: 256 };
+const PHOTOSHOP: Source = Source { label: "photoshop oracles", dir: "photoshop", group_depth: 2, pass_floor: 74, roundtrip_floor: 256 };
 "#;
         let c = parse_corpus(src);
         assert_eq!(c.len(), 3);
         assert_eq!(
             (c[0].label.as_str(), c[0].dir.as_str(), c[0].files, c[0].pass_floor, c[0].roundtrip_floor),
-            ("io corpus", "corpus/psd", Some(170), Some(133), Some(169))
+            ("io corpus", "psd", Some(170), Some(133), Some(169))
         );
         assert_eq!((c[1].files, c[1].pass_floor, c[1].roundtrip_floor), (Some(309), Some(212), Some(307)));
-        assert_eq!((c[2].dir.as_str(), c[2].files, c[2].pass_floor, c[2].roundtrip_floor), ("corpus/photoshop", Some(256), Some(74), Some(256)));
+        assert_eq!((c[2].dir.as_str(), c[2].files, c[2].pass_floor, c[2].roundtrip_floor), ("photoshop", Some(256), Some(74), Some(256)));
         assert!(parse_corpus("const X: u32 = 1;").is_empty());
     }
 
@@ -852,8 +1138,8 @@ cc  c.psd
         )
         .unwrap();
         let mut corpora = vec![
-            Corpus { label: "pinned".into(), dir: format!("corpus/{}", pin.dest), files: Some(999), ..Default::default() },
-            Corpus { label: "other".into(), dir: "corpus/not-pinned".into(), files: Some(7), ..Default::default() },
+            Corpus { label: "pinned".into(), dir: pin.dest.to_string(), files: Some(999), ..Default::default() },
+            Corpus { label: "other".into(), dir: "not-pinned".into(), files: Some(7), ..Default::default() },
         ];
         let r = pinned_file_counts(&mut corpora, &root);
         let _ = std::fs::remove_dir_all(&root);
@@ -868,7 +1154,7 @@ cc  c.psd
         let inp = gather(&root).unwrap();
         let rendered = render(&inp);
         for corpus in &inp.corpora {
-            let pinned = crate::corpus_pins::ALL.iter().find(|p| corpus.dir == format!("corpus/{}", p.dest)).unwrap();
+            let pinned = crate::corpus_pins::ALL.iter().find(|p| corpus.dir == p.dest).unwrap();
             let manifest = std::fs::read_to_string(root.join(pinned.manifest)).unwrap();
             let files = manifest.lines().filter(|line| !line.trim().is_empty()).count();
             assert!(
@@ -882,7 +1168,7 @@ cc  c.psd
                 corpus.label,
                 pinned.manifest
             );
-            assert!(rendered.contains(&format!("| {} | `{}` | {files} |", corpus.label, corpus.dir)));
+            assert!(rendered.contains(&format!("| {} | `corpus/{}` | {files} |", corpus.label, corpus.dir)));
         }
     }
 
@@ -927,14 +1213,33 @@ cc  c.psd
     }
 
     #[test]
-    fn staleness_check_and_determinism() {
+    fn split_module_accesses_match_the_joined_sources() {
+        let parent = "s.prefs.type_; dangling.";
+        let child = "separate; t.font_preview; t.font_options()";
+        let nested = "prefs.other; t.preview_size";
+        let sibling = "t.unrelated";
+        let sources =
+            [("a/prefs_view/panel/options.rs", nested), ("a/prefs_view/panel.rs", child), ("a/prefs_view.rs", parent), ("a/prefs_view_sibling.rs", sibling)];
+        let mut scanned: Vec<_> = sources.into_iter().map(|(path, src)| (Path::new(path), accesses(src))).collect();
+        scanned.sort_by_key(|(p, _)| *p);
+
+        let modules = split_module_accesses(&scanned);
+        let expected_panel = format!("{child}\n{nested}");
+        let expected_parent = format!("{parent}\n{nested}\n{child}");
+        assert_eq!(modules, [accesses(&expected_panel), accesses(&expected_parent)]);
+        let section = PrefField { parent: None, field: "type_".into(), helpers: BTreeSet::new() };
+        let field = PrefField { parent: Some(Box::new(section)), field: "font_preview".into(), helpers: BTreeSet::new() };
+        assert!(is_read(&field, &modules));
+        let unrelated = PrefField { field: "unrelated".into(), ..field };
+        assert!(!is_read(&unrelated, &modules));
+    }
+
+    #[test]
+    fn rendering_is_deterministic_and_complete() {
         let root = crate::root();
         let inp = gather(&root).unwrap_or_else(|e| panic!("{e}"));
         let a = render(&inp);
         assert_eq!(a, render(&gather(&root).unwrap()), "rendering is deterministic");
-        // The committed file is current (what `--check` enforces in CI).
-        let committed = std::fs::read_to_string(root.join(OUT)).unwrap_or_default().replace("\r\n", "\n");
-        assert!(committed == a, "{OUT} is stale: run `cargo xtask scorecard`");
         // Every scenario and every checklist area shows up.
         for sc in &inp.budgets.scenario {
             assert!(a.contains(&format!("| {} |", sc.id)), "{} missing from the scorecard", sc.id);

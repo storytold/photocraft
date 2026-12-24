@@ -15,7 +15,7 @@ use crate::{Document, Effects, Layer, LayerContent, LayerId};
 
 /// One layer's state as captured by a comp. `None` = not recorded (PSD comps record only what
 /// their capture flags asked for).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct CompLayerState {
     pub layer: LayerId,
     pub visible: Option<bool>,
@@ -26,7 +26,7 @@ pub struct CompLayerState {
 }
 
 /// Layer › Layer Style state captured by "Appearance".
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct CompAppearance {
     pub blend: BlendMode,
     pub opacity: f32,
@@ -34,7 +34,7 @@ pub struct CompAppearance {
     pub effects: Effects,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct LayerComp {
     /// Stable id (the PSD `compID`). Never 0: Photoshop uses 0 for the Last Document State.
     pub id: u32,
@@ -107,7 +107,7 @@ pub fn next_comp_id(doc: &Document) -> u32 {
 }
 
 /// What an artboard paints behind its contents.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(rename_all = "camelCase")]
 pub enum ArtboardBackground {
     #[default]
@@ -151,7 +151,7 @@ impl ArtboardBackground {
 
 /// An artboard: a top-level group that clips its children to `rect` and paints `background`
 /// behind them (Layer › New › Artboard).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct Artboard {
     /// The board in document pixels.
     pub rect: Rect,
@@ -189,6 +189,23 @@ impl Document {
         let path = self.path_of(id)?;
         let top = self.layers.get(*path.first()?)?;
         top.artboard().map(|_| top.id)
+    }
+
+    /// Whether layer `id` sits inside an artboard, or in a temporary document whose caller took
+    /// it out of one ([`Document::from_artboard`]): effects that frame themselves differently
+    /// inside an artboard must do so in both.
+    pub fn in_artboard(&self, id: LayerId) -> bool {
+        self.artboard_of(id).is_some() || self.path_of(id).and_then(|p| self.layers.get(*p.first()?)).is_some_and(|top| self.from_artboard.contains(&top.id))
+    }
+
+    /// Marks the top-level layers `ids` of this (temporary) document as taken out of an artboard
+    /// in `source`, the document they came from (see [`Document::in_artboard`]).
+    pub fn mark_from_artboard(&mut self, source: &Document, ids: impl IntoIterator<Item = LayerId>) {
+        for id in ids {
+            if source.in_artboard(id) && !self.from_artboard.contains(&id) {
+                self.from_artboard.push(id);
+            }
+        }
     }
 }
 

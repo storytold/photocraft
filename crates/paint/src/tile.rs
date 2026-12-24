@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 ///
 /// The samples are shared: cloning a tile (brush settings are cloned on every pointer event of a
 /// stroke, #4534) copies a pointer, not a sampled tip that may be thousands of pixels across.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, craft_ui_macros::PlainData)]
 pub struct GrayTile {
     pub width: u32,
     pub height: u32,
@@ -86,7 +86,7 @@ pub const PREVIEW_SIDE: u32 = 96;
 /// could not load it, so a missing file degrades the stroke instead of failing it.
 ///
 /// Two stored tiles are equal when their key and size are (the key names the content).
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredTile {
     /// The owner's key for the bitmap (the preset store uses the content hash).
@@ -174,53 +174,21 @@ impl<'de> Deserialize<'de> for GrayTile {
     }
 }
 
-const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+/// Base64 with the standard alphabet; decoding takes padded or unpadded input.
+const B64: base64::engine::GeneralPurpose = base64::engine::GeneralPurpose::new(
+    &base64::alphabet::STANDARD,
+    base64::engine::GeneralPurposeConfig::new().with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
+);
 
 /// Standard base64 with padding (the tile serde form; commands taking file bytes).
 pub fn b64_encode(b: &[u8]) -> String {
-    let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
-    for c in b.chunks(3) {
-        let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
-        out.push(B64[(n >> 18) as usize & 63] as char);
-        out.push(B64[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 { B64[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if c.len() > 2 { B64[n as usize & 63] as char } else { '=' });
-    }
-    out
+    base64::Engine::encode(&B64, b)
 }
 
-/// Decode standard base64 (whitespace ignored); `None` on invalid input.
+/// Decode standard base64, padded or not (whitespace ignored); `None` on invalid input.
 pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
-    let val = |c: u8| -> Option<u32> {
-        Some(match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
-        } as u32)
-    };
     let s: Vec<u8> = s.bytes().filter(|c| !c.is_ascii_whitespace()).collect();
-    if !s.len().is_multiple_of(4) {
-        return None;
-    }
-    let mut out = Vec::with_capacity(s.len() / 4 * 3);
-    for c in s.chunks(4) {
-        let pad = c.iter().rev().take_while(|&&x| x == b'=').count();
-        let mut n = 0u32;
-        for (i, &x) in c.iter().enumerate() {
-            n = (n << 6) | if i >= 4 - pad { 0 } else { val(x)? };
-        }
-        out.push((n >> 16) as u8);
-        if pad < 2 {
-            out.push((n >> 8) as u8);
-        }
-        if pad < 1 {
-            out.push(n as u8);
-        }
-    }
-    Some(out)
+    base64::Engine::decode(&B64, s).ok()
 }
 
 // ---------- sampling ----------
@@ -243,12 +211,17 @@ pub(crate) fn fast_floor(x: f32) -> f32 {
 pub struct Mips {
     /// (width, height, values), level 0 = full resolution.
     pub levels: Vec<(usize, usize, Vec<f32>)>,
+    /// Classify the source once when preparing the cached pyramid, not on every dab.
+    pub(crate) binary: bool,
+    /// The levels a binary tip is drawn from below its defined size ([`crate::reduced_tip`]);
+    /// empty for a grey tip, which keeps `levels`.
+    pub(crate) reduced: Vec<crate::reduced_tip::Level>,
 }
 
 impl Mips {
     pub fn new(t: &GrayTile) -> Self {
         if !t.is_valid() {
-            return Self { levels: vec![(1, 1, vec![0.0])] };
+            return Self { levels: vec![(1, 1, vec![0.0])], binary: true, reduced: Vec::new() };
         }
         let mut levels = vec![(t.width as usize, t.height as usize, t.to_f32())];
         while let Some((w, h, v)) = levels.last() {
@@ -275,7 +248,10 @@ impl Mips {
             }
             levels.push((nw, nh, nv));
         }
-        Self { levels }
+        let binary = t.data.iter().all(|v| *v == 0 || *v == u16::MAX);
+        // Only binary tips take the measured reduced sizes (see `BrushContext`), so only they pay for them.
+        let reduced = if binary { levels.first().map(crate::reduced_tip::levels).unwrap_or_default() } else { Vec::new() };
+        Self { levels, binary, reduced }
     }
 
     /// Mip level for drawing the tile at `px` pixels across its larger side.
@@ -289,24 +265,28 @@ impl Mips {
     #[inline(always)]
     pub fn sample_clamped(&self, level: usize, u: f32, v: f32) -> f32 {
         let (w, h, d) = &self.levels[level];
-        let fx = u * *w as f32 - 0.5;
-        let fy = v * *h as f32 - 0.5;
-        let (x0, y0) = (fast_floor(fx), fast_floor(fy));
-        let (tx, ty) = (fx - x0, fy - y0);
-        let (x0, y0) = (x0 as i64, y0 as i64);
-        // Inside the tip (most of a big dab's samples): no edge checks, the same arithmetic.
-        if x0 >= 0 && y0 >= 0 && x0 + 1 < *w as i64 && y0 + 1 < *h as i64 {
-            let i = y0 as usize * w + x0 as usize;
-            let (p00, p10, p01, p11) = (d[i], d[i + 1], d[i + w], d[i + w + 1]);
-            let a = p00 + (p10 - p00) * tx;
-            let b = p01 + (p11 - p01) * tx;
-            return a + (b - a) * ty;
-        }
-        let get = |x: i64, y: i64| if x < 0 || y < 0 || x >= *w as i64 || y >= *h as i64 { 0.0 } else { d[y as usize * w + x as usize] };
-        let a = get(x0, y0) + (get(x0 + 1, y0) - get(x0, y0)) * tx;
-        let b = get(x0, y0 + 1) + (get(x0 + 1, y0 + 1) - get(x0, y0 + 1)) * tx;
-        a + (b - a) * ty
+        bilinear_zero(*w, *h, d, u * *w as f32 - 0.5, v * *h as f32 - 0.5)
     }
+}
+
+/// Bilinear sample of a `w × h` grid at `fx, fy` (texel `i` at `i`), outside = 0.
+#[inline(always)]
+pub(crate) fn bilinear_zero(w: usize, h: usize, d: &[f32], fx: f32, fy: f32) -> f32 {
+    let (x0, y0) = (fast_floor(fx), fast_floor(fy));
+    let (tx, ty) = (fx - x0, fy - y0);
+    let (x0, y0) = (x0 as i64, y0 as i64);
+    // Inside the tip (most of a big dab's samples): no edge checks, the same arithmetic.
+    if x0 >= 0 && y0 >= 0 && x0 + 1 < w as i64 && y0 + 1 < h as i64 {
+        let i = y0 as usize * w + x0 as usize;
+        let (p00, p10, p01, p11) = (d[i], d[i + 1], d[i + w], d[i + w + 1]);
+        let a = p00 + (p10 - p00) * tx;
+        let b = p01 + (p11 - p01) * tx;
+        return a + (b - a) * ty;
+    }
+    let get = |x: i64, y: i64| if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 { 0.0 } else { d[y as usize * w + x as usize] };
+    let a = get(x0, y0) + (get(x0 + 1, y0) - get(x0, y0)) * tx;
+    let b = get(x0, y0 + 1) + (get(x0 + 1, y0 + 1) - get(x0, y0 + 1)) * tx;
+    a + (b - a) * ty
 }
 
 /// A tiling float pattern (texture), sampled with wrap-around.
@@ -428,9 +408,9 @@ mod tests {
         let c = t.clone();
         assert!(std::sync::Arc::ptr_eq(&t.data, &c.data));
         assert_eq!(t, c);
-        let brush = crate::brush::BrushSettings { tip: crate::brush::TipShape::Sampled(t.clone()), ..Default::default() };
+        let brush = crate::brush::BrushSettings { tip: crate::brush::TipShape::Sampled(t.clone()).into(), ..Default::default() };
         let copy = brush.clone();
-        let crate::brush::TipShape::Sampled(ct) = &copy.tip else { panic!("sampled") };
+        let crate::brush::TipShape::Sampled(ct) = &*copy.tip else { panic!("sampled") };
         assert!(std::sync::Arc::ptr_eq(&t.data, &ct.data), "the settings' clone shares the tip");
     }
 
@@ -440,6 +420,18 @@ mod tests {
             let b: Vec<u8> = (0..n).map(|i| (i * 37 + 5) as u8).collect();
             assert_eq!(b64_decode(&b64_encode(&b)).unwrap(), b);
         }
+    }
+
+    #[test]
+    fn base64_rejects_bad_padding_and_takes_unpadded() {
+        assert_eq!(b64_decode("aGk=").as_deref(), Some(&b"hi"[..]));
+        assert_eq!(b64_decode("aGk").as_deref(), Some(&b"hi"[..]));
+        assert_eq!(b64_decode(" aG\nk= ").as_deref(), Some(&b"hi"[..]));
+        assert_eq!(b64_decode("").as_deref(), Some(&b""[..]));
+        assert_eq!(b64_decode("===="), None);
+        assert_eq!(b64_decode("QQ==QUJD"), None);
+        assert_eq!(b64_decode("a"), None);
+        assert_eq!(b64_decode("a$=="), None);
     }
 
     #[test]

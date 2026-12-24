@@ -6,7 +6,7 @@ use crate::common;
 use std::sync::Arc;
 
 use common::*;
-use photocraft_cms::{Builtin, ColorSpace, Profile};
+use craft_cms::{Builtin, ColorSpace, Profile};
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_io::*;
 
@@ -37,7 +37,7 @@ fn psd_icc_roundtrip_byte_exact() {
             ColorSpace::Lab => ColorMode::Lab,
             _ => ColorMode::Rgb,
         };
-        let mut d = gen_doc(mode, SampleType::U8, Features::PIXELS);
+        let mut d = single(mode, SampleType::U8, false);
         d.icc_profile = Some(Arc::new(icc.clone()));
         let r = export(&d, "x.psd", &ExportOptions::default()).unwrap();
         let back = import("x.psd", &r.bytes).unwrap().document;
@@ -87,13 +87,9 @@ fn cmyk_to_png_is_colour_managed_and_tagged_srgb() {
 #[test]
 fn cmyk_fills_survive_psd_roundtrip_at_every_depth() {
     use photocraft_doc::{Color, Document, Fill, GradientStyle, Layer, LayerContent};
-    let icc = photocraft_cms::synth::cmyk_profile(&photocraft_cms::synth::CmykParams {
-        tvi: [0.26, 0.26, 0.26, 0.3],
-        grid_a2b: 5,
-        grid_b2a: 9,
-        ..Default::default()
-    })
-    .to_bytes();
+    let icc = craft_cms::synth::cmyk_profile(&craft_cms::synth::CmykParams { tvi: [0.26, 0.26, 0.26, 0.3], grid_a2b: 5, grid_b2a: 9, ..Default::default() })
+        .unwrap()
+        .to_bytes();
     let a = Color { mode: ColorMode::Cmyk, c: [0.2, 0.4, 0.6, 0.3], alpha: 0.7 };
     let b = Color { mode: ColorMode::Cmyk, c: [0.6, 0.2, 0.3, 0.1], alpha: 0.4 };
     for depth in SampleType::ALL {
@@ -155,13 +151,13 @@ fn uncached_cmyk_gradient_corpus_roundtrip() {
 
 #[test]
 fn rgb_fill_colours_separate_through_the_document_cmyk_profile() {
-    use photocraft_cms::{Intent, Transform, synth};
+    use craft_cms::{Intent, Transform, synth};
     use photocraft_doc::{Color, Document, Fill, Layer, LayerContent};
-    let profile = synth::cmyk_profile(&synth::CmykParams { tvi: [0.26, 0.26, 0.26, 0.3], grid_a2b: 5, grid_b2a: 9, ..Default::default() });
+    let profile = synth::cmyk_profile(&synth::CmykParams { tvi: [0.26, 0.26, 0.26, 0.3], grid_a2b: 5, grid_b2a: 9, ..Default::default() }).unwrap();
     let profile = Profile::parse(&profile.to_bytes()).unwrap();
     let rgb = [0.2, 0.4, 0.6];
     let mut expected = [0.0; 4];
-    Transform::new(Builtin::Srgb.profile(), &profile, Intent::RelativeColorimetric, true).unwrap().eval_fast(&rgb, &mut expected);
+    Transform::new(Builtin::Srgb.profile(), &profile, Intent::RelativeColorimetric, true).unwrap().eval_fast(&rgb, &mut expected).unwrap();
     for depth in SampleType::ALL {
         let mut doc = Document::new("RGB fill", photocraft_geom::Size::new(1, 1), ColorMode::Cmyk, depth);
         doc.icc_profile = Some(profile.to_bytes());
@@ -184,18 +180,14 @@ fn rgb_fill_colours_separate_through_the_document_cmyk_profile() {
 fn cmyk_merged_composite_reads_through_the_embedded_profile() {
     // The merged image of a CMYK file tagged with a non-default profile is turned into RGB through
     // that profile, as the layers are, or every comparison against it is off (#3778).
+    use craft_cms::{Intent, Transform};
     use craft_psd::{Compression, ImageResource, Version, testgen};
-    use photocraft_cms::{Intent, Transform};
-    let profile = photocraft_cms::synth::cmyk_profile(&photocraft_cms::synth::CmykParams {
-        tvi: [0.26, 0.26, 0.26, 0.3],
-        grid_a2b: 5,
-        grid_b2a: 9,
-        ..Default::default()
-    });
+    let profile =
+        craft_cms::synth::cmyk_profile(&craft_cms::synth::CmykParams { tvi: [0.26, 0.26, 0.26, 0.3], grid_a2b: 5, grid_b2a: 9, ..Default::default() }).unwrap();
     let reference = |p: &Profile, ink: &[f32; 4]| {
         let t = Transform::new(p, Builtin::Srgb.profile(), Intent::RelativeColorimetric, true).unwrap();
         let mut o = [0.0f32; 4];
-        t.eval(ink, &mut o);
+        t.eval(ink, &mut o).unwrap();
         [o[0].clamp(0.0, 1.0), o[1].clamp(0.0, 1.0), o[2].clamp(0.0, 1.0)]
     };
     for depth in [8u16, 16] {
@@ -260,9 +252,9 @@ fn saved_grdm(bytes: &[u8]) -> Vec<u8> {
 
 #[test]
 fn gradient_maps_with_cmyk_lab_gray_stops_import_and_keep_their_space() {
-    use photocraft_cms::{Intent, Transform, synth};
+    use craft_cms::{Intent, Transform, synth};
     use photocraft_doc::{Adjustment, Document, Layer, LayerContent};
-    let profile = synth::cmyk_profile(&synth::CmykParams { tvi: [0.26, 0.26, 0.26, 0.3], grid_a2b: 5, grid_b2a: 9, ..Default::default() });
+    let profile = synth::cmyk_profile(&synth::CmykParams { tvi: [0.26, 0.26, 0.26, 0.3], grid_a2b: 5, grid_b2a: 9, ..Default::default() }).unwrap();
     let profile = Profile::parse(&profile.to_bytes()).unwrap();
     let to_srgb = Transform::new(&profile, Builtin::Srgb.profile(), Intent::RelativeColorimetric, true).unwrap();
     // First stop 60 % cyan + 40 % black (stored inverted), second paper white.
@@ -274,7 +266,7 @@ fn gradient_maps_with_cmyk_lab_gray_stops_import_and_keep_their_space() {
     let gray_white = (8u16, [0, 0, 0, 0]);
     for depth in SampleType::ALL {
         for (mode, stops) in [(ColorMode::Cmyk, (cmyk_stop, paper)), (ColorMode::Lab, (lab_dark, lab_red)), (ColorMode::Grayscale, (gray_white, gray_black))] {
-            let block = grdm_block(stops.0, stops.1);
+            let mut block = grdm_block(stops.0, stops.1);
             let mut doc = Document::new("map", photocraft_geom::Size::new(4, 2), mode, depth);
             if mode == ColorMode::Cmyk {
                 doc.icc_profile = Some(profile.to_bytes());
@@ -292,7 +284,7 @@ fn gradient_maps_with_cmyk_lab_gray_stops_import_and_keep_their_space() {
                 ColorMode::Cmyk => {
                     // Through the document's own profile, not the built-in coated CMYK.
                     let mut expected = [0.0f32; 3];
-                    to_srgb.eval_fast(&[0.6, 0.0, 0.0, 0.4], &mut expected);
+                    to_srgb.eval_fast(&[0.6, 0.0, 0.0, 0.4], &mut expected).unwrap();
                     assert!(first.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-4), "{depth:?}: {first:?} vs {expected:?}");
                     let builtin = photocraft_color::convert::cmyk_to_rgb([0.6, 0.0, 0.0, 0.4]);
                     assert!(first.iter().zip(builtin).any(|(a, b)| (a - b).abs() > 1e-3), "the document profile is used");
@@ -309,7 +301,8 @@ fn gradient_maps_with_cmyk_lab_gray_stops_import_and_keep_their_space() {
             let mut hidden = back.clone();
             hidden.layers[1].visible = false;
             assert!(max_diff(&with_map, &photocraft_compose::flatten(&hidden).px) > 0.01, "{mode:?} {depth:?}");
-            // Saving again keeps the block (and so the stops' colour space) byte for byte...
+            // Saving again keeps the stops' colour space and payload, with zero padding.
+            block.resize(block.len().next_multiple_of(4), 0);
             let again = export(&back, "x.psd", &ExportOptions::default()).unwrap().bytes;
             assert_eq!(saved_grdm(&again), block, "{mode:?} {depth:?}");
             // ...and so does toggling Reverse and Dither, which only flip their flags.

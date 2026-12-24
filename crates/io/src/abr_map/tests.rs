@@ -177,7 +177,7 @@ fn v6_settings_map_onto_brush_sections() {
         let p = &imp.presets[0];
         assert_eq!((p.name.as_str(), p.group.as_str(), p.builtin), ("Kitchen Sink", "Test", false));
         let b = &p.brush;
-        let TipShape::Sampled(tile) = &b.tip else { panic!("sampled tip expected") };
+        let TipShape::Sampled(tile) = &*b.tip else { panic!("sampled tip expected") };
         assert_eq!((tile.width, tile.height), (16, 8));
         assert_eq!((tile.data[0], tile.data[1]), (65535, 0));
         assert_eq!((b.size, b.angle, b.roundness, b.spacing, b.flip_x, b.flip_y), (64.0, 30.0, 0.8, 0.4, true, false));
@@ -210,7 +210,7 @@ fn v6_settings_map_onto_brush_sections() {
         assert!(imp.warnings.iter().any(|w| w.contains("someFutureKey")), "{:?}", imp.warnings);
         // The computed preset.
         let r = &imp.presets[1].brush;
-        assert_eq!((r.tip.clone(), r.size, r.hardness, r.spacing, r.pressure_size), (TipShape::Round, 19.0, 0.0, 0.1, false));
+        assert_eq!(((*r.tip).clone(), r.size, r.hardness, r.spacing, r.pressure_size), (TipShape::Round, 19.0, 0.0, 0.1, false));
     }
 }
 
@@ -305,7 +305,24 @@ fn v1_v2_brushes_become_presets() {
         assert_eq!((c.brush.size, c.brush.hardness, c.brush.angle, c.brush.roundness, c.brush.spacing), (13.0, 0.5, 20.0, 0.6, 0.25));
         let s = &imp.presets[1];
         assert_eq!(s.name, if version == 2 { "Dune Grass" } else { "Sampled Brush 2" });
+        assert_eq!(s.brush.tip_name.as_deref(), (version == 2).then_some("Dune Grass"), "a made-up preset name is not the tip's name");
         assert_eq!((s.brush.size, s.brush.spacing, s.brush.aliased), (30.0, 0.25, true));
+    }
+}
+
+/// A legacy spacing above 1000 % imports at the 1000 % maximum, so the preset stays usable (#26499).
+#[test]
+fn v1_v2_spacing_is_clamped_to_its_range() {
+    let tip = LegacyTip::Computed { diameter: 13, hardness: 50, angle: 0, roundness: 100 };
+    let brushes = vec![
+        LegacyBrush { name: "Wide".into(), spacing: 1500, anti_alias: true, tip: tip.clone() },
+        LegacyBrush { name: "Max".into(), spacing: u16::MAX, anti_alias: true, tip },
+    ];
+    for version in [1, 2] {
+        let imp = read_abr(&write_v12(version, &brushes, true).unwrap(), "Old").unwrap();
+        assert_eq!(imp.presets.len(), 2);
+        // Clamped to the 1000 % maximum, not reset to a default.
+        assert!(imp.presets.iter().all(|p| p.brush.spacing == 10.0), "{:?}", imp.presets.iter().map(|p| p.brush.spacing).collect::<Vec<_>>());
     }
 }
 
@@ -322,7 +339,7 @@ fn big_tips_are_downsampled() {
     let s = AbrSample { id: "$big".into(), width: 3000, height: 1500, depth: 8, data: vec![200; 3000 * 1500] };
     let bytes = write_v6(2, &[s], &[], &[], true).unwrap();
     let imp = read_abr(&bytes, "g").unwrap();
-    let TipShape::Sampled(t) = &imp.presets[0].brush.tip else { panic!() };
+    let TipShape::Sampled(t) = &*imp.presets[0].brush.tip else { panic!() };
     assert_eq!((t.width, t.height), (MAX_TIP_EDGE, 1250));
     assert_eq!(imp.presets[0].brush.size, 3000.0);
     assert!(imp.warnings.iter().any(|w| w.contains("downsampled")));

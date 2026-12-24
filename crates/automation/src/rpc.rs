@@ -10,10 +10,10 @@
 //! - `session.list`, `doc.open {path}`, `doc.new {…file.new params}`,
 //!   `doc.place {path, scale?, fit?, center?, index?}` (#2810: the read root is the scope,
 //!   the counterpart of the refused ambient `file.placeEmbedded`),
-//!   `doc.replaceSmartObject {path, layer?, index?}` (#8061: the same scope for
+//!   `doc.replaceSmartObject {path, layer?, fit?, index?}` (#8061: the same scope for
 //!   `layer.smartObjects.replaceContents`),
 //!   `doc.exportLayers {dir, format?, prefix?, visibleOnly?, quality?, index?}`,
-//!   `doc.exportDataSets {dir, format?, dataSets?, naming?, index?}`,
+//!   `doc.exportDataSets {dir, format?, extension?, dataSets?, naming?, index?}`,
 //!   `doc.importDataSets {path, delimiter?, index?}` (#3216: the same treatment for the export
 //!   and CSV half of #2810), `doc.save {path?, format?, quality?, index?}`, `doc.inspect {index?}`,
 //!   `doc.render {index?, maxSide?, path?}` (writes a PNG to `path`, else
@@ -22,7 +22,7 @@
 //! - `methods`: this list.
 
 use std::io::{BufRead, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -167,6 +167,15 @@ impl Headless {
             }
             "doc.new" => self.command_run("file.new", p),
             "doc.save" => {
+                // A malformed Save As request must not become an implicit save to the stored path.
+                if !p.is_object() {
+                    return Err(bad("doc.save params must be an object"));
+                }
+                for key in ["path", "format"] {
+                    if p.get(key).is_some_and(|value| !value.is_null() && !value.is_string()) {
+                        return Err(bad(format!("`{key}` must be a string")));
+                    }
+                }
                 let tga_bits = photocraft_engine::file_cmds::tga_bits_param(&p, "doc.save").map_err(|e| bad(e.to_string()))?;
                 let pdf_spot_plates = photocraft_engine::file_cmds::pdf_spot_plates_param(&p, "doc.save").map_err(|e| bad(e.to_string()))?;
                 let mut opts = photocraft_io::ExportOptions {
@@ -223,6 +232,15 @@ impl Headless {
             }
             "doc.inspect" => self.inspect(index_of(&p)?),
             "doc.render" => {
+                // Invalid file requests must not fall back to a base64 response.
+                if !p.is_object() {
+                    return Err(bad("doc.render params must be an object"));
+                }
+                let path = match p.get("path") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(path)) => Some(path.as_str()),
+                    Some(_) => return Err(bad("`path` must be a string")),
+                };
                 let max = match p.get("maxSide") {
                     None => 1024,
                     Some(value) => {
@@ -232,7 +250,7 @@ impl Headless {
                 let png = self.render_png(index_of(&p)?, max)?;
                 // A GPU to CPU fallback is reported with this reply, not on the next save.
                 let warnings = self.drain_diagnostics();
-                let mut reply = match str_of(&p, "path") {
+                let mut reply = match path {
                     Some(path) => {
                         self.write_render(&PathBuf::from(path), &png)?;
                         json!({"path": path, "bytes": png.len()})
@@ -253,7 +271,13 @@ impl Headless {
                 let i = index_of(&p)?.ok_or_else(|| bad("doc.select needs `index`"))?;
                 self.select(i)
             }
-            "doc.close" => self.close(index_of(&p)?),
+            "doc.close" => {
+                // A non-object would look like a missing index and close the active document.
+                if !p.is_object() {
+                    return Err(bad("doc.close params must be an object"));
+                }
+                self.close(index_of(&p)?)
+            }
             "batch" => self.batch(&p),
             "methods" => Ok(json!(METHODS)),
             other => Err(bad(format!("{} (try `methods`)", photocraft_engine::command_hints::unknown_method(other, METHODS)))),
@@ -423,6 +447,29 @@ pub fn serve_tcp(addr: &str, h: Arc<Mutex<Headless>>, token: String, ready: impl
     serve_tcp_until_idle(addr, h, token, ready, TCP_IDLE_TIMEOUT)
 }
 
+/// Resolve `addr` and bind the first loopback address it names (#22717). The loopback check
+/// happens before the socket exists: binding first and checking `local_addr()` afterwards
+/// leaves a live, unauthenticated listener on a non-loopback interface for that moment.
+/// Binding one of the resolved addresses keeps the name from being resolved a second time,
+/// after the check.
+fn loopback_listener(addr: &str) -> Result<TcpListener, AutomationError> {
+    let resolved: Vec<std::net::SocketAddr> = addr.to_socket_addrs().map_err(|e| AutomationError::Io(format!("resolve {addr}: {e}")))?.collect();
+    if resolved.is_empty() {
+        return Err(AutomationError::Io(format!("resolve {addr}: no addresses")));
+    }
+    if !resolved.iter().all(|socket| socket.ip().is_loopback()) {
+        return Err(bad(format!("{addr} is not a loopback address")));
+    }
+    let mut last_error = None;
+    for socket in &resolved {
+        match TcpListener::bind(socket) {
+            Ok(listener) => return Ok(listener),
+            Err(e) => last_error = Some(AutomationError::Io(format!("bind {socket}: {e}"))),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| AutomationError::Io(format!("bind {addr}: no address could be bound"))))
+}
+
 fn serve_tcp_until_idle(
     addr: &str,
     h: Arc<Mutex<Headless>>,
@@ -430,11 +477,8 @@ fn serve_tcp_until_idle(
     ready: impl FnOnce(std::net::SocketAddr),
     idle: Duration,
 ) -> Result<(), AutomationError> {
-    let listener = TcpListener::bind(addr).map_err(|e| AutomationError::Io(format!("bind {addr}: {e}")))?;
+    let listener = loopback_listener(addr)?;
     let local = listener.local_addr().map_err(|e| AutomationError::Io(e.to_string()))?;
-    if !local.ip().is_loopback() {
-        return Err(bad(format!("{addr} is not a loopback address")));
-    }
     listener.set_nonblocking(true).map_err(|e| AutomationError::Io(e.to_string()))?;
     ready(local);
     let limiter = ConnectionLimiter::new(MAX_CONNECTIONS);

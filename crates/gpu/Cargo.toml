@@ -36,9 +36,11 @@ rayon = { workspace = true }
 pollster = "1"
 
 [dev-dependencies]
+# The WebGL2 shader check (`tests/it/gles_shaders.rs`).
+photocraft-testkit = { workspace = true }
 wgpu = { version = "30" }
 pollster = "1"
 # Shape layers in the effect parity tests.
 photocraft-vector = { workspace = true }
 # A document-tagged CMYK profile in the tile conversion test.
-photocraft-cms = { workspace = true }
+craft-cms = { workspace = true }
