@@ -192,6 +192,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         .redefine_unchanged(redefine_unchanged)
         .target(has_target)
         .text_selected(text_selected)
+        .four_button_footer(!paragraph)
         .pick_several(!paragraph)
         .empty(tl!("No document"));
     let output = if paragraph { list_panel.show(ui) } else { ui.push_id(document, |ui| list_panel.show(ui)).inner };
