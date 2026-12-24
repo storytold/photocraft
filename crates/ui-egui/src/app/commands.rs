@@ -730,6 +730,11 @@ impl PhotocraftApp {
             self.ui.mask_target = true;
             self.ui.vector_mask_target = false;
             self.target_mask_over_colour_rows();
+            // Redo targets the mask again, as adding it does (#31478). An alpha channel or Quick Mask that stayed
+            // the target stays it on redo too.
+            if self.layer_mask_targeted() {
+                photocraft_engine::channel_cmds::target_layer_mask_on_redo(&mut self.session);
+            }
         }
         if result.is_ok() && creates_active_vector_mask {
             // Likewise a new vector mask (#4728): Properties shows its Density and Feather, and a

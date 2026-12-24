@@ -294,6 +294,8 @@ pub(crate) enum RedoView {
     EnterQuickMask,
     /// Exit Quick Mask in Multichannel: the saved ink is targeted again.
     ExitQuickMask,
+    /// Add Layer Mask, when the app targeted the mask it added: the mask is targeted again (#31478).
+    TargetLayerMask,
     /// Another colour mode, from one with `before` colour channels to one with `after`:
     /// [`ChannelView::change_mode`].
     ChangeMode { before: usize, after: usize },
@@ -327,6 +329,16 @@ impl RedoView {
                     v.all_inks = every_ink;
                 }
             }
+            Self::TargetLayerMask => {
+                // A single channel targeted since the undo showed alone; the eyes stay otherwise.
+                if matches!(v.target, ChannelTarget::Color(_) | ChannelTarget::Alpha(_)) {
+                    v.color_hidden.clear();
+                }
+                v.target = ChannelTarget::LayerMask;
+                v.selected_colors.clear();
+                v.all_inks = false;
+                v.adjustment_icon = None;
+            }
             Self::ChangeMode { before, after } => v.change_mode(before, after),
             Self::Whole(ref view) => v.clone_from(view),
         }
@@ -340,15 +352,27 @@ pub(crate) fn keep_view_for_undo_and_redo(s: &mut Session, before: Option<(u64, 
 
 fn keep_view(s: &mut Session, before: Option<(u64, ChannelView)>, redo: Option<RedoView>) {
     if let (Some(st), Some((from, view))) = (s.active_mut(), before) {
-        keep_step_view(st, from, view, redo);
+        keep_step_view(st, from, Some(view), redo);
     }
 }
 
-/// Keep `view` for the undo of the step just recorded, which started from the state `from`, and
+/// The app targeted the layer mask the step just recorded added: redoing the step targets it again
+/// (#31478). Undo leaves the view alone, as the mask is gone then. The app says so, as adding a mask
+/// leaves the target alone where no Layers panel shows it.
+pub fn target_layer_mask_on_redo(s: &mut Session) {
+    let Some(st) = s.active_mut() else { return };
+    let from = st.history.past_len().checked_sub(1).and_then(|row| st.history.row_id(row));
+    if let Some(from) = from {
+        keep_step_view(st, from, None, Some(RedoView::TargetLayerMask));
+    }
+}
+
+/// Keep `view` (`None`: undo leaves the view alone) for the undo of the step just recorded, which
+/// started from the state `from`, and
 /// `redo` for its redo. A step folded into the one before it made no state of its own (`from` is
 /// the current one): undo then leaves both, for the view the first kept or else `view`, and redo
 /// makes the changes of both.
-pub(crate) fn keep_step_view(st: &mut DocState, mut from: u64, view: ChannelView, redo: Option<RedoView>) {
+pub(crate) fn keep_step_view(st: &mut DocState, mut from: u64, view: Option<ChannelView>, redo: Option<RedoView>) {
     let Some(to) = st.history.row_id(st.history.past_len()) else { return };
     if from == to {
         if st.coalesce.is_none() {
@@ -371,7 +395,7 @@ pub(crate) fn keep_step_view(st: &mut DocState, mut from: u64, view: ChannelView
 pub(crate) fn restore_view_after_undo(st: &mut DocState, left: Option<u64>) {
     let Some(left) = left else { return };
     let Some(id) = st.history.row_id(st.history.past_len()) else { return };
-    let Some((_, _, view, _)) = st.undo_channel_views.iter().find(|(from, to, ..)| *from == id && *to == left) else { return };
+    let Some((_, _, Some(view), _)) = st.undo_channel_views.iter().find(|(from, to, ..)| *from == id && *to == left) else { return };
     st.channel_view = view.clone();
     fix_view(st);
 }

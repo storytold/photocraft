@@ -1,6 +1,9 @@
 use super::{PhotocraftApp, Value, mask_thumbs_ui};
 
 #[cfg(test)]
+#[path = "add_mask_redo_target_tests.rs"]
+mod add_mask_redo_target_tests;
+#[cfg(test)]
 #[path = "quick_mask_undo_mask_target_tests.rs"]
 mod quick_mask_undo_mask_target_tests;
 

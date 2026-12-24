@@ -175,7 +175,7 @@ pub(crate) use targeting::{
     mask_target_enabled, routed, targeted_channel,
 };
 pub use tone_target::{ToneTarget, resolve_tone_target};
-pub use view::{ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name, display_mode};
+pub use view::{ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name, display_mode, target_layer_mask_on_redo};
 pub(crate) use view::{
     RedoView, fix_view, keep_step_view, keep_view_for_undo, keep_view_for_undo_and_redo, restore_view_after_redo, restore_view_after_undo, view_before_step,
 };
