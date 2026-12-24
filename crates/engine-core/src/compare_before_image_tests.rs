@@ -372,6 +372,97 @@ fn a_smaller_canvas_keeps_the_stored_pixels_of_a_fill() {
     }
 }
 
+/// 80 x 60 without a Background, the green layer `over` on top of a white one.
+fn layered(over: impl FnOnce(&mut Layer)) -> Session {
+    let mut doc = Document::new("layered", Size::new(80, 60), ColorMode::Rgb, SampleType::U8);
+    let mut white = Layer::raster("white", PixelFormat::RGBA8);
+    white.surface_mut().unwrap().fill_rect(doc.bounds(), &[1.0; 4]);
+    let mut layer = Layer::raster("over", PixelFormat::RGBA8);
+    layer.surface_mut().unwrap().fill_rect(Rect::new(70, 10, 95, 30), &GREEN);
+    over(&mut layer);
+    doc.layers.push(white);
+    doc.layers.push(layer);
+    let mut s = crate::session();
+    s.add_document(doc, None);
+    s
+}
+
+/// The ways a canvas gets 20 pixels wider on the right.
+fn wider() -> [(&'static str, Value); 2] {
+    [("image.canvasSize", json!({"width": 100, "height": 60, "anchor": "topLeft"})), ("image.crop", json!({"x": 0, "y": 0, "width": 100, "height": 60}))]
+}
+
+/// What a layer holds past the opened canvas was not in the opened image.
+#[test]
+fn before_shows_nothing_from_outside_the_opened_canvas() {
+    for (id, p) in wider() {
+        let mut s = layered(|_| {});
+        run(&mut s, id, p.clone());
+        assert_eq!(bounds(&s.active().unwrap().doc, GREEN), Rect::new(70, 10, 95, 30), "{id}: the current image shows it");
+        assert_eq!(bounds(&before(&s), GREEN), Rect::new(70, 10, 80, 30), "{id}");
+        assert_eq!(alpha(&before(&s), 90, 20), 0.0, "{id}");
+
+        // A fill with a mask of its own that reaches past the canvas.
+        let mut s = layered(|l| {
+            l.content = LayerContent::Fill(Fill::Solid(Color::rgba(0.0, 1.0, 0.0, 1.0)));
+            l.vector_mask = Some(photocraft_doc::VectorMask::new(photocraft_vector::shapes::rect(70.0, 10.0, 25.0, 20.0)));
+        });
+        run(&mut s, id, p);
+        assert_eq!(bounds(&before(&s), GREEN), Rect::new(70, 10, 80, 30), "{id}: masked fill");
+        // A canvas change that starts from the image last made keeps the edge.
+        run(&mut s, "image.imageRotation.flipCanvasHorizontal", json!({}));
+        run(&mut s, "image.canvasSize", json!({"width": 120, "height": 60}));
+        assert_eq!(bounds(&before(&s), GREEN), Rect::new(30, 10, 40, 30), "{id}: then flipped and wider");
+    }
+}
+
+/// Pixels outside the canvas still count for what they show inside it, here a shadow.
+#[test]
+fn a_shadow_from_outside_the_canvas_stays_in_before() {
+    let mut s = layered(|l| {
+        let surface = l.surface_mut().unwrap();
+        *surface = Surface::new(PixelFormat::RGBA8);
+        surface.fill_rect(Rect::new(85, 10, 95, 30), &GREEN);
+        let mut shadow = photocraft_doc::Effect::default_drop_shadow();
+        if let photocraft_doc::Effect::DropShadow(s) = &mut shadow {
+            // The light on the right throws it into the canvas.
+            (s.angle, s.use_global_light, s.distance, s.size) = (0.0, false, 20.0, 0.0);
+        }
+        l.effects.items = vec![shadow];
+    });
+    let at = Rect::from_xywh(70, 20, 1, 1);
+    let opened = photocraft_compose::render(&s.active().unwrap().doc, at).px[0];
+    assert!(opened[0] < 0.9, "the shadow is in the opened image: {opened:?}");
+    run(&mut s, "image.canvasSize", json!({"width": 100, "height": 60, "anchor": "topLeft"}));
+    let was = photocraft_compose::render(&before(&s), at).px[0];
+    assert!(was.iter().zip(opened).all(|(a, b)| (a - b).abs() < 0.01), "{was:?} is not {opened:?}");
+}
+
+/// A larger canvas draws a fill again in the current image, but "before" keeps the pixels the file stored for it, also
+/// where a smaller canvas hid them for a while.
+#[test]
+fn a_larger_canvas_keeps_the_stored_pixels_of_a_fill_in_before() {
+    let smaller = json!({"x": 0, "y": 0, "width": 40, "height": 60});
+    for (id, p) in wider() {
+        for cut in [false, true] {
+            let mut s = layered(|l| {
+                let fill = Fill::Solid(Color::WHITE);
+                let mut surface = Surface::new(PixelFormat::RGBA8);
+                surface.fill_rect(Rect::new(0, 0, 80, 60), &GREEN);
+                l.content = LayerContent::Fill(fill.clone());
+                l.fill_cache = Some(FillCache { fill, surface });
+            });
+            if cut {
+                run(&mut s, "image.crop", smaller.clone());
+            }
+            run(&mut s, id, p.clone());
+            let (was, now) = (before(&s), &s.active().unwrap().doc);
+            assert_eq!(bounds(&was, GREEN), Rect::new(0, 0, 80, 60), "{id}, cut {cut}");
+            assert_eq!((alpha(&was, 90, 20), alpha(now, 90, 20)), (0.0, 1.0), "{id}, cut {cut}: the added area");
+        }
+    }
+}
+
 /// The before image last made can be made again, so it takes no undo state out of a full history.
 #[test]
 fn making_before_costs_no_undo_state() {

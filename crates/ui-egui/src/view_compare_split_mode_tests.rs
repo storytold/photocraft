@@ -253,6 +253,33 @@ fn another_document_ends_it_and_does_not_show_it() {
         h.state_mut().run("document.activate", json!({"document": document})).unwrap();
     }
     assert!(!on(h.state()));
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+    let ctx = h.ctx.clone();
+    for item in ["window.document.0", "window.document.1"] {
+        crate::menus::invoke(h.state_mut(), &ctx, item, json!({})).unwrap();
+    }
+    assert!(!on(h.state()), "the Window menu's documents");
+}
+
+/// A font that arrives after its layer was deleted changes only the opened image, which the canvas must draw again.
+#[test]
+fn a_late_font_for_the_opened_image_alone_redraws_the_canvas() {
+    let mut h = harness();
+    let layer = h.state_mut().run("type.create", json!({"text": "Hello", "size": 24})).unwrap()["layer"].as_u64().unwrap();
+    let doc = (*h.state().session.active().unwrap().doc).clone();
+    h.state_mut().session.add_document(doc, None);
+    h.state_mut().sync_views();
+    h.state_mut().run("layer.delete", json!({"layer": layer})).unwrap();
+    h.run_steps(4);
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+    let key = |h: &H| (crate::panels::region_versions::canvas(h.state()), h.state().session.active().unwrap().revision);
+    let before = key(&h);
+    let doc = h.state().session.active().unwrap().doc.id;
+    let late = photocraft_engine::TypeLayerRef { doc, layer: photocraft_doc::LayerId(layer), first_snapshot: true };
+    h.state_mut().session.refresh_type_layers(&[late]);
+    let after = key(&h);
+    assert_ne!(after.0, before.0);
+    assert_eq!(after.1, before.1, "the current document has not changed");
 }
 
 #[test]

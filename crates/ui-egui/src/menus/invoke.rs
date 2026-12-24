@@ -1544,6 +1544,8 @@ fn invoke_window_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
             let next =
                 id.strip_prefix(DOCUMENT_ITEM).ok_or("no such document")?.parse::<usize>().ok().filter(|index| *index < count).ok_or("no such document")?;
             app.session.set_active(next);
+            // Switching back before the next frame must not bring the comparison back.
+            crate::canvas::compare_split::settle(app);
             crate::canvas::document_windows::request_raise(app, ctx, true);
             app.jobs.focus = None;
             // Choosing a document shows it, so it leaves the Home screen opened over the documents (#16802).

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use photocraft_algo::resample::Resample;
 use photocraft_algo::transform::{Homography, Interp};
 use photocraft_color::{ColorMode, PixelFormat};
-use photocraft_doc::{CanvasState, Document, Layer, LayerContent, LayerId, Size, SmartSource, VectorMask};
+use photocraft_doc::{BlendMode, CanvasState, Document, Layer, LayerContent, LayerId, Size, SmartSource, VectorMask};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
@@ -63,6 +63,8 @@ struct Placed {
     doc: Arc<Document>,
     /// The layer that was the Background, which the canvas changes treat as a normal layer.
     background: Option<LayerId>,
+    /// [`end_at_canvas`] ran.
+    ended: bool,
 }
 
 /// The last [`Placed`] made, so a view can ask for it with every frame.
@@ -161,12 +163,14 @@ impl BeforeImage {
             steps.push(&node.step);
             from = node.parent;
         }
-        let (mut doc, background) = match held {
+        // Unreadable tiles read as placeholder pixels, which new tiles would keep as real ones.
+        let scratch = crate::artboard_cmds::ScratchGuard::new(&self.opened)?;
+        let (mut doc, background, mut ended) = match held {
             Some(p) if p.at.0 == from.0 => {
                 if steps.is_empty() {
                     return Ok(p.doc);
                 }
-                ((*p.doc).clone(), p.background)
+                ((*p.doc).clone(), p.background, p.ended)
             }
             _ => {
                 let mut doc = (*self.opened).clone();
@@ -175,14 +179,21 @@ impl BeforeImage {
                 doc.quick_mask = None;
                 keep_as_opened(&mut doc);
                 let background = open_background(&mut doc);
-                (doc, background)
+                (doc, background, false)
             }
         };
         for step in steps.into_iter().rev() {
+            // The other steps take the canvas's edge along exactly, so they show nothing from outside it.
+            if !ended && !matches!(step, CanvasStep::Turn(_) | CanvasStep::Resize { .. }) {
+                end_at_canvas(&mut doc, background);
+                ended = true;
+            }
             step.run(&mut doc, background)?;
         }
+        scratch.check()?;
+        doc.scratch_health().map_err(EngineError::Other)?;
         let doc = Arc::new(doc);
-        self.held.set(Some(Placed { at, doc: doc.clone(), background }));
+        self.held.set(Some(Placed { at, doc: doc.clone(), background, ended }));
         Ok(doc)
     }
 }
@@ -195,8 +206,7 @@ fn keep_as_opened(doc: &mut Document) {
     let metadata = &doc.metadata;
     image_cmds::for_each_layer(&mut doc.layers, &mut |l| match &mut l.content {
         LayerContent::Fill(_) if l.vector_mask.as_ref().is_none_or(|m| !m.enabled) => {
-            let edge = photocraft_vector::shapes::rect(f64::from(canvas.x0), f64::from(canvas.y0), f64::from(canvas.width()), f64::from(canvas.height()));
-            l.vector_mask = Some(VectorMask::new(edge));
+            l.vector_mask = Some(canvas_mask(canvas));
         }
         LayerContent::Smart(sm) if matches!(&sm.source, SmartSource::Linked { path } if photocraft_io::linked::embedded_payload(metadata, path).is_none()) => {
             if let Some(px) = sm.cache.take() {
@@ -206,6 +216,25 @@ fn keep_as_opened(doc: &mut Document) {
         }
         _ => {}
     });
+}
+
+/// Ends the whole picture at the canvas: layers can hold pixels, masks and effects past it, which a canvas change would
+/// bring into view. They go into one group masked to the canvas, so an effect of pixels outside still shows inside. A
+/// lone Background ends there already ([`open_background`]), and artboards clip their own layers.
+fn end_at_canvas(doc: &mut Document, background: Option<LayerId>) {
+    if doc.has_artboards() || matches!(&doc.layers[..], [only] if Some(only.id) == background) {
+        return;
+    }
+    let mut all = Layer::group("Original", doc.layers.to_vec());
+    // Isolated, over nothing: it composites as the layers did by themselves.
+    all.blend = BlendMode::Normal;
+    all.vector_mask = Some(canvas_mask(doc.bounds()));
+    doc.layers = vec![all].into();
+}
+
+/// A mask that shows `canvas`.
+fn canvas_mask(canvas: Rect) -> VectorMask {
+    VectorMask::new(photocraft_vector::shapes::rect(f64::from(canvas.x0), f64::from(canvas.y0), f64::from(canvas.width()), f64::from(canvas.height())))
 }
 
 /// Makes the Background a normal layer whose pixels end at the canvas: area a canvas change adds is transparent in
@@ -268,11 +297,8 @@ impl CanvasStep {
             }
             Self::Canvas { offset: (dx, dy), size, cut_background } => {
                 image_cmds::translate_doc(doc, CMD, *dx, *dy)?;
-                let grows = size.width > doc.size.width || size.height > doc.size.height;
+                // A fill keeps the pixels the file stored for it: it does not reach into the added area here.
                 doc.size = *size;
-                if grows {
-                    image_cmds::drop_fill_caches(&mut doc.layers);
-                }
                 canvas_geom::refresh(doc, canvas_geom::Refresh::Shapes);
                 let canvas = doc.bounds();
                 if *cut_background && let Some(surf) = background.and_then(|id| doc.layer_mut(id)).and_then(Layer::surface_mut) {
@@ -281,7 +307,7 @@ impl CanvasStep {
             }
             Self::Keep(area) => image_cmds::keep_area(doc, *area),
             Self::Crop { rect, delete, cut_board, resample, resolution } => {
-                image_cmds::crop_doc(doc, CMD, *rect, *delete, [0.0; 4])?;
+                image_cmds::crop_before(doc, CMD, *rect, *delete)?;
                 if *cut_board {
                     // Cut, not fitted: area the canvas gains stays transparent.
                     let canvas = doc.bounds();

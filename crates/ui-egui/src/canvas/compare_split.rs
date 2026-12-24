@@ -137,9 +137,11 @@ pub(crate) fn view(app: &PhotocraftApp) -> Option<CompareView> {
     on(app).then(|| Remembered::of(app).view)
 }
 
-/// The part of the canvas's version the mode holds: whether it shows, how, and where its line is.
-pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<(CompareView, Option<u64>)> {
-    shown(app).map(|compare| (Remembered::of(app).view, compare.position.map(f64::to_bits)))
+/// The part of the canvas's version the mode holds: whether it shows, how, where its line is, and the opened document,
+/// which a late font draws again without a change of the current one.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<(CompareView, Option<u64>, usize)> {
+    let opened = Arc::as_ptr(app.session.active()?.opened_document()) as usize;
+    shown(app).map(|compare| (Remembered::of(app).view, compare.position.map(f64::to_bits), opened))
 }
 
 /// Drops the place of a line of another view than the remembered one, so that the new view's line starts at the centre.
@@ -196,7 +198,7 @@ pub(crate) fn command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, 
         Some(value) => value.as_bool().ok_or("on must be a boolean")?,
         None => position.is_some() || view.is_some() || !on(app),
     };
-    if position.is_some() && want && view.unwrap_or(Remembered::of(app).view) == CompareView::Single {
+    if position.is_some() && view.unwrap_or(Remembered::of(app).view) == CompareView::Single {
         return Err("the view \"single\" has no line to put at a position".into());
     }
     if want && !on(app) {
