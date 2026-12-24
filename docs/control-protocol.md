@@ -959,8 +959,9 @@ by ID or label, and `onto` is accepted for `anchor`.
 - `window.workspace.lock {locked?}` sets Lock Workspace; `window.workspace {name}`,
   `window.workspace.new {name}`, `window.workspace.delete {name}` and `window.workspace.reset`
   run the Window › Workspace commands. `window.workspace.deleteWorkspace {name}` also takes a built-in workspace other than the current
-  one, without a question. `workspace.restoreDefaults` (no parameters) lists every deleted built-in workspace again and
-  replies `{restored: [id, …]}`; saved workspaces, the current one and changed layouts stay as they are.
+  one, without a question; its changed layout is discarded. `workspace.restoreDefaults` (no parameters) lists every deleted built-in workspace again and
+  replies `{restored: [id, …]}`, each with its original layout;
+  saved workspaces, the current one and changed layouts of the other built-in ones stay as they are.
 
 Panel IDs are stable across themes. Invalid IDs, non-finite or invalid geometry, and
 invalid destinations return an error without changing the arrangement.
