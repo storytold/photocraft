@@ -535,7 +535,7 @@ fn a_running_photocrafts_entries_are_not_taken_over_until_it_is_gone() {
     let (offered, elsewhere) = second.claim();
     assert!(offered.is_empty() && elsewhere, "the first process has the document open");
     // Even an entry adopted anyway stays the first process's.
-    second.adopt(40, &key);
+    assert!(!second.adopt(40, &key));
     second.autosave(&Arc::new(marked(40, 5)), 2, None);
     assert!(second.flush().iter().all(|(.., r)| r.is_ok()));
     assert_eq!(list_recovery(&dir).len(), 2, "the second process autosaves under a key of its own");
@@ -551,11 +551,12 @@ fn a_running_photocrafts_entries_are_not_taken_over_until_it_is_gone() {
     assert_eq!(offered.len(), 1, "now it is recoverable");
     assert_eq!(recover(&offered[0]).unwrap().layers[0].surface().unwrap().pixel(3, 0), [1.0; 4]);
     assert!(second.claim().0.is_empty(), "offered once");
-    // Owned here now, it is removed with its document, lock file included.
-    second.adopt(41, &key);
+    // Owned here now, it is removed with its document, and the lock file with the store.
+    assert!(second.adopt(41, &key));
     second.discard(41).unwrap();
-    assert!(list_recovery(&dir).is_empty() && !dir.join(format!("{key}.lock")).exists());
+    assert!(list_recovery(&dir).is_empty());
     drop(second);
+    assert!(!dir.join(format!("{key}.lock")).exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -599,11 +600,101 @@ fn an_entry_that_could_not_be_removed_stays_owned() {
     store.autosave(&doc, 2, None);
     assert!(store.flush().iter().all(|(.., r)| r.is_ok()));
     assert_eq!(list_recovery(&dir).iter().map(|e| (e.info.key.as_str(), e.info.revision)).collect::<Vec<_>>(), [(key.as_str(), 2)]);
-    // Once it can be removed, it is, and the lock goes with it.
+    // Once it can be removed, it is, and the lock goes with the store.
     store.discard(60).unwrap();
-    assert!(list_recovery(&dir).is_empty() && !lock.exists());
+    assert!(list_recovery(&dir).is_empty());
+    drop((store, other));
+    assert!(!lock.exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A recovered entry that can't be removed when its document is saved or closed isn't forgotten: it
+/// would be offered again at the next launch.
+#[test]
+fn a_recovered_entry_that_could_not_be_removed_is_removed_later() {
+    for later in ["the document's next discard", "another document's discard", "the end"] {
+        let dir = temp_dir("removal-later");
+        save_once(&dir, "work", marked(1, 3));
+        let mut store = RecoveryStore::new(&dir);
+        assert_eq!(store.claim().0.len(), 1);
+        store.adopt(70, "work");
+        let (bundle, aside) = (dir.join("work.pcraft"), dir.join("aside"));
+        std::fs::rename(&bundle, &aside).unwrap();
+        std::fs::write(&bundle, b"in the way").unwrap();
+        assert!(store.discard(70).is_err());
+        std::fs::remove_file(&bundle).unwrap();
+        std::fs::rename(&aside, &bundle).unwrap();
+        // The document is still open: its autosave replaces the old snapshot, not joins it.
+        store.autosave(&Arc::new(marked(70, 9)), 2, None);
+        assert!(store.flush().iter().all(|(.., r)| r.is_ok()));
+        assert_eq!(list_recovery(&dir).iter().map(|e| (e.info.key.as_str(), e.info.revision)).collect::<Vec<_>>(), [("work", 2)]);
+        // Closed, while its entry can't be removed again.
+        std::fs::rename(&bundle, &aside).unwrap();
+        std::fs::write(&bundle, b"in the way").unwrap();
+        assert!(store.discard(70).is_err());
+        std::fs::remove_file(&bundle).unwrap();
+        std::fs::rename(&aside, &bundle).unwrap();
+        match later {
+            "the document's next discard" => store.discard(70).unwrap(),
+            "another document's discard" => store.discard(71).unwrap(),
+            _ => {}
+        }
+        assert_eq!(list_recovery(&dir).is_empty(), later != "the end", "{later}");
+        drop(store);
+        assert!(list_recovery(&dir).is_empty(), "{later}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// Recovery that was cancelled leaves its entries to another PhotoCraft instead of keeping their
+/// locks until this one quits.
+#[test]
+fn an_entry_that_was_never_opened_can_be_given_back() {
+    let dir = temp_dir("given-back");
+    save_once(&dir, "opened", marked(1, 3));
+    save_once(&dir, "cancelled", marked(2, 5));
+    let (mut store, mut other) = (RecoveryStore::new(&dir), RecoveryStore::new(&dir));
+    assert_eq!(store.claim().0.len(), 2);
+    store.adopt(80, "opened");
+    store.unclaim("opened");
+    store.unclaim("cancelled");
+    assert!(store.claim().0.is_empty(), "not offered here again");
+    let (offered, elsewhere) = other.claim();
+    assert_eq!(offered.iter().map(|e| e.info.key.as_str()).collect::<Vec<_>>(), ["cancelled"]);
+    assert!(elsewhere, "an open document's entry stays its store's");
     drop((store, other));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An entry adopted while its lock file was unusable may belong to another PhotoCraft by the time
+/// the lock works again. It is then neither written nor removed here.
+#[test]
+fn an_entry_adopted_without_a_lock_is_left_to_a_later_owner() {
+    for autosaved in [false, true] {
+        let dir = temp_dir("owner-later");
+        save_once(&dir, "work", marked(1, 3));
+        let lock = dir.join("work.lock");
+        std::fs::create_dir(&lock).unwrap();
+        let (mut store, mut other) = (RecoveryStore::new(&dir), RecoveryStore::new(&dir));
+        assert_eq!(store.claim().0.len(), 1);
+        store.adopt(90, "work");
+        if autosaved {
+            store.autosave(&Arc::new(marked(90, 9)), 2, None);
+            assert!(store.flush().iter().all(|(.., r)| r.is_ok()));
+        }
+        std::fs::remove_dir(&lock).unwrap();
+        assert_eq!(other.claim().0.len(), 1);
+        let theirs = list_recovery(&dir)[0].info.revision;
+        if autosaved {
+            store.autosave(&Arc::new(marked(90, 9)), 3, None);
+            assert!(store.flush().iter().all(|(.., r)| r.is_ok()));
+            assert_eq!(list_recovery(&dir).len(), 2, "it autosaves under a key of its own now");
+        }
+        store.discard(90).unwrap();
+        assert_eq!(list_recovery(&dir).iter().map(|e| (e.info.key.as_str(), e.info.revision)).collect::<Vec<_>>(), [("work", theirs)]);
+        drop((store, other));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 /// A lock that can't be taken for any other reason than an owner never hides an entry.
