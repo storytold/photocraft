@@ -329,12 +329,14 @@ cargo run -p photocraft-cli -- run in.png --cmd layer.new.layer --params '{"name
                                           --cmd filter.blur.gaussianBlur --params '{"radius":3}' --out out.psd
 cargo run -p photocraft-cli -- run --new '{"width":800,"height":600}' --cmd document.inspect
 cargo run -p photocraft-cli -- batch --actions actions.json --in photos/ --out done/ --format jpg
-cargo run -p photocraft-cli -- commands --filter blur                    # the command registry
-cargo run -p photocraft-cli -- commands file.automate.photomerge           # parameters for one command ID
+cargo run -p photocraft-cli -- commands                                  # command groups and their most used ids
+cargo run -p photocraft-cli -- commands shape                            # the ids of one group
+cargo run -p photocraft-cli -- commands type.create type.info            # parameters of the commands named
+cargo run -p photocraft-cli -- commands --filter blur                    # search ids, labels and keywords
 cargo run -p photocraft-cli --example man-and-completions -- out/       # man pages + bash/zsh/fish/elvish/PowerShell completions
 ```
 
-`commands <ID> --json` returns one registry entry as an object. `commands --json` returns an array, with an optional `--filter` for discovery.
+`commands` alone prints a short overview; `--all` lists every command with its label and menu. `commands <ID> --json` returns one registry entry as an object. `commands --json`, and `--json` with a group or several IDs, return an array. `--filter` searches all commands, with or without `--json`, and cannot be combined with IDs or groups.
 
 The Linux AppImage includes the same CLI. Select it with a leading `--cli`:
 
@@ -774,7 +776,7 @@ except Place, which is a job that `poll_jobs` steps on the UI thread (a *coopera
 ## Indexed Color timings
 
 The stock Indexed Color dialog exposes Matte: None, Foreground Color, Background Color,
-White, Black, 50% Gray, Netscape Gray and Other… (the shared Color Picker). Choosing Other…
+White, Black, 50% Gray, Netscape Gray and Custom… (the shared Color Picker). Choosing Custom…
 opens the picker without replacing the current matte; Cancel leaves that choice unchanged, and
 OK commits the picked `#rrggbb` in document RGB coordinates. Automation accepts `matte` as
 `none`, `foreground`, `background`, `white`, `black`, `gray` (50% Gray, encoded

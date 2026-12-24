@@ -415,9 +415,16 @@ fn layered_save_respects_explicit_jpeg_choices() {
     confirm_options(&mut app);
     assert_eq!(*written.borrow(), ["/exports/chosen.jpeg"]);
     assert_eq!(app.session.active().unwrap().path.as_deref(), Some("/pics/My image.JPEG"));
-    // Explicit command paths carry the same choice and bypass the picker: without a JPEG answer
-    // JPEG Options still asks, and a `quality` answers it.
-    for command in ["file.save", "file.saveAs"] {
+    // Save As with an explicit path refuses the JPEG instead: it can't keep the layers, and the
+    // copy is Save a Copy's (#26060).
+    let (mut app, files, written) = jpeg_app(Some("/pics/My image.JPEG"), true);
+    let refused = menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "/exports/chosen.jpg", "quality": 8})).unwrap_err();
+    assert!(refused.contains("Save a Copy"), "{refused}");
+    assert!(files.requests().is_empty() && parked(&app).is_none() && written.borrow().is_empty());
+    // File › Save's explicit path carries the same choice and bypasses the picker: without a JPEG
+    // answer JPEG Options still asks, and a `quality` answers it.
+    {
+        let command = "file.save";
         let (mut app, files, written) = jpeg_app(Some("/pics/My image.JPEG"), true);
         menus::invoke(&mut app, &ctx, command, json!({"path": "/exports/chosen.jpg"})).unwrap();
         assert!(!app.file_dialog_open() && files.requests().is_empty());
@@ -1252,6 +1259,22 @@ fn saving_over_the_file_of_another_open_document_detaches_it() {
     assert_eq!(*written.borrow(), [a.clone(), a]);
 }
 
+/// A Save a Copy the user approved over the document's own file plays back: its step says so (#17197).
+#[test]
+fn a_recorded_copy_over_the_own_file_replays() {
+    let (mut app, files, written) = app();
+    let own = joined("/pics", "a.psd");
+    app.save_as(Some(own.clone())).unwrap();
+    let ctx = egui::Context::default();
+    menus::invoke(&mut app, &ctx, "file.saveACopy", json!({})).unwrap();
+    answer(&files, chose(&own));
+    app.poll_file_dialog();
+    let (command, step) = app.session.journal.last().cloned().unwrap();
+    assert_eq!(command, "file.saveACopy");
+    app.replay_save(&command, &step).unwrap();
+    assert_eq!(written.borrow().len(), 3, "Save As, the copy and its replay");
+}
+
 #[test]
 fn cancelling_multi_layer_quick_export_writes_nothing() {
     let (mut app, files, written) = app();
@@ -1315,24 +1338,25 @@ fn openraster_save_never_overwrites_what_it_cannot_hold() {
     assert!(!st.is_dirty());
 }
 
-/// Save As to OpenRaster of a document it can't hold writes a copy, as Photoshop does for formats
-/// that can't keep everything: the document keeps its file and its unsaved state. An automation
-/// save without a path won't overwrite such an .ora either.
+/// Save As to OpenRaster of a document it can't hold is refused and names Save a Copy (#26060):
+/// nothing is written, and the document keeps its file and its unsaved state. An automation save
+/// without a path won't overwrite such an .ora either.
 #[test]
-fn save_as_openraster_of_what_it_cannot_hold_is_a_copy() {
+fn save_as_openraster_of_what_it_cannot_hold_is_refused() {
     let (mut app, _files, written) = app();
     app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
     app.session.active_mut().unwrap().path = Some("/pics/art.psd".into());
     let ctx = egui::Context::default();
-    menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "/pics/copy.ora"})).unwrap();
-    assert_eq!(*written.borrow(), ["/pics/copy.ora"]);
+    let refused = menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "/pics/copy.ora"})).unwrap_err();
+    assert!(refused.contains("Save a Copy"), "{refused}");
+    assert!(written.borrow().is_empty(), "no copy is written");
     let st = app.session.active().unwrap();
     assert_eq!(st.path.as_deref(), Some("/pics/art.psd"), "the document keeps its file");
     assert!(st.is_dirty());
     app.session.active_mut().unwrap().path = Some("/pics/art.ora".into());
     let err = app.save_automation(None).unwrap_err();
     assert!(err.contains("OpenRaster"), "{err}");
-    assert_eq!(written.borrow().len(), 1);
+    assert!(written.borrow().is_empty());
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1398,6 +1422,23 @@ fn changed_by_another_app(disk: &Disk, path: &str) {
 /// The changed-on-disk question of a Save, when one is open.
 fn disk_prompt(app: &PhotocraftApp) -> Option<DialogId> {
     crate::dialogs::alerts::prompt_tagged::<crate::disk_change_prompt::HeldSave>(app)
+}
+
+/// A replayed Save a Copy approved over the document's own file is this app's write: the next Save
+/// does not ask about it, and the document stays unsaved.
+#[test]
+fn an_approved_replayed_copy_over_the_own_file_is_no_outside_change() {
+    let (mut app, _files, written) = app();
+    let ctx = app.ctx().clone();
+    let disk = on_disk(&mut app);
+    changed_by_another_app(&disk, "/pics/a.psd");
+    app.opened_from("/pics/a.psd");
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.replay_save("file.saveACopy", &json!({"path": "/pics/a.psd", "overwrite": true})).unwrap();
+    assert!(app.has_unsaved_work(), "a copy leaves the document unsaved");
+    menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+    assert!(disk_prompt(&app).is_none());
+    assert_eq!(*written.borrow(), ["/pics/a.psd", "/pics/a.psd"]);
 }
 
 #[test]

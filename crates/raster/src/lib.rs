@@ -11,6 +11,7 @@ pub mod headroom;
 mod interrupt;
 pub use interrupt::{Cancelled, Interrupt};
 pub mod scratch;
+pub mod serial;
 mod shift;
 pub use shift::TranslateSteps;
 
@@ -565,7 +566,7 @@ fn copy_tiles(tiles: &mut [(TileCoord, Arc<Tile>)], r: Rect, bytes: &[u8], w: us
         // A partial tile can still need a full copy when its backing storage is shared.
         const INLINE_TILE_BYTES: usize = 2 << 20;
         let tile_bytes = (TILE_SIZE as usize).pow(2) * bpp;
-        if tiles.len().saturating_mul(tile_bytes) > INLINE_TILE_BYTES {
+        if tiles.len().saturating_mul(tile_bytes) > INLINE_TILE_BYTES && serial::parallel_allowed() {
             return tiles.par_iter_mut().try_for_each(|(tc, t)| copy_tile(*tc, t, r, bytes, w, bpp));
         }
     }
@@ -1214,8 +1215,10 @@ impl Surface {
         self.read_samples_into(r, out);
     }
 
-    /// Copy samples into a zero-initialized buffer sized for `r`.
-    fn read_samples_into(&self, r: Rect, out: &mut [f32]) {
+    /// [`Surface::read_region`] into `out`, which holds `r`'s samples (width × height × channels),
+    /// all zero to start with: missing tiles of a zero default pixel are left as they are.
+    /// Allocates nothing that grows with `r`.
+    pub fn read_samples_into(&self, r: Rect, out: &mut [f32]) {
         let n = self.channels();
         let w = r.width() as usize;
         let mut stack = [0.0; 8];

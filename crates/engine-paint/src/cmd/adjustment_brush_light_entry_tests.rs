@@ -1,11 +1,11 @@
 //! The Adjustment Brush's Light entry (#25441), as measured in the reference application: outside 8 and 16 bit
-//! RGB it makes a classic Brightness/Contrast layer, and an active Brightness/Contrast layer counts as Light
-//! in every document. A new layer in 8 and 16 bit RGB waits for the Light adjustment layer (#6543).
+//! RGB it makes a classic Brightness/Contrast layer, in those a Light layer (#6543), and an active
+//! Brightness/Contrast layer counts as Light in every document.
 
-use photocraft_doc::{Adjustment, ColorMode, LayerContent, SampleType};
+use photocraft_doc::{Adjustment, LayerContent};
 use serde_json::{Value, json};
 
-use super::adjustment_brush_cmds::{NEW_LAYER_LABEL, STROKE_LABEL, active_kind, enabled_in, offered_now};
+use super::adjustment_brush_cmds::{NEW_LAYER_LABEL, STROKE_LABEL, active_kind, offered_now};
 use crate::Session;
 
 const CMD: &str = "paint.adjustmentBrush";
@@ -84,24 +84,71 @@ fn an_active_brightness_contrast_layer_counts_as_light_in_every_document() {
     }
 }
 
-/// No Light layer in 8 and 16 bit RGB yet: the stroke says so and leaves nothing behind, also over a
-/// Brightness/Contrast layer without a mask to paint into.
+/// 8 and 16 bit RGB: a Light layer with the measured values; the next stroke paints into its mask. Over a
+/// Brightness/Contrast layer without a mask to paint into, too.
 #[test]
-fn in_8_and_16_bit_rgb_a_new_light_layer_is_refused() {
-    for (convert, depth) in [(None, SampleType::U8), (Some("image.mode.bits16"), SampleType::U16)] {
-        let mut s = doc(convert);
-        assert!(!enabled_in("light", ColorMode::Rgb, depth));
+fn in_8_and_16_bit_rgb_light_makes_a_light_layer_and_then_paints_into_it() {
+    let light = Adjustment::Light { exposure: 0.0, contrast: 25.0, highlights: 15.0, shadows: 15.0, whites: 10.0, blacks: -10.0 };
+    for convert in [None, Some("image.mode.bits16")] {
         for maskless in [false, true] {
+            let what = format!("{convert:?} maskless {maskless}");
+            let mut s = doc(convert);
             if maskless {
                 s.execute("layer.newAdjustmentLayer.brightnessContrast", json!({"brightness": 20})).unwrap();
                 s.execute("layer.layerMask.delete", json!({})).unwrap();
                 assert!(active(&s).mask.is_none());
             }
-            assert!(!offered_now(&s, "light"), "{depth:?}");
-            let before = counts(&s);
-            let e = s.execute(CMD, dab(50, false)).unwrap_err().to_string();
-            assert!(e.contains("is not available yet"), "{depth:?}: {e}");
-            assert_eq!(counts(&s), before, "{depth:?}");
+            let (layers, states) = counts(&s);
+            let r = s.execute(CMD, dab(50, false)).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(r["created"], json!(true), "{what}");
+            assert_eq!(counts(&s), (layers + 1, states + 1), "{what}: one layer, one state");
+            assert_eq!(undo_label(&s), Some(NEW_LAYER_LABEL), "{what}");
+            assert_eq!(active(&s).name, "Light 1", "{what}");
+            assert!(active(&s).content == LayerContent::Adjustment(light.clone()), "{what}");
+            assert_eq!((mask_at(&s, 50), mask_at(&s, 150)), (1.0, 0.0), "{what}: black plus the dab");
+            assert_eq!(active_kind(&s), Some("light"), "{what}");
+
+            let r = s.execute(CMD, dab(150, false)).unwrap();
+            assert_eq!(r["created"], json!(false), "{what}");
+            assert_eq!(counts(&s), (layers + 1, states + 2), "{what}: no second layer");
+            assert_eq!(undo_label(&s), Some(STROKE_LABEL), "{what}");
+            assert_eq!((mask_at(&s, 50), mask_at(&s, 150)), (1.0, 1.0), "{what}");
+            assert!(active(&s).content == LayerContent::Adjustment(light.clone()), "{what}: values unchanged");
+        }
+    }
+}
+
+/// A stroke that names no adjustment takes Light where the document can have one, else what it offers.
+#[test]
+fn a_stroke_without_a_kind_takes_what_the_document_offers() {
+    let mut p = dab(50, false);
+    p.as_object_mut().unwrap().remove("kind");
+    let mut s = doc(None);
+    s.execute(CMD, p.clone()).unwrap();
+    assert_eq!(active_kind(&s), Some("light"));
+
+    let mut s = doc(Some("image.mode.multichannel"));
+    assert!(!offered_now(&s, "light"));
+    s.execute(CMD, p).unwrap();
+    assert!(active_kind(&s).is_some_and(|k| k != "light"), "{:?}", active_kind(&s));
+}
+
+/// Changing the document's mode takes a brush Light layer along: 16 bit keeps it, the modes without Light
+/// keep its Contrast in a classic layer.
+#[test]
+fn converting_the_document_converts_a_light_layer() {
+    for (convert, keeps) in [("image.mode.bits16", true), ("image.mode.cmyk", false), ("image.mode.grayscale", false), ("image.mode.lab", false)] {
+        let mut s = doc(None);
+        s.execute(CMD, dab(50, false)).unwrap();
+        let before = active(&s).content.clone();
+        s.execute(convert, json!({})).unwrap();
+        let light = s.active().unwrap().doc.walk().into_iter().map(|(_, _, l)| l).find(|l| l.name == "Light 1").expect("the layer is kept");
+        assert!(light.mask.is_some(), "{convert}");
+        if keeps {
+            assert!(light.content == before, "{convert}");
+        } else {
+            let classic = Adjustment::BrightnessContrast { brightness: 0.0, contrast: 25.0, legacy: false };
+            assert!(light.content == LayerContent::Adjustment(classic), "{convert}");
         }
     }
 }

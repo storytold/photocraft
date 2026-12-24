@@ -224,6 +224,45 @@ pub(crate) fn place_copy(doc: &mut Document, id: LayerId) -> Result<(i32, i32)> 
     Ok(fit_canvas(doc))
 }
 
+/// What `l` shows, for [`duplicate_shifts`]: a group's hidden layers don't count, as a hidden layer beside it doesn't.
+/// Fill and adjustment layers have no extent of their own. A shape counts with what it draws past the canvas too, which
+/// shows once the canvas grows.
+fn shown_extent(l: &Layer, doc: &Document, paints: &photocraft_compose::shape_paint::ShapePaints<'_>) -> Option<Rect> {
+    match &l.content {
+        LayerContent::Fill(_) | LayerContent::Adjustment(_) => None,
+        LayerContent::Group(g) => {
+            let r = crate::layer_copy_cmds::shown_children(&g.children).filter_map(|c| shown_extent(c, doc, paints)).fold(Rect::EMPTY, |a, b| a.union(&b));
+            (!r.is_empty()).then_some(r)
+        }
+        _ => crate::damage::align_bounds_with(l, doc, paints, doc.pixel_format().sample),
+    }
+}
+
+/// How far each of `boards`, the rectangles of artboards duplicated from another document, moves to its place in `dest`,
+/// as measured in the reference application (#28103). In a document without artboards each lands a [`GAP`] right of
+/// where it was in the source, at the same height. In one with artboards they keep their places relative to each other
+/// and land a [`GAP`] right of everything shown there, the boards and the visible layers beside them, centred on it
+/// vertically. The Background doesn't count: it fills the canvas (not measured outside a board).
+pub(crate) fn duplicate_shifts(dest: &Document, boards: &[Rect]) -> Result<Vec<(i32, i32)>> {
+    let no_room = |_| EngineError::Other("no room for the copied artboards in the destination document".into());
+    let paints = photocraft_compose::shape_paint::ShapePaints::new(dest);
+    let there = crate::layer_copy_cmds::shown_children(&dest.layers)
+        .filter(|l| l.artboard().is_none() && !dest.is_background(l.id))
+        .filter_map(|l| shown_extent(l, dest, &paints));
+    let mut there_boards = dest.artboards().into_iter().map(|b| b.2.rect).peekable();
+    // In i64: a board can lie at either end of the coordinates (#931).
+    let gap = i64::from(GAP);
+    if there_boards.peek().is_none() {
+        return boards.iter().map(|b| Ok((i32::try_from(i64::from(b.x1) - i64::from(b.x0) + gap).map_err(no_room)?, 0))).collect();
+    }
+    let there = there_boards.chain(there).fold(Rect::EMPTY, |a, b| a.union(&b));
+    let all = boards.iter().fold(Rect::EMPTY, |a, b| a.union(b));
+    let dx = i64::from(there.x1) + gap - i64::from(all.x0);
+    let dy = (i64::from(there.y0) + i64::from(there.y1) - i64::from(all.y0) - i64::from(all.y1)).div_euclid(2);
+    let shift = (i32::try_from(dx).map_err(no_room)?, i32::try_from(dy).map_err(no_room)?);
+    Ok(vec![shift; boards.len()])
+}
+
 /// Record a Duplicate's `inPlace` only when a copy (the selection after it) is an artboard: for
 /// any other layer it changes nothing, and Photoshop's Duplicate can't express it, so a recorded
 /// Alt-drag copy of a plain layer must stay exportable to .atn (#7200).
@@ -249,7 +288,15 @@ pub(crate) fn recorded_duplicate(s: &Session, mut p: Value) -> Value {
 /// Artboard tool draws or places (`layer.new.artboard` with `exactFit`).
 #[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
 pub(crate) fn fit_canvas_for_new_board(doc: &mut Document) -> (i32, i32) {
-    grow_canvas_by_steps(doc, &[])
+    grow_canvas_by_steps(doc, &[], false)
+}
+
+/// [`fit_canvas`] for artboards duplicated from another document (#28103): past an edge the canvas grows by whole old
+/// canvas widths or heights until the board is on it, one more when the board ends exactly on such a step (400 wide with
+/// a board ending at 710 gives 800, at 800 gives 1200, at 1500 gives 1600).
+#[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
+pub(crate) fn fit_canvas_for_duplicated_boards(doc: &mut Document) -> (i32, i32) {
+    grow_canvas_by_steps(doc, &[], true)
 }
 
 /// After a move in a document with artboards, grow the canvas over the moved top-level pixel
@@ -274,19 +321,25 @@ pub(crate) fn fit_canvas_for_moved_layers(doc: &mut Document, ids: &[LayerId]) -
     if loose.iter().all(|r| canvas.contains_rect(r)) {
         return (0, 0);
     }
-    grow_canvas_by_steps(doc, &loose)
+    grow_canvas_by_steps(doc, &loose, false)
 }
 
-/// [`fit_canvas_for_new_board`]'s growth over every board and the `extra` rects.
-fn grow_canvas_by_steps(doc: &mut Document, extra: &[Rect]) -> (i32, i32) {
+/// [`fit_canvas_for_new_board`]'s growth over every board and the `extra` rects; with `whole_steps`,
+/// [`fit_canvas_for_duplicated_boards`]'s.
+fn grow_canvas_by_steps(doc: &mut Document, extra: &[Rect], whole_steps: bool) -> (i32, i32) {
     let max = i64::from(crate::document_preset_cmds::MAX_DIMENSION);
     let boards: Vec<Rect> = doc.artboards().iter().map(|b| b.2.rect).chain(extra.iter().copied()).collect();
     // How far the canvas grows before and after its `len` on one axis, or `None` past the limit.
     let grow = |edges: &dyn Fn(&Rect) -> (i32, i32), len: u32| {
         let len = i64::from(len);
         let (lo, hi) = boards.iter().map(edges).fold((0, len), |(lo, hi), (a, b)| (lo.min(i64::from(a)), hi.max(i64::from(b))));
-        let before = if lo < 0 { len.max(-lo) } else { 0 };
-        let after = if hi > len { len.max(hi - len) } else { 0 };
+        // The growth on a side a board passes by `over`.
+        let growth = |over: i64| match over {
+            ..=0 => 0,
+            _ if whole_steps => (over / len.max(1) + 1) * len,
+            _ => len.max(over),
+        };
+        let (before, after) = (growth(-lo), growth(hi - len));
         let total = u32::try_from(before + len + after).ok().filter(|t| i64::from(*t) <= max)?;
         Some((i32::try_from(before).ok()?, total))
     };

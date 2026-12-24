@@ -7,6 +7,7 @@
 use craft::ui::contract::Bind;
 use craft::ui::dialog::Alert;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Label;
 use serde_json::{Value, json};
 
@@ -21,23 +22,23 @@ const COMMANDS: [&str; 7] =
 /// The brush-based tools Stroke Path can stroke with: `path.stroke`'s `tool`, its label and the tool
 /// whose brush it paints with.
 const STROKE_TOOLS: [(&str, &str, Tool); 17] = [
-    ("brush", "Brush", Tool::Brush),
     ("pencil", "Pencil", Tool::Pencil),
+    ("brush", "Brush", Tool::Brush),
     ("eraser", "Eraser", Tool::Eraser),
     ("backgroundEraser", "Background Eraser", Tool::BackgroundEraser),
     ("cloneStamp", "Clone Stamp", Tool::CloneStamp),
     ("patternStamp", "Pattern Stamp", Tool::PatternStamp),
+    ("mixerBrush", "Mixer Brush Tool", Tool::MixerBrush),
     ("healingBrush", "Healing Brush", Tool::Healing),
     ("spotHealingBrush", "Spot Healing Brush", Tool::SpotHealing),
     ("historyBrush", "History Brush", Tool::HistoryBrush),
+    ("smudge", "Smudge", Tool::Smudge),
     ("blur", "Blur", Tool::Blur),
     ("sharpen", "Sharpen", Tool::Sharpen),
-    ("smudge", "Smudge", Tool::Smudge),
     ("dodge", "Dodge", Tool::Dodge),
     ("burn", "Burn", Tool::Burn),
     ("sponge", "Sponge", Tool::Sponge),
-    ("colorReplacement", "Color Replacement", Tool::ColorReplacement),
-    ("mixerBrush", "Mixer Brush", Tool::MixerBrush),
+    ("colorReplacement", "Color Replacement Tool", Tool::ColorReplacement),
 ];
 
 /// The Make Selection operations, in Photoshop's order: (`path.toSelection` mode, label).
@@ -94,14 +95,21 @@ fn fill_params(app: &PhotocraftApp) -> Vec<Param> {
 /// current options) and Simulate Pressure, the one remembered row (#2978, #10527).
 fn stroke_params(_: &PhotocraftApp) -> Vec<Param> {
     let tools = STROKE_TOOLS.iter().map(|(key, label, _)| (key.to_string(), tl!(label).to_string().into())).collect();
-    vec![
-        plain("tool", "Tool:", ParamKind::choice(tools, Some("brush".into()))),
-        Param::new("simulatePressure", tl!("Simulate Pressure").to_string(), ParamKind::bool(false)),
-    ]
+    let mut tool = plain("tool", "Tool:", ParamKind::choice(tools, Some("brush".into())));
+    for &(key, _, brush) in &STROKE_TOOLS {
+        tool = tool.option_icon(key, IconSpec::svg(crate::icons::tool_icon(brush)));
+    }
+    vec![tool, Param::new("simulatePressure", tl!("Simulate Pressure").to_string(), ParamKind::bool(false))]
 }
 
-fn clipping_params(_: &PhotocraftApp) -> Vec<Param> {
-    vec![number("flatness", "Flatness:", (0.0, 100.0), 0.0, 1)]
+/// Opens at the document's stored flatness (#29185). A value outside 0.2 to 100 or with more than one decimal opens at 0.
+fn clipping_params(app: &PhotocraftApp) -> Vec<Param> {
+    let stored = app.session.active().and_then(|st| st.doc.clipping_path.as_ref()).map(|c| c.flatness);
+    let flatness = stored
+        .map(|f| (f, (f64::from(f) * 10.0).round() / 10.0))
+        .filter(|&(f, shown)| shown as f32 == f && (0.2..=100.0).contains(&shown))
+        .map_or(0.0, |(_, shown)| shown);
+    vec![number("flatness", "Flatness:", (0.0, 100.0), flatness, 1)]
 }
 
 fn transform_params(_: &PhotocraftApp) -> Vec<Param> {
@@ -169,17 +177,19 @@ fn open_with(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: Optio
         rows.insert(0, crate::filter_dialog::custom_shape_preview_row(app, Some(name)));
     }
     let key = command.to_owned();
-    let title = title(command);
+    let title = title(command, subpaths);
     crate::dialogs::params::open_param(app, command, fields, Value::Null, move |fields: &mut DialogFields| {
         ParamDialog::command(key.clone(), tl!(title).to_string(), rows.clone()).values(Bind::bound(fields)).opens_on_field(key == "edit.defineCustomShape")
     });
 }
 
-/// The dialog title, including the dedicated naming form used by Define Custom Shape.
-fn title(command: &str) -> &'static str {
+/// The dialog title, including the dedicated naming form used by Define Custom Shape. Fill Subpath… on one subpath
+/// opens "Fill Subpath", as in the reference (#29254); several subpaths keep "Fill Path" (not measured).
+fn title(command: &str, subpaths: Option<&[usize]>) -> &'static str {
     match command {
         "edit.defineCustomShape" => "Shape Name",
         "path.toSelection" => "Make Selection",
+        "path.fill" if subpaths.is_some_and(|s| s.len() == 1) => "Fill Subpath",
         "path.fill" => "Fill Path",
         "path.stroke" => "Stroke Path",
         "path.clippingPath.set" => "Clipping Path",
@@ -336,3 +346,7 @@ pub(crate) fn make_selection(app: &mut PhotocraftApp) -> Result<(), String> {
 #[cfg(test)]
 #[path = "define_custom_shape_alert_tests.rs"]
 mod define_custom_shape_alert_tests;
+
+#[cfg(test)]
+#[path = "fill_path_title_tests.rs"]
+mod fill_path_title_tests;

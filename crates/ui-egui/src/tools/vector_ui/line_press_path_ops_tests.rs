@@ -100,3 +100,45 @@ fn shift_alt_press_keeps_the_overlap_with_an_arrow_line() {
     // The shaft crosses the old line, so that part stays; the rest of the layer goes.
     assert_eq!([(200, 100), (300, 100), (300, 125)].map(|(x, y)| covered(path, x, y)), [false, true, false]);
 }
+
+// The press shortcut must not append under a path-wide inversion, which would
+// invert the operation itself. With New Layer selected, keep the existing
+// separate-Line behavior for this target until inversion-aware editing is supported.
+#[test]
+fn press_modifiers_leave_an_inverted_shape_unchanged() {
+    for press in [Modifiers::SHIFT, Modifiers::ALT, Modifiers::SHIFT | Modifiers::ALT] {
+        let mut app = setup();
+        app.run(
+            "shape.create",
+            json!({
+                "kind": "path",
+                "path": {"inverted": true, "subpaths": [{
+                    "closed": true,
+                    "knots": [[60.0, 140.0], [160.0, 140.0], [160.0, 240.0], [60.0, 240.0]]
+                }]}
+            }),
+        )
+        .unwrap();
+        let foreground = app.session.tools.foreground;
+        let before = app.session.active().unwrap();
+        let (target, layers, history) = (before.active_layer.unwrap(), before.doc.layers.len(), before.history.past_len());
+        assert!(covered(&active_shape(&app).path, 225, 190));
+        assert!(!covered(&active_shape(&app).path, 100, 190));
+
+        drag(&mut app, [225.0, 190.0], [325.0, 190.0], press, press);
+
+        let state = app.session.active().unwrap();
+        let LayerContent::Shape(target_shape) = &state.doc.layer(target).unwrap().content else { panic!("the target stays a shape") };
+        assert!(target_shape.path.inverted);
+        assert_eq!(target_shape.path.subpaths.len(), 1, "{press:?} does not modify the target");
+        assert!(covered(&target_shape.path, 225, 190));
+        assert!(!covered(&target_shape.path, 100, 190));
+        assert_ne!(state.active_layer, Some(target));
+        assert_eq!(state.doc.layers.len(), layers + 1);
+        assert_eq!(state.history.past_len(), history + 1);
+        assert_eq!(state.history.undo_label(), Some("Line Tool"));
+        assert_eq!(app.session.tools.foreground, foreground);
+        assert!(covered(&active_shape(&app).path, 275, 190));
+        assert!(!covered(&active_shape(&app).path, 275, 220));
+    }
+}

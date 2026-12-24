@@ -484,7 +484,6 @@ pub(crate) use placing::{affine_homography, empty_layer_to_smart, set_placement,
 use placing::{convert, reset_transform, shift_layer, via_copy};
 pub use placing::{layer_has_smart_content, layer_to_smart, layers_to_smart, placed_box, placement};
 pub use rendering::WarningRenderSources;
-pub(crate) use rendering::refresh_modified;
 pub use rendering::render_with_warnings_using;
 #[cfg(test)]
 use rendering::{NativeDigests, blend_surfaces, place, render_in};
@@ -495,6 +494,7 @@ pub use rendering::{
     with_source_context,
 };
 use rendering::{refresh_link_or_fail, refresh_or_fail};
+pub(crate) use rendering::{refresh_modified, require_refresh};
 pub(crate) use rendering::{render_with_warnings, source_box};
 pub(crate) use source::authorize_source;
 use source::authorized_source_bytes;
@@ -669,7 +669,8 @@ pub fn specs() -> Vec<CommandSpec> {
             |s, p| {
                 let path = path_param("layer.smartObjects.convertToLinked", p)?.to_string();
                 let p = &selected_target(s, p, is_smart);
-                set_source(s, p, "Convert to Linked", false, |meta, src| {
+                // The reference names the History state "Convert Smart Object to Linked" (#26923).
+                set_source(s, p, "Convert Smart Object to Linked", false, |meta, src| {
                     let (_, bytes) = source_bytes(meta, src).ok_or_else(|| other("the smart object's contents are unavailable"))?;
                     crate::file_cmds::write_file(&path, &bytes)?;
                     Ok(SmartSource::Linked { path })
@@ -772,6 +773,8 @@ mod stack_cache;
 mod unpack;
 
 #[cfg(test)]
+mod convert_generative_shift_tests;
+#[cfg(test)]
 mod convert_opacity_tests;
 #[cfg(test)]
 mod document_wide_enabled_tests;
@@ -793,3 +796,6 @@ mod reset_transform_enabled_tests;
 mod tests;
 #[cfg(test)]
 mod update_modified_size_tests;
+
+#[cfg(test)]
+mod convert_to_linked_history_tests;

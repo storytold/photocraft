@@ -9,6 +9,7 @@ use craft::settings::{Location, OpenOptions, Settings, SettingsFiles, SettingsSt
 use craft::theme::{ModeChoice, ThemeId};
 use craft::ui::patterns::preferences::{PrefValue, SettingsDraft};
 use egui::{Color32, vec2};
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use photocraft_engine::prefs::SavedPrefsExt;
 use photocraft_engine::prefs::{self, AppearanceMode};
 use photocraft_engine::preset_store::PresetStoreExt;
@@ -509,9 +510,12 @@ fn theme_star_saves_favorite_and_menu_groups_it() {
     let (_, files) = app_with_store();
     let mut h = prefs_harness(&files, "interface", vec2(1280.0, 800.0), |_| {});
     // The shared group's theme list shows the suite's names and reveals the star on the hovered row.
+    // Every row has a star in the accessibility tree; only the hovered row's is drawn.
+    let row = h.get_by_label("Pro Light Gray").rect();
     h.get_by_label("Pro Light Gray").hover();
     h.run_steps(2);
-    h.get_by_label("Add to Favorites").click();
+    let star = h.query_all_by_label("Add to Favorites").find(|star| row.y_range().contains(star.rect().center().y));
+    star.expect("the hovered row's star").click();
     h.run_steps(2);
     // The window has no Apply button (#17014): apply as the control channel does and keep it open.
     apply_window(h.state_mut()).unwrap();
@@ -1125,7 +1129,7 @@ fn restart_cases() -> Vec<Case> {
                 assert!(!app.ui.tool_options.move_auto_select);
                 assert_eq!(app.ui.tool_options.feather, 12.0);
                 assert_eq!(app.ui.tool_options.transform.interpolation, Some(Interpolation::NearestNeighbor));
-                assert_eq!(app.ui.tool_options.tolerance, crate::state::ToolOptions::default().tolerance, "only what differs is stored");
+                assert_eq!(app.ui.tool_options.magic_wand_tolerance, crate::state::ToolOptions::default().magic_wand_tolerance, "only what differs is stored");
             }),
         },
         Case {
@@ -1310,7 +1314,7 @@ fn damaged_cases() -> (Vec<Loaded>, Vec<Case>) {
         move |app| {
             let o = &app.ui.tool_options;
             let d = d();
-            assert_eq!((o.feather, o.tolerance, o.polygon_sides, o.eyedropper.size), (1000.0, 0.0, 3, d.eyedropper.size));
+            assert_eq!((o.feather, o.magic_wand_tolerance, o.polygon_sides, o.eyedropper.size), (1000.0, 0.0, 3, d.eyedropper.size));
             assert_eq!((o.crop.guide_orientation, o.fill_opacity, o.magnetic.width), (d.crop.guide_orientation, 1.0, 256.0));
             let ratio_top = *craft::ui::bars::ConstraintFields::RATIO_RANGE.end() as f32;
             assert_eq!((o.pattern_stamp_angle, o.marquee_width), (-180.0, ratio_top), "a ratio is cut to the Fixed Ratio top");
@@ -1328,7 +1332,7 @@ fn damaged_cases() -> (Vec<Loaded>, Vec<Case>) {
         cases.push(loaded("tool options of the wrong type", json!({"toolOptions": bad}), move |app| {
             let o = &app.ui.tool_options;
             assert!(o.move_auto_select && o.feather == 0.0);
-            assert_eq!(o.tolerance, tolerance);
+            assert_eq!(o.magic_wand_tolerance, tolerance);
         }));
     }
     for bad in [json!("junk"), json!(42), json!({"owner": [1], "brushes": "x"}), json!({"brushes": {"Eraser": 5}})] {
@@ -2618,13 +2622,26 @@ fn self_labelled_performance_rows_show_their_label_once() {
 }
 
 #[test]
-fn foreground_composite_caching_checkbox_persists_its_choice() {
+fn the_compositing_checkboxes_persist_their_choice() {
+    /// The setting switches the whole process: on again for the tests after this one.
+    struct SwitchOn;
+    impl Drop for SwitchOn {
+        fn drop(&mut self) {
+            photocraft_compose::set_multithreaded(true);
+        }
+    }
+    let _switch_on = SwitchOn;
+    checkbox_persists_its_choice("Foreground composite caching", |p| p.foreground_composite_caching);
+    checkbox_persists_its_choice("Multithreaded compositing", |p| p.multithreaded_compositing);
+}
+
+/// The Performance checkbox `label` is ticked on a new install, edits the draft only, and is saved by OK.
+fn checkbox_persists_its_choice(label: &str, read: fn(&photocraft_engine::prefs::Performance) -> bool) {
     use egui::accesskit::{Role, Toggled};
     use egui_kittest::kittest::{NodeT as _, Queryable};
 
     let (_, files) = app_with_store();
     let mut h = prefs_harness(&files, "performance", vec2(1400.0, 1000.0), |_| {});
-    let label = "Foreground composite caching";
     let checkbox = h.get_by_role_and_label(Role::CheckBox, label);
     assert_eq!(checkbox.accesskit_node().toggled(), Some(Toggled::True));
     checkbox.scroll_to_me();
@@ -2632,10 +2649,10 @@ fn foreground_composite_caching_checkbox_persists_its_choice() {
     h.get_by_role_and_label(Role::CheckBox, label).click();
     h.run_steps(3);
     assert_eq!(h.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled(), Some(Toggled::False));
-    assert!(h.state().session.prefs().performance.foreground_composite_caching, "the checkbox edits the draft");
+    assert!(read(&h.state().session.prefs().performance), "the checkbox edits the draft");
     crate::dialogs::testing::confirm(h.state_mut(), craft::ui::dialog::dialog_id("photocraft.preferences")).unwrap();
     save_preferences(h.state_mut()).unwrap();
-    assert!(!app_on(&files).session.prefs().performance.foreground_composite_caching);
+    assert!(!read(&app_on(&files).session.prefs().performance));
 }
 
 /// #18831: Performance shows the Graphics block, and its Advanced section the GPU Backend choice, on every system, not
@@ -2775,6 +2792,15 @@ fn memory_usage_percent_keeps_its_label_whole_in_a_wider_window() {
     let line = rect("History states").height();
     let label = rect("Memory Usage Percent");
     assert!(label.height() < line * 1.5, "Memory Usage Percent stays on one line: {label:?}, a line is {line}");
+}
+
+/// #21967: Preferences › General shows the Color picker choice only on Windows, where the system Color Picker is.
+#[test]
+fn the_color_picker_choice_shows_only_on_windows() {
+    let files = Arc::new(MemoryFiles::default());
+    let h = prefs_harness(&files, "general", vec2(1280.0, 800.0), |_| {});
+    let shown = h.query_all_by_role(egui::accesskit::Role::ComboBox).any(|n| n.accesskit_node().label().as_deref() == Some("Color picker"));
+    assert_eq!(shown, cfg!(target_os = "windows"), "the Color picker row shows on Windows only");
 }
 
 /// #10585: the Actions panel's closed set folders come back after a restart, a folder opened again comes back open,

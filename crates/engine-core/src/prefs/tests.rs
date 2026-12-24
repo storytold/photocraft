@@ -906,6 +906,13 @@ fn linux_only_preferences_show_only_on_linux() {
     assert!(LINUX_ONLY.iter().all(|p| free_text.contains(p) || choices(p).is_some()), "every Linux-only preference is a real one");
 }
 
+/// #21967: the system Color Picker is the Windows colour dialog, so the choice shows only there.
+#[test]
+fn windows_only_preferences_show_only_on_windows() {
+    assert_eq!(is_hidden("general.colorPicker"), !cfg!(target_os = "windows"));
+    assert!(WINDOWS_ONLY.iter().all(|p| choices(p).is_some()), "every Windows-only preference is a real one");
+}
+
 #[test]
 fn the_default_pressure_curve_is_linear() {
     let c = PressureCurve::new(&Preferences::default().tools.pressure_curve);
@@ -1740,4 +1747,18 @@ fn an_inline_set_refuses_a_menu_command_a_bare_key() {
     }
     s.execute("edit.keyboardShortcuts", json!({"sets": {"Mine": {"shortcuts": {"file.open": "F9", "tools.select.move": "K"}}}})).unwrap();
     s.execute("edit.keyboardShortcuts", json!({"sets": {"Mine": {"shortcuts": {"file.open": "A"}}}, "checkMenuKeys": false})).unwrap();
+}
+
+/// #25961: on by default and for older settings files, whatever they say about the older key.
+#[test]
+fn multithreaded_compositing_defaults_on_and_round_trips() {
+    let path = "performance.multithreadedCompositing";
+    let old: Preferences = serde_json::from_value(json!({"performance": {"legacyCompositing": true}})).unwrap();
+    assert!(old.performance.multithreaded_compositing);
+    let mut s = crate::session();
+    s.execute("prefs.set", json!({"path": path, "value": false})).unwrap();
+    let restored: Preferences = serde_json::from_value(s.prefs().to_json()).unwrap();
+    assert!(!restored.performance.multithreaded_compositing);
+    s.execute("prefs.reset", json!({"path": path})).unwrap();
+    assert!(s.prefs().performance.multithreaded_compositing);
 }

@@ -77,7 +77,8 @@ fn stack_image_classified(
             let mut one = l.clone();
             one.blend = BlendMode::Normal;
             one.clipped = false;
-            if cmyk { photocraft_compose::render_layer_in(&doc, &one, bounds).into_px() } else { photocraft_compose::render_layer(&one, bounds).into_px() }
+            let alone = if cmyk { photocraft_compose::render_layer_in(&doc, &one, bounds) } else { crate::adjust_cmds::layer_alone(&doc, &one, bounds) };
+            alone.into_px()
         })
         .collect();
     if frames.is_empty() {
@@ -874,7 +875,7 @@ fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool, ctx: &JobCtx) -
     Ok(true)
 }
 
-fn require_refresh(doc: &Document, id: LayerId, refreshed: bool) -> Result<()> {
+pub(crate) fn require_refresh(doc: &Document, id: LayerId, refreshed: bool) -> Result<()> {
     if refreshed {
         return Ok(());
     }

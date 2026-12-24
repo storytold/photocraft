@@ -101,8 +101,8 @@ fn mode_entries(disabled: &[PaintMode], threshold: bool) -> Vec<Entry<PaintMode>
             .into_iter()
             .map(|((mode, behind), _)| match (mode, behind) {
                 (Some(m), _) => crate::panels::blend_entry(PaintMode::Blend(m), m),
-                (None, true) => BlendKeyEntry::behind(PaintMode::Behind),
-                (None, false) => BlendKeyEntry::clear(PaintMode::Clear),
+                (None, true) => crate::panels::painting_mode_entry(PaintMode::Behind, true),
+                (None, false) => crate::panels::painting_mode_entry(PaintMode::Clear, false),
             })
             .collect();
         blend_entries(&keys, |entry| match entry.key {
@@ -252,7 +252,7 @@ fn apply_values(app: &mut PhotocraftApp, tool: Tool, brush: &mut BrushSettings, 
     brush.pressure_opacity = after.pressure_opacity;
     brush.pressure_size = after.pressure_size;
     brush.build_up = after.build_up;
-    // The Brush's and Pencil's Angle field edits the tip angle the Brush Settings panel shows (#11811, #11964).
+    // The Angle field edits the tip angle the Brush Settings panel shows (#11811, #11964, #25423).
     if after.angle != before.angle {
         brush.angle = after.angle as f32;
     }
@@ -555,6 +555,10 @@ mod brush_options_bar_angle_alerts_tests;
 #[cfg(test)]
 #[path = "../../pencil_angle_field_tests.rs"]
 mod pencil_angle_field_tests;
+
+#[cfg(test)]
+#[path = "../../eraser_bar_angle_field_tests.rs"]
+mod eraser_bar_angle_field_tests;
 
 #[cfg(test)]
 #[path = "../../mixer_bar_fields_tests.rs"]

@@ -77,6 +77,13 @@ fn creation() -> Vec<CommandSpec> {
     ]
 }
 
+/// Duplicate Layer needs an active layer, and is disabled in Bitmap, Indexed Color and Multichannel
+/// documents, as the Layer › New entries are (#27888).
+fn can_duplicate(s: &Session) -> std::result::Result<(), String> {
+    crate::edit_cmds::layer_new_mode_enabled(s)?;
+    has_layer(s)
+}
+
 /// Duplicate Layer, into the same document or a new one.
 fn duplication() -> Vec<CommandSpec> {
     vec![cmd!(
@@ -84,8 +91,8 @@ fn duplication() -> Vec<CommandSpec> {
         "Duplicate Layer…",
         ["Layer"],
         None,
-        r##"{"layer":id?,"inPlace":bool=false (artboards: keep the copy on the original instead of beside it),"withLinks":bool=false (also copy every layer linked to a selected one; the copies are linked only among themselves, as the Move tool's Alt-drag copies; not with "document":"new"),"name":str? (one copy: its name),"document":index|"new"=same document (Photoshop's Destination: "new" makes a new document the size of this canvas holding just the copies),"documentName":str? (the new document's name)} (no layer: every selected layer)"##,
-        has_layer,
+        r##"{"layer":id?,"inPlace":bool=false (artboards: keep the copy on the original instead of beside it),"withLinks":bool=false (also copy every layer linked to a selected one; the copies are linked only among themselves, as the Move tool's Alt-drag copies; not with "document":"new"),"name":str? (one copy: its name; ignored for the Background copied with "document":"new", which keeps its own name),"document":index|"new"=same document (Photoshop's Destination: "new" makes a new document the size of this canvas holding just the copies),"documentName":str? (the new document's name)} (no layer: every selected layer)"##,
+        can_duplicate,
         |s, p| {
             let with_links = p.get("withLinks").and_then(Value::as_bool).unwrap_or(false);
             if let Some(d) = p.get("document") {
@@ -341,7 +348,7 @@ fn masks() -> Vec<CommandSpec> {
 /// Merge Down, Merge Group and Flatten Image.
 fn merging() -> Vec<CommandSpec> {
     vec![
-        cmd!("layer.mergeDown", "Merge Down", ["Layer"], None, r##"{"layer":id?}"##, has_layer, |s, p| {
+        cmd!("layer.mergeDown", "Merge Down", ["Layer"], None, r##"{"layer":id?}"##, crate::layer_multi_cmds::can_merge_down, |s, p| {
             let id = layer_param(s, p)?;
             merge_down(s, id)
         }),
@@ -441,6 +448,14 @@ fn adjustments() -> Vec<CommandSpec> {
             }
             let p = &rest;
             let id = layer_param(s, p)?;
+            // Remember a changed Color Balance checkbox after the edit succeeds. A reset that leaves the
+            // checkbox alone (or an unrelated tone edit on an older layer) doesn't replace the session choice.
+            let color_balance_choice = match s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content) {
+                Some(LayerContent::Adjustment(Adjustment::ColorBalance { preserve_luminosity, .. })) => {
+                    p.get("preserveLuminosity").and_then(Value::as_bool).filter(|choice| choice != preserve_luminosity)
+                }
+                _ => None,
+            };
             let eyedropped = crate::adjust_params::layer_eyedropper(s, id, p)?;
             // Named after the layer's kind, with the label of its "New … Layer" state (#17623).
             let label = match s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content) {
@@ -449,6 +464,7 @@ fn adjustments() -> Vec<CommandSpec> {
                 // Any other layer is refused below, so this name is never recorded.
                 _ => "Modify Adjustment".to_string(),
             };
+            let opening = s.active().ok_or(EngineError::NoDocument)?.opening;
             let (warnings, photo_filter_preserve) = s.edit(&label, |doc, _| {
                 let mode = doc.mode;
                 let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
@@ -467,7 +483,7 @@ fn adjustments() -> Vec<CommandSpec> {
                 } else if crate::adjust_params::user_keys(p).is_empty() {
                     crate::adjust_params::defaults_for_layer(kind, adj, mode)?
                 } else if matches!(adj, Adjustment::Grain { .. }) {
-                    crate::adjust_params::layer_from_params(kind, p, adj, mode, id)?
+                    crate::adjust_params::layer_from_params(kind, p, adj, mode, (opening, id))?
                 } else {
                     crate::adjust_params::from_command_params(kind, p, Some(adj), mode)?
                 };
@@ -479,6 +495,9 @@ fn adjustments() -> Vec<CommandSpec> {
                 };
                 Ok((crate::adjust_params::warnings(kind, p), preserve))
             })?;
+            if let Some(choice) = color_balance_choice {
+                s.edit_state.color_balance_preserve_luminosity = Some(choice);
+            }
             if let Some(preserve) = photo_filter_preserve {
                 s.edit_state.photo_filter_preserve_luminosity = Some(preserve);
             }

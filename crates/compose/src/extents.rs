@@ -71,7 +71,7 @@ pub fn layer_bounds(layer: &Layer, canvas: Rect) -> Rect {
 /// has no pixels of its own that would cover it.
 fn frame_stroke_bounds(layer: &Layer, canvas: Rect) -> Rect {
     shape_split::frame_shape(layer)
-        .and_then(|sh| photocraft_vector::CompiledShape::new(&sh, photocraft_vector::DEFAULT_TOLERANCE, canvas).bounds())
+        .and_then(|sh| super::par::nested(|| photocraft_vector::CompiledShape::new(&sh, photocraft_vector::DEFAULT_TOLERANCE, canvas)).bounds())
         .map_or(Rect::EMPTY, |r| r.intersect(&canvas))
 }
 
@@ -156,7 +156,7 @@ pub(crate) fn effect_shape_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &
         Some(s) => surface_to_buffer_with(s, rect, &shape_alloc)?.px.iter().map(|p| p[3]).collect(),
         None => vec![0.0; n],
     };
-    let cov = photocraft_vector::path_coverage(path, rect);
+    let cov = super::par::nested(|| photocraft_vector::path_coverage(path, rect));
     let mv = mask_vals(layer, rect, cx);
     let (w, h) = (rect.width() as usize, rect.height() as usize);
     let mut out = vec![0.0; n];
@@ -196,7 +196,7 @@ fn fill_past_canvas(layer: &Layer, rect: Rect, cx: &Ctx, a: &mut [f32]) {
     if !fills_past_canvas(layer) || cx.canvas.contains_rect(&rect) {
         return;
     }
-    let cov = photocraft_vector::path_coverage(&sh.path, rect);
+    let cov = super::par::nested(|| photocraft_vector::path_coverage(&sh.path, rect));
     let density = if sh.density.is_finite() { sh.density.clamp(0.0, 1.0) } else { 1.0 };
     let mv = mask_vals(layer, rect, cx);
     let w = rect.width() as usize;
@@ -482,9 +482,35 @@ pub fn soft_shape_frame(sh: &photocraft_doc::ShapeLayer, format: photocraft_colo
     let mut path = sh.path.clone();
     path.inverted = false;
     let hard = photocraft_doc::ShapeLayer { density: 1.0, feather: 0.0, path, fill: sh.fill.clone(), stroke: sh.stroke.clone(), ..Default::default() };
-    let shape = photocraft_vector::CompiledShape::new(&hard, photocraft_vector::DEFAULT_TOLERANCE, canvas);
+    let shape = super::par::nested(|| photocraft_vector::CompiledShape::new(&hard, photocraft_vector::DEFAULT_TOLERANCE, canvas));
     let r = shape.bounds()?.intersect(&canvas);
-    trim_to_painted(r, |strip| shape.render(format, strip).content_bounds())
+    trim_to_painted(r, |strip| super::par::nested(|| shape.render(format, strip)).content_bounds())
+}
+
+/// The pixels a shape's path covers within `canvas`, whatever its stroke, fill, Density and Feather
+/// add or leave out: the frame the same shape has with a plain fill and no stroke. The path is
+/// taken where Align Edges draws it, and `format` is the document's, as in [`soft_shape_frame`]:
+/// its depth decides which faint edge pixels count. `None` for a path that encloses nothing,
+/// without rendering the box a long diagonal line spans.
+pub fn shape_path_frame(sh: &photocraft_doc::ShapeLayer, format: photocraft_color::PixelFormat, canvas: Rect) -> Option<Rect> {
+    if sh.path.subpaths.iter().all(is_straight) {
+        return None;
+    }
+    let path = photocraft_vector::align_edges::aligned_path(sh, photocraft_vector::DEFAULT_TOLERANCE).unwrap_or_else(|| sh.path.clone());
+    let fill = Some(photocraft_doc::Fill::Solid(photocraft_doc::Color::BLACK));
+    let plain = photocraft_doc::ShapeLayer { path, fill, ..Default::default() };
+    soft_shape_frame(&plain, format, canvas)
+}
+
+/// Whether every anchor and handle of `sub` lies on one line, so its fill has no area.
+fn is_straight(sub: &photocraft_doc::vector::Subpath) -> bool {
+    let points = || sub.knots.iter().flat_map(|k| [k.anchor, k.in_ctrl, k.out_ctrl]);
+    let Some(start) = points().next() else { return true };
+    let from_start = |p: photocraft_geom::Point| (p.x - start.x, p.y - start.y);
+    let (dx, dy) = points().map(from_start).fold((0.0, 0.0), |far: (f64, f64), p| if p.0.hypot(p.1) > far.0.hypot(far.1) { p } else { far });
+    let length = dx.hypot(dy);
+    // Within a millionth of a pixel: a transformed line is off by rounding only.
+    points().map(from_start).all(|(x, y)| (x * dy - y * dx).abs() <= 1e-6 * length)
 }
 
 /// `r` shrunk to the pixels `painted` reports (the painted bounds within a strip of `r`, empty if

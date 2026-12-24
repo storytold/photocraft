@@ -110,12 +110,14 @@ fn styled_ancestor(doc: &Document, target: LayerId) -> bool {
 fn keeps_gray(adj: &Adjustment) -> bool {
     match adj {
         Adjustment::BrightnessContrast { .. }
+        | Adjustment::Light { .. }
         | Adjustment::Levels { .. }
         | Adjustment::Curves { .. }
         | Adjustment::Exposure { .. }
         | Adjustment::Posterize { .. }
         | Adjustment::Threshold { .. }
-        | Adjustment::Invert => true,
+        | Adjustment::Invert
+        | Adjustment::ClarityDehaze { .. } => true,
         Adjustment::HueSaturation { colorize, .. } => !colorize,
         _ => false,
     }

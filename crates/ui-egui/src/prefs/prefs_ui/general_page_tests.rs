@@ -12,7 +12,7 @@ use crate::PhotocraftApp;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-const LEFT: [&str; 3] = ["Auto show the Home Screen", "Skip Transform when Placing", "Use Legacy Free Transform"];
+const LEFT: [&str; 4] = ["Auto-Update Open File-based Documents", "Auto show the Home Screen", "Skip Transform when Placing", "Use Legacy Free Transform"];
 const RIGHT: [&str; 4] = ["Beep When Done", "Export Clipboard", "Resize Image During Place", "Always Create Smart Objects when Placing"];
 const ZOOM: [&str; 3] = ["Zoom with Scroll Wheel", "Animated Zoom", "Zoom Resizes Windows"];
 
