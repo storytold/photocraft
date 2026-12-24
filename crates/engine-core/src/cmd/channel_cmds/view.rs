@@ -32,6 +32,10 @@ pub struct ChannelView {
     pub color_hidden: Vec<bool>,
     /// Visible alpha channels (missing entries are hidden).
     pub alpha_visible: Vec<bool>,
+    /// An alpha channel's eye was clicked (`channel.setVisible`). An opened document's alpha eyes
+    /// start off without anyone having switched them off, so an eye off reads as the user's only
+    /// once this is set.
+    pub alpha_eye_set: bool,
     pub quick_mask_hidden: bool,
     /// Every ink of a Multichannel document is targeted together, as every colour channel is while
     /// the composite is targeted in RGB (#19850). `target` is then the first ink, and pixel commands

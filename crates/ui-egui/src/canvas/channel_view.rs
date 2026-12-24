@@ -488,9 +488,10 @@ enum LoneAlpha<'a> {
 }
 
 impl<'a> LoneAlpha<'a> {
-    /// `None` for every other document, where the alpha channel's eye is off (that shows the Quick
-    /// Mask alone or the plain composite), and in Quick Mask while the alpha channel itself is
-    /// edited: that stays its grayscale picture under the Quick Mask's overlay.
+    /// `None` for every other document, where the alpha channel's eye was switched off (that shows
+    /// the Quick Mask alone or the plain composite), and in Quick Mask while the alpha channel
+    /// itself is edited: that stays its grayscale picture under the Quick Mask's overlay. In Quick
+    /// Mask an eye that is off only because the document was opened still shows the overlay.
     fn of(doc: &'a Document, v: &ChannelView) -> Option<Self> {
         let [alpha] = doc.channels.as_slice() else { return None };
         if doc.mode != ColorMode::Multichannel || alpha.spot.is_some() {
@@ -500,10 +501,10 @@ impl<'a> LoneAlpha<'a> {
         let edited = v.target == ChannelTarget::Alpha(0);
         match doc.quick_mask.as_ref().filter(|_| !v.quick_mask_hidden) {
             Some(_) if edited => None,
-            // An opened document's alpha eye starts off while the composite shows the channel. Only
-            // targeting the channel hides the colour channels, so an eye off with those hidden was
-            // switched off.
-            Some(quick) if shown || v.visible_colors(color_count(doc)) > 0 => Some(Self::Overlays { alpha, quick }),
+            // An opened document's alpha eye starts off while the composite shows the channel. An
+            // eye off after a click, or with the colour channels hidden (targeting the channel
+            // hides them), was switched off.
+            Some(quick) if shown || (!v.alpha_eye_set && v.visible_colors(color_count(doc)) > 0) => Some(Self::Overlays { alpha, quick }),
             None if shown => Some(Self::Gray(alpha)),
             _ => None,
         }

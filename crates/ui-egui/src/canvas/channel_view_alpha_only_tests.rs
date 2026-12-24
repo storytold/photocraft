@@ -100,6 +100,21 @@ fn hiding_the_only_alpha_in_quick_mask_leaves_the_mask_in_grayscale() {
     assert_eq!(halves(&app), (Color32::WHITE, Color32::BLACK));
 }
 
+/// An opened document's alpha eye starts off with the colour channels showing: clicking it on and
+/// off again must take the overlay away, as it was never the document's own state.
+#[test]
+fn switching_the_only_alpha_eye_off_in_a_reopened_document_brings_back_the_mask_tint() {
+    let mut app = reopened(&document(0));
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+    quick_mask(&mut app, true);
+    assert_overlays(&app);
+    eye(&mut app, json!(0), true);
+    assert_overlays(&app);
+    eye(&mut app, json!(0), false);
+    let (selected, masked) = halves(&app);
+    assert!(!selected.is_opaque() && !masked.is_opaque(), "the Quick Mask's tint over the composite: {selected:?} {masked:?}");
+}
+
 /// Clicking the alpha channel's row in Quick Mask edits that channel, so its gray values show.
 #[test]
 fn editing_the_only_alpha_in_quick_mask_shows_its_grays_under_the_mask() {
