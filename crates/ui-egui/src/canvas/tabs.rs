@@ -82,7 +82,10 @@ fn show_tabs(app: &PhotocraftApp, ui: &mut egui::Ui, views: &[(usize, ViewKey)],
         .filter_map(|&(i, key)| {
             let st = docs.get(i)?;
             let zoom = view_of(app, key).map_or(100.0, |v| v.zoom * 100.0);
-            Some(DocumentTab::new(DocTab::View(key), tab_title_at(app, i, zoom)).modified(st.is_dirty()).spaced_mark(true))
+            let tab = DocumentTab::new(DocTab::View(key), tab_title_at(app, i, zoom)).modified(st.is_dirty()).spaced_mark(true);
+            // The overflow list names the document alone (#27808). Views of one document keep their titles there, which
+            // tell them apart by zoom.
+            Some(if views_of(app, key.doc).len() > 1 { tab } else { tab.list_label(titled_name(app, st)) })
         })
         .collect();
     if opening {
@@ -481,6 +484,10 @@ pub(super) fn move_target_after_filter(visible: &[usize], from: usize, to: usize
 #[cfg(test)]
 #[path = "../file_info_copyright_title_tests.rs"]
 mod file_info_copyright_title_tests;
+
+#[cfg(test)]
+#[path = "document_tab_overflow_names_tests.rs"]
+mod document_tab_overflow_names_tests;
 
 #[cfg(test)]
 #[path = "crop_preview_title_tests.rs"]
