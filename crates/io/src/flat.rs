@@ -501,6 +501,7 @@ pub(crate) fn apply_flat_format(r: &mut ImportResult, bytes: &[u8], format: Opti
         Some(Format::Gif) => codecs::gif_palette(bytes),
         _ => None,
     };
+    let no_transparent_colour = palette.as_ref().is_some_and(|(_, transparent)| transparent.is_none());
     if let Some((colors, transparent)) = palette.filter(|(c, _)| !c.is_empty())
         && r.document.mode == ColorMode::Rgb
     {
@@ -512,6 +513,9 @@ pub(crate) fn apply_flat_format(r: &mut ImportResult, bytes: &[u8], format: Opti
     r.document.file_encoding = photocraft_doc::FileEncoding { source_images: r.document.file_encoding.source_images.or(encoding.source_images), ..encoding };
     if format == Some(Format::Tga) && img.is_some_and(|i| i.layout() == ChannelLayout::Rgba) {
         tga_alpha_to_channel(&mut r.document)?;
+    }
+    if format == Some(Format::Gif) && no_transparent_colour && r.document.file_encoding.source_images.is_none() {
+        opaque_gif_to_background(&mut r.document);
     }
     // OpenEXR and Radiance HDR hold linear, scene-referred values (Rec. 709 primaries unless
     // stated otherwise, and an OpenEXR `Y` is linear luminance): tag them linear sRGB or linear
@@ -651,6 +655,19 @@ pub fn apply_file_encoding(doc: &Document, opts: &mut codecs::EncodeOptions) {
         opts.webp_quality = q.min(100);
     }
     opts.png_stereo = e.png_stereo.and_then(codecs::PngStereo::from_mode);
+}
+
+/// A GIF with one frame and no transparent colour opens as the locked Background, as other opaque
+/// images do (#30999); its decoder always gives an alpha channel. A frame smaller than the canvas
+/// leaves clear pixels, which a Background can't hold.
+fn opaque_gif_to_background(doc: &mut Document) {
+    let canvas = doc.bounds();
+    let Some(layer) = doc.layers.first_mut() else { return };
+    if layer.surface().is_some_and(|s| s.format().alpha && opaque_surface(s, canvas)) {
+        layer.name = "Background".into();
+        layer.locks.transparency = true;
+        layer.locks.position = true;
+    }
 }
 
 /// Photoshop opens a 32-bit Targa as an opaque Background plus an "Alpha 1" channel holding the
@@ -3835,6 +3852,10 @@ mod fused_tile_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "gif_background_tests.rs"]
+mod gif_background_tests;
 
 #[cfg(test)]
 mod png_stream_tests;
