@@ -10,7 +10,7 @@ use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, bind_
 use craft::ui::dialog::{Alert, HostedAlert};
 use craft::ui::display::Divider;
 use craft::ui::form::Field;
-use craft::ui::runtime::env::{Env, Label};
+use craft::ui::runtime::env::{Env, Label, LengthUnits, UnitKind};
 use craft::ui::text::RangeAlert;
 use photocraft_doc::{Fill, LayerContent};
 use photocraft_engine::presets::PresetsExt;
@@ -242,11 +242,19 @@ fn star_points_range_alert(title: String, env: &Env) -> Alert<'static> {
     Alert::new(title, words.range_integer.fill(&[("low", low.as_str()), ("high", high.as_str())]))
 }
 
+/// Whether `range`, in the unit its field shows, is `pixels` (0 to an end, in pixels at `ppi`): the bar also reports
+/// the ranges of its other fields.
+fn is_pixel_range(range: &RangeAlert, pixels: &std::ops::RangeInclusive<f64>, ppi: f64, env: &Env) -> bool {
+    let shown = LengthUnits::new(UnitKind::Pixels, range.unit_kind.unwrap_or(UnitKind::Pixels), ppi);
+    let end = env.units().length_scale(shown).map(|scale| pixels.end() * scale);
+    *range.range.start() == *pixels.start() && end.is_some_and(|end| (range.range.end() - end).abs() <= end * 1e-9)
+}
+
 /// The shared bar reports the clamped range, even if the value was already at the limit.
-fn bar_range_alert(kind: ShapeKind, range: RangeAlert, env: &Env) -> Alert<'static> {
+fn bar_range_alert(kind: ShapeKind, range: RangeAlert, ppi: f64, env: &Env) -> Alert<'static> {
     let is_geometry = match kind {
-        ShapeKind::Rectangle | ShapeKind::RoundedRectangle | ShapeKind::Triangle => range.range == RADIUS_RANGE,
-        ShapeKind::Line => range.range == LINE_WEIGHT_RANGE,
+        ShapeKind::Rectangle | ShapeKind::RoundedRectangle | ShapeKind::Triangle => is_pixel_range(&range, &RADIUS_RANGE, ppi, env),
+        ShapeKind::Line => is_pixel_range(&range, &LINE_WEIGHT_RANGE, ppi, env),
         ShapeKind::Polygon | ShapeKind::Star => range.whole,
         _ => false,
     };
@@ -299,6 +307,40 @@ fn number_proposal(event: &EditEvent<Option<f64>>) -> Option<f64> {
     }
 }
 
+/// A Line tool field that shows its length in a unit typed into it (#28400). The unit lasts until the app closes:
+/// whether it outlives a restart was not measured, so it is not saved with the tool options.
+#[derive(Clone, Copy)]
+enum LineField {
+    Weight,
+    W,
+    H,
+}
+
+impl LineField {
+    fn id(self) -> egui::Id {
+        egui::Id::unique(match self {
+            LineField::Weight => "line-weight-unit",
+            LineField::W => "line-w-unit",
+            LineField::H => "line-h-unit",
+        })
+    }
+
+    /// The unit the field shows; pixels until another one is typed.
+    fn unit(self, ctx: &egui::Context) -> UnitKind {
+        ctx.data(|data| data.get_temp(self.id())).unwrap_or(UnitKind::Pixels)
+    }
+
+    /// Shows the field in `unit` from now on.
+    fn keep(self, ctx: &egui::Context, unit: UnitKind) {
+        ctx.data_mut(|data| data.insert_temp(self.id(), unit));
+    }
+}
+
+/// Whether a field may show its length in `unit`: the units of the bar's units menus.
+fn is_bar_unit(unit: UnitKind) -> bool {
+    matches!(unit, UnitKind::Pixels | UnitKind::Inches | UnitKind::Centimetres | UnitKind::Millimetres | UnitKind::Points | UnitKind::Picas)
+}
+
 /// What the Line tool's W and H fields report for the bar to answer with an alert.
 #[derive(Default)]
 struct LineSizeAlerts {
@@ -313,11 +355,11 @@ struct LineSizeAlerts {
 /// shows off and changes nothing. Each takes 1 to 300000 px, decimals kept (#19759); a typed value past that
 /// becomes the closest end, and its range alert comes back for the bar to show. Text the fields cannot read
 /// (`100.5` under a decimal comma, `50%`) keeps the number it begins with, or the old size, and comes back as an
-/// invalid entry (#28395).
+/// invalid entry (#28395). A length typed in another unit converts at `ppi`, and a live line's field shows that unit
+/// from then on when it is one of the bar's units and the line took the size (#28400).
 fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, target: Option<&SelectedShape>, ppi: f64) -> LineSizeAlerts {
     use craft::ui::contract::{ShowContainer as _, SideLabel};
     use craft::ui::form::Field;
-    use craft::ui::runtime::env::{Label, LengthUnits, UnitKind};
     use craft::ui::text::NumberField;
 
     if tool != Tool::Line {
@@ -326,19 +368,20 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
     let live = target.and_then(|s| s.live.as_ref().map(|l| (s.doc, s.layer, l.clone())));
     let size = live.as_ref().and_then(|(_, _, l)| photocraft_engine::vector_cmds::line_frame_size(l));
     let (w, h) = size.unwrap_or((0.0, 0.0));
-    let field = |ui: &mut egui::Ui, key: &str, caption: &str, value: f64| {
+    let field = |ui: &mut egui::Ui, key: &str, caption: &str, value: f64, which: LineField| {
         let caption = Label::from(caption.to_owned());
         Field::new(caption.clone())
             .id_salt(key)
             .side(SideLabel::new().scrub(true))
             .show(ui, |ui, _| {
+                let unit = if size.is_some() { which.unit(ui.ctx()) } else { UnitKind::Pixels };
+                let lengths = LengthUnits::new(UnitKind::Pixels, unit, ppi);
                 // Two decimals, as the reference shows a line's length (223.61 px); a whole number shows none.
+                let decimals = if unit == UnitKind::Pixels { 2 } else { *unit.decimals().end() };
                 // A length in another unit converts to pixels, so `1 in` is not text that begins with a 1.
-                let lengths = LengthUnits::new(UnitKind::Pixels, UnitKind::Pixels, ppi);
-                let codec = craft::behavior::NumberCodec::new(Env::of(ui).units().length_reader(lengths), 2).keeps_leading_number();
-                let shown = NumberField::new(caption.clone(), Bind::given(Some(value)))
+                let codec = craft::behavior::NumberCodec::new(Env::of(ui).units().length_reader(lengths), decimals).keeps_leading_number();
+                let shown = NumberField::length(caption.clone(), Bind::given(Some(value)), lengths)
                     .range(LINE_SIZE_RANGE)
-                    .unit_kind(UnitKind::Pixels)
                     .codec(codec)
                     // Up/Down step from the value as it is: 12.37 Up gives 13.37 (#19754).
                     .step_keeps_decimals()
@@ -350,18 +393,20 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
                     .strict_decimal()
                     .invalid_entries()
                     .show(ui);
-                (shown.edit.events, shown.out_of_range, shown.invalid_entry)
+                (shown.edit.events, shown.out_of_range, shown.invalid_entry, shown.typed_unit.filter(|typed| is_bar_unit(*typed)))
             })
             .inner
             .unwrap_or_default()
     };
     Divider::vertical().show(ui);
-    let (w_events, w_range, w_invalid) = field(ui, "line-w", tl!("W:"), w);
+    let (w_events, w_range, w_invalid, w_unit) = field(ui, "line-w", tl!("W:"), w, LineField::W);
     let _ = craft::ui::text::link_toggle(Label::from(tl!("Maintain aspect ratio").to_owned()), Bind::given(false)).show(ui);
-    let (h_events, h_range, h_invalid) = field(ui, "line-h", tl!("H:"), h);
+    let (h_events, h_range, h_invalid, h_unit) = field(ui, "line-h", tl!("H:"), h, LineField::H);
     let alerts = LineSizeAlerts { out_of_range: w_range.or(h_range), invalid_entry: w_invalid.or(h_invalid) };
     let (Some((doc, layer, live)), Some((w, h))) = (live, size) else { return alerts };
-    for (axis, events) in [("w", w_events), ("h", h_events)] {
+    for (axis, events, which, typed_unit) in [("w", w_events, LineField::W, w_unit), ("h", h_events, LineField::H, h_unit)] {
+        // A refused size leaves the field in the unit it had.
+        let (mut refused, mut applied) = (false, false);
         for event in &events {
             let Some(value) = number_proposal(event) else { continue };
             let (length, thickness) = if axis == "w" { (value, h) } else { (w, value) };
@@ -372,6 +417,7 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
                     app.ui.status = message;
                     app.ui.status_error = true;
                 }
+                refused = true;
                 continue;
             };
             if m == photocraft_geom::Affine::IDENTITY {
@@ -381,8 +427,16 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
             if let Err(e) = app.run("shape.edit", json!({"layer": layer.0, "transform": m.m, "coalesce": key})) {
                 app.ui.status = e;
                 app.ui.status_error = true;
+                refused = true;
             }
-            // The first value applied changes the line: later events of this pass would scale from stale sizes.
+            applied = true;
+            break;
+        }
+        if let Some(unit) = typed_unit.filter(|_| !refused) {
+            which.keep(ui.ctx(), unit);
+        }
+        // The first value applied changes the line: later events of this pass would scale from stale sizes.
+        if applied {
             return alerts;
         }
     }
@@ -460,6 +514,7 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
     let units = (app.ui.tool_options.shape_stroke_width_unit, app.ui.tool_options.shape_radius_unit);
     let out = ShapeBar::new(kind, &settings, &appearance, ppi)
         .length_units(units.0, units.1)
+        .weight_unit(LineField::Weight.unit(ui.ctx()))
         .paint(paint)
         .fallbacks(srgba(fg), srgba(bg))
         .sampled(sampled)
@@ -469,6 +524,9 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
     let (fill_gradient, stroke_gradient) = (library.gradient(ShapePaint::Fill), library.gradient(ShapePaint::Stroke));
     let inks = library.inks(cmyk_document);
     keep_length_units(app, &out);
+    if let Some(unit) = out.weight_unit {
+        LineField::Weight.keep(ui.ctx(), unit);
+    }
     let line_size = line_size_fields(app, ui, tool, target.as_ref(), ppi);
     tool_extras(app, ui, tool);
 
@@ -576,7 +634,7 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
         let _ = crate::dialogs::alerts::show(app, alert);
     }
     let alert = match out.out_of_range.or(line_size.out_of_range) {
-        Some(range) => Some(bar_range_alert(kind, range, &Env::of(ui))),
+        Some(range) => Some(bar_range_alert(kind, range, ppi, &Env::of(ui))),
         None => star_points_alert.then(|| star_points_range_alert(range_title(kind), &Env::of(ui))),
     };
     if let Some(alert) = alert {
@@ -830,6 +888,10 @@ mod polygon_sides_alert_tests;
 #[cfg(test)]
 #[path = "line_wh_fields_tests.rs"]
 mod line_wh_fields_tests;
+
+#[cfg(test)]
+#[path = "../line_tool_typed_unit_tests.rs"]
+mod line_tool_typed_unit_tests;
 
 #[cfg(test)]
 #[path = "../line_tool_wh_range_tests.rs"]
