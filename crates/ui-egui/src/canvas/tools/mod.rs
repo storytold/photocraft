@@ -195,12 +195,15 @@ impl CanvasTools {
         if self.stroke_origin.is_some_and(|(at, _)| at == start) {
             return;
         }
-        // The runtime holds an injected step's events back from a frame with a real press, but still counts the step as
-        // that pass's: the press there is the person's.
-        let person = ctx.data(|data| data.get_temp::<bool>(person_press_key(ctx.viewport_id()))).unwrap_or(false);
-        let injected = !person && craft::ui::runtime::windows::WindowHost::of(ctx).injected_pass();
-        self.stroke_origin = Some((start, if injected { StrokeOrigin::Automation } else { StrokeOrigin::Person }));
+        self.stroke_origin = Some((start, if press_is_injected(ctx) { StrokeOrigin::Automation } else { StrokeOrigin::Person }));
     }
+}
+
+/// Whether a press this pass runs is automation's: the pass carries injected input and no press of the person's. The
+/// runtime holds an injected step's events back from a frame with a real press, but still counts the step as that pass's.
+pub(crate) fn press_is_injected(ctx: &egui::Context) -> bool {
+    let person = ctx.data(|data| data.get_temp::<bool>(person_press_key(ctx.viewport_id()))).unwrap_or(false);
+    !person && craft::ui::runtime::windows::WindowHost::of(ctx).injected_pass()
 }
 
 /// Notes, for each viewport's pass, whether the platform's own input carries a pointer press. It must be added ahead of
