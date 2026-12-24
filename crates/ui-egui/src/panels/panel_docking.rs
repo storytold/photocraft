@@ -1718,3 +1718,7 @@ mod dock_shift_tab_left_column_tests;
 #[cfg(test)]
 #[path = "panel_menu_tab_group_tests.rs"]
 mod panel_menu_tab_group_tests;
+
+#[cfg(test)]
+#[path = "dock_bottom_rows_resize_tests.rs"]
+mod dock_bottom_rows_resize_tests;
