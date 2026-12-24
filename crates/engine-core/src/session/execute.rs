@@ -120,6 +120,12 @@ impl Session {
         if id == crate::adjust_cmds::SHADOWS_HIGHLIGHTS_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::shadows_highlights_refusal(self, &run_params)?;
         }
+        // Dust & Scratches on an empty layer likewise (#29585).
+        if crate::float_cmds::drops_for(self, id)
+            && let Some(why) = crate::filters::empty_layer_message(self, id, &run_params)
+        {
+            return Err(EngineError::Other(why.into()));
+        }
         // Content-Aware Fill on a locked layer likewise (#23469).
         if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
             crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;

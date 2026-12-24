@@ -83,6 +83,25 @@ fn preset(id: &str) -> Option<(&'static str, FilterParams)> {
 /// filter's params both refuse it.
 pub(crate) const LENS_BLUR_CHANNEL_ON_SMART: &str = "Lens Blur can't read an alpha channel as depth on a Smart Object: rasterize the layer first";
 
+/// Why Dust & Scratches stops on an empty pixel layer, worded like the refusals of the adjustments there.
+pub const DUST_AND_SCRATCHES_EMPTY: &str = "Could not complete the Dust & Scratches command because the layer is empty.";
+
+/// Why the filter `id` with `p` (its target filled in) stops on an empty pixel layer before it
+/// edits anything (#29585). `None` for a filter that runs there, and for a mask, an alpha channel,
+/// the Quick Mask or single colour channels targeted instead of the pixels.
+pub fn empty_layer_message(s: &Session, id: &str, p: &Value) -> Option<&'static str> {
+    let message = match id {
+        "filter.noise.dustAndScratches" => DUST_AND_SCRATCHES_EMPTY,
+        _ => return None,
+    };
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || !matches!(crate::color_channels::target(s, p), Ok(None)) {
+        return None;
+    }
+    let LayerContent::Raster(surface) = &s.active()?.doc.layer(crate::commands::layer_param(s, p).ok()?)?.content else { return None };
+    // Clear pixels can keep a colour, and an opaque default covers the layer without a stored pixel.
+    (surface.default_is_clear() && surface.covered_bounds().is_empty()).then_some(message)
+}
+
 /// Builds the algorithm parameters for a filter command id from JSON params
 /// (Photoshop dialog units). Stored smart filters and previews retain their tolerant decoding;
 /// new command invocations pass through `validate_params` before any document changes.
@@ -432,6 +451,9 @@ fn edits_transparency(filter: &FilterParams, layer: &Layer) -> bool {
 }
 
 pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
+    if let Some(why) = empty_layer_message(s, id, p) {
+        return Err(EngineError::Other(why.into()));
+    }
     if id == "filter.distort.displace" {
         crate::smart_cmds::mockup::validate_filter_edit(&Value::Null, p, false)?;
     }
