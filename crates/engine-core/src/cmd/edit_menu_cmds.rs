@@ -169,6 +169,15 @@ fn pixel_layer(s: &Session) -> std::result::Result<LayerId, String> {
     pixel_layer_id(s, id)
 }
 
+/// [`pixel_layer`] that is also not hidden by its own eye (#29665): Content-Aware Scale's precondition for a call
+/// with no named layer, which the menu and the plan behind the command and its preview share. A layer its group
+/// hides was not measured.
+pub(crate) fn visible_pixel_layer(s: &Session) -> std::result::Result<LayerId, String> {
+    let id = pixel_layer(s)?;
+    let hidden = s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| !l.visible);
+    if hidden { Err("the active layer is hidden".into()) } else { Ok(id) }
+}
+
 /// `id` if it is an unlocked pixel layer of the active document.
 pub(crate) fn pixel_layer_id(s: &Session, id: LayerId) -> std::result::Result<LayerId, String> {
     let d = s.active().ok_or("no document open")?;
@@ -439,10 +448,7 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"width":px?,"height":px?,"scaleX":1..400=100,"scaleY":1..400=100,"x":px?,"y":px?,"amount":0..100=100,"protect":"none"|channel index|name,"protectSkinTones":bool=false,"layer":id?}"##,
             |s| {
                 crate::distort_cmds::one_layer_distort(s)?;
-                // Not on a hidden pixel layer either (#29665); a layer its group hides was not measured.
-                let id = pixel_layer(s)?;
-                let hidden = s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| !l.visible);
-                if hidden { Err("the active layer is hidden".into()) } else { Ok(()) }
+                visible_pixel_layer(s).map(|_| ())
             },
             content_aware_scale
         ),
