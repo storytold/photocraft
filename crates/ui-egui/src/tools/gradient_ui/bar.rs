@@ -318,9 +318,10 @@ mod gradient_opacity_range_alert_tests;
 struct PresetPopup {
     /// The picker is open.
     open: bool,
-    /// The start time of the press on the arrow or preview that closed the open picker: the click it ends in must not
-    /// open it again.
-    closed_by_press: Option<f64>,
+    /// The press on the arrow or preview that closed the open picker, as its start time: the click it ends in must not
+    /// open it again. The outer option says a press closed it; the start time is `None` when egui has already
+    /// cleared it, as when the press and release come in one frame.
+    closed_by_press: Option<Option<f64>>,
 }
 
 fn preset_popup_id() -> egui::Id {
@@ -351,8 +352,8 @@ fn preset_arrow(ui: &mut egui::Ui, swatch: egui::Rect, over_preview: bool, previ
     if pressed {
         if popup.open && (arrow.response.contains_pointer() || over_preview) {
             popup.open = false;
-            popup.closed_by_press = press_time;
-        } else if popup.closed_by_press != press_time {
+            popup.closed_by_press = Some(press_time);
+        } else if popup.closed_by_press != Some(press_time) {
             popup.closed_by_press = None;
         }
     }

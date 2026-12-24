@@ -58,6 +58,22 @@ fn a_click_on_the_preview_toggles_the_presets_in_gradient_mode() {
 }
 
 #[test]
+fn a_press_and_release_in_one_frame_closes_the_open_presets() {
+    let mut h = bar();
+    click_preview(&mut h, Modifiers::NONE);
+    assert!(presets_shown(&h), "the presets are open");
+    let at = h.get_by_label("Gradient picker").rect().center();
+    h.event(Event::PointerMoved(at));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    }
+    h.run_steps(4);
+    assert!(!presets_shown(&h), "the presets closed and stay closed");
+    assert!(!editor_shown(&h), "the editor stays closed");
+}
+
+#[test]
 fn a_click_with_a_modifier_opens_the_editor() {
     let mut h = bar();
     click_preview(&mut h, Modifiers::SHIFT);
