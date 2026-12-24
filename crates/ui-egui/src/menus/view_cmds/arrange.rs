@@ -316,6 +316,9 @@ pub(super) fn arrange(app: &mut PhotocraftApp, k: &str, p: &Value) -> Result<Val
         remember_tiled(app, &before);
     }
     crate::canvas::document_area::apply_arranged(app, arranged);
+    if N_UP.contains(&k) {
+        session_in_pane_order(app);
+    }
     match arranged {
         Arranged::Views { zoom, location, rotation, .. } => match_views(app, zoom, location, rotation),
         _ => Ok(json!({"arrange": k})),
@@ -352,8 +355,28 @@ fn consolidate_all_to_tabs(app: &mut PhotocraftApp, keep_front_tab: bool) {
         return;
     }
     let joined: Vec<DocId> = app.ui.document_windows.docked.first().map(|group| group.documents.iter().map(|key| key.doc).collect()).unwrap_or_default();
+    order_session(app, &joined);
+}
+
+/// Each docked pane's tab bar shows its documents in the session's order, so the session takes each pane's own order
+/// (#32247): the documents of a pane trade the places they have among themselves, and no other document moves.
+fn session_in_pane_order(app: &mut PhotocraftApp) {
+    let mut order: Vec<DocId> = app.session.documents().iter().map(|st| st.doc.id).collect();
+    for group in &app.ui.document_windows.docked {
+        let mut seen = std::collections::HashSet::new();
+        let pane: Vec<DocId> = group.documents.iter().map(|key| key.doc).filter(|doc| order.contains(doc) && seen.insert(*doc)).collect();
+        let places = order.iter_mut().filter(|doc| seen.contains(doc));
+        for (place, doc) in places.zip(pane) {
+            *place = doc;
+        }
+    }
+    order_session(app, &order);
+}
+
+/// Moves the session's documents so that they start with `order`; the active document stays active.
+fn order_session(app: &mut PhotocraftApp, order: &[DocId]) {
     let mut moved = false;
-    for (to, id) in joined.iter().enumerate() {
+    for (to, id) in order.iter().enumerate() {
         if let Some(from) = crate::canvas::tabs::document_index(app, *id)
             && from != to
         {
@@ -369,9 +392,8 @@ fn consolidate_all_to_tabs(app: &mut PhotocraftApp, keep_front_tab: bool) {
 /// One docked pane is the main tab strip, which shows the session's order; a tab drag moves only the session's
 /// documents, so the pane takes that order before a layout reads it.
 fn strip_in_session_order(app: &mut PhotocraftApp) {
-    let session: Vec<DocId> = app.session.documents().iter().map(|st| st.doc.id).collect();
-    if let [lone] = app.ui.document_windows.docked.as_mut_slice() {
-        lone.documents.sort_by_key(|key| session.iter().position(|doc| *doc == key.doc));
+    if app.ui.document_windows.docked.len() == 1 {
+        crate::canvas::tabs::panes_in_session_order(app);
     }
 }
 

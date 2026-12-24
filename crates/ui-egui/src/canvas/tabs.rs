@@ -62,8 +62,9 @@ pub(super) fn tabs(app: &PhotocraftApp, ui: &mut egui::Ui) -> DocumentTabsOutput
 }
 
 /// The tab strip of pane `group` of Window › Arrange's n-up or Tile panes (docked group `group`): a tab per view of
-/// that group, in document order, with the one the pane shows selected. The first pane's strip also holds the files
-/// still opening, as the documents they open into join it.
+/// that group, in document order, with the one the pane shows selected. An n-up layout gives the session's documents
+/// each pane's own order, and a tab drag gives it back to the panes ([`panes_in_session_order`]). The first pane's strip
+/// also holds the files still opening, as the documents they open into join it.
 pub(super) fn pane_tabs(app: &PhotocraftApp, ui: &mut egui::Ui, group: usize) -> DocumentTabsOutput<DocTab> {
     let Some(docked) = app.ui.document_windows.docked.get(group) else { return show_tabs(app, ui, &[], false, None) };
     let mut views: Vec<(usize, ViewKey)> = docked.documents.iter().filter_map(|&key| Some((document_index(app, key.doc)?, key))).collect();
@@ -229,6 +230,16 @@ fn reorder(app: &mut PhotocraftApp, ctx: &egui::Context, moved: &[DocTab], befor
     let target = move_target_after_filter(&visible, from, to, app.session.documents().len());
     if target != from {
         run(app, ctx, "document.move", json!({"document": from, "to": target}));
+    }
+}
+
+/// The docked groups take the session's order, the one their strips show: after `document.move` (a tab drag, or a file
+/// dropped between two tabs) a layout that reads the groups keeps the moved tab where it is. A document's views stay
+/// side by side in their own order.
+pub(crate) fn panes_in_session_order(app: &mut PhotocraftApp) {
+    let session: Vec<DocId> = app.session.documents().iter().map(|st| st.doc.id).collect();
+    for group in &mut app.ui.document_windows.docked {
+        group.documents.sort_by_key(|key| session.iter().position(|doc| *doc == key.doc));
     }
 }
 

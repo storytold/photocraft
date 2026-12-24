@@ -113,6 +113,9 @@ impl PhotocraftApp {
         if let Some(color) = extension.filter(|_| result.is_ok()) {
             crate::sizing::note_canvas_extension(self, color);
         }
+        if id == "document.move" && result.is_ok() {
+            canvas::tabs::panes_in_session_order(self);
+        }
         // An explicit channel target (⌘2, ⌘\, ⌘3…) decides what the Layers panel targets too:
         // ⌘2 after the mask was targeted goes back to the layer's pixels.
         if result.is_ok() && id.starts_with("channel.target") {
