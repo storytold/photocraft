@@ -17,7 +17,7 @@ use photocraft_doc::{Document, LayerContent, LayerId, TextLayer, TextStyles};
 use serde_json::{Map, Value, json};
 
 use crate::commands::CommandSpec;
-use crate::type_cmds::{apply_char_props, apply_para_props, check_list, check_list_marker, check_size_tracking, refresh_at, type_size_in_range};
+use crate::type_cmds::{apply_char_props, apply_para_props, check_kerning, check_list, check_list_marker, check_size_tracking, refresh_at, type_size_in_range};
 use crate::{EngineError, Result, Session};
 
 const FAMILY: &str = photocraft_text::fonts::DEFAULT_FAMILY;
@@ -152,6 +152,45 @@ fn touched<T: serde::Serialize + Default + Clone>(perturbed: T, apply: impl Fn(&
     obj(&a).into_iter().filter(|(k, v)| k != "style_sheet" && all_b.get(k) == Some(v)).collect()
 }
 
+/// Largest indent or paragraph space of a style, either side of zero, in points.
+const PARA_SPACING_MAX_PT: f64 = 1296.0;
+/// The indents and spacing, under their panel and model keys.
+const PARA_SPACING_KEYS: [&str; 10] = [
+    "startIndent",
+    "endIndent",
+    "firstLineIndent",
+    "spaceBefore",
+    "spaceAfter",
+    "start_indent_pt",
+    "end_indent_pt",
+    "first_line_indent_pt",
+    "space_before_pt",
+    "space_after_pt",
+];
+/// The `caps` words: the panel forms, then the model values.
+const CAPS_WORDS: [&str; 8] = ["normal", "small", "smallCaps", "all", "allCaps", "Normal", "SmallCaps", "AllCaps"];
+
+/// Refuses values a style would otherwise store out of range or read as a default.
+fn check_style_values(obj: &Map<String, Value>) -> std::result::Result<(), String> {
+    let max = PARA_SPACING_MAX_PT;
+    for key in PARA_SPACING_KEYS {
+        if let Some(v) = obj.get(key)
+            && !v.as_f64().is_some_and(|x| (-max..=max).contains(&x))
+        {
+            return Err(format!("{key} must be between -{max} and {max} pt"));
+        }
+    }
+    if let Some(v) = obj.get("caps")
+        && !v.as_str().is_some_and(|word| CAPS_WORDS.contains(&word))
+    {
+        return Err(format!("caps must be one of: {}", CAPS_WORDS.join(", ")));
+    }
+    if let Some(kerning) = obj.get("kerning") {
+        check_kerning(&serde_json::json!({ "kerning": kerning }))?;
+    }
+    Ok(())
+}
+
 /// Splits `attrs` into character and paragraph attribute sets. Keys may be model field names
 /// (`size_pt`, `align`: values as in `type.info`) or the Character/Paragraph panel keys of
 /// `type.setStyle` (`size`, `font`, `align`, …).
@@ -171,6 +210,7 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
     {
         return Err(bad(cmd, "size_pt must be between 0.01 and 1296 pt"));
     }
+    check_style_values(obj).map_err(|m| bad(cmd, m))?;
     for (k, x) in obj {
         // Names shared by the model and the panels (`color`, `align`, `caps`, …) are read as
         // model values when they parse as such, else as panel values ("#ff0000", "center").
@@ -828,3 +868,7 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "../paragraph_style_set_invalid_values_tests.rs"]
+mod paragraph_style_set_invalid_values_tests;
