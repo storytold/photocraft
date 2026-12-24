@@ -315,6 +315,8 @@ fn tool_rail_tooltip_and_flyout_follow_the_selected_language() {
         h.state_mut().ui.tool = crate::state::Tool::RectMarquee;
         // The plain label is what this test reads; Rich Tooltips (on by default, #17389) would show the tool's card.
         h.state_mut().run("prefs.set", json!({"path": "notifications.richTooltips", "value": false})).unwrap();
+        // A slot whose flyout is open under the pointer shows no tooltip (#28430).
+        h.state_mut().run("prefs.set", json!({"path": "tools.showToolGroupsOnHoverInToolbar", "value": false})).unwrap();
         for code in ["en", "ja", "zh-hans", "en"] {
             h.state_mut().run("prefs.set", json!({"path": "interface.language", "value": code})).unwrap();
             h.run_steps(3);

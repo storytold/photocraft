@@ -29,6 +29,8 @@ fn leaf_shapes<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
 fn toolbar(prefs: serde_json::Value) -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 80, "height": 80})).unwrap();
+    // A slot whose flyout is open under the pointer shows no tooltip (#28430).
+    app.run("prefs.set", json!({"path": "tools.showToolGroupsOnHoverInToolbar", "value": false})).unwrap();
     if prefs.as_object().is_some_and(|values| !values.is_empty()) {
         app.run("prefs.set", json!({"values": prefs})).unwrap();
     }

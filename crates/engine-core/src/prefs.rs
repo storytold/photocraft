@@ -731,6 +731,8 @@ pub struct Tools {
     pub snap_vector_tools_and_transforms_to_pixel_grid: bool,
     /// Show the transform box's reference point, also controlled by its options-bar checkbox.
     pub show_reference_point: bool,
+    /// The pointer over a toolbar slot opens its tool group at once (#28430).
+    pub show_tool_groups_on_hover_in_toolbar: bool,
     /// Holding a tool shortcut can switch tools temporarily.
     pub spring_loaded_tool_shortcuts: bool,
     /// Minimum hold time for a temporary switch without canvas input, in milliseconds.
@@ -779,6 +781,7 @@ impl Default for Tools {
             snap_vector_tools_and_transforms_to_pixel_grid: true,
             show_transformation_values: TransformationValues::TopRight,
             show_reference_point: false,
+            show_tool_groups_on_hover_in_toolbar: true,
             show_highlight_on_rollover: true,
             overscroll: true,
             double_click_layer_mask_launches_select_and_mask: true,

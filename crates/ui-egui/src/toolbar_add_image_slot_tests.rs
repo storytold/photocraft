@@ -23,6 +23,8 @@ fn harness_with(answers: impl IntoIterator<Item = Picked>) -> (Harness<'static, 
         PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), services);
         app.run("file.new", json!({"width": 64, "height": 64})).expect("new document");
+        // The clicks open the flyout here; under the pointer it opens by itself (#28430, `toolbar_groups_on_hover_tests`).
+        app.run("prefs.set", json!({"path": "tools.showToolGroupsOnHoverInToolbar", "value": false})).unwrap();
         app.ui.tool = crate::state::Tool::Rectangle;
         app
     });

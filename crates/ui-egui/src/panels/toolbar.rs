@@ -3,7 +3,7 @@ use craft::behavior::overlay::{Align, Side};
 use craft::behavior::{IconId, Proposal};
 use craft::color_ui::ui::{PairWell, SwatchPair, Well};
 use craft::ui::buttons::{IconButton, PopupMark};
-use craft::ui::contract::overlay::{Anchor, Place};
+use craft::ui::contract::overlay::{Anchor, HoverOpen, HoverOpener, HoverStep, Place};
 use craft::ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, PopupKind, Props as _, Show as _, ShowContainer as _, Tracked, clicked};
 use craft::ui::docking::{DockGrid, DockSizes};
 use craft::ui::layout::RowAlign;
@@ -14,6 +14,7 @@ use craft::ui::primitives::IconSpec;
 use craft::ui::rails::{FlyoutButton, LastUsed, RailFooter, RailTool, ToolRail, ToolSlot, ToolTips as _, visible_slots};
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::Label;
+use craft::ui::runtime::focus::request_first_in;
 use craft::ui::shell::ScreenModeButton;
 use photocraft_color::ColorMode;
 use photocraft_doc::ColorIndicates;
@@ -68,6 +69,9 @@ mod toolbar_tab_reveal_tests;
 #[path = "toolbar_two_column_swatches_tests.rs"]
 mod toolbar_two_column_swatches_tests;
 
+#[cfg(test)]
+#[path = "../toolbar_groups_on_hover_tests.rs"]
+mod toolbar_groups_on_hover_tests;
 #[cfg(test)]
 #[path = "toolbar_measure_tests.rs"]
 mod toolbar_measure_tests;
@@ -283,6 +287,24 @@ fn quick_mask_button(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     quick_mask_tip::after_button(app, ui, out.double_clicked);
 }
 
+/// Whether the pointer over a toolbar button opens its flyout (#28430): Preferences › Tools › Show Tool Groups on Hover
+/// in the Toolbar.
+fn opens_on_hover(app: &PhotocraftApp) -> bool {
+    app.session.prefs().tools.show_tool_groups_on_hover_in_toolbar
+}
+
+/// The flyout of the "Add or generate images" button between passes.
+#[derive(Clone, Copy, Default)]
+struct AddImageFlyout {
+    open: bool,
+    /// How the open flyout follows the pointer, while the preference opens it on hover.
+    hover: HoverOpen,
+    /// The flyout's layer, once it has shown.
+    layer: Option<egui::Id>,
+    /// The press under way closed the flyout the pointer had opened, so its click does not open it again.
+    closed_by_press: bool,
+}
+
 /// The footer's "Add or generate images" button (#16880): the picture-and-plus icon with the tool flyout's
 /// corner mark and that tooltip. A left or a right click opens its flyout to the button's right, holding the
 /// single current entry "Add from device", which runs [`PLACE_IMAGE`] exactly as File > Place Embedded... does;
@@ -305,24 +327,48 @@ fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, measuring: bool,
         // The measuring pass drew its button; the flyout and its entry stay out of a run that only wants a height.
         return;
     }
-    let mut open = ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+    let mut flyout = ui.ctx().data(|d| d.get_temp::<AddImageFlyout>(key)).unwrap_or_default();
+    let mut open = flyout.open;
     // The button only senses the primary button; the right click reads the frame's pointer.
     let right = button.contains_pointer() && ui.input(|i| i.pointer.secondary_clicked());
-    if clicked(&button) || right {
+    let click = clicked(&button);
+    let mut step = None;
+    if opens_on_hover(app) {
+        let pressed = button.is_pointer_button_down_on() || click || right;
+        let seen = HoverOpener { id: button.id, popup: flyout.layer, over: button.hovered(), pressed, open };
+        step = flyout.hover.follow(ui.ctx(), &seen);
+        match step {
+            Some(HoverStep::Open) => open = true,
+            Some(HoverStep::Close) => {
+                open = false;
+                flyout.closed_by_press = pressed;
+            }
+            Some(HoverStep::Enter) | None => {}
+        }
+    }
+    // A right click on a flyout the pointer opened, which the press above closed, opens it to stay.
+    if right || (click && !flyout.closed_by_press) {
         open = !open;
+    }
+    if !button.is_pointer_button_down_on() {
+        flyout.closed_by_press = false;
     }
     let mut ran = false;
     if open {
         let entry = [Entry::new(0_u8, tl!("Add from device")).checked(true).enabled(crate::menus::is_enabled(app, PLACE_IMAGE))];
-        let shown = Popover::new(tip.to_owned(), Bind::bound(&mut open))
+        let popover = Popover::new(tip.to_owned(), Bind::bound(&mut open))
             .opened_by(&button)
-            .overlay(|overlay| overlay.place(Place::anchored(Anchor::Response, FLYOUTS_OPEN, Align::Start)))
-            .show(ui, |ui, _| Menu::inline(tip.to_owned()).pick(ui, &entry).picked);
+            .overlay(|overlay| flyout.hover.layer(overlay.place(Place::anchored(Anchor::Response, FLYOUTS_OPEN, Align::Start))));
+        let ctx = ui.ctx().clone();
+        let show = || popover.show(ui, |ui, _| Menu::inline(tip.to_owned()).pick(ui, &entry).picked);
+        let shown = if step == Some(HoverStep::Enter) { request_first_in(&ctx, show).0 } else { show() };
+        flyout.layer = Some(shown.output.response.id);
         if shown.inner.flatten().is_some() {
             (ran, open) = (true, false);
         }
     }
-    ui.ctx().data_mut(|d| d.insert_temp(key, open));
+    flyout.open = open;
+    ui.ctx().data_mut(|d| d.insert_temp(key, flyout));
     if ran {
         let ctx = ui.ctx().clone();
         if let Err(e) = crate::menus::invoke(app, &ctx, PLACE_IMAGE, json!({})) {
@@ -339,7 +385,7 @@ fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, measuring: bool,
 const FLYOUTS_OPEN: Side = Side::End;
 
 /// The rail over `slots`, with the Extra Tools slot over `extras` in the Edit Toolbar button's cell while it holds tools
-/// (#14620), its flyouts opening on `opens`, and the "…" slot when `show_more` asks for it.
+/// (#14620), its flyouts opening on `opens`, under the pointer with `on_hover`, and the "…" slot when `show_more` asks for it.
 fn rail<'a>(
     slots: &'a Tracked<Vec<ToolSlot<Tool>>>,
     extras: &'a Tracked<ToolSlot<Tool>>,
@@ -347,10 +393,12 @@ fn rail<'a>(
     remembered: &'a Tracked<LastUsed<Tool>>,
     opens: Side,
     show_more: bool,
+    on_hover: bool,
 ) -> ToolRail<'a, Tool> {
     // A double-click on a tool's button opens its group's flyout, as in the reference application (#17745); Hand,
     // Zoom and Rotate View keep their view actions below as well.
     let rail = ToolRail::new(Label::Empty, slots, current, remembered).extras(extras).opens(opens).double_click_flyouts();
+    let rail = if on_hover { rail.hover_flyouts() } else { rail };
     // Without the "…" slot the rail lays out its tool slots alone (#14622), the Extra Tools with it.
     let rail = if show_more { rail.edit_toolbar(tl!("Edit Toolbar…").to_string()) } else { rail };
     // The "…" button is drawn selected while its pseudo-tool is current (#17833).
@@ -391,7 +439,7 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
     // with its flyout closed.
     let flyout_key = ui.scope_id().with("add-image-flyout");
     if !show_add_images {
-        ui.ctx().data_mut(|d| d.remove_temp::<bool>(flyout_key));
+        ui.ctx().data_mut(|d| d.remove_temp::<AddImageFlyout>(flyout_key));
     }
     if show_colors {
         color_chips(app, ui, columns);
@@ -401,7 +449,7 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
             quick_mask_button(app, ui);
         }
         if show_screen_mode {
-            let button = ScreenModeButton::new(app.ui.view.screen_mode).show(ui);
+            let button = ScreenModeButton::new(app.ui.view.screen_mode).hover_opens(opens_on_hover(app)).show(ui);
             crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
         }
     };
@@ -424,7 +472,7 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
             }
             if show_screen_mode {
                 row().show(ui, |ui, _| {
-                    let button = ScreenModeButton::new(app.ui.view.screen_mode).show(ui);
+                    let button = ScreenModeButton::new(app.ui.view.screen_mode).hover_opens(opens_on_hover(app)).show(ui);
                     crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
                 });
             }
@@ -534,7 +582,7 @@ fn measure_now(app: &mut PhotocraftApp, ui: &egui::Ui, width: f32) -> f32 {
     let current = crate::dialogs::canvas_input::shown_tool(app);
     let opens = FLYOUTS_OPEN;
     let (show_more, ..) = shown(app);
-    rail(&slots, &extras, &current, &remembered, opens, show_more).measure_rail(ui, width, |ui, at| footer(app, ui, at, true)).y
+    rail(&slots, &extras, &current, &remembered, opens, show_more, opens_on_hover(app)).measure_rail(ui, width, |ui, at| footer(app, ui, at, true)).y
 }
 
 /// Whether `tool` is the one its slot's button shows: the current tool when the slot holds it, else the slot's
@@ -566,7 +614,8 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let (show_more, ..) = shown(app);
     // Rich Tooltips (#17389): a tool's button and flyout row show its card in place of the plain label.
     let cards = tool_cards::ToolCards::new(app);
-    let out = rail(&slots, &extras, &current, &remembered, opens, show_more).tips(&cards).show_rail(ui, |ui, at| footer(app, ui, at, false));
+    let out =
+        rail(&slots, &extras, &current, &remembered, opens, show_more, opens_on_hover(app)).tips(&cards).show_rail(ui, |ui, at| footer(app, ui, at, false));
 
     // A click on another tool with a Perspective Crop quad pending asks "Crop the image?" first (#11969): the tool and the
     // double click wait for the answer.

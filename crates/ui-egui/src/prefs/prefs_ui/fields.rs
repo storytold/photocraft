@@ -266,6 +266,7 @@ const TOOLS_KEY_ORDER: &[&str] = &[
     "tabletInput",
     "snapVectorToolsAndTransformsToPixelGrid",
     "showReferencePoint",
+    "showToolGroupsOnHoverInToolbar",
     "springLoadedToolShortcuts",
     "springLoadedTimingMs",
     "zoomClickedPointToCenter",
@@ -832,7 +833,7 @@ const TOOLS_OWN_GROUP: &str = "More Options";
 
 /// The Tools page's Options box (#18997): key and the reference application's label, in the field order the rows show
 /// in. Enable Gestures is the page's own placeholder of `enhancedControls.touchGestures`.
-const TOOLS_OPTIONS: [(&str, &str); 15] = [
+const TOOLS_OPTIONS: [(&str, &str); 16] = [
     ("enableGestures", "Enable Gestures"),
     ("useShiftKeyForToolSwitch", "Use Shift Key for Tool Switch"),
     ("overscroll", "Overscroll"),
@@ -845,6 +846,7 @@ const TOOLS_OPTIONS: [(&str, &str); 15] = [
     ("useWinTab", "Use WinTab"),
     ("snapVectorToolsAndTransformsToPixelGrid", "Snap Vector Tools and Transforms to Pixel Grid"),
     ("showReferencePoint", "Show Reference Point when using Transform"),
+    ("showToolGroupsOnHoverInToolbar", "Show Tool Groups on Hover in the Toolbar"),
     ("springLoadedToolShortcuts", "Spring-loaded Tool Shortcuts"),
     ("springLoadedTimingMs", "Timing Sensitivity"),
     ("zoomClickedPointToCenter", "Zoom Clicked Point to Center"),
@@ -874,7 +876,7 @@ const TRANSFORMATION_CHOICES: [(&str, &str); 6] =
     [("never", "Never"), ("", ""), ("topLeft", "Top Left"), ("topRight", "Top Right"), ("bottomLeft", "Bottom Left"), ("bottomRight", "Bottom Right")];
 
 /// The English hover text of the Tools rows the window draws, by key.
-const TOOLS_HELP: [(&str, &str); 21] = [
+const TOOLS_HELP: [(&str, &str); 22] = [
     ("enableGestures", "Lets touch gestures on a touch screen or trackpad pan and zoom the document."),
     (
         "useWinTab",
@@ -895,6 +897,7 @@ const TOOLS_HELP: [(&str, &str); 21] = [
         "Whether, and at which corner of the pointer, the size, angle or offset of a drag shows while you draw, move, resize or turn.",
     ),
     ("showReferencePoint", "Shows the point a transform turns and scales around."),
+    ("showToolGroupsOnHoverInToolbar", "Opens a toolbar button's group of tools as soon as the pointer is over it."),
     ("showHighlightOnRollover", "With the Move tool's Auto-Select on, outlines the layer a click would pick."),
     ("overscroll", "Lets the document scroll past the edges of the window."),
     ("doubleClickLayerMaskLaunchesSelectAndMask", "Double-clicking a layer mask thumbnail opens Select and Mask; off, it opens the mask's Properties."),
@@ -1038,6 +1041,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "springLoadedToolShortcuts" => "Spring-loaded Tool Shortcuts",
         "nudgeBundlePauseMs" => "Nudge Bundle Pause (ms)",
         "showReferencePoint" => "Show Reference Point when using Transform",
+        "showToolGroupsOnHoverInToolbar" => "Show Tool Groups on Hover in the Toolbar",
         "doNotAppendCopy" => "Do not append \"copy\" to filename when saving a copy",
         "pcraftFullComposite" => "Save Full-Size Composite in .pcraft Files",
         "generatorEnabled" => "Enable Generator",
