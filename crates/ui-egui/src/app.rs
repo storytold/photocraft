@@ -157,6 +157,7 @@ impl PhotocraftApp {
             vanishing: None,
             opened_on_satin: false,
             vanishing_committing: Vec::new(),
+            vanishing_settings: Default::default(),
             layer_style_target: None,
             layer_style_loaded: Vec::new(),
             layer_style_opened_name: String::new(),
