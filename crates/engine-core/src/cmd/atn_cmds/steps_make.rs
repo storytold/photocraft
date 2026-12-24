@@ -542,8 +542,9 @@ fn mask_from_descriptor(d: &Descriptor) -> Option<Mapped> {
 fn new_document_from_descriptor(d: &Descriptor) -> Option<Mapped> {
     let nw = get_obj(d, "Nw  ")?;
     if get_enum(d, "Usng").as_deref() == Some("Slct") {
-        let id = if get_bool(d, "Cpy ") == Some(true) { "layer.new.layerViaCopy" } else { "layer.new.layerViaCut" };
-        let mut mapped_steps = vec![(id, json!({}))];
+        // This event names the selected pixels as its source, so a copy lifts them from a shape layer too (#27743).
+        let first = if get_bool(d, "Cpy ") == Some(true) { ("layer.new.layerViaCopy", json!({"pixels": true})) } else { ("layer.new.layerViaCut", json!({})) };
+        let mut mapped_steps = vec![first];
         let mut props = Map::new();
         if let Some(n) = get_text(nw, "Nm  ") {
             props.insert("name".into(), n.into());
@@ -863,6 +864,8 @@ pub(super) fn make_to(id: &str, p: &Value) -> Option<Descriptor> {
             // step without one keeps the target-layer form (#7236).
             desc("null").with("null", class_ref("layerSection")).with("From", layer_ref(p)?).with("Usng", D::Descriptor(with_name("layerSection")))
         }
+        // A copy that did not ask for the selected pixels is written as the Layer Via Copy event instead (#27743).
+        "layer.new.layerViaCopy" if p.get("pixels").and_then(Value::as_bool) != Some(true) => return None,
         "layer.new.layerViaCopy" | "layer.new.layerViaCut" => {
             let mut d = desc("null").with("Nw  ", D::Descriptor(desc("Lyr "))).with("Usng", enm("ArSl", "Slct"));
             if id == "layer.new.layerViaCopy" {
