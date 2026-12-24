@@ -150,6 +150,7 @@ pub(crate) fn delete_state(s: &mut Session, i: usize, current: usize) -> Result<
     let keep_visibility = !s.visibility_undoable();
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     st.coalesce = None;
+    let [above, gone, below] = [i - 1, i, i.saturating_add(1)].map(|row| st.history.row_id(row));
     if i != current {
         let removed = match i.checked_sub(current.saturating_add(1)) {
             Some(j) => st.history.remove_later(j),
@@ -158,6 +159,7 @@ pub(crate) fn delete_state(s: &mut Session, i: usize, current: usize) -> Result<
         if !removed {
             return Err(EngineError::Other(format!("state {i} is not held")));
         }
+        crate::channel_cmds::join_views(st, |id| Some(id) == gone, (above, below));
         // The document is unchanged: a view-only change that keeps a clean document clean.
         st.bump_view_revision(!st.is_dirty());
         return Ok(());
@@ -179,6 +181,8 @@ pub(crate) fn delete_state(s: &mut Session, i: usize, current: usize) -> Result<
     let before = std::mem::replace(st.doc_mut(), d);
     let keep_clean = st.keeps_clean(&before);
     crate::restore_target(st, layers);
+    crate::channel_cmds::restore_view_after_undo(st, gone);
+    crate::channel_cmds::join_views(st, |id| Some(id) == gone, (above, below));
     crate::symmetry_cmds::restore_state_symmetry(st);
     st.finish_history_move(view_only, keep_clean, damage);
     Ok(())

@@ -422,7 +422,7 @@ fn history_source_indexed(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str
             if measured { HISTORY_BRUSH_LACKS_LAYER } else { "the target did not exist (as pixels, a mask or a channel) in that history state" }.into(),
         )
     };
-    match crate::channel_cmds::read_target_surface(source_doc.as_ref(), id, p) {
+    match crate::history_source::read_source_target(&st.doc, source_doc.as_ref(), id, p) {
         Ok(surf) => Ok(HistorySource::plain(surf.clone())),
         // Image › Mode › Indexed Color again replaces the layers with a new Background: the
         // Background is the same layer for the source, and its pixels keep their palette indices

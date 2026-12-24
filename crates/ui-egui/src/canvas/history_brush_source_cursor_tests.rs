@@ -66,7 +66,7 @@ fn history_brush_mask_cursor_follows_the_selected_source() {
 }
 
 #[test]
-fn history_brush_alpha_cursor_follows_the_source_slot() {
+fn history_brush_alpha_cursor_follows_the_channel_in_the_source() {
     let mut h = harness(Tool::HistoryBrush);
     run(&mut h, "channel.new", json!({"name": "First", "fill": "white"}));
     run(&mut h, "channel.target", json!({"channel": {"alpha": 0}}));
@@ -78,9 +78,9 @@ fn history_brush_alpha_cursor_follows_the_source_slot() {
     run(&mut h, "channel.new", json!({"name": "Later", "fill": "black"}));
     run(&mut h, "channel.move", json!({"channel": "Later", "to": 0}));
     run(&mut h, "channel.target", json!({"channel": {"alpha": 0}}));
-    assert_tip(&mut h, "the reordered first slot still exists in the source");
+    assert_blocked(&mut h, "the source has another channel in this place");
     run(&mut h, "channel.target", json!({"channel": {"alpha": 1}}));
-    assert_blocked(&mut h, "the second slot does not exist in the source, even when its channel name does");
+    assert_tip(&mut h, "the source has the channel in another place");
 }
 
 #[test]

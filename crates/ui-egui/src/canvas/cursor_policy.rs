@@ -422,8 +422,8 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
     }
     if tool == Tool::HistoryBrush {
         use photocraft_color::{ColorMode, SampleType};
-        use photocraft_engine::channel_cmds::{Target, read_target_surface, target_of};
-        use photocraft_engine::history_source::{checked_source, same_mode_and_depth};
+        use photocraft_engine::channel_cmds::{Target, target_of};
+        use photocraft_engine::history_source::{checked_source, read_source_target, same_mode_and_depth};
 
         let Some(state) = app.session.active() else { return false };
         if (state.doc.mode, state.doc.depth) != (ColorMode::Rgb, SampleType::U8) {
@@ -447,7 +447,7 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
         // any pixels. Overall source or format refusals keep their existing alerts.
         return matches!(
             checked_source(state, &params, "paint.historyBrush"),
-            Ok(Ok(source)) if same_mode_and_depth(state, &source) && read_target_surface(&source, state.active_layer, &params).is_err()
+            Ok(Ok(source)) if same_mode_and_depth(state, &source) && read_source_target(&state.doc, &source, state.active_layer, &params).is_err()
         );
     }
     // The Background Eraser refuses a layer mask (#18097), an adjustment layer's mask, an alpha

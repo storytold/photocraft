@@ -270,7 +270,7 @@ fn overlay_damage_after_a_spot_edit_covers_the_ink() {
         (
             "a fill under the spot",
             |app| {
-                app.run("edit.fill", json!({"color": "#808080"})).unwrap();
+                app.run("edit.fill", json!({"color": "#808080", "target": "pixels"})).unwrap();
             },
             Want::Redraws(all),
         ),

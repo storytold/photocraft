@@ -275,8 +275,8 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
 
 /// `shown_gray`: a saved channel (the gray it shows); the Quick Mask stores selection strength.
 fn channel_m(c: &AlphaChannel, sink: &mut dyn Sink, shown_gray: bool) -> ChannelM {
-    // Destructured so a new `AlphaChannel` field fails to compile here until it is saved.
-    let AlphaChannel { name, surface, spot, color, opacity, indicates } = c;
+    // Destructured so a new `AlphaChannel` field fails to compile here until it is saved. Only `id` isn't: a loaded channel is another one.
+    let AlphaChannel { name, surface, spot, color, opacity, indicates, id: _ } = c;
     ChannelM { name: name.clone(), surface: surface_m(surface, sink), spot: *spot, color: *color, opacity: *opacity, indicates: *indicates, shown_gray }
 }
 
@@ -873,7 +873,13 @@ impl Loader<'_> {
     }
 
     fn channel(&mut self, c: &ChannelM) -> Result<AlphaChannel> {
-        Ok(AlphaChannel { name: c.name.clone(), surface: self.surface(&c.surface)?, spot: c.spot, color: c.color, opacity: c.opacity, indicates: c.indicates })
+        Ok(AlphaChannel {
+            spot: c.spot,
+            color: c.color,
+            opacity: c.opacity,
+            indicates: c.indicates,
+            ..AlphaChannel::new(c.name.clone(), self.surface(&c.surface)?)
+        })
     }
 }
 
