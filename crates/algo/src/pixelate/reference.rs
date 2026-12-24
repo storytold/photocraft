@@ -1,4 +1,5 @@
 //! Original scalar kernels, kept as independent test oracles.
+use super::dots::{Dots, Over};
 use super::*;
 pub(crate) fn halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32, angles: [f32; 4]) -> Vec<f32> {
     let n = src.ch;
@@ -113,6 +114,37 @@ pub(crate) fn facet(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
             }
         }
         px.copy_from_slice(&best.1[..n]);
+    }
+    res
+}
+
+/// Pointillize pixel by pixel: the two nearest of the dots in the grid squares around it, in grid order where they are
+/// equally near.
+pub(super) fn pointillize(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u32, background: [f32; 4]) -> Vec<f32> {
+    let (n, dots) = (src.ch, Dots::new(ctx, cell_size, seed));
+    let cc = ncol(ctx, n);
+    let bg = native(ctx, background);
+    let sample = |x: i32, y: i32, pixel: &mut [f32]| pixel.iter_mut().enumerate().for_each(|(c, value)| *value = src.get(x, y, c));
+    let mut colors = std::collections::HashMap::new();
+    let mut res = src.crop(out);
+    for (i, px) in res.chunks_exact_mut(n).enumerate() {
+        let (x, y) = xy(out, i);
+        if ctx.alpha && px[cc] <= 0.0 {
+            continue;
+        }
+        let (gx, gy) = dots.square(x, y);
+        let around = (gy - 2..=gy + 2).flat_map(|gy| (gx - 2..=gx + 2).map(move |gx| (gx, gy)));
+        let mut over: Vec<Over> = around
+            .map(|square| dots.dot(square))
+            .filter(|dot| (x - dot.x).abs() <= dots.half_width(y - dot.y))
+            .map(|dot| ((x - dot.x).pow(2) + (y - dot.y).pow(2), dot))
+            .collect();
+        over.sort_by_key(|(distance, _)| *distance);
+        let over = [over.first().copied(), over.get(1).copied()];
+        dots.paint(&mut px[..cc], &bg, over, |which| {
+            let dot = over[which].unwrap().1;
+            *colors.entry(dot.square).or_insert_with(|| dots.color(dot, n, ctx, &sample))
+        });
     }
     res
 }

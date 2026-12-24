@@ -1610,7 +1610,9 @@ fn smart_object_curves_preview_keeps_its_size_on_a_reduced_proxy() {
 #[test]
 fn proxy_previews_never_clamp_pixel_sized_params() {
     let pointillize = |c: f64| preview_factor("filter.pixelate.pointillize", &json!({"cellSize": c}), 4);
-    assert_eq!((pointillize(5.0), pointillize(7.0), pointillize(12.0), pointillize(300.0)), (1, 2, 4, 4));
+    assert_eq!((pointillize(5.0), pointillize(8.0), pointillize(12.0), pointillize(116.0)), (1, 2, 4, 4));
+    // Dots of 120 px and more have no tint, so the proxy's cells stay that large as well (#31650).
+    assert_eq!((pointillize(120.0), pointillize(239.0), pointillize(300.0)), (1, 1, 2));
     assert_eq!(preview_factor("filter.pixelate.crystallize", &json!({"cellSize": 10.0}), 4), 3);
     assert_eq!(preview_factor("filter.pixelate.colorHalftone", &json!({"maxRadius": 8.0}), 4), 2);
     assert_eq!(preview_factor("filter.blur.gaussianBlur", &json!({"radius": 8.0}), 4), 4, "unclamped filters keep the proxy");

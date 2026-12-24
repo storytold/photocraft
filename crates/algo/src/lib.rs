@@ -105,6 +105,7 @@ pub use artistic::{GALLERY_CATEGORIES, GalleryEffect, GalleryFilter, GalleryPara
 pub use distort::MAX_WAVE_GENERATORS;
 pub use image::{Edge, Image};
 pub use params_ext::*;
+pub use pixelate::dots::PLAIN_CELL_SIZE as POINTILLIZE_PLAIN_CELL_SIZE;
 
 mod params_ext;
 
@@ -1604,8 +1605,8 @@ fn apply_tiled_with_impl(
                 }
                 None => None,
             },
-            FilterParams::Crystallize { cell_size, seed } => pixelate::cells::tile(surface, *t, &ctx, cell_size, seed, None, extent),
-            FilterParams::Pointillize { cell_size, seed, background } => pixelate::cells::tile(surface, *t, &ctx, cell_size, seed, Some(background), extent),
+            FilterParams::Crystallize { cell_size, seed } => pixelate::cells::tile(surface, *t, &ctx, cell_size, seed, extent),
+            FilterParams::Pointillize { cell_size, seed, background } => pixelate::dots::tile(surface, *t, &ctx, cell_size, seed, background, extent),
             _ => None,
         };
         if let Some((src, mut data)) = prepared {

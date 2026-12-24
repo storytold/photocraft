@@ -6,7 +6,10 @@
 use photocraft_geom::Rect;
 
 pub(crate) mod cells;
+pub(crate) mod dots;
 mod facet;
+#[cfg(test)]
+mod pointillize_tests;
 #[cfg(test)]
 mod reference;
 mod screen;
@@ -319,67 +322,10 @@ pub(crate) fn mezzotint(src: &Image, out: Rect, ctx: &Ctx, kind: MezzotintType, 
     res
 }
 
-/// Pointillize: randomly sized dots, coloured from the image at their centre,
-/// on a canvas of the background colour.
-fn pointillize_direct(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u32, background: [f32; 4]) -> Vec<f32> {
-    let n = src.ch;
-    let cell = cell_size.max(2.0);
-    let b = ctx.bounds;
-    let origin = (b.x0 as f32, b.y0 as f32);
-    let bg = native(ctx, background);
-    let mut res = src.crop(out);
-    let mut dot = [0.0f32; MAXC];
-    for (i, px) in res.chunks_exact_mut(n).enumerate() {
-        let (x, y) = xy(out, i);
-        let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-        let (cx, cy) = (((fx - origin.0) / cell).floor() as i32, ((fy - origin.1) / cell).floor() as i32);
-        // The dot whose edge the pixel is deepest inside wins.
-        let mut best: Option<(f32, i32, i32, f32, f32)> = None;
-        for dy in -1..=1 {
-            for dx in -1..=1 {
-                let (gx, gy) = (cx + dx, cy + dy);
-                let (px0, py0) = cell_point(gx, gy, cell, seed, origin);
-                let rad = cell * (0.45 + 0.35 * hash01(gx, gy, 13, seed));
-                let d = ((px0 - fx).powi(2) + (py0 - fy).powi(2)).sqrt();
-                let depth = rad - d;
-                if depth > -0.5 && best.is_none_or(|bb| depth > bb.0) {
-                    best = Some((depth, gx, gy, px0, py0));
-                }
-            }
-        }
-        let a_orig = if ctx.alpha { px[n - 1] } else { 1.0 };
-        // Canvas first, then the dot over it with an anti-aliased edge.
-        let mut canvas = [0.0f32; MAXC];
-        canvas[..n].copy_from_slice(&bg[..n]);
-        if ctx.alpha {
-            canvas[n - 1] = a_orig.max(bg[n - 1].min(1.0));
-        }
-        if let Some((depth, gx, gy, px0, py0)) = best {
-            let (sx, sy) = (px0.floor() as i32, py0.floor() as i32);
-            for (c, d) in dot.iter_mut().enumerate().take(n) {
-                *d = src.get(sx, sy, c);
-            }
-            // Slight per-dot brightness jitter, as in pointillist strokes.
-            let j = (hash01(gx, gy, 17, seed) - 0.5) * 0.08;
-            let cc = ncol(ctx, n);
-            let sub = subtractive(ctx);
-            for d in dot.iter_mut().take(cc) {
-                *d = (*d + if sub { -j } else { j }).clamp(0.0, 1.0);
-            }
-            let k = (depth + 0.5).clamp(0.0, 1.0);
-            for c in 0..n {
-                canvas[c] += (dot[c] - canvas[c]) * k;
-            }
-        }
-        px.copy_from_slice(&canvas[..n]);
-    }
-    res
-}
-
 pub(crate) fn crystallize(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u32) -> Vec<f32> {
     cells::crystallize(src, out, ctx, cell_size, seed).unwrap_or_else(|| crystallize_direct(src, out, ctx, cell_size, seed))
 }
 
 pub(crate) fn pointillize(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u32, background: [f32; 4]) -> Vec<f32> {
-    cells::pointillize(src, out, ctx, cell_size, seed, background).unwrap_or_else(|| pointillize_direct(src, out, ctx, cell_size, seed, background))
+    dots::pointillize(src, out, ctx, cell_size, seed, background)
 }

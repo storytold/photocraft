@@ -265,6 +265,12 @@ pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
         let whole: fn(f64) -> f64 = if params.get("preserve").and_then(Value::as_str) == Some("roundness") { f64::floor } else { f64::round };
         return rounded_radius_factor(r, k, whole);
     }
+    // Large Pointillize dots are not tinted, and a divided cell size must not bring the tint back (#31650).
+    let plain = f64::from(photocraft_algo::POINTILLIZE_PLAIN_CELL_SIZE);
+    let k = match params.get("cellSize").and_then(Value::as_f64) {
+        Some(cell) if command == "filter.pixelate.pointillize" && cell >= plain => k.min((cell / plain) as u32),
+        _ => k,
+    };
     // Mosaic rounds its cells to whole pixels: 10 px cells at k = 4 became 3 proxy px = 12 px.
     // Divide the cell size evenly instead.
     match params.get("cellSize").and_then(Value::as_f64) {
