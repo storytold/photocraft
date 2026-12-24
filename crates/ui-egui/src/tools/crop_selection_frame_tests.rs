@@ -9,7 +9,7 @@ use egui::{Key, Modifiers};
 use photocraft_doc::{Color, ColorMode, Document, SampleType, Size};
 use serde_json::json;
 
-use crate::canvas::document_display::ants_shown;
+use crate::canvas::document_display::{CanvasHost, ants_shown};
 use crate::canvas::testing::{frame, key, move_to, press, release};
 use crate::state::Tool;
 use crate::{PhotocraftApp, crop_ui};
@@ -70,7 +70,7 @@ fn selected(app: &PhotocraftApp) -> bool {
 
 /// The selection's marching ants show on the canvas.
 fn ants(app: &PhotocraftApp) -> bool {
-    ants_shown(app, app.session.active_index().unwrap(), None).is_some()
+    ants_shown(app, CanvasHost::primary(app, app.session.active_index().unwrap())).is_some()
 }
 
 /// Drags the frame's right edge out by `by` px.
@@ -152,7 +152,10 @@ fn only_the_canvas_with_the_frame_hides_the_ants() {
     let mut app = app(true, |_| {});
     let idx = app.session.active_index().unwrap();
     assert!(!ants(&app));
-    assert!(ants_shown(&app, idx, Some(7)).is_some(), "another window of the document shows no frame");
+    let window = CanvasHost { window: Some(7), ..CanvasHost::main(idx) };
+    assert!(ants_shown(&app, window).is_some(), "another window of the document shows no frame");
+    let view = CanvasHost { view: 1, ..CanvasHost::main(idx) };
+    assert!(ants_shown(&app, view).is_some(), "nor does its other view beside the frame's");
     // The first look at another document comes before the tool has dropped this one's frame.
     let doc = Document::with_background("other", Size::new(800, 500), ColorMode::Rgb, SampleType::U8, Color::WHITE);
     app.session.add_document(doc, None);

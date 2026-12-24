@@ -6,7 +6,7 @@ use craft::behavior::geometry::CropBox;
 use craft::draw::ui::crop::{CROP_RATIOS, CropLength, CropRatio};
 use craft::ui::runtime::env::UnitKind;
 use egui::accesskit::Role;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_ui_egui::PhotocraftApp;
 use photocraft_ui_egui::control::{ControlRequest, Reply, handle};
 use photocraft_ui_egui::crop_ui::{frame, pending};
@@ -71,6 +71,19 @@ fn click_at(h: &mut Harness, at: egui::Pos2) {
         h.run_steps(1);
     }
     h.run_steps(3);
+}
+
+/// Types `text` into the options bar's field whose label starts with `field`, then Tabs out of it.
+fn type_into(h: &mut Harness, field: &str, text: &str) {
+    let fields = h.query_all_by_role(Role::SpinButton).filter(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with(field)));
+    let top = fields.map(|node| node.rect()).min_by(|a, b| a.top().total_cmp(&b.top()));
+    let at = top.unwrap_or_else(|| panic!("the {field} field")).center();
+    click_at(h, at);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
 }
 
 fn enter(h: &mut Harness) {
@@ -180,5 +193,31 @@ fn choosing_the_stored_ratio_fits_the_selections_frame_to_it() {
         choose_in(&mut h, list, "1 : 1 (Square)");
         let fitted = shown(&h).rect;
         assert!(pending(h.state()) && (fitted.width() - fitted.height()).abs() < 1e-6, "list {list}: {fitted:?}");
+    }
+}
+
+#[test]
+fn both_sides_typed_over_the_selections_frame_fit_it() {
+    for mode in [CropRatio::Free, CropRatio::Size] {
+        let mut h = harness();
+        h.state_mut().ui.tool_options.crop.ratio = mode;
+        h.state_mut().run("select.rect", json!({"x": 100, "y": 100, "width": 200, "height": 100})).expect("a selection");
+        pick_tool(&mut h, "crop");
+        type_into(&mut h, "Width", "3");
+        type_into(&mut h, "Height", "2");
+        let fitted = shown(&h).rect;
+        assert!(pending(h.state()) && (fitted.width() / fitted.height() - 1.5).abs() < 1e-3, "{mode:?}: {fitted:?}");
+    }
+}
+
+#[test]
+fn enter_after_picking_selection_crops_to_it() {
+    for list in [0, 1] {
+        let mut h = harness();
+        h.state_mut().run("select.rect", json!({"x": 100, "y": 100, "width": 200, "height": 100})).expect("a selection");
+        pick_tool(&mut h, "crop");
+        choose_in(&mut h, list, "Selection");
+        enter(&mut h);
+        assert_eq!(size(&h), (200, 100), "list {list}");
     }
 }

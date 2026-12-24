@@ -90,16 +90,16 @@ pub(crate) fn preset_list(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 fn preset_outputs(app: &mut PhotocraftApp, before: &CropSettings, ratio: Option<CropRatioChange>, new_preset: bool, delete_preset: bool, selection: bool) {
     if let Some(change) = ratio {
         refit(app, before, change.editing);
-        // Only a row clicked in a list hands the keyboard over: a choice made with the keyboard, Clear, the swap button
-        // and the fields leave the focus where it is.
-        if !change.editing && crate::transform_tool::popup_just_clicked(app.ctx()) {
-            app.canvas_tools.crop.canvas_focus_pending = true;
-            app.ctx().request_repaint();
-        }
     }
     if selection {
         let event = app.canvas_tools.crop.tool.take_selection_frame();
         handle_event(app, event);
+    }
+    // Only a row clicked in a list hands the keyboard over: a choice made with the keyboard, Clear, the swap button and
+    // the fields leave the focus where it is. The Selection row may report no ratio change.
+    if (selection || ratio.is_some_and(|change| !change.editing)) && crate::transform_tool::popup_just_clicked(app.ctx()) {
+        app.canvas_tools.crop.canvas_focus_pending = true;
+        app.ctx().request_repaint();
     }
     if new_preset {
         crate::crop_presets::open_new(app);

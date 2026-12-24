@@ -24,8 +24,8 @@ mod bitmap_straighten_tests;
 pub(crate) struct CropHost {
     /// The Crop tool, with the pending frame and its history.
     pub(crate) tool: CropTool,
-    /// A ratio or size was chosen with the pointer: the canvas takes the key focus from the control it left it on, so
-    /// the next Enter applies the crop instead of opening the list again (#27078).
+    /// A ratio, a size or Selection was chosen with the pointer: the canvas takes the key focus from the control it left
+    /// it on, so the next Enter applies the crop instead of opening the list again (#27078).
     pub(crate) canvas_focus_pending: bool,
 }
 

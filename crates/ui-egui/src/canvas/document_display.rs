@@ -203,15 +203,15 @@ pub(crate) fn doc_point_at(app: &PhotocraftApp, pos: Pos2) -> Option<Point> {
     active_view(app).filter(|view| view.rect.contains(pos)).map(|view| view.to_doc(pos))
 }
 
-/// Whether the selection's marching ants show on document `idx` in window `window` (`None`: the main document area),
-/// and where: `Some(offset)` is the whole-pixel offset
+/// Whether the selection's marching ants show on the canvas `host`, and where: `Some(offset)` is the whole-pixel offset
 /// a floating piece or a selection drag shows them at, `(0, 0)` otherwise; `None` hides them. The one answer the body
 /// reads for `SelectionOverlay::visible` and its offset. Five conditions hide them: Selection Edges off, a Polygonal
 /// or Magnetic Lasso outline that is open in this canvas (it replaces the selection when made), a Patch or Content-Aware Move drag
 /// (which replaces it on the active document, never a floating piece), Content-Aware Move's Transform On Drop
 /// box, which draws them where it puts them, and a crop frame that stands for the selection
-/// ([`crate::crop_ui::hides_ants`]) in the window that draws it, the document's own.
-pub(crate) fn ants_shown(app: &PhotocraftApp, idx: usize, window: Option<u64>) -> Option<(i32, i32)> {
+/// ([`crate::crop_ui::hides_ants`]) on the canvas that draws it, the document's own ([`CanvasHost::primary`]).
+pub(crate) fn ants_shown(app: &PhotocraftApp, host: CanvasHost) -> Option<(i32, i32)> {
+    let CanvasHost { idx, window, .. } = host;
     let doc = app.session.documents().get(idx).map(|st| st.doc.id);
     let outlined = doc.is_some_and(|doc| app.canvas_tools.selection.replaces_selection_on(doc, window));
     if !app.ui.view.shows(app.document_show(doc).selection_edges) || outlined || crate::cam_transform::active(app) {
@@ -219,7 +219,7 @@ pub(crate) fn ants_shown(app: &PhotocraftApp, idx: usize, window: Option<u64>) -
     }
     let active = app.session.active_index() == Some(idx);
     let floating = super::tools::selection::floating_outline(app, idx).is_some();
-    if active && crate::crop_ui::hides_ants(app) && CanvasHost::primary(app, idx).window == window {
+    if active && crate::crop_ui::hides_ants(app) && host.is_primary(app) {
         return None;
     }
     if active && !floating && app.canvas_tools.retouch.replaces_selection() {
@@ -581,7 +581,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             let (shown, key) = super::display_doc(app, idx);
             crate::type_tool::mask_tint_of(app, ui, body.rect, &shown, key, layer);
         }
-        selection_controls(app, ui, body.rect, idx, host.window, &label);
+        selection_controls(app, ui, body.rect, host, &label);
         // The Levels clipping display, over the picture and under the controls: it joins the canvas's picture slot
         // after the picture.
         let mut clipping = if primary { crate::levels_clipping::shapes(app, ctx, &space.view, idx) } else { Vec::new() };
@@ -927,15 +927,16 @@ fn layer_edge_shapes(view: &CanvasView, ppp: f32, edges: &craft::behavior::kurbo
 /// How document `idx` shows its selection outside a Selection Brush drag: where its marching ants are ([`ants_shown`];
 /// `None` hides them) and whether the Selection Brush's tint shows in their place. While the Selection Brush is active
 /// the tint replaces the ants wherever they would show (#16849).
-pub(crate) fn selection_look(app: &PhotocraftApp, idx: usize, window: Option<u64>) -> (Option<(i32, i32)>, bool) {
-    let ants = ants_shown(app, idx, window);
+pub(crate) fn selection_look(app: &PhotocraftApp, host: CanvasHost) -> (Option<(i32, i32)>, bool) {
+    let ants = ants_shown(app, host);
     let tinted = ants.is_some() && crate::selection_brush_preview::tints_selection(app);
     (ants.filter(|_| !tinted), tinted)
 }
 
 /// The selection's marching ants, or the selection a Selection Brush drag will commit as a tint in their place (#20340).
 /// While the Selection Brush is active the selection itself shows as that tint, without ants (#16849).
-fn selection_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, idx: usize, window: Option<u64>, label: &str) {
+fn selection_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, host: CanvasHost, label: &str) {
+    let idx = host.idx;
     let color = app.ui.tool_options.selection_brush_overlay;
     // Selection Edges off hides the preview as it hides the tint the stroke leaves.
     let doc = app.session.documents().get(idx).map(|st| st.doc.id);
@@ -944,9 +945,9 @@ fn selection_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, id
         RasterDisplay::new(format!("{label} Selection Brush preview"), &preview.source(color) as &dyn RasterSource).show_at(ui, rect);
         return;
     }
-    let (ants, tinted) = selection_look(app, idx, window);
+    let (ants, tinted) = selection_look(app, host);
     // Where a floating piece's selection shows; the tint takes the ants' place there too.
-    let offset = ants_shown(app, idx, window).unwrap_or((0, 0));
+    let offset = ants_shown(app, host).unwrap_or((0, 0));
     if let Some(state) = app.session.documents().get(idx) {
         let doc = state.doc.clone();
         if let Some(selection) = doc.selection.as_ref() {
@@ -1331,10 +1332,10 @@ mod tests {
     fn selection_ants_visibility() {
         let mut app = app();
         let idx = app.session.active_index().unwrap();
-        assert_eq!(ants_shown(&app, idx, None), Some((0, 0)), "a selection shows its ants");
+        assert_eq!(ants_shown(&app, CanvasHost::main(idx)), Some((0, 0)), "a selection shows its ants");
 
         app.ui.view.show.selection_edges = false;
-        assert_eq!(ants_shown(&app, idx, None), None, "Selection Edges off hides them");
+        assert_eq!(ants_shown(&app, CanvasHost::main(idx)), None, "Selection Edges off hides them");
         app.ui.view.show.selection_edges = true;
 
         // A Polygonal or Magnetic Lasso outline left open replaces the selection when made: its ants are hidden until
@@ -1344,10 +1345,10 @@ mod tests {
             testing::click(&mut app, [30.0, 30.0], Modifiers::NONE);
             testing::click(&mut app, [50.0, 30.0], Modifiers::NONE);
             assert!(app.canvas_tools.selection.outline_open(), "{tool:?}");
-            assert_eq!(ants_shown(&app, idx, None), None, "an open {tool:?} outline hides them");
+            assert_eq!(ants_shown(&app, CanvasHost::main(idx)), None, "an open {tool:?} outline hides them");
             testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
             assert!(!app.canvas_tools.selection.outline_open(), "{tool:?}");
-            assert_eq!(ants_shown(&app, idx, None), Some((0, 0)), "Escape ends the {tool:?} outline and shows them again");
+            assert_eq!(ants_shown(&app, CanvasHost::main(idx)), Some((0, 0)), "Escape ends the {tool:?} outline and shows them again");
         }
 
         // A Patch or Content-Aware Move drag that lassos a new selection replaces the old one while it runs.
@@ -1357,7 +1358,7 @@ mod tests {
             app.ui.tool = tool;
             testing::press(&mut app, [30.0, 30.0], Modifiers::NONE);
             testing::move_to(&mut app, [45.0, 40.0], Modifiers::NONE);
-            assert_eq!(ants_shown(&app, idx, None), None, "a {tool:?} drag hides them");
+            assert_eq!(ants_shown(&app, CanvasHost::main(idx)), None, "a {tool:?} drag hides them");
             testing::release(&mut app, [45.0, 40.0], Modifiers::NONE);
         }
 
@@ -1365,12 +1366,12 @@ mod tests {
         app.session.execute("select.rect", json!({"x": 8, "y": 8, "width": 16, "height": 16})).unwrap();
         app.ui.tool_options.cam_transform_on_drop = true;
         assert!(crate::cam_transform::begin(&mut app, [20, 8]), "the dropped patch gets a box");
-        assert_eq!(ants_shown(&app, idx, None), None, "the Transform On Drop box hides them");
+        assert_eq!(ants_shown(&app, CanvasHost::main(idx)), None, "the Transform On Drop box hides them");
         crate::cam_transform::cancel(&mut app);
-        assert_eq!(ants_shown(&app, idx, None), Some((0, 0)), "cancelling the box shows them again");
+        assert_eq!(ants_shown(&app, CanvasHost::main(idx)), Some((0, 0)), "cancelling the box shows them again");
 
         // A floating piece shows them at its offset.
         app.session.execute("select.float", json!({"dx": 4, "dy": 3})).unwrap();
-        assert_eq!(ants_shown(&app, idx, None), Some((4, 3)), "a floating piece's ants follow its offset");
+        assert_eq!(ants_shown(&app, CanvasHost::main(idx)), Some((4, 3)), "a floating piece's ants follow its offset");
     }
 }
