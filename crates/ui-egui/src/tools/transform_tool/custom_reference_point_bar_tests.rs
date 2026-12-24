@@ -80,16 +80,16 @@ fn a_point_placed_by_hand_lights_no_cell_and_greys_the_relative_button_until_a_c
     assert_eq!(pivot(&h), [100.0, 100.0], "the top left cell puts the point on that corner");
 }
 
-/// A shape's box rounds to whole pixels after a drag; the centred point goes with it, so its cell stays lit.
+/// A shape's box rounds to whole pixels after a proportional drag; the centred point goes with it, so its cell stays lit.
 #[test]
 fn a_scaled_shape_keeps_the_centre_cell() {
     let mut h = harness();
     let from = crate::canvas::testing::to_screen(h.state(), [200.0, 180.0]);
     let to = crate::canvas::testing::to_screen(h.state(), [231.3, 197.4]);
-    drag(&mut h, from, to, Modifiers::SHIFT);
+    drag(&mut h, from, to, Modifiers::NONE);
     let session = &h.state().ui.transform.as_ref().expect("Free Transform stays open").session;
     let corner = session.state().quad[2];
-    assert!(corner.x > 220.0 && corner.x.fract() == 0.0 && corner.y.fract() == 0.0, "scaled onto whole pixels: {corner:?}");
+    assert!(corner.x > 215.0 && corner.x.fract() == 0.0 && corner.y.fract() == 0.0, "scaled onto whole pixels: {corner:?}");
     assert_eq!(picked(&h), ["Center"]);
     assert!(!relative_greyed(&h));
 }
