@@ -51,7 +51,8 @@ pub(super) fn arrange(s: &mut Session, p: &Value, label: &str, delta: i32) -> Re
             _ => arrange_block(doc, &block, delta)?,
         }
         let moved = moved_layers(&old, doc, &block, delta);
-        let before = crate::clip_group::Before::read(&old, &moved);
+        let before = crate::clip_group::Before::gathered(&old, &block, &moved);
+        crate::clip_group::release_above_filters(&old, doc, &block);
         crate::clip_group::settle(doc, &moved, &before, false);
         Ok(())
     });
@@ -89,7 +90,11 @@ fn moves_as_block(doc: &Document, selected: &[LayerId]) -> bool {
     let bg = crate::background_cmds::background_id(doc);
     let is_board = |id: LayerId| doc.layer(id).is_some_and(|l| l.artboard().is_some());
     let one_board = selected.windows(2).all(|pair| doc.artboard_of(pair[0]) == doc.artboard_of(pair[1]));
-    let in_frame = |id: LayerId| crate::frame_cmds::frame_of(doc, id).is_some_and(|frame| frame != id);
+    // Asked of the parent: `frame_of` answers a frame with itself, also one inside another frame.
+    let in_frame = |id: LayerId| {
+        let parent = doc.path_of(id).and_then(|path| path.split_last().and_then(|(_, parent)| doc.layer_at(parent)));
+        parent.is_some_and(|parent| crate::frame_cmds::frame_of(doc, parent.id).is_some())
+    };
     one_board && !selected.iter().any(|&id| bg == Some(id) || is_board(id) || in_frame(id))
 }
 

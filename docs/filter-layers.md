@@ -18,7 +18,9 @@ mode, layer mask, label and locks, and it can be reordered, grouped and deleted 
   (`Modify <filter> Layer`); Cancel leaves the layer as it was. The dialog's preview renders at
   full resolution while the document holds a filter layer: a filter's sizes are in document pixels.
 - A filter layer is never clipped: added or moved under a clipped layer, it goes above that
-  clipping group instead, which keeps its base.
+  clipping group instead, which keeps its base. The exception is Arrange with several layers
+  selected, which keeps their order: a selected clipped layer above a selected filter layer is
+  released, unless a selected layer of its clip group sits between them.
 - Commands: `layer.newFilterLayer.<family>.<filter>` (the filter's `filter.*` id without
   `filter.`, with that filter's parameters, and `"path"` to mask it with a path as a new adjustment
   layer takes it) and `layer.setFilterLayer`

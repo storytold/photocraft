@@ -186,6 +186,21 @@ fn a_layer_in_a_frame_stays_in_it() {
     for (select, want) in [(["C", "G1"], STACK), (["Grp", "G1"], STACK), (["G1", "Grp"], frame_on_top)] {
         assert_only_the_active_layer_moves(framed_stack, &select, "bringToFront", want);
     }
+    // A frame inside a frame stays in it too.
+    assert_only_the_active_layer_moves(nested_frames, &["C", "G1"], "bringToFront", STACK);
+}
+
+/// [`framed_stack`] with G1 a frame as well.
+fn nested_frames() -> Session {
+    let mut s = framed_stack();
+    let (group, inner) = (id(&s, "Grp"), id(&s, "G1"));
+    s.edit("Frame", |doc, _| {
+        let frame = doc.layer(group).unwrap().frame.clone();
+        doc.layer_mut(inner).unwrap().frame = frame;
+        Ok(())
+    })
+    .unwrap();
+    s
 }
 
 /// The stack with the layer named `clipped` clipped to the one below it, and `select` selected.
@@ -220,6 +235,45 @@ fn a_base_that_stays_in_place_keeps_its_clipped_layers() {
         let mut s = stack_with_clipped(clipped, &select);
         arrange(&mut s, command);
         assert_eq!(rows(&s), want, "{command} {select:?}, {clipped} clipped");
+    }
+}
+
+#[test]
+fn a_selected_layer_that_stays_in_place_keeps_its_selected_base() {
+    // D and E are clipped to Grp. E is on top already; Grp comes to it, and D is left behind.
+    let mut s = stack_with_clipped("E", &["Grp", "E"]);
+    let d = id(&s, "D");
+    s.edit("Clip", |doc, _| {
+        doc.layer_mut(d).unwrap().clipped = true;
+        Ok(())
+    })
+    .unwrap();
+    arrange(&mut s, "bringToFront");
+    assert_eq!(rows(&s), "E* Grp{ G1 G2 } D C B A Background");
+}
+
+#[test]
+fn a_selected_filter_layer_stays_under_a_selected_clipped_layer() {
+    for (select, want) in [
+        // G1 is at the top of its group already: the filter comes under it.
+        (&["F", "G1"][..], "E D Grp{ G1 F G2 } C B A Background"),
+        // C was below the filter: it stays below it.
+        (&["F", "C", "G1"][..], "E D Grp{ G1 F C G2 } B A Background"),
+    ] {
+        let mut s = stack_with_clipped("G1", &["B"]);
+        run(&mut s, "layer.newFilterLayer.blur.blur", json!({}));
+        let filter = s.active().unwrap().active_layer.unwrap();
+        s.edit("Rename", |doc, _| {
+            doc.layer_mut(filter).unwrap().name = "F".into();
+            Ok(())
+        })
+        .unwrap();
+        // Above C, below the group.
+        let c = id(&s, "C");
+        run(&mut s, "layer.moveTo", json!({"layer": filter.0, "target": c.0, "position": "above"}));
+        choose(&mut s, select);
+        arrange(&mut s, "bringForward");
+        assert_eq!(rows(&s), want, "{select:?}");
     }
 }
 
