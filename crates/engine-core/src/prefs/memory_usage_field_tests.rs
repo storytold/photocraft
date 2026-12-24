@@ -74,7 +74,7 @@ fn loading_an_older_file_keeps_its_limit() {
 fn the_last_of_the_two_keys_set_is_the_limit() {
     let Some(ram) = ram() else { return };
     let mut p = Preferences::default();
-    p.set("performance.memoryUsageMb", json!((ram >> 20) / 4 | 1)).unwrap();
+    p.set("performance.memoryUsageMb", json!(((ram >> 20) / 4) | 1)).unwrap();
     assert_eq!(p.performance.memory_usage_percent, Some(25), "older clients set MB");
     p.set("performance.memoryUsagePercent", json!(80)).unwrap();
     let share = |percent: u64| budget(ram / 100 * percent);
