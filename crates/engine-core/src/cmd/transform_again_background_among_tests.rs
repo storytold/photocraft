@@ -96,31 +96,39 @@ fn again_takes_a_selected_or_linked_background_along() {
 }
 
 /// Black is the default pixel of a surface without alpha, so it is no "content" there, but it shows and is
-/// scaled with the rest.
+/// scaled as on a Background stored with alpha (whose edge the bicubic variants soften).
 #[test]
 fn the_black_of_a_background_without_alpha_stays_opaque() {
     let by = |interpolation: &str| json!({"matrix": [0.5, 0, 0, 0.5, 100, 100], "interpolation": interpolation});
     for last in [box_scale(), by("nearest"), by("bilinear"), by("bicubic"), by("bicubicAutomatic")] {
         for white in [Rect::EMPTY, Rect::new(300, 200, 700, 500)] {
-            let (mut s, bg, _) = scaled_by(last.clone());
-            s.edit("no alpha", |doc, _| {
-                let surf = doc.layer_mut(bg).unwrap().surface_mut().unwrap();
-                let fmt = surf.format();
-                *surf = Surface::new(PixelFormat::new(fmt.mode, fmt.sample, false));
-                surf.fill_rect(white, &[1.0; 3]);
-                Ok(())
-            })
-            .unwrap();
-            select_both(&mut s, bg);
-            s.execute(AGAIN, json!({})).unwrap();
-            let surf = s.active().unwrap().doc.layer(bg).unwrap().surface().unwrap();
+            let scaled = |alpha: bool| {
+                let (mut s, bg, _) = scaled_by(last.clone());
+                s.edit("black", |doc, _| {
+                    let canvas = doc.bounds();
+                    let surf = doc.layer_mut(bg).unwrap().surface_mut().unwrap();
+                    let fmt = surf.format();
+                    *surf = Surface::new(PixelFormat::new(fmt.mode, fmt.sample, alpha));
+                    if alpha {
+                        surf.fill_rect(canvas, &[0.0, 0.0, 0.0, 1.0]);
+                        surf.fill_rect(white, &[1.0; 4]);
+                    } else {
+                        surf.fill_rect(white, &[1.0; 3]);
+                    }
+                    Ok(())
+                })
+                .unwrap();
+                select_both(&mut s, bg);
+                s.execute(AGAIN, json!({})).unwrap();
+                s.active().unwrap().doc.layer(bg).unwrap().surface().unwrap().clone()
+            };
+            let (surf, stored) = (scaled(false), scaled(true));
             let case = format!("{last}, white {white:?}");
-            for (x, y) in [(100, 100), (599, 100), (100, 449), (599, 449)] {
-                assert_eq!(surf.rgba(x, y), [0.0, 0.0, 0.0, 1.0], "{case}: {x},{y}");
+            assert_eq!((surf.content_bounds(), stored.content_bounds()), (HALVED_CANVAS, HALVED_CANVAS), "{case}");
+            for (x, y) in [(100, 100), (599, 100), (100, 449), (599, 449), (110, 110), (250, 200), (350, 275), (99, 100), (600, 100), (100, 450)] {
+                assert_eq!(surf.rgba(x, y), stored.rgba(x, y), "{case}: {x},{y}");
             }
-            for (x, y) in [(99, 100), (600, 100), (100, 450)] {
-                assert_eq!(surf.rgba(x, y)[3], 0.0, "{case}: {x},{y} is past the scaled canvas");
-            }
+            assert_eq!(surf.rgba(110, 110), [0.0, 0.0, 0.0, 1.0], "{case}: the black margin");
             let middle = if white.is_empty() { [0.0, 0.0, 0.0, 1.0] } else { [1.0; 4] };
             assert_eq!(surf.rgba(350, 275), middle, "{case}");
         }
