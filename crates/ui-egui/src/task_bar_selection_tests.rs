@@ -3,8 +3,9 @@
 //! selection.
 
 use craft::behavior::kurbo::Point;
+use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -134,6 +135,21 @@ fn controls_come_in_order_and_modify_selection_lists_its_entries() {
     assert!(h.state().dialog_open(), "Feather Selection opens its dialog");
 }
 
+/// #23454: the reference's order, which every bar shares.
+#[test]
+fn the_more_menu_lists_hide_reset_pin() {
+    let mut h = harness();
+    click(&mut h, "More options");
+    let mut rows: Vec<(f32, String)> = [Role::MenuItem, Role::MenuItemCheckBox]
+        .into_iter()
+        .flat_map(|role| h.query_all_by_role(role))
+        .filter_map(|n| Some((n.rect().min.y, n.accesskit_node().label()?)))
+        .collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let labels: Vec<&str> = rows.iter().map(|(_, label)| label.as_str()).collect();
+    assert_eq!(labels, ["Hide bar", "Reset bar position", "Pin bar position"]);
+}
+
 #[test]
 fn new_adjustment_layer_lists_the_layer_menus_entries() {
     let mut h = harness();
@@ -163,6 +179,9 @@ fn each_button_runs_its_command_as_one_step() {
     click(&mut h, "Create mask from selection");
     assert_eq!((history(&h), undo_label(&h).as_deref()), (before + 1, Some("Add Layer Mask")), "Create mask from selection");
     assert!(h.query_by_label("Create mask from selection").is_none(), "the selection bar goes once the mask takes the selection");
+    // The layer mask's bar takes its place (#23454).
+    assert!(h.query_by_label("Subtract from mask").is_some(), "the layer mask bar shows");
+    assert_eq!(inspect_task_bar(&mut h)["visible"], json!(true), "ui.inspect reports the layer mask bar");
 
     let mut h = harness();
     let before = history(&h);
