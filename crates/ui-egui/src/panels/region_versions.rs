@@ -487,7 +487,7 @@ fn histograms(app: &PhotocraftApp) -> [Option<u64>; 2] {
 /// The caret and selection of the type being edited: the type members show the values there, and a click, a drag or an
 /// arrow key on the canvas moves them without a command.
 /// A type tool preset in force takes the values over from the selected type (#31404).
-fn text_target(app: &PhotocraftApp) -> (Option<(u64, Option<u64>, usize, usize)>, bool) {
+fn text_target(app: &PhotocraftApp) -> impl Hash + '_ {
     let edit = app.ui.text_edit.as_ref().map(|edit| (edit.layer, edit.document, edit.caret, edit.anchor));
     (edit, crate::type_tool::chosen_preset::in_force(app))
 }
