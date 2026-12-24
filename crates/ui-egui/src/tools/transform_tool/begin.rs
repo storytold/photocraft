@@ -169,8 +169,14 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
     begin_with(app, ctx, Entry::Command)
 }
 
+/// [`begin`] for Edit > Transform > Scale and Rotate: the Background among several selected layers is refused with
+/// the "Could not transform ..." alert, as the reference does (#28316). Another locked layer keeps Free Transform's text.
+pub fn begin_scaling(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
+    begin_with(app, ctx, Entry::Scaling)
+}
+
 /// [`begin`] for Edit > Transform > Skew, Distort and Perspective: a locked layer among several selected
-/// ones is refused with the "Could not transform ..." alert and its error icon, as the reference does.
+/// ones is refused with the "Could not transform ..." alert, as the reference does.
 pub fn begin_distorting(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
     begin_with(app, ctx, Entry::Distorting)
 }
@@ -182,6 +188,8 @@ pub(crate) fn begin_from_controls(app: &mut PhotocraftApp, ctx: &egui::Context) 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Entry {
     Command,
+    /// The menu's Scale and Rotate: [`Entry::Command`] with its own alert for the Background among several layers.
+    Scaling,
     /// The menu's Skew, Distort and Perspective: [`Entry::Command`] with its own locked-layer alert.
     Distorting,
     Controls,
@@ -192,6 +200,13 @@ pub(super) enum Entry {
 /// several selected layers.
 fn lone_surface<'a>(st: &'a photocraft_engine::DocState, target_params: &serde_json::Value) -> Result<Option<&'a photocraft_raster::Surface>, String> {
     photocraft_engine::transform_cmds::selection_lone_target(st, None, target_params).map_err(|e| e.to_string())
+}
+
+/// Shows the locked-layer alert `message` with its error icon, and returns the message as the refusal.
+pub(crate) fn refuse_locked(app: &mut PhotocraftApp, message: &'static str) -> String {
+    let alert = craft::ui::dialog::Alert::new(tl!("PhotoCraft"), tl!(message)).tone(craft::theme::variant::Tone::Bad, tl!("Error"));
+    crate::dialogs::alerts::show(app, alert);
+    message.into()
 }
 
 fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Result<(), String> {
@@ -214,8 +229,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     let lone = lone_surface(st, &target_params)?.cloned();
     if lone.is_some() && photocraft_engine::transform_cmds::linked_mask_locked(&doc, st.active_layer, &target_params) {
         // As on the layer path below: refuse before the box opens.
-        crate::dialogs::alerts::alert(app, tl!(LOCKED));
-        return Err(LOCKED.into());
+        return Err(refuse_locked(app, LOCKED));
     }
     if let Some(surf) = lone {
         return begin_lone(app, ctx, doc, surf, target, entry);
@@ -235,8 +249,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
         app.ui.tool == crate::state::Tool::Frame && layer.frame.is_some() && crate::frame_tool::target(app, layer) == crate::frame_tool::Target::Frame;
     if photocraft_engine::transform_cmds::locked_for_transform(&doc, id) {
         // Photoshop refuses before the box opens rather than when it is committed (#2585).
-        crate::dialogs::alerts::alert(app, tl!(LOCKED));
-        return Err(LOCKED.into());
+        return Err(refuse_locked(app, LOCKED));
     }
     if matches!(layer.content, LayerContent::Adjustment(_)) && layer.mask.is_none() {
         return Err("Adjustment layers have nothing to transform".into());
@@ -367,7 +380,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     // Frame and Controls do not need a size estimate before opening their session. In particular,
     // Frame's covering bounds can require scanning uncached raster content.
     let (plan, big) = match entry {
-        Entry::Command | Entry::Distorting => {
+        Entry::Command | Entry::Scaling | Entry::Distorting => {
             let plan = AbovePlan::new(&doc, id);
             let clipping_area = super::clip::ClipPreview::area(&doc, id);
             let big = plan.area().saturating_add(moving_area).saturating_add(clipping_area) >= PREPARE_IN_BACKGROUND_PX;
@@ -548,15 +561,14 @@ fn mark_made(app: &mut PhotocraftApp, made: MadeLayer) {
 fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document>, active: LayerId, ids: Vec<LayerId>, entry: Entry) -> Result<(), String> {
     use photocraft_engine::transform_cmds as tc;
     // The Background among them refuses the same way, rather than being left out (#11101).
-    if tc::background_among(&doc, &ids).is_some() || ids.iter().any(|id| tc::locked_for_transform(&doc, *id)) {
-        if entry == Entry::Distorting {
-            use crate::canvas::CONTROLS_LOCKED;
-            let alert = craft::ui::dialog::Alert::new(tl!("PhotoCraft"), tl!(CONTROLS_LOCKED)).tone(craft::theme::variant::Tone::Bad, tl!("Error"));
-            crate::dialogs::alerts::show(app, alert);
-        } else {
-            crate::dialogs::alerts::alert(app, tl!(LOCKED));
-        }
-        return Err(LOCKED.into());
+    let background = tc::background_among(&doc, &ids).is_some();
+    if background || ids.iter().any(|id| tc::locked_for_transform(&doc, *id)) {
+        let message = match entry {
+            Entry::Distorting => crate::canvas::CONTROLS_LOCKED,
+            Entry::Scaling if background => crate::canvas::CONTROLS_LOCKED,
+            _ => LOCKED,
+        };
+        return Err(refuse_locked(app, message));
     }
     let b = tc::transform_frame_of(&doc, &ids);
     let path = app.session.active().and_then(|state| state.path.clone());
