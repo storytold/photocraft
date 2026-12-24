@@ -213,6 +213,9 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     if let Some(seeded) = seeded {
         crate::menus::keep_frame_opened_size(app, id, seeded);
     }
+    if id == "filter.other.custom" {
+        add_custom_defaults(&mut values);
+    }
     if !crate::sizing::is_sizing(id) {
         let refused = fill_editor(app, dialog, &values);
         if id == "file.automate.batch" {
@@ -227,6 +230,25 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
         form.set_field("center", FieldValue::Point(center));
     }
     Ok(dialog)
+}
+
+/// A Custom step runs on the command's default for each setting it leaves out, so its editor shows that
+/// default rather than the last-used value (#27890). The grid holds whole numbers only, so a matrix stored as `1.0`
+/// (an imported step) is written back as integers, and one it cannot hold shows the default.
+fn add_custom_defaults(values: &mut Value) {
+    if values.is_null() {
+        *values = json!({});
+    }
+    let Some(object) = values.as_object_mut() else { return };
+    // `i64::MAX as f64` is 2^63, one past the last integer, so the range leaves its end out.
+    let whole = |n: &f64| n.fract() == 0.0 && (i64::MIN as f64..i64::MAX as f64).contains(n);
+    let cell = |c: &Value| c.as_i64().or_else(|| c.as_f64().filter(whole).map(|n| n as i64));
+    let kernel = object.get("kernel").and_then(Value::as_array).filter(|a| a.len() == 25).and_then(|a| a.iter().map(cell).collect::<Option<Vec<_>>>());
+    let kernel = kernel.unwrap_or_else(|| (0..25).map(|i| i64::from(i == 12)).collect());
+    object.insert("kernel".into(), json!(kernel));
+    for (key, value) in [("scale", json!(1)), ("offset", json!(0))] {
+        object.entry(key).or_insert(value);
+    }
 }
 
 /// Put a recorded step's values into the open editor `dialog`, field by field, as `ui.dialog.set`
