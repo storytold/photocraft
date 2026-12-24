@@ -297,7 +297,7 @@ fn a_move_of_several_presets_announces_how_many_and_where() {
     let said = take_output(&h.ctx).announcements;
     assert!(names(&h).len() == 3 && h.state().session.tools.presets.iter().all(|p| p.group == "Dry"), "both moved");
     assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].contains('2') && said[0].contains("Dry"), "{said:?}");
+    assert!(said[0].contains("2 brush presets") && said[0].contains("Dry"), "{said:?}");
 }
 
 /// The engine does not find a name that ends in a space, so the second deletion fails.
