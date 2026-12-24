@@ -957,6 +957,8 @@ mod custom_pixel_aspect_layout_tests;
 #[cfg(test)]
 mod define_custom_shape_menu_state_tests;
 #[cfg(test)]
+mod displace_scale_unit_tests;
+#[cfg(test)]
 mod dodge_airbrush_bar_tests;
 #[cfg(test)]
 mod dodge_bar_angle_pressure_tests;
