@@ -22,10 +22,24 @@ pub fn target(app: &PhotocraftApp) -> Option<u32> {
     selected.filter(|id| doc.comp(*id).is_some()).or(doc.last_applied_comp.filter(|id| doc.comp(*id).is_some()))
 }
 
+/// The comp the panel highlights: the [`target`], but none after a Delete until one is selected or applied (#30484).
+pub(crate) fn highlighted(app: &PhotocraftApp) -> Option<u32> {
+    let doc = &app.session.active()?.doc;
+    let cleared = app.ui.layer_comps_cleared == Some((doc.id, doc.last_applied_comp));
+    target(app).filter(|_| !cleared)
+}
+
 /// Selects `comp` (or nothing) in the Layer Comps panel, for the active document.
 pub fn select(app: &mut PhotocraftApp, comp: Option<u32>) {
     app.ui.layer_comp_selected_doc = app.session.active().map(|st| st.doc.id);
     app.ui.layer_comp_selected = comp;
+    app.ui.layer_comps_cleared = None;
+}
+
+/// Leaves no comp highlighted in the active document.
+pub(crate) fn clear_selection(app: &mut PhotocraftApp) {
+    select(app, None);
+    app.ui.layer_comps_cleared = app.session.active().map(|st| (st.doc.id, st.doc.last_applied_comp));
 }
 
 fn run(app: &mut PhotocraftApp, id: &str, p: Value) {
@@ -33,6 +47,12 @@ fn run(app: &mut PhotocraftApp, id: &str, p: Value) {
         app.ui.status = e;
         app.ui.status_error = true;
     }
+}
+
+/// Runs a command that applies a comp: its row is highlighted, also when it was the applied one already.
+fn apply(app: &mut PhotocraftApp, id: &str, p: Value) {
+    app.ui.layer_comps_cleared = None;
+    run(app, id, p);
 }
 
 /// The panel menu has no rows: Move Up and Move Down belong to the row menu.
@@ -100,7 +120,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         None => (Vec::new(), None, false),
     };
     // The panel highlights the fallback target, but only a change the user made is stored as the selection.
-    let shown = target(app).map(u64::from);
+    let shown = highlighted(app).map(u64::from);
     let mut selected = shown;
     let mut panel = LayerCompsPanel::new(tl!("Layer Comps"), &rows, Bind::bound(&mut selected)).last_state_applied(last_state_applied);
     panel = match document {
@@ -121,7 +141,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 }
             }
             LayerCompsEvent::Select(id) => select(app, Some(id as u32)),
-            LayerCompsEvent::Apply(comp) => run(app, "layerComp.apply", json!({ "comp": comp })),
+            LayerCompsEvent::Apply(comp) => apply(app, "layerComp.apply", json!({ "comp": comp })),
             LayerCompsEvent::Rename { comp, name, .. } => run(app, "layerComp.rename", json!({ "comp": comp, "name": name })),
             LayerCompsEvent::Reorder { comp, index, .. } => {
                 select(app, Some(comp as u32));
@@ -133,15 +153,15 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 }
             }
             LayerCompsEvent::ClearWarning(comp) => run(app, "layerComp.updateWarnings", json!({ "clear": true, "comp": comp })),
-            LayerCompsEvent::Previous => run(app, "layerComp.previous", json!({})),
-            LayerCompsEvent::Next => run(app, "layerComp.next", json!({})),
+            LayerCompsEvent::Previous => apply(app, "layerComp.previous", json!({})),
+            LayerCompsEvent::Next => apply(app, "layerComp.next", json!({})),
             LayerCompsEvent::Update(comp) => run(app, "layerComp.update", json!({ "comp": comp })),
             LayerCompsEvent::New => {
                 run(app, "layerComp.new", json!({}));
                 let last = app.session.active().and_then(|d| d.doc.last_applied_comp);
                 select(app, last);
             }
-            LayerCompsEvent::Delete(comp) => run(app, "layerComp.delete", json!({ "comp": comp })),
+            LayerCompsEvent::Delete(comp) => crate::dialogs::delete_layer_comp_prompt::delete(app, comp as u32),
             _ => {}
         }
     }

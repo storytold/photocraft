@@ -1,0 +1,148 @@
+//! The Layer Comps panel's trash button asks before it deletes a comp (#30484).
+
+use craft::ui::dialog::{StackDialog as _, StandardPrompt};
+use egui::{Modifiers, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use serde_json::{Value, json};
+
+use crate::PhotocraftApp;
+use crate::dialogs::alerts;
+use crate::dialogs::delete_layer_comp_prompt::{DeleteComp, PREF};
+use crate::panels::comps_ui;
+
+const PANEL: &str = "layerComps";
+const TRASH: &str = "Delete layer comp";
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+/// The panel with three comps; "Warm" is the applied one and "Cool" is selected.
+fn harness() -> H {
+    let mut h = Harness::builder().with_size(vec2(1600.0, 1140.0)).with_max_steps(64).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 32, "height": 24})).unwrap();
+        for name in ["Cool", "Plain", "Warm"] {
+            app.run("layerComp.new", json!({"name": name})).unwrap();
+        }
+        app.run("layerComp.apply", json!({"comp": "Warm"})).unwrap();
+        crate::panel_docking::show_panel(&mut app, PANEL, Some(true)).unwrap();
+        app
+    });
+    h.run_steps(6);
+    let cool = comp(h.state(), "Cool");
+    comps_ui::select(h.state_mut(), Some(cool));
+    h.run_steps(2);
+    h
+}
+
+fn comp(app: &PhotocraftApp, name: &str) -> u32 {
+    app.session.active().unwrap().doc.layer_comps.iter().find(|comp| comp.name == name).unwrap().id
+}
+
+fn names(app: &PhotocraftApp) -> Vec<&str> {
+    app.session.active().unwrap().doc.layer_comps.iter().map(|comp| comp.name.as_str()).collect()
+}
+
+fn steps(app: &PhotocraftApp) -> usize {
+    app.session.active().unwrap().history.past_len()
+}
+
+fn trash(h: &mut H, modifiers: Modifiers) {
+    // by its role: the button's tooltip has the same text
+    let at = h.get_by_role_and_label(egui::accesskit::Role::Button, TRASH).rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    h.event_modifiers(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers }, modifiers);
+    h.event_modifiers(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers }, modifiers);
+    h.run_steps(4);
+}
+
+fn asking(h: &H) -> bool {
+    alerts::prompt_tagged::<DeleteComp>(h.state()).is_some()
+}
+
+fn answer(h: &mut H, choice: &str, skip: bool) {
+    let app = h.state_mut();
+    let id = alerts::prompt_tagged::<DeleteComp>(app).unwrap();
+    let ctx = app.ctx().clone();
+    for (field, value) in [("choice", json!(choice)), ("skip", json!(skip))] {
+        app.framework.dialogs.set_json_field(&ctx, id, field, value).unwrap();
+    }
+    crate::dialogs::confirm(app, &ctx, id).unwrap();
+    h.run_steps(3);
+}
+
+#[test]
+fn yes_deletes_the_comp_in_one_step_and_selects_none() {
+    let mut h = harness();
+    let before = steps(h.state());
+    trash(&mut h, Modifiers::NONE);
+    assert!(asking(&h));
+    h.get_by_label("Delete the comp \"Cool\"?");
+    assert_eq!((names(h.state()).len(), steps(h.state())), (3, before), "it waits for the answer");
+    answer(&mut h, "proceed", false);
+    assert_eq!((names(h.state()), steps(h.state())), (vec!["Plain", "Warm"], before + 1));
+    assert_eq!(h.state().session.active().unwrap().history.undo_label(), Some("Delete Layer Comp"));
+    assert_eq!(comps_ui::highlighted(h.state()), None, "the applied comp is not selected instead");
+
+    assert_eq!(comps_ui::target(h.state()), Some(comp(h.state(), "Warm")), "Layer Comps to Files still takes the applied comp");
+
+    h.state_mut().run("layerComp.apply", json!({"comp": "Plain"})).unwrap();
+    assert_eq!(comps_ui::highlighted(h.state()), Some(comp(h.state(), "Plain")), "a comp applied later shows");
+}
+
+#[test]
+fn no_and_escape_keep_the_comp_selected() {
+    let mut h = harness();
+    let (before, cool) = (steps(h.state()), comp(h.state(), "Cool"));
+    trash(&mut h, Modifiers::NONE);
+    answer(&mut h, "cancel", true);
+    assert!(!alerts::dismissed(h.state(), PREF), "a No keeps nothing");
+    trash(&mut h, Modifiers::NONE);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(!asking(&h));
+    assert_eq!((names(h.state()).len(), steps(h.state())), (3, before));
+    assert_eq!(comps_ui::highlighted(h.state()), Some(cool));
+}
+
+#[test]
+fn alt_click_asks_too_and_return_answers_yes() {
+    let mut h = harness();
+    trash(&mut h, Modifiers::ALT);
+    assert!(asking(&h));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(names(h.state()), ["Plain", "Warm"]);
+}
+
+#[test]
+fn dont_show_again_lasts_until_the_warnings_are_reset() {
+    let mut h = harness();
+    trash(&mut h, Modifiers::NONE);
+    let fields = h.state().framework.dialogs.get::<StandardPrompt>().and_then(|prompt| prompt.json_fields()).unwrap();
+    assert_eq!(fields["skip"], json!(false));
+    answer(&mut h, "proceed", true);
+    let plain = comp(h.state(), "Plain");
+    comps_ui::select(h.state_mut(), Some(plain));
+    h.run_steps(2);
+    trash(&mut h, Modifiers::NONE);
+    assert!(!asking(&h));
+    assert_eq!(names(h.state()), ["Warm"]);
+    assert_eq!(comps_ui::highlighted(h.state()), None);
+
+    h.state_mut().run(photocraft_engine::prefs::RESET_WARNING_DIALOGS, json!({})).unwrap();
+    let warm = comp(h.state(), "Warm");
+    comps_ui::select(h.state_mut(), Some(warm));
+    h.run_steps(2);
+    trash(&mut h, Modifiers::NONE);
+    assert!(asking(&h));
+}
+
+#[test]
+fn the_command_never_asks() {
+    let mut h = harness();
+    let deleted: Value = h.state_mut().run("layerComp.delete", json!({"comp": "Cool"})).unwrap();
+    assert!(deleted["deleted"].is_u64() && !asking(&h));
+    assert_eq!(names(h.state()), ["Plain", "Warm"]);
+}

@@ -624,6 +624,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     delete_brush_group_alert::answer,
     delete_group_alert::answer,
     delete_layer_prompt::answer,
+    delete_layer_comp_prompt::answer,
     mask_trash_prompt::answer,
     disk_change_prompt::answer,
     rasterize_prompt::answer,
@@ -1080,6 +1081,7 @@ mod define_pattern_dialog_tests;
 mod define_pattern_empty_name_tests;
 pub(crate) mod delete_brush_group_alert;
 pub mod delete_group_alert;
+pub(crate) mod delete_layer_comp_prompt;
 pub mod delete_layer_prompt;
 pub mod discard_ui;
 pub mod disk_change_prompt;
