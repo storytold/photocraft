@@ -504,7 +504,7 @@ fn the_grown_area_previews_in_the_background_colour_the_crop_fills_it_with() {
     app.ui.tool_options.crop.delete_pixels = true;
 
     app.ui.tool_options.crop.fill = CropFill::ContentAware;
-    assert_eq!(crop_ui::grown_fill(&app, &doc), None, "Content-Aware Fill makes its own pixels");
+    assert_eq!(crop_ui::grown_fill(&app, &doc), Some(red), "Content-Aware Fill makes its pixels on commit only");
     app.ui.tool_options.crop.fill = CropFill::Background;
 
     let mut hidden = doc.clone();

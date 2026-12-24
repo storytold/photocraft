@@ -386,12 +386,11 @@ pub(crate) fn shows_beyond_canvas(app: &PhotocraftApp) -> bool {
     app.ui.tool == Tool::Crop && app.ui.tool_options.crop.image_mode() && app.canvas_tools.crop.tool.shows_beyond_canvas()
 }
 
-/// The colour the area a crop adds past the canvas previews in (`shows_beyond_canvas`), as the commit fills it: the
-/// background colour on a visible Background with Delete Cropped Pixels on and Fill: Background. `None` previews
-/// transparency (Delete off turns the Background into a layer; Content-Aware Fill makes its own pixels).
+/// The colour the area a crop adds past the canvas previews in (`shows_beyond_canvas`): the background colour on a
+/// visible Background with Delete Cropped Pixels on, whatever Fill is (Content-Aware Fill makes its pixels on commit,
+/// #28488). `None` previews transparency (Delete off turns the Background into a layer).
 pub(crate) fn grown_fill(app: &PhotocraftApp, doc: &photocraft_doc::Document) -> Option<[f32; 4]> {
-    let crop = settings(app);
-    let fills = crop.delete_pixels && crop.fill == CropFill::Background && doc.background().is_some_and(|layer| layer.visible);
+    let fills = settings(app).delete_pixels && doc.background().is_some_and(|layer| layer.visible);
     fills.then_some(app.session.tools.background)
 }
 
@@ -530,3 +529,7 @@ mod tests;
 
 #[cfg(test)]
 mod delete_forced_tests;
+
+#[cfg(test)]
+#[path = "crop_ui_live_fill_tests.rs"]
+mod live_fill_tests;
