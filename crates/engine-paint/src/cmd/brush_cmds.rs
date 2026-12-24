@@ -783,6 +783,10 @@ pub(crate) fn pencil_shape(mut brush: BrushSettings, p: &Value) -> Result<BrushS
         return block_brush(brush, p);
     }
     brush.aliased = true;
+    if brush.square {
+        // Only the Block's square may be smaller than a pixel.
+        brush.size = brush.size.max(1.0);
+    }
     if num(p, "hardness").is_none() {
         // The tip's Hardness still drops a few rim pixels in 8-bit RGB (#17699).
         brush.pencil_rim_hardness = Some(brush.hardness);
@@ -806,9 +810,10 @@ pub(crate) fn pencil_shape(mut brush: BrushSettings, p: &Value) -> Result<BrushS
 /// `BLOCK_SCREEN_PX / zoom` document pixels.
 pub const BLOCK_SCREEN_PX: f64 = 16.0;
 
-/// The Eraser's Block edge in document pixels at view `zoom`: `16 / zoom`, not rounded, at least
-/// one pixel (a zoom that is not a positive number counts as 100 %). Each square's edges are
-/// rounded on their own around the pointer ([`photocraft_paint::block_square`], #17667).
+/// The Eraser's Block edge in document pixels at view `zoom`: `16 / zoom`, not rounded (a zoom
+/// that is not a positive number counts as 100 %). Each square's edges are rounded on their own
+/// around the pointer ([`photocraft_paint::block_square`], #17667), so above 1600 %, where the
+/// edge is under a pixel, a square can cover nothing (#28498).
 ///
 /// `zoom` is in screen points per document pixel. At 33.33 % and 66.67 % on a display with a `display_scale` of 1 the
 /// measured edges apply instead (#21054); a scaled display reaches the same `zoom` at other view zooms, where the
@@ -823,7 +828,9 @@ pub fn block_size(zoom: f64, display_scale: f64) -> f32 {
     if at(2.0 / 3.0) {
         return photocraft_paint::BLOCK_EDGE_AT_TWO_THIRDS;
     }
-    let size = (BLOCK_SCREEN_PX / zoom).clamp(1.0, f64::from(photocraft_paint::brush::MAX_BRUSH_SIZE)) as f32;
+    let size = (BLOCK_SCREEN_PX / zoom).clamp(f64::from(photocraft_paint::MIN_BLOCK_EDGE), f64::from(photocraft_paint::brush::MAX_BRUSH_SIZE)) as f32;
+    // Rounding noise in a zoom of 1600 % must not let a click miss.
+    let size = if (size - 1.0).abs() < 1e-5 { 1.0 } else { size };
     // That value is the measured case's own (see its docs).
     if size == photocraft_paint::BLOCK_EDGE_AT_ONE_THIRD { size.next_up() } else { size }
 }
@@ -851,7 +858,8 @@ fn block_brush(b: BrushSettings, p: &Value) -> Result<BrushSettings> {
         // document pixel of path, many times slower, so the step grows with the square: `size / 16` document
         // pixels, a screen pixel. The walker's `end_step` (#17667) puts the last dab on the segment's end, so
         // the full square is there.
-        spacing: (1.0 / size).clamp(1.0 / BLOCK_SCREEN_PX as f32, 0.25),
+        // Below one document pixel the step stays a screen pixel: a longer one steps over pixels (#28498).
+        spacing: if size < 1.0 { 1.0 / BLOCK_SCREEN_PX as f32 } else { (1.0 / size).clamp(1.0 / BLOCK_SCREEN_PX as f32, 0.25) },
         color: b.color,
         color_cmyk: b.color_cmyk,
         background: b.background,
@@ -2838,6 +2846,10 @@ mod eraser_multichannel_tests;
 #[cfg(test)]
 #[path = "../eraser_block_sweep_tests.rs"]
 mod eraser_block_sweep_tests;
+
+#[cfg(test)]
+#[path = "../eraser_block_high_zoom_tests.rs"]
+mod eraser_block_high_zoom_tests;
 
 #[cfg(test)]
 #[path = "../pencil_rim_hardness_tests.rs"]

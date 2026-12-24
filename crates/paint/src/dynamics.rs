@@ -68,6 +68,8 @@ const MAX_STEPS_PER_STROKE: u64 = 1 << 21;
 /// Bounds work on a hostile segment even when variable pitch prevents skipping rejected candidates.
 const MAX_BACKGROUND_CANDIDATES_PER_SEGMENT: usize = 2 * MAX_DISTANCE_STEPS_PER_SEGMENT;
 const MIN_BACKGROUND_GRID_STEP: f64 = 0.0001;
+/// The shortest step, in document pixels, of a Block square smaller than a pixel: a screen pixel at 3200 % zoom.
+const MIN_BLOCK_STEP: f64 = 1.0 / 32.0;
 /// Relative slack at a segment's end for the Background Eraser's summed grid positions.
 const GRID_END_SLACK: f64 = 1e-6;
 
@@ -1063,6 +1065,10 @@ pub(crate) fn unfloored_base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
 /// Distance after this dab: checked spacing uses its current pre-jitter short axis.
 /// Unchecked spacing falls back to the full diameter when a segment has no usable timestamps.
 fn step_len_for(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {
+    if brush.block_below_a_pixel() {
+        // Half a pixel would step over pixels the small square covers.
+        return f64::from(brush.size * brush.spacing).max(MIN_BLOCK_STEP);
+    }
     nominal_step_len(brush, p, step).max(0.5)
 }
 
@@ -1182,7 +1188,8 @@ impl DabBuilder {
             let varied = sd.enabled && (sd.size.jitter > 0.0 || round_varied);
             let plain_circle = !varied && roundness >= 1.0;
             let fine = if self.eraser && plain_circle { eraser_fine_dab(b, s, base_d) } else { None };
-            let radius = fine.map_or((diameter / 2.0).max(0.5), |(shape, _)| shape.core + shape.shoulder);
+            let least = if b.block_below_a_pixel() { 0.0 } else { 0.5 };
+            let radius = fine.map_or((diameter / 2.0).max(least), |(shape, _)| shape.core + shape.shoulder);
             // Scatter.
             let mut c = Point::new(s.point.x, s.point.y);
             if sc.enabled && sc.scatter.jitter > 0.0 {

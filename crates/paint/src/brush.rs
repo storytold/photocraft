@@ -777,6 +777,12 @@ impl BrushSettings {
         self.size = new_size;
     }
 
+    /// Whether this is the Eraser's Block above 1600 % zoom: a square smaller than a document pixel, which keeps its
+    /// size where every other tip is at least a pixel wide (#28498).
+    pub(crate) fn block_below_a_pixel(&self) -> bool {
+        self.aliased && self.square && self.size < 1.0
+    }
+
     /// Copy the settings with the primary and dual diameters and Scatter amounts constrained for
     /// rasterization.
     ///
@@ -790,7 +796,7 @@ impl BrushSettings {
         // NaN scatters nothing (as before: it never passed the `> 0` check); infinity is the maximum.
         let safe_scatter = |amount: f32| if amount.is_nan() { 0.0 } else { amount.clamp(0.0, MAX_SCATTER) };
         let mut brush = self.clone();
-        brush.size = safe_size(brush.size);
+        brush.size = if self.block_below_a_pixel() { self.size.max(crate::render::MIN_BLOCK_EDGE) } else { safe_size(brush.size) };
         brush.dual_brush.size = safe_size(brush.dual_brush.size);
         brush.scattering.scatter.jitter = safe_scatter(brush.scattering.scatter.jitter);
         brush.dual_brush.scatter = safe_scatter(brush.dual_brush.scatter);

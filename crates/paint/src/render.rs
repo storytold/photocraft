@@ -181,21 +181,27 @@ pub const BLOCK_EDGE_AT_ONE_THIRD: f32 = 47.0 + 1.0 / 1024.0;
 /// pixels by the pointer's sub-pixel position, as the reference measures (#21054).
 pub const BLOCK_EDGE_AT_TWO_THIRDS: f32 = 23.5;
 
+/// The smallest Block edge, in document pixels, that is rendered: 16 screen pixels at 25,600 %. It bounds the work
+/// for an absurd zoom.
+pub const MIN_BLOCK_EDGE: f32 = 1.0 / 16.0;
+
 /// The whole-pixel square `[x0, y0, x1, y1]` the Eraser's Block covers with the pointer at
 /// (`x`, `y`), for a block `edge` of 16 screen pixels in document pixels (`16 / zoom`, not
 /// rounded): the 16 screen pixels from 7 before the pointer's to 8 after it, so its edges lie
 /// `7 / 16` of the edge before the pointer and `9 / 16` after it, each rounded to the nearest
 /// pixel edge on its own (#17667). Its width then follows the pointer's sub-pixel position where
-/// `edge` is not whole (5 or 6 pixels at 300 %). Never less than one pixel.
+/// `edge` is not whole (5 or 6 pixels at 300 %). An `edge` of a pixel or more covers at least one pixel; a smaller one
+/// (above 1600 %) covers one only where its two edges round apart, else the span is empty (#28498).
 ///
 /// [`BLOCK_EDGE_AT_ONE_THIRD`] has its own measured place: 23 pixels on each side of the pixel under the middle of
 /// the pointer's screen pixel, which is 1.5 document pixels after (`x`, `y`) (#21054).
 pub fn block_square(x: f64, y: f64, edge: f32) -> [f64; 4] {
-    let e = if edge.is_finite() { f64::from(edge).clamp(1.0, 100_000.0) } else { 1.0 };
+    let e = if edge.is_finite() { f64::from(edge).clamp(0.0, 100_000.0) } else { 1.0 };
+    let least = if e < 1.0 { 0.0 } else { 1.0 };
     let (before, after) = if edge == BLOCK_EDGE_AT_ONE_THIRD { (22.0, 25.0) } else { (e * 7.0 / 16.0, e * 9.0 / 16.0) };
     let span = |v: f64| {
         let lo = grid_cell(v - before, 0.0);
-        (lo, grid_cell(v + after, 0.0).max(lo + 1.0))
+        (lo, grid_cell(v + after, 0.0).max(lo + least))
     };
     let ((x0, x1), (y0, y1)) = (span(x), span(y));
     [x0, y0, x1, y1]

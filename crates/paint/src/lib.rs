@@ -44,7 +44,7 @@ pub use curve::ResponseCurve;
 pub use mip_cache::{mip_cache_bytes, purge_mip_cache};
 pub use mixer::MixerSettings;
 pub use render::{
-    BLOCK_EDGE_AT_ONE_THIRD, BLOCK_EDGE_AT_TWO_THIRDS, BrushContext, StrokeRenderer, UnionLive, block_square, grid_center, grid_square,
+    BLOCK_EDGE_AT_ONE_THIRD, BLOCK_EDGE_AT_TWO_THIRDS, BrushContext, MIN_BLOCK_EDGE, StrokeRenderer, UnionLive, block_square, grid_center, grid_square,
     render_brush_clear_stroke_clipped, render_stroke, render_stroke_clipped,
 };
 pub use tile::{GrayTile, StoredTile};
