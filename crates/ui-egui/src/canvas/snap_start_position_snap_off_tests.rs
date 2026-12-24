@@ -110,10 +110,11 @@ fn a_mask_or_another_zoom_draws_none() {
     }
 }
 
-/// Type is not measured with Snap off either. With Snap on the same drag draws its start position lines.
+/// Type, point type too, is not measured with Snap off either. With Snap on the same drag draws its start position lines.
 #[test]
 fn paragraph_and_vertical_type_draw_none_with_snap_off() {
     for params in [
+        json!({"x": 400, "y": 560, "text": "Hxg", "font": "Inter", "size": 40}),
         json!({"box": [400, 560, 150, 60], "text": "Hxg", "font": "Inter", "size": 40}),
         json!({"x": 400, "y": 560, "text": "Hxg", "font": "Inter", "size": 40, "orientation": "vertical"}),
     ] {
