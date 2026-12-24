@@ -1113,9 +1113,26 @@ fn straighten(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ------------------------------------------------------------------ count
 
-fn group_index(d: &Document, p: &Value) -> Option<usize> {
-    let i = p.get("group").and_then(Value::as_u64).map(|v| v as usize).unwrap_or(d.measurement.active_count_group);
-    (i < d.measurement.count_groups.len()).then_some(i)
+/// An explicit `group` parameter: `None` when absent or null (the caller takes its default),
+/// otherwise the index it names. A present value that is not a non-negative whole number is
+/// `BadParams`, not silently read as absent — that would retarget the call at the active group
+/// (or, in position lookup, widen the search to every group). A `u64` too large for `usize`
+/// names no group, reported with the caller's `no_such` message.
+fn group_param(cmd: &str, p: &Value, no_such: &str) -> Result<Option<usize>> {
+    match p.get("group") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let n = v.as_u64().ok_or_else(|| bad(cmd, format!("`group` = {v} must be a non-negative whole number")))?;
+            Ok(Some(usize::try_from(n).map_err(|_| bad(cmd, no_such))?))
+        }
+    }
+}
+
+/// The count group a command acts on: the explicit `group`, or the active group when absent
+/// or null. An index naming no group (including a stale active index) is `BadParams`.
+fn group_index(cmd: &str, d: &Document, p: &Value) -> Result<usize> {
+    let i = group_param(cmd, p, "no such count group")?.unwrap_or(d.measurement.active_count_group);
+    if i < d.measurement.count_groups.len() { Ok(i) } else { Err(bad(cmd, "no such count group")) }
 }
 
 fn color_of(cmd: &str, p: &Value, key: &str) -> Result<Option<Color>> {
@@ -1172,7 +1189,7 @@ fn count_add(s: &mut Session, p: &Value) -> Result<Value> {
     if !at[0].is_finite() || !at[1].is_finite() {
         return Err(bad("count.add", "coordinates must be finite"));
     }
-    let gi = p.get("group").and_then(Value::as_u64).map(|v| usize::try_from(v).map_err(|_| bad("count.add", "no such group"))).transpose()?;
+    let gi = group_param("count.add", p, "no such group")?;
     // The first marker creates group zero, but an explicit target must never be redirected.
     let group_count = doc(s)?.measurement.count_groups.len().max(1);
     if gi.is_some_and(|i| i >= group_count) {
@@ -1215,15 +1232,22 @@ fn nearest(d: &Document, at: [f64; 2], radius: f64, g: Option<usize>) -> Option<
 fn locate(s: &Session, p: &Value, cmd: &str) -> Result<(usize, usize)> {
     let d = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
     if let Some(i) = p.get("index").and_then(Value::as_u64) {
-        let g = group_index(&d, p).ok_or_else(|| bad(cmd, "no such count group"))?;
+        let g = group_index(cmd, &d, p)?;
         if (i as usize) < d.measurement.count_groups[g].points.len() {
             return Ok((g, i as usize));
         }
         return Err(bad(cmd, format!("no marker {i}")));
     }
     let at = xy(p).ok_or_else(|| bad(cmd, "pass `index` or `x`/`y`"))?;
-    let radius = p.get("radius").and_then(Value::as_f64).unwrap_or(6.0);
-    let g = p.get("group").and_then(Value::as_u64).map(|v| v as usize);
+    // Absent or null takes the documented 6 px default; anything else must be a usable radius,
+    // not silently fall back to 6 and move/remove a marker the caller meant to exclude.
+    let radius = match p.get("radius") {
+        None | Some(Value::Null) => 6.0,
+        Some(v) => v.as_f64().filter(|r| r.is_finite() && *r >= 0.0).ok_or_else(|| bad(cmd, format!("`radius` = {v} must be a non-negative number")))?,
+    };
+    // Likewise, absent or null searches every visible group; a present `group` must be a
+    // usable index, not silently widen the search to all groups.
+    let g = group_param(cmd, p, "no such count group")?;
     nearest(&d, at, radius, g).ok_or_else(|| EngineError::Other("no count marker there".into()))
 }
 
@@ -1249,7 +1273,7 @@ fn count_move(s: &mut Session, p: &Value) -> Result<Value> {
 fn count_clear(s: &mut Session, p: &Value) -> Result<Value> {
     let d = doc(s)?;
     let all = p.get("group").and_then(Value::as_str) == Some("all");
-    let g = if all { None } else { Some(group_index(&d, p).ok_or_else(|| bad("count.clear", "no such count group"))?) };
+    let g = if all { None } else { Some(group_index("count.clear", &d, p)?) };
     s.edit("Clear Count", |d, _| {
         for (i, grp) in d.measurement.count_groups.iter_mut().enumerate() {
             if g.is_none_or(|g| g == i) {
@@ -1276,7 +1300,7 @@ fn count_new_group(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn count_delete_group(s: &mut Session, p: &Value) -> Result<Value> {
     let d = doc(s)?;
-    let g = group_index(&d, p).ok_or_else(|| bad("count.deleteGroup", "no such count group"))?;
+    let g = group_index("count.deleteGroup", &d, p)?;
     s.edit("Delete Count Group", |d, _| {
         d.measurement.count_groups.remove(g);
         let n = d.measurement.count_groups.len();
@@ -1314,7 +1338,7 @@ fn whole_size(cmd: &str, p: &Value, key: &str, lo: u32, hi: u32) -> Result<Optio
 fn count_set_group(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "count.setGroup";
     let d = doc(s)?;
-    let g = group_index(&d, p).ok_or_else(|| bad(CMD, "no such count group"))?;
+    let g = group_index(CMD, &d, p)?;
     let mut grp = d.measurement.count_groups[g].clone();
     if let Some(n) = p.get("name").and_then(Value::as_str) {
         grp.name = n.to_string();

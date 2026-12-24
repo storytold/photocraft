@@ -450,6 +450,183 @@ fn count_move_and_remove_validate_keys_and_keep_position_lookup_options() {
 }
 
 #[test]
+fn count_position_lookup_rejects_a_radius_that_is_not_a_number() {
+    let mut s = session(100, 100, 8);
+    s.execute("count.add", json!({"x": 10, "y": 10})).unwrap();
+    let past = s.active().unwrap().history.past_len();
+    // 4 px from the marker: inside the 6 px default, so a radius read as the default
+    // (instead of rejected) would remove/move the marker and report success.
+    for radius in [json!("0"), json!(true), json!([0]), json!({"px": 0}), json!(-1)] {
+        let err = s.execute("count.remove", json!({"x": 14, "y": 10, "radius": radius.clone()})).unwrap_err();
+        assert!(matches!(err, EngineError::BadParams { .. }), "{radius}: {err}");
+        assert!(err.to_string().contains("`radius`"), "{radius}: {err}");
+    }
+    let err = s.execute("count.move", json!({"x": 14, "y": 10, "radius": "0", "to": [20, 20]})).unwrap_err();
+    assert!(matches!(err, EngineError::BadParams { .. }), "{err}");
+    assert_eq!(d(&s).measurement.count_groups[0].points, vec![[10.0, 10.0]], "a rejected call changes nothing");
+    assert_eq!(s.active().unwrap().history.past_len(), past);
+    // Null still takes the default, as with `markerSize`/`labelSize`, and 0 is a real radius.
+    s.execute("count.add", json!({"x": 30, "y": 10})).unwrap();
+    s.execute("count.remove", json!({"x": 33, "y": 10, "radius": null})).unwrap();
+    s.execute("count.remove", json!({"x": 10, "y": 10, "radius": 0})).unwrap();
+    assert_eq!(d(&s).measurement.count_total(), 0);
+}
+
+#[test]
+fn count_position_lookup_rejects_a_group_that_is_not_a_whole_number() {
+    let mut s = session(100, 100, 8);
+    s.execute("count.add", json!({"x": 10, "y": 10})).unwrap();
+    s.execute("count.newGroup", json!({})).unwrap();
+    s.execute("count.add", json!({"x": 20, "y": 10})).unwrap();
+    let past = s.active().unwrap().history.past_len();
+    // Read as absent, a wrong-typed `group` would search every group and remove the
+    // group-0 marker at the lookup point instead of rejecting the call.
+    for group in [json!("0"), json!(-1), json!(0.0), json!(0.5), json!(true), json!([0]), json!({"index": 0})] {
+        let err = s.execute("count.remove", json!({"x": 10, "y": 10, "group": group.clone()})).unwrap_err();
+        assert!(matches!(err, EngineError::BadParams { .. }), "{group}: {err}");
+        assert!(err.to_string().contains("`group`"), "{group}: {err}");
+    }
+    let err = s.execute("count.move", json!({"x": 20, "y": 10, "group": "1", "to": [25, 10]})).unwrap_err();
+    assert!(matches!(err, EngineError::BadParams { .. }), "{err}");
+    // A group index too large for `usize` (or simply nonexistent) matches nothing.
+    assert!(s.execute("count.remove", json!({"x": 10, "y": 10, "group": u64::MAX})).is_err());
+    assert_eq!(d(&s).measurement.count_groups[0].points, vec![[10.0, 10.0]], "a rejected call changes nothing");
+    assert_eq!(d(&s).measurement.count_groups[1].points, vec![[20.0, 10.0]]);
+    assert_eq!(s.active().unwrap().history.past_len(), past);
+    // A valid group still scopes the search: group 0 has no marker near (20, 10).
+    assert!(s.execute("count.remove", json!({"x": 20, "y": 10, "group": 0})).is_err());
+    // Null and absent still search every visible group.
+    s.execute("count.remove", json!({"x": 10, "y": 10, "group": null})).unwrap();
+    s.execute("count.remove", json!({"x": 20, "y": 10})).unwrap();
+    assert_eq!(d(&s).measurement.count_total(), 0);
+}
+
+#[test]
+fn count_group_commands_reject_a_group_that_is_not_a_whole_number() {
+    let mut s = session(100, 100, 8);
+    s.execute("count.add", json!({"x": 10, "y": 10})).unwrap();
+    s.execute("count.newGroup", json!({})).unwrap();
+    s.execute("count.add", json!({"x": 20, "y": 10})).unwrap();
+    let past = s.active().unwrap().history.past_len();
+    // Read as absent, a wrong-typed `group` would retarget each call at the active group
+    // (group 1): adding there, clearing it, deleting it, or renaming it.
+    for group in [json!("0"), json!(-1), json!(0.0), json!(0.5), json!(true), json!([0]), json!({"index": 0})] {
+        for (cmd, p) in [
+            ("count.add", json!({"x": 30, "y": 10, "group": group.clone()})),
+            ("count.clear", json!({"group": group.clone()})),
+            ("count.deleteGroup", json!({"group": group.clone()})),
+            ("count.setGroup", json!({"group": group.clone(), "name": "Nope"})),
+        ] {
+            let err = s.execute(cmd, p).unwrap_err();
+            assert!(matches!(err, EngineError::BadParams { .. }), "{cmd} {group}: {err}");
+            assert!(err.to_string().contains("`group`"), "{cmd} {group}: {err}");
+        }
+    }
+    // `"all"` is `count.clear`'s alone; elsewhere it is just a wrong-typed group.
+    for (cmd, p) in [
+        ("count.add", json!({"x": 30, "y": 10, "group": "all"})),
+        ("count.deleteGroup", json!({"group": "all"})),
+        ("count.setGroup", json!({"group": "all", "name": "Nope"})),
+    ] {
+        let err = s.execute(cmd, p).unwrap_err();
+        assert!(matches!(err, EngineError::BadParams { .. }), "{cmd}: {err}");
+        assert!(err.to_string().contains("`group`"), "{cmd}: {err}");
+    }
+    // An index naming no group — out of range, or too large for `usize` — is rejected too,
+    // with each command's existing "no such … group" message.
+    for group in [json!(2), json!(u64::MAX)] {
+        for (cmd, p, want) in [
+            ("count.add", json!({"x": 30, "y": 10, "group": group.clone()}), "no such group"),
+            ("count.clear", json!({"group": group.clone()}), "no such count group"),
+            ("count.deleteGroup", json!({"group": group.clone()}), "no such count group"),
+            ("count.setGroup", json!({"group": group.clone(), "name": "Nope"}), "no such count group"),
+        ] {
+            let err = s.execute(cmd, p).unwrap_err();
+            assert!(matches!(err, EngineError::BadParams { .. }), "{cmd} {group}: {err}");
+            assert!(err.to_string().contains(want), "{cmd} {group}: {err}");
+        }
+    }
+    let m = &d(&s).measurement;
+    assert_eq!(m.count_groups.len(), 2, "a rejected call changes nothing");
+    assert_eq!(m.active_count_group, 1);
+    assert_eq!(m.count_groups[0].points, vec![[10.0, 10.0]]);
+    assert_eq!(m.count_groups[1].points, vec![[20.0, 10.0]]);
+    assert_eq!(m.count_groups[1].name, "Count Group 2");
+    assert_eq!(s.active().unwrap().history.past_len(), past);
+}
+
+#[test]
+fn count_group_commands_take_null_and_absent_as_the_active_group() {
+    let mut s = session(100, 100, 8);
+    // Null before any group exists still creates group zero, like an absent `group`.
+    s.execute("count.add", json!({"x": 10, "y": 10, "group": null})).unwrap();
+    s.execute("count.newGroup", json!({})).unwrap();
+    s.execute("count.add", json!({"x": 20, "y": 10})).unwrap();
+    s.execute("count.add", json!({"x": 30, "y": 10, "group": null})).unwrap();
+    assert_eq!(d(&s).measurement.count_groups[1].points, vec![[20.0, 10.0], [30.0, 10.0]], "null adds to the active group");
+    s.execute("count.setGroup", json!({"group": null, "name": "Active"})).unwrap();
+    s.execute("count.setGroup", json!({"markerSize": 5})).unwrap();
+    let m = &d(&s).measurement;
+    assert_eq!((m.count_groups[0].name.as_str(), m.count_groups[1].name.as_str()), ("Count Group 1", "Active"));
+    assert_eq!(m.count_groups[1].marker_size, 5);
+    // Null and absent clear the active group only; `"all"` still clears every group.
+    s.execute("count.clear", json!({"group": null})).unwrap();
+    assert_eq!(d(&s).measurement.count_groups[0].points, vec![[10.0, 10.0]]);
+    assert!(d(&s).measurement.count_groups[1].points.is_empty());
+    s.execute("count.add", json!({"x": 20, "y": 10})).unwrap();
+    s.execute("count.clear", json!({})).unwrap();
+    assert_eq!(d(&s).measurement.count_total(), 1);
+    s.execute("count.add", json!({"x": 20, "y": 10})).unwrap();
+    s.execute("count.clear", json!({"group": "all"})).unwrap();
+    assert_eq!(d(&s).measurement.count_total(), 0);
+    // Null and absent delete the active group.
+    s.execute("count.deleteGroup", json!({"group": null})).unwrap();
+    assert_eq!(d(&s).measurement.count_groups.len(), 1);
+    s.execute("count.newGroup", json!({})).unwrap();
+    s.execute("count.deleteGroup", json!({})).unwrap();
+    let m = &d(&s).measurement;
+    assert_eq!((m.count_groups.len(), m.active_count_group), (1, 0));
+}
+
+#[test]
+fn count_index_lookup_rejects_a_group_that_is_not_a_whole_number() {
+    let mut s = session(100, 100, 8);
+    s.execute("count.add", json!({"x": 10, "y": 10})).unwrap();
+    s.execute("count.newGroup", json!({})).unwrap();
+    s.execute("count.add", json!({"x": 20, "y": 10})).unwrap();
+    let past = s.active().unwrap().history.past_len();
+    // Read as absent, a wrong-typed `group` would index into the active group (group 1)
+    // and remove/move its marker instead of rejecting the call.
+    for group in [json!("0"), json!(-1), json!(0.0), json!(true), json!([0]), json!({"index": 0})] {
+        for (cmd, p) in
+            [("count.remove", json!({"index": 0, "group": group.clone()})), ("count.move", json!({"index": 0, "group": group.clone(), "to": [25, 10]}))]
+        {
+            let err = s.execute(cmd, p).unwrap_err();
+            assert!(matches!(err, EngineError::BadParams { .. }), "{cmd} {group}: {err}");
+            assert!(err.to_string().contains("`group`"), "{cmd} {group}: {err}");
+        }
+    }
+    for group in [json!(2), json!(u64::MAX)] {
+        for (cmd, p) in
+            [("count.remove", json!({"index": 0, "group": group.clone()})), ("count.move", json!({"index": 0, "group": group.clone(), "to": [25, 10]}))]
+        {
+            let err = s.execute(cmd, p).unwrap_err();
+            assert!(matches!(err, EngineError::BadParams { .. }), "{cmd} {group}: {err}");
+            assert!(err.to_string().contains("no such count group"), "{cmd} {group}: {err}");
+        }
+    }
+    assert_eq!(d(&s).measurement.count_groups[0].points, vec![[10.0, 10.0]], "a rejected call changes nothing");
+    assert_eq!(d(&s).measurement.count_groups[1].points, vec![[20.0, 10.0]]);
+    assert_eq!(s.active().unwrap().history.past_len(), past);
+    // Absent and null still index into the active group; a valid group still scopes it.
+    s.execute("count.move", json!({"index": 0, "to": [25, 10]})).unwrap();
+    assert_eq!(d(&s).measurement.count_groups[1].points, vec![[25.0, 10.0]]);
+    s.execute("count.remove", json!({"index": 0, "group": null})).unwrap();
+    s.execute("count.remove", json!({"index": 0, "group": 0})).unwrap();
+    assert_eq!(d(&s).measurement.count_total(), 0);
+}
+
+#[test]
 fn deleting_an_earlier_count_group_keeps_the_active_group() {
     let mut s = session(100, 100, 8);
     s.execute("count.add", json!({"x": 10, "y": 10})).unwrap();
