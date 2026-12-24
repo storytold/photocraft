@@ -41,13 +41,12 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     let label = if paragraph { tl!("Paragraph Styles") } else { tl!("Character Styles") };
 
     let mut selection = app.ui.type_panels.style_selection[kind_index].clone();
-    if !paragraph {
-        // Two documents share style ids, so a selection counts only in the document it was made in (#27582).
-        let document = app.session.active().map(|st| st.doc.id);
-        if app.ui.type_panels.style_selection_document != document {
-            app.ui.type_panels.style_selection_document = document;
-            selection = Default::default();
-        }
+    // Two documents share style ids, so a selection and the list's keyboard row, which Delete falls back to, count only
+    // in the document they were made in (#27582).
+    let document = app.session.active().map(|st| st.doc.id).filter(|_| !paragraph);
+    if !paragraph && app.ui.type_panels.style_selection_document != document {
+        app.ui.type_panels.style_selection_document = document;
+        selection = Default::default();
     }
     // Deleted styles no longer count as selected (#27582).
     if !paragraph && list.is_some() && !selection.items.is_empty() {
@@ -57,13 +56,13 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
             selection.anchor = selection.lead;
         }
     }
-    let output = TextStylesPanel::new(label, kind, &rows, Bind::bound(&mut selection))
+    let list_panel = TextStylesPanel::new(label, kind, &rows, Bind::bound(&mut selection))
         .current(cur_id, overridden)
         .target(has_target)
         .text_selected(text_selected)
         .pick_several(!paragraph)
-        .empty(tl!("No document"))
-        .show(ui);
+        .empty(tl!("No document"));
+    let output = if paragraph { list_panel.show(ui) } else { ui.push_id(document, |ui| list_panel.show(ui)).inner };
     let highlighted: Vec<u64> = rows.iter().map(|r| r.id).filter(|id| selection.contains(id)).collect();
     app.ui.type_panels.style_selection[kind_index] = selection;
 
