@@ -196,6 +196,12 @@ pub(super) fn to(id: &str, p: &Value) -> Option<Descriptor> {
         {
             value = json!(n.round());
         }
+        // The native command runs a scripted radius as the closest whole one the dialog allows (#27337).
+        if (id, *param) == ("filter.pixelate.colorHalftone", "maxRadius")
+            && let Some(n) = value.as_f64()
+        {
+            value = json!(n.round().clamp(4.0, 127.0));
+        }
         d = d.with(key, kind.write(&value)?);
     }
     Some(d)

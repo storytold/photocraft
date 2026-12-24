@@ -4,6 +4,7 @@ use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
 use crate::Session;
+use crate::actions_cmds::{Action, ActionStep, ActionsExt};
 
 const HALFTONE: &str = "filter.pixelate.colorHalftone";
 
@@ -49,4 +50,17 @@ fn a_radius_that_is_no_number_is_refused_and_changes_nothing() {
     }
     assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &doc));
     assert_eq!(s.active().unwrap().history.past_len(), steps);
+}
+
+/// A recorded step keeps the radius as given, and an actions file takes only the ones the dialog allows.
+#[test]
+fn a_recorded_radius_exports_as_the_one_the_filter_used() {
+    for (given, used) in [(200.0, 127), (0.0, 4), (8.4999999, 8)] {
+        let mut s = session();
+        s.actions_mut().list.push(Action::new("A", vec![ActionStep::new(HALFTONE, json!({"maxRadius": given}))])).unwrap();
+        let saved = s.execute("actions.save", json!({"action": "A"})).unwrap();
+        let mut loaded = crate::session();
+        loaded.execute("actions.load", json!({"data": saved["data"]})).unwrap();
+        assert_eq!(loaded.actions().list.actions()[0].steps[0].params["maxRadius"], json!(used), "{given}");
+    }
 }
