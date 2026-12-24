@@ -131,7 +131,7 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
     if let Some(message) = crate::discard_ui::view_close_refusal(app, id, &params) {
         return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message });
     }
-    if id == "file.close" && params.get("document").and_then(Value::as_u64).is_none_or(|i| app.session.active_index() == Some(i as usize)) {
+    if id == "file.close" && params.get("document").and_then(Value::as_u64).is_none_or(|at| app.session.active_index().map(|index| index as u64) == Some(at)) {
         // The comparison ends before the close of its document asks to save, and stays ended when the answer is Cancel.
         crate::canvas::compare_split::end(app);
     }

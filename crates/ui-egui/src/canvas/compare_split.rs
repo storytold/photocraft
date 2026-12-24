@@ -171,7 +171,7 @@ pub(crate) fn available(app: &PhotocraftApp) -> bool {
         && !crate::actions::playback::pending(app)
         && !app.dialog_open()
         && !crate::crop_ui::pending(app)
-        && crate::perspective_crop_ui::menu_document(app).is_none()
+        && !crate::perspective_crop_ui::pending(app)
         && !crate::retouch_ui::bar::strokes_wait(app)
         && !super::tools::in_gesture(app)
 }

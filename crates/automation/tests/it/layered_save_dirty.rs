@@ -81,29 +81,32 @@ fn a_flat_export_is_a_copy_and_leaves_the_document_dirty() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A flat save over the document's own flat file is a copy as well, yet Revert reads what it wrote: "before" then has to
-/// follow the canvas of that file, not the one opened first.
+/// A flat save over the document's own file is what Revert goes back to, so the opened image has its canvas then (#28252).
 #[test]
-fn a_flat_save_over_the_own_file_keeps_before_aligned_after_revert() {
-    let dir = tmp("own-flat");
-    let path = dir.join("own.png");
-    let p = path.to_str().unwrap();
+fn before_follows_a_flat_save_over_the_own_file_through_revert() {
+    let dir = tmp("flat-own");
+    let path = dir.join("a.png");
+    let path = path.to_str().unwrap();
     let mut headless = Headless::trusted_local();
-    let run = |h: &mut Headless, command: &str, params: serde_json::Value| h.session.execute(command, params).unwrap();
-    headless.handle("doc.new", json!({"width": 40, "height": 20, "background": "white"})).unwrap();
-    run(&mut headless, "select.rect", json!({"x": 0, "y": 0, "width": 10, "height": 20}));
-    run(&mut headless, "edit.fill", json!({"contents": "color", "color": "#ff0000"}));
-    run(&mut headless, "select.deselect", json!({}));
-    headless.handle("doc.save", json!({"path": p})).unwrap();
-    headless.handle("doc.open", json!({"path": p})).unwrap();
+    let run = |h: &mut Headless, id: &str, p: serde_json::Value| h.handle("engine.execute", json!({"command": id, "params": p})).unwrap();
+    headless.handle("doc.new", json!({"width": 12, "height": 8, "background": "white"})).unwrap();
+    run(&mut headless, "select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4}));
+    run(&mut headless, "edit.fill", json!({"contents": "color", "color": "#000000"}));
+    headless.handle("doc.save", json!({"path": path})).unwrap();
+    headless.handle("doc.open", json!({"path": path})).unwrap();
+    assert_eq!(headless.session.active().unwrap().path.as_deref(), Some(path));
+
     run(&mut headless, "image.imageRotation.180", json!({}));
-    headless.handle("doc.save", json!({"path": p})).unwrap();
+    run(&mut headless, "layer.new.layer", json!({}));
+    headless.handle("doc.save", json!({"path": path})).unwrap();
     run(&mut headless, "file.revert", json!({}));
-    let mut at = |id: &str| [5, 35].map(|x| run(&mut headless, id, json!({"x": x, "y": 10})));
-    let [left, right] = at("document.pixel");
-    assert_ne!(left, right, "the file has a red side");
-    assert_eq!(at("document.before").map(|before| before["pixel"].clone()), [left, right]);
-    std::fs::remove_dir_all(dir).unwrap();
+    let dark =
+        |at: [i32; 2], doc: &photocraft_doc::Document| photocraft_compose::render(doc, photocraft_geom::Rect::from_xywh(at[0], at[1], 1, 1)).px[0][0] < 0.5;
+    let before = headless.session.before_image().unwrap();
+    for at in [[1, 1], [10, 6]] {
+        assert_eq!(dark(at, &before), dark(at, &headless.session.active().unwrap().doc), "{at:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The control channel's `doc.save` takes the TIFF Options (#8827): compression, Save

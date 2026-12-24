@@ -842,9 +842,7 @@ impl PhotocraftApp {
         self.ui.status = crate::i18n::fmt(tl!("Saved {name}"), &[("name", path)]);
         // The file was written, copy or not: another tab bound to it no longer matches it.
         self.detach_others_from_file(path, doc);
-        // A flat automation save is a copy too; the others go through `restamp_own_file`.
-        if !copy
-            && !arm
+        if (copy || !arm)
             && let Some(st) = self.session.document_mut(doc)
         {
             st.copied_to(path);
@@ -926,12 +924,8 @@ impl PhotocraftApp {
         }
     }
 
-    /// A copy of `doc` was written to `path`: when that is the document's own file, the change on disk is this app's too,
-    /// and Revert goes back to the canvas it holds.
+    /// A copy of `doc` was written to `path`: when that is the document's own file, the change on disk is this app's too.
     pub(crate) fn restamp_own_file(&mut self, doc: photocraft_doc::DocId, path: &str) {
-        if let Some(st) = self.session.document_mut(doc) {
-            st.copied_to(path);
-        }
         let own = self.disk_stamps.get(&doc).map(|(own, _)| own.clone()).filter(|own| photocraft_engine::file_cmds::same_file(own, path));
         if let Some(own) = own {
             self.remember_stamp(doc, &own);

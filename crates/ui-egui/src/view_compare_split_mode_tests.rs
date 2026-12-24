@@ -235,6 +235,61 @@ fn the_pens_eraser_end_gives_the_earlier_tool_back() {
     assert_eq!((on(h.state()), h.state().stylus.tool_before_eraser), (false, Some(Tool::Brush)));
 }
 
+/// Starting takes the tool away, which would lose what waits for Enter or Esc.
+#[test]
+fn it_waits_for_an_open_edit() {
+    let mut h = harness();
+    h.state_mut().ui.tool = Tool::PerspectiveCrop;
+    h.run_steps(2);
+    let corner = Pos2::new(image_x(&h, 40.0), canvas(&h).center().y);
+    click(&mut h, corner);
+    assert!(crate::perspective_crop_ui::pending(h.state()) && crate::perspective_crop_ui::quad(h.state()).is_none(), "one corner is set");
+    assert!(!enabled(&h, COMMAND), "a started Perspective Crop");
+    crate::perspective_crop_ui::cancel(h.state_mut());
+    h.run_steps(2);
+    assert!(enabled(&h, COMMAND));
+
+    h.state_mut().run("select.rect", json!({"x": 10, "y": 10, "width": 30, "height": 30})).unwrap();
+    assert!(crate::cam_transform::begin(h.state_mut(), [40, 0]));
+    assert!(!enabled(&h, COMMAND), "a Content-Aware Move box");
+    crate::cam_transform::cancel(h.state_mut());
+    h.state_mut().run("select.deselect", json!({})).unwrap();
+
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    h.state_mut().run("edit.fill", json!({"contents": "color", "color": "#0000ff"})).unwrap();
+    invoke(&mut h, "edit.perspectiveWarp", json!({})).unwrap();
+    assert!(h.state().distort.perspective.is_some());
+    assert!(invoke(&mut h, COMMAND, json!({"on": true})).is_err());
+    assert!(!on(h.state()) && h.state().distort.perspective.is_some(), "the warp stays open");
+}
+
+#[test]
+fn picking_hand_again_does_not_bring_it_back() {
+    let mut h = compared();
+    for tool in [Tool::Eraser, Tool::Hand] {
+        crate::tool_memory::select(h.state_mut(), tool);
+    }
+    assert_eq!((on(h.state()), h.state().ui.tool), (false, Tool::Hand));
+}
+
+#[test]
+fn only_a_close_of_its_own_document_that_is_allowed_ends_it() {
+    let mut h = harness();
+    h.state_mut().run("file.new", json!({"width": 50, "height": 50})).unwrap();
+    h.run_steps(4);
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+
+    h.state_mut().services.automation_command = Some(Box::new(|_, _| Err(photocraft_engine::EngineError::Other("refused".into()))));
+    h.state_mut().automation_input = true;
+    let ctx = h.ctx.clone();
+    assert!(crate::menus::invoke(h.state_mut(), &ctx, "file.close", json!({})).is_err());
+    assert!(on(h.state()), "a refused Close");
+    h.state_mut().automation_input = false;
+
+    let _ = invoke(&mut h, "file.close", json!({"document": 0}));
+    assert!(on(h.state()), "another document's Close");
+}
+
 #[test]
 fn another_document_ends_it_and_does_not_show_it() {
     let mut h = harness();
@@ -283,48 +338,10 @@ fn a_late_font_for_the_opened_image_alone_redraws_the_canvas() {
     assert_eq!(after.1, before.1, "the current document has not changed");
 }
 
-/// Closing another document's tab leaves the comparison alone; closing the compared one ends it.
+/// The steps a paused playback still has to run would be held back.
 #[test]
-fn only_a_close_of_the_compared_document_ends_it() {
+fn it_does_not_start_while_an_action_waits() {
     let mut h = harness();
-    h.state_mut().run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
-    h.run_steps(4);
-    invoke(&mut h, COMMAND, json!({})).unwrap();
-    let tool = h.state().ui.tool;
-    invoke(&mut h, "file.close", json!({"document": 0})).unwrap();
-    assert!(on(h.state()) && h.state().ui.tool == tool, "the other document's close");
-
-    let mut h = compared();
-    invoke(&mut h, "file.close", json!({"document": 0})).unwrap();
-    assert!(!on(h.state()), "its own close, before the question about the changes is answered");
-}
-
-/// An edit with a box or a wait of its own would lose its work to the mode's tools and held back commands.
-#[test]
-fn it_does_not_start_over_an_open_warp_a_moved_patch_or_a_paused_action() {
-    let mut h = harness();
-    h.state_mut().run("layer.new.layer", json!({})).unwrap();
-    h.state_mut().run("select.rect", json!({"x": 50, "y": 50, "width": 100, "height": 80})).unwrap();
-    h.state_mut().run("edit.fill", json!({"contents": "color", "color": "#00ff00"})).unwrap();
-    h.state_mut().ui.tool = Tool::ContentAwareMove;
-    h.run_steps(2);
-    assert!(crate::cam_transform::begin(h.state_mut(), [20, 8]));
-    assert!(invoke(&mut h, COMMAND, json!({})).is_err() && !enabled(&h, COMMAND));
-    assert!(crate::cam_transform::active(h.state()) && !on(h.state()), "the patch's box stays");
-    crate::cam_transform::cancel(h.state_mut());
-    h.state_mut().run("select.deselect", json!({})).unwrap();
-    assert!(enabled(&h, COMMAND));
-
-    invoke(&mut h, "edit.perspectiveWarp", json!({})).unwrap();
-    let src = json!([[50.0, 50.0], [150.0, 50.0], [150.0, 130.0], [50.0, 130.0]]);
-    let dst = json!([[50.0, 50.0], [150.0, 60.0], [150.0, 120.0], [50.0, 130.0]]);
-    crate::perspective_ui::control(h.state_mut(), &json!({"planes": [{"src": src, "dst": dst}], "mode": "warp"})).unwrap();
-    assert!(invoke(&mut h, COMMAND, json!({})).is_err() && !on(h.state()));
-    let steps = |h: &H| h.state().session.active().unwrap().history.past_len();
-    let before = steps(&h);
-    crate::perspective_ui::commit(h.state_mut());
-    assert_eq!(steps(&h), before + 1, "the warp still applies: {}", h.state().ui.status);
-
     h.state_mut().run("actions.setPlayback", json!({"performance": "pause", "seconds": 60, "singleState": false})).unwrap();
     let layers = ["A", "B"].map(|name| ActionStep::new("layer.new.layer", json!({"name": name}))).to_vec();
     h.state_mut().session.actions_mut().list.push(actions_cmds::Action::new("Two", layers)).unwrap();

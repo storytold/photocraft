@@ -608,11 +608,13 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         crate::tool_memory::select(app, Tool::EditToolbar);
     }
     if out.edit_toolbar_row {
-        let ctx = app.ctx().clone();
-        if let Err(why) = crate::menus::invoke(app, &ctx, "edit.toolbar", serde_json::json!({})) {
-            app.ui.status = why;
+        // As the greyed Edit › Toolbar…: Done could not keep the changes while comparing.
+        if crate::canvas::compare_split::blocks(app, "edit.toolbar") {
+            app.ui.status = crate::canvas::compare_split::refusal();
             app.ui.status_error = true;
+            return;
         }
+        crate::prefs_ui::open_customize_toolbar(app);
     }
 }
 

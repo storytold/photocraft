@@ -62,6 +62,8 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
     app.ui.tool = tool;
     crate::dialogs::canvas_input::tool_chosen(app);
     ended_by_tool(app);
+    // Picking its Hand again before the next frame must not bring the comparison back.
+    crate::canvas::compare_split::settle(app);
 }
 
 /// A switch to `tool` that stands (the toolbar, a menu, a tapped tool letter, a letter with ⇧ or ⌥)

@@ -452,11 +452,13 @@ pub(crate) fn around_document_window<R>(
     let front = crate::canvas::document_windows::active_key(app) == Some(key);
     if front {
         super::gradient_enter::handle(app, ctx);
-        crate::canvas::compare_split::enter_key(app, ctx);
     }
     let out = canvas(app);
-    if !front && crate::canvas::document_windows::active_key(app) == Some(key) {
+    let now_front = crate::canvas::document_windows::active_key(app) == Some(key);
+    if !front && now_front {
         super::gradient_enter::handle(app, ctx);
+    }
+    if now_front {
         crate::canvas::compare_split::enter_key(app, ctx);
     }
     if !palette_escape(app, ctx) {
