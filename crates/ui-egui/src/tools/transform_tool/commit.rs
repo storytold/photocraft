@@ -777,69 +777,9 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
     // A flattened layer's texels (type, shapes, smart objects, groups) hold its opacity and fill,
     // which the composite now applies: prepare them again without, over the same rectangle. So do
     // a pixel layer's, once they are adjusted. And with the adjustments when the composite is gone.
-    if let Some((b, max_side)) = bare
-        && let Some(moving) = pv.doc.layer(LayerId(t.layer)).filter(|l| !matches!(l.content, LayerContent::Raster(_)) || super::preview::adjusts(&st.doc, l.id))
-    {
-        let mut doc = (*st.doc).clone();
-        if let Some(l) = doc.layer_mut(moving.id) {
-            l.content = moving.content.clone();
-        }
-        // Hidden now, the layer or its groups may be shown again: the visibility hides the preview.
-        super::clip::show_with_ancestors(&mut doc, moving.id);
-        let id = moving.id;
-        let (session, bare_now, composited) = (pv.session, pv.bare, pv.styled.is_some());
-        // Letters outside a text box stay in the texels, which keep the area they are drawn over.
-        // Smart objects stay without their smart filters. Those that go back into their place in the stack have
-        // no groups around them in their texels.
-        let flat = super::preview::Flat::box_phase(bare_now, true).in_place(super::has_uncovered_over(&doc, id));
-        let box_pixels = |area: photocraft_geom::Rect| {
-            let ((image, uv), _) = super::preview::moving_preview_image(&doc, id, None, area, max_side, flat, &pv.unfiltered);
-            craft::imaging::ui::transform_preview::PreviewPixels::new(image, uv)
-        };
-        let warp_bounds = t.session.warp().map(|w| w.warp.bounds).or_else(|| pv.held.as_ref().map(|h| h.warp.bounds));
-        let warp_area = warp_bounds.map(|r| photocraft_geom::Rect::new(r[0].round() as i32, r[1].round() as i32, r[2].round() as i32, r[3].round() as i32));
-        match warp_area.filter(|area| !area.is_empty()) {
-            // Warp, or a warp held under a box mode, draws its own texels (without the stored warp or Warp Text, over the
-            // warp's bounds, with the unlinked masks in them): those are read again as Warp made them, and the box's
-            // that are kept for leaving Warp as the box reads them.
-            Some(area) => {
-                let live_moving = doc.layer(id).map(|l| &l.content);
-                let plain = match live_moving {
-                    Some(LayerContent::Smart(sm)) if sm.warp.is_some() => {
-                        let authorize = pv.source_authorize.or(authorize);
-                        super::begin::without_smart_warp(&doc, id, st.path.as_deref(), authorize)
-                    }
-                    Some(LayerContent::Text(_)) => Some(super::begin::without_type_warp(&doc, id)),
-                    _ => Some(doc.clone()),
-                };
-                let warped = plain.map(|plain| {
-                    let (image, uv) = super::preview::warp_preview_image(&plain, id, area, max_side, bare_now, composited);
-                    craft::imaging::ui::transform_preview::PreviewPixels::new(image, uv)
-                });
-                let serials = &mut app.texture_serials;
-                // In Warp the session's texels are Warp's, and the box's are kept for leaving it; held under a box
-                // mode the session's are the box's, and Warp's are the kept ones.
-                if t.session.warp().is_some() {
-                    // A stored warp whose source can't be rendered again keeps the texels it has.
-                    if let Some(warped) = warped {
-                        if let Some(o) = pv.other_texels.as_mut() {
-                            let kept = box_pixels(o.texture_rect.unwrap_or(b));
-                            o.texture = PreviewTextures::new(serials, format!("transform-{session}"), kept);
-                        }
-                        pv.textures = PreviewTextures::new(serials, format!("transform-{session}-warp"), warped);
-                    }
-                } else {
-                    pv.textures = PreviewTextures::new(serials, format!("transform-{session}"), box_pixels(pv.texture_rect.unwrap_or(b)));
-                    if let (Some(warped), Some(o)) = (warped, pv.other_texels.as_mut().filter(|o| !o.stored_warp)) {
-                        o.texture = PreviewTextures::new(serials, format!("transform-{session}-warp"), warped);
-                    }
-                }
-            }
-            None => {
-                let pixels = box_pixels(pv.texture_rect.unwrap_or(b));
-                pv.textures = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}"), pixels);
-            }
-        }
+    if let Some((b, max_side)) = bare {
+        let authorize = pv.source_authorize.or(authorize);
+        reread_texels(&mut app.texture_serials, pv, t.session.warp().is_some(), st, authorize, LayerId(t.layer), (b, max_side));
     }
     // Several layers' opacity, fill, visibility and styles are in their composite: composite them
     // again when an edit changed how they look.
@@ -874,8 +814,90 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
             super::preview::render_unfiltered(&st.doc, group, &mut pv.unfiltered);
         });
     }
-    follow.revision = st.revision;
+    if let Some(follow) = pv.follow.as_mut() {
+        follow.revision = st.revision;
+    }
     pv.doc = Arc::new(pd);
+}
+
+/// Reads the moving texels of layer `id` again for an edit that changed how they are read (a composite began or
+/// stopped laying the layer's look on them), over the box's rectangle `b`; in Warp (`in_warp`), or with a warp held,
+/// Warp's texels too, made as Warp made them.
+fn reread_texels(
+    serials: &mut craft::ui::primitives::Serials,
+    pv: &mut super::OpenPreview,
+    in_warp: bool,
+    st: &photocraft_engine::DocState,
+    authorize: Option<crate::services::AutomationAuthorizeFn>,
+    id: LayerId,
+    (b, max_side): (photocraft_geom::Rect, usize),
+) {
+    let Some(moving) = pv.doc.layer(id).map(|l| l.content.clone()) else { return };
+    let mut doc = (*st.doc).clone();
+    if let Some(l) = doc.layer_mut(id) {
+        l.content = moving;
+    }
+    // Hidden now, the layer or its groups may be shown again: the visibility hides the preview.
+    super::clip::show_with_ancestors(&mut doc, id);
+    let (session, bare_now, composited) = (pv.session, pv.bare, pv.styled.is_some());
+    // Letters outside a text box stay in the texels, which keep the area they are drawn over.
+    // Smart objects stay without their smart filters. Those that go back into their place in the stack have
+    // no groups around them in their texels.
+    let flat = super::preview::Flat::box_phase(bare_now, true).in_place(super::has_uncovered_over(&doc, id));
+    // Warp, and a warp held under a box mode, can draw texels of their own, made as Warp made them; the box's are
+    // then kept for leaving it, and the other way around in a box mode.
+    let stored_warp = pv.other_texels.as_ref().is_some_and(|o| o.stored_warp);
+    let mask = doc.layer(id).and_then(|l| super::begin::warp_mask(l, doc.bounds()));
+    let warp_text = matches!(doc.layer(id).map(|l| &l.content), Some(LayerContent::Text(text)) if text.warp.is_some());
+    // Warp Text is paired also after Warp was left: a Redo into it swaps the texels back.
+    let paired = pv.other_texels.is_some() || warp_text || (mask.is_some() && (in_warp || pv.held.is_some()));
+    let box_rect = match &pv.other_texels {
+        Some(o) if in_warp => o.texture_rect,
+        _ => pv.texture_rect,
+    };
+    let ((image, uv), bounds) = super::preview::moving_preview_image(&doc, id, None, box_rect.unwrap_or(b), max_side, flat, &pv.unfiltered);
+    let warp_read = if !(in_warp || paired) {
+        None
+    } else if stored_warp {
+        // The source without the stored warp, over the warp's bounds. One that can't be rendered again keeps
+        // the texels it has.
+        let bounds = doc.layer(id).and_then(photocraft_engine::warp_cmds::smart_warp_doc_space).map(|w| w.bounds);
+        bounds.zip(super::begin::without_smart_warp(&doc, id, st.path.as_deref(), authorize)).and_then(|(r, plain)| {
+            let area = photocraft_geom::Rect::new(r[0].round() as i32, r[1].round() as i32, r[2].round() as i32, r[3].round() as i32);
+            (!area.is_empty()).then(|| super::preview::warp_preview_image(&plain, id, area, max_side, bare_now, composited))
+        })
+    } else if matches!(doc.layer(id).map(|l| &l.content), Some(LayerContent::Text(_))) {
+        // Type without its Warp Text, over the bounds that one bends.
+        let plain = super::begin::without_type_warp(&doc, id);
+        let area = plain.layer(id).map(|l| photocraft_engine::transform_cmds::transform_bounds(&plain, l)).filter(|area| !area.is_empty());
+        area.map(|area| super::preview::warp_preview_image(&plain, id, area, max_side, bare_now, composited))
+    } else {
+        // An ordinary Warp goes on with the box's texels (a stored warp and smart filters as the box shows
+        // them), the unlinked masks in them.
+        let mut image = image.clone();
+        if let Some(mask) = &mask {
+            mask.clip_image(&mut image, uv, bounds);
+        }
+        Some((image, uv))
+    };
+    let mut textures = |name: String, image, uv| PreviewTextures::new(serials, name, craft::imaging::ui::transform_preview::PreviewPixels::new(image, uv));
+    let boxed = textures(format!("transform-{session}"), image, uv);
+    let warped = warp_read.map(|(image, uv)| textures(format!("transform-{session}-warp"), image, uv));
+    // The session's mode takes `textures`, the other mode's are kept.
+    let (shown, kept) = if in_warp { (warped, paired.then_some(boxed)) } else { (Some(boxed), warped) };
+    if let Some(kept) = kept {
+        match pv.other_texels.as_mut() {
+            Some(o) => o.texture = kept,
+            None => {
+                // A pair made now: the area past the frame goes with the box's texels.
+                let texture_rect = if in_warp { pv.texture_rect.take() } else { None };
+                pv.other_texels = Some(super::OtherTexels { texture: kept, texture_rect, stored_warp: false });
+            }
+        }
+    }
+    if let Some(shown) = shown {
+        pv.textures = shown;
+    }
 }
 
 /// Shows the background colour picked while the box is open where the selected part of the Background was: the

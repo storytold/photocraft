@@ -308,7 +308,7 @@ fn type_under_a_blended_layer_is_set_again_when_scaled_up() {
 }
 
 /// The layer over the type goes back to Normal while the box is open: the type is set again at the box's scale too,
-/// with the opacity on its texels as the box reads them without a composite.
+/// and the canvas tints its texels with the opacity, so they don't hold it as well.
 #[test]
 fn type_is_set_again_once_the_layer_over_it_is_normal_again() {
     let (mut h, above) = open_under_a_blended_layer();
@@ -326,5 +326,7 @@ fn type_is_set_again_once_the_layer_over_it_is_normal_again() {
     settle(&mut h);
     let after = h.state().transform_preview.as_ref().unwrap().textures.size();
     assert!(after[0] * after[1] > 16 * before[0] * before[1], "set again: {before:?} -> {after:?}");
-    assert!(most_opaque(h.state()) < 0.6, "the type's opacity is on its texels again");
+    assert!(most_opaque(h.state()) > 0.9, "the texels leave the opacity to the tint: it applies once");
+    let tint = h.state().transform_preview.as_ref().unwrap().opacity;
+    assert!(tint < 0.6, "the canvas tints them with the type's opacity: {tint}");
 }

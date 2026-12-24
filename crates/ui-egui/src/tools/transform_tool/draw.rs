@@ -319,9 +319,12 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
             (PreviewMap::quad(texture_quad(t, pv)), live.unwrap_or(&pv.textures))
         }
     };
+    // What stays past a box over several layers is composited too: the textures, drawn there bare, would be misplaced.
+    let widened = source.as_ref().filter(|_| pv.several.is_some()).and_then(|_| StackSource::new(app)).and_then(|stack| stack.widened());
+    let (map, opacity) = widened.map_or((map, pv.opacity), |area| (PreviewMap::quad(area), 0.0));
     let mut preview = TransformPreview::new("Free Transform preview", textures)
         .map(map)
-        .opacity(pv.opacity)
+        .opacity(opacity)
         .nearest(t.session.interpolation() == Interpolation::NearestNeighbor)
         .clip(canvas)
         .dragging(dragging(ui.ctx(), t));
@@ -408,7 +411,8 @@ pub(crate) fn navigator_shapes(app: &PhotocraftApp, ctx: &egui::Context, rect: e
     let composite = styled_source.filter(|_| pv.styled.is_some()).and_then(|source| {
         // Its own cache: the canvas's composite is at the canvas's zoom.
         let cache = pv.navigator_styled.get_or_init(|| StyledPreview::new(format!("transform-{}-navigator", pv.session)));
-        let mut frame = StyledFrame::new(textures, texture_quad(t, pv), [width, height], scale * ctx.pixels_per_point());
+        let quad = stack.as_ref().and_then(StackSource::widened).unwrap_or_else(|| texture_quad(t, pv));
+        let mut frame = StyledFrame::new(textures, quad, [width, height], scale * ctx.pixels_per_point());
         frame.quad_scale = map.source_scale(textures.size());
         frame.nearest = nearest;
         frame.dragging = dragging(ctx, t);
@@ -561,7 +565,7 @@ pub(crate) fn styled_composite(app: &PhotocraftApp, zoom: f32) -> Option<(egui::
     }
     let quad = match &in_place {
         Some(source) => source.quad()?,
-        None => texture_quad(t, pv),
+        None => pv.several.as_ref().and_then(|_| StackSource::new(app)).and_then(|s| s.widened()).unwrap_or_else(|| texture_quad(t, pv)),
     };
     let source: Box<dyn StyledSource + '_> = match in_place {
         Some(source) => Box::new(source),

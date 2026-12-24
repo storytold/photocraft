@@ -549,3 +549,138 @@ fn a_gradient_overlay_of_a_selected_part_in_a_box_over_several_layers_is_not_cut
     assert!(styled_composite(&app, 1.0).is_some(), "composited in its place");
     points_match_the_commit(&mut app, 1.0, &[(152, 50), (165, 50), (178, 50), (190, 50)]);
 }
+
+/// The texels in `texture` at full size.
+fn texels(texture: &craft::imaging::ui::transform_preview::PreviewTextures) -> egui::ColorImage {
+    (*texture.level_image(0).expect("the texels").0).clone()
+}
+
+fn menu(app: &mut PhotocraftApp, id: &str) {
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(app, &ctx, id, json!({})).unwrap();
+}
+
+/// Sets `above` to Multiply and back to Normal under an open ordinary Warp, which keeps showing the texels it had.
+fn warps_texels_outlast_a_blend_mode_above(app: &mut PhotocraftApp, above: LayerId) {
+    let before = texels(&app.transform_preview.as_ref().unwrap().textures);
+    for blend in [BlendMode::Multiply, BlendMode::Normal] {
+        edit(app, above, |l| l.blend = blend);
+        follow_edits(app);
+        assert_eq!(texels(&app.transform_preview.as_ref().unwrap().textures), before, "{blend:?} above");
+    }
+}
+
+/// An ordinary Warp, over a box that moved first, goes on with the box's texels, the stored warp in them.
+#[test]
+fn a_blend_mode_set_above_an_ordinary_warp_keeps_the_stored_warp_in_its_texels() {
+    let (mut app, _) = stacked(moving(), vec![band(BlendMode::Normal)]);
+    let above = app.session.active().unwrap().doc.layers.last().unwrap().id;
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("layer.smartObjects.warp", json!({"style": "cylinder", "values": [20, 80, 80, 20, 0.5, 0.5, 0.85], "rect": [20, 20, 80, 80]})).unwrap();
+    open_box(&mut app);
+    move_box(&mut app, 10.0, 5.0);
+    menu(&mut app, "edit.transform.warp");
+    warps_texels_outlast_a_blend_mode_above(&mut app, above);
+}
+
+/// The box, and an ordinary Warp after it, show a smart object without its smart filters.
+#[test]
+fn a_blend_mode_set_above_warp_leaves_the_smart_filters_out_of_its_texels() {
+    let (mut app, _) = stacked(moving(), vec![band(BlendMode::Normal)]);
+    let above = app.session.active().unwrap().doc.layers.last().unwrap().id;
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.blur.gaussianBlur", json!({"radius": 6})).unwrap();
+    open_box(&mut app);
+    menu(&mut app, "edit.transform.warp");
+    warps_texels_outlast_a_blend_mode_above(&mut app, above);
+}
+
+/// The texels of a stored warp's edit that are kept after leaving Warp are read again too: coming back to Warp under a
+/// layer that now blends with the moving one, they leave its opacity to the composite.
+#[test]
+fn a_stored_warps_kept_texels_follow_a_blend_mode_set_after_leaving_warp() {
+    let (mut app, _) = stacked(moving(), vec![band(BlendMode::Normal)]);
+    let above = app.session.active().unwrap().doc.layers.last().unwrap().id;
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("layer.smartObjects.warp", json!({"style": "cylinder", "values": [20, 80, 80, 20, 0.5, 0.5, 0.85], "rect": [20, 20, 80, 80]})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    edit(&mut app, id, |l| l.opacity = 0.5);
+    open_box(&mut app);
+    menu(&mut app, "edit.transform.warp");
+    crate::tools::transform_tool::leave_warp(&mut app);
+    edit(&mut app, above, |l| l.blend = BlendMode::Multiply);
+    follow_edits(&mut app);
+    menu(&mut app, "edit.transform.warp");
+    let shown = texels(&app.transform_preview.as_ref().unwrap().textures);
+    assert_eq!(shown.size, [60, 60], "Warp shows the source without the stored warp");
+    assert_eq!(shown.pixels.iter().map(|p| p.a()).max(), Some(255), "the composite lays the opacity on once");
+}
+
+/// Warp Text's texels leave the warp to the mesh, also when a Redo comes back into Warp after the layer over the type
+/// changed while the box was out of it. Type of several lines, whose box Warp keeps, has no texels set aside for that.
+#[test]
+fn a_redo_into_warp_text_after_a_blend_mode_change_shows_the_type_unwarped() {
+    let mut app = document();
+    app.session.execute("type.create", json!({"x": 20, "y": 80, "text": "Warp\nText", "size": 40})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("type.warpText", json!({"layer": id.0, "style": "arc", "bend": 60})).unwrap();
+    let above = add(&mut app, band(BlendMode::Normal));
+    app.session.execute("layer.select", json!({ "layer": id.0 })).unwrap();
+    open_box(&mut app);
+    menu(&mut app, "edit.transform.warp");
+    let unwarped = texels(&app.transform_preview.as_ref().unwrap().textures);
+    menu(&mut app, "edit.undo");
+    edit(&mut app, above, |l| l.blend = BlendMode::Multiply);
+    follow_edits(&mut app);
+    menu(&mut app, "edit.redo");
+    assert!(app.ui.transform.as_ref().unwrap().session.warp().is_some(), "back in Warp");
+    assert_eq!(texels(&app.transform_preview.as_ref().unwrap().textures), unwarped);
+}
+
+/// A layer scaled far past the canvas has millions of pixels out of view: the gradient is still laid out over them all.
+#[test]
+fn a_gradient_overlay_spans_a_layer_scaled_far_past_the_canvas() {
+    for zoom in [1.0, 0.5] {
+        let (mut app, _) = stacked(with_a_gradient_overlay(0.0), vec![band(BlendMode::Multiply)]);
+        open_box(&mut app);
+        app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.scaled_about_pivot(40.0, 40.0));
+        move_box(&mut app, 700.0, 0.0);
+        assert!(styled_composite(&app, zoom).is_some(), "composited in its place");
+        points_match_the_commit(&mut app, zoom, &[(10, 50), (40, 50), (130, 50), (190, 50)]);
+    }
+}
+
+/// A group's Gradient Overlay spans the layer moving out of it and what stays in it, past the box and past the canvas.
+#[test]
+fn a_gradient_overlay_of_a_group_spans_the_moving_layer_and_the_rest_of_it() {
+    let child = pixels("moving", Rect::new(20, 20, 120, 80), [0.9, 0.9, 0.9, 1.0]);
+    let id = child.id;
+    let mut group = Layer::group("group", vec![child, pixels("stays", Rect::new(20, 100, 90, 140), [0.9, 0.9, 0.9, 1.0])]);
+    group.effects = with_a_gradient_overlay(0.0).effects;
+    let mut app = document();
+    add(&mut app, group);
+    add(&mut app, band(BlendMode::Multiply));
+    app.session.execute("layer.select", json!({ "layer": id.0 })).unwrap();
+    open_box(&mut app);
+    move_box(&mut app, 130.0, 0.0);
+    assert!(styled_composite(&app, 1.0).is_some(), "composited in its place");
+    points_match_the_commit(&mut app, 1.0, &[(30, 120), (45, 120), (155, 50), (190, 50)]);
+}
+
+/// A box over several layers composites what stays of a partly selected one past the box too: its gradient spans both.
+#[test]
+fn a_gradient_overlay_spans_what_stays_past_a_box_over_several_layers() {
+    let mut app = document();
+    let a = add(&mut app, with_a_gradient_overlay(0.0));
+    let b = add(&mut app, pixels("second", Rect::new(30, 90, 60, 130), [0.9, 0.3, 0.3, 1.0]));
+    add(&mut app, band(BlendMode::Multiply));
+    app.session.execute("layer.select", json!({ "layer": a.0 })).unwrap();
+    app.session.execute("layer.select", json!({ "layer": b.0, "mode": "add" })).unwrap();
+    app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 80, "height": 160})).unwrap();
+    open_box(&mut app);
+    assert_eq!(app.ui.transform.as_ref().unwrap().layers.len(), 2);
+    move_box(&mut app, 0.0, 20.0);
+    assert!(styled_composite(&app, 1.0).is_some(), "composited in its place");
+    // What stays of the first layer, past the box; and the moved part.
+    points_match_the_commit(&mut app, 1.0, &[(112, 30), (115, 50), (118, 70), (30, 90)]);
+}

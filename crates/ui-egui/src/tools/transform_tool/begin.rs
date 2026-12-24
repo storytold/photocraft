@@ -1211,6 +1211,12 @@ fn frame_in_box(t: &FreeTransform, frame: Rect) -> Option<[[f64; 2]; 4]> {
     Some(moved.map(|c| [c.x, c.y]))
 }
 
+/// The unlinked masks of a flattened layer over `canvas`, which the box's texels leave to its composite and an
+/// ordinary Warp's texels carry ([`keep_placed_masks_in_warp`]). A pixel layer's stay in place in both.
+pub(super) fn warp_mask(l: &photocraft_doc::Layer, canvas: photocraft_geom::Rect) -> Option<crate::transform_fx::PlacedMask> {
+    (!matches!(l.content, LayerContent::Raster(_))).then(|| crate::transform_fx::PlacedMask::all(l, canvas)).flatten()
+}
+
 /// The box's moving texels of a flattened layer (group, shape, smart object) leave its unlinked
 /// masks to the box's composite, which Warp mode doesn't draw: the mesh shows the texels alone.
 /// Warp mode then shows the box's texels with the masks applied where they are, so they move with
@@ -1252,7 +1258,7 @@ fn keep_placed_masks_in_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
         .unwrap_or_else(|| photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &[id]));
     // The mask is built over the document, as the box's composite builds it: a feather blurs
     // in what lies outside the texels' area too.
-    let mask = flattened(layer).then(|| crate::transform_fx::PlacedMask::all(layer, st.doc.bounds())).flatten();
+    let mask = warp_mask(layer, st.doc.bounds());
     let Some(pv) = app.transform_preview.as_mut() else { return };
     if stale {
         pv.other_texels = None;

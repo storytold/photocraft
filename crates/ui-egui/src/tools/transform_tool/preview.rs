@@ -1225,6 +1225,8 @@ pub(crate) struct StackSource<'a> {
     /// Where the box puts the moving layers' rectangle (`Several::rect`).
     quad: [Point; 4],
     nearest: bool,
+    /// What stays in a frame the moved pixels are part of, where effects span it ([`super::in_place::frame_stays`]).
+    stays: photocraft_geom::Rect,
     revision: u64,
 }
 
@@ -1236,19 +1238,48 @@ impl<'a> StackSource<'a> {
         let several = pv.several.as_ref()?;
         let layers = several.stack.as_deref()?;
         let st = app.session.active().filter(|st| st.doc.id == pv.doc.id)?;
+        let quad = super::draw::texture_quad(t, pv);
+        let stays = several
+            .ids
+            .iter()
+            .map(|id| super::in_place::frame_stays(&pv.doc, *id))
+            .filter(|r| !r.is_empty())
+            .fold(photocraft_geom::Rect::EMPTY, |all, r| if all.is_empty() { r } else { all.union(&r) });
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         (st.revision, pv.session).hash(&mut hasher);
+        // Where what stays reaches past the box, the area composited can keep still while the box moves.
+        quad.map(|p| (p.x.to_bits(), p.y.to_bits())).hash(&mut hasher);
         Some(Self {
             doc: &st.doc,
             under: &pv.doc,
             covering: pv.above.as_ref().map_or(&[][..], |a| a.ids.as_slice()),
             layers,
             lifted: &several.lifted,
-            quad: super::draw::texture_quad(t, pv),
+            quad,
             nearest: t.session.interpolation() == craft::draw::ui::transform::Interpolation::NearestNeighbor,
+            stays,
             revision: hasher.finish(),
         })
     }
+
+    /// The area to composite when it is more than the box: what stays of a moving layer, or of a group holding one,
+    /// past the box shows effects spanning its frame anew. `None` when the box's own rectangle covers it.
+    pub(crate) fn widened(&self) -> Option<[Point; 4]> {
+        let boxed = bounds_of(self.quad);
+        if self.stays.is_empty() || boxed.union(&self.stays) == boxed {
+            return None;
+        }
+        let r = boxed.union(&self.stays);
+        let at = |x: i32, y: i32| Point::new(f64::from(x), f64::from(y));
+        Some([at(r.x0, r.y0), at(r.x1, r.y0), at(r.x1, r.y1), at(r.x0, r.y1)])
+    }
+}
+
+/// The whole pixels around `quad`.
+fn bounds_of(quad: [Point; 4]) -> photocraft_geom::Rect {
+    let (x0, y0, x1, y1) =
+        quad.iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |(x0, y0, x1, y1), p| (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y)));
+    photocraft_geom::Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32)
 }
 
 impl StyledSource for StackSource<'_> {
@@ -1285,22 +1316,20 @@ impl StyledSource for StackSource<'_> {
         for (id, image) in self.layers {
             let lifted = self.lifted.iter().any(|(l, _)| l == id);
             // The style of a lifted layer is drawn here, also from pixels past the area.
-            let mut r = if lifted { r.inflate(super::style_reach(self.doc, &[*id])) } else { r };
-            // Effects laid out over the layer's frame (a gradient) take it from the pixels it has: all the moved ones.
-            if lifted && super::in_place::spans_frame(self.doc, *id) {
-                let (x0, y0, x1, y1) =
-                    self.quad.iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |(x0, y0, x1, y1), p| (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y)));
-                if [x0, y0, x1, y1].iter().all(|v| v.is_finite()) {
-                    let whole = photocraft_geom::Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32).inflate(1);
-                    if whole.size().area() <= super::in_place::MAX_FRAME_PIXELS {
-                        r = r.union(&whole);
-                    }
-                }
-            }
+            let r = if lifted { r.inflate(super::style_reach(self.doc, &[*id])) } else { r };
             let moved = resample(image, [1.0, 1.0], &to_unit, inside, PixelRect::new(r.x0, r.y0, r.x1, r.y1), self.nearest);
             let mut surface = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
             let flat: Vec<f32> = moved.texels.iter().flat_map(|p| *p).collect();
             surface.write_region(r, &flat);
+            // Effects laid out over a frame these pixels are part of (a gradient) take it from all of them.
+            if super::in_place::spans_frame(self.doc, *id) {
+                super::in_place::mark_reach(&mut surface, bounds_of(self.quad).inflate(1), r, |cells, step| {
+                    let quad = self.quad.map(|p| Point::new(p.x / f64::from(step), p.y / f64::from(step)));
+                    let to_unit = Homography::unit_to_quad(quad)?.inverse()?;
+                    let inside = Point::new(quad.iter().map(|p| p.x / 4.0).sum(), quad.iter().map(|p| p.y / 4.0).sum());
+                    Some(resample(image, [1.0, 1.0], &to_unit, inside, PixelRect::new(cells.x0, cells.y0, cells.x1, cells.y1), self.nearest).texels)
+                });
+            }
             if let Some(l) = d.layer_mut(*id) {
                 if lifted {
                     super::in_place::clear_for_moved(l, self.under.layer(*id).and_then(photocraft_doc::Layer::surface), false);

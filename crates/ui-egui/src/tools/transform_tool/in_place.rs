@@ -37,9 +37,12 @@ use crate::state::SessionWarp;
 /// The rows [`write_scaled`] samples before it writes them.
 const BAND_ROWS: i32 = 256;
 
-/// The most pixels the moved pixels of a layer whose effects span its frame are kept past the visible area
-/// ([`moved_pixels`]): a layer of that size or more is cut to what shows, as any other.
-pub(super) const MAX_FRAME_PIXELS: u64 = 1 << 23;
+/// The most pixels [`mark_reach`] samples at once.
+const REACH_PIXELS: u64 = 1 << 20;
+
+/// The alphas from which an 8-bit pixel counts for the two boxes the compositor lays effects out in: the pixels
+/// there are at all, and the half opaque ones (a Gradient Overlay's).
+const REACH_ALPHAS: [f32; 2] = [0.5 / 255.0, 127.5 / 255.0];
 
 /// What a box keeps to composite its content in place.
 pub(super) struct InPlace {
@@ -284,10 +287,9 @@ impl<'a> InPlaceSource<'a> {
         } else {
             // A style draws past the content, and resampling can add a pixel around it.
             let mut box_area = Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32);
-            // What a selection leaves of a layer whose effects span its frame lays them out again with the moved part.
-            if spans_frame(&st.doc, id)
-                && let Some(stays) = pv.doc.layer(id).filter(|l| l.visible).and_then(Layer::surface).map(Surface::content_bounds).filter(|r| !r.is_empty())
-            {
+            // Effects laid out over a frame the moved pixels are part of show anew on what stays in it too.
+            let stays = frame_stays(&pv.doc, id);
+            if !stays.is_empty() {
                 box_area = box_area.union(&stays);
             }
             box_area.inflate(super::style_reach(&st.doc, &[id]).saturating_add(2)).intersect(&canvas)
@@ -591,48 +593,141 @@ pub(super) fn put_moved(l: &mut Layer, moved: Surface) {
     };
 }
 
-/// Whether layer `id` of `doc` has effects laid out over its frame ([`photocraft_compose::effects::spans_frame`]): the
-/// compositor takes that frame from the pixels the layer has, so they can't be cut to what shows.
+/// Whether layer `id` of `doc`, or a group holding it, has effects laid out over its frame
+/// ([`photocraft_compose::effects::spans_frame`]): the compositor takes that frame from the pixels the layers
+/// have, so how far the moved ones reach has to be kept ([`mark_reach`]).
 pub(super) fn spans_frame(doc: &Document, id: LayerId) -> bool {
-    doc.layer(id).is_some_and(photocraft_compose::effects::spans_frame)
+    doc.path_of(id)
+        .is_some_and(|path| (1..=path.len()).any(|n| path.get(..n).and_then(|p| doc.layer_at(p)).is_some_and(photocraft_compose::effects::spans_frame)))
 }
 
-/// The moving texels where `place` (document pixels) puts them, in pixels `k` times larger, as far as `within`; all
-/// of them (to [`MAX_FRAME_PIXELS`]) when the layer's effects `span` its frame.
+/// What `under`, the document under the box, shows of the frames layer `id`'s moved pixels are part of: what a
+/// selection leaves of the layer, and the rest of a group holding it, where that one's effects span it. Empty
+/// without such effects.
+pub(super) fn frame_stays(under: &Document, id: LayerId) -> Rect {
+    let Some(path) = under.path_of(id) else { return Rect::EMPTY };
+    (1..=path.len())
+        .filter_map(|n| under.layer_at(path.get(..n)?))
+        .filter(|l| l.visible && photocraft_compose::effects::spans_frame(l))
+        .map(|l| photocraft_compose::layer_bounds(l, under.bounds()))
+        .filter(|r| !r.is_empty())
+        .fold(Rect::EMPTY, |all, r| if all.is_empty() { r } else { all.union(&r) })
+}
+
+/// Adds to `surface`, which holds the moved pixels in `shown`, the few past it that mark how far all of them
+/// (inside `whole`) reach, so effects laid out over the layer's frame (a gradient) span what the commit's do,
+/// however large the box is. `sample(cells, step)` gives the straight texels of the moved pixels, one for every
+/// `step` × `step` of them, over `cells` (in those steps). The markers lie outside `shown`: they don't show.
+pub(super) fn mark_reach(surface: &mut Surface, whole: Rect, shown: Rect, sample: impl Fn(Rect, i32) -> Option<Vec<[f32; 4]>>) {
+    if whole.is_empty() || whole.intersect(&shown) == whole {
+        return;
+    }
+    let step_for = |r: Rect| (r.size().area() as f64 / REACH_PIXELS as f64).sqrt().ceil().max(1.0) as i32;
+    let scan = |r: Rect, step: i32| {
+        let up = |v: i32| v.saturating_add(step - 1).div_euclid(step);
+        let cells = Rect::new(r.x0.div_euclid(step), r.y0.div_euclid(step), up(r.x1), up(r.y1));
+        sample(cells, step).map(|texels| (cells, texels))
+    };
+    // All of them coarsely, then each side's outermost ones again, finer.
+    let coarsest = step_for(whole);
+    let Some(first) = scan(whole, coarsest) else { return };
+    for alpha in REACH_ALPHAS {
+        // The left, top, right and bottom sides.
+        for side in 0..4 {
+            let outermost = |(cells, texels): &(Rect, Vec<[f32; 4]>)| {
+                let width = cells.width().max(1) as usize;
+                texels
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| t[3] >= alpha)
+                    .map(|(i, t)| (cells.x0 + (i % width) as i32, cells.y0 + (i / width) as i32, *t))
+                    .min_by_key(|&(x, y, _)| match side {
+                        0 => i64::from(x),
+                        1 => i64::from(y),
+                        2 => -i64::from(x),
+                        _ => -i64::from(y),
+                    })
+            };
+            let Some(mut found) = outermost(&first) else { continue };
+            let (mut step, mut search) = (coarsest, whole);
+            while step > 1 {
+                let (x, y, _) = found;
+                // The cell found and one to either side of it, all along `search`.
+                let near = |c: i32| (c.saturating_sub(1).saturating_mul(step), c.saturating_add(2).saturating_mul(step));
+                let strip = if side % 2 == 0 {
+                    let (x0, x1) = near(x);
+                    Rect::new(x0, search.y0, x1, search.y1)
+                } else {
+                    let (y0, y1) = near(y);
+                    Rect::new(search.x0, y0, search.x1, y1)
+                };
+                search = strip.intersect(&search);
+                let finer = step_for(search);
+                // A side too long to look at any finer keeps the coarse cell.
+                if finer >= step {
+                    break;
+                }
+                let Some(hit) = scan(search, finer).as_ref().and_then(outermost) else { break };
+                (found, step) = (hit, finer);
+            }
+            let (x, y, texel) = found;
+            let at = |v: i32| v.saturating_mul(step).saturating_add(step / 2);
+            let (x, y) = (at(x), at(y));
+            if !shown.contains(x, y) {
+                surface.write_region(Rect::new(x, y, x.saturating_add(1), y.saturating_add(1)), &texel);
+            }
+        }
+    }
+}
+
+/// The moving texels where `place` (document pixels) puts them, in pixels `k` times larger, as far as `within`; and,
+/// when the layer's effects `span` its frame, the markers of how far the rest reach ([`mark_reach`]).
 fn moved_pixels(textures: &PreviewTextures, place: &Place, nearest: bool, columns: Option<(f64, f64)>, k: f64, within: Rect, span: bool) -> Surface {
     let mut surface = Surface::new(photocraft_color::PixelFormat::RGBA8);
-    let at: Vec<Point> = place.points().iter().map(|p| Point::new(p.x / k, p.y / k)).collect();
-    let (x0, y0, x1, y1) = at.iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |(x0, y0, x1, y1), p| (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y)));
-    // A smooth edge fades over half a texel outside it.
-    let whole = Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32).inflate(1);
-    let r = if span && whole.size().area() <= MAX_FRAME_PIXELS { whole } else { whole.intersect(&within) };
     let source_scale = match place {
         Place::Quad(quad) => PreviewMap::quad(*quad).source_scale(textures.size()),
         Place::Mesh(_) => 1.0,
     };
-    let level = PreviewTextures::choose((1.0 / k) as f32, source_scale, nearest).level;
-    let Some((image, uv)) = textures.level_image(level).filter(|_| !r.is_empty()) else { return surface };
-    let mut texels = match (place, at.as_slice()) {
-        (Place::Quad(_), &[a, b, c, d]) => {
-            let quad = [a, b, c, d];
-            let Some(to_unit) = craft::behavior::geometry::Homography::unit_to_quad(quad).and_then(|h| h.inverse()) else { return surface };
-            let inside = Point::new(quad.iter().map(|p| p.x / 4.0).sum(), quad.iter().map(|p| p.y / 4.0).sum());
-            resample(&image, uv, &to_unit, inside, PixelRect::new(r.x0, r.y0, r.x1, r.y1), nearest).texels
-        }
-        (Place::Mesh(mesh), _) => mesh_texels(&image, uv, mesh, &at, r, nearest),
-        _ => return surface,
-    };
-    if let Some((left, right)) = columns {
-        for row in texels.chunks_mut(r.width().max(1) as usize) {
-            for (i, texel) in row.iter_mut().enumerate() {
-                let centre = (f64::from(r.x0) + i as f64 + 0.5) * k;
-                if centre < left || centre > right {
-                    *texel = [0.0; 4];
+    let points = |k: f64| -> Vec<Point> { place.points().iter().map(|p| Point::new(p.x / k, p.y / k)).collect() };
+    // The moved pixels over `r`, in pixels `step` times larger than the surface's.
+    let sample = |r: Rect, step: i32| -> Option<Vec<[f32; 4]>> {
+        let k = k * f64::from(step);
+        let level = PreviewTextures::choose((1.0 / k) as f32, source_scale, nearest).level;
+        let (image, uv) = textures.level_image(level).filter(|_| !r.is_empty())?;
+        let at = points(k);
+        let mut texels = match (place, at.as_slice()) {
+            (Place::Quad(_), &[a, b, c, d]) => {
+                let quad = [a, b, c, d];
+                let to_unit = craft::behavior::geometry::Homography::unit_to_quad(quad).and_then(|h| h.inverse())?;
+                let inside = Point::new(quad.iter().map(|p| p.x / 4.0).sum(), quad.iter().map(|p| p.y / 4.0).sum());
+                resample(&image, uv, &to_unit, inside, PixelRect::new(r.x0, r.y0, r.x1, r.y1), nearest).texels
+            }
+            (Place::Mesh(mesh), _) => mesh_texels(&image, uv, mesh, &at, r, nearest),
+            _ => return None,
+        };
+        if let Some((left, right)) = columns {
+            for row in texels.chunks_mut(r.width().max(1) as usize) {
+                for (i, texel) in row.iter_mut().enumerate() {
+                    let centre = (f64::from(r.x0) + i as f64 + 0.5) * k;
+                    if centre < left || centre > right {
+                        *texel = [0.0; 4];
+                    }
                 }
             }
         }
+        Some(texels)
+    };
+    let (x0, y0, x1, y1) =
+        points(k).iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |(x0, y0, x1, y1), p| (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y)));
+    // A smooth edge fades over half a texel outside it.
+    let whole = Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32).inflate(1);
+    let r = whole.intersect(&within);
+    if let Some(texels) = sample(r, 1) {
+        surface.write_region(r, texels.as_flattened());
     }
-    surface.write_region(r, texels.as_flattened());
+    if span {
+        mark_reach(&mut surface, whole, within, sample);
+    }
     surface
 }
 
