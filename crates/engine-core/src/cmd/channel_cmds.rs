@@ -151,6 +151,9 @@ mod mode_change_view_tests;
 #[cfg(test)]
 mod undo_channel_target_tests;
 
+#[cfg(test)]
+mod duplicate_names_tests;
+
 use calc::{apply_image, calculations};
 use manage::{delete_channel, duplicate_channel, move_channel, new_channel, new_spot, options, rename_channel, set_visible};
 pub(crate) use planes::tone;
