@@ -100,3 +100,41 @@ fn app_save_with_document_save_false_is_an_export() {
     let bad = app_save(&mut app, json!({"path": "bad.png", "documentSave": "no"}));
     assert!(bad["error"].as_str().is_some_and(|e| e.contains("documentSave")), "{bad}");
 }
+
+/// Only `.pcraft` stores the setting, so a save to anything else is a copy: the document takes no file and stays
+/// unsaved, also a single plain layer that a flat file would otherwise hold.
+#[test]
+fn only_a_pcraft_save_leaves_a_document_with_credentials_on_saved() {
+    for name in ["a.psd", "a.psb", "a.ora", "a.tif", "a.png"] {
+        for automation in [false, true] {
+            let mut app = app();
+            app.run("layer.new.layer", json!({})).unwrap();
+            if name == "a.png" {
+                app.run("edit.undo", json!({})).unwrap();
+            }
+            if automation {
+                app.save_automation(Some(name.into())).unwrap();
+            } else {
+                app.save_as(Some(name.into())).unwrap();
+            }
+            let st = app.session.active().unwrap();
+            assert!(st.is_dirty() && st.path.is_none(), "{name}, automation {automation}: {:?}", st.path);
+        }
+    }
+    let mut app = app();
+    app.save_as(Some("a.pcraft".into())).unwrap();
+    let st = app.session.active().unwrap();
+    assert!(!st.is_dirty() && st.path.as_deref() == Some("a.pcraft"));
+}
+
+/// File › Save writes a flat file straight back only while it holds the document: switching the credentials on
+/// ends that, and Save asks for a name instead.
+#[test]
+fn credentials_end_saving_a_flat_file_in_place() {
+    let mut app = app();
+    let doc = app.session.active().unwrap().doc.clone();
+    assert!(!crate::saves_flat_in_place(&doc, "a.png"));
+    app.run("file.setContentCredentials", json!({"enabled": false})).unwrap();
+    let doc = app.session.active().unwrap().doc.clone();
+    assert!(crate::saves_flat_in_place(&doc, "a.png"));
+}

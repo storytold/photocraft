@@ -3997,6 +3997,19 @@ fn openraster_holds_a_document_only_when_it_drops_nothing() {
     assert!(losses_at(&adjusted, "a.psd").is_empty());
 }
 
+/// #16838: only .pcraft stores the Content Credentials setting, so with it on no other format holds the document.
+#[test]
+fn only_the_native_format_holds_content_credentials() {
+    let s = session(16, 16, 8);
+    let mut on = doc(&s).clone();
+    on.content_credentials = true;
+    for p in ["a.psd", "a.psb", "a.ora", "a.tif", "a.png"] {
+        assert!(!holds_at(&on, p) && losses_at(&on, p).iter().any(|l| l.contains("Content Credentials")), "{p}");
+    }
+    assert!(holds_at(&on, "a.pcraft") && losses_at(&on, "a.pcraft").is_empty());
+    assert!(holds_layers(&on, "psd"), "the layers fit, the setting doesn't");
+}
+
 /// #22746: PSD has no known block for the layer, so a save to one is a copy and the edit stays unsaved.
 #[test]
 fn only_the_native_format_holds_a_clarity_and_dehaze_layer() {

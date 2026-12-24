@@ -38,13 +38,18 @@ fn headless_doc_save_says_the_credentials_could_not_be_attached() {
     h.handle("engine.execute", json!({"command": "prefs.set", "params": {"path": "historyLog.contentCredentials.document", "value": "all"}})).unwrap();
     h.handle("doc.new", json!({"width": 4, "height": 4})).unwrap();
     assert!(h.session.active().unwrap().doc.content_credentials);
+    h.handle("engine.execute", json!({"command": "layer.new.layer"})).unwrap();
 
     let png = h.handle("doc.save", json!({"path": dir.join("a.png").to_str().unwrap()})).unwrap();
     assert!(says_not_attached(&png), "{png}");
     let psd = h.handle("doc.save", json!({"path": dir.join("a.psd").to_str().unwrap()})).unwrap();
     assert!(says_not_attached(&psd), "{psd}");
+    // Neither file keeps the setting, so neither becomes the document's file or marks it saved.
+    let st = h.session.active().unwrap();
+    assert!(st.is_dirty() && st.path.is_none(), "{:?}", st.path);
     let native = h.handle("doc.save", json!({"path": dir.join("a.pcraft").to_str().unwrap()})).unwrap();
     assert!(!says_not_attached(&native), "{native}");
+    assert!(!h.session.active().unwrap().is_dirty());
     cleanup(&dir);
 }
 

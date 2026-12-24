@@ -281,16 +281,19 @@ impl PhotocraftApp {
         // Other files keep their format only when it can retain their layers. A plain raster
         // (including an unlocked transparent PNG) can keep its flat format; editable contents,
         // masks and layer appearance settings need a layered format even with just one layer.
-        let flat = plain_raster(&st.doc).is_some();
+        // No flat file stores a Content Credentials setting that is on (#16838).
+        let flat = plain_raster(&st.doc).is_some() && !st.doc.content_credentials;
         let source_name = st.path.as_deref().or(st.source_filename.as_deref());
         let ext = source_name.and_then(|p| std::path::Path::new(p).extension()).map(|e| e.to_string_lossy().to_ascii_lowercase());
         // An OpenRaster file only when it holds the whole document (#3806): else PSD is offered.
         let holds_ora = source_name.is_some_and(|p| photocraft_engine::file_cmds::holds_at(&st.doc, p));
-        // PSD, PSB and layered TIFF have no block for some layers: .pcraft is offered then.
+        // PSD, PSB and layered TIFF have no block for some layers, or for Content Credentials that
+        // are on: .pcraft is offered then.
         let holds_psd = photocraft_engine::file_cmds::holds(&st.doc, "psd");
         // A JPEG whose lone layer has transparency it can't keep is offered as a PNG, as
         // Photoshop's Save does once pixels are deleted (#2223).
         let transparent_jpeg = ext.as_deref().and_then(photocraft_formats::from_extension) == Some(photocraft_formats::Format::Jpeg)
+            && !st.doc.content_credentials
             && plain_raster(&st.doc).is_some_and(|l| !crate::opaque_layer(&st.doc, l));
         let writable = ext.is_some_and(|e| {
             e == photocraft_format::EXTENSION
@@ -560,7 +563,7 @@ impl PhotocraftApp {
                     })
             };
             let path = st.path.clone().filter(|p| photocraft_engine::file_cmds::holds_at(&st.doc, p) || flat_own(p)).ok_or(
-                "Save writes back only to the document's own PSD, PSB, .pcraft or OpenRaster file (OpenRaster only when it holds everything), or to its own flat file while the document is a single plain layer and the file held only that image",
+                "Save writes back only to the document's own PSD, PSB, .pcraft or OpenRaster file (OpenRaster only when it holds everything, and with Content Credentials on only .pcraft), or to its own flat file while the document is a single plain layer and the file held only that image",
             )?;
             return self.save_in_place(path, choices);
         }
@@ -696,7 +699,9 @@ impl PhotocraftApp {
         // (#12047).
         crate::type_tool::commit_before_reading(self);
         let state = self.session.active().ok_or("no document")?;
-        let copy = copy || mockup_export_loses_editability(&state.doc, &path);
+        // Asked at the write, not only when a format prompt parked the save: the setting may have
+        // changed since (#16838).
+        let copy = copy || mockup_export_loses_editability(&state.doc, &path) || loses_content_credentials(&state.doc, &path);
         self.check_mockup_export(&state.doc, &path, false)?;
         if copy && let Some(doc) = self.session.active().map(|st| st.doc.id) {
             crate::dialogs::save_all::writes_copy(self, doc);
@@ -1027,14 +1032,14 @@ impl PhotocraftApp {
             path.or_else(|| state.path.clone().filter(|p| photocraft_engine::file_cmds::holds_at(&state.doc, p))).ok_or_else(|| {
                 EngineError::Automation {
                     code: AutomationErrorCode::InvalidParameters,
-                    message: "pass `path`: a save without one writes back only to the document's own PSD, PSB, .pcraft or OpenRaster file, and to OpenRaster only when it holds everything (adjustment layers, styles and masks don't fit)".into(),
+                    message: "pass `path`: a save without one writes back only to the document's own PSD, PSB, .pcraft or OpenRaster file, and to OpenRaster only when it holds everything (adjustment layers, styles and masks don't fit); with Content Credentials on, only to a .pcraft file".into(),
                 }
             })?
         };
         let state = self.session.active().ok_or_else(no_document)?;
         self.check_mockup_export(&state.doc, &target, true)
             .map_err(|message| EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message })?;
-        let copy = mockup_export_loses_editability(&state.doc, &target);
+        let copy = mockup_export_loses_editability(&state.doc, &target) || loses_content_credentials(&state.doc, &target);
         let reply = |path: &str, warnings: &[String]| json!({"path": path, "warnings": warnings});
         // The document's file is where the write lands, not the request path: File › Save writes the
         // recorded path itself, and a root-relative one names a file in the working directory (#21863).
@@ -1103,6 +1108,11 @@ impl PhotocraftApp {
         self.import_os_clipboard().ok()?;
         self.session.clipboard.as_ref().filter(|c| !c.bounds.is_empty()).map(|c| PixelSize::new(c.bounds.width(), c.bounds.height()))
     }
+}
+
+/// Whether writing `doc` to `path` leaves out Content Credentials that are on, so it is a copy.
+fn loses_content_credentials(doc: &photocraft_engine::doc::Document, path: &str) -> bool {
+    photocraft_engine::file_cmds::loses_content_credentials(doc, photocraft_engine::file_cmds::extension(path).as_deref())
 }
 
 fn mockup_export_loses_editability(doc: &photocraft_engine::doc::Document, path: &str) -> bool {

@@ -147,12 +147,25 @@ pub fn layered_extension(ext: &str) -> bool {
 }
 
 /// Whether a file in format `ext` (lower-case) holds the whole of `doc`, so it can be the
-/// document's own file: .pcraft always; PSD and PSB unless they drop a layer kind only .pcraft
-/// keeps (surface mockups, Clarity and dehaze layers); OpenRaster only when it drops nothing (no
-/// adjustment layers, styles, masks…, [`photocraft_io::ora_losses`]). A save to a format that
-/// doesn't hold the document is a copy, and File › Save goes through Save As, so an editable
-/// original is never overwritten with less than it had (#3806).
+/// document's own file: its layers ([`holds_layers`]) and its Content Credentials setting, which
+/// only .pcraft stores ([`loses_content_credentials`]). A save to a format that doesn't hold the
+/// document is a copy, and File › Save goes through Save As, so an editable original is never
+/// overwritten with less than it had (#3806).
 pub fn holds(doc: &photocraft_doc::Document, ext: &str) -> bool {
+    !loses_content_credentials(doc, Some(ext)) && holds_layers(doc, ext)
+}
+
+/// Whether a save of `doc` in format `ext` (lower-case) leaves its Content Credentials setting out:
+/// it is on and the format isn't .pcraft. Such a save must not leave the document saved (#16838).
+pub fn loses_content_credentials(doc: &photocraft_doc::Document, ext: Option<&str>) -> bool {
+    doc.content_credentials && ext != Some(photocraft_format::EXTENSION)
+}
+
+/// Whether a file in format `ext` (lower-case) keeps the layers of `doc`: .pcraft always; PSD and
+/// PSB unless they drop a layer kind only .pcraft keeps (surface mockups, Clarity and dehaze
+/// layers); OpenRaster only when it drops nothing (no adjustment layers, styles, masks…,
+/// [`photocraft_io::ora_losses`]).
+pub fn holds_layers(doc: &photocraft_doc::Document, ext: &str) -> bool {
     match ext {
         "pcraft" => true,
         "psd" | "psb" => layered_losses(doc).is_empty(),
@@ -167,14 +180,20 @@ pub fn holds_at(doc: &photocraft_doc::Document, path: &str) -> bool {
 }
 
 /// What a save of `doc` to `path` would leave out when its format can't hold it: OpenRaster's
-/// [`photocraft_io::ora_losses`], and what PSD, PSB and layered TIFF have no block for; empty for
-/// other formats.
+/// [`photocraft_io::ora_losses`], what PSD, PSB and layered TIFF have no block for, and, in any
+/// format but .pcraft, a Content Credentials setting that is on. Empty otherwise, and for a path
+/// without an extension.
 pub fn losses_at(doc: &photocraft_doc::Document, path: &str) -> Vec<String> {
-    match extension(path).as_deref() {
+    let ext = extension(path);
+    let mut out = match ext.as_deref() {
         Some("ora") => photocraft_io::ora_losses(doc),
         Some("psd" | "psb" | "tif" | "tiff") => layered_losses(doc),
         _ => Vec::new(),
+    };
+    if ext.is_some() && loses_content_credentials(doc, ext.as_deref()) {
+        out.push("the Content Credentials setting".into());
     }
+    out
 }
 
 /// What PSD's layer blocks (also a layered TIFF's) can't keep of `doc`.

@@ -972,7 +972,7 @@ impl PhotocraftApp {
             && crate::services::plain_raster(&st.doc).is_none()
         {
             // TIFF keeps the layers too: a save to it is not a copy (`saves_copy`).
-            formats.enabled.retain(|id| id == "tif" || photocraft_engine::file_cmds::holds(&st.doc, id));
+            formats.enabled.retain(|id| id == "tif" || photocraft_engine::file_cmds::holds_layers(&st.doc, id));
         }
         Some(formats)
     }
