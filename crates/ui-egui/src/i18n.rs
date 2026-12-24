@@ -64,8 +64,20 @@ fn new_framework_i18n() -> craft::i18n::I18n {
 /// The same catalogs for the craft framework's components, which take their words from the
 /// framework's own craft-i18n through the `Host`.
 pub(crate) fn framework_i18n() -> &'static std::sync::Arc<craft::i18n::I18n> {
-    static FRAMEWORK: LazyLock<std::sync::Arc<craft::i18n::I18n>> = LazyLock::new(|| std::sync::Arc::new(new_framework_i18n()));
+    static FRAMEWORK: LazyLock<std::sync::Arc<craft::i18n::I18n>> = LazyLock::new(|| {
+        let i18n = new_framework_i18n();
+        #[cfg(test)]
+        use_system_region_with_latin_digits(&i18n);
+        std::sync::Arc::new(i18n)
+    });
     &FRAMEWORK
+}
+
+/// The number format tests start from and go back to: the machine's region, so its separators, but `0`-`9` everywhere, so
+/// that a title reads "100%" also where the region has digits of its own.
+#[cfg(test)]
+pub(crate) fn use_system_region_with_latin_digits(i18n: &craft::i18n::I18n) {
+    i18n.set_region(&craft::i18n::Region::system(), craft::i18n::Digits::Latin);
 }
 
 #[cfg(test)]

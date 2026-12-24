@@ -120,12 +120,12 @@ fn check(open: fn(&mut PhotocraftApp), command: &str, title: &str, locale: &str)
     assert_eq!((value(&h), alert(&h)), (Some(40.0), None), "{title}: letters alone bring the value back");
 }
 
-/// Puts the app's number format back to the machine's when a test ends, also by panic.
+/// Puts the app's number format back to the one tests start from when a test ends, also by panic.
 struct ResetFormat;
 
 impl Drop for ResetFormat {
     fn drop(&mut self) {
-        crate::i18n::framework_i18n().reset_format();
+        crate::i18n::use_system_region_with_latin_digits(crate::i18n::framework_i18n());
     }
 }
 
