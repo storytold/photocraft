@@ -24,6 +24,7 @@ use craft::ui::dialog::HostedWorkspace;
 use craft::ui::dialog::{DialogId, DialogResult};
 use craft::ui::patterns::form_dialogs::{Param, ParamKind};
 use craft::ui::primitives::textures::{Revision, ThumbRender, ThumbRequest, ThumbSource};
+use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::pending::Job;
 use egui::Color32;
 use photocraft_algo::{FilterParams, GALLERY_CATEGORIES, GalleryFilter};
@@ -104,6 +105,17 @@ impl RasterSource for SharedPicture {
 /// The hosted Filter Gallery dialog.
 pub(crate) type Hosted = HostedWorkspace<FilterGalleryWorkspace>;
 
+/// A setting with the name and the unit it shows, where they differ from what the parser makes of its key (#30060).
+fn named(mut param: Param) -> Param {
+    match param.key.as_str() {
+        "lightDarkBalance" => param.label = Label::from(tl!("Light/Dark Balance")),
+        "numberOfLevels" => param.label = Label::from(tl!("Number of Levels")),
+        "scaling" => return param.unit(UnitKind::Percent),
+        _ => {}
+    }
+    param
+}
+
 /// The engine's gallery filters as the workspace's catalog.
 pub(crate) struct PcCatalog;
 
@@ -120,7 +132,7 @@ impl FilterCatalog for PcCatalog {
 
     fn filter(&self, key: &str) -> Option<CatalogFilter> {
         let f = GalleryFilter::from_key(key)?;
-        let mut params = Param::parse_list(f.params_doc());
+        let mut params: Vec<Param> = Param::parse_list(f.params_doc()).into_iter().map(named).collect();
         // The registry notation leaves colour values as `json`, which the parser drops; the effect's own colour is a
         // swatch row (the foreground and background are the session's, set by `uses_colors`).
         if f.params_doc().contains("\"glowColor\":json") {
@@ -544,5 +556,8 @@ fn open_on(
     Ok(())
 }
 
+#[cfg(test)]
+#[path = "filter_gallery_labels_tests.rs"]
+mod filter_gallery_labels_tests;
 #[cfg(test)]
 mod tests;
