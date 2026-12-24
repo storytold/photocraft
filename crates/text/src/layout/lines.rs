@@ -781,11 +781,12 @@ impl Para<'_> {
         f.slot.map_or(self.line_origin, |s| s.x) + self.indent_start
     }
 
-    /// Widens the spaces between the words of a justified line until it fills its room. Parley
+    /// Sizes the spaces between the words of a justified line so that it fills its room. Parley
     /// justified it to the box width divided by the paragraph's largest horizontal scale, so where
     /// the scaled glyphs are narrower it stops short of the box; on a right-to-left line it may
-    /// have widened the hanging space too. A tab before the text's end keeps its stop: only the
-    /// spaces after it grow.
+    /// have widened the hanging space too. The spaces narrow only by what
+    /// [`Self::overfill`] finds. A tab before the text's end keeps its stop: only the spaces after
+    /// it change.
     fn fill_justified_line(&self, line: &Line<'_>, f: &LineFrame, slots: &[KernSlot], kern_px: &mut [f32], hangs: &[bool]) {
         if f.last || matches!(line.break_reason(), parley::BreakReason::None | parley::BreakReason::Explicit) {
             return;
@@ -797,15 +798,29 @@ impl Para<'_> {
         let from = slots.iter().take(last).rposition(|s| s.tab).map_or(first, |t| t.max(first));
         let spaces: Vec<usize> = (from..last).filter(|&j| slots.get(j).is_some_and(|s| s.space)).collect();
         let rest = self.justify_avail(f) - LineSpan::new(slots, kern_px, hangs).width;
-        if spaces.is_empty() || !rest.is_finite() || rest <= 0.0 {
+        if spaces.is_empty() || !rest.is_finite() {
             return;
         }
-        let step = rest / spaces.len() as f32;
+        let change = if f.rtl && rest < 0.0 { rest.max(-self.overfill(line, slots, hangs, &spaces)) } else { rest.max(0.0) };
+        let step = change / spaces.len() as f32;
         for j in spaces {
             if let Some(k) = kern_px.get_mut(j) {
                 *k += step;
             }
         }
+    }
+
+    /// How much too wide parley's justification made a right-to-left line, at most. It fills the
+    /// line as if the whitespace at the right end of its visually first run hung off it, but that
+    /// whitespace can be inside the line: the space it wraps at after a left-to-right word, or
+    /// leading spaces. Nothing when `spaces` has no other word space for parley to have widened.
+    fn overfill(&self, line: &Line<'_>, slots: &[KernSlot], hangs: &[bool], spaces: &[usize]) -> f32 {
+        let run = slots.first().map(|s| s.run);
+        let end = slots.iter().position(|s| Some(s.run) != run).unwrap_or(slots.len());
+        let start = slots.iter().take(end).rposition(|s| !s.blank).map_or(0, |j| j + 1);
+        let inside = start < end && hangs.get(end - 1) == Some(&false);
+        let counted = line.metrics().trailing_whitespace * self.break_scale;
+        if inside && counted.is_finite() && spaces.iter().any(|j| !(start..end).contains(j)) { counted.max(0.0) } else { 0.0 }
     }
 
     /// Path text: the unscaled advance of the line's trailing whitespace (`parley`'s measure), which

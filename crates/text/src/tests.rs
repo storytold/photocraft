@@ -4991,6 +4991,7 @@ fn scaled_rtl_paragraph_of_latin_words_keeps_its_alignment() {
                 }
                 let at = if align == TextAlign::JustifyLeft { x1 } else { x0 + (x1 - x0) * factor };
                 assert!((at - edge).abs() < 0.05, "{name} {align:?} line {li}: ink {x0}..{x1}");
+                assert!(align != TextAlign::JustifyLeft || x0.abs() < 0.05, "{name} line {li}: justified ink starts at {x0}");
             }
         }
     }
@@ -5964,6 +5965,32 @@ fn right_to_left_line_wrapping_after_a_latin_word_keeps_its_alignment() {
             assert!((x0 + (x1 - x0) * factor - width * factor).abs() < 0.05, "{horizontal_scale} {align:?}: ink {x0}..{x1}");
             assert!((l.lines[0].x0 - x0).abs() < 0.05 && (l.lines[0].x1 - x1).abs() < 0.05, "{horizontal_scale} {align:?}: {:?}, ink {x0}..{x1}", l.lines[0]);
         }
+    }
+}
+
+/// #27106: a justified right-to-left line fills the box although the whitespace parley takes to
+/// hang off it is inside it: the space it wraps at after a left-to-right word, or leading spaces.
+#[test]
+fn justified_right_to_left_lines_with_inner_whitespace_fill_the_box() {
+    let mut e = TextEngine::new();
+    for horizontal_scale in [0.5, 1.0, 1.5] {
+        let style = CharStyle { font_family: "Inter".into(), size_pt: 20.0, horizontal_scale, ..Default::default() };
+        let width = 150.0 * horizontal_scale;
+        let text = "שלום abc def ghi";
+        let l = e.layout(&right_to_left_box(text, style.clone(), TextAlign::JustifyLeft, width), 72.0);
+        assert_eq!(l.lines.len(), 2, "wraps before the last word: {:?}", l.lines);
+        let (x0, x1) = letters_of(&l, text, 0);
+        assert!(x0.abs() < 0.05 && (x1 - width).abs() < 0.05, "{horizontal_scale}: ink {x0}..{x1}");
+
+        // Automatic direction, in a font that draws both the letters and the spaces: the leading
+        // spaces share the first word's run.
+        let text = format!("  {}", ["אבג דה"; 8].join(" "));
+        let shape = TextShape::Box { x: 0.0, y: 0.0, width, height: 400.0 };
+        let t = TextLayer { shape, ..styled(&text, CharStyle { font_family: "Noto Sans Hebrew".into(), ..style }) };
+        let l = e.layout(&with_para(t, ParagraphStyle { align: TextAlign::JustifyLeft, ..Default::default() }), 72.0);
+        assert!(l.lines.len() >= 2, "the paragraph wraps: {:?}", l.lines);
+        let (x0, x1) = letters_of(&l, &text, 0);
+        assert!(x0.abs() < 0.05 && x1 < width, "{horizontal_scale}: indented ink {x0}..{x1}");
     }
 }
 
