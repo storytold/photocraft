@@ -289,9 +289,10 @@ fn requested_index(presets: &[ToolPreset], name: &str, p: &Value, cmd: &str) -> 
 }
 
 /// Replace installs the set. Append inserts each row at the end or in tool order when sorting is on.
-/// Print Size retains literal names and authored Replace order. Other sets and file imports number collisions.
+/// Every preset keeps its name, also one the list already has: a row is addressed by its name and occurrence
+/// (see [`preset_index`]). `sort_replace` is off for the print-size set, whose Replace keeps its own order.
 /// A list that would pass `MAX_PRESETS` is refused and nothing changes.
-fn take_in(s: &mut Session, set: Vec<ToolPreset>, mode: Mode, cmd: &str, literal_names: bool, sort_replace: bool) -> Result<usize> {
+fn take_in(s: &mut Session, set: Vec<ToolPreset>, mode: Mode, cmd: &str, sort_replace: bool) -> Result<usize> {
     let added = set.len();
     let before = if mode == Mode::Replace { 0 } else { s.presets().tool_presets.len() };
     if before + added > MAX_PRESETS {
@@ -311,10 +312,7 @@ fn take_in(s: &mut Session, set: Vec<ToolPreset>, mode: Mode, cmd: &str, literal
             if sorted {
                 sort(&mut presets);
             }
-            for mut preset in set {
-                if !literal_names {
-                    preset.name = super::unique_name_by(&preset.name, |n| presets.iter().any(|t| t.name == n));
-                }
+            for preset in set {
                 insert(&mut presets, preset, sorted);
             }
             presets
@@ -336,7 +334,7 @@ fn load_set(s: &mut Session, p: &Value) -> Result<Value> {
         other => return Err(bad(CMD, format!("no bundled tool preset set \"{other}\" (sets: \"{PRINT_SIZE_SET}\", \"{TYPE_SET}\")"))),
     };
     let mode = mode_param(p, CMD, None)?;
-    let added = take_in(s, set, mode, CMD, set_id == PRINT_SIZE_SET, set_id != PRINT_SIZE_SET)?;
+    let added = take_in(s, set, mode, CMD, set_id != PRINT_SIZE_SET)?;
     Ok(json!({"presets": s.presets().tool_presets.len(), "added": added}))
 }
 
@@ -462,7 +460,7 @@ fn load_file(s: &mut Session, p: &Value) -> Result<Value> {
         }
         set.push(preset);
     }
-    let added = take_in(s, set, mode, CMD, false, true)?;
+    let added = take_in(s, set, mode, CMD, true)?;
     Ok(json!({"presets": s.presets().tool_presets.len(), "added": added}))
 }
 
@@ -936,7 +934,7 @@ fn convert(s: &mut Session, p: &Value) -> Result<Value> {
 fn reset(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "tool.presets.reset";
     let mode = mode_param(p, CMD, Some(Mode::Replace))?;
-    let added = take_in(s, builtin(), mode, CMD, false, true)?;
+    let added = take_in(s, builtin(), mode, CMD, true)?;
     Ok(json!({"presets": s.presets().tool_presets.len(), "added": added}))
 }
 
@@ -1005,7 +1003,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Reset Tool Presets",
             menu: &[],
             shortcut: None,
-            params: r##"{"mode":"replace|append"="replace"} → {presets,added} (append adds the defaults after the last row; a taken name gets " 2", " 3"…)"##,
+            params: r##"{"mode":"replace|append"="replace"} → {presets,added} (append adds the defaults after the last row; every name stays as it is, also a taken one: address such a row with `occurrence`)"##,
             enabled: always,
             run: reset,
             journal: true,
@@ -1015,7 +1013,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Load Tool Presets",
             menu: &[],
             shortcut: None,
-            params: r##"{"path":".pcpresets file"?,"data":base64 bytes?,"mode":"append|replace"="append"} → {presets,added} (the file's tool presets; a taken name gets " 2", " 3"…; a file that is not a preset file or holds a damaged preset changes nothing)"##,
+            params: r##"{"path":".pcpresets file"?,"data":base64 bytes?,"mode":"append|replace"="append"} → {presets,added} (the file's tool presets; every name stays as it is, also a taken one: address such a row with `occurrence`; a file that is not a preset file or holds a damaged preset changes nothing)"##,
             enabled: always,
             run: load_file,
             journal: true,
@@ -1065,7 +1063,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Load Tool Preset Set",
             menu: &[],
             shortcut: None,
-            params: r##"{"set":"printSize|type","mode":"append|replace"} → {presets,added} (append adds the set after the last row in its order; a taken name gets " 2", " 3"…)"##,
+            params: r##"{"set":"printSize|type","mode":"append|replace"} → {presets,added} (append adds the set after the last row in its order; every name stays as it is, also a taken one: address such a row with `occurrence`)"##,
             enabled: always,
             run: load_set,
             journal: true,
@@ -1096,3 +1094,7 @@ mod tool_presets_convert_all_confirm_tests;
 #[cfg(test)]
 #[path = "tool_preset_sets_tests.rs"]
 mod tool_preset_sets_tests;
+
+#[cfg(test)]
+#[path = "tool_presets_append_duplicates_tests.rs"]
+mod tool_presets_append_duplicates_tests;

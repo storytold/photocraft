@@ -1,0 +1,103 @@
+//! #28405: Append keeps every preset's name as it is in the source, also when the list already has it. Presets that
+//! share a name are separate rows, addressed by name and occurrence.
+
+use serde_json::{Value, json};
+
+use crate::Session;
+use crate::prefs::SavedPrefsExt;
+use crate::presets::PresetsExt;
+use crate::presets::tools::{ToolPreset, builtin, print_size_set, type_set};
+
+fn ink(size: f64) -> ToolPreset {
+    ToolPreset { name: "Ink".into(), tool: "brush".into(), options: json!({"brush": {"size": size}}) }
+}
+
+fn rows(s: &Session) -> Vec<ToolPreset> {
+    s.presets().tool_presets.clone()
+}
+
+fn saved(s: &mut Session) -> Value {
+    s.execute("tool.presets.save", json!({})).unwrap()["data"].clone()
+}
+
+/// A session whose list is "Ink" at 20, then "Ink" at 80, the second one appended from a saved set.
+fn two_inks() -> Session {
+    let mut source = crate::session();
+    source.presets_mut().tool_presets = vec![ink(80.0)];
+    let data = saved(&mut source);
+    let mut s = crate::session();
+    s.presets_mut().tool_presets = vec![ink(20.0)];
+    s.execute("tool.presets.load", json!({"data": data})).unwrap();
+    s
+}
+
+#[test]
+fn every_append_keeps_the_names_of_its_source() {
+    let mut source = crate::session();
+    let data = saved(&mut source);
+    let appends: [(&str, Value, Vec<ToolPreset>); 4] = [
+        ("tool.presets.reset", json!({"mode": "append"}), builtin()),
+        ("tool.presets.load", json!({"data": data, "mode": "append"}), builtin()),
+        ("tool.presets.loadSet", json!({"set": "type", "mode": "append"}), type_set()),
+        ("tool.presets.loadSet", json!({"set": "printSize", "mode": "append"}), print_size_set()),
+    ];
+    for (id, params, set) in appends {
+        for sorted in [false, true] {
+            let mut s = crate::session();
+            s.execute("tool.presets.sortByTool", json!({"on": sorted})).unwrap();
+            let mut expected = [rows(&s), set.clone(), set.clone()].concat();
+            for _ in 0..2 {
+                s.execute(id, params.clone()).unwrap();
+            }
+            if sorted {
+                crate::presets::tools::sort(&mut expected);
+            }
+            assert_eq!(rows(&s), expected, "{id} {params}, Sort by Tool {sorted}");
+        }
+    }
+}
+
+#[test]
+fn an_action_on_one_of_two_same_named_presets_leaves_the_other_alone() {
+    assert_eq!(rows(&two_inks()), [ink(20.0), ink(80.0)]);
+    for (at, size) in [(0, 20.0), (1, 80.0)] {
+        let other = ink(100.0 - size);
+        let mut s = two_inks();
+        let row = json!({"preset": "Ink", "occurrence": at});
+        let r = s.execute("tool.presets.select", row.clone()).unwrap();
+        assert_eq!(r["options"], ink(size).options);
+        s.execute("tool.presets.convert", row.clone()).unwrap();
+        assert_eq!(f64::from(s.tools.presets.last().unwrap().brush.size), size);
+        assert_eq!(rows(&s), [ink(20.0), ink(80.0)], "selecting and converting change no row");
+
+        s.execute("tool.presets.edit", json!({"action": "rename", "preset": "Ink", "occurrence": at, "name": "Quill"})).unwrap();
+        assert_eq!(rows(&s)[at], ToolPreset { name: "Quill".into(), ..ink(size) });
+        assert_eq!(rows(&s)[1 - at], other);
+
+        let mut s = two_inks();
+        s.execute("tool.presets.edit", json!({"action": "delete", "preset": "Ink", "occurrence": at})).unwrap();
+        assert_eq!(rows(&s), [other]);
+        assert!(s.execute("tool.presets.edit", json!({"action": "delete", "preset": "Ink", "occurrence": 1})).is_err());
+        assert_eq!(rows(&s).len(), 1, "a row that is not there deletes nothing");
+    }
+}
+
+#[test]
+fn same_named_presets_survive_a_restart_and_a_saved_set() {
+    let mut s = two_inks();
+    let mut restarted = crate::session();
+    restarted.load_prefs_json(&s.prefs_to_json()).unwrap();
+    assert_eq!(rows(&restarted), rows(&s));
+
+    let data = saved(&mut s);
+    let mut loaded = crate::session();
+    loaded.execute("tool.presets.load", json!({"data": data, "mode": "replace"})).unwrap();
+    assert_eq!(rows(&loaded), rows(&s));
+}
+
+#[test]
+fn a_new_preset_still_gets_a_numbered_name() {
+    let mut s = two_inks();
+    let r = s.execute("tool.presets.new", json!({"name": "Ink", "tool": "brush", "options": {}})).unwrap();
+    assert_eq!(r["name"], "Ink 2");
+}

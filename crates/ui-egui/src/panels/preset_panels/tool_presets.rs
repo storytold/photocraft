@@ -69,6 +69,12 @@ pub(crate) fn reconcile_selection(app: &mut PhotocraftApp) {
         app.ui.presets_ui.tool_selection = None;
         return;
     };
+    // A key that was put back or set without its row (the brush picker's Escape) stands for the row it names now.
+    if app.ui.presets_ui.tool_selection.as_ref().is_none_or(|s| &s.key != key) {
+        let key = key.clone();
+        remember_selection(app, &key);
+        return;
+    }
     if selection_is_current(app) {
         let observed = revision(app);
         if let Some(selection) = &mut app.ui.presets_ui.tool_selection {
