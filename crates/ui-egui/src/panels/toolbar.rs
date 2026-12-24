@@ -15,7 +15,7 @@ use craft::ui::rails::{FlyoutButton, LastUsed, RailFooter, RailTool, ToolRail, T
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::Label;
 use craft::ui::shell::ScreenModeButton;
-use photocraft_color::ColorMode;
+use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::ColorIndicates;
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::prefs::ToolbarCustomization;
@@ -629,9 +629,9 @@ fn chip_pair<'a>(app: &PhotocraftApp, active: &'a mut Well) -> SwatchPair<'a> {
         .swap_button(tl!("Switch Foreground and Background Colors (X)"))
 }
 
-/// The foreground and background as the chips draw them. In a Bitmap document each is drawn as
-/// its grey equivalent in the Gray working space (red 255,0,0 as 129,129,129), as in the reference application;
-/// the stored colours keep their RGB values. Other modes draw the colours as they are (#17605).
+/// The foreground and background as the chips draw them. In a Bitmap or 8-bit Grayscale document each is drawn as
+/// its grey equivalent in the Gray working space (red 255,0,0 as 129,129,129); the stored colours keep their RGB
+/// values. Other modes, and Grayscale at 16 and 32 bit, draw the colours as they are (#17605, #27767).
 /// In Quick Mask, or with a layer mask or an ordinary alpha channel targeted, every mode draws them in grey (#17490).
 /// With one colour channel of an RGB document targeted they are greys too (#17567).
 pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
@@ -643,6 +643,10 @@ pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
             let g = photocraft_color::convert::rgb_to_gray([c[0], c[1], c[2]]).clamp(0.0, 1.0);
             [g, g, g, c[3]]
         });
+    }
+    // An 8-bit Grayscale document draws the greys a Bitmap document draws (#27767).
+    if app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Grayscale && st.doc.depth == SampleType::U8) {
+        return colors.map(|c| grey_equivalent(&app.session, c).unwrap_or(c));
     }
     // Exactly one colour channel of an RGB document targeted: the chips draw the grey level that painting the colour
     // there writes, as the Gray working space shows it (#17567). Two channels and other modes were not measured and
@@ -824,3 +828,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "../toolbar_grayscale_swatch_tests.rs"]
+mod toolbar_grayscale_swatch_tests;
