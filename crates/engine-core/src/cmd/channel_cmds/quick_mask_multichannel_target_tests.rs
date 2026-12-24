@@ -114,26 +114,27 @@ fn retargeting_composite_in_quick_mask_restores_all_ink_eye_state() {
 }
 
 #[test]
-fn a_single_gray_ink_keeps_its_visibility_when_composite_is_retargeted_in_quick_mask() {
+fn a_single_gray_ink_keeps_its_visibility_when_it_is_targeted_in_quick_mask() {
     for visible in [true, false] {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 8, "height": 4, "mode": "grayscale"})).unwrap();
         s.execute("image.mode.multichannel", json!({})).unwrap();
         assert_eq!(s.active().unwrap().doc.channels.len(), 1, "Grayscale converts to one ink");
         s.execute("channel.target.composite", json!({})).unwrap();
-        assert_eq!(view(&s).target, ChannelTarget::Composite);
-        assert!(!view(&s).all_inks, "one ink retains its legacy Composite target");
+        assert_eq!(view(&s).target, ChannelTarget::Alpha(0), "the only ink stands in for the composite");
+        assert!(!view(&s).all_inks);
         assert_eq!(view(&s).alpha_visible, [true]);
 
         s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
-        assert_eq!(view(&s).before_quick_mask, None, "there is no saved ink target on entry");
+        assert_eq!(view(&s).before_quick_mask, Some(ChannelTarget::Alpha(0)));
         s.execute("channel.setVisible", json!({"channel": "Black", "visible": visible})).unwrap();
         s.execute("channel.target.composite", json!({})).unwrap();
         assert!(s.active().unwrap().doc.quick_mask.is_some());
+        assert_eq!(view(&s).target, ChannelTarget::Alpha(0));
         assert_eq!(view(&s).alpha_visible, [visible]);
 
         s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
-        assert_eq!(view(&s).target, ChannelTarget::Composite);
+        assert_eq!(view(&s).target, ChannelTarget::Alpha(0));
         assert_eq!(view(&s).alpha_visible, [visible]);
     }
 }

@@ -602,10 +602,13 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
     if let Some(st) = s.active_mut() {
         let colors = color_count(&st.doc);
         let n = st.doc.channels.len();
+        let quick = st.doc.quick_mask.is_some();
+        // A Multichannel document's only channel stands in for the composite it doesn't have (#28411). In Quick
+        // Mask the composite target is the Quick Mask row.
+        let lone = is_lone_channel(&st.doc);
+        let t = if lone && !quick && t == ChannelTarget::Composite { ChannelTarget::Alpha(0) } else { t };
         let show_inks = t == ChannelTarget::Composite && st.doc.mode == ColorMode::Multichannel && st.doc.quick_mask.is_none();
-        // The single-channel document keeps its original Composite target and bindings.
-        let first_ink =
-            (show_inks && uses_multichannel_shortcuts(&st.doc)).then(|| st.doc.channels.iter().position(|channel| channel.spot.is_some())).flatten();
+        let first_ink = show_inks.then(|| st.doc.channels.iter().position(|channel| channel.spot.is_some())).flatten();
         let keep_ink_visibility = st.doc.mode == ColorMode::Multichannel && st.doc.quick_mask.is_some();
         let ink_visibility = if show_inks { st.doc.channels.iter().map(|channel| channel.spot.is_some()).collect() } else { Vec::new() };
         let icon = if t == ChannelTarget::Composite { st.active_layer } else { None };
@@ -630,6 +633,8 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
                 v.color_hidden = (0..colors).map(|c| c != k).collect();
                 v.alpha_visible.clear();
             }
+            // Picking the only channel in Quick Mask leaves both rows' eyes alone.
+            ChannelTarget::Alpha(_) if lone && quick => {}
             ChannelTarget::Alpha(i) => {
                 v.color_hidden = vec![true; colors];
                 v.alpha_visible = (0..n).map(|c| c == i).collect();
@@ -717,10 +722,14 @@ pub(super) fn shortcut_color_count(doc: &Document) -> usize {
     if count > 1 { count } else { 0 }
 }
 
-/// Multichannel documents with multiple channels number the displayed inks and alpha channels.
-/// A single-channel Multichannel document keeps the existing bindings.
+/// Multichannel documents number the displayed inks and alpha channels.
 pub fn uses_multichannel_shortcuts(doc: &Document) -> bool {
-    doc.mode == ColorMode::Multichannel && doc.channels.len() > 1
+    doc.mode == ColorMode::Multichannel
+}
+
+/// Whether `doc` is a Multichannel document with a single channel, an ink or an alpha channel.
+fn is_lone_channel(doc: &Document) -> bool {
+    doc.mode == ColorMode::Multichannel && doc.channels.len() == 1
 }
 
 /// The channel slot `slot` reaches in `doc`: 2 the composite, 3… the colour channels then the alpha channels, as
@@ -728,7 +737,8 @@ pub fn uses_multichannel_shortcuts(doc: &Document) -> bool {
 pub(super) fn slot_target(doc: &Document, slot: usize) -> Option<ChannelTarget> {
     if uses_multichannel_shortcuts(doc) {
         if slot == 2 {
-            return Some(ChannelTarget::Composite);
+            // With one channel slot 2 is that channel, in Quick Mask too (#28411).
+            return Some(if is_lone_channel(doc) { ChannelTarget::Alpha(0) } else { ChannelTarget::Composite });
         }
         let index = slot.checked_sub(3)?;
         if index < doc.channels.len() {
