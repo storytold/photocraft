@@ -40,6 +40,16 @@ fn a_stroke_keeps_its_length_and_way_whatever_the_spacing() {
     }
 }
 
+/// At 100 % the dabs just touch: the stroke still runs to its end, as at a closer Spacing.
+#[test]
+fn touching_dabs_reach_the_end_of_the_stroke() {
+    for seed in 0..9 {
+        let (close, touching) = (click(0.25, Style::LooseLong, seed), click(1.0, Style::LooseLong, seed));
+        let off = gap(close.last().unwrap(), touching.last().unwrap());
+        assert!(off < 0.02 * SIZE, "seed {seed}: the last dab lies {off} px off the end");
+    }
+}
+
 /// A long held press starts thousands of strokes: with the narrowest Spacing they still fit.
 #[test]
 fn a_narrow_spacing_does_not_refuse_a_long_press() {

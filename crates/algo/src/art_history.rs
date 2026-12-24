@@ -563,7 +563,7 @@ impl<L: Fn(f32, f32) -> Option<f32>> Tracer<'_, L> {
             angle_at_end = theta;
         }
         // Dabs that touch make a line, which runs its whole length; separate ones keep their distance.
-        if every < tip && len - last > 1.0e-3 * len {
+        if every <= tip && len - last > 1.0e-3 * len {
             push(&mut self.out, x, y, angle_at_end)?;
         }
         let len = self.out.dabs.len() - first;
