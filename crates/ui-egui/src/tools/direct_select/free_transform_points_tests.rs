@@ -421,7 +421,7 @@ fn one_anchor_on_a_shape_layer_frames_the_shape_and_moves_alone() {
 }
 
 /// A whole straight path (nothing selected, so no anchors are named) also turns about its own line:
-/// its box is widened to both sides of the line, not to one (#27075).
+/// its box is widened a whole pixel to both sides of the line, not to one (#27075).
 #[test]
 fn a_whole_straight_path_stays_on_its_line() {
     let horizontal = [[100.0, 500.0], [300.0, 500.0]];
@@ -443,5 +443,51 @@ fn a_whole_straight_path_stays_on_its_line() {
         // Within the turn's rounding, far below the one pixel the path used to move.
         let same = after.len() == expected.len() && after.iter().zip(&expected).all(|(a, e)| (a[0] - e[0]).abs() < 1e-6 && (a[1] - e[1]).abs() < 1e-6);
         assert!(same, "{id}: the path stays on its line: {after:?}, not {expected:?}");
+    }
+}
+
+/// With Snap Vector Tools and Transforms to Pixel Grid on, a pointer drag rounds every corner of an
+/// upright box to whole pixels. A straight path's box therefore has to have whole-pixel edges around
+/// its line, or the drag leaves the line half a pixel off the grid (#27075).
+#[test]
+fn dragging_a_straight_paths_box_keeps_the_line_on_a_whole_pixel() {
+    let horizontal = [[20.0, 50.0], [60.0, 50.0]];
+    let vertical = [[50.0, 20.0], [50.0, 60.0]];
+    // Pressed inside the box, then by the handle at the line's far end; a sideways pull and a pull across.
+    for (line, across, press, to) in [
+        (horizontal, 1, [40.0, 50.0], [45.4, 50.3]),
+        (horizontal, 1, [40.0, 50.0], [45.4, 50.0]),
+        (horizontal, 1, [60.0, 50.0], [70.4, 50.0]),
+        (vertical, 0, [50.0, 40.0], [50.3, 45.4]),
+        (vertical, 0, [50.0, 40.0], [50.0, 45.4]),
+        (vertical, 0, [50.0, 60.0], [50.0, 70.4]),
+    ] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.session.execute("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
+        app.sync_views();
+        app.ui.extras.rulers = false;
+        app.ui.extras.snap = false;
+        app.ui.panels.context_task_bar = false;
+        app.ui.tool = Tool::DirectSelection;
+        assert!(app.session.prefs().tools.snap_vector_tools_and_transforms_to_pixel_grid, "the preference is on by default");
+        app.run("path.set", json!({"name": "Path 1", "path": {"subpaths": [{"closed": false, "knots": line}]}})).unwrap();
+        app.ui.selected_path = Some("Path 1".into());
+        let idx = app.session.active_index().unwrap();
+        let ppp = app.ctx().pixels_per_point();
+        app.ui.views[idx].set_zoom(12.0, ppp);
+        app.ui.views[idx].center = [40.0, 50.0];
+        app.ui.views[idx].clear_pending();
+        open_box(&mut app);
+        testing::shown(&mut app);
+        let before = anchors(&path1(&app), 0);
+        testing::press(&mut app, press, Modifiers::NONE);
+        testing::move_to(&mut app, to, Modifiers::NONE);
+        testing::release(&mut app, to, Modifiers::NONE);
+        commit_box(&mut app);
+        let after = anchors(&path1(&app), 0);
+        assert_ne!(after, before, "{press:?} to {to:?}: the drag moved the line");
+        for a in &after {
+            assert!((a[across] - a[across].round()).abs() < 1e-6, "{press:?} to {to:?}: the line stays on a whole pixel across: {after:?}");
+        }
     }
 }

@@ -905,10 +905,12 @@ fn begin_path(app: &mut PhotocraftApp, params: serde_json::Value, path: photocra
 }
 
 /// `rect` at least one unit wide and high, so a straight horizontal or vertical path still gets a
-/// box to turn. It widens to both sides: the box's centre stays on the line, and a flip or a turn
-/// about it leaves the path on its line (#27075).
+/// box to turn. A flat side widens by a whole unit to each side: the box's centre stays on the line,
+/// so a flip or a turn about it leaves the path on its line (#27075), and its edges lie on whole
+/// pixels when the line does, so the pixel-grid rounding of a pointer drag (which rounds every
+/// corner of an upright box) keeps the line on a whole pixel too.
 fn box_over_line([x0, y0, x1, y1]: [f64; 4]) -> [f64; 4] {
-    let widen = |lo: f64, hi: f64| if hi - lo < 1.0 { ((lo + hi) / 2.0 - 0.5, (lo + hi) / 2.0 + 0.5) } else { (lo, hi) };
+    let widen = |lo: f64, hi: f64| if hi - lo < 1.0 { ((lo + hi) / 2.0 - 1.0, (lo + hi) / 2.0 + 1.0) } else { (lo, hi) };
     let ((x0, x1), (y0, y1)) = (widen(x0, x1), widen(y0, y1));
     [x0, y0, x1, y1]
 }
