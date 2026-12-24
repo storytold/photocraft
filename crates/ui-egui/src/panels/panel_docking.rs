@@ -1708,6 +1708,10 @@ mod window_menu_front_tab_check_tests;
 mod window_character_paragraph_group_tests;
 
 #[cfg(test)]
+#[path = "dock_bottom_row_above_tests.rs"]
+mod dock_bottom_row_above_tests;
+
+#[cfg(test)]
 #[path = "dock_collapsed_column_names_tests.rs"]
 mod dock_collapsed_column_names_tests;
 
