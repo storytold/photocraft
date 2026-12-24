@@ -48,9 +48,9 @@ fn click(h: &mut H, role: Role, label: &str) {
 }
 
 /// The mode the live preview of the open dialog was asked for by the frames run so far. It only reads: asking here
-/// for a preview would hide a dialog that never asks for one.
+/// for a preview would hide a dialog that never asks for one. A request that produced no image does not count.
 fn previewed_mode(h: &H) -> Option<String> {
-    h.state().filter_preview.as_ref().and_then(|preview| preview.key.params["mode"].as_str().map(str::to_owned))
+    h.state().filter_preview.as_ref().filter(|preview| preview.result.is_some()).and_then(|preview| preview.key.params["mode"].as_str().map(str::to_owned))
 }
 
 #[test]
