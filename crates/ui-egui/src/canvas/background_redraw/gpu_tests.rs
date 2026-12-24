@@ -931,22 +931,28 @@ fn pending_blocks_keep_the_reduced_picture(continued: bool) {
     assert_matches_synchronous(&mut g, doc);
 }
 
-/// Press the Move tool on the active layer and drag it by each of `offsets`, a frame apiece.
+/// The primary button at the document point `at`, down or up, in a frame of its own.
+fn move_button(g: &mut Gpu, at: [f64; 2], pressed: bool) {
+    let pos = crate::canvas::testing::to_screen(g.harness.state(), at);
+    g.harness.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+    g.harness.step();
+}
+
+/// Press the Move tool on the active layer and drag it by each of `offsets`, a frame apiece. The canvas has shown the document.
 fn drag_layer(g: &mut Gpu, offsets: &[f64]) {
-    use crate::canvas::ToolEvent;
-    let none = egui::Modifiers::NONE;
     let app = g.harness.state_mut();
     (app.ui.tool, app.ui.tool_options.move_auto_select, app.ui.extras.snap) = (crate::state::Tool::Move, false, false);
     app.ui.view.show.smart_guides = false;
-    crate::canvas::tool_event(app, ToolEvent::Down { x: 512.0, y: 384.0, pressure: 1.0 }, none);
+    drag_layer_on(g, &[0.0]);
+    move_button(g, [512.0, 384.0], true);
     drag_layer_on(g, offsets);
 }
 
 /// Go on with that drag.
 fn drag_layer_on(g: &mut Gpu, offsets: &[f64]) {
     for d in offsets {
-        let to = crate::canvas::ToolEvent::Move { x: 512.0 + d, y: 384.0, pressure: 1.0 };
-        crate::canvas::tool_event(g.harness.state_mut(), to, egui::Modifiers::NONE);
+        let pos = crate::canvas::testing::to_screen(g.harness.state(), [512.0 + d, 384.0]);
+        g.harness.event(egui::Event::PointerMoved(pos));
         g.harness.step();
     }
 }
@@ -986,7 +992,7 @@ fn a_move_drag_faster_than_its_redraw_shows_a_step_and_then_the_newest_one() {
     assert_eq!(shown(&g), Some((120, 0)));
     // That step leaves a strip of the view unchanged, and still gets its reduced picture.
     land_reduced_picture(&mut g, doc);
-    crate::canvas::tool_event(g.harness.state_mut(), crate::canvas::ToolEvent::Up { x: 632.0, y: 384.0 }, egui::Modifiers::NONE);
+    move_button(&mut g, [632.0, 384.0], false);
     settle(&mut g);
     assert_matches_synchronous(&mut g, doc);
 }
@@ -1002,7 +1008,15 @@ fn a_small_layer_follows_the_pointer_while_the_document_is_redrawn() {
     app.run("edit.fill", json!({"color": "#22ee22"})).expect("fill");
     app.run("select.deselect", json!({})).expect("deselect");
     let layer = app.session.active().and_then(|st| st.active_layer).expect("layer");
-    g.harness.step();
+    settle(&mut g);
+    // The whole document is redrawn when the drag begins, not taken from the composite just kept.
+    let ctx = g.harness.ctx.clone();
+    let app = g.harness.state_mut();
+    let d = app.session.active().expect("document").doc.clone();
+    let (display, _) = crate::canvas::canvas_display(app, &d, None);
+    let gpu = app.gpu.clone().expect("the app's GPU canvas");
+    app.kept.trim(0);
+    start(app, &ctx, &gpu, d.clone(), display, d.bounds(), 1.0, d.bounds(), None, 0.0);
     let _pieces = take_over_worker(&mut g, doc);
     drag_layer(&mut g, &[40.0]);
     let _pieces = take_over_worker(&mut g, doc);
