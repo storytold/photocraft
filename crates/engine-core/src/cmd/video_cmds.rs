@@ -106,6 +106,15 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document".into())
 }
 
+fn blank_video_enabled(s: &Session) -> std::result::Result<(), String> {
+    use photocraft_color::ColorMode;
+    match s.active().ok_or("no document")?.doc.mode {
+        ColorMode::Indexed => Err("New Blank Video Layer is unavailable in Indexed Color mode".into()),
+        ColorMode::Bitmap => Err("New Blank Video Layer is unavailable in Bitmap mode".into()),
+        _ => Ok(()),
+    }
+}
+
 /// Render Video needs a layer other than the Background, in any mode and depth (#18258).
 fn render_video_enabled(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document")?;
@@ -944,7 +953,7 @@ macro_rules! spec {
 pub fn specs() -> Vec<CommandSpec> {
     let vl = &["Layer", "Video Layers"] as &[&str];
     vec![
-        spec!("layer.videoLayers.newBlankVideoLayer", "New Blank Video Layer", vl, has_doc, |s, p| new_blank(s, p)),
+        spec!("layer.videoLayers.newBlankVideoLayer", "New Blank Video Layer", vl, blank_video_enabled, |s, p| new_blank(s, p)),
         spec!("layer.videoLayers.insertBlankFrame", "Insert Blank Frame", vl, active_video, |s, p| insert_blank(s, p)),
         spec!("layer.videoLayers.duplicateFrame", "Duplicate Frame", vl, active_video, |s, p| duplicate_frame(s, p)),
         spec!("layer.videoLayers.deleteFrame", "Delete Frame", vl, active_video, |s, p| delete_frame(s, p)),
@@ -974,6 +983,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod blank_modes_tests;
 #[cfg(test)]
 mod render_video_range_tests;
 #[cfg(test)]
