@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use craft::color_ui::ui::{ColorPickerDialog, ColorPickerResult};
 use craft::theme::Srgba;
-use craft::ui::dialog::{DialogId, DialogResult};
+use craft::ui::dialog::{DialogId, DialogResult, StackDialog as _};
 use photocraft_doc::text_styles::StyleAttrs;
 use photocraft_doc::{Color, DocId, Document};
 use serde::{Deserialize, Serialize};

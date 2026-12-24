@@ -310,7 +310,7 @@ impl StackDialog for CharacterStyleOptions {
 }
 
 /// The open dialog, if any.
-pub(super) fn current(app: &PhotocraftApp) -> Option<&CharacterStyleOptions> {
+pub(crate) fn current(app: &PhotocraftApp) -> Option<&CharacterStyleOptions> {
     app.framework.dialogs.get::<CharacterStyleOptions>()
 }
 
