@@ -5419,6 +5419,10 @@ fn save_a_copy_writes_pdf_x3_and_x4_from_its_params() {
 
     let converted = join(&dir, "x4c.pdf");
     s.execute("file.saveACopy", json!({"path": converted, "pdfStandard": "x4", "pdfOutputProfile": "coated-cmyk"})).unwrap();
+    // The exporter writes a PDF to a file named just `pdf` too.
+    let bare = join(&dir, "pdf");
+    s.execute("file.saveACopy", json!({"path": bare, "pdfStandard": "x4-2008", "pdfOutputProfile": "coated-cmyk"})).unwrap();
+    assert!(String::from_utf8_lossy(&std::fs::read(&bare).unwrap()).contains("GTS_PDFX"));
     let pdf = std::fs::read(&converted).unwrap();
     assert!(has(&pdf, "/ColorSpace /DeviceCMYK") && !has(&pdf, "/ICCBased"), "converted by default");
 

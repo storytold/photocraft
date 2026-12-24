@@ -420,8 +420,10 @@ fn replayed_copies_and_automation_saves_write_pdf_x() {
     let file = json!({"pdfStandard": "x4-2008", "pdfOutputProfile": "C:/secret/printer.icc"});
     assert!(save("refused.pdf", &file).unwrap_err().contains("profile file"));
     save("a.png", &file).unwrap();
+    // The exporter writes a PDF to a file named just `pdf` too.
+    save("print/pdf", &x4).unwrap();
     let written: Vec<(String, bool)> = writes.borrow().iter().map(|(path, asked)| (path.clone(), asked.is_some())).collect();
-    assert_eq!(written, [("copy.pdf".to_string(), true), ("auto.pdf".to_string(), true), ("a.png".to_string(), false)]);
+    assert_eq!(written, [("copy.pdf".to_string(), true), ("auto.pdf".to_string(), true), ("a.png".to_string(), false), ("print/pdf".to_string(), true)]);
     // Nor through Color Settings, whose working space can be a file of the user's.
     let dir = tempfile::tempdir().unwrap();
     v2_working_cmyk(h.state_mut(), dir.path());

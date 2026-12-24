@@ -561,8 +561,8 @@ pub(super) fn encode_with_interrupt(doc: &Document, path: &str, save: impl Into<
         opts.encode.png_interlaced = interlaced;
     }
     opts.encode.dds = save.dds;
-    // `path` is a file name or, for batch outputs, the bare format name.
-    let pdf_target = super::extension(path).as_deref().unwrap_or(path).eq_ignore_ascii_case("pdf");
+    // As the exporter decides it: `path` is a file name or, for batch outputs, the format name.
+    let pdf_target = photocraft_io::extension(path) == "pdf";
     if let Some(pdf) = save.pdf.as_ref().filter(|_| pdf_target) {
         match pdf {
             Ok(request) => opts.pdf = request.options_for(doc)?,

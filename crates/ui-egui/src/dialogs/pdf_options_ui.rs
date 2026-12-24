@@ -512,9 +512,9 @@ fn summary(ui: &mut Ui, facts: &Facts, work: &Work) {
     });
 }
 
-/// `true` when `path` names a PDF.
+/// `true` when the exporter writes a PDF to `path`.
 pub fn is_pdf_path(path: &str) -> bool {
-    photocraft_engine::file_cmds::extension(path).as_deref() == Some("pdf")
+    photocraft_io::extension(path) == "pdf"
 }
 
 /// The PDF answer in command `cmd`'s params (`None`: none given).
@@ -641,7 +641,13 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedSave, answer
         match request.and_then(|request| request.map(|r| r.options_for(&doc)).transpose()) {
             Ok(Some(options)) => settings.pdf = options,
             Ok(None) => {}
-            Err(error) => return failed(app, &error.to_string()),
+            Err(error) => {
+                let error = error.to_string();
+                if copy_of.is_none() {
+                    crate::dialogs::save_all::failed(app, id, &error);
+                }
+                return failed(app, &error);
+            }
         }
     }
     if let Some(doc) = copy_of {
