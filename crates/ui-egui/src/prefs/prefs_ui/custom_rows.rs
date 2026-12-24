@@ -1551,7 +1551,9 @@ fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         });
     });
     let added = Button::new(tl!("Add disk")).show(ui).clicked();
-    let ticked = ticked.filter(|(_, on)| *on || scratch_disk_may_untick(&places.entries(&disks)));
+    // Judged on what the untick leaves on, with a path written earlier in this pass.
+    let ticked =
+        ticked.filter(|(at, on)| *on || scratch_disk_may_untick(&places.entries_for_untick(&draft.get::<Vec<Value>>(SCRATCH_DISKS).unwrap_or_default(), *at)));
     // Past either end nothing moves, and the draft stays as it is.
     let moved = moved.filter(|(from, step): &(usize, isize)| from.checked_add_signed(*step).is_some_and(|to| to < places.shown.len()));
     let mut to = None;

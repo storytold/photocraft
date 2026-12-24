@@ -141,9 +141,22 @@ impl Places {
         !self.drives.is_empty()
     }
 
-    /// The stored entries the page shows, in order.
-    pub(super) fn entries(&self, disks: &[Value]) -> Vec<Value> {
-        self.shown.iter().filter_map(|place| disks.get(place.entry?).cloned()).collect()
+    /// The drive of the place at `at`; `None` for a folder row.
+    fn drive_at(&self, at: usize) -> Option<&Drive> {
+        self.drives.get(self.shown.get(at)?.drive?)
+    }
+
+    /// The stored entries the page shows, in order, without those an untick of the place at `at` turns off besides its
+    /// own: what is enabled here beyond the entry at `at` stays enabled.
+    pub(super) fn entries_for_untick(&self, disks: &[Value], at: usize) -> Vec<Value> {
+        let drive = self.drive_at(at);
+        self.shown
+            .iter()
+            .enumerate()
+            .filter_map(|(i, place)| Some((i, disks.get(place.entry?)?)))
+            .filter(|(i, disk)| *i == at || !drive.is_some_and(|drive| drive.is_named(path_of(disk))))
+            .map(|(_, disk)| disk.clone())
+            .collect()
     }
 
     /// The place is ticked.
@@ -154,7 +167,7 @@ impl Places {
     /// After the drive at `at` was unticked in `disks` (the list `write` hands to its edit): the other entries that name
     /// the same drive go off with it, so the drive is off.
     pub(super) fn switch_off_rest(&self, disks: &mut [Value], at: usize) {
-        let Some(drive) = self.shown.get(at).and_then(|place| self.drives.get(place.drive?)) else { return };
+        let Some(drive) = self.drive_at(at) else { return };
         for (i, disk) in disks.iter_mut().enumerate() {
             if i != at
                 && drive.is_named(path_of(disk))

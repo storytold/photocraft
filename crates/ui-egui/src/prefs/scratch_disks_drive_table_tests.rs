@@ -311,6 +311,17 @@ fn a_second_entry_for_a_drive_is_kept_and_goes_off_with_it() {
 }
 
 #[test]
+fn a_drive_whose_two_entries_are_the_only_active_ones_stays_ticked() {
+    let computer = Computer::new();
+    let stored = [on(&computer.path(D)), on(&computer.folder(D))];
+    let mut h = computer.open(&stored, &[]);
+    tick(&mut h, D);
+    assert!(ticked(&h, D));
+    ok(&mut h);
+    assert_eq!(active(&h), stored.map(|disk| disk.path));
+}
+
+#[test]
 fn the_startup_drive_gets_a_folder_of_its_own_when_the_temporary_folder_is_elsewhere() {
     let computer = Computer::new();
     let mut h = computer.open_with_temp(&[on(&computer.folder(D))], &[], false);
