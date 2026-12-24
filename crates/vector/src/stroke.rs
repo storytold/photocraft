@@ -378,7 +378,7 @@ fn dash_polyline_budgeted(pl: &Polyline, pattern: &[f64], offset: f64, steps_lef
         pat.extend(copy);
     }
     let total: f64 = pat.iter().sum();
-    if !total.is_finite() || total <= 1e-9 || pl.pts.len() < 2 {
+    if !total.is_finite() || total <= 1e-9 || pl.pts.is_empty() {
         return Vec::new();
     }
     // Only a closed polyline needs a copy (with its first point repeated at the end).
@@ -450,9 +450,9 @@ fn dash_polyline_budgeted(pl: &Polyline, pattern: &[f64], offset: f64, steps_lef
         }
         // The vertex at `b` is a join inside a dash: keep it (already pushed when reached).
     }
-    if let Some(c) = cur.take()
-        && c.pts.len() > 1
-    {
+    // A dash that starts exactly at the path's end (or a one-point path in an on phase) is a
+    // one-point piece: its cap is the dot a zero-length dash draws, as at every other dash start.
+    if let Some(c) = cur.take() {
         out.push(c);
     }
     if pl.closed {
@@ -495,6 +495,27 @@ mod tests {
         assert!((d[3].pts.last().unwrap().0 - 10.0).abs() < 1e-9);
         let o = dash_polyline(&pl, &[2.0, 1.0], 1.0);
         assert!((o[0].pts.last().unwrap().0 - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_dash_starting_at_the_paths_end_keeps_its_dot() {
+        // Dots every 12 px on a 120 px line land on both ends: 11, not 10.
+        let pl = line(&[(0.0, 0.0), (120.0, 0.0)], false);
+        let d = dash_polyline(&pl, &[0.0, 12.0], 0.0);
+        assert_eq!(d.len(), 11);
+        assert_eq!(d.last().map(|p| p.pts.as_slice()), Some([(120.0, 0.0)].as_slice()));
+        // The same when a gap ends exactly at the end and the next dash starts there.
+        let d = dash_polyline(&line(&[(0.0, 0.0), (12.0, 0.0)], false), &[8.0, 4.0], 0.0);
+        assert_eq!(d.len(), 2);
+        assert_eq!(d[1].pts, [(12.0, 0.0)]);
+        // A one-point path dots in an on phase and not in a gap, as an undashed one does.
+        let dot = line(&[(5.0, 5.0)], false);
+        assert_eq!(dash_polyline(&dot, &[0.0, 12.0], 0.0).len(), 1);
+        assert!(dash_polyline(&dot, &[0.0, 12.0], 6.0).is_empty());
+        // The kept piece really draws: a round cap on it is a disc at the end point.
+        let st = StrokeStyle { width: 4.0, cap: LineCap::Round, dashes: vec![0.0, 12.0], ..Default::default() };
+        let polys = stroke_polygons(std::slice::from_ref(&pl), &st, 0.1);
+        assert!(polys.iter().any(|p| p.iter().any(|q| q.0 > 121.9)), "a dot centred on (120, 0)");
     }
 
     #[test]
