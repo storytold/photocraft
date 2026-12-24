@@ -843,7 +843,8 @@ fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
     if matcher.is_empty() {
         return Err(EngineError::Other("selection is empty".into()));
     }
-    let mut matching = Matching { samples: &samples, matcher: &matcher, area, rows, done: vec![false; state.len().div_ceil(band)], ahead: 1 };
+    let done = crate::allocation::filled(state.len().div_ceil(band), false, PURPOSE)?;
+    let mut matching = Matching { samples: &samples, matcher: &matcher, area, rows, done, ahead: 1 };
     if contiguous {
         select_touching(&mut state, w, |state, row| matching.reach(state, row))?;
     } else {
@@ -916,7 +917,8 @@ impl Matching<'_> {
 fn select_touching(state: &mut [u8], w: usize, mut reach: impl FnMut(&mut [u8], usize) -> Result<()>) -> Result<()> {
     let h = state.len() / w.max(1);
     // Growing starts beside the pixels selected now, so only their rows and the next ones count.
-    let selected: Vec<bool> = state.chunks(w.max(1)).map(|row| row.contains(&SELECTED)).collect();
+    let mut selected = crate::allocation::filled(h, false, "growing a selection")?;
+    selected.iter_mut().zip(state.chunks(w.max(1))).for_each(|(s, row)| *s = row.contains(&SELECTED));
     let mut stack: Vec<usize> = Vec::new();
     for y in (0..h).filter(|y| selected.iter().skip(y.saturating_sub(1)).take(if *y == 0 { 2 } else { 3 }).any(|s| *s)) {
         reach(state, y)?;
