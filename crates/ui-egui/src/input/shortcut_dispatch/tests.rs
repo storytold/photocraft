@@ -1479,6 +1479,21 @@ fn the_channel_load_keys_give_way_to_a_command_with_parameters() {
     assert_eq!(bound.get("channel.load.slot4"), None);
 }
 
+/// #27554: a Window › <panel> item is saved under its own id, and runs the shell command that has the row.
+#[test]
+fn the_channel_load_keys_give_way_to_a_window_panel_item() {
+    let mut session = photocraft_engine::Session::new();
+    session.prefs.edit(|prefs| {
+        prefs.shortcuts.insert("window.panel.layers".into(), "Cmd+Alt+3".into());
+    });
+    let app = PhotocraftApp::new(session, services());
+    let rows = command_rows(&app);
+    assert!(rows.iter().any(|row| row.command.id == "window.toggle.layers"), "the shell command has the row");
+    let bound = super::overrides(&app, &rows);
+    assert_eq!(bound.get("channel.load.slot3"), Some(&[] as &[String]));
+    assert_eq!(bound.get("channel.load.slot4"), None);
+}
+
 /// #27554: a load command that gives its default key up keeps its further keys, but not one an action holds.
 #[test]
 fn a_channel_load_command_that_gives_way_gets_no_key_of_an_action_back() {

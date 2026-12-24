@@ -602,8 +602,12 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
 fn load_keys_give_way(app: &PhotocraftApp, rows: &[CommandDef], overrides: &mut Overrides) {
     let prefs = app.session.prefs();
     let further_keys = prefs.alternate_shortcuts.iter().flat_map(|(id, keys)| keys.iter().map(move |key| (id, key)));
-    // A command with parameters is saved under its whole key.
-    let in_app = |id: &str| is_bridged(id) || rows.iter().any(|row| id.starts_with(row.command.id.as_str()) && row.command.key() == id);
+    // A command with parameters is saved under its whole key, and a Window › <panel> item under its own id, which runs
+    // the shell command that has the row (`menus::panel_alias`).
+    let in_app = |id: &str| {
+        let owner = crate::menus::panel_alias(id).unwrap_or(id);
+        is_bridged(id) || rows.iter().any(|row| (id.starts_with(row.command.id.as_str()) && row.command.key() == id) || row.command.id == owner)
+    };
     let given: Vec<(&String, Chord)> =
         prefs.shortcuts.iter().chain(further_keys).filter(|(id, _)| in_app(id)).filter_map(|(id, key)| Some((id, Chord::parse(key).ok()?))).collect();
     for row in rows {
