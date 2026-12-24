@@ -43,6 +43,8 @@ pub(super) struct Shown {
     held: Option<BoxPart>,
     apply: Option<ApplyBy>,
     far_press: Option<Point>,
+    /// The click outside the box that `apply` reports landed within the box's zone ([`near_click`]).
+    near_click: bool,
     discard: bool,
     /// The warp grid's events and whether it placed a split this pass.
     mesh: Option<(EditEvents<WarpMesh>, bool)>,
@@ -84,7 +86,7 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
         }
         show_session(app, t, pv, ui, rect)
     };
-    let Shown { edits, snapped, held, apply, far_press, discard, mesh, picked, cylinder, bend, busy, picture, menu_command } = shown;
+    let Shown { edits, snapped, held, apply, far_press, near_click, discard, mesh, picked, cylinder, bend, busy, picture, menu_command } = shown;
     if let Some(pv) = app.transform_preview.as_mut() {
         pv.warp_grid.picked = picked;
     }
@@ -124,7 +126,7 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
             commit::apply_far_press(app, at);
             app.transform_controls_ignore_press = true;
         }
-        Some(ApplyBy::ClickOutside { at, .. }) => commit::apply_click(app, at),
+        Some(ApplyBy::ClickOutside { at, .. }) => commit::apply_click(app, at, near_click),
         _ => {}
     }
     if discard {
@@ -214,6 +216,7 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
                     None => show(ui),
                 };
                 out.far_press = far_plain_press(ui, t, shown.held);
+                out.near_click = near_click(ui, t, shown.apply.as_ref());
                 out.held = shown.held;
                 out.edits = shown.edits;
                 out.snapped = shown.snapped;
@@ -226,7 +229,7 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
 }
 
 /// Free Transform's zone around the box's upright screen bounds, in screen points: the rotate pointer shows within it
-/// (#19616) and a plain press past it is an outside click.
+/// (#19616), a click within it leaves the box open (#28323) and a plain press past it is an outside click.
 const OUTSIDE_ROTATION_REACH: f32 = 200.0;
 
 /// Use the initial press and the box's own hit result so a covered press or a drag that starts
@@ -238,9 +241,30 @@ fn far_plain_press(ui: &egui::Ui, t: &FreeTransform, held: Option<BoxPart>) -> O
     let pointer = craft::ui::runtime::pointer::frame(ui.ctx());
     let press = pointer.press.filter(|_| pointer.press_mods.unwrap_or(pointer.mods).is_none())?;
     let view = canvas_space(&Env::of(ui).view())?.view;
-    let corners = t.session.quad().map(|corner| view.to_screen(corner));
-    let rotation_area = egui::Rect::from_points(&corners).expand(OUTSIDE_ROTATION_REACH);
-    (!rotation_area.contains(press.origin)).then(|| view.to_doc(press.origin))
+    (!outside_zone(t, |corner| view.to_screen(corner)).contains(press.origin)).then(|| view.to_doc(press.origin))
+}
+
+/// The box as it is now, in upright screen bounds, with [`OUTSIDE_ROTATION_REACH`] around it.
+fn outside_zone(t: &FreeTransform, to_screen: impl Fn(Point) -> egui::Pos2) -> egui::Rect {
+    egui::Rect::from_points(&t.session.quad().map(to_screen)).expand(OUTSIDE_ROTATION_REACH)
+}
+
+/// Whether `apply` is a click outside a Free Transform box within its zone. Not measured in the reference, so `false`:
+/// the other modes, the Frame tool's box, and a box that is turned, skewed or distorted.
+fn near_click(ui: &egui::Ui, t: &FreeTransform, apply: Option<&ApplyBy>) -> bool {
+    let Some(ApplyBy::ClickOutside { at, .. }) = apply else { return false };
+    if t.session.current_mode() != TransformMode::Free || crate::frame_tool::frame_transform(t) || !upright(t.session.quad()) {
+        return false;
+    }
+    let Some(space) = canvas_space(&Env::of(ui).view()) else { return false };
+    outside_zone(t, |corner| space.view.to_screen(corner)).contains(space.view.to_screen(*at))
+}
+
+/// Whether every side of `quad` runs along an axis of the document, but for the float noise of scaling and quarter turns.
+fn upright(quad: [Point; 4]) -> bool {
+    const NOISE: f64 = 1e-6;
+    let [a, b, c, d] = quad;
+    [(a, b), (b, c), (c, d), (d, a)].iter().all(|(p, q)| (p.x - q.x).abs().min((p.y - q.y).abs()) <= NOISE)
 }
 
 /// The menu names the resolved session target, independently of the current tool or active layer.

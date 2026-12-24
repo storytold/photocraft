@@ -355,13 +355,18 @@ fn whole_if_noise(v: f64) -> f64 {
     if (v - whole).abs() < GRID_NOISE { whole } else { v }
 }
 
-/// A click outside the box, at `at` in document units (`ApplyBy::ClickOutside`): clicking the pasteboard or
-/// another layer's pixels commits; a click outside the box where only the Background has pixels does nothing and
-/// the box stays open (#11100). The commit doesn't pick the layer under the click: as in the reference
+/// A click outside the box, at `at` in document units (`ApplyBy::ClickOutside`). `near`: within the zone around a
+/// Free Transform box ([`super::draw`]), where a layer's box stays open wherever the click lands (measured in the
+/// reference application, #28323). For what was not measured there (Transform Selection, a path or mask target,
+/// artboard documents, a turned box, the other modes) clicking the pasteboard or another layer's pixels commits, and
+/// a click where only the Background has pixels leaves the box open (#11100). The commit doesn't pick the layer under the click: as in the reference
 /// application, that takes a second click (#8208). A click moves nothing, so there is no box to restore.
-pub fn apply_click(app: &mut PhotocraftApp, at: Point) {
+pub fn apply_click(app: &mut PhotocraftApp, at: Point, near: bool) {
     let at = [at.x, at.y];
     let Some(t) = app.ui.transform.as_ref() else { return };
+    if near && distance_decides(app, t) {
+        return;
+    }
     if on_pasteboard(app, at) || on_other_layer(app, t, at) {
         apply_box(app);
     }
@@ -372,12 +377,18 @@ pub fn apply_click(app: &mut PhotocraftApp, at: Point) {
 /// so the click rule of [`apply_click`] stays: Transform Selection, a path or mask target, and artboard documents.
 pub fn apply_far_press(app: &mut PhotocraftApp, at: Point) {
     let Some(t) = app.ui.transform.as_ref() else { return };
-    let layer_box = !t.selection && t.path.is_none() && t.target.is_none();
-    if layer_box && app.session.active().is_some_and(|st| boards_span(&st.doc).is_none()) {
+    if distance_decides(app, t) {
         apply_box(app);
     } else {
-        apply_click(app, at);
+        apply_click(app, at, false);
     }
+}
+
+/// Whether only the distance to the box decides what a click outside it does, not what lies under the pointer: for a
+/// layer's box in a document that shows no artboards (#25012, #28323).
+fn distance_decides(app: &PhotocraftApp, t: &FreeTransform) -> bool {
+    let layer_box = !t.selection && t.path.is_none() && t.target.is_none();
+    layer_box && app.session.active().is_some_and(|st| boards_span(&st.doc).is_none())
 }
 
 /// Commits the Frame tool's auto-opened session when one of this pass's `edits` ends a box gesture, and clears the
