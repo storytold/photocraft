@@ -495,8 +495,6 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
     let mut checked = p.clone();
     if let Some(params) = checked.as_object_mut() {
         params.remove("quality");
-        // Preserve Artboard belongs to Artboards to Files only.
-        params.remove("preserveArtboard");
     }
     let (mut save, options) = artboard_cmds::export_options::parse(s, &checked, cmd)?;
     save.quality = match p.get("quality") {
