@@ -664,6 +664,12 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
             let shown = panel_docking::show_panel(app, "modifierKeys", params.get("show").and_then(Value::as_bool));
             shown.map(|visible| json!({"visible": visible, "shift": latched.shift, "command": latched.cmd, "alt": latched.alt}))
         }
+        // A saved workspace called "Select" has this command's own id, so its entry arrives here with no params.
+        "window.workspace.select"
+            if (params.is_null() || params.as_object().is_some_and(Map::is_empty)) && app.workspaces.set.saved.iter().any(|w| w.id == "select") =>
+        {
+            select(app, "select").map(|()| json!({"workspace": app.workspaces.set.current}))
+        }
         "window.workspace.select" => {
             let name = params.get("name").and_then(Value::as_str).ok_or("pass `name`");
             name.map_err(String::from).and_then(|name| {
@@ -1040,6 +1046,10 @@ fn extras_options() -> [(&'static str, &'static str); 13] {
 #[cfg(test)]
 #[path = "workspace_reset_captured_toolbar_tests.rs"]
 mod workspace_reset_captured_toolbar_tests;
+
+#[cfg(test)]
+#[path = "workspace_id_clash_tests.rs"]
+mod workspace_id_clash_tests;
 
 #[cfg(test)]
 #[path = "delete_workspace_nothing_left_tests.rs"]
