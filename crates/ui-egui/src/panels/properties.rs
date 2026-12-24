@@ -31,14 +31,18 @@ pub(super) mod masks_flyout;
 #[path = "photo_filter_layer_flyout_tests.rs"]
 mod photo_filter_layer_flyout_tests;
 
-/// The Properties panel menu's own rows, before the dock's: the mask entries while a mask is targeted, else a Photo
-/// Filter layer's entries (#25851).
+#[cfg(test)]
+#[path = "posterize_layer_properties_flyout_tests.rs"]
+mod posterize_layer_properties_flyout_tests;
+
+/// The Properties panel menu's own rows, before the dock's: the mask entries while a mask is targeted, else the entries
+/// of a Photo Filter (#25851) or Posterize (#25890) layer.
 pub(super) fn flyout_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     let rows = masks_flyout::panel_rows(app);
     if rows.is_empty() { adjustments::flyout_rows(app) } else { rows }
 }
 
-/// The menu's entries of every selection state, for the shortcut list: the mask entries, then a Photo Filter layer's.
+/// The menu's entries of every selection state, for the shortcut list: the mask entries, then the adjustment layers'.
 pub(super) fn shortcut_rows() -> Vec<PanelRow> {
     let mut rows = masks_flyout::shortcut_rows();
     rows.extend(adjustments::shortcut_rows());
