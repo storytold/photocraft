@@ -1,5 +1,8 @@
 //! Window › Timeline: the panel that creates and drives the document timeline. The registry shows `body` in the
 //! dock. All actions run the engine `timeline.*` commands, so the control channel drives it the same way.
+//!
+//! Playback is the panel's own state. Its transport's Play/Pause and Stop buttons run [`play_pause`] and [`pause`],
+//! and so do the control channel's `timeline.play` and `timeline.stop` (`control/playback.rs`).
 
 use craft::behavior::IconId;
 use craft::theme::variant::Tone;
@@ -44,11 +47,33 @@ impl TimelineUi {
     }
 }
 
+/// The start of the frame the active document's playhead is on; the timeline's start without a timeline.
+fn playhead(app: &PhotocraftApp) -> Tick {
+    app.session.active().and_then(|d| d.doc.timeline.as_ref()).map_or(Tick(0), |tl| FrameRate::from_f64(f64::from(tl.fps)).tick_of(tl.current as i64))
+}
+
 /// Stops playback with the playhead at the frame the active document shows. For a stop that comes from outside
 /// the body (the panel closing), where no frame time is at hand.
 pub(crate) fn stop(app: &mut PhotocraftApp) {
-    let at = app.session.active().and_then(|d| d.doc.timeline.as_ref()).map_or(Tick(0), |tl| FrameRate::from_f64(f64::from(tl.fps)).tick_of(tl.current as i64));
+    let at = playhead(app);
     app.ui.timeline.clock.halt(at);
+}
+
+/// The transport's Play/Pause at `now` (egui's input time, in seconds): a clock that runs stops where it is, a stopped
+/// one starts at the playhead's frame.
+pub(crate) fn play_pause(app: &mut PhotocraftApp, now: f64) {
+    let from = playhead(app);
+    app.ui.timeline.clock.toggle(now, from);
+}
+
+/// The transport's Stop at `now`: playback pauses where it is, and with `rewind` the playhead then goes to the
+/// timeline's first frame. The button rewinds when it is pressed while paused.
+pub(crate) fn pause(app: &mut PhotocraftApp, now: f64, rewind: bool) -> photocraft_engine::Result<()> {
+    app.ui.timeline.clock.stop(now);
+    if rewind {
+        app.run_typed("timeline.setFrame", json!({ "frame": 0 }))?;
+    }
+    Ok(())
 }
 
 /// The transport row: Play/Pause, Stop, then the frame steps.
@@ -105,6 +130,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 
     let playing = app.ui.timeline.playing();
     let mut stop = false;
+    let mut rewind = false;
     let mut toggle = false;
     let buttons = buttons();
     Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
@@ -113,9 +139,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             match bar.pressed {
                 Some(TransportButton::PlayStop) => toggle = true,
                 Some(TransportButton::Custom { id, .. }) if id == "stop" => {
-                    if !playing {
-                        act = Some(("timeline.setFrame", json!({ "frame": 0 })));
-                    }
+                    rewind = !playing;
                     stop = true;
                 }
                 Some(TransportButton::StepBack) => {
@@ -157,9 +181,10 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     track_rows(app, ui, tl.duration, current.max(0) as usize);
 
     if stop {
-        app.ui.timeline.clock.stop(now);
+        // A scrub or Delete Timeline in the same pass runs in the rewind's place.
+        let _ = pause(app, now, rewind && act.is_none());
     } else if toggle {
-        app.ui.timeline.clock.toggle(now, rate.tick_of(current));
+        play_pause(app, now);
     }
     if let Some((cmd, p)) = act {
         let _ = app.run(cmd, p);

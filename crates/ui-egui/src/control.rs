@@ -40,6 +40,8 @@
 //! - `ui.focus`: bring the main window to the front
 //! - `app.open {path}` / `app.save {path}`: relative file I/O under the automation roots; reply with `warnings`
 //! - `app.quit`
+//! - `timeline.state` / `timeline.play` / `timeline.stop {rewind?}`: the Timeline panel's playback, as its transport's
+//!   Play/Pause and Stop buttons run it; each replies `{open, playing, frame}` (`control/playback.rs`)
 //! - `jobs.list` / `jobs.cancel {job?}`: background jobs (#210) with progress; cancel one (or all).
 //!   `engine.execute`, `ui.menu.invoke` and `ui.dialog.confirm` wait for a command that runs as a
 //!   job unless `wait: false` (then the reply is `{job, pending: true}`)
@@ -54,6 +56,7 @@ pub(crate) mod dialogs;
 mod dispatch;
 mod inspect;
 mod params;
+mod playback;
 
 pub use craft::automation::synthetic::{MAX_CLICKS, MAX_SCREEN_POINT};
 use dispatch::dispatch;
@@ -95,6 +98,7 @@ fn run_waiting_command(app: &mut PhotocraftApp, wait: bool, run: impl FnOnce(&mu
 const INPUT_OR_READ: &[&str] = &[
     "engine.commands",
     "jobs.list",
+    "timeline.state",
     "ui.capsLock",
     "ui.click",
     "ui.inspect",
@@ -139,6 +143,8 @@ mod crop_overlay_orientation_tests;
 #[cfg(test)]
 mod engine_refusals_tests;
 #[cfg(test)]
+mod playback_tests;
+#[cfg(test)]
 mod pointer_color_picker_sample_tests;
 #[cfg(test)]
 mod prefs_dialog_tests;
@@ -154,6 +160,9 @@ pub(super) const METHODS: &[&str] = &[
     "engine.execute",
     "jobs.cancel",
     "jobs.list",
+    "timeline.play",
+    "timeline.state",
+    "timeline.stop",
     "ui.capsLock",
     "ui.click",
     "ui.context.choose",
