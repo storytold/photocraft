@@ -73,7 +73,7 @@ fn a_trembling_pointer_does_not_lose_the_held_dab() {
     xs.extend((0..168).map(|i| if i % 2 == 0 { 20.003 } else { 19.997 }));
     xs.push(21.0);
     let dabs = centres(1.0, &xs);
-    assert!(dabs.iter().any(|x| (x - 20.0).abs() < 1e-6), "the dab due at 20 is laid: {dabs:?}");
+    assert!(dabs.get(1).is_some_and(|x| (x - 20.0).abs() < 1e-6), "the dab due at 20 is laid next: {dabs:?}");
 }
 
 /// The held dab keeps its own place: a sample a hair past it does not pull it onto the next pixel,
