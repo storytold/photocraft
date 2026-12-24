@@ -21,6 +21,7 @@ use craft::ui::runtime::memory::{MemoryStage, SaveKey};
 use craft::ui::runtime::requests::PathKind;
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::text::NumberField;
+use craft::ui::value_drag::SliderScale;
 use photocraft_doc::Document;
 use photocraft_engine::color_cmds::ColorSettings;
 
@@ -62,6 +63,23 @@ fn round_corners_default(command: &str, p: &mut Param) {
         && let ParamKind::Range { default, .. } = &mut p.kind
     {
         *default = ROUND_CORNERS_RADIUS;
+    }
+}
+
+/// Dust & Scratches' slider tracks as `(value, position)` pairs: small values get most of the track, linear up to
+/// radius 100 and threshold 128, and larger values are compressed into the rest. The knots are hand-picked round numbers.
+const DUST_RADIUS_TRACK: &[(f64, f64)] = &[(1.0, 0.0), (100.0, 0.55), (200.0, 0.8), (500.0, 1.0)];
+const DUST_THRESHOLD_TRACK: &[(f64, f64)] = &[(0.0, 0.0), (128.0, 0.7), (160.0, 0.85), (255.0, 1.0)];
+
+fn dust_and_scratches_scale(command: &str, p: &mut Param) {
+    if command == "filter.noise.dustAndScratches"
+        && let ParamKind::Range { scale, .. } = &mut p.kind
+    {
+        match p.key.as_str() {
+            "radius" => *scale = SliderScale::Table(DUST_RADIUS_TRACK),
+            "threshold" => *scale = SliderScale::Table(DUST_THRESHOLD_TRACK),
+            _ => {}
+        }
     }
 }
 
@@ -591,6 +609,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             p = range_unit(command, p);
             round_corners_default(command, &mut p);
+            dust_and_scratches_scale(command, &mut p);
             if let ParamKind::Choice { options, .. } = &mut p.kind {
                 // The profile menus also list the profiles installed in the system, by description.
                 options.extend(rows::installed_choices(command, &p.key, &installed).into_iter().map(|(path, description)| (path, Label::from(description))));
