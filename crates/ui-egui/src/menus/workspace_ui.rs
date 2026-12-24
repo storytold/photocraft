@@ -408,7 +408,8 @@ fn delete_id(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Runs a workspace command. New and Delete without a name open their hosted dialog and return its id.
+/// Runs a workspace command. New and Delete without a name open their hosted dialog and return its id; Delete with
+/// nothing to delete opens a message instead.
 pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceCommands) -> Result<Value, String> {
     let ask = run_workspace(&mut app.workspaces.set, std::sync::Arc::make_mut(&mut app.ui.docking), command);
     match ask {
@@ -418,7 +419,13 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceComm
             return Ok(json!({"dialog": id.value().to_string()}));
         }
         Some(WorkspaceAsk::Which) => {
-            let id = app.framework.dialogs.open(HostedDeleteWorkspace::new(&app.workspaces.set));
+            let set = &app.workspaces.set;
+            let id = if set.saved.iter().any(|w| w.id != set.current) {
+                app.framework.dialogs.open(HostedDeleteWorkspace::new(set))
+            } else {
+                let message = tl!("There are no workspaces to delete. The current workspace and the built-in workspaces cannot be deleted.");
+                crate::dialogs::alerts::alert(app, message)
+            };
             return Ok(json!({"dialog": id.value().to_string()}));
         }
         Some(_) | None => {}
@@ -529,7 +536,14 @@ pub(crate) fn switcher_entries(set: &WorkspaceSet<String>) -> Vec<Entry<Switcher
 
 /// The state of each workspace command, for the command source.
 pub fn states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
-    workspace_states(&app.workspaces.set).into_iter().map(|(command, state)| (CommandRef::from(command), state)).collect()
+    workspace_states(&app.workspaces.set)
+        .into_iter()
+        .map(|(command, state)| {
+            // Delete stays enabled: with nothing to delete, running it says why.
+            let state = if command == WorkspaceCommands::Delete { CommandState::new() } else { state };
+            (CommandRef::from(command), state)
+        })
+        .collect()
 }
 
 /// [`states`], derived from the workspaces.
@@ -1027,6 +1041,10 @@ fn extras_options() -> [(&'static str, &'static str); 13] {
 #[cfg(test)]
 #[path = "workspace_reset_captured_toolbar_tests.rs"]
 mod workspace_reset_captured_toolbar_tests;
+
+#[cfg(test)]
+#[path = "delete_workspace_nothing_left_tests.rs"]
+mod delete_workspace_nothing_left_tests;
 
 #[cfg(test)]
 mod tests {
