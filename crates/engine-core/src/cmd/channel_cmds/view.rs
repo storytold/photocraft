@@ -67,9 +67,11 @@ impl ChannelView {
         doc.quick_mask.is_some() && !self.quick_mask_inactive
     }
 
-    /// The colour channels become active with their eyes on, and the Quick Mask row inactive with its eye off.
+    /// The colour channels become active with their eyes on, and the Quick Mask row inactive with its eye off. As
+    /// targeting the composite does, a layer mask shown on the canvas ends: it would otherwise take the edits.
     fn activate_colors_in_quick_mask(&mut self) {
         self.target = ChannelTarget::Composite;
+        self.layer_mask = None;
         self.selected_colors.clear();
         self.color_hidden.clear();
         self.quick_mask_inactive = true;
@@ -402,6 +404,7 @@ pub(crate) fn pass_quick_mask_row(st: &mut DocState, left: Option<u64>, undoing:
     match redo {
         Some(RedoView::ActivateColors) if undoing => {
             v.target = before.target;
+            v.layer_mask = before.layer_mask;
             v.selected_colors.clone_from(&before.selected_colors);
             v.color_hidden.clone_from(&before.color_hidden);
             v.quick_mask_inactive = before.quick_mask_inactive;

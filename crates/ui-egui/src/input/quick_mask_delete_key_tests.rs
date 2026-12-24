@@ -281,3 +281,34 @@ fn a_history_jump_over_the_deletion_moves_the_active_row() {
     assert_eq!(jump(&mut h, before + 3), ((true, true), false));
     assert_eq!(jump(&mut h, before), ((true, true), false));
 }
+
+/// `layer.delete` with `targetColors` ends a layer-mask view of the layer that stays, as targeting the composite does:
+/// the mask would otherwise take the edits the colour channels are promised. Undo brings the view back, redo ends it again.
+#[test]
+fn the_colour_handoff_ends_a_mask_view_of_the_surviving_layer() {
+    let mut h = in_quick_mask();
+    let first = doc(&h).layers.iter().find(|l| l.name == "Layer 1").unwrap().id.0;
+    h.state_mut().run("layer.new.layer", json!({"name": "Layer 2"})).unwrap();
+    h.state_mut().run("layer.layerMask.revealAll", json!({})).unwrap();
+    h.state_mut().run("view.layerMask", json!({"mode": "gray"})).unwrap();
+    let viewed = |h: &AppHarness| h.state().session.active().unwrap().channel_view.layer_mask.is_some();
+    assert!(viewed(&h));
+    h.state_mut().run("layer.delete", json!({"layer": first, "targetColors": true})).unwrap();
+    assert_eq!(layers(&h), ["Background", "Layer 2"]);
+    assert_eq!(row(&h, Row::QuickMask), (false, false));
+    assert!(!viewed(&h), "the surviving layer's mask view ended");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert!(viewed(&h));
+    assert_eq!(row(&h, Row::QuickMask), (true, true));
+    h.state_mut().run("edit.redo", json!({})).unwrap();
+    assert!(!viewed(&h));
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.state_mut().run("edit.redo", json!({})).unwrap();
+    assert!(!viewed(&h));
+    // A History jump over the deletion moves the view as Undo and Redo do.
+    let last = history(&h).len() - 1;
+    h.state_mut().run("history.selectState", json!({"state": last - 1})).unwrap();
+    assert!(viewed(&h));
+    h.state_mut().run("history.selectState", json!({"state": last})).unwrap();
+    assert!(!viewed(&h));
+}
