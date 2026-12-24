@@ -37,7 +37,7 @@ fn erased(s: &Session) -> BTreeSet<(i32, i32)> {
 
 /// The history states so far, as their names.
 fn states(s: &Session) -> Vec<String> {
-    s.active().unwrap().history.entries().iter().map(|e| e.name.clone()).collect()
+    s.active().unwrap().history.entries()
 }
 
 /// At 2000 % the square is 0.8 px, from 0.35 before the pointer to 0.45 after it: with the pointer at .95 of a pixel it
