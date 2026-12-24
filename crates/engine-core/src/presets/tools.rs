@@ -364,9 +364,9 @@ fn is_set_file(path: &Path) -> bool {
     path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case(SET_EXTENSION))
 }
 
-/// The set files directly in `folder`, the first `most` by name; none when it can't be read (it is made by the first
-/// save). A file whose path is not Unicode is left out: no command could name it. However many files there are, only
-/// `most` are kept in memory, and only one that would be among them is looked at.
+/// The set files directly in `folder`, the first `most` by name; none when it can't be read (the first Load, Save or
+/// Replace dialog makes it, see [`dialog_folder`]). A file whose path is not Unicode is left out: no command could name
+/// it. However many files there are, only `most` are kept in memory, and only one that would be among them is looked at.
 fn folder_sets(folder: &Path, most: usize) -> Vec<(String, String)> {
     let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
     let mut first = std::collections::BTreeSet::new();
