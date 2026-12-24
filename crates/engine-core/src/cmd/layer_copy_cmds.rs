@@ -63,6 +63,13 @@ fn center(r: Rect) -> [f64; 2] {
     [(f64::from(r.x0) + f64::from(r.x1)) / 2.0, (f64::from(r.y0) + f64::from(r.y1)) / 2.0]
 }
 
+/// The whole-pixel move that centres an off-canvas copy whose centre is `delta` from the destination's, on one axis:
+/// left or up it ends on the centre (a half rounded down), right or down on the last whole pixel before it, as measured
+/// in the reference application (#27139).
+fn centring_move(delta: f64) -> f64 {
+    if delta > 0.0 { delta.ceil() - 1.0 } else { delta.floor() }
+}
+
 /// The part of `l`'s pixels its layer masks show: what Photoshop centres a pasted layer on (#9681).
 /// A layer with an enabled pixel or vector mask is cropped to the pixels where its effective mask
 /// (as the compositor applies it: density, feather, the path's own coverage) and its ink are both
@@ -688,7 +695,8 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(EngineError::Other(format!("layers can't be copied with a {:?} {role} document", doc.mode)));
         }
     }
-    let board = match destination_artboard(&ddoc, p)? {
+    let picked = destination_artboard(&ddoc, p)?;
+    let board = match picked {
         // Duplicate Layer's Artboard = Canvas (`centerOutside`, no `artboard`) with the destination's active layer inside
         // an artboard: the same as picking that artboard (#14613). An artboard itself active, a copied artboard, or a
         // plain copy (a drag) keep today's placement.
@@ -760,7 +768,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     // Placement: centred on the destination's canvas, centred on a point, or offset from where
     // the layers are in the source (default: the same canvas position).
     // `centerOutside`: copies that would land wholly off the destination's canvas are centred on it, the rest keep
-    // their place, as Duplicate Layer does (#14606); a half pixel rounds towards the top left.
+    // their place, as Duplicate Layer does (#14606); [`centring_move`] rounds.
     // A shape's cache is clipped to the source canvas, so one lying wholly outside it has no pixel bounds: its place
     // comes from its geometry, as Align and Distribute measure it (CodeRabbit on #16086).
     // Measured only when `centerOutside` is asked for: it can render a shape again. The group is centred only when
@@ -793,10 +801,17 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         let (bx, by) = (f64::from(b.x0), f64::from(b.y0));
         // `placed` is in source coordinates, measured against the board at the origin; the board's origin is part of
         // the offset.
-        if outside { ((d[0] - c[0]).floor() + bx, (d[1] - c[1]).floor() + by) } else { (bx, by) }
+        if !outside {
+            (bx, by)
+        } else if picked.is_some() {
+            // Not measured for an artboard picked by name or id: always rounded towards the top left.
+            ((d[0] - c[0]).floor() + bx, (d[1] - c[1]).floor() + by)
+        } else {
+            (centring_move(d[0] - c[0] + bx), centring_move(d[1] - c[1] + by))
+        }
     } else if outside {
         let (c, d) = (center(placed), center(ddoc.bounds()));
-        ((d[0] - c[0]).floor(), (d[1] - c[1]).floor())
+        (centring_move(d[0] - c[0]), centring_move(d[1] - c[1]))
     } else if p.get("center").and_then(Value::as_bool).unwrap_or(false) {
         let (c, d) = (center(content), center(ddoc.bounds()));
         (d[0] - c[0], d[1] - c[1])

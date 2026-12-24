@@ -298,8 +298,7 @@ fn canvas_with_the_active_layer_on_a_board_copies_into_that_board() {
     let id = copy(&mut s, low, json!({"centerOutside": true}));
     let to = bounds(&s, id);
     assert_eq!(ab(&s).artboard_of(id), Some(two));
-    let gap = |a: i32, b: i32| (a - b).abs();
-    assert!(rect.contains_rect(&to) && gap(to.x0 - rect.x0, rect.x1 - to.x1) <= 1 && gap(to.y0 - rect.y0, rect.y1 - to.y1) <= 1, "centred: {to:?} in {rect:?}");
+    assert_eq!(to, Rect::from_xywh(394, 170, 10, 10), "centred in {rect:?}, a pixel short to the right (#27139)");
 }
 
 /// The neighbours keep today's placement: a plain copy (a drag, no `centerOutside`) keeps its canvas coordinates, and
