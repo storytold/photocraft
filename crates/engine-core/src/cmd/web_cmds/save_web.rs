@@ -448,7 +448,9 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
             let gif = photocraft_codecs::web::encode_gif_indexed(1, 1, &[0], &[[0, 0, 0]], Some(0), false).map_err(other)?;
             write(&web_derived_path(&dir, sp, native_paths)?, &gif)?;
         }
-        let page = html_table(&base, wdoc.size.width, wdoc.size.height, &cells, spacer.as_deref());
+        // The page is titled after the document, whatever file name was typed (#28225).
+        let title = portable_generated_stem(slices::base_name(&doc));
+        let page = html_table(&title, wdoc.size.width, wdoc.size.height, &cells, spacer.as_deref());
         let hp = join(&dir, &format!("{base}.html"));
         write(&web_derived_path(&dir, &format!("{base}.html"), native_paths)?, page.as_bytes())?;
         html_path = Some(hp);
