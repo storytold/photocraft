@@ -575,9 +575,6 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         // The Levels clipping display, over the picture and under the controls: it joins the canvas's picture slot
         // after the picture.
         let mut clipping = if primary { crate::levels_clipping::shapes(app, ctx, &space.view, idx) } else { Vec::new() };
-        // A costly Move drag's picture of the layers, at the pointer, in every view of the dragged document (its
-        // canvas hides them meanwhile).
-        clipping.extend(crate::move_ui::snapshot_shapes(app, ctx, &space.view, idx));
         // Color Range's Selection Preview: the dialog's proxy mask, drawn by the selection overlay without ants.
         if let Some(preview) = crate::color_range_ui::selection_preview(app, ctx) {
             SelectionOverlay::new(format!("{label} Selection Preview"), &*preview.mask)
@@ -646,6 +643,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         if prepared.is_some() {
             picture_cost(ctx, &mut picture_ms, "picture", picture_started);
         }
+        // A Move drag's picture of the layers, at the pointer, in every view of the dragged document. After the
+        // document is prepared, which hides the layers: the pass that hides them draws it.
+        clipping.extend(crate::move_ui::snapshot_shapes(app, ctx, &space.view, idx));
         // The grid reads the committed composite; with the GPU picture on there is no CPU one yet.
         let grid_prep = (app.ui.view.shows(app.ui.view.show.pixel_grid) && matches!(prepared, Some(Prepared::Gpu(_))))
             .then(|| CompositePrep::new(app, ctx, idx, output, None))

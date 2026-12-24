@@ -1504,7 +1504,10 @@ fn selection_ctrl_drag_copies_and_moves_mask_on_adjustment_layer() {
 /// A 6 MP picture on its own layer over a white background, too few layers for a drag too costly
 /// to show live, the Move tool picked.
 fn large_layer_app() -> Box<PhotocraftApp> {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    with_large_layer(PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default()))
+}
+
+fn with_large_layer(mut app: Box<PhotocraftApp>) -> Box<PhotocraftApp> {
     app.session.execute("file.new", json!({"width": 3072, "height": 2048})).unwrap();
     app.sync_views();
     app.session.execute("layer.new.layer", json!({})).unwrap();
@@ -1652,6 +1655,67 @@ fn a_snapshot_never_shows_over_the_layer_it_stands_for() {
     assert!(!shown.layer(moving).unwrap().visible);
     assert!(!super::snapshot_shapes(&mut app, &ctx, &xf, 0).is_empty(), "the snapshot in its place");
     ctx.tex_manager().write().take_delta().clear();
+}
+
+/// In the running window, every frame of a drag shows the layer once: the frame that hides it on the
+/// canvas draws the snapshot, whether that arrives while the pointer rests at the press or later.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_frame_that_hides_the_layer_draws_its_snapshot() {
+    fn draws(shape: &egui::Shape, textures: &[egui::TextureId]) -> bool {
+        match shape {
+            egui::Shape::Mesh(mesh) => textures.contains(&mesh.texture_id),
+            egui::Shape::Vec(shapes) => shapes.iter().any(|s| draws(s, textures)),
+            egui::Shape::PaintChunk(shapes) => shapes.iter().any(|s| draws(&s.shape, textures)),
+            _ => false,
+        }
+    }
+    for arrives_at_rest in [true, false] {
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
+            PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+            let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+            app.background_jobs = false;
+            with_large_layer(app)
+        });
+        h.run_steps(4);
+        let view = &mut h.state_mut().ui.views[0];
+        view.zoom = 0.2;
+        view.clear_pending();
+        h.run_steps(3);
+        let at = h.state().last_canvas_rect.center();
+        h.event(egui::Event::PointerMoved(at));
+        h.run_steps(2);
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+        // Its render arrives when the test says so.
+        let (tx, rx) = std::sync::mpsc::channel();
+        h.state_mut().move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).expect("a snapshot from the press on").rx = Some(rx);
+        let arrived = photocraft_compose::Buffer { rect: Rect::new(0, 0, 1, 1), px: vec![[1.0, 0.0, 0.0, 1.0]] };
+        let mut hidden = Vec::new();
+        let mut frame = |h: &mut egui_kittest::Harness<'_, Box<PhotocraftApp>>| {
+            h.run_steps(1);
+            let p = h.state().move_preview.as_ref().expect("the drag goes on");
+            let textures: Vec<_> = p.snapshot.iter().flat_map(|s| &s.textures).map(|(_, t)| t.id()).collect();
+            let drawn = h.output().shapes.iter().any(|s| draws(&s.shape, &textures));
+            assert_eq!(p.shown.is_some(), drawn, "arrives at rest {arrives_at_rest}, frame {}: hidden and drawn together", hidden.len());
+            hidden.push(drawn);
+        };
+        if arrives_at_rest {
+            tx.send(arrived).unwrap();
+            frame(&mut h);
+            frame(&mut h);
+            h.event(egui::Event::PointerMoved(at + egui::vec2(60.0, 20.0)));
+        } else {
+            h.event(egui::Event::PointerMoved(at + egui::vec2(60.0, 20.0)));
+            frame(&mut h);
+            frame(&mut h);
+            tx.send(arrived).unwrap();
+        }
+        for _ in 0..3 {
+            frame(&mut h);
+        }
+        assert_eq!((hidden[1], hidden[4]), (false, true), "the layer, then its snapshot");
+    }
 }
 
 /// A view that stops suiting the snapshot mid-drag (zoomed in, Pixel Art Preview) sends the drag
