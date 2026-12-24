@@ -100,6 +100,25 @@ fn cmyk_gray_point_moves_the_colour_ink_midtones_and_removes_the_cast() {
     assert!(spread(after) < spread(before) / 2.0, "the cast shrinks: {before:?} -> {after:?}");
 }
 
+/// The CMYK points set the cyan, magenta and yellow rows only: a pick on a target with just the black
+/// ink would change nothing, so it is refused; one that includes a colour ink goes through.
+#[test]
+fn cmyk_pick_on_the_black_ink_target_is_refused() {
+    for point in ["black", "gray", "white"] {
+        let mut s = session(ColorMode::Cmyk, SampleType::U8, &INKS);
+        let before = s.active().unwrap().doc.clone();
+        let p = json!({"target": {"color": 3}, "eyedropper": {"point": point, "at": [8, 8]}});
+        let error = s.execute("image.adjustments.levels", p).unwrap_err().to_string();
+        assert!(error.contains("cyan, magenta and yellow"), "{point}: {error}");
+        assert_eq!(s.active().unwrap().doc.layers, before.layers, "{point}: a refused pick changes nothing");
+    }
+    let mut s = session(ColorMode::Cmyk, SampleType::U8, &INKS);
+    let before = stored(&s);
+    let p = json!({"target": {"colors": [0, 3]}, "eyedropper": {"point": "white", "at": [8, 8]}});
+    s.execute("image.adjustments.levels", p).unwrap();
+    assert!(stored(&s)[0] < before[0], "the cyan ink lightens: {before:?} -> {:?}", stored(&s));
+}
+
 /// Stored Lab values with a and b away from neutral, so a pick that moved them would show.
 const LAB: [f32; 3] = [0.4, 0.6, 0.3];
 

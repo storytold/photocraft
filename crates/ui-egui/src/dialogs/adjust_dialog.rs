@@ -493,10 +493,14 @@ pub(crate) fn pick(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
         if crate::canvas::composite_color(app, at[0], at[1]).is_none() {
             return true;
         }
-        // The Lab points move Lightness alone: on a colour set without it nothing changes either.
+        // The Lab points move Lightness alone, the CMYK ones the colour inks: on a colour set without them nothing changes either.
         let addressed = hosted(app, id).map_or(Value::Null, |dialog| dialog.value().cx.base.clone());
         let colors = photocraft_engine::color_channels::target(&app.session, &addressed).ok().flatten();
         if mode == ColorMode::Lab && colors.is_some_and(|colors| !colors.indices().any(|k| k == 0)) {
+            return true;
+        }
+        // The CMYK points set the cyan, magenta and yellow rows only: with just the black ink targeted nothing changes.
+        if mode == ColorMode::Cmyk && colors.is_some_and(|colors| photocraft_engine::adjust_params::check_cmyk_pick_target(colors).is_err()) {
             return true;
         }
         let mut params = if base.is_object() { base.clone() } else { json!({}) };

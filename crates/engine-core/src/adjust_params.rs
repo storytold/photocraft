@@ -1331,6 +1331,15 @@ pub fn eyedropper_from_params(s: &crate::Session, kind: &str, p: &Value) -> Resu
     adjustment_eyedropper(kind, &base, picker, sample, d.doc.mode).map(Some)
 }
 
+/// Refuses a Levels pick on a CMYK colour set without the cyan, magenta or yellow ink (#25748): the three points set
+/// those inks' rows and never the black ink's, so the pick would change nothing there and be reported as applied.
+pub fn check_cmyk_pick_target(colors: crate::state::ColorChannels) -> Result<()> {
+    if colors.indices().any(|k| k < 3) {
+        return Ok(());
+    }
+    Err(bad(EYEDROPPER, "the CMYK points set the cyan, magenta and yellow inks, which the target leaves out"))
+}
+
 /// The params of a Levels pick on the Lab colour set `colors` (#25748): `p` without its
 /// `eyedropper`, with the Lightness row of the pick `adj` named, so the set keeps it beside `p`'s
 /// combined record. The pick moves Lightness alone, so a set without Lightness is refused instead
