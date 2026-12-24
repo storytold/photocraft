@@ -45,6 +45,11 @@ fn move_to(h: &mut H, pos: Pos2) {
 /// Opens the HUD in the middle of the canvas; returns where.
 fn open(h: &mut H) -> Pos2 {
     let at = active_view(h.state()).unwrap().rect.center().round();
+    open_at(h, at);
+    at
+}
+
+fn open_at(h: &mut H, at: Pos2) {
     move_to(h, at);
     h.event(Event::ModifiersChanged(HUD_CHORD));
     h.event(Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed: true, modifiers: HUD_CHORD });
@@ -52,7 +57,17 @@ fn open(h: &mut H) -> Pos2 {
     h.event(Event::ModifiersChanged(Modifiers::NONE));
     h.run_steps(2);
     assert!(crate::color_hud::is_open(&h.state().ui), "the HUD opens");
-    at
+}
+
+fn release(h: &mut H, at: Pos2) {
+    h.event(Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert!(!crate::color_hud::is_open(&h.state().ui), "the release closes the HUD");
+}
+
+/// Where the foreground's saturation and brightness lie in `square`.
+fn start_spot(square: Rect) -> Pos2 {
+    pos2(square.left() + 0.5 * square.width(), square.top() + 0.2 * square.height())
 }
 
 /// The HUD's square, which holds the pointer, and its hue control.
@@ -90,7 +105,7 @@ fn every_entry_draws_its_shape_and_each_larger_one_a_larger_hud() {
         h.state_mut().run("prefs.set", json!({"path": "general.hudColorPicker", "value": shape})).unwrap();
         let at = open(&mut h);
         let (square, hue) = parts(&h);
-        let spot = pos2(square.left() + 0.5 * square.width(), square.top() + 0.2 * square.height());
+        let spot = start_spot(square);
         assert!(spot.distance(at) <= 3.0, "{shape}: the foreground's spot {spot:?} is under the pointer {at:?}");
         let wheel = shape.starts_with("hueWheel");
         if wheel {
@@ -104,9 +119,23 @@ fn every_entry_draws_its_shape_and_each_larger_one_a_larger_hud() {
             assert!(square.width() > smaller.width() + 10.0, "{shape}: {square:?} is larger than {smaller:?}");
         }
         last = Some((wheel, square));
-        h.event(Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE });
-        h.run_steps(2);
-        assert!(!crate::color_hud::is_open(&h.state().ui), "{shape}: the release closes the HUD");
+        release(&mut h, at);
+    }
+}
+
+/// The canvas's edges and the bars round it cut the HUD off instead of moving it away from the pointer.
+#[test]
+fn a_press_near_a_corner_of_the_canvas_keeps_the_foreground_under_the_pointer() {
+    let mut h = canvas("hueWheelLarge");
+    let view = active_view(h.state()).unwrap().rect;
+    for shape in ["hueWheelLarge", "hueStripLarge"] {
+        h.state_mut().run("prefs.set", json!({"path": "general.hudColorPicker", "value": shape})).unwrap();
+        for at in [view.min + vec2(60.0, 60.0), view.max - vec2(60.0, 60.0)].map(Pos2::round) {
+            open_at(&mut h, at);
+            let spot = start_spot(parts(&h).0);
+            assert!(spot.distance(at) <= 3.0, "{shape}: the foreground's spot {spot:?} is under the pointer {at:?}");
+            release(&mut h, at);
+        }
     }
 }
 
