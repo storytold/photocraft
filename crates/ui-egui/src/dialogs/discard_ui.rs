@@ -24,6 +24,8 @@ pub struct Prompt {
     target: Option<DocId>,
     /// Save may temporarily activate an inactive target; its close keeps the request's original identity.
     original_active: Option<DocId>,
+    /// `ask` made the document asked about the active tab.
+    shown: bool,
     docs: Vec<DocId>,
     /// The document the open question was opened for. A prompt that replaced this one (quitting
     /// over a pending close) starts with `None`, so the question still open is recognised as the
@@ -186,6 +188,7 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
         params: params.clone(),
         target,
         original_active: app.session.active().map(|state| state.doc.id),
+        shown: false,
         docs,
         asked: None,
         auto: None,
@@ -210,13 +213,13 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
 /// Puts up `prompt`. A close shows the document it asks about first (over several documents,
 /// each later one is shown as it comes up, see [`advance`]). A single Close does so only for a
 /// document in the tab strip: one with a floating view, or in an arranged layout, keeps what it shows.
-fn ask(app: &mut PhotocraftApp, prompt: Prompt) {
-    let shows = match prompt.id.as_str() {
+fn ask(app: &mut PhotocraftApp, mut prompt: Prompt) {
+    prompt.shown = match prompt.id.as_str() {
         "file.revert" => false,
         "file.close" => prompt.docs.first().is_some_and(|&doc| in_tab_strip(app, doc)),
         _ => true,
     };
-    if shows {
+    if prompt.shown {
         show_tab(app, prompt.docs.first().copied());
     }
     app.discard = Some(prompt);
@@ -548,8 +551,8 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, answer: Answe
     match answer {
         Answer::Cancel => app.discard = None,
         Answer::Discard => {
-            // `ask` showed the tab being closed: give the previous one back before it closes.
-            let original = app.discard.as_ref().filter(|p| p.id == "file.close").and_then(|p| p.original_active);
+            // If `ask` showed the tab being closed, give the previous one back before it closes.
+            let original = app.discard.as_ref().filter(|p| p.shown && p.id == "file.close").and_then(|p| p.original_active);
             if app.session.active().is_some_and(|d| d.doc.id == doc) {
                 show_tab(app, original);
             }
