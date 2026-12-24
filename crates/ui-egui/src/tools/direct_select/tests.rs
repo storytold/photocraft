@@ -687,3 +687,26 @@ fn pen_endpoint_press_belongs_to_the_frontmost_surface() {
         assert_eq!(h.state().ui.direct_selection.anchors, expected, "covered={covered}, quick={quick}");
     }
 }
+
+#[test]
+fn pen_command_drag_on_a_visible_handle_survives_a_key_press() {
+    for mode in [VectorMode::Path, VectorMode::Shape] {
+        for key in [egui::Key::Space, egui::Key::ArrowDown] {
+            let mut app = app(Tool::Pen);
+            app.ui.tool_options.vector_mode = mode;
+            click(&mut app, [30.0, 30.0], Modifiers::NONE);
+            drag(&mut app, [90.0, 80.0], [110.0, 80.0], Modifiers::NONE);
+            drag(&mut app, [150.0, 140.0], [170.0, 140.0], Modifiers::NONE);
+            let before = app.ui.pen.as_ref().unwrap().triples();
+            let to = [170.0, 165.0];
+            testing::press(&mut app, [170.0, 140.0], Modifiers::COMMAND);
+            testing::move_to(&mut app, [170.0, 150.0], Modifiers::COMMAND);
+            testing::key(&mut app, key, Modifiers::COMMAND);
+            testing::move_to(&mut app, to, Modifiers::COMMAND);
+            testing::release(&mut app, to, Modifiers::COMMAND);
+            let knots = app.ui.pen.as_ref().expect("still drawing").triples();
+            assert_eq!(knots[2][2], to, "{mode:?} {key:?}");
+            assert_eq!(knots[2][0], before[2][0], "{mode:?} {key:?}: the anchor stays");
+        }
+    }
+}
