@@ -8,6 +8,7 @@ use craft::ui::runtime::commands::CommandRef;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::dialogs::delete_character_styles_prompt;
 
 /// The panel menu's rows.
 pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
@@ -129,6 +130,9 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         Some(TextStyleAction::Duplicate(id)) => {
             super::run(app, &format!("{prefix}.duplicate"), json!({ "id": id }));
         }
+        // Deleting a character style asks first (#27579).
+        Some(TextStyleAction::Delete(id)) if !paragraph => delete_character_styles_prompt::request(app, &[id]),
+        Some(TextStyleAction::DeleteHighlighted) if !paragraph => delete_character_styles_prompt::request(app, &highlighted),
         Some(TextStyleAction::Delete(id)) => {
             super::run(app, &format!("{prefix}.delete"), json!({ "id": id }));
             app.ui.type_panels.options = None;
