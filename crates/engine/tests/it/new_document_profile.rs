@@ -26,7 +26,7 @@ fn embedded(session: &Session) -> Option<&[u8]> {
 fn new_documents_capture_the_working_profile_for_every_mode_and_depth() {
     let directory = tempfile::tempdir().unwrap();
     let mut session = configured_session(directory.path());
-    for (name, mode) in [("rgb", ColorMode::Rgb), ("cmyk", ColorMode::Cmyk), ("gray", ColorMode::Grayscale), ("lab", ColorMode::Lab)] {
+    for (name, mode) in [("rgb", ColorMode::Rgb), ("cmyk", ColorMode::Cmyk), ("gray", ColorMode::Grayscale)] {
         let expected = session.color().working(mode).to_bytes();
         for depth in [8, 16, 32] {
             for background in ["white", "transparent"] {
@@ -49,7 +49,7 @@ fn new_documents_capture_the_working_profile_for_every_mode_and_depth() {
 fn new_artboards_capture_the_working_profile_and_allow_untagged_creation() {
     let directory = tempfile::tempdir().unwrap();
     let mut session = configured_session(directory.path());
-    for (name, mode) in [("rgb", ColorMode::Rgb), ("cmyk", ColorMode::Cmyk), ("gray", ColorMode::Grayscale), ("lab", ColorMode::Lab)] {
+    for (name, mode) in [("rgb", ColorMode::Rgb), ("cmyk", ColorMode::Cmyk), ("gray", ColorMode::Grayscale)] {
         let expected = session.color().working(mode).to_bytes();
         for depth in [8, 16, 32] {
             for profile in [None, Some("working"), Some("none")] {
@@ -61,6 +61,18 @@ fn new_artboards_capture_the_working_profile_and_allow_untagged_creation() {
                 assert!(session.active().unwrap().doc.has_artboards());
                 assert_eq!(embedded(&session), if profile == Some("none") { None } else { Some(expected.as_slice()) });
             }
+        }
+    }
+}
+
+/// Lab and Bitmap documents have no working space, so the default leaves them untagged.
+#[test]
+fn new_lab_and_bitmap_documents_stay_untagged() {
+    let mut session = Session::new();
+    for mode in ["lab", "bitmap"] {
+        for params in [json!({"width": 3, "height": 2, "mode": mode}), json!({"width": 3, "height": 2, "mode": mode, "profile": "working"})] {
+            session.execute("file.new", params).unwrap();
+            assert_eq!(embedded(&session), None, "{mode}");
         }
     }
 }

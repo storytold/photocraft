@@ -1,7 +1,7 @@
 //! #14240: the document tab marks the mode and depth with "*" ("RGB/8*") while the document's profile differs in
 //! colour from the working space, also while the Assign Profile dialog previews such a profile; the mark goes away
-//! when the working space is assigned again or the preview is cancelled. Untagged and 32-bit documents keep the tab as
-//! it was.
+//! when the working space is assigned again or the preview is cancelled. Untagged and 32-bit documents:
+//! `document_tab_profile_marks_tests`.
 
 use serde_json::json;
 
@@ -40,16 +40,6 @@ fn the_same_colours_under_other_bytes_are_not_marked() {
     // The built-in sRGB is the default working space: the same colours, whatever the bytes.
     assign(&mut app, "srgb");
     assert!(title(&app).ends_with("(RGB/16)"), "{}", title(&app));
-}
-
-#[test]
-fn untagged_and_32_bit_documents_keep_the_tab_as_it_was() {
-    let mut app = app(8);
-    assign(&mut app, "none");
-    assert!(title(&app).ends_with("(RGB/8)"), "untagged: {}", title(&app));
-    let mut app = self::app(32);
-    assign(&mut app, "adobe-rgb-compat");
-    assert!(!title(&app).contains('*'), "32-bit: {}", title(&app));
 }
 
 #[cfg(not(target_arch = "wasm32"))]

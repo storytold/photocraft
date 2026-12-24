@@ -2333,7 +2333,8 @@ fn new_document_implicit_builtin_profile_is_available_to_desktop_automation() {
             }
             session.execute("file.new", params.clone()).unwrap();
             let expected = session.active().unwrap().doc.icc_profile.clone();
-            assert!(expected.is_some());
+            // A Lab document has no working space to capture.
+            assert_eq!(expected.is_some(), mode != "lab");
             session.actions_mut().list = Default::default();
             session.actions_mut().list.push(Action::new("Create", vec![("file.new".to_owned(), params).into()])).unwrap();
             let result = session.execute("actions.play", json!({"action": "Create"})).unwrap();

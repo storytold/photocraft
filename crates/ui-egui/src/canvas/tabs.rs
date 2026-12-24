@@ -358,8 +358,8 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     } else {
         st.tab_mode_and_depth()
     };
-    // "RGB/8*" while the document's profile isn't the working space (#14240); the Assign Profile preview counts.
-    let mark = if !quick_mask && !mask && profile_mismatch(app, st) { "*" } else { "" };
+    // "RGB/8*" and "RGB/8#" (#14240, #27810); the Assign Profile preview counts.
+    let mark = if quick_mask || mask { "" } else { profile_mark(app, st) };
     // A save in progress: "name @ 100% (Layer 1, RGB/16) - Saving 45%", as Photoshop does (#3389).
     let saving = crate::jobs_ui::save_progress(app, st.doc.id).map(|s| format!(" - {s}")).unwrap_or_default();
     let preview = if app.session.active_index() == Some(i) && crate::filter_dialog::convert_profile_previewing(app) {
@@ -370,21 +370,24 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     format!("{} @ {}% ({layer}{mode}{mark}{preview}){saving}", titled_name(app, st), fmt_zoom(zoom))
 }
 
-/// Whether the tab marks `st`'s profile as other than the working space: a tagged 8- or 16-bit RGB document whose
-/// profile, or the one the Assign Profile dialog previews on it, differs in colour from the working RGB. Untagged,
-/// 32-bit, CMYK, Gray and other documents keep the tab as it was (not measured, #14240).
-fn profile_mismatch(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> bool {
+/// The tab's mark for `st`'s profile, or the one the Assign Profile dialog previews on it: "#" for an RGB, CMYK or
+/// Gray document without one at 8 or 16 bits, "*" for an RGB document whose profile differs in colour from the working
+/// RGB (#14240) and for every tagged 32-bit RGB document, which holds linear light and so is never in the working space
+/// itself (#27810). Other documents carry no mark: they were not measured.
+fn profile_mark(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> &'static str {
     use photocraft_color::{ColorMode, SampleType};
     use photocraft_engine::color_cmds::ColorExt;
-    if st.doc.mode != ColorMode::Rgb || st.doc.depth == SampleType::F32 {
-        return false;
-    }
     let previewed = app.filter_preview.as_ref().filter(|p| p.key.doc == st.doc.id && p.key.command == "edit.assignProfile").and_then(|p| p.result.as_ref());
     let tag = match previewed {
         Some(proxy) => proxy.icc_profile.as_ref(),
         None => st.doc.icc_profile.as_ref(),
     };
-    tag.is_some_and(|tag| app.session.color().differs_from_working(st.doc.mode, tag))
+    let float = st.doc.depth == SampleType::F32;
+    match (st.doc.mode, tag) {
+        (ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Grayscale, None) if !float => "#",
+        (ColorMode::Rgb, Some(tag)) if float || app.session.color().differs_from_working(st.doc.mode, tag) => "*",
+        _ => "",
+    }
 }
 
 /// The document's name as its tab and window title show it: "© name" when File Info marks it
