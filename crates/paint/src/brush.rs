@@ -655,6 +655,12 @@ pub struct BrushSettings {
     /// the Brush in Indexed Color and Bitmap documents (#17557, #19259).
     #[serde(skip)]
     pub threshold_opacity: bool,
+    /// This opacity × selection works as a 50 % switch: below 0.5 a pixel is left alone, from 0.5
+    /// up it paints by its coverage alone, as at full opacity without a selection. `opacity` itself
+    /// is then 1, so the dabs take their full-opacity shape. Set for the Brush tips
+    /// `threshold_opacity` leaves out and for the Eraser in Indexed Color documents (#27097).
+    #[serde(skip)]
+    pub threshold_selection: Option<f32>,
     // --- dynamics sections ---
     pub shape_dynamics: ShapeDynamics,
     pub scattering: Scattering,
@@ -711,6 +717,7 @@ impl Default for BrushSettings {
             aliased: false,
             square: false,
             threshold_opacity: false,
+            threshold_selection: None,
             shape_dynamics: ShapeDynamics::default(),
             scattering: Scattering::default(),
             texture: Texture::default(),

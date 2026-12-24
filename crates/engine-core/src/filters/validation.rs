@@ -8,11 +8,15 @@ use serde_json::Value;
 use crate::{EngineError, Result};
 
 /// Params whose documented range is the dialog's, while commands still accept values outside
-/// it and clamp or place them: Lens Flare's centre may sit off the canvas; Camera Raw
+/// it and clamp or place them: Lens Flare's centre may sit off the canvas; an Add Noise amount
+/// runs as the closest allowed one, which the reply holds (#27299); Camera Raw
 /// exposure and Selective Color ink sliders clamp ATN or legacy values to the documented range.
+/// A recorded or scripted Box Blur radius runs as the closest allowed one, which the reply holds (#27242).
 const DIALOG_RANGES: &[(&str, &str)] = &[
+    ("filter.blur.boxBlur", "radius"),
     ("filter.render.lensFlare", "centerX"),
     ("filter.render.lensFlare", "centerY"),
+    ("filter.noise.addNoise", "amount"),
     ("filter.cameraRaw", "exposure"),
     ("image.adjustments.selectiveColor", "cyan"),
     ("image.adjustments.selectiveColor", "magenta"),
@@ -21,6 +25,8 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     // Script Levels input points past the dialog's range clamp, or cross into a threshold (#25750).
     ("image.adjustments.levels", "inBlack"),
     ("image.adjustments.levels", "inWhite"),
+    // A scripted Crystallize takes the closest whole size from 3 to 300 (#27718).
+    ("filter.pixelate.crystallize", "cellSize"),
 ];
 
 /// The commands whose values are checked against their schema: the pixel filters (the gallery
@@ -88,6 +94,9 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
         if !valid {
             let got = if value.is_array() || value.is_object() { String::new() } else { format!(", not {value}") };
             return Err(bad(format!("`{key}` must be {expected}{got}")));
+        }
+        if id == crate::lens_cmds::RAW {
+            crate::adjust_params::check_raw_develop_parts(id, key, value)?;
         }
     }
     Ok(())

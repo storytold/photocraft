@@ -65,6 +65,7 @@ const TABLES: &[Table] = &[
     ("file_cmds", crate::file_cmds::specs),
     ("exr_cmds", crate::exr_cmds::specs),
     ("type_extra_cmds", crate::type_extra_cmds::specs),
+    ("type_dynamic_cmds", crate::type_dynamic_cmds::specs),
     ("type_spell_cmds", crate::type_spell_cmds::specs),
     ("type_match_font_cmds", crate::type_match_font_cmds::specs),
     ("type_edit_steps", crate::type_edit_steps::specs),
@@ -171,11 +172,14 @@ pub fn register(install: &mut Install) {
     hooks.before_command.push(crate::float_cmds::before_dispatch);
     hooks.admit.push(crate::channel_cmds::admit_quick_mask);
     hooks.admit.push(crate::gradient_fill_cmds::admit_create);
+    hooks.admit.push(crate::vector_cmds::admit_stroke_tool);
     hooks.recorded_steps.push(("layer.newFillLayer.gradient", |s, id, p, pre_selected| {
         Some(crate::gradient_fill_cmds::recorded_new_layer(s, crate::layer_multi_cmds::recorded_step(s, id, p.clone(), pre_selected)))
     }));
     hooks.recorded_steps.push(("edit.checkSpelling", |_, _, p, _| crate::type_spell_cmds::records(p).then(|| crate::type_spell_cmds::recorded_step(p))));
     hooks.check_params.push(crate::transform_cmds::check_params);
+    hooks.check_params.push(crate::type_dynamic_cmds::check_params);
+    hooks.check_params.push(crate::type_cmds::check_params);
     hooks.admit.push(crate::transform_cmds::admit_greyed_smart_object);
     hooks.prefs_applied.push(|s| crate::transform_cmds::set_budget(u64::from(s.prefs().performance.effective_memory_usage_mb()) << 20));
     // An edited Edit Contents document updates its parent as it closes.

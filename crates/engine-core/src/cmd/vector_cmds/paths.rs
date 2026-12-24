@@ -675,13 +675,33 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let aa = p.get("antiAlias").and_then(Value::as_bool).unwrap_or(true);
     let id = layer_id(s, p)?;
     s.edit("Fill Path", |doc, _| {
-        let area = doc.bounds();
+        // The layer's own refusals come first, so they are what the user sees when the fill would be empty too.
+        let locks = doc.effective_locks(id);
+        let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+        if locks.pixels || locks.all {
+            return Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)));
+        }
+        if l.surface_mut().is_none() {
+            return Err(EngineError::Other("Fill Path needs a pixel layer".into()));
+        }
+        let lock = locks.transparency;
+        let canvas = doc.bounds();
+        // An inverted path covers the canvas around its subpaths, so only an upright one can have nothing to fill.
+        let lines = if path.inverted { Vec::new() } else { vector::flatten_path(&path, vector::DEFAULT_TOLERANCE) };
+        // A path with no points at all is left to fill nothing, as before.
+        let drawn = lines.iter().any(|l| !l.pts.is_empty());
+        if drawn && lines.iter().all(|l| is_straight(&l.pts)) {
+            return Err(EngineError::Other("Could not fill the path because it encloses no area".into()));
+        }
         let r = vector::fill_rasterizer(&path, vector::DEFAULT_TOLERANCE);
         // Allow for the feather kernel and a pixel of antialiasing.
         let feather_pad = (feather.ceil() as i32).saturating_mul(3).saturating_add(1);
-        let area = r.pixel_bounds().map_or(area, |b| b.inflate(feather_pad).intersect(&area));
-        if area.is_empty() {
-            return Ok(());
+        let area = r.pixel_bounds().map_or(canvas, |b| b.inflate(feather_pad).intersect(&canvas));
+        // Without feather nothing reaches back in from outside; `area` has a pixel of slack, so test the points.
+        // A straight subpath covers nothing wherever it lies.
+        let outside = feather <= 0.0 && drawn && lines.iter().all(|l| is_straight(&l.pts) || is_beside(&l.pts, canvas));
+        if area.is_empty() || outside {
+            return Err(EngineError::Other("Could not fill the path because it does not overlap the canvas".into()));
         }
         let mut cov = r.render(area);
         if !aa {
@@ -695,17 +715,136 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
             let mask = sel::mask_from_surface(Some(selection), area);
             cov.iter_mut().zip(&mask).for_each(|(c, m)| *c *= m);
         }
-        let locks = doc.effective_locks(id);
-        let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        if locks.pixels || locks.all {
-            return Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)));
-        }
-        let lock = locks.transparency;
-        let surf = l.surface_mut().ok_or_else(|| EngineError::Other("Fill Path needs a pixel layer".into()))?;
+        let surf = doc.layer_mut(id).and_then(|l| l.surface_mut()).ok_or_else(|| EngineError::Other("Fill Path needs a pixel layer".into()))?;
         paint_coverage(surf, area, &cov, src, opacity, mode, lock);
         Ok(())
     })?;
     Ok(Value::Null)
+}
+
+/// The rasterizer clamps coordinates to this before it builds edges (`vector::raster`).
+const RASTER_COORD_LIMIT: f64 = 1e15;
+
+/// The points as the rasterizer sees them, clamped to its coordinate limit.
+fn clamped(pts: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    pts.iter().map(|p| (p.0.clamp(-RASTER_COORD_LIMIT, RASTER_COORD_LIMIT), p.1.clamp(-RASTER_COORD_LIMIT, RASTER_COORD_LIMIT))).collect()
+}
+
+/// `a + b` as an unevaluated sum of two floats that is exact.
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    let v = s - a;
+    (s, (a - (s - v)) + (b - v))
+}
+
+/// `a * b` as an unevaluated sum of two floats that is exact.
+fn two_product(a: f64, b: f64) -> (f64, f64) {
+    let p = a * b;
+    (p, a.mul_add(b, -p))
+}
+
+/// The exact sum of `terms`, as non-overlapping parts with the largest last.
+fn exact_sum(terms: &[f64]) -> Vec<f64> {
+    let mut parts: Vec<f64> = Vec::new();
+    for &t in terms {
+        let mut carry = t;
+        let mut next = Vec::with_capacity(parts.len() + 1);
+        for &part in &parts {
+            let (s, e) = two_sum(carry, part);
+            carry = s;
+            if e != 0.0 {
+                next.push(e);
+            }
+        }
+        next.push(carry);
+        parts = next;
+    }
+    parts
+}
+
+/// The cross product (b - o) x (c - o), computed without rounding, so a small offset between big
+/// coordinates is not lost. It comes back as its parts, whose sum is the value.
+fn exact_cross(o: (f64, f64), b: (f64, f64), c: (f64, f64)) -> Vec<f64> {
+    // Each coordinate difference as an exact pair, since it can round when the coordinates are far apart.
+    let diff = |p: f64, q: f64| {
+        let (s, e) = two_sum(p, -q);
+        [s, e]
+    };
+    let (bx, by, cx, cy) = (diff(b.0, o.0), diff(b.1, o.1), diff(c.0, o.0), diff(c.1, o.1));
+    let mut terms = Vec::with_capacity(16);
+    for (sign, u, v) in [(1.0, bx, cy), (-1.0, by, cx)] {
+        for p in u {
+            for q in v {
+                let (hi, lo) = two_product(p, q);
+                terms.extend([sign * hi, sign * lo]);
+            }
+        }
+    }
+    exact_sum(&terms)
+}
+
+/// Whether all the points lie on one line (or are one point), so they enclose nothing. A point
+/// within a millionth of a pixel of the line through the two farthest apart counts as on it.
+fn is_straight(pts: &[(f64, f64)]) -> bool {
+    let pts = clamped(pts);
+    let Some(&o) = pts.first() else { return true };
+    let offset = |p: &(f64, f64)| (p.0 - o.0, p.1 - o.1);
+    let Some(&far) = pts.iter().max_by(|a, b| {
+        let (da, db) = (offset(a), offset(b));
+        da.0.hypot(da.1).total_cmp(&db.0.hypot(db.1))
+    }) else {
+        return true;
+    };
+    let (dx, dy) = offset(&far);
+    let len = dx.hypot(dy);
+    // The cross product is the distance from the line times its length.
+    len <= 0.0 || pts.iter().all(|&p| exact_cross(o, far, p).iter().sum::<f64>().abs() <= 1e-6 * len)
+}
+
+/// Whether the segment `a`-`b` passes through the inside of `area` (touching its border does not count).
+fn segment_enters(a: (f64, f64), b: (f64, f64), area: Rect) -> bool {
+    // The parameters t at which the segment is inside one axis' open range, as (low, high).
+    let span = |p: f64, d: f64, lo: f64, hi: f64| -> Option<(f64, f64)> {
+        if d == 0.0 {
+            return (lo < p && p < hi).then_some((f64::NEG_INFINITY, f64::INFINITY));
+        }
+        let (t0, t1) = ((lo - p) / d, (hi - p) / d);
+        Some((t0.min(t1), t0.max(t1)))
+    };
+    let (Some(sx), Some(sy)) = (span(a.0, b.0 - a.0, f64::from(area.x0), f64::from(area.x1)), span(a.1, b.1 - a.1, f64::from(area.y0), f64::from(area.y1)))
+    else {
+        return false;
+    };
+    let (low, high) = (sx.0.max(sy.0), sx.1.min(sy.1));
+    // The open range (low, high) has to meet the segment's t in [0, 1].
+    low < high && low < 1.0 && high > 0.0
+}
+
+/// Whether the closed outline through `pts` is clear of `area`: no edge (the closing one included)
+/// enters it and it does not surround it, so the fill leaves it untouched. Touching the border of
+/// `area` counts as clear; a point that is not a number does not.
+fn is_beside(pts: &[(f64, f64)], area: Rect) -> bool {
+    if pts.iter().any(|p| !(p.0.is_finite() && p.1.is_finite())) {
+        return false;
+    }
+    let pts = clamped(pts);
+    let edges = || pts.iter().zip(pts.iter().cycle().skip(1)).map(|(&a, &b)| (a, b));
+    if edges().any(|(a, b)| segment_enters(a, b, area)) {
+        return false;
+    }
+    // No edge crosses the inside of `area`, so the whole of it is in or out of the outline: test its centre.
+    let (cx, cy) = ((f64::from(area.x0) + f64::from(area.x1)) / 2.0, (f64::from(area.y0) + f64::from(area.y1)) / 2.0);
+    let winding: i32 = edges()
+        .map(|(a, b)| {
+            let side = (b.0 - a.0) * (cy - a.1) - (b.1 - a.1) * (cx - a.0);
+            match (a.1 <= cy, b.1 <= cy) {
+                (true, false) if side > 0.0 => 1,
+                (false, true) if side < 0.0 => -1,
+                _ => 0,
+            }
+        })
+        .sum();
+    winding == 0
 }
 
 /// Composites `src` × coverage onto a surface over `area` (any pixel format).
@@ -751,9 +890,10 @@ pub const STROKE_PATH_TOOLS: &[(&str, &str)] = &[
 const MAX_PRESSURE_POINTS: f64 = 200_000.0;
 
 /// The stroke points along one flattened subpath. With `simulate` (Stroke Path's Simulate
-/// Pressure) the subpath is resampled about every pixel and the pressure rises from 0 at its start
-/// to full at the middle and falls back to 0 at its end, so a brush whose size or opacity follows
-/// pen pressure tapers at both ends, as in Photoshop. Otherwise every point has full pressure.
+/// Pressure) the subpath is resampled about every pixel and the pressure rises in a straight line from
+/// 0 at its start to full at half its length and falls back to 0 at its end the same way, so a brush
+/// whose size or opacity follows pen pressure tapers at both ends. Otherwise every point has full
+/// pressure.
 fn stroke_points(pts: &[(f64, f64)], closed: bool, simulate: bool) -> Vec<photocraft_paint::StrokePoint> {
     use photocraft_paint::StrokePoint;
     let mut line = pts.to_vec();
@@ -770,7 +910,7 @@ fn stroke_points(pts: &[(f64, f64)], closed: bool, simulate: bool) -> Vec<photoc
         return full(line);
     }
     let step = (total / MAX_PRESSURE_POINTS).max(1.0);
-    let pressure = |d: f64| (d / total * std::f64::consts::PI).sin().clamp(0.0, 1.0) as f32;
+    let pressure = |d: f64| (2.0 * d.min(total - d) / total).clamp(0.0, 1.0) as f32;
     let mut out = Vec::new();
     let mut walked = 0.0;
     for (a, b) in line.iter().zip(line.iter().skip(1)) {
@@ -796,6 +936,9 @@ fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::P
     for k in ["name", "subpaths", "tool", "simulatePressure", "coalesce"] {
         params.remove(k);
     }
+    // The path is the exact geometry, as in `path_stroke`: with the tool's Smoothing on, the stroke trails behind the
+    // path and stops before its end (#29314). This switches it off for these strokes only.
+    params.insert("smoothing".into(), Value::Bool(false));
     let journal = s.journal.len();
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
     let r = crate::analysis_cmds::compound(s, "Stroke Path", |s| {
@@ -818,6 +961,52 @@ fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::P
     Ok(json!({ "damage": [dmg.x0, dmg.y0, dmg.width(), dmg.height()] }))
 }
 
+/// Why Stroke Path refuses `p`'s tool in the active document, if it does (#29339): some tools' own commands paint in
+/// modes where Stroke Path refuses them, and mouse strokes share those commands. A mask, alpha channel or colour
+/// channel target (explicit, or the one selected in the Channels panel) is left to the command.
+fn stroke_tool_refusal(s: &Session, p: &Value) -> Option<String> {
+    use photocraft_color::{ColorMode, SampleType};
+    let tool = p.get("tool").and_then(Value::as_str).unwrap_or("brush");
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return None;
+    }
+    // A colour target the command would paint on, or one that is invalid, is the command's to judge. An object
+    // target that names no channel (`{}`) paints layer pixels, so it is refused like a missing one.
+    if crate::color_channels::target(s, p).map_or(true, |c| c.is_some()) {
+        return None;
+    }
+    let name = match tool {
+        "healingBrush" => "healing brush",
+        "spotHealingBrush" => "spot healing brush",
+        "dodge" => "dodge tool",
+        "burn" => "burn tool",
+        "sponge" => "sponge tool",
+        _ => return None,
+    };
+    let why = s.active().and_then(|st| match (st.doc.mode, st.doc.depth, tool) {
+        (ColorMode::Rgb, SampleType::F32, "spotHealingBrush" | "dodge" | "burn" | "sponge") => {
+            Some("it does not work with 32 bit per channel images (convert image to 8 or 16 bit per channel to edit).")
+        }
+        (ColorMode::Bitmap, _, "healingBrush" | "spotHealingBrush") => Some("it does not work with Bitmap images (convert image to Grayscale mode to edit)."),
+        _ => None,
+    })?;
+    Some(format!("Could not use the {name} because {why}"))
+}
+
+/// The `admit` hook for `path.stroke`: the refusal of [`stroke_tool_refusal`] comes before a floating selection
+/// drops, so a refused stroke leaves the piece floating and adds no History step. It judges the target the command
+/// runs with (the Channels panel's target filled in), and leaves an unknown path to `path_stroke`.
+pub(crate) fn admit_stroke_tool(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != "path.stroke" || resolve_path_for(s, p).is_err() {
+        return Ok(());
+    }
+    let run = crate::channel_cmds::inject_target(s, id, crate::commands::inject_kind(id, p.clone()));
+    match stroke_tool_refusal(s, &run) {
+        Some(why) => Err(EngineError::Other(why)),
+        None => Ok(()),
+    }
+}
+
 pub(super) fn path_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.stroke")?;
     let tool = p.get("tool").and_then(Value::as_str).unwrap_or("brush");
@@ -826,6 +1015,9 @@ pub(super) fn path_stroke(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => v.as_bool().ok_or_else(|| bad("path.stroke", "`simulatePressure` must be true or false"))?,
     };
     if let Some(&(_, cmd)) = STROKE_PATH_TOOLS.iter().find(|(t, _)| *t == tool) {
+        if let Some(why) = stroke_tool_refusal(s, p) {
+            return Err(EngineError::Other(why));
+        }
         let lines = vector::flatten_path(&path, 0.1);
         return stroke_with_command(s, p, cmd, &lines, simulate);
     }
@@ -887,3 +1079,7 @@ pub(super) fn path_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     Ok(json!({ "damage": [dmg.x0, dmg.y0, dmg.width(), dmg.height()] }))
 }
+
+#[cfg(test)]
+#[path = "stroke_path_pressure_curve_tests.rs"]
+mod stroke_path_pressure_curve_tests;

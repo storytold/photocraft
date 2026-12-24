@@ -1,6 +1,6 @@
-//! The Type tool on the canvas host: a press on shown type edits it (type set in a font that is not installed asks
-//! the missing-font question first), a press elsewhere starts new text on release (a point, a paragraph box dragged
-//! out, or text on or in a path).
+//! The Type tool on the canvas host: a press on shown type edits it and its drag selects (type set in a font that
+//! is not installed asks the missing-font question first), a press elsewhere starts new text on release (a point, a
+//! paragraph box dragged out, or text on or in a path).
 //!
 //! While a session is open the text editor, the text frame and the type transform's move zone take their
 //! presses first (`controls.rs`, shown before the tool runs); the editor commits on a background press.
@@ -49,6 +49,10 @@ pub(crate) struct TypeState {
     /// Whether ⇧ and ⌥ were held together at the press of the running gesture. Set with `press`, taken by its
     /// release: a Type Mask started so is not measured and keeps replacing the selection (#12508).
     press_shift_alt: bool,
+    /// The press of the running gesture began editing the type under it: its drag selects from the press to the
+    /// pointer, as a drag on type already being edited does (#27103). The editor takes only presses made after it
+    /// shows, so the tool follows this one. Set by that press, taken by its release, cleared by a cancel or `drain`.
+    selecting: Option<EditDrag>,
     /// The press of this pass ended an open session (the editor commits on a background press): it starts no new
     /// text, as in Photoshop. Set by the canvas controls before the tool runs, taken by the press, cleared by `drain`.
     pub(super) began_with_session: bool,
@@ -78,6 +82,15 @@ pub(crate) struct TypeState {
     pub(super) spell: super::spell_underline::SpellState,
 }
 
+/// A press that began an edit, while its button is held.
+#[derive(Debug)]
+struct EditDrag {
+    /// The edit session it began: the drag selects in no other.
+    session: String,
+    /// The pointer moved past the click distance. Until then the press is a click, which leaves a bare caret.
+    moved: bool,
+}
+
 /// What a hover type hit depends on: the document and its revision, the document point, the zoom (the hit slop),
 /// whether the font scan is done (the hover lays out no text before), and the shared font generation.
 type HoverKey = (u64, u64, [u64; 2], u32, bool, u64);
@@ -104,6 +117,7 @@ pub(crate) fn drain(state: &mut TypeState, in_gesture: bool) {
         state.shift_after_commit_moved = false;
         state.press_shift = false;
         state.press_shift_alt = false;
+        state.selecting = None;
     }
 }
 
@@ -644,6 +658,19 @@ fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], bounds: 
 }
 
 impl TypeTool<'_> {
+    /// Puts the caret of the edit this gesture began at the character under `pointer`; the anchor stays at the press.
+    fn select_to(&self, pointer: &ToolPointer, cx: &ToolContext<'_>) {
+        let (Some(drag), Some(space)) = (self.state.selecting.as_ref(), cx.space()) else { return };
+        let at = space.view.to_doc(pointer.pos);
+        self.scope.with_app(|app| {
+            let Some(layer) = app.ui.text_edit.as_ref().filter(|ed| ed.session == drag.session).map(|ed| LayerId(ed.layer)) else { return };
+            let caret = offset_at(app, layer, at.x, at.y);
+            if let Some(ed) = app.ui.text_edit.as_mut() {
+                ed.caret = caret;
+            }
+        });
+    }
+
     fn current_box(&self, cx: &ToolContext<'_>) -> Option<BoxDrag> {
         cx.gesture_id()?;
         let start = self.state.press?;
@@ -668,14 +695,21 @@ impl CanvasTool for TypeTool<'_> {
         }
         let at = space.view.to_doc(pointer.pos);
         let ctx = self.scope.ctx().clone();
-        let action = self.scope.with_app(|app| press_at(app, &ctx, at.x, at.y, pointer.mods));
+        let (action, began) = self.scope.with_app(|app| {
+            let idle = app.ui.text_edit.is_none();
+            let action = press_at(app, &ctx, at.x, at.y, pointer.mods);
+            let began = app.ui.text_edit.as_ref().filter(|_| idle).map(|ed| EditDrag { session: ed.session.clone(), moved: false });
+            (action, began)
+        });
         self.state.shift_after_commit = shift_new && action == ToolAction::Claimed;
         self.state.shift_after_commit_moved = false;
         self.state.press = (action == ToolAction::Claimed).then_some(at);
         self.state.press_alt = action == ToolAction::Claimed && pointer.mods.alt;
         self.state.press_shift = action == ToolAction::Claimed && pointer.mods.shift && !pointer.mods.alt && !pointer.mods.cmd && !pointer.mods.ctrl;
         self.state.press_shift_alt = action == ToolAction::Claimed && pointer.mods.shift && pointer.mods.alt;
-        action
+        self.state.selecting = began;
+        // A press that began an edit keeps its gesture, so its drag selects.
+        if self.state.selecting.is_some() { ToolAction::Claimed } else { action }
     }
 
     /// With an edit open and the type box hidden, another type layer is the tool's over the edit's move reach and
@@ -708,6 +742,11 @@ impl CanvasTool for TypeTool<'_> {
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if let Some(drag) = self.state.selecting.as_mut() {
+            drag.moved = true;
+            self.select_to(pointer, cx);
+            return;
+        }
         let (Some(start), Some(space)) = (self.state.press, cx.space()) else { return };
         if !self.state.shift_after_commit || self.state.shift_after_commit_moved {
             return;
@@ -717,6 +756,16 @@ impl CanvasTool for TypeTool<'_> {
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if self.state.selecting.as_ref().is_some_and(|drag| drag.moved) {
+            self.select_to(pointer, cx);
+        }
+        if let Some(drag) = self.state.selecting.take() {
+            if drag.moved {
+                self.state.glyph_flyout.tool_drag_ended(drag.session);
+                craft::ui::runtime::frame::request_repaint(self.scope.ctx());
+            }
+            return;
+        }
         let Some(start) = self.state.press.take() else { return };
         let alt = std::mem::take(&mut self.state.press_alt);
         let after_commit = std::mem::take(&mut self.state.shift_after_commit);
@@ -747,6 +796,7 @@ impl CanvasTool for TypeTool<'_> {
         self.state.press_alt = false;
         self.state.press_shift = false;
         self.state.press_shift_alt = false;
+        self.state.selecting = None;
         self.state.began_with_session = false;
         self.state.shift_after_commit = false;
         self.state.shift_after_commit_moved = false;
@@ -762,6 +812,11 @@ impl CanvasTool for TypeTool<'_> {
         draw.stroke(&PaintShape::Polygon(ring.to_vec()), StrokeWidth::Thin, StrokeColor::Data(DataColor::new(egui::Color32::WHITE)));
         let closed = [ring[0], ring[1], ring[2], ring[3], ring[0]];
         draw.dashed(&closed, draw.dashes(), StrokeWidth::Thin, StrokeColor::Data(DataColor::new(egui::Color32::BLACK)));
+    }
+
+    /// With no text being edited `press_at` leaves a ⌘ press to the Move stand-in, so ⌘ shows its pointer too (#28294).
+    fn lends(&self, cx: &ToolContext<'_>) -> bool {
+        cx.mods.cmd && self.scope.with_app(|app| app.ui.text_edit.is_none())
     }
 
     /// The I-beam (turned in vertical type) and the path cursor over what a click would start text on or in. The

@@ -214,10 +214,28 @@ fn not_indexed(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-/// Group Layers (⌘G) needs a layer and refuses an Indexed Color document (#20028).
+/// Group Layers (⌘G) needs a selected layer other than the Background (#27147) and refuses an Indexed Color
+/// document (#20028). The Background among other layers was not measured and keeps today's behaviour.
 pub(crate) fn can_group_layers(s: &Session) -> std::result::Result<(), String> {
     super::has_layer(s)?;
-    not_indexed(s)
+    not_indexed(s)?;
+    let d = s.active().ok_or("no document open")?;
+    if d.selected_layers().iter().all(|id| d.doc.is_background(*id)) {
+        return Err("the Background layer can't go into a group".into());
+    }
+    Ok(())
+}
+
+/// [`can_group_layers`] for a call that names the layer `target` (an existing layer of the active document): the
+/// check the command makes with `target` temporarily active, so an availability query with the same params agrees
+/// with the run. The selection is the document's when it holds `target`, else `target` alone.
+pub(crate) fn can_group_named_layer(s: &Session, target: LayerId) -> std::result::Result<(), String> {
+    not_indexed(s)?;
+    let d = s.active().ok_or("no document open")?;
+    if crate::selected_in(&d.doc, Some(target), d.selection()).iter().all(|id| d.doc.is_background(*id)) {
+        return Err("the Background layer can't go into a group".into());
+    }
+    Ok(())
 }
 
 /// Group from Layers is greyed while the Background or an artboard is among the selected layers,
@@ -459,6 +477,40 @@ pub fn merges_clipping_mask(doc: &Document, id: LayerId) -> bool {
         && l.excluded_channels == 0
         && !matches!(l.content, LayerContent::Group(_) | LayerContent::Adjustment(_))
         && !crate::clip_group::clipped_to(doc, id).is_empty()
+}
+
+/// Merge Down with one layer selected: it and the layer directly below it in the same parent must be visible and without
+/// Lock all of their own, and the one below can't be a group, nor a shape under a type layer (#27146). The other pairs,
+/// a lock held by a group and several selected layers were not measured and stay available.
+pub(crate) fn can_merge_down(s: &Session) -> std::result::Result<(), String> {
+    let upper = crate::active_layer_of(s)?;
+    let d = s.active().ok_or("no document open")?;
+    if d.selected_layers().len() > 1 {
+        return Ok(());
+    }
+    let below = super::super::ops::layer_below(&d.doc, upper.id).map_err(|e| e.to_string())?;
+    let lower = d.doc.layer(below).ok_or("no layer below to merge into")?;
+    let refusal = match (&upper.content, &lower.content) {
+        _ if !upper.visible => "the layer is hidden",
+        _ if upper.locks.all => "the layer is locked",
+        _ if !lower.visible => "the layer below is hidden",
+        _ if lower.locks.all => "the layer below is locked",
+        (_, LayerContent::Group(_)) => "the layer below is a group",
+        (LayerContent::Text(_), LayerContent::Shape(_)) => "a type layer can't be merged into a shape layer",
+        _ => return Ok(()),
+    };
+    Err(refusal.into())
+}
+
+/// Merge Layers (⌘E): with one layer selected that is neither a clip base nor a group it is Merge Down, so it needs what
+/// that needs.
+pub(super) fn can_merge_layers(s: &Session) -> std::result::Result<(), String> {
+    super::has_layer(s)?;
+    let d = s.active().ok_or("no document open")?;
+    match d.selected_layers() {
+        [id] if !merges_clipping_mask(&d.doc, *id) && !d.doc.layer(*id).is_some_and(Layer::is_group) => can_merge_down(s),
+        _ => Ok(()),
+    }
 }
 
 /// Merge Clipping Mask: the base and the layers clipped to it become one layer with the base's id, name, place, blend mode,

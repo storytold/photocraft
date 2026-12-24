@@ -50,11 +50,33 @@ Layer › New Adjustment Layer › Clarity and dehaze… (#3470, #22746) and its
 
 No trademark list or register was searched for these words. This is a naming record, not a legal determination.
 
+## Light (layer.newAdjustmentLayer.light)
+
+Layer › New Adjustment Layer › Light… (#6543) and its Properties rows (Exposure, Contrast, Highlights, Shadows, Whites, Blacks) use plain descriptive words for how bright a picture and its parts are. RAW Develop already names the same six controls so, under the same heading.
+
+No trademark list or register was searched for these words. This is a naming record, not a legal determination.
+
 ## Grain (layer.newAdjustmentLayer.grain)
 
 Layer › New Adjustment Layer › Grain… (#1748) and its Properties rows (Amount, Size, Roughness) use plain descriptive words for the film grain the layer adds.
 
 Check of 2026-12-02 (standards/naming.md rule 4): no mark named or containing "Grain" on the reference application owner's published trademark list. Several unrelated photo editors use the word for the same effect, and PhotoCraft already uses it for a Filter Gallery filter. The USPTO, EUIPO/TMview and WIPO registers were not searched. This is a naming record, not a legal determination.
+
+## Dynamic Text (type.dynamicText)
+
+Type that is sized line by line to fill its text box is **Dynamic Text**, with the layouts Block,
+Circle, Arch and Bow. The words describe what the type does: it follows its box as the text or the
+box changes.
+
+Check of 2026-12-22 (standards/naming.md rule 4):
+
+- *Owner's trademark list:* the public trademark database of the company whose editor also uses the
+  words doesn't list "Dynamic Text".
+- *Web search:* no registration of the exact words was found; other products use "dynamic text"
+  descriptively for text that changes or fits its area.
+- *Registers:* USPTO, TMview and the WIPO Global Brand Database were not searched directly.
+
+This is a naming record, not a legal determination.
 
 ## AI Fill (edit.generativeFill)
 

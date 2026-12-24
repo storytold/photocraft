@@ -303,6 +303,47 @@ fn disable_and_enable_mask_toggle_it_with_named_steps() {
     assert_eq!((history(&h), undo_label(&h).as_deref()), (before + 2, Some("Enable Layer Mask")));
 }
 
+/// The atlas picture (texture and the corner of its cell) the last frame painted on the button named `label`.
+fn button_icon(h: &AppHarness, label: &str) -> (egui::TextureId, egui::Pos2) {
+    fn find(shape: &egui::Shape, button: egui::Rect) -> Option<(egui::TextureId, egui::Pos2)> {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, button)),
+            egui::Shape::PaintChunk(shapes) => shapes.iter().find_map(|shape| find(&shape.shape, button)),
+            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() && button.contains_rect(mesh.calc_bounds()) => {
+                mesh.vertices.first().map(|v| (mesh.texture_id, v.uv))
+            }
+            egui::Shape::Rect(rect) if button.contains_rect(rect.rect) => rect.brush.as_ref().map(|brush| (brush.fill_texture_id, brush.uv.min)),
+            _ => None,
+        }
+    }
+    let button = h.get_by_label(label).rect().expand(1.0);
+    h.output().shapes.iter().find_map(|shape| find(&shape.shape, button)).unwrap_or_else(|| panic!("no icon on {label}"))
+}
+
+/// #29092: the switch shows what a click does, a crossed-out mask while the mask is on and a plain one while it is off.
+#[test]
+fn the_mask_switch_shows_another_icon_while_the_mask_is_off() {
+    let (mut h, _) = harness(Kind::Pixel);
+    let on = button_icon(&h, "Disable mask");
+    h.get_by_label("Disable mask").click();
+    h.run_steps(4);
+    assert_ne!(button_icon(&h, "Enable mask"), on, "the icon changes with the mask's state");
+    h.get_by_label("Enable mask").click();
+    h.run_steps(4);
+    assert_eq!(button_icon(&h, "Disable mask"), on, "and comes back with the mask");
+
+    // The crossed-out glyph is the one of a mask that is on: ink where only the diagonal runs.
+    let (crossed, _) = super::toggle_look(true);
+    let (_, svg) = crate::icon_data::ICONS.iter().find(|(name, _)| *name == crossed.name()).expect("the crossed-out mask is PhotoCraft's own glyph");
+    let size = egui::load::SizeHint::Size { width: 96, height: 96, maintain_aspect_ratio: true };
+    let image = egui_extras::image::load_svg_bytes_with_size(svg, size, &Default::default()).unwrap();
+    // In units of the 24-unit drawing.
+    let ink = |x: usize, y: usize| image[(x * 4, y * 4)].a() > 64;
+    assert!(ink(3, 3) && ink(12, 12) && ink(21, 21), "a stroke from corner to corner");
+    assert!(ink(14, 10) && ink(10, 14), "over the mask's disc");
+    assert!(!ink(13, 11) && !ink(11, 13), "set off from the disc on both sides");
+}
+
 #[test]
 fn the_mask_view_menu_switches_the_view_with_no_step() {
     let (mut h, _) = harness(Kind::Pixel);
@@ -319,24 +360,46 @@ fn the_mask_view_menu_switches_the_view_with_no_step() {
     assert_eq!(history(&h), before, "no history step");
 }
 
+/// #23457: the mask's rows come first, set off from the bar's own by a rule.
+#[test]
+fn the_more_menu_lists_the_mask_rows_above_the_bar_rows() {
+    for kind in [Kind::Pixel, Kind::Adjustment] {
+        let (mut h, _) = harness(kind);
+        h.get_by_label("More options").click();
+        h.run_steps(4);
+        let mut rows: Vec<(egui::Rect, String)> = [Role::MenuItem, Role::MenuItemCheckBox]
+            .into_iter()
+            .flat_map(|role| h.query_all_by_role(role))
+            .filter_map(|n| Some((n.rect(), n.accesskit_node().label()?)))
+            .collect();
+        rows.sort_by(|a, b| a.0.min.y.total_cmp(&b.0.min.y));
+        let labels: Vec<&str> = rows.iter().map(|(_, label)| label.as_str()).collect();
+        let order = ["Reset layer mask", "Invert Mask", "Load as selection", "More Properties", "Hide bar", "Reset bar position", "Pin bar position"];
+        assert_eq!(labels, order, "{kind:?}");
+        let gaps: Vec<f32> = rows.windows(2).map(|w| w[1].0.min.y - w[0].0.max.y).collect();
+        let rule = gaps[3];
+        assert!(gaps.iter().enumerate().all(|(i, gap)| i == 3 || *gap < rule), "{kind:?}: the rule is below More Properties: {gaps:?}");
+    }
+}
+
+#[test]
+fn more_properties_shows_the_panel_and_never_hides_it() {
+    let (mut h, _) = harness(Kind::Pixel);
+    crate::panel_docking::show_panel(h.state_mut(), "properties", Some(false)).unwrap();
+    h.run_steps(2);
+    assert!(!crate::panel_docking::is_front(h.state(), "properties"));
+    for pick in ["from closed", "already in front"] {
+        more_row(&mut h, "More Properties");
+        assert!(crate::panel_docking::is_front(h.state(), "properties"), "{pick}: the row shows the Properties panel");
+    }
+}
+
 #[test]
 fn the_more_menu_resets_inverts_and_loads_the_mask() {
     let (mut h, id) = harness(Kind::Pixel);
     paint_mask_gradient(&mut h);
     let painted = mask_row(&h, id);
     assert!(painted[2] < 0.25 && painted[47] > 0.75, "the mask runs from hidden to shown: {painted:?}");
-
-    // The mask's rows come in the reference's order, after the bar's own.
-    h.get_by_label("More options").click();
-    h.run_steps(4);
-    let rows = ["Reset layer mask", "Invert Mask", "Load as selection", "More Properties"];
-    let ys: Vec<f32> = rows
-        .iter()
-        .map(|label| h.get_all_by_label(label).find(|n| n.accesskit_node().role() == Role::MenuItem).unwrap_or_else(|| panic!("no {label} row")).rect().min.y)
-        .collect();
-    assert!(ys.windows(2).all(|w| w[0] < w[1]), "top to bottom {rows:?}: {ys:?}");
-    h.key_press(Key::Escape);
-    h.run_steps(3);
 
     let before = history(&h);
     more_row(&mut h, "Invert Mask");
@@ -364,6 +427,7 @@ fn the_more_menu_resets_inverts_and_loads_the_mask() {
     assert_eq!((history(&h), undo_label(&h).as_deref()), (before + 1, Some("Load Selection")));
     h.run_steps(3);
     assert!(!shows_mask_bar(&h), "with a selection the mask bar gives way");
+    assert!(h.query_by_label("Modify selection").is_some(), "the selection bar takes its place");
 }
 
 #[test]

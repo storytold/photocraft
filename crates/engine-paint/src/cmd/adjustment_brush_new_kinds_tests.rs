@@ -12,7 +12,6 @@ use crate::Session;
 
 const CMD: &str = "paint.adjustmentBrush";
 const GREY_MSG: &str = "is not available in this document's color mode or bit depth";
-const MISSING_MSG: &str = "is not available yet";
 
 fn doc() -> Session {
     let mut s = crate::session();
@@ -66,9 +65,7 @@ fn mode_and_depth(s: &Session) -> (ColorMode, SampleType) {
 fn color_vibrance_is_offered_in_8_and_16_bit_rgb() {
     assert!(enabled_in("colorVibrance", ColorMode::Rgb, SampleType::U8));
     assert!(enabled_in("colorVibrance", ColorMode::Rgb, SampleType::U16));
-    assert!(!enabled_in("light", ColorMode::Rgb, SampleType::U8));
-    assert!(!enabled_in("clarityDehaze", ColorMode::Rgb, SampleType::U8));
-    assert!(!enabled_in("grain", ColorMode::Rgb, SampleType::U8));
+    assert!(enabled_in("light", ColorMode::Rgb, SampleType::U8));
 }
 
 /// A stroke with the Color and vibrance entry makes a NEW adjustment layer at Vibrance +100; the
@@ -101,7 +98,7 @@ fn a_color_vibrance_stroke_makes_a_new_vibrance_layer_at_plus_100() {
 #[test]
 fn starting_adjustment_of_color_vibrance_is_vibrance_plus_100() {
     assert_eq!(
-        starting_adjustment("colorVibrance", ColorMode::Rgb).unwrap(),
+        starting_adjustment("colorVibrance", ColorMode::Rgb, SampleType::U8).unwrap(),
         Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: false }
     );
 }
@@ -159,34 +156,6 @@ fn color_vibrance_greys_in_lab() {
     let e = s.execute(CMD, dab("colorVibrance")).unwrap_err();
     assert!(e.to_string().contains(GREY_MSG), "{e}");
     assert_eq!((layer_count(&s), past(&s)), (n, p));
-}
-
-/// Done-when 3: the kinds the brush can't make yet stay greyed in every mode, and the
-/// command still refuses them as "not available yet" - including the modes that grey colorVibrance.
-#[test]
-fn the_kinds_the_brush_cannot_make_stay_greyed_and_refused() {
-    let modes = [
-        (ColorMode::Rgb, SampleType::U8),
-        (ColorMode::Rgb, SampleType::U16),
-        (ColorMode::Rgb, SampleType::F32),
-        (ColorMode::Grayscale, SampleType::U8),
-        (ColorMode::Cmyk, SampleType::U8),
-        (ColorMode::Lab, SampleType::U8),
-    ];
-    for kind in ["clarityDehaze", "grain"] {
-        for (mode, depth) in modes {
-            assert!(!enabled_in(kind, mode, depth), "{kind} greyed in {mode:?} {depth:?}");
-        }
-    }
-    // Refused as not available, never as greyed.
-    for kind in ["clarityDehaze", "grain"] {
-        let mut s = doc();
-        s.execute("image.mode.bits32", json!({})).unwrap();
-        let (n, p) = (layer_count(&s), past(&s));
-        let e = s.execute(CMD, dab(kind)).unwrap_err();
-        assert!(e.to_string().contains(MISSING_MSG), "{kind}: {e}");
-        assert_eq!((layer_count(&s), past(&s)), (n, p), "{kind}: nothing changes");
-    }
 }
 
 /// Bitmap, Duotone and Multichannel were not measured: they grey nothing extra. Measured here as
@@ -274,20 +243,17 @@ fn an_active_vibrance_layer_still_gets_a_new_layer_from_the_brush() {
 /// Neighbor case: the kinds that exist keep their measured starting values next to the new entry.
 #[test]
 fn existing_entries_keep_their_starting_values() {
-    let Adjustment::Levels { .. } = starting_adjustment("levels", ColorMode::Rgb).unwrap() else { panic!("levels") };
-    let Adjustment::Exposure { exposure, offset, gamma } = starting_adjustment("exposure", ColorMode::Rgb).unwrap() else { panic!("exposure") };
+    let Adjustment::Levels { .. } = starting_adjustment("levels", ColorMode::Rgb, SampleType::U8).unwrap() else { panic!("levels") };
+    let Adjustment::Exposure { exposure, offset, gamma } = starting_adjustment("exposure", ColorMode::Rgb, SampleType::U8).unwrap() else { panic!("exposure") };
     assert_eq!((exposure, offset, gamma), (1.0, 0.0, 1.0));
-    for kind in ["clarityDehaze", "grain"] {
-        assert!(starting_adjustment(kind, ColorMode::Rgb).is_err(), "{kind} still has no starting values");
-    }
 }
 
-/// Selecting a layer of a kind the brush doesn't offer must not turn its choice into another kind.
+/// The dropdown follows a Clarity and dehaze layer made from the menu (#25442).
 #[test]
-fn a_selected_clarity_and_dehaze_layer_leaves_the_dropdown_alone() {
+fn a_selected_clarity_and_dehaze_layer_sets_the_dropdown() {
     let mut s = doc();
     s.execute("layer.newAdjustmentLayer.clarityDehaze", json!({"clarity": 40})).unwrap();
-    assert_eq!(active_kind(&s), None);
+    assert_eq!(active_kind(&s), Some("clarityDehaze"));
     s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
     assert_eq!(active_kind(&s), Some("levels"));
 }

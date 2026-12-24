@@ -1,6 +1,5 @@
 use super::{Deserialize, Serialize};
 
-use craft::behavior::Anchor9;
 use craft::behavior::geometry::TransformMode;
 use craft::behavior::geometry::quad::{BoxDrag, BoxPart, BoxState};
 use craft::behavior::kurbo::{Point, Rect};
@@ -8,6 +7,7 @@ use craft::draw::ui::transform::{TransformPhase, TransformSession, TransformSett
 use craft::imaging::ui::warp::WarpMesh;
 use craft::keymap::Mods;
 use photocraft_algo::transform::Homography;
+use photocraft_geom::warp::BezierMesh;
 use serde_json::{Value, json};
 
 /// The source frame as `[x0, y0, x1, y1]`, the form the engine commands and the record take.
@@ -47,9 +47,19 @@ pub struct SessionWarp {
     /// had on leaving: a smart object's stored warp, edited over its unwarped source (not the render's bounds),
     /// or a warp from a smart object's [`Placed`] box, made in document space.
     pub stored: bool,
+    /// The session edits a smart object's stored warp over its unwarped source, so a flat warp removes the stored one:
+    /// it is an edit, not an untouched session (#27783). Every later warp of the session keeps this.
+    pub replaces_stored: bool,
+    /// The warp the session opened with, when that is flat in the document but the stored one is not flat over the
+    /// source (an upright grid on a flipped object). As opened it is untouched, and any other warp replaces it. Reset
+    /// replaces it for good and clears this: a later warp that equals the opening one is then an edit too.
+    pub flat_over_stored: Option<photocraft_geom::warp::Warp>,
     /// The box the warp was entered from, when it had been changed: Properties keeps showing its bounds in Warp
     /// mode (#17888), where a [`stored`](Self::stored) warp's session has put its own frame in the box's place.
     pub entered_from: Option<[Point; 4]>,
+    /// The grid with no edits, where the box (or a smart object's placement) holds it. It may have other patches than
+    /// the warp ([`flat_grid`](Self::flat_grid)).
+    pub flat: BezierMesh,
 }
 
 impl SessionWarp {
@@ -58,8 +68,9 @@ impl SessionWarp {
         let source = warp.to_mesh(1, 1);
         let points = source.points.iter().map(|p| Point::new(p[0], p[1])).collect();
         let bounds = Rect::new(warp.bounds[0], warp.bounds[1], warp.bounds[2], warp.bounds[3]);
+        let flat = BezierMesh::identity(warp.bounds, 1, 1);
         let mesh = WarpMesh::new(source.us, source.vs, points).unwrap_or_else(|| WarpMesh::identity(bounds, 1, 1));
-        Self { warp, mesh, on_type, stored: false, entered_from: None }
+        Self { warp, mesh, on_type, stored: false, replaces_stored: false, flat_over_stored: None, entered_from: None, flat }
     }
 }
 
@@ -70,11 +81,28 @@ impl SessionWarp {
         self
     }
 
+    /// This warp as an edit of the layer's stored warp ([`replaces_stored`](Self::replaces_stored)).
+    pub fn replacing_stored(mut self) -> Self {
+        self.replaces_stored = true;
+        self
+    }
+
     /// This warp as entered from (or edited since it was entered from) the changed box `quad`
     /// ([`entered_from`](Self::entered_from)).
     pub fn entered_from(mut self, quad: Option<[Point; 4]>) -> Self {
         self.entered_from = quad;
         self
+    }
+
+    /// This warp with `flat` as its grid with no edits ([`flat`](Self::flat)).
+    pub fn flat_at(mut self, flat: BezierMesh) -> Self {
+        self.flat = flat;
+        self
+    }
+
+    /// The grid with no edits in this warp's own patches.
+    pub fn flat_grid(&self) -> BezierMesh {
+        BezierMesh::fit(&|s, t| self.flat.eval(s, t), self.mesh.us.clone(), self.mesh.vs.clone())
     }
 }
 
@@ -84,19 +112,18 @@ impl TransformWarp for SessionWarp {
     }
 
     fn is_identity(&self) -> bool {
-        !self.on_type && self.warp.is_identity()
+        !self.on_type && !self.replaces_stored && self.warp.is_identity()
     }
 }
 
 /// The box a smart object opens on: its corners where its placement puts the source's own rect,
-/// with the reference point where the placement puts that rect's centre (where the box's diagonals
-/// cross, which under perspective is not the corners' average). The Free Transform
-/// session and the Move tool's controls both start from it.
+/// with the reference point at the mean of the four corners, as the reference application opens it (#25396; on a
+/// distorted box that is not where the diagonals cross). The Free Transform session and the Move tool's controls both
+/// start from it.
 pub fn placed_state(quad: [[f64; 2]; 4]) -> BoxState {
     let points = quad.map(|[x, y]| Point::new(x, y));
-    let mut state = BoxState::new(points, points[0]);
-    state.pivot = state.point_at(Anchor9::Centre);
-    state
+    let (x, y) = points.iter().fold((0.0, 0.0), |(x, y), p| (x + p.x, y + p.y));
+    BoxState::new(points, Point::new(x / 4.0, y / 4.0))
 }
 
 /// A smart object's box that keeps referencing the object's own bounds (its source rect, as the
@@ -246,6 +273,7 @@ impl FreeTransform {
             warp.warp != opening.warp.warp
                 || warp.mesh != opening.warp.mesh
                 || warp.on_type != opening.warp.on_type
+                || (opening.warp.flat_over_stored.is_some() && warp.replaces_stored)
                 || self.session.quad().map(|p| [p.x, p.y]) != opening.quad
                 || {
                     let r = self.session.rect();
@@ -262,6 +290,17 @@ impl FreeTransform {
             (Some(p), None) => self.session.quad() == p.quad,
             _ => self.session.is_untouched(),
         }
+    }
+
+    /// Whether the box has been changed by what is applied so far: a running drag on the box counts once it ends.
+    /// In Warp mode the warp alone decides, against the one the box opened with; the session stores a warp drag as it
+    /// runs, so that one counts from its first move.
+    pub(crate) fn change_applied(&self) -> bool {
+        if self.session.warp().is_some() {
+            return if self.warp_opening.is_some() { self.warp_differs_from_opening() } else { !self.untouched() };
+        }
+        let opened = self.placed.as_ref().map_or_else(|| BoxState::from_rect(self.session.rect()).quad, |p| p.quad);
+        self.session.applied_state().quad != opened
     }
 
     /// The corners of a changed box, also through a running drag; in Warp mode those of the box it was entered
@@ -287,6 +326,21 @@ impl FreeTransform {
         let now = Homography([a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]]);
         let h = now.mul(&p.inverse);
         h.0.iter().all(|v| v.is_finite()).then_some(DocMap { h, frame: [p.frame.x0, p.frame.y0, p.frame.x1, p.frame.y1] })
+    }
+
+    /// The flat grid over the document rect `bounds` where the box, not in Warp mode, holds it: over the rect itself
+    /// while the box is as it opened, or for a degenerate one.
+    pub fn carried_grid(&self, bounds: [f64; 4]) -> BezierMesh {
+        let grid = BezierMesh::identity(bounds, 1, 1);
+        let xy = |p: Point| [p.x, p.y];
+        let moved = if self.untouched() {
+            None
+        } else if self.placed.is_some() {
+            self.doc_map().map(|map| grid.map_points(|[x, y]| xy(map.apply(Point::new(x, y)))))
+        } else {
+            self.session.homography().map(|map| grid.map_points(|[x, y]| xy(map.apply(Point::new(x, y)))))
+        };
+        moved.unwrap_or(grid)
     }
 
     /// The source frame as `[x0, y0, x1, y1]`.

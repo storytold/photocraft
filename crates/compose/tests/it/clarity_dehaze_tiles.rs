@@ -304,3 +304,17 @@ fn a_vector_masked_bright_layer_counts_on_a_canvas_too_large_to_composite_at_onc
     doc.layers.push(dehaze_layer());
     assert!(max_diff(&render(&doc, near), &before) > 0.02, "the grey deepens against the white");
 }
+
+#[test]
+fn a_flat_32_bit_highlight_keeps_its_value_under_clarity() {
+    for (v, clarity) in [16384.0, 1e9].into_iter().flat_map(|v| [(v, 100.0), (v, -100.0)]) {
+        let mut doc = Document::new("bright", Size::new(64, 64), ColorMode::Rgb, SampleType::F32);
+        let mut l = Layer::raster("light", doc.pixel_format());
+        l.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 64, 64), &[v, v, v, 1.0]);
+        doc.layers.push(l);
+        let before = render(&doc, doc.bounds()).get(32, 32)[0];
+        doc.layers.push(Layer::new("Clarity", LayerContent::Adjustment(Adjustment::ClarityDehaze { clarity, dehaze: 0.0 })));
+        let after = render(&doc, doc.bounds()).get(32, 32)[0];
+        assert!((after / before - 1.0).abs() < 1e-3, "Clarity {clarity}: {before} became {after}");
+    }
+}

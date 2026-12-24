@@ -139,7 +139,8 @@ fn close_all_waits_for_each_layered_tiff_write() {
     // Rebuild the prompt after making the second document dirty.
     h.state_mut().discard = None;
     assert!(intercept(h.state_mut(), "file.closeAll", &Value::Null));
-    for (i, doc) in [first, second].into_iter().enumerate() {
+    // The second document is active, so Close All asks about it first.
+    for (i, doc) in [second, first].into_iter().enumerate() {
         h.key_press(Key::S);
         h.run_steps(3);
         assert_eq!(h.state().session.documents().len(), 2 - i, "each saved document closes once written");

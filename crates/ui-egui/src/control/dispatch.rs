@@ -202,6 +202,11 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
             "ok": false, "error": "command is unavailable while a modal dialog is open", "errorCode": "command_disabled", "reason": reason,
         }));
     }
+    // Under an open transform box the Layer menu is greyed whatever the params say: its commands would act on the
+    // layers from before the box (#27896).
+    if req.method == "ui.menu.invoke" && crate::transform_tool::greys_layer_menu(app, id) {
+        return control_error(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: crate::transform_tool::COMMIT_FIRST.into() });
+    }
     // A bare click on a row `ui.menu.list` reports greyed does nothing in the menu, so it refuses here with the reason
     // instead of opening a dialog whose OK can only fail (#26187). A request with params is a call for that command and
     // goes on to its own checks, and with no document open the command's own no-document reply stands. `engine.execute`
@@ -1229,7 +1234,9 @@ impl ViewSet {
         }
         if self.fit {
             app.ui.views[i].clear_pending();
-            app.ui.views[i].place(craft::ui::canvas::ViewCommands::FitOnScreen);
+            // The menu's command, so both give the same zoom, but without its ease.
+            app.ui.views[i].request_zoom_jump();
+            app.ui.views[i].request(craft::ui::canvas::ViewCommands::FitOnScreen);
         }
         if let Some(r) = self.rotation {
             app.ui.views[i].rotation = crate::canvas::document_display::kept_angle(r) as f32;
@@ -1885,6 +1892,12 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
     if let Some(outcome) = open_pcraft_directory(app, path) {
         return outcome;
     }
+    // The version about to be read: one another app writes during the open is a change. Without a read location, the
+    // file is the one the tab would write back to.
+    #[cfg(not(target_arch = "wasm32"))]
+    let version = automation_location(app, path)
+        .or_else(|| app.services.automation_write_location.as_ref().and_then(|locate| locate(path)))
+        .and_then(|file| crate::doc_watch::version_at(&file));
     let opened = match app.services.automation_read.as_mut() {
         Some(read) => read(path),
         None => Err(EngineError::Automation { code: AutomationErrorCode::PathNotAuthorized, message: "automation read authority is not configured".into() }),
@@ -1895,6 +1908,10 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
         // Brushes/gradients go to the preset libraries: no document, no Open Recent entry.
         if !crate::preset_files_ui::is_preset_file(&name) {
             let recent = automation_location(app, path);
+            // Read through the automation read authority: nothing of the open reads its file's
+            // contents from the path, and a later version of the file is read through it too.
+            #[cfg(not(target_arch = "wasm32"))]
+            app.doc_watch.opening_for_automation(true);
             app.opened_from_listed(path, recent.as_deref());
             // The file the tab writes back to, by where it is: a root-relative request path names a
             // file in the working directory to File › Save and to the comparison of files (#21863).
@@ -1920,6 +1937,12 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
                     app.disk_stamps.remove(&doc);
                 }
                 None => {}
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            app.doc_watch.opening_for_automation(false);
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some((doc, own)) = app.session.active().and_then(|state| Some((state.doc.id, state.path.clone()?))) {
+                app.doc_watch.opened_by_automation(doc, path, recent.as_deref(), &own, &bytes, version);
             }
         }
         Ok(json!({"path": path, "name": name, "warnings": warnings}))

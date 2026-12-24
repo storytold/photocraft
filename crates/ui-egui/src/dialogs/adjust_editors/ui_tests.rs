@@ -28,8 +28,12 @@ mod grain_controls_tests;
 mod history_merge_tests;
 #[path = "../../panels/invert_layer_properties_text_tests.rs"]
 mod invert_layer_properties_text_tests;
+#[path = "levels_auto_brightness_contrast_ui_tests.rs"]
+mod levels_auto_brightness_contrast_ui_tests;
 #[path = "levels_auto_history_tests.rs"]
 mod levels_auto_history_tests;
+#[path = "light_ui_tests.rs"]
+mod light_ui_tests;
 #[path = "photo_filter_layer_history_merge_tests.rs"]
 mod photo_filter_layer_history_merge_tests;
 #[path = "vibrance_use_legacy_ui_tests.rs"]
@@ -39,6 +43,7 @@ mod vibrance_white_balance_ui_tests;
 
 /// Whether the engine refuses the adjustment layer `kind` in a document of `mode` (the spelling `file.new` takes) at
 /// `depth`. Vibrance is made in 8- and 16-bit RGB only (#26728); Invert and Threshold are refused in RGB 32-bit.
+/// Hue/Saturation is refused in Grayscale below 32-bit (#25661).
 fn refused_layer(mode: &str, depth: u32, kind: &str) -> bool {
     matches!(
         (mode, kind),
@@ -48,9 +53,11 @@ fn refused_layer(mode: &str, depth: u32, kind: &str) -> bool {
             | ("gray" | "cmyk" | "lab", "vibrance")
     ) || (matches!(kind, "invert" | "threshold") && mode == "rgb" && depth == 32)
         || (kind == "vibrance" && depth == 32)
+        || (kind == "hueSaturation" && mode == "gray" && depth != 32)
 }
 
-const ALL_KINDS: [&str; 18] = [
+const ALL_KINDS: [&str; 19] = [
+    "light",
     "brightnessContrast",
     "levels",
     "curves",
@@ -72,7 +79,8 @@ const ALL_KINDS: [&str; 18] = [
 ];
 
 /// Kinds whose Properties editor has a slider; `every_adjustment_control_family_edits_through_properties` drags the first one.
-const SLIDER_KINDS: [&str; 13] = [
+const SLIDER_KINDS: [&str; 14] = [
+    "light",
     "brightnessContrast",
     "exposure",
     "vibrance",
@@ -175,6 +183,8 @@ fn sliders(h: &Harness<'_, Box<PhotocraftApp>>) -> Vec<Rect> {
 /// Non-default `layer.setAdjustment` parameters for every adjustment kind with editable fields.
 fn non_default_edit(kind: &str, mode: &str) -> Option<serde_json::Value> {
     Some(match kind {
+        // Outside 8 and 16 bit RGB the layer is a Brightness/Contrast layer.
+        "light" => json!({"contrast": 25}),
         "brightnessContrast" => json!({"brightness": 25}),
         "levels" => json!({"inBlack": 12, "gamma": 1.25, "inWhite": 240}),
         "curves" => json!({"points": [[0, 0], [128, 168], [255, 255]]}),
@@ -485,6 +495,36 @@ fn shown_tone(h: &Harness<'_, Box<PhotocraftApp>>) -> Option<&'static str> {
     ["Shadows", "Midtones", "Highlights"].into_iter().find(|name| h.query_all_by_label(name).any(|n| n.accesskit_node().toggled() == Some(Toggled::True)))
 }
 
+#[test]
+fn color_balance_properties_checkbox_is_used_by_menu_and_layer_footer_creation() {
+    let mut h = app_harness("colorBalance", "rgb", 8);
+    let (first, adjustment) = layer(&h);
+    assert!(color_balance_of(&adjustment).3);
+    h.get_by_role_and_label(Role::CheckBox, "Preserve Luminosity").click();
+    h.run_steps(4);
+    assert!(!color_balance_of(&layer(&h).1).3, "the Properties checkbox committed");
+
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "layer.newAdjustmentLayer.colorBalance", json!({})).unwrap();
+    // The menu entry asks with the New Layer step first; OK makes the layer.
+    let step = h.state().framework.dialogs.stack().top().expect("the New Layer step is open");
+    crate::dialogs::confirm(h.state_mut(), &ctx, step).unwrap();
+    h.run_steps(5);
+    let (second, adjustment) = layer(&h);
+    assert_ne!(second, first);
+    assert_eq!(color_balance_of(&adjustment), ([0.0; 3], [0.0; 3], [0.0; 3], false));
+    h.get_by_role_and_label(Role::CheckBox, "Preserve Luminosity").click();
+    h.run_steps(4);
+    assert!(color_balance_of(&layer(&h).1).3);
+    h.get_by_role_and_label(Role::Button, "Create new fill or adjustment layer").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::MenuItem, "Color Balance").click();
+    h.run_steps(5);
+    let (third, adjustment) = layer(&h);
+    assert_ne!(third, second);
+    assert_eq!(color_balance_of(&adjustment), ([0.0; 3], [0.0; 3], [0.0; 3], true));
+}
+
 /// Color Balance in Properties: consecutive edits and Reset share one History step.
 /// Reset clears every tone, shows Midtones and keeps Preserve Luminosity (#25609).
 #[test]
@@ -784,7 +824,8 @@ fn curves_properties_edit_of_red_keeps_an_imported_master_exact() {
         edited_params["red"] = json!([[0, 0], [128, 160], [255, 255]]);
         let edited = values::from_params("curves", &edited_params, &vcx).unwrap();
         let live = values::to_params(&edited, &vcx, true);
-        let preview = photocraft_engine::adjust_params::layer_from_params("curves", &live, &imported, photocraft_doc::ColorMode::Rgb, id).unwrap();
+        let opening = h.state().session.active().unwrap().opening;
+        let preview = photocraft_engine::adjust_params::layer_from_params("curves", &live, &imported, photocraft_doc::ColorMode::Rgb, (opening, id)).unwrap();
         let mut p = super::session::commit_params(&committed, &edited, &vcx).unwrap();
         assert!(p.get("points").is_none(), "{name}: the untouched composite curve is not sent: {p}");
         p["layer"] = json!(id.0);

@@ -1,6 +1,6 @@
 //! Reuse the jittered lattice in cell space. Raster work stays in the original
 //! row/candidate order, including f32 ties.
-use super::{Ctx, Image, MAXC, Rect, cell_point, hash01, native, ncol, subtractive};
+use super::{Ctx, Image, MAXC, Rect, cell_point, crystallize_spacing, hash01, native, ncol, subtractive};
 
 #[derive(Clone, Copy)]
 struct Site {
@@ -178,7 +178,7 @@ fn certified_span<const DOTS: bool>(grid: &Grid, ids: &[usize; 9], x0: i32, y: i
 }
 
 pub(super) fn crystallize(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u32) -> Option<Vec<f32>> {
-    let cell = cell_size.max(2.0);
+    let cell = crystallize_spacing(cell_size);
     let grid = Grid::new(src, out, ctx, cell, seed, false)?;
     crystallize_grid(src, out, ctx, cell, &grid)
 }
@@ -393,6 +393,8 @@ pub(crate) fn tile(
         return None;
     }
     let dots = background.is_some();
+    // Crystallize (no background) packs its points tighter than the Cell Size.
+    let cell = if dots { cell } else { crystallize_spacing(cell) };
     let grid = Grid::new_with(out, ctx, surface.channels(), cell, seed, dots, |sx, sy, color| {
         let (px, py) = if dots { (sx, sy) } else { onto(ctx.bounds, sx, sy) };
         let (x, y) = match extent {

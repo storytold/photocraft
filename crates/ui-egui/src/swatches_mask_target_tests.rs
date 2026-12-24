@@ -3,7 +3,7 @@ use craft::ui::contract::Show as _;
 use egui::{Color32, Pos2, RawInput, Rect, Shape, vec2};
 use serde_json::json;
 
-use super::super::chip_pair;
+use super::super::{chip_colors, chip_pair};
 use crate::PhotocraftApp;
 
 fn has_fill(shape: &Shape, color: Color32) -> bool {
@@ -43,8 +43,15 @@ fn toolbar_swatches_show_gray_on_a_mask_or_alpha_without_changing_swatch_colors(
     app.run("tools.setColors", json!({"foreground": "#0000ff", "background": "#ffff00"}))?;
     let pixels = [Color32::from_rgb(0, 0, 255), Color32::from_rgb(255, 255, 0)];
     let rgb = [Color32::from_rgb(220, 30, 30), Color32::from_rgb(0, 200, 0)];
-    let gray = [Color32::from_gray(87), Color32::from_gray(117)];
-    for target in [json!("mask"), json!({"alpha": 0})] {
+    // A mask draws the same greys as one targeted colour channel (#27758).
+    app.run("channel.target", json!({"channel": "red"}))?;
+    app.run("tools.setColors", json!({"foreground": "#dc1e1e", "background": "#00c800"}))?;
+    let mask_gray = chip_colors(&app).map(|c| Color32::from(crate::panels::color::srgba(c)));
+    // A colour channel shares the pixel swatches, so the blue and yellow are set again for the composite.
+    app.run("channel.target", json!({"channel": "composite"}))?;
+    app.run("tools.setColors", json!({"foreground": "#0000ff", "background": "#ffff00"}))?;
+    let alpha_gray = [Color32::from_gray(87), Color32::from_gray(117)];
+    for (target, gray) in [(json!("mask"), mask_gray), (json!({"alpha": 0}), alpha_gray)] {
         app.run("channel.target", json!({"channel": target}))?;
         app.run("tools.setColors", json!({"foreground": "#dc1e1e", "background": "#00c800"}))?;
         let stored = [app.session.tools.foreground, app.session.tools.background];
@@ -52,6 +59,6 @@ fn toolbar_swatches_show_gray_on_a_mask_or_alpha_without_changing_swatch_colors(
         assert_eq!([app.session.tools.foreground, app.session.tools.background], stored);
     }
     app.run("channel.target", json!({"channel": "composite"}))?;
-    check_swatches(&app, pixels, gray);
+    check_swatches(&app, pixels, alpha_gray);
     Ok(())
 }

@@ -226,11 +226,17 @@ fn replaced_brushes(library: &[BrushPreset], file: &[BrushPreset]) -> Vec<Option
         [|old, new| old.group == new.group && old.builtin == new.builtin, |old, new| old.group == new.group, |old, new| !old.builtin || new.builtin];
     let mut taken = vec![false; library.len()];
     let mut replaces = vec![None; file.len()];
+    // Each name's slots in the library, in order, indexed once: a file of many distinct names
+    // must not rescan the whole library for each (quadratic, on the command thread).
+    let mut by_name: std::collections::HashMap<&str, Vec<usize>> = std::collections::HashMap::new();
+    for (i, old) in library.iter().enumerate() {
+        by_name.entry(old.name.as_str()).or_default().push(i);
+    }
     for fits in passes {
         for (new, slot) in file.iter().zip(&mut replaces).filter(|(_, slot)| slot.is_none()) {
-            let free = library.iter().zip(&mut taken).enumerate().find(|(_, (old, taken))| !**taken && old.name == new.name && fits(old, new));
-            if let Some((i, (_, taken))) = free {
-                *taken = true;
+            let free = by_name.get(new.name.as_str()).and_then(|slots| slots.iter().copied().find(|&i| !taken[i] && fits(&library[i], new)));
+            if let Some(i) = free {
+                taken[i] = true;
                 *slot = Some(i);
             }
         }
@@ -310,6 +316,8 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
             let (mut nb, mut ns) = (0, 0);
+            // Merge by name through an index built once: a file of many distinct names must not
+            // rescan the growing library for each (quadratic, on the command thread).
             if want("brushes") {
                 let previous_entry = s.tools.remembered_preset_entry();
                 let replaces = replaced_brushes(&s.tools.presets, &file.brushes);
@@ -318,6 +326,7 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                     // absurd tree).
                     b.folder.retain(|f| !f.trim().is_empty());
                     b.folder.truncate(crate::brush_preset_cmds::MAX_FOLDER_DEPTH);
+                    // Borrowed mutably (copying a shared list) only once the file has a brush.
                     let lib = std::sync::Arc::make_mut(&mut *s.tools.presets);
                     match replaces.and_then(|i| lib.get_mut(i)) {
                         Some(x) => *x = b,
@@ -335,21 +344,15 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                 // Shapes may share a name, so each imported shape replaces a same-named shape of the
                 // library as it was before the import, each of those at most once: the nth "TriS" of
                 // the file replaces the nth "TriS" there, and the rest are added.
-                let before = s.edit_state.custom_shapes.len();
-                let mut replaced = vec![false; before];
+                // Each name's slots in that library, in order, indexed once.
+                let mut by_name: std::collections::HashMap<String, std::collections::VecDeque<usize>> = std::collections::HashMap::new();
+                for (i, x) in s.edit_state.custom_shapes.iter().enumerate() {
+                    by_name.entry(x.name.clone()).or_default().push_back(i);
+                }
                 for c in file.custom_shapes {
-                    let slot = s
-                        .edit_state
-                        .custom_shapes
-                        .iter()
-                        .take(before)
-                        .enumerate()
-                        .position(|(i, x)| x.name == c.name && !replaced.get(i).copied().unwrap_or(true));
-                    match slot.and_then(|i| s.edit_state.custom_shapes.get_mut(i).zip(replaced.get_mut(i))) {
-                        Some((x, done)) => {
-                            *x = c;
-                            *done = true;
-                        }
+                    let slot = by_name.get_mut(&c.name).and_then(std::collections::VecDeque::pop_front);
+                    match slot.and_then(|i| s.edit_state.custom_shapes.get_mut(i)) {
+                        Some(x) => *x = c,
                         None => s.edit_state.custom_shapes.push(c),
                     }
                     ns += 1;
@@ -551,3 +554,7 @@ mod find_replace_document_tests;
 #[cfg(test)]
 #[path = "edit_menu_cmds/caf_availability_tests.rs"]
 mod caf_availability_tests;
+
+#[cfg(test)]
+#[path = "edit_menu_cmds/fade_smart_filter_tests.rs"]
+mod fade_smart_filter_tests;

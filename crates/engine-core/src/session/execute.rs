@@ -43,6 +43,9 @@ impl Session {
         if id == "layer.setProps" {
             crate::cmd::table::model::layer_menu::refuse_locks_in_indexed(self, params)?;
         }
+        if id == "slice.combine" {
+            crate::slice_cmds::precheck_combine(params)?;
+        }
         // The one place New Group and Group from Layers refuse a Mode the document greys (#18278): `execute` and
         // `precheck` both come through here.
         if id == "layer.new.group" || id == "layer.new.groupFromLayers" {
@@ -110,6 +113,10 @@ impl Session {
         // Painting on or moving a hidden layer is refused, as in Photoshop (#571).
         if let Some(why) = hidden_target::refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
+        }
+        // An empty Box Blur target is refused before dispatch drops a floating selection (#27243).
+        if id == crate::filters::BOX_BLUR_ID && crate::float_cmds::drops_for(self, id) {
+            crate::filters::box_blur_empty_refusal(self, &run_params)?;
         }
         // An empty Black & White target stays enabled, but must refuse before dispatch drops a
         // floating selection: dropping it would move the selection and add a History step.
@@ -182,6 +189,9 @@ impl Session {
         if self.names_existing_layer(spec.id, params) {
             return Ok(());
         }
+        if let Some(r) = crate::type_dynamic_cmds::enabled_for_layer(self, spec.id, params) {
+            return r;
+        }
         // Define Custom Shape on a path the call names (`work` or a saved path): the precondition judges that path,
         // not only the implicit one, as the command itself resolves it (CodeRabbit on #16186).
         if spec.id == "edit.defineCustomShape"
@@ -229,12 +239,20 @@ impl Session {
         if spec.id == "layer.layerStyle.scaleEffects" && params.get("layer").is_some_and(|l| !l.is_null()) {
             return crate::layer_menu_cmds::has_effects(self);
         }
+        // Merge Down naming its layer (a script or an action) is not refused for the state of the pair; only the menu
+        // entry and a call without `layer` are (#27146).
+        if spec.id == "layer.mergeDown" && params.get("layer").is_some_and(|l| !l.is_null()) {
+            return crate::active_layer_of(self).map(|_| ());
+        }
         // Align To = Canvas (#10337 / PR #10358): an explicit `to: "canvas"` aligns one layer to the
         // canvas, so it needs only a document and one selected layer; the menu (no `to`) keeps the
         // two-layer rule.
         if spec.id.starts_with("layer.align.") && params.get("to").and_then(Value::as_str) == Some("canvas") {
             let d = self.active().ok_or_else(|| "no document open".to_string())?;
             return if d.selected_layers().is_empty() { Err("no layer selected".into()) } else { Ok(()) };
+        }
+        if let Some(why) = indexed_filter_refusal(self, spec.id, params) {
+            return Err(why.into());
         }
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
             return Err(why.into());
@@ -284,6 +302,16 @@ impl Session {
             let target = commands::explicit_layer(self, params).map_err(|e| e.to_string())?;
             return crate::vector_cmds::shape_attributes_paste_refusal(self, target.as_slice());
         }
+        // Group Layers naming an existing layer is judged on that layer, as the call runs it (the layer
+        // temporarily active), so an enablement query (no temporary activation) agrees with it: naming
+        // another layer groups it while only the Background is selected (#27147).
+        if spec.id == "layer.groupLayers"
+            && params.get("layer").is_some_and(|l| !l.is_null())
+            && let Ok(Some(target)) = commands::explicit_layer(self, params)
+            && self.active().is_some_and(|d| d.doc.layer(target).is_some())
+        {
+            return crate::layer_multi_cmds::can_group_named_layer(self, target);
+        }
         // Copy Shape Attributes naming its layer likewise copies that shape layer whatever is active
         // or selected.
         if spec.id == "layer.copyShapeAttributes" && params.get("layer").is_some_and(|l| !l.is_null()) {
@@ -300,6 +328,7 @@ impl Session {
         channel_cmds::mask_target_enabled(self, spec.id, params)
             .or_else(|| smart_cmds::explicit_convert_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_replace_enabled(self, spec.id, params))
+            .or_else(|| crate::slice_cmds::combine_enabled(self, spec.id, params))
             .unwrap_or_else(|| (spec.enabled)(self))
     }
 
@@ -576,6 +605,23 @@ fn makes_selection(params: &Value) -> bool {
     })
 }
 
+/// The image of an Indexed Color document takes no filter: the whole Filter menu is greyed there
+/// (#27244). An alpha channel or the Quick Mask, which hold no palette colours, still take the
+/// filters that draw into the targeted channel, and catalogue queries answer. The filters that
+/// act on the image layer whatever is targeted (the Render filters Flame, Picture Frame and Tree,
+/// `render_cmds::draw`; Convert for Smart Filters, which wraps the layer; Vanishing Point) ignore
+/// a channel target, so it is no exception for them.
+fn indexed_filter_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
+    let lists = id.ends_with(".list") || (id == "filter.filterGallery" && params.get("list").and_then(Value::as_bool) == Some(true));
+    let draws_into_channel = channel_cmds::is_channel_target(params)
+        && !matches!(
+            id,
+            "filter.render.flame" | "filter.render.pictureFrame" | "filter.render.tree" | "filter.convertForSmartFilters" | "filter.vanishingPoint"
+        );
+    (id.starts_with("filter.") && !lists && !draws_into_channel && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Indexed))
+        .then_some("not available in Indexed Color mode")
+}
+
 /// A Bitmap document holds only black and white, so Photoshop greys out its filters and its
 /// Image › Adjustments, all but Invert (#10484), filter plug-ins included (`plugin.run`; the
 /// other `plugin.*` commands manage plug-ins). Catalogue queries still answer.
@@ -678,3 +724,7 @@ mod bitmap_mode_tests {
         assert!(s.execute("image.adjustments.colorLookup.list", json!({})).is_ok());
     }
 }
+
+#[cfg(test)]
+#[path = "../box_blur_indexed_tests.rs"]
+mod box_blur_indexed_tests;

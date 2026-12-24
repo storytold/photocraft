@@ -66,6 +66,10 @@ impl PhotocraftApp {
             let next = photocraft_engine::brush_key_cmds::hardness_step(self.session.tools.brush.hardness, id == "tools.increaseBrushHardness");
             return self.run_command_typed("tools.setBrush", json!({"hardness": next}));
         }
+        // Under a filter that deselects what it hides, the layer steps go to the listed rows (#27780).
+        if let Some(result) = crate::layer_filter_ui::nav::intercept(self, id, &params) {
+            return result;
+        }
         if let Some(result) = crate::delete_group_alert::intercept(self, id, &params) {
             return result.map_err(EngineError::Other);
         }
@@ -91,7 +95,9 @@ impl PhotocraftApp {
         let extension = (id == "image.canvasSize").then(|| crate::sizing::canvas_extension_of_params(&params));
         let journal_from = self.session.journal.len();
         let adjustment_notice = self.adjustment_warning_label(id, &params);
+        let selected = crate::layer_filter_ui::settle::before_command(self, id, &params);
         let result = self.run_command_typed_with_target(id, params, target);
+        crate::layer_filter_ui::settle::after_command(self, selected, result.is_ok());
         // A run from an action, a script or the control channel updates the dialog it skipped (#14209).
         if result.is_ok() {
             crate::filter_dialog::remember_runs(self, journal_from);
@@ -177,6 +183,13 @@ impl PhotocraftApp {
         match id {
             "image.adjustments.gradientMap" | "layer.newAdjustmentLayer.gradientMap" => Some(tl!("Gradient Map")),
             "layer.newAdjustmentLayer.rawDevelop" => Some(tl!("RAW Develop")),
+            // Made, converted or merged where the document can't hold a Light layer: what it lost.
+            "layer.newAdjustmentLayer.light"
+            | "image.mode.grayscale"
+            | "image.mode.cmyk"
+            | "image.mode.lab"
+            | "image.mode.bits32"
+            | "edit.convertToProfile" => Some(tl!("Light")),
             "layer.setAdjustment" => {
                 let layer = photocraft_engine::commands::layer_param(&self.session, params).ok()?;
                 match &self.session.active()?.doc.layer(layer)?.content {
@@ -566,19 +579,13 @@ impl PhotocraftApp {
             self.perf.stage.command(id, self.perf.command_ms);
         }
         match &r {
-            Ok(_) => {
+            Ok(reply) => {
                 if self.ui.status_error {
                     self.ui.status.clear();
                     self.ui.status_error = false;
                 }
                 self.sync_views();
-                let removed = self.session.take_samplers_removed();
-                if removed > 0 && !self.ui.status_error {
-                    // A canvas-size change (crop, Canvas Size, Image Size, rotation) dropped Color
-                    // Sampler points that fell outside the new canvas (#1046).
-                    self.ui.status = crate::i18n::trn(crate::i18n::current(), removed as u64, "{n} sample point removed", "{n} sample points removed");
-                    self.ui.status_error = false;
-                }
+                self.tell_side_results(id, reply);
             }
             Err(error) => {
                 let e = error.to_string();
@@ -626,6 +633,21 @@ impl PhotocraftApp {
             self.ui.selected_path_saved = false;
             self.ui.vector_mask_target = false;
             self.ui.mask_target = false;
+        }
+    }
+
+    /// Tells in the status bar what a successful command did that the canvas does not show.
+    fn tell_side_results(&mut self, id: &str, reply: &Value) {
+        let removed = self.session.take_samplers_removed();
+        if removed > 0 && !self.ui.status_error {
+            // A canvas-size change (crop, Canvas Size, Image Size, rotation) dropped Color
+            // Sampler points that fell outside the new canvas (#1046).
+            self.ui.status = crate::i18n::trn(crate::i18n::current(), removed as u64, "{n} sample point removed", "{n} sample points removed");
+            self.ui.status_error = false;
+        }
+        if id == "type.loadDefaultTypeStyles" {
+            self.ui.status = loaded_type_styles_status(reply);
+            self.ui.status_error = false;
         }
     }
 
@@ -705,8 +727,9 @@ impl PhotocraftApp {
             crate::shortcut_dispatch::warn_weak_channel_load(self, id, result);
         }
         self.select_attached_type_path(id, result);
-        if result.is_ok() && id == "select.toWorkPath" {
-            // Make Work Path selects the new work path in the Paths panel, as in Photoshop.
+        if result.is_ok() && matches!(id, "select.toWorkPath" | "type.createWorkPath") {
+            // Make Work Path and Create Work Path select the new work path in the Paths panel, so the canvas draws it
+            // with any tool (#28145).
             self.ui.selected_path = Some("work".into());
         }
         if result.is_ok() && path_mask {
@@ -823,6 +846,16 @@ impl PhotocraftApp {
         self.sync_document_show();
         self.ui.extras.grid = on;
         self.ui.document_show.defaults.grid = on;
+        let over_extras = on && !self.ui.view.extras;
+        self.ui.document_show.grid_over_extras = over_extras;
+        self.ui.document_show.defaults.grid_over_extras = over_extras;
+    }
+
+    /// Whether `document`'s grid is visible, so it is drawn and can pull: View › Show › Grid is on, and View › Extras is
+    /// too unless Grid was turned on after Extras went off (#18532, #28098).
+    pub(crate) fn grid_visible(&self, document: Option<DocId>) -> bool {
+        let show = self.document_show(document);
+        show.grid && (self.ui.view.extras || show.grid_over_extras)
     }
 
     pub(crate) fn set_show_guide_kinds(&mut self, canvas: bool, artboard: bool) {
@@ -961,6 +994,7 @@ impl PhotocraftApp {
         self.canvases.retain(|(doc, _), _| ids.contains(doc));
         self.raster_logs.retain(|(doc, _), _| ids.contains(doc));
         self.navigator_textures.retain(|doc, _| ids.contains(doc));
+        canvas::crop_past_canvas::drop_stale(self);
         // Closing a document cancels its page work; its GPU pages go with `retain_gpu_documents`.
         self.streams.retain(|doc, _| ids.contains(doc));
         // A parameter dialog holds a target in a document that has left the session: it closes with it.
@@ -991,6 +1025,26 @@ const ADDS_LAYER_MASK: [&str; 5] = [
     "layer.layerMask.hideSelection",
     "layer.layerMask.fromTransparency",
 ];
+
+/// The status line of Load Default Type Styles (#27923), which changes nothing on the canvas: what it added, or
+/// why it added nothing.
+fn loaded_type_styles_status(reply: &Value) -> String {
+    match reply["reason"].as_str() {
+        Some("noTypeLayer") => return tl!("No type styles were loaded: the document has no type layer").into(),
+        Some("allNamesExist") => return tl!("No type styles were loaded: the document already has styles with these names").into(),
+        Some(_) => return tl!("No type styles were loaded: there are no saved default type styles").into(),
+        None => {}
+    }
+    let lang = crate::i18n::current();
+    let added = [&reply["characterStyles"], &reply["paragraphStyles"]].into_iter().filter_map(Value::as_u64).sum();
+    let kept: usize = reply["skipped"].as_object().map_or(0, |kinds| kinds.values().filter_map(Value::as_array).map(Vec::len).sum());
+    let mut status = crate::i18n::trn(lang, added, "{n} type style loaded", "{n} type styles loaded");
+    if kept > 0 {
+        status.push_str(". ");
+        status.push_str(&crate::i18n::trn(lang, kept as u64, "{n} was kept as the document has it", "{n} were kept as the document has them"));
+    }
+    status
+}
 
 /// The status line of a failed command run: the refusal in the interface language (see [`translated_refusal`], which
 /// leaves out the engine's wrapper), and any other error as the engine gave it.
@@ -1023,6 +1077,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::adjust_cmds::{BRIGHTNESS_CONTRAST_EMPTY, BRIGHTNESS_CONTRAST_UNAVAILABLE, exposure_mode_refusal_parts};
     use photocraft_engine::commands::GROUP_LOCKED;
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
+    use photocraft_engine::filters::BOX_BLUR_EMPTY;
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
     use photocraft_engine::smart_cmds::SMART_CONTENTS_OPEN;
     if let Some((before, mode)) = exposure_mode_refusal_parts(error) {
@@ -1039,6 +1094,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     [
         BRIGHTNESS_CONTRAST_UNAVAILABLE,
         BRIGHTNESS_CONTRAST_EMPTY,
+        BOX_BLUR_EMPTY,
         GLOBAL_LIGHT_BACKGROUND_ONLY,
         LAYER_LOCKED,
         CAF_LOCKED_OUTPUT,
@@ -1051,6 +1107,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     .find_map(|reason| {
         let before = error.strip_suffix(reason).filter(|before| before.is_empty() || before.ends_with(": "))?;
         let text = match reason {
+            BOX_BLUR_EMPTY => tl!("Could not complete the Box Blur command because the selected area is empty."),
             GLOBAL_LIGHT_BACKGROUND_ONLY => tl!("the document has only the Background layer"),
             LAYER_LOCKED => tl!("the layer is locked"),
             CAF_LOCKED_OUTPUT => tl!("the layer is locked, so Content-Aware Fill cannot fill it"),

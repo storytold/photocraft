@@ -114,10 +114,43 @@ pub fn type_size_in_range(size: f64) -> bool {
     size.is_finite() && (TYPE_SIZE_MIN_PT as f32..=TYPE_SIZE_MAX_PT as f32).contains(&(size as f32))
 }
 
+/// Refuses an `autoLeading` below 0 % or above 500 %: negative values run lines upwards, huge ones push them out of the box.
+fn check_auto_leading(p: &Value) -> std::result::Result<(), String> {
+    match p.get("autoLeading").filter(|v| !v.is_null()) {
+        Some(v) if !v.as_f64().is_some_and(|x| (0.0..=500.0).contains(&x)) => Err("autoLeading must be between 0 and 500 %".into()),
+        _ => Ok(()),
+    }
+}
+
+/// The `check_params` hook: an `autoLeading` outside 0 to 500 % is refused before a floating selection drops, so a
+/// refused call changes nothing and adds no History step. The commands check it again when they run (direct callers).
+pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+    if !matches!(id, "type.create" | "type.createSelection" | "type.setStyle" | "type.edit") {
+        return Ok(());
+    }
+    // `type.edit` takes paragraph keys only in its `paragraph` object: a top-level or per-run `autoLeading` is not read.
+    if id == "type.edit" {
+        return match p.get("paragraph") {
+            Some(para) => check_auto_leading(para).map_err(|m| bad(id, format!("paragraph: {m}"))),
+            None => Ok(()),
+        };
+    }
+    check_auto_leading(p).map_err(|m| bad(id, m))
+}
+
 /// Validates text metrics (size, tracking, leading, baseline shift, scales) that can otherwise
 /// exceed the rasterizer's supported range or overflow `f32`, which a .pcraft manifest cannot hold,
 /// and the superscript/subscript `baseline`, so a typo is an error rather than a reset to Normal.
+/// Also the paragraph `autoLeading`: for the places that take character and paragraph keys together
+/// (new layers, `type.setStyle`, the Type tool's defaults). Character-only places (a run, pasted text
+/// attributes) use [`check_char_metrics`], which does not read the paragraph-only field.
 pub fn check_size_tracking(p: &Value) -> std::result::Result<(), String> {
+    check_auto_leading(p)?;
+    check_char_metrics(p)
+}
+
+/// [`check_size_tracking`] without `autoLeading`, for character-only parameters.
+fn check_char_metrics(p: &Value) -> std::result::Result<(), String> {
     if let Some(v) = p.get("size") {
         match v.as_f64() {
             Some(size) if type_size_in_range(size) => {}
@@ -1278,6 +1311,7 @@ fn info(s: &Session, p: &Value) -> Result<Value> {
     if !warnings.is_empty() {
         out["warnings"] = json!(warnings);
     }
+    cut_text::report(&d.doc, id, Some(&layout), &mut out);
     Ok(out)
 }
 
@@ -1453,6 +1487,9 @@ pub fn specs() -> Vec<CommandSpec> {
                         out["warnings"] = json!(warnings);
                     }
                 }
+                if let Some(d) = s.active() {
+                    cut_text::report(&d.doc, id, None, &mut out);
+                }
                 Ok(out)
             },
         },
@@ -1495,7 +1532,7 @@ pub fn specs() -> Vec<CommandSpec> {
                                 return Err(bad(command, "run is outside the inserted text"));
                             }
                             check_kerning(run).map_err(|msg| bad(command, msg))?;
-                            check_size_tracking(run).map_err(|msg| bad(command, msg))?;
+                            check_char_metrics(run).map_err(|msg| bad(command, msg))?;
                             crate::commands::check_f32_values(command, run)?;
                             styled_runs.push((a, b, run));
                         }
@@ -1523,9 +1560,10 @@ pub fn specs() -> Vec<CommandSpec> {
                 let id = layer_id(s, p)?;
                 let name = p.get("name").and_then(Value::as_str).map(str::to_string);
                 check_kerning(p).map_err(|m| bad("type.edit", m))?;
-                check_size_tracking(p).map_err(|m| bad("type.edit", m))?;
+                check_char_metrics(p).map_err(|m| bad("type.edit", m))?;
                 if let Some(para) = p.get("paragraph") {
                     check_list(para).map_err(|m| bad("type.edit", format!("paragraph: {m}")))?;
+                    check_auto_leading(para).map_err(|m| bad("type.edit", format!("paragraph: {m}")))?;
                 }
                 let mut pasted_styles = Vec::new();
                 if let Some(Value::Array(runs)) = p.get("runs") {
@@ -1539,7 +1577,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         {
                             return Err(bad("type.edit", format!("runs[{i}]: `end` ({end}) is before `start` ({start})")));
                         }
-                        check_size_tracking(r).map_err(|m| bad("type.edit", m))?;
+                        check_char_metrics(r).map_err(|m| bad("type.edit", m))?;
                         let pasted: Option<PastedCharStyle> = r
                             .get("pastedStyle")
                             .map(|value| serde_json::from_value(value.clone()))
@@ -1679,7 +1717,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: Box::leak(
-                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":%,"direction":"auto|ltr|rtl","hyphenate":bool,"list":"none|bullet|numbered"|{{"bullet":text,"start":n=1,"tier":n=0}}|{{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}}|null (a marker drawn before each paragraph, not part of its text; numbered paragraphs that follow each other count up)}}"##)
+                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":0..500 %,"direction":"auto|ltr|rtl","hyphenate":bool,"list":"none|bullet|numbered"|{{"bullet":text,"start":n=1,"tier":n=0}}|{{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}}|null (a marker drawn before each paragraph, not part of its text; numbered paragraphs that follow each other count up)}}"##)
                     .into_boxed_str(),
             ),
             enabled: has_doc,
@@ -1717,7 +1755,14 @@ pub fn specs() -> Vec<CommandSpec> {
                     Ok(())
                 })?;
                 let id = ids.first().ok_or_else(|| EngineError::Other("select a type layer".into()))?;
-                info(s, &json!({ "layer": id.0 }))
+                let mut out = info(s, &json!({ "layer": id.0 }))?;
+                // The result describes the first layer; the box of any other can be too small as well.
+                if let Some(d) = s.active() {
+                    for other in ids.iter().skip(1) {
+                        cut_text::warn(&d.doc, *other, &mut out);
+                    }
+                }
+                Ok(out)
             },
         },
         CommandSpec {
@@ -1754,7 +1799,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Type Layer Info",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?} → text, runs/paragraphs (char offsets + styles), shape, transform, laid-out lines (text space px), bounds"##,
+            params: r##"{"layer":id?} → text, runs/paragraphs (char offsets + styles), shape, transform, laid-out lines (text space px), bounds, "textCut":{"drawn","characters","heightNeeded" (vertical type: "widthNeeded")} when the box hides text"##,
             enabled: has_doc,
             journal: false,
             run: |s, p| info(s, p),
@@ -1955,11 +2000,11 @@ fn paste_text_attributes(s: &mut Session, p: &Value) -> Result<Value> {
         for id in &ids {
             if let Some(LayerContent::Text(t)) = doc.layer(*id).map(|l| &l.content) {
                 let props = shown_style_params(t, &merged)?;
-                check_size_tracking(&props).map_err(|m| bad(CMD, m))?;
+                check_char_metrics(&props).map_err(|m| bad(CMD, m))?;
             }
         }
     } else {
-        check_size_tracking(style_props).map_err(|m| bad(CMD, m))?;
+        check_char_metrics(style_props).map_err(|m| bad(CMD, m))?;
     }
     let mut probe = CharStyle::default();
     if !apply_char_props(&mut probe, style_props) {
@@ -1978,7 +2023,7 @@ fn paste_text_attributes(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             style_props.clone()
         };
-        check_size_tracking(&props).map_err(|m| bad(CMD, m))?;
+        check_char_metrics(&props).map_err(|m| bad(CMD, m))?;
         if a < b {
             style_range(t, a, b, &|st| {
                 if clear_features {
@@ -1996,6 +2041,14 @@ fn paste_text_attributes(s: &mut Session, p: &Value) -> Result<Value> {
     info(s, &json!({ "layer": id.0 }))
 }
 
+#[cfg(test)]
+#[path = "type_auto_leading_range_tests.rs"]
+mod auto_leading_range_tests;
+#[path = "type_cut_text.rs"]
+mod cut_text;
+#[cfg(test)]
+#[path = "type_cut_text_tests.rs"]
+mod cut_text_tests;
 #[cfg(test)]
 #[path = "type_rotate_roman_tests.rs"]
 mod rotate_roman_tests;

@@ -19,7 +19,7 @@ use photocraft_engine::prefs::Unit;
 
 use super::begin::{apply_edit, depth_unavailable_interpolations, enter_warp, warp_refusal, warps_type};
 use super::commit::{apply_box, cancel};
-use super::warp::{edit_session_warp, set_warp};
+use super::warp::{change_grid, grid_refusal, set_reset_warp, set_warp};
 use super::{BezierMesh, PhotocraftApp, Warp, WarpStyle, json};
 use crate::option_cells::number;
 use crate::state::{SessionWarp, WarpGuideColor, WarpGuideOptions, WarpGuideShow};
@@ -63,10 +63,11 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // or channel and Content-Aware Scale keep it hidden.
     let warp_greyed = t.content_aware.is_none() && warp_refusal(app).is_some();
     // A 32-bit document lists Bicubic greyed; the session opened at Bilinear in its place (#17881).
-    let unavailable = depth_unavailable_interpolations(app);
+    let unavailable = depth_unavailable_interpolations(app, t.target.as_ref());
     let out = {
         let mut bar = TransformBar::new(Label::from(tl!("Free Transform").to_string()), &t.session, Bind::bound(&mut settings))
             .units(x_text, y_text)
+            .position_decimals(position_decimals)
             .size_units(&units)
             .unavailable_interpolations(unavailable)
             .warp_switch_greyed(warp_greyed);
@@ -181,8 +182,31 @@ pub(crate) fn note_press(ctx: &egui::Context, input: &egui::RawInput) {
         _ => None,
     });
     if let Some(press) = last {
-        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("pc-warp-bar-press"), press));
+        ctx.data_mut(|data| {
+            data.insert_temp(egui::Id::unique("pc-warp-bar-press"), press);
+            // Any new press ends the pick before it.
+            data.remove_temp::<u64>(egui::Id::unique("pc-popup-click"));
+        });
     }
+    // The press or release of a click in a popup, for `popup_just_clicked`.
+    if input.events.iter().any(|event| matches!(event, egui::Event::PointerButton { .. })) {
+        let pass = ctx.cumulative_pass_nr();
+        ctx.data_mut(|data| {
+            let press = data.get_temp::<LastPress>(egui::Id::unique("pc-warp-bar-press"));
+            if matches!(press, Some(LastPress::Pointer { in_popup: true, .. })) {
+                data.insert_temp(egui::Id::unique("pc-popup-click"), pass);
+            }
+        });
+    }
+}
+
+/// The passes a list may take to report the row a click picked.
+const PICK_PASSES: u64 = 4;
+
+/// Whether the pointer has just clicked in an open popup, so a change that arrives now is a pick from it.
+pub(crate) fn popup_just_clicked(ctx: &egui::Context) -> bool {
+    let clicked = ctx.data(|data| data.get_temp::<u64>(egui::Id::unique("pc-popup-click")));
+    clicked.is_some_and(|pass| ctx.cumulative_pass_nr().saturating_sub(pass) <= PICK_PASSES)
 }
 
 /// Whether a list or popup opened from this bar (Grid, Warp, the guide-line gear) has closed since the bar last ran, by
@@ -364,6 +388,12 @@ fn ruler_texts(app: &PhotocraftApp) -> (RulerText, RulerText) {
     (text(dw), text(dh))
 }
 
+/// The most decimals X and Y show: two in pixels, so a reference point on half a pixel reads as it is (#25396, #28332);
+/// the other ruler units keep their own.
+fn position_decimals(kind: UnitKind) -> usize {
+    if kind == UnitKind::Pixels { 2 } else { *kind.decimals().end() }
+}
+
 /// The Warp menu's styles in Photoshop's order: Custom and the presets, then Cylinder (#4112).
 /// The list has no None (#12500: the reference starts it at Custom; a None warp reads as Custom,
 /// [`warp_values`]). Over type, Cylinder is not offered and Custom is listed greyed (#3004: Warp
@@ -413,7 +443,9 @@ fn warp_edit(app: &mut PhotocraftApp, edit: WarpFieldsEdit) {
             return;
         }
         WarpFieldsEdit::Grid(n) => {
-            let _ = edit_session_warp(app, "edit.transform.warpGrid", &json!({ "size": n }));
+            if let Err(error) = change_grid(app, n, n) {
+                crate::dialogs::alerts::report_error(app, error);
+            }
             return;
         }
         // Grid › Custom… asks for the columns and rows first (#12502).
@@ -425,7 +457,7 @@ fn warp_edit(app: &mut PhotocraftApp, edit: WarpFieldsEdit) {
             let Some(style) = WarpStyle::parse(&key) else { return };
             let on_type = warps_type(app);
             match style {
-                WarpStyle::Custom => Warp::custom(w.to_mesh(1, 1), b),
+                WarpStyle::Custom => Warp::custom(w.to_mesh(1, 1), b).with_corners(&w.corners),
                 WarpStyle::None if on_type => Warp::none(b),
                 WarpStyle::None => Warp::custom(BezierMesh::identity(b, 1, 1), b),
                 // A box too thin for a cylinder keeps its shape.
@@ -457,7 +489,7 @@ fn warp_edit(app: &mut PhotocraftApp, edit: WarpFieldsEdit) {
 /// Bend 0, as Warp opens there, #12499). One undo step through the session, and no Split tool armed.
 pub fn reset_warp(app: &mut PhotocraftApp) {
     let Some((b, on_type)) = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| (w.warp.bounds, w.on_type)) else { return };
-    set_warp(app, if on_type { Warp { style: WarpStyle::Arc, ..Warp::none(b) } } else { Warp::custom(BezierMesh::identity(b, 1, 1), b) });
+    set_reset_warp(app, if on_type { Warp { style: WarpStyle::Arc, ..Warp::none(b) } } else { Warp::custom(BezierMesh::identity(b, 1, 1), b) });
     if let Some(pv) = app.transform_preview.as_mut() {
         pv.split = None;
     }
@@ -492,22 +524,49 @@ fn open_custom_grid(app: &mut PhotocraftApp) {
     });
 }
 
-/// OK in Custom Grid Size: an even columns × rows grid over the warp being edited, the surface
-/// kept, as one step of the transform session. Cancel never gets here and changes nothing.
+/// The columns and rows the Custom Grid Size dialog's `fields` give, whole numbers within the dialog's range.
+fn custom_grid_counts(fields: &DialogFields) -> Option<(usize, usize)> {
+    let count = |key: &str| fields.number(key).filter(|n| n.is_finite()).map(|n| n.round().clamp(CUSTOM_GRID_RANGE.0, CUSTOM_GRID_RANGE.1) as usize);
+    Some((count(COLUMNS)?, count(ROWS)?))
+}
+
+/// The command OK in the Custom Grid Size dialog runs, with its values, for the automation policy to judge when the
+/// dialog is confirmed (the dialog's own key is no command); `None` for fields that give no grid.
+pub(crate) fn custom_grid_command(fields: serde_json::Value) -> Option<(String, serde_json::Value)> {
+    let (columns, rows) = custom_grid_counts(&serde_json::from_value::<DialogFields>(fields).ok()?)?;
+    Some(("edit.transform.warpGrid".to_owned(), json!({ "columns": columns, "rows": rows })))
+}
+
+/// Judges OK in Custom Grid Size before it closes: a grid change that has to ask while another question is open is
+/// refused with the reason under the rows, so the dialog stays open and nothing is dropped.
+pub(crate) fn check_custom_grid(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    let Some((columns, rows)) = custom_grid_counts(&result.fields) else { return Ok(()) };
+    grid_refusal(app, columns, rows).map_or(Ok(()), |reason| Err(Label::from(reason)))
+}
+
+/// OK in Custom Grid Size: an even columns × rows grid over the warp being edited, as one step of
+/// the transform session ([`change_grid`]). Cancel never gets here and changes nothing.
 pub(crate) fn run_custom_grid(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
-    let count = |key: &str| result.fields.number(key).filter(|n| n.is_finite()).map(|n| n.round().clamp(CUSTOM_GRID_RANGE.0, CUSTOM_GRID_RANGE.1) as u64);
-    let (Some(columns), Some(rows)) = (count(COLUMNS), count(ROWS)) else {
+    let Some((columns, rows)) = custom_grid_counts(&result.fields) else {
         crate::dialogs::alerts::report_error(app, "the Custom Grid Size dialog has no columns or rows");
         return;
     };
-    if let Err(error) = edit_session_warp(app, "edit.transform.warpGrid", &json!({ "columns": columns, "rows": rows })) {
+    if let Err(error) = change_grid(app, columns, rows) {
         crate::dialogs::alerts::report_error(app, error);
     }
 }
 
 #[cfg(test)]
+#[path = "warp_bend_decimal_tests.rs"]
+mod warp_bend_decimal_tests;
+
+#[cfg(test)]
 #[path = "warp_custom_grid_dialog_tests.rs"]
 mod warp_custom_grid_dialog_tests;
+
+#[cfg(test)]
+#[path = "warp_grid_change_tests.rs"]
+mod warp_grid_change_tests;
 
 #[cfg(test)]
 #[path = "interpolation_label_tests.rs"]

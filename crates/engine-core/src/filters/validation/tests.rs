@@ -77,7 +77,6 @@ fn core_filter_numbers_reject_wrong_types_and_documented_range_violations() {
     // Each numeric field in the core registry, independently of the validation table.
     let cases = [
         ("blur.gaussianBlur", "radius", 0.1, 1000.0),
-        ("blur.boxBlur", "radius", 1.0, 2000.0),
         ("blur.motionBlur", "angle", -360.0, 360.0),
         ("blur.motionBlur", "distance", 1.0, 2000.0),
         ("blur.radialBlur", "amount", 1.0, 100.0),
@@ -91,7 +90,6 @@ fn core_filter_numbers_reject_wrong_types_and_documented_range_violations() {
         ("sharpen.smartSharpen", "amount", 1.0, 500.0),
         ("sharpen.smartSharpen", "radius", 0.1, 64.0),
         ("sharpen.smartSharpen", "reduceNoise", 0.0, 100.0),
-        ("noise.addNoise", "amount", 0.1, 400.0),
         ("noise.median", "radius", 1.0, 500.0),
         ("noise.dustAndScratches", "radius", 1.0, 500.0),
         ("noise.dustAndScratches", "threshold", 0.0, 255.0),

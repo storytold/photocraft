@@ -56,6 +56,16 @@ pub fn follow(app: &mut PhotocraftApp, source: Source, pan: ViewPan) {
     });
 }
 
+/// The view a gesture moves itself: the one the main window's canvas or pane shows, or the one a window shows.
+pub(crate) fn source_key(app: &PhotocraftApp, source: Source) -> Option<ViewKey> {
+    match source {
+        Source::Main { idx, view } => app.session.documents().get(idx).map(|st| ViewKey { doc: st.doc.id, view }),
+        Source::Window(id) => {
+            app.ui.document_windows.floating.iter().find(|(g, _)| g.id == id).and_then(|(g, _)| g.shown.or_else(|| g.documents.first().copied()))
+        }
+    }
+}
+
 /// Calls `place` once for every shown view except the one `source` shows, with the index of the
 /// document the view shows (`None` when the view's document is not found): the main window's
 /// view or its Arrange panes, unless Home or an open-file card hides them, and the document
@@ -63,13 +73,7 @@ pub fn follow(app: &mut PhotocraftApp, source: Source, pan: ViewPan) {
 /// document (New Window for Document) are two views here. Shared by Scroll All Windows and the Zoom
 /// tool's Zoom All Windows (`zoom_all_windows.rs`).
 pub(crate) fn each_other_view(app: &mut PhotocraftApp, source: Source, mut place: impl FnMut(Option<usize>, &mut View)) {
-    // The view the gesture moves itself: the one the main window's canvas or pane shows, or the one a window shows.
-    let source = match source {
-        Source::Main { idx, view } => app.session.documents().get(idx).map(|st| ViewKey { doc: st.doc.id, view }),
-        Source::Window(id) => {
-            app.ui.document_windows.floating.iter().find(|(g, _)| g.id == id).and_then(|(g, _)| g.shown.or_else(|| g.documents.first().copied()))
-        }
-    };
+    let source = source_key(app, source);
     let mut shown: Vec<ViewKey> = Vec::new();
     if !main_canvas_hidden(app) {
         // The main window shows the arranged panes, or else a docked view alone.

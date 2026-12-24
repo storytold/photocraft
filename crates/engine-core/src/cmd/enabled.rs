@@ -85,7 +85,8 @@ fn locked_refusal(doc: &Document, id: LayerId, refuses: impl Fn(photocraft_doc::
     Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)))
 }
 
-pub(crate) fn check_all_unlocked(doc: &Document, id: LayerId) -> Result<()> {
+/// Refuse a layer with Lock All, its own or a group's; Lock Image Pixels alone passes.
+pub fn check_all_unlocked(doc: &Document, id: LayerId) -> Result<()> {
     locked_refusal(doc, id, |locks| locks.all)
 }
 

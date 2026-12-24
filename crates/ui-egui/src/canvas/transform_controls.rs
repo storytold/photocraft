@@ -4,7 +4,7 @@ use crate::state::Tool;
 use craft::behavior::EditEvent;
 use craft::behavior::geometry::quad::{BoxPart, BoxRules, BoxState, TransformMode};
 use craft::behavior::kurbo::{self, BezPath};
-use craft::draw::ui::transform::{RotateZone, TransformBox, TransformEdit, TransformReach};
+use craft::draw::ui::transform::{ApplyBy, RotateZone, TransformBox, TransformEdit, TransformReach};
 use craft::ui::contract::{Bind, Props as _, Show as _};
 
 // The hit-zone tests (`transform_hit_zone_tests.rs`, tools-w31) read `super::*`.
@@ -257,8 +257,8 @@ pub(crate) enum ControlsPress {
     Refused,
 }
 
-/// Enter Free Transform on a still corner click or the first `Begin` of the controls' box: on every
-/// selected layer, as the frame shows them (#6501). With the Background among them it shows the
+/// Enter Free Transform on a still click on a handle or in the rotate zone, or on the first `Begin` of the controls'
+/// box: on every selected layer, as the frame shows them (#6501). With the Background among them it shows the
 /// locked-layer alert and changes nothing (#11101).
 pub(crate) fn begin_controls(app: &mut PhotocraftApp, ctx: &egui::Context) -> ControlsPress {
     if framed(app, true).is_none() {
@@ -313,7 +313,7 @@ fn controls_box(
     let control = TransformBox::new(CONTROLS_LABEL, Bind::given(state), start, 0.0)
         .rules(rules)
         .rotate_zone(RotateZone::Band)
-        .reference_point(true)
+        .reference_point(settings.show_reference_point)
         .inside_moves(false)
         .session_arrows(false)
         .id(id);
@@ -325,11 +325,12 @@ fn controls_box(
 }
 
 /// Move › Show Transform Controls over the canvas body `rect`: a `TransformBox` on [`frame`] whose inside and outside
-/// (past the corner rotate bands) and arrow keys stay the Move tool's. Its centre is the reference point: a drag there
-/// moves the point in a Free Transform session, not the layer (measured, #18161). Its first `Begin`, or a still click on a
-/// corner in the [`measured_view`], runs [`begin_controls`]; once
-/// a session starts, this pass's box events go to the session, and from the next pass the session's
-/// `TransformOverlay`, given the same [`box_id`](crate::transform_tool::box_id), carries the drag on.
+/// (past the corner rotate bands) and arrow keys stay the Move tool's. With the Show Reference Point preference on, its
+/// centre is the reference point: a drag there moves the point in a Free Transform session, not the layer (measured,
+/// #18161). Off, no point is drawn and a drag there moves the layer (measured, #25467). Its first `Begin`, or a still
+/// click on a corner, on an edge or in the rotate band, runs [`begin_controls`]; once a session starts, this pass's box
+/// events go to the session, and from the next pass the session's `TransformOverlay`, given the same
+/// [`box_id`](crate::transform_tool::box_id), carries the drag on.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect, idx: usize, session_box_shown: bool) {
     let ignore_press = app.transform_controls_ignore_press;
     if !ui.input(|i| i.pointer.any_down()) {
@@ -369,14 +370,14 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect,
         return;
     }
     if !out.edit.events.iter().any(|event| matches!(event, EditEvent::Begin { .. })) {
-        // A still corner click opens the unchanged box on release (#25468). Use the grip the box hit, even on small
-        // frames. Other grips and views were not measured and stay drag-only, and so do floating pixels: a session
-        // drops them into the layer first, a history step Escape would leave behind.
+        // A still click on a corner, an edge or the rotate band opens the unchanged box on release, at every zoom
+        // (#25468, #26897). The box reports a click on its rotate band as a click outside it. Floating pixels stay
+        // drag-only: a session drops them into the layer first, a history step Escape would leave behind.
         // Any movement begins an edit, and its release then carries the edit's end: only a pass without edit events is a
         // still click.
-        let still = out.edit.events.is_empty() && matches!(out.clicked, Some((BoxPart::Corner(_), _)));
+        let on_control = matches!(out.clicked, Some((BoxPart::Corner(_) | BoxPart::Edge(_), _))) || matches!(out.apply, Some(ApplyBy::ClickOutside { .. }));
         let floating = app.session.active().is_some_and(|st| photocraft_engine::float_cmds::floating(st).is_some());
-        if still && !floating && measured_view(&space.view, ui.ctx().pixels_per_point()) {
+        if on_control && out.edit.events.is_empty() && !floating {
             begin_controls(app, ui.ctx());
         }
         return;
@@ -387,11 +388,6 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect,
     let now = ui.input(|i| i.time);
     let settings = crate::transform_tool::settings(app);
     if let Some(t) = app.ui.transform.as_mut() {
-        // The session's box hides its reference point unless the setting shows it, and a hidden point takes no part
-        // of the press: show it, so the session's box carries a drag that began on the centre (#18161).
-        if out.held == Some(BoxPart::Pivot) {
-            t.session.apply(TransformEdit::ReferencePoint(true), now);
-        }
         for event in out.edit.events.iter().cloned() {
             t.session.apply(TransformEdit::Box(event), now);
         }
@@ -418,3 +414,7 @@ mod quick_mask_transform_controls_tests;
 #[cfg(test)]
 #[path = "transform_controls_locked_hidden_tests.rs"]
 mod transform_controls_locked_hidden_tests;
+
+#[cfg(test)]
+#[path = "transform_controls_reference_point_tests.rs"]
+mod transform_controls_reference_point_tests;

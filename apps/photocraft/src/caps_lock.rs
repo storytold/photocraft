@@ -11,7 +11,11 @@
 //! - **Windows**: `GetKeyState(VK_CAPITAL)` through the safe `winsafe` binding.
 //! - **macOS**: `CGEventSourceFlagsState` (`kCGEventFlagAlphaShift`) through `core-graphics2`.
 //! - **Native Wayland**: there is no global keyboard-state query (no equivalent of XKB GetState or
-//!   VK_CAPITAL); the service is `None` there and Caps Lock leaves the cursor preference alone.
+//!   VK_CAPITAL), but the compositor tells the locked modifiers to the window that has the keyboard.
+//!   `craft::window::watch_caps_lock` reads them on the window's own connection (#27041).
+//!
+//! craft-ui's cursors ask `craft::window::caps_lock`. On Linux the watch makes that answer for our
+//! window, so they and this service read the same state.
 //!
 //! No `unsafe`: every OS call goes through a safe binding.
 
@@ -53,12 +57,19 @@ mod platform {
     use x11rb::rust_connection::RustConnection;
 
     pub fn service(cc: &eframe::CreationContext<'_>) -> Option<CapsLockFn> {
+        // It keeps the window's connection open while it lives, so the service owns it.
+        let watch = match craft::window::watch_caps_lock(cc.winit_window()?.clone()) {
+            Ok(watch) => watch,
+            Err(error) => {
+                log::warn!("couldn't watch the Caps Lock state: {error}");
+                return None;
+            }
+        };
         // XKB keyboard state lives on the X server. The window is our window: whether it is X11
-        // (or XWayland) is whether there is an X server to ask. Native Wayland has no such
-        // connection and degrades to the cursor preference (no service).
+        // (or XWayland) is whether there is an X server to ask. Native Wayland asks the watch.
         let is_x11 = matches!(cc.window_handle().ok()?.as_raw(), RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_));
         if !is_x11 {
-            return None;
+            return Some(Box::new(move || watch.caps_lock()));
         }
         // Lazily opened on first use and kept: the Lock-modifier mask is stable per keymap, so it
         // is queried once and only the toggle state is re-read every frame.
@@ -67,6 +78,8 @@ mod platform {
         // connection doesn't reconnect and log on every frame.
         let mut retry_at: Option<std::time::Instant> = None;
         Some(Box::new(move || {
+            // The shared cursors ask our X11 window too, while the service holds the watch.
+            let _ = &watch;
             if retry_at.is_some_and(|t| std::time::Instant::now() < t) {
                 return false;
             }
