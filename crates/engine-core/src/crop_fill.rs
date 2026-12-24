@@ -7,9 +7,10 @@
 //! background colour the crop gave its new area (#28485). The Background is synthesised when it is
 //! the active layer, and in the unmeasured cases (Delete Cropped Pixels off, or a hidden, locked,
 //! nonpixel or empty active layer), which retain the Background-else-active target. An eligible
-//! active layer that is translucent, blended, masked, clipped, or has Blend If or excluded
-//! channels is unmeasured too: the Background is filled as well as that layer. Other layers keep their transparency, as after a plain crop.
-//! Each connected piece of the
+//! active layer that is translucent, blended, masked, clipped, has Blend If, excluded channels,
+//! layer effects or advanced blending options, or sits in a frame or an artboard is unmeasured
+//! too: the Background is filled as well as that layer. Other layers keep their transparency, as
+//! after a plain crop. Each connected piece of the
 //! uncovered area (each corner, each edge strip) is filled on its own, with Photoshop's sampling
 //! window around that piece, and only pixels the image covers are sampled.
 //!
@@ -128,8 +129,8 @@ enum Outcome {
 pub(crate) fn fill_uncovered(doc: &mut Document, active: Option<LayerId>, cov: &Coverage, delete: bool) -> Result<bool> {
     if delete && let Some(id) = active_target(doc, active) {
         if !measured_look(doc, id) {
-            // Translucent, blended or masked: unmeasured, so as before the Background is filled
-            // and the active layer too, and the Background's continued image shows through.
+            // Not a plain look: unmeasured, so as before the Background is filled and the active
+            // layer too, and the Background's continued image shows where the layer's doesn't.
             let background = fill_layer(doc, target_layer(doc, active), cov, false)? == Outcome::Filled;
             let own = fill_layer(doc, Ok(id), cov, true)? == Outcome::Filled;
             return Ok(background || own);
@@ -311,7 +312,15 @@ fn has_pixels_in(surf: &Surface, area: Rect) -> bool {
         return !area.is_empty();
     }
     let a = surf.channels().saturating_sub(1);
-    contains_donor(surf.content_bounds().intersect(&area), |x, y| surf.sample_channel(x, y, a) > 0.0)
+    let bounds = surf.content_bounds().intersect(&area);
+    let shows = |x, y| surf.sample_channel(x, y, a) > 0.0;
+    if !surf.default_is_clear() {
+        // A pixel between the tiles shows too, so the scan ends at the first one.
+        return contains_donor(bounds, shows);
+    }
+    // Only the stored tiles: the gap between far-apart pixels can be the whole canvas, and this
+    // runs before the fill's size limit.
+    surf.tiles().any(|(c, _)| contains_donor(c.rect().intersect(&bounds), shows))
 }
 
 /// The active pixel layer the fill may go to instead of the Background below it: only an editable
@@ -329,8 +338,9 @@ fn active_target(doc: &Document, active: Option<LayerId>) -> Option<LayerId> {
 
 /// Whether the active layer `id` shows its pixels plainly, the look measured for the active-only
 /// fill: opacity and fill opacity 1, blend mode Normal, no layer mask and no vector mask, not
-/// clipped to the layer below, no Blend If range that hides pixels and no channel left out of
-/// blending. The groups around it count too (a group's own blend may be pass-through). Any other
+/// clipped to the layer below, no Blend If range that hides pixels, no channel left out of
+/// blending, no layer effects, default advanced blending options, and no frame or artboard to
+/// clip it. The groups around it count too (a group's own blend may be pass-through). Any other
 /// look keeps the fill on the Background as well.
 fn measured_look(doc: &Document, id: LayerId) -> bool {
     let Some(path) = doc.path_of(id) else { return false };
@@ -345,6 +355,10 @@ fn measured_look(doc: &Document, id: LayerId) -> bool {
                 && !l.clipped
                 && l.blend_if.is_default()
                 && l.excluded_channels == 0
+                && !photocraft_compose::effects::has_effects(l)
+                && l.advanced.is_default()
+                && l.frame.is_none()
+                && l.artboard().is_none()
         })
     })
 }

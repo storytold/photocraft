@@ -63,6 +63,15 @@ fn blocks(edit: impl FnOnce(&mut Document, LayerId)) -> (Session, LayerId, Layer
     (s, bg, id)
 }
 
+/// Puts the top layer `id` in a group that `edit` can change.
+fn group_around(doc: &mut Document, id: LayerId, edit: impl FnOnce(&mut Layer)) {
+    let layer = doc.layers.pop().unwrap();
+    assert_eq!(layer.id, id);
+    let mut group = Layer::group("Group", vec![layer]);
+    edit(&mut group);
+    doc.layers.push(group);
+}
+
 fn grown() -> Value {
     json!({"x": 0, "y": 0, "width": 100, "height": 60})
 }
@@ -153,13 +162,28 @@ fn unmeasured_active_layers_leave_the_fill_to_the_background() {
     }
 }
 
-/// An active layer that is translucent, blended, masked, clipped, or has Blend If or excluded
-/// channels wasn't measured either: the Background's new strip is synthesised and the active layer
-/// is filled too, as before.
+/// Plain groups around the active layer don't change its look: it alone is filled.
+#[test]
+fn a_layer_in_a_plain_group_takes_the_fill_alone() {
+    for blend in [photocraft_doc::BlendMode::PassThrough, photocraft_doc::BlendMode::Normal] {
+        let (mut s, bg, active) = blocks(|doc, id| {
+            group_around(doc, id, |_| {});
+            doc.layers.last_mut().unwrap().blend = blend;
+        });
+        crop(&mut s, grown(), true);
+        assert_eq!(magenta(&s, bg, STRIP), (STRIP.width() * STRIP.height()) as usize, "{blend:?}: the new area is the background colour");
+        let surf = doc(&s).layer(active).unwrap().surface().unwrap();
+        assert!(surf.rgba(STRIP.x0 + 1, STRIP.y0 + 1)[3] > 0.9, "{blend:?}: the active layer is synthesised");
+    }
+}
+
+/// An active layer that is translucent, blended, masked, clipped, has Blend If, excluded channels,
+/// effects or advanced blending options, or sits in a frame or an artboard wasn't measured either:
+/// the Background's new strip is synthesised and the active layer is filled too, as before.
 #[test]
 fn translucent_blended_or_masked_active_layers_fill_the_background_too() {
     type Edit = fn(&mut Document, LayerId);
-    let cases: [(&str, Edit); 8] = [
+    let cases: [(&str, Edit); 13] = [
         ("opacity", |doc, id| doc.layer_mut(id).unwrap().opacity = 0.5),
         ("clipped to a smaller raster", |doc, id| {
             let fmt = doc.pixel_format();
@@ -178,12 +202,36 @@ fn translucent_blended_or_masked_active_layers_fill_the_background_too() {
         ("fill opacity", |doc, id| doc.layer_mut(id).unwrap().fill_opacity = 0.5),
         ("multiply", |doc, id| doc.layer_mut(id).unwrap().blend = photocraft_doc::BlendMode::Multiply),
         ("mask", |doc, id| doc.layer_mut(id).unwrap().mask = Some(photocraft_doc::LayerMask::hide_all())),
-        ("translucent group", |doc, id| {
-            let layer = doc.layers.pop().unwrap();
-            assert_eq!(layer.id, id);
-            let mut group = Layer::group("Group", vec![layer]);
-            group.opacity = 0.5;
-            doc.layers.push(group);
+        ("translucent group", |doc, id| group_around(doc, id, |group| group.opacity = 0.5)),
+        ("vector mask", |doc, id| {
+            doc.layer_mut(id).unwrap().vector_mask = Some(photocraft_doc::VectorMask::new(photocraft_doc::Path::default()));
+        }),
+        ("effects", |doc, id| {
+            let common = photocraft_doc::effects::FxCommon::new(photocraft_doc::BlendMode::Normal, 1.0);
+            let effect = photocraft_doc::Effect::ColorOverlay { common, color: photocraft_color::Color::rgb(0.0, 0.0, 0.0) };
+            doc.layer_mut(id).unwrap().effects.items.push(effect);
+        }),
+        ("advanced blending", |doc, id| doc.layer_mut(id).unwrap().advanced.knockout = photocraft_doc::Knockout::Shallow),
+        ("frame", |doc, id| {
+            group_around(doc, id, |group| {
+                use photocraft_doc::vector::{Path, Subpath};
+                group.frame = Some(Box::new(photocraft_doc::Frame {
+                    path: Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])]),
+                    transform: photocraft_geom::Affine {
+                        m: [f64::from(BLOCKS.width()), 0.0, 0.0, f64::from(BLOCKS.height()), f64::from(BLOCKS.x0), f64::from(BLOCKS.y0)],
+                    },
+                    stroke: None,
+                }));
+            });
+        }),
+        // A board smaller than the canvas clips the layer, so its fill doesn't show past the board.
+        ("artboard", |doc, id| {
+            group_around(doc, id, |group| {
+                group.blend = photocraft_doc::BlendMode::Normal;
+                if let photocraft_doc::LayerContent::Group(g) = &mut group.content {
+                    g.artboard = Some(photocraft_doc::Artboard::new(BLOCKS));
+                }
+            });
         }),
     ];
     for (case, edit) in cases {
