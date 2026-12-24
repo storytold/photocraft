@@ -102,27 +102,54 @@ fn step(s: &mut Session, delta: i64) -> Result<Value> {
 fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
     let fps = fps_param("timeline.setProps", p)?;
     let duration = duration_param("timeline.setProps", p)?;
-    with_timeline(s, |t| {
-        if let Some(t) = t {
-            if let Some(fps) = fps {
-                t.fps = fps;
-            }
-            if let Some(d) = duration {
-                // A work area that reached the old end follows the new one, as in
-                // `video_cmds::grow_duration` (#4170); a shrink is left to `Timeline::clamp`.
+    let apply = |t: &mut Timeline| {
+        if let Some(fps) = fps {
+            // A new rate keeps the length in seconds, so the frame count follows it (#32231); a
+            // `duration` in the same call is that count, and an unusable stored rate has no length.
+            if duration.is_none() && t.fps.is_finite() && t.fps > 0.0 {
+                let frames = (t.duration as f64 * f64::from(fps) / f64::from(t.fps)).round();
+                let d = (frames as usize).clamp(1, MAX_DURATION);
                 if t.work_end >= t.duration {
                     t.work_end = d;
                 }
                 t.duration = d;
             }
-            if let Some(ws) = p.get("workStart").and_then(Value::as_u64) {
-                t.work_start = ws as usize;
-            }
-            if let Some(we) = p.get("workEnd").and_then(Value::as_u64) {
-                t.work_end = we as usize;
-            }
+            t.fps = fps;
         }
-    })
+        if let Some(d) = duration {
+            // A work area that reached the old end follows the new one, as in
+            // `video_cmds::grow_duration` (#4170); a shrink is left to `Timeline::clamp`.
+            if t.work_end >= t.duration {
+                t.work_end = d;
+            }
+            t.duration = d;
+        }
+        if let Some(ws) = p.get("workStart").and_then(Value::as_u64) {
+            t.work_start = ws as usize;
+        }
+        if let Some(we) = p.get("workEnd").and_then(Value::as_u64) {
+            t.work_end = we as usize;
+        }
+    };
+    // Reframing the timeline is a history step; a length or work area change is not, as before.
+    let reframes = fps.is_some_and(|f| s.active().and_then(|d| d.doc.timeline.as_ref()).is_some_and(|t| t.fps != f));
+    if !reframes {
+        return with_timeline(s, |t| {
+            if let Some(t) = t {
+                apply(t);
+            }
+        });
+    }
+    s.edit("Set Timeline Frame Rate", |doc, _| {
+        crate::video_cmds::store(doc);
+        if let Some(t) = &mut doc.timeline {
+            apply(t);
+            t.clamp();
+        }
+        crate::video_cmds::sync(doc);
+        Ok(())
+    })?;
+    info(s)
 }
 
 fn info(s: &mut Session) -> Result<Value> {
@@ -168,6 +195,10 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "timeline_layer_tracks_tests.rs"]
 mod layer_tracks_tests;
+
+#[cfg(test)]
+#[path = "timeline_frame_rate_tests.rs"]
+mod frame_rate_tests;
 
 #[cfg(test)]
 mod tests {
