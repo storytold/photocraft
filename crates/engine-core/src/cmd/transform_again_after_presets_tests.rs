@@ -1,0 +1,114 @@
+//! #29730: Edit > Transform > Again repeats the newest Rotate or Flip of a layer, with the same
+//! matrix about the same point.
+
+use photocraft_doc::LayerId;
+use photocraft_geom::Rect;
+use serde_json::json;
+
+use crate::Session;
+
+const AGAIN: &str = "edit.transform.again";
+const A: Rect = Rect { x0: 200, y0: 150, x1: 600, y1: 450 };
+const B: Rect = Rect { x0: 700, y0: 500, x1: 800, y1: 600 };
+/// The quadrants of A, from the top left one clockwise.
+const COLORS: [[f32; 3]; 4] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+/// The layers A, in four colours, and B above it. A is active.
+fn session() -> (Session, LayerId, LayerId) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 1000, "height": 700, "background": "white"})).unwrap();
+    let mut layer = |rects: &[(Rect, [f32; 3])]| {
+        s.execute("layer.new.layer", json!({})).unwrap();
+        s.edit("paint", |doc, active| {
+            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            for (rect, [r, g, b]) in rects {
+                surface.fill_rect(*rect, &[*r, *g, *b, 1.0]);
+            }
+            Ok(())
+        })
+        .unwrap();
+        s.active().unwrap().active_layer.unwrap()
+    };
+    let (cx, cy) = (400, 300);
+    let quadrants = [Rect::new(A.x0, A.y0, cx, cy), Rect::new(cx, A.y0, A.x1, cy), Rect::new(cx, cy, A.x1, A.y1), Rect::new(A.x0, cy, cx, A.y1)];
+    let a = layer(&std::array::from_fn::<_, 4, _>(|i| (quadrants[i], COLORS[i])));
+    let b = layer(&[(B, [0.0, 0.0, 0.0])]);
+    s.execute("layer.select", json!({"layer": a.0})).unwrap();
+    (s, a, b)
+}
+
+fn bounds(s: &Session, id: LayerId) -> Rect {
+    s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().covered_bounds()
+}
+
+fn color(s: &Session, id: LayerId, x: i32, y: i32) -> [f32; 3] {
+    let p = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().rgba(x, y);
+    [p[0], p[1], p[2]]
+}
+
+#[test]
+fn again_repeats_each_rotate_and_flip_about_the_same_point() {
+    for (command, twice_is_the_start) in [("rotate180", true), ("flipHorizontal", true), ("flipVertical", true), ("rotate90Cw", false), ("rotate90Ccw", false)]
+    {
+        let (mut s, a, _) = session();
+        assert!(!s.is_enabled(AGAIN), "nothing to repeat yet");
+        s.execute(&format!("edit.transform.{command}"), json!({})).unwrap();
+        assert_ne!(color(&s, a, 390, 290), COLORS[0], "{command} moved the colours");
+        assert!(s.is_enabled(AGAIN), "{command}");
+        let steps = s.active().unwrap().history.past_len();
+        s.execute(AGAIN, json!({})).unwrap();
+        let history = &s.active().unwrap().history;
+        assert_eq!((history.past_len(), history.undo_label()), (steps + 1, Some("Transform Again")), "{command}");
+        // Two quarter turns are a half turn.
+        assert_eq!(bounds(&s, a), A, "{command}");
+        let first = if twice_is_the_start { 0 } else { 2 };
+        let corners = [(210, 160), (590, 160), (590, 440), (210, 440)];
+        for (i, (x, y)) in corners.into_iter().enumerate() {
+            assert_eq!(color(&s, a, x, y), COLORS[(first + i) % 4], "{command} at {x},{y}");
+        }
+    }
+}
+
+#[test]
+fn again_on_another_layer_keeps_the_point_of_the_first() {
+    let (mut s, a, b) = session();
+    s.execute("edit.transform.rotate90Cw", json!({})).unwrap();
+    assert_eq!(bounds(&s, a), Rect::new(250, 100, 550, 500));
+    s.execute("layer.select", json!({"layer": b.0})).unwrap();
+    s.execute(AGAIN, json!({})).unwrap();
+    assert_eq!(bounds(&s, b), Rect::new(100, 600, 200, 700), "turned about the middle of A");
+}
+
+#[test]
+fn the_newest_transform_wins() {
+    let shift = json!({"matrix": [1, 0, 0, 1, 10, 0]});
+    let (mut s, a, _) = session();
+    s.execute("edit.transform", shift.clone()).unwrap();
+    s.execute("edit.transform.rotate90Cw", json!({})).unwrap();
+    let turned = bounds(&s, a);
+    s.execute(AGAIN, json!({})).unwrap();
+    assert_eq!((bounds(&s, a).width(), bounds(&s, a).height()), (turned.height(), turned.width()), "Again turns");
+
+    let (mut s, a, _) = session();
+    s.execute("edit.transform.rotate90Cw", json!({})).unwrap();
+    s.execute("edit.transform", shift).unwrap();
+    let moved = bounds(&s, a);
+    s.execute(AGAIN, json!({})).unwrap();
+    assert_eq!(bounds(&s, a), moved.translate(10, 0), "Again moves");
+}
+
+/// Again after a turned mask was not measured: it repeats what it did before.
+#[test]
+fn a_turned_mask_is_not_repeated() {
+    let (mut s, a, _) = session();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.edit("unlink", |doc, _| {
+        let mask = doc.layer_mut(a).unwrap().mask.as_mut().unwrap();
+        mask.linked = false;
+        mask.surface.fill_rect(Rect::new(300, 200, 400, 250), &[0.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("edit.transform.rotate90Cw", json!({"target": "mask"})).unwrap();
+    assert!(!s.is_enabled(AGAIN));
+}

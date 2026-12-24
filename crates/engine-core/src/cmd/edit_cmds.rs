@@ -1218,13 +1218,31 @@ fn transform_again_copy(s: &mut Session) -> Result<Value> {
     }
 }
 
+/// The `edit.transform` the newest Rotate or Flip ran on layers (#29730). Such a command journals
+/// its own id alone, so Again finds the matrix here.
+#[derive(Default)]
+struct PresetTransform(Option<Preset>);
+
+struct Preset {
+    /// Where the journal holds the command.
+    at: usize,
+    command: String,
+    params: Value,
+}
+
+/// Remembers the `edit.transform` with `params` that the Rotate or Flip `command` ran, for Again.
+/// `at` is the journal's length when that command started.
+pub(crate) fn note_preset_transform(s: &mut Session, at: usize, command: String, params: Value) {
+    s.slot_or_default_mut::<PresetTransform>().0 = Some(Preset { at, command, params });
+}
+
+/// The params of the newest transform of the session: a box's, or a Rotate's or Flip's.
 fn last_transform(s: &Session) -> Result<&Value> {
-    s.journal
-        .iter()
-        .rev()
-        .find(|(id, _)| id == "edit.transform")
-        .map(|(_, params)| params)
-        .ok_or_else(|| EngineError::Other("there is no transform to repeat".into()))
+    let preset = s.slot_or_default::<PresetTransform>().0.as_ref();
+    let preset = preset.filter(|preset| s.journal.get(preset.at).is_some_and(|(id, _)| *id == preset.command));
+    let newer = preset.map_or(0, |preset| preset.at + 1);
+    let boxed = s.journal.iter().skip(newer).rev().find(|(id, _)| id == "edit.transform").map(|(_, params)| params);
+    boxed.or(preset.map(|preset| &preset.params)).ok_or_else(|| EngineError::Other("there is no transform to repeat".into()))
 }
 
 fn can_transform_again(s: &Session) -> std::result::Result<(), String> {
@@ -1663,6 +1681,10 @@ mod layer_via_cut_locked_group_tests;
 #[cfg(test)]
 #[path = "transform_again_needs_prior_tests.rs"]
 mod transform_again_needs_prior_tests;
+
+#[cfg(test)]
+#[path = "transform_again_after_presets_tests.rs"]
+mod transform_again_after_presets_tests;
 
 #[cfg(test)]
 #[path = "layer_new_special_modes_tests.rs"]
