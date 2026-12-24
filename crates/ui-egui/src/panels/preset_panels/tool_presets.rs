@@ -1,7 +1,7 @@
 //! Tool Presets: choosing a preset applies its tool and options; the + button stores the current tool's own options.
 
 use photocraft_doc::vector::Path;
-use photocraft_engine::presets::PresetsExt;
+use photocraft_engine::presets::{PresetsExt, tools::ToolPreset};
 use serde_json::{Value, json};
 
 use super::run;
@@ -25,6 +25,222 @@ const BUCKET_PATTERN: &str = "bucket_pattern";
 /// The colour of new type, RGBA: a type preset stores the colour itself, not [`crate::state::TypeColor`] (#31825).
 const TYPE_COLOR: &str = "type_color";
 
+// Keep ordinary names as browser keys. Escape the reserved prefix and encode later occurrences.
+pub(crate) fn row_key(name: &str, occurrence: usize) -> String {
+    if occurrence == 0 && !name.starts_with("tool-row:") { name.to_owned() } else { format!("tool-row:{}", json!([name, occurrence])) }
+}
+
+pub(crate) fn row_parts(key: &str) -> (String, Option<usize>) {
+    if let Some(encoded) = key.strip_prefix("tool-row:")
+        && let Ok((name, occurrence)) = serde_json::from_str::<(String, usize)>(encoded)
+    {
+        return (name, Some(occurrence));
+    }
+    if let Some(encoded) = key.strip_prefix("tool-row:")
+        && let Ok((name, occurrence, _)) = serde_json::from_str::<(String, usize, bool)>(encoded)
+    {
+        return (name, Some(occurrence));
+    }
+    (key.to_owned(), None)
+}
+
+/// The key the Tool Presets panel gives the row `key` for one pass, when `key` has come to stand for another preset
+/// ([`take_moved_rows`]).
+pub(crate) fn moved_row_key(key: &str) -> String {
+    let (name, occurrence) = row_parts(key);
+    format!("tool-row:{}", json!([name, occurrence.unwrap_or(0), true]))
+}
+
+/// The tool preset list as last seen.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ToolRows {
+    revision: Option<(u64, u64)>,
+    changes: u64,
+    rows: Vec<ToolPreset>,
+}
+
+impl ToolRows {
+    /// How often the list changed, as [`rows_changes`] last counted.
+    pub(crate) fn changes(&self) -> u64 {
+        self.changes
+    }
+}
+
+/// A number that moves when the tool preset list changes, unlike [`revision`], which every kind of preset moves: a
+/// right-click that applies a Gradient preset sets the current gradient.
+pub(crate) fn rows_changes(app: &mut PhotocraftApp) -> u64 {
+    let now = revision(app);
+    let seen = &mut app.ui.presets_ui.tool_rows;
+    if seen.revision != Some(now) {
+        let rows = &app.session.presets().tool_presets;
+        let first = seen.revision.is_none();
+        if first || seen.revision.is_some_and(|(source, _)| source != now.0) || seen.rows != *rows {
+            seen.changes += u64::from(!first);
+            seen.rows.clone_from(rows);
+        }
+        seen.revision = Some(now);
+    }
+    seen.changes
+}
+
+/// The keys that stand for another preset than when the Tool Presets panel was last drawn, once: a row of the same name
+/// before them was deleted, say.
+pub(crate) fn take_moved_rows(app: &mut PhotocraftApp) -> std::collections::HashSet<String> {
+    let changes = rows_changes(app);
+    let ui = &mut app.ui.presets_ui;
+    if ui.tool_rows_drawn.as_ref().is_some_and(|drawn| drawn.changes == changes) {
+        return Default::default();
+    }
+    let Some(drawn) = ui.tool_rows_drawn.replace(ui.tool_rows.clone()) else { return Default::default() };
+    let before: std::collections::HashMap<String, &ToolPreset> = keyed(&drawn.rows).collect();
+    keyed(&ui.tool_rows.rows).filter(|(key, row)| before.get(key).is_some_and(|old| old != row)).map(|(key, _)| key).collect()
+}
+
+/// Every preset of `rows` with its [`row_key`].
+fn keyed(rows: &[ToolPreset]) -> impl Iterator<Item = (String, &ToolPreset)> {
+    let mut counts = std::collections::HashMap::<&str, usize>::new();
+    rows.iter().map(move |preset| {
+        let count = counts.entry(&preset.name).or_default();
+        let key = row_key(&preset.name, *count);
+        *count += 1;
+        (key, preset)
+    })
+}
+
+/// Notes the row `name` a right-click menu is open on, with the [`rows_changes`] at its opening: a menu that stays open
+/// on the same row keeps its first note.
+pub(crate) fn observe_menu(stamp: &mut Option<(String, u64)>, name: &str, changes: u64) {
+    if !stamp.as_ref().is_some_and(|(target, _)| target == name) {
+        *stamp = Some((name.to_owned(), changes));
+    }
+}
+
+/// A selected row and its uniqueness at the time its key was captured.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ToolSelection {
+    key: String,
+    row: ToolPreset,
+    unique: bool,
+    revision: (u64, u64),
+    duplicate_rows: Option<Vec<ToolPreset>>,
+}
+
+/// The tracked library's source and write count.
+pub(crate) fn revision(app: &PhotocraftApp) -> (u64, u64) {
+    let revision = app.session.presets().revision();
+    (revision.source, revision.count)
+}
+
+/// Capture the raw occurrence before any external command can change its ordinal.
+pub(crate) fn remember_selection(app: &mut PhotocraftApp, key: &str) {
+    let (name, occurrence) = row_parts(key);
+    let presets = &app.session.presets().tool_presets;
+    let selected = preset_index(presets, &name, occurrence.unwrap_or(0)).map(|i| {
+        let row = &presets[i];
+        let unique = !presets.iter().enumerate().any(|(index, preset)| index != i && preset == row);
+        ToolSelection { key: key.to_owned(), row: row.clone(), unique, revision: revision(app), duplicate_rows: (!unique).then(|| presets.clone()) }
+    });
+    app.ui.presets_ui.tool_selection = selected;
+    if app.ui.presets_ui.tool_selection.is_some() {
+        app.ui.presets_ui.selected.insert("toolPresets".into(), key.to_owned());
+    } else {
+        app.ui.presets_ui.selected.remove("toolPresets");
+    }
+}
+
+/// Follow a uniquely identifiable unchanged row through external library edits. Equal rows
+/// cannot be distinguished after a write, so discard the selection in that case.
+pub(crate) fn reconcile_selection(app: &mut PhotocraftApp) {
+    let Some(key) = app.ui.presets_ui.selected.get("toolPresets") else {
+        app.ui.presets_ui.tool_selection = None;
+        return;
+    };
+    // A key set without a row of its own, or with a row captured for another key, stands for the row it names now.
+    // The brush picker's Escape is not such a case: `restore_selection` sets the key together with its stored row.
+    if app.ui.presets_ui.tool_selection.as_ref().is_none_or(|s| &s.key != key) {
+        let key = key.clone();
+        remember_selection(app, &key);
+        return;
+    }
+    if selection_is_current(app) {
+        let observed = revision(app);
+        if let Some(selection) = &mut app.ui.presets_ui.tool_selection {
+            selection.revision = observed;
+        }
+        return;
+    }
+    let next = app.ui.presets_ui.tool_selection.as_ref().filter(|s| &s.key == key && s.unique).and_then(|s| {
+        let current = &app.session.presets().tool_presets;
+        let mut matches = current.iter().enumerate().filter(|(_, p)| *p == &s.row);
+        let (index, found) = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        let occurrence = current[..index].iter().filter(|p| p.name == found.name).count();
+        Some(row_key(&found.name, occurrence))
+    });
+    match next {
+        Some(key) => remember_selection(app, &key),
+        None => {
+            app.ui.presets_ui.selected.remove("toolPresets");
+            app.ui.presets_ui.tool_selection = None;
+        }
+    }
+}
+
+/// The highlight and the row it is on, for [`restore_selection`].
+pub(crate) fn snapshot_selection(app: &mut PhotocraftApp) -> Option<ToolSelection> {
+    reconcile_selection(app);
+    app.ui.presets_ui.tool_selection.clone()
+}
+
+/// Puts a highlight back on the row it was on, not on the row that now has its occurrence: it follows the row through
+/// changes made meanwhile, and stays off when the row can't be told apart ([`reconcile_selection`]).
+pub(crate) fn restore_selection(app: &mut PhotocraftApp, selection: ToolSelection) {
+    app.ui.presets_ui.selected.insert("toolPresets".into(), selection.key.clone());
+    app.ui.presets_ui.tool_selection = Some(selection);
+    reconcile_selection(app);
+}
+
+/// A menu can be invoked before the next paint reconciles a changed library.
+pub(crate) fn selection_is_current(app: &PhotocraftApp) -> bool {
+    let observed = revision(app);
+    app.ui.presets_ui.tool_selection.as_ref().is_some_and(|s| {
+        Some(&s.key) == app.ui.presets_ui.selected.get("toolPresets")
+            && (s.revision == observed
+                || (s.revision.0 == observed.0 && s.duplicate_rows.as_ref().is_some_and(|rows| *rows == app.session.presets().tool_presets)))
+    })
+}
+
+fn preset_index(rows: &[photocraft_engine::presets::tools::ToolPreset], name: &str, occurrence: usize) -> Option<usize> {
+    photocraft_engine::presets::tools::preset_index(rows, name, occurrence)
+}
+
+pub(crate) fn row_params(key: &str) -> Value {
+    let (name, occurrence) = row_parts(key);
+    json!({"preset": name, "occurrence": occurrence.unwrap_or(0)})
+}
+
+pub(crate) fn renamed_row_key(key: &str, canonical_name: &str) -> String {
+    if row_parts(key).0 == canonical_name { key.to_owned() } else { row_key(canonical_name, 0) }
+}
+
+/// A delayed action must still refer to the same occurrence in the same library.
+/// Equal rows can shift into the same ordinal after a deletion. Compare the whole
+/// ordered list and its source, while allowing writes to unrelated preset metadata.
+pub(crate) fn dialog_snapshot(app: &PhotocraftApp) -> Value {
+    json!({"source": revision(app).0, "rows": app.session.presets().tool_presets})
+}
+
+pub(crate) fn dialog_matches(app: &PhotocraftApp, snapshot: &Value) -> bool {
+    *snapshot == dialog_snapshot(app)
+}
+
+pub(crate) fn row_index(app: &PhotocraftApp, key: &str) -> Option<usize> {
+    let (name, occurrence) = row_parts(key);
+    photocraft_engine::presets::tools::preset_index(&app.session.presets().tool_presets, &name, occurrence.unwrap_or(0))
+}
+
 /// A chosen tool change clears the highlight; temporary tools keep the selected tool.
 /// A clicked preset already names the tool it switches to, so it stays selected.
 pub(crate) fn clear_other_tool_selection(app: &mut PhotocraftApp) {
@@ -43,7 +259,7 @@ pub(crate) fn clear_other_tool_selection(app: &mut PhotocraftApp) {
         .presets_ui
         .selected
         .get("toolPresets")
-        .and_then(|name| app.session.presets().tool_presets.iter().find(|preset| &preset.name == name))
+        .and_then(|name| row_index(app, name).map(|i| &app.session.presets().tool_presets[i]))
         .and_then(|preset| Tool::from_name(&preset.tool))
         .is_some_and(|tool| tool != current);
     if other_tool {
@@ -56,12 +272,9 @@ pub(crate) fn clear_other_tool_selection(app: &mut PhotocraftApp) {
 pub(crate) fn listed(app: &PhotocraftApp) -> Vec<(String, String)> {
     let only = super::current_tool_only(app);
     let current = app.ui.tool;
-    app.session
-        .presets()
-        .tool_presets
-        .iter()
-        .filter(|preset| !only || Tool::from_name(&preset.tool) == Some(current))
-        .map(|preset| (preset.name.clone(), preset.tool.clone()))
+    keyed(&app.session.presets().tool_presets)
+        .filter(|(_, preset)| !only || Tool::from_name(&preset.tool) == Some(current))
+        .map(|(key, preset)| (key, preset.tool.clone()))
         .collect()
 }
 
@@ -69,7 +282,7 @@ pub(crate) fn listed(app: &PhotocraftApp) -> Vec<(String, String)> {
 /// the presets it lists and its size in points the last time it was shown (#19786; `null` before that). A row is
 /// applied with `ui.click` on its accessible name.
 pub(crate) fn inspect_picker(app: &PhotocraftApp) -> Value {
-    let presets: Vec<Value> = listed(app).into_iter().map(|(name, tool)| json!({"name": name, "tool": tool})).collect();
+    let presets: Vec<Value> = listed(app).into_iter().map(|(name, tool)| json!({"name": row_parts(&name).0, "tool": tool})).collect();
     let size = app.ui.tool_preset_picker_size.map(|size| json!({"width": size.x, "height": size.y}));
     json!({"open": app.ui.tool_preset_picker, "currentToolOnly": super::current_tool_only(app), "presets": presets, "size": size})
 }
@@ -77,14 +290,21 @@ pub(crate) fn inspect_picker(app: &PhotocraftApp) -> Value {
 /// A pick of the preset `name` in the options bar's tool preset picker: it becomes the selected tool preset
 /// and [`select`] applies it.
 pub(crate) fn pick(app: &mut PhotocraftApp, name: &str) {
-    if select(app, name) {
-        app.ui.presets_ui.selected.insert("toolPresets".into(), name.to_owned());
-    }
+    select_row(app, name);
 }
 
 /// Apply a tool preset through the same command as the control channel.
 pub fn select(app: &mut PhotocraftApp, name: &str) -> bool {
     run(app, "tool.presets.select", json!({"preset": name, "deferBrush": true})).is_some()
+}
+
+/// Apply a picker or browser row key, including its encoded occurrence.
+pub(crate) fn select_row(app: &mut PhotocraftApp, key: &str) {
+    let mut params = row_params(key);
+    params["deferBrush"] = json!(true);
+    if run(app, "tool.presets.select", params).is_some() {
+        remember_selection(app, key);
+    }
 }
 
 /// Run the registered command against the destination tool's brush. Commit the tool switch and
@@ -100,7 +320,14 @@ pub(crate) fn select_for_action(app: &mut PhotocraftApp, mut params: Value, defe
 }
 
 fn run_selection_with_action_brush(app: &mut PhotocraftApp, params: Value, defer_brush_to_next_step: bool) -> photocraft_engine::Result<Value> {
-    let preset = params["preset"].as_str().and_then(|name| app.session.presets().tool_presets.iter().find(|preset| preset.name == name));
+    let preset = params["preset"].as_str().and_then(|name| {
+        let occurrence = match params.get("occurrence") {
+            None | Some(Value::Null) => 0,
+            Some(value) => usize::try_from(value.as_u64()?).ok()?,
+        };
+        photocraft_engine::presets::tools::preset_index(&app.session.presets().tool_presets, name, occurrence)
+            .map(|index| &app.session.presets().tool_presets[index])
+    });
     let tool = preset.and_then(|preset| Tool::from_name(&preset.tool));
     let preset_has_brush = preset.is_some_and(|preset| preset.options["brush"].is_object());
     let brush_has_no_owner = tool.is_some_and(|tool| !crate::paint_mouse::has_brush_picker(tool)) && preset_has_brush;
@@ -419,6 +646,20 @@ mod tool_presets_select_command_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tool_row_keys_distinguish_duplicates_and_reserved_names() {
+        let first = super::row_key("Print", 0);
+        let second = super::row_key("Print", 1);
+        let reserved = super::row_key(&second, 0);
+        assert_ne!(first, second);
+        assert_ne!(second, reserved);
+        assert_eq!(super::row_parts(&second), ("Print".into(), Some(1)));
+        assert_eq!(super::row_params(&first), serde_json::json!({"preset": "Print", "occurrence": 0}));
+        assert_eq!(super::renamed_row_key(&second, "Print"), second);
+        assert_eq!(super::renamed_row_key(&second, "New"), "New");
+        assert_eq!(super::row_parts(&reserved), (second, Some(0)));
+    }
+
     use super::*;
 
     fn app() -> Box<PhotocraftApp> {
@@ -447,6 +688,24 @@ mod tests {
     }
 
     #[test]
+    fn identical_print_size_selection_survives_saving_the_set() {
+        let mut app = app();
+        app.run("tool.presets.loadSet", json!({"set": "printSize", "mode": "replace"})).unwrap();
+        app.run("tool.presets.loadSet", json!({"set": "printSize", "mode": "append"})).unwrap();
+        let key = row_key("Selection 4 x 6 in", 1);
+        remember_selection(&mut app, &key);
+        assert!(app.ui.presets_ui.tool_selection.as_ref().is_some_and(|s| !s.unique));
+        app.run("tool.presets.save", json!({"path": "/sets/print.pcpresets", "listOnly": true})).unwrap();
+        reconcile_selection(&mut app);
+        assert!(selection_is_current(&app));
+        assert_eq!(app.ui.presets_ui.selected.get("toolPresets"), Some(&key));
+        assert_eq!(app.ui.presets_ui.tool_selection.as_ref().unwrap().revision, revision(&app));
+        app.session.presets_mut().tool_presets.swap(0, 1);
+        assert!(!selection_is_current(&app));
+        reconcile_selection(&mut app);
+        assert!(!app.ui.presets_ui.selected.contains_key("toolPresets"));
+    }
+    #[test]
     fn tool_preset_switches_tool_and_options() {
         let mut app = app();
         app.ui.tool = Tool::Brush;
@@ -459,6 +718,26 @@ mod tests {
         assert_eq!(Tool::CloneStamp.id(), "cloneStamp");
         assert_eq!(Tool::PatternStamp.id(), "patternStamp");
         assert_eq!(Tool::from_name(Tool::CustomShape.id()), Some(Tool::CustomShape));
+    }
+
+    #[test]
+    fn literal_names_and_picker_rows_select_distinct_presets() {
+        let mut app = app();
+        let literal = r#"tool-row:["Ink",1]"#;
+        use photocraft_engine::presets::tools::ToolPreset;
+        app.session.presets_mut().tool_presets = vec![
+            ToolPreset { name: "Ink".into(), tool: "brush".into(), options: json!({"brush": {"size": 10.0}}) },
+            ToolPreset { name: "Ink".into(), tool: "brush".into(), options: json!({"brush": {"size": 80.0}}) },
+            ToolPreset { name: literal.into(), tool: "crop".into(), options: json!({"toolOptions": {"crop_ratio": "1:1"}}) },
+        ];
+        crate::tools::crop_presets::select(&mut app, literal);
+        assert_eq!(app.ui.tool, Tool::Crop);
+        pick(&mut app, &row_key("Ink", 1));
+        assert_eq!(app.ui.tool, Tool::Brush);
+        assert_eq!(app.session.tools.brush.size, 80.0);
+        pick(&mut app, &row_key(literal, 0));
+        assert_eq!(app.ui.tool, Tool::Crop);
+        assert!(selection_is_current(&app));
     }
 
     #[test]

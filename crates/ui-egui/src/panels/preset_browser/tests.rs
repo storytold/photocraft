@@ -426,3 +426,17 @@ fn a_shapes_panel_preset_keeps_the_tool_fill_alpha() {
     let photocraft_doc::LayerContent::Shape(sh) = &d.doc.layer(d.active_layer.unwrap()).unwrap().content else { panic!("a shape layer") };
     assert_eq!(sh.fill, Some(photocraft_doc::Fill::Solid(photocraft_doc::Color::rgba(1.0, 0.0, 0.0, 0.5))));
 }
+
+#[test]
+fn inline_tool_rename_updates_both_selection_stores() {
+    use super::*;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    let ctx = egui::Context::default();
+    let created = app.run("tool.presets.new", json!({"name": "Inline Test", "tool": "brush", "options": {}})).unwrap();
+    let name = created["name"].as_str().unwrap();
+    tool_presets::remember_selection(&mut app, name);
+    let renamed = app.run("tool.presets.edit", json!({"action": "rename", "preset": name, "name": "Inline Renamed"})).unwrap();
+    after(&mut app, &ctx, TOOL_PRESETS, &PresetEvent::rename(PresetKey::Item(name.into()), "Inline Renamed"), &renamed, &[]);
+    assert_eq!(app.ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some("Inline Renamed"));
+    assert!(tool_presets::selection_is_current(&app));
+}

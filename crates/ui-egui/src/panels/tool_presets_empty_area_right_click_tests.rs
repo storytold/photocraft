@@ -24,7 +24,7 @@ fn open_panel(selected: Option<&str>) -> Result<H, String> {
     app.ui.tool = Tool::Brush;
     app.session.presets_mut().tool_presets = [FIRST, LAST].map(|name| ToolPreset { name: name.into(), tool: "brush".into(), options: json!({}) }).into();
     if let Some(name) = selected {
-        app.ui.presets_ui.selected.insert("toolPresets".into(), name.into());
+        crate::panels::preset_panels::tool_presets::remember_selection(&mut app, name);
     }
     let mut h = app_harness(app);
     let ctx = h.ctx.clone();

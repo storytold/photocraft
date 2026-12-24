@@ -5,6 +5,7 @@ use crate::app::framework::BuildApp as _;
 use egui::vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use photocraft_engine::presets::{PresetsExt, tools::ToolPreset};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -89,6 +90,8 @@ fn escape_puts_back_a_clicked_preset_and_its_brush() {
 #[test]
 fn escape_after_a_pick_puts_back_the_tool_presets_highlight() {
     let mut h = harness();
+    // A saved preset: a highlight that names no row is dropped (#28405).
+    h.state_mut().session.presets_mut().tool_presets.push(ToolPreset { name: "Applied".into(), tool: "brush".into(), options: json!({}) });
     h.state_mut().ui.presets_ui.selected.insert("toolPresets".into(), "Applied".into());
     h.get_by_label("Hard Round, 30 px").click();
     h.run_steps(3);
@@ -96,6 +99,21 @@ fn escape_after_a_pick_puts_back_the_tool_presets_highlight() {
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     assert_eq!(h.state().ui.presets_ui.selected.get("toolPresets").map(String::as_str), Some("Applied"));
+}
+
+/// #28405: the highlight goes back to the row it was on, also when an earlier row of its name went meanwhile.
+#[test]
+fn escape_after_a_pick_highlights_the_same_one_of_two_tool_presets_sharing_a_name() {
+    let mut h = harness();
+    let ink = |size: f64| ToolPreset { name: "Ink".into(), tool: "brush".into(), options: json!({"brush": {"size": size}}) };
+    h.state_mut().session.presets_mut().tool_presets = vec![ink(20.0), ink(80.0), ink(90.0)];
+    crate::preset_panels::tool_presets::remember_selection(h.state_mut(), &crate::preset_panels::tool_presets::row_key("Ink", 1));
+    h.get_by_label("Hard Round, 30 px").click();
+    h.run_steps(3);
+    h.state_mut().run("tool.presets.edit", json!({"action": "delete", "preset": "Ink", "occurrence": 0})).unwrap();
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.presets_ui.selected.get("toolPresets"), Some(&crate::preset_panels::tool_presets::row_key("Ink", 0)));
 }
 
 #[test]

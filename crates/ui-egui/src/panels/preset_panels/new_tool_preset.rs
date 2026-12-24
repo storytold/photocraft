@@ -239,7 +239,7 @@ pub(crate) fn run_ok(app: &mut PhotocraftApp, _ctx: &egui::Context, result: Para
             app.ctx().data_mut(|data| data.insert_temp(include_color_id(), color));
         }
         let added = reply.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
-        app.ui.presets_ui.selected.insert(super::super::preset_browser::TOOL_PRESETS.id.into(), added);
+        tool_presets::remember_selection(app, &tool_presets::row_key(&added, 0));
     }
 }
 

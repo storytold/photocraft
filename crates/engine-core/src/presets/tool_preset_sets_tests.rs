@@ -45,8 +45,8 @@ fn reset_replaces_with_the_defaults_or_appends_them_after_the_list() {
     for (added, default) in after[mine().len()..].iter().zip(builtin()) {
         assert_eq!((&added.tool, &added.options), (&default.tool, &default.options), "{} follows in the defaults' order", added.name);
     }
-    // A default whose name is in the list already comes in under a numbered name, so each row stays selectable.
-    assert!(names(&s).contains(&"Healing 30 px 2".to_string()), "{:?}", names(&s));
+    // A default whose name is in the list already keeps it (#28405).
+    assert_eq!(names(&s).iter().filter(|n| *n == "Healing 30 px").count(), 2, "{:?}", names(&s));
 
     let before = s.presets().tool_presets.clone();
     assert!(s.execute("tool.presets.reset", json!({"mode": "merge"})).is_err());
@@ -85,6 +85,7 @@ fn with_sort_by_tool_on_a_set_comes_in_sorted() {
         ("defaults", json!({"mode": "append"})),
         ("printSize", json!({"set": "printSize", "mode": "append"})),
         ("printSize", json!({"set": "printSize", "mode": "replace"})),
+        ("type", json!({"set": "type", "mode": "replace"})),
     ] {
         let mut s = session_with_mine();
         s.execute("tool.presets.sortByTool", json!({"on": true})).unwrap();
@@ -116,7 +117,7 @@ fn save_writes_every_preset_and_load_appends_them() {
     for (got, want) in added.iter().zip(mine()) {
         assert_eq!((&got.tool, &got.options), (&want.tool, &want.options), "{} comes back as saved", want.name);
     }
-    assert!(added.iter().any(|p| p.name == "Healing 30 px 2"), "a taken name is numbered: {:?}", names(&t));
+    assert!(added.iter().any(|p| p.name == "Healing 30 px"), "a taken name stays: {:?}", names(&t));
 
     // Loading it again keeps the duplicates.
     t.execute("tool.presets.load", json!({"path": path})).unwrap();

@@ -6,12 +6,12 @@ use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDia
 use craft::ui::patterns::presets::{HostedPresetManager, PresetEvent, PresetRow};
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::{Env, Label};
-use photocraft_engine::presets::PresetsExt;
+use photocraft_engine::presets::{PresetsExt, tools::ToolPreset};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::dialogs::params::ParamFamily;
-use crate::panels::preset_browser;
+use crate::panels::{preset_browser, preset_panels::tool_presets};
 use crate::shortcuts;
 
 /// The Preset Manager: the preset kind picked by its id, and the preset by its index in that kind's list.
@@ -82,7 +82,8 @@ fn load_names(app: &mut PhotocraftApp, kind: &str) -> Vec<String> {
 /// panel.
 fn load_rows(app: &mut PhotocraftApp, kind: &str) -> Vec<PresetRow<usize>> {
     if kind == "tools" {
-        let presets: Vec<(String, String)> = app.session.presets().tool_presets.iter().map(|preset| (preset.name.clone(), preset.tool.clone())).collect();
+        let row = |preset: &ToolPreset| (tool_presets::row_key(&preset.name, 0), preset.tool.clone());
+        let presets: Vec<(String, String)> = app.session.presets().tool_presets.iter().map(row).collect();
         let rows = preset_browser::tool_preset_rows(&presets.as_slice(), &Env::of_root(app.ctx()));
         return rows.into_iter().enumerate().map(|(index, row)| row.with_key(index)).collect();
     }
@@ -175,16 +176,16 @@ pub(crate) fn run_event(app: &mut PhotocraftApp, kind: &str, event: PresetEvent<
         _ => return,
     };
     let chosen = (kind == "customShapes").then(|| preset_browser::shapes_before_manager_edit(app, deleted));
-    // A tool preset's names before the edit: the Tool Presets panel keeps its selection by name.
-    let tools_before = (kind == "tools").then(|| tool_preset_names(app));
+    // A tool preset's names before the edit, and the row the Tool Presets panel has selected: the selection follows that row.
+    let tools_before = (kind == "tools").then(|| (tool_preset_names(app), selected_tool_row(app)));
     let at = request["index"].as_u64().and_then(|at| usize::try_from(at).ok());
     match app.run("edit.presets.presetManager", request) {
         Ok(_) => {
             if let Some(chosen) = chosen {
                 preset_browser::keep_chosen_shapes(app, chosen);
             }
-            if let (Some(before), Some(at)) = (tools_before, at) {
-                follow_tool_preset_selection(app, &before, at, deleted.is_some());
+            if let (Some((before, selected)), Some(at)) = (tools_before, at) {
+                follow_tool_preset_selection(app, &before, selected, at, deleted.is_some());
             }
         }
         Err(error) => app.ui.status = error,
@@ -196,22 +197,46 @@ fn tool_preset_names(app: &PhotocraftApp) -> Vec<String> {
     app.session.presets().tool_presets.iter().map(|preset| preset.name.clone()).collect()
 }
 
+/// The row the Tool Presets panel has selected, with its place in the list.
+fn selected_tool_row(app: &PhotocraftApp) -> Option<(usize, ToolPreset)> {
+    let key = app.ui.presets_ui.selected.get(preset_browser::TOOL_PRESETS.id)?;
+    let at = tool_presets::row_index(app, key)?;
+    Some((at, app.session.presets().tool_presets[at].clone()))
+}
+
 /// After the Preset Manager renamed or deleted the tool preset at `at` of `before`, the Tool Presets panel's selection
-/// follows it as after the panel's own rename or delete: a rename moves it to the stored name (the one name the list
-/// did not have), a delete clears it. It stays when another preset still has the selected name.
-fn follow_tool_preset_selection(app: &mut PhotocraftApp, before: &[String], at: usize, deleted: bool) {
+/// follows it as after the panel's own rename or delete, when `selected` (the row it was on) is that preset: a rename
+/// moves it to the renamed row, found by its stored name (the one name the list has more of than before) and its
+/// tool and options, a delete clears it. A preset of the same name that is not the selected row leaves it alone, and so
+/// does a rename that leaves no single row to move to: the selection is cleared then, as it is when rows can't be told apart.
+fn follow_tool_preset_selection(app: &mut PhotocraftApp, before: &[String], selected: Option<(usize, ToolPreset)>, at: usize, deleted: bool) {
     let id = preset_browser::TOOL_PRESETS.id;
-    if before.get(at).is_none_or(|name| app.ui.presets_ui.selected.get(id) != Some(name)) {
-        return;
-    }
-    let names = tool_preset_names(app);
-    if app.ui.presets_ui.selected.get(id).is_some_and(|name| names.contains(name)) {
+    let Some((selected_at, row)) = selected else { return };
+    if selected_at != at {
         return;
     }
     if deleted {
         app.ui.presets_ui.selected.remove(id);
-    } else if let Some(renamed) = names.into_iter().find(|name| !before.contains(name)) {
-        app.ui.presets_ui.selected.insert(id.into(), renamed);
+        app.ui.presets_ui.tool_selection = None;
+        return;
+    }
+    let names = tool_preset_names(app);
+    let count = |names: &[String], name: &str| names.iter().filter(|n| *n == name).count();
+    let mut kept = before.to_vec();
+    kept.remove(at);
+    let Some(renamed) = names.iter().find(|name| count(&names, name) > count(&kept, name)).cloned() else { return };
+    let rows = &app.session.presets().tool_presets;
+    let mut found = rows.iter().enumerate().filter(|(_, p)| p.name == renamed && p.tool == row.tool && p.options == row.options);
+    let key = match (found.next(), found.next()) {
+        (Some((index, _)), None) => Some(tool_presets::row_key(&renamed, rows[..index].iter().filter(|p| p.name == renamed).count())),
+        _ => None,
+    };
+    match key {
+        Some(key) => tool_presets::remember_selection(app, &key),
+        None => {
+            app.ui.presets_ui.selected.remove(id);
+            app.ui.presets_ui.tool_selection = None;
+        }
     }
 }
 
