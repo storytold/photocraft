@@ -46,6 +46,15 @@ fn the_only_channel_is_refused_in_and_out_of_quick_mask() {
 }
 
 #[test]
+fn a_call_that_names_no_channel_keeps_its_own_error() {
+    let mut s = one_ink();
+    for params in [json!({"channel": 5}), json!({"channel": "Magenta"})] {
+        let err = s.execute("channel.delete", params.clone()).unwrap_err().to_string();
+        assert!(!err.contains("at least one channel"), "{params}: {err}");
+    }
+}
+
+#[test]
 fn an_ink_beside_an_alpha_channel_is_deleted_and_the_alpha_is_then_the_last() {
     let mut s = one_ink();
     s.execute("channel.new", json!({"name": "Alpha 1"})).unwrap();
