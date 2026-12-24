@@ -1208,7 +1208,8 @@ pub(crate) fn confirm_frame_stroke_color(app: &mut PhotocraftApp, document: DocI
         _ => 1.0,
     };
     s.paint = photocraft_doc::Fill::Solid(photocraft_doc::Color::rgba(color.r, color.g, color.b, alpha));
-    app.run("layer.frame.set", json!({"layer": layer.0, "stroke": stroke::json(&s)}))
+    // The page's stroke colour is a "Set Frame Stroke" step too (#31351).
+    app.run("layer.frame.set", json!({"layer": layer.0, "stroke": stroke::json(&s), "historyName": photocraft_engine::frame_cmds::SET_FRAME_STROKE}))
 }
 
 /// The Frame tool's options-bar stroke (#13873): the stroke swatch (No Color by default) with the recent colours and
@@ -1316,3 +1317,6 @@ pub(crate) fn transformed_frame(app: &PhotocraftApp, t: &FreeTransform) -> Resul
 
 #[cfg(test)]
 mod content_active_tests;
+
+#[cfg(test)]
+mod properties_history_tests;
