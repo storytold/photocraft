@@ -32,6 +32,7 @@ use craft::ui::runtime::overlay::CloseReason;
 use craft::ui::shell::OpeningCard;
 use craft::ui::style::TypeRole;
 use photocraft_doc::DocId;
+use photocraft_engine::Opening;
 use photocraft_engine::jobs::{BatchQuestion, CancelRefused, JobCtx, JobEvent, JobId, JobInfo, JobOutcome, OPEN_JOB, OpenSource, Started};
 use serde_json::{Value, json};
 
@@ -67,6 +68,16 @@ pub struct OpenOrder {
     pub seq: usize,
 }
 
+/// A member of a set whose document is in place.
+#[derive(Clone, Debug)]
+struct OpenMember {
+    /// The file's position in the set.
+    seq: usize,
+    document: DocId,
+    /// The opening of `document` that is this member: once it is closed, the same id opened again is not.
+    opening: Option<Opening>,
+}
+
 /// A set of files opened together: where its tabs start and which members have opened.
 #[derive(Clone, Debug)]
 pub(crate) struct OpenBatch {
@@ -74,8 +85,8 @@ pub(crate) struct OpenBatch {
     /// The tab position of the set's first document: after the documents and opens there when it
     /// started.
     base: usize,
-    /// The `seq` of every member whose document is in place.
-    opened: Vec<usize>,
+    /// Every member whose document is in place.
+    opened: Vec<OpenMember>,
     /// Failure messages of members that did not open, in the order they failed: shown as one
     /// grouped alert when the set is done, not one modal per file (#23908).
     failures: Vec<String>,
@@ -449,9 +460,10 @@ pub(crate) fn note_batch_failure(app: &mut PhotocraftApp, order: OpenOrder, msg:
 /// A member of a set opened at once (not in the background): its document is in place at the
 /// end, so later members go after it.
 #[cfg(test)]
-pub(crate) fn opened_in_order(jobs: &mut JobsUi, order: OpenOrder) {
-    if let Some(batch) = jobs.batches.iter_mut().find(|b| b.id == order.batch) {
-        batch.opened.push(order.seq);
+pub(crate) fn opened_in_order(app: &mut PhotocraftApp, order: OpenOrder, document: DocId) {
+    let opening = app.session.tracked(document).map(|st| st.opening);
+    if let Some(batch) = app.jobs.batches.iter_mut().find(|b| b.id == order.batch) {
+        batch.opened.push(OpenMember { seq: order.seq, document, opening });
     }
 }
 
@@ -473,18 +485,41 @@ pub(crate) fn end_batch(app: &mut PhotocraftApp) {
 }
 
 /// The tab position for a member of a set that just opened: after the members before it that
-/// have opened, so the set reads in order whichever order the opens finish in.
-fn batch_slot(jobs: &mut JobsUi, order: OpenOrder) -> Option<usize> {
-    let batch = jobs.batches.iter_mut().find(|b| b.id == order.batch)?;
-    let slot = batch.base + batch.opened.iter().filter(|s| **s < order.seq).count();
-    batch.opened.push(order.seq);
+/// have opened, so the set reads in order whichever order the opens finish in. The session's
+/// opening order gets the set's order too: Ctrl+Tab and the Window menu's numbers follow it (#27775).
+fn batch_slot(app: &mut PhotocraftApp, document: DocId, order: OpenOrder) -> Option<usize> {
+    let batch = app.jobs.batches.iter_mut().find(|b| b.id == order.batch)?;
+    let slot = batch.base + batch.opened.iter().filter(|m| m.seq < order.seq).count();
+    // Next to the nearest member still open: after one before it, else before one after it.
+    let openings: std::collections::HashMap<DocId, Opening> = app.session.documents().iter().map(|st| (st.doc.id, st.opening)).collect();
+    let places: std::collections::HashMap<Opening, usize> =
+        app.session.document_opening_order().iter().filter(|id| **id != document).enumerate().filter_map(|(at, id)| Some((*openings.get(id)?, at))).collect();
+    let open = || batch.opened.iter().filter_map(|m| Some((m.seq, *places.get(&m.opening?)?)));
+    let before = open().filter(|(seq, _)| *seq < order.seq).max_by_key(|(seq, _)| *seq).map(|(_, at)| at + 1);
+    let place = before.or_else(|| open().filter(|(seq, _)| *seq > order.seq).min_by_key(|(seq, _)| *seq).map(|(_, at)| at));
+    batch.opened.push(OpenMember { seq: order.seq, document, opening: openings.get(&document).copied() });
+    if let Some(place) = place {
+        app.session.move_in_opening_order(document, place);
+    }
     Some(slot)
 }
 
-/// Where a finished open puts its tab: an explicit slot (a file dropped on the tabs) wins;
+/// A set's member `previous` was replaced by `document` (a re-developed raw): the members still
+/// opening find their place next to the new one.
+pub(crate) fn replaced_in_batch(app: &mut PhotocraftApp, previous: DocId, document: DocId) {
+    let opening = app.session.tracked(document).map(|st| st.opening);
+    for member in app.jobs.batches.iter_mut().flat_map(|b| &mut b.opened) {
+        if member.document == previous {
+            member.document = document;
+            member.opening = opening;
+        }
+    }
+}
+
+/// Where a finished open puts the tab of its `document`: an explicit slot (a file dropped on the tabs) wins;
 /// otherwise its place in a set opened together, if that set is still tracked.
-pub(crate) fn tab_slot(app: &mut PhotocraftApp, slot: Option<usize>, order: Option<OpenOrder>) -> Option<usize> {
-    let in_set = order.and_then(|o| batch_slot(&mut app.jobs, o));
+pub(crate) fn tab_slot(app: &mut PhotocraftApp, document: DocId, slot: Option<usize>, order: Option<OpenOrder>) -> Option<usize> {
+    let in_set = order.and_then(|o| batch_slot(app, document, o));
     slot.or(in_set)
 }
 
@@ -713,12 +748,14 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // opens inherit its Snap state at the point they attach.
     app.sync_document_snap();
     app.sync_document_show();
-    for e in app.session.poll_jobs() {
-        on_event(app, ctx, e);
-    }
+    let events = app.session.poll_jobs();
+    on_events(app, ctx, events);
     // Jobs that just ended freed slots: queued batch opens start now (#23908).
     app.drain_pending_opens();
     app.poll_os_clipboard_export(ctx);
+    // Quick jobs end before a progress bar is worth a pulse; a Batch shows its documents, not a bar.
+    let progress = app.session.jobs().iter().any(|job| job.command != "file.automate.batch" && job.elapsed_ms >= DIALOG_DELAY_MS);
+    crate::haptics::on_progress(app, progress);
     // A focused open tab that ended (or was cancelled elsewhere) gives way to the documents.
     if app.jobs.focus.is_some_and(|j| !app.jobs.opens.iter().any(|o| o.job == j)) {
         app.jobs.focus = app.jobs.opens.last().map(|o| o.job);
@@ -731,9 +768,14 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if !keep_polling(app, ctx) {
         return;
     }
-    // Once per frame: Escape is taken from the frame's input, so a second pass finds none. While the Batch question is
-    // open Escape is its prompt's (it answers Stop), so it is left in the input.
-    if let Some(job) = job_in_view(app)
+    let job = job_in_view(app);
+    escape(app, ctx, job);
+}
+
+/// Esc in the running window cancels `job`, the one that window shows or whose document it shows. Once per frame: Escape is taken from the frame's input, so a second
+/// pass finds none. While the Batch question is open Escape is its prompt's (it answers Stop), so it is left in the input.
+pub(crate) fn escape(app: &mut PhotocraftApp, ctx: &egui::Context, job: Option<JobInfo>) {
+    if let Some(job) = job
         && !craft::ui::runtime::focus::focused_rec(ctx).is_some_and(|r| r.stop.text)
         && !(job.command == "file.automate.batch" && app.session.batch_interrupt_waiting(job.id))
         && crate::window_keys::take_escape(ctx)
@@ -825,6 +867,22 @@ const QUIET_JOBS: &[&str] = &["edit.copy", "edit.copyMerged", "select.loadSelect
 fn stopped_with_report(e: &JobEvent) -> bool {
     matches!(e.command.as_str(), "file.automate.batch" | photocraft_engine::file_cmds::RAW_SAVE_IMAGES)
         && matches!(&e.outcome, JobOutcome::Done(result) if result.get("cancelled").and_then(Value::as_bool) == Some(true))
+}
+
+/// Handles the job events of one poll. The session has applied all their results already, so a raw replaced by its
+/// re-developed document is renamed in its set first: a member of the set that ended in the same poll finds it.
+pub(crate) fn on_events(app: &mut PhotocraftApp, ctx: &egui::Context, events: Vec<JobEvent>) {
+    for e in &events {
+        if let JobOutcome::Done(v) = &e.outcome {
+            let id = |key: &str| v.get(key).and_then(Value::as_u64).map(DocId);
+            if let (Some(previous), Some(document)) = (id("previous"), id("docId")) {
+                replaced_in_batch(app, previous, document);
+            }
+        }
+    }
+    for e in events {
+        on_event(app, ctx, e);
+    }
 }
 
 /// Handles one finished job: optional completion beep, waiting control replies, and the
@@ -1098,7 +1156,7 @@ fn finish_open_bytes(
         crate::open_prompt::arrive(app, held(doc, read_only, None, true));
         return Ok(());
     }
-    if let Some(slot) = tab_slot(app, slot, order) {
+    if let Some(slot) = tab_slot(app, document, slot, order) {
         let _ = app.run("document.move", json!({"document": index, "to": slot}));
     }
     after_open(app, document, name, path, &warnings, bytes.as_ref())

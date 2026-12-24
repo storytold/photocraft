@@ -104,6 +104,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Edit"], "Fill…", Some("Shift+F5"), "edit.fill"),
     (&["Edit"], "Stroke…", None, "edit.stroke"),
     (&["Edit"], "Content-Aware Fill…", None, "edit.contentAwareFill"),
+    (&["Edit"], "AI Fill…", None, "edit.generativeFill"),
     (&["Edit"], "---", None, "---"),
     (&["Edit"], "Content-Aware Scale", Some("Cmd+Alt+Shift+C"), "edit.contentAwareScale"),
     (&["Edit"], "Puppet Warp", None, "edit.puppetWarp"),
@@ -122,6 +123,8 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Edit", "Transform"], "Split Warp Vertically", None, "edit.transform.splitWarpVertically"),
     (&["Edit", "Transform"], "Split Warp Crosswise", None, "edit.transform.splitWarpCrosswise"),
     (&["Edit", "Transform"], "Remove Warp Split", None, "edit.transform.removeWarpSplit"),
+    (&["Edit", "Transform"], "---", None, "---"),
+    (&["Edit", "Transform"], "Toggle Guides", None, "edit.transform.toggleWarpGuides"),
     (&["Edit", "Transform"], "---", None, "---"),
     (&["Edit", "Transform"], "Rotate 180°", None, "edit.transform.rotate180"),
     (&["Edit", "Transform"], "Rotate 90° Clockwise", None, "edit.transform.rotate90Cw"),
@@ -312,7 +315,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Layer", "New Fill Layer"], "Gradient…", None, "layer.newFillLayer.gradient"),
     (&["Layer", "New Fill Layer"], "Pattern…", None, "layer.newFillLayer.pattern"),
     // The reference application's four groups (#17622). Brightness/Contrast… holds Light…'s place until a
-    // Light kind exists; Clarity and dehaze… has no command yet and renders greyed.
+    // Light kind exists.
     (&["Layer", "New Adjustment Layer"], "Brightness/Contrast…", None, "layer.newAdjustmentLayer.brightnessContrast"),
     (&["Layer", "New Adjustment Layer"], "Color and vibrance…", None, "layer.newAdjustmentLayer.vibrance"),
     (&["Layer", "New Adjustment Layer"], "Clarity and dehaze…", None, "layer.newAdjustmentLayer.clarityDehaze"),
@@ -565,6 +568,10 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     // One Type-menu slot whose label follows the active type layer (#18338). Both engine convert
     // ids stay registered for automation; the shortcuts list shows this one toggle name.
     (&["Type"], "Convert Point and Paragraph Text", None, "type.convertTextShape"),
+    (&["Type", "Convert to Dynamic Text"], "Block", None, "type.dynamicText.block"),
+    (&["Type", "Convert to Dynamic Text"], "Circle", None, "type.dynamicText.circle"),
+    (&["Type", "Convert to Dynamic Text"], "Arch", None, "type.dynamicText.arch"),
+    (&["Type", "Convert to Dynamic Text"], "Bow", None, "type.dynamicText.bow"),
     (&["Type"], "Warp Text…", None, "type.warpText"),
     (&["Type"], "Match Font…", None, "type.matchFont"),
     (&["Type"], "---", None, "---"),

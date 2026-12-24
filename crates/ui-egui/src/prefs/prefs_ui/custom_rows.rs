@@ -5,13 +5,14 @@
 
 use craft::behavior::{IconId, NumberCodec, PaintedCursor};
 use craft::theme::variant::Tone;
-use craft::theme::{ModeChoice, Size, TextSize, ThemeId};
+use craft::theme::{ModeChoice, Rgba, Size, Srgba, TextSize, ThemeId};
 use craft::theme_store::{AppearanceAction, AppearanceDraft, SelectionChange, SuiteView, Target};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Icon, Picture, PictureSize, Shade, Text};
 use craft::ui::form::Field;
+use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::preferences::PathSetting;
@@ -31,7 +32,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 use super::fields::{
-    NOTIFICATIONS_INTRO, NOTIFICATIONS_SYSTEM_ALERTS, PrefPages, QUIET_MODE, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, RICH_TOOLTIPS, choice_label,
+    HAPTIC_REQUIREMENTS, NOTIFICATIONS_INTRO, NOTIFICATIONS_SYSTEM_ALERTS, PrefPages, QUIET_MODE, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, RICH_TOOLTIPS,
+    choice_label,
 };
 use super::{PhotocraftApp, prefs};
 use craft::ui::patterns::preferences::{CustomSettings, PreferencesWords, SettingsDraft};
@@ -41,10 +43,13 @@ pub(super) mod artboard_guides;
 #[path = "path_control_color_rows.rs"]
 pub(super) mod path_control_color_rows;
 
+/// File Handling › Recent File List Contains, the length of File › Open Recent.
+pub(super) const RECENT_FILE_COUNT: &str = "fileHandling.recentFileCount";
 const MEMORY_PERCENT: &str = "performance.memoryUsagePercent";
 const MEMORY_MB: &str = "performance.memoryUsageMb";
 pub(super) const HISTORY_STATES: &str = "performance.historyStates";
 pub(super) const CACHE_LEVELS: &str = "performance.cacheLevels";
+const CACHE_TILE_SIZE: &str = "performance.cacheTileSize";
 const RENDERING_MODE: &str = "performance.renderingMode";
 const USE_GPU: &str = "performance.useGpu";
 const GPU_BACKEND: &str = "performance.gpuBackend";
@@ -68,16 +73,22 @@ const RAW_SHARPEN_AMOUNT: &str = "rawDefaults.sharpenAmount";
 const GRIDLINE_EVERY: &str = "guidesGridAndSlices.gridlineEvery";
 const GRID_UNIT: &str = "guidesGridAndSlices.gridUnit";
 const GRID_SUBDIVISIONS: &str = "guidesGridAndSlices.subdivisions";
-const COLUMN_WIDTH: &str = "unitsAndRulers.columnWidth";
-const GUTTER: &str = "unitsAndRulers.gutter";
-const PRINT_RESOLUTION: &str = "unitsAndRulers.printResolution";
-const SCREEN_RESOLUTION: &str = "unitsAndRulers.screenResolution";
+pub(super) const COLUMN_WIDTH: &str = "unitsAndRulers.columnWidth";
+pub(super) const GUTTER: &str = "unitsAndRulers.gutter";
+pub(super) const COLUMN_WIDTH_UNIT: &str = "unitsAndRulers.columnWidthUnit";
+pub(super) const GUTTER_UNIT: &str = "unitsAndRulers.gutterUnit";
+pub(super) const PRINT_RESOLUTION: &str = "unitsAndRulers.printResolution";
+pub(super) const SCREEN_RESOLUTION: &str = "unitsAndRulers.screenResolution";
+pub(super) const POINT_SIZE: &str = "unitsAndRulers.pointSize";
 const HOVER_LINE: &str = "guidesGridAndSlices.hoverLineColor";
 const HOVER_WIDTH: &str = "guidesGridAndSlices.hoverLineWidth";
 const HOVER_PANEL: &str = "guidesGridAndSlices.hoverPanelColor";
 pub(super) const GRID_COLORS: &str = "transparencyAndGamut.gridColors";
-const GRID_CUSTOM_LIGHT: &str = "transparencyAndGamut.customLight";
-const GRID_CUSTOM_DARK: &str = "transparencyAndGamut.customDark";
+pub(super) const GRID_CUSTOM_LIGHT: &str = "transparencyAndGamut.customLight";
+pub(super) const GRID_CUSTOM_DARK: &str = "transparencyAndGamut.customDark";
+/// A picker request for the first color of Custom…, followed by the second on OK.
+pub(super) const GRID_PICK_PAIR: &str = "transparencyAndGamut.pickCustomPair";
+pub(super) const GAMUT_COLOR: &str = "transparencyAndGamut.gamutWarningColor";
 /// Interface › Canvas Color, and the colour its Custom entry applies.
 pub(super) const CANVAS_COLOR: &str = "interface.canvasColor";
 pub(super) const CANVAS_CUSTOM: &str = "interface.canvasCustomColor";
@@ -149,9 +160,15 @@ impl CustomSettings<PrefPages> for PrefsCustom {
     fn row(&mut self, ui: &mut egui::Ui, key: &str, draft: &mut SettingsDraft) -> bool {
         match key {
             RESET_WARNING_DIALOGS_ROW => {
-                if Button::new(tl!("Reset All Warning Dialogs")).show(ui).clicked() {
-                    ui.data_mut(|data| data.insert_temp(reset_warning_dialogs_id(), true));
-                }
+                Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+                    // A browser tab closes without the exit hook that runs the reset.
+                    if !cfg!(target_arch = "wasm32") && Button::new(tl!("Reset Preferences On Quit")).show(ui).clicked() {
+                        ui.data_mut(|data| data.insert_temp(reset_preferences_on_quit_id(), true));
+                    }
+                    if Button::new(tl!("Reset All Warning Dialogs")).show(ui).clicked() {
+                        ui.data_mut(|data| data.insert_temp(reset_warning_dialogs_id(), true));
+                    }
+                });
             }
             artboard_guides::SHOW_INACTIVE => artboard_guides::rows(ui, draft, &self.pending_color),
             artboard_guides::GUIDE_COLOR | artboard_guides::SMART_GUIDE_COLOR | artboard_guides::GRID_COLOR | artboard_guides::SLICE_COLOR => {
@@ -171,6 +188,10 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             // label, and the same translate-then-draw path as every other line in this file, so a
             // non-English interface shows its own words instead of the English literal.
             NOTIFICATIONS_INTRO => help(ui, tl!("Set your notification preferences.")),
+            // Always shown, on every platform (#25897).
+            HAPTIC_REQUIREMENTS => {
+                help(ui, tl!("A haptics-supporting device, Windows 11 build 28000 or later, and the Windows setting for Haptic Signals must all be present."))
+            }
             // The System alerts row has no control, but the ticket asks for the info glyph beside its
             // static label. A labelled `Icon` is an image in the accessibility tree and takes no focus,
             // so it never becomes a tab stop.
@@ -182,29 +203,40 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             APPEARANCE_MODE => self.appearance_row(ui, draft),
             RAW_RESOLUTION => raw_resolution_row(ui, draft),
             SPRING_TIMING => spring_timing_row(ui, draft),
-            GAMUT_OPACITY => gamut_warning_opacity_row(ui, draft),
+            GAMUT_COLOR => {
+                let settings = draft.get::<prefs::TransparencyAndGamut>("transparencyAndGamut").unwrap_or_default();
+                let [r, g, b] = settings.gamut_color();
+                let color = craft::theme::Srgba::from(craft::theme::Rgba::rgb(r, g, b));
+                let swatch = Swatch::new(tl!("Color"), color).picker(GAMUT_COLOR).tooltip(tl!("Color to use for out of gamut image areas")).show(ui);
+                if let Some(request) = swatch.pick_color {
+                    *self.pending_color.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request);
+                }
+            }
+            GAMUT_OPACITY => {
+                Row::new().show(ui, |ui, _| {
+                    gamut_warning_opacity_row(ui, draft);
+                    Text::new("%").show(ui);
+                });
+            }
             RECENT_FONTS => recent_fonts_row(ui, draft),
+            RECENT_FILE_COUNT => recent_file_count_row(ui, draft),
             RAW_COLOR_SPACE => raw_color_space_row(ui, draft),
             RAW_SHARPEN_FOR => raw_sharpen_for_row(ui, draft),
             RAW_SHARPEN_AMOUNT => raw_sharpen_amount_row(ui, draft),
             super::fields::TYPE_ENGINE_NOTE => type_engine_note(ui),
+            super::fields::OPTIMIZE_CACHE => optimize_cache_row(ui, draft),
             super::fields::raw_workflow_presets::WORKFLOW_PRESET => super::fields::raw_workflow_presets::row(ui, draft),
             GRIDLINE_EVERY => gridline_every_row(ui, draft),
             GRID_UNIT => grid_unit_row(ui, draft, self.lang),
             GRID_SUBDIVISIONS => grid_subdivisions_row(ui, draft),
-            COLUMN_WIDTH => units_rulers_number_row(ui, draft, COLUMN_WIDTH, tl!("Column width"), prefs::UnitsAndRulers::default().column_width),
-            GUTTER => units_rulers_number_row(ui, draft, GUTTER, tl!("Gutter"), prefs::UnitsAndRulers::default().gutter),
-            PRINT_RESOLUTION => {
-                units_rulers_number_row(ui, draft, PRINT_RESOLUTION, tl!("Print resolution"), prefs::UnitsAndRulers::default().print_resolution)
-            }
-            SCREEN_RESOLUTION => {
-                units_rulers_number_row(ui, draft, SCREEN_RESOLUTION, tl!("Screen resolution"), prefs::UnitsAndRulers::default().screen_resolution)
-            }
+            COLUMN_WIDTH | GUTTER => column_size_row(ui, draft, key),
+            PRINT_RESOLUTION | SCREEN_RESOLUTION => units_rulers_number_row(ui, draft, key),
+            POINT_SIZE => point_size_rows(ui, draft),
             HOVER_LINE => hover_line_row(ui, draft, &self.pending_color),
             CANVAS_COLOR => canvas_color_row(ui, draft, &self.pending_color),
             HOVER_WIDTH => hover_width_row(ui, draft, self.lang),
             HOVER_PANEL => hover_panel_row(ui, draft),
-            GRID_COLORS => grid_colors_row(ui, draft),
+            GRID_COLORS => grid_colors_row(ui, draft, &self.pending_color),
             path_control_color_rows::PATH_COLOR => path_control_color_rows::path_row(ui, draft, self.path_color),
             path_control_color_rows::CONTROL_COLOR => path_control_color_rows::control_row(ui, draft),
             _ => {}
@@ -242,6 +274,34 @@ fn type_engine_note(ui: &mut egui::Ui) {
             "PhotoCraft sets every type layer with one text engine: it shapes complex scripts and mixes right-to-left with left-to-right text on the same line."
         ))
         .show(ui);
+    });
+}
+
+/// Performance › Optimize Cache Levels and Tile Size for: (#25958). Each button sets Cache Levels and Cache Tile Size
+/// in the window's draft, so Cancel undoes it, and changes nothing else on the page. Both rows change away from the
+/// focus, so a change is announced; a preset that is already set says nothing.
+fn optimize_cache_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let presets = [
+        (tl!("Web / UI Design"), 2_u32, "132K", tl!("Sets few cache levels and small tiles, for small images with many layers.")),
+        (tl!("Default / Photos"), 4, "1028K", tl!("Sets the cache levels and tile size of a new install, for images of ordinary size.")),
+        (tl!("Huge Pixel Dimensions"), 6, "1028K", tl!("Sets many cache levels and large tiles, for very large images.")),
+    ];
+    Text::new(tl!("Optimize Cache Levels and Tile Size for:")).show(ui);
+    Row::new().show(ui, |ui, _| {
+        for (label, levels, tile, tip) in presets {
+            let new_levels = draft.get::<u32>(CACHE_LEVELS) != Some(levels);
+            let new_tile = draft.get::<String>(CACHE_TILE_SIZE).as_deref() != Some(tile);
+            if Button::new(label).tooltip(tip).show(ui).clicked() && (new_levels || new_tile) {
+                draft.set(CACHE_LEVELS, &levels);
+                draft.set(CACHE_TILE_SIZE, &tile);
+                let note = match (new_levels, new_tile) {
+                    (true, false) => tl!("Cache Levels changed."),
+                    (false, _) => tl!("Cache Tile Size changed."),
+                    (true, true) => tl!("Cache Levels and Cache Tile Size changed."),
+                };
+                craft::ui::runtime::access::announce(ui.ctx(), note, craft::ui::runtime::access::Politeness::Polite);
+            }
+        }
     });
 }
 
@@ -308,6 +368,10 @@ fn rich_tooltips_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
 
 pub(super) fn reset_warning_dialogs_id() -> egui::Id {
     egui::Id::unique(RESET_WARNING_DIALOGS_ROW)
+}
+
+pub(super) fn reset_preferences_on_quit_id() -> egui::Id {
+    egui::Id::unique("photocraft.resetPreferencesOnQuit")
 }
 
 /// The GPU memory budget lines of Performance › Graphics.
@@ -506,8 +570,14 @@ fn gamut_warning_opacity_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let env = Env::of(ui);
     let codec = NumberCodec::new(env.units().reader(None), 0).parse_with(parse_gamut_opacity);
     let label = Word::keyed("setting.transparencyAndGamut.gamutWarningOpacity", "Gamut warning opacity");
-    let shown =
-        NumberField::new(label, Bind::given(Some(f64::from(stored)))).range(lo..=hi).step(1.0).codec(codec).whole_only(true).popup_slider(lo..=hi).show(ui);
+    let shown = NumberField::new(label, Bind::given(Some(f64::from(stored))))
+        .range(lo..=hi)
+        .step(1.0)
+        .codec(codec)
+        .whole_only(true)
+        .popup_slider(lo..=hi)
+        .tooltip(tl!("Opacity for the out of gamut colored areas"))
+        .show(ui);
     if let Some(next) = shown.edit.events.landed().copied().flatten() {
         let next = next.round().clamp(lo, hi) as u32;
         if next != stored {
@@ -593,6 +663,47 @@ fn recent_fonts_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     if shown.out_of_range.is_some() {
         let (low, high) = (env.units().number(lo, 0..=0), env.units().number(hi, 0..=0));
         let message = env.words::<TextWords>().range_integer.fill(&[("low", low.as_str()), ("high", high.as_str())]);
+        let title = env.words::<PreferencesWords>().title.as_str().to_owned().into();
+        ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title, message, error_icon: true }));
+    }
+}
+
+/// File Handling › Recent File List Contains (#25911): typing takes digits and a minus only. A number past the saved
+/// range keeps the closest end and leaves [`whole_range_alert`]'s message; an emptied field, or a minus alone, gets its
+/// previous value back and leaves the alert that says so.
+fn recent_file_count_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let Some((lo, hi)) = prefs::range(RECENT_FILE_COUNT) else { return };
+    let stored: u32 = draft.get(RECENT_FILE_COUNT).unwrap_or_else(|| prefs::FileHandling::default().recent_file_count);
+    // Enter over text that is no number stays the field's, so the window waits under the alert below; over a number it
+    // commits and goes on to OK, as in any field of the window.
+    let unparsed_id = egui::Id::unique("photocraft.prefs.recent_file_count_unparsed");
+    let holds_text = ui.data(|data| data.get_temp::<bool>(unparsed_id)).unwrap_or(false);
+    // The value is a plain number, not an optional one: empty text is no value, so the field refuses it.
+    let label = Word::keyed("setting.fileHandling.recentFileCount", "Recent File List Contains");
+    let mut field = NumberField::named(label, Bind::given(f64::from(stored)))
+        .range(lo..=hi)
+        .step(1.0)
+        .whole_only(true)
+        .numeric_only(true)
+        .refuse_typed_decimal(true)
+        .invalid_entries();
+    if holds_text {
+        field = field.submits();
+    }
+    let shown = field.show(ui);
+    ui.data_mut(|data| data.insert_temp(unparsed_id, shown.edit.unparsed));
+    if let Some(next) = shown.edit.events.landed() {
+        let next = next.round().clamp(lo, hi) as u32;
+        if next != stored {
+            draft.set(RECENT_FILE_COUNT, &next);
+        }
+    }
+    if let Some(alert) = &shown.out_of_range {
+        whole_range_alert(ui, alert.typed, lo, hi);
+    } else if shown.invalid_entry.is_some() {
+        let env = Env::of(ui);
+        let (low, high) = (env.units().number_ungrouped(lo, 0..=0), env.units().number_ungrouped(hi, 0..=0));
+        let message = env.words::<TextWords>().invalid_integer.fill(&[("low", low.as_str()), ("high", high.as_str())]);
         let title = env.words::<PreferencesWords>().title.as_str().to_owned().into();
         ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title, message, error_icon: true }));
     }
@@ -747,17 +858,114 @@ fn grid_subdivisions_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     }
 }
 
-fn units_rulers_number_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str, label: &str, default: f64) {
+fn units_rulers_number_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str) {
     let Some(range) = prefs::range(key) else { return };
+    let defaults = prefs::UnitsAndRulers::default();
+    let (label, default, tip) = match key {
+        PRINT_RESOLUTION => (tl!("Print Resolution"), defaults.print_resolution, tl!("Set the resolution for new document presets destined for print")),
+        _ => (tl!("Screen Resolution"), defaults.screen_resolution, tl!("Set the resolution for new document presets destined for the screen")),
+    };
     let stored = draft.get(key).unwrap_or(default);
-    if let Some(value) = ranged_number(ui, label, stored, range, 3, 0..=3) {
+    if let Some(value) = ranged_number(ui, label, stored, range, 3, 0..=3, Some(tip)) {
         let value = if value == 0.0 { 0.0 } else { value };
         draft.set(key, &value);
     }
 }
 
+/// Column Size › Width or Gutter: the number in the field's own unit and the unit beside it (#26005). The stored value
+/// stays in points and is the number as shown, so a new unit converts the number and rounds it to that unit's places.
+fn column_size_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str) {
+    use prefs::ColumnUnit;
+    let Some((min, max)) = prefs::range(key) else { return };
+    let defaults = prefs::UnitsAndRulers::default();
+    let (unit_key, label, unit_label, default, tip) = match key {
+        COLUMN_WIDTH => (COLUMN_WIDTH_UNIT, tl!("Width"), tl!("Width Unit"), defaults.column_width, tl!("Column size used for Crop and Image Size")),
+        _ => (GUTTER_UNIT, tl!("Gutter"), tl!("Gutter Unit"), defaults.gutter, tl!("Gutter width used for Crop and Image Size")),
+    };
+    let per_inch = draft.get::<prefs::PointSize>(POINT_SIZE).unwrap_or_default().per_inch();
+    let unit: ColumnUnit = draft.get(unit_key).unwrap_or_default();
+    let points = draft.get(key).unwrap_or(default);
+    let shown_in = |unit: ColumnUnit, points: f64| {
+        let scale = 10f64.powi(unit.unit().decimals() as i32);
+        (unit.from_points(points, per_inch) * scale).round() / scale
+    };
+    let range_in = |unit: ColumnUnit| {
+        // The limits of the stored points, as shown in the unit. Only Width has limits of its own for each unit.
+        let (lo, hi) = (shown_in(unit, min), shown_in(unit, max));
+        if key == COLUMN_WIDTH {
+            let (width_lo, width_hi) = unit.width_range();
+            (lo.max(width_lo), hi.min(width_hi))
+        } else {
+            (lo, hi)
+        }
+    };
+    let store = |draft: &mut SettingsDraft, unit: ColumnUnit, value: f64| {
+        let points = unit.to_points(value, per_inch).clamp(min, max);
+        draft.set(key, &if points == 0.0 { 0.0 } else { points });
+    };
+    let entries = [
+        Entry::new(ColumnUnit::Inches, tl!("Inches")),
+        Entry::new(ColumnUnit::Centimeters, tl!("Centimeters")),
+        Entry::new(ColumnUnit::Millimeters, tl!("Millimeters")),
+        Entry::new(ColumnUnit::Points, tl!("Points")),
+        Entry::new(ColumnUnit::Picas, tl!("Picas")),
+    ];
+    Row::new().show(ui, |ui, _| {
+        let decimals = unit.unit().decimals();
+        let mut value = shown_in(unit, points);
+        if let Some(typed) = ranged_number(ui, label, value, range_in(unit), decimals, 0..=decimals, Some(tip)) {
+            let scale = 10f64.powi(decimals as i32);
+            value = (typed * scale).round() / scale;
+            store(draft, unit, value);
+        }
+        let picked = Select::new(unit_label, Bind::given(unit), &entries).sizing(Sizing::Content).tooltip(tip).show(ui);
+        if let Some(&next) = picked.events.committed()
+            && next != unit
+        {
+            let (lo, hi) = range_in(next);
+            let converted = shown_in(next, unit.to_points(value, per_inch)).clamp(lo, hi);
+            draft.set(unit_key, &next);
+            store(draft, next, converted);
+            announce_number(ui, label, converted, next.unit().decimals());
+        }
+    });
+}
+
+/// Says a number that changed away from the focus.
+fn announce_number(ui: &egui::Ui, label: &str, value: f64, decimals: usize) {
+    let number = Env::of(ui).units().number(value, 0..=decimals);
+    craft::ui::runtime::access::announce(ui.ctx(), format!("{label}: {number}"), craft::ui::runtime::access::Politeness::Polite);
+}
+
+/// Units & Rulers › Point/Pica Size (#26003): one radio button for each size, under the labels the dropdown had.
+fn point_size_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let mut size: prefs::PointSize = draft.get(POINT_SIZE).unwrap_or_default();
+    let before = size;
+    RadioGroup::new(tl!("Point/Pica Size"), Bind::bound(&mut size)).show(ui, |ui, _| {
+        Stack::new().show(ui, |ui, _| {
+            for (value, label) in [
+                (prefs::PointSize::PostScript, Word::keyed("setting.unitsAndRulers.pointSize.postScript", "PostScript (72 points/inch)")),
+                (prefs::PointSize::Traditional, Word::keyed("setting.unitsAndRulers.pointSize.traditional", "Traditional (72.27 points/inch)")),
+            ] {
+                Radio::new(value).label(label).tooltip(tl!("Pica size definition")).show(ui);
+            }
+        });
+    });
+    if size != before {
+        draft.set(POINT_SIZE, &size);
+        // The same points are another length now, which can be more than Width's unit allows.
+        let unit: prefs::ColumnUnit = draft.get(COLUMN_WIDTH_UNIT).unwrap_or_default();
+        let highest = unit.width_range().1;
+        let highest_points = unit.to_points(highest, size.per_inch());
+        if draft.get::<f64>(COLUMN_WIDTH).is_some_and(|points| points > highest_points) {
+            draft.set(COLUMN_WIDTH, &highest_points);
+            announce_number(ui, tl!("Width"), highest, unit.unit().decimals());
+        }
+    }
+}
+
 fn grid_number(ui: &mut egui::Ui, label: &str, value: f64, range: (f64, f64), decimals: usize) -> Option<f64> {
-    ranged_number(ui, label, value, range, decimals, decimals..=decimals)
+    ranged_number(ui, label, value, range, decimals, decimals..=decimals, None)
 }
 
 fn ranged_number(
@@ -767,16 +975,21 @@ fn ranged_number(
     (lo, hi): (f64, f64),
     decimals: usize,
     alert_decimals: std::ops::RangeInclusive<usize>,
+    tip: Option<&str>,
 ) -> Option<f64> {
     let env = Env::of(ui);
     let units = env.units();
     let integer = decimals == 0;
-    let shown = NumberField::new(label.to_owned(), Bind::given(Some(value)))
+    let field = NumberField::new(label.to_owned(), Bind::given(Some(value)))
         .range(lo..=hi)
         .step(1.0)
         .whole_only(integer)
-        .codec(NumberCodec::new(units.reader(None), decimals))
-        .show(ui);
+        .codec(NumberCodec::new(units.reader(None), decimals));
+    let field = match tip {
+        Some(tip) => field.tooltip(tip.to_owned()),
+        None => field,
+    };
+    let shown = field.show(ui);
     if shown.out_of_range.is_some() {
         let text = env.words::<TextWords>();
         let template = if integer { &text.range_integer } else { &text.range_number };
@@ -899,17 +1112,36 @@ fn grid_color_entries() -> Vec<Entry<prefs::CheckerColors>> {
     .collect()
 }
 
+fn grid_settings(draft: &SettingsDraft) -> prefs::TransparencyAndGamut {
+    let defaults = prefs::TransparencyAndGamut::default();
+    prefs::TransparencyAndGamut {
+        grid_size: draft.get("transparencyAndGamut.gridSize").unwrap_or(defaults.grid_size),
+        grid_colors: draft.get(GRID_COLORS).unwrap_or_default(),
+        custom_light: draft.get(GRID_CUSTOM_LIGHT).unwrap_or(defaults.custom_light),
+        custom_dark: draft.get(GRID_CUSTOM_DARK).unwrap_or(defaults.custom_dark),
+        ..defaults
+    }
+}
+
+fn grid_srgba([r, g, b]: [u8; 3]) -> Srgba {
+    Srgba::from(Rgba::rgb(r, g, b))
+}
+
+fn grid_picker(key: &str, color: [u8; 3]) -> ColorRequest {
+    ColorRequest::new(key, grid_srgba(color)).title(tl!("Transparency Grid Color"))
+}
+
 /// Transparency & Gamut › Grid Colors (#25986): Custom…, a separator, Light / Medium / Dark, a
 /// separator, and the five colour presets, each with a small checker icon in its two colours.
-fn grid_colors_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
-    let current: prefs::CheckerColors = draft.get(GRID_COLORS).unwrap_or_default();
-    let defaults = prefs::TransparencyAndGamut::default();
-    let custom_light: String = draft.get(GRID_CUSTOM_LIGHT).unwrap_or(defaults.custom_light);
-    let custom_dark: String = draft.get(GRID_CUSTOM_DARK).unwrap_or(defaults.custom_dark);
-    let custom = prefs::TransparencyAndGamut { grid_colors: prefs::CheckerColors::Custom, custom_light, custom_dark, ..Default::default() }.colors();
+fn grid_colors_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Option<ColorRequest>>) {
+    let mut grid = grid_settings(draft);
+    let pair = grid.colors();
+    let custom = prefs::TransparencyAndGamut { grid_colors: prefs::CheckerColors::Custom, ..grid.clone() }.colors();
     let entries = grid_color_entries();
-    let picked = Select::new(tl!("Grid colors"), Bind::given(current), &entries)
+    let picked = Select::new(tl!("Grid Colors"), Bind::given(grid.grid_colors), &entries)
         .id_salt(GRID_COLORS)
+        .enabled(grid.square().is_some())
+        .tooltip(tl!("Colors to use for the transparency background"))
         .picture(move |choice, cx, rect| {
             let pair = if *choice == prefs::CheckerColors::Custom {
                 custom
@@ -922,11 +1154,79 @@ fn grid_colors_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         .events
         .committed()
         .copied();
-    if let Some(picked) = picked
-        && picked != current
-    {
+    if picked == Some(prefs::CheckerColors::Custom) {
+        *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(grid_picker(GRID_PICK_PAIR, pair[0]));
+    } else if let Some(picked) = picked {
         draft.set(GRID_COLORS, &picked);
+        grid.grid_colors = picked;
     }
+    grid_samples(ui, &grid, pending);
+}
+
+/// Show the selected pair, keeping the two picker requests on the original custom colour keys.
+fn grid_samples(ui: &mut egui::Ui, grid: &prefs::TransparencyAndGamut, pending: &Mutex<Option<ColorRequest>>) {
+    use craft::ui::list::ThumbAspect;
+    use craft::ui::primitives::Checker;
+    use craft::ui::style::DataColor;
+
+    const SWATCH: f32 = 42.0;
+    const PREVIEW: f32 = 94.0;
+    let [light, dark] = grid.colors();
+    let square = grid.square();
+    ui.horizontal_wrapped(|ui| {
+        for (key, rgb, label) in
+            [(GRID_CUSTOM_LIGHT, light, tl!("First transparency background color")), (GRID_CUSTOM_DARK, dark, tl!("Second transparency background color"))]
+        {
+            let [r, g, b] = rgb;
+            let color = square.map(|_| craft::theme::Srgba::from(craft::theme::Rgba::rgb(r, g, b)));
+            let (_, rect) = ui.allocate_space(egui::Vec2::splat(SWATCH));
+            let swatch = Swatch::optional(label, color).id_salt(key).picker(key).enabled(color.is_some()).tooltip(label).show_at(ui, rect);
+            if let Some(request) = swatch.pick_color {
+                *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request.title(tl!("Transparency Grid Color")));
+            }
+        }
+        let remaining = ui.available_size_before_wrap().x;
+        if remaining.is_finite() && remaining > PREVIEW {
+            ui.add_space((remaining - PREVIEW).floor());
+        }
+        let (_, rect) = ui.allocate_space(egui::Vec2::splat(PREVIEW));
+        Picture::painter(tl!("Transparency preview"), ThumbAspect::SQUARE, |cx, rect| {
+            if let Some(side) = square {
+                let color = |[r, g, b]: [u8; 3]| DataColor::new(egui::Color32::from_rgb(r, g, b));
+                cx.checker_with(&Checker::new().size(side).colors(color(light), color(dark)), rect, egui::CornerRadius::ZERO);
+            } else {
+                cx.data_shapes([egui::Shape::rect_filled(rect, 0.0, egui::Color32::WHITE)]);
+            }
+        })
+        .checker(false)
+        .show_at(ui, rect);
+    });
+}
+
+/// The pair a picker for `key` starts from, when `key` is one of the grid's picker requests.
+pub(super) fn grid_pair_for(draft: &SettingsDraft, key: &str) -> Option<[[u8; 3]; 2]> {
+    matches!(key, GRID_PICK_PAIR | GRID_CUSTOM_LIGHT | GRID_CUSTOM_DARK).then(|| grid_settings(draft).colors())
+}
+
+/// An accepted edit on a preset copies `pair`, the colors shown when the edit began, into Custom and replaces the chosen
+/// color. With Custom active the other color stays as it is now, so a newer change to it is kept.
+/// The second picker, when requested, therefore starts from the other color of that same pair.
+pub(super) fn grid_color_picked(ctx: &egui::Context, draft: &mut SettingsDraft, key: &str, pair: [[u8; 3]; 2], color: Srgba) -> Option<ColorRequest> {
+    let now = grid_settings(draft);
+    let [light, dark] = if now.grid_colors == prefs::CheckerColors::Custom {
+        now.colors()
+    } else {
+        craft::ui::runtime::access::announce(ctx, tl!("Grid colors is now Custom."), craft::ui::runtime::access::Politeness::Polite);
+        pair
+    };
+    let target = if key == GRID_CUSTOM_DARK { GRID_CUSTOM_DARK } else { GRID_CUSTOM_LIGHT };
+    let [r, g, b] = light;
+    draft.set(GRID_CUSTOM_LIGHT, &Rgba::rgb(r, g, b).to_hex());
+    let [r, g, b] = dark;
+    draft.set(GRID_CUSTOM_DARK, &Rgba::rgb(r, g, b).to_hex());
+    draft.set(target, &crate::color_picker_ui::rgb_hex(color));
+    draft.set(GRID_COLORS, &prefs::CheckerColors::Custom);
+    (key == GRID_PICK_PAIR).then(|| grid_picker(GRID_CUSTOM_DARK, dark))
 }
 
 /// Paints a small checkerboard icon in `[light, dark]` inside `rect`, framed with the theme's well.
@@ -1715,6 +2015,10 @@ mod raw_resolution_alert_tests;
 mod recent_fonts_range_tests;
 
 #[cfg(test)]
+#[path = "recent_count_entry_tests.rs"]
+mod recent_count_entry_tests;
+
+#[cfg(test)]
 #[path = "type_page_labels_tests.rs"]
 mod type_page_labels_tests;
 
@@ -1725,3 +2029,7 @@ mod performance_range_alert_tests;
 #[cfg(test)]
 #[path = "select_custom_canvas_color_tests.rs"]
 mod select_custom_canvas_color_tests;
+
+#[cfg(test)]
+#[path = "transparency_gamut_page_tests.rs"]
+mod transparency_gamut_page_tests;

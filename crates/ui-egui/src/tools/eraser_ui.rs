@@ -236,7 +236,7 @@ pub(crate) fn block_mode_ignores_key(app: &PhotocraftApp, id: &str) -> bool {
 
 /// The Block's edge in document pixels at the current zoom (what the engine erases).
 pub fn block_size(app: &PhotocraftApp) -> f32 {
-    photocraft_engine::brush_cmds::block_size(f64::from(app.point_zoom()))
+    photocraft_engine::brush_cmds::block_size(f64::from(app.point_zoom()), f64::from(app.canvas_ppp()))
 }
 
 /// A Tolerance as the field stores it: a whole number in 1..=100, the default 50 for a value
