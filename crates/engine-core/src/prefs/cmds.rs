@@ -7,6 +7,10 @@ use super::{CommandSpec, EngineError, Map, Result, Session, ToolbarCustomization
 use crate::color_cmds::ColorExt;
 
 pub const RESET_WARNING_DIALOGS: &str = "prefs.resetWarningDialogs";
+pub const RESET_ON_QUIT: &str = "prefs.resetOnQuit";
+/// The [`Preferences::sections`](super::Preferences::sections) key of View › Pixel Aspect Ratio's list: the saved
+/// ratios and the deleted factory ones.
+pub const PIXEL_ASPECT_RATIOS_SECTION: &str = "photocraft.pixel-aspect-ratios";
 /// Preference entries used by the app's "Don't show again" warnings.
 pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "layer.delete.confirmation",
@@ -14,6 +18,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "edit.assignProfile.layers",
     "edit.freeTransform.videoLayer",
     "edit.freeTransform.smartFilters",
+    "edit.transform.warpGrid.discard",
     "notes.delete.confirmation",
     "contentAwareMove.noPixelsSelected",
     "layer.blankVideo.noPixelsSelected",
@@ -213,6 +218,50 @@ fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
     }
 }
 
+fn reset_on_quit(s: &mut Session, p: &Value) -> Result<Value> {
+    if !p.is_null() && !p.as_object().is_some_and(Map::is_empty) {
+        return Err(bad(RESET_ON_QUIT, "no parameters are accepted"));
+    }
+    s.prefs.mark_reset_on_quit();
+    Ok(json!({"scheduled": true}))
+}
+
+/// Apply the session-only mark after the frontend has saved its final tool state. Only the
+/// saved settings change here; applying live preferences would also change open documents.
+pub fn finish_preferences_on_quit(s: &mut Session) -> Result<bool> {
+    if !s.prefs.take_reset_on_quit() {
+        return Ok(false);
+    }
+    s.prefs
+        .edit(|p| {
+            let recent_file_count = p.file_handling.recent_file_count;
+            let recent_files = p.file_handling.recent_files.clone();
+            let recent_opened = p.file_handling.recent_opened.clone();
+            let shortcut_sets = p.shortcut_sets.clone();
+            let menu_sets = p.menu_sets.clone();
+            let workflow_presets = p.raw_defaults.workflow_presets.clone();
+            // The words the user added are their own content, not a setting.
+            let user_dictionary = std::mem::take(&mut p.user_dictionary);
+            let pixel_aspect_ratios = p.sections.remove(PIXEL_ASPECT_RATIOS_SECTION);
+            p.reset(None)?;
+            // The default limit would drop the files past it from the kept list at the next open.
+            if recent_files.len().min(recent_file_count as usize) > p.file_handling.recent_file_count as usize {
+                p.file_handling.recent_file_count = recent_file_count;
+            }
+            p.sections.extend(pixel_aspect_ratios.map(|list| (PIXEL_ASPECT_RATIOS_SECTION.to_owned(), list)));
+            p.file_handling.recent_files = recent_files;
+            p.file_handling.recent_opened = recent_opened;
+            p.shortcut_sets = shortcut_sets;
+            p.menu_sets = menu_sets;
+            p.user_dictionary = user_dictionary;
+            p.raw_defaults.workflow_presets = workflow_presets;
+            Ok::<(), String>(())
+        })
+        .map_err(|e| bad(RESET_ON_QUIT, e))?;
+    s.color_mut().settings = Default::default();
+    Ok(true)
+}
+
 fn reset_warning_dialogs(s: &mut Session, p: &Value) -> Result<Value> {
     if !p.is_null() && !p.as_object().is_some_and(Map::is_empty) {
         return Err(bad(RESET_WARNING_DIALOGS, "no parameters are accepted"));
@@ -241,7 +290,7 @@ fn preferences_section(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Edit › Toolbar: the toolbar's group layout (`toolbar` slots and `extras`, each a list of tool
-/// groups), the older flat `hidden` list, and the five Show flags. `loadPreset` reads a `.tbr`
+/// groups), the older flat `hidden` list, the five Show flags, and `disableHiddenShortcuts` (extra tools answer no key). `loadPreset` reads a `.tbr`
 /// toolbar preset into them first (its lists, where `toolbar` / `extras` aren't given too, its Show
 /// flags, where they aren't given too, and its tool letters, taken with no conflict check);
 /// `letters` sets tool letters the same way, after a preset's; `savePreset` writes the result as
@@ -316,15 +365,17 @@ fn toolbar(s: &mut Session, p: &Value) -> Result<Value> {
             pr.toolbar.show_quick_mask = preset.show_quick_mask;
             pr.toolbar.show_screen_mode = preset.show_screen_mode;
             pr.toolbar.show_add_images = preset.show_add_images;
+            pr.toolbar.disable_hidden_shortcuts = preset.disable_hidden_shortcuts;
         }
-        // The five Show flags (#14622, #25470): each one given is stored as given, after `reset` has put
-        // every one back on.
+        // The five Show flags (#14622, #25470) and `disableHiddenShortcuts` (#12594): each one given is stored as given,
+        // after `reset` has put every one back to its default.
         for (key, shown) in [
             ("showMore", &mut pr.toolbar.show_more),
             ("showColors", &mut pr.toolbar.show_colors),
             ("showQuickMask", &mut pr.toolbar.show_quick_mask),
             ("showScreenMode", &mut pr.toolbar.show_screen_mode),
             ("showAddImages", &mut pr.toolbar.show_add_images),
+            ("disableHiddenShortcuts", &mut pr.toolbar.disable_hidden_shortcuts),
         ] {
             if let Some(on) = p.get(key).and_then(Value::as_bool) {
                 *shown = on;
@@ -360,6 +411,7 @@ fn toolbar(s: &mut Session, p: &Value) -> Result<Value> {
         "showQuickMask": custom.show_quick_mask,
         "showScreenMode": custom.show_screen_mode,
         "showAddImages": custom.show_add_images,
+        "disableHiddenShortcuts": custom.disable_hidden_shortcuts,
     });
     // Written before the change is kept, so a target that can't be written changes nothing.
     if let Some(target) = save {
@@ -437,6 +489,16 @@ pub fn specs() -> Vec<CommandSpec> {
             false
         ),
         CommandSpec {
+            id: RESET_ON_QUIT,
+            label: "Reset Preferences On Quit",
+            menu: &[],
+            shortcut: None,
+            params: "{} → {scheduled:true} (applied when the desktop app running this session quits)",
+            enabled: always,
+            run: reset_on_quit,
+            journal: false,
+        },
+        CommandSpec {
             id: RESET_WARNING_DIALOGS,
             label: "Reset All Warning Dialogs",
             menu: &[],
@@ -499,7 +561,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Toolbar…",
             ["Edit"],
             None,
-            r##"{"toolbar":[["<tool>",…],…]?,"extras":[["<tool>",…],…]?,"hidden":["<tool>",…]?,"showMore":bool?,"showColors":bool?,"showQuickMask":bool?,"showScreenMode":bool?,"showAddImages":bool?,"reset":bool=false,"apply":bool=true,"loadPreset":{"path":".tbr"}|{"data":base64}?,"letters":{"<tool>":"<A-Z>"|""}?,"savePreset":true|{"path":".tbr"}?} (a .tbr toolbar preset: loading takes its lists, Show flags and tool letters, then the other params apply; `letters` sets tool letters as a preset does, with no conflict check; saving writes the result to the path, given back as `presetPath`, or without one returns it as base64 `preset`; with a preset loaded or `letters` given, `letters` gives the letter of each tool they set; a `hidden` list given with lists or a preset moves its tools to Extra Tools after them; `apply: false` keeps no setting, but still writes a `savePreset` path)"##,
+            r##"{"toolbar":[["<tool>",…],…]?,"extras":[["<tool>",…],…]?,"hidden":["<tool>",…]?,"showMore":bool?,"showColors":bool?,"showQuickMask":bool?,"showScreenMode":bool?,"showAddImages":bool?,"disableHiddenShortcuts":bool?,"reset":bool=false,"apply":bool=true,"loadPreset":{"path":".tbr"}|{"data":base64}?,"letters":{"<tool>":"<A-Z>"|""}?,"savePreset":true|{"path":".tbr"}?} (a .tbr toolbar preset: loading takes its lists, Show flags, `disableHiddenShortcuts` and tool letters, then the other params apply; `letters` sets tool letters as a preset does, with no conflict check; saving writes the result to the path, given back as `presetPath`, or without one returns it as base64 `preset`; with a preset loaded or `letters` given, `letters` gives the letter of each tool they set; a `hidden` list given with lists or a preset moves its tools to Extra Tools after them; `apply: false` keeps no setting, but still writes a `savePreset` path)"##,
             toolbar,
             true
         ),

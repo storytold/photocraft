@@ -121,6 +121,9 @@ flags are present; explicit flags replace it, preserving CLI order. Similarly, o
 write-root flag overrides `PHOTOCRAFT_AUTOMATION_WRITE_ROOT`. These variables do not grant
 headless CLI file access.
 
+In the desktop app, Paste, Paste in Place, and New from Clipboard can read native SVG artwork
+from the system clipboard. `edit.paste` with `as: "path"` or `as: "shape"` can use the same source.
+
 A client has the full rights of the roots it is given: it can read any file below the read
 root, and `doc_save`, `doc_export` and the export tools can create files anywhere below the
 write root. `doc_save` and `doc_export` replace an existing file only when its extension is an

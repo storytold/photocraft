@@ -1397,6 +1397,8 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 let _ = check_folder_format;
                 if quiet_profiles || quiet_raw {
                     scratch.prefs = prefs.clone();
+                    // Batch opens its inputs upright whichever of its options are on (#25913).
+                    scratch.prefs.edit(|p| p.file_handling.ignore_rotation_metadata = false);
                     scratch.color_mut().settings = color_settings.clone();
                     if quiet_profiles {
                         scratch.color_mut().settings.ask_on_mismatch = false;
