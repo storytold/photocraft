@@ -680,10 +680,11 @@ impl<'a> Mask<'a> {
         let i = if bytes.len() == bpp { 0 } else { ((y - self.origin.y0) as usize * TILE_SIZE as usize + (x - self.origin.x0) as usize) * bpp };
         bytes.get(i..i + bpp).map_or(0.0, |px| photocraft_color::read_sample(px, self.fmt.sample, 0))
     }
-    /// The coverage at `x`, `y` times `opacity`; a fully selected pixel takes `full_opacity`.
+    /// The coverage at `x`, `y` times `opacity`; a fully selected pixel uses `full_opacity`
+    /// instead (the same product, so a coverage above 1.0 keeps scaling the opacity).
     fn weight(&self, x: i32, y: i32, opacity: f32, full_opacity: f32) -> f32 {
         let coverage = self.at(x, y);
-        if coverage >= 1.0 { full_opacity } else { coverage * opacity }
+        if coverage >= 1.0 { coverage * full_opacity } else { coverage * opacity }
     }
     /// Fully selected over `r`?
     pub fn full(&self, r: Rect) -> bool {
