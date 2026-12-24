@@ -153,7 +153,8 @@ pub(crate) struct PcEyedropper<'a> {
     stand_in: bool,
     /// Runs as a shape tool's Alt stand-in: a pick also sets the tool's Fill.
     shape_fill: bool,
-    /// The named Eyedropper uses a target under the canvas's precise cursor; the Alt stand-in keeps the crosshair.
+    /// The named Eyedropper uses a target under the canvas's precise cursor; the Alt stand-in does so only where the
+    /// Precise preference asks for it, and keeps the crosshair Caps Lock gives under Standard (#28263).
     precise_target: bool,
     /// Other Cursors is Precise. The canvas's precise cursor is this preference inverted by Caps Lock, but the named
     /// Eyedropper keeps its target under Precise with Caps Lock on (#28262).
@@ -601,6 +602,11 @@ impl CanvasTool for PcEyedropper<'_> {
         if self.shift_adds_samplers() && cx.mods.shift && cx.mods.alt && over_sampler(self.scope, cx) {
             return super::cursor_policy::sampler_delete();
         }
+        // The Alt stand-in shows the Eyedropper tool's Precise target (#28263). Caps Lock with it is not measured, so
+        // it still swaps: the pipette under Precise, the crosshair under Standard.
+        if self.stand_in && self.precise_preference && cx.precise() {
+            return super::cursor_policy::sample_target();
+        }
         self.inner.cursor(cx)
     }
 
@@ -635,6 +641,10 @@ mod tests;
 #[cfg(test)]
 #[path = "../brush_shift_alt_sampler_tests.rs"]
 mod brush_shift_alt_sampler_tests;
+
+#[cfg(test)]
+#[path = "brush_alt_precise_cursor_tests.rs"]
+mod brush_alt_precise_cursor_tests;
 
 #[cfg(test)]
 #[path = "../eyedropper_outside_document_tests.rs"]
