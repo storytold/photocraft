@@ -17,6 +17,8 @@ fn in_quick_mask() -> AppHarness {
     app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
     app.run("select.rect", json!({"x": 50, "y": 25, "width": 100, "height": 50})).unwrap();
     app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    // Quick Mask has a colour pair of its own; the measured one clears to white.
+    app.run("tools.setColors", json!({"foreground": "#000000", "background": "#ffffff"})).unwrap();
     open(app)
 }
 

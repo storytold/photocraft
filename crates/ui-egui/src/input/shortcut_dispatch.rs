@@ -780,7 +780,9 @@ pub(crate) fn delete_key_command(app: &PhotocraftApp, id: String) -> String {
     {
         return crate::fill_ui::COMMAND.into();
     }
-    if st.doc.selection.is_some() || !(composite || st.channel_view.quick_mask_targeted(&st.doc)) {
+    // A smart filter's selected row leaves the key with Clear in Quick Mask, so neither the filter nor its layer goes.
+    let quick_mask = st.channel_view.quick_mask_targeted(&st.doc) && crate::panels::listed_filter(app).is_none();
+    if st.doc.selection.is_some() || !(composite || quick_mask) {
         return id;
     }
     "layer.delete".into()
