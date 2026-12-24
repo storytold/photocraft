@@ -7,7 +7,7 @@ use egui::accesskit::{Action, ActionData, ActionRequest, Role, TreeId};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
+use photocraft_engine::actions_cmds::{self, ActionStep, ActionsExt};
 use serde_json::{Value, json};
 
 use crate::canvas::compare_split::{COMMAND, on};
@@ -300,7 +300,7 @@ fn it_does_not_start_over_an_open_warp_a_moved_patch_or_a_paused_action() {
 
     h.state_mut().run("actions.setPlayback", json!({"performance": "pause", "seconds": 60, "singleState": false})).unwrap();
     let layers = ["A", "B"].map(|name| ActionStep::new("layer.new.layer", json!({"name": name}))).to_vec();
-    h.state_mut().session.actions_mut().list.push(Action::new("Two", layers)).unwrap();
+    h.state_mut().session.actions_mut().list.push(actions_cmds::Action::new("Two", layers)).unwrap();
     assert!(enabled(&h, COMMAND));
     h.state_mut().run("actions.play", json!({"action": "Two"})).unwrap();
     assert!(crate::actions::playback::pending(h.state()), "the second step waits");
