@@ -61,6 +61,23 @@ pub fn follow_active_layer(app: &mut PhotocraftApp) {
     }
 }
 
+/// Whether a stroke now paints into the active adjustment layer's mask with that mask's own swatches as the current
+/// pair, so the foreground colour is what it paints (#31172). Quick Mask and an alpha channel bring other swatches.
+fn paints_with_foreground(app: &PhotocraftApp) -> bool {
+    let tools = &app.session.tools;
+    tools.mask_targeted && !tools.alpha_swatches && !tools.quick_mask_on && ab::paints_active(&app.session, kind(app))
+}
+
+/// Whether the tool subtracts: on an existing layer's mask Subtract and a black foreground are the same state (#31172),
+/// so X switches it too; elsewhere it is the button's own. A grey foreground counts as Add (not measured).
+pub fn subtracts(app: &PhotocraftApp) -> bool {
+    if paints_with_foreground(app) {
+        let [r, g, b, _] = app.session.tools.foreground;
+        return r <= 0.0 && g <= 0.0 && b <= 0.0;
+    }
+    app.ui.tool_options.adjustment_brush_subtract
+}
+
 /// Subtract (black over white) or Add (white over black): the mode and the colours the stroke
 /// paints the mask with.
 pub fn set_subtract(app: &mut PhotocraftApp, subtract: bool) {
@@ -180,9 +197,14 @@ pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], l
     let choose = app.ui.tool_options.adjustment_brush_choose_object;
     let mut p = json!({
         "kind": kind(app),
-        "subtract": app.ui.tool_options.adjustment_brush_subtract,
         "zoom": app.point_zoom(),
     });
+    if !choose && paints_with_foreground(app) {
+        let [r, g, b, _] = app.session.tools.foreground;
+        p["color"] = json!([r, g, b]);
+    } else {
+        p["subtract"] = json!(subtracts(app));
+    }
     let rect = choose.then(|| choose_rect(points)).flatten();
     if let Some(r) = rect {
         // "Choose an object" drag (#17620): the object inside the rectangle, by the engine's `rect`
@@ -340,7 +362,7 @@ pub fn options_bar(ui: &mut egui::Ui, app: &mut PhotocraftApp, tool: Tool) -> bo
         Entry::new(true, tl!("Subtract from mask areas to remove adjustment from areas of the image").to_owned()).icon(IconId::new("minus")),
         Entry::new(false, tl!("Add to mask areas to apply adjustment to more of the image").to_owned()).icon(IconId::new("plus")),
     ];
-    let subtract = app.ui.tool_options.adjustment_brush_subtract;
+    let subtract = subtracts(app);
     if let Some(next) = Segmented::new(tl!("Mask mode").to_owned(), Bind::given(subtract), &modes).show(ui).value().copied()
         && next != subtract
     {

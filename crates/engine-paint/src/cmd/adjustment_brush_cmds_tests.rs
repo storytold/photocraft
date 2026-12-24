@@ -325,3 +325,27 @@ fn bad_params_are_errors_not_panics() {
     s.execute(CMD, json!({"kind": "levels", "points": [[-5000, -5000]]})).unwrap();
     assert_eq!(mask_at(&s, 0, 0), 0.0);
 }
+
+/// `color` paints an existing layer's mask in its grey and leaves the swatches alone; a new layer's stroke stays white
+/// (#31172).
+#[test]
+fn a_named_colour_paints_only_an_existing_layers_mask() {
+    let mut s = doc();
+    let dab = |color: Value| json!({"kind": "levels", "color": color, "points": [[600, 450]], "size": 100, "hardness": 1.0});
+    s.execute(CMD, dab(json!("#000000"))).unwrap();
+    assert!(mask_at(&s, 600, 450) >= 250.0, "the stroke that makes the layer adds");
+    let swatches = (s.tools.foreground, s.tools.background);
+    // Red is a dark grey on a mask, not its red component's white.
+    s.execute(CMD, dab(json!("#ff0000"))).unwrap();
+    let red = mask_at(&s, 600, 450);
+    assert!(red > 0.0 && red < 128.0, "{red}");
+    assert_eq!((s.tools.foreground, s.tools.background), swatches);
+
+    let mut both = dab(json!("#808080"));
+    both["subtract"] = json!(true);
+    for refused in [both, dab(json!("grey")), dab(json!(7)), dab(json!([0.5, 0.5]))] {
+        let before = past(&s);
+        assert!(s.execute(CMD, refused.clone()).is_err(), "{refused}");
+        assert_eq!(past(&s), before);
+    }
+}

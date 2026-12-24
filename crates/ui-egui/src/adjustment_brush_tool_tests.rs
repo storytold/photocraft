@@ -196,7 +196,7 @@ fn a_brightness_contrast_layer_sets_the_dropdown_to_light() {
     let mut app = app();
     let pixels = active(&app).id.0;
     app.run("layer.newAdjustmentLayer.brightnessContrast", json!({"brightness": 20, "contrast": 10})).unwrap();
-    app.ui.tool_options.adjustment_brush_subtract = true;
+    crate::adjustment_brush::set_subtract(&mut app, true);
     let (n, id, before) = (layers(&app), active(&app).id, active(&app).content.clone());
     stroke(&mut app, 100.0);
     assert_eq!(crate::adjustment_brush::kind(&app), "light");
@@ -252,4 +252,47 @@ fn indexed_color_alerts_at_the_press_and_changes_nothing() {
     stroke(&mut app, 100.0);
     assert_eq!(alerts(&app), [photocraft_engine::adjustment_brush_cmds::INDEXED_ALERT]);
     assert_eq!((layers(&app), steps(&app)), (n, past));
+}
+
+/// On an existing adjustment layer's mask the stroke paints the foreground colour, and Subtract is a black foreground,
+/// so X switches between the two (#31172).
+#[test]
+fn x_switches_an_existing_layers_strokes_between_add_and_subtract() {
+    const SUBTRACT: &str = "Subtract from mask areas to remove adjustment from areas of the image";
+    const ADD: &str = "Add to mask areas to apply adjustment to more of the image";
+    let mut app = app();
+    stroke(&mut app, 100.0);
+    assert!(mask_at(&app, 100, 100) > 0.98);
+    let (n, past) = (layers(&app), steps(&app));
+    app.run("tools.swapColors", json!({})).unwrap();
+    let swatches = (app.session.tools.foreground, app.session.tools.background);
+    let mut h = bar(app);
+    let lit = |h: &Harness<'static, Box<PhotocraftApp>>, label| h.get_by_label(label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True);
+    assert!(lit(&h, SUBTRACT) && !lit(&h, ADD), "a black foreground is Subtract");
+
+    stroke(h.state_mut(), 100.0);
+    let app = h.state();
+    assert!(mask_at(app, 100, 100) < 0.02, "the stroke painted black");
+    assert_eq!((app.session.tools.foreground, app.session.tools.background), swatches, "the swatches stay");
+    assert_eq!((layers(app), steps(app)), (n, past + 1), "one history state, no new layer");
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Adjustment Brush"));
+
+    h.state_mut().run("tools.swapColors", json!({})).unwrap();
+    h.run_steps(2);
+    assert!(lit(&h, ADD) && !lit(&h, SUBTRACT), "and back");
+    stroke(h.state_mut(), 100.0);
+    assert!(mask_at(h.state(), 100, 100) > 0.98, "X again adds");
+}
+
+/// A grey foreground paints a partial adjustment and stays the foreground (#31172).
+#[test]
+fn a_grey_foreground_paints_that_grey_into_an_existing_layers_mask() {
+    let mut app = app();
+    stroke(&mut app, 30.0);
+    app.run("tools.setColors", json!({"foreground": "#808080"})).unwrap();
+    let grey = app.session.tools.foreground;
+    stroke(&mut app, 150.0);
+    let painted = mask_at(&app, 100, 150);
+    assert!((painted - grey[0]).abs() < 0.02, "{painted}");
+    assert_eq!(app.session.tools.foreground, grey);
 }
