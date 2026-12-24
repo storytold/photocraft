@@ -160,8 +160,8 @@ fn rows(kind: Kind, spot: bool) -> Vec<Param> {
 fn build(key: &'static str, channel: Value) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
     move |f: &mut DialogFields| {
         let kind = kind_of(key, &channel);
-        let dialog = ParamDialog::new(key, title(kind), rows(kind, f.text("indicates") == Some("spot")));
-        if matches!(kind, Kind::LayerMask | Kind::New) { dialog.values(Bind::bound(f)) } else { dialog }
+        // Bound to the opening values: on its own the form draws the rows' defaults, and OK sends those (#27469).
+        ParamDialog::new(key, title(kind), rows(kind, f.text("indicates") == Some("spot"))).values(Bind::bound(f))
     }
 }
 

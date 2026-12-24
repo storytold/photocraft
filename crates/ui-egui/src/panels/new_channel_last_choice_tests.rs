@@ -122,6 +122,18 @@ fn channel_options_set_it_for_an_alpha_channel_but_not_with_spot_color() {
     assert_eq!(settings(&plain_click(&mut app)), green, "a spot color is not what an alpha channel gets");
 }
 
+/// Channel Options opens with the channel's own values, so a rename alone hands those on, not the rows' defaults.
+#[test]
+fn renaming_an_alpha_channel_hands_on_the_settings_it_has() {
+    let mut app = app();
+    new_channel(&mut app, &blue());
+    let id = channel_options_ui::open(&mut app, &json!(0)).unwrap();
+    answer(&mut app, id, &json!({"name": "Sky"}));
+    let renamed = app.session.active().unwrap().doc.channels[0].clone();
+    assert_eq!((renamed.name.as_str(), settings(&renamed)), ("Sky", BLUE));
+    assert_eq!(settings(&plain_click(&mut app)), BLUE);
+}
+
 /// Not measured, so kept: Quick Mask Options neither set nor use the remembered values.
 #[test]
 fn quick_mask_options_do_not_change_it() {
