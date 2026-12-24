@@ -36,10 +36,15 @@ fn render_area(doc: &photocraft_doc::Document, l: &Layer) -> photocraft_geom::Re
     photocraft_compose::layer_bounds(l, doc.bounds()).inflate(photocraft_compose::effects::margin(l).max(0))
 }
 
-/// Refuse an area the render buffer and its conversion cannot fit.
+/// Refuse an area the compositor cannot render: past its pixel cap the render returns an empty
+/// buffer, which used to reach the region length assert (#25695). Up to the cap it returns a full
+/// buffer, so every size the compositor still renders keeps baking. On 32-bit targets the dense
+/// budget stays the limit, where such a buffer cannot be allocated.
 fn check_render_area(area: photocraft_geom::Rect, fmt: photocraft_color::PixelFormat) -> Result<()> {
     if !area.is_empty() {
-        crate::allocation::check_dense(area, 16 + 4 * fmt.channels() as u64, "Rasterize Layer Style")?;
+        let bytes = 16 + 4 * fmt.channels() as u64;
+        let limit = if cfg!(target_pointer_width = "64") { photocraft_compose::MAX_RENDER_PIXELS * bytes } else { crate::allocation::MAX_DENSE_BYTES };
+        crate::allocation::check_dense_within(area, bytes, limit, "Rasterize Layer Style")?;
     }
     Ok(())
 }
@@ -47,13 +52,27 @@ fn check_render_area(area: photocraft_geom::Rect, fmt: photocraft_color::PixelFo
 /// Bake one layer (type, shape, fill and Smart Object content is rasterized first, in the same
 /// history step). Returns false when the layer has nothing to bake.
 fn bake_one(s: &mut Session, id: LayerId, key: &str) -> Result<bool> {
-    let (pre_area, fmt) = {
+    let (pre_area, pre_bake_area, fmt) = {
         let d = s.active().ok_or(EngineError::NoDocument)?;
         let Some(l) = d.doc.layer(id).filter(|l| can_bake(l)) else { return Ok(false) };
-        (render_area(&d.doc, l), d.doc.pixel_format())
+        // Fill content is rendered over the whole canvas by the preliminary step; a smart object
+        // without a cache falls back to the same render. A shape or type layer renders only its own
+        // pixels, clipped to the canvas, and its area (path bounds included) is measured by the
+        // bake below, after the pixels exist.
+        let whole_canvas = match &l.content {
+            LayerContent::Fill(_) => true,
+            LayerContent::Smart(sm) => sm.cache.is_none(),
+            _ => false,
+        };
+        let area = if whole_canvas { d.doc.bounds() } else { photocraft_geom::Rect::EMPTY };
+        // A fill layer's bake also covers its effects; refusing that area here saves rendering and
+        // converting the whole canvas first. The check after rasterization still covers every kind.
+        let bake = if matches!(l.content, LayerContent::Fill(_)) { render_area(&d.doc, l) } else { photocraft_geom::Rect::EMPTY };
+        (area, bake, d.doc.pixel_format())
     };
-    // Preliminary type, shape and fill rasterization renders on its own, before the bake below.
+    // Preliminary rasterization renders the canvas on its own, before the bake below.
     check_render_area(pre_area, fmt)?;
+    check_render_area(pre_bake_area, fmt)?;
     if let Some(kind) = crate::extra_cmds::kind_of(s, id) {
         crate::extra_cmds::rasterize_one(s, id, Some(kind), key)?;
     }
