@@ -265,6 +265,26 @@ fn a_document_that_names_only_the_path_keeps_reading_the_file() {
     }
 }
 
+/// `embedMap` says the path was picked again, not passed back: the file is embedded, from where a
+/// document may name it.
+#[test]
+fn a_linked_map_picked_again_is_embedded() {
+    let d = tempfile::tempdir().unwrap();
+    let path = map(&d.path().join("map.png"), (8, 8), |_, _| [255, 128, 0]);
+    let (mut s, id) = document();
+    let edit = |path: &str| json!({"params": {"mapPath": path, "mapDocument": -1}, "embedMap": true});
+    let refused = refused_alias(&path);
+    store(&mut s, id, stored_path(json!({"mapPath": refused, "horizontal": 10, "vertical": 0})));
+    let err = s.execute(SET, edit(&refused)).unwrap_err().to_string();
+    assert!(err.contains("is not opened"), "{err}");
+    store(&mut s, id, stored_path(json!({"mapPath": path, "horizontal": 10, "vertical": 0})));
+    let linked = pixels(&s);
+    s.execute(SET, edit(&path)).unwrap();
+    assert!(filter(&s).params.get("mapPath").is_none() && displace_embedded_map(&filter(&s).params).is_some());
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(re_rendered(&mut s), linked, "the same map, without its file");
+}
+
 /// A map with more than the 4096×4096 pixels a filter may embed.
 fn large_map(path: &Path) -> String {
     let image = photocraft_codecs::Image::from_u8(4096, 4097, photocraft_codecs::ChannelLayout::Gray, vec![255; 4096 * 4097]).unwrap();
@@ -331,7 +351,10 @@ fn a_map_too_large_to_embed_that_no_path_can_stand_for_is_refused() {
         assert_eq!((s.active().unwrap().doc.as_ref(), past(s)), (doc.as_ref(), steps), "nothing changes");
     };
     refused(&mut s, DISPLACE, json!({"layer": id.0, "mapDocument": 0}), "too large to keep");
-    refused(&mut s, DISPLACE, json!({"layer": id.0, "mapPath": alias}), "is not opened");
+    // A small map there is not read either.
+    for path in [&alias, &refused_alias(&small)] {
+        refused(&mut s, DISPLACE, json!({"layer": id.0, "mapPath": path}), "is not opened");
+    }
     for stored in [false, true] {
         if stored {
             store(&mut s, id, stored_path(json!({"mapPath": small, "horizontal": 10, "vertical": 0})));

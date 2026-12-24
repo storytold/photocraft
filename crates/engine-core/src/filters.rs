@@ -446,15 +446,22 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     crate::filters_ext::resolve_shape_path(s, id, &mut prepared)?;
     let p = &prepared;
     let mut fp = params_for(id, p).ok_or_else(|| EngineError::Other(format!("unknown filter {id}")))?;
-    crate::filters_ext::resolve(s, &mut fp, p)?;
     let layer = crate::commands::layer_param(s, p)?;
+    let on_pixels = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
+    // A smart filter's map is refused before it is read, whatever its size.
+    let active = s.active().filter(|d| on_pixels && d.doc.layer(layer).is_some_and(|l| matches!(l.content, LayerContent::Smart(_))));
+    match active {
+        Some(d) if id == "filter.distort.displace" => {
+            let request = crate::filters_ext::follow_map_path(p.clone(), d.path.as_deref().map(std::path::Path::new))?;
+            crate::filters_ext::resolve(s, &mut fp, &request)?;
+        }
+        _ => crate::filters_ext::resolve(s, &mut fp, p)?,
+    }
     // A filter on a generative layer's pixels waits for Rasterize (#17243), on the layer the call
     // names and whatever the Channels panel targets: the precondition judges the active layer, and
     // the filter would change only the variation showing, which picking another one would lose.
     // Its mask, an alpha channel or the Quick Mask are filtered as on any layer.
-    if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
-        && s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| l.generative.is_some() && matches!(l.content, LayerContent::Raster(_)))
-    {
+    if on_pixels && s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| l.generative.is_some() && matches!(l.content, LayerContent::Raster(_))) {
         return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
     }
     let label = preset(id).map_or(fp.label(), |(name, _)| name).to_string();

@@ -597,6 +597,17 @@ pub(crate) fn displace_request(p: &Value) -> Value {
     if map_path(p).is_some() || map_document(p).is_some() { photocraft_io::smart_map::displace_without_map(p) } else { p.clone() }
 }
 
+/// `request` with its `mapPath`, if any, as the file to open for a smart filter of the document saved
+/// at `document`. It is followed as a stored one is: a relative one from the document's folder, and
+/// none a document may not name. It can be another document's stored path, in a step recorded there.
+pub(crate) fn follow_map_path(mut request: Value, document: Option<&std::path::Path>) -> Result<Value> {
+    if let Some(path) = map_path(&request) {
+        let file = crate::doc_path::resolve_in(path, document).map_err(|why| crate::doc_path::refusal("the displacement map", path, why))?;
+        request["mapPath"] = file.to_string_lossy().into();
+    }
+    Ok(request)
+}
+
 /// The params of a Displace smart filter given `map`, and a warning when it stays a file. The map
 /// is embedded; one too large for that is named by `path`, the file it was read from, if the
 /// document (saved at `document`) may name it, as the re-render reads it again from there.
