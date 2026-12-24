@@ -24,8 +24,8 @@ pub mod vibrance_modern;
 use channels::lab_denorm;
 pub use channels::{
     LAB_NEUTRAL, LabOp, apply_cmy, cmy_adjustment, cmyk_channel_adjustment, cmyk_mixer, ink_brightness_contrast_lut, ink_luma, ink_through,
-    lab_channel_adjustment, lab_hue_saturation, lab_stored_op, legacy_brightness_contrast_params, mix_inks, stored_channel_adjustment, stored_channels,
-    threshold_white,
+    lab_channel_adjustment, lab_hue_saturation, lab_stored_op, legacy_brightness_contrast_params, legacy_layer_ink, mix_inks, stored_channel_adjustment,
+    stored_channels, threshold_white,
 };
 use channels::{apply_lab, gray_from_srgb_lightness, legacy_brightness_contrast, legacy_brightness_contrast_hdr};
 use color::gradient;
@@ -140,9 +140,11 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
         Adjustment::Threshold { level } => map_rgb(buf, |c| [if threshold_white(c, *level, depth) { 1.0 } else { 0.0 }; 3]),
         Adjustment::Posterize { levels } => map_rgb(buf, |c| c.map(|v| posterize_in(v, *levels, depth))),
         Adjustment::BrightnessContrast { brightness, contrast, legacy: true } => {
-            // Legacy: adjustment layers (`Some(depth)`) pivot contrast around 127/255 (with
-            // Contrast 100 as a clean cut in 8/16-bit and unclipped in 32-bit); unrounded calls
-            // (`None`, e.g. the destructive command before #14346) keep `LEGACY_PIVOT`.
+            // Legacy: contrast scales around a fixed level, with brightness added before it when
+            // contrast is raised and after it when contrast is lowered (measured: +40 with
+            // contrast +30 maps 128 to 185, while -23 with -26 needs contrast first). A layer
+            // (`Some(depth)`) pivots at 127 and cuts at Contrast 100 in 8 and 16 bit (#25569);
+            // the destructive command on 8 and 16 bit (`None`) pivots at `LEGACY_PIVOT`.
             if depth == Some(SampleType::F32) {
                 let f = legacy_brightness_contrast_hdr(*brightness, *contrast);
                 map_rgb(buf, |px| px.map(&f));
@@ -426,8 +428,13 @@ pub(crate) fn apply_in_canvas(adj: &Adjustment, buf: &mut Buffer, transfer: Tran
     } else if mode == ColorMode::Cmyk && cmyk_channel_adjustment(adj) {
         use photocraft_color::convert::{cmyk_to_rgb, rgb_to_cmyk};
         if let Adjustment::BrightnessContrast { brightness, contrast, legacy } = adj {
-            let table = ink_brightness_contrast_lut(*brightness, *contrast, *legacy);
-            map_rgb(buf, |c| cmyk_to_rgb(rgb_to_cmyk(c).map(|v| ink_through(&table, v))));
+            if let (true, Some(depth)) = (*legacy, depth) {
+                let ink = legacy_layer_ink(*brightness, *contrast, depth);
+                map_rgb(buf, |c| cmyk_to_rgb(rgb_to_cmyk(c).map(&ink)));
+            } else {
+                let table = ink_brightness_contrast_lut(*brightness, *contrast, *legacy);
+                map_rgb(buf, |c| cmyk_to_rgb(rgb_to_cmyk(c).map(|v| ink_through(&table, v))));
+            }
         } else if cmy_adjustment(adj) {
             let mut inks: Vec<[f32; 4]> = buf.px.iter().map(|p| rgb_to_cmyk([p[0], p[1], p[2]])).collect();
             apply_cmy(adj, &mut inks);
@@ -563,10 +570,11 @@ mod tone_tests;
 #[cfg(test)]
 mod hue_saturation_range_multiply_tests;
 
-/// Legacy Brightness/Contrast unrounded/destructive pivot (128 of 255).
+/// Where the destructive command's legacy Brightness/Contrast scales contrast around: 128 of 255
+/// (measured: contrast 80 keeps 128 at 128; a 0.5 pivot moved it to 130).
 pub const LEGACY_PIVOT: f32 = 128.0 / 255.0;
 
-/// Legacy Brightness/Contrast adjustment-layer pivot (127 of 255, #25569).
+/// Where a legacy Brightness/Contrast adjustment layer scales contrast around: 127 of 255 (#25569).
 pub const LEGACY_LAYER_PIVOT: f32 = 127.0 / 255.0;
 
 #[cfg(test)]

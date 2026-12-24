@@ -3,11 +3,11 @@
 //! at Contrast -100. Modern layers, the unrounded/destructive path (`depth: None`), and 32-bit
 //! legacy keep their existing results.
 
-use photocraft_color::{ColorMode, SampleType};
+use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Adjustment, Document, Layer, LayerContent, Size};
 use photocraft_raster::Surface;
 
-use super::{Transfer, apply, apply_depth, legacy_brightness_contrast_params};
+use super::{Transfer, apply, apply_depth, apply_in, ink_brightness_contrast_lut, ink_through, legacy_brightness_contrast_params};
 use crate::{Buffer, Rect, flatten};
 
 /// Render a 256-level 8-bit RGB gray ramp through a Brightness/Contrast adjustment layer.
@@ -174,4 +174,67 @@ fn gpu_kernel_params_match_cpu_across_depths_and_extremes() {
             }
         }
     }
+}
+
+/// The stored first channel of a 256-level ramp (every colour channel at the level) under a legacy
+/// layer at Contrast `contrast`, in a CMYK or Lab document.
+fn native_ramp(mode: ColorMode, depth: SampleType, contrast: f32) -> Vec<f32> {
+    let mut doc = Document::new("ramp", Size::new(256, 1), mode, depth);
+    let fmt = doc.pixel_format();
+    let mut base = Layer::raster("ramp", fmt);
+    let mut surface = Surface::new(fmt);
+    for x in 0..256 {
+        let mut px = vec![x as f32 / 255.0; fmt.channels()];
+        if fmt.alpha {
+            px[fmt.channels() - 1] = 1.0;
+        }
+        surface.write_pixel(x, 0, &px);
+    }
+    base.content = LayerContent::Raster(surface);
+    doc.layers.push(base);
+    doc.layers.push(Layer::new("bc", LayerContent::Adjustment(Adjustment::BrightnessContrast { brightness: 0.0, contrast, legacy: true })));
+    let flat = crate::flatten_to_surface(&doc, PixelFormat::new(mode, depth, true), None);
+    (0..256).map(|x| flat.pixel(x, 0)[0]).collect()
+}
+
+/// Contrast 100 leaves no tone between the two sides on CMYK inks and Lab lightness either. An ink
+/// is stored as `1 - ink`: 127 stored is ink level 128.
+#[test]
+fn legacy_layer_cuts_cmyk_inks_and_lab_lightness() {
+    for depth in [SampleType::U8, SampleType::U16] {
+        for (mode, first_full) in [(ColorMode::Cmyk, 129), (ColorMode::Lab, 127)] {
+            for (x, v) in native_ramp(mode, depth, 100.0).into_iter().enumerate() {
+                assert_eq!(v, if x >= first_full { 1.0 } else { 0.0 }, "{mode:?} {depth:?} level {x}");
+            }
+        }
+    }
+    // The path through display colours, for a mask or a blend mode the inks can't carry.
+    let adj = Adjustment::BrightnessContrast { brightness: 0.0, contrast: 100.0, legacy: true };
+    for level in 0..=255u8 {
+        let [r, g, b] = photocraft_color::convert::cmyk_to_rgb([0.0, 0.0, 0.0, f32::from(level) / 255.0]);
+        let mut buf = Buffer::filled(Rect::new(0, 0, 1, 1), [r, g, b, 1.0]);
+        apply_in(&adj, &mut buf, Transfer::Srgb, Some(SampleType::U8), ColorMode::Cmyk);
+        let inks = photocraft_color::convert::rgb_to_cmyk([buf.px[0][0], buf.px[0][1], buf.px[0][2]]);
+        let cut = photocraft_color::convert::rgb_to_cmyk([r, g, b]).map(|v| if v * 255.0 > 128.5 { 1.0 } else { 0.0 });
+        let want = photocraft_color::convert::rgb_to_cmyk(photocraft_color::convert::cmyk_to_rgb(cut));
+        assert!(inks.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-3), "K {level}: {inks:?} vs {want:?}");
+    }
+}
+
+/// The command on CMYK inks and 32-bit Lab keep Contrast 100 as 99 and their pivots.
+#[test]
+fn cmyk_command_and_32_bit_lab_keep_their_legacy_curve() {
+    assert_eq!(ink_brightness_contrast_lut(0.0, 100.0, true), ink_brightness_contrast_lut(0.0, 99.0, true));
+    let ink = ink_through(&ink_brightness_contrast_lut(0.0, 100.0, true), 127.5 / 255.0);
+    assert!(ink > 0.1 && ink < 0.9, "the command keeps tones around the pivot: {ink}");
+
+    let lightness = |contrast: f32| {
+        let op = super::lab_stored_op(&Adjustment::BrightnessContrast { brightness: 0.0, contrast, legacy: true }, Some(SampleType::F32)).map(|op| {
+            let mut ch = [128.0 / 255.0, 0.5, 0.5];
+            op(&mut ch);
+            ch[0]
+        });
+        op.expect("Lab evaluates it on L")
+    };
+    assert!((lightness(100.0) - 128.0 / 255.0).abs() < 1e-5 && (lightness(50.0) - 128.0 / 255.0).abs() < 1e-5);
 }

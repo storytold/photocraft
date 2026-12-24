@@ -601,6 +601,37 @@ fn ineligible_dialogs_keep_the_proxy_preview() {
     assert!(!on_layer(&mut app, 0));
 }
 
+/// An adjustment layer scales legacy contrast around another level than the command (#25569), so
+/// such settings leave the layer path, and come back to it without a contrast.
+#[test]
+fn legacy_contrast_previews_through_the_command() {
+    let tol = 1.0 / 255.0 + 1e-4;
+    for mode in [ColorMode::Rgb, ColorMode::Grayscale] {
+        for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+            let (doc, target) = document(mode, depth, true);
+            for (brightness, contrast) in [(40, 0), (0, 100), (0, 30), (20, -100)] {
+                let params = json!({"brightness": brightness, "contrast": contrast, "legacy": true});
+                let what = format!("{mode:?} {depth:?} {params}");
+                let layer = preview_document(&doc, target, "brightnessContrast", &params);
+                assert_eq!(layer.is_ok(), contrast == 0 || depth == SampleType::F32, "{what}");
+                if let Ok(layer) = layer {
+                    let want = destructive(&doc, target, "brightnessContrast", &params).expect("the command runs");
+                    assert!(max_diff(&layer, &want) <= tol, "{what}");
+                }
+            }
+        }
+    }
+    let (doc, target) = document(ColorMode::Rgb, SampleType::U8, false);
+    let mut app = app_with(doc, target);
+    let id = crate::adjust_dialog::open(&mut app, "image.adjustments.brightnessContrast").unwrap();
+    edit(&mut app, id, &json!({"legacy": true, "brightness": 20, "contrast": 0}));
+    assert!(on_layer(&mut app, 0));
+    edit(&mut app, id, &json!({"contrast": 100}));
+    assert!(!on_layer(&mut app, 0) && display_doc(&mut app, 0).is_none());
+    edit(&mut app, id, &json!({"contrast": 0}));
+    assert!(on_layer(&mut app, 0));
+}
+
 /// The proxy preview of an ineligible target records why it doesn't preview through the layer
 /// instead of dropping the reason (#7487).
 #[test]
