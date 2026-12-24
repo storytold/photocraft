@@ -90,7 +90,7 @@ fn picking_the_only_added_split_restores_the_default_grid() {
     }
 }
 
-fn assert_inner_anchors_restore_default(command: &str, anchors: [(usize, usize); 2]) {
+fn assert_line_ends_restore_default(command: &str, anchors: [(usize, usize); 2]) {
     for (column, row) in anchors {
         let mut h = warp_harness();
         invoke(&mut h, command, json!({"at": [320, 320]}));
@@ -105,13 +105,13 @@ fn assert_inner_anchors_restore_default(command: &str, anchors: [(usize, usize);
 }
 
 #[test]
-fn inner_anchors_remove_the_only_horizontal_split() {
-    assert_inner_anchors_restore_default("edit.transform.splitWarpHorizontally", [(1, 1), (2, 1)]);
+fn either_end_removes_the_only_horizontal_split() {
+    assert_line_ends_restore_default("edit.transform.splitWarpHorizontally", [(0, 1), (1, 1)]);
 }
 
 #[test]
-fn inner_anchors_remove_the_only_vertical_split() {
-    assert_inner_anchors_restore_default("edit.transform.splitWarpVertically", [(1, 1), (1, 2)]);
+fn either_end_removes_the_only_vertical_split() {
+    assert_line_ends_restore_default("edit.transform.splitWarpVertically", [(1, 0), (1, 1)]);
 }
 
 #[test]
@@ -138,26 +138,85 @@ fn assert_uses_center(h: &mut Harness) {
 }
 
 #[test]
-fn a_crossing_or_an_unpicked_grid_uses_the_center() {
+fn an_unpicked_grid_uses_the_center() {
     let mut h = warp_harness();
     grid(&mut h, 3);
-    pick(&mut h, 1, 1);
     assert_uses_center(&mut h);
 
+    // Undoing the removal of a picked crossing leaves nothing picked.
+    invoke(&mut h, "edit.undo", json!({}));
+    h.run_steps(2);
+    pick(&mut h, 1, 1);
+    invoke(&mut h, REMOVE, json!({}));
     invoke(&mut h, "edit.undo", json!({}));
     h.run_steps(2);
     assert_uses_center(&mut h);
 }
 
+/// #27818: both lines through a picked crossing go and every other line stays, wherever the
+/// crossing lies from the centre.
 #[test]
-fn a_crossing_of_two_added_splits_uses_the_center() {
+fn a_picked_crossing_removes_both_of_its_lines() {
+    for (size, column, row) in [(3, 1, 1), (3, 2, 1), (4, 2, 2), (4, 1, 3)] {
+        let mut h = warp_harness();
+        grid(&mut h, size);
+        let before = session_warp(h.state()).mesh.clone();
+        pick(&mut h, column, row);
+        invoke(&mut h, REMOVE, json!({}));
+
+        let (mut us, mut vs) = (before.us.clone(), before.vs.clone());
+        us.remove(column);
+        vs.remove(row);
+        let after = &session_warp(h.state()).mesh;
+        assert_eq!((&after.us, &after.vs), (&us, &vs), "{size} x {size} at ({column}, {row})");
+    }
+}
+
+/// #27820: columns at the thirds are the grid's own lines like any others, so a crossing on them takes both lines too.
+#[test]
+fn a_crossing_on_a_line_at_a_third_removes_both_of_its_lines() {
+    let mut h = warp_harness();
+    invoke(&mut h, "edit.transform.warpGrid", json!({"columns": 3, "rows": 2}));
+    h.run_steps(3);
+    let before = session_warp(h.state()).mesh.clone();
+    pick(&mut h, 2, 1);
+    invoke(&mut h, REMOVE, json!({}));
+    let after = &session_warp(h.state()).mesh;
+    assert_eq!((after.columns(), after.rows()), (2, 1));
+    assert!(after.us.contains(&before.us[1]), "the other column line stays: {:?}", after.us);
+}
+
+#[test]
+fn removing_the_only_crossing_restores_the_default_grid_in_one_undo_step() {
+    let mut h = warp_harness();
+    invoke(&mut h, "edit.transform.warpGrid", json!({"columns": 2, "rows": 2}));
+    h.run_steps(3);
+    let before = session_warp(h.state()).warp.clone();
+    pick(&mut h, 1, 1);
+    invoke(&mut h, REMOVE, json!({}));
+    let warp = session_warp(h.state());
+    assert_eq!((warp.mesh.columns(), warp.mesh.rows()), (1, 1));
+    assert!(warp.warp.is_identity());
+
+    invoke(&mut h, "edit.undo", json!({}));
+    assert_eq!(session_warp(h.state()).warp, before, "one Undo brings both lines back");
+}
+
+#[test]
+fn a_crossing_of_two_added_splits_removes_both() {
     let mut h = warp_harness();
     invoke(&mut h, "edit.transform.splitWarpHorizontally", json!({"at": [320, 320]}));
     invoke(&mut h, "edit.transform.splitWarpVertically", json!({"at": [344, 320]}));
     h.run_steps(3);
 
-    pick(&mut h, 2, 1);
-    assert_uses_center(&mut h);
+    // The added lines' own knots.
+    let mesh = session_warp(h.state()).mesh.clone();
+    let index = |knots: &[f64], at: f64| knots.iter().position(|k| (k - at).abs() < 1e-6).unwrap();
+    pick(&mut h, index(&mesh.us, 0.55), index(&mesh.vs, 0.5));
+    invoke(&mut h, REMOVE, json!({}));
+    let warp = session_warp(h.state());
+    assert_eq!((warp.mesh.columns(), warp.mesh.rows()), (1, 1), "the Default grid is back");
+    assert!(warp.warp.is_identity());
 }
 
 #[test]

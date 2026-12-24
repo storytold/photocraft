@@ -2,7 +2,7 @@
 //! plain I-beam over the glyphs of type a click would edit. Driven through real egui input on the real canvas; the
 //! assertions read the cursor the tool asked the tool host for.
 
-use craft::behavior::{Cursor, CursorIcon, PaintedCursor};
+use craft::behavior::{Cursor, CursorIcon, PaintedCursor, PointerGlyph};
 use craft::ui::runtime::windows::WindowHost;
 use egui::Modifiers;
 use egui_kittest::Harness;
@@ -10,7 +10,7 @@ use serde_json::json;
 
 use super::new_text_rings;
 use crate::PhotocraftApp;
-use crate::guide_cursor_tests::{harness, hover};
+use crate::guide_cursor_tests::{harness, hover, screen};
 use crate::state::Tool;
 
 /// Clear of the fixture's guide at x = 200 and of the text [`with_text`] adds.
@@ -67,6 +67,37 @@ fn text_added_under_a_still_pointer_turns_the_cursor_plain() {
     assert_eq!(cursor_at(&mut h, ON_TEXT, Modifiers::NONE), new_text());
     add_text(&mut h);
     assert_eq!(cursor_at(&mut h, ON_TEXT, Modifiers::NONE), plain());
+}
+
+#[test]
+fn command_shows_the_move_cursor_until_it_is_released() {
+    let move_cursor = Some(Cursor::Painted(PaintedCursor::pointer_tool(PointerGlyph::Arrow, crate::icons::tool_icon(Tool::Move))));
+    for tool in [Tool::Type, Tool::VerticalType, Tool::HorizontalTypeMask, Tool::VerticalTypeMask] {
+        let mut h = harness(tool);
+        add_text(&mut h);
+        for at in [EMPTY, ON_TEXT] {
+            let own = cursor_at(&mut h, at, Modifiers::NONE);
+            assert_ne!(own, move_cursor, "{tool:?} at {at:?}: its own cursor");
+            assert_eq!(cursor_at(&mut h, at, Modifiers::COMMAND), move_cursor, "{tool:?} at {at:?} with ⌘");
+            assert_eq!(cursor_at(&mut h, at, Modifiers::NONE), own, "{tool:?} at {at:?}: ⌘ released");
+        }
+    }
+}
+
+#[test]
+fn command_while_editing_text_shows_no_move_tool_cursor() {
+    let mut h = with_text();
+    let p = screen(&h, ON_TEXT.0, ON_TEXT.1);
+    hover(&mut h, ON_TEXT.0, ON_TEXT.1, Modifiers::NONE);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(2);
+    }
+    assert!(h.state().ui.text_edit.is_some(), "the click edits the text");
+    let move_cursor = Some(Cursor::Painted(PaintedCursor::pointer_tool(PointerGlyph::Arrow, crate::icons::tool_icon(Tool::Move))));
+    for at in [EMPTY, ON_TEXT] {
+        assert_ne!(cursor_at(&mut h, at, Modifiers::COMMAND), move_cursor, "at {at:?}: ⌘ is the type box's");
+    }
 }
 
 #[test]

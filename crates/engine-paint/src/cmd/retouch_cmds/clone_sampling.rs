@@ -20,6 +20,14 @@ pub(super) struct CloneFrom {
 }
 
 impl CloneFrom {
+    /// The source a stroke that samples nothing still needs: the working pixel format - a coverage
+    /// channel over a pixel layer, the target's own channels over a mask or channel. Deliberately
+    /// no document, no source layer and no colour transform, and none of the Clone Source slot's
+    /// refusals, which belong to a stroke that takes its texture from a sampled point (#12104).
+    pub(super) fn for_paint_target(p: &Value) -> Self {
+        Self { pixels: targets_pixels(p), ..Default::default() }
+    }
+
     /// Whether cached live pixels still refer to the same source snapshot and color transform.
     pub(super) fn unchanged(&self, other: &Self) -> bool {
         let document = match (&self.other, &other.other) {
@@ -214,7 +222,7 @@ fn resolve_source(s: &Session, p: &Value, cmd: &str, source: Option<crate::prese
         return Err(bad(cmd, "the source and destination color modes are incompatible with this tool; convert a document before sampling"));
     }
     let mut layer = None;
-    if which == SampleLayers::Current || (external && which == SampleLayers::CurrentAndBelow) {
+    if which == SampleLayers::Current || (external && matches!(which, SampleLayers::CurrentAndBelow | SampleLayers::CurrentAndBelowNoAdjustments)) {
         let id = match p.get("sourceLayer").filter(|v| !v.is_null()) {
             Some(value) => Some(LayerId(value.as_u64().ok_or_else(|| bad(cmd, "sourceLayer must be a layer id"))?)),
             None if picked => source.map_or(slot.layer.map(LayerId), |d| d.layer),

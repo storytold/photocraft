@@ -88,7 +88,8 @@ fn anchor(app: &mut PhotocraftApp) -> Option<(u64, photocraft_geom::Rect, bool)>
 /// Shows the bar under the active document's selection, inside `area` (the canvas body's rect). Returns whether it
 /// showed, so the image layer bar steps aside.
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
-    if !wanted(app) {
+    // Shift+Tab hides the dock in this pass: the stored shell state lags a pass behind (#20092).
+    if !wanted(app) || crate::view_cmds::chrome_hiding_in(app, ui) {
         return false;
     }
     let Some((doc, b, whole)) = anchor(app) else { return false };

@@ -129,6 +129,9 @@ pub struct ViewParams {
     /// before the display LUT; `None` when off. The display LUT must then leave it out
     /// (`ColorState::gpu_canvas_lut`).
     pub hdr: Option<[f32; 2]>,
+    /// View › Pixel Art Preview: sample the texture's full-resolution level nearest at any zoom, so zoomed out each
+    /// device pixel shows one stored texel instead of a filtered average (#9831).
+    pub unfiltered: bool,
 }
 
 /// When high-bit documents get an `Rgba16Float` canvas texture.
@@ -561,6 +564,20 @@ impl GpuCanvas {
         }
     }
 
+    /// Apply Preferences' Foreground composite caching to the current or future compositor.
+    pub(crate) fn set_foreground_composite_caching(&self, enabled: bool) {
+        let changed = self.rs.renderer.read().callback_resources.get::<Resources>().is_some_and(|res| res.foreground_composite_caching != enabled);
+        if changed {
+            let mut r = self.rs.renderer.write();
+            if let Some(res) = r.callback_resources.get_mut::<Resources>() {
+                res.foreground_composite_caching = enabled;
+                if let Some(comp) = &mut res.compositor {
+                    comp.set_foreground_composite_caching(enabled);
+                }
+            }
+        }
+    }
+
     /// The document area the view shows: full refreshes composite it last, so its layer pages
     /// are the ones still resident for the edits that follow.
     pub fn set_focus(&self, focus: Option<photocraft_geom::Rect>) {
@@ -819,6 +836,7 @@ impl GpuCanvas {
         if let Some(b) = res.compositor_cache_budget {
             comp.set_composite_cache_budget(b);
         }
+        comp.set_foreground_composite_caching(res.foreground_composite_caching);
         comp.set_focus(res.compositor_focus);
         let key = doc.id.0;
         let format = self.format_for(doc.depth, size);
@@ -1248,6 +1266,9 @@ impl GpuCanvas {
 mod edge_gpu_tests;
 
 #[cfg(test)]
+mod foreground_cache_tests;
+
+#[cfg(test)]
 mod mip_gpu_tests;
 
 #[cfg(test)]
@@ -1256,6 +1277,8 @@ mod sharp_gpu_tests;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod unfiltered_gpu_tests;
 #[cfg(test)]
 mod zoom_out_gpu_tests;
 

@@ -469,6 +469,9 @@ impl CanvasTool for RetouchTool<'_> {
         // Red Eye: a small crosshair with an eye to its lower right, hotspot on the cross, no
         // pupil search circle (#12578). Precise Other Cursors and Caps Lock keep the crosshair.
         if self.tool == Tool::RedEye {
+            if self.scope.with_app(|app| crate::canvas::cursor_policy::group_blocks(app, Tool::RedEye)) {
+                return Cursor::System(CursorIcon::NotAllowed);
+            }
             if cx.precise() {
                 return Cursor::Painted(PaintedCursor::Crosshair);
             }
@@ -544,7 +547,7 @@ impl CanvasTool for SourceTool<'_> {
     /// The painting tool's brush cursor with ⌥ held: the tip with its centre mark, or the Healing
     /// Brush's sample target (`cursor_policy::source_target`).
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
-        self.scope.with_app(|app| crate::brush_cursor::cursor(app, cx, false))
+        self.scope.with_app(|app| crate::brush_cursor::cursor(app, cx, None))
     }
 
     fn command_form(&self) -> ToolPath {

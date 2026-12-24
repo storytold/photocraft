@@ -41,7 +41,8 @@ fn request(h: &mut AppHarness, method: &str, params: Value) -> Value {
 }
 
 fn full_screen(h: &mut AppHarness) {
-    request(h, "ui.menu.invoke", json!({"id": "view.screenMode.fullScreen"}));
+    let reply = request(h, "ui.menu.invoke", json!({"id": "view.screenMode.fullScreen"}));
+    request(h, "ui.dialog.confirm", json!({"dialog": reply["dialog"]}));
     h.run_steps(4);
     assert_eq!(request(h, "ui.inspect", json!({}))["view"]["screen_mode"], json!("fullScreen"), "the command set Full Screen Mode");
 }

@@ -32,6 +32,14 @@ pub fn would_write_layers(doc: &Document) -> bool {
     !(single_layer(doc).is_some() && doc.layers.first().is_some_and(|l| l.locks.transparency))
 }
 
+/// `true` when a TIFF of `doc` keeps all of its layers: it has none, or nothing beyond a
+/// Background ([`would_write_layers`]), or its colour mode is one a layered TIFF holds. A Lab or
+/// Multichannel document with layers is saved as a flat TIFF (see `export_layered`), so the TIFF
+/// can't be that document's own file.
+pub fn keeps_layers(doc: &Document) -> bool {
+    doc.layers.is_empty() || !would_write_layers(doc) || layered_mode(doc)
+}
+
 /// Save a Copy with Alpha Channels off (#19865): takes the alpha channels out of `doc` before
 /// it is written to `path`, so the PSD/PSB or layered TIFF writers leave them out. The Quick
 /// Mask counts as an alpha channel, so the copy opens out of Quick Mask with only its colour

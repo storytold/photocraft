@@ -39,8 +39,32 @@ fn app_with(files: Arc<ScriptedFiles>) -> (Box<PhotocraftApp>, Arc<ScriptedFiles
     (app, files, written)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn the_mac_save_pickers_identify_save_as_and_save_a_copy() {
+fn selected_native_file_paths_can_reach_a_bounded_reader_without_preloading() {
+    let (mut app, files, _) = app();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("small.abr");
+    std::fs::write(&path, b"small selected file").unwrap();
+    let received = Rc::new(RefCell::new(None::<String>));
+    let captured = received.clone();
+    app.pick_file_filtered_with_path(&["abr"], move |_, file| {
+        match file {
+            crate::file_dialog::PickedFile::Path(path) => *captured.borrow_mut() = Some(path),
+            crate::file_dialog::PickedFile::Contents(_, _) => panic!("a native selection keeps its path"),
+        }
+        Ok(json!(null))
+    })
+    .unwrap();
+    answer(&files, chose(&path.to_string_lossy()));
+    // If the picker reads the file before calling us, this removal makes the regression fail.
+    std::fs::remove_file(&path).unwrap();
+    app.poll_file_dialog();
+    assert_eq!(received.borrow().as_deref(), Some(path.to_string_lossy().as_ref()));
+}
+
+#[test]
+fn the_save_pickers_identify_save_as_and_save_a_copy() {
     use craft::host::target::Os;
 
     for os in [Os::Mac, Os::Windows, Os::Linux] {
@@ -51,7 +75,8 @@ fn the_mac_save_pickers_identify_save_as_and_save_a_copy() {
             menus::invoke(&mut app, &ctx, command, json!({})).unwrap();
             let request = files.requests().pop().expect("a save picker request");
             assert_eq!(request.kind, PickKind::Save);
-            let expected = (os == Os::Mac && !label.is_empty()).then_some(label);
+            // Titled on every OS, not only macOS (#26070).
+            let expected = (!label.is_empty()).then_some(label);
             assert_eq!(request.title.as_deref(), expected, "{command} on {os:?}");
             cancel(&files);
             app.poll_file_dialog();
@@ -168,19 +193,24 @@ fn hidden_system_picker_can_keep_waiting_and_accept_a_native_answer() {
 
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
-fn a_new_pick_skips_a_native_picker_still_open_behind_the_window() {
+fn a_new_pick_falls_back_only_for_a_pending_native_save() {
     use craft::host::Files;
-    let (mut app, files, _written) = app();
-    app.services.file_panels.get_or_insert_with(|| craft::dialogs::service::FileService::new(craft::host::Wake::none()).1);
-    app.ask_folder(|_, _| Ok(json!({}))).unwrap();
-    assert!(!last_request(&files).fallback, "nothing is pending, so the native picker is used");
-    let first = app.file_dialog.take().unwrap().id;
-    files.forget(first);
-
-    // A native picker the app forgot but the service still shows.
-    files.pick(PickRequest::open("forgotten"));
-    app.ask_folder(|_, _| Ok(json!({}))).unwrap();
-    assert!(last_request(&files).fallback, "the new pick goes to the in-app picker instead of queueing behind the hidden one");
+    for (pending_request, has_file_panels, should_fallback) in [
+        (PickRequest::save("pending-save"), true, true),
+        (PickRequest::save("no-panels"), false, false),
+        (PickRequest::open("forgotten-open"), true, false),
+        (PickRequest::folder("forgotten-folder"), true, false),
+        (PickRequest::save("in-app-fallback").fallback(true), true, false),
+    ] {
+        let (mut app, files, _) = app();
+        if has_file_panels {
+            app.services.file_panels.get_or_insert_with(|| craft::dialogs::service::FileService::new(craft::host::Wake::none()).1);
+        }
+        files.pick(pending_request);
+        assert!(files.pending_pick().is_some(), "the scripted provider reports its pending request");
+        app.ask_folder(|_, _| Ok(json!({}))).unwrap();
+        assert_eq!(last_request(&files).fallback, should_fallback);
+    }
 }
 
 #[test]
@@ -674,6 +704,35 @@ fn scripts_browse_extendscript_picks_report_the_error() {
     app.poll_file_dialog();
     assert!(app.ui.status_error);
     assert!(app.ui.status.contains("not Photoshop ExtendScript"), "{}", app.ui.status);
+}
+
+#[test]
+fn untitled_save_as_starts_in_the_last_open_or_save_folder_while_it_exists() {
+    let (mut first, _, _) = app();
+    let last = tempfile::tempdir().unwrap();
+    first.push_recent(&last.path().join("previous.psd").to_string_lossy());
+    let recent = first.session.prefs().file_handling.recent_files.clone();
+    let (mut app, files, _) = app();
+    app.session.prefs.edit(|p| p.file_handling.recent_files = recent);
+    app.sync_recent();
+    let ctx = app.ctx().clone();
+    let export = tempfile::tempdir().unwrap();
+    app.pick_export("export.png", |_, _| Ok(Value::Null)).unwrap();
+    answer(&files, chose(&export.path().join("export.png").to_string_lossy()));
+    app.poll_file_dialog();
+
+    menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
+    assert_eq!(last_request(&files).directory.as_deref(), Some(last.path()));
+    cancel(&files);
+    app.poll_file_dialog();
+    last.close().unwrap();
+    menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
+    assert!(last_request(&files).directory.is_none());
+    cancel(&files);
+    app.poll_file_dialog();
+
+    app.pick_export("export.png", |_, _| Ok(Value::Null)).unwrap();
+    assert_eq!(last_request(&files).directory.as_deref(), Some(export.path()));
 }
 
 #[test]
@@ -1193,6 +1252,22 @@ fn saving_over_the_file_of_another_open_document_detaches_it() {
     assert_eq!(*written.borrow(), [a.clone(), a]);
 }
 
+/// A Save a Copy the user approved over the document's own file plays back: its step says so (#17197).
+#[test]
+fn a_recorded_copy_over_the_own_file_replays() {
+    let (mut app, files, written) = app();
+    let own = joined("/pics", "a.psd");
+    app.save_as(Some(own.clone())).unwrap();
+    let ctx = egui::Context::default();
+    menus::invoke(&mut app, &ctx, "file.saveACopy", json!({})).unwrap();
+    answer(&files, chose(&own));
+    app.poll_file_dialog();
+    let (command, step) = app.session.journal.last().cloned().unwrap();
+    assert_eq!(command, "file.saveACopy");
+    app.replay_save(&command, &step).unwrap();
+    assert_eq!(written.borrow().len(), 3, "Save As, the copy and its replay");
+}
+
 #[test]
 fn cancelling_multi_layer_quick_export_writes_nothing() {
     let (mut app, files, written) = app();
@@ -1339,6 +1414,23 @@ fn changed_by_another_app(disk: &Disk, path: &str) {
 /// The changed-on-disk question of a Save, when one is open.
 fn disk_prompt(app: &PhotocraftApp) -> Option<DialogId> {
     crate::dialogs::alerts::prompt_tagged::<crate::disk_change_prompt::HeldSave>(app)
+}
+
+/// A replayed Save a Copy approved over the document's own file is this app's write: the next Save
+/// does not ask about it, and the document stays unsaved.
+#[test]
+fn an_approved_replayed_copy_over_the_own_file_is_no_outside_change() {
+    let (mut app, _files, written) = app();
+    let ctx = app.ctx().clone();
+    let disk = on_disk(&mut app);
+    changed_by_another_app(&disk, "/pics/a.psd");
+    app.opened_from("/pics/a.psd");
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.replay_save("file.saveACopy", &json!({"path": "/pics/a.psd", "overwrite": true})).unwrap();
+    assert!(app.has_unsaved_work(), "a copy leaves the document unsaved");
+    menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+    assert!(disk_prompt(&app).is_none());
+    assert_eq!(*written.borrow(), ["/pics/a.psd", "/pics/a.psd"]);
 }
 
 #[test]
@@ -1642,21 +1734,45 @@ fn parameterized_import_without_a_path_keeps_the_scripted_csv_picker() {
 
 #[test]
 fn import_variable_data_sets_menu_alerts_on_a_bad_file() {
-    let (mut app, files, _) = app();
-    let ctx = egui::Context::default();
-    let layer = app.session.active().unwrap().doc.layers[0].id.0;
-    app.run("image.variables.define", json!({"defs": [{"name": "headline", "layer": layer, "type": "textReplacement"}]})).unwrap();
-    crate::menus::invoke(&mut app, &ctx, "file.import.variableDataSets", json!({"delimiter": ","})).unwrap();
-    answer(&files, Picked::Contents(vec![("sets.csv".into(), b"headline,extra\nHello,x\n".to_vec())]));
-    app.poll_file_dialog();
-    // Refused: nothing imported, and the user gets an alert that says why (#13923).
-    assert!(app.session.active().unwrap().doc.variables.data_sets.is_empty());
-    let ids = crate::dialogs::alerts::alerts(&app);
-    assert_eq!(ids.len(), 1);
-    let dialog = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.id == ids[0]).expect("listed");
-    let message = dialog.fields.expect("alert reports its fields")["message"].as_str().expect("message").to_string();
-    assert!(message.contains("more names than the document has variables"), "{message}");
-    assert_eq!(app.ui.status, message);
+    let cases: &[(&[u8], &str)] = &[
+        (
+            b"Title,Badge,Extra\nHello,true,x\n",
+            "Could not parse the file contents as a data set. There were too many variable names in the first line of the text file.",
+        ),
+        (b"Title\nHello\n", "Could not parse the file contents as a data set. There were not enough variable names in the first line of the text file."),
+        (
+            b"Title;Badge\nHello;true\n",
+            "Could not parse the file contents as a data set. There were not enough variable names in the first line of the text file.",
+        ),
+        (b"title,Badge\nHello,true\n", "Could not parse the file contents as a data set. The name 'title' is not a variable in the current document."),
+        (b"Title,Badge\nHello,true\nWorld\n", "Could not parse the file contents as a data set. Data set 2 was incomplete."),
+        (b"Title,Badge\nHello,\n", "Could not parse the file contents as a data set. Data set 1 was incomplete."),
+        (b"Title,Badge\nHello,true\nWorld,false,extra\n", "Could not parse the file contents as a data set. Too many values were listed for data set 2."),
+    ];
+    for &(bytes, want) in cases {
+        let (mut app, files, _) = app();
+        let ctx = egui::Context::default();
+        let layer = app.session.active().unwrap().doc.layers[0].id.0;
+        app.run(
+            "image.variables.define",
+            json!({"defs": [
+                {"name": "Title", "layer": layer, "type": "textReplacement"},
+                {"name": "Badge", "layer": layer, "type": "visibility"},
+            ]}),
+        )
+        .unwrap();
+        crate::menus::invoke(&mut app, &ctx, "file.import.variableDataSets", json!({"delimiter": ","})).unwrap();
+        answer(&files, Picked::Contents(vec![("sets.csv".into(), bytes.to_vec())]));
+        app.poll_file_dialog();
+        // Refused: nothing imported, and the user gets the measured alert wording (#13923, #21725).
+        assert!(app.session.active().unwrap().doc.variables.data_sets.is_empty());
+        let ids = crate::dialogs::alerts::alerts(&app);
+        assert_eq!(ids.len(), 1);
+        let dialog = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.id == ids[0]).expect("listed");
+        let message = dialog.fields.expect("alert reports its fields")["message"].as_str().expect("message").to_string();
+        assert_eq!(message, want);
+        assert_eq!(app.ui.status, message);
+    }
 }
 
 #[test]
@@ -1666,13 +1782,13 @@ fn import_variable_data_sets_menu_alerts_on_an_empty_file() {
     crate::menus::invoke(&mut app, &ctx, "file.import.variableDataSets", json!({"delimiter": ","})).unwrap();
     answer(&files, Picked::Contents(vec![("sets.csv".into(), b"\n  \n".to_vec())]));
     app.poll_file_dialog();
-    // An empty file is refused like any other that does not fit: an alert, and the prefixed message (#13923).
+    // An empty file keeps its own sentence after the measured prefix (#13923, #21725).
     assert!(app.session.active().unwrap().doc.variables.data_sets.is_empty());
     let ids = crate::dialogs::alerts::alerts(&app);
     assert_eq!(ids.len(), 1);
     let dialog = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.id == ids[0]).expect("listed");
     let message = dialog.fields.expect("alert reports its fields")["message"].as_str().expect("message").to_string();
-    assert!(message.starts_with("This file can't be imported as data sets."), "{message}");
+    assert_eq!(message, "Could not parse the file contents as a data set. The file is empty: it has no first line of variable names.");
     assert_eq!(app.ui.status, message);
 }
 

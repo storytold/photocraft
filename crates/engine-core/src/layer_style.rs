@@ -138,6 +138,18 @@ pub fn check_gradient_params(p: &Value, cmd: &str) -> Result<()> {
     Ok(())
 }
 
+/// `Err` when a glow's params carry non-empty `opacityStops` without `stops` and the glow is (or
+/// starts as) a colour: a colour glow has no transparency stops, so the command refuses them
+/// instead of reporting success and dropping them. `stored_gradient` is true when the glow being
+/// edited already holds a gradient, which takes the stops on its own.
+pub(crate) fn check_glow_opacity_stops(kind: &str, p: &Value, stored_gradient: bool, cmd: &str) -> Result<()> {
+    let non_empty = p.get("opacityStops").is_some_and(|v| v.as_array().is_none_or(|a| !a.is_empty()));
+    if matches!(kind, "outerGlow" | "innerGlow") && !stored_gradient && non_empty && p.get("stops").is_none() {
+        return Err(bad(cmd, "\"opacityStops\" needs \"stops\" on a colour glow"));
+    }
+    Ok(())
+}
+
 /// Most stops a gradient parameter may carry.
 pub const MAX_STOPS: usize = 256;
 
@@ -211,7 +223,7 @@ pub fn effect_defaults(kind: &str) -> Value {
         }
         "patternOverlay" => json!({"blend": "Normal", "opacity": 100, "pattern": "", "angle": 0, "scale": 100, "link": true}),
         "bevelEmboss" => {
-            json!({"style": "inner", "technique": "smooth", "depth": 100, "direction": "up", "size": 5, "soften": 0, "angle": 120, "useGlobalLight": true, "altitude": 30, "glossContour": "Linear", "glossAntiAlias": false, "highlightBlend": "Screen", "highlightColor": "#ffffff", "highlightOpacity": 75, "shadowBlend": "Multiply", "shadowColor": "#000000", "shadowOpacity": 75, "contour": false, "contourName": "Linear", "contourRange": 50, "contourAntiAlias": false})
+            json!({"style": "inner", "technique": "smooth", "depth": 100, "direction": "up", "size": 7, "soften": 0, "angle": 120, "useGlobalLight": true, "altitude": 30, "glossContour": "Linear", "glossAntiAlias": false, "highlightBlend": "Screen", "highlightColor": "#ffffff", "highlightOpacity": 50, "shadowBlend": "Multiply", "shadowColor": "#000000", "shadowOpacity": 50, "contour": false, "contourName": "Linear", "contourRange": 50, "contourAntiAlias": false})
         }
         "satin" => {
             json!({"blend": "Multiply", "color": "#000000", "opacity": 50, "angle": 90, "distance": 50, "size": 80, "contour": "Linear", "antiAlias": true, "invert": true})
@@ -682,16 +694,16 @@ fn fresh_effect(kind: &str) -> Option<Effect> {
             technique: BevelTechnique::Smooth,
             depth: 1.0,
             up: true,
-            size: 5.0,
+            size: 7.0,
             soften: 0.0,
             angle: 120.0,
             altitude: 30.0,
             use_global_light: true,
             gloss_contour: Contour::Linear,
             gloss_anti_alias: false,
-            highlight: FxCommon::new(BlendMode::Screen, 0.75),
+            highlight: FxCommon::new(BlendMode::Screen, 0.5),
             highlight_color: Color::WHITE,
-            shadow: FxCommon::new(BlendMode::Multiply, 0.75),
+            shadow: FxCommon::new(BlendMode::Multiply, 0.5),
             shadow_color: Color::BLACK,
             contour: None,
             texture: None,
@@ -831,8 +843,25 @@ fn overlay_shadow(s: &mut Shadow, p: &Value, inner: bool) {
 
 fn overlay_glow(g: &mut Glow, p: &Value, inner: bool) {
     overlay_common(&mut g.common, p);
-    if let Some(c) = color_of(p, "color") {
-        g.paint = FxPaint::Color(c);
+    // The glow is a gradient (`stops`, `opacityStops`, #14946, #14921) or one colour, as Stroke is:
+    // stops win over a colour given with them, and a colour alone puts the colour back. A gradient glow already there
+    // takes new `stops` or `opacityStops` on its own gradient, keeping the one not given.
+    let gradient_given = p.get("stops").is_some() || p.get("opacityStops").is_some();
+    match &mut g.paint {
+        FxPaint::Gradient(existing) if gradient_given => {
+            if let Some(stops) = stops_param(p, "layer.layerStyle").ok().flatten() {
+                existing.stops = stops;
+            }
+            if let Some(opacity_stops) = opacity_stops_param(p, "layer.layerStyle").ok().flatten() {
+                existing.opacity_stops = opacity_stops;
+            }
+        }
+        _ if p.get("stops").is_some() => g.paint = FxPaint::Gradient(gradient(p)),
+        _ => {
+            if let Some(c) = color_of(p, "color") {
+                g.paint = FxPaint::Color(c);
+            }
+        }
     }
     if let Some(t) = p.get("technique").and_then(Value::as_str) {
         g.technique = if t == "precise" { GlowTechnique::Precise } else { GlowTechnique::Softer };
@@ -1147,8 +1176,30 @@ pub(crate) const RECORDED_SET: &str = "_atnLayerEffectsSet";
 /// automation mistake can't ask for an unbounded document change.
 const MAX_EFFECTS: usize = 256;
 
-/// The most strokes `add` puts on one layer: the Layer Style dialog's limit (#15140).
-pub(crate) const MAX_STROKES: usize = 10;
+/// The most Strokes (#15140) or Drop Shadows (#14891, #26504) `add` puts on one layer: the Layer Style dialog's limit.
+/// The other kinds that stack have none there.
+pub(crate) const MAX_INSTANCES: usize = 10;
+
+/// Why `e` can't be added beside `items`: its kind is one the dialog stops at [`MAX_INSTANCES`], and `items` has that
+/// many. A layer that already holds more (from a file or a script) keeps them; only adding stops.
+pub(crate) fn instance_limit(items: &[Effect], e: &Effect) -> Option<String> {
+    let kind = match e {
+        Effect::Stroke(_) => "strokes",
+        Effect::DropShadow(_) => "drop shadows",
+        _ => return None,
+    };
+    let count = items.iter().filter(|x| std::mem::discriminant(*x) == std::mem::discriminant(e)).count();
+    (count >= MAX_INSTANCES).then(|| format!("a layer takes at most {MAX_INSTANCES} {kind}"))
+}
+
+/// A user style edit supersedes preserved Photoshop style payloads. Keep unrelated layer blocks.
+fn discard_preserved_style_blocks(layer: &mut photocraft_doc::Layer) {
+    let is_group = layer.is_group();
+    if !is_group {
+        layer.effects.psd_raw = None;
+    }
+    layer.psd_blocks.retain(|(key, _)| key != b"lrFX" && (is_group || key != b"lmfx"));
+}
 
 /// Applies blending options, effects, and shared light changes in one history step.
 /// Each entry builds an effect from `params`, or edits the snapshot it carried
@@ -1159,6 +1210,7 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.layerStyle.replace";
     crate::commands::check_f32_values(CMD, p)?;
     let id = crate::commands::layer_param(s, p)?;
+    check_not_lock_all(s, id)?;
     let entries = p.get("effects").and_then(Value::as_array).ok_or_else(|| bad(CMD, "need `effects`: [{kind, params, fx?}]"))?;
     if entries.len() > MAX_EFFECTS {
         return Err(bad(CMD, format!("at most {MAX_EFFECTS} effects")));
@@ -1199,6 +1251,8 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                 }
                 check_gradient_params(&params, CMD)?;
+                let stored_gradient = matches!(&fx, Effect::OuterGlow(g) | Effect::InnerGlow(g) if matches!(g.paint, FxPaint::Gradient(_)));
+                check_glow_opacity_stops(kind, &params, stored_gradient, CMD)?;
                 if kind == "stroke" {
                     check_stroke_style(&params, CMD)?;
                 }
@@ -1209,6 +1263,7 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
             }
             None => {
                 check_gradient_params(&params, CMD)?;
+                check_glow_opacity_stops(kind, &params, false, CMD)?;
                 if kind == "stroke" {
                     check_stroke_style(&params, CMD)?;
                 }
@@ -1293,6 +1348,9 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
         // stack is stored in Photoshop's canonical kind order whatever the draft held (drop shadow
         // last), which also puts an older file's list back in order on the first style edit.
         photocraft_doc::sort_effects_canonical(&mut items);
+        if !l.is_group() && !l.effects.items.is_empty() && items.is_empty() {
+            discard_preserved_style_blocks(l);
+        }
         l.effects.items = items;
         if let Some(visible) = visible {
             l.effects.enabled = visible;
@@ -1305,6 +1363,7 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
 fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     crate::commands::check_f32_values(&format!("layer.layerStyle.{kind}"), p)?;
     check_gradient_params(p, &format!("layer.layerStyle.{kind}"))?;
+    check_glow_opacity_stops(kind, p, false, &format!("layer.layerStyle.{kind}"))?;
     if kind == "stroke" {
         check_stroke_style(p, &format!("layer.layerStyle.{kind}"))?;
     }
@@ -1316,6 +1375,7 @@ fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     let label = format!("Layer Style: {}", fx.label());
     let add = b(p, "add", false);
     let id = crate::commands::layer_param(s, p)?;
+    check_not_lock_all(s, id)?;
     s.edit(&label, |doc, _| {
         if let Some(pat) = &pattern {
             crate::pattern_cmds::ensure_in_doc(doc, pat);
@@ -1329,10 +1389,9 @@ fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
         match l.effects.items.iter_mut().find(|e| same_kind(e, &fx)) {
             Some(slot) if !add => *slot = fx,
             _ => {
-                // A new stroke stops at ten, as the dialog's "+" does (#15140). A layer that
-                // already holds more (from a file or a script) keeps them; editing one still works.
-                if matches!(fx, Effect::Stroke(_)) && l.effects.items.iter().filter(|e| matches!(e, Effect::Stroke(_))).count() >= MAX_STROKES {
-                    return Err(bad(&format!("layer.layerStyle.{kind}"), format!("a layer takes at most {MAX_STROKES} strokes")));
+                // A new stroke or drop shadow stops at ten, as the dialog's "+" does; editing one still works.
+                if let Some(why) = instance_limit(&l.effects.items, &fx) {
+                    return Err(bad(&format!("layer.layerStyle.{kind}"), why));
                 }
                 l.effects.items.push(fx);
             }
@@ -1391,6 +1450,29 @@ fn has_layer(s: &Session) -> std::result::Result<(), String> {
     d.active_layer.filter(|id| d.doc.layer(*id).is_some()).map(|_| ()).ok_or_else(|| "no active layer".into())
 }
 
+/// The effect entries of Layer › Layer Style and `layer.layerStyle.replace`: an active layer without
+/// Lock All of its own (#25704). The partial locks (transparency, pixels, position) still take an
+/// effect, and a Lock All inherited from a group keeps today's behaviour (not measured).
+fn has_unlocked_layer(s: &Session) -> std::result::Result<(), String> {
+    has_layer(s)?;
+    let d = s.active().ok_or("no document open")?;
+    match d.active_layer.and_then(|id| d.doc.layer(id)) {
+        Some(l) if l.locks.all => Err(locked_message(l)),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses an effect edit of the layer `id` when that layer has Lock All on (#25704).
+fn check_not_lock_all(s: &Session, id: photocraft_doc::LayerId) -> Result<()> {
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let l = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if l.locks.all { Err(EngineError::Other(locked_message(l))) } else { Ok(()) }
+}
+
+fn locked_message(l: &photocraft_doc::Layer) -> String {
+    format!("Could not complete your request because the layer \"{}\" is locked", l.name)
+}
+
 macro_rules! style_cmd {
     ($kind:literal, $label:literal, $params:literal) => {
         CommandSpec {
@@ -1399,7 +1481,7 @@ macro_rules! style_cmd {
             menu: &["Layer", "Layer Style"],
             shortcut: None,
             params: $params,
-            enabled: has_layer,
+            enabled: has_unlocked_layer,
             run: |s, p| set_effect(s, p, $kind),
             journal: true,
         }
@@ -1417,22 +1499,22 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "innerShadow",
             "Inner Shadow…",
-            r##"{"color":"#rrggbb","opacity":0..100=75,"blend":str,"angle":-360..360 (clamped, then wrapped into -180..180: 400 -> 0; the shared light angle of layer.layerStyle.globalLight only wraps: 400 -> 40),"distance":0..30000,"choke":0..100,"size":0..250,"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"color":"#rrggbb","opacity":0..100=75,"blend":str,"angle":-360..360 (clamped, then wrapped into -180..180: 400 -> 0; the shared light angle of layer.layerStyle.globalLight only wraps: 400 -> 40),"distance":0..30000,"choke":0..100,"size":0..250,"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
         ),
         style_cmd!(
             "outerGlow",
             "Outer Glow…",
-            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","spread":0..100,"size":px,"range":1..100=50,"jitter":0..100=0 (moves a gradient glow's colour per pixel; no effect on a solid colour),"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"stops":[[position 0..1,"#rrggbb"],…]? (a gradient glow instead of the colour; at least 2 stops),"opacityStops":[[position 0..1,opacity 0..100],…]? (its transparency; none = opaque; needs `stops`, as a colour glow has none),"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","spread":0..100,"size":px,"range":1..100=50,"jitter":0..100=0 (moves a gradient glow's colour per pixel; no effect on a solid colour),"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
         ),
         style_cmd!(
             "innerGlow",
             "Inner Glow…",
-            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","source":"edge|center","choke":0..100,"size":px,"range":1..100=50,"jitter":0..100=0 (moves a gradient glow's colour per pixel inside its reach; only with blend "normal", technique "softer", source "edge", choke 0, noise 0 and the Linear contour, otherwise ignored; no effect on a solid colour),"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"stops":[[position 0..1,"#rrggbb"],…]? (a gradient glow instead of the colour; at least 2 stops),"opacityStops":[[position 0..1,opacity 0..100],…]? (its transparency; none = opaque; needs `stops`, as a colour glow has none),"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","source":"edge|center","choke":0..100,"size":px,"range":1..100=50,"jitter":0..100=0 (moves a gradient glow's colour per pixel inside its reach; only with blend "normal", technique "softer", source "edge", choke 0, noise 0 and the Linear contour, otherwise ignored; no effect on a solid colour),"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
         ),
         style_cmd!(
             "stroke",
             "Stroke…",
-            r##"{"size":px=1,"position":"inside|outside|center","fillType":"color|gradient|pattern"? (the stroke's paint; without it from/stops build a gradient and color a solid colour. This command builds the stroke anew, so a key left out takes its default; layer.layerStyle.replace with the stroke's fx edits its paint in place),"color":"#rrggbb","from":"#rrggbb","to":"#rrggbb","stops":[[0..1,"#rrggbb"],.]?,"opacityStops":[[0..1,0..100],.]?,"method":"classic|perceptual|linear|smooth|custom"?,"smoothness":0..100=100,"style":"linear|radial|angle|reflected|diamond|shapeburst","angle":deg,"scale":10..150=100,"reverse":bool,"offset":[x,y]?,"align":bool=true,"dither":bool=false,"pattern":id|name? (pattern fill; when none, the Patterns panel's selected pattern, else the first library pattern),"patternScale":1..1000=100,"link":bool=true,"phaseX":px,"phaseY":px,"opacity":0..100,"blend":str,"overprint":bool,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"size":px=1,"position":"inside|outside|center","fillType":"color|gradient|pattern"? (the stroke's paint; without it from/stops build a gradient and color a solid colour. This command builds the stroke anew, so a key left out takes its default; layer.layerStyle.replace with the stroke's fx edits its paint in place),"color":"#rrggbb","from":"#rrggbb","to":"#rrggbb","stops":[[0..1,"#rrggbb"],.]?,"opacityStops":[[0..1,0..100],.]?,"method":"classic|perceptual|linear|smooth|custom"?,"smoothness":0..100=100,"style":"linear|radial|angle|reflected|diamond|shapeburst","angle":deg,"scale":10..150=100,"reverse":bool,"offset":[x,y]?,"align":bool=true,"dither":bool=false,"pattern":id|name? (pattern fill; when none, the Patterns panel's selected pattern, else the first library pattern),"patternScale":1..1000=100,"link":bool=true,"phaseX":px,"phaseY":px,"opacity":0..100,"blend":str,"overprint":bool,"add":bool}"##
         ),
         style_cmd!(
             "colorOverlay",
@@ -1452,7 +1534,7 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "bevelEmboss",
             "Bevel & Emboss…",
-            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"style":"inner|outer|emboss|pillow|stroke","technique":"smooth|chiselHard|chiselSoft","contour":bool,"contourName":name|curve,"contourRange":1..100=50,"contourAntiAlias":bool,"glossContour":name|curve,"glossAntiAlias":bool,"highlightBlend":str,"highlightColor":"#rrggbb"|[r,g,b]|color?,"highlightOpacity":0..100,"shadowBlend":str,"shadowColor":"#rrggbb"|[r,g,b]|color?,"shadowOpacity":0..100,"texture":pattern id|name?,"textureScale":1..1000=100,"textureDepth":-1000..1000=100,"textureInvert":bool,"textureLink":bool=true,"depth":1..1000=100,"direction":"up|down","size":px=5,"soften":px,"angle":deg,"altitude":deg,"useGlobalLight":bool=true,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"style":"inner|outer|emboss|pillow|stroke","technique":"smooth|chiselHard|chiselSoft","contour":bool,"contourName":name|curve,"contourRange":1..100=50,"contourAntiAlias":bool,"glossContour":name|curve,"glossAntiAlias":bool,"highlightBlend":str,"highlightColor":"#rrggbb"|[r,g,b]|color?,"highlightOpacity":0..100=50,"shadowBlend":str,"shadowColor":"#rrggbb"|[r,g,b]|color?,"shadowOpacity":0..100=50,"texture":pattern id|name?,"textureScale":1..1000=100,"textureDepth":-1000..1000=100,"textureInvert":bool,"textureLink":bool=true,"depth":1..1000=100,"direction":"up|down","size":px=7,"soften":px,"angle":deg,"altitude":deg,"useGlobalLight":bool=true,"add":bool}"##
         ),
         style_cmd!(
             "satin",
@@ -1465,7 +1547,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: r##"{"layer":id,"blendingOptions":{…layer.layerStyle.blendingOptions params…}?,"globalLight":{"angle":deg?,"altitude":deg?}?,"effects":[{"kind":"dropShadow|innerShadow|outerGlow|innerGlow|stroke|colorOverlay|gradientOverlay|patternOverlay|satin|bevelEmboss","params":{…layer.layerStyle.<kind> params…},"fx":<effect snapshot carried through the Layer Style dialog, optional>}],"effectsVisible":bool? (the list's master switch, the Layers panel's "Effects" eye, as a recorded Set of the layer's effects sets it; absent: the layer's switch is kept)} (replaces the layer's whole effect list and applies optional blending and light settings in one history state; an entry with `fx` edits that effect with the params present, one without builds from params)"##,
-            enabled: has_layer,
+            enabled: has_unlocked_layer,
             run: replace_effects,
             journal: true,
         },
@@ -1500,13 +1582,16 @@ pub fn specs() -> Vec<CommandSpec> {
                 if let Some(effect) = p.get("effect").filter(|v| !v.is_null()) {
                     return delete_effect(s, p, effect);
                 }
-                let ids = crate::extra_cmds::style_targets(s, p, |l| !l.effects.items.is_empty())?;
+                let ids = crate::extra_cmds::style_targets(s, p, |l| {
+                    !l.effects.items.is_empty()
+                        || (!l.is_group() && (l.effects.psd_raw.is_some() || l.psd_blocks.iter().any(|(key, _)| matches!(key, b"lrFX" | b"lmfx"))))
+                })?;
                 s.edit("Clear Layer Style", |doc, _| {
                     for id in ids {
                         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
                         l.effects = photocraft_doc::Effects { enabled: true, ..Default::default() };
                         // A legacy block kept beside the modern style would bring a cleared bevel back on export.
-                        l.psd_blocks.retain(|(key, _)| key != b"lrFX");
+                        discard_preserved_style_blocks(l);
                     }
                     Ok(())
                 })?;
@@ -1535,8 +1620,12 @@ fn delete_effect(s: &mut Session, p: &Value, effect: &Value) -> Result<Value> {
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         if index < l.effects.items.len() {
             l.effects.items.remove(index);
-            // The legacy block kept beside the modern style would bring the deleted effect back on export.
-            l.psd_blocks.retain(|(key, _)| key != b"lrFX");
+            if l.effects.items.is_empty() {
+                discard_preserved_style_blocks(l);
+            } else {
+                // This legacy block still describes the style before the deletion.
+                l.psd_blocks.retain(|(key, _)| key != b"lrFX");
+            }
         }
         Ok(())
     })?;
@@ -1558,6 +1647,9 @@ mod outer_glow_defaults_tests;
 mod outer_glow_jitter_tests;
 
 #[cfg(test)]
+mod glow_gradient_tests;
+
+#[cfg(test)]
 mod inner_glow_jitter_tests;
 
 #[cfg(test)]
@@ -1576,6 +1668,12 @@ mod stroke_max_ten_tests;
 
 #[cfg(test)]
 mod drop_shadow_defaults_tests;
+
+#[cfg(test)]
+mod bevel_factory_defaults_tests;
+
+#[cfg(test)]
+mod lock_all_tests;
 
 fn exact_stops(p: &Value) -> Option<Vec<(f32, Color)>> {
     p.get("stops")?

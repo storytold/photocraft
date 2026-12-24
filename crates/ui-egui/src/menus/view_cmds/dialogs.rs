@@ -77,6 +77,7 @@ fn opened(id: DialogId) -> Value {
 fn open_form(app: &mut PhotocraftApp, id: &str, title: &str, params: Vec<Param>, fields: DialogFields, fixed: Value) -> DialogId {
     let title = match id {
         DATA_SETS => Label::from(tl!("Export Data Sets as Files")),
+        "layer.new.artboard" => Label::from(tl!("New Artboard")),
         // The reference application's title (#13971).
         "file.export.layersToFiles" => Label::from(tl!("Export Layers To Files")),
         _ => crate::dialogs::filter_dialog::title_of(title),
@@ -85,9 +86,25 @@ fn open_form(app: &mut PhotocraftApp, id: &str, title: &str, params: Vec<Param>,
 }
 
 /// [`open_form`] with its title already built (File Info's document name, #13824).
-fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<Param>, fields: DialogFields, fixed: Value) -> DialogId {
-    if id == crate::dialogs::lens_batch_ui::COMMAND {
+fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<Param>, mut fields: DialogFields, mut fixed: Value) -> DialogId {
+    let lens_batch = id == crate::dialogs::lens_batch_ui::COMMAND;
+    if lens_batch {
+        use craft::ui::dialog::StackDialog as _;
+        use craft::ui::patterns::form_dialogs::HostedParamDialog;
+        // Replacing this instance queues an old Cancel under the same capture key. Keep its
+        // actual opening (including generic-editor provenance) rather than erasing its owner.
+        let dialogs = &app.framework.dialogs;
+        if let Some(open) = dialogs.stack().ids().find(|open| dialogs.get_by_id::<HostedParamDialog>(*open).is_some_and(|dialog| dialog.key() == Some(id))) {
+            return open;
+        }
         crate::dialogs::lens_batch_ui::opened(app.ctx());
+        for key in LENS_BATCH_KEPT {
+            if let Some(value) = app.ui.lens_batch_kept.get(key) {
+                fields.set(key, value.clone());
+            }
+        }
+        // Distinguish this menu form from an Actions step editor of the same command.
+        fixed = json!({"lensBatchMenu": true});
     }
     let key = id.to_owned();
     let image_processor = id == image_processor_ui::COMMAND;
@@ -95,7 +112,7 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
     if image_processor {
         image_processor_ui::settings_opened(app.ctx());
     }
-    crate::dialogs::params::open_param(app, id, fields, fixed, move |fields: &mut DialogFields| {
+    open_form_values(app, id, fields, fixed, !lens_batch, move |fields: &mut DialogFields| {
         derive(&key, fields);
         let rows = rows_for_fields(&key, &params, fields);
         // Data Sets export starts without a destination, so Enter must not write into the working directory.
@@ -107,12 +124,16 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
             image_processor_ui::settings_footer(dialog)
         } else if calculations {
             dialog.previews(true)
-        } else if matches!(key.as_str(), "file.export.artboardsToPdf" | "file.export.layerCompsToFiles" | "file.export.layersToFiles") {
-            // Run, the default button, as in the reference application (#13951 for Layer Comps to Files, #13971 for
-            // Layers to Files).
+        } else if key == "file.export.layersToFiles" {
+            // Run (default) and Cancel at the top right, beside Destination and File Name Prefix (#13971, #15884).
+            dialog.ok_label(Label::from(tl!("Run"))).shaped(|dialog| dialog.button_place(ButtonPlace::Side))
+        } else if matches!(key.as_str(), "file.export.artboardsToPdf" | "file.export.layerCompsToFiles") {
+            // Run, the default button, as in the reference application (#13951 for Layer Comps to Files).
             dialog.ok_label(Label::from(tl!("Run")))
         } else if key == "file.automate.fitImage" {
             // OK and Cancel stacked right of the Constrain Within group, as in the reference application (#13851).
+            dialog.shaped(|dialog| dialog.button_place(ButtonPlace::Side))
+        } else if key == "layer.new.artboard" {
             dialog.shaped(|dialog| dialog.button_place(ButtonPlace::Side))
         } else {
             dialog
@@ -120,10 +141,30 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
     })
 }
 
+/// Select form memory while keeping each callback's borrowed fields tied to its returned dialog.
+fn open_form_values(
+    app: &mut PhotocraftApp,
+    id: &str,
+    fields: DialogFields,
+    fixed: Value,
+    remember: bool,
+    build: impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static,
+) -> DialogId {
+    if remember {
+        crate::dialogs::params::open_param(app, id, fields, fixed, build)
+    } else {
+        // The ordinary form memory is persisted; Lens Correction only keeps this run's last OK.
+        crate::dialogs::params::open_param_unsaved(app, id, fields, fixed, build)
+    }
+}
+
 /// Brings a form's shell keys up to date with the values they follow, before each pass, OK and automation write (the
 /// form's builder runs at each): a row takes one `visible_when` condition, so a row shown by two values is shown by a
 /// shell key that combines them.
 fn derive(id: &str, fields: &mut DialogFields) {
+    if id == "layer.new.artboard" {
+        crate::dialogs::filter_dialog::artboard_from_layers_preset::derive(fields);
+    }
     if id == crate::dialogs::lens_batch_ui::COMMAND {
         crate::dialogs::lens_batch_ui::derive(fields);
     }
@@ -474,7 +515,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 Param::new("dontEnlarge", tl!("Don't Enlarge"), ParamKind::bool(enlarge)).not_remembered(),
             ])
         }
-        crate::dialogs::conditional_mode_change_dialog::COMMAND => plain(crate::dialogs::conditional_mode_change_dialog::rows()),
+        crate::dialogs::conditional_mode_change_dialog::COMMAND => plain(crate::dialogs::conditional_mode_change_dialog::rows(app)),
         "file.export.layersToFiles" => {
             let (_, _, name) = doc?;
             // An unsaved document starts with an empty Destination, as the reference does (#13969).
@@ -483,11 +524,15 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 folder("dir", tl!("Destination"), dir),
                 Param::new("prefix", tl!("File Name Prefix"), ParamKind::text(stem(&name))),
                 Param::new("visibleOnly", tl!("Visible Layers Only"), ParamKind::bool(true)),
-                choice("format", tl!("File Type"), export_formats(), "png"),
+                // File Type dropdown and its options sit inside a framed File Type group box (#15884).
+                Param::framed(tl!("File Type")),
+                // The frame title names the dropdown, so the row's caption is hidden; the label stays its accessible name.
+                choice("format", tl!("File Type"), export_formats(), "png").hide_caption(),
                 export_quality(),
                 // Shown for every file type (#13973).
                 Param::new("iccProfile", tl!("Include ICC Profile"), ParamKind::bool(true)),
                 Param::new("trim", tl!("Trim Layers"), ParamKind::bool(false)),
+                Param::section_end("__fileTypeEnd"),
                 // The reference application's help line under the rows (#13971).
                 Param::read_only_text("help", Label::Empty, Label::from(tl!("Please specify the format and location for saving each layer as a file.")))
                     .full_width(),
@@ -613,21 +658,28 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             ])
         }
         "layer.new.artboard" => {
-            let (w, h, _) = doc?;
-            let mut presets = vec![(String::new(), Label::from(tl!("Custom")))];
-            presets.extend(photocraft_engine::artboard_cmds::PRESETS.iter().map(|p| (p.0.to_owned(), Label::from(crate::i18n::t(p.0).to_owned()))));
-            plain(vec![
-                Param::new("name", tl!("Name"), ParamKind::text("")),
-                choice("preset", tl!("Preset"), presets, ""),
-                Param::new("width", tl!("Width"), ParamKind::int(Some(1), None, i64::from(w))),
-                Param::new("height", tl!("Height"), ParamKind::int(Some(1), None, i64::from(h))),
+            doc?;
+            let st = app.session.active()?;
+            let (name, w, h) = photocraft_engine::artboard_cmds::new_artboard_dialog_defaults(&st.doc);
+            let mut fields = DialogFields::new();
+            fields.set("name", FieldValue::Text(name));
+            fields.set("preset", FieldValue::Text(String::new()));
+            fields.set("width", FieldValue::Number(w as f64));
+            fields.set("height", FieldValue::Number(h as f64));
+            let params = vec![
+                Param::new("name", tl!("Name"), ParamKind::text("")).select_on_focus().not_remembered(),
+                crate::dialogs::filter_dialog::artboard_from_layers_preset::row(Label::from(tl!("Preset"))).not_remembered(),
+                Param::new("width", tl!("Width"), ParamKind::int(Some(1), None, w)).not_remembered(),
+                Param::new("height", tl!("Height"), ParamKind::int(Some(1), None, h)).not_remembered(),
                 choice(
                     "background",
                     tl!("Background Contents"),
                     opts(&[("white", tl!("White")), ("black", tl!("Black")), ("transparent", tl!("Transparent"))]),
                     "white",
-                ),
-            ])
+                )
+                .not_remembered(),
+            ];
+            Some((params, fields))
         }
         "file.export.colorLookupTables" => {
             let (_, _, name) = doc?;
@@ -722,16 +774,15 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
         crate::dialogs::lens_batch_ui::COMMAND => plain(crate::dialogs::lens_batch_ui::rows(app)),
         "file.scripts.imageProcessor" => {
             let mut rows = vec![
-                choice(
-                    "source",
-                    tl!("Source"),
-                    opts(&[("current", tl!("Current document")), ("open", tl!("All open documents")), ("folder", tl!("Folder"))]),
-                    if doc.is_some() { "current" } else { "folder" },
-                ),
-                folder("input", tl!("Input Folder"), dir.clone()).visible_when("source", "folder"),
-                Param::new("includeSubfolders", tl!("Include All Subfolders"), ParamKind::bool(false)).visible_when("source", "folder"),
+                Param::section(tl!("1. Select the images to process")),
+                image_processor_source(),
+                Param::new("includeSubfolders", tl!("Include All sub-folders"), ParamKind::bool(false))
+                    .enabled_when("source", "folder")
+                    .tooltip(tl!("Also process images in nested source folders")),
+                image_processor_folder(),
+                Param::section(tl!("2. Select location to save processed images")),
                 folder("output", tl!("Output Folder"), format!("{dir}/processed")),
-                Param::section(tl!("File Type")),
+                Param::section(tl!("3. File Type")),
                 // One section per format: the checkbox that enables it, then its own options and size.
                 Param::new("jpeg/enabled", tl!("Save as JPEG"), ParamKind::bool(true)),
                 Param::new("jpeg/quality", tl!("Quality"), ParamKind::number(Some(1.0), Some(12.0), 5.0, 1.0, 2)).enabled_when("jpeg/enabled", true),
@@ -759,6 +810,61 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
     }
 }
 
+/// Interactive source choices; legacy XML/recorded `current` remains a valid internal value.
+fn image_processor_source() -> Param {
+    use craft::ui::choice::{Radio, RadioGroup};
+    Param::custom("source", Label::Empty, move |ui, fields, _| {
+        let current = fields.text("source").unwrap_or("folder").to_owned();
+        let has_open = image_processor_ui::has_open_documents(ui.ctx());
+        let group = RadioGroup::new(tl!("Image source"), Bind::given(current.clone())).show(ui, |ui, _| {
+            Stack::new().show(ui, |ui, _| {
+                Radio::new("open".to_owned()).label(tl!("Use Open Images")).enabled(has_open).show(ui);
+                Radio::new("folder".to_owned()).label(tl!("Use a folder")).show(ui);
+                if current == "current" {
+                    Text::new(tl!("Using the current document from loaded settings.")).show(ui);
+                }
+            });
+        });
+        if let Some(picked) = group.output.value() {
+            fields.set("source", FieldValue::Text(picked.clone()));
+        }
+        group.output.response.clone()
+    })
+    .full_width()
+    .opens_with("folder")
+    .on_set(|fields, key, value| {
+        let Some(source) = value.as_str().filter(|source| matches!(*source, "current" | "open" | "folder")) else {
+            return Err("source must be current, open or folder".into());
+        };
+        fields.set(key, FieldValue::Text(source.to_owned()));
+        Ok(())
+    })
+}
+
+/// A display-only folder path; the existing hosted pick lifecycle supplies its value.
+fn image_processor_folder() -> Param {
+    Param::custom("input", Label::Empty, |ui, fields, _| {
+        source_row_body(ui, |ui| {
+            if clicked(&Button::new(tl!("Select Folder…")).tooltip(tl!("Choose the folder containing source images")).show(ui)) {
+                image_processor_ui::request_source_folder(ui.ctx());
+            }
+            let shown = fields
+                .text("input")
+                .filter(|path| !path.is_empty())
+                .map_or_else(|| Label::from(tl!("No images have been selected")), |path| Label::from(path.to_owned()));
+            Text::new(shown).show(ui);
+        })
+    })
+    .full_width()
+    .opens_with("")
+    .enabled_when("source", "folder")
+    .on_set(|fields, key, value| {
+        let Value::String(path) = value else { return Err(format!("{key} must be text")) };
+        fields.set(key, FieldValue::Text(path));
+        Ok(())
+    })
+}
+
 /// The Run Action rows of the Image Processor: a checkbox, then the Actions panel's sets and actions in panel order.
 /// Both dropdowns wait for the checkbox. `nest` keeps `set` and `action` only while it is ticked.
 fn image_processor_action_rows(app: &PhotocraftApp) -> Vec<Param> {
@@ -775,7 +881,7 @@ fn image_processor_action_rows(app: &PhotocraftApp) -> Vec<Param> {
         }
     }
     let first = actions.first();
-    let mut rows = vec![Param::section(tl!("Preferences")), Param::new("runAction", tl!("Run Action"), ParamKind::bool(false))];
+    let mut rows = vec![Param::section(tl!("4. Preferences")), Param::new("runAction", tl!("Run Action"), ParamKind::bool(false))];
     if !sets.is_empty() {
         // An action outside any set has no set to name: the empty choice sends none (`nest` drops it).
         let mut choices = named(&sets);
@@ -1115,8 +1221,12 @@ fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Optio
     // Choose… and the folder it answered, then the four Source check boxes: one row each, so the form
     // gives every control its own room and a Source of Opened Files leaves the whole group out.
     rows.extend(batch_source_rows(app));
+    // Only the interactive form remembers its Output Folder: a recorded step's editor opens under the same
+    // memory key and keeps the folder stored in the step.
+    let output = folder("output", tl!("Output Folder"), format!("{dir}/batch"));
+    let output = if recorded.is_none() { output.remember_text() } else { output };
     rows.extend([
-        folder("output", tl!("Output Folder"), format!("{dir}/batch")),
+        output,
         batch_format_row(batch_pdf_action_options(app, recorded.is_none())),
         Param::new("naming", tl!("File Naming"), ParamKind::text("")).hint("{name}").tooltip("{name} · {serial} · {date} (UTC)"),
         Param::new("startingSerial", tl!("Starting Serial Number"), ParamKind::int(Some(1), None, 1)),
@@ -1124,6 +1234,14 @@ fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Optio
         Param::new("quality", tl!("Quality"), ParamKind::optional_number(0.0, 12.0, None, 8.0, 0)),
         batch_errors_row(&unowned),
     ]);
+    // A row's change, by the user, automation or a host answer, drops the recorded value it could not hold.
+    let rows = rows
+        .into_iter()
+        .map(|row| {
+            let kept = batch_kept_key(&row.key);
+            if BATCH_FORM_KEYS.contains(&row.key.as_str()) { row.resets([kept]) } else { row }
+        })
+        .collect();
     Some((rows, fields))
 }
 
@@ -1298,6 +1416,14 @@ fn valid_batch_format(format: &str) -> bool {
     matches!(format, "same" | "png" | "jpg" | "psd" | "tiff" | "webp" | "pdf")
 }
 
+/// Recorded values a row of this form cannot hold (an action that is not loaded, an input list, a file type
+/// the File Type row does not offer), each under `__batchKept/<row key>` until that row changes.
+const BATCH_KEPT: &str = "__batchKept/";
+
+fn batch_kept_key(key: &str) -> String {
+    format!("{BATCH_KEPT}{key}")
+}
+
 /// `carried` are recorded keys with no row of their own: this row holds them, untouched, beside its own.
 fn batch_errors_row(carried: &[String]) -> Param {
     use craft::ui::buttons::Button;
@@ -1328,6 +1454,7 @@ fn batch_errors_row(carried: &[String]) -> Param {
     })
     .opens_with(FieldValue::Text("stop".into()))
     .companions(["errorLog", "stopOnError", "includeNonImages", BATCH_RECORDED_ERRORS])
+    .companions(BATCH_FORM_KEYS.iter().map(|key| batch_kept_key(key)))
     .companions(carried.iter().cloned())
     .on_set(|fields, key, value| {
         if matches!(key, "stopOnError" | "includeNonImages") || key == BATCH_RECORDED_ERRORS {
@@ -1335,6 +1462,10 @@ fn batch_errors_row(carried: &[String]) -> Param {
                 return Err(format!("{key} must be true or false"));
             }
             fields.set(key, FieldValue::Json(value.clone()));
+            return Ok(());
+        }
+        if key.starts_with(BATCH_KEPT) {
+            fields.set(key, FieldValue::Json(value));
             return Ok(());
         }
         if key == "errorLog" && value.is_null() {
@@ -1389,8 +1520,25 @@ pub(crate) fn batch_recorded_values(values: &mut Value) {
     values.insert(BATCH_RECORDED_FORMAT.into(), json!(true));
 }
 
+/// A recorded value its row refused (`refused`, from filling the recorded editor) must not be replaced by the
+/// row's default when the editor is confirmed with that row never changed: keep it until the row changes.
+pub(crate) fn batch_keep_refused(app: &mut PhotocraftApp, dialog: DialogId, refused: Vec<(String, Value)>) {
+    let ctx = app.ctx().clone();
+    // A recorded null is no value: the row's own opening value (a set's None, #20048) stands for it.
+    for (key, recorded) in refused.into_iter().filter(|(key, recorded)| BATCH_FORM_KEYS.contains(&key.as_str()) && !recorded.is_null()) {
+        let _ = app.framework.dialogs.set_json_field(&ctx, dialog, &batch_kept_key(&key), recorded);
+    }
+}
+
 /// Only the Batch form translates the Errors choice. Script defaults and recorded ATN policy stay engine-owned.
 pub(crate) fn batch_error_params(map: &mut serde_json::Map<String, Value>) {
+    // A kept value is still here only while its row was never changed: the recorded value stands.
+    let kept: Vec<String> = map.keys().filter(|key| key.starts_with(BATCH_KEPT)).cloned().collect();
+    for kept in kept {
+        if let (Some(recorded), Some(key)) = (map.remove(&kept), kept.strip_prefix(BATCH_KEPT)) {
+            map.insert(key.to_owned(), recorded);
+        }
+    }
     let logging = map.remove(BATCH_ERRORS).and_then(|value| value.as_str().map(|s| s == "log")).unwrap_or(false);
     let recorded = map.remove(BATCH_RECORDED_ERRORS).and_then(|value| value.as_bool()).unwrap_or(false);
     let originally_logging = map.get("stopOnError").and_then(Value::as_bool) != Some(true);
@@ -1537,10 +1685,8 @@ fn calculations_opened(app: &PhotocraftApp, doc: photocraft_doc::DocId, channels
     fields
 }
 
-/// Layer Comps to Files with Selected Layer Comps Only on exports the comp the Layer Comps panel shows as selected (#13945):
-/// the dialog adds it as `"comps": [id]`, which the command takes before the last applied comp. With no comp to target
-/// (none selected and none applied) the run is refused, so it never falls back to every comp. Other commands and an
-/// unticked box pass through.
+/// Resolve the Layer Comps panel selection for this run. The engine omits this document-local
+/// id from recorded actions so playback resolves the selection again.
 pub(crate) fn add_selected_comp(app: &PhotocraftApp, command: &str, params: &mut Value) -> Result<(), String> {
     if command != "file.export.layerCompsToFiles" || params.get("selectedOnly").and_then(Value::as_bool) != Some(true) || params.get("comps").is_some() {
         return Ok(());
@@ -1548,7 +1694,7 @@ pub(crate) fn add_selected_comp(app: &PhotocraftApp, command: &str, params: &mut
     let Some(id) = crate::panels::comps_ui::target(app) else {
         return Err(tl!("No layer comp is selected or applied, so nothing was exported.").to_string());
     };
-    params["comps"] = json!([id]);
+    params["_panelComp"] = json!(id);
     Ok(())
 }
 
@@ -2184,6 +2330,41 @@ pub(crate) fn comps_destination_check(app: &mut PhotocraftApp, result: &ParamRes
     Err(Label::from(message))
 }
 
+/// Only these settings survive the menu dialog closing. Source, destination and their shell keys never do.
+const LENS_BATCH_KEPT: [&str; 9] =
+    ["format", "matchBestProfile", "profilePath", "profileXml", "correctDistortion", "correctCA", "correctVignette", "autoScale", "edge"];
+
+/// Keep values the current controls can display; web profile contents follow the chosen display path.
+fn lens_batch_settings(app: &mut PhotocraftApp, fields: &DialogFields) -> DialogFields {
+    let rows = params_for(app, crate::dialogs::lens_batch_ui::COMMAND).map(|(rows, _)| rows).unwrap_or_default();
+    let mut kept = DialogFields::new();
+    for key in LENS_BATCH_KEPT {
+        let Some(value) = fields.get(key) else { continue };
+        let fits = if matches!(key, "profilePath" | "profileXml") {
+            fields.text(key).is_some_and(|text| text.len() <= photocraft_algo::lcp::MAX_BYTES)
+        } else {
+            rows.iter().any(|row| row.key == key && row.kind.fits(value))
+        };
+        if fits {
+            kept.set(key, value.clone());
+        }
+    }
+    kept
+}
+
+/// Called only after the command succeeds. Generic Actions editors have no menu opening marker.
+pub(crate) fn lens_batch_confirmed(app: &mut PhotocraftApp, fields: &DialogFields) {
+    let captured = crate::dialogs::params::captured(app, crate::dialogs::lens_batch_ui::COMMAND);
+    if captured.get("lensBatchMenu").and_then(Value::as_bool) == Some(true) {
+        let kept = lens_batch_settings(app, fields);
+        app.ui.lens_batch_kept = kept;
+    }
+}
+
+#[cfg(test)]
+#[path = "../../dialogs/lens_batch_sticky_tests.rs"]
+mod lens_batch_sticky_tests;
+
 /// Artboards to PDF's Run (#13657): a Destination that does not exist shows the reference's alert and keeps the dialog
 /// open with its values; nothing is written. An empty Destination is left to the engine's error, as before. As in the
 /// engine, the folder checked is the native parent of a file written there (off Windows a trailing `\` is part of the
@@ -2238,11 +2419,50 @@ pub(crate) fn data_sets_run(app: &mut PhotocraftApp, ctx: &egui::Context, mut re
     let params = crate::dialogs::filter_dialog::command_params(DATA_SETS, &result.fields);
     let journal = app.session.journal.len();
     let outcome = crate::dialogs::filter_dialog::run_command(app, ctx, DATA_SETS, result);
-    keep_prompt_params_out_of_the_journal(app, journal, false);
+    data_sets_ran(app, outcome, DataSetsRun { doc, params, skipped: Vec::new(), journal, resumed: None });
+}
+
+/// One run of the export, from the form or from Yes: what its end needs to go on. The document it ran on, its
+/// parameters, the sets skipped so far, where the journal stood when it started, and whether it resumed an export.
+pub(crate) struct DataSetsRun {
+    doc: Option<photocraft_doc::DocId>,
+    params: Value,
+    skipped: Vec<String>,
+    journal: usize,
+    /// The set a run after Yes resumed at; `None` for the form's run.
+    resumed: Option<usize>,
+}
+
+/// After a run was started: run in the background (the app's own runs), its reply is pending, so the run waits for the
+/// job's end ([`data_sets_job_ended`]); run inline, it goes on at once.
+fn data_sets_ran(app: &mut PhotocraftApp, outcome: Result<Value, String>, run: DataSetsRun) {
+    if outcome.as_ref().is_ok_and(|reply| reply.get("pending") == Some(&Value::Bool(true)))
+        && let Some(job) = app.jobs.last_started
+    {
+        app.jobs.data_sets.push((job, run));
+        return;
+    }
+    keep_prompt_params_out_of_the_journal(app, run.journal, run.resumed);
     match outcome {
-        Ok(reply) => data_sets_went_on(app, doc, params, Vec::new(), &reply),
+        Ok(reply) => data_sets_went_on(app, run.doc, run.params, run.skipped, &reply),
         Err(error) => crate::notices::error(app, error),
     }
+}
+
+/// The end of the export job a run waits on ([`data_sets_ran`]): its step, journaled as the job ended, leaves out the
+/// question's parameters, and a set it stopped at asks Yes / No, as after an inline run. `false` for any other job, and
+/// for a failed or cancelled export, which ends as any job does.
+pub(crate) fn data_sets_job_ended(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::JobEvent) -> bool {
+    let Some(at) = app.jobs.data_sets.iter().position(|(job, _)| *job == e.id) else { return false };
+    let (_, run) = app.jobs.data_sets.remove(at);
+    // A failed or cancelled export journals no step, so there is nothing of its own to clean.
+    let photocraft_engine::jobs::JobOutcome::Done(reply) = &e.outcome else { return false };
+    keep_prompt_params_out_of_the_journal(app, run.journal, run.resumed);
+    app.sync_views();
+    app.ui.status.clone_from(&e.label);
+    app.ui.status_error = false;
+    data_sets_went_on(app, run.doc, run.params, run.skipped, reply);
+    true
 }
 
 /// `missingImage` and `start` belong to the question this form asks, not to the export: a recorded step
@@ -2250,27 +2470,27 @@ pub(crate) fn data_sets_run(app: &mut PhotocraftApp, ctx: &egui::Context, mut re
 /// or write from a position chosen for another document. The step the form ran loses `missingImage`
 /// (a playback is the plain export, and a missing image is an error again); the resumed run after Yes
 /// (`resumed`) is part of the same export, so its step is not recorded at all.
-fn keep_prompt_params_out_of_the_journal(app: &mut PhotocraftApp, from: usize, resumed: bool) {
+pub(crate) fn keep_prompt_params_out_of_the_journal(app: &mut PhotocraftApp, from: usize, resumed: Option<usize>) {
+    // The run's own step: the newest export step since the run started that still carries the question's parameters
+    // as this run sent them (`missingImage: "stop"`, and `start` at the set a resumed run went on from). A background
+    // export journals its step as its job ends; Data Sets as Files runs one at a time across documents
+    // (`Session::job_conflict`), so no other export journals between this run's start and its end, and an older
+    // export's step before `from` is never touched.
+    let own = |params: &Value| {
+        params.get("missingImage") == Some(&json!("stop"))
+            && match resumed {
+                Some(at) => params.get("start") == Some(&json!(at)),
+                None => params.get("start").is_none(),
+            }
+    };
     let journal = &mut app.session.journal;
-    if journal.len() <= from {
+    let Some(at) = journal.iter().enumerate().skip(from).rev().find(|(_, (id, params))| id == DATA_SETS && own(params)).map(|(at, _)| at) else {
         return;
-    }
-    if resumed {
-        let mut index = 0;
-        journal.retain(|(id, _)| {
-            let keep = index < from || id != DATA_SETS;
-            index += 1;
-            keep
-        });
-        return;
-    }
-    for (id, params) in journal.iter_mut().skip(from) {
-        if id == DATA_SETS
-            && let Some(map) = params.as_object_mut()
-        {
-            map.remove("missingImage");
-            map.remove("start");
-        }
+    };
+    if resumed.is_some() {
+        journal.remove(at);
+    } else if let Some(map) = journal[at].1.as_object_mut() {
+        map.remove("missingImage");
     }
 }
 
@@ -2382,11 +2602,7 @@ pub(crate) fn data_sets_answer(app: &mut PhotocraftApp, _ctx: &egui::Context, an
         Some(doc) => app.with_document(doc, run),
         None => run(app),
     };
-    keep_prompt_params_out_of_the_journal(app, journal, true);
-    match outcome {
-        Ok(reply) => data_sets_went_on(app, pending.doc, pending.params, pending.skipped, &reply),
-        Err(error) => crate::notices::error(app, error),
-    }
+    data_sets_ran(app, outcome, DataSetsRun { doc: pending.doc, params: pending.params, skipped: pending.skipped, journal, resumed: Some(pending.resume) });
     true
 }
 
@@ -2618,11 +2834,13 @@ pub(crate) fn open_merge_hdr_settings(app: &mut PhotocraftApp, paths: &[String],
 /// The name Save a Copy suggests: "<name> copy.psd" for a document with a file, or with
 /// Preferences › File Handling › Do not append "copy" to filename (`copy_suffix` empty) the
 /// document's own name (only the extension may change), as in Photoshop (#8080). A document that
-/// was never saved suggests its own name without " copy" either way (#14169).
-pub(super) fn suggested_copy_name(doc_name: &str, has_file: bool, copy_suffix: &str) -> String {
+/// was never saved suggests its own name without " copy" either way (#14169). The extension is
+/// upper case with Preferences › File Handling › File Extension set to Use Upper Case (#25909).
+pub(crate) fn suggested_copy_name(doc_name: &str, has_file: bool, copy_suffix: &str, lowercase_extension: bool) -> String {
     let stem = doc_name.rsplit_once('.').map_or(doc_name, |(a, _)| a);
     let suffix = if has_file { copy_suffix } else { "" };
-    format!("{stem}{suffix}.psd")
+    let extension = if lowercase_extension { "psd" } else { "PSD" };
+    format!("{stem}{suffix}.{extension}")
 }
 
 /// File › Save a Copy: pick a name, encode with the export service, write; the document's path
@@ -2631,9 +2849,16 @@ pub(super) fn suggested_copy_name(doc_name: &str, has_file: bool, copy_suffix: &
 fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
     // The copy holds the committed text and its name, not the layer's provisional "Layer N" (#12047).
     crate::type_tool::commit_before_reading(app);
+    // It keeps the Layer Mask Display Options the document shows, also inherited ones.
+    if let Some(index) = app.session.active_index() {
+        app.session.own_mask_overlay(index);
+    }
     let doc = app.session.active().ok_or("no document")?.doc.clone();
     let has_file = app.session.active().is_some_and(|d| d.path.is_some());
-    let suggested = suggested_copy_name(&doc.name, has_file, app.session.prefs().file_handling.copy_suffix());
+    let handling = &app.session.prefs().file_handling;
+    // The web build's download name keeps its lower-case extension (#25909).
+    let lowercase_extension = handling.lowercase_extension || cfg!(target_arch = "wasm32");
+    let suggested = suggested_copy_name(&doc.name, has_file, handling.copy_suffix(), lowercase_extension);
     // The copy is of the document as it was when asked.
     app.pick_save_copy(&suggested, doc.mode, doc.depth, move |app, path| {
         // An RGB Targa asks for its bits per pixel first, a DDS texture for its compression, a
@@ -2662,7 +2887,8 @@ fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
             return Ok(json!({"path": path, "warnings": []}));
         }
         let r = write_copy(app, &doc, &path, crate::FormatChoices::default())?;
-        let step = json!({"path": path});
+        let mut step = json!({"path": path});
+        app.record_copy_overwrite(doc.id, &path, &mut step);
         photocraft_engine::actions_cmds::note_automation_step(&mut app.session, "file.saveACopy", &step);
         app.session.journal.push(("file.saveACopy".into(), step));
         Ok(r)
@@ -2681,6 +2907,7 @@ pub(crate) fn write_copy(app: &mut PhotocraftApp, doc: &photocraft_doc::Document
     let write = app.services.write.as_mut().ok_or("no writer configured")?;
     write(path, &bytes)?;
     app.detach_others_from_file(path, doc.id);
+    app.restamp_own_file(doc.id, path);
     let template = "Saved a copy as {path}";
     app.ui.status = crate::i18n::fmt(tl!(template), &[("path", path)]);
     app.ui.status_error = false;
@@ -2729,7 +2956,14 @@ mod calculations_channel_list_tests;
 #[cfg(test)]
 #[path = "merge_hdr_local_controls_tests.rs"]
 mod merge_hdr_local_controls_tests;
+#[cfg(test)]
+#[path = "../../new_artboard_dialog_fields_tests.rs"]
+mod new_artboard_dialog_fields_tests;
 
 #[cfg(test)]
 #[path = "../../export_data_sets_folder_tests.rs"]
 mod export_data_sets_folder_tests;
+
+#[cfg(test)]
+#[path = "batch_sticky_settings_tests.rs"]
+mod batch_sticky_settings_tests;

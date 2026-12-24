@@ -972,8 +972,8 @@ mod tests {
     const BLUE_SET: &str = "ATNParity_Blue_1793901640096";
 
     /// The set qualifier of a Play step survives the import, so `Outer` plays the Blue child in either
-    /// load order: the Red-first order renames the Blue child to `Child 2`, and the call still reaches
-    /// it instead of the Red child of the same name (#11523).
+    /// load order: both children keep the name `Child` (#26172), and the call reaches the Blue one
+    /// instead of the Red child of the same name (#11523).
     #[test]
     fn a_play_step_qualified_with_another_set_targets_that_sets_child() {
         for order in [[RED_ATN, BLUE_ATN], [BLUE_ATN, RED_ATN]] {
@@ -989,27 +989,26 @@ mod tests {
             assert_eq!(r["warnings"], json!([]), "{r}");
 
             let outer = s.actions().list.actions().iter().find(|a| a.name == "Outer").unwrap();
-            // The load that renamed the Blue child recorded it, so the step names the child by the
-            // name it carries in Blue now; nothing is guessed from the name's spelling at play time.
-            let blue_child = if order[0] == RED_ATN { "Child 2" } else { "Child" };
-            assert_eq!(outer.steps, [ActionStep::new("actions.play", json!({"action": blue_child, "set": BLUE_SET}))]);
+            // The step names the child and its set, so the name alone decides nothing at play time.
+            assert_eq!(outer.steps, [ActionStep::new("actions.play", json!({"action": "Child", "set": BLUE_SET}))]);
             let played = s.execute("actions.play", json!({"action": "Outer"})).unwrap();
             assert!(played.get("failed").is_none(), "{order:?}: {played}");
             assert_eq!(pixel(&mut s), [0.0, 0.0, 1.0, 1.0], "{order:?}: Outer must play the Blue child");
 
-            // The direct controls keep working: each child fills with its own colour, and the
-            // unqualified call still reaches the child the first load left under the plain name.
+            // The direct controls keep working: a call naming the set fills with that set's colour, and
+            // the unqualified call reaches the first action of the name, the child loaded first.
             let red_first = order[0] == RED_ATN;
             let (red, blue) = ([1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]);
-            let controls =
-                if red_first { [("Child", RED_SET, red), ("Child 2", BLUE_SET, blue)] } else { [("Child", BLUE_SET, blue), ("Child 2", RED_SET, red)] };
-            for (action, set, want) in controls {
-                for params in [json!({"action": action}), json!({"action": action, "set": set})] {
-                    s.execute("file.new", json!({"width": 4, "height": 4, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
-                    let played = s.execute("actions.play", params.clone()).unwrap();
-                    assert!(played.get("failed").is_none(), "{order:?} {params}: {played}");
-                    assert_eq!(pixel(&mut s), want, "{order:?} {params}");
-                }
+            let controls = [
+                (json!({"action": "Child", "set": RED_SET}), red),
+                (json!({"action": "Child", "set": BLUE_SET}), blue),
+                (json!({"action": "Child"}), if red_first { red } else { blue }),
+            ];
+            for (params, want) in controls {
+                s.execute("file.new", json!({"width": 4, "height": 4, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
+                let played = s.execute("actions.play", params.clone()).unwrap();
+                assert!(played.get("failed").is_none(), "{order:?} {params}: {played}");
+                assert_eq!(pixel(&mut s), want, "{order:?} {params}");
             }
         }
     }

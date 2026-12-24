@@ -186,7 +186,7 @@ fn canvas_section(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, f: &Facts, 
 /// tooltip is the caller's, so each one shows its menu label (`menu_catalog.rs`) on hover.
 fn command_toggles(ui: &mut egui::Ui, toggles: &[(&'static str, &'static str, &'static str)]) {
     for &(id, icon, label) in toggles {
-        ToggleButton::command(CommandRef::new(id)).icon(IconId::new(icon)).icon_only().tooltip(label).show(ui);
+        ToggleButton::command(CommandRef::new(id)).label(label).icon(IconId::new(icon)).icon_only().tooltip(label).show(ui);
     }
 }
 
@@ -225,8 +225,8 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     Section::new(tl!("Guides")).show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
             command_toggles(ui, &[("view.show.guides", "layout_grid", tl!("Guides")), ("view.lockGuides", "lock", tl!("Lock Guides"))]);
-            IconButton::command(IconId::new("plus"), CommandRef::new("view.newGuide")).tooltip(tl!("New Guide…")).show(ui);
-            IconButton::command(IconId::new("trash"), CommandRef::new("view.clearGuides")).tooltip(tl!("Clear Guides")).show(ui);
+            IconButton::command(IconId::new("plus"), CommandRef::new("view.newGuide")).label(tl!("New Guide…")).tooltip(tl!("New Guide…")).show(ui);
+            IconButton::command(IconId::new("trash"), CommandRef::new("view.clearGuides")).label(tl!("Clear Guides")).tooltip(tl!("Clear Guides")).show(ui);
         });
     });
     let ctx = ui.ctx().clone();

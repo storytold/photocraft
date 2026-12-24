@@ -18,7 +18,7 @@ use craft::host::{AppInfo, Files, Host, SectionStore};
 use craft::i18n::Direction;
 use craft::keymap::Overrides;
 use craft::theme::{AppDefaults, AppSizes, ComponentSet, ModeChoice, Size, SuiteChoice, ThemeId, ThemePair, resolve_sized};
-use craft::theme_store::{SelectionChange, SuiteClient};
+use craft::theme_store::{Scope, SelectionChange, SuiteClient, SuiteView};
 use craft::ui::canvas::ReadoutCorner;
 use craft::ui::contract::{MemoProps, Tracked};
 use craft::ui::dialog::DialogHost;
@@ -106,6 +106,10 @@ pub(crate) fn install(
     // input hook runs before the runtime's, which rewrites the moves for the hold.
     #[cfg(test)]
     crate::testing::emulate_system_pointer(ctx);
+    // Ahead of the runtime, to read each pass's input before it appends injected steps.
+    ctx.add_plugin(crate::canvas::tools::PersonPress);
+    ctx.add_plugin(crate::type_tool::WindowKeypadEnter);
+    ctx.add_plugin(crate::shortcuts::WakeMainWindow);
     match embed::install(ctx, spec, fonts) {
         Ok(_) => {
             #[cfg(all(test, target_os = "linux"))]
@@ -153,7 +157,8 @@ pub struct Framework {
     /// moving forward.
     catalog_rows: Vec<craft::keymap::CommandDef>,
     catalog_actions: Vec<String>,
-    catalog_rows_rev: Option<(u64, u64)>,
+    catalog_layout: Option<CatalogLayout>,
+    catalog_rows_rev: Option<(u64, u64, crate::i18n::Lang)>,
     catalog_generation: u64,
     /// How many times the rows and the overrides were built, for the count trials.
     #[cfg(test)]
@@ -175,10 +180,13 @@ pub struct Framework {
     pub(crate) refused: bool,
     /// The commands the runtime's components ran since the last frame, for the action recorder in `logic`.
     pub(crate) delivered: Vec<Fired>,
+    /// The windows PhotoCraft's parts show in, for the screen mode commands a floating one is sent.
+    pub(crate) windows: crate::shortcut_dispatch::WindowInstances,
     /// The brush-tip step key held down, so the runtime keeps key repeats on through the idle passes
     /// before the OS repeat starts ([`brush_shortcut_repeats`](crate::shortcut_dispatch::brush_shortcut_repeats)).
     pub(crate) brush_step_held: Option<egui::Key>,
-    /// The suite's theme selection, shared with the other Craft apps.
+    /// The suite's theme selection, shared with the other Craft apps. PhotoCraft shows and writes the suite's choice
+    /// ([`Scope::Suite`]), the one every app follows, not a choice of its own.
     suite: SuiteClient,
     /// The theme slots and mode as PhotoCraft's preferences and the suite last agreed on them.
     synced: Option<ThemePrefs>,
@@ -296,6 +304,9 @@ fn readout_corner(values: TransformationValues) -> (bool, ReadoutCorner) {
     }
 }
 
+/// PhotoCraft's id in the suite's selection.
+const APP_ID: &str = "photocraft";
+
 /// PhotoCraft's theme in the dark mode when nobody chose one: Pro (Medium Gray).
 const DEFAULT_DARK: &str = "craft.artcraft";
 /// PhotoCraft's theme in the light mode when nobody chose one: Pro (Light).
@@ -372,6 +383,9 @@ fn base_root() -> RootEnv {
     // Menus keep the same gutter at both edges: check marks in the start one, submenu arrows in the end one past the
     // shortcuts (#25001).
     root.values.set(craft::ui::menu::MenuGutters::Both);
+    // The window behind a modal dialog stays as it is, the reference application's: no dim fading in over a window
+    // whose controls all turned grey at once, which read as a blink (#26844).
+    root.values.set(craft::ui::style::ModalBackdrop::Clear);
     root
 }
 
@@ -393,6 +407,43 @@ fn build_host(sections: &Arc<PrefSections>, lang: &str, files: Option<&Arc<dyn F
         builder = builder.lang(lang);
     }
     builder.build()
+}
+
+/// Overrides consulted when a shared tool letter needs a cycle key.
+#[derive(PartialEq)]
+struct SharedCycleOverrides {
+    primary: BTreeMap<String, String>,
+    alternate: BTreeMap<String, Vec<String>>,
+}
+
+/// Preferences that can change catalog rows. Shared tool letters consult all
+/// assignments, including overrides which remove a command's default key.
+#[derive(PartialEq)]
+struct CatalogLayout {
+    tools: BTreeMap<String, String>,
+    tool_alternates: BTreeMap<String, Vec<String>>,
+    shared: Option<SharedCycleOverrides>,
+    toolbar: photocraft_engine::prefs::ToolbarCustomization,
+    legacy_undo: bool,
+}
+
+impl CatalogLayout {
+    fn of(app: &PhotocraftApp) -> Self {
+        let prefs = app.session.prefs();
+        Self {
+            tools: prefs.shortcuts.iter().filter(|(id, _)| crate::tool_shortcuts::tool(id).is_some()).map(|(id, key)| (id.clone(), key.clone())).collect(),
+            tool_alternates: prefs
+                .alternate_shortcuts
+                .iter()
+                .filter(|(id, _)| crate::tool_shortcuts::tool(id).is_some())
+                .map(|(id, keys)| (id.clone(), keys.clone()))
+                .collect(),
+            shared: (!crate::tool_shortcuts::shared_letters(app).is_empty())
+                .then(|| SharedCycleOverrides { primary: prefs.shortcuts.clone(), alternate: prefs.alternate_shortcuts.clone() }),
+            toolbar: prefs.toolbar.clone(),
+            legacy_undo: prefs.legacy_undo_keys,
+        }
+    }
 }
 
 impl Framework {
@@ -420,6 +471,7 @@ impl Framework {
             catalog: None,
             catalog_rows: Vec::new(),
             catalog_actions: Vec::new(),
+            catalog_layout: None,
             catalog_rows_rev: None,
             catalog_generation: 0,
             #[cfg(test)]
@@ -432,6 +484,7 @@ impl Framework {
             declined: Vec::new(),
             refused: false,
             delivered: Vec::new(),
+            windows: Default::default(),
             brush_step_held: None,
             suite: SuiteClient::memory(),
             synced: None,
@@ -545,7 +598,7 @@ impl Framework {
             return false;
         }
         let mine = ThemePrefs::of(session.prefs());
-        let suite = moved.then(|| ThemePrefs::of_suite(&self.suite.shown()));
+        let suite = moved.then(|| ThemePrefs::of_suite(&self.suite.shown(&Scope::Suite)));
         let previous = self.synced.take();
         let agreed = match &previous {
             _ if !self.suite.selection_read() => mine.clone(),
@@ -575,11 +628,11 @@ impl Framework {
                     None if mine.size != blank.size => change.size = Some(suite_size(mine.size)),
                     None => {}
                 }
-                self.suite.change(change);
+                self.suite.change(Scope::Suite, change);
                 start
             }
             Some(agreed) if mine != *agreed => {
-                self.suite.change(mine.change_from(agreed));
+                self.suite.change(Scope::Suite, mine.change_from(agreed));
                 mine.clone()
             }
             Some(agreed) => match suite {
@@ -626,6 +679,17 @@ impl Framework {
         &self.suite
     }
 
+    /// The suite as PhotoCraft's Appearance group shows it: PhotoCraft follows the suite's choice in every field
+    /// ([`sync_theme`](Self::sync_theme)), so it shows that choice and keeps none of its own, whatever its entry in
+    /// the suite holds. `None` only if the suite rejects PhotoCraft's id.
+    pub(crate) fn appearance_view(&self) -> Option<SuiteView> {
+        let app = craft::theme::AppId::parse(APP_ID).ok()?;
+        let mut view = self.suite.app_view(&app);
+        view.own = SuiteChoice::default();
+        view.shown = view.suite.clone();
+        Some(view)
+    }
+
     /// Whether `shown` is what [`theme_for`](Self::theme_for) gives for the slot id `slot` in
     /// `shown`'s mode because the suite can't resolve it: the mode's default palette, and `slot`
     /// a theme the suite doesn't know. Checked without resolving or copying a theme.
@@ -664,15 +728,13 @@ impl Framework {
         (self.overrides_generation, self.catalog_generation)
     }
 
-    /// The catalog's rows when they were built at actions list revision `actions_rev` and the preferences' catalog
-    /// revision `prefs_rev`, else `None`.
-    pub(crate) fn catalog_rows_at(&self, actions_rev: u64, prefs_rev: u64) -> Option<&[craft::keymap::CommandDef]> {
-        (self.catalog_rows_rev == Some((actions_rev, prefs_rev))).then_some(self.catalog_rows.as_slice())
+    /// The catalog's rows at the given actions list revision, catalog preference revision and panel label language.
+    pub(crate) fn catalog_rows_at(&self, actions_rev: u64, prefs_rev: u64, lang: crate::i18n::Lang) -> Option<&[craft::keymap::CommandDef]> {
+        (self.catalog_rows_rev == Some((actions_rev, prefs_rev, lang))).then_some(self.catalog_rows.as_slice())
     }
 
-    /// Takes `rows`, built from the action names `actions` at the revisions `rows_key` (the actions list's and the
-    /// preferences' catalog revision), as the catalog's rows: a new catalog generation.
-    fn set_catalog(&mut self, rows_key: (u64, u64), actions: Vec<String>, rows: Vec<craft::keymap::CommandDef>) {
+    /// Installs the rows built from the action names, catalog preferences and panel label language.
+    fn set_catalog(&mut self, rows_key: (u64, u64, crate::i18n::Lang), actions: Vec<String>, rows: Vec<craft::keymap::CommandDef>) {
         self.catalog_generation += 1;
         self.catalog = crate::shortcut_dispatch::catalog(rows.clone(), self.catalog_generation);
         self.catalog_rows = rows;
@@ -848,12 +910,16 @@ impl PhotocraftApp {
         // The catalog's rows change with the action names and the shortcut preferences (the letters users share
         // between tools give rows of their own, #14208); the bindings with the rows and the shortcut preferences.
         let list = &self.session.actions().list;
-        let rows_key = (list.revision(), self.session.prefs.catalog_rev());
+        let language = crate::i18n::Lang::from_pref(&self.session.prefs().interface.language);
+        let rows_key = (list.revision(), self.session.prefs.catalog_rev(), language);
         if self.framework.catalog_rows_rev != Some(rows_key) {
             let seen = self.framework.catalog_rows_rev;
             let same_names =
                 seen.is_some() && self.framework.catalog_actions.iter().map(String::as_str).eq(list.actions().iter().map(|action| action.name.as_str()));
-            if same_names && seen.is_some_and(|(_, prefs_rev)| prefs_rev == rows_key.1) {
+            let layout = CatalogLayout::of(self);
+            let same_layout = self.framework.catalog_layout.as_ref() == Some(&layout);
+            self.framework.catalog_layout = Some(layout);
+            if same_names && same_layout && seen.is_some_and(|(_, _, previous)| previous == language) {
                 self.framework.catalog_rows_rev = Some(rows_key);
             } else {
                 let actions: Vec<String> = list.actions().iter().map(|action| action.name.clone()).collect();

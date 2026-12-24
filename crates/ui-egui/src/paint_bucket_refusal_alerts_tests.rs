@@ -90,8 +90,12 @@ fn a_group_inside_a_group_is_refused_once() {
     // child's.
     let mut app = app(Tool::PaintBucket);
     app.run("layer.new.group", json!({})).unwrap();
+    let outer = app.session.active().unwrap().active_layer.unwrap();
     app.run("layer.new.group", json!({})).unwrap();
     let inner = app.session.active().unwrap().active_layer.unwrap();
+    // A new group goes above an open active group (#25794), so move it in.
+    app.run("layer.moveTo", json!({"layer": inner.0, "target": outer.0, "position": "into"})).unwrap();
+    app.run("layer.select", json!({"layer": inner.0})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
     let child = app.session.active().unwrap().active_layer.unwrap();
     app.run("edit.fill", json!({"color": "#dc1e1e"})).unwrap();
