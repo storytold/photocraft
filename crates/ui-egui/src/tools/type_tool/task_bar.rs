@@ -165,9 +165,12 @@ fn align_buttons(vertical: bool) -> [(&'static str, &'static str, &'static str);
     }
 }
 
+/// How many of the shown type unit make one stored (PostScript) point, and the unit's mark. Points are of the size
+/// Units & Rulers ▸ Point/Pica Size sets (#26009).
 fn type_unit(app: &PhotocraftApp) -> (f32, &'static str) {
-    match app.session.prefs().units_and_rulers.type_units {
-        photocraft_engine::prefs::TypeUnit::Points => (1.0, "pt"),
+    let units = &app.session.prefs().units_and_rulers;
+    match units.type_units {
+        photocraft_engine::prefs::TypeUnit::Points => ((units.point_size.per_inch() / 72.0) as f32, "pt"),
         photocraft_engine::prefs::TypeUnit::Pixels => {
             let dpi = app.session.active().map_or(72.0, |d| d.doc.resolution_dpi.max(1.0));
             (dpi / 72.0, "px")
