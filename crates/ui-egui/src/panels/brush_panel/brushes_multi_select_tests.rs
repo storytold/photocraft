@@ -167,10 +167,9 @@ fn the_footer_deletes_every_selected_preset() {
 #[test]
 fn deleting_presets_that_share_a_name_keeps_the_ones_not_selected() {
     let mut h = app_with(PresetView::List, &[("Twin", "One"), ("Twin", "Two"), ("Twin", "Three"), ("Ink", "Three")]);
-    let mut twins: Vec<Pos2> = h.query_all_by_label("Twin, 20 px").map(|node| node.rect().center()).collect();
-    twins.sort_by(|a, b| a.y.total_cmp(&b.y));
-    click_at(&mut h, twins[0], PointerButton::Primary, Modifiers::NONE);
-    click_at(&mut h, twins[1], PointerButton::Primary, Modifiers::COMMAND);
+    let rows = twins(&h);
+    click_at(&mut h, rows[0], PointerButton::Primary, Modifiers::NONE);
+    click_at(&mut h, rows[1], PointerButton::Primary, Modifiers::COMMAND);
     let at = row(&h, "Delete");
     click_at(&mut h, at, PointerButton::Primary, Modifiers::NONE);
     tap(&mut h, Key::Enter, Modifiers::NONE);
@@ -187,13 +186,8 @@ fn select_all_with_the_panel_focused_stays_the_documents() {
     assert!(h.state().session.active().expect("the document").doc.selection.is_some(), "Select All selects the canvas");
 }
 
-#[test]
-fn a_drag_of_several_selected_presets_moves_them_all_in_order() {
-    let mut h = app_with(PresetView::List, &[("Ink", "Kit"), ("Chalk", "Kit"), ("Pencil", "Kit"), ("Twin", "Kit"), ("Twin", "Dry"), ("Rake", "Dry")]);
-    click(&mut h, "Chalk", Modifiers::NONE);
-    click(&mut h, "Twin", Modifiers::SHIFT);
-    assert_eq!(selected(&h), ["Chalk", "Pencil", "Twin"]);
-    let (from, to) = (row(&h, "Pencil, 20 px"), row(&h, "Dry, 2 presets"));
+/// Drags the preset row at `from` to `to`.
+fn drag(h: &mut H, from: Pos2, to: Pos2) {
     h.hover_at(from);
     h.run_steps(2);
     h.drag_at(from);
@@ -204,6 +198,84 @@ fn a_drag_of_several_selected_presets_moves_them_all_in_order() {
     }
     h.drop_at(to);
     h.run_steps(4);
+}
+
+/// Gives each preset a spacing of its own, its place in the library, which tells namesakes apart wherever they go.
+fn mark(h: &mut H) {
+    for (n, p) in Arc::make_mut(&mut *h.state_mut().session.tools.presets).iter_mut().enumerate() {
+        p.brush.spacing = 1.0 + n as f32;
+    }
+    h.run_steps(4);
+}
+
+/// The marks of the presets in `group` that [`mark`] gave them, in the panel's order.
+fn marks(h: &H, group: &str) -> Vec<usize> {
+    let presets = h.state().session.tools.presets.as_slice();
+    panel_layout(presets).into_iter().map(|i| &presets[i]).filter(|p| p.group == group).map(|p| p.brush.spacing as usize - 1).collect()
+}
+
+/// Selects the first two of three presets called Twin, each in a group of its own.
+fn two_twins_of_three() -> H {
+    let mut h = app_with(PresetView::List, &[("Twin", "One"), ("Twin", "Two"), ("Twin", "Three")]);
+    mark(&mut h);
+    let twins = twins(&h);
+    click_at(&mut h, twins[0], PointerButton::Primary, Modifiers::NONE);
+    click_at(&mut h, twins[1], PointerButton::Primary, Modifiers::COMMAND);
+    h
+}
+
+/// The rows called Twin, from the top.
+fn twins(h: &H) -> Vec<Pos2> {
+    let mut twins: Vec<Pos2> = h.query_all_by_label("Twin, 20 px").map(|node| node.rect().center()).collect();
+    twins.sort_by(|a, b| a.y.total_cmp(&b.y));
+    twins
+}
+
+fn footer_delete(h: &mut H) {
+    let at = row(h, "Delete");
+    click_at(h, at, PointerButton::Primary, Modifiers::NONE);
+    tap(h, Key::Enter, Modifiers::NONE);
+}
+
+#[test]
+fn delete_after_a_drag_past_a_namesake_deletes_the_dragged_presets() {
+    let mut h = two_twins_of_three();
+    let rows = twins(&h);
+    drag(&mut h, rows[1], rows[2] + egui::vec2(0.0, 8.0));
+    assert_eq!(marks(&h, "Three"), [2, 0, 1], "the dragged ones follow the one they were dropped after");
+    assert_eq!(selected(&h).len(), 2, "both stay selected");
+    footer_delete(&mut h);
+    let left: Vec<usize> = ["One", "Two", "Three"].iter().flat_map(|group| marks(&h, group)).collect();
+    assert_eq!(left, [2], "the one that was not selected is left");
+}
+
+/// The control channel's edits, a group's move and a namesake's deletion, change occurrences as a drag does.
+#[test]
+fn delete_after_a_library_edit_deletes_the_selected_presets() {
+    for (id, params, left) in [
+        ("brush.presets.moveGroup", json!({"group": "Three", "index": 0}), &[2][..]),
+        ("brush.presets.delete", json!({"name": "Twin"}), &[2][..]),
+        ("brush.presets.move", json!({"name": "Twin", "occurrence": 2, "group": "One", "index": 0}), &[2][..]),
+    ] {
+        let mut h = two_twins_of_three();
+        h.state_mut().run(id, params).expect("the edit runs");
+        h.run_steps(4);
+        footer_delete(&mut h);
+        let kept: Vec<usize> = ["One", "Two", "Three"].iter().flat_map(|group| marks(&h, group)).collect();
+        assert_eq!(kept, left, "{id}");
+    }
+}
+
+#[test]
+fn a_drag_of_several_selected_presets_moves_them_all_in_order() {
+    let mut h = app_with(PresetView::List, &[("Ink", "Kit"), ("Chalk", "Kit"), ("Pencil", "Kit"), ("Twin", "Kit"), ("Twin", "Dry"), ("Rake", "Dry")]);
+    mark(&mut h);
+    click(&mut h, "Chalk", Modifiers::NONE);
+    click(&mut h, "Twin", Modifiers::SHIFT);
+    assert_eq!(selected(&h), ["Chalk", "Pencil", "Twin"]);
+    let (from, to) = (row(&h, "Pencil, 20 px"), row(&h, "Dry, 2 presets"));
+    drag(&mut h, from, to);
+    assert_eq!(marks(&h, "Dry"), [1, 2, 3, 4, 5], "the Twin from Kit comes before the one that was there");
     let presets = h.state().session.tools.presets.as_slice();
     let dry: Vec<_> = panel_layout(presets).into_iter().map(|i| &presets[i]).filter(|p| p.group == "Dry").map(|p| p.name.as_str()).collect();
     assert_eq!(dry, ["Chalk", "Pencil", "Twin", "Twin", "Rake"], "the dragged presets lead the group, in their order");

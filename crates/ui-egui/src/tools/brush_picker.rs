@@ -26,7 +26,9 @@ use photocraft_engine::{BrushSettings, FollowedPreset, RoleModel};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
-use crate::brush_panel::brushes::{BrushKey, apply_event, brush_source, current_key, run_picks, size_at_track, size_track_position, tip_paint};
+use crate::brush_panel::brushes::{
+    BrushKey, apply_event, brush_source, current_key, follow_selection, run_picks, shared_names, size_at_track, size_track_position, tip_paint,
+};
 use crate::brush_panel::{brush_patch, commit_keyed};
 use crate::state::{Tool, ToolOptions};
 
@@ -132,16 +134,24 @@ pub(crate) fn note_recent(app: &mut PhotocraftApp) {
         let pushed_out: Vec<_> = shown.into_iter().filter(|old| state.recent.iter().all(|e| (&e.key, &e.tool) != (&old.key, &old.tool))).collect();
         state.recent.extend(pushed_out);
         follow_recent(&mut state.recent, &tools.followed_presets);
+        follow_selection(app.ctx(), &tools.followed_presets);
     }
     if state.note_recent(current, exists) || moved {
         *app.ui.brush_picker_state = state;
+    }
+    let revision = app.session.tools.presets.revision();
+    if app.ui.brush_namesakes.as_ref().is_none_or(|(at, _)| *at != revision) {
+        app.ui.brush_namesakes = Some((revision, shared_names(&app.session.tools.presets)));
     }
     let shown = &app.ui.brush_picker_state;
     let mut with_waiting = (**shown).clone();
     with_waiting.release_recent();
     let waiting = with_waiting.recent.iter().filter(|entry| shown.recent.iter().all(|e| e.key != entry.key));
     let noted = shown.recent.iter().chain(waiting).filter_map(|entry| entry.key.preset_name());
-    let followed: Vec<_> = noted.map(|(name, nth)| (name.to_owned(), nth)).map(|noted| FollowedPreset { now: Some(noted.clone()), noted }).collect();
+    // The Brushes panel's selected presets that share a name follow with them (#27161).
+    let noted: Vec<_> =
+        noted.map(|(name, nth)| (name.to_owned(), nth)).chain(app.ui.brush_namesakes.iter().flat_map(|(_, shared)| shared.iter().cloned())).collect();
+    let followed: Vec<_> = noted.into_iter().map(|noted| FollowedPreset { now: Some(noted.clone()), noted }).collect();
     if app.session.tools.followed_presets != followed {
         app.session.tools.followed_presets = followed;
     }

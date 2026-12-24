@@ -10,7 +10,7 @@ use craft::draw::ui::brush_presets::{BrushCardParts, BrushPick, BrushRowPaint, B
 use craft::keymap::Mods;
 use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, PlainData, ReorderMove, Tracked, bind_tracked};
 use craft::ui::dialog::Alert;
-use craft::ui::patterns::presets::{PresetEvent, PresetFns, PresetRow, PresetSource, PresetState, PresetView};
+use craft::ui::patterns::presets::{PresetBrowser, PresetEvent, PresetFns, PresetRow, PresetSource, PresetState, PresetView};
 use craft::ui::primitives::textures::TextureCache;
 use craft::ui::primitives::{ContentPainterCx, FacePaint};
 use craft::ui::runtime::access::{Politeness, announce};
@@ -18,10 +18,10 @@ use craft::ui::runtime::env::Env;
 use craft::ui::text::RangeAlert;
 use craft::ui::value_drag::SliderScale;
 use egui::{ColorImage, Pos2, Rect, pos2};
-use photocraft_engine::BrushSettings;
 use photocraft_engine::brush_key_cmds::panel_layout;
 use photocraft_engine::brush_preset_cmds::{MAX_FOLDER_DEPTH, nth_index, occurrence_of};
 use photocraft_engine::paint::{BrushPreset, MAX_BRUSH_SIZE, TipShape};
+use photocraft_engine::{BrushSettings, FollowedPreset};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -279,6 +279,35 @@ pub(crate) fn preset_rows(presets: &[BrushPreset], env: &Env, parts: BrushCardPa
     rows
 }
 
+/// The id of the Brushes panel's list, by which [`follow_selection`] names it.
+fn list_id() -> egui::Id {
+    egui::Id::new("brushes-panel-list")
+}
+
+/// The presets that share their name with another, by name and occurrence. Moving or deleting one changes the
+/// occurrences of the others, so their keys name other presets then.
+pub(crate) fn shared_names(presets: &[BrushPreset]) -> Vec<(String, usize)> {
+    let mut count: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let nth: Vec<usize> = presets
+        .iter()
+        .map(|p| {
+            let seen = count.entry(p.name.to_ascii_lowercase()).or_default();
+            *seen += 1;
+            *seen - 1
+        })
+        .collect();
+    let shared = |p: &BrushPreset| count.get(&p.name.to_ascii_lowercase()).is_some_and(|n| *n > 1);
+    presets.iter().zip(nth).filter(|(p, _)| shared(p)).map(|(p, nth)| (p.name.clone(), nth)).collect()
+}
+
+/// Keeps the panel's selection on the presets the user selected after a library edit changed their occurrences, so that
+/// Delete cannot act on a namesake (#27161).
+pub(crate) fn follow_selection(ctx: &egui::Context, followed: &[FollowedPreset]) {
+    let key = |(name, nth): &(String, usize)| BrushKey::preset(name, *nth);
+    let moves = followed.iter().filter(|f| f.now.as_ref() != Some(&f.noted)).map(|f| (key(&f.noted), f.now.as_ref().map(key))).collect();
+    PresetBrowser::rekey_selection(ctx, list_id(), moves);
+}
+
 /// The current preset's row: only while a preset of that name exists, so a deleted preset does not stay picked.
 pub(crate) fn current_key(tools: &photocraft_engine::ToolState) -> Option<BrushKey> {
     let name = tools.current_preset.as_deref()?;
@@ -313,6 +342,10 @@ enum BrushesEvent {
 /// The `brushes` registry body: the Size field over the presets, in a list or a grid. A memoized view: it runs when the
 /// presets, the current preset, the size or its list state change, or when input reaches it.
 pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    // A library edit since the frame began (the control channel's) is followed before the changed rows show.
+    if app.session.tools.followed_presets.iter().any(|f| f.now.as_ref() != Some(&f.noted)) {
+        crate::brush_picker::note_recent(app);
+    }
     let revision = app.ui.brushes_panel.revision();
     let mut sent = Vec::new();
     let props = BrushesProps {
@@ -377,6 +410,7 @@ fn show_panel(props: &mut BrushesProps<'_>, ui: &mut egui::Ui) {
     let source = brush_source(props.presets, parts_of(props.state.view));
     let mut panel = BrushesPanel::new(tl!("Brushes"), &source, bind_tracked!(props.state), Bind::bound(&mut props.diameter), f64::from(MAX_BRUSH_SIZE))
         .import(true)
+        .browser_id(list_id())
         .delete_keys(false)
         .label_double_click_rename(true)
         .size_available(props.sized)
