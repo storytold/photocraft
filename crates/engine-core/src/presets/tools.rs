@@ -2,8 +2,10 @@
 //!
 //! The engine doesn't know the shell's options-bar fields, so a preset's `options` are opaque
 //! JSON that the frontend writes and reads back (the desktop shell stores its `ToolOptions` under
-//! `"toolOptions"`). Two keys the engine understands itself: `"brush"` (brush settings, applied
-//! to the session brush like `tools.setBrush`) and `"foreground"` (Include Color).
+//! `"toolOptions"`). Three keys the engine understands itself: `"brush"` (brush settings, applied
+//! to the session brush like `tools.setBrush`), `"foreground"` (Include Color) and, in presets of the
+//! Gradient tool, `"gradient"` (the tool's gradient itself, so deleting it from the Gradients panel
+//! leaves the preset whole).
 //!
 //! The Crop tool's options-bar presets (New / Delete Crop Preset…) are tool presets of the
 //! `"crop"` tool, as in Photoshop, so they also show in the Tool Presets panel.
@@ -16,6 +18,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use super::gradients::{GradientPreset, StopColor};
 use super::{Group, Named, always, bad, edit_groups, req_str, str_param};
 use crate::commands::CommandSpec;
 use crate::{Result, Session};
@@ -487,6 +490,9 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
     if options.get("brush").is_none() && brushy.contains(&norm(&tool).as_str()) {
         options["brush"] = serde_json::to_value(&*s.tools.brush).unwrap_or(Value::Null);
     }
+    if options.get("gradient").is_none() && is_gradient_tool(&tool) {
+        options["gradient"] = serde_json::to_value(&s.presets().gradient).unwrap_or(Value::Null);
+    }
     if p.get("includeColor").and_then(Value::as_bool).unwrap_or(false) {
         let f = s.tools.foreground;
         options["foreground"] = json!(f);
@@ -514,6 +520,27 @@ fn is_stored_color(value: &Value) -> bool {
     value.as_array().is_some_and(|channels| matches!(channels.len(), 3 | 4) && channels.iter().all(Value::is_number))
 }
 
+fn is_gradient_tool(tool: &str) -> bool {
+    norm(tool) == "gradient"
+}
+
+/// The gradient a Gradient tool preset stores; `None` for other tools' presets and for one saved without a gradient.
+fn stored_gradient(t: &ToolPreset, cmd: &str) -> Result<Option<GradientPreset>> {
+    let Some(value) = t.options.get("gradient").filter(|v| !v.is_null() && is_gradient_tool(&t.tool)) else { return Ok(None) };
+    let damaged = || bad(cmd, format!("tool preset \"{}\": its `gradient` is damaged", t.name));
+    let gradient = GradientPreset::deserialize(value).map_err(|_| damaged())?;
+    // Channels are 0..1, give or take a rounding error: a 0..255 colour would paint as a flat, clipped band.
+    let sound_color = |c: &StopColor| match c {
+        StopColor::Rgb(rgb) => rgb.iter().all(|v| (-0.001..=1.001).contains(v)),
+        StopColor::Foreground | StopColor::Background => true,
+    };
+    let sound = gradient.stops.len() >= 2
+        && gradient.stops.iter().all(|(at, color)| at.is_finite() && sound_color(color))
+        && gradient.opacity.iter().all(|(at, opacity)| at.is_finite() && opacity.is_finite())
+        && gradient.color_midpoints.iter().chain(&gradient.opacity_midpoints).all(|v| v.is_finite());
+    if sound { Ok(Some(gradient)) } else { Err(damaged()) }
+}
+
 fn select(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "tool.presets.select";
     let name = preset_key(p, CMD)?;
@@ -539,6 +566,7 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
             crate::commands::color_param(CMD, &t.options, "foreground", s.tools.foreground)?
         }
     };
+    let gradient = stored_gradient(&t, CMD)?;
     // The desktop shell can hand over the destination tool's typed brush and apply the
     // preset brush after switching tools. Headless callers have no shell, so a deferred
     // request without that handoff still applies the brush here.
@@ -574,6 +602,11 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
         s.tools.model_roles[0] = None;
     }
     s.tools.foreground = foreground;
+    // The tool's gradient alone: the active layer, even a gradient fill, stays as it is.
+    if let Some(gradient) = gradient.filter(|g| *g != s.presets().gradient) {
+        s.presets_mut().gradient = gradient;
+        presets_changed(s);
+    }
     Ok(json!({"name": t.name, "tool": t.tool, "options": t.options}))
 }
 
@@ -955,7 +988,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Tool Preset…",
             menu: &[],
             shortcut: None,
-            params: r##"{"name":str?=tool (a longer name is cut to 240 characters; a taken name gets " 2", " 3"…),"tool":name ("crop" for Crop presets),"options":{…}? (opaque; "brush" defaults to the current brush for painting tools),"includeColor":bool=false}"##,
+            params: r##"{"name":str?=tool (a longer name is cut to 240 characters; a taken name gets " 2", " 3"…),"tool":name ("crop" for Crop presets),"options":{…}? (opaque; "brush" defaults to the current brush for painting tools, "gradient" to the current gradient for the gradient tool),"includeColor":bool=false}"##,
             enabled: always,
             run: new_preset,
             journal: true,
@@ -965,7 +998,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Select Tool Preset",
             menu: &[],
             shortcut: None,
-            params: r##"{"preset":name,"deferBrush":bool=false} → {name,tool,options} (applies "brush" and "foreground"; the shell switches tool and options. In recorded Actions, deferBrush lets a following brush step apply the preset brush after the tool switch.)"##,
+            params: r##"{"preset":name,"deferBrush":bool=false} → {name,tool,options} (applies "brush", "foreground" and a gradient preset's "gradient"; the shell switches tool and options. In recorded Actions, deferBrush lets a following brush step apply the preset brush after the tool switch.)"##,
             enabled: always,
             run: select,
             journal: true,
@@ -1076,3 +1109,7 @@ mod tool_presets_convert_all_confirm_tests;
 #[cfg(test)]
 #[path = "tool_preset_sets_tests.rs"]
 mod tool_preset_sets_tests;
+
+#[cfg(test)]
+#[path = "tool_presets_gradient_tests.rs"]
+mod tool_presets_gradient_tests;
