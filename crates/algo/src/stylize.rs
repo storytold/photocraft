@@ -1,6 +1,6 @@
 //! Mosaic, Emboss, Find Edges, Solarize/Invert (per pixel), Desaturate.
 
-use photocraft_color::PixelFormat;
+use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_geom::Rect;
 use photocraft_raster::{from_rgba, to_rgba};
 
@@ -154,26 +154,38 @@ fn mosaic_sum4(src: &Image, r: Rect, alpha: bool) -> Option<([f32; 4], f32)> {
     Some((sum, count))
 }
 
-/// Emboss: gray relief from luminance differences along the light angle.
-pub(crate) fn emboss(src: &Image, out: Rect, ctx: &Ctx, angle: f32, height: f32, amount: f32) -> Vec<f32> {
+/// Level 128 of 255, where a and b of Lab are neutral.
+const NEUTRAL: f32 = 128.0 / 255.0;
+
+/// The mid grey [`emboss`] adds its differences to, for each of the `channels` colour channels: half
+/// way. In CMYK the inks are the complement of level 128, and a and b of Lab are neutral. 32 bits of
+/// both modes were not measured (#29748) and keep the grey converted from RGB.
+fn mid_grey(ctx: &Ctx, sample: SampleType, channels: usize) -> Vec<f32> {
+    match (ctx.mode, sample) {
+        (ColorMode::Cmyk | ColorMode::Lab, SampleType::F32) => from_rgba(&fmt(ctx), [0.5, 0.5, 0.5, 1.0]),
+        (ColorMode::Cmyk, _) => vec![1.0 - NEUTRAL; channels],
+        (ColorMode::Lab, _) => vec![0.5, NEUTRAL, NEUTRAL],
+        _ => vec![0.5; channels],
+    }
+}
+
+/// Emboss: the difference between two points along the light angle, times `amount` percent, around
+/// mid grey, for each colour channel on its own (#29748). `sample` is the depth of the picture.
+pub(crate) fn emboss(src: &Image, out: Rect, ctx: &Ctx, sample: SampleType, angle: f32, height: f32, amount: f32) -> Vec<f32> {
     let n = src.ch;
+    let cc = if ctx.alpha { n - 1 } else { n };
     let (s, c) = angle.to_radians().sin_cos();
     let h = height.max(1.0);
     let (dx, dy) = ((c * h).round() as i32, (-s * h).round() as i32);
     let k = amount / 100.0;
+    let grey = mid_grey(ctx, sample, cc);
     let mut res = src.crop(out);
-    let mut tmp = vec![0.0f32; n];
-    let lum_at = |x: i32, y: i32, tmp: &mut Vec<f32>| {
-        for (ci, t) in tmp.iter_mut().enumerate() {
-            *t = src.get(x, y, ci);
-        }
-        luma(ctx, tmp)
-    };
     let w = out.width() as usize;
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = (out.x0 + (i % w) as i32, out.y0 + (i / w) as i32);
-        let g = 0.5 + k * (lum_at(x + dx, y + dy, &mut tmp) - lum_at(x - dx, y - dy, &mut tmp));
-        set_gray(ctx, px, g.clamp(0.0, 1.0));
+        for (ci, (v, mid)) in px.iter_mut().zip(&grey).enumerate().take(cc) {
+            *v = (mid + k * (src.get(x + dx, y + dy, ci) - src.get(x - dx, y - dy, ci))).clamp(0.0, 1.0);
+        }
     }
     res
 }
