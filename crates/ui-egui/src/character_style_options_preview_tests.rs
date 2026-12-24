@@ -186,7 +186,7 @@ fn a_colour_picked_with_preview_off_stays_pending() {
     click(&mut h, Role::CheckBox, "Preview");
     let picker = color_picker::open(h.state_mut(), Kind::Character, style).unwrap();
     h.run_steps(4);
-    set(&mut h, "hex", json!("#00ff00"));
+    set(&mut h, "color", json!("#00ff00"));
     crate::dialogs::testing::confirm(h.state_mut(), picker).unwrap();
     h.run_steps(4);
     let (doc, _) = crate::canvas::display_doc(h.state_mut(), 0);
@@ -210,11 +210,13 @@ fn automation_reads_and_sets_preview() {
     };
     let listed = call(&mut h, "ui.inspect", json!({}))["result"]["dialogs"].to_string();
     assert!(listed.contains(r#""preview":true"#), "{listed}");
-    let reply = call(&mut h, "ui.dialog.set", json!({"dialog": "top", "fields": {"attrs": {"size_pt": 44.0}, "preview": false}}));
-    assert!(reply.get("error").is_none(), "{reply}");
+    for (field, value) in [("attrs", json!({"size_pt": 44.0})), ("preview", json!(false))] {
+        let reply = call(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": field, "value": value}));
+        assert!(reply.get("error").is_none(), "{field}: {reply}");
+    }
     assert!(!preview(&h), "the checkbox follows");
     assert_eq!(shown(&mut h, layers), old);
-    let reply = call(&mut h, "ui.dialog.set", json!({"dialog": "top", "fields": {"preview": "yes"}}));
+    let reply = call(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "preview", "value": "yes"}));
     assert!(reply.get("error").is_some(), "only true and false: {reply}");
     assert!(!preview(&h));
 }
