@@ -50,13 +50,14 @@ pub fn menu_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let full = app.menu_show_all.full.clone();
     // The macOS bar keeps its whole menu until another command runs.
     let native = app.services.native_menu.is_some();
+    let right_aligned = app.session.prefs().workspace.align_ui_to_os_settings && os_right_handed_menus(&ctx);
     let model = items::model(app, &ctx);
     let english = |menu: &craft::menu::Menu| menu.english.clone().unwrap_or_else(|| menu.title.clone());
     let mut bar = MenuBarUi::new(&model.bar)
         .mnemonics(mnemonic_letters(crate::i18n::current().code()))
         .help_search(true)
         .keyboard(!(gate.modal || gate.recording_shortcut))
-        .right_aligned(app.session.prefs().workspace.align_ui_to_os_settings && os_right_handed_menus(&ctx));
+        .right_aligned(right_aligned);
     if reopen && let Some(at) = full.as_deref().and_then(|title| model.bar.menus.iter().position(|menu| english(menu) == title)) {
         bar = bar.open_menu(at);
     }
@@ -98,7 +99,7 @@ fn os_right_handed_menus(ctx: &egui::Context) -> bool {
 
 /// Where a value that stands in for the system's menu alignment is kept: tests set it.
 fn os_setting() -> egui::Id {
-    egui::Id::new("photocraft-os-right-handed-menus")
+    egui::Id::unique("photocraft-os-right-handed-menus")
 }
 
 /// The Windows menu alignment (`SM_MENUDROPALIGNMENT`), read as the menus draw, so a change of it needs no restart.
