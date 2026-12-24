@@ -237,6 +237,7 @@ mod smart_filter_canvas_geometry;
 mod smart_filter_stages;
 mod smart_object_tones;
 mod smart_psd;
+mod smart_psd_transform;
 mod smart_rerender_fallback;
 mod style_and_align;
 mod svg_smart_object;
