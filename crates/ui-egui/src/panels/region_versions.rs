@@ -643,7 +643,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         crate::perspective_ui::bar_key(app),
         crate::crop_ui::bar::bar_key(app),
         // The options bar asks for the key focus with nothing else changed, and only a run of the canvas takes it (#27757).
-        ui.transform.as_ref().is_some_and(|t| t.canvas_focus_pending),
+        ui.transform.as_ref().is_some_and(|t| t.canvas_focus_pending) || app.canvas_tools.crop.canvas_focus_pending,
     );
     let crop = app.canvas_tools.crop.tool.frame().map(|frame| [frame.rect.x0, frame.rect.y0, frame.rect.x1, frame.rect.y1, frame.angle].map(f64::to_bits));
     let task_bars = (
