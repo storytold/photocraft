@@ -257,7 +257,11 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             // profile (an 8- or 16-bit Grayscale document in the default grey space), so does
             // Edit › Fill (#14975).
             let space = photocraft_compose::pattern::PatternSpace::of_pixels(&st.doc);
-            let tile = photocraft_compose::pattern::Tile::new_in(&pat, space).ok_or_else(|| bad("the pattern is empty or too large to paint"))?;
+            // A CMYK pattern from a file holds the file's inks, which are read with the document's profile as `apply`
+            // writes them. Define Pattern (it records the source mode) stores inks of the built-in conversion.
+            let cmyk = if pat.source_mode.is_none() { crate::brush_cmds::doc_cmyk_space(s) } else { None };
+            let tile = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || photocraft_compose::pattern::Tile::new_in(&pat, space))
+                .ok_or_else(|| bad("the pattern is empty or too large to paint"))?;
             out["pattern"] = json!(pat.id);
             // The pattern is rendered over the whole area at once (straight RGBA f32, one allocation
             // that aborts the app when it fails): with no selection that includes the layer's pixels

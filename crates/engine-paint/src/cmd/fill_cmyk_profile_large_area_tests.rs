@@ -79,8 +79,9 @@ fn a_colour_picked_in_inks_is_written_exactly_over_many_tiles() {
     }
 }
 
-/// Content-Aware reads the layer's inks, so with the document's profile; a pattern defined here holds inks of the
-/// built-in conversion, so it is read with that one. Both fills keep the colour, inside one tile and across a tile edge.
+/// Content-Aware reads the layer's inks and a pattern from a file holds the file's, both with the document's profile;
+/// a pattern defined here holds inks of the built-in conversion, so it is read with that one. All of them keep the
+/// colour, inside one tile and across a tile edge.
 #[test]
 fn contents_read_from_inks_keep_their_colour() {
     let icc = fogra39();
@@ -90,10 +91,20 @@ fn contents_read_from_inks_keep_their_colour() {
         for (x, width) in [(40, 20), (236, 40)] {
             let mut s = session(depth, icc.clone());
             s.execute(CMD, json!({"contents": "color", "color": "#336699"})).unwrap();
-            let around = rgb(&row(&s)[x]);
+            let inks = row(&s)[x].clone();
+            let around = rgb(&inks);
+            let mut surface = photocraft_raster::Surface::new(s.active().unwrap().doc.pixel_format());
+            surface.fill_rect(Rect::new(0, 0, 8, 8), &inks);
+            let imported = photocraft_doc::pattern::Pattern::new("from a file", surface, 8, 8);
+            let imported_id = imported.id.clone();
+            s.patterns.upsert(imported);
             s.execute("select.rect", json!({"x": x, "y": 40, "width": width, "height": 20})).unwrap();
             let pattern = s.execute("edit.definePattern", json!({"name": "inks"})).unwrap()["pattern"].clone();
-            for fill in [json!({"contents": "contentAware", "colorAdaptation": false}), json!({"contents": "pattern", "pattern": pattern})] {
+            for fill in [
+                json!({"contents": "contentAware", "colorAdaptation": false}),
+                json!({"contents": "pattern", "pattern": pattern}),
+                json!({"contents": "pattern", "pattern": imported_id}),
+            ] {
                 s.execute(CMD, json!({"contents": "white"})).unwrap();
                 s.execute(CMD, fill.clone()).unwrap();
                 for (i, px) in row(&s)[x..x + width].iter().enumerate() {
