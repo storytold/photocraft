@@ -152,6 +152,37 @@ fn touched<T: serde::Serialize + Default + Clone>(perturbed: T, apply: impl Fn(&
     obj(&a).into_iter().filter(|(k, v)| k != "style_sheet" && all_b.get(k) == Some(v)).collect()
 }
 
+/// Whether the Character/Paragraph-panel key `key` with `value` sets anything in a style.
+fn usable_panel_key(key: &str, value: &Value) -> bool {
+    match key {
+        // A value that is not a boolean or an integer that fits `u16` would be stored as 1 or truncated.
+        "features" => value
+            .as_object()
+            .is_some_and(|m| !m.is_empty() && m.values().all(|v| v.as_bool().is_some() || v.as_u64().is_some_and(|x| u16::try_from(x).is_ok()))),
+        "variations" => value.as_object().is_some_and(|m| !m.is_empty() && m.values().all(Value::is_number)),
+        _ => {
+            let one = Value::Object(std::iter::once((key.to_string(), value.clone())).collect());
+            let chr = touched(perturbed_char(), |st| {
+                apply_char_props(st, &one);
+            });
+            let para = touched(perturbed_para(), |st| {
+                apply_para_props(st, &one);
+            });
+            !chr.is_empty() || !para.is_empty()
+        }
+    }
+}
+
+/// Refuses unusable `attrs` of the style commands that take them, before a floating selection
+/// drops: the same refusal `parse_attrs` gives when the command runs, so a refused call changes
+/// nothing and adds no History step.
+pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+    if matches!(id, "type.characterStyle.new" | "type.characterStyle.set" | "type.paragraphStyle.new" | "type.paragraphStyle.set") {
+        parse_attrs(id, p.get("attrs").unwrap_or(&Value::Null))?;
+    }
+    Ok(())
+}
+
 /// Splits `attrs` into character and paragraph attribute sets. Keys may be model field names
 /// (`size_pt`, `align`: values as in `type.info`) or the Character/Paragraph panel keys of
 /// `type.setStyle` (`size`, `font`, `align`, …).
@@ -192,6 +223,11 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
     if !friendly.is_empty() {
         let f = Value::Object(friendly.clone());
         check_list(&f).map_err(|m| bad(cmd, m))?;
+        // Every key has to set something on its own, else it would be dropped without a word.
+        let unusable: Vec<&str> = friendly.iter().filter(|(k, x)| !usable_panel_key(k, x)).map(|(k, _)| k.as_str()).collect();
+        if !unusable.is_empty() {
+            return Err(bad(cmd, format!("unknown or unusable style attributes: {}", unusable.join(", "))));
+        }
         let mut fc = touched(perturbed_char(), |st| {
             apply_char_props(st, &f);
         });
@@ -210,8 +246,16 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
         let fp = touched(perturbed_para(), |st| {
             apply_para_props(st, &f);
         });
-        if fc.is_empty() && fp.is_empty() {
-            return Err(bad(cmd, format!("unknown style attributes: {}", friendly.keys().cloned().collect::<Vec<_>>().join(", "))));
+        // `features` and `variations` objects add to what is there, so `touched` cannot see them:
+        // a style stores what they build from nothing, so the object is the style's whole list
+        // (the given features replace the ones it held, unlike `type.setStyle` on text).
+        let mut built = CharStyle::default();
+        apply_char_props(&mut built, &f);
+        let built = ts::char_attrs(&built);
+        for key in ["features", "variations"] {
+            if let Some(value) = built.get(key).filter(|_| f.get(key).is_some()) {
+                fc.insert(key.into(), value.clone());
+            }
         }
         c.extend(fc);
         pa.extend(fp);
@@ -746,7 +790,7 @@ macro_rules! target_doc {
 }
 macro_rules! attrs_doc {
     () => {
-        r##""attrs":{model fields as in type.info ("size_pt":36,"font_family":"Inter","align":"Center",…) or Character/Paragraph panel keys as in type.setStyle ("size":36,"font":"Inter","color":"#rrggbb","align":"center",…)}"##
+        r##""attrs":{model fields as in type.info ("size_pt":36,"font_family":"Inter","align":"Center",…) or Character/Paragraph panel keys as in type.setStyle ("size":36,"font":"Inter","color":"#rrggbb","align":"center",…; a "features" or "variations" object sets the style's whole list, it does not add to the features the style has)}"##
     };
 }
 
@@ -820,6 +864,9 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+#[path = "../character_style_set_features_tests.rs"]
+mod character_style_set_features_tests;
 #[cfg(test)]
 #[path = "../character_styles_duplicate_tests.rs"]
 mod character_styles_duplicate_tests;
