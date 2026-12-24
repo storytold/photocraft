@@ -17,6 +17,9 @@ const TIP_SHAPE: usize = 0;
 const TEXTURE: usize = 3;
 const DUAL_BRUSH: usize = 4;
 
+/// A built-in preset whose tip differs from the brush the app starts with.
+const PRESET: &str = "Hard Round Fine";
+
 /// The panel `id` as the dock draws it, with the Brush Settings page `section` open.
 fn panel(id: &'static str, section: usize) -> Panel {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -41,13 +44,11 @@ fn menu_open(h: &Panel) -> bool {
     h.query_all_by_role(Role::MenuItem).next().is_some()
 }
 
-/// A built-in preset whose name no other preset has and whose tip differs from the working brush, with its tip's size,
-/// hardness and spacing.
-fn other_preset(h: &Panel) -> (String, [f32; 3]) {
-    let tools = &h.state().session.tools;
-    let shown = |name: &str| h.query_all_by_label(name).count() == 1;
-    let preset = tools.presets.iter().find(|p| p.brush.size != tools.brush.size && shown(&p.name)).expect("another preset in view");
-    (preset.name.clone(), [preset.brush.size, preset.brush.hardness, preset.brush.spacing])
+/// The row or tile of the section, tip or preset `name`; a tip's label adds its size ("Hard Round Fine, 5 px").
+fn item<'h>(h: &'h Panel, name: &str) -> egui_kittest::Node<'h> {
+    let named = |label: &str| label.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with(", "));
+    let mut items = h.query_all_by_role(Role::ListItem).filter(|node| node.accesskit_node().label().as_deref().is_some_and(named));
+    items.next().unwrap_or_else(|| panic!("{name} is listed"))
 }
 
 fn tip(h: &Panel) -> [f32; 3] {
@@ -67,7 +68,7 @@ fn a_right_click_on_a_section_opens_its_page_and_turns_it_on() {
     assert!(!ticked(&h, "Texture"), "Texture starts off");
     // The second click finds the section on, and leaves it on.
     for _ in 0..2 {
-        h.get_by_label("Texture").click_secondary();
+        item(&h, "Texture").click_secondary();
         h.run_steps(3);
         assert_eq!(h.state().ui.brush_section, TEXTURE, "the page opens");
         assert!(h.state().session.tools.brush.texture.enabled && ticked(&h, "Texture"), "the section is on");
@@ -78,14 +79,17 @@ fn a_right_click_on_a_section_opens_its_page_and_turns_it_on() {
 #[test]
 fn a_right_click_on_a_tip_loads_it_as_a_left_click_does() {
     let mut left = panel("brushSettings", TIP_SHAPE);
-    let (name, expected) = other_preset(&left);
-    left.get_by_label(&name).click();
+    let start = tip(&left);
+    item(&left, PRESET).click();
     left.run_steps(3);
     let mut right = panel("brushSettings", TIP_SHAPE);
-    right.get_by_label(&name).click_secondary();
+    item(&right, PRESET).click_secondary();
     right.run_steps(3);
 
-    assert_eq!(tip(&right), expected, "{name}: the tip's size, hardness and spacing");
+    let preset = right.state().session.tools.presets.iter().find(|p| p.name == PRESET).expect("the preset");
+    let expected = [preset.brush.size, preset.brush.hardness, preset.brush.spacing];
+    assert_ne!(expected, start, "another tip than the one in use");
+    assert_eq!(tip(&right), expected, "the tip's size, hardness and spacing");
     assert!(!menu_open(&right), "no menu");
     assert_eq!(right.state().session.tools.brush, left.state().session.tools.brush);
     assert_eq!(right.state().session.tools.current_preset, left.state().session.tools.current_preset);
@@ -95,9 +99,8 @@ fn a_right_click_on_a_tip_loads_it_as_a_left_click_does() {
 fn the_dual_brush_grid_and_the_brushes_panel_keep_their_right_click_menu() {
     for (id, section) in [("brushSettings", DUAL_BRUSH), ("brushes", TIP_SHAPE)] {
         let mut h = panel(id, section);
-        let (name, _) = other_preset(&h);
         let before = h.state().session.tools.brush.clone();
-        h.get_by_label(&name).click_secondary();
+        item(&h, PRESET).click_secondary();
         h.run_steps(3);
         assert!(menu_open(&h), "{id}: the menu opens");
         assert_eq!(h.state().session.tools.brush, before, "{id}: the brush stays");
