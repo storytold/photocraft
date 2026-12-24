@@ -54,7 +54,7 @@ fn harness_with_files(doc: Document, enabled: bool, gpu: bool, files: Arc<craft:
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), services);
         // The tests type `13.5`: not the machine's own number region.
-        app.framework.use_number_region("en-US");
+        app.use_en_us_number_region();
         app.session.add_document(doc, None);
         app.run("prefs.set", json!({"path": "interface.language", "value": "en"})).unwrap();
         app.run("prefs.set", json!({"path": "export.useLegacyExportAs", "value": enabled})).unwrap();
