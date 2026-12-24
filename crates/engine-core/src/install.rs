@@ -219,8 +219,8 @@ pub fn register(install: &mut Install) {
     // store
     hooks.check_params.push(|s, id, p| if id == "file.new" { crate::document_preset_cmds::validate_new_params(s, p) } else { Ok(()) });
     hooks.after_command.push(|s, _, _| s.sync_preset_store());
-    // Clone sources set in a closing document keep their point but stop reading it, and keep its
-    // id from a document opened later.
+    // Clone sources set in a closing document are emptied (#27622). One in an open document keeps
+    // its id from a document opened later.
     hooks.document_closing.push(|s, index| {
         if let Some(id) = s.docs.get(index).map(|d| d.doc.id) {
             s.presets_mut().clone.forget_doc(id);
