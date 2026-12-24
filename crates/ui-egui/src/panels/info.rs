@@ -9,7 +9,7 @@ use craft::ui::layout::{CellAlign, GridFit};
 use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::menu::Menu;
 use craft::ui::notices::{Notice, NoticeLayout};
-use craft::ui::runtime::env::{Env, Label, UnitWords, Word, WordRows, WordsOverride, with_env};
+use craft::ui::runtime::env::{Env, Label, UnitWords, Units, Word, WordRows, WordsOverride, with_env};
 use egui::Ui;
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::prefs::{Unit, UnitsAndRulers};
@@ -393,6 +393,11 @@ pub(crate) fn hint(app: &PhotocraftApp) -> Option<Label> {
     (tool_color_picker_open(app) || fill_pick).then(|| Label::from(tl!("Click image to choose new color")))
 }
 
+/// One size of the Document Sizes line: zero reads "0 bytes", as the status bar writes it, and any other size is compact.
+fn document_size_text(units: &Units, bytes: u64) -> String {
+    if bytes == 0 { units.file_size(bytes) } else { super::chrome_ui::fmt_bytes(bytes) }
+}
+
 /// Photoshop's Info panel: colour under the pointer (RGB and CMYK, or one K row in Quick Mask), position, selection size,
 /// and the hint line.
 pub(super) fn info_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
@@ -400,7 +405,8 @@ pub(super) fn info_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let samplers = sampler_rows(app);
     let readings = readings(app, &samplers);
     let has_document = readings.document.is_some();
-    let sizes = super::chrome_ui::status_values(app).document_sizes.map(|(flat, layered)| [flat, layered].map(super::chrome_ui::fmt_bytes));
+    let format = Env::of(ui).units();
+    let sizes = super::chrome_ui::status_values(app).document_sizes.map(|(flat, layered)| [flat, layered].map(|bytes| document_size_text(&format, bytes)));
     let units = [Unit::Pixels, Unit::Inches, Unit::Centimeters, Unit::Millimeters, Unit::Points, Unit::Picas, Unit::Percent];
     let current = app.session.prefs().units_and_rulers.rulers;
     // Use the reference application's English spellings only in the Info panel.
