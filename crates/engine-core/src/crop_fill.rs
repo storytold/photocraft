@@ -9,12 +9,13 @@
 //! nonpixel or empty active layer), which retain the Background-else-active target. An eligible
 //! active layer that is translucent, blended, masked, clipped, has Blend If, excluded channels,
 //! layer effects or advanced blending options, or sits in a frame or an artboard is unmeasured
-//! too: the Background is filled as well as that layer. Without a Background the active layer is
-//! sampled from its own pixels too, with Delete Cropped Pixels on or off (#28486). Other layers keep
-//! their transparency, as after a plain crop, and a fill that would add only transparency is left
-//! out: that is a plain crop. Without a Background a piece whose nearest pixels are too far away to
-//! sample within [`MAX_WIDENED_SAMPLE_BYTES`] is left out too. A layer whose own pixels are all fully
-//! opaque or fully transparent is extended with fully opaque ones (#28489). Each connected piece of the
+//! too: the Background is filled as well as that layer. Without a Background the active layer,
+//! whatever its look, is sampled from its own pixels too, with Delete Cropped Pixels on or off
+//! (#28486). Other layers keep their transparency, as after a plain crop, and a fill that would add
+//! only transparency is left out: that is a plain crop. Without a Background a piece whose nearest
+//! pixels are too far away to sample within [`MAX_WIDENED_SAMPLE_BYTES`] is left out too.
+//! A layer whose own pixels are all fully opaque or fully transparent is extended with fully opaque
+//! ones (#28489). Each connected piece of the
 //! uncovered area (each corner, each edge strip) is filled on its own, with Photoshop's sampling
 //! window around that piece, and only pixels the image covers are sampled.
 //!
@@ -377,7 +378,8 @@ pub(crate) fn hidden_content_in_added_area(doc: &Document, active: Option<LayerI
     };
     // The layers `fill_uncovered` fills: the active layer when it has pixels to sample, else the
     // Background; both when the active layer's look wasn't measured. In that unmeasured fallback the
-    // active layer's own hidden pixels still don't count as another layer's, as before.
+    // active layer's own hidden pixels still don't count as another layer's, as before. Without a
+    // Background both are the active layer.
     let own = active_target(doc, active, delete);
     let samples_own = own.is_some_and(|id| measured_look(doc, id))
         && own.and_then(|id| doc.layer(id)?.surface()).is_some_and(|surf| has_pixels_in(surf, canvas.intersect(&r)));
@@ -411,11 +413,11 @@ fn has_pixels_in(surf: &Surface, area: Rect) -> bool {
     surf.tiles().any(|(c, _)| contains_donor(c.rect().intersect(&bounds), shows))
 }
 
-/// The active pixel layer the fill synthesises from its own pixels: above a Background only with
-/// Delete Cropped Pixels on, and instead of it when it has the plain look of [`measured_look`] (any
-/// other also fills the Background); without a Background either way (#28486). Only an editable one:
-/// ancestor visibility and locks count too, and all unmeasured cases are [`target_layer`]'s. A
-/// generative layer is left out, as a smart object is:
+/// The active pixel layer the fill synthesises from its own pixels: above a Background, instead of
+/// it (or as well as it, unless the layer has [`measured_look`]) and only with Delete Cropped Pixels
+/// on; without a Background either way (#28486). Only an editable one: ancestor visibility and locks
+/// count too, and all unmeasured cases are [`target_layer`]'s. A generative layer is left out, as a
+/// smart object is:
 /// its variations would not keep the fill (#17243).
 fn active_target(doc: &Document, active: Option<LayerId>, delete: bool) -> Option<LayerId> {
     let id = active?;
