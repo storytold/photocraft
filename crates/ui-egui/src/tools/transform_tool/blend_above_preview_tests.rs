@@ -416,7 +416,7 @@ fn the_navigator_composites_several_layers_under_a_blended_layer() {
     let ctx = app.ctx().clone();
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 160.0));
     let mut shapes = Vec::new();
-    let out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| shapes = navigator_shapes(&app, ui.ctx(), rect));
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| shapes = navigator_shapes(&app, ui.ctx(), rect));
     let pv = app.transform_preview.as_ref().unwrap();
     assert_eq!(pv.navigator_styled.get().map(|c| c.builds()), Some(1), "composited for the Navigator, in its own cache");
     let [egui::Shape::Mesh(mesh)] = shapes.as_slice() else { panic!("one composite: {shapes:?}") };
@@ -424,6 +424,7 @@ fn the_navigator_composites_several_layers_under_a_blended_layer() {
         egui::ImageData::Color(image) => std::sync::Arc::clone(image),
     });
     let image = image.expect("the composite's pixels");
+    out.textures_delta.clear();
     // In the moved layers alone, under the band, under the layer between them, and beside them all.
     let points = [(100, 60), (125, 110), (90, 75), (105, 75), (130, 75), (20, 150)];
     let shown = points.map(|(x, y)| {
@@ -715,7 +716,8 @@ fn with_an_outside_stroke(mut l: Layer, gradient: bool) -> Layer {
         photocraft_doc::FxPaint::Gradient(photocraft_doc::Gradient {
             stops: vec![(0.0, red), (1.0, photocraft_color::Color::rgb(0.1, 0.1, 0.9))],
             angle: 0.0,
-            align: true,
+            // Aligned, a group's stroke spans the canvas; else the group's frame.
+            align: false,
             ..Default::default()
         })
     } else {
