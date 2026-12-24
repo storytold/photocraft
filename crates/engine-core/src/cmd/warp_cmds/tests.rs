@@ -96,6 +96,54 @@ fn an_unbent_style_on_type_removes_its_warp_text() {
     assert_eq!(s.active().unwrap().history.past_len(), n + 1, "in one step");
 }
 
+/// A `move` with the Warp Text is one step whatever the history holds (#27831): with only one past state kept, Undo
+/// still takes both back. Other layers and fractions are refused.
+#[test]
+fn a_type_warp_with_a_move_is_one_step_in_a_full_history() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    s.execute("type.create", json!({"x": 10, "y": 60, "text": "Hi"})).unwrap();
+    s.active_mut().unwrap().history.max_states = 2;
+    let look = |s: &crate::Session| {
+        let st = s.active().unwrap();
+        let LayerContent::Text(t) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("type") };
+        (t.transform.m, t.warp.clone())
+    };
+    let before = look(&s);
+    s.execute("edit.transform.warp", json!({"style": "flag", "bend": 30, "move": [3, -2]})).unwrap();
+    let after = look(&s);
+    assert_eq!((after.0[4] - before.0[4], after.0[5] - before.0[5]), (3.0, -2.0));
+    assert_eq!(after.1.as_ref().map(|w| (w.style.as_str(), w.value)), Some(("warpFlag", 30.0)), "the style and bend come with the move");
+    assert!(s.undo());
+    assert_eq!(look(&s), before);
+    assert!(s.execute("edit.transform.warp", json!({"style": "flag", "bend": 30, "move": [0.5, 0]})).is_err());
+    assert!(s.execute("edit.transform.warp", json!({"style": "flag", "bend": 30, "move": [3e10, 0]})).is_err());
+    assert_eq!(look(&s), before, "refused moves change nothing");
+    // Whole numbers sent as JSON floats move like integers, as `layer.translate`'s offsets do.
+    s.execute("edit.transform.warp", json!({"style": "flag", "bend": 30, "move": [3.0, -2.0]})).unwrap();
+    let floated = look(&s);
+    assert_eq!((floated.0[4] - before.0[4], floated.0[5] - before.0[5]), (3.0, -2.0));
+    assert_eq!(floated.1, after.1, "the float move stores the same Warp Text");
+    let mut pixels = session(8);
+    assert!(pixels.execute("edit.transform.warp", json!({"style": "arc", "bend": 30, "move": [3, 0]})).is_err());
+}
+
+/// The move of a type warp is `layer.translate`'s: a hidden layer is refused it, and nothing changes. Its Warp Text alone
+/// is still set.
+#[test]
+fn a_type_warp_with_a_move_is_refused_on_a_hidden_layer() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    s.execute("type.create", json!({"x": 10, "y": 60, "text": "Hi"})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.hideLayers", json!({"layer": id.0})).unwrap();
+    let n = s.active().unwrap().history.past_len();
+    assert!(s.execute("layer.translate", json!({"layer": id.0, "dx": 3, "dy": 0})).is_err(), "a direct move is refused");
+    assert!(s.execute("edit.transform.warp", json!({"layer": id.0, "style": "flag", "bend": 30, "move": [3, 0]})).is_err());
+    assert_eq!(s.active().unwrap().history.past_len(), n, "no step");
+    s.execute("edit.transform.warp", json!({"layer": id.0, "style": "flag", "bend": 30})).unwrap();
+}
+
 /// The seven values of a cylinder over the session's painted box (x 10..60, y 10..40).
 const CYL: [f64; 7] = [10.0, 40.0, 60.0, 10.0, 0.3, 0.3, 0.5];
 
@@ -615,7 +663,7 @@ fn a_cancelled_warp_stops_in_a_selected_linked_mask() {
     let rect = Rect::new(10, 10, 20, 20);
     let w = Warp::preset(WarpStyle::Flag, 35.0, rect_f(rect));
     let ctl = Interrupt::cancel_only(&|| true);
-    let r = warp_layer(Some(&sel), Locks::default(), &mut l, &w, rect, (Interp::Bicubic, Outline::Antialiased), None, &ctl);
+    let r = warp_layer(Some(Lift::of(&sel)), Locks::default(), &mut l, &w, rect, (Interp::Bicubic, Outline::Antialiased), None, &ctl);
     assert!(matches!(r, Err(EngineError::Cancelled)), "{r:?}");
 }
 
