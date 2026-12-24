@@ -191,6 +191,20 @@ fn an_open_flyout_takes_the_slots_tooltip_and_keeps_its_rows_cards() {
     }
 }
 
+/// The buttons that show no tool: their tooltip would lie over the flyout.
+#[test]
+fn an_open_flyout_takes_the_tooltip_of_the_buttons_below_the_tools() {
+    for label in ["Screen Mode", ADD_IMAGES] {
+        for on in [true, false] {
+            let mut h = harness(Some(on));
+            let at = slot(&h, label).center();
+            to(&mut h, at);
+            h.run_steps(RESTED);
+            assert_eq!(h.query_all_by_role(Role::Tooltip).count() == 0, on, "{label}, on={on}");
+        }
+    }
+}
+
 #[test]
 fn escape_or_a_click_closes_it_until_the_pointer_has_left_the_slot() {
     for label in ["Gradient Tool", "Screen Mode", ADD_IMAGES] {
