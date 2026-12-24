@@ -308,7 +308,12 @@ fn choose(app: &mut PhotocraftApp, owner: Owner, choice: Choice) -> Result<(), S
                     // The template is written. The listing below only refreshes the dropdown, so a
                     // folder that cannot be listed keeps the old list and the export still succeeds.
                     let folder = app.framework.dialogs.get_by_id::<FileInfoDialog>(owner.id).and_then(|dialog| dialog.templates.folder.clone());
+                    // `app.run` reports a failed command in the status bar; a failed refresh must not.
+                    let status = (app.ui.status.clone(), app.ui.status_error);
                     let listed = folder.and_then(|folder| run(app, owner, json!({"action":"list","folder":folder})).ok());
+                    if listed.is_none() {
+                        (app.ui.status, app.ui.status_error) = status;
+                    }
                     // Refresh only the list, never replace the captured draft or last pick.
                     if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<FileInfoDialog>(owner.id) {
                         if let Some(listed) = listed {
