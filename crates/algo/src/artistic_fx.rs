@@ -1206,9 +1206,8 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
 /// border. A straight step comes out as a line exactly `width` pixels wide.
 fn window_range(c: &[Px], w: usize, h: usize, width: usize) -> Vec<Px> {
     let (before, after) = (width.div_ceil(2), width / 2);
-    let join = |(lo, hi): (Px, Px), (l, m): (Px, Px)| {
-        ([lo[0].min(l[0]), lo[1].min(l[1]), lo[2].min(l[2])], [hi[0].max(m[0]), hi[1].max(m[1]), hi[2].max(m[2])])
-    };
+    let join =
+        |(lo, hi): (Px, Px), (l, m): (Px, Px)| ([lo[0].min(l[0]), lo[1].min(l[1]), lo[2].min(l[2])], [hi[0].max(m[0]), hi[1].max(m[1]), hi[2].max(m[2])]);
     let none = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
     let mut rows = vec![none; c.len()];
     par_rows(&mut rows, w, 1, |y, row| {
