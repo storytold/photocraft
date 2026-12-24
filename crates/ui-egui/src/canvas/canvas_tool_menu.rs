@@ -2307,9 +2307,10 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
     let has_path = menu.has_path;
     let pending = pen_pending(app);
     let pending_layer = pending && (app.ui.tool_options.vector_mode == craft::draw::ui::VectorMode::Shape || app.ui.vector_mask_target);
+    let two_shapes = two_shape_layers(app, menu);
     match command {
         "layer.vectorMask.fromPath" => has_path && can_mask && !pending_layer,
-        "path.delete" => has_path && !pending_layer && (pending || menu.path_name.as_deref() != Some("layer") || menu.path_saved),
+        "path.delete" => has_path && !pending_layer && (pending || menu.path_name.as_deref() != Some("layer") || menu.path_saved || (two_shapes && !locked)),
         "edit.defineCustomShape" | "path.toSelection" | "path.transform" => has_path,
         "paint.symmetryFromPath" => has_path && !own_shape_path(app, menu),
         // #13289: Path Selection lists both enabled with or without a targeted path (what they do then was not measured
@@ -2320,15 +2321,26 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         "layer.combineShapes.unite"
         | "layer.combineShapes.subtractFrontShape"
         | "layer.combineShapes.intersectShapeAreas"
-        | "layer.combineShapes.excludeOverlappingShapes" => !pending && shape_layer.is_some_and(|sh| sh.path.subpaths.len() > 1),
-        "path.style.copyFill" => !pending && shape_layer.is_some_and(|sh| sh.fill.is_some()),
-        "path.style.copyStroke" => !pending && shape_layer.is_some_and(|sh| sh.stroke.is_some()),
+        | "layer.combineShapes.excludeOverlappingShapes" => !pending && (two_shapes || shape_layer.is_some_and(|sh| sh.path.subpaths.len() > 1)),
+        // With two shape layers selected there is no one style to copy (#27737).
+        "path.style.copyFill" => !pending && !two_shapes && shape_layer.is_some_and(|sh| sh.fill.is_some()),
+        "path.style.copyStroke" => !pending && !two_shapes && shape_layer.is_some_and(|sh| sh.stroke.is_some()),
         "path.style.pasteFill" => !pending && shape && app.session.path_fill_clipboard.is_some(),
         "path.style.pasteStroke" => !pending && shape && app.session.path_stroke_clipboard.is_some(),
         "select.isolateLayers" => layer.is_some(),
         "paint.symmetryDisable" => st.symmetry.is_some(),
         _ => false,
     }
+}
+
+/// Path Selection with two shape layers and nothing else selected (#27737).
+fn two_shape_layers(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
+    menu.tool == Tool::PathSelection
+        && !pen_pending(app)
+        && app.session.active().is_some_and(|st| {
+            let selected = st.selected_layers();
+            selected.len() == 2 && selected.iter().all(|id| st.doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))))
+        })
 }
 
 /// A right-click with `tool` and `mods` at screen point `at`, over document point `doc`: asks the
@@ -2879,6 +2891,11 @@ fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, com
         return Ok(());
     }
     match command {
+        // A shape layer's path is the shape: as in the Paths panel, Delete Path deletes the active layer (#27737).
+        "path.delete" if name == "layer" && !menu.path_saved && two_shape_layers(app, menu) => {
+            let id = app.session.active().and_then(|st| st.active_layer).ok_or_else(|| "No path is available for this action".to_string())?;
+            app.run("layer.delete", json!({"layer": id.0}))?;
+        }
         "edit.defineCustomShape" | "path.toSelection" | "path.fill" | "path.stroke" | "path.clippingPath.set" | "path.transform" => {
             pen_dialogs::open_target(app, command, &name, !pending && menu.path_saved);
         }
@@ -3402,3 +3419,6 @@ mod type_edit_menu_paste_attributes_tests {
 
 #[cfg(test)]
 mod combine_single_layer_tests;
+
+#[cfg(test)]
+mod two_shapes_rows_tests;
