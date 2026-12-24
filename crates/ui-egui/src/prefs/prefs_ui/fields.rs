@@ -71,6 +71,7 @@ impl Serialize for GeneralPage {
 const GENERAL_KEY_ORDER: &[&str] = &[
     "colorPicker",
     "imageInterpolation",
+    "autoUpdateOpenDocuments",
     "autoShowHomeScreen",
     "skipTransformWhenPlacing",
     "useLegacyFreeTransform",
@@ -82,7 +83,8 @@ const GENERAL_KEY_ORDER: &[&str] = &[
 
 /// The Options box of General (#25918): its left column, then its right one, with the reference application's labels.
 /// Settings PhotoCraft lacks leave their slot out.
-const GENERAL_OPTIONS_LEFT: [(&str, &str); 3] = [
+const GENERAL_OPTIONS_LEFT: [(&str, &str); 4] = [
+    ("autoUpdateOpenDocuments", "Auto-Update Open File-based Documents"),
     ("autoShowHomeScreen", "Auto show the Home Screen"),
     ("skipTransformWhenPlacing", "Skip Transform when Placing"),
     ("useLegacyFreeTransform", "Use Legacy Free Transform"),
@@ -789,6 +791,13 @@ fn general_page(rules: &mut BTreeMap<String, SettingRule>) {
     }
     for (key, label) in GENERAL_OPTIONS_RIGHT {
         tweak(rules, &format!("general.{key}"), |r| r.label(label).group(GENERAL_OPTIONS_GROUP).second_column());
+    }
+    tweak(rules, "general.autoUpdateOpenDocuments", |r| {
+        r.help("An open document whose file another program changed is read again by itself. One with unsaved changes asks first.")
+    });
+    // The web build has no files to watch (#25927).
+    if cfg!(target_arch = "wasm32") {
+        tweak(rules, "general.autoUpdateOpenDocuments", |r| r.hidden());
     }
     tweak(rules, RESET_WARNING_DIALOGS_ROW, |r| r.untitled_group("below options"));
     tweak(rules, "general.automaticallyCheckUpdates", |r| r.untitled_group("below options"));

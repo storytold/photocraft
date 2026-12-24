@@ -129,6 +129,9 @@ pub const SAVE_JOB: &str = "file.save";
 #[derive(Debug, Default)]
 pub struct SaveState {
     finished: AtomicBool,
+    /// The version of the file right after it was written.
+    #[cfg(not(target_arch = "wasm32"))]
+    version: std::sync::OnceLock<craft::platform::watch::FileStamp>,
 }
 
 impl SaveState {
@@ -634,15 +637,23 @@ fn start_save_typed(
     let result_path = path.clone();
     let state = Arc::new(SaveState::default());
     let worker = Arc::clone(&state);
+    #[cfg(not(target_arch = "wasm32"))]
+    let file = location.clone().unwrap_or_else(|| path.clone());
     let started = app.session.start_job(
         SAVE_JOB,
         json!({"path": path}),
         &label,
         true,
         move |ctx| {
-            let _done = WorkerDone(worker);
+            let done = WorkerDone(worker);
             let ctl = SaveCtl { job: ctx.clone() };
-            save(&snapshot, &target, &settings, &ctl).map_err(|e| if ctl.check().is_err() { EngineError::Cancelled } else { e })
+            let written = save(&snapshot, &target, &settings, &ctl).map_err(|e| if ctl.check().is_err() { EngineError::Cancelled } else { e })?;
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(version) = crate::doc_watch::version_at(&file) {
+                let _ = done.0.version.set(version);
+            }
+            drop(done);
+            Ok(written)
         },
         move |_, warnings: Vec<String>| Ok(json!({"path": result_path, "warnings": warnings})),
     );
@@ -700,6 +711,8 @@ pub(crate) fn close_when_saved(app: &mut PhotocraftApp, doc: DocId) -> bool {
 fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, label: &str, outcome: JobOutcome) {
     match outcome {
         JobOutcome::Done(v) => {
+            #[cfg(not(target_arch = "wasm32"))]
+            app.doc_watch.wrote(save.state.version.get().copied());
             if save.automation {
                 // The control session's write root stores the bytes, as for an inline automation save.
                 app.saved_automation(save.doc, save.revision, &save.path, save.location.as_deref(), &warnings_of(&v), save.copy);
@@ -710,6 +723,8 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, labe
                 let revision = crate::services::saved_revision_after_write(!app.services.write_unconfirmed, save.revision, previous);
                 app.saved(save.doc, revision, &save.path, &warnings_of(&v), save.copy);
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            app.doc_watch.wrote(None);
             if !save.copy {
                 crate::discard_ui::saved_document(app, ctx, save.doc);
             }
