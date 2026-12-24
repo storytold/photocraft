@@ -109,6 +109,7 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .document(st.doc.id)
         .hover_tint(tint)
         .rename_max_utf16_units(NAME_FIELD_UNITS)
+        .rename_first_line(true) // As in the reference application (#28442).
         .blend_controls_enabled(!hold.blend)
         .fill_enabled(!hold.fill)
         .filter_controls_enabled(!hold.filter)
@@ -438,6 +439,10 @@ mod long_name_row_tests;
 #[cfg(test)]
 #[path = "layers_rename_length_tests.rs"]
 mod rename_length_tests;
+
+#[cfg(test)]
+#[path = "layers_rename_line_break_tests.rs"]
+mod rename_line_break_tests;
 
 #[cfg(test)]
 #[path = "layers_name_middle_ellipsis_tests.rs"]
