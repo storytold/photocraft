@@ -29,6 +29,9 @@ mod wand_sample_size_tests;
 #[cfg(test)]
 mod wand_seed_outside_tests;
 
+#[cfg(test)]
+mod color_range_fuzziness_limit_tests;
+
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
@@ -462,7 +465,8 @@ impl ColorRangeSamples {
 
     fn with_samples(s: &Session, p: &Value, area: Rect, plus: &[sel::RangeSample], minus: &[sel::RangeSample]) -> Result<Self> {
         let bad = |msg: String| EngineError::BadParams { cmd: "select.colorRange".into(), msg };
-        let fuzz = |d: f32| f(p, "fuzziness", d).max(0.0);
+        // The dialog's range (#26966).
+        let fuzz = |d: f32| f(p, "fuzziness", d).clamp(0.0, 200.0);
         // The order the eyedropper clicks came in ("+" a point, "-" a subtracted point):
         // Photoshop applies them one after another. Without it, all additions come first.
         let order: Vec<bool> = match p.get("order") {
