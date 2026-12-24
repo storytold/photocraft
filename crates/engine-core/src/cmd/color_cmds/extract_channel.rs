@@ -69,7 +69,7 @@ pub(super) fn run(s: &mut Session, source: Source, untagged: &Profile, dst: &Arc
         st.channel_view = ChannelView::default();
         crate::channel_cmds::fix_view(st);
     }
-    Ok(json!({ "profile": dst.description, "extracted": name }))
+    Ok(json!({ "profile": dst.description, "intent": intent.id(), "bpc": bpc, "extracted": name }))
 }
 
 /// The name of `source`, its plane and whether that plane stores ink, which the Channels panel shows inverted (white =

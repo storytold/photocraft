@@ -67,6 +67,10 @@ fn an_active_alpha_channel_becomes_the_grey_document_in_one_undoable_step() {
         let (before, steps) = (doc(&s).clone(), s.active().unwrap().history.past_len());
         let reply = s.execute("image.mode.grayscale", json!({})).unwrap();
         assert_eq!(reply["extracted"], "Alpha 1");
+        // The same fields as a conversion of the picture.
+        assert_eq!(reply["intent"], "relative", "{mode}");
+        assert_eq!(reply["bpc"], true, "{mode}");
+        assert!(reply["profile"].is_string(), "{mode}");
         assert_lone_grey(&s);
         assert_eq!(grey(&s), alpha, "{mode}");
         assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
