@@ -119,13 +119,13 @@ impl Session {
             self.active_layer_changes = self.active_layer_changes.wrapping_add(1);
             self.active_doc_for_generation = id;
             self.active_generation = self.active_generation.wrapping_add(1);
-            self.provisional_use = None;
             self.note_used();
         }
     }
 
     /// Move the active document to the recent end of the order of use.
     fn note_used(&mut self) {
+        self.provisional_use = None;
         if let Some(id) = self.active().map(|st| st.doc.id) {
             self.used_order.retain(|&used| used != id);
             self.used_order.push(id);
@@ -244,13 +244,14 @@ impl Session {
         }
     }
 
-    /// For a caller that is about to make another document active right after a close that picked the
-    /// neighbouring tab of a floating window or pane ([`Self::set_neighbour_close_documents`]): that pick was a
-    /// stop-gap, so it does not count as used. Does nothing once anything else changed the active document or the
-    /// order of use since the close.
-    pub fn discard_provisional_use(&mut self) {
-        let Some((id, order)) = self.provisional_use.take() else { return };
-        if self.active().map(|st| st.doc.id) == Some(id) {
+    /// For a caller that closed the document `closed` and is about to make `next` active right after: when that close
+    /// picked the neighbouring tab of a floating window or pane ([`Self::set_neighbour_close_documents`]), the pick was
+    /// a stop-gap, so it does not count as used. It counts when it is `next`. Does nothing for a pick made by the close
+    /// of another document, or once anything else changed the active document or the order of use since the close. A
+    /// caller that closed no document has no stop-gap to discard and does not call this.
+    pub fn discard_provisional_use(&mut self, closed: photocraft_doc::DocId, next: photocraft_doc::DocId) {
+        let Some((_, picked, order)) = self.provisional_use.take_if(|(by, ..)| *by == closed) else { return };
+        if picked != next && self.active().map(|st| st.doc.id) == Some(picked) {
             self.used_order = order;
             self.used_order.retain(|&id| self.docs.iter().any(|st| st.doc.id == id));
         }
@@ -535,7 +536,7 @@ impl Session {
             })
         };
         self.note_active_change();
-        self.provisional_use = order_before.zip(self.active().map(|st| st.doc.id)).map(|(order, id)| (id, order));
+        self.provisional_use = order_before.zip(self.active().map(|st| st.doc.id)).map(|(order, picked)| (d.doc.id, picked, order));
         // The swatches follow the document now active, in or out of Quick Mask (#17490).
         self.sync_tools_quick_mask();
         Some(d)

@@ -173,11 +173,12 @@ fn the_neighbour_a_floating_close_picks_first_does_not_count_when_the_window_act
         assert!(s.set_active(index));
     }
     let apart = [s.documents()[1].doc.id, s.documents()[4].doc.id].to_vec();
+    let (b, shown) = (apart[0], apart[1]);
     s.set_neighbour_close_documents(apart);
     assert!(s.close(1).is_some());
     // The stop-gap pick is the document after the closed tab; the window then shows E.
     assert_eq!(active_name(&s), "C");
-    s.discard_provisional_use();
+    s.discard_provisional_use(b, shown);
     let e = s.documents().iter().position(|st| st.doc.name == "E").unwrap();
     assert!(s.set_active(e));
     let d = s.documents().iter().position(|st| st.doc.name == "D").unwrap();
@@ -186,6 +187,29 @@ fn the_neighbour_a_floating_close_picks_first_does_not_count_when_the_window_act
     assert!(s.close(e).is_some());
     s.execute("file.close", json!({})).unwrap();
     assert_eq!(active_name(&s), "A");
+}
+
+#[test]
+fn a_neighbour_pick_is_discarded_only_for_the_close_that_made_it_and_another_document() {
+    // The arguments of the discard after B closed and C was picked, and whether C stays used.
+    for (closed_b, next_is_pick, stays) in [(false, false, true), (true, true, true), (true, false, false)] {
+        let mut s = opened();
+        // A, D, B in use order.
+        for index in [0, 3, 1] {
+            assert!(s.set_active(index));
+        }
+        let ids: Vec<_> = s.documents().iter().map(|st| st.doc.id).collect();
+        s.set_neighbour_close_documents(vec![ids[1]]);
+        assert!(s.close(1).is_some());
+        assert_eq!(active_name(&s), "C");
+        let closed = if closed_b { ids[1] } else { ids[4] };
+        let next = if next_is_pick { ids[2] } else { ids[4] };
+        s.discard_provisional_use(closed, next);
+        s.set_neighbour_close_documents(Vec::new());
+        assert!(s.set_active(position_of(&s, ids[4])));
+        s.execute("file.close", json!({})).unwrap();
+        assert_eq!(active_name(&s), if stays { "C" } else { "D" }, "closed B: {closed_b}, next is the pick: {next_is_pick}");
+    }
 }
 
 #[test]

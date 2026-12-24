@@ -242,9 +242,10 @@ pub struct Session {
     /// Openings that were closed to put a document under a new id, with the opening that took their place.
     /// An order of use taken before gives the replacement the old document's place.
     replaced_documents: Vec<(DocInstance, DocInstance)>,
-    /// The document a close picked as a stop-gap (a neighbouring tab of a floating window or pane), with the order of
-    /// use as it was before: [`Session::discard_provisional_use`] takes the pick back out of the order.
-    provisional_use: Option<(photocraft_doc::DocId, Vec<photocraft_doc::DocId>)>,
+    /// The document the last close closed and the one it picked as a stop-gap (a neighbouring tab of a floating window
+    /// or pane), with the order of use as it was before the pick: [`Session::discard_provisional_use`] takes the pick
+    /// back out of the order.
+    provisional_use: Option<(photocraft_doc::DocId, photocraft_doc::DocId, Vec<photocraft_doc::DocId>)>,
     /// Documents whose close keeps the neighbouring-tab choice: the shell's floating windows and arranged panes.
     neighbour_close_documents: Vec<photocraft_doc::DocId>,
     active: Option<usize>,

@@ -594,7 +594,7 @@ pub(crate) fn close_active_view(app: &mut PhotocraftApp) -> bool {
     }
     if let Some(window) = window {
         let focused = window_holds_keyboard(app, window);
-        activate_shown(app, window, focused, None);
+        activate_shown(app, window, focused, None, None);
     }
     true
 }
@@ -773,8 +773,9 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let mut return_facts = ReturnWindowFacts { windows_ready: true, ..Default::default() };
     let windows: Vec<(u64, Rect)> = app.ui.document_windows.floating.iter().map(|(g, rect)| (g.id, *rect)).collect();
     let mut closed = Vec::new();
-    // The windows whose close button closed their document's last view, and whether each held the keyboard.
-    let mut closed_documents: Vec<(u64, bool)> = Vec::new();
+    // The windows whose close button closed their document's last view, whether each held the keyboard, and the
+    // document.
+    let mut closed_documents: Vec<(u64, bool, DocId)> = Vec::new();
     let mut docked = Vec::new();
     let dock_target = app.dock_drop_rect;
     // Which view each window shows and which container shows it this pass, so the window of the active view can be
@@ -1031,7 +1032,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 // A window of tabs that outlives the close shows another view, which becomes the active one after
                 // this pass's closes ([`activate_shown`]), as after the tab's × (#21700 review).
                 if super::tabs::document_index(app, doc_id).is_none() {
-                    closed_documents.push((id, output.focused));
+                    closed_documents.push((id, output.focused, doc_id));
                 }
             }
         }
@@ -1103,8 +1104,8 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     // Second views closed this pass go first, so none of them is picked as the minimised window's successor.
     close_views(app, ui.ctx(), closed, activated_by);
-    for (window, focused) in closed_documents {
-        activate_shown(app, window, focused, activated_by);
+    for (window, focused, closed) in closed_documents {
+        activate_shown(app, window, focused, activated_by, Some(closed));
     }
     if let Some((window, minimized)) = minimized_active
         && active_key(app).is_some_and(|active| active.doc == minimized.doc)
@@ -1177,7 +1178,7 @@ fn close_views(app: &mut PhotocraftApp, ctx: &egui::Context, closed: Vec<ClosedV
         // another document's view, which the document closed last may not have left active (#21700 review).
         let removed = tab && open && super::tabs::document_index(app, key.doc).is_none();
         if alone || removed {
-            activate_shown(app, window, focused, activated_by);
+            activate_shown(app, window, focused, activated_by, removed.then_some(key.doc));
         } else if !tab && views_of(app, key.doc) == [key] {
             // Both views of a document closed in one pass: the second is its last view by now, and closing it closes
             // the document through the guarded close.
@@ -1188,17 +1189,20 @@ fn close_views(app: &mut PhotocraftApp, ctx: &egui::Context, closed: Vec<ClosedV
 
 /// After a close in the floating window `window`, which held the keyboard when `focused`: a window of tabs stays with
 /// its other tabs and keeps the keyboard, and no focus gain follows, so the view it shows now is the active one, as a
-/// focus gain on it would make it (#16893); the neighbouring tab the close picked first does not count as used.
-/// Another window that took the keyboard in this pass (`activated_by`) keeps the view its focus gain activated; a
-/// window that is gone activates nothing.
-fn activate_shown(app: &mut PhotocraftApp, window: u64, focused: bool, activated_by: Option<u64>) {
+/// focus gain on it would make it (#16893). When the close took the document `closed` (`None` when it took only a
+/// view), the neighbouring tab it picked first does not count as used, unless the window shows that document. Another
+/// window that took the keyboard in this pass (`activated_by`) keeps the view its focus gain activated; a window that
+/// is gone activates nothing.
+fn activate_shown(app: &mut PhotocraftApp, window: u64, focused: bool, activated_by: Option<u64>, closed: Option<DocId>) {
     if focused
         && activated_by.is_none_or(|by| by == window)
         && let Some(shown) = window_shows(app, window)
         && active_key(app) != Some(shown)
     {
         // The neighbouring tab the close picked first was a stop-gap: only the view the window shows counts as used.
-        app.session.discard_provisional_use();
+        if let Some(closed) = closed {
+            app.session.discard_provisional_use(closed, shown.doc);
+        }
         activate_view(app, shown);
     }
 }
