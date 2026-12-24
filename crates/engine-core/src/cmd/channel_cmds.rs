@@ -115,7 +115,7 @@ pub fn channels_json(st: &DocState) -> Value {
             "opacity": c.opacity,
             "indicates": c.indicates,
         })).collect::<Vec<_>>(),
-        "quickMask": doc.quick_mask.as_ref().map(|q| json!({ "visible": !v.quick_mask_hidden, "color": q.color.to_rgb(), "opacity": q.opacity, "indicates": q.indicates })),
+        "quickMask": doc.quick_mask.as_ref().map(|q| json!({ "visible": !v.quick_mask_hidden, "active": v.quick_mask_targeted(doc), "color": q.color.to_rgb(), "opacity": q.opacity, "indicates": q.indicates })),
         "target": v.target,
         "selectedColors": v.color_selection(colors).map(|c| c.indices().collect::<Vec<_>>()),
         "compositeVisible": composite_visible,
@@ -192,7 +192,8 @@ pub(crate) use targeting::{
 pub use tone_target::{ToneTarget, resolve_tone_target};
 pub use view::{ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name, display_mode};
 pub(crate) use view::{
-    RedoView, fix_view, keep_step_view, keep_view_for_undo, keep_view_for_undo_and_redo, restore_view_after_redo, restore_view_after_undo, view_before_step,
+    RedoView, activate_colors_after_delete, fix_view, keep_inactive_row_for_undo, keep_step_view, keep_view_for_undo, keep_view_for_undo_and_redo,
+    pass_quick_mask_row, restore_view_after_redo, restore_view_after_undo, view_before_step,
 };
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -269,7 +270,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Target Channel",
             [],
             None,
-            r##"{"channel":"composite"|"mask"|"vectorMask"|"red|green|blue|…"|index|name|{"color":index|name}|{"alpha":index}="composite","colors":[index,…]?,"extend":bool=false} (a color object selects only a native component, never a named alpha channel; colors selects native colour components only; extend toggles one colour channel, as Shift-click; all components select the composite)"##,
+            r##"{"channel":"composite"|"mask"|"vectorMask"|"quickMask"|"red|green|blue|…"|index|name|{"color":index|name}|{"alpha":index}="composite","colors":[index,…]?,"extend":bool=false} (a color object selects only a native component, never a named alpha channel; colors selects native colour components only; extend toggles one colour channel, as Shift-click; all components select the composite)"##,
             has_doc,
             target_cmd
         ),

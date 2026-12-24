@@ -1128,7 +1128,7 @@ fn paint_target_of(
     // A targeted alpha channel (Channels panel) or Quick Mask mode wins over the layer.
     match st.channel_view.target {
         ChannelTarget::Alpha(i) if i < st.doc.channels.len() => return json!({ "channel": i }),
-        ChannelTarget::Composite if st.doc.quick_mask.is_some() => return json!("quickMask"),
+        ChannelTarget::Composite if st.channel_view.quick_mask_takes_composite(&st.doc) => return json!("quickMask"),
         ChannelTarget::LayerMask => return json!("mask"),
         ChannelTarget::Color(_) => {
             if let Some(view) = view {

@@ -168,7 +168,20 @@ fn duplication() -> Vec<CommandSpec> {
 /// `layer.delete`: one layer, or every selected one. A group's step is named Delete Group (#17361).
 /// With `groupOnly` the group goes and its children take its place in the stack, the topmost
 /// one active; without it the group goes with its contents and the row below becomes active.
+/// `targetColors` in Quick Mask, as the Delete key asks: the colour channels are active afterwards, not the Quick Mask.
 fn delete_layer(s: &mut Session, p: &Value) -> Result<Value> {
+    let target_colors = p.get("targetColors").and_then(Value::as_bool).unwrap_or(false)
+        && s.active().is_some_and(|st| st.doc.quick_mask.is_some() && st.doc.mode != ColorMode::Multichannel);
+    if !target_colors {
+        return remove_layers(s, p);
+    }
+    let before = crate::channel_cmds::view_before_step(s);
+    let reply = remove_layers(s, p)?;
+    crate::channel_cmds::activate_colors_after_delete(s, before);
+    Ok(reply)
+}
+
+fn remove_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let group_only = p.get("groupOnly").and_then(Value::as_bool).unwrap_or(false);
     if crate::layer_multi_cmds::multi(s, p) {
         if group_only {
@@ -228,7 +241,7 @@ fn deletion_and_selection() -> Vec<CommandSpec> {
             "Delete Layer",
             ["Layer", "Delete"],
             None,
-            r##"{"layer":id?,"groupOnly":bool?=false} (no layer: every selected layer; groupOnly: delete one group and keep its contents in its place)"##,
+            r##"{"layer":id?,"groupOnly":bool?=false,"targetColors":bool?=false} (no layer: every selected layer; groupOnly: delete one group and keep its contents in its place; targetColors: in Quick Mask, make the colour channels active afterwards and hide the Quick Mask, as the Delete key does)"##,
             has_layer,
             delete_layer
         ),

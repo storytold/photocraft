@@ -55,9 +55,8 @@ impl PhotocraftApp {
     /// reads empty in Selected Areas mode until it is painted, and the frame is then the canvas;
     /// once painted, it is the channel's content in either mode (#23809).
     pub(crate) fn quick_mask_transform_bounds(&self) -> Option<photocraft_geom::Rect> {
-        use photocraft_engine::channel_cmds::ChannelTarget;
         let st = self.session.active()?;
-        if st.channel_view.quick_mask_hidden || st.channel_view.target != ChannelTarget::Composite {
+        if st.channel_view.quick_mask_hidden || !st.channel_view.quick_mask_targeted(&st.doc) {
             return None;
         }
         let mask = st.doc.quick_mask.as_ref()?;
@@ -131,7 +130,7 @@ impl PhotocraftApp {
         let composite = (st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::Composite
             || (matches!(st.channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::Color(_))
                 && photocraft_engine::mask_view_cmds::current(st).is_some_and(|v| v.filter)))
-            && st.doc.quick_mask.is_none();
+            && !st.channel_view.quick_mask_takes_composite(&st.doc);
         composite && st.doc.layer(id).is_some_and(|l| matches!(&l.content, photocraft_doc::LayerContent::Smart(sm) if !sm.smart_filters.is_empty()))
     }
 
@@ -143,7 +142,7 @@ impl PhotocraftApp {
         }
         let Some(st) = self.session.active() else { return false };
         let alpha = matches!(st.channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::Alpha(i) if i < st.doc.channels.len());
-        !alpha && st.doc.quick_mask.is_none()
+        !alpha && !st.channel_view.quick_mask_takes_composite(&st.doc)
     }
 
     /// The active layer's mask is what pixel commands edit: the Layers panel targets it, the layer
@@ -161,7 +160,8 @@ impl PhotocraftApp {
             return false;
         }
         let layer_mask = st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::LayerMask;
-        let composite = (st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::Composite || layer_mask) && st.doc.quick_mask.is_none();
+        let composite = (st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::Composite || layer_mask)
+            && !st.channel_view.quick_mask_takes_composite(&st.doc);
         let has_mask = st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| l.mask.is_some());
         if matches!(st.channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::Color(_))
             && photocraft_engine::mask_view_cmds::current(st).is_some()
@@ -243,6 +243,44 @@ impl PhotocraftApp {
         }
     }
 
+    /// What `id` with `params` can change about the mask target through the colour handoff of `layer.delete`
+    /// (`targetColors`, #28363) or through a History move that takes it back or makes it again: the mask shown now.
+    pub(crate) fn mask_viewed_before(&self, id: &str, params: &Value) -> Option<MaskViewCapture> {
+        let handoff = id == "layer.delete" && params.get("targetColors").and_then(Value::as_bool) == Some(true);
+        let history = matches!(id, "edit.undo" | "edit.redo" | "edit.toggleLastState" | "history.stepBackward" | "history.stepForward" | "history.selectState");
+        if !handoff && !history {
+            return None;
+        }
+        Some(MaskViewCapture { viewed: self.session.active().and_then(photocraft_engine::mask_view_cmds::current), handoff })
+    }
+
+    /// A command ran after [`Self::mask_viewed_before`]. Once the colour channels are active with the Quick Mask row
+    /// inactive, the panel's own target on a mask ends with them: a handoff targets the composite, as an explicit
+    /// `channel.target` does, and a command that ended a shown mask view takes the target [`Self::sync_mask_targets`] set
+    /// from it away, or fills would keep editing the mask. A mask the panel targets with no view shown, and no handoff,
+    /// is left alone.
+    pub(crate) fn end_mask_target_with_view(&mut self, capture: Option<MaskViewCapture>, ran: bool) {
+        let Some(capture) = capture.filter(|_| ran) else { return };
+        let Some((inactive, viewed_now)) =
+            self.session.active().map(|st| (st.channel_view.quick_mask_inactive, photocraft_engine::mask_view_cmds::current(st).is_some()))
+        else {
+            return;
+        };
+        let ended = capture.viewed.is_some() && !viewed_now;
+        if !inactive || !(capture.handoff || ended) {
+            return;
+        }
+        if capture.viewed.is_some_and(|v| v.filter) {
+            self.ui.filter_mask_target = None;
+        } else {
+            self.ui.mask_target = false;
+        }
+        if capture.handoff {
+            self.ui.vector_mask_target = false;
+        }
+        self.sync_mask_targets();
+    }
+
     /// Viewing a layer mask (#196) targets it; a vector-mask target needs a vector mask on the
     /// active layer (a shape layer's path is its content, not a mask). Targeting a mask or the
     /// pixels brings back that target's foreground/background pair, as in Photoshop (#2166).
@@ -276,8 +314,7 @@ impl PhotocraftApp {
                 // target as its swatches are put away, so it can't take over again on exit.
                 None if self.ui.mask_target
                     && self.session.tools.mask_targeted
-                    && channel == ChannelTarget::Composite
-                    && st.doc.quick_mask.is_some()
+                    && st.channel_view.quick_mask_targeted(&st.doc)
                     && st
                         .active_layer
                         .and_then(|id| st.doc.layer(id))
@@ -319,4 +356,11 @@ impl PhotocraftApp {
         self.session.set_tools_mask_target(mask);
         self.session.sync_tools_quick_mask();
     }
+}
+
+/// The mask view shown before a command that can end it, and whether the command is the colour handoff of `layer.delete`.
+#[derive(Clone, Copy)]
+pub(crate) struct MaskViewCapture {
+    viewed: Option<photocraft_engine::mask_view_cmds::LayerMaskView>,
+    handoff: bool,
 }

@@ -769,7 +769,8 @@ fn held_by_action(taken: &[Chord], key: &str) -> bool {
 
 /// Delete's key (Delete / Backspace) with nothing selected deletes the selected layers, of any
 /// kind, as in Photoshop (#1077): Edit › Clear only clears pixel layers, so on an adjustment, fill,
-/// type or shape layer the key did nothing. A selection, a single channel or Quick Mask keeps Clear.
+/// type or shape layer the key did nothing. A selection or a single channel keeps Clear, also in Quick Mask;
+/// with nothing selected there, its row active and a layer active, the layer is deleted too (#28363).
 /// With the active layer's mask targeted the key edits the mask, never the layer's pixels: a
 /// selection is filled with the background colour in the mask (Photoshop's Delete on a mask), and
 /// with no selection the mask itself is deleted, as Layer › Layer Mask › Delete, unless several
@@ -785,7 +786,7 @@ pub(crate) fn delete_key_command(app: &PhotocraftApp, id: String) -> String {
     if app.filter_mask_targeted() && st.doc.selection.is_some() {
         return "edit.fillBackground".into();
     }
-    let composite = st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::Composite && st.doc.quick_mask.is_none();
+    let composite = st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::Composite && !st.channel_view.quick_mask_takes_composite(&st.doc);
     let has_mask = st.active_layer.and_then(|l| st.doc.layer(l)).is_some_and(|l| l.mask.is_some());
     let colors_off = st.channel_view.visible_colors(photocraft_engine::channel_cmds::color_count(&st.doc)) == 0;
     let alpha_on = (0..st.doc.channels.len()).any(|i| st.channel_view.alpha_shown(i));
@@ -811,10 +812,23 @@ pub(crate) fn delete_key_command(app: &PhotocraftApp, id: String) -> String {
     {
         return crate::fill_ui::COMMAND.into();
     }
-    if st.doc.selection.is_some() || !composite {
+    // A smart filter's selected row leaves the key with Clear in Quick Mask, so neither the filter nor its layer goes.
+    // So does Multichannel, whose picture is its inks, and a document with no active layer (Select › Deselect Layers),
+    // where `layer.delete` is not available and Clear still wipes the mask.
+    let active_layer = st.active_layer.is_some_and(|layer| st.doc.layer(layer).is_some());
+    let quick_mask = st.channel_view.quick_mask_targeted(&st.doc)
+        && active_layer
+        && st.doc.mode != photocraft_doc::ColorMode::Multichannel
+        && crate::panels::listed_filter(app).is_none();
+    if st.doc.selection.is_some() || !(composite || quick_mask) {
         return id;
     }
     "layer.delete".into()
+}
+
+/// The document's only layer is the Background, which can't be deleted.
+fn only_background(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| matches!(st.doc.layers.as_slice(), [layer] if st.doc.is_background(layer.id)))
 }
 
 /// Whether `tool` is a path tool, whose Delete and Backspace act on the path or its anchors rather than the pixels.
@@ -1350,9 +1364,18 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     }
     // A shortcut assigned to Edit › Clear follows the menu. The Delete command has its own target handling.
     let command = if delete { delete_key_command(app, "edit.clear".into()) } else { id.to_string() };
+    let quick_mask = delete && command == "layer.delete" && app.session.active().is_some_and(|st| st.doc.quick_mask.is_some());
+    // Alone in Quick Mask, the Background stays and the key is quiet (#28363).
+    if quick_mask && only_background(app) {
+        return;
+    }
     let id = clip_key_command(app, command);
     // A key that runs another command (Delete, the clip keys) runs it without the fired command's parameters.
-    let command = if id == f.command.id { f.command.clone() } else { CommandRef::new(id) };
+    let mut command = if id == f.command.id { f.command.clone() } else { CommandRef::new(id) };
+    // Only when the Quick Mask row was the active one: later deletions keep the eyes as they are.
+    if quick_mask && app.session.active().is_some_and(|st| st.channel_view.quick_mask_targeted(&st.doc)) {
+        command.params = json!({ "targetColors": true });
+    }
     if delete && command.id == crate::fill_ui::COMMAND {
         // Delete on the Background opens Fill with its own starting values (#18438).
         crate::fill_ui::opened_by_delete_key(ctx, || dispatch_as(app, ctx, &command, f.alt_variant));
@@ -1514,6 +1537,10 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "delete_key_background_fill_tests.rs"]
 mod delete_key_background_fill_tests;
+
+#[cfg(test)]
+#[path = "quick_mask_delete_key_tests.rs"]
+mod quick_mask_delete_key_tests;
 
 #[cfg(test)]
 #[path = "quick_mask_free_transform_tests.rs"]

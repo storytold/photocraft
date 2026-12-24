@@ -409,6 +409,7 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
             v.all_inks = false;
             v.target = ChannelTarget::Composite;
             v.quick_mask_hidden = false;
+            v.quick_mask_inactive = false;
         }
         // Kept for every Multichannel entry, even from the composite: an ink targeted between
         // undo and redo is saved by the redo, so painting goes to the Quick Mask. Undoing the step
@@ -471,6 +472,8 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
         // consumed a saved ink keeps its view for undo even when the ink is gone.
         if multichannel || ink.is_some() {
             super::keep_view_for_undo_and_redo(s, before, super::RedoView::ExitQuickMask);
+        } else {
+            super::keep_inactive_row_for_undo(s, before);
         }
         if no_pixels {
             return Ok(json!({ "quickMask": false, "noPixels": true }));

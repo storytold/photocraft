@@ -33,6 +33,9 @@ pub struct ChannelView {
     /// Visible alpha channels (missing entries are hidden).
     pub alpha_visible: Vec<bool>,
     pub quick_mask_hidden: bool,
+    /// Quick Mask is on, but its row is not the active one: [`ChannelTarget::Composite`] means the layers, as it does
+    /// outside Quick Mask. The Delete key leaves this behind when it deletes a layer in Quick Mask (#28363).
+    pub quick_mask_inactive: bool,
     /// Every ink of a Multichannel document is targeted together, as every colour channel is while
     /// the composite is targeted in RGB (#19850). `target` is then the first ink, and pixel commands
     /// run on each ink plate in turn (`ink_fan_out`). Targeting a row clears it.
@@ -54,6 +57,34 @@ pub struct ChannelView {
 }
 
 impl ChannelView {
+    /// The Quick Mask is what pixel commands edit: it is on and its row is the active one.
+    pub fn quick_mask_targeted(&self, doc: &Document) -> bool {
+        self.target == ChannelTarget::Composite && self.quick_mask_takes_composite(doc)
+    }
+
+    /// [`ChannelTarget::Composite`] means the Quick Mask here, not the layers.
+    pub fn quick_mask_takes_composite(&self, doc: &Document) -> bool {
+        doc.quick_mask.is_some() && !self.quick_mask_inactive
+    }
+
+    /// The colour channels become active with their eyes on, and the Quick Mask row inactive with its eye off. As
+    /// targeting the composite does, a layer mask shown on the canvas ends: it would otherwise take the edits.
+    fn activate_colors_in_quick_mask(&mut self) {
+        self.target = ChannelTarget::Composite;
+        self.layer_mask = None;
+        self.selected_colors.clear();
+        self.color_hidden.clear();
+        self.quick_mask_inactive = true;
+        self.quick_mask_hidden = true;
+    }
+
+    /// The Quick Mask row becomes the active one again, and shows again if a deletion had put it away.
+    pub(super) fn activate_quick_mask(&mut self) {
+        if std::mem::take(&mut self.quick_mask_inactive) {
+            self.quick_mask_hidden = false;
+        }
+    }
+
     /// The refusal for a command that reads one channel from the Channels target while every ink
     /// of a Multichannel document is targeted (#19850): the target is then all of the inks, and
     /// the command has no defined result for them, so it names no channel rather than picking the
@@ -201,6 +232,8 @@ pub(crate) fn fix_view(st: &mut DocState) {
             v.all_inks_before_quick_mask = false;
         }
         if !quick {
+            // Entered again, also by a redo, its row is the active one and shows.
+            v.activate_quick_mask();
             v.before_quick_mask = None;
         }
         match v.target {
@@ -307,6 +340,8 @@ pub(crate) enum RedoView {
     TargetAlpha(usize),
     /// Enter Quick Mask in Multichannel: a targeted ink is saved and the Quick Mask targeted.
     EnterQuickMask,
+    /// The Delete key deleted a layer in Quick Mask: the colour channels become active (#28363).
+    ActivateColors,
     /// Exit Quick Mask in Multichannel: the saved ink is targeted again.
     ExitQuickMask,
     /// Another colour mode, from one with `before` colour channels to one with `after`:
@@ -330,7 +365,9 @@ impl RedoView {
                 v.all_inks = false;
                 v.target = ChannelTarget::Composite;
                 v.quick_mask_hidden = false;
+                v.quick_mask_inactive = false;
             }
+            Self::ActivateColors => v.activate_colors_in_quick_mask(),
             Self::ExitQuickMask => {
                 let ink = v.before_quick_mask.take();
                 let every_ink = std::mem::take(&mut v.all_inks_before_quick_mask);
@@ -352,6 +389,16 @@ impl RedoView {
 /// Like [`keep_view_for_undo`], and redoing the step makes `redo`'s change to the view again.
 pub(crate) fn keep_view_for_undo_and_redo(s: &mut Session, before: Option<(u64, ChannelView)>, redo: RedoView) {
     keep_view(s, before, Some(redo));
+}
+
+/// After a step that deleted layers in Quick Mask: the colour channels are active and the Quick Mask row is not (#28363).
+/// Undoing the step brings `before`'s view back, redoing it activates the colour channels again.
+pub(crate) fn activate_colors_after_delete(s: &mut Session, before: Option<(u64, ChannelView)>) {
+    let Some(st) = s.active_mut() else { return };
+    st.channel_view.activate_colors_in_quick_mask();
+    fix_view(st);
+    touch(st);
+    keep_view_for_undo_and_redo(s, before, RedoView::ActivateColors);
 }
 
 fn keep_view(s: &mut Session, before: Option<(u64, ChannelView)>, redo: Option<RedoView>) {
@@ -390,6 +437,49 @@ pub(crate) fn restore_view_after_undo(st: &mut DocState, left: Option<u64>) {
     let Some((_, _, view, _)) = st.undo_channel_views.iter().find(|(from, to, ..)| *from == id && *to == left) else { return };
     st.channel_view = view.clone();
     fix_view(st);
+}
+
+/// After a step that ended Quick Mask: when the Quick Mask row was not the active one, undoing the step leaves it so (#28363).
+pub(crate) fn keep_inactive_row_for_undo(s: &mut Session, before: Option<(u64, ChannelView)>) {
+    if before.as_ref().is_some_and(|(_, view)| view.quick_mask_inactive) {
+        keep_view_for_undo_and_redo(s, before, RedoView::ExitQuickMask);
+    }
+}
+
+/// `history.selectState` just passed from the state `left` to the next one: a deletion in Quick Mask, or the end of Quick
+/// Mask after one, that it takes back or makes again moves the active row as Undo and Redo do (#28363). Reads the view
+/// only, as the document follows later. `session_changed`: the step turned Quick Mask on or off, which ends the Quick Mask
+/// session the inactive row belonged to (a jump installs only its last document, so `fix_view` never sees the states in
+/// between); the step's own saved view, if any, then applies on top.
+pub(crate) fn pass_quick_mask_row(st: &mut DocState, left: Option<u64>, undoing: bool, session_changed: bool) {
+    if session_changed {
+        st.channel_view.activate_quick_mask();
+    }
+    let (Some(left), Some(id)) = (left, st.history.row_id(st.history.past_len())) else { return };
+    let (from, to) = if undoing { (id, left) } else { (left, id) };
+    let Some((_, _, before, redo)) = st.undo_channel_views.iter().find(|(f, t, ..)| *f == from && *t == to) else { return };
+    let v = &mut st.channel_view;
+    if undoing {
+        // Undoing brings the whole saved view back, as `restore_view_after_undo` does.
+        let leaves = |change: &RedoView| match change {
+            RedoView::ActivateColors => true,
+            RedoView::ExitQuickMask | RedoView::Whole(_) => before.quick_mask_inactive,
+            _ => false,
+        };
+        if redo.iter().any(leaves) {
+            v.clone_from(before);
+        }
+        return;
+    }
+    for change in redo {
+        match change {
+            RedoView::ActivateColors => v.activate_colors_in_quick_mask(),
+            // Redoing a step that set the whole view brings that view back, as `restore_view_after_redo` does.
+            RedoView::Whole(view) if before.quick_mask_inactive => v.clone_from(view),
+            RedoView::ExitQuickMask if before.quick_mask_inactive => v.activate_quick_mask(),
+            _ => {}
+        }
+    }
 }
 
 /// Redo just left the state `left` for the current one: when that redid a step that kept its change

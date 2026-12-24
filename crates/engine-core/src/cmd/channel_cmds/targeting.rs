@@ -395,7 +395,7 @@ pub fn inject_target(s: &Session, id: &str, mut params: Value) -> Value {
     }
     let t = match st.channel_view.target {
         ChannelTarget::Alpha(i) if i < st.doc.channels.len() => json!({ "channel": i }),
-        ChannelTarget::Composite if st.doc.quick_mask.is_some() => json!("quickMask"),
+        ChannelTarget::Composite if st.channel_view.quick_mask_takes_composite(&st.doc) => json!("quickMask"),
         ChannelTarget::LayerMask => json!("mask"),
         ChannelTarget::Color(_) if crate::mask_view_cmds::current(st).is_some_and(|v| v.filter) => {
             if !follows_filter_mask(id) {
@@ -560,7 +560,7 @@ pub(crate) fn targeted_channel(s: &Session) -> Option<Value> {
     }
     let t = match st.channel_view.target {
         ChannelTarget::Alpha(i) if i < st.doc.channels.len() => json!({ "channel": i }),
-        ChannelTarget::Composite if st.doc.quick_mask.is_some() => json!("quickMask"),
+        ChannelTarget::Composite if st.channel_view.quick_mask_takes_composite(&st.doc) => json!("quickMask"),
         _ => return None,
     };
     Some(json!({ "target": t }))
@@ -594,7 +594,7 @@ pub(crate) fn filters_target_a_channel(s: &Session) -> bool {
 /// the empty Background still refuses them.
 pub fn edits_channel(s: &Session) -> bool {
     s.active().is_some_and(|st| {
-        st.doc.quick_mask.is_some() && st.channel_view.target == ChannelTarget::Composite
+        st.channel_view.quick_mask_targeted(&st.doc)
             || !st.channel_view.all_inks && matches!(st.channel_view.target, ChannelTarget::Alpha(i) if i < st.doc.channels.len())
     })
 }
@@ -678,6 +678,18 @@ pub(super) fn target_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let selected = if let Some(indices) = colors {
         crate::color_channels::explicit(&json!({"target":{"colors":indices}}), count)?
     } else {
+        // The Quick Mask row shares the composite target; naming it makes it the active one again (#28363).
+        let quick_mask = s
+            .active()
+            .filter(|st| st.doc.quick_mask.is_some())
+            .is_some_and(|st| p.get("channel").and_then(|v| parse_ref(v, &st.doc)) == Some(ChanRef::QuickMask));
+        if quick_mask && !extend {
+            if let Some(st) = s.active_mut() {
+                st.channel_view.activate_quick_mask();
+            }
+            target(s, ChannelTarget::Composite);
+            return Ok(list(s));
+        }
         let t = parse_target(s, p, "channel.target")?;
         if extend {
             let ChannelTarget::Color(k) = t else { return Err(bad("channel.target", "only colour channels can be selected together")) };

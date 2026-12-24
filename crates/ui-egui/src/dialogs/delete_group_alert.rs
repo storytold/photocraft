@@ -23,6 +23,8 @@ pub(crate) struct PendingGroupDelete {
     doc: u64,
     group: u64,
     selected: Vec<u64>,
+    /// The Delete key in Quick Mask asked for the colour channels to be active afterwards (#28363).
+    target_colors: bool,
 }
 
 /// The one group `params` deletes when it has layers in it, resolved the way `layer.delete`
@@ -50,7 +52,9 @@ pub fn intercept(app: &mut PhotocraftApp, command: &str, params: &Value) -> Opti
     }
     let (group, name) = target_group(app, params)?;
     let state = app.session.active()?;
-    let tag = PendingGroupDelete { doc: state.doc.id.0, group: group.0, selected: state.selected_layers().iter().map(|id| id.0).collect() };
+    let selected = state.selected_layers().iter().map(|id| id.0).collect();
+    let target_colors = params.get("targetColors").and_then(Value::as_bool).unwrap_or(false);
+    let tag = PendingGroupDelete { doc: state.doc.id.0, group: group.0, selected, target_colors };
     let prompt = StandardPrompt::custom(crate::i18n::fmt(tl!("Delete the group “{group}” and its contents or delete only the group?"), &[("group", &name)]))
         .title(tl!("Delete Group").to_owned())
         .button(PromptChoice::Proceed, tl!("Group and Contents").to_owned())
@@ -83,7 +87,11 @@ fn confirm(app: &mut PhotocraftApp, pending: PendingGroupDelete, group_only: boo
     if pending.doc != state.doc.id.0 || pending.selected != state.selected_layers().iter().map(|id| id.0).collect::<Vec<_>>() {
         return Err(tl!("The document or selected layers changed. Please request deletion again.").into());
     }
-    app.run_command(COMMAND, json!({"layer": pending.group, "groupOnly": group_only}))
+    let mut params = json!({"layer": pending.group, "groupOnly": group_only});
+    if pending.target_colors {
+        params["targetColors"] = json!(true);
+    }
+    app.run_command(COMMAND, params)
 }
 
 #[cfg(test)]

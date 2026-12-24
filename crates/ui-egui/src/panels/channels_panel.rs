@@ -105,7 +105,7 @@ fn row_presentation(row: Row, context: &RowPresentationContext<'_>, mask_visible
             let targeted = context.view.target == ChannelTarget::Alpha(i) || (context.view.all_inks && !context.quick && channel.spot.is_some());
             (channel.name.clone(), context.view.alpha_shown(i), targeted)
         }
-        Row::QuickMask => ("Quick Mask".to_string(), !context.view.quick_mask_hidden, context.view.target == ChannelTarget::Composite),
+        Row::QuickMask => ("Quick Mask".to_string(), !context.view.quick_mask_hidden, context.view.quick_mask_targeted(context.doc)),
         Row::LayerMask => (context.masked.map_or_else(String::new, mask_row_name), mask_visible, context.mask_targeted),
     };
     RowPresentation { name, visible, selected }
@@ -155,8 +155,10 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<ChannelRow<Row>> {
     let colors = doc.pixel_format().mode.color_channels();
     let quick = doc.quick_mask.is_some();
     let masked = st.active_layer.and_then(|id| doc.layer(id)).filter(|l| l.mask.is_some());
-    let mask_targeted = mask_row_targeted(masked.is_some(), app.ui.mask_target, view.target, quick);
-    let context = RowPresentationContext { doc, view, mode, colors, gray_view: gray_view(st), quick, mask_targeted, masked };
+    // The Quick Mask row can be listed and inactive: the composite then means the layers (#28363).
+    let quick_active = view.quick_mask_takes_composite(doc);
+    let mask_targeted = mask_row_targeted(masked.is_some(), app.ui.mask_target, view.target, quick_active);
+    let context = RowPresentationContext { doc, view, mode, colors, gray_view: gray_view(st), quick: quick_active, mask_targeted, masked };
     // Multichannel images are their ink channels only (no composite or colour rows).
     let multichannel = doc.mode == photocraft_doc::ColorMode::Multichannel;
     let mut keys = if multichannel { Vec::new() } else { vec![Row::Composite] };
@@ -384,8 +386,11 @@ fn report<T>(app: &mut PhotocraftApp, result: Result<T, String>) {
 
 /// A click on a row targets its channel; the mask row targets the layer mask, the composite and colour rows the pixels.
 fn target(app: &mut PhotocraftApp, key: Row, extend: bool) {
-    let Some(mode) = app.session.active().map(|st| st.doc.pixel_format().mode) else { return };
-    if key == Row::LayerMask {
+    let Some((mode, quick_inactive)) = app.session.active().map(|st| (st.doc.pixel_format().mode, st.channel_view.quick_mask_inactive)) else { return };
+    if key == Row::QuickMask && quick_inactive {
+        // The composite reference would keep the colour channels active.
+        let _ = app.run("channel.target", json!({ "channel": key.reference() }));
+    } else if key == Row::LayerMask {
         let _ = app.run("channel.target", json!({ "channel": "mask" }));
         app.ui.mask_target = true;
     } else {

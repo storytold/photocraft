@@ -89,7 +89,8 @@ pub(super) fn isolated_curve_channel_at(st: &DocState, layers_panel_mask: bool, 
             Target::Pixels => None,
         };
     }
-    if (matches!(st.channel_view.target, ChannelTarget::Color(_)) || (st.channel_view.target == ChannelTarget::Composite && doc.quick_mask.is_none()))
+    if (matches!(st.channel_view.target, ChannelTarget::Color(_))
+        || (st.channel_view.target == ChannelTarget::Composite && !st.channel_view.quick_mask_takes_composite(doc)))
         && crate::mask_view_cmds::current(st).is_some_and(|v| v.filter)
     {
         return filter_mask_curve_channel_at(st, layer);
@@ -110,7 +111,7 @@ pub(super) fn isolated_curve_channel_at(st: &DocState, layers_panel_mask: bool, 
             translate: false,
             gray: Some(GraySurface::Alpha(i)),
         }),
-        ChannelTarget::Composite if doc.quick_mask.is_some() => Some(IsolatedCurveChannel {
+        ChannelTarget::Composite if st.channel_view.quick_mask_takes_composite(doc) => Some(IsolatedCurveChannel {
             name: "Quick Mask".into(),
             components: None,
             key: "",
