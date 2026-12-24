@@ -149,13 +149,15 @@ fn reason(error: &EngineError) -> String {
 }
 
 /// The alert for a file or set `name` that `tool.presets.load` refused. A file that is no tool preset file gets one
-/// plain sentence; any other refusal keeps its reason.
+/// plain sentence; any other refusal keeps its reason, on a line of its own because `i18n::fmt` would fill a
+/// placeholder inside the name.
 fn refusal(name: &str, error: &EngineError) -> String {
     let reason = reason(error);
     if reason.starts_with("not a tool preset file") {
         crate::i18n::fmt(tl!("{file} is not a tool preset file."), &[("file", name)])
     } else {
-        crate::i18n::fmt(tl!("{file} could not be loaded: {reason}"), &[("file", name), ("reason", &reason)])
+        let message = crate::i18n::fmt(tl!("{file} could not be loaded."), &[("file", name)]);
+        format!("{message}\n{reason}")
     }
 }
 
