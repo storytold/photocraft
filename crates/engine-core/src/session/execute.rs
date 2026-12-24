@@ -242,6 +242,9 @@ impl Session {
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
             return Err(why.into());
         }
+        if let Some(why) = deinterlace_mode_refusal(self, spec.id, params) {
+            return Err(why.into());
+        }
         if let Some(why) = commands::fill_several_layers_refusal(self, spec.id, params) {
             return Err(why.into());
         }
@@ -612,6 +615,23 @@ fn bitmap_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static
         "image.adjustments.colorBalance" => r#"The command "Color Balance" is not currently available."#,
         _ => "not available in Bitmap mode",
     })
+}
+
+/// CMYK and Indexed Color documents refuse De-Interlace on a layer's pixels, also when Last Filter
+/// would repeat it (#28024). A targeted mask, alpha channel or Quick Mask still takes it.
+fn deinterlace_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
+    let repeated = crate::filters::repeat_last_filter(s, id, params);
+    let (id, params) = repeated.as_ref().map_or((id, params), |(id, params)| (id.as_str(), params));
+    if id != "filter.video.deInterlace" {
+        return None;
+    }
+    let why = match s.active()?.doc.mode {
+        photocraft_color::ColorMode::Cmyk => "not available in CMYK Color mode",
+        photocraft_color::ColorMode::Indexed => "not available in Indexed Color mode",
+        _ => return None,
+    };
+    let target = channel_cmds::target_of(&channel_cmds::inject_target(s, id, params.clone()));
+    (target == channel_cmds::Target::Pixels).then_some(why)
 }
 
 #[cfg(test)]
