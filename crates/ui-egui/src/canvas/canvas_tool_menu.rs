@@ -1681,7 +1681,8 @@ fn pen_point_at(app: &PhotocraftApp, target: PathRef, hit: BezierHit) -> Option<
 }
 
 /// The curve parameter, strictly between 0 and 1, of a point about half a document pixel short of
-/// `b` on the segment from `a` to `b` (`path.addAnchor` refuses the ends themselves).
+/// `b` on the segment from `a` to `b` (`path.addAnchor` refuses the ends themselves). The middle of
+/// the segment when the search finds no point farther than that from `b`.
 fn just_before_end(a: &Knot, b: &Knot) -> f64 {
     let (mut low, mut high) = (0.0_f64, 1.0_f64);
     for _ in 0..40 {
@@ -1696,7 +1697,7 @@ fn just_before_end(a: &Knot, b: &Knot) -> f64 {
             high = t;
         }
     }
-    (low + high) / 2.0
+    if low == 0.0 { 0.5 } else { (low + high) / 2.0 }
 }
 
 const POINT_DELETE: &str = "path.deleteAnchor";

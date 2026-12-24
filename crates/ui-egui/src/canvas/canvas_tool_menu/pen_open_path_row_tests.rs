@@ -3,6 +3,7 @@
 
 use egui::Modifiers;
 use egui_kittest::kittest::Queryable as _;
+use photocraft_doc::vector::Knot;
 use serde_json::json;
 
 use super::delete_anchor_menu_tests::{assert_top_entry, saved, steps};
@@ -125,4 +126,16 @@ fn an_end_is_looked_up_in_the_view_that_was_clicked() {
     assert!(super::open_at_from(h.state_mut(), Tool::Pen, craft::keymap::Mods::NONE, at, [100.0, 100.0], None, asked));
     let point = h.state().ui.canvas_tool_menu.as_ref().and_then(|menu| menu.point.as_ref());
     assert!(point.is_some_and(|(command, params, _)| command == "path.deleteAnchor" && params["knot"] == 0), "{point:?}");
+}
+
+#[test]
+fn a_segment_shorter_than_the_step_back_is_split_in_the_middle() {
+    let (a, b) = (Knot::corner(100.0, 100.0), Knot::corner(100.3, 100.0));
+    assert_eq!(super::just_before_end(&a, &b), 0.5);
+    // Close anchors with a long bulge between them are not a short segment.
+    let (mut a, mut b) = (a, b);
+    a.out_ctrl.y = 140.0;
+    b.in_ctrl.y = 140.0;
+    let t = super::just_before_end(&a, &b);
+    assert!(t > 0.9 && t < 1.0, "{t}");
 }
