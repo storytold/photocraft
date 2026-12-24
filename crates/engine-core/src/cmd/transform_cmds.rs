@@ -353,6 +353,10 @@ fn warp_gray_in(s: &Surface, h: &Homography, interp: Interp, canvas: Option<Rect
     }
     tmp.try_write_region(src, &lifted)?;
     let w = match canvas {
+        // Onto whole pixels (Convert to Layers): nothing past the mask's own box, as the pixels it masks.
+        Some(canvas) if photocraft_algo::warp::snapped_placement(canvas, h, interp).is_some() => {
+            photocraft_algo::warp::warp_in_box(&tmp, src, h, interp, canvas)?
+        }
         Some(canvas) => warp_surface_in_canvas(&tmp, src, h, interp, canvas)?,
         None => warp_surface(&tmp, src, h, interp)?,
     };
@@ -1124,8 +1128,11 @@ fn warp_whole(surf: &Surface, h: &Homography, interp: LayerInterpolation, ctl: &
     {
         return Ok(scaled);
     }
-    let snapped = interp.snapped(h, pixel_interp);
-    let h = snapped.as_ref().unwrap_or(h);
+    if let Some(canvas) = interp.canvas
+        && let Some(snapped) = interp.snapped(h, pixel_interp)
+    {
+        return Ok(photocraft_algo::warp::warp_in_box(surf, src, &snapped, pixel_interp, canvas)?);
+    }
     match interp.canvas {
         Some(canvas) => warp_surface_in_canvas_with(surf, src, h, pixel_interp, canvas, ctl)?,
         None => warp_surface_with(surf, src, h, pixel_interp, ctl)?,

@@ -129,13 +129,19 @@ pub fn place_source_sampled(
     let h = snapped_placement(src_rect, &h, interpolation).unwrap_or(h);
     // Only scaled and moved: the reference application draws the placement in its box snapped
     // out to whole pixels and nothing past it (a kernel's overshoot beyond the edge is dropped).
-    if near(b, 0.0)
-        && near(c, 0.0)
-        && let Some(clip) = snapped_box(src_rect, [h.0[0], h.0[3], h.0[1], h.0[4], h.0[2], h.0[5]])
-    {
-        return crate::transform::warp_surface_in_canvas_clipped(src, src_rect, &h, interpolation, src_rect, clip);
+    if near(b, 0.0) && near(c, 0.0) {
+        return warp_in_box(src, src_rect, &h, interpolation, src_rect);
     }
     crate::transform::warp_surface_in_canvas(src, src_rect, &h, interpolation, src_rect)
+}
+
+/// [`crate::transform::warp_surface_in_canvas`] for a map that only scales and moves, keeping nothing past the box
+/// `src_rect` lands in, snapped out to whole pixels: the repeated canvas edge would fill the pixel next to it.
+pub fn warp_in_box(src: &Surface, src_rect: Rect, h: &crate::transform::Homography, interpolation: Interp, canvas: Rect) -> Result<Surface, AllocationError> {
+    match snapped_box(src_rect, [h.0[0], h.0[3], h.0[1], h.0[4], h.0[2], h.0[5]]) {
+        Some(clip) => crate::transform::warp_surface_in_canvas_clipped(src, src_rect, h, interpolation, canvas, clip),
+        None => crate::transform::warp_surface_in_canvas(src, src_rect, h, interpolation, canvas),
+    }
 }
 
 /// The map a bicubic variant draws a placement with that is only scaled and moved by `h`. A smart object's box has
