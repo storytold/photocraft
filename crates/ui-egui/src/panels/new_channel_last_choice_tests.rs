@@ -122,18 +122,6 @@ fn channel_options_set_it_for_an_alpha_channel_but_not_with_spot_color() {
     assert_eq!(settings(&plain_click(&mut app)), green, "a spot color is not what an alpha channel gets");
 }
 
-/// Channel Options opens with the channel's own values, so a rename alone hands those on, not the rows' defaults.
-#[test]
-fn renaming_an_alpha_channel_hands_on_the_settings_it_has() {
-    let mut app = app();
-    new_channel(&mut app, &blue());
-    let id = channel_options_ui::open(&mut app, &json!(0)).unwrap();
-    answer(&mut app, id, &json!({"name": "Sky"}));
-    let renamed = app.session.active().unwrap().doc.channels[0].clone();
-    assert_eq!((renamed.name.as_str(), settings(&renamed)), ("Sky", BLUE));
-    assert_eq!(settings(&plain_click(&mut app)), BLUE);
-}
-
 /// Not measured, so kept: Quick Mask Options neither set nor use the remembered values.
 #[test]
 fn quick_mask_options_do_not_change_it() {
@@ -188,6 +176,22 @@ fn new_channel_draws_the_settings_confirmed_last() {
     // The Layers panel has an Opacity field too; the new document's layer has 100 % there.
     let opacities = h.query_all_by_role(Role::SpinButton).filter(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with("Opacity")));
     assert!(opacities.into_iter().any(|node| node.accesskit_node().numeric_value() == Some(80.0)));
+}
+
+/// Types into the drawn dialog: a form that draws the rows' defaults sends those with the new name.
+#[test]
+fn renaming_an_alpha_channel_hands_on_the_settings_it_has() {
+    let mut h = launch(&Arc::new(MemoryFiles::default()));
+    confirm_blue(&mut h);
+    channel_options_ui::open(h.state_mut(), &json!(0)).unwrap();
+    h.run_steps(4);
+    h.event(egui::Event::Text("Sky".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    let renamed = h.state().session.active().unwrap().doc.channels[0].clone();
+    assert_eq!((settings(&renamed), renamed.name.as_str()), (BLUE, "Sky"));
+    assert_eq!(settings(&plain_click(h.state_mut())), BLUE);
 }
 
 #[test]
