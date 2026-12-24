@@ -479,3 +479,40 @@ fn a_retried_commit_pastes_the_image_its_workspace_showed() {
     assert!(clip.surface.rgba(b.x0, b.y0)[1] > 0.9, "{:?}", clip.surface.rgba(b.x0, b.y0));
     assert!(app.session.vanishing_paste.is_none(), "the captured image was taken");
 }
+
+#[test]
+fn reopened_on_a_same_size_document_the_workspace_reads_the_new_layer() {
+    // The canvas keeps its textures between sessions, keyed by size and revision: a new session whose pictures counted
+    // from 0 again showed the last document's layer, and its paste and stamp previews (photocraft#26181).
+    let mut app = app_with_layer();
+    copy_red_square(&mut app);
+    let stroke = json!({"source": [60, 60], "points": [[120, 80], [124, 80], [128, 80]], "size": 12, "hardness": 80});
+    let mut h = open(app);
+    set(&mut h, json!({"planes": [full_plane()], "tool": "stamp", "clone": [stroke.clone()]}));
+    let a = source(&h);
+    let a_revisions = [a.image().revision(), a.paste().expect("a paste").revision(), a.stamp_preview().expect("a stamp preview").revision()];
+    let ctx = h.ctx.clone();
+    crate::control::dialogs::workspace_ui(h.state_mut(), &ctx, VP, &json!({"cancel": true})).unwrap();
+    h.run_steps(4);
+    assert!(h.state().vanishing.is_none(), "Cancel closed the workspace");
+
+    // A new document of the same size, filled another colour.
+    let s = &mut h.state_mut().session;
+    s.execute("file.new", json!({"width": 240, "height": 160, "depth": 16})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("edit.fill", json!({"color": "#00ff00"})).unwrap();
+    h.state_mut().sync_views();
+    begin(h.state_mut(), &ctx).unwrap();
+    h.run_steps(4);
+    set(&mut h, json!({"planes": [full_plane()], "tool": "stamp", "clone": [stroke.clone()]}));
+    let b = source(&h);
+    assert_eq!(a.image().size(), b.image().size());
+    let b_revisions = [b.image().revision(), b.paste().expect("a paste").revision(), b.stamp_preview().expect("a stamp preview").revision()];
+    for (picture, (was, is)) in ["layer", "paste", "stamp preview"].iter().zip(a_revisions.into_iter().zip(b_revisions)) {
+        assert_ne!(was, is, "the {picture} picture does not repeat the last session's revision");
+    }
+    assert!(b.image().damage(a_revisions[0]).is_none(), "a display of the last session's layer reads the new one whole");
+    let mut out = ColorImage::new([1, 1], vec![Color32::TRANSPARENT]);
+    b.image().read(PixelRect::new(5, 5, 6, 6), 1, &mut out);
+    assert!(close(out.pixels[0].to_array(), [0.0, 1.0, 0.0, 1.0]), "the new layer: {:?}", out.pixels[0]);
+}

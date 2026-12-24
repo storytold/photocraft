@@ -11,7 +11,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(size) = new_type_size(app) {
         character.size = Some(size);
     }
-    let paragraph = values::paragraph_values(app);
+    let paragraph = values::bar_paragraph_values(app);
     let families = fonts::families();
     let styles = values::style_names(app, &character);
     let methods = values::anti_alias_methods();
@@ -32,7 +32,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // Escape in the family field gives the keys back to the canvas, so the next Q toggles Quick Mask (#19861).
     source.escape_leaves = true;
     bar = bar.font_picker(source).mixed_mark(craft::ui::primitives::MixedMark::QuestionOnWhite);
-    // A mixed selection leaves the anti-aliasing menu without a shown method.
+    // For ordinary multi-layer selections, show the bottommost layer method.
     if let Some(method) = values::anti_alias(app) {
         bar = bar.anti_alias(method);
     }
@@ -42,6 +42,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     let mut out = bar.show(ui);
     fonts::finish_font_state(app, font_state);
+    super::dynamic_text::toggle(app, ui);
     values::apply_bar_events(app, &out.edits);
     values::follow_family(app, crate::type_font_preview::PreviewOwner::OptionsBar, std::mem::take(&mut out.preview_family), out.rested_family.as_deref());
     if let Some(request) = out.requests.take_color() {
@@ -269,6 +270,10 @@ mod orientation_toggle_state_tests;
 #[cfg(test)]
 #[path = "vertical_mask_align_buttons_tests.rs"]
 mod vertical_mask_align_buttons_tests;
+
+#[cfg(test)]
+#[path = "options_bar_mixed_alignment_tests.rs"]
+pub(super) mod options_bar_mixed_alignment_tests;
 
 #[cfg(test)]
 #[path = "auto_font_size_tests.rs"]

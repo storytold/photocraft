@@ -89,8 +89,8 @@ fn native_windows() -> (Levels, Hidden) {
     (levels, hidden)
 }
 
-/// The app with one document floated in its own window and a second view of it from New Window for Document, both
-/// OS windows of their own as on the desktop; `dialog` opens a dialog in the main window first. Returns the level
+/// The app with one document's two views (the second from New Window for Document) floated, each in an OS window of
+/// its own as on the desktop; `dialog` opens a dialog in the main window first. Returns the level
 /// each document window last stood at (under the dialog, when one opened), and the OS windows the app hid, also
 /// while the dialog closed.
 fn document_window_levels(dialog: bool) -> (Vec<(String, Option<WindowLevel>)>, Vec<ViewportId>) {
@@ -105,8 +105,11 @@ fn document_window_levels(dialog: bool) -> (Vec<(String, Option<WindowLevel>)>, 
     for _ in 0..3 {
         pass(&mut app, &ctx, &hidden);
     }
-    crate::menus::invoke(&mut app, &ctx, "window.arrange.floatInWindow", json!({})).expect("the document floats");
     crate::menus::invoke(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).expect("a second view opens");
+    let document = app.session.documents()[0].doc.id;
+    for key in super::document_windows::views_of(&app, document) {
+        crate::menus::invoke(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": document.0, "view": key.view})).expect("the view floats");
+    }
     if dialog {
         let _dialog = crate::filter_dialog::open(&mut app, "image.rotation.arbitrary");
         assert!(app.dialog_open(), "the dialog is open in the main window");

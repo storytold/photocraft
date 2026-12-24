@@ -29,6 +29,11 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     rows
 }
 
+/// Stable labels for the shortcut list, including before the first mask state is published.
+pub(crate) fn shortcut_rows() -> Vec<PanelRow> {
+    labelled_commands().into_iter().map(|(command, label)| PanelRow::Labelled(craft::ui::runtime::env::Label::from(label.to_owned()), command)).collect()
+}
+
 fn load_command(operation: &str) -> CommandRef {
     CommandRef::new(format!("{}{operation}", layers_tree::LOAD_MASK))
 }
@@ -45,25 +50,26 @@ fn mask_load_label(language: crate::i18n::Lang, title_case: &'static str, title_
     }
 }
 
+fn labelled_commands() -> [(CommandRef, &'static str); 4] {
+    let language = crate::i18n::current();
+    [
+        (CommandRef::new(layers_tree::MASK_OPTIONS), tl!("Mask Options…")),
+        (load_command("add"), mask_load_label(language, "Add Mask To Selection", tl!("Add Mask To Selection"), "Add Mask to Selection")),
+        (
+            load_command("subtract"),
+            mask_load_label(language, "Subtract Mask From Selection", tl!("Subtract Mask From Selection"), "Subtract Mask from Selection"),
+        ),
+        (
+            load_command("intersect"),
+            mask_load_label(language, "Intersect Mask With Selection", tl!("Intersect Mask With Selection"), "Intersect Mask with Selection"),
+        ),
+    ]
+}
+
 pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
     let targeted = mask_layer(app).is_some();
     let facts = (targeted, crate::i18n::current().code());
-    derived_states(app, name, &facts, || {
-        [
-            (CommandRef::new(layers_tree::MASK_OPTIONS), tl!("Mask Options…")),
-            (load_command("add"), mask_load_label(crate::i18n::current(), "Add Mask To Selection", tl!("Add Mask To Selection"), "Add Mask to Selection")),
-            (
-                load_command("subtract"),
-                mask_load_label(crate::i18n::current(), "Subtract Mask From Selection", tl!("Subtract Mask From Selection"), "Subtract Mask from Selection"),
-            ),
-            (
-                load_command("intersect"),
-                mask_load_label(crate::i18n::current(), "Intersect Mask With Selection", tl!("Intersect Mask With Selection"), "Intersect Mask with Selection"),
-            ),
-        ]
-        .map(|(command, label)| (command, CommandState::new().enabled(targeted).title(label)))
-        .into()
-    })
+    derived_states(app, name, &facts, || labelled_commands().map(|(command, label)| (command, CommandState::new().enabled(targeted).title(label))).into())
 }
 
 pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {

@@ -10,7 +10,7 @@ use photocraft_raster::Surface;
 /// Source pixels retained to identify a split must count toward its cache budget too.
 #[test]
 fn oversized_source_pixels_are_not_pinned_by_the_split_cache() {
-    let _cache_guard = crate::SHAPE_SPLIT_CACHE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _cache = crate::lock_shape_split_cache();
     shape_split::purge_cache();
     let mut source = Surface::new(PixelFormat::RGBA8);
     // Shared tiles represent 256 MiB of source pixels without a large test allocation.

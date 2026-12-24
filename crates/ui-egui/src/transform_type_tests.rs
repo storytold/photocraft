@@ -118,20 +118,20 @@ fn distort_and_perspective_corner_drags_scale_editable_type() {
     }
 }
 
-/// Point type is framed by its text box (#20036), but ink raised past it by baseline shift stays
+/// Point type is framed by its text box (#20036), but ink reaching past it (an accented capital) stays
 /// in the moving preview while the box is open instead of vanishing with the hidden layer.
 #[test]
 fn free_transform_previews_point_type_ink_past_its_text_box() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 240, "height": 160})).unwrap();
     app.sync_views();
-    app.run("type.create", json!({"x": 20, "y": 110, "text": "Hello", "size": 36, "baselineShift": 30})).unwrap();
+    app.run("type.create", json!({"x": 20, "y": 110, "text": "ÅÅ", "size": 72})).unwrap();
     let ink = type_bounds(&app);
     let text_box = {
         let st = app.session.active().unwrap();
         photocraft_engine::transform_cmds::transform_frame(&st.doc, st.doc.layer(st.active_layer.unwrap()).unwrap())
     };
-    assert!(ink.y0 < text_box.y0, "the raised ink reaches above the text box: {ink:?} vs {text_box:?}");
+    assert!(ink.y0 < text_box.y0, "the accents reach above the text box: {ink:?} vs {text_box:?}");
     let ctx = app.ctx().clone();
     crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
     let r = app.ui.transform.as_ref().unwrap().session.rect();

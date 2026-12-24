@@ -3,6 +3,12 @@ use super::*;
 use photocraft_doc::text::CharStyle;
 
 fn numeric_font(source: &[u8], style: &str, ps: &str) -> Vec<u8> {
+    static_font(source, &format!("Numeric Test {style}"), "Numeric Test", style, ps)
+}
+
+/// `source` renamed to the static face `style` of `family` (legacy family name `legacy`) with the
+/// PostScript name `ps`, at weight class 400.
+fn static_font(source: &[u8], legacy: &str, family: &str, style: &str, ps: &str) -> Vec<u8> {
     let mut bytes = source.to_vec();
     let count = u16::from_be_bytes(bytes[4..6].try_into().unwrap()) as usize;
     let mut name_record = 0;
@@ -15,8 +21,7 @@ fn numeric_font(source: &[u8], style: &str, ps: &str) -> Vec<u8> {
             _ => {}
         }
     }
-    let legacy = format!("Numeric Test {style}");
-    let names = [(1u16, legacy.as_str()), (2, "Regular"), (6, ps), (16, "Numeric Test"), (17, style)];
+    let names = [(1u16, legacy), (2, "Regular"), (6, ps), (16, family), (17, style)];
     let mut table = Vec::new();
     let mut strings = Vec::new();
     for value in [0u16, names.len() as u16, (6 + names.len() * 12) as u16] {
@@ -274,9 +279,15 @@ fn instance_font_with_prefix(source: &[u8], prefix: Option<&str>) -> Vec<u8> {
 
 /// [`instance_font_with_prefix`] with its family name and the subfamily name of its first instance.
 fn instance_font_named(source: &[u8], family: &str, prefix: Option<&str>, subfamily: &str) -> Vec<u8> {
+    instance_font_built(source, family, prefix, subfamily, ("Heavy", true))
+}
+
+/// [`instance_font_named`] with the second instance's subfamily name and whether it names itself
+/// `InstanceTest-Black` (else it has no PostScript name either).
+fn instance_font_built(source: &[u8], family: &str, prefix: Option<&str>, subfamily: &str, (heavy, heavy_ps): (&str, bool)) -> Vec<u8> {
     let mut names = vec![(1u16, family), (2, "Regular"), (6, "InstanceTest-Regular"), (16, family)];
     names.extend(prefix.map(|p| (25, p)));
-    names.extend([(256, "Weight"), (257, "Width"), (258, subfamily), (259, "InstanceTest-Black"), (260, "Heavy")]);
+    names.extend([(256, "Weight"), (257, "Width"), (258, subfamily), (259, "InstanceTest-Black"), (260, heavy)]);
     let mut name = Vec::new();
     let mut strings = Vec::new();
     for value in [0u16, names.len() as u16, (6 + names.len() * 12) as u16] {
@@ -303,7 +314,7 @@ fn instance_font_named(source: &[u8], family: &str, prefix: Option<&str>, subfam
         fvar.extend([0, 0]);
         fvar.extend(name_id.to_be_bytes());
     }
-    for (subfamily, coords, ps) in [(258u16, [300.0, 75.0], 0xFFFFu16), (260, [900.0, 100.0], 259)] {
+    for (subfamily, coords, ps) in [(258u16, [300.0, 75.0], 0xFFFFu16), (260, [900.0, 100.0], if heavy_ps { 259 } else { 0xFFFF })] {
         fvar.extend(subfamily.to_be_bytes());
         fvar.extend([0, 0]);
         for v in coords {
@@ -512,4 +523,76 @@ fn postscript_name_of_a_named_instance_lays_out_at_that_instance() {
     let explicit = width(CharStyle { variations: axes, ..base });
     assert!(explicit < family * 0.8, "wdth 75 is narrower: {explicit} vs {family}");
     assert!((instance - explicit).abs() < 0.5, "instance: {instance} px, its axes: {explicit} px, default instance: {family} px");
+}
+
+/// #26496: a family whose static faces and variable face name the same faces (the bundled static
+/// Inter beside an installed variable Inter, both "Inter-Regular") lists each face once in Match
+/// Font, and each named instance carries its own PostScript name, weight and axis values instead
+/// of the variable face's, so it is drawn at that instance and not as the static Regular.
+#[test]
+fn match_font_lists_each_face_of_a_mixed_family_once_with_its_own_postscript_name() {
+    use crate::match_font::{MatchScript, candidates};
+    use photocraft_doc::TextLayer;
+    use photocraft_doc::text::TextRun;
+    use photocraft_raster::Interrupt;
+    // The variable face's first instance is "Light Condensed" (derived name), then "Regular" as the
+    // static face is; "Heavy" names itself InstanceTest-Black either way.
+    for first in ["Light Condensed", "Regular"] {
+        let mut engine = crate::TextEngine::new();
+        engine.fonts.register_font_data(static_font(&INTER_REGULAR, "Instance Test", "Instance Test", "Regular", "InstanceTest-Regular"));
+        engine.fonts.register_font_data(instance_font_named(&INTER_REGULAR, "Instance Test", None, first));
+        let rows: Vec<_> = candidates(&mut engine, MatchScript::Roman, &Interrupt::NONE).into_iter().filter(|c| c.family == "Instance Test").collect();
+        let names: Vec<(&str, Option<&str>)> = rows.iter().map(|c| (c.style.as_str(), c.postscript_name.as_deref())).collect();
+        let mut styles: Vec<&str> = names.iter().map(|(style, _)| *style).collect();
+        styles.sort_unstable();
+        styles.dedup();
+        let mut ps: Vec<_> = names.iter().map(|(_, ps)| *ps).collect();
+        ps.sort_unstable();
+        ps.dedup();
+        assert_eq!((styles.len(), ps.len()), (rows.len(), rows.len()), "{first}: each face once, each with its own PostScript name: {names:?}");
+        let row = |style: &str| rows.iter().find(|c| c.style == style).unwrap_or_else(|| panic!("{first}: no {style} row in {names:?}"));
+        assert_eq!(row("Heavy").postscript_name.as_deref(), Some("InstanceTest-Black"), "{first}");
+        assert!(row("Heavy").weight > row("Regular").weight, "{first}: {names:?}");
+        if first == "Regular" {
+            assert_eq!(rows.len(), 2, "the variable face's Regular is the static Regular's row: {names:?}");
+            continue;
+        }
+        assert_eq!(rows.len(), 3, "{names:?}");
+        let light = row("Light Condensed");
+        assert_eq!(light.postscript_name.as_deref(), Some("InstanceTest-LightCondensed"));
+        // Drawn as the search draws it: narrower than the static Regular (the instance's wdth 75).
+        let text = "Hamburgefonstiv 0123";
+        let mut width = |c: &crate::match_font::Candidate| {
+            let style = CharStyle {
+                font_family: c.family.clone(),
+                font_style: c.style.clone(),
+                postscript_name: c.postscript_name.clone(),
+                weight: c.weight.round() as u16,
+                variations: c.variations.clone(),
+                size_pt: 72.0,
+                ..Default::default()
+            };
+            let layout = engine.layout(&TextLayer { text: text.into(), runs: vec![TextRun { len: text.len(), style }], ..Default::default() }, 96.0);
+            layout.lines[0].x1 - layout.lines[0].x0
+        };
+        let (light_width, regular_width) = (width(light), width(row("Regular")));
+        assert!(light_width < regular_width * 0.8, "Light Condensed {light_width} px vs Regular {regular_width} px");
+    }
+}
+
+/// #26496: named instances without a PostScript name whose subfamily names have no ASCII letter
+/// or digit (Japanese-only names) derive no name, so they do not all become "InstanceTest-" and
+/// Match Font lists every one of them, not only the first.
+#[test]
+fn match_font_lists_every_instance_whose_name_derives_no_postscript_name() {
+    use crate::match_font::{MatchScript, candidates};
+    use photocraft_raster::Interrupt;
+    let mut engine = crate::TextEngine::new();
+    engine.fonts.register_font_data(instance_font_built(&INTER_REGULAR, "Instance Test", None, "細字", ("極太", false)));
+    let faces = engine.fonts.faces("Instance Test");
+    let names: Vec<_> = faces.iter().flat_map(|f| f.instance_postscript_names.clone()).collect();
+    assert!(names.len() == 2 && names.iter().all(Option::is_none), "nothing to derive from the names: {names:?}");
+    let rows: Vec<_> = candidates(&mut engine, MatchScript::Roman, &Interrupt::NONE).into_iter().filter(|c| c.family == "Instance Test").collect();
+    let styles: Vec<&str> = rows.iter().map(|c| c.style.as_str()).collect();
+    assert!(styles.contains(&"細字") && styles.contains(&"極太"), "every instance is listed: {styles:?}");
 }

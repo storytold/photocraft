@@ -398,11 +398,17 @@ fn alpha_bounds(buf: &photocraft_compose::Buffer, region: Rect) -> Rect {
     b
 }
 
-pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
-    let ids = match crate::commands::explicit_layer(s, p)? {
+/// The layers Convert to Smart Object wraps: the layer `p` names, else the selection.
+pub(super) fn convert_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
+    Ok(match crate::commands::explicit_layer(s, p)? {
         Some(id) => vec![id],
         None => crate::layer_multi_cmds::selected(s),
-    };
+    })
+}
+
+pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
+    let ids = convert_targets(s, p)?;
+    super::lock_all(s, &ids)?;
     refuse_open_contents(s, &ids)?;
     let new_id = s.edit("Convert to Smart Object", |doc, active| {
         let ids = crate::layer_multi_cmds::top_level(doc, &ids);

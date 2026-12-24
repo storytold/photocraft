@@ -572,7 +572,7 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
             let path = doc.work_path.take().ok_or_else(|| EngineError::Other("no work path".into()))?;
             let symmetry = follows.then(|| {
                 crate::symmetry_cmds::deactivate(doc);
-                photocraft_doc::PathSymmetry { preset: None, active: true }
+                photocraft_doc::PathSymmetry { active: true, ..Default::default() }
             });
             doc.paths.push(NamedPath { name: to.clone(), path, psd_raw: None, symmetry });
             return Ok(());

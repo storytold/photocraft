@@ -114,6 +114,14 @@ impl Fixture {
         self.check_import(id, choice == "replace");
     }
 
+    /// The name of the n-th group beside the file's: brushes take "Kit 2", gradients "Kit (2)".
+    fn numbered(&self, n: u32) -> String {
+        match self.kind {
+            Kind::Brushes => format!("{} {n}", self.stem),
+            Kind::Gradients => format!("{} ({n})", self.stem),
+        }
+    }
+
     /// Compare every imported entry and check that a second confirmation cannot replay the import.
     fn check_import(&mut self, id: DialogId, replace: bool) {
         assert!(alerts::prompt_tagged::<PresetClash>(&self.app).is_none(), "the answer closes the question");
@@ -127,10 +135,10 @@ impl Fixture {
                 expected[0]["items"][0]["name"] = json!("Ember 2");
             }
             assert_eq!(group(&self.app, self.kind, self.stem), expected, "only the requested group is replaced with the file's values");
-            assert_eq!(group(&self.app, self.kind, &format!("{} (2)", self.stem)), json!([]));
+            assert_eq!(group(&self.app, self.kind, &self.numbered(2)), json!([]));
         } else {
             assert_eq!(group(&self.app, self.kind, self.stem), self.edited, "a new group keeps the existing edits");
-            let sibling = format!("{} (2)", self.stem);
+            let sibling = self.numbered(2);
             let mut expected = self.original.clone();
             match self.kind {
                 Kind::Brushes => {
@@ -148,7 +156,7 @@ impl Fixture {
                 }
             }
             assert_eq!(group(&self.app, self.kind, &sibling), expected, "every file entry is imported once into the sibling");
-            assert_eq!(group(&self.app, self.kind, &format!("{} (3)", self.stem)), json!([]));
+            assert_eq!(group(&self.app, self.kind, &self.numbered(3)), json!([]));
         }
         let after = library(&self.app);
         let again = call(&mut self.app, &self.ctx, "ui.dialog.confirm", json!({"dialog":id}));
