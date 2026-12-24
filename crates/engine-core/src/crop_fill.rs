@@ -57,6 +57,9 @@ pub(crate) struct Coverage {
 }
 
 impl Coverage {
+    /// How far (px) turning a layer can spread a pixel.
+    const RESAMPLED: f64 = 3.0;
+
     /// An unrotated crop to `r` (original document px).
     pub fn crop(r: Rect, width: u32, height: u32) -> Self {
         Coverage { map: [1.0, 0.0, 0.0, 1.0, f64::from(r.x0), f64::from(r.y0)], width: f64::from(width), height: f64::from(height), rotated: false, held: None }
@@ -105,6 +108,29 @@ impl Coverage {
         };
         const ROUND: [(f64, f64); 5] = [(0.0, 0.0), (-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)];
         ROUND.iter().all(|&(dx, dy)| at(x + dx, y + dy))
+    }
+
+    /// The bounds of the cropped `canvas` in the original document (px), widened by
+    /// [`Coverage::RESAMPLED`].
+    fn frame_bounds(&self, canvas: Rect) -> Rect {
+        let [a, b, c, d, e, f] = self.map;
+        let corners = [(canvas.x0, canvas.y0), (canvas.x1, canvas.y0), (canvas.x0, canvas.y1), (canvas.x1, canvas.y1)].map(|(u, v)| {
+            let (u, v) = (f64::from(u), f64::from(v));
+            (a * u + b * v + e, c * u + d * v + f)
+        });
+        let low = |pick: fn(&(f64, f64)) -> f64| (corners.iter().map(pick).fold(f64::INFINITY, f64::min) - Self::RESAMPLED).floor() as i32;
+        let high = |pick: fn(&(f64, f64)) -> f64| (corners.iter().map(pick).fold(f64::NEG_INFINITY, f64::max) + Self::RESAMPLED).ceil() as i32;
+        Rect::new(low(|p| p.0), low(|p| p.1), high(|p| p.0), high(|p| p.1))
+    }
+
+    /// Whether the original document's pixel (x, y) reaches the cropped `canvas`: its centre maps
+    /// inside, or no more than [`Coverage::RESAMPLED`] outside. The map only turns and moves.
+    fn in_frame(&self, x: i32, y: i32, canvas: Rect) -> bool {
+        let [a, b, c, d, e, f] = self.map;
+        let (dx, dy) = (f64::from(x) + 0.5 - e, f64::from(y) + 0.5 - f);
+        let (u, v) = (a * dx + c * dy, b * dx + d * dy);
+        let m = Self::RESAMPLED;
+        u >= f64::from(canvas.x0) - m && v >= f64::from(canvas.y0) - m && u <= f64::from(canvas.x1) + m && v <= f64::from(canvas.y1) + m
     }
 
     fn margin(&self) -> f64 {
@@ -215,14 +241,20 @@ fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, widened_c
         }
         (y as usize).checked_mul(w).and_then(|i| i.checked_add(x as usize)).and_then(|i| labels.get(i)).copied().unwrap_or(0)
     };
-    // Only fully opaque and fully transparent pixels of its own: the extension is opaque (#28489). A
-    // turned crop antialiases the layer's edges, so its pixels before the turn decide. A layer that
-    // covers the old canvas is left out: its fill is opaque anyway.
-    let original = held.unwrap_or(surf);
+    // Only fully opaque and fully transparent pixels of its own inside the frame: the extension is
+    // opaque (#28489). A turned crop antialiases the layer's edges, so its pixels before the turn
+    // decide. A layer that covers the old canvas is left out: its fill is opaque anyway.
     let opaque = own_pixels
         && has_alpha
         && any_alpha(surf, canvas, |x, y, a| a < 1.0 && label(x, y) == 0)
-        && !any_alpha(original, original.content_bounds(), |_, _, a| a > 0.0 && a < 1.0);
+        && match held {
+            Some(original) => {
+                let frame = cov.frame_bounds(canvas);
+                let area = if original.default_is_clear() { original.content_bounds().intersect(&frame) } else { frame };
+                !any_alpha(original, area, |x, y, a| is_soft(a) && cov.in_frame(x, y, canvas))
+            }
+            None => !any_alpha(surf, canvas, |x, y, a| is_soft(a) && label(x, y) == 0),
+        };
     let mut options = crate::content_sampling::content_aware_options(true, SEED);
     if opaque {
         // Colour adaptation leaves the alpha alone, and the fallback for a layer too small to copy
@@ -299,7 +331,13 @@ fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, widened_c
     Ok(Outcome::Filled)
 }
 
-/// Whether any pixel of `surf` in `area` has an alpha that passes `test`. The surface has alpha.
+/// Whether an alpha value is partly transparent.
+fn is_soft(a: f32) -> bool {
+    a > 0.0 && a < 1.0
+}
+
+/// Whether a pixel of `surf` in `area` passes `test`, given its place and alpha. The surface has
+/// alpha.
 fn any_alpha(surf: &Surface, area: Rect, test: impl Fn(i32, i32, f32) -> bool + Sync) -> bool {
     let a = surf.channels().saturating_sub(1);
     (area.y0..area.y1).into_par_iter().any(|y| (area.x0..area.x1).any(|x| test(x, y, surf.sample_channel(x, y, a))))

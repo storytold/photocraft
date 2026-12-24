@@ -110,3 +110,19 @@ fn a_partly_transparent_layer_keeps_a_partly_transparent_extension() {
         assert!(alphas(surface(&s, id), area).iter().all(|a| *a < 0.9), "{frame}");
     }
 }
+
+/// Partly transparent pixels the new area can't be made from don't count: past a turned frame, or
+/// past the old canvas where the strip is filled over them.
+#[test]
+fn soft_pixels_out_of_reach_keep_the_extension_opaque() {
+    let turned = json!({"x": 0, "y": 0, "width": 60, "height": 60, "angle": 10, "contentAware": true});
+    for (frame, area, soft) in [(turned, CORNER, Rect::new(74, 50, 78, 54)), (frames()[0].0.clone(), STRIP, Rect::new(88, 20, 92, 24))] {
+        let (mut s, id) = scene(8, [1.0; 4], |surf| {
+            blocks(surf, 1.0);
+            let px = from_rgba(&surf.format(), [1.0, 0.0, 0.0, 0.5]);
+            surf.fill_rect(soft, &px);
+        });
+        s.execute("image.crop", frame.clone()).unwrap();
+        assert!(alphas(surface(&s, id), area).iter().all(|a| *a == 1.0), "{frame}");
+    }
+}
