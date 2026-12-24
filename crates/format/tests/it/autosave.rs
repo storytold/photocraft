@@ -697,6 +697,156 @@ fn an_entry_adopted_without_a_lock_is_left_to_a_later_owner() {
     }
 }
 
+/// While a lock doesn't work, another PhotoCraft can take the entry over, write newer work to it and
+/// crash. The newer work stays, to be recovered, whatever this store still wanted to do with the
+/// entry, and whether the lock works by then or not.
+#[test]
+fn newer_work_of_another_photocraft_survives_a_lock_that_did_not_work() {
+    for (wanted, works_again) in ["removal, tried again", "removal, tried again at the end", "removal", "adoption", "autosave", "autosave, to its own key"]
+        .into_iter()
+        .flat_map(|wanted| [(wanted, true), (wanted, false)])
+    {
+        let dir = temp_dir("lock-regained");
+        let mut store = RecoveryStore::new(&dir);
+        let autosave = |store: &mut RecoveryStore, doc: Document, revision| {
+            store.autosave(&Arc::new(doc), revision, None);
+            assert!(store.flush().iter().all(|(.., r)| r.is_ok()), "{wanted}, {works_again}");
+        };
+        let unlockable = |key: &str| std::fs::create_dir(dir.join(format!("{key}.lock"))).unwrap();
+        let key = if wanted == "autosave, to its own key" {
+            // The store's keys end in the document's id, so another document's tells this one's.
+            autosave(&mut store, marked(1, 1), 1);
+            let first = list_recovery(&dir)[0].info.key.clone();
+            store.discard(1).unwrap();
+            let key = format!("{}2", first.strip_suffix('1').unwrap());
+            unlockable(&key);
+            autosave(&mut store, marked(2, 3), 1);
+            key
+        } else {
+            save_once(&dir, "work", marked(1, 3));
+            unlockable("work");
+            assert_eq!(store.claim().0.len(), 1);
+            if wanted != "adoption" {
+                assert!(store.adopt(2, "work"));
+            }
+            "work".to_string()
+        };
+        if wanted.starts_with("removal, tried again") {
+            let (bundle, aside) = (dir.join("work.pcraft"), dir.join("aside"));
+            std::fs::rename(&bundle, &aside).unwrap();
+            std::fs::write(&bundle, b"in the way").unwrap();
+            assert!(store.discard(2).is_err());
+            std::fs::remove_file(&bundle).unwrap();
+            std::fs::rename(&aside, &bundle).unwrap();
+        }
+
+        if works_again {
+            std::fs::remove_dir(dir.join(format!("{key}.lock"))).unwrap();
+        }
+        let mut other = RecoveryStore::new(&dir);
+        assert_eq!(other.claim().0.len(), 1);
+        assert!(other.adopt(5, &key));
+        let newer = marked(5, 7);
+        autosave(&mut other, newer.clone(), 9);
+        drop(other);
+
+        match wanted {
+            "removal, tried again" => store.discard(99).unwrap(),
+            "removal" => store.discard(2).unwrap(),
+            "adoption" => assert!(!store.adopt(2, "work")),
+            "autosave" | "autosave, to its own key" => {
+                autosave(&mut store, marked(2, 5), 2);
+                assert_eq!(list_recovery(&dir).len(), 2, "{wanted}, {works_again}");
+                store.discard(2).unwrap();
+            }
+            _ => {}
+        }
+        drop(store);
+        let left = list_recovery(&dir);
+        assert_eq!(left.iter().map(|e| (&e.info.key, e.info.revision)).collect::<Vec<_>>(), [(&key, 9)], "{wanted}, {works_again}");
+        assert_eq!(recover(&left[0]).unwrap(), newer, "{wanted}, {works_again}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// Without a working lock, a store's own autosaves never make its entry look like another's, however
+/// closely they follow each other.
+#[test]
+fn autosaves_without_a_lock_stay_in_their_entry() {
+    let dir = temp_dir("no-lock-autosaves");
+    save_once(&dir, "work", marked(1, 3));
+    std::fs::create_dir(dir.join("work.lock")).unwrap();
+    let mut store = RecoveryStore::new(&dir);
+    assert_eq!(store.claim().0.len(), 1);
+    assert!(store.adopt(2, "work"));
+    let manifest = || std::fs::read(dir.join("work.pcraft").join("manifest.json")).ok();
+    for revision in 1..=20_i32 {
+        let before = manifest();
+        store.autosave(&Arc::new(marked(2, revision % 8)), revision.unsigned_abs().into(), None);
+        // The next one comes as soon as this one is published, though its save isn't done yet.
+        while store.take_completed().is_empty() && manifest().is_none_or(|now| Some(now) == before) {
+            std::thread::yield_now();
+        }
+    }
+    assert!(store.flush().iter().all(|(.., r)| r.is_ok()));
+    assert_eq!(list_recovery(&dir).iter().map(|e| (e.info.key.as_str(), e.info.revision)).collect::<Vec<_>>(), [("work", 20)]);
+    store.discard(2).unwrap();
+    assert!(list_recovery(&dir).is_empty());
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// When nobody else wrote to the entry meanwhile, it is this store's again with the lock.
+#[test]
+fn an_entry_nobody_else_wrote_is_kept_when_its_lock_works_again() {
+    for autosaved in [false, true] {
+        let dir = temp_dir("lock-regained-alone");
+        save_once(&dir, "work", marked(1, 3));
+        std::fs::create_dir(dir.join("work.lock")).unwrap();
+        let mut store = RecoveryStore::new(&dir);
+        assert_eq!(store.claim().0.len(), 1);
+        assert!(store.adopt(2, "work"));
+        if autosaved {
+            store.autosave(&Arc::new(marked(2, 5)), 2, None);
+            assert!(store.flush().iter().all(|(.., r)| r.is_ok()));
+        }
+        std::fs::remove_dir(dir.join("work.lock")).unwrap();
+        store.autosave(&Arc::new(marked(2, 7)), 3, None);
+        assert!(store.flush().iter().all(|(.., r)| r.is_ok()));
+        assert_eq!(list_recovery(&dir).iter().map(|e| (e.info.key.as_str(), e.info.revision)).collect::<Vec<_>>(), [("work", 3)]);
+        let (offered, elsewhere) = RecoveryStore::new(&dir).claim();
+        assert!(offered.is_empty() && elsewhere, "locked again");
+        store.discard(2).unwrap();
+        assert!(list_recovery(&dir).is_empty());
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// An entry that can't be read when its document is saved may be this store's or not. Its removal
+/// is tried again, so the saved document isn't offered at the next launch.
+#[test]
+fn an_entry_that_could_not_be_read_is_removed_later() {
+    let dir = temp_dir("lock-regained-unreadable");
+    save_once(&dir, "work", marked(1, 3));
+    std::fs::create_dir(dir.join("work.lock")).unwrap();
+    let mut store = RecoveryStore::new(&dir);
+    assert_eq!(store.claim().0.len(), 1);
+    assert!(store.adopt(2, "work"));
+    std::fs::remove_dir(dir.join("work.lock")).unwrap();
+    let (manifest, aside) = (dir.join("work.pcraft").join("manifest.json"), dir.join("aside"));
+    std::fs::rename(&manifest, &aside).unwrap();
+    std::fs::create_dir(&manifest).unwrap();
+    assert!(store.discard(2).is_err());
+    std::fs::remove_dir(&manifest).unwrap();
+    std::fs::rename(&aside, &manifest).unwrap();
+    assert_eq!(list_recovery(&dir).len(), 1);
+    store.discard(99).unwrap();
+    assert!(list_recovery(&dir).is_empty());
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A lock that can't be taken for any other reason than an owner never hides an entry.
 #[test]
 fn an_entry_is_recovered_when_its_lock_file_is_unusable() {
