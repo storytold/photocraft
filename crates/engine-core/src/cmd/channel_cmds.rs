@@ -156,6 +156,7 @@ pub(crate) use refs::source_spec;
 pub use refs::{Blending, ChanRef, parse_ref};
 pub use selection::BITMAP_QUICK_MASK_REFUSAL;
 pub(crate) use selection::admit_quick_mask;
+pub(crate) use selection::loads_nothing;
 use selection::{load_channel, load_selection, quick_mask, save_selection};
 use spot::{is_flat, merge, merge_spot, mergeable, split};
 pub use targeting::Target;
@@ -197,7 +198,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Load Selection…",
             ["Select"],
             None,
-            r##"{"channel":index|name|"composite"|"red|green|blue|…"|"transparency"|"mask"|"vectorMask"|"quickMask"|"selection"|"targeted" (the Channels panel's target),"layer":id|name|{"name":str}|{"background":true}?,"document":index?,"invert":bool=false,"operation":"new|add|subtract|intersect"="new"} (an RGB composite loads its luminosity converted into the working gray, edit.colorSettings workingGray; partial coverage combines as channels do: add screens, subtract keeps a·(1−b), intersect multiplies)"##,
+            r##"{"channel":index|name|"composite"|"red|green|blue|…"|"transparency"|"mask"|"vectorMask"|"quickMask"|"selection"|"targeted" (the Channels panel's target),"layer":id|name|{"name":str}|{"background":true}?,"document":index?,"invert":bool=false,"operation":"new|add|subtract|intersect"="new"} (an RGB composite loads its luminosity converted into the working gray, edit.colorSettings workingGray; partial coverage combines as channels do: add screens, subtract keeps a·(1−b), intersect multiplies; the transparency of a group that isn't an artboard (by id, name or as the active layer) has no pixels to load, so it changes neither the selection nor the history and returns {"selected":bool,"loaded":false,"reason":str} instead of an error: an Action step that loads it plays on, so a later step that needs the selection runs on the one it had; an artboard's transparency loads the whole canvas)"##,
             has_doc,
             load_selection
         ),
