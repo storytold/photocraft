@@ -30,6 +30,10 @@ impl PhotocraftApp {
             self.ui.status_error = true;
             return Err(EngineError::Other(why));
         }
+        // Selecting a layer, also the one already active, shows its own values in the type controls again (#31404).
+        if id == "layer.select" {
+            self.ui.chosen_type_preset = None;
+        }
         let mut params = match id {
             "select.findLayers" => crate::layer_filter_ui::find::params_for_run(self, params),
             crate::layer_filter_ui::selected::ISOLATE => crate::layer_filter_ui::selected::params_for_run(self, params),

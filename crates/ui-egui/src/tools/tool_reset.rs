@@ -78,6 +78,7 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
 fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
     if option_keys(tool).contains(&"type_size") {
         app.ui.type_size_default_choice = None;
+        app.ui.chosen_type_preset = None;
     }
     if tool == Tool::Type
         && let Some(document) = app.session.active_tracked()
@@ -136,6 +137,7 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
 fn reset_all(app: &mut PhotocraftApp) {
     app.ui.type_size_overrides.clear();
     app.ui.type_size_default_choice = None;
+    app.ui.chosen_type_preset = None;
     crate::transform_tool::set_reference_point(app, false);
     crate::frame_tool::clear(app);
     app.ui.frame_tool = Default::default();

@@ -189,6 +189,7 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
         .and_then(|value| value.as_bool())
         .filter(|_| keys.is_none_or(|keys| keys.contains(&"transform")));
     let sets_type_size = stored.get("type_size").is_some() && keys.is_none_or(|keys| keys.contains(&"type_size"));
+    let sets_type = crate::type_tool::chosen_preset::sets_type_options(tool, &stored);
     let auto_erase_before = app.ui.tool_options.pencil_auto_erase;
     // A pen preset saved before Path mode had its own operation holds `pen_path_op` only: it used to
     // set the Path-mode operation too, so clear the current Path-mode pick and let it fall back to the
@@ -231,6 +232,9 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
         if sets_type_size {
             let size = app.ui.tool_options.type_size;
             crate::type_tool::remember_size_choice(app, size);
+        }
+        if sets_type {
+            crate::type_tool::chosen_preset::remember(app);
         }
         if let Some(show) = show_reference_point {
             crate::transform_tool::set_reference_point(app, show);

@@ -453,6 +453,9 @@ pub struct UiState {
     /// Last explicit writer of the shared Type size, separate from the currently active tab.
     #[serde(skip)]
     pub type_size_default_choice: Option<(u64, f32)>,
+    /// The type tool preset chosen with type layers selected, which the type controls show instead of the layers (#31404).
+    #[serde(skip)]
+    pub chosen_type_preset: Option<crate::type_tool::chosen_preset::ChosenTypePreset>,
     /// Tool to restore when an inline type edit session commits or cancels (e.g. Move tool, #1132).
     #[serde(skip)]
     pub text_edit_return_tool: Option<Tool>,
@@ -824,6 +827,7 @@ impl Default for UiState {
             styled_text_clipboard: None,
             type_size_overrides: HashMap::new(),
             type_size_default_choice: None,
+            chosen_type_preset: None,
             text_edit_return_tool: None,
             type_mask_layer_changes: None,
             type_transform: None,

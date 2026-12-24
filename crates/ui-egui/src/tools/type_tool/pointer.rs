@@ -546,6 +546,7 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
     let n = p.get("text").and_then(serde_json::Value::as_str).unwrap_or("").chars().count();
     let key = session_key(app);
     p["coalesce"] = json!(key);
+    let from_preset = super::chosen_preset::in_force(app);
     let before = app.session.active().filter(|_| mask).map(|st| (st.active_layer, st.selected_layers.clone(), st.layer_anchor));
     // #17921: `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but the
     // tools still edit and show their text on this working layer there; the commit decides what it
@@ -584,6 +585,9 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
         if let Some(st) = app.session.active_mut() {
             st.history.set_current_label(photocraft_engine::type_mask_cmds::TYPE_MASK_LABEL);
         }
+    }
+    if from_preset {
+        super::chosen_preset::new_text_started(app, &key);
     }
     // Like Photoshop: the placeholder is selected, so typing replaces it.
     app.ui.text_edit =

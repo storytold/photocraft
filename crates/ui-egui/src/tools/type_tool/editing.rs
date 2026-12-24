@@ -93,6 +93,8 @@ impl egui::Plugin for WindowKeypadEnter {
 /// engine lays it out, so a PSD layer is re-rendered first (inside the edit session's history
 /// step, so Cancel brings Photoshop's pixels back).
 pub(super) fn begin_edit(app: &mut PhotocraftApp, ctx: &egui::Context, id: LayerId, key: &str) -> Result<(), String> {
+    // The user turned to this layer's own text (#31404).
+    app.ui.chosen_type_preset = None;
     let st = app.session.active().ok_or("no document open")?;
     let doc = st.doc.clone();
     if let Some(t) = text_layer(&doc, id)
@@ -653,6 +655,7 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         if current_text(app, LayerId(ed.layer)).is_some() {
             cancel_mask(app, &ed);
         }
+        super::chosen_preset::new_text_gone(app, &ed.session);
         return;
     }
     // #17919: a Multichannel document prints the glyphs into its active inks in the same step.
@@ -678,6 +681,7 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
     }
     if text.trim().is_empty() && ed.created {
         let _ = app.run("layer.delete", json!({"layer": ed.layer}));
+        super::chosen_preset::new_text_gone(app, &ed.session);
     } else if ed.created {
         let name = photocraft_engine::type_cmds::layer_name(&text);
         let _ = app.run("type.edit", json!({"layer": ed.layer, "name": name, "coalesce": ed.session}));
@@ -928,6 +932,9 @@ pub fn cancel(app: &mut PhotocraftApp) {
         cancel_mask(app, &ed);
     } else {
         undo_session(app, &ed);
+    }
+    if ed.created {
+        super::chosen_preset::new_text_gone(app, &ed.session);
     }
 }
 
