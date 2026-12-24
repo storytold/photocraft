@@ -89,9 +89,10 @@ pub(crate) fn each_pass(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::crop_ui::each_pass(app);
 }
 
-/// Whether the document area is the empty workspace: no document open or opening, and not the Home screen.
+/// Whether the document area is the empty workspace: no document open, opening or waiting on its open
+/// prompt, and not the Home screen.
 fn shows_empty_workspace(app: &mut PhotocraftApp) -> bool {
-    app.session.documents().is_empty() && app.jobs.opens.is_empty() && !app.home_screen_up()
+    app.session.documents().is_empty() && app.jobs.opens.is_empty() && !crate::open_prompt::waiting(app) && !app.home_screen_up()
 }
 
 /// Where each pane of Window › Arrange's n-up or Tile arrangement is in `rect`, with the document it shows: pane `i` is
