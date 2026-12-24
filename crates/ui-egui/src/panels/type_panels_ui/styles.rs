@@ -27,7 +27,7 @@ pub(crate) fn run_fired(_app: &mut PhotocraftApp, _ctx: &egui::Context, _command
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct StyleSource {
     doc: DocId,
-    /// The selected layers, or the one being edited, and the style they use (`None`: several styles); `None` while no type is active.
+    /// The selected type layers, or the one being edited, and the style they use (`None`: several styles); `None` while no type is active.
     in_use: Option<(Vec<LayerId>, Option<u64>)>,
 }
 
@@ -59,8 +59,10 @@ fn follow_style_in_use(source: &mut Option<StyleSource>, picked: &mut Selection<
 pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     let prefix = if paragraph { "type.paragraphStyle" } else { "type.characterStyle" };
     let kind_index = usize::from(paragraph);
-    // Another document's style with the same id is another style.
-    if app.ui.type_panels.options_doc.is_some_and(|doc| app.session.active().is_none_or(|st| st.doc.id != doc)) {
+    // Another document's style with the same id is another style, and so is an editor restored from saved UI state,
+    // which has no recorded document.
+    let active_doc = app.session.active().map(|st| st.doc.id);
+    if app.ui.type_panels.options_doc != active_doc && (app.ui.type_panels.options.is_some() || app.ui.type_panels.options_doc.is_some()) {
         app.ui.type_panels.options = None;
         app.ui.type_panels.options_doc = None;
     }
@@ -79,7 +81,9 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     if let Some(st) = app.session.active().filter(|_| list.is_some()) {
         let is_type = |id: &&LayerId| st.doc.layer(**id).is_some_and(|l| matches!(l.content, LayerContent::Text(_)));
         one_layer = app.ui.text_edit.is_some() || st.selected_layers().iter().filter(is_type).count() < 2;
-        let layers = || app.ui.text_edit.as_ref().map_or_else(|| st.selected_layers().to_vec(), |edit| vec![LayerId(edit.layer)]);
+        // Only the type layers decide the style: a layer that is not type joining or leaving the selection changes nothing.
+        let layers =
+            || app.ui.text_edit.as_ref().map_or_else(|| st.selected_layers().iter().filter(is_type).copied().collect(), |edit| vec![LayerId(edit.layer)]);
         let now = StyleSource { doc: st.doc.id, in_use: has_target.then(|| (layers(), cur_id)) };
         let ids: Vec<u64> = styles.iter().filter_map(|s| s["id"].as_u64()).collect();
         let view = &mut app.ui.type_panels;
@@ -104,16 +108,19 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     if let Some(message) = &output.status {
         app.ui.status = message.text.as_str().to_owned();
         app.ui.status_error = matches!(message.tone, craft::theme::variant::Tone::Bad);
-        // Clicked at a bare caret, where nothing is applied: the row goes back to the style in use.
-        app.ui.type_panels.style_source[kind_index] = None;
+        // Clicked at a bare caret, where nothing is applied: the row goes back to the style in use. With several type
+        // layers selected the row stays where it was clicked.
+        if one_layer {
+            app.ui.type_panels.style_source[kind_index] = None;
+        }
     }
     match output.action {
         Some(TextStyleAction::Apply { id, clear_overrides, .. }) => {
             let mut p = tgt.clone();
             p["id"] = json!(id);
             p["clearOverrides"] = json!(clear_overrides);
-            if super::run(app, &format!("{prefix}.apply"), p).is_none() {
-                // Not applied: the row goes back to the style in use.
+            if super::run(app, &format!("{prefix}.apply"), p).is_none() && one_layer {
+                // Not applied: the row goes back to the style in use (with several type layers the clicked row stays).
                 app.ui.type_panels.style_source[kind_index] = None;
             }
         }

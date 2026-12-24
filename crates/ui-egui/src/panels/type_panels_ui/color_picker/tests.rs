@@ -140,7 +140,10 @@ fn invalidated_targets_never_redirect() {
             }
             // Another style open in Style Options: each styles panel is its own window, so showing the other one
             // leaves this one in front.
-            _ => app.ui.type_panels.options = Some((false, id + 1)),
+            _ => {
+                app.ui.type_panels.options = Some((false, id + 1));
+                app.ui.type_panels.options_doc = app.session.active().map(|st| st.doc.id);
+            }
         }
         let doc = app.session.active().unwrap().doc.clone();
         check(&mut app, &ctx);
