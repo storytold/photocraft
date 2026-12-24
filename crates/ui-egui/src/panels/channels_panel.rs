@@ -584,6 +584,10 @@ mod channels_multichannel_thumbnail_tests;
 mod channels_quick_mask_footer_tests;
 
 #[cfg(test)]
+#[path = "channels_quick_mask_menu_delete_tests.rs"]
+mod channels_quick_mask_menu_delete_tests;
+
+#[cfg(test)]
 #[path = "channels_quick_mask_shortcut_tests.rs"]
 mod channels_quick_mask_shortcut_tests;
 
