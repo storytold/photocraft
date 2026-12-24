@@ -15,6 +15,9 @@ fn session() -> Session {
 }
 
 fn assert_all_run(s: &mut Session, what: &str) {
+    // Color Decontaminate needs an enabled layer mask (#27198). Adding one targets it, so target the colours again.
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("channel.target.composite", json!({})).unwrap();
     for id in MATTING {
         assert!(s.is_enabled(id), "{what}: {id}");
         s.execute(id, json!({})).unwrap_or_else(|e| panic!("{what}: {id}: {e}"));

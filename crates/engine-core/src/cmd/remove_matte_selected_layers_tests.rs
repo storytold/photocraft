@@ -34,6 +34,10 @@ fn select(s: &mut Session, first: LayerId, active: LayerId) {
 #[test]
 fn the_background_in_the_selection_refuses_them_whichever_layer_is_active() {
     let (mut s, background, [ink, _]) = session();
+    // Color Decontaminate needs an enabled layer mask (#27198): give `ink` one and target its colours again.
+    s.execute("layer.select", json!({"layer": ink.0, "mode": "replace"})).unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("channel.target.composite", json!({})).unwrap();
     for (first, active) in [(background, ink), (ink, background)] {
         select(&mut s, first, active);
         let (doc, steps) = (s.active().unwrap().doc.clone(), s.active().unwrap().history.entries().len());
