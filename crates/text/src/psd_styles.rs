@@ -145,13 +145,17 @@ fn named_char_sheet(def: &CharacterStyleDef, mut style: CharStyle, fonts: &mut V
     let read = char_attrs(&char_style(&[], &data, fonts, k));
     // An attribute without an entry can be named too when it reads as the value the style sets.
     // Optical kerning has no value in a sheet: left out, as naming it would set another mode.
-    // The face name is left to the reader, which derives the font from it.
+    // The face name itself is not kept when the file is opened; a style that names one sets all of
+    // what the name gives (family, weight and slant, the regular, upright or default-family ones
+    // too), as layout takes all three from the named face.
     let set = def.attrs.iter().filter(|(attr, v)| match attr.as_str() {
         "postscript_name" => false,
         "kerning" => read.get(*attr) == Some(*v),
         _ => held(attr) || read.get(*attr) == Some(*v),
     });
-    let set = set.map(|(attr, _)| E::String(attr.clone())).collect();
+    let names_a_face = def.attrs.get("postscript_name").and_then(|v| v.as_str()).is_some_and(|ps| !ps.is_empty());
+    let face = ["font_family", "weight", "italic"].into_iter().filter(|a| names_a_face && !def.attrs.contains_key(*a) && read.contains_key(*a));
+    let set = set.map(|(attr, _)| attr.as_str()).chain(face).map(|attr| E::String(attr.into())).collect();
     E::Dict(vec![
         ("Name".into(), E::String(def.name.clone())),
         ("Parent".into(), E::Int(0)),
