@@ -305,12 +305,20 @@ pub fn task_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) ->
     true
 }
 
+/// Whether "Choose an object" and "Apply to object" can be used: the document has an active layer
+/// (#28456). A stroke needs none.
+fn can_choose_object(app: &PhotocraftApp) -> bool {
+    app.session.active().is_none_or(|st| st.active_layer.is_some())
+}
+
 fn task_bar_contents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     follow_active_layer(app);
     let selected = kind(app);
     kind_select(ui, app, tl!("Adjustment"), selected);
     // The options bar's "Choose an object" under its own visible label: one state, both pressed or both released.
+    let can_choose = can_choose_object(app);
     ToggleButton::new(tl!("Apply to object").to_owned(), bind_tracked!(app.ui.tool_options => adjustment_brush_choose_object))
+        .enabled(can_choose)
         .icon(IconId::new("square-dashed-mouse-pointer"))
         .tooltip(tl!("Choose an object and have the adjustment applied to it").to_owned())
         .show(ui);
@@ -364,7 +372,9 @@ pub fn options_bar(ui: &mut egui::Ui, app: &mut PhotocraftApp, tool: Tool) -> bo
     // tints the object the finder shows on the composite, and the click applies the adjustment to
     // it. It is a one-shot: applying an object turns it off again.
     let choose = tl!("Choose an object and have the adjustment applied to it");
+    let can_choose = can_choose_object(app);
     ToggleButton::new(choose.to_owned(), bind_tracked!(app.ui.tool_options => adjustment_brush_choose_object))
+        .enabled(can_choose)
         .icon(IconId::new("square-dashed-mouse-pointer"))
         .icon_only()
         .tooltip(choose.to_owned())
@@ -427,6 +437,10 @@ fn out_unchanged(before: &photocraft_engine::BrushSettings, after: &photocraft_e
 #[cfg(test)]
 #[path = "../adjustment_brush_task_bar_tests.rs"]
 mod adjustment_brush_task_bar_tests;
+
+#[cfg(test)]
+#[path = "../adjustment_brush_choose_object_enabled_tests.rs"]
+mod adjustment_brush_choose_object_enabled_tests;
 
 #[cfg(test)]
 #[path = "../adjustment_brush_choose_object_tests.rs"]
