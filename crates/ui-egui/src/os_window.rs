@@ -26,8 +26,17 @@ pub fn select_identity(identity: LaunchIdentity) -> Result<(), String> {
         .map_err(|_| "the window launch identity was already selected".into())
 }
 
+/// The identity explicitly selected by the native launcher. Harnesses have no launch identity.
+pub(crate) fn selected_identity() -> Option<LaunchIdentity> {
+    match IDENTITY.load(std::sync::atomic::Ordering::Acquire) {
+        1 => Some(LaunchIdentity::Stable),
+        2 => Some(LaunchIdentity::NightlyV1),
+        _ => None,
+    }
+}
+
 pub fn identity() -> LaunchIdentity {
-    if IDENTITY.load(std::sync::atomic::Ordering::Acquire) == 2 { LaunchIdentity::NightlyV1 } else { LaunchIdentity::Stable }
+    selected_identity().unwrap_or(LaunchIdentity::Stable)
 }
 
 pub const fn id_for(identity: LaunchIdentity) -> &'static str {
