@@ -687,7 +687,7 @@ impl CanvasTool for PaintTool<'_> {
                 stroke.line = true;
                 stroke.background_mouse_line = line.mouse;
             }
-            super::strokes::finish(app, stroke);
+            crate::panels::region_versions::finish_stroke(app, stroke);
             app.trail = None;
             crate::selection_brush_preview::clear(app);
         });
