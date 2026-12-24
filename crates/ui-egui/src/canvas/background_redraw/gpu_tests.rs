@@ -930,3 +930,84 @@ fn pending_blocks_keep_the_reduced_picture(continued: bool) {
     settle(&mut g);
     assert_matches_synchronous(&mut g, doc);
 }
+
+/// Press the Move tool on the active layer and drag it by each of `offsets`, a frame apiece.
+fn drag_layer(g: &mut Gpu, offsets: &[f64]) {
+    use crate::canvas::ToolEvent;
+    let none = egui::Modifiers::NONE;
+    let app = g.harness.state_mut();
+    (app.ui.tool, app.ui.tool_options.move_auto_select, app.ui.extras.snap) = (crate::state::Tool::Move, false, false);
+    app.ui.view.show.smart_guides = false;
+    crate::canvas::tool_event(app, ToolEvent::Down { x: 512.0, y: 384.0, pressure: 1.0 }, none);
+    drag_layer_on(g, offsets);
+}
+
+/// Go on with that drag.
+fn drag_layer_on(g: &mut Gpu, offsets: &[f64]) {
+    for d in offsets {
+        let to = crate::canvas::ToolEvent::Move { x: 512.0 + d, y: 384.0, pressure: 1.0 };
+        crate::canvas::tool_event(g.harness.state_mut(), to, egui::Modifiers::NONE);
+        g.harness.step();
+    }
+}
+
+/// Stand in for the worker of `doc`'s redraw: the returned channel hands its pieces over. Also the worker's generation.
+fn take_over_worker(g: &mut Gpu, doc: DocId) -> (SyncSender<Piece>, u64) {
+    let r = g.harness.state_mut().redraws.get_mut(&doc).expect("the redraw runs");
+    r.stop.store(true, Ordering::Relaxed);
+    let (tx, rx) = std::sync::mpsc::sync_channel(BATCH);
+    r.rx = rx;
+    (tx, r.worker_generation)
+}
+
+#[test]
+fn a_move_drag_faster_than_its_redraw_shows_a_step_and_then_the_newest_one() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    let doc = zoomed_out_document(&mut g, 0.2);
+    let layer = g.harness.state().session.active().and_then(|st| st.active_layer).expect("layer");
+    settle(&mut g);
+    let shown = |g: &Gpu| {
+        let app = g.harness.state();
+        let revision = app.session.active().expect("document").revision;
+        crate::move_ui::shown_layer_offset(app, doc, revision, layer)
+    };
+    drag_layer(&mut g, &[40.0]);
+    let (tx, generation) = take_over_worker(&mut g, doc);
+    drag_layer_on(&mut g, &[80.0, 120.0]);
+    assert_eq!(shown(&g), Some((40, 0)), "the canvas stays at the step being drawn");
+    assert_eq!(g.harness.state().redraws[&doc].worker_generation, generation, "a step replaced the redraw before it showed anything");
+    let r = &g.harness.state().redraws[&doc];
+    let (level, rect) = (2, Rect::new(0, 0, SMALL_W as i32 >> 2, SMALL_H as i32 >> 2));
+    let texels = crate::gpu_canvas::display_texels(r.format, None, &photocraft_compose::render(&preview_document(&r.doc, 1 << level), rect));
+    tx.send(Piece::Preview { level, rect, texels }).expect("the redraw takes the picture");
+    // The pointer rests: the frame the picture lands in goes on with the newest step.
+    g.harness.step();
+    assert_eq!(shown(&g), Some((120, 0)));
+    // That step leaves a strip of the view unchanged, and still gets its reduced picture.
+    land_reduced_picture(&mut g, doc);
+    crate::canvas::tool_event(g.harness.state_mut(), crate::canvas::ToolEvent::Up { x: 632.0, y: 384.0 }, egui::Modifiers::NONE);
+    settle(&mut g);
+    assert_matches_synchronous(&mut g, doc);
+}
+
+#[test]
+fn a_small_layer_follows_the_pointer_while_the_document_is_redrawn() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    let doc = zoomed_out_document(&mut g, 0.2);
+    let app = g.harness.state_mut();
+    app.run("layer.new.layer", json!({})).expect("layer");
+    app.run("select.rect", json!({"x": 480, "y": 350, "width": 64, "height": 64})).expect("select");
+    app.run("edit.fill", json!({"color": "#22ee22"})).expect("fill");
+    app.run("select.deselect", json!({})).expect("deselect");
+    let layer = app.session.active().and_then(|st| st.active_layer).expect("layer");
+    g.harness.step();
+    let _pieces = take_over_worker(&mut g, doc);
+    drag_layer(&mut g, &[40.0]);
+    let _pieces = take_over_worker(&mut g, doc);
+    drag_layer_on(&mut g, &[80.0]);
+    let app = g.harness.state();
+    let revision = app.session.active().expect("document").revision;
+    assert_eq!(crate::move_ui::shown_layer_offset(app, doc, revision, layer), Some((80, 0)));
+}

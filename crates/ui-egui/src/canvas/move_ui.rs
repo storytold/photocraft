@@ -601,6 +601,8 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
             pattern,
         });
     }
+    // The size from which the canvas redraws a step in the background, while such a redraw has shown nothing yet.
+    let pending = app.gpu.as_ref().filter(|_| crate::background_redraw::view_pending(app, doc_id)).map(|gpu| gpu.defer_px());
     let p = app.move_preview.as_mut()?;
     if p.too_big {
         // Once its snapshot is ready (and the pointer has moved), the canvas shows the document
@@ -626,6 +628,13 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     }
     if offset == (0, 0) && p.offsets.is_empty() {
         return None;
+    }
+    // A step would start the running redraw over: faster than it draws, the drag showed nothing until it
+    // stopped. The canvas stays at the last step until its picture lands, which asks for the next frame.
+    if let (Some(limit), Some(shown), Some(&last)) = (pending, &p.shown, p.offsets.last())
+        && p.area(last).is_none_or(|r| r.size().area() >= limit)
+    {
+        return Some((shown.clone(), p.key()));
     }
     if p.offsets.last() != Some(&offset) {
         let t0 = crate::gpu_canvas::now_ms();

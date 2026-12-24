@@ -119,6 +119,8 @@ enum Piece {
 pub(crate) struct Redraw {
     blocks: Vec<Rect>,
     pending: Vec<bool>,
+    /// What the view showed of the document when it started.
+    visible: Rect,
     left: usize,
     /// Pixels uploaded so far.
     drawn: u64,
@@ -456,10 +458,10 @@ pub(crate) fn start(
     if !pending.contains(&true) {
         return;
     }
-    // A reduced first picture when the redraw covers what the view shows (one still to land is
-    // drawn again from `doc`).
+    // A reduced first picture when the redraw covers most of what the view shows: a large layer moved
+    // a step leaves a strip of it unchanged (one still to land is drawn again from `doc`).
     let in_view = visible.intersect(&doc.bounds());
-    let preview = preview_level(scale).filter(|_| !in_view.is_empty() && region.contains_rect(&in_view)).or(preview);
+    let preview = preview_level(scale).filter(|_| !in_view.is_empty() && region.intersect(&in_view).size().area() >= in_view.size().area() / 2).or(preview);
     let Some(format) = gpu.prepare_texture(doc.id.0, &doc) else { return };
     // This exact state was drawn a moment ago: upload its blocks rather than composite them.
     if let Some(k) = app.kept.find(&doc, display_key, gamma, format, &all) {
@@ -641,6 +643,12 @@ pub(crate) fn progress(app: &PhotocraftApp) -> Option<crate::panels::status_bar:
     Some(crate::panels::status_bar::Progress { label: tl!("Redrawing").to_owned(), fraction: Some(r.fraction()), cancel: None, refused: None })
 }
 
+/// Whether document `doc`'s redraw has shown nothing complete of its state yet: neither the reduced
+/// first picture nor every block in view. Replacing it now would drop work nobody saw.
+pub(crate) fn view_pending(app: &PhotocraftApp, doc: DocId) -> bool {
+    app.redraws.get(&doc).is_some_and(|r| r.shown.is_none() && r.blocks.iter().zip(&r.pending).any(|(b, &p)| p && !b.intersect(&r.visible).is_empty()))
+}
+
 /// Stop document `doc`'s redraw (its canvas was redrawn some other way, or is gone).
 pub(crate) fn cancel(app: &mut PhotocraftApp, doc: DocId) {
     app.redraws.remove(&doc);
@@ -749,6 +757,7 @@ fn spawn(app: &mut PhotocraftApp, ctx: &egui::Context, s: Spawn) {
         Redraw {
             blocks,
             pending,
+            visible,
             left,
             drawn,
             preview,
