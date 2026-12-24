@@ -1,7 +1,7 @@
 //! #28392: the Brush's Smoothing field drops letters and the decimal separator the region does not use
 //! as they are typed, as Opacity and Flow do: with a decimal comma "a3" gives 3 %, "5,5" 6 %, "5.5"
 //! 55 % and "abc" changes nothing, with no alert; "-1,5%" keeps 0 % and opens the range alert. With a
-//! decimal point the two separators swap.
+//! decimal point the two separators swap. Typed arithmetic is no letter: "50/2" still gives 25 %.
 
 use egui::accesskit::Role;
 use egui::{Key, Modifiers, vec2};
@@ -49,6 +49,17 @@ fn type_smoothing(h: &mut H, text: &str) -> String {
     h.key_press(Key::Enter);
     h.run_steps(4);
     shown
+}
+
+#[test]
+fn smoothing_keeps_typed_arithmetic() {
+    for (typed, kept) in [("50/2", 0.25), ("50+10", 0.6), ("30*2", 0.6), ("(20)", 0.2), ("+5", 0.05)] {
+        let mut h = bar("en-US");
+        type_smoothing(&mut h, typed);
+        let got = h.state().session.tools.brush.smoothing.amount;
+        assert!((got - kept).abs() < 1e-4, "{typed:?}: keeps {kept}, got {got}");
+        assert!(h.state().framework.dialogs.open_dialogs().is_empty(), "{typed:?}: no alert");
+    }
 }
 
 #[test]
