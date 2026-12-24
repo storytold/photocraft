@@ -908,7 +908,8 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::Maximum { radius, preserve } => min_max_ink(src, out, ctx, *radius, true, *preserve),
         FilterParams::Offset { horizontal, vertical, undefined } => other::offset(src, out, ctx, *horizontal, *vertical, *undefined),
         FilterParams::Mosaic { cell_size } => stylize::mosaic(src, out, ctx, *cell_size),
-        FilterParams::Emboss { angle, height, amount } => stylize::emboss(src, out, ctx, *angle, *height, *amount),
+        // A run on a surface passes its own depth.
+        FilterParams::Emboss { angle, height, amount } => stylize::emboss(src, out, ctx, photocraft_color::SampleType::U8, *angle, *height, *amount),
         FilterParams::FindEdges => stylize::find_edges(src, out, ctx),
         FilterParams::Solarize => stylize::solarize(src, out, ctx),
         FilterParams::Invert => stylize::per_pixel(src, out, ctx, |v| 1.0 - v),
@@ -1644,6 +1645,7 @@ fn apply_tiled_with_impl(
                         .and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, radius, scale, ctl, sharpen::smart_combine(amount, reduce_noise)));
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
                 }
+                FilterParams::Emboss { angle, height, amount } => Some(stylize::emboss(src, *t, &ctx, fmt.sample, angle, height, amount)),
                 _ => Some(kernel(params, src, *t, &ctx)),
             },
         }) else {

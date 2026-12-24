@@ -1,5 +1,5 @@
 //! #29748: Emboss works on each colour channel on its own, so edges between colours keep colour and
-//! flat areas are mid grey in every colour mode.
+//! flat areas are mid grey in every colour mode. Grey pictures and 32 bits keep their values.
 
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_geom::Rect;
@@ -60,6 +60,30 @@ fn a_flat_area_is_neutral_in_every_mode() {
                     }
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn a_flat_area_in_32_bits_keeps_the_grey_converted_from_rgb() {
+    for mode in MODES {
+        let format = PixelFormat::new(mode, SampleType::F32, true);
+        let color = [0.8, 0.2, 0.4, 0.6];
+        let out = edge(format, color, color, 135.0).pixel(9, 6);
+        for (got, want) in out.iter().zip(from_rgba(&format, [0.5, 0.5, 0.5, color[3]])) {
+            assert!((got - want).abs() < 1e-6, "{mode:?}: {out:?}");
+        }
+    }
+}
+
+/// 16 bits show an offset that 8 bits round away.
+#[test]
+fn a_step_between_greys_moves_the_level_by_as_much() {
+    for mode in [ColorMode::Grayscale, ColorMode::Rgb] {
+        for (left, right) in [(32768.0, 32767.0), (25000.0, 30000.0)] {
+            let out = edge(PixelFormat::new(mode, SampleType::U16, true), grey(left / 65535.0), grey(right / 65535.0), 0.0);
+            let [flat, step] = [5, MIDDLE].map(|x| out.pixel(x, 6)[0] * 65535.0);
+            assert!((step - flat - (right - left)).abs() < 1.5, "{mode:?}, {left} to {right}: {step} beside {flat}");
         }
     }
 }
