@@ -219,6 +219,16 @@ fn a_size_over_the_commits_memory_limit_shows_none() {
     assert_eq!(h.state().session.active().unwrap().doc.size.width, 240, "the commit refuses it too");
 }
 
+#[test]
+fn a_document_the_crop_refuses_shows_no_size() {
+    let mut h = harness();
+    h.state_mut().run("type.create", json!({"text": "Hello", "x": 50.0, "y": 80.0, "size": 24.0})).unwrap();
+    crate::tool_memory::select(h.state_mut(), Tool::PerspectiveCrop);
+    set_quad(&mut h, BOX);
+    let values = crate::perspective_crop_ui::info_values(h.state()).expect("the quad is pending");
+    assert_eq!(values.size, None);
+}
+
 /// A played action's next step puts its quad in place of the last one without a frame between them.
 #[test]
 fn a_played_steps_quad_takes_neither_the_hint_nor_the_size_of_the_last_one() {

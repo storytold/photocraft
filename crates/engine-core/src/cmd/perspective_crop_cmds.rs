@@ -384,6 +384,10 @@ pub fn output_size(doc: &Document, p: &Value) -> Option<(u32, u32)> {
     let q = corners(p).ok()?;
     let center = crop_center(p, Some(doc)).ok()?;
     let (w, h) = out_size(p, &q, center).ok()?;
+    resolution(p, MAX_RESOLUTION).ok()?;
+    if refusal(doc).is_some() {
+        return None;
+    }
     crate::image_cmds::check_resample_budget(CMD, doc, w, h, "").ok()?;
     Some((w, h))
 }
