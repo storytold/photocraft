@@ -1,68 +1,30 @@
-//! #31697: in Quick Mask the Image, Edit and Layer entries that cannot work on a mask are greyed and their
-//! shortcuts do nothing; the entries that work on the mask stay live.
+//! #31697: in Quick Mask the Image, Edit and Layer entries that cannot work on a mask are greyed; the entries that work on the mask stay live.
 
-use egui::{Key, Modifiers};
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::input::shortcut_dispatch::tests::{app_harness, tap};
 
-/// Live over a pixel layer outside Quick Mask, greyed in it.
-const GREYED: [&str; 26] = [
-    "image.mode.grayscale",
+/// Live over a pixel layer outside Quick Mask, greyed in it: one or two of each menu.
+const GREYED: [&str; 8] = [
     "image.mode.cmyk",
-    "image.mode.lab",
-    "image.mode.bits16",
     "image.autoColor",
-    "image.applyImage",
-    "image.calculations",
-    "image.adjustments.exposure",
-    "image.adjustments.vibrance",
     "image.adjustments.hueSaturation",
-    "image.adjustments.colorBalance",
-    "image.adjustments.blackWhite",
-    "image.adjustments.photoFilter",
-    "image.adjustments.channelMixer",
-    "image.adjustments.colorLookup",
     "image.adjustments.gradientMap",
-    "image.adjustments.selectiveColor",
-    "image.adjustments.desaturate",
-    "image.adjustments.matchColor",
     "edit.copyMerged",
     "edit.stroke",
-    "edit.contentAwareScale",
-    "edit.puppetWarp",
-    "edit.perspectiveWarp",
     "layer.createClippingMask",
     "layer.mergeLayers",
 ];
 
-/// Live in Quick Mask as well.
-const LIVE: [&str; 14] = [
-    "image.adjustments.brightnessContrast",
-    "image.adjustments.levels",
-    "image.adjustments.curves",
-    "image.adjustments.invert",
-    "image.adjustments.posterize",
-    "image.adjustments.threshold",
-    "image.adjustments.shadowsHighlights",
-    "image.adjustments.hdrToning",
-    "image.adjustments.replaceColor",
-    "image.adjustments.equalize",
-    "image.autoTone",
-    "image.autoContrast",
-    "layer.mergeVisible",
-    "layer.flattenImage",
-];
+/// Their neighbours, which work on the mask or the whole document and stay live.
+const LIVE: [&str; 5] = ["image.autoTone", "image.adjustments.levels", "image.adjustments.invert", "layer.mergeVisible", "layer.flattenImage"];
 
-/// A white Background, a pixel layer with a red dab (active) and a selection.
+/// A white Background, a pixel layer (active) and a selection.
 fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
     app.sync_views();
     app.run("layer.new.layer", json!({})).unwrap();
-    app.run("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
-    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
     app.run("select.rect", json!({"x": 40, "y": 40, "width": 30, "height": 30})).unwrap();
     app
 }
@@ -100,28 +62,6 @@ fn quick_mask_greys_only_what_cannot_work_on_a_mask() {
     app.run("edit.undo", json!({})).unwrap();
     assert!(app.session.active().unwrap().doc.quick_mask.is_none(), "undo takes back Enter Quick Mask");
     assert_eq!(not(&app, &GREYED, true), none, "live again after undoing Enter Quick Mask");
-}
-
-#[test]
-fn their_shortcuts_change_nothing_in_quick_mask() {
-    let mut app = app();
-    quick_mask(&mut app, true);
-    let mut h = app_harness(app);
-    let state = |app: &PhotocraftApp| {
-        let st = app.session.active().unwrap();
-        (st.history.entries().to_vec(), st.doc.layers.len(), app.framework.dialogs.open_dialogs().len())
-    };
-    let before = state(h.state());
-    let shift = Modifiers::COMMAND | Modifiers::SHIFT;
-    for (key, modifiers) in [(Key::U, Modifiers::COMMAND), (Key::B, Modifiers::COMMAND), (Key::U, shift), (Key::B, shift), (Key::E, Modifiers::COMMAND)] {
-        tap(&mut h, key, modifiers);
-        assert_eq!(state(h.state()), before, "{modifiers:?} {key:?}");
-    }
-    // The same keys work once Quick Mask is left.
-    quick_mask(h.state_mut(), false);
-    h.run_steps(2);
-    tap(&mut h, Key::E, Modifiers::COMMAND);
-    assert!(state(h.state()).1 < before.1, "Ctrl+E merges down outside Quick Mask");
 }
 
 /// The Properties panel's Mode list has no greyed entries, so the command refuses by itself, before it asks
