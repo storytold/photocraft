@@ -32,7 +32,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 use super::fields::{
-    NOTIFICATIONS_INTRO, NOTIFICATIONS_SYSTEM_ALERTS, PrefPages, QUIET_MODE, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, RICH_TOOLTIPS, choice_label,
+    HAPTIC_REQUIREMENTS, NOTIFICATIONS_INTRO, NOTIFICATIONS_SYSTEM_ALERTS, PrefPages, QUIET_MODE, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, RICH_TOOLTIPS,
+    choice_label,
 };
 use super::{PhotocraftApp, prefs};
 use craft::ui::patterns::preferences::{CustomSettings, PreferencesWords, SettingsDraft};
@@ -189,6 +190,10 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             // label, and the same translate-then-draw path as every other line in this file, so a
             // non-English interface shows its own words instead of the English literal.
             NOTIFICATIONS_INTRO => help(ui, tl!("Set your notification preferences.")),
+            // Always shown, on every platform (#25897).
+            HAPTIC_REQUIREMENTS => {
+                help(ui, tl!("A haptics-supporting device, Windows 11 build 28000 or later, and the Windows setting for Haptic Signals must all be present."))
+            }
             // The System alerts row has no control, but the ticket asks for the info glyph beside its
             // static label. A labelled `Icon` is an image in the accessibility tree and takes no focus,
             // so it never becomes a tab stop.
