@@ -342,6 +342,12 @@ fn preset_arrow(ui: &mut egui::Ui, swatch: egui::Rect, over_preview: bool, previ
     // again: the press closes it here, and its click is swallowed. Another press forgets it (a press dragged off them
     // ends in no click); the same press seen again, in a frame egui lays out twice, keeps it.
     let (pressed, press_time) = ui.input(|input| (input.pointer.primary_pressed(), input.pointer.press_start_time()));
+    // A frame after the release ends the gesture, also one that opened the editor or was dragged off: a later Enter or
+    // Space on the arrow is not its click. The release frame keeps the marker, as egui may lay it out again before it
+    // reports the click.
+    if !ui.input(|input| input.pointer.primary_down() || input.pointer.primary_released()) {
+        popup.closed_by_press = None;
+    }
     if pressed {
         if popup.open && (arrow.response.contains_pointer() || over_preview) {
             popup.open = false;
@@ -352,11 +358,6 @@ fn preset_arrow(ui: &mut egui::Ui, swatch: egui::Rect, over_preview: bool, previ
     }
     if (arrow.clicked() || preview_clicked) && popup.closed_by_press.take().is_none() {
         popup.open = !popup.open;
-    }
-    // With the button up the press is over, also when its release opened the editor or was dragged off: a later Enter or
-    // Space on the arrow is not its click.
-    if !ui.input(|input| input.pointer.primary_down()) {
-        popup.closed_by_press = None;
     }
     keep_popup(ui, popup);
     popup.open.then(|| swatch.left_bottom())
