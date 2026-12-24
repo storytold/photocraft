@@ -221,6 +221,8 @@ pub fn admit_as_smart_object(s: &mut Session, mut doc: Document) -> usize {
             first.name = name;
         }
         st.history.set_current_label(LABEL);
+        // No file holds this document yet; closing it must ask before discarding it.
+        st.saved_revision = 0;
     }
     index
 }
