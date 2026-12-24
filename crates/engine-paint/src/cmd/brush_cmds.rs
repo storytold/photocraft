@@ -296,6 +296,47 @@ fn mask_rgb_gray(c: [f32; 4]) -> [f32; 4] {
     [g, g, g, c[3]]
 }
 
+/// The grey level the Pencil writes for `c` onto a mask or channel of an RGB document (#28555): in 8 bit
+/// [`mask_rgb_gray`], in 16 and 32 bit the same weights without the 8-bit rounding (blue 0,0,255 writes 7208
+/// of 65535 and 0.1100) and without a gamma step. Neutral greys stay as they are.
+fn pencil_mask_gray(depth: photocraft_color::SampleType, c: [f32; 4]) -> [f32; 4] {
+    if depth == photocraft_color::SampleType::U8 || (c[0] == c[1] && c[1] == c[2]) {
+        return mask_rgb_gray(c);
+    }
+    let g = (0.30 * f64::from(c[0]) + 0.59 * f64::from(c[1]) + 0.11 * f64::from(c[2])).clamp(0.0, 1.0) as f32;
+    [g, g, g, c[3]]
+}
+
+/// The colour a Pencil stroke of `p` paints for `c`: its grey level ([`pencil_mask_gray`]) on a
+/// [`is_measured_rgb_mask_target`] of an RGB document, `c` anywhere else.
+fn pencil_color_on_target(s: &Session, p: &Value, c: [f32; 4]) -> [f32; 4] {
+    match s.active() {
+        Some(st) if st.doc.mode == photocraft_color::ColorMode::Rgb && is_measured_rgb_mask_target(s, p) => pencil_mask_gray(st.doc.depth, c),
+        _ => c,
+    }
+}
+
+/// The background colour Pencil Auto Erase paints on the target of `p`: the same grey level as the
+/// foreground gets there, so the stroke after a colour swap still finds it.
+fn auto_erase_background_color(s: &Session, p: &Value, erase: bool) -> [f32; 4] {
+    let bg = s.tools.background;
+    if erase { bg } else { pencil_color_on_target(s, p, bg) }
+}
+
+/// Whether `p` targets a mask or channel whose painted grey level was measured in RGB documents (#17637,
+/// #28555): a non-group layer mask (pixel or adjustment layer), an alpha channel, or Quick Mask. Smart
+/// filter masks, group masks and spot channels were not.
+fn is_measured_rgb_mask_target(s: &Session, p: &Value) -> bool {
+    use crate::channel_cmds::{Target, target_of};
+    let Some(st) = s.active() else { return false };
+    match target_of(p) {
+        Target::QuickMask => true,
+        Target::Alpha(i) => st.doc.channels.get(i).is_some_and(|c| c.spot.is_none()),
+        Target::Mask => layer_id(s, p).ok().and_then(|lid| st.doc.layer(lid)).is_some_and(|l| !matches!(l.content, photocraft_doc::LayerContent::Group(_))),
+        Target::Pixels | Target::FilterMask => false,
+    }
+}
+
 /// Whether `target` on `id` is a measured RGB 8- or 16-bit mask/channel target for the Eraser
 /// (#17704): a non-group layer mask (pixel or adjustment layer), a Masked Areas alpha channel, or
 /// Quick Mask. Smart filter masks, group masks, Selected Areas alpha channels, non-RGB or 32-bit
@@ -416,6 +457,7 @@ pub(super) fn stroke_into(s: &mut Session, cmd: &str, p: &Value, label: &str, br
 fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushSettings, pts: Vec<StrokePoint>, auto_erase: bool) -> Result<Value> {
     let brush_clear = clear_mode(p);
     let raw_bg = s.tools.background;
+    let auto_erase_bg = auto_erase_background_color(s, p, brush.erase);
     let bg_inks = s.tools.picked_role_cmyk(1);
     let bg = crate::color_cmds::swatch_in_doc(s, raw_bg);
     let fg = brush.color;
@@ -488,7 +530,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
                     surf,
                     pts.first(),
                     fg,
-                    bitmap_raw_bg.unwrap_or(raw_bg),
+                    bitmap_raw_bg.unwrap_or(auto_erase_bg),
                     bg_inks,
                     p.get("autoEraseBackground").and_then(Value::as_bool),
                 ));
@@ -682,8 +724,12 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     if block {
         brush.smoothing.enabled = false;
     }
-    // A mask, an alpha channel or a single colour channel takes the colour as before.
+    // In an RGB document a mask, an alpha channel or Quick Mask takes the reference grey level (#28555);
+    // in other modes the colour as before.
     if is_mask_target(p) || crate::channel_cmds::is_channel_target(p) {
+        if !brush.erase {
+            brush.color = pencil_color_on_target(s, p, brush.color);
+        }
         return Ok(brush);
     }
     let colors = crate::color_channels::stroke_target(s, p)?;
@@ -745,7 +791,6 @@ fn pencil_gray_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
 fn mask_gray_in_doc(s: &Session, p: &Value, mut brush: BrushSettings) -> BrushSettings {
     use crate::channel_cmds::{Target, target_of};
     use photocraft_color::{ColorMode, SampleType};
-    use photocraft_doc::LayerContent;
 
     if brush.erase {
         return brush;
@@ -759,16 +804,13 @@ fn mask_gray_in_doc(s: &Session, p: &Value, mut brush: BrushSettings) -> BrushSe
         brush.color = pencil_gray_in_doc(s, brush.color);
     } else if st.doc.mode == ColorMode::Rgb {
         let measured = match target {
-            Target::QuickMask => true,
-            Target::Alpha(i) => st.doc.channels.get(i).is_some_and(|c| c.spot.is_none()),
-            Target::Mask => layer_id(s, p).ok().and_then(|lid| st.doc.layer(lid)).is_some_and(|l| !matches!(l.content, LayerContent::Group(_))),
             // Scripted polygon fills use a separate renderer and retain their existing colour.
             Target::Pixels => {
                 st.doc.depth == SampleType::U8
                     && !flag(p, "fill", false)
                     && crate::color_channels::target(s, p).ok().flatten().is_some_and(|colors| colors.len() == 1)
             }
-            Target::FilterMask => false,
+            _ => is_measured_rgb_mask_target(s, p),
         };
         if measured {
             brush.color = mask_rgb_gray(brush.color);
@@ -1191,6 +1233,7 @@ impl LiveStroke {
         };
         let brush = if pencil { pencil_brush(s, p)? } else { mask_gray_in_doc(s, p, with_brush_blend_mode(s, resolve_brush(s, p, cmd)?, p)) };
         let (seed, fg) = (brush.seed, brush.color);
+        let auto_erase_bg = auto_erase_background_color(s, p, brush.erase);
         // An Eraser stroke on a Multichannel document's inks has no layer to preview on; it is drawn on release.
         if ink_erase_grey(s, p, &brush, s.tools.background)?.is_some() {
             return Err(EngineError::Other("an Eraser stroke in a Multichannel document has no live preview".into()));
@@ -1236,7 +1279,7 @@ impl LiveStroke {
                 surf,
                 pts.first(),
                 fg,
-                bitmap_raw_bg.unwrap_or(s.tools.background),
+                bitmap_raw_bg.unwrap_or(auto_erase_bg),
                 bg_inks,
                 p.get("autoEraseBackground").and_then(Value::as_bool),
             ))
@@ -2838,6 +2881,10 @@ mod eraser_multichannel_tests;
 #[cfg(test)]
 #[path = "../eraser_block_sweep_tests.rs"]
 mod eraser_block_sweep_tests;
+
+#[cfg(test)]
+#[path = "../pencil_mask_level_rgb_tests.rs"]
+mod pencil_mask_level_rgb_tests;
 
 #[cfg(test)]
 #[path = "../pencil_rim_hardness_tests.rs"]
