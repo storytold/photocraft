@@ -1814,6 +1814,10 @@ impl StrokeRenderer {
         {
             src[..4].copy_from_slice(&inks);
         }
+        // One targeted component takes its level as it is stored (#28557).
+        if let Some(level) = b.component_level.filter(|_| matches!(b.mode, BlendMode::Normal | BlendMode::Dissolve)) {
+            src[..nc].fill(level);
+        }
         if let Some(a) = a_idx {
             src[a] = b.color[3];
         }

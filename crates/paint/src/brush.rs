@@ -619,6 +619,11 @@ pub struct BrushSettings {
     /// Only valid while `color` is that sRGB colour; ignored with Color Dynamics.
     #[serde(skip)]
     pub color_cmyk: Option<([f32; 3], [f32; 4])>,
+    /// The stored value (0..1) the stroke writes into every colour component instead of `color`, for a stroke whose
+    /// target is one component of a Lab or CMYK layer: no RGB colour gives those levels (#28557). Used where the
+    /// stroke mixes stored values (Normal, Dissolve, Behind); other blend modes and Color Dynamics take `color`.
+    #[serde(skip)]
+    pub component_level: Option<f32>,
     /// Background colour for Color Dynamics' foreground/background jitter.
     pub background: [f32; 4],
     /// Erase instead of paint.
@@ -698,6 +703,7 @@ impl Default for BrushSettings {
             pressure_opacity: false,
             color: [0.0, 0.0, 0.0, 1.0],
             color_cmyk: None,
+            component_level: None,
             background: [1.0, 1.0, 1.0, 1.0],
             erase: false,
             behind: false,

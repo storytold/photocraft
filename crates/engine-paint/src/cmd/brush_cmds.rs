@@ -747,8 +747,6 @@ fn matches_auto_erase_foreground(brush: &BrushSettings, surf: &Surface, p0: &Str
 /// The Pencil's brush: the session brush made aliased (every pixel fully painted or untouched,
 /// dabs on the pixel grid), hard and at full flow, with the options-bar mode.
 fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
-    use photocraft_color::{ColorMode, SampleType, convert::rgb_to_gray};
-
     let mut brush = pencil_shape(with_blend_mode(s, resolve_brush(s, p, "paint.pencil")?, p, true), p)?;
     // Brush Settings shows Transfer as on for the Pencil while Pressure for Opacity is on (#20502), so its
     // jitters and other controls apply with the stored check off too (#23682). The Eraser's Pencil mode and
@@ -770,19 +768,28 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     let colors = crate::color_channels::stroke_target(s, p)?;
     if colors.is_none() {
         brush.color = pencil_gray_in_doc(s, brush.color);
-    } else if colors.is_some_and(|set| set.len() == 1)
-        && s.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::U8)
-        && !brush.erase
-        && !block
-        && !flag(p, "autoErase", false)
-    {
-        // A single RGB8 component takes the Pencil foreground's luma. The existing channel
-        // writeback keeps the other components intact.
-        let [r, g, b, alpha] = brush.color;
-        let gray = rgb_to_gray([r, g, b]);
-        brush.color = [gray, gray, gray, alpha];
+    } else if colors.is_some_and(|set| set.len() == 1) && !brush.erase && !block && !flag(p, "autoErase", false) {
+        pencil_one_component(s, &mut brush);
     }
     Ok(brush)
+}
+
+/// The Pencil's grey level on one targeted colour component (#17566, #28557); the channel writeback keeps the
+/// other components. RGB and Lab take [`pencil_mask_gray`], which a Lab component stores as it is (black in `a`
+/// is -128). CMYK takes the level in the working gray space, in 8-bit steps also in 16 bit, stored as ink
+/// (1 - level). 32-bit CMYK and Lab and the other modes were not measured and keep the colour's own component.
+fn pencil_one_component(s: &Session, brush: &mut BrushSettings) {
+    use photocraft_color::{ColorMode, SampleType};
+    let Some(doc) = s.active().map(|st| &st.doc) else { return };
+    match doc.mode {
+        ColorMode::Rgb => brush.color = pencil_mask_gray(doc.depth, brush.color),
+        ColorMode::Lab if doc.depth != SampleType::F32 => brush.component_level = Some(pencil_mask_gray(doc.depth, brush.color)[0]),
+        ColorMode::Cmyk if doc.depth != SampleType::F32 => {
+            let level = pencil_managed_mask_gray(s, doc, brush.color)[0];
+            brush.component_level = Some(1.0 - (level * 255.0).round() / 255.0);
+        }
+        _ => {}
+    }
 }
 
 /// The Pencil's colour (straight RGB in the RGB working space) as a Grayscale document takes it
@@ -2917,6 +2924,10 @@ mod pencil_mask_level_non_rgb_tests;
 #[cfg(test)]
 #[path = "../pencil_mask_level_rgb_tests.rs"]
 mod pencil_mask_level_rgb_tests;
+
+#[cfg(test)]
+#[path = "../pencil_one_channel_level_modes_tests.rs"]
+mod pencil_one_channel_level_modes_tests;
 
 #[cfg(test)]
 #[path = "../pencil_rim_hardness_tests.rs"]
