@@ -361,6 +361,12 @@ fn keep_view(s: &mut Session, before: Option<(u64, ChannelView)>, redo: Option<R
 /// leaves the target alone where no Layers panel shows it.
 pub fn target_layer_mask_on_redo(s: &mut Session) {
     let Some(st) = s.active_mut() else { return };
+    // The mask folded into a step that keeps a view already (a mode change with the same `coalesce` key).
+    let current = st.history.row_id(st.history.past_len());
+    if let Some((.., redo)) = st.undo_channel_views.iter_mut().find(|(_, to, ..)| Some(*to) == current) {
+        redo.push(RedoView::TargetLayerMask);
+        return;
+    }
     let from = st.history.past_len().checked_sub(1).and_then(|row| st.history.row_id(row));
     if let Some(from) = from {
         keep_step_view(st, from, None, Some(RedoView::TargetLayerMask));
