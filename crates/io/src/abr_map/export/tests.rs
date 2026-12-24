@@ -26,6 +26,7 @@ fn full() -> BrushSettings {
         pressure_size: true,
         pressure_opacity: true,
         tip: TipShape::Sampled(tile(9, 5, 1)).into(),
+        tip_name: Some("Leaf tip".into()),
         angle: 30.0,
         roundness: 0.75,
         flip_x: true,
@@ -316,4 +317,12 @@ fn a_tip_that_is_not_loaded_is_refused() {
     let b = BrushSettings { tip: TipShape::Stored(stored).into(), ..Default::default() };
     let e = AbrWriter::default().add(&preset("Big", b), Vec::new()).unwrap_err();
     assert!(e.contains("\"Big\"") && e.contains("loaded"), "{e}");
+}
+
+/// A tip without a name comes back without one, not with a name the export made up.
+#[test]
+fn an_unnamed_tip_stays_unnamed() {
+    let b = BrushSettings { tip: TipShape::Sampled(tile(4, 3, 2)).into(), ..Default::default() };
+    let back = read_abr(&export(&[preset("Mine", b)]).bytes, "g").unwrap();
+    assert_eq!((back.presets[0].name.as_str(), back.presets[0].brush.tip_name.as_deref()), ("Mine", None));
 }

@@ -159,13 +159,17 @@ pub(crate) mod params {
         ParamFamily::new(history_options_ui::owns, history_options_ui::run),
         ParamFamily { check: Some(brush_preset_dialog::check), ..ParamFamily::new(brush_preset_dialog::owns, brush_preset_dialog::run) },
         ParamFamily::new(crate::panels::preset_panels::new_tool_preset::owns, crate::panels::preset_panels::new_tool_preset::run_ok),
+        ParamFamily::new(crate::panels::preset_panels::new_gradient_preset::owns, crate::panels::preset_panels::new_gradient_preset::run_ok),
         ParamFamily {
             footer: Some(crate::dialogs::convert_tool_presets_dialog::footer),
             ..ParamFamily::new(crate::dialogs::convert_tool_presets_dialog::owns, crate::dialogs::convert_tool_presets_dialog::run_ok)
         },
         ParamFamily { check: Some(equalize_ui::check), ..ParamFamily::new(equalize_ui::owns, equalize_ui::run) },
         ParamFamily::new(paragraph_text_size::owns, paragraph_text_size::run),
-        ParamFamily::new(crate::transform_tool::owns_custom_grid, crate::transform_tool::run_custom_grid),
+        ParamFamily {
+            check: Some(crate::transform_tool::check_custom_grid),
+            ..ParamFamily::new(crate::transform_tool::owns_custom_grid, crate::transform_tool::run_custom_grid)
+        },
         ParamFamily::new(channel_options_ui::owns, channel_options_ui::run),
         ParamFamily { check: Some(merge_channels_ui::check), ..ParamFamily::new(merge_channels_ui::owns, merge_channels_ui::run) },
         ParamFamily {
@@ -470,6 +474,12 @@ pub(crate) mod params {
                     range = Some(craft::ui::dialog::Alert::new(tl!("Contact Sheet II"), message));
                 }
             }
+            // Displace's scales have no unit: their range alert goes under the filter's name, with plain ends.
+            if key.as_deref() == Some("filter.distort.displace") && range.is_some() {
+                let env = craft::ui::runtime::env::Env::of_root(ctx);
+                let message = contact_sheet_ui::value_message(&env, &(-999.0..=999.0));
+                range = Some(craft::ui::dialog::Alert::new(tl!("Displace"), message));
+            }
             if let Some(alert) = range {
                 let _ = alerts::show(app, alert);
             }
@@ -623,6 +633,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     live_shape_prompt::answer,
     full_screen_notice::answer,
     video_transform_prompt::answer,
+    warp_grid_prompt::answer,
     crate::tools::type_tool::missing_font_alert::answer,
     crate::menus::invoke::answer_point_overflow,
     move_background_prompt::answer,
@@ -806,7 +817,9 @@ pub fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Re
 pub fn cancel(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Result<(), String> {
     // A prompt answers Escape with its escape button, as an answer its family takes; the host's own cancel is a result
     // that reaches no family (it stands for a replaced prompt).
+    let mut gpu_fallback = false;
     let escape = app.framework.dialogs.get_dyn_mut(id).and_then(|dialog| dialog.downcast_mut::<StandardPrompt>()).and_then(|prompt| {
+        gpu_fallback = crate::gpu_status::is_fallback_prompt(prompt);
         let choice = prompt.escape_choice()?;
         prompt.set_choice(choice);
         Some(())
@@ -817,6 +830,9 @@ pub fn cancel(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Res
     }
     if !app.framework.dialogs.cancel_by_id(ctx, id) {
         return Err(format!("no dialog {}", id.value()));
+    }
+    if gpu_fallback {
+        app.ui.gpu_fallback_notice = None;
     }
     take_results(app, ctx);
     Ok(())
@@ -1015,6 +1031,8 @@ pub mod blur_pins;
 pub mod brush_preset_dialog;
 #[cfg(test)]
 mod brush_preset_dialog_defaults_tests;
+#[cfg(test)]
+mod brush_preset_dialog_tip_name_tests;
 pub mod caf_ui;
 #[cfg(test)]
 mod calculations_layout_tests;
@@ -1077,6 +1095,8 @@ mod droplet_ok_validation_tests;
 mod duplicate_layer_layout_tests;
 #[cfg(test)]
 mod duplicate_layer_other_document_name_tests;
+#[cfg(test)]
+mod duplicate_layer_same_document_artboard_tests;
 pub mod duplicate_layer_ui;
 pub mod equalize_ui;
 pub mod export_dialog;
@@ -1182,6 +1202,7 @@ pub mod tiff_options_ui;
 mod vector_mask_trash_skip_tests;
 pub(crate) mod video_transform_prompt;
 pub mod vp_ui;
+pub(crate) mod warp_grid_prompt;
 pub mod wide_angle_ui;
 #[cfg(test)]
 mod workspace_undo_keys_tests;

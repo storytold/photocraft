@@ -55,6 +55,50 @@ choice!(
     Unit { Pixels = "pixels", Inches = "inches", Centimeters = "cm", Millimeters = "mm", Points = "points", Picas = "picas", Percent = "percent" } default Pixels
 );
 choice!(TypeUnit { Pixels = "pixels", Points = "points", Millimeters = "mm" } default Points);
+choice!(
+    /// Units & Rulers › Column Size: the unit Width or Gutter is shown in (#26005).
+    ColumnUnit { Inches = "inches", Centimeters = "cm", Millimeters = "mm", Points = "points", Picas = "picas" } default Points
+);
+
+impl ColumnUnit {
+    pub fn unit(self) -> Unit {
+        match self {
+            Self::Inches => Unit::Inches,
+            Self::Centimeters => Unit::Centimeters,
+            Self::Millimeters => Unit::Millimeters,
+            Self::Points => Unit::Points,
+            Self::Picas => Unit::Picas,
+        }
+    }
+
+    /// The reference application's limits of Column Size › Width in this unit, which are not conversions of each other.
+    pub fn width_range(self) -> (f64, f64) {
+        match self {
+            Self::Inches => (0.001, 8.0),
+            Self::Centimeters => (0.01, 20.0),
+            Self::Millimeters => (0.01, 200.0),
+            Self::Points => UnitsAndRulers::COLUMN_WIDTH_RANGE,
+            Self::Picas => (0.01, 50.0),
+        }
+    }
+
+    /// `points` in this unit; `per_inch` is [`PointSize::per_inch`].
+    pub fn from_points(self, points: f64, per_inch: f64) -> f64 {
+        match self {
+            Self::Points => points,
+            // At `per_inch` dpi a pixel is a point.
+            unit => unit.unit().from_px(points, per_inch, 1.0, per_inch),
+        }
+    }
+
+    /// The inverse of [`ColumnUnit::from_points`].
+    pub fn to_points(self, value: f64, per_inch: f64) -> f64 {
+        match self {
+            Self::Points => value,
+            unit => unit.unit().to_px(value, per_inch, 1.0, per_inch),
+        }
+    }
+}
 choice!(PointSize { PostScript = "postScript", Traditional = "traditional" } default PostScript);
 choice!(Interpolation { BicubicAutomatic = "bicubicAutomatic", Nearest = "nearestNeighbor", Bilinear = "bilinear", Bicubic = "bicubic", BicubicSmoother = "bicubicSmoother", BicubicSharper = "bicubicSharper", PreserveDetails = "preserveDetails" } default BicubicAutomatic);
 choice!(ColorPicker { Adobe = "adobe", System = "system" } default Adobe);
@@ -87,6 +131,45 @@ choice!(
     /// --socket=x11 ai.storyteller.photocraft` does it instead. Other platforms ignore it.
     LinuxDisplayServer { Auto = "auto", X11 = "x11" } default Auto
 );
+choice!(
+    /// Preferences › Performance › Cache Tile Size (#25958), as the reference application lists it. Each entry stands
+    /// for a side of the GPU canvas texture tiles ([`CacheTileSize::tile_side`]); 1028K is today's tile.
+    CacheTileSize { K128 = "128K", K132 = "132K", K1024 = "1024K", K1028 = "1028K" } default K1028
+);
+
+impl CacheTileSize {
+    /// The side of the GPU canvas texture tiles, in pixels: smaller for the two small entries than for the two large
+    /// ones.
+    pub fn tile_side(self) -> u32 {
+        match self {
+            Self::K128 | Self::K132 => 4096,
+            Self::K1024 | Self::K1028 => 8192,
+        }
+    }
+
+    /// The entry nearest a tile side in pixels, as earlier versions stored it; of two entries with the same tile
+    /// side, the later one (the reference's own picks, 132K and 1028K).
+    pub fn nearest(pixels: u64) -> Self {
+        let distance = |entry: &Self| u64::from(entry.tile_side()).abs_diff(pixels);
+        Self::NAMES.iter().filter_map(|name| Self::parse(name)).rev().min_by_key(distance).unwrap_or_default()
+    }
+}
+
+/// [`CacheTileSize`] as stored: an entry's name, or the tile side in pixels earlier versions saved.
+fn cache_tile_size_compat<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<CacheTileSize, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Name(String),
+        Pixels(u64),
+        Fraction(f64),
+    }
+    match Stored::deserialize(d)? {
+        Stored::Name(name) => CacheTileSize::parse(&name).ok_or_else(|| serde::de::Error::unknown_variant(&name, CacheTileSize::NAMES)),
+        Stored::Pixels(pixels) => Ok(CacheTileSize::nearest(pixels)),
+        Stored::Fraction(pixels) => Ok(CacheTileSize::nearest(pixels.max(0.0) as u64)),
+    }
+}
 choice!(UiFontSize { Tiny = "tiny", Small = "small", Medium = "medium", Large = "large" } default Small);
 choice!(LogDestination { Metadata = "metadata", TextFile = "textFile", Both = "both" } default Metadata);
 choice!(LogDetail { SessionsOnly = "sessionsOnly", Concise = "concise", Detailed = "detailed" } default Concise);
@@ -813,7 +896,10 @@ pub mod taskspaces;
 mod toolbar_presets;
 mod validate;
 
-pub use cmds::{RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS, WARNING_DIALOG_RESTORED, check_values, specs};
+pub use cmds::{
+    PIXEL_ASPECT_RATIOS_SECTION, RESET_ON_QUIT, RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS, WARNING_DIALOG_RESTORED, check_values, finish_preferences_on_quit,
+    specs,
+};
 pub use customize::MENU_COLORS;
 #[cfg(test)]
 pub(crate) use files::write_files_atomically;
@@ -830,8 +916,8 @@ pub use shortcuts::{drop_invalid_tool_keys, tool_binding_allowed, tool_key_store
 use store::read_lenient;
 pub use store::{InvalidPref, PREFS_VERSION, PrefsStore, read_section};
 pub use validate::{
-    HIDDEN_UNTIL_IMPLEMENTED, HOVER_WIDTH_RANGE, LINUX_ONLY, SECTIONS, check_value, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden,
-    normalize_global_light, parse_hex, range,
+    HIDDEN_UNTIL_IMPLEMENTED, HOVER_WIDTH_RANGE, LINUX_ONLY, SECTIONS, WINDOWS_ONLY, check_value, choices, gpu_adapter_matches, gridline_range, is_color,
+    is_hidden, normalize_global_light, parse_hex, range,
 };
 #[path = "prefs/theme_ids.rs"]
 pub mod theme_ids;
@@ -874,6 +960,11 @@ pub struct FileHandling {
     pub recover_on_launch: bool,
     /// Open a file with no ICC profile as untagged even when its EXIF ColorSpace tag says sRGB.
     pub ignore_exif_profile_tag: bool,
+    /// Open JPEG, PNG (an animated one included) and still WebP images as stored, not turned by their EXIF
+    /// orientation. An animated WebP opened as a document, flat TIFF, JPEG XL, HEIF, AVIF and camera raws are
+    /// still turned upright; a layered TIFF keeps its stored orientation, as it always did. Placed files, smart
+    /// object sources and the files Batch, Photomerge and Merge to HDR Pro load stay upright too.
+    pub ignore_rotation_metadata: bool,
     /// PDF import resolution in DPI; the document keeps it so the page's print size is preserved.
     pub pdf_dpi: f32,
     /// The first PDF page to import (1-based; 0 imports from the first page).
@@ -937,6 +1028,7 @@ impl Default for FileHandling {
             autosave_minutes: 10,
             recover_on_launch: true,
             ignore_exif_profile_tag: false,
+            ignore_rotation_metadata: false,
             pdf_dpi: 300.0,
             pdf_first_page: 0,
             pdf_last_page: 0,
@@ -1056,8 +1148,9 @@ pub struct Performance {
     /// the web build, which counts on the UI thread, reduces documents from a quarter of the size
     /// the desktop does. Uncached Refresh always counts at level 1.
     pub cache_levels: u32,
-    /// Side of the GPU canvas texture tiles, in pixels (applies at next launch).
-    pub cache_tile_size: u32,
+    /// Cache Tile Size: the GPU canvas texture tiles' side ([`CacheTileSize::tile_side`]; applies at next launch).
+    #[serde(deserialize_with = "cache_tile_size_compat")]
+    pub cache_tile_size: CacheTileSize,
     /// Draw the canvas with the GPU (applies at next launch).
     pub use_gpu: bool,
     /// Explicit rendering policy. None preserves older useGpu/gpuBackend preferences.
@@ -1164,7 +1257,7 @@ impl Default for Performance {
             memory_usage_percent: Some(DEFAULT_MEMORY_USAGE_PERCENT),
             history_states: 50,
             cache_levels: 4,
-            cache_tile_size: 8192,
+            cache_tile_size: CacheTileSize::K1028,
             use_gpu: true,
             rendering_mode: None,
             gpu_backend: GpuBackend::Auto,
@@ -1312,6 +1405,10 @@ pub struct UnitsAndRulers {
     /// Column Size › Gutter in points, the space between columns.
     #[serde(deserialize_with = "gutter")]
     pub gutter: f64,
+    /// The unit Preferences shows Column Size › Width in; the width itself stays in points.
+    pub column_width_unit: ColumnUnit,
+    /// The unit Preferences shows Column Size › Gutter in; the gutter itself stays in points.
+    pub gutter_unit: ColumnUnit,
     #[serde(deserialize_with = "preset_resolution")]
     pub print_resolution: f64,
     #[serde(deserialize_with = "preset_resolution")]
@@ -1357,6 +1454,8 @@ impl Default for UnitsAndRulers {
             type_units: TypeUnit::Points,
             column_width: 180.0,
             gutter: 12.0,
+            column_width_unit: ColumnUnit::Points,
+            gutter_unit: ColumnUnit::Points,
             print_resolution: 300.0,
             screen_resolution: 72.0,
             point_size: PointSize::PostScript,
@@ -1583,11 +1682,20 @@ pub struct EnhancedControls {
     pub touch_gestures: bool,
     pub zoom_with_trackpad_pinch: bool,
     pub rotate_view_with_trackpad: bool,
+    /// Pulses on a haptic mouse (snapping, a selection closing, Content-Aware Move). Windows' own
+    /// haptic signals switch and intensity still apply on top.
+    pub haptic_feedback: bool,
 }
 
 impl Default for EnhancedControls {
     fn default() -> Self {
-        Self { scrubby_slider_acceleration: true, touch_gestures: true, zoom_with_trackpad_pinch: true, rotate_view_with_trackpad: false }
+        Self {
+            scrubby_slider_acceleration: true,
+            touch_gestures: true,
+            zoom_with_trackpad_pinch: true,
+            rotate_view_with_trackpad: false,
+            haptic_feedback: true,
+        }
     }
 }
 
@@ -2017,6 +2125,9 @@ pub struct ToolbarCustomization {
     pub show_screen_mode: bool,
     /// Draw the "Add or generate images" button at the bottom of the toolbar's footer (#25470).
     pub show_add_images: bool,
+    /// Disable Shortcuts for Hidden Toolbar Extras (#12594): the tools in Extra Tools answer no key, and Shift+letter
+    /// steps past them. Off by default, so an extra tool keeps its letter.
+    pub disable_hidden_shortcuts: bool,
 }
 
 impl Default for ToolbarCustomization {
@@ -2033,6 +2144,7 @@ impl Default for ToolbarCustomization {
             show_quick_mask: true,
             show_screen_mode: true,
             show_add_images: true,
+            disable_hidden_shortcuts: false,
         }
     }
 }
@@ -2769,6 +2881,10 @@ mod raw_defaults_space_default_tests;
 #[cfg(test)]
 #[path = "prefs/reset_keeps_workspaces_tests.rs"]
 mod reset_keeps_workspaces_tests;
+
+#[cfg(test)]
+#[path = "prefs/reset_on_quit_tests.rs"]
+mod reset_on_quit_tests;
 
 #[cfg(test)]
 #[path = "prefs/transparency_preset_colors_tests.rs"]

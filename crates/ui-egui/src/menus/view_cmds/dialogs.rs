@@ -2650,7 +2650,10 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
     if id == "file.openExrParts" && (no_params(params) || path_only) {
         return open_exr_parts_dialog(app, params);
     }
-    if !no_params(params) {
+    // Export Contents naming its `layer` but no `path` asks for the file like the menu does, for that smart object; with
+    // a `path` the engine writes it.
+    let named_export = id == "layer.smartObjects.exportContents" && params.get("path").is_none_or(Value::is_null);
+    if !no_params(params) && !named_export {
         return None;
     }
     if id == "file.export.layersToFiles"
@@ -2729,7 +2732,7 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 })
             }))
         }
-        "layer.smartObjects.exportContents" => Some(export_contents(app)),
+        "layer.smartObjects.exportContents" => Some(export_contents(app, params)),
         "layer.smartObjects.relinkToFile" => {
             let st = app.session.active()?;
             let (doc, layer) = (st.doc.id, st.active_layer?);
@@ -2849,6 +2852,10 @@ pub(crate) fn suggested_copy_name(doc_name: &str, has_file: bool, copy_suffix: &
 fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
     // The copy holds the committed text and its name, not the layer's provisional "Layer N" (#12047).
     crate::type_tool::commit_before_reading(app);
+    // It keeps the Layer Mask Display Options the document shows, also inherited ones.
+    if let Some(index) = app.session.active_index() {
+        app.session.own_mask_overlay(index);
+    }
     let doc = app.session.active().ok_or("no document")?.doc.clone();
     let has_file = app.session.active().is_some_and(|d| d.path.is_some());
     let handling = &app.session.prefs().file_handling;
@@ -2883,7 +2890,8 @@ fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
             return Ok(json!({"path": path, "warnings": []}));
         }
         let r = write_copy(app, &doc, &path, crate::FormatChoices::default())?;
-        let step = json!({"path": path});
+        let mut step = json!({"path": path});
+        app.record_copy_overwrite(doc.id, &path, &mut step);
         photocraft_engine::actions_cmds::note_automation_step(&mut app.session, "file.saveACopy", &step);
         app.session.journal.push(("file.saveACopy".into(), step));
         Ok(r)
@@ -2902,6 +2910,7 @@ pub(crate) fn write_copy(app: &mut PhotocraftApp, doc: &photocraft_doc::Document
     let write = app.services.write.as_mut().ok_or("no writer configured")?;
     write(path, &bytes)?;
     app.detach_others_from_file(path, doc.id);
+    app.restamp_own_file(doc.id, path);
     let template = "Saved a copy as {path}";
     app.ui.status = crate::i18n::fmt(tl!(template), &[("path", path)]);
     app.ui.status_error = false;
@@ -2910,10 +2919,15 @@ pub(crate) fn write_copy(app: &mut PhotocraftApp, doc: &photocraft_doc::Document
     Ok(json!({"path": path, "warnings": warnings}))
 }
 
-/// Layer › Smart Objects › Export Contents: saves the contents file under its own name by default.
-fn export_contents(app: &mut PhotocraftApp) -> Result<Value, String> {
+/// Layer › Smart Objects › Export Contents: saves the contents file under its own name by default. It asks the
+/// engine's rule first, as the greyed item does (one embedded smart object, or the one `params` name), so a call that
+/// doesn't come from the menu opens no picker for a linked or a second smart object (#27007).
+fn export_contents(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
+    if let Some(why) = app.session.disabled_reason_with("layer.smartObjects.exportContents", params) {
+        return Err(why);
+    }
     let st = app.session.active().ok_or("no document")?;
-    let layer = st.active_layer.ok_or("no layer selected")?;
+    let layer = photocraft_engine::commands::layer_param(&app.session, params).map_err(|e| e.to_string())?;
     // The contents as they were when asked, like Save a Copy.
     let (name, bytes) = photocraft_engine::smart_cmds::contents_of(&st.doc, layer).map_err(|e| e.to_string())?;
     app.pick_save(&name.clone(), move |app, path| {

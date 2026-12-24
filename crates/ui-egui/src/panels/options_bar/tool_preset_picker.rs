@@ -44,11 +44,12 @@ use crate::panels::preset_browser::{
 };
 use crate::panels::preset_panels::{current_tool_only, remember_current_tool_only, tool_presets};
 
-/// The rows the list shows before the user first resizes the picker, and keeps room for at the least (#19788).
+/// The most rows the list is sized for before the user first resizes the picker, and the room it asks for at the least
+/// (#19788). It scrolls in the room the picker's size leaves it.
 const ROWS: u16 = 6;
 
 /// The picker's size until the user resizes it, and the least it may be resized to, in points: the reference
-/// application's measured default (#19786). A list whose least rows need more room makes it that much larger.
+/// application's measured default (#19786). A list that needs more room scrolls.
 // design: allow[literal-size/vec2](the tool preset picker's measured default and least size in points)
 const DEFAULT_SIZE: egui::Vec2 = egui::vec2(267.0, 169.0);
 
@@ -267,7 +268,8 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                     .place(Place::anchored(Anchor::Response, Side::Below, Align::Start))
                     .resize_edges(side.union(ResizeEdges::BOTTOM))
                     .resize_corners_only()
-                    .size(DEFAULT_SIZE)
+                    // Placed by the size it opens at, so its start corner is under the icon in both reading directions.
+                    .opening_size(DEFAULT_SIZE)
                     .size_limits(SizeLimits::new(DEFAULT_SIZE, most))
                     .bounds(bounds)
             })
