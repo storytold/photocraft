@@ -114,12 +114,17 @@ pub(crate) fn transform_placement(sm: &mut SmartObject, a: &Affine) {
 
 /// Draws the smart objects in the trees of the just moved layers `ids` anew where General › Image Interpolation
 /// (`preference`) is no longer the method they were drawn with (#28338). While it is the same, a whole-pixel move keeps
-/// the pixels. So do an object with a method of its own, and one that can't be re-rendered. Says whether it drew any.
+/// the pixels. So do an object with a method of its own, one that can't be re-rendered, and one that Lock All (its own or a
+/// group's) keeps as it is. A linked file that has another size than the object was measured at stays out of date after
+/// the move, for Link Watch to centre the object. Says whether it drew any.
 pub(crate) fn redraw_moved(doc: &mut Document, ids: &[LayerId], preference: Interp) -> bool {
     let mut stale = Vec::new();
     let mut pending: Vec<&Layer> = ids.iter().filter_map(|id| doc.layer(*id)).collect();
     while let Some(l) = pending.pop() {
-        if matches!(&l.content, LayerContent::Smart(sm) if sm.interpolation.is_none() && sm.sampling() != preference) {
+        // An object never drawn anew here (an imported one) has no method on record: it counts as Bicubic, whichever bicubic
+        // the preference names, so its first move keeps the pixels it came with.
+        let differs = |sm: &SmartObject| sm.drawn_interpolation.map_or(preference.without_variants() != Interp::Bicubic, |drawn| drawn != preference);
+        if matches!(&l.content, LayerContent::Smart(sm) if sm.interpolation.is_none() && differs(sm)) && !doc.effective_locks(l.id).all {
             stale.push(l.id);
         }
         pending.extend(l.children().into_iter().flatten());
@@ -127,6 +132,11 @@ pub(crate) fn redraw_moved(doc: &mut Document, ids: &[LayerId], preference: Inte
     let mut drawn = Vec::new();
     for id in stale {
         let Some(mut l) = doc.layer(id).cloned() else { continue };
+        // The move shifted its masks along. The new method can draw it in another box, which they move onto too; the
+        // copy that holds them is kept only when the object is drawn.
+        if crate::transform_cmds::follow_redraw(doc, &mut l, preference).is_err() {
+            continue;
+        }
         if let LayerContent::Smart(sm) = &mut l.content {
             sm.drawn_interpolation = Some(preference);
         }
@@ -142,15 +152,26 @@ pub(crate) fn redraw_moved(doc: &mut Document, ids: &[LayerId], preference: Inte
         return false;
     }
     // A linked file's read is recorded once for all the layers that show it: while one of them keeps its pixels, the
-    // file stays as out of date as it was.
+    // file stays as out of date as it was. So it does while one of them was measured at another size than the file has
+    // now: the move draws the file, but only an update of the link (Link Watch) centres the object on its old middle and
+    // stores the new size, and it acts on a file that is out of date.
     for (_, layers) in crate::link_watch::linked_files(doc) {
         if let Some(&first) = layers.first()
             && layers.iter().all(|&id| drawn.contains(&LayerId(id)))
+            && !layers.iter().any(|&id| resized_source(doc, LayerId(id)))
         {
             crate::link_watch::record_read(doc, LayerId(first));
         }
     }
     true
+}
+
+/// Whether smart object `id` was measured at another size than its source has now. A source that can't be read counts
+/// as resized: nothing is known of what it shows.
+fn resized_source(doc: &Document, id: LayerId) -> bool {
+    let Some(LayerContent::Smart(sm)) = doc.layer(id).map(|l| &l.content) else { return false };
+    let Some(measured) = sm.source_size else { return false };
+    super::rendering::source_frame_size(doc, sm) != Some(measured)
 }
 
 /// Moves a smart object by whole pixels without re-rendering.
@@ -234,11 +255,8 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
         // The Warp is part of what the reference takes back, so the re-render below starts from the
         // unwarped contents. How far a painted Smart Filter mask should follow a cleared warp is
         // unmeasured: here it follows the placement, as it does under Free Transform.
-        if let Some(LayerContent::Smart(sm)) = doc.layer_mut(id).map(|l| &mut l.content) {
-            sm.warp = None;
-        }
-        crate::transform_cmds::transform_by_map(doc, id, &rel, None, Interp::Bicubic)?;
-        // Required, not best-effort: `transform_by_map` re-renders too, but falls back to the old
+        crate::transform_cmds::reset_by_map(doc, id, &rel)?;
+        // Required, not best-effort: `reset_by_map` re-renders too, but falls back to the old
         // pixels when that isn't possible. `Session::edit` runs this on a copy, so an `Err` here
         // records no step and leaves the document exactly as it was. The state is unchanged since
         // that render, so the guarded refresh answers from the stack cache rather than placing the

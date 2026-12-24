@@ -488,6 +488,33 @@ pub(crate) fn source_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
     display_box(doc, sm, &name, &display_source(sm, &bytes))
 }
 
+/// What the render of smart object `sm` samples its source with: the box of the source image it draws, the map that
+/// places that image in the document, and the factor the image is rasterised at. A plain vector source is rendered at the
+/// placement's scale ([`vector_scale`]) and the map is divided by it (`place_with_svg`), so the box and map differ from
+/// [`source_box`] and [`placement`]; any other source is drawn as it is, at 1. `None` when the source can't be read or
+/// rendered.
+pub(crate) fn drawn_frame(doc: &Document, sm: &SmartObject) -> Option<(Rect, Homography, f64)> {
+    let (name, original) = source_bytes(&doc.metadata, &sm.source)?;
+    let bytes = display_source(sm, &original);
+    if sm.stack_mode.is_none() && sm.warp.is_none() && is_vector_svg(sm, &name, &bytes) {
+        let k = vector_scale(sm);
+        let image = svg_source_image_in(&bytes, doc, k).ok()?;
+        let map = match &sm.perspective {
+            Some(p) => {
+                let [h0, h1, h2, h3, h4, h5, h6, h7, h8] = *p;
+                Homography([h0 / k, h1 / k, h2, h3 / k, h4 / k, h5, h6 / k, h7 / k, h8])
+            }
+            None => {
+                let [a, b, c, d, e, f] = sm.transform.m;
+                affine_homography(&Affine { m: [a / k, b / k, c / k, d / k, e, f] })
+            }
+        };
+        return Some((image.bounds, map, k));
+    }
+    let b = display_box(doc, sm, &name, &bytes)?;
+    Some((Rect::new(b[0] as i32, b[1] as i32, b[2] as i32, b[3] as i32), placement(sm), 1.0))
+}
+
 /// [`source_box`] of the already read display source `bytes`.
 fn display_box(doc: &Document, sm: &SmartObject, name: &str, bytes: &[u8]) -> Option<[f64; 4]> {
     let fmt = doc.pixel_format();
@@ -520,6 +547,14 @@ fn preview_box(sm: &SmartObject, bytes: &Arc<Vec<u8>>) -> Option<[f64; 4]> {
     }
     let (w, h) = photocraft_io::vector_preview::frame_metadata(preview, native_digest(bytes))?;
     Some([0.0, 0.0, w, h])
+}
+
+/// The size of `sm`'s source as a refresh of a link measures it now (the size [`refresh_link`] stores in `source_size`).
+/// `None` when the source can't be read.
+pub(super) fn source_frame_size(doc: &Document, sm: &SmartObject) -> Option<Size> {
+    let (name, original) = source_bytes(&doc.metadata, &sm.source)?;
+    let [x0, y0, x1, y1] = display_box(doc, sm, &name, &display_source(sm, &original))?;
+    (x1 > x0 && y1 > y0).then(|| Size::new((x1 - x0) as u32, (y1 - y0) as u32))
 }
 
 /// The box of `sm`'s contents, already read as `original`: [`preview_frame_box`], else [`source_box`].

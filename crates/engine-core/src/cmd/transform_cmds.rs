@@ -6,7 +6,7 @@ use photocraft_algo::transform::{
 };
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::text::{Orientation, TextShape};
-use photocraft_doc::{Document, Layer, LayerContent, LayerId, Locks};
+use photocraft_doc::{Document, Layer, LayerContent, LayerId, Locks, SmartObject};
 use photocraft_geom::{Affine, Point, Rect};
 use photocraft_raster::{Interrupt, Surface};
 use serde_json::{Value, json};
@@ -363,6 +363,10 @@ fn warp_gray_in(s: &Surface, h: &Homography, interp: Interp, canvas: Option<Rect
     }
     tmp.try_write_region(src, &lifted)?;
     let w = match canvas {
+        // Onto whole pixels (Convert to Layers): nothing past the mask's own box, as the pixels it masks.
+        Some(canvas) if photocraft_algo::warp::snapped_placement(canvas, h, interp).is_some() => {
+            photocraft_algo::warp::warp_in_box(&tmp, src, h, interp, canvas)?
+        }
         Some(canvas) => warp_surface_in_canvas(&tmp, src, h, interp, canvas)?,
         None => warp_surface(&tmp, src, h, interp)?,
     };
@@ -961,7 +965,7 @@ fn transform_layer_with(
 /// Free Transform uses bilinear for smooth sampling of 32-bit RGB pixels and masks.
 /// Other layer content and callers such as canvas rotation keep their chosen interpolation.
 #[derive(Clone, Copy)]
-struct LayerInterpolation {
+struct LayerInterpolation<'a> {
     pixels: Interp,
     other: Interp,
     /// General › Image Interpolation, which a smart object is drawn anew with; `None` keeps what it was drawn with.
@@ -969,21 +973,161 @@ struct LayerInterpolation {
     /// The canvas whose edge a pixel layer's downscale, and its linked mask's, repeats instead of
     /// fading (Convert to Layers).
     canvas: Option<Rect>,
+    /// Where the masks of the smart objects drawn on whole pixels go ([`smart_masks`]).
+    masks: &'a [SmartMasks],
     /// What a Background without alpha shows whole ([`opaque_area`]).
     opaque: Option<Rect>,
 }
 
-impl LayerInterpolation {
+/// The map a smart object's own masks (linked layer mask, filter mask and linked vector mask) follow, in place of the
+/// transform: a bicubic variant draws a scaled object into a box rounded to whole pixels (`snapped_placement`), and the
+/// masks cut to the object's edge move from the box it was drawn in onto the box it is drawn in now (#28339).
+struct SmartMasks {
+    id: LayerId,
+    map: Homography,
+    /// The object as it was, without its cache: what its masks follow `h` from when it can't be drawn anew.
+    before: Layer,
+}
+
+/// The [`SmartMasks`] of the smart objects in the trees of `ids` that a transform by `h` draws from or onto a
+/// whole-pixel box ([`drawn_box_map`]). The masks of the others follow `h`.
+fn smart_masks(doc: &Document, ids: &[LayerId], h: &Homography, interp: &LayerInterpolation) -> Vec<SmartMasks> {
+    let mut masks = Vec::new();
+    if h.is_identity() {
+        return masks;
+    }
+    let mut pending: Vec<&Layer> = ids.iter().filter_map(|id| doc.layer(*id)).collect();
+    while let Some(l) = pending.pop() {
+        pending.extend(l.children().into_iter().flatten());
+        let LayerContent::Smart(sm) = &l.content else { continue };
+        let method = sm.interpolation.or(interp.smart_placement).unwrap_or_else(|| sm.sampling());
+        if let Some(map) = drawn_box_map(doc, l, h, method) {
+            let mut before = l.clone();
+            if let LayerContent::Smart(sm) = &mut before.content {
+                sm.cache = None;
+            }
+            masks.push(SmartMasks { id: l.id, map, before });
+        }
+    }
+    masks
+}
+
+/// Where the masks of smart object `l` go when its placement moves by `h` and it is drawn anew with `method`: from the
+/// pixels it was drawn in to those it is drawn in now, each its whole-pixel box or its exact placement. The method it was
+/// last drawn with decides the first. `None` when neither is a whole-pixel box (the masks follow `h`), for a warped
+/// object or one in a frame, and for one whose source can't be read.
+fn drawn_box_map(doc: &Document, l: &Layer, h: &Homography, method: Interp) -> Option<Homography> {
+    let LayerContent::Smart(sm) = &l.content else { return None };
+    if l.frame.is_some() {
+        return None;
+    }
+    let mut moved = sm.clone();
+    moved.cache = None;
+    let new = normalized(h.mul(&crate::smart_cmds::placement(sm)));
+    crate::smart_cmds::set_placement(&mut moved, new);
+    box_map(doc, sm, &moved, &Affine::IDENTITY, method)
+}
+
+/// Where the masks of smart object `old` go when it is drawn anew as `new` (its placement and source after the change) with
+/// `method`: [`drawn_box_map`] between two states of the object, for a change of source as well as of placement. Both
+/// boxes are what the render draws (`drawn_frame`), in source units: a vector source is rasterised at the scale of its
+/// placement, which `snapped_placement` sees, not the placement's own.
+///
+/// `fit` is the map from the units of `new`'s source onto those of `old`'s that the change composed into the placement
+/// (the fit of saved contents of another size, [`Affine::IDENTITY`] when the source keeps its units). The map steps
+/// back over it, so it moves the masks from one box to the other in the document, not by the ratio of the two sources.
+pub(crate) fn box_map(doc: &Document, old: &SmartObject, new: &SmartObject, fit: &Affine, method: Interp) -> Option<Homography> {
+    use photocraft_algo::warp::{placement_interp, snapped_placement};
+    let method = placement_interp(method, doc.pixel_format());
+    let drawn = placement_interp(old.sampling(), doc.pixel_format());
+    let identity = |w: &SmartObject| w.warp.as_ref().is_none_or(|w| w.is_identity());
+    if (method == method.without_variants() && drawn == drawn.without_variants()) || !identity(old) || !identity(new) {
+        return None;
+    }
+    // The placement in source units, snapped to whole pixels where the method does that.
+    let placed = |sm: &SmartObject, method: Interp| -> Option<(Homography, bool)> {
+        let (src, h, k) = crate::smart_cmds::drawn_frame(doc, sm)?;
+        let units = Homography([k, 0.0, 0.0, 0.0, k, 0.0, 0.0, 0.0, 1.0]);
+        Some(match snapped_placement(src, &h, method) {
+            Some(snapped) => (normalized(snapped.mul(&units)), true),
+            None => (normalized(h.mul(&units)), false),
+        })
+    };
+    let ((from, from_snapped), (to, to_snapped)) = (placed(old, drawn)?, placed(new, method)?);
+    if !from_snapped && !to_snapped {
+        return None;
+    }
+    let into_new = crate::smart_cmds::affine_homography(&fit.inverse()?);
+    let map = normalized(to.mul(&into_new).mul(&from.inverse()?));
+    map.0.iter().all(|v| v.is_finite()).then_some(map)
+}
+
+/// `h` with a last element of 1 and, when it is affine but for rounding noise, an exactly affine last row.
+fn normalized(h: Homography) -> Homography {
+    let w = h.0[8];
+    let mut m = if w.abs() > 1e-12 { h.0.map(|v| v / w) } else { h.0 };
+    if m[6].abs() < 1e-12 && m[7].abs() < 1e-12 {
+        (m[6], m[7]) = (0.0, 0.0);
+    }
+    Homography(m)
+}
+
+/// A vector mask's path mapped by the map of its smart object's masks.
+fn map_mask_path(path: &photocraft_doc::vector::Path, map: &Homography) -> Result<photocraft_doc::vector::Path> {
+    let m = map.0;
+    Ok(if m[6] == 0.0 && m[7] == 0.0 {
+        path.transform(&Affine { m: [m[0], m[3], m[1], m[4], m[2], m[5]] })
+    } else {
+        crate::vector_cmds::map_path(path, Some(map), None)?
+    })
+}
+
+/// Moves the masks of smart object `l`, about to be drawn anew where it is but with `method`, onto the pixels that draw
+/// fills (#28339). Call it while `l` still says how it was drawn.
+pub(crate) fn follow_redraw(doc: &Document, l: &mut Layer, method: Interp) -> Result<()> {
+    let stays = Homography([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+    let map = drawn_box_map(doc, l, &stays, method);
+    follow_box_map(doc.pixel_format(), l, map, method)
+}
+
+/// Moves the masks of smart object `l` by `map` ([`box_map`]), as the pixels drawn with `method` moved.
+pub(crate) fn follow_box_map(fmt: PixelFormat, l: &mut Layer, map: Option<Homography>, method: Interp) -> Result<()> {
+    let Some(map) = map.filter(|m| !m.is_identity()) else { return Ok(()) };
+    let method = photocraft_algo::warp::placement_interp(method, fmt);
+    if let Some(m) = l.mask.as_mut()
+        && m.linked
+    {
+        m.surface = warp_gray(&m.surface, &map, method)?;
+    }
+    if let LayerContent::Smart(sm) = &mut l.content
+        && let Some(m) = &mut sm.filter_mask
+    {
+        m.surface = warp_gray(&m.surface, &map, method)?;
+    }
+    if let Some(vm) = l.vector_mask.as_mut()
+        && vm.linked
+    {
+        vm.path = map_mask_path(&vm.path, &map)?;
+    }
+    Ok(())
+}
+
+impl LayerInterpolation<'_> {
     fn uniform(interp: Interp) -> Self {
-        Self { pixels: interp, other: interp, smart_placement: None, canvas: None, opaque: None }
+        Self { pixels: interp, other: interp, smart_placement: None, canvas: None, masks: &[], opaque: None }
+    }
+
+    /// The whole-pixel map Convert to Layers draws a pixel layer's scale with when `method` is a bicubic variant (#28339).
+    fn snapped(&self, h: &Homography, method: Interp) -> Option<Homography> {
+        self.canvas.and_then(|canvas| photocraft_algo::warp::snapped_placement(canvas, h, method))
     }
 
     /// The `requested` method, or `default` when the request names none.
     fn free_transform(doc: &Document, requested: Option<Interp>, default: Interp) -> Self {
         let other = requested.unwrap_or(default);
         let pixels = if doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32 && other != Interp::Nearest { Interp::Bilinear } else { other };
-        // The preference decides for a smart object, whatever the request names (#28338). It draws every bicubic alike.
-        Self { pixels, other, smart_placement: Some(default.without_variants()), canvas: None, opaque: None }
+        // The preference decides for a smart object, whatever the request names (#28338).
+        Self { pixels, other, smart_placement: Some(default), canvas: None, masks: &[], opaque: None }
     }
 }
 
@@ -1020,6 +1164,8 @@ fn apply_transform(
             return Err(bad("invalid frame transform"));
         }
     }
+    // A smart object's masks follow the whole-pixel box it is drawn in, not the exact transform.
+    let own = interp.masks.iter().find(|m| m.id == l.id).map(|m| m.map);
     match &mut l.content {
         LayerContent::Group(g) => {
             for c in g.children.iter_mut() {
@@ -1064,10 +1210,10 @@ fn apply_transform(
             let sampling = sm.sampling();
             if let Some(c) = &mut sm.cache {
                 let src = c.content_bounds();
-                *c = warp_smart_cache(c, src, h, sampling)?;
+                *c = warp_smart_cache(c, src, h, photocraft_algo::warp::placement_interp(sampling, c.format()))?;
             }
             if let Some(m) = &mut sm.filter_mask {
-                m.surface = warp_gray(&m.surface, h, interp.other)?;
+                m.surface = warp_gray(&m.surface, own.as_ref().unwrap_or(h), sampling)?;
             }
         }
         _ => {
@@ -1102,15 +1248,31 @@ fn apply_transform(
     {
         m.surface = match lift {
             Some(lift) => warp_gray_selected(&m.surface, lift.sel, h, interp.pixels)?,
-            None => warp_gray_in(&m.surface, h, interp.pixels, interp.canvas)?,
+            // The mask of a pixel layer, a group or a smart object stays on the pixels, also where those land on whole pixels.
+            None => {
+                let snapped = match &l.content {
+                    LayerContent::Raster(_) | LayerContent::Group(_) => interp.snapped(h, interp.pixels),
+                    LayerContent::Smart(_) => own,
+                    _ => None,
+                };
+                warp_gray_in(&m.surface, snapped.as_ref().unwrap_or(h), interp.pixels, interp.canvas)?
+            }
         };
     }
     if let Some(vm) = l.vector_mask.as_mut()
         && vm.linked
     {
-        vm.path = match affine {
-            Some(a) => vm.path.transform(&a),
-            None => crate::vector_cmds::map_path(&vm.path, Some(h), None)?,
+        // As the linked mask above: a pixel layer's or a group's path follows the whole pixels they are drawn on.
+        let on_pixels = match &l.content {
+            LayerContent::Raster(_) | LayerContent::Group(_) if lift.is_none() => {
+                interp.snapped(h, interp.pixels).map(|s| Affine { m: [s.0[0], 0.0, 0.0, s.0[4], s.0[2], s.0[5]] })
+            }
+            _ => None,
+        };
+        vm.path = match (own, on_pixels.or(affine)) {
+            (Some(map), _) => map_mask_path(&vm.path, &map)?,
+            (None, Some(a)) => vm.path.transform(&a),
+            (None, None) => crate::vector_cmds::map_path(&vm.path, Some(h), None)?,
         };
     }
     Ok(())
@@ -1137,6 +1299,18 @@ fn warp_whole(surf: &Surface, h: &Homography, interp: LayerInterpolation, ctl: &
         }
         None => (surf, surf.content_bounds()),
     };
+    // Convert to Layers scales with a bicubic variant as the smart object's placement does. Content past the canvas would be
+    // lost there, so it takes the general path, onto the same whole pixels.
+    if let Some(canvas) = interp.canvas.filter(|c| !src.is_empty() && c.contains_rect(&src))
+        && let Some(scaled) = photocraft_algo::warp::scale_with_variant(surf, canvas, h, pixel_interp)?
+    {
+        return Ok(scaled);
+    }
+    if let Some(canvas) = interp.canvas
+        && let Some(snapped) = interp.snapped(h, pixel_interp)
+    {
+        return Ok(photocraft_algo::warp::warp_in_box(surf, src, &snapped, pixel_interp, canvas)?);
+    }
     match interp.canvas {
         Some(canvas) => warp_surface_in_canvas_with(surf, src, h, pixel_interp, canvas, ctl)?,
         None => warp_surface_with(surf, src, h, pixel_interp, ctl)?,
@@ -1341,18 +1515,66 @@ pub fn transform_too_large(doc: &Document, id: LayerId, h: &Homography, affine: 
 /// [`transform_by`] with the map already built, and `affine` only when it is affine (Distort and
 /// Perspective results aren't: their smart object keeps the full projective placement).
 pub(crate) fn transform_by_map(doc: &mut Document, id: LayerId, h: &Homography, affine: Option<Affine>, interp: Interp) -> Result<()> {
+    let masks = smart_masks(doc, &[id], h, &LayerInterpolation::uniform(interp));
+    transform_and_redraw(doc, id, h, affine, interp, &masks)
+}
+
+/// [`transform_by_map`] by the affine part of a smart object's Reset Transform, which also clears its Warp: `h` is the
+/// map its placement takes. How the masks follow is read while the Warp still says how the object was drawn.
+pub(crate) fn reset_by_map(doc: &mut Document, id: LayerId, h: &Homography) -> Result<()> {
+    let interp = Interp::Bicubic;
+    let masks = smart_masks(doc, &[id], h, &LayerInterpolation::uniform(interp));
+    if let Some(LayerContent::Smart(sm)) = doc.layer_mut(id).map(|l| &mut l.content) {
+        sm.warp = None;
+    }
+    transform_and_redraw(doc, id, h, None, interp, &masks)
+}
+
+fn transform_and_redraw(doc: &mut Document, id: LayerId, h: &Homography, affine: Option<Affine>, interp: Interp, masks: &[SmartMasks]) -> Result<()> {
     let group = group_locks(doc, id);
     let redraw = affine.map(|a| (a, doc.resolution_dpi, doc.pixel_format()));
     let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
     // Price the smart object caches before they are taken: the fallback warp below isn't budgeted.
     check_layer_budget(None, l, h, redraw)?;
     let taken = crate::smart_cmds::take_caches(std::slice::from_mut(l));
-    apply_transform(None, group, l, h, affine, LayerInterpolation::uniform(interp), &Interrupt::NONE)?;
+    let sampling = LayerInterpolation { masks, ..LayerInterpolation::uniform(interp) };
+    apply_transform(None, group, l, h, affine, sampling, &Interrupt::NONE)?;
+    redraw_transformed(doc, &[id], h, affine, taken, sampling, &Interrupt::NONE)
+}
+
+/// Draws the layers `ids`, just transformed by `h` with `interp`, anew. A smart object that can't be drawn keeps its
+/// cache, moved by `h`, and its masks follow those pixels, not the box a redraw would have filled ([`SmartMasks`]).
+fn redraw_transformed(
+    doc: &mut Document,
+    ids: &[LayerId],
+    h: &Homography,
+    affine: Option<Affine>,
+    taken: Vec<(LayerId, Surface)>,
+    interp: LayerInterpolation,
+    ctl: &Interrupt,
+) -> Result<()> {
     let snapshot = doc.clone();
-    if let Some(l) = doc.layer_mut(id) {
-        refresh_transformed_content(&snapshot, l, !h.is_identity())?;
+    for &id in ids {
+        if let Some(l) = doc.layer_mut(id) {
+            refresh_transformed_content(&snapshot, l, !h.is_identity())?;
+        }
     }
+    // The caches were taken before the transform: an object still without one was not drawn.
+    let undrawn: Vec<&SmartMasks> =
+        interp.masks.iter().filter(|m| matches!(doc.layer(m.id).map(|l| &l.content), Some(LayerContent::Smart(sm)) if sm.cache.is_none())).collect();
     crate::smart_cmds::restore_unrendered(doc, taken, |c, sampling| warp_smart_cache(c, c.content_bounds(), h, sampling))?;
+    for own in undrawn {
+        let mut plain = own.before.clone();
+        apply_transform(None, Locks::default(), &mut plain, h, affine, LayerInterpolation { masks: &[], ..interp }, ctl)?;
+        let Some(l) = doc.layer_mut(own.id) else { continue };
+        l.mask = plain.mask;
+        l.vector_mask = plain.vector_mask;
+        if let (LayerContent::Smart(sm), LayerContent::Smart(plain), LayerContent::Smart(before)) = (&mut l.content, plain.content, &own.before.content) {
+            sm.filter_mask = plain.filter_mask;
+            // Not drawn anew: what says which box it was drawn in stays.
+            sm.drawn_interpolation = before.drawn_interpolation;
+        }
+    }
     Ok(())
 }
 
@@ -1825,6 +2047,8 @@ fn transform_doc(
     ctl: &Interrupt,
 ) -> Result<()> {
     let sampling = LayerInterpolation::free_transform(doc, requested, default);
+    let masks = smart_masks(doc, ids, h, &sampling);
+    let sampling = LayerInterpolation { masks: &masks, ..sampling };
     let sel = doc.selection.clone();
     let carries = lone || carries_selection(doc, ids);
     let moved = box_move(doc, ids, h, affine);
@@ -1902,13 +2126,7 @@ fn transform_doc(
     }
     if !h.is_identity() {
         // Type layers re-render from their new transform.
-        let snapshot = doc.clone();
-        for &id in ids {
-            if let Some(l) = doc.layer_mut(id) {
-                refresh_transformed_content(&snapshot, l, true)?;
-            }
-        }
-        crate::smart_cmds::restore_unrendered(doc, taken, |c, sampling| warp_smart_cache(c, c.content_bounds(), h, sampling))?;
+        redraw_transformed(doc, ids, h, affine, taken, sampling, ctl)?;
         // The selection outline moves with the pixels; layers that move whole leave it.
         if let Some(sel) = doc.selection.as_ref().filter(|_| carries) {
             doc.selection = Some(warp_gray(sel, h, Interp::Bilinear)?).filter(|s| !s.content_bounds().is_empty());
@@ -1923,7 +2141,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Free Transform",
         menu: &[],
         shortcut: None,
-        params: r##"{"layer":id?,"layers":[id,…]? (several layers moved by one box, one step; default with neither = the selected layers, as Photoshop's Free Transform with several selected; refused as locked when the Background is among several),"withBackground":bool=false (with neither `layer` nor `layers`, as Transform Again: a Background selected with other layers, or linked to the selected ones, becomes a normal layer and moves with them instead; the layers then move whole and the selection is dropped),"rect":[x0,y0,x1,y1]? (source frame; default = the layers' content ∩ selection, using each horizontal paragraph box),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"=Preferences › General › Image Interpolation, "bicubicAutomatic" out of the box (pixels, masks and channels: Smoother and Sharper use Image Size's filters; Automatic is Sharper along an axis that shrinks and Smoother along one that grows when the box keeps its axes, and Bicubic otherwise; 32-bit RGB draws every smooth method as Bilinear; does not apply to smart objects: they are always drawn with the preference, every bicubic alike, unless layer.smartObjects.setInterpolation gave them a method of their own),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; the shape tools' bounding box sends Transform Path, Transform Again its own name, Edit › Transform's flips and rotations theirs; default "Free Transform"; any other value is refused),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target (a filter mask moves its smart object; an unlinked mask, an alpha channel or the Quick Mask transforms alone; a linked mask too with a selection or on an adjustment layer, else it moves with its layer)}"##,
+        params: r##"{"layer":id?,"layers":[id,…]? (several layers moved by one box, one step; default with neither = the selected layers, as Photoshop's Free Transform with several selected; refused as locked when the Background is among several),"withBackground":bool=false (with neither `layer` nor `layers`, as Transform Again: a Background selected with other layers, or linked to the selected ones, becomes a normal layer and moves with them instead; the layers then move whole and the selection is dropped),"rect":[x0,y0,x1,y1]? (source frame; default = the layers' content ∩ selection, using each horizontal paragraph box),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"=Preferences › General › Image Interpolation, "bicubicAutomatic" out of the box (pixels, masks and channels: Smoother and Sharper use Image Size's filters; Automatic is Sharper along an axis that shrinks and Smoother along one that grows when the box keeps its axes, and Bicubic otherwise; 32-bit RGB draws every smooth method as Bilinear; does not apply to smart objects: they are always drawn with the preference (Smoother, Sharper and Automatic in 8 and 16-bit RGB only, elsewhere as Bicubic), unless layer.smartObjects.setInterpolation gave them a method of their own),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; the shape tools' bounding box sends Transform Path, Transform Again its own name, Edit › Transform's flips and rotations theirs; default "Free Transform"; any other value is refused),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target (a filter mask moves its smart object; an unlinked mask, an alpha channel or the Quick Mask transforms alone; a linked mask too with a selection or on an adjustment layer, else it moves with its layer)}"##,
         enabled: has_layer,
         journal: true,
         run: transform,

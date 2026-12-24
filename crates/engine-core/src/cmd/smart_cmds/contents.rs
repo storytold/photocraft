@@ -769,7 +769,7 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
     let parent = s.docs.iter().position(|d| d.doc.id == link.parent).ok_or_else(|| other("the smart object's document was closed"))?;
     let bytes = Arc::new(encode_source(&child)?);
     // Drawn anew from the new contents, so with the preference of now (#28338).
-    let preference = photocraft_geom::Interpolation::parse(s.prefs().general.image_interpolation.name());
+    let preference = photocraft_geom::Interpolation::parse_all(s.prefs().general.image_interpolation.name());
     let prev = s.active;
     let used = s.use_order();
     s.active = Some(parent);
@@ -788,12 +788,21 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
                     warnings.push(told);
                 }
             }
+            // Its masks move from the box it was drawn in (the object as it is now, kept here) onto the one the preference of
+            // now draws the new contents in, once the fit below has set their placement.
+            let method = smart(doc, id)?.interpolation.unwrap_or(preference);
+            let framed = doc.layer(id).ok_or(EngineError::NoLayer(id))?.frame.is_some();
+            let mut previous = smart(doc, id)?.clone();
+            previous.cache = None;
             let old = parent_frame(doc, smart(doc, id)?, link.opened_size);
             let sm = smart_mut(doc, id)?;
+            // The fit that took the new contents' units onto the old ones, for the masks' map below.
+            let mut fit = Affine::IDENTITY;
             if let Some(m) = old.and_then(|frame| fit_map(frame, new, Fit::Contents))
                 && !already_fitted(&m)
                 && m.inverse().is_some()
             {
+                fit = m;
                 // Contents still as large as they were opened: only the PSD's stored size differs.
                 if sm.psd_raw.is_some() && child.size == link.opened_size {
                     restate_units(sm, &m, new);
@@ -810,6 +819,9 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
             sm.drawn_interpolation = Some(preference);
             sm.source_size = None;
             detach_psd(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?);
+            let map = if framed { None } else { crate::transform_cmds::box_map(doc, &previous, smart(doc, id)?, &fit, method) };
+            let fmt = doc.pixel_format();
+            crate::transform_cmds::follow_box_map(fmt, doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?, map, method)?;
             refresh_or_fail(doc, id)?;
         }
         Ok(warnings)
