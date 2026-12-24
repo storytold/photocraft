@@ -40,6 +40,7 @@ pub(crate) struct NumberCell<'a> {
     whole: bool,
     alert_fractions: bool,
     leading_plus_absolute: bool,
+    invalid_entries: bool,
     popup_slider: bool,
     tooltip: Option<Label>,
     enabled: bool,
@@ -59,6 +60,7 @@ pub(crate) fn number<'a>(caption: impl Into<Label>, value: Bind<'a, f32>, range:
         whole: false,
         alert_fractions: false,
         leading_plus_absolute: false,
+        invalid_entries: false,
         popup_slider: false,
         tooltip: None,
         enabled: true,
@@ -102,6 +104,14 @@ impl<'a> NumberCell<'a> {
     pub(crate) fn whole_alerting_fractions(mut self) -> Self {
         self.whole = true;
         self.alert_fractions = true;
+        self
+    }
+
+    /// Text that is no number is reported in [`NumberCellOutput::invalid_entry`] for the caller's alert, when Enter
+    /// commits it or the focus leaves it. Without this the field takes its value back silently.
+    #[must_use]
+    pub(crate) fn invalid_entries(mut self) -> Self {
+        self.invalid_entries = true;
         self
     }
 
@@ -154,6 +164,7 @@ impl<'a> NumberCell<'a> {
             whole,
             alert_fractions,
             leading_plus_absolute,
+            invalid_entries,
             popup_slider,
             tooltip,
             enabled,
@@ -167,7 +178,7 @@ impl<'a> NumberCell<'a> {
             // paint nothing (#18226).
             side = side.kind(LabelKind::Glyph(GlyphLabel::icon(icon))).layout(FieldLayout::Inside);
         }
-        let mut out = NumberCellOutput { events: EditEvents::default(), out_of_range: None, rounded: false, focused: false };
+        let mut out = NumberCellOutput { events: EditEvents::default(), out_of_range: None, invalid_entry: false, rounded: false, focused: false };
         Field::new(caption.clone()).enabled(enabled).side(side).sizing(Sizing::Content).show(ui, |ui, _| {
             let mut field = NumberField::named(caption.clone(), value.reborrowed())
                 .range(range.clone())
@@ -184,6 +195,9 @@ impl<'a> NumberCell<'a> {
                 if !alert_fractions {
                     field = field.commit_decimals(0);
                 }
+            }
+            if invalid_entries {
+                field = field.invalid_entries();
             }
             if let Some(unit) = unit.clone() {
                 field = field.unit(unit);
@@ -203,7 +217,13 @@ impl<'a> NumberCell<'a> {
             let shown = field.show(ui);
             // A measuring run moves no focus: the caller keeps asking until a run takes it.
             let focused = matches!(take_focus, Some((key, true)) if focus::request(ui.ctx(), FocusTarget::Doc(key)));
-            out = NumberCellOutput { events: shown.edit.events, out_of_range: shown.out_of_range, rounded: false, focused };
+            out = NumberCellOutput {
+                invalid_entry: invalid_entries && shown.invalid_entry.is_some(),
+                events: shown.edit.events,
+                out_of_range: shown.out_of_range,
+                rounded: false,
+                focused,
+            };
         });
         if alert_fractions && out.events.committed().is_some_and(|v| v.is_finite() && v.fract() != 0.0) {
             if let Some(&typed) = value.value() {
@@ -222,6 +242,9 @@ pub(crate) struct NumberCellOutput {
     pub events: EditEvents<f32>,
     /// A typed value that was clamped to the range, in the pass it committed.
     pub out_of_range: Option<RangeAlert>,
+    /// The field let go of text that is no number and shows its last valid value again, in that pass
+    /// (only for a cell built with [`NumberCell::invalid_entries`]).
+    pub invalid_entry: bool,
     /// A typed fraction was rounded to a whole number, in the pass it committed (only for a cell
     /// built with [`NumberCell::whole_alerting_fractions`]).
     pub rounded: bool,
