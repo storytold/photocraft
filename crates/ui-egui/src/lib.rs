@@ -577,6 +577,8 @@ pub struct PhotocraftApp {
     pub(crate) vanishing: Option<vp_ui::VpApp>,
     /// Vanishing Point commits running as background jobs, each with the session it closed (`vp_ui::on_job_event`).
     pub(crate) vanishing_committing: Vec<vp_ui::VpCommitting>,
+    /// The bar of the last Vanishing Point workspace: the next opening takes its Stamp options and Grid Size.
+    pub(crate) vanishing_settings: craft::imaging::ui::vanishing_point::VanishingPointSettings,
     /// The Layer Style, Select and Mask and parameter dialogs' open targets, one field per family,
     /// keyed by the dialog.
     pub(crate) opened_on_satin: bool,
@@ -1776,3 +1778,6 @@ mod pattern_stamp_reset_defaults_tests;
 
 #[cfg(test)]
 mod save_copy_extension_case_tests;
+
+#[cfg(test)]
+mod vanishing_point_settings_kept_tests;

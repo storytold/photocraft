@@ -671,7 +671,11 @@ pub(crate) fn workspace_ui(app: &mut PhotocraftApp, ctx: &egui::Context, key: &s
                 committed = Some(workspace_reply(app, key, id));
                 crate::dialogs::confirm(app, ctx, id)
             }
-            "cancel" if value.as_bool() != Some(false) => crate::dialogs::cancel(app, ctx, id),
+            "cancel" if value.as_bool() != Some(false) => {
+                // The edits of this request reach their family while the workspace is open; a cancel removes it.
+                crate::dialogs::take_results(app, ctx);
+                crate::dialogs::cancel(app, ctx, id)
+            }
             "waitPreview" => {
                 wait_preview(app, ctx);
                 Ok(())
