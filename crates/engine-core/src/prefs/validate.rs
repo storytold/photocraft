@@ -38,7 +38,6 @@ pub const SECTIONS: [(&str, &str); 19] = [
 /// preference is read anywhere outside the prefs model (`prefs.rs` except its `impl Session`
 /// blocks), and while an unlisted one is read nowhere.
 pub const HIDDEN_UNTIL_IMPLEMENTED: &[&str] = &[
-    "workspace.enableFloatingDocumentWindowDocking",
     "performance.legacyCompositing",
     "plugIns.showExtensionPanels",
     "plugIns.allowScriptsToConnect",
