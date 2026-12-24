@@ -228,52 +228,61 @@ fn replace_asks_to_save_and_then_loads_in_place_of_the_list() {
     assert_eq!(presets(&app), builtin(), "the file's presets take the list's place");
 }
 
-/// #28404: the menu lists the set files in the tool presets folder, also one another program wrote, and drops a deleted
-/// one while the app runs. The app gets no input and draws only the frames it asks for itself; with the panel closed it
+/// #28404: the open panel menu shows the set files in the tool presets folder, also one another program wrote, and drops
+/// a deleted one. The app gets no input meanwhile and draws only the frames it asks for itself; until the menu opens it
 /// reads nothing.
 #[test]
 fn the_menu_follows_the_files_in_the_tool_presets_folder() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable as _;
+    type H = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
+
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let dir = tempfile::tempdir().unwrap();
     let files = Arc::new(ScriptedFiles::held());
     let mut app = app(&files);
     app.session.presets_mut().tool_presets_folder = Some(dir.path().to_path_buf());
+    crate::panels::panel_docking::show_panel(&mut app, TOOL_PRESETS.id, Some(true)).unwrap();
+    app.run("window.panel.move", json!({"panel": TOOL_PRESETS.id, "anchor": "layers", "zone": "tab"})).unwrap();
+    app.run("window.panel.activate", json!({"panel": TOOL_PRESETS.id})).unwrap();
     let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
-    assert_eq!(last_read(&h.ctx), None, "a closed panel reads no disk");
-    for (command, params) in [("window.panel.toolPresets", json!({"show": true})), ("window.panel.dock", json!({"panel": TOOL_PRESETS.id, "side": "start"}))] {
-        let ctx = h.ctx.clone();
-        crate::menus::invoke(h.state_mut(), &ctx, command, params).unwrap();
-    }
+    // Tall enough for the whole menu.
+    h.set_size(egui::vec2(1440.0, 1800.0));
     h.run_steps(8);
-    assert_eq!(last_read(&h.ctx), Some(Vec::new()), "a shown panel reads the folder");
-    let last_rows = |h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>| {
-        let rows = row_labels(h.state());
-        rows[rows.len() - 2..].to_vec()
-    };
-    assert_eq!(last_rows(&h), ["Print Size Presets", "Type Size Presets"]);
+    assert_eq!(last_read(&h.ctx), None, "a closed menu reads no disk");
 
-    let copied = dir.path().join("Copied in.pcpresets");
-    std::fs::write(&copied, "a set another program wrote").unwrap();
-    // Draws the frames the app asks for, each at its time, until the panel has read `names`.
-    let follow = |h: &mut egui_kittest::Harness<'static, Box<PhotocraftApp>>, names: &[&str]| {
+    let at = h.get_by_role_and_label(Role::TabPanel, "Tool Presets").get_by_role_and_label(Role::Button, "Panel Menu").rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(12);
+    assert!(h.query_by_label("Type Size Presets").is_some(), "the menu is open");
+
+    // Draws the frames the app asks for, each at its time, until the menu shows the copied-in set or shows it no more.
+    let follow = |h: &mut H, shown: bool| {
         for _ in 0..1000 {
-            if last_read(&h.ctx).is_some_and(|read| read == names) {
+            if h.query_by_label("Copied in").is_some() == shown {
                 return;
             }
             let wait = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
-            assert!(wait < std::time::Duration::MAX, "an idle app with the panel open asks for its next frame");
+            assert!(wait < std::time::Duration::MAX, "an idle app with the menu open asks for its next frame");
             let time = h.ctx.input(|i| i.time) + wait.as_secs_f64().max(1.0 / 60.0);
             h.input_mut().time = Some(time);
             h.step();
             h.input_mut().time = None;
         }
-        panic!("the panel never read {names:?}");
+        panic!("the menu never followed the folder (shown: {shown})");
     };
-    follow(&mut h, &["Copied in"]);
-    assert_eq!(last_rows(&h), ["-", "Copied in"]);
-
+    let copied = dir.path().join("Copied in.pcpresets");
+    std::fs::write(&copied, "a set another program wrote").unwrap();
+    follow(&mut h, true);
     std::fs::remove_file(&copied).unwrap();
-    follow(&mut h, &[]);
-    assert_eq!(last_rows(&h), ["Print Size Presets", "Type Size Presets"], "no saved sets: no group");
+    follow(&mut h, false);
+    let rows = row_labels(h.state());
+    assert_eq!(rows[rows.len() - 2..], ["Print Size Presets", "Type Size Presets"], "no saved sets: no group");
 }
 
 /// #28404: Load, Save and Replace start in the tool presets folder; a set saved there is listed at once, and the open

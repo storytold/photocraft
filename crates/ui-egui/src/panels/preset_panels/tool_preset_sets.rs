@@ -25,8 +25,8 @@ use crate::dialogs::alerts;
 /// The file name Save Tool Presets… suggests.
 pub(crate) const SUGGESTED_FILE: &str = "Untitled Tool Presets.pcpresets";
 
-/// How long the menu shows one reading of the saved sets, in seconds: its rows are asked for in every frame that shows
-/// the panel, so a file another program adds or deletes shows up this much later.
+/// How long the menu shows one reading of the saved sets, in seconds: its rows are asked for in every frame while
+/// it is open, so a file another program adds or deletes shows up this much later.
 const READING_LASTS: f64 = 1.0;
 
 /// A reading that took long (a remembered set on a network drive that is gone) lasts this many times as long as it took.
@@ -46,7 +46,7 @@ fn reading_id() -> egui::Id {
 }
 
 /// The saved sets the panel menu lists, as (name, path), by name: `tool.presets.list`'s sets, read again when the last
-/// reading is over. Asks for a frame at that time, so a shown panel follows the files without any input.
+/// reading is over. Asks for a frame at that time, so an open menu follows the files without any input.
 pub(crate) fn listed(app: &PhotocraftApp) -> Arc<Vec<(String, String)>> {
     let presets = app.session.presets();
     let ctx = app.ctx();

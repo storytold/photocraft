@@ -49,15 +49,17 @@ fn every_set_file_in_the_folder_is_listed_by_name_until_it_is_deleted() {
 }
 
 /// A folder with more set files than are listed gives the first by name, and a folder named like a set takes no place.
+/// `_` comes before the letters here and after them in the order Windows lists a folder in, so one file has to make
+/// room there too.
 #[test]
 fn an_overfull_folder_lists_the_first_sets_by_name() {
     let dir = tempfile::tempdir().unwrap();
-    for name in ["d", "B", "a", "C"] {
+    for name in ["d", "B", "a", "_"] {
         write(&dir.path().join(format!("{name}.pcpresets")));
     }
     std::fs::create_dir(dir.path().join("0.pcpresets")).unwrap();
     let names: Vec<String> = super::folder_sets(dir.path(), 3).into_iter().map(|(name, _)| name).collect();
-    assert_eq!(names, ["a", "B", "C"]);
+    assert_eq!(names, ["_", "a", "B"]);
 }
 
 /// A backslash is an ordinary letter in a file name outside Windows.
