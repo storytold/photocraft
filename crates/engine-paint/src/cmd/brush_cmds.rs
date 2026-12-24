@@ -307,13 +307,47 @@ fn pencil_mask_gray(depth: photocraft_color::SampleType, c: [f32; 4]) -> [f32; 4
     [g, g, g, c[3]]
 }
 
-/// The colour a Pencil stroke of `p` paints for `c`: its grey level ([`pencil_mask_gray`]) on a
-/// [`is_measured_rgb_mask_target`] of an RGB document, `c` anywhere else.
+/// The colour a Pencil stroke of `p` paints for `c` on an [`is_measured_mask_target`]: its grey level by the
+/// RGB formula ([`pencil_mask_gray`]) in an RGB document and by colour management
+/// ([`pencil_managed_mask_gray`]) in a CMYK, Lab or Grayscale one. `c` on other targets and in other modes.
 fn pencil_color_on_target(s: &Session, p: &Value, c: [f32; 4]) -> [f32; 4] {
+    use photocraft_color::ColorMode;
     match s.active() {
-        Some(st) if st.doc.mode == photocraft_color::ColorMode::Rgb && is_measured_rgb_mask_target(s, p) => pencil_mask_gray(st.doc.depth, c),
+        Some(st) if is_measured_mask_target(s, p) => match st.doc.mode {
+            ColorMode::Rgb => pencil_mask_gray(st.doc.depth, c),
+            ColorMode::Cmyk | ColorMode::Lab | ColorMode::Grayscale => pencil_managed_mask_gray(s, &st.doc, c),
+            _ => c,
+        },
         _ => c,
     }
+}
+
+/// The grey level the Pencil writes for `c` onto a mask or channel of a non-RGB document (#28556), at full
+/// precision: in the document's own gray profile in Grayscale and in the working gray space in CMYK and Lab,
+/// which have none. 32-bit documents store it linear whatever the profile. A failed conversion keeps the colour.
+fn pencil_managed_mask_gray(s: &Session, doc: &photocraft_doc::Document, c: [f32; 4]) -> [f32; 4] {
+    use crate::color_cmds::ColorExt;
+    use photocraft_color::{ColorMode, SampleType};
+    let dst = if doc.depth == SampleType::F32 {
+        std::sync::Arc::new(craft_cms::builtin::linear_gray().clone())
+    } else if doc.mode == ColorMode::Grayscale {
+        s.color().document_profile(doc)
+    } else {
+        s.color().working(ColorMode::Grayscale)
+    };
+    rgb_to_gray_profile(s, &dst, c).unwrap_or(c)
+}
+
+/// `c` (straight RGB in the RGB working space) converted to the gray profile `dst` (relative colorimetric,
+/// black point compensation), as equal R, G and B; `None` when the conversion fails.
+fn rgb_to_gray_profile(s: &Session, dst: &std::sync::Arc<craft_cms::Profile>, c: [f32; 4]) -> Option<[f32; 4]> {
+    use crate::color_cmds::ColorExt;
+    let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
+    let t = craft_cms::cached(&s.color().working(photocraft_color::ColorMode::Rgb), dst, opts).ok()?;
+    let mut out = [0.0f32; 16];
+    t.eval(&[c[0], c[1], c[2]], &mut out).ok()?;
+    let g = out[0].is_finite().then(|| out[0].clamp(0.0, 1.0))?;
+    Some([g, g, g, c[3]])
 }
 
 /// The background colour Pencil Auto Erase paints on the target of `p`: the same grey level as the
@@ -323,10 +357,9 @@ fn auto_erase_background_color(s: &Session, p: &Value, erase: bool) -> [f32; 4] 
     if erase { bg } else { pencil_color_on_target(s, p, bg) }
 }
 
-/// Whether `p` targets a mask or channel whose painted grey level was measured in RGB documents (#17637,
-/// #28555): a non-group layer mask (pixel or adjustment layer), an alpha channel, or Quick Mask. Smart
+/// Whether `p` targets a mask or channel whose painted grey level was measured (#17637, #28555, #28556): a non-group layer mask (pixel or adjustment layer), an alpha channel, or Quick Mask. Smart
 /// filter masks, group masks and spot channels were not.
-fn is_measured_rgb_mask_target(s: &Session, p: &Value) -> bool {
+fn is_measured_mask_target(s: &Session, p: &Value) -> bool {
     use crate::channel_cmds::{Target, target_of};
     let Some(st) = s.active() else { return false };
     match target_of(p) {
@@ -724,8 +757,7 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     if block {
         brush.smoothing.enabled = false;
     }
-    // In an RGB document a mask, an alpha channel or Quick Mask takes the reference grey level (#28555);
-    // in other modes the colour as before.
+    // A mask, an alpha channel or Quick Mask takes the reference grey level (#28555, #28556).
     if is_mask_target(p) || crate::channel_cmds::is_channel_target(p) {
         if !brush.erase {
             brush.color = pencil_color_on_target(s, p, brush.color);
@@ -767,14 +799,7 @@ fn pencil_gray_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
         return c;
     }
     let dst = if st.doc.depth == SampleType::F32 { std::sync::Arc::new(craft_cms::builtin::linear_gray().clone()) } else { doc_profile };
-    let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
-    let Ok(t) = craft_cms::cached(&s.color().working(ColorMode::Rgb), &dst, opts) else { return c };
-    let mut out = [0.0f32; 16];
-    if t.eval(&[c[0], c[1], c[2]], &mut out).is_err() || !out[0].is_finite() {
-        return c;
-    }
-    let g = out[0].clamp(0.0, 1.0);
-    [g, g, g, c[3]]
+    rgb_to_gray_profile(s, &dst, c).unwrap_or(c)
 }
 
 /// The Brush's colour on a mask or channel target:
@@ -810,7 +835,7 @@ fn mask_gray_in_doc(s: &Session, p: &Value, mut brush: BrushSettings) -> BrushSe
                     && !flag(p, "fill", false)
                     && crate::color_channels::target(s, p).ok().flatten().is_some_and(|colors| colors.len() == 1)
             }
-            _ => is_measured_rgb_mask_target(s, p),
+            _ => is_measured_mask_target(s, p),
         };
         if measured {
             brush.color = mask_rgb_gray(brush.color);
@@ -2881,6 +2906,10 @@ mod eraser_multichannel_tests;
 #[cfg(test)]
 #[path = "../eraser_block_sweep_tests.rs"]
 mod eraser_block_sweep_tests;
+
+#[cfg(test)]
+#[path = "../pencil_mask_level_non_rgb_tests.rs"]
+mod pencil_mask_level_non_rgb_tests;
 
 #[cfg(test)]
 #[path = "../pencil_mask_level_rgb_tests.rs"]
