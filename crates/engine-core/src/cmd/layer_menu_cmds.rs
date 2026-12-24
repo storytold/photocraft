@@ -430,6 +430,13 @@ fn stack_mode(s: &mut Session, p: &Value, cmd: &str, mode: Option<StackMode>) ->
     let id = layer_param(s, p)?;
     // The gate also runs at admission (before a floating selection drops); this covers direct calls.
     authorize_stack_mode(s, cmd, p)?;
+    // A Stack Mode composites the drawing's layers with smoothed edges (`SmartObject::anti_alias`).
+    if mode.is_some()
+        && let Some(LayerContent::Smart(sm)) = s.active().and_then(|st| st.doc.layer(id)).map(|l| &l.content)
+        && !sm.anti_alias
+    {
+        return Err(other("a Stack Mode can't be set while the smart object's anti-aliasing is off"));
+    }
     // The History state of a mode is named after the rendering, with the entry's label; None keeps its own (#18295).
     let name = mode.map_or_else(|| "Stack Mode: None".to_string(), |mode| format!("Rendering Image Stack {}", mode.label()));
     s.edit(&name, |doc, _| {

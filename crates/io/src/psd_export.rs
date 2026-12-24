@@ -732,10 +732,13 @@ impl Ex<'_> {
         // Regenerate the private preview from its typed, source-bound value. Never retain a
         // stale block after source replacement or rasterization.
         // The compressed-SVG marker this version knows is written from `svgz_as_vector` below; a
-        // payload it does not know stays with the unchanged Smart Object.
+        // payload it does not know stays with the unchanged Smart Object. The anti-aliasing
+        // marker follows the same rule from `anti_alias`.
         let smart = matches!(l.content, LayerContent::Smart(_));
         raw.retain(|(key, data)| {
-            key != &crate::vector_preview::PSD_KEY && (key != &crate::svg::PSD_VECTOR_SVGZ || (smart && data.as_slice() != crate::svg::PSD_VECTOR_SVGZ_V1))
+            key != &crate::vector_preview::PSD_KEY
+                && (key != &crate::svg::PSD_VECTOR_SVGZ || (smart && data.as_slice() != crate::svg::PSD_VECTOR_SVGZ_V1))
+                && (key != &crate::svg::PSD_SMART_ALIASED || (smart && data.as_slice() != crate::svg::PSD_SMART_ALIASED_V1))
         });
         let mut regenerated: Vec<([u8; 4], Vec<u8>)> = Vec::new();
         // `keys` is in the importer's priority order (`psd_raw` came from the first key present),
@@ -804,6 +807,9 @@ impl Ex<'_> {
             LayerContent::Smart(sm) => {
                 if sm.svgz_as_vector {
                     raw.push((crate::svg::PSD_VECTOR_SVGZ, crate::svg::PSD_VECTOR_SVGZ_V1.to_vec()));
+                }
+                if !sm.anti_alias {
+                    raw.push((crate::svg::PSD_SMART_ALIASED, crate::svg::PSD_SMART_ALIASED_V1.to_vec()));
                 }
                 if let Some(preview) = self.smart.vector_preview(sm) {
                     raw.push((crate::vector_preview::PSD_KEY, preview.block.clone()));
@@ -965,11 +971,11 @@ impl Ex<'_> {
         let unchanged = same_source.zip(sm.psd_raw.as_ref()).is_some_and(|(t, data)| self.placed_unchanged(t, data, sm, &stack));
         // PSD does not record the sampler. An explicit choice (including Bicubic) supersedes
         // the imported cache when we can resample the source. Missing links still need that cache and mask.
-        let resample_source = if unchanged && !stack.filters.is_empty() && sm.interpolation.is_some() && sm.stack_mode.is_none() {
-            self.source_composite(&src.uuid)
-        } else {
-            None
-        };
+        // So does anti-aliasing switched since the import, which the layer's own marker records.
+        let imported_hard = l.psd_blocks.iter().any(|(k, d)| k == &crate::svg::PSD_SMART_ALIASED && d.as_slice() == crate::svg::PSD_SMART_ALIASED_V1);
+        let resampled = sm.interpolation.is_some() || imported_hard == sm.anti_alias;
+        let resample_source =
+            if unchanged && !stack.filters.is_empty() && resampled && sm.stack_mode.is_none() { self.placed_source(sm, &src.uuid) } else { None };
         let reuse_cache = unchanged && resample_source.is_none();
         let placed = match same_source {
             Some(t) if t.placed.is_empty() && unchanged && self.smart.unplaced_owners.get(&sm.contents_id) == Some(&l.id) => String::new(),
@@ -1049,17 +1055,13 @@ impl Ex<'_> {
                 }
                 Some(item)
             } else {
-                match (sm.stack_mode, resample_source.or_else(|| self.source_composite(&src.uuid))) {
-                    (None, Some((img, img_bounds))) => {
-                        let unfiltered = match &sm.perspective {
-                            Some(p) => photocraft_algo::warp::place_source_projective_sampled(
-                                &img,
-                                img_bounds,
-                                &photocraft_algo::transform::Homography(*p),
-                                sm.warp.as_ref(),
-                                sm.sampling(),
-                            ),
-                            None => photocraft_algo::warp::place_source_sampled(&img, img_bounds, &sm.transform, sm.warp.as_ref(), sm.sampling()),
+                match (sm.stack_mode, resample_source.or_else(|| self.placed_source(sm, &src.uuid))) {
+                    (None, Some((img, img_bounds, hard_scale))) => {
+                        let perspective = sm.perspective.map(photocraft_algo::transform::Homography);
+                        let unfiltered = match (hard_scale, &perspective) {
+                            (Some(k), p) => photocraft_algo::warp::place_source_hard_edged(&img, img_bounds, k, &sm.transform, p.as_ref(), sm.warp.as_ref()),
+                            (None, Some(h)) => photocraft_algo::warp::place_source_projective_sampled(&img, img_bounds, h, sm.warp.as_ref(), sm.sampling()),
+                            (None, None) => photocraft_algo::warp::place_source_sampled(&img, img_bounds, &sm.transform, sm.warp.as_ref(), sm.sampling()),
                         };
                         match unfiltered {
                             Ok(unfiltered) => {
@@ -1218,6 +1220,49 @@ impl Ex<'_> {
         Ok(source)
     }
 
+    /// The source pixels `sm` places, and the scale they were drawn at for hard edges
+    /// (`SmartObject::anti_alias` off and contents that are an SVG drawing), else `None`.
+    fn placed_source(&mut self, sm: &photocraft_doc::SmartObject, uuid: &str) -> Option<(std::sync::Arc<Surface>, photocraft_geom::Rect, Option<f64>)> {
+        if !sm.anti_alias
+            && let Some(svg) = self.source_svg(sm, uuid)
+        {
+            let scale = crate::svg::placement_scale(&sm.transform);
+            // No smoothed stand-in when it can't be drawn: that would blend the saved layer's edges.
+            let buf = crate::svg::rasterize_bounded_hard_edged(&svg, scale as f32, 24_000_000).ok()?;
+            let n = self.fmt.channels();
+            let mut vals = vec![0.0f32; buf.px.len() * n];
+            for (p, out) in buf.px.iter().zip(vals.chunks_exact_mut(n)) {
+                photocraft_raster::from_rgba_into(&self.fmt, *p, out);
+            }
+            let mut s = Surface::new(self.fmt);
+            s.write_region(buf.rect, &vals);
+            s.prune();
+            return Some((std::sync::Arc::new(s), buf.rect, Some(scale)));
+        }
+        self.source_composite(uuid).map(|(s, r)| (s, r, None))
+    }
+
+    /// The SVG drawing `sm` shows: its contents, or a native vector source's stored preview.
+    fn source_svg(&mut self, sm: &photocraft_doc::SmartObject, uuid: &str) -> Option<std::sync::Arc<Vec<u8>>> {
+        if self.smart.vector_preview(sm).is_some() {
+            return sm.vector_preview.as_ref().map(|p| p.svg.clone());
+        }
+        let file = self.source_file(uuid)?;
+        let compressed = sm.svgz_as_vector && file.bytes.starts_with(&[0x1f, 0x8b]) && crate::is_svg_input(&file.file_name, &file.bytes);
+        (compressed || crate::svg::is_svg(&file.bytes)).then(|| std::sync::Arc::new(file.bytes))
+    }
+
+    /// The embedded file `uuid` of this export or of the imported document.
+    fn source_file(&self, uuid: &str) -> Option<crate::linked::LinkedFile> {
+        self.smart.add.iter().find(|f| f.uuid == uuid).cloned().or_else(|| {
+            let meta = photocraft_doc::Metadata {
+                psd_global_blocks: self.smart.globals.iter().chain(self.smart.linked_copies.values()).cloned().collect(),
+                ..Default::default()
+            };
+            crate::linked::find_linked_file(&meta, uuid)
+        })
+    }
+
     /// The composite of the source `uuid` (an embedded file of this export or of the imported
     /// document) in the document's pixel format, its top-left at the origin; decoded once.
     fn source_composite(&mut self, uuid: &str) -> Option<(std::sync::Arc<Surface>, photocraft_geom::Rect)> {
@@ -1226,16 +1271,7 @@ impl Ex<'_> {
         }
         let doc = match self.smart.docs.get(uuid) {
             Some(d) => Some(d.clone()),
-            None => {
-                let file = self.smart.add.iter().find(|f| f.uuid == uuid).cloned().or_else(|| {
-                    let meta = photocraft_doc::Metadata {
-                        psd_global_blocks: self.smart.globals.iter().chain(self.smart.linked_copies.values()).cloned().collect(),
-                        ..Default::default()
-                    };
-                    crate::linked::find_linked_file(&meta, uuid)
-                });
-                file.and_then(|f| crate::import(&f.file_name, &f.bytes).ok()).map(|r| r.document)
-            }
+            None => self.source_file(uuid).and_then(|f| crate::import(&f.file_name, &f.bytes).ok()).map(|r| r.document),
         };
         let c = doc.map(|d| {
             let mut s = Surface::new(self.fmt);

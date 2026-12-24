@@ -141,7 +141,7 @@ fn empty_memo_with_stale_accounting_recovers_without_panicking() {
     let data = Arc::new(drawing("empty accounting", false));
     let mut memo = WarningRenderSources::new(&doc);
     memo.bytes = memo.budget;
-    let (image, warnings) = memo.image(&data, 1., *blake3::hash(b"empty.svg").as_bytes()).unwrap();
+    let (image, warnings) = memo.image(&data, 1., true, *blake3::hash(b"empty.svg").as_bytes()).unwrap();
     assert!(warnings.is_empty());
     assert_eq!(image.surface.rgba(3, 3), [1., 0., 0., 1.]);
     assert_eq!(memo.entries.len(), 1);

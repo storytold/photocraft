@@ -181,6 +181,47 @@ pub fn place_source_projective_sampled(
     crate::transform::warp_surface_in_canvas(src, src_rect, h, interpolation, src_rect)
 }
 
+/// Places a vector source rendered without anti-aliasing at `scale` (source units → `src` pixels)
+/// so that it stays that way: like [`place_source`] (or, with `perspective`,
+/// [`place_source_projective`]), but every document pixel takes one source pixel as it is (Nearest
+/// Neighbor), and a warp's outline covers a pixel wholly or not at all.
+pub fn place_source_hard_edged(
+    src: &Surface,
+    src_rect: Rect,
+    scale: f64,
+    t: &photocraft_geom::Affine,
+    perspective: Option<&crate::transform::Homography>,
+    warp: Option<&photocraft_geom::warp::Warp>,
+) -> Result<Surface, photocraft_raster::AllocationError> {
+    let place = |x: f64, y: f64| match perspective {
+        Some(h) => h.apply(x, y),
+        None => {
+            let [a, b, c, d, e, f] = t.m;
+            (a * x + c * y + e, b * x + d * y + f)
+        }
+    };
+    if let Some(w) = warp.filter(|w| !w.is_identity()) {
+        let map = |x: f64, y: f64| {
+            let (u, v) = w.map(x / scale, y / scale);
+            place(u, v)
+        };
+        let rest = |x: f64, y: f64| place(x / scale, y / scale);
+        return mesh_outline(src, src_rect, &map, Fold::Stack(&rest), Interp::Nearest, (Outline::Hard, MeshPolicy::Checked), &Interrupt::NONE);
+    }
+    match perspective {
+        Some(h) => {
+            let [h0, h1, h2, h3, h4, h5, h6, h7, h8] = h.0;
+            let h = crate::transform::Homography([h0 / scale, h1 / scale, h2, h3 / scale, h4 / scale, h5, h6 / scale, h7 / scale, h8]);
+            place_source_projective_sampled(src, src_rect, &h, None, Interp::Nearest)
+        }
+        None => {
+            let [a, b, c, d, e, f] = t.m;
+            let t = photocraft_geom::Affine { m: [a / scale, b / scale, c / scale, d / scale, e, f] };
+            place_source_sampled(src, src_rect, &t, None, Interp::Nearest)
+        }
+    }
+}
+
 // Direct triangle callers retain their historical clipping and refusal behavior.
 // Mesh commands opt into errors so they can reject the entire document edit.
 #[derive(Clone, Copy, PartialEq, Eq)]

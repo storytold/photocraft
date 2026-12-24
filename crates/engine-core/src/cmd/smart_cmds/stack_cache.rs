@@ -44,6 +44,10 @@ pub(super) fn placed_key(bytes: &[u8], fmt: PixelFormat, sm: &SmartObject, canva
         h.update(&v.to_bits().to_le_bytes());
     }
     h.update(format!("{fmt:?}|{:?}|{:?}|{:?}|{:?}|{canvas:?}", sm.warp, sm.perspective, sm.stack_mode, sm.sampling()).as_bytes());
+    // Only when off, so the stages of anti-aliased objects keep their keys.
+    if !sm.anti_alias {
+        h.update(b"|hard-edges");
+    }
     *h.finalize().as_bytes()
 }
 

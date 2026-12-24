@@ -301,10 +301,24 @@ fn is_vector_svg(sm: &SmartObject, name: &str, bytes: &[u8]) -> bool {
     photocraft_io::svg::is_svg(bytes) || (sm.svgz_as_vector && bytes.starts_with(&[0x1f, 0x8b]) && photocraft_io::is_svg_input(name, bytes))
 }
 
+/// Whether the object's contents are drawn as vectors at the placement's scale: an SVG (or a
+/// native vector source's stored SVG preview) without Stack Mode, which composites the drawing's
+/// layers instead. Only then can its anti-aliasing be turned off.
+pub(crate) fn draws_as_vector(doc: &Document, sm: &SmartObject) -> bool {
+    sm.stack_mode.is_none() && source_bytes(&doc.metadata, &sm.source).is_some_and(|(name, bytes)| is_vector_svg(sm, &name, &display_source(sm, &bytes)))
+}
+
+/// [`draws_as_vector`] for contents not yet in a document: a place's file.
+pub(crate) fn file_draws_as_vector(sm: &SmartObject, name: &str, bytes: &[u8]) -> bool {
+    sm.stack_mode.is_none() && is_vector_svg(sm, name, bytes)
+}
+
 /// The source placed in document pixels, before any smart filter (uncached test oracle).
 #[cfg(test)]
 pub(super) fn place(name: &str, bytes: &[u8], doc: &Document, sm: &SmartObject) -> Result<Surface> {
-    place_with_svg(name, bytes, doc, sm, is_vector_svg(sm, name, bytes), None, &mut |bytes, scale| svg_source_image_in(bytes, doc, scale))
+    place_with_svg(name, bytes, doc, sm, is_vector_svg(sm, name, bytes), None, &mut |bytes, scale, anti_alias| {
+        svg_source_image_in(bytes, doc, scale, anti_alias)
+    })
 }
 
 fn raster_source(name: &str, bytes: &[u8], doc: &Document, sm: &SmartObject, is_svg: bool) -> Result<SourceImage> {
@@ -323,14 +337,24 @@ fn place_with_svg(
     sm: &SmartObject,
     is_svg: bool,
     prepared: Option<&SourceImage>,
-    svg: &mut impl FnMut(&[u8], f64) -> Result<SourceImage>,
+    svg: &mut impl FnMut(&[u8], f64, bool) -> Result<SourceImage>,
 ) -> Result<Surface> {
     let fmt = doc.pixel_format();
     // A vector source is rendered at the placement's scale, and the placement is divided by
     // that scale so the rendered pixels land where the source units would.
+    if sm.stack_mode.is_none() && !sm.anti_alias && is_svg {
+        // Hard edges: drawn at the placement's scale under a warp too, and each pixel sampled once.
+        let k = vector_scale(sm);
+        let img = svg(bytes, k, false)?;
+        let [h0, h1, h2, h3, h4, h5, h6, h7, h8] = placement(sm).0;
+        let h = Homography([h0 / k, h1 / k, h2, h3 / k, h4 / k, h5, h6 / k, h7 / k, h8]);
+        crate::transform_cmds::check_budget(img.bounds, &h, "smart object", fmt)?;
+        let perspective = sm.perspective.map(Homography);
+        return Ok(photocraft_algo::warp::place_source_hard_edged(&img.surface, img.bounds, k, &sm.transform, perspective.as_ref(), sm.warp.as_ref())?);
+    }
     if sm.stack_mode.is_none() && sm.warp.is_none() && is_svg {
         let k = vector_scale(sm);
-        let img = svg(bytes, k)?;
+        let img = svg(bytes, k, true)?;
         return Ok(match &sm.perspective {
             Some(p) => {
                 let [h0, h1, h2, h3, h4, h5, h6, h7, h8] = *p;
@@ -348,7 +372,7 @@ fn place_with_svg(
     }
     let img = match prepared {
         Some(img) => img.clone(),
-        None if is_svg && sm.stack_mode.is_none() => svg(bytes, 1.0)?,
+        None if is_svg && sm.stack_mode.is_none() => svg(bytes, 1.0, true)?,
         None => raster_source(name, bytes, doc, sm, is_svg)?,
     };
     // The placed stage is unclipped: a large enough placement (an image scaled to fill a huge
@@ -523,6 +547,7 @@ struct WarningSource {
     source: Weak<Vec<u8>>,
     name: [u8; 32],
     scale: u64,
+    anti_alias: bool,
     image: SourceImage,
     warnings: Vec<String>,
     bytes: usize,
@@ -555,14 +580,14 @@ impl<'a> WarningRenderSources<'a> {
         self.srgb.is_some()
     }
 
-    fn image(&mut self, bytes: &Arc<Vec<u8>>, scale: f64, name: [u8; 32]) -> Result<(SourceImage, Vec<String>)> {
+    fn image(&mut self, bytes: &Arc<Vec<u8>>, scale: f64, anti_alias: bool, name: [u8; 32]) -> Result<(SourceImage, Vec<String>)> {
         let doc = self.document;
         // Non-SVG and unavailable sources keep their old fast path without
         // materializing ICC bytes. This immutable document needs the context once.
         let key = scale.to_bits();
-        if let Some(index) =
-            self.entries.iter().position(|entry| entry.scale == key && entry.name == name && std::ptr::eq(entry.source.as_ptr(), Arc::as_ptr(bytes)))
-            && let Some(entry) = self.entries.remove(index)
+        if let Some(index) = self.entries.iter().position(|entry| {
+            entry.scale == key && entry.anti_alias == anti_alias && entry.name == name && std::ptr::eq(entry.source.as_ptr(), Arc::as_ptr(bytes))
+        }) && let Some(entry) = self.entries.remove(index)
         {
             let result = (entry.image.clone(), entry.warnings.clone());
             self.entries.push_back(entry);
@@ -575,8 +600,9 @@ impl<'a> WarningRenderSources<'a> {
                 && crate::color_cmds::document_profile(doc).to_bytes().as_ref() == craft_cms::Builtin::Srgb.profile().to_bytes().as_ref()
         });
         record(|statistics| statistics.svg_decodes = statistics.svg_decodes.saturating_add(1));
-        let (buf, warnings) = photocraft_io::svg::rasterize_bounded_with_warnings(bytes, scale as f32, 24_000_000)
-            .map_err(|e| other(format!("can't render the SVG smart object: {e}")))?;
+        let rasterize =
+            if anti_alias { photocraft_io::svg::rasterize_bounded_with_warnings } else { photocraft_io::svg::rasterize_bounded_hard_edged_with_warnings };
+        let (buf, warnings) = rasterize(bytes, scale as f32, 24_000_000).map_err(|e| other(format!("can't render the SVG smart object: {e}")))?;
         // Charge owned native tiles, entry and warning storage, not borrowed encoded bytes.
         // This is a soft memo budget: oversize entries retain the existing uncached path.
         let cost = usize::try_from(photocraft_raster::tile_storage_bytes(buf.rect, &doc.pixel_format()))
@@ -611,6 +637,7 @@ impl<'a> WarningRenderSources<'a> {
                 source: Arc::downgrade(bytes),
                 name,
                 scale: key,
+                anti_alias,
                 image: image.clone(),
                 warnings: warnings.clone(),
                 bytes: cost,
@@ -636,8 +663,8 @@ pub fn render_with_warnings_using(sm: &SmartObject, sources: &mut WarningRenderS
         return Err(other("the smart object has unsupported visible filters"));
     }
     let mut warnings = Vec::new();
-    let placed = place_with_svg(&name, &bytes, doc, sm, true, None, &mut |_, scale| {
-        let (image, omitted) = sources.image(&bytes, scale, name_key)?;
+    let placed = place_with_svg(&name, &bytes, doc, sm, true, None, &mut |_, scale, anti_alias| {
+        let (image, omitted) = sources.image(&bytes, scale, anti_alias, name_key)?;
         warnings.extend(omitted);
         Ok(image)
     })?;
@@ -682,7 +709,8 @@ fn render_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, name: &str, byt
         if let Some(stage) = stack_cache::get(&placed_key) {
             return Ok(stage);
         }
-        let surface = place_with_svg(name, bytes, doc, sm, is_svg, prepared, &mut |bytes, scale| svg_source_image_in(bytes, doc, scale))?;
+        let surface =
+            place_with_svg(name, bytes, doc, sm, is_svg, prepared, &mut |bytes, scale, anti_alias| svg_source_image_in(bytes, doc, scale, anti_alias))?;
         let stage = Stage { extent: canvas.union(&surface.content_bounds()), surface };
         stack_cache::put(placed_key, &stage);
         Ok(stage)

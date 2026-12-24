@@ -137,6 +137,7 @@ fn repeated_use_reports_encoded_byte_exhaustion_at_small_pixel_counts() {
         repeatable_svg: false,
         fontless_text: false,
         strict: false,
+        hard_edges: false,
         error: None,
         resolver: resolver.clone(),
     }));

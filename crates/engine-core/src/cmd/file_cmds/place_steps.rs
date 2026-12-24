@@ -296,6 +296,19 @@ impl PlaceSteps {
             let mut so = SmartObject::new(source, placement, px);
             so.source_size = input.linked.as_ref().map(|_| photocraft_geom::Size::new(w as u32, h as u32));
             so.svgz_as_vector = input.linked.is_none() && self.bytes.starts_with(&[0x1f, 0x8b]) && photocraft_io::is_svg_input(&input.name, &self.bytes);
+            if !input.anti_alias {
+                // Refused rather than placed smooth: the caller asked for hard edges.
+                if !crate::smart_cmds::file_draws_as_vector(&so, &input.name, &self.bytes) {
+                    return Err(EngineError::BadParams {
+                        cmd: input.command().into(),
+                        msg: format!("{}: \"antiAlias\": false needs an SVG drawing", input.name),
+                    });
+                }
+                so.anti_alias = false;
+                // The flattened pixels are anti-aliased: without the hard-edged render below the
+                // place fails instead of keeping them.
+                so.cache = None;
+            }
             // A vector source (SVG) or a frame's image renders at its placement scale instead of
             // as a resampled raster.
             if let Some(doc) = &input.doc {
@@ -308,7 +321,14 @@ impl PlaceSteps {
                     so.transform.m[4] = exact.m[4].round();
                     so.transform.m[5] = exact.m[5].round();
                 }
-                let rendered = crate::smart_cmds::render_with_warnings(doc, &so);
+                // Hard edges are drawn from the bytes checked above: a linked file read again could
+                // be something else by now.
+                let rendered = if so.anti_alias || input.linked.is_none() {
+                    crate::smart_cmds::render_with_warnings(doc, &so)
+                } else {
+                    let source = SmartSource::Embedded { file_name: file_name(&input.name), bytes: Arc::clone(&self.bytes) };
+                    crate::smart_cmds::render_with_warnings(doc, &SmartObject { source, ..so.clone() })
+                };
                 so.transform = exact;
                 let (sharp, warnings) = rendered?;
                 for warning in warnings {
