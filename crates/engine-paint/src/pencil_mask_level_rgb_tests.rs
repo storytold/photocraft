@@ -50,7 +50,7 @@ fn session(depth: u32, target: &str) -> (Session, Value) {
 
 /// The 3×3 pixels in the middle of the stroke, as `doc` stores them on the target.
 fn samples(s: &Session, doc: &photocraft_doc::Document, param: &Value) -> Vec<f32> {
-    let surface = crate::channel_cmds::read_target_surface(doc, s.active().unwrap().active_layer, param).unwrap();
+    let surface = crate::channel_cmds::read_target_surface(doc, s.active().unwrap().active_layer, &json!({"target": param})).unwrap();
     (11..14).flat_map(|y| (11..14).map(move |x| surface.sample_channel(x, y, 0))).collect()
 }
 

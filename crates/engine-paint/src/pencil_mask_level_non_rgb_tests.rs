@@ -135,6 +135,20 @@ fn auto_erase_switches_between_the_levels_of_both_colours() {
 }
 
 #[test]
+fn cmyk_and_lab_in_32_bit_keep_the_channel_conversion() {
+    // Not measured, so the plain luma stays.
+    let luma = photocraft_color::convert::rgb_to_gray([0.0, 0.0, 1.0]);
+    for mode in ["cmyk", "lab"] {
+        for target in TARGETS {
+            let (mut s, param) = session(mode, 32, Builtin::DotGain20Compat, target);
+            s.tools.foreground = rgb([0, 0, 255]);
+            let got = click(&mut s, &param, false);
+            assert!((got - luma).abs() <= 0.0002, "{mode}/32, {target}: want {luma}, got {got}");
+        }
+    }
+}
+
+#[test]
 fn a_group_mask_keeps_the_channel_conversion() {
     // Not measured, so the plain luma stays.
     let (mut s, param) = session("cmyk", 16, Builtin::DotGain20Compat, "group mask");

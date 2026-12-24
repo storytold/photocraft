@@ -309,13 +309,15 @@ fn pencil_mask_gray(depth: photocraft_color::SampleType, c: [f32; 4]) -> [f32; 4
 
 /// The colour a Pencil stroke of `p` paints for `c` on an [`is_measured_mask_target`]: its grey level by the
 /// RGB formula ([`pencil_mask_gray`]) in an RGB document and by colour management
-/// ([`pencil_managed_mask_gray`]) in a CMYK, Lab or Grayscale one. `c` on other targets and in other modes.
+/// ([`pencil_managed_mask_gray`]) in a CMYK, Lab or Grayscale one. `c` on other targets, in other modes and in
+/// 32-bit CMYK and Lab, which were not measured.
 fn pencil_color_on_target(s: &Session, p: &Value, c: [f32; 4]) -> [f32; 4] {
-    use photocraft_color::ColorMode;
+    use photocraft_color::{ColorMode, SampleType};
     match s.active() {
         Some(st) if is_measured_mask_target(s, p) => match st.doc.mode {
             ColorMode::Rgb => pencil_mask_gray(st.doc.depth, c),
-            ColorMode::Cmyk | ColorMode::Lab | ColorMode::Grayscale => pencil_managed_mask_gray(s, &st.doc, c),
+            ColorMode::Grayscale => pencil_managed_mask_gray(s, &st.doc, c),
+            ColorMode::Cmyk | ColorMode::Lab if st.doc.depth != SampleType::F32 => pencil_managed_mask_gray(s, &st.doc, c),
             _ => c,
         },
         _ => c,
@@ -324,7 +326,7 @@ fn pencil_color_on_target(s: &Session, p: &Value, c: [f32; 4]) -> [f32; 4] {
 
 /// The grey level the Pencil writes for `c` onto a mask or channel of a non-RGB document (#28556), at full
 /// precision: in the document's own gray profile in Grayscale and in the working gray space in CMYK and Lab,
-/// which have none. 32-bit documents store it linear whatever the profile. A failed conversion keeps the colour.
+/// which have none. 32-bit Grayscale stores it linear whatever the profile. A failed conversion keeps the colour.
 fn pencil_managed_mask_gray(s: &Session, doc: &photocraft_doc::Document, c: [f32; 4]) -> [f32; 4] {
     use crate::color_cmds::ColorExt;
     use photocraft_color::{ColorMode, SampleType};
