@@ -281,6 +281,12 @@ fn layer_style_guard_stops_at_the_compositor_render_cap() {
     let err = check_render_area(over, fmt).unwrap_err().to_string();
     assert!(err.contains("Rasterize Layer Style"), "{err}");
     assert!(err.contains("working memory"), "{err}");
-    // A 20000 x 20000 document is past the old 8 GiB dense budget but under the cap.
-    assert!(cfg!(target_pointer_width = "32") || check_render_area(photocraft_geom::Rect::new(0, 0, 20000, 20000), fmt).is_ok());
+    // A 20000 x 20000 document is past the old 8 GiB dense budget but under the cap; on 32-bit
+    // targets the dense budget refuses it.
+    let big = photocraft_geom::Rect::new(0, 0, 20000, 20000);
+    if cfg!(target_pointer_width = "64") {
+        assert!(check_render_area(big, fmt).is_ok());
+    } else {
+        assert!(check_render_area(big, fmt).is_err(), "the dense budget refuses it on 32-bit");
+    }
 }
