@@ -147,6 +147,45 @@ fn measurement_scale_set_query_default_and_undo() {
 }
 
 #[test]
+fn measurement_scale_wrong_typed_fields_are_refused_not_left_at_the_current_scale() {
+    let mut s = session(50, 40, 8);
+    let cmd = "image.analysis.setMeasurementScale";
+    s.execute(cmd, json!({"pixelLength": 100, "logicalLength": 2.5, "units": "cm"})).unwrap();
+    let before = d(&s).measurement.scale.clone();
+    let steps = s.active().unwrap().history.past_len();
+    // Each of these used to report success: the wrong-typed field silently kept its current
+    // value while the well-typed fields beside it were applied (or, for `preset`, a custom
+    // scale was applied at all). A bogus preset string and a zero length were already refused.
+    for p in [
+        json!({"pixelLength": "200", "logicalLength": 5}),
+        json!({"pixelLength": 200, "logicalLength": "5"}),
+        json!({"pixelLength": true}),
+        json!({"logicalLength": [5]}),
+        json!({"pixelLength": 200, "units": 42}),
+        json!({"preset": 123, "pixelLength": 200, "logicalLength": 5, "units": "mm"}),
+        json!({"preset": "default", "units": 42}),
+    ] {
+        let err = s.execute(cmd, p.clone()).unwrap_err();
+        assert!(matches!(err, EngineError::BadParams { .. }), "{p}: {err}");
+        assert_eq!(d(&s).measurement.scale, before, "{p}: the scale is unchanged");
+        assert_eq!(s.active().unwrap().history.past_len(), steps, "{p}: no history step");
+    }
+    // No params reads the scale: null params mean none, like the empty object.
+    for p in [json!(null), json!({})] {
+        let r = s.execute(cmd, p).unwrap();
+        assert_eq!(r["pixelLength"], 100.0);
+        assert_eq!(r["logicalLength"], 2.5);
+        assert_eq!(r["units"], "cm");
+        assert_eq!(s.active().unwrap().history.past_len(), steps, "a query adds no history step");
+    }
+    // Missing and null fields still leave that part of the scale as it is (partial updates).
+    let r = s.execute(cmd, json!({"logicalLength": 5, "units": null})).unwrap();
+    assert_eq!(r["pixelLength"], 100.0);
+    assert_eq!(r["logicalLength"], 5.0);
+    assert_eq!(r["units"], "cm");
+}
+
+#[test]
 fn features_area_perimeter_circularity() {
     // A 10×10 square and a 1-pixel horizontal bar of 5 pixels (two 4-connected features).
     let (w, h) = (30usize, 20usize);
