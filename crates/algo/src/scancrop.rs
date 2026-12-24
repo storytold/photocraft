@@ -9,8 +9,8 @@
 //! 3. **Rotation**: the minimum-area enclosing rectangle of each component's convex hull
 //!    (H. Freeman, R. Shapira, *Determining the Minimum-Area Encasing Rectangle for an
 //!    Arbitrary Closed Curve*, CACM 1975: one side is collinear with a hull edge).
-//! 4. The rectangle is shrunk by a pixel (to drop the anti-aliased border) and returned in full
-//!    resolution; callers resample it upright.
+//! 4. The rectangle is measured again on the pixels of the full resolution that are photo, each side at the outermost
+//!    one, so nothing of the photo is cut off; callers resample it upright.
 
 /// A found photo: centre, size (long and short sides as measured along its own axes) and the
 /// rotation (degrees, clockwise) that makes it upright.
@@ -63,7 +63,8 @@ fn otsu(v: &[f32]) -> f32 {
     (thr as f32 + 0.5) / (B - 1) as f32
 }
 
-fn morph(w: usize, h: usize, m: &[bool], r: i64, dilate: bool) -> Vec<bool> {
+/// Grows (`dilate`) or shrinks a mask by `r` pixels. `outside` is what lies beyond the scan.
+fn morph(w: usize, h: usize, m: &[bool], r: i64, dilate: bool, outside: bool) -> Vec<bool> {
     // Separable square structuring element.
     let pass = |src: &[bool], horizontal: bool| -> Vec<bool> {
         let mut out = vec![false; w * h];
@@ -72,7 +73,7 @@ fn morph(w: usize, h: usize, m: &[bool], r: i64, dilate: bool) -> Vec<bool> {
                 let mut acc = !dilate;
                 for d in -r..=r {
                     let (xx, yy) = if horizontal { (x as i64 + d, y as i64) } else { (x as i64, y as i64 + d) };
-                    let v = if xx < 0 || yy < 0 || xx >= w as i64 || yy >= h as i64 { false } else { src[yy as usize * w + xx as usize] };
+                    let v = if xx < 0 || yy < 0 || xx >= w as i64 || yy >= h as i64 { outside } else { src[yy as usize * w + xx as usize] };
                     if dilate { acc |= v } else { acc &= v }
                 }
                 out[y * w + x] = acc;
@@ -108,6 +109,39 @@ fn convex_hull(mut pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
     upper.pop();
     lower.extend(upper);
     lower
+}
+
+/// The centres of a photo's pixels along its edge (#29943). `cells` are the pixels of the working copy that show the
+/// photo, each of `k` x `k` px. One that is only just covered by it is not among them, so the ones beside them are
+/// searched too, but only for pixels that hang together with the photo and are no thin line: the rest is dust.
+fn edge_pixels(cells: impl Iterator<Item = usize>, sw: usize, k: usize, [w, h]: [usize; 2], is_photo: impl Fn(usize, usize) -> bool) -> Vec<[f64; 2]> {
+    let sh = h.div_ceil(k);
+    let around = |x: usize, y: usize, w: usize, h: usize| {
+        (y.saturating_sub(1)..(y + 2).min(h)).flat_map(move |y| (x.saturating_sub(1)..(x + 2).min(w)).map(move |x| (x, y)))
+    };
+    let cells: std::collections::HashSet<(usize, usize)> = cells.map(|i| (i % sw, i / sw)).collect();
+    // A cell at the edge of the scan has fewer than nine around it.
+    let on_edge = |&&(x, y): &&(usize, usize)| around(x, y, sw, sh).filter(|cell| cells.contains(cell)).count() < 9;
+    let edge: Vec<(usize, usize)> = cells.iter().filter(on_edge).copied().collect();
+    let pixels = || edge.iter().flat_map(|&(x, y)| (y * k..(y * k + k).min(h)).flat_map(move |v| (x * k..(x * k + k).min(w)).map(move |u| (u, v))));
+    // Noise makes single pixels.
+    let clustered = |&(x, y): &(usize, usize)| is_photo(x, y) && around(x, y, w, h).filter(|&(x, y)| is_photo(x, y)).count() > 2;
+    let mut points: Vec<(usize, usize)> = pixels().filter(clustered).collect();
+    if points.is_empty() {
+        points = pixels().filter(|&(x, y)| is_photo(x, y)).collect();
+    }
+    let beside: std::collections::HashSet<(usize, usize)> = edge.iter().flat_map(|&(x, y)| around(x, y, sw, sh)).filter(|cell| !cells.contains(cell)).collect();
+    let solid = |x: usize, y: usize| around(x, y, w, h).all(|(x, y)| is_photo(x, y));
+    let mut seen = std::collections::HashSet::new();
+    let mut next = 0;
+    while let Some(&(x, y)) = points.get(next) {
+        next += 1;
+        points.extend(
+            around(x, y, w, h)
+                .filter(|&(x, y)| beside.contains(&(x / k, y / k)) && is_photo(x, y) && around(x, y, w, h).any(|(x, y)| solid(x, y)) && seen.insert((x, y))),
+        );
+    }
+    points.into_iter().map(|(x, y)| [x as f64 + 0.5, y as f64 + 0.5]).collect()
 }
 
 /// Minimum-area rectangle around a convex hull: (centre, width, height, angle in degrees).
@@ -186,12 +220,14 @@ pub fn find_photos(w: usize, h: usize, rgba: &[[f32; 4]]) -> Vec<FoundPhoto> {
         v.sort_by(f32::total_cmp);
         v[v.len() / 2]
     });
-    let dist: Vec<f32> = small.iter().map(|p| ((p[0] - bg[0]).powi(2) + (p[1] - bg[1]).powi(2) + (p[2] - bg[2]).powi(2)).sqrt() / 3f32.sqrt()).collect();
+    let distance = |p: &[f32]| (p.iter().zip(&bg).map(|(v, b)| (v - b).powi(2)).sum::<f32>() / 3.0).sqrt();
+    let dist: Vec<f32> = small.iter().map(|p| distance(p)).collect();
     let thr = otsu(&dist).max(0.04);
     let mask: Vec<bool> = dist.iter().map(|d| *d > thr).collect();
     let r = ((sw.max(sh) / 200) as i64).max(1);
-    let mask = morph(sw, sh, &morph(sw, sh, &mask, r, true), r, false);
-    let mask = morph(sw, sh, &morph(sw, sh, &mask, 1, false), 1, true);
+    // A photo may go on beyond the scan's edge: shrinking back must not take it off there.
+    let mask = morph(sw, sh, &morph(sw, sh, &mask, r, true, false), r, false, true);
+    let mask = morph(sw, sh, &morph(sw, sh, &mask, 1, false, false), 1, true, false);
     // Connected components (8-connected).
     let mut label = vec![u32::MAX; sw * sh];
     let mut comps: Vec<Vec<usize>> = Vec::new();
@@ -227,23 +263,13 @@ pub fn find_photos(w: usize, h: usize, rgba: &[[f32; 4]]) -> Vec<FoundPhoto> {
         .iter()
         .filter(|c| c.len() as f64 > total * 0.01)
         .map(|c| {
-            // Hull of the boundary pixels' corners (in full-resolution px).
-            let pts: Vec<[f64; 2]> = c
-                .iter()
-                .filter(|&&i| {
-                    let (x, y) = (i % sw, i / sw);
-                    x == 0 || y == 0 || x + 1 == sw || y + 1 == sh || !mask[i - 1] || !mask[i + 1] || !mask[i - sw] || !mask[i + sw]
-                })
-                .flat_map(|&i| {
-                    let (x, y) = ((i % sw) as f64, (i / sw) as f64);
-                    [[x, y], [x + 1.0, y], [x, y + 1.0], [x + 1.0, y + 1.0]]
-                })
-                .map(|p| [p[0] * k as f64, p[1] * k as f64])
-                .collect();
-            let hull = convex_hull(pts);
+            let is_photo = |x: usize, y: usize| rgba.get(y * w + x).is_some_and(|p| distance(p) > thr);
+            // Without what was only filled in between the photo and the edge of the scan, or a speck.
+            let shown = c.iter().copied().filter(|&i| dist[i] > thr);
+            let hull = convex_hull(edge_pixels(shown, sw, k, [w, h], is_photo));
             let (center, wd, ht, ang) = min_rect(&hull);
-            let inset = k as f64;
-            FoundPhoto { center, width: (wd - 2.0 * inset).max(1.0), height: (ht - 2.0 * inset).max(1.0), angle: ang, area: c.len() as f64 / total }
+            // From the centres of the outermost pixels to their edges.
+            FoundPhoto { center, width: wd + 1.0, height: ht + 1.0, angle: ang, area: c.len() as f64 / total }
         })
         .collect();
     // Reading order: rows by centre y (bands of a third of the smallest photo), then x.
@@ -251,6 +277,10 @@ pub fn find_photos(w: usize, h: usize, rgba: &[[f32; 4]]) -> Vec<FoundPhoto> {
     out.sort_by(|a, b| ((a.center[1] / band).floor()).total_cmp(&(b.center[1] / band).floor()).then(a.center[0].total_cmp(&b.center[0])));
     out
 }
+
+#[cfg(test)]
+#[path = "scancrop_size_tests.rs"]
+mod scancrop_size_tests;
 
 #[cfg(test)]
 mod tests {

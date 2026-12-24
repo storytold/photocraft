@@ -1,0 +1,128 @@
+//! #29943: a photo found on a scan keeps its whole size.
+
+use super::*;
+
+/// A photo on the scan: centre, width, height, degrees clockwise and its grey level.
+type Photo = ([f64; 2], f64, f64, f64, f32);
+
+/// A `w` x `h` scan in the grey 240 of 255 with these photos. A pixel on an edge is mixed by how much of it is covered.
+fn scan(w: usize, h: usize, photos: &[Photo]) -> Vec<[f32; 4]> {
+    let mut px = vec![[240.0 / 255.0f32, 240.0 / 255.0, 240.0 / 255.0, 1.0]; w * h];
+    for &(center, pw, ph, angle, level) in photos {
+        let (s, c) = angle.to_radians().sin_cos();
+        let r = pw.hypot(ph) / 2.0 + 2.0;
+        let span = |c: f64, max: usize| (c - r).max(0.0) as usize..((c + r) as usize).min(max);
+        for y in span(center[1], h) {
+            for x in span(center[0], w) {
+                // 8 x 8 points in the pixel.
+                let inside = |i: usize| {
+                    let (dx, dy) = (x as f64 + ((i % 8) as f64 + 0.5) / 8.0 - center[0], y as f64 + ((i / 8) as f64 + 0.5) / 8.0 - center[1]);
+                    (c * dx + s * dy).abs() < pw / 2.0 && (c * dy - s * dx).abs() < ph / 2.0
+                };
+                let covered = (0..64).filter(|i| inside(*i)).count() as f32 / 64.0;
+                for v in &mut px[y * w + x][..3] {
+                    *v += (level / 255.0 - *v) * covered;
+                }
+            }
+        }
+    }
+    px
+}
+
+fn find(w: usize, h: usize, px: &[[f32; 4]]) -> Vec<FoundPhoto> {
+    find_photos(w, h, px)
+}
+
+/// The photo is found alone, where it is and as it is turned, and each side is 0 to `more` px longer.
+#[track_caller]
+fn check(w: usize, h: usize, photo: Photo, more: f64) {
+    let (center, pw, ph, angle, _) = photo;
+    let found = find(w, h, &scan(w, h, &[photo]));
+    let [f] = &found[..] else { panic!("{photo:?}: {found:?}") };
+    let off = (f.center[0] - center[0]).hypot(f.center[1] - center[1]);
+    assert!(off <= 0.75 && (f.angle - angle).abs() < 0.5, "{photo:?}: {f:?}");
+    for (side, want) in [(f.width, pw), (f.height, ph)] {
+        assert!((want..=want + more).contains(&side.round()), "{photo:?} on {w} x {h}: {f:?}");
+    }
+}
+
+#[test]
+fn the_measured_photos_keep_their_size() {
+    check(800, 600, ([140.0, 115.0], 200.0, 150.0, 0.0, 90.0), 0.0);
+    for (center, w, h, angle) in [([520.0, 150.0], 220.0, 160.0, 12.0), ([230.0, 420.0], 180.0, 240.0, -25.0), ([620.0, 465.0], 120.0, 90.0, 3.0)] {
+        for level in [30.0, 90.0, 180.0] {
+            check(800, 600, (center, w, h, angle, level), 2.0);
+        }
+    }
+}
+
+#[test]
+fn a_photo_at_the_edge_of_the_scan_loses_nothing() {
+    for center in [[100.0, 75.0], [700.0, 525.0], [100.0, 300.0], [400.0, 75.0]] {
+        check(800, 600, (center, 200.0, 150.0, 0.0, 90.0), 0.0);
+    }
+    // Two pixels of background between the photo and the edge stay out of it.
+    check(800, 600, ([102.0, 77.0], 200.0, 150.0, 0.0, 90.0), 0.0);
+}
+
+/// Above 800 px the search runs on a smaller copy, whose pixels these edges do not fall on.
+#[test]
+fn a_large_scan_loses_nothing_either() {
+    for (x, y) in [(503.0, 402.0), (504.0, 401.0), (505.0, 404.0)] {
+        check(3100, 2300, ([x + 400.5, y + 300.5], 801.0, 601.0, 0.0, 90.0), 0.0);
+    }
+    check(3100, 2300, ([1501.0, 1103.0], 903.0, 702.0, 12.0, 90.0), 2.0);
+    check(3100, 2300, ([400.5, 300.5], 801.0, 601.0, 0.0, 90.0), 0.0);
+}
+
+/// A dark line along the edge of the scan is not part of a photo that touches it, and dust beside a photo on a large scan
+/// is not either.
+#[test]
+fn lines_and_dust_beside_a_photo_stay_out_of_it() {
+    let mut px = scan(800, 600, &[([100.0, 300.0], 200.0, 150.0, 0.0, 90.0)]);
+    for y in 0..600 {
+        px[y * 800] = [0.1, 0.1, 0.1, 1.0];
+    }
+    let found = find(800, 600, &px);
+    assert_eq!(found.iter().map(|f| (f.width, f.height)).collect::<Vec<_>>(), [(200.0, 150.0)], "{found:?}");
+    let mut px = scan(3100, 2300, &[([1500.5, 1100.5], 801.0, 601.0, 0.0, 90.0)]);
+    for (x, y) in (0..3).flat_map(|y| (0..3).map(move |x| (x, y))) {
+        // The photo starts at x = 1100 and ends at y = 1401.
+        px[(1000 + y) * 3100 + 1095 + x] = [0.0, 0.0, 0.0, 1.0];
+        px[(1403 + y) * 3100 + 1300 + x] = [0.0, 0.0, 0.0, 1.0];
+    }
+    let found = find(3100, 2300, &px);
+    let [f] = &found[..] else { panic!("{found:?}") };
+    assert!((801.0..805.0).contains(&f.width) && (601.0..605.0).contains(&f.height), "{f:?}");
+}
+
+/// A photo printed in dots: no two dots touch, and the light side of the photo still belongs to it.
+#[test]
+fn a_photo_made_of_dots_is_found_whole() {
+    let (w, h) = (1600, 1200);
+    let mut px = vec![[0.95f32, 0.95, 0.95, 1.0]; w * h];
+    for (y, x) in (300..900).flat_map(|y| (400..1200).map(move |x| (y, x))) {
+        // Dots of 3 px every 6 px on the left half, solid on the right half.
+        if x >= 800 || (x % 6 < 3 && y % 6 < 3) {
+            px[y * w + x] = [0.2, 0.2, 0.2, 1.0];
+        }
+    }
+    let found = find(w, h, &px);
+    let [f] = &found[..] else { panic!("{found:?}") };
+    assert!((792.0..=802.0).contains(&f.width) && (592.0..=602.0).contains(&f.height), "{f:?}");
+}
+
+#[test]
+fn dust_is_ignored_and_near_photos_stay_apart() {
+    let (w, h) = (800, 600);
+    let photos = [([200.0, 200.0], 200.0, 150.0, 0.0, 90.0), ([410.0, 200.0], 200.0, 150.0, 0.0, 60.0)];
+    let mut px = scan(w, h, &photos);
+    // Single dark pixels all over the background, some right beside a photo.
+    for i in (0..w * h).step_by(1511).chain([(120 * w) + 150, (200 * w) + 98]) {
+        if px[i][0] > 0.9 {
+            px[i] = [0.0, 0.0, 0.0, 1.0];
+        }
+    }
+    let found = find(w, h, &px);
+    assert_eq!(found.iter().map(|f| (f.width, f.height)).collect::<Vec<_>>(), [(200.0, 150.0); 2], "{found:?}");
+}
