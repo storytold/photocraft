@@ -219,7 +219,8 @@ impl Headless {
                 // doesn't fail on an output profile it never uses. (A save without `path` never
                 // writes a PDF back.)
                 let extension = || path.as_deref().and_then(std::path::Path::extension).map(std::ffi::OsStr::to_string_lossy);
-                let pdf_target = format.map(|f| f.trim_start_matches('.').into()).or_else(extension).is_some_and(|f| f.eq_ignore_ascii_case("pdf"));
+                // `format` may be a whole file name, as the exporter reads it.
+                let pdf_target = format.map(|f| f.rsplit('.').next().unwrap_or(f).into()).or_else(extension).is_some_and(|f| f.eq_ignore_ascii_case("pdf"));
                 if pdf_target && let Some(params) = photocraft_engine::file_cmds::pdf_params(&p, "doc.save").map_err(|e| bad(e.to_string()))? {
                     opts.pdf = self.pdf_options(index, &params)?;
                 }
