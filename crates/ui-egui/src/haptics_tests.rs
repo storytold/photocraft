@@ -48,7 +48,9 @@ fn button(h: &mut H, pos: Pos2, button: PointerButton, pressed: bool, modifiers:
 fn turn(h: &mut H, mods: Modifiers) -> usize {
     let view = crate::canvas::testing::view(h.state()).expect("the canvas shows the document");
     let centre = view.to_screen(Point::new(200.0, 150.0));
-    let around = |degrees: f32| centre + egui::Vec2::angled(degrees.to_radians()) * 110.0;
+    // Clear of the box, whose half width is 50, and inside the document.
+    let radius = 90.0 * view.zoom as f32;
+    let around = |degrees: f32| centre + egui::Vec2::angled(degrees.to_radians()) * radius;
     h.event(Event::ModifiersChanged(mods));
     h.event(Event::PointerMoved(around(0.0)));
     h.run_steps(1);
