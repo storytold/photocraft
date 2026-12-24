@@ -191,6 +191,23 @@ fn a_mode_change_keeps_a_gradient_stored_with_the_built_in_conversion() {
     }
 }
 
+/// A gradient whose colours are inks already (CMYK kept stops, or RGB ones rendered from CMYK stops by the
+/// built-in conversion) keeps its inks when the document has its profile and an edit changes only the angle.
+#[test]
+fn a_geometry_edit_keeps_the_inks_of_a_gradient_stored_with_the_built_in_conversion() {
+    for method in ["smooth", "perceptual", "linear"] {
+        let mut s = session("cmyk", 8, None);
+        let id = fill_layer(&mut s, &PAIRS[2], method);
+        Arc::make_mut(s.active_mut().unwrap().doc_mut()).icc_profile = fogra39();
+        let (first, pixels) = (fill(doc(&s), id).clone(), row(doc(&s)));
+        s.execute(SET, json!({"layer": id.0, "angle": 30})).unwrap();
+        s.execute(SET, json!({"layer": id.0, "angle": 0})).unwrap();
+        assert_eq!(fill(doc(&s), id), &first, "{method}: stops");
+        let after = row(doc(&s));
+        assert!(pixels.iter().zip(&after).all(|(a, b)| far(a, b) < 1e-4), "{method}: pixels");
+    }
+}
+
 /// The RGB stops are separated also when the document lost its own profile, or got the built-in one.
 #[test]
 fn a_mode_change_converts_the_kept_gradient_after_the_profile_changed() {

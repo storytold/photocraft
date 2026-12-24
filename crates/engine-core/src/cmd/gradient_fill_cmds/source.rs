@@ -98,7 +98,8 @@ pub fn rebake(mut edited: Fill, before: &Fill, original: &Fill) -> Fill {
 }
 
 /// `f` with its colours in the model of `doc`'s mode, as a fill layer of a document in that mode holds them
-/// ([`Fill::in_mode`]). A kept gradient whose render stops are still it baked is baked again:
+/// ([`Fill::in_mode`]); the one exception is the profile path below, where the kept and baked stops stay
+/// RGB. A kept gradient whose render stops are still it baked is baked again:
 /// - Smooth keeps its own stops in the model they were given in, as the reference application's
 ///   gradient does, and converts their bake once: its curve comes from the stops' RGB colours,
 ///   and a CMYK document renders it converted (an RGB red stop renders as that red painted).
@@ -110,9 +111,10 @@ pub fn rebake(mut edited: Fill, before: &Fill, original: &Fill) -> Fill {
 /// stop's mode.
 ///
 /// A CMYK document with its own profile follows [`through_document_inks`] for the Smooth, Perceptual
-/// and Linear methods, whose stops it keeps in RGB. Classic blends ink by ink and is a separate matter
-/// (#28532); it, Stripes and a fill without a method are converted as above. `before` is the layer's
-/// fill that `f` is an edit of.
+/// and Linear methods, whose stops it keeps in RGB, unless the gradient's colours are inks already (see
+/// there). Classic blends ink by ink and is a separate matter (#28532); it, Stripes, a gradient whose
+/// method is unknown, a fill without a method and every other document are converted as above. `before`
+/// is the layer's fill that `f` is an edit of.
 pub fn fill_in_mode(f: Fill, before: Option<&Fill>, doc: &Document) -> Fill {
     match photocraft_compose::cmyk_space(doc) {
         Some(space) => through_document_inks(f, before, &space),
@@ -128,9 +130,14 @@ pub fn fill_in_mode(f: Fill, before: Option<&Fill>, doc: &Document) -> Fill {
 /// RGB stops read the same with and without the profile, for editors, thumbnails and files. A
 /// profile's two tables don't invert each other exactly, so a colour `before` already holds is
 /// kept: editing a fill again doesn't move its stops.
+///
+/// A gradient whose colours are inks already ([`holds_inks`]) was stored with the built-in conversion;
+/// reading those inks as RGB and separating them with the profile would move them, so it stays on
+/// [`converted`].
 fn through_document_inks(mut f: Fill, before: Option<&Fill>, space: &Arc<CmykSpace>) -> Fill {
     if let Fill::Gradient { stops, opacity_stops, interpolation: Some(src), .. } = &mut f
         && !matches!(gradient_bake::interpolation_method(src), None | Some(gradient_bake::Method::Classic | gradient_bake::Method::Stripes))
+        && !holds_inks(src, before)
         && gradient_bake::interpolation_matches(src, stops, opacity_stops)
     {
         let held = before.map(source_view);
@@ -153,6 +160,15 @@ fn through_document_inks(mut f: Fill, before: Option<&Fill>, space: &Arc<CmykSpa
         return f;
     }
     converted(f, ColorMode::Cmyk)
+}
+
+/// Whether a gradient's colours are the document's inks already: a kept stop of `src` in CMYK (a CMYK file's
+/// gradient, or one converted to CMYK), or kept RGB stops that `before` renders from CMYK stops (made before the
+/// document had its profile, with the built-in conversion). Neither is separated again: the profile would take
+/// other inks for the same colours.
+fn holds_inks(src: &GradientInterpolation, before: Option<&Fill>) -> bool {
+    let cmyk = |c: &(f32, Color)| c.1.mode == ColorMode::Cmyk;
+    src.stops.iter().any(cmyk) || matches!(before, Some(Fill::Gradient { stops, interpolation: Some(_), .. }) if stops.iter().any(cmyk))
 }
 
 /// Whether two colours are the same in the 8-bit levels the editors show and send back.
