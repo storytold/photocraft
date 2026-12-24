@@ -52,11 +52,24 @@ pub(super) fn apply_raw_conversions(app: &mut PhotocraftApp, index: usize, d: &p
             }
             continue;
         }
-        let (id, params) = match step {
-            "bitDepth" => ("image.mode.bits8", json!({})),
-            _ => ("layer.smartObjects.convertToSmartObject", json!({})),
-        };
-        app.session.execute(id, params).map_err(|e| e.to_string())?;
+        if step == "openAsSmartObject" {
+            open_as_smart_object(app)?;
+            continue;
+        }
+        app.session.execute("image.mode.bits8", json!({})).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// The active document's photo as a smart object named after the file, without its extension
+/// (#28614), in one step.
+fn open_as_smart_object(app: &mut PhotocraftApp) -> Result<(), String> {
+    let step = photocraft_engine::extra_cmds::step_key(&app.session, "rawSmartObject");
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({"coalesce": step})).map_err(|e| e.to_string())?;
+    let file = app.session.active().map(|st| st.doc.name.clone()).unwrap_or_default();
+    let name = std::path::Path::new(&file).file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+    if !name.trim().is_empty() {
+        app.session.execute("layer.renameLayer", json!({"name": name, "coalesce": step})).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -320,6 +333,10 @@ fn open_session(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "smart_object_name_tests.rs"]
+mod smart_object_name_tests;
 
 #[cfg(test)]
 mod box_average_tests {
