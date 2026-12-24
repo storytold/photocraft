@@ -875,7 +875,7 @@ fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32) -> Result<Value> 
     let method = match str_or(p, "method", "diffusion") {
         "threshold" | "threshold50" => BitmapMethod::Threshold,
         "pattern" => BitmapMethod::Pattern,
-        "diffusion" => BitmapMethod::Diffusion,
+        "diffusion" => BitmapMethod::GrainDiffusion,
         "halftone" => {
             // Photoshop's Halftone Screen: frequency 1..999 lines/inch, angle -180..180 degrees.
             let freq = finite_num(p, CMD, "frequency", 53.0)?.clamp(1.0, 999.0) as f32;
