@@ -92,19 +92,19 @@ fn alpha_is_untouched_and_transparent_light_is_not_a_source() {
 }
 
 #[test]
-fn the_whole_light_source_keeps_its_brightness() {
-    // A sun whose edge is bright but not clipped: its darker pixels belong to the source too.
-    let mut lin = scene(0.15);
-    for (i, p) in lin.iter_mut().enumerate() {
-        if in_sun(i % W, i / W) && i % W < SUN.0 as usize {
-            *p = [0.95; 3];
-        }
+fn a_small_light_source_keeps_its_brightness() {
+    // A lamp in the sun's glow, bright but not clipped, and small next to the fade around it.
+    let lamp = |i: usize| (50..55).contains(&(i % W)) && (30..35).contains(&(i / W));
+    let mut lin = scene(0.4);
+    for (_, p) in lin.iter_mut().enumerate().filter(|(i, _)| lamp(*i)) {
+        *p = [0.95; 3];
     }
     let before = encoded(&lin, 1.0);
     let mut px = before.clone();
     assert!(reduce(&mut px, W, H, 1.0, 0.0));
-    let at = SUN.1 as usize * W + SUN.0 as usize - 4;
-    assert!((px[at][0] - before[at][0]).abs() < 1e-3, "{} → {}", before[at][0], px[at][0]);
+    for i in (0..W * H).filter(|&i| lamp(i)) {
+        assert!((px[i][0] - before[i][0]).abs() < 1e-4, "pixel {i}: {} → {}", before[i][0], px[i][0]);
+    }
 }
 
 #[test]
