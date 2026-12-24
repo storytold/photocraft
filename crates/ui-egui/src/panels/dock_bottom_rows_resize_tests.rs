@@ -70,6 +70,9 @@ fn the_top_edge_of_the_bottom_dock_resizes_every_row() {
     drag_top_edge(&mut h, 2000.0);
     let end = rows(&h);
     assert!((end[0] - least[0]).abs() < 1.0 && (end[1] - least[1]).abs() < 1.0, "each stops at its least height: {least:?}, {end:?}");
+    drag_top_edge(&mut h, 60.0);
+    let still = rows(&h);
+    assert!((end[0] - still[0]).abs() < 1.0 && (end[1] - still[1]).abs() < 1.0, "neither gets lower: {end:?} to {still:?}");
 }
 
 #[test]
