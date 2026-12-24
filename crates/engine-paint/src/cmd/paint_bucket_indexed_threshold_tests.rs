@@ -109,6 +109,49 @@ fn indexed_clear_is_an_error_without_pixels_or_history() {
     }
 }
 
+/// #26993: the refusal comes before a moved selection is dropped, so the piece still floats and no
+/// Move step is added.
+#[test]
+fn a_refused_click_leaves_a_floating_selection_floating() {
+    for (mode, params) in [(ColorMode::Indexed, json!({"x":10,"y":10,"mode":"clear"})), (ColorMode::Bitmap, json!({"x":10,"y":10}))] {
+        let mut s = floating_piece(mode);
+        let steps = s.active().unwrap().history.past_len();
+        s.execute("paint.bucket", params).unwrap_err();
+        assert!(s.active().unwrap().floating.is_some(), "{mode:?}: the piece still floats");
+        assert_eq!(s.active().unwrap().history.past_len(), steps, "{mode:?}: no Move step");
+    }
+}
+
+/// A click the mode can take still drops the piece first.
+#[test]
+fn an_indexed_click_that_fills_still_drops_a_floating_selection() {
+    let mut s = floating_piece(ColorMode::Indexed);
+    s.execute("paint.bucket", json!({"x":10,"y":10,"color":"#000000"})).unwrap();
+    assert!(s.active().unwrap().floating.is_none());
+}
+
+/// Clear works on a mask or channel, so only Clear on the pixels is refused.
+#[test]
+fn indexed_clear_is_refused_on_pixels_only() {
+    let s = floating_piece(ColorMode::Indexed);
+    let refused = |target: Value| crate::paint_cmds::bucket_mode_refusal(&s, &json!({"mode": "clear", "target": target})).is_err();
+    assert!(refused(Value::Null));
+    for target in [json!("mask"), json!("quickMask"), json!({"channel": 0})] {
+        assert!(!refused(target.clone()), "{target}");
+    }
+}
+
+fn floating_piece(mode: ColorMode) -> Session {
+    use photocraft_doc::{ColorTable, Document, Size};
+    let mut s = crate::session();
+    let mut doc = Document::with_background("float", Size::new(64, 32), mode, photocraft_color::SampleType::U8, photocraft_color::Color::WHITE);
+    doc.color_table = (mode == ColorMode::Indexed).then(|| ColorTable { colors: vec![[0, 0, 0], [255, 255, 255]], transparent: None });
+    s.add_document(doc, None);
+    s.execute("select.rect", json!({"x":4,"y":4,"width":8,"height":8})).unwrap();
+    s.execute("select.float", json!({"dx":4,"dy":0})).unwrap();
+    s
+}
+
 #[test]
 fn indexed_threshold_keeps_selection_and_all_layers_region_clipping() {
     for all in [false, true] {
