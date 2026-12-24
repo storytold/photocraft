@@ -100,8 +100,14 @@ fn stroke_params(_: &PhotocraftApp) -> Vec<Param> {
     ]
 }
 
-fn clipping_params(_: &PhotocraftApp) -> Vec<Param> {
-    vec![number("flatness", "Flatness:", (0.0, 100.0), 0.0, 1)]
+/// Opens at the document's stored flatness (#29185). A value outside 0.2 to 100 or with more than one decimal opens at 0.
+fn clipping_params(app: &PhotocraftApp) -> Vec<Param> {
+    let stored = app.session.active().and_then(|st| st.doc.clipping_path.as_ref()).map(|c| c.flatness);
+    let flatness = stored
+        .map(|f| (f, (f64::from(f) * 10.0).round() / 10.0))
+        .filter(|&(f, shown)| shown as f32 == f && (0.2..=100.0).contains(&shown))
+        .map_or(0.0, |(_, shown)| shown);
+    vec![number("flatness", "Flatness:", (0.0, 100.0), flatness, 1)]
 }
 
 fn transform_params(_: &PhotocraftApp) -> Vec<Param> {
