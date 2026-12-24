@@ -19,13 +19,17 @@ const TEXT: &str = "1$ 1 word";
 
 /// A type layer of [`TEXT`] in edit mode on the canvas, with the preference set to `on`.
 fn editing(on: bool) -> (Harness<'static, Box<PhotocraftApp>>, LayerId) {
+    editing_text(TEXT, on)
+}
+
+fn editing_text(text: &str, on: bool) -> (Harness<'static, Box<PhotocraftApp>>, LayerId) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 1600, "height": 900})).unwrap();
     app.sync_views();
     app.ui.extras.rulers = false;
     app.ui.tool = crate::state::Tool::Type;
     app.run("prefs.set", json!({"path": "type.enableGlyphAlternates", "value": on})).unwrap();
-    let id = LayerId(app.run("type.create", json!({"text": TEXT, "size": 120, "x": 300, "y": 420})).unwrap()["layer"].as_u64().unwrap());
+    let id = LayerId(app.run("type.create", json!({"text": text, "size": 120, "x": 300, "y": 420})).unwrap()["layer"].as_u64().unwrap());
     let ctx = app.ctx().clone();
     super::super::edit_active(&mut app, &ctx).unwrap();
     let mut h = Harness::builder().allow_missing_glyphs().with_step_dt(1.0 / 60.0).with_context(app.ctx().clone()).with_size(vec2(1200.0, 800.0)).build_app(
@@ -65,6 +69,19 @@ fn drag_over(h: &mut Harness<'static, Box<PhotocraftApp>>, id: LayerId, from: us
         h.run_steps(1);
     }
     button(h, b, false, Modifiers::NONE);
+}
+
+/// A drag over the first character whose only move and its release come in one pass.
+fn quick_drag(h: &mut Harness<'static, Box<PhotocraftApp>>, id: LayerId) {
+    let (a, b) = (glyph(h, id, 0, 0.15), glyph(h, id, 0, 0.85));
+    h.hover_at(a);
+    h.run_steps(1);
+    button(h, a, true, Modifiers::NONE);
+    h.input_mut().events.extend([
+        egui::Event::PointerMoved(b),
+        egui::Event::PointerButton { pos: b, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+    ]);
+    h.run_steps(1);
 }
 
 fn key(h: &mut Harness<'static, Box<PhotocraftApp>>, key: egui::Key, modifiers: Modifiers) {
@@ -117,6 +134,45 @@ fn mouse_selection_of_one_character_shows_its_alternates_four_to_a_row() {
     assert!(cells[0].top() > char_bottom, "under the selection: {} vs {char_bottom}", cells[0].top());
     // Typing goes on in the editor while it shows.
     assert!(h.state().ui.text_edit.is_some());
+}
+
+/// #27103: the drag that also starts the edit is the Type tool's, and arms the flyout as the editor's own drag does.
+#[test]
+fn the_drag_that_starts_the_edit_shows_the_flyout_too() {
+    let (mut h, id) = editing(true);
+    super::super::commit(h.state_mut());
+    h.run_steps(30);
+    assert!(h.state().ui.text_edit.is_none(), "the type is not being edited");
+    drag_over(&mut h, id, 0, 0);
+    assert_eq!(selection(&h), (0, 1), "the drag selects the one character");
+    wait(&mut h);
+    assert!(flyout(&h), "the flyout shows after the wait");
+
+    // A quick drag: its only move and its release come in one pass.
+    super::super::commit(h.state_mut());
+    h.run_steps(30);
+    assert!(!flyout(&h), "the flyout went with the edit");
+    quick_drag(&mut h, id);
+    assert_eq!(selection(&h), (0, 1), "the quick drag selects the one character");
+    wait(&mut h);
+    assert!(flyout(&h), "the flyout shows after a quick drag too");
+}
+
+/// #27103: an edit that begins right after such a drag, with all of its one character selected, was not dragged over.
+#[test]
+fn a_drag_shows_no_flyout_in_the_next_edit() {
+    let (mut h, id) = editing_text("1", true);
+    super::super::commit(h.state_mut());
+    h.run_steps(30);
+    quick_drag(&mut h, id);
+    let dragged = h.state().ui.text_edit.clone().expect("the drag starts an edit").session;
+    super::super::commit(h.state_mut());
+    let ctx = h.ctx.clone();
+    super::super::edit_active(h.state_mut(), &ctx).unwrap();
+    assert_ne!(h.state().ui.text_edit.as_ref().unwrap().session, dragged, "another edit");
+    assert_eq!(selection(&h), (0, 1), "it starts with its character selected");
+    wait(&mut h);
+    assert!(!flyout(&h), "no drag in this edit");
 }
 
 #[test]

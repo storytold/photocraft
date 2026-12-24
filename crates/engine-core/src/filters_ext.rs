@@ -540,17 +540,35 @@ pub(crate) fn resolve_shape_path(s: &Session, id: &str, p: &mut Value) -> Result
     Ok(())
 }
 
-/// A flattened document (or one of its layers) as an RGBA map image, and whether it is 8-bit.
-fn map_from_document(doc: &Document, layer: Option<u64>) -> Option<(algo::Image, bool)> {
+/// A flattened document (or one of its layers, alone) over the canvas, laid over white, as an opaque
+/// RGBA map image, and whether it is 8-bit. On an 8-bit document, partly transparent pixels are
+/// rounded to whole levels, as a map embedded in a smart filter stores them. The canvas is rendered
+/// whole and then copied into the map, so both full-canvas RGBA `f32` buffers are admitted before
+/// anything is rendered: a canvas too large to hold them is an error, not an allocation failure.
+fn map_from_document(doc: &Document, layer: Option<u64>) -> Result<Option<(algo::Image, bool)>> {
+    let area = doc.bounds();
+    let canvas_px = u64::from(area.width()).saturating_mul(u64::from(area.height()));
+    // Held until the render buffer is dropped, with the map's own copy of it alive beside it.
+    let _working = photocraft_raster::memory::try_reserve_operation(canvas_px.saturating_mul(2 * 16)).map_err(EngineError::Other)?;
     let buf = match layer.and_then(|l| doc.layer(photocraft_doc::LayerId(l))) {
-        Some(l) => crate::adjust_cmds::layer_alone(doc, l, l.surface().map(|s| s.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds())),
+        // Over the canvas, not the layer's painted area: its unpainted surround counts as white too.
+        Some(l) => crate::adjust_cmds::layer_alone(doc, l, doc.bounds()),
         None => photocraft_compose::flatten(doc),
     };
     if buf.rect.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let img = algo::Image { rect: buf.rect, ch: 4, data: buf.px.iter().flatten().copied().collect() };
-    Some((img, doc.depth == photocraft_color::SampleType::U8))
+    let levels = doc.depth == photocraft_color::SampleType::U8;
+    // Displace reads only the colour, so no paint counts as white and partial paint as its mix with white.
+    // An embedded map keeps whole 8-bit levels, so a mix is rounded to one here too: otherwise the
+    // same map would displace differently read from a file and embedded from an open document.
+    let over_white = |v: f32, a: f32| {
+        let mixed = v * a + (1.0 - a);
+        if levels && a < 1.0 { (mixed * 255.0).round() / 255.0 } else { mixed }
+    };
+    let data = buf.px.iter().flat_map(|&[r, g, b, a]| [over_white(r, a), over_white(g, a), over_white(b, a), 1.0]).collect();
+    let img = algo::Image { rect: buf.rect, ch: 4, data };
+    Ok(Some((img, levels)))
 }
 
 /// Resolves inputs that live outside the target layer: Displace's map (`mapPath`, or
@@ -581,7 +599,7 @@ pub(crate) fn resolve(s: &Session, fp: &mut FilterParams, p: &Value) -> Result<(
             other => other.as_u64().and_then(|k| docs.get(k as usize)),
         };
         let ds = found.ok_or_else(|| EngineError::Other("displacement map document not found".into()))?;
-        map_from_document(&ds.doc, layer)
+        map_from_document(&ds.doc, layer)?
     } else {
         return Err(EngineError::Other("Displace needs a displacement map: pass `mapPath` or `mapDocument`".into()));
     };
@@ -615,7 +633,7 @@ fn map_from_path(path: &str, layer: Option<u64>) -> Result<Option<(algo::Image, 
     let bytes =
         crate::allocation::read_file_within(path, MAX_MAP_FILE_BYTES).map_err(|e| EngineError::Other(format!("cannot read displacement map `{path}`: {e}")))?;
     let imported = crate::file_cmds::import(path, &bytes).map_err(|e| EngineError::Other(format!("cannot open displacement map `{path}`: {e}")))?;
-    Ok(map_from_document(&imported, layer))
+    map_from_document(&imported, layer)
 }
 
 /// The session-free part of [`resolve`]: Displace's `mapPath`. Smart filters record params, not

@@ -122,7 +122,9 @@ fn painted(app: &PhotocraftApp, composite: Option<&(egui::ColorImage, craft::ima
         }
     };
     if let Some(m) = moving {
-        c = over(premultiplied(m), c);
+        // The canvas tints the bare texture with the layer's opacity and fill; a composite has them.
+        let tint = if composite.is_some() { 1.0 } else { pv.opacity };
+        c = over(premultiplied(m).map(|v| v * tint), c);
     }
     if let Some((image, r)) = pv.above.as_ref().and_then(|a| a.shown.as_ref())
         && r.contains(x, y)

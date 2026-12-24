@@ -376,6 +376,27 @@ fn texturize_by(win: &mut Win, kind: &str, scaling: f32, relief: f32, light: &st
     }
 }
 
+/// Texturizer filter: adds the lit slope of the texture to all three channels alike, so dark and
+/// light colours get the same relief. The added amount averages zero and grows with `relief`.
+fn texturize_added(win: &mut Win, kind: &str, scaling: f32, relief: f32, light: &str, invert: bool) {
+    /// Levels (0–1) added per unit of relief and of texture slope.
+    const GAIN: f32 = 0.145;
+    if relief <= 0.0 {
+        return;
+    }
+    let s = (scaling / 100.0).clamp(0.5, 2.0);
+    let (lx, ly) = light_dir(light);
+    let k = relief * GAIN * if invert { -1.0 } else { 1.0 };
+    for i in 0..win.c.len() {
+        let (x, y) = win.xy(i);
+        let (fx, fy) = (x as f32, y as f32);
+        let gx = (texture(kind, fx + 1.0, fy, s) - texture(kind, fx - 1.0, fy, s)) * 0.5;
+        let gy = (texture(kind, fx, fy + 1.0, s) - texture(kind, fx, fy - 1.0, s)) * 0.5;
+        let add = -(gx * lx + gy * ly) * k;
+        win.c[i] = map(win.c[i], |v| clamp01(v + add));
+    }
+}
+
 /// Closest and second-closest jittered cell points (distances and the closest point).
 fn voronoi(x: f32, y: f32, cell: f32, seed: u32) -> (f32, f32, (f32, f32)) {
     let (cx, cy) = ((x / cell).floor() as i32, (y / cell).floor() as i32);
@@ -448,7 +469,7 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::Stamp => gs(0.3 + g("smoothness") * 0.3),
         F::TornEdges => gs(1.0),
         F::WaterPaper => 2 * (fiber_length(e) / 6.0) as i32 + 2,
-        F::GlowingEdges => gs(0.3 + g("smoothness") * 0.25) + gs(g("edgeWidth") * 0.4) + 2,
+        F::GlowingEdges => gs(0.3 + g("smoothness") * 0.25) + (g("edgeWidth") / 2.0).ceil() as i32 + 2,
         F::Craquelure => 0,
         F::Patchwork => patch_size(e).ceil() as i32 + 2,
         F::StainedGlass => (glass_cell(e) * 2.5).ceil() as i32 + 2,
@@ -986,6 +1007,12 @@ fn apply_distort(e: &GalleryEffect, win: &mut Win) -> bool {
     true
 }
 
+/// The gray value most Sketch filters start from: the plain average of red, green and blue.
+#[inline]
+fn channel_mean(p: &Px) -> f32 {
+    (p[0] + p[1] + p[2]) / 3.0
+}
+
 /// Sketch filters (foreground is ink, background is paper).
 fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
     let g = |k: &str| e.get(k);
@@ -1009,7 +1036,7 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             let mid = mix(fg, bg, 0.5);
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
-                let l = lum(&win.c[i]);
+                let l = channel_mean(&win.c[i]);
                 let cn = strokes(x, y, (1, 1), 9.0, 0.9, 121) - 0.5;
                 let kn = strokes(x, y, (1, -1), 9.0, 0.9, 122) - 0.5;
                 let cc = smoothstep(0.25, 0.6, (1.0 - l) * (0.4 + ca * 1.2) + cn * (0.6 + pr * 0.4) - 0.15);
@@ -1044,7 +1071,7 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             let mid = mix(fg, bg, 0.5);
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
-                let l = lum(&win.c[i]);
+                let l = channel_mean(&win.c[i]);
                 let sn = strokes(x, y, (1, -1), 7.0, 1.0, 141) - 0.5;
                 let cf = clamp01((0.6 - l) * 2.0 * fl * 1.4 + sn * 0.5);
                 let cb = clamp01((l - 0.4) * 2.0 * bl * 1.4 - sn * 0.5);
@@ -1055,7 +1082,7 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
         F::GraphicPen => {
             let r = (g("strokeLength") / 2.0) as usize;
             let bal = g("lightDarkBalance") / 100.0;
-            let l = win.lum();
+            let l = win.c.iter().map(channel_mean).collect::<Vec<f32>>();
             let mut n: Vec<f32> = (0..win.c.len())
                 .map(|i| {
                     let (x, y) = win.xy(i);
@@ -1086,7 +1113,7 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             let cell = halftone_cell(e);
             let gain = 0.5 + g("contrast") * 0.6;
             let offsets = halftone_offsets(gain);
-            let mut l = win.lum();
+            let mut l = win.c.iter().map(channel_mean).collect::<Vec<f32>>();
             blur1(&mut l, w, h, cell * 0.15);
             let b = ctx.bounds;
             let (cx, cy) = ((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0);
@@ -1122,7 +1149,7 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
         }
         F::NotePaper => {
             let (bal, gr, rel) = (g("imageBalance") / 50.0, g("graininess") / 20.0, g("relief") / 25.0);
-            let mut l = win.lum();
+            let mut l = win.c.iter().map(channel_mean).collect::<Vec<f32>>();
             blur1(&mut l, w, h, 1.0);
             let mut m: Vec<f32> = l.iter().map(|&v| smoothstep(bal - 0.05, bal + 0.05, v)).collect();
             blur1(&mut m, w, h, 1.2);
@@ -1147,7 +1174,7 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
         }
         F::Plaster => {
             let bal = g("imageBalance") / 50.0;
-            let mut l = win.lum();
+            let mut l = win.c.iter().map(channel_mean).collect::<Vec<f32>>();
             blur1(&mut l, w, h, 0.5 + g("smoothness") * 0.8);
             let mut m: Vec<f32> = l.iter().map(|&v| smoothstep(bal + 0.1, bal - 0.1, v)).collect();
             blur1(&mut m, w, h, 1.5);
@@ -1165,13 +1192,13 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let n = 0.5 * hash01(x, y, 0, 171) + 0.5 * vnoise(x as f32 / 1.8, y as f32 / 1.8, 172);
-                let t = (1.0 - lum(&win.c[i])) + (n - 0.5) * (0.4 + den * 1.2);
+                let t = (1.0 - channel_mean(&win.c[i])) + (n - 0.5) * (0.4 + den * 1.2);
                 win.c[i] = mix(paper, ink_c, smoothstep(0.45, 0.55, t));
             }
         }
         F::Stamp => {
             let bal = g("lightDarkBalance") / 50.0;
-            let mut l = win.lum();
+            let mut l = win.c.iter().map(channel_mean).collect::<Vec<f32>>();
             blur1(&mut l, w, h, 0.3 + g("smoothness") * 0.3);
             for i in 0..win.c.len() {
                 // Smooth the shapes without introducing colors between the ink and paper.
@@ -1180,7 +1207,7 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
         }
         F::TornEdges => {
             let (bal, sm, con) = (g("imageBalance") / 50.0, g("smoothness"), g("contrast"));
-            let mut l = win.lum();
+            let mut l = win.c.iter().map(channel_mean).collect::<Vec<f32>>();
             blur1(&mut l, w, h, 1.0);
             let rough = (16.0 - sm) / 15.0 * 0.35;
             let aa = 0.25 / con;
@@ -1207,6 +1234,32 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
     true
 }
 
+/// Per channel, the largest minus the smallest value of the window around each pixel that reaches
+/// `ceil(width / 2)` pixels left and up and `floor(width / 2)` right and down, cut off at the
+/// border. A straight step comes out as a line exactly `width` pixels wide.
+fn window_range(c: &[Px], w: usize, h: usize, width: usize) -> Vec<Px> {
+    let (before, after) = (width.div_ceil(2), width / 2);
+    let join =
+        |(lo, hi): (Px, Px), (l, m): (Px, Px)| ([lo[0].min(l[0]), lo[1].min(l[1]), lo[2].min(l[2])], [hi[0].max(m[0]), hi[1].max(m[1]), hi[2].max(m[2])]);
+    let none = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    let mut rows = vec![none; c.len()];
+    par_rows(&mut rows, w, 1, |y, row| {
+        for (x, o) in row.iter_mut().enumerate() {
+            let (a, z) = (x.saturating_sub(before), (x + after).min(w - 1));
+            *o = c[y * w + a..=y * w + z].iter().fold(none, |acc, &p| join(acc, (p, p)));
+        }
+    });
+    let mut out = vec![[0.0; 3]; c.len()];
+    par_rows(&mut out, w, 1, |y, row| {
+        let (a, z) = (y.saturating_sub(before), (y + after).min(h - 1));
+        for (x, o) in row.iter_mut().enumerate() {
+            let (lo, hi) = (a..=z).fold(none, |acc, yy| join(acc, rows[yy * w + x]));
+            *o = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+        }
+    });
+    out
+}
+
 /// Stylize and Texture filters.
 fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
     let g = |k: &str| e.get(k);
@@ -1214,18 +1267,15 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
     let (fg, bg) = (rgb(e.foreground), rgb(e.background));
     match e.filter {
         F::GlowingEdges => {
-            blur3(&mut win.c, w, h, 0.3 + g("smoothness") * 0.25);
-            let mut e3 = vec![[0.0f32; 3]; win.c.len()];
-            for c in 0..3 {
-                let plane: Vec<f32> = win.c.iter().map(|p| p[c]).collect();
-                for (o, v) in e3.iter_mut().zip(grad_mag(&plane, w, h)) {
-                    o[c] = v;
-                }
+            // Smoothness 1 leaves the picture as it is, so edges are exactly Edge Width wide.
+            if g("smoothness") > 1.0 {
+                blur3(&mut win.c, w, h, 0.3 + g("smoothness") * 0.25);
             }
-            blur3(&mut e3, w, h, g("edgeWidth") * 0.4);
+            let e3 = window_range(&win.c, w, h, g("edgeWidth").round().max(1.0) as usize);
+            // Half the range is what a gradient reads on a sharp step: Edge Brightness keeps its strength.
             let k = 2.0 + g("edgeBrightness") * 1.2;
             for (p, q) in win.c.iter_mut().zip(&e3) {
-                *p = map(*q, |v| clamp01(v * k));
+                *p = map(*q, |v| clamp01(v * 0.5 * k));
             }
         }
         F::Craquelure => {
@@ -1342,7 +1392,7 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
                 win.c[i] = mix(col, fg, border);
             }
         }
-        F::Texturizer => texturize(win, e.choice("texture"), g("scaling"), g("relief"), e.choice("light"), e.flag("invert")),
+        F::Texturizer => texturize_added(win, e.choice("texture"), g("scaling"), g("relief"), e.choice("light"), e.flag("invert")),
         _ => return false,
     }
     true
@@ -1352,6 +1402,10 @@ fn normalize3(v: [f32; 3]) -> [f32; 3] {
     let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-9);
     [v[0] / l, v[1] / l, v[2] / l]
 }
+
+#[cfg(test)]
+#[path = "filter_gallery_glowing_edges_width_tests.rs"]
+mod filter_gallery_glowing_edges_width_tests;
 
 #[cfg(test)]
 mod tests {

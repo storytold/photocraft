@@ -32,6 +32,7 @@ use std::sync::{Arc, Weak};
 use photocraft_doc::{DocId, Document, Effect, Fill, FxPaint, Layer, LayerContent};
 use photocraft_engine::display_color::CanvasDisplay;
 use photocraft_geom::{Affine, Rect};
+use photocraft_raster::Surface;
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 
@@ -300,7 +301,7 @@ fn preview_level(scale: f32) -> Option<u32> {
 
 /// `r` (document pixels) in the pixels of a level `k` times smaller, covering every pixel `r`
 /// touches.
-fn reduce(r: Rect, k: i32) -> Rect {
+pub(super) fn reduce(r: Rect, k: i32) -> Rect {
     Rect::new(
         r.x0.div_euclid(k),
         r.y0.div_euclid(k),
@@ -314,23 +315,19 @@ fn reduce(r: Rect, k: i32) -> Rect {
 /// mask and shape feathers, vector mask and shape paths, stroke widths, pattern fill tiles), so styled documents look right
 /// at the reduced size. Only a stand-in: the full redraw replaces it.
 pub(crate) fn preview_document(doc: &Document, k: u32) -> Document {
+    preview_document_with(doc, k, &mut photocraft_compose::proxy::downsample)
+}
+
+/// [`preview_document`] with every surface reduced by `shrink`.
+pub(crate) fn preview_document_with(doc: &Document, k: u32, shrink: &mut dyn FnMut(&Surface, u32) -> Surface) -> Document {
     fn scale_layer(l: &mut Layer, k: f32) {
         photocraft_engine::image_cmds::scale_effects_preview(&mut l.effects, 1.0 / k);
-        // Pattern tiles and offsets the style scaling leaves alone.
+        // Glow pattern tiles, which the style scaling leaves alone.
         for e in &mut l.effects.items {
-            match e {
-                Effect::OuterGlow(g) | Effect::InnerGlow(g) => {
-                    if let FxPaint::Pattern { scale, .. } = &mut g.paint {
-                        *scale /= k;
-                    }
-                }
-                Effect::BevelEmboss(b) => {
-                    if let Some(t) = &mut b.texture {
-                        t.phase = (t.phase.0 / k, t.phase.1 / k);
-                    }
-                }
-                Effect::PatternOverlay { phase, .. } => *phase = (phase.0 / k, phase.1 / k),
-                _ => {}
+            if let Effect::OuterGlow(g) | Effect::InnerGlow(g) = e
+                && let FxPaint::Pattern { scale, .. } = &mut g.paint
+            {
+                *scale /= k;
             }
         }
         l.effects.reference = l.effects.reference.map(|(x, y)| (x / f64::from(k), y / f64::from(k)));
@@ -352,6 +349,12 @@ pub(crate) fn preview_document(doc: &Document, k: u32) -> Document {
                 sh.feather /= k;
                 if let Some(st) = &mut sh.stroke {
                     st.width /= k;
+                }
+                for paint in sh.fill.iter_mut().chain(sh.stroke.as_mut().map(|st| &mut st.paint)) {
+                    if let Fill::Pattern { scale, phase, .. } = paint {
+                        *scale /= k;
+                        *phase = (phase.0 / k, phase.1 / k);
+                    }
                 }
             }
             LayerContent::Group(g) => {
@@ -376,7 +379,7 @@ pub(crate) fn preview_document(doc: &Document, k: u32) -> Document {
             _ => {}
         }
     }
-    let mut p = photocraft_compose::proxy::proxy_document(doc, k);
+    let mut p = photocraft_compose::proxy::proxy_document_with(doc, k, shrink);
     if k > 1 {
         for l in &mut p.layers {
             scale_layer(l, k as f32);

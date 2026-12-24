@@ -101,14 +101,17 @@ pub(crate) fn focus_panel_body(app: &mut PhotocraftApp, ui: &egui::Ui, panel: &'
 /// Shows or hides panel `id` (an id or a label). `Some(true)` opens a hidden panel at its place, and brings a shown
 /// one to the front, expanding its minimized group; `Some(false)` closes it; `None` shows a panel that is hidden,
 /// minimized or behind another tab and closes one that is in front. A panel in a column collapsed to icons opens and
-/// closes its flyout instead, and stays in the layout. Returns whether the panel shows.
+/// closes its flyout instead, and stays in the layout. The exception is `None` on Brush Settings or a style panel in
+/// front: that closes the panel from the layout (a locked workspace refuses it, and only the flyout closes).
+/// Returns whether the panel shows.
 pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) -> Result<bool, String> {
     let panel = registry::normalize(id).ok_or_else(|| format!("`{id}` is not a registered panel"))?;
     let owned = panel.to_owned();
     // Brush Settings is a transient window (#17659): it shares the Brushes tab group, which is an icon, so a toggle
     // (F5) that finds it in front closes it as it did when it floated, and does not only close the flyout. A locked
     // workspace refuses the close: in a flyout the toggle then closes only the flyout, as for any panel of icons.
-    if show.is_none() && panel == TRANSIENT_PANEL && is_front(app, panel) {
+    // The style panels start closed too, so their menu entries hide them the same way (#27594).
+    if show.is_none() && (panel == TRANSIENT_PANEL || registry::STYLE_GROUP.contains(&panel)) && is_front(app, panel) {
         // The flyout id outlives an expanded column until the next dock pass: only a column of icons opens it.
         let in_flyout = app.ui.docking.layout().opens_in_flyout(&owned) && app.ui.flyout.as_ref() == Some(&owned);
         if let Err(error) = apply(app, vec![Action::close(owned)])
@@ -630,6 +633,15 @@ impl DockPanels<String> for Panels<'_> {
         let closing_only = registry::entry(panel).is_some_and(|entry| entry.closing_rows_only);
         !closing_only || matches!(command, DockCommands::ClosePanel | DockCommands::CloseGroup)
     }
+
+    /// Close and Close Tab Group are greyed while the panel holds them (`PanelEntry::close_held`).
+    fn dock_command_enabled(&self, panel: &String, command: DockCommands) -> bool {
+        !matches!(command, DockCommands::ClosePanel | DockCommands::CloseGroup) || !registry::entry(panel).is_some_and(|entry| (entry.close_held)(self.app))
+    }
+
+    fn panel_menu_button(&self, panel: &String) -> bool {
+        registry::entry(panel).is_some_and(|entry| entry.menu_button)
+    }
 }
 
 /// The panel whose flyout keeps every row uncoloured whatever Edit › Menus says, as measured in the reference
@@ -693,8 +705,8 @@ const AUTO_SHOW_HIDDEN_PANELS: &str = "workspace.autoShowHiddenPanels";
 /// The preference Auto-Collapse Iconic Panels sets, as Preferences › Workspace shows it.
 const AUTO_COLLAPSE_ICON_PANELS: &str = "workspace.autoCollapseIconPanels";
 
-/// The command the tab menu's Interface Options… row runs: Preferences open at Interface.
-pub(crate) const INTERFACE_OPTIONS: &str = "edit.preferences.interface";
+/// The command the tab menu's Interface Options… row runs: Preferences open at Workspace, which holds the settings of the two toggles above it.
+pub(crate) const INTERFACE_OPTIONS: &str = "edit.preferences.workspace";
 
 /// The `prefs.set` that turns Auto-Show Hidden Panels over from its value now: the tab menu's row runs it, and its
 /// state checks the row while the preference is on.
@@ -781,7 +793,7 @@ pub(crate) fn shortcut_panel_rows(app: &PhotocraftApp) -> Vec<(String, String, C
 }
 
 /// The host's rows of a docked tab's and a docked icon's menu: Auto-Show Hidden Panels, checked from the preference,
-/// and Interface Options…, which opens Preferences › Interface.
+/// and Interface Options…, which opens Preferences › Workspace.
 pub(crate) fn tab_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     vec![
         PanelRow::Labelled(Label::from(tl!("Auto-Show Hidden Panels").to_string()), auto_show_toggle(app)),
@@ -819,7 +831,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     let ctx = ui.ctx().clone();
     let workspace = app.ui.docking.clone();
     let locked = app.workspaces.set.locked;
-    let auto_collapse = app.session.prefs().workspace.auto_collapse_icon_panels;
+    // The Color Picker of a style ends with its panel, so a press in the picker must not close that panel's flyout.
+    let under_picker = app.ui.type_panels.color_target.as_ref().is_some_and(|target| app.ui.flyout.as_deref() == Some(target.kind.panel()));
+    let auto_collapse = app.session.prefs().workspace.auto_collapse_icon_panels && !under_picker;
     // A flyout stays open only while its panel is in a column collapsed to icons.
     if app.ui.flyout.as_ref().is_some_and(|panel| !app.ui.docking.layout().opens_in_flyout(panel)) {
         app.ui.flyout = None;
@@ -1514,7 +1528,7 @@ fn selected(layout: &Layout<String>, panel: &String) -> bool {
 
 /// The workspace actions of the old panel and dock words, each a JSON object or absent, on the live workspace:
 /// `panels.<group>` shows a hidden group's panels or closes a shown group's; `dockTabs.<group>: i` selects the i-th
-/// panel of the group's tab order; `dock.hidden_tabs` closes the named tabs; `dock.collapsed` (every collapsed group)
+/// panel of the group's fixed legacy order (`LEGACY_GROUPS`, not the order the tabs are laid out in); `dock.hidden_tabs` closes the named tabs; `dock.collapsed` (every collapsed group)
 /// minimizes those groups and expands the others. `dock.order` and `dock.heights` are refused: groups are arranged
 /// with `window.panel.layout`.
 pub(crate) fn legacy_actions(
@@ -1601,7 +1615,7 @@ fn legacy_on(layout: &Layout<String>, panels: Option<&Value>, dock_tabs: Option<
 }
 
 /// The old panel and dock words of the live workspace, for readers of `ui.inspect`: `panels.<group>` is whether any
-/// of the group's panels shows, `dockTabs.<group>` the index of its selected panel in the group's tab order, for the
+/// of the group's panels shows, `dockTabs.<group>` the index of its selected panel in the group's fixed legacy order (`LEGACY_GROUPS`), for the
 /// groups that show.
 pub(crate) fn legacy_view(app: &PhotocraftApp) -> Value {
     let layout = app.ui.docking.layout();
@@ -1718,3 +1732,6 @@ mod dock_shift_tab_left_column_tests;
 #[cfg(test)]
 #[path = "panel_menu_tab_group_tests.rs"]
 mod panel_menu_tab_group_tests;
+#[cfg(test)]
+#[path = "properties_panel_menu_in_box_tests.rs"]
+mod properties_panel_menu_in_box_tests;

@@ -1,6 +1,5 @@
 use super::{Deserialize, Serialize};
 
-use craft::behavior::Anchor9;
 use craft::behavior::geometry::TransformMode;
 use craft::behavior::geometry::quad::{BoxDrag, BoxPart, BoxState};
 use craft::behavior::kurbo::{Point, Rect, Vec2};
@@ -123,9 +122,9 @@ impl SessionWarp {
         if by == Vec2::ZERO {
             return self.warp.clone();
         }
-        self.cylinder()
-            .and_then(|v| Warp::cylinder(&v.to_array(), self.warp.bounds))
-            .unwrap_or_else(|| Warp::custom(self.warp.to_mesh(1, 1).map_points(|p| [p[0] + by.x, p[1] + by.y]), self.warp.bounds))
+        self.cylinder().and_then(|v| Warp::cylinder(&v.to_array(), self.warp.bounds)).unwrap_or_else(|| {
+            Warp::custom(self.warp.to_mesh(1, 1).map_points(|p| [p[0] + by.x, p[1] + by.y]), self.warp.bounds).with_corners(&self.warp.corners)
+        })
     }
 
     /// The seven values of a cylinder where the canvas shows it; `None` for any other warp.
@@ -179,14 +178,13 @@ impl TransformWarp for SessionWarp {
 }
 
 /// The box a smart object opens on: its corners where its placement puts the source's own rect,
-/// with the reference point where the placement puts that rect's centre (where the box's diagonals
-/// cross, which under perspective is not the corners' average). The Free Transform
-/// session and the Move tool's controls both start from it.
+/// with the reference point at the mean of the four corners, as the reference application opens it (#25396; on a
+/// distorted box that is not where the diagonals cross). The Free Transform session and the Move tool's controls both
+/// start from it.
 pub fn placed_state(quad: [[f64; 2]; 4]) -> BoxState {
     let points = quad.map(|[x, y]| Point::new(x, y));
-    let mut state = BoxState::new(points, points[0]);
-    state.pivot = state.point_at(Anchor9::Centre);
-    state
+    let (x, y) = points.iter().fold((0.0, 0.0), |(x, y), p| (x + p.x, y + p.y));
+    BoxState::new(points, Point::new(x / 4.0, y / 4.0))
 }
 
 /// A smart object's box that keeps referencing the object's own bounds (its source rect, as the
@@ -353,6 +351,17 @@ impl FreeTransform {
             (Some(p), None) => self.session.quad() == p.quad,
             _ => self.session.is_untouched(),
         }
+    }
+
+    /// Whether the box has been changed by what is applied so far: a running drag on the box counts once it ends.
+    /// In Warp mode the warp alone decides, against the one the box opened with; the session stores a warp drag as it
+    /// runs, so that one counts from its first move.
+    pub(crate) fn change_applied(&self) -> bool {
+        if self.session.warp().is_some() {
+            return if self.warp_opening.is_some() { self.warp_differs_from_opening() } else { !self.untouched() };
+        }
+        let opened = self.placed.as_ref().map_or_else(|| BoxState::from_rect(self.session.rect()).quad, |p| p.quad);
+        self.session.applied_state().quad != opened
     }
 
     /// The corners of a changed box, also through a running drag; in Warp mode those of the box it was entered

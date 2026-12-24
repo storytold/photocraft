@@ -31,12 +31,19 @@ mod quick_mask_invert_history_tests;
 #[cfg(test)]
 mod quick_mask_multichannel_target_tests;
 #[cfg(test)]
+mod rename_history_name_tests;
+#[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod bitmap_name_tests;
 #[cfg(test)]
 mod calculations_new_document_tests;
 #[cfg(test)]
 mod duplicate_new_unsaved_tests;
+
+#[cfg(test)]
+mod reorder_history_tests;
 
 // ---------------------------------------------------------------------------------------------
 // Enabled predicates
@@ -46,7 +53,7 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
 }
 fn can_new_channel(s: &Session) -> std::result::Result<(), String> {
     let active = s.active().ok_or("no document open")?;
-    if active.doc.mode == ColorMode::Bitmap { Err("not available in Bitmap mode".into()) } else { Ok(()) }
+    if active.doc.mode == ColorMode::Bitmap { Err("not available in Bitmap mode".into()) } else { limit::active_has_room(s) }
 }
 fn has_channels(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
@@ -130,6 +137,7 @@ macro_rules! spec {
 }
 
 mod calc;
+mod limit;
 mod manage;
 mod planes;
 mod refs;
@@ -140,11 +148,17 @@ mod tone_target;
 mod view;
 
 #[cfg(test)]
+mod channel_limit_tests;
+#[cfg(test)]
 mod mode_change_view_tests;
 #[cfg(test)]
 mod undo_channel_target_tests;
 
+#[cfg(test)]
+mod duplicate_names_tests;
+
 use calc::{apply_image, calculations};
+pub(crate) use limit::{admit_command, admit_mode, admit_profile_mode, ink_count};
 use manage::{delete_channel, duplicate_channel, move_channel, new_channel, new_spot, options, rename_channel, set_visible};
 pub(crate) use planes::tone;
 pub use planes::{
@@ -155,6 +169,7 @@ pub(crate) use refs::source_spec;
 pub use refs::{Blending, ChanRef, parse_ref};
 pub use selection::BITMAP_QUICK_MASK_REFUSAL;
 pub(crate) use selection::admit_quick_mask;
+pub(crate) use selection::loads_nothing;
 use selection::{load_channel, load_selection, quick_mask, save_selection};
 use spot::{is_flat, merge, merge_spot, mergeable, split};
 pub use targeting::Target;
@@ -187,7 +202,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Save Selection…",
             ["Select"],
             None,
-            r##"{"name":str?,"channel":"new"|index|name="new","document":index?,"operation":"new|replace|add|subtract|intersect"="new"}"##,
+            r##"{"name":str?,"channel":"new"|index|name="new","document":index?,"operation":"new|replace|add|subtract|intersect"="new","color":"#rrggbb"="#ff0000","opacity":0..100=50,"indicates":"masked|selected"="masked"} (color, opacity and indicates apply to a new channel)"##,
             has_selection,
             save_selection
         ),
@@ -196,7 +211,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Load Selection…",
             ["Select"],
             None,
-            r##"{"channel":index|name|"composite"|"red|green|blue|…"|"transparency"|"mask"|"vectorMask"|"quickMask"|"selection"|"targeted" (the Channels panel's target),"layer":id|name|{"name":str}|{"background":true}?,"document":index?,"invert":bool=false,"operation":"new|add|subtract|intersect"="new"} (an RGB composite loads its luminosity converted into the working gray, edit.colorSettings workingGray; partial coverage combines as channels do: add screens, subtract keeps a·(1−b), intersect multiplies)"##,
+            r##"{"channel":index|name|"composite"|"red|green|blue|…"|"transparency"|"mask"|"vectorMask"|"quickMask"|"selection"|"targeted" (the Channels panel's target),"layer":id|name|{"name":str}|{"background":true}?,"document":index?,"invert":bool=false,"operation":"new|add|subtract|intersect"="new"} (an RGB composite loads its luminosity converted into the working gray, edit.colorSettings workingGray; partial coverage combines as channels do: add screens, subtract keeps a·(1−b), intersect multiplies; the transparency of a group that isn't an artboard (by id, name or as the active layer) has no pixels to load, so it changes neither the selection nor the history and returns {"selected":bool,"loaded":false,"reason":str} instead of an error: an Action step that loads it plays on, so a later step that needs the selection runs on the one it had; an artboard's transparency loads the whole canvas)"##,
             has_doc,
             load_selection
         ),
@@ -234,7 +249,7 @@ pub fn specs() -> Vec<CommandSpec> {
             [],
             None,
             r##"{"name":str?,"color":"#rrggbb"="#ff0000","solidity":0..100=0,"fromSelection":bool=true}"##,
-            has_doc,
+            limit::active_has_room,
             new_spot
         ),
         spec!(

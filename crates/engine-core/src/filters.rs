@@ -431,6 +431,47 @@ fn edits_transparency(filter: &FilterParams, layer: &Layer) -> bool {
         ) || layer.surface().is_none_or(|surface| surface.format().alpha))
 }
 
+/// The reference application's alert for Crystallize on a pixel layer with nothing on it (#27719).
+pub const SELECTED_AREA_EMPTY: &str = "Could not complete the command because the selected area is empty.";
+
+/// Why Crystallize with `p` (its target filled in) must stop before it edits anything (#27719): the pixel layer it runs
+/// on has no visible pixel. Masks, channels and an empty selected part of a painted layer run as before.
+pub(crate) fn crystallize_refusal(s: &Session, p: &Value) -> Result<()> {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if let LayerContent::Raster(surface) = &layer.content
+        // Without alpha every pixel is covered, also where nothing is stored.
+        && surface.format().alpha
+        && !crate::adjust_cmds::has_visible_pixels(surface, d.doc.bounds())?
+        && !paint_beside_canvas(surface, d.doc.bounds())?
+    {
+        return Err(EngineError::Other(SELECTED_AREA_EMPTY.into()));
+    }
+    Ok(())
+}
+
+/// Whether `s` has a visible pixel beside the canvas that differs from the default pixel (#27719). In a layer that is
+/// opaque by default, as some imported backgrounds are, `has_visible_pixels` looks at the canvas alone, because the fill
+/// beside it can't be told from paint. Only Crystallize asks this: the commands that share that function stay as they
+/// are.
+fn paint_beside_canvas(s: &Surface, canvas: Rect) -> Result<bool> {
+    let (fmt, default) = (s.format(), s.default_bytes());
+    let (alpha, bpp, side) = (fmt.channels() - 1, fmt.bytes_per_pixel(), photocraft_geom::TILE_SIZE as usize);
+    for (tc, tile) in s.tiles() {
+        let bytes = tile.try_bytes().map_err(photocraft_raster::AllocationError::ScratchRead)?;
+        let at = tc.rect();
+        let beside = |i: usize| !canvas.contains(at.x0 + (i % side) as i32, at.y0 + (i / side) as i32);
+        if bytes.chunks_exact(bpp).enumerate().any(|(i, px)| px != default && beside(i) && photocraft_color::read_sample(px, fmt.sample, alpha) > 0.0) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
     if id == "filter.distort.displace" {
         crate::smart_cmds::mockup::validate_filter_edit(&Value::Null, p, false)?;
@@ -464,6 +505,9 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         m.remove("__kind");
     }
     let colors = crate::color_channels::target(s, p)?;
+    if id == "filter.pixelate.crystallize" {
+        crystallize_refusal(s, p)?;
+    }
     let id = id.to_string();
     let p = p.clone();
     let layer_id = layer.0;
@@ -567,7 +611,15 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 let before = surf.clone();
                 // Displace frames the layer's pixels past the canvas here too, as on all channels.
                 let frame = distort_frame(&id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()));
-                *surf = filter(surf, &fp, area, frame, selection.as_ref(), extent)?;
+                // Monochromatic noise in Lab goes into L alone. Without L among the targets it goes into
+                // the targeted a or b, as in a mode that has no lightness channel (#27284).
+                let lab = surf.format().mode == photocraft_color::ColorMode::Lab;
+                if lab && !colors.contains(0) && matches!(fp, FilterParams::AddNoise { monochromatic: true, .. }) {
+                    let noisy = filter(&with_mode(surf, photocraft_color::ColorMode::Rgb), &fp, area, frame, selection.as_ref(), extent)?;
+                    *surf = with_mode(&noisy, photocraft_color::ColorMode::Lab);
+                } else {
+                    *surf = filter(surf, &fp, area, frame, selection.as_ref(), extent)?;
+                }
                 crate::color_channels::restrict_surface_in(&before, surf, colors, extent)?;
                 return Ok(fp);
             }
@@ -586,6 +638,15 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         },
         move |fp| json!({ "layer": layer_id, "filter": serde_json::to_value(&fp).unwrap_or(Value::Null) }),
     )
+}
+
+/// The samples of `surf` as they are, under another colour mode with as many channels. Nothing is
+/// converted and the tiles are shared.
+fn with_mode(surf: &photocraft_raster::Surface, mode: photocraft_color::ColorMode) -> photocraft_raster::Surface {
+    let format = photocraft_color::PixelFormat { mode, ..surf.format() };
+    let mut out = photocraft_raster::Surface::with_default(format, &surf.default_pixel());
+    out.put_tiles(surf.tiles().map(|(at, tile)| (*at, tile.clone())));
+    out
 }
 
 /// Lock transparency: put the layer's alpha back after a filter, in the tiles it changed.
@@ -784,5 +845,8 @@ pub(crate) fn repeat_last_filter(s: &Session, id: &str, params: &Value) -> Optio
     Some((filter, p))
 }
 
+#[cfg(test)]
+#[path = "crystallize_empty_layer_tests.rs"]
+mod crystallize_empty_layer_tests;
 #[cfg(test)]
 mod tests;

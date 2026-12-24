@@ -89,6 +89,8 @@ fn escape_cancels_targa_options_before_deselecting() {
         PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
         app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+        // The Move tool's idle Escape keeps the selection (#28387).
+        app.ui.tool = crate::state::Tool::RectMarquee;
         app
     });
     let writes = targa_writes(h.state_mut());
@@ -132,11 +134,12 @@ fn scripted_bits_grayscale_and_other_formats_skip_the_prompt() {
         assert!(crate::menus::invoke(h.state_mut(), &ctx, "file.saveAs", json!({"path": "s.tga", "tgaBits": bad})).is_err(), "{bad}");
     }
     assert_eq!(writes.borrow().len(), 1, "a bad tgaBits writes nothing");
-    crate::menus::invoke(h.state_mut(), &ctx, "file.saveAs", json!({"path": "p.png"})).unwrap();
+    // A BMP keeps the alpha channel, so Save As takes it (a PNG doesn't, #26060).
+    crate::menus::invoke(h.state_mut(), &ctx, "file.saveAs", json!({"path": "p.bmp"})).unwrap();
     h.state_mut().run("image.mode.grayscale", json!({})).unwrap();
     crate::menus::invoke(h.state_mut(), &ctx, "file.saveAs", json!({"path": "g.tga"})).unwrap();
     assert!(h.state().parked_save.is_none());
-    assert_eq!(writes.borrow()[1..], [("p.png".to_string(), asked(None)), ("g.tga".to_string(), asked(None))]);
+    assert_eq!(writes.borrow()[1..], [("p.bmp".to_string(), asked(None)), ("g.tga".to_string(), asked(None))]);
 }
 
 /// Save As of a document a flat Targa can't hold (here, two layers) is a copy through Targa

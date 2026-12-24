@@ -569,7 +569,7 @@ pub type OsEventsFn = Box<dyn FnMut() -> Vec<OsEvent>>;
 pub type CursorPosFn = Box<dyn FnMut(&egui::Context) -> Option<egui::Pos2>>;
 
 /// Whether Caps Lock is toggled on, read from the OS. `None` where the platform cannot
-/// report it (native Wayland): the cursor then follows the cursor preference (#1758).
+/// report it (the web): the cursor then follows the cursor preference (#1758).
 pub type CapsLockFn = Box<dyn FnMut() -> bool>;
 
 /// Keeps an undecorated window's OS frame from offsetting its content and pointer (#2246).
@@ -633,6 +633,9 @@ pub struct Services {
     pub write: Option<WriteFn>,
     /// Publish a new file on the desktop, leaving any occupied destination intact.
     pub write_new: Option<WriteFn>,
+    /// Publish a file as the entry of its name in its folder on the desktop: a link at the path is replaced, never
+    /// written through (the files an export generates into a chosen folder).
+    pub write_entry: Option<WriteFn>,
     /// Move a file to the system's trash (RAW Develop's Done, for raws marked for deletion; a deleted
     /// menu set's `.mnu` file); `None` on the web and in tests that install none.
     pub trash: Option<TrashFn>,
@@ -768,7 +771,7 @@ pub struct Services {
     /// file drops carry none, and the window gets no pointer events during an OS drag (see
     /// `file_open::DropTarget`).
     pub cursor_pos: Option<CursorPosFn>,
-    /// Caps Lock toggled on (desktop; `None` on Wayland and the web). Read once per frame, so
+    /// Caps Lock toggled on (desktop; `None` on the web). Read once per frame, so
     /// the canvas can show the precise crosshair for painting tools, whatever the preference.
     pub caps_lock: Option<CapsLockFn>,
     /// Keeps the undecorated window borderless, so the content and the pointer stay aligned

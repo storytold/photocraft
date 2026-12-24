@@ -302,6 +302,7 @@ fn captured(prefs: &Preferences, keeps: WorkspaceKeeps) -> Map<String, Value> {
     let mut out = Map::new();
     if keeps.shortcuts {
         out.insert("shortcuts".into(), json!(prefs.shortcuts));
+        out.insert("alternateShortcuts".into(), json!(prefs.alternate_shortcuts));
     }
     if keeps.menus {
         out.insert("menus".into(), serde_json::to_value(&prefs.menus).unwrap_or_default());
@@ -318,9 +319,14 @@ fn restore_extras(app: &mut PhotocraftApp, id: &str) {
     let Some(extras) = app.session.prefs().workspace_extras.get(id).cloned() else { return };
     let take = |key: &str, on: bool| on.then(|| extras.get(key).cloned()).flatten();
     let (shortcuts, menus, toolbar) = (take("shortcuts", keeps.shortcuts), take("menus", keeps.menus), take("toolbar", keeps.toolbar));
+    // Saved with the main keys; a workspace without them leaves the further keys alone.
+    let alternates = take("alternateShortcuts", keeps.shortcuts);
     app.session.prefs.edit(|p| {
         if let Some(v) = shortcuts.and_then(|v| serde_json::from_value(v).ok()) {
             p.shortcuts = v;
+        }
+        if let Some(v) = alternates.and_then(|v| serde_json::from_value(v).ok()) {
+            p.alternate_shortcuts = v;
         }
         if let Some(v) = menus.and_then(|v| serde_json::from_value(v).ok()) {
             p.menus = v;
@@ -534,6 +540,18 @@ pub(crate) fn switcher_entries(set: &WorkspaceSet<String>) -> Vec<Entry<Switcher
     rows
 }
 
+/// Window › Workspace's reset entry: the English label with the active built-in workspace's name (#27190). `None` for a
+/// saved workspace, whose name in the entry was not measured: the entry keeps "Reset Workspace".
+pub(crate) fn reset_label(set: &WorkspaceSet<String>) -> Option<String> {
+    reset_name(set).map(|name| format!("Reset {name}"))
+}
+
+/// The English name of the active workspace when it is a built-in one, which Window › Workspace's reset entry names. The
+/// menu translates it when it is built, so a change of language shows in the entry.
+pub(crate) fn reset_name(set: &WorkspaceSet<String>) -> Option<&'static str> {
+    BUILTIN.iter().find(|(id, _)| *id == set.current).map(|&(_, english)| english)
+}
+
 /// The state of each workspace command, for the command source.
 pub fn states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
     workspace_states(&app.workspaces.set)
@@ -593,20 +611,19 @@ fn form_builder(key: &'static str, title: &'static str, params: Vec<Param>) -> i
     // narrow window it was placed by that cap, not by its width, and ran past the window's edge, taking OK and Cancel
     // along (#9950). Let it take the window's width, as it does its height.
     move |fields| {
-        ParamDialog::new(key, tl!(title), params.clone())
-            .values(Bind::bound(fields))
-            .layout(ParamLayout::Stacked)
-            .shaped(|dialog| dialog.overlay(|overlay| overlay.fit(OverlayFit::ContentCapped(ViewportShare::new(1.0, 0.9)))))
+        ParamDialog::new(key, tl!(title), params.clone()).values(Bind::bound(fields)).layout(ParamLayout::Stacked).shaped(move |dialog| {
+            let dialog = dialog.overlay(|overlay| overlay.fit(OverlayFit::ContentCapped(ViewportShare::new(1.0, 0.9))));
+            // Save Pixel Aspect Ratio stands OK and Cancel beside its fields; the other forms keep them at the foot.
+            if key == CUSTOM_PAR { dialog.button_place(ButtonPlace::Side) } else { dialog }
+        })
     }
 }
 
 fn open_custom_par(app: &mut PhotocraftApp) -> Result<Value, String> {
     let name = tl!("Untitled").to_string();
     let fields = DialogFields::from_pairs([("name", FieldValue::Text(name)), ("ratio", FieldValue::Number(1.0))]);
-    let params = vec![
-        Param::new("name", tl!("Name:"), ParamKind::text("")).select_on_focus(),
-        Param::new("ratio", tl!("Factor:"), ParamKind::range(0.1, 10.0, 1.0, SliderScale::Linear)),
-    ];
+    let factor = ParamKind::number(Some(0.1), Some(10.0), 1.0, 0.1, 3);
+    let params = vec![Param::new("name", tl!("Name:"), ParamKind::text("")).select_on_focus(), Param::new("ratio", tl!("Factor:"), factor)];
     let build = form_builder(CUSTOM_PAR, "Save Pixel Aspect Ratio", params);
     // Unsaved, so every open starts from the defaults, with the name selected to be typed over.
     let id = crate::dialogs::params::open_param_unsaved(app, CUSTOM_PAR, fields, Value::Null, move |fields| build(fields).opens_on_field(true));
@@ -664,6 +681,12 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
             let latched = app.ui.shell.latched;
             let shown = panel_docking::show_panel(app, "modifierKeys", params.get("show").and_then(Value::as_bool));
             shown.map(|visible| json!({"visible": visible, "shift": latched.shift, "command": latched.cmd, "alt": latched.alt}))
+        }
+        // A saved workspace called "Select" has this command's own id, so its entry arrives here with no params.
+        "window.workspace.select"
+            if (params.is_null() || params.as_object().is_some_and(Map::is_empty)) && app.workspaces.set.saved.iter().any(|w| w.id == "select") =>
+        {
+            select(app, "select").map(|()| json!({"workspace": app.workspaces.set.current}))
         }
         "window.workspace.select" => {
             let name = params.get("name").and_then(Value::as_str).ok_or("pass `name`");
@@ -810,6 +833,38 @@ fn short_factor(factor: f32) -> String {
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
+/// `shown`, a View › Pixel Aspect Ratio label, with the factor as the region writes numbers. `english` is the same label
+/// before translation; it and the command ids keep the dot.
+pub(crate) fn region_par_label(app: &PhotocraftApp, english: &str, mut shown: String) -> String {
+    let factor = english.strip_suffix(')').and_then(|label| label.rsplit_once('(')).and_then(|(_, factor)| factor.split_once('.'));
+    let Some((whole, decimals)) = factor else { return shown };
+    let Some(format) = app.framework.host().i18n().map(|i18n| i18n.format()) else { return shown };
+    let Ok(value) = format!("{whole}.{decimals}").parse::<f64>() else { return shown };
+    // A translation may write the factor with a comma. The last occurrence counts: a saved ratio's name can hold the
+    // same digits. Digits and decimal mark both come from the number format, so a region with its own digits gets no mix.
+    let written = ['.', ','].map(|mark| format!("{whole}{mark}{decimals}"));
+    if let Some((at, len)) = written.iter().filter_map(|text| shown.rfind(text.as_str()).map(|at| (at, text.len()))).max() {
+        shown.replace_range(at..at + len, &format.number_ungrouped(value, decimals.len()));
+    }
+    shown
+}
+
+/// The Delete dialog's Preset choices: each entry's key and its label as the submenu shows it.
+pub(crate) fn delete_par_options(app: &PhotocraftApp, entries: &[ParEntry]) -> Vec<(String, String)> {
+    let lang = crate::i18n::current();
+    entries
+        .iter()
+        .map(|e| {
+            let shown = match (e.key.as_str(), &e.saved) {
+                (SQUARE, _) => tl!("Square Pixels").to_owned(),
+                (_, Some(_)) => region_par_label(app, &e.label, e.label.clone()),
+                (_, None) => region_par_label(app, &e.label, crate::i18n::tr_id(lang, &e.command, &e.label).to_owned()),
+            };
+            (e.key.clone(), shown)
+        })
+        .collect()
+}
+
 /// The catalog's label of the factory entry `id`.
 fn factory_label(id: &str) -> String {
     let command = format!("view.pixelAspectRatio.{id}");
@@ -924,18 +979,7 @@ fn delete_par(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
 fn open_delete_par(app: &mut PhotocraftApp) -> Result<Value, String> {
     let entries = pixel_aspect_entries(app);
     let first = entries.iter().find(|e| e.key != SQUARE).map(|e| e.key.clone()).ok_or_else(|| tl!("Only Square Pixels is left.").to_owned())?;
-    let lang = crate::i18n::current();
-    let options: Vec<(String, Label)> = entries
-        .iter()
-        .map(|e| {
-            let shown = match (e.key.as_str(), &e.saved) {
-                (SQUARE, _) => tl!("Square Pixels").to_owned(),
-                (_, Some(_)) => e.label.clone(),
-                (_, None) => crate::i18n::tr_id(lang, &e.command, &e.label).to_owned(),
-            };
-            (e.key.clone(), Label::from(shown))
-        })
-        .collect();
+    let options: Vec<(String, Label)> = delete_par_options(app, &entries).into_iter().map(|(key, shown)| (key, Label::from(shown))).collect();
     let fields = DialogFields::from_pairs([("preset", FieldValue::Text(first.clone()))]);
     let params = vec![Param::new("preset", tl!("Preset:"), ParamKind::choice(options, Some(first))).disabled_options([SQUARE]).choice_submits_on_enter(true)];
     let id = crate::dialogs::params::open_param_unsaved(app, DELETE_PAR, fields, Value::Null, move |fields| {
@@ -1041,6 +1085,10 @@ fn extras_options() -> [(&'static str, &'static str); 13] {
 #[cfg(test)]
 #[path = "workspace_reset_captured_toolbar_tests.rs"]
 mod workspace_reset_captured_toolbar_tests;
+
+#[cfg(test)]
+#[path = "workspace_id_clash_tests.rs"]
+mod workspace_id_clash_tests;
 
 #[cfg(test)]
 #[path = "delete_workspace_nothing_left_tests.rs"]
@@ -1232,7 +1280,7 @@ mod tests {
         crate::menus::invoke(&mut app, &ctx, "view.pixelAspectRatio.custom", json!({"name": "Cinema", "ratio": 1.25})).unwrap();
         crate::menus::invoke(&mut app, &ctx, "view.pixelAspectRatio.custom", json!({"name": "Scope", "ratio": 2.4})).unwrap();
         let items = par_items(&app);
-        let last_preset = items.iter().position(|i| i.command.id == "view.pixelAspectRatio.anamorphic2To1").unwrap();
+        let last_preset = items.iter().position(|i| i.command.id == "view.pixelAspectRatio.dvcproHd1080").unwrap();
         // The menu and Delete dialog use the same uninterrupted list of ratios.
         let menu_keys: Vec<_> = crate::menus::menu_rows(&app)
             .into_iter()

@@ -388,6 +388,11 @@ pub(super) const TRANSFORMATION_VALUES: &str = "tools.showTransformationValues";
 pub(super) mod raw_workflow_presets;
 
 impl PrefPages {
+    /// The Interface page's settings.
+    pub(super) fn interface(&self) -> &prefs::Interface {
+        &self.interface
+    }
+
     /// The pages of `prefs`.
     pub(super) fn of(prefs: &prefs::Preferences) -> Self {
         PrefPages {
@@ -486,7 +491,28 @@ fn labelled_choices<'a>(path: &str, options: &[&'a str]) -> Vec<(&'a str, String
     if path == "general.colorPicker" {
         labelled.sort_by_key(|(id, _)| *id != "system");
     }
+    if path == "general.imageInterpolation" {
+        for (id, label) in &mut labelled {
+            if let Some(hinted) = interpolation_label(id) {
+                *label = hinted.into();
+            }
+        }
+    }
     labelled
+}
+
+/// General › Image Interpolation's entries with the reference application's hints (#25919). Kept apart from
+/// [`choice_label`], whose ids other settings share (RAW Defaults has a `bilinear` too).
+fn interpolation_label(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "nearestNeighbor" => "Nearest Neighbor (preserve hard edges)",
+        "bilinear" => "Bilinear",
+        "bicubic" => "Bicubic (best for smooth gradients)",
+        "bicubicSmoother" => "Bicubic Smoother (best for enlargement)",
+        "bicubicSharper" => "Bicubic Sharper (best for reduction)",
+        "bicubicAutomatic" => "Bicubic Automatic",
+        _ => return None,
+    })
 }
 
 /// Where and when setting `path` applies: hidden until implemented, Linux only, shown on Windows only (the system
@@ -659,9 +685,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     for path in ["guidesGridAndSlices.gridlineEvery", "guidesGridAndSlices.subdivisions"] {
         tweak(&mut rules, path, |r| r.custom());
     }
-    for path in ["unitsAndRulers.columnWidth", "unitsAndRulers.gutter", "unitsAndRulers.printResolution", "unitsAndRulers.screenResolution"] {
-        tweak(&mut rules, path, |r| r.custom());
-    }
+    units_rulers_page(&mut rules);
     tweak(&mut rules, "guidesGridAndSlices.gridUnit", |r| r.custom_rows());
     // Hover layer bounds (#18994): all three rows draw themselves - Line Color is a colour dropdown
     // with Custom… and a swatch, Panel Color the same dropdown without them, and width an editable
@@ -808,6 +832,24 @@ fn transparency_gamut_page(rules: &mut BTreeMap<String, SettingRule>) {
     }
     tweak(rules, GAMUT_COLOR, |r| r.label("Color:").group("Gamut Warning").custom());
     tweak(rules, GAMUT_OPACITY, |r| r.label("Opacity:").group("Gamut Warning").custom());
+}
+
+/// Preferences › Units & Rulers (#26003): the reference application's four groups and labels, which
+/// `dialogs::PageColumns` sets in two columns. The rows the app draws carry their hover text in `custom_rows.rs`.
+fn units_rulers_page(rules: &mut BTreeMap<String, SettingRule>) {
+    use super::custom_rows::{COLUMN_WIDTH, COLUMN_WIDTH_UNIT, GUTTER, GUTTER_UNIT, POINT_SIZE, PRINT_RESOLUTION, SCREEN_RESOLUTION};
+    const RESOLUTIONS: &str = "New Document Preset Resolutions";
+    tweak(rules, "unitsAndRulers.rulers", |r| r.label("Rulers:").group("Units"));
+    tweak(rules, "unitsAndRulers.typeUnits", |r| r.label("Type:").help("Units to use for type").group("Units"));
+    tweak(rules, COLUMN_WIDTH, |r| r.label("Width:").group("Column Size").custom());
+    tweak(rules, GUTTER, |r| r.label("Gutter:").group("Column Size").custom());
+    // Each number's row draws its unit beside it (#26005).
+    for unit in [COLUMN_WIDTH_UNIT, GUTTER_UNIT] {
+        tweak(rules, unit, |r| r.hidden());
+    }
+    tweak(rules, PRINT_RESOLUTION, |r| r.label("Print Resolution:").group(RESOLUTIONS).custom());
+    tweak(rules, SCREEN_RESOLUTION, |r| r.label("Screen Resolution:").group(RESOLUTIONS).custom());
+    tweak(rules, POINT_SIZE, |r| r.label("Point/Pica Size").group("Point/Pica Size").custom_rows());
 }
 
 fn tools_page(rules: &mut BTreeMap<String, SettingRule>) {
@@ -1071,8 +1113,6 @@ fn label_override(key: &str) -> Option<&'static str> {
         "lightTheme" => "Light Theme",
         "automaticallyCheckUpdates" => "Automatically Check for Updates",
         "createNewLayerWhenBrushing" => "Create new layer when brushing",
-        // Units & Rulers › Column Size (in points), as translated for New Guide Layout.
-        "columnWidth" => "Column width",
         // Export › Quick Export Color Space, as the reference application writes it (#13783).
         "convertToSrgb" => "Convert to sRGB",
         // Export › PNG's option, as the reference application labels it (#13785).
@@ -1214,6 +1254,9 @@ mod general_page_tests;
 #[cfg(test)]
 #[path = "../color_picker_choice_tests.rs"]
 mod color_picker_choice_tests;
+#[cfg(test)]
+#[path = "../image_interpolation_labels_tests.rs"]
+mod image_interpolation_labels_tests;
 #[cfg(test)]
 #[path = "../raw_defaults_labels_tests.rs"]
 mod raw_defaults_labels_tests;

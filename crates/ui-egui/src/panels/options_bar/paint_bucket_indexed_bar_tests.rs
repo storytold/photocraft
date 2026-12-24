@@ -96,7 +96,7 @@ fn indexed_mode_list_reads_threshold_with_only_threshold_and_dissolve_enabled() 
 #[test]
 fn indexed_greys_anti_alias_and_keeps_the_other_controls() {
     let h = indexed();
-    assert!(h.state().ui.tool_options.anti_alias, "Anti-alias keeps its checked state");
+    assert!(h.state().ui.tool_options.bucket_anti_alias, "Anti-alias keeps its checked state");
     let aa = control(&h, Role::CheckBox, "Anti-alias");
     assert!(aa.accesskit_node().is_disabled(), "Anti-alias is greyed");
     assert!(!control(&h, Role::CheckBox, "Contiguous").accesskit_node().is_disabled());
