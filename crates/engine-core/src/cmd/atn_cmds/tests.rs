@@ -3674,6 +3674,26 @@ fn transform_with_mask_or_channel_target_is_not_exported_as_layer_transform() {
     }
 }
 
+/// A relative transform that takes the Background along (#28318) has no `Trnf` field for it: exporting it
+/// would drop the key, so the step stays a kept one instead.
+#[test]
+fn transform_with_background_is_not_exported_without_it() {
+    let relative = json!({"dx": 3, "dy": 2, "scaleX": 50, "interpolation": "nearest"});
+    let with = |flag: Value| {
+        let mut p = relative.clone();
+        p["withBackground"] = flag;
+        p
+    };
+    assert!(transform_to("edit.transform", &with(json!(true))).is_none());
+    for off in [json!(false), Value::Null] {
+        assert!(transform_to("edit.transform", &with(off)).is_some());
+    }
+    let a = Action { name: "Probe".into(), steps: vec![ActionStep::new("edit.transform", with(json!(true)))], ..Default::default() };
+    assert!(export("Targets", &[&a], &[], false).is_err());
+    let (_, skipped) = export("Targets", &[&a], &[], true).unwrap();
+    assert_eq!(skipped, vec![Skipped { action: "Probe".into(), step: 0, id: "edit.transform".into() }]);
+}
+
 /// Apply Image's optional blending mask has no `.atn` mapping: a strict export must refuse the
 /// step rather than drop the mask and widen the edit to the whole layer.
 #[test]

@@ -1184,10 +1184,12 @@ pub fn legacy_toggle_label(s: &Session) -> String {
     }
 }
 
-/// Edit › Transform › Again: replay the last `edit.transform` on the selected layers (#6501).
+/// Edit › Transform › Again: replay the last `edit.transform` on the selected layers (#6501). Unlike
+/// the box it takes the Background along, as a normal layer (#28318).
 fn transform_again(s: &mut Session) -> Result<Value> {
     let ids = s.active().map(crate::transform_cmds::selection_targets).unwrap_or_default();
-    let mut p = transform_again_params(s, &ids)?;
+    let mut p = transform_again_params(s, &ids, true)?;
+    p["withBackground"] = json!(true);
     p["stepName"] = json!(crate::transform_cmds::TRANSFORM_AGAIN);
     s.execute("edit.transform", p)
 }
@@ -1197,7 +1199,7 @@ fn transform_again(s: &mut Session) -> Result<Value> {
 /// (#352). The transform is worked out before anything changes, so a refusal leaves no copy.
 fn transform_again_copy(s: &mut Session) -> Result<Value> {
     let id = active_id(s)?;
-    let p = transform_again_params(s, &[id])?;
+    let p = transform_again_params(s, &[id], false)?;
     let journal = s.journal.len();
     // The steps are recorded (Again on a Copy is not replayable itself): with one layer selected,
     // "duplicate the current layer" plays back on any document, a layer id only on this one.
@@ -1263,8 +1265,9 @@ fn transform_again_homography(rect: &Value, quad: &Value) -> Result<photocraft_a
 }
 
 /// The `edit.transform` params that repeat the last transform on the layers `ids` (their frame
-/// together is the box it starts from).
-fn transform_again_params(s: &Session, ids: &[LayerId]) -> Result<Value> {
+/// together is the box it starts from). `with_background`: the Background may come along
+/// ([`crate::transform_cmds::again_with_background`]), and the frame is then of whole layers.
+fn transform_again_params(s: &Session, ids: &[LayerId], with_background: bool) -> Result<Value> {
     let last = last_transform(s)?;
     let (rect, quad) = (last.get("rect"), last.get("quad"));
     let mut p = json!({});
@@ -1277,7 +1280,10 @@ fn transform_again_params(s: &Session, ids: &[LayerId]) -> Result<Value> {
             let h = transform_again_homography(r, q)?;
             let d = s.active().ok_or(EngineError::NoDocument)?;
             d.doc.layer(active_id(s)?).ok_or(EngineError::Other("no active layer".into()))?;
-            let b = crate::transform_cmds::transform_bounds_of(&d.doc, ids);
+            let b = match with_background.then(|| crate::transform_cmds::again_with_background(&d.doc, ids)).flatten() {
+                Some(all) => crate::transform_cmds::whole_bounds_of(&d.doc, &all),
+                None => crate::transform_cmds::transform_bounds_of(&d.doc, ids),
+            };
             if b.is_empty() {
                 return Err(EngineError::Other("nothing to transform".into()));
             }
@@ -1661,6 +1667,10 @@ mod flatten_history_match_tests;
 #[cfg(test)]
 #[path = "layer_via_cut_locked_group_tests.rs"]
 mod layer_via_cut_locked_group_tests;
+
+#[cfg(test)]
+#[path = "transform_again_background_among_tests.rs"]
+mod transform_again_background_among_tests;
 
 #[cfg(test)]
 #[path = "transform_again_needs_prior_tests.rs"]
