@@ -249,6 +249,9 @@ mod default_gradient_fill_step_tests;
 mod mode_change_tests;
 
 #[cfg(test)]
+mod contract_canvas_bounds_tests;
+
+#[cfg(test)]
 mod artboard_section_tests;
 
 #[cfg(test)]
