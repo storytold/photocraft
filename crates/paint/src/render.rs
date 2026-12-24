@@ -2116,6 +2116,19 @@ impl RoundTip {
         }
     }
 
+    /// [`row`](Self::row) of a Gaussian tip, the same bits, without a branch per pixel. A function of its own, so that it is
+    /// compiled for several pixels at a time wherever `row` is inlined.
+    #[inline(never)]
+    fn gaussian_row(self, dy: f32, row: &mut [f32]) {
+        let Self { x0, cx, ro, reach2, profile, alpha, .. } = self;
+        for (xx, dst) in row.iter_mut().enumerate() {
+            let dx = (x0 + xx as i32) as f32 + 0.5 - cx;
+            let d2 = (dx * ro).powi(2) + dy * dy;
+            let val = if d2 >= reach2 { 0.0 } else { profile.gaussian(d2.sqrt()) };
+            *dst = if val <= 0.0 { 0.0 } else { val * alpha };
+        }
+    }
+
     /// Row `yy` of the tip's rectangle into `row`.
     #[inline(always)]
     fn row(self, yy: usize, row: &mut [f32]) {
@@ -2133,6 +2146,8 @@ impl RoundTip {
                 let d2 = (dx * self.ro).powi(2) + dy * dy;
                 *dst = if d2 < self.reach2 && d2.sqrt() <= self.rm { self.alpha } else { 0.0 };
             }
+        } else if self.profile.has_gaussian_rows() && !self.hard_ellipse {
+            self.gaussian_row(dy, row);
         } else {
             for (xx, dst) in row.iter_mut().enumerate() {
                 let dx = (self.x0 + xx as i32) as f32 + 0.5 - self.cx;
@@ -2268,6 +2283,45 @@ impl GeneralTip<'_> {
         ((ux * self.cs + uy * self.sn) * self.fx, (-ux * self.sn + uy * self.cs) * self.fy)
     }
 
+    /// [`row`](Self::row) of a computed Gaussian tip, the same bits: the tip over the whole row first, without a branch
+    /// per pixel, so that several pixels are computed at a time; then the Texture on the pixels it covers.
+    fn gaussian_row(self, y: i32, dy: f32, row: &mut [f32], depth_row: Option<&mut [f32]>) {
+        let Self { ctx, d, x0, cx, ro, rm, profile, reach2, .. } = self;
+        let b = &ctx.brush;
+        let distance2 = |xx: usize| {
+            let (u, v) = self.to_tip((x0 + xx as i32) as f32 + 0.5 - cx, dy);
+            (u * ro).powi(2) + v * v
+        };
+        for (xx, val) in row.iter_mut().enumerate() {
+            let d2 = distance2(xx);
+            let dd = d2.sqrt();
+            *val = if d2 >= reach2 || dd >= profile.reach() + 0.5 { 0.0 } else { profile.gaussian(dd) };
+        }
+        if let Some(depth_row) = depth_row {
+            for (xx, (slot, val)) in depth_row.iter_mut().zip(row.iter()).enumerate() {
+                let depth = (1.0 - distance2(xx).sqrt() / rm.max(0.5)).clamp(0.0, 1.0);
+                *slot = if *val > 0.0 { depth } else { 0.0 };
+            }
+        }
+        if let Some(p) = ctx.texture.as_ref().filter(|_| self.tex_tip) {
+            // At 100 % the pattern's row is read along instead of wrapping both coordinates for every pixel.
+            let mut texels = (b.texture.scale == 1.0).then(|| {
+                let start = y.rem_euclid(p.height as i32) as usize * p.width;
+                p.data[start..start + p.width].iter().cycle().skip(x0.rem_euclid(p.width as i32) as usize)
+            });
+            for (x, val) in (x0..).zip(row.iter_mut()) {
+                let texel = texels.as_mut().and_then(Iterator::next);
+                if *val > 0.0 {
+                    let texel = texel.copied().unwrap_or_else(|| ctx.texture_at(x, y));
+                    *val = texture_combine_for_tip(b.texture.mode, *val, texel, d.depth, b.hardness >= 1.0);
+                }
+            }
+        }
+        for val in row {
+            *val = if *val > 0.0 { *val * d.alpha } else { 0.0 };
+        }
+    }
+
     /// Row `yy` of the dab's rectangle into `row` (and its depth into `depth_row`).
     #[inline(always)]
     fn row(self, yy: usize, row: &mut [f32], mut depth_row: Option<&mut [f32]>) {
@@ -2305,6 +2359,10 @@ impl GeneralTip<'_> {
         let wet_measured = wet && ctx.wet_hardness().is_some();
         let y = y0 + yy as i32;
         let dy = y as f32 + 0.5 - cy;
+        if mips.is_none() && !(small || aliased || hard_ellipse || noise || wet) && profile.has_gaussian_rows() {
+            self.gaussian_row(y, dy, row, depth_row);
+            return;
+        }
         let (first, end) = self.sampled_run(dy, row.len());
         for (xx, dst) in row.iter_mut().enumerate().take(end).skip(first) {
             let x = x0 + xx as i32;
