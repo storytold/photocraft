@@ -654,7 +654,7 @@ fn open_pen_paths_make_the_same_selection_as_closed_paths() {
     for mode in ["replace", "add", "subtract", "intersect"] {
         s.execute("select.rect", json!({"x": 30, "y": 30, "width": 34, "height": 25})).unwrap();
         s.execute("path.set", json!({"path": {"subpaths": [{"closed": false, "knots": knots}]}})).unwrap();
-        s.execute("path.toSelection", json!({"mode": mode, "antiAlias": false})).unwrap();
+        s.execute("path.toSelection", json!({"mode": mode, "antiAlias": false, "feather": 0})).unwrap();
         let mask = selection_mask(&s);
         let at = |x: usize, y: usize| mask[y * 80 + x];
         assert_eq!(at(20, 20), if matches!(mode, "replace" | "add") { 1.0 } else { 0.0 }, "{mode}: path-only");
