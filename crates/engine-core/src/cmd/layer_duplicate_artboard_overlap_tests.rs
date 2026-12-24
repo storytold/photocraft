@@ -1,6 +1,7 @@
 //! #27138: Duplicate Layer into a document with artboards (`layer.copyToDocument` with `centerOutside` and no
 //! `artboard`) while no artboard holds the active layer there: the copy keeps its canvas place and goes on top of the
-//! topmost artboard that takes more than a tenth of its width and of its height, else directly above the active layer.
+//! topmost artboard that takes more than a tenth of its width and of its height, else directly above the active layer
+//! (on top of the stack when none is active).
 use photocraft_doc::{Document, Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
