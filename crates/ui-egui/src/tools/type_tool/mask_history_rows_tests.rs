@@ -1,5 +1,6 @@
 //! #13097: the reference application lists nothing in History while a Type Mask is typed. Its
-//! commit adds one state named "Type Mask Tool", and a cancelled mask adds nothing. Sessions start
+//! commit adds one state named after its tool ("Type Mask Tool", or "Vertical Type Mask Tool"
+//! for the Vertical Type Mask tool, #29460), and a cancelled mask adds nothing. Sessions start
 //! through the canvas's tool events and the rows are the ones the History panel lists.
 
 use egui::Modifiers;
@@ -108,7 +109,8 @@ fn the_history_copy_picker_follows_the_panel_while_a_mask_is_typed() {
     }
 }
 
-/// Done when: committing the mask adds exactly one state, named "Type Mask Tool".
+/// Done when: committing the mask adds exactly one state, named after the tool ("Type Mask Tool",
+/// or "Vertical Type Mask Tool" for the Vertical Type Mask tool, #29460).
 #[test]
 fn a_committed_type_mask_lists_one_type_mask_tool_row() {
     for (tool, paragraph) in cases() {
@@ -120,7 +122,8 @@ fn a_committed_type_mask_lists_one_type_mask_tool_row() {
         assert!(app.ui.text_edit.is_none(), "{what}: the session ended");
         let after = listed(&app);
         assert_eq!(after[..before.len()], before[..], "{what}: the earlier rows stay");
-        assert_eq!(after[before.len()..], ["Type Mask Tool"], "{what}: one row for the mask");
+        let want = if tool == Tool::VerticalTypeMask { "Vertical Type Mask Tool" } else { "Type Mask Tool" };
+        assert_eq!(after[before.len()..], [want], "{what}: one row for the mask");
         let last = shown_rows(&app).iter().rfind(|r| !r.redo).map(|r| r.key);
         assert_eq!(current_key(&app), last, "{what}: the mask's row is the current one");
     }

@@ -637,11 +637,33 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         // (#12508): ⇧ at the click adds them, ⌥ at the start of a drag subtracts them, anything else
         // replaces, as in the reference application (#12073). Modifiers held only at this commit have
         // no say (#12073), and the working layer goes, all in the session's one history step.
+        // #29460: the History state names the tool that started the mask. `create_layer` labelled
+        // the mask's first state with that tool's label, so it follows the tool and not the current
+        // tool (which may already be another one) or the text's orientation (which may have been
+        // toggled while editing). The editor is already taken here, so `typing_mask_rows` cannot
+        // find the session: the first state holding the working layer is found from the history
+        // itself, the way `undo_session` below counts the session's steps.
+        let vertical_mask_tool = app.session.active().is_some_and(|st| {
+            let h = &st.history;
+            let doc_at = |i: usize| if i == h.past_len() { Some(st.doc.clone()) } else { h.state(i) };
+            let mut first = h.past_len();
+            while first > 0 && doc_at(first - 1).is_some_and(|d| text_layer(&d, layer).is_some()) {
+                first -= 1;
+            }
+            doc_at(first).is_some_and(|d| text_layer(&d, layer).is_some())
+                && h.entries().get(first).is_some_and(|label| label == photocraft_engine::type_mask_cmds::VERTICAL_TYPE_MASK_LABEL)
+        });
         // No text: nothing changes.
         if !text.trim().is_empty()
             && let Err(e) = app.run(
                 "type.createSelection",
-                json!({"layer": ed.layer, "removeLayer": true, "operation": mask_operation(ed.mask_start_mode), "coalesce": ed.session}),
+                json!({
+                    "layer": ed.layer,
+                    "removeLayer": true,
+                    "operation": mask_operation(ed.mask_start_mode),
+                    "coalesce": ed.session,
+                    "tool": if vertical_mask_tool { "verticalTypeMask" } else { "horizontalTypeMask" },
+                }),
             )
         {
             app.ui.status = e;

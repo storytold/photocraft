@@ -193,6 +193,9 @@ mod mask_escape_tests;
 mod mask_history_rows_tests;
 
 #[cfg(test)]
+mod vertical_mask_history_name_tests;
+
+#[cfg(test)]
 mod unchanged_edit_history_tests;
 
 #[cfg(test)]
