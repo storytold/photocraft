@@ -105,8 +105,8 @@ fn warp_then_ok_on_one_anchor_commits() {
     assert_eq!(steps(&app), n + 1, "one history step");
 }
 
-/// A one-pixel-tall or -wide box must be centred on a straight component: its padding must not
-/// shift selected anchors perpendicular to the line when it is flipped or rotated.
+/// The one-pixel padding of a straight component's flat box must not shift selected anchors
+/// perpendicular to the line when it is flipped or rotated.
 #[test]
 fn straight_component_transform_keeps_anchors_on_the_line() {
     for (line, selected, operation, expected) in [
