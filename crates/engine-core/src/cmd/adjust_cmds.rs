@@ -888,7 +888,7 @@ pub(crate) fn selective_color_refusal(s: &Session, p: &Value) -> Result<()> {
 /// Whether `s` has a pixel the layer shows, as the reference application's "the active layer is
 /// empty" counts it: alpha above 0, so pixels the Eraser cleared (it keeps their colour bytes) are
 /// empty. A tile that can't be read from scratch storage is an error, not an empty layer.
-fn has_visible_pixels(s: &Surface, canvas: Rect) -> Result<bool> {
+pub(crate) fn has_visible_pixels(s: &Surface, canvas: Rect) -> Result<bool> {
     let fmt = s.format();
     if !fmt.alpha {
         return Ok(!s.content_bounds().is_empty());
