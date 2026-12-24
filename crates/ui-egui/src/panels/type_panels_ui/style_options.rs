@@ -315,8 +315,8 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool, 
             attrs.get(attribute_key(*a)).is_some()
         })
         .collect();
-    let families = crate::type_tool::families();
-    let styles = crate::type_tool::styles(&char_style.font_family);
+    let families = crate::type_tool::families_unless_scanning();
+    let styles = crate::type_tool::styles_unless_scanning(&char_style.font_family);
     let unit = crate::type_tool::doc_unit(app);
     let mut fonts = crate::type_tool::font_state(app);
     let mut out = TextStyleOptions::new(tl!("Style Options"), &values, rows, &families, &styles)
