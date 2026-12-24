@@ -82,7 +82,7 @@ pub(super) fn select(app: &mut PhotocraftApp, keys: &[PathRef]) {
     if names.iter().any(|name| name == "work") {
         app.ui.hidden_work_path = None;
     }
-    app.ui.also_selected_paths = (!names.is_empty()).then(|| AlsoSelectedPaths { target: (name, app.ui.selected_path_saved), names });
+    app.ui.also_selected_paths = (!names.is_empty()).then_some(AlsoSelectedPaths { target: (name, app.ui.selected_path_saved), names });
 }
 
 /// Forgets the other selected paths once their target is no longer selected, so selecting it again later does not bring

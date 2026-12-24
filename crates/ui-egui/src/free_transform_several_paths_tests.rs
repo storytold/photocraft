@@ -102,7 +102,7 @@ fn escape_leaves_both_paths_and_the_history_alone() {
     let (before, n) = (both(&h), steps(&h));
     click(&mut h, "Free Transform", Modifiers::NONE);
     flip(&mut h);
-    // The click in the Paths panel left the key focus there; the box takes it.
+    // The click in the Paths panel left the key focus on its list, which must not keep the key.
     h.key_press(Key::Escape);
     h.run_steps(4);
     assert!(h.state().ui.transform.is_none(), "one press closes the box");
