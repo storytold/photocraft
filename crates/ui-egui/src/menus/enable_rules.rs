@@ -304,6 +304,8 @@ fn hidden_layer_refuses(app: &crate::PhotocraftApp, id: &str, params: &serde_jso
 /// On a pixel layer with a selection it is Lock image pixels or Lock all that refuses it, and Lock position as well
 /// when the layer has a linked vector mask, whose path moves whole (#28136). Over several layers, linked ones included,
 /// one such pixel layer is enough with a selection; without one they keep their alert. An open box keeps its own rules.
+/// Without a selection, one pixel layer's own Lock all greys them too (#29665), and so does its Lock position while the
+/// layer's pixels are the target (#29740); a lock its group holds was not measured.
 ///
 /// A linked mask that `target` names and that moves by itself has its own rule
 /// ([`photocraft_engine::transform_cmds::linked_mask_locked`]), the one the box and the command ask.
@@ -320,9 +322,10 @@ fn lock_blocks_transform(app: &crate::PhotocraftApp, target: &serde_json::Value)
         return st.doc.selection.is_some() && moved.iter().any(|id| raster(*id) && photocraft_engine::transform_cmds::locked_for_transform(&st.doc, *id));
     }
     st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|layer| {
+        let pixels = || crate::canvas::paint_target(app) == "pixels" && !app.vector_mask_targeted() && crate::vector_ui::free_transform_path(app).is_none();
         let greys = match layer.content {
             LayerContent::Smart(_) => true,
-            LayerContent::Raster(_) => st.doc.selection.is_some(),
+            LayerContent::Raster(_) => st.doc.selection.is_some() || (!lone && (layer.locks.all || (layer.locks.position && pixels()))),
             _ => false,
         };
         greys
@@ -885,6 +888,14 @@ mod transform_locked_smart_object_enabled_tests;
 #[cfg(test)]
 #[path = "transform_locked_selection_enabled_tests.rs"]
 mod transform_locked_selection_enabled_tests;
+
+#[cfg(test)]
+#[path = "transform_items_locked_hidden_tests.rs"]
+mod transform_items_locked_hidden_tests;
+
+#[cfg(test)]
+#[path = "transform_position_locked_pixel_layer_tests.rs"]
+mod transform_position_locked_pixel_layer_tests;
 
 #[cfg(test)]
 #[path = "combine_shapes_enabled_states_tests.rs"]

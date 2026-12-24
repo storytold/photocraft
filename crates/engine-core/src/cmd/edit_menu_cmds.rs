@@ -439,7 +439,10 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"width":px?,"height":px?,"scaleX":1..400=100,"scaleY":1..400=100,"x":px?,"y":px?,"amount":0..100=100,"protect":"none"|channel index|name,"protectSkinTones":bool=false,"layer":id?}"##,
             |s| {
                 crate::distort_cmds::one_layer_distort(s)?;
-                pixel_layer(s).map(|_| ())
+                // Not on a hidden pixel layer either (#29665); a layer its group hides was not measured.
+                let id = pixel_layer(s)?;
+                let hidden = s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| !l.visible);
+                if hidden { Err("the active layer is hidden".into()) } else { Ok(()) }
             },
             content_aware_scale
         ),
