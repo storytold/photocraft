@@ -457,14 +457,15 @@ fn exact_lines(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect
 /// With Smart Guides on, the equal gaps `moved` (the box at the offset the drag commits) makes with the layers beside it
 /// in a row or a column, as the reference application marks them: an arrow across each gap with its length in the ruler
 /// unit beside it (#16854, #19830). A single layer's gaps are marked whether or not anything pulls: also with Snap or
-/// Snap To › Layers off, or the suspend key held (#28342). There a group or several layers are not measured and mark none.
+/// Snap To › Layers off, or the suspend key held (#28342). There a group, several layers and a mask moved alone are not
+/// measured and mark none. A dragged point-type layer has no box here ([`follow`]) and marks none in any state.
 fn equal_gaps(app: &PhotocraftApp, units: &Units, moved: kurbo::Rect, mods: Mods) -> Vec<Measure> {
     let Some(idx) = app.session.active_index() else { return Vec::new() };
     let options = crate::canvas::snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
     let Some(st) = app.session.documents().get(idx) else { return Vec::new() };
     let suspended = craft::ui::canvas::snap_suspended(mods, craft::keymap::Platform::current(), options.suspend, false);
     let snapping = options.on && options.layers && !suspended;
-    if !options.smart_guides || !(snapping || drags_one_layer(st)) {
+    if !options.smart_guides || !(snapping || drags_one_layer(app, st)) {
         return Vec::new();
     }
     let (dpi, size) = (f64::from(st.doc.resolution_dpi), st.doc.size);
@@ -477,10 +478,12 @@ fn equal_gaps(app: &PhotocraftApp, units: &Units, moved: kurbo::Rect, mods: Mods
     targets.equal_gaps(moved).iter().map(|gap| Measure::gap(gap).labelled(label(gap))).collect()
 }
 
-/// Whether a drag of the selected layers moves one layer that is not a group.
-fn drags_one_layer(st: &photocraft_engine::DocState) -> bool {
-    let moved = photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers());
-    matches!(moved.as_slice(), [only] if st.doc.layer(*only).is_some_and(|l| !l.is_group()))
+/// Whether a drag of the selected layers moves one whole layer that is not a group, not its targeted unlinked mask alone.
+fn drags_one_layer(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> bool {
+    use photocraft_engine::layer_multi_cmds::{MoveAim, split_move};
+    let aim = if app.vector_mask_targeted() { MoveAim::VectorMask } else { MoveAim::from(app.layer_mask_targeted()) };
+    let (masks, moved) = split_move(&st.doc, st.selected_layers(), aim);
+    masks.is_empty() && matches!(moved.as_slice(), [only] if st.doc.layer(*only).is_some_and(|l| !l.is_group()))
 }
 
 /// The lines a locked drag keeps on the canvas while its alert is open (#19855): those the box at the offset it reached

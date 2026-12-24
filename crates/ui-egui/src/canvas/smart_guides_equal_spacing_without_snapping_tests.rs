@@ -146,3 +146,15 @@ fn a_dragged_group_marks_its_gaps_only_while_it_snaps() {
         assert_eq!(!snapped.is_empty(), matches!(state, Unsnapped::Suspended), "{state:?}: {snapped:?}");
     }
 }
+
+#[test]
+fn a_mask_moved_alone_marks_no_gaps() {
+    for (linked, marks) in [(false, 0), (true, 2)] {
+        let mut app = document(&[A, C, [600, 400, 150, 120]], Unsnapped::SnapOff);
+        app.run("layer.layerMask.revealAll", json!({})).unwrap();
+        app.run("layer.layerMask.linked", json!({"linked": linked})).unwrap();
+        app.ui.mask_target = true;
+        let (measures, _) = drag_b(&mut app, Unsnapped::SnapOff, [600, 107]);
+        assert_eq!(measures.len(), marks, "mask linked {linked}: {measures:?}");
+    }
+}
