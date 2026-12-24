@@ -938,8 +938,30 @@ fn default_inks(n: usize) -> Vec<DuotoneInk> {
     all.iter().take(n).map(|(name, c)| DuotoneInk::new(*name, *c)).collect()
 }
 
+/// One to four inks, as the reference refuses more or none from a script (#29022); fewer than `type` asks for are still
+/// filled with built-in inks.
+fn ink_count(cmd: &str, count: usize) -> Result<()> {
+    if count == 0 {
+        return Err(bad(cmd, "inks must hold at least one ink (one to four inks)"));
+    }
+    if count > 4 {
+        return Err(bad(cmd, format!("inks holds {count} inks; a Duotone document has at most four inks")));
+    }
+    Ok(())
+}
+
+/// `image.mode.duotone`'s ink count, checked with the params before a floating selection is dropped, so a refused
+/// call leaves the document as it was (#29022).
+pub(crate) fn check_duotone_inks(_: &Session, id: &str, p: &Value) -> Result<()> {
+    match p.get("inks").and_then(Value::as_array) {
+        Some(inks) if id == "image.mode.duotone" => ink_count(id, inks.len()),
+        _ => Ok(()),
+    }
+}
+
 fn parse_inks(cmd: &str, v: &Value, n: usize) -> Result<Vec<DuotoneInk>> {
     let a = v.as_array().ok_or_else(|| bad(cmd, "inks: [{\"name\",\"color\":\"#rrggbb\",\"curve\":[[in,out],…] (0..100)}, …]"))?;
+    ink_count(cmd, a.len())?;
     let defaults = default_inks(n.max(a.len()).min(4));
     let mut out = Vec::new();
     for (i, ink) in a.iter().take(4).enumerate() {
@@ -1044,7 +1066,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.mode.duotone",
             "Duotone…",
             ["Image", "Mode"],
-            r##"{"type":"duotone|monotone|tritone|quadtone"="duotone","inks":json} (inks: [{"name","color":"#rrggbb","curve":[[in,out],…] in 0..100}, …])"##,
+            r##"{"type":"duotone|monotone|tritone|quadtone"="duotone","inks":json} (inks: one to four [{"name","color":"#rrggbb","curve":[[in,out],…] in 0..100}, …]; more than four, or none, is refused)"##,
             |s| mode_is_not_gray16(s, &[ColorMode::Grayscale, ColorMode::Duotone], "Duotone needs a Grayscale image (Image › Mode › Grayscale first)"),
             duotone
         ),
@@ -1099,3 +1121,7 @@ mod indexed_index_layer_tests;
 #[cfg(test)]
 #[path = "mode_indexed_matte_none_tests.rs"]
 mod mode_indexed_matte_none_tests;
+
+#[cfg(test)]
+#[path = "duotone_ink_count_tests.rs"]
+mod duotone_ink_count_tests;
