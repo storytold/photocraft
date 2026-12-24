@@ -191,14 +191,14 @@ fn tab_in_full_screen_with_menu_bar_keeps_todays_behaviour() {
     invoke(&mut h, "view.screenMode.fullScreenWithMenuBar");
     h.run_steps(3);
     let kept = kept_visible(&h);
-    assert!(kept.0 && kept.2, "the mode keeps the menu bar and the status bar");
-    assert_eq!(kept.1, 0, "and hides the document tabs, as the mode does");
+    assert!(kept.0, "the mode keeps the menu bar");
+    assert_eq!((kept.1, kept.2), (0, false), "and hides the document tabs and the status bar (#31565)");
     assert_eq!(hidden_by_tab(&h), (true, true, true), "the bars and the dock show in the mode");
     open_crop_frame(&mut h);
     assert_eq!(inspect(&mut h)["taskBar"]["visible"], json!(true), "the task bar shows while the crop frame is open");
 
     press_tab(&mut h);
-    assert_eq!(kept_visible(&h), (false, 0, false), "Tab there hides everything, the menu bar and the status bar included, as today");
+    assert_eq!(kept_visible(&h), (false, 0, false), "Tab there hides everything, the menu bar included, as today");
     assert_eq!(hidden_by_tab(&h), (false, false, false), "and the editor's parts too");
     assert_eq!(inspect(&mut h)["taskBar"]["visible"], json!(true), "the task bar keeps today's behaviour: Tab in this mode leaves it alone");
 

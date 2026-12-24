@@ -111,7 +111,7 @@ pub(super) fn window_chrome(app: &PhotocraftApp, idx: usize) -> egui::Vec2 {
         measured(app.last_canvas_rect.size(), shown(CanvasHost::main(doc))?).map(|canvas| canvas + egui::vec2(0.0, title + status))
     };
     let frame = floating.or_else(docked).unwrap_or(egui::vec2(0.0, title + status));
-    let bars = if app.ui.view.hides_chrome() { 0.0 } else { bar };
+    let bars = if app.ui.view.shows_scrollbars() { bar } else { 0.0 };
     let margin = 2.0 * crate::canvas::document_display::fit_margin_px(app, idx) / ctx.pixels_per_point();
     frame + egui::Vec2::splat(bars + margin)
 }

@@ -246,7 +246,7 @@ impl PhotocraftApp {
         // Home is only the menu bar and the Home content; the saved panel prefs are untouched.
         let home = self.home_screen_up();
         let panels_on = &self.ui.panels;
-        let (menu_bar, options_bar, status_bar) = (panels_on.menu_bar, panels_on.options_bar, panels_on.status_bar);
+        let (menu_bar, options_bar) = (panels_on.menu_bar, panels_on.options_bar);
         // The shell binds a copy of the options bar's place; a grip drop writes it, and it goes back through the
         // workspace's one writer after the pass. Home hides the docked bar; a floating bar stays over it.
         let mut options_place = self.workspaces.options_place;
@@ -256,7 +256,7 @@ impl PhotocraftApp {
         if !options_shown {
             self.ui.tool_preset_picker = false;
         }
-        let shell_status = status_bar && !home && panels::status_bar::uses_shell_slot(self);
+        let shell_status = panels::status_bar::shown(self) && !home && panels::status_bar::uses_shell_slot(self);
         let window_title = panels::title_bar::window_title(self);
         let auto_show_hidden_panels = self.session.prefs().workspace.auto_show_hidden_panels;
         // The shell binds a copy of the mode, since `show` takes the app too; the copy goes back

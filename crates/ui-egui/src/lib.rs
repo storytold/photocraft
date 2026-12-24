@@ -1708,6 +1708,9 @@ mod place_visible_centre_tests;
 mod screen_mode_tab_standard_tests;
 
 #[cfg(test)]
+mod screen_mode_menu_bar_status_tests;
+
+#[cfg(test)]
 mod screen_mode_reveal_overlay_tests;
 
 #[cfg(test)]
