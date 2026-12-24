@@ -154,13 +154,18 @@ pub(super) fn save_dialog(app: &mut PhotocraftApp, set: Option<String>) -> Resul
     let skipped = r["skipped"].as_array().map_or(0, Vec::len);
     // A Duplicate Layer into an artboard has no place in the file, and leaving it out changes what the action does:
     // the file is not written, rather than written without the copy (#27140).
-    let refused =
-        r["skipped"].as_array().into_iter().flatten().find(|entry| {
-            let (name, step) = (entry["action"].as_str(), entry["step"].as_u64().and_then(|i| usize::try_from(i).ok()));
-            app.session.actions().list.actions().iter().filter(|a| Some(a.name.as_str()) == name).any(|a| {
-                step.and_then(|i| a.steps.get(i)).is_some_and(|step| photocraft_engine::atn_cmds::duplicate_targets_artboard(&step.command, &step.params))
-            })
-        });
+    // A skipped step names no set, so only the actions being saved are searched: another set may have an action of its
+    // name.
+    let refused = r["skipped"].as_array().into_iter().flatten().filter(|entry| entry["id"].as_str() == Some("layer.duplicate")).find(|entry| {
+        let (name, step) = (entry["action"].as_str(), entry["step"].as_u64().and_then(|i| usize::try_from(i).ok()));
+        app.session
+            .actions()
+            .list
+            .actions()
+            .iter()
+            .filter(|a| Some(a.name.as_str()) == name && (set.is_none() || a.set.as_deref() == r["set"].as_str()))
+            .any(|a| step.and_then(|i| a.steps.get(i)).is_some_and(|step| photocraft_engine::atn_cmds::duplicate_targets_artboard(&step.command, &step.params)))
+    });
     if let Some(entry) = refused {
         let template = tl!("Action `{action}` was not saved: its step {step} duplicates a layer into an artboard, which an Actions file can't hold");
         let step = entry["step"].as_u64().map_or(0, |i| i + 1).to_string();
