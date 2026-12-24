@@ -121,4 +121,8 @@ impl BandRenderer for CpuRenderer {
         })
         .map_err(RenderError::sink)
     }
+
+    fn forget_document(&mut self, doc: DocId) {
+        photocraft_compose::forget_haze(doc);
+    }
 }

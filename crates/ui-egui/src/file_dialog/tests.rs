@@ -1111,6 +1111,47 @@ fn export_contents_suggests_the_contents_file_name() {
 }
 
 #[test]
+fn export_contents_of_a_linked_or_unknown_layer_opens_no_picker() {
+    let (mut app, files, written, [a, _]) = smart_app();
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let linked = dir.path().join("linked.pcraft");
+    // A call that names a layer and no path reaches the desktop handler, which refuses an unknown layer with the engine's
+    // reason before it opens a picker.
+    let err = menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", json!({"layer": 999_999})).unwrap_err();
+    assert!(!err.is_empty());
+    assert_eq!(files.open(), 0, "no picker for an unknown layer");
+    app.run("layer.smartObjects.convertToLinked", json!({"layer": a, "path": linked.to_str().unwrap()})).unwrap();
+    for params in [json!({}), json!({"layer": a})] {
+        let err = menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", params.clone()).unwrap_err();
+        assert!(err.contains("linked"), "{params}: {err}");
+        assert_eq!(files.open(), 0, "no picker for a linked smart object: {params}");
+    }
+    assert!(written.borrow().is_empty());
+}
+
+#[test]
+fn export_contents_naming_its_layer_asks_for_that_smart_object_or_writes_to_the_path() {
+    let (mut app, files, written, [a, _]) = smart_app();
+    let ctx = egui::Context::default();
+    // A pixel layer on top is the active one: only the named layer can be what is exported.
+    app.run("layer.new.layer", json!({})).unwrap();
+    assert!(menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", json!({})).is_err(), "the active pixel layer is refused");
+    assert_eq!(files.open(), 0);
+    menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", json!({"layer": a})).unwrap();
+    assert_eq!(asked_save(&files), "Layer 1.pcraft", "the picker is for the named smart object");
+    answer(&files, chose("/out/named.pcraft"));
+    app.poll_file_dialog();
+    assert_eq!(*written.borrow(), ["/out/named.pcraft"]);
+    // With a path the engine writes the file, and no picker opens.
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("direct.pcraft");
+    menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", json!({"layer": a, "path": out.to_str().unwrap()})).unwrap();
+    assert_eq!(files.open(), 0, "no picker when the call gives its path");
+    assert!(std::fs::metadata(&out).is_ok_and(|m| m.len() > 0));
+}
+
+#[test]
 fn convert_to_linked_asks_where_to_write_the_contents() {
     let (mut app, files, _, ids) = smart_app();
     let ctx = egui::Context::default();
@@ -1250,6 +1291,22 @@ fn saving_over_the_file_of_another_open_document_detaches_it() {
     assert_eq!((docs[2].path.as_deref(), docs[2].is_dirty()), (None, true), "B lost a.psd and is unsaved");
     assert_eq!(docs[3].path, None, "a copy doesn't bind C to a.psd");
     assert_eq!(*written.borrow(), [a.clone(), a]);
+}
+
+/// A Save a Copy the user approved over the document's own file plays back: its step says so (#17197).
+#[test]
+fn a_recorded_copy_over_the_own_file_replays() {
+    let (mut app, files, written) = app();
+    let own = joined("/pics", "a.psd");
+    app.save_as(Some(own.clone())).unwrap();
+    let ctx = egui::Context::default();
+    menus::invoke(&mut app, &ctx, "file.saveACopy", json!({})).unwrap();
+    answer(&files, chose(&own));
+    app.poll_file_dialog();
+    let (command, step) = app.session.journal.last().cloned().unwrap();
+    assert_eq!(command, "file.saveACopy");
+    app.replay_save(&command, &step).unwrap();
+    assert_eq!(written.borrow().len(), 3, "Save As, the copy and its replay");
 }
 
 #[test]
@@ -1398,6 +1455,23 @@ fn changed_by_another_app(disk: &Disk, path: &str) {
 /// The changed-on-disk question of a Save, when one is open.
 fn disk_prompt(app: &PhotocraftApp) -> Option<DialogId> {
     crate::dialogs::alerts::prompt_tagged::<crate::disk_change_prompt::HeldSave>(app)
+}
+
+/// A replayed Save a Copy approved over the document's own file is this app's write: the next Save
+/// does not ask about it, and the document stays unsaved.
+#[test]
+fn an_approved_replayed_copy_over_the_own_file_is_no_outside_change() {
+    let (mut app, _files, written) = app();
+    let ctx = app.ctx().clone();
+    let disk = on_disk(&mut app);
+    changed_by_another_app(&disk, "/pics/a.psd");
+    app.opened_from("/pics/a.psd");
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.replay_save("file.saveACopy", &json!({"path": "/pics/a.psd", "overwrite": true})).unwrap();
+    assert!(app.has_unsaved_work(), "a copy leaves the document unsaved");
+    menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+    assert!(disk_prompt(&app).is_none());
+    assert_eq!(*written.borrow(), ["/pics/a.psd", "/pics/a.psd"]);
 }
 
 #[test]

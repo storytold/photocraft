@@ -1,6 +1,6 @@
 use super::{PhotocraftApp, Tool, json};
-use craft::behavior::IconId;
 use craft::behavior::overlay::{Align, Side};
+use craft::behavior::{IconId, Proposal};
 use craft::color_ui::ui::{PairWell, SwatchPair, Well};
 use craft::ui::buttons::{IconButton, PopupMark};
 use craft::ui::contract::overlay::{Anchor, Place};
@@ -64,6 +64,9 @@ mod toolbar_short_window_tests;
 #[cfg(test)]
 #[path = "toolbar_tab_reveal_tests.rs"]
 mod toolbar_tab_reveal_tests;
+#[cfg(test)]
+#[path = "toolbar_two_column_swatches_tests.rs"]
+mod toolbar_two_column_swatches_tests;
 
 #[cfg(test)]
 #[path = "toolbar_measure_tests.rs"]
@@ -391,7 +394,7 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
         ui.ctx().data_mut(|d| d.remove_temp::<bool>(flyout_key));
     }
     if show_colors {
-        color_chips(app, ui);
+        color_chips(app, ui, columns);
     }
     let modes = |ui: &mut egui::Ui, app: &mut PhotocraftApp| {
         if show_quick_mask {
@@ -564,6 +567,7 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // Rich Tooltips (#17389): a tool's button and flyout row show its card in place of the plain label.
     let cards = tool_cards::ToolCards::new(app);
     let out = rail(&slots, &extras, &current, &remembered, opens, show_more).tips(&cards).show_rail(ui, |ui, at| footer(app, ui, at, false));
+    crate::haptics::on_flyout(app, out.flyout);
 
     // A click on another tool with a Perspective Crop quad pending asks "Crop the image?" first (#11969): the tool and the
     // double click wait for the answer.
@@ -706,9 +710,23 @@ fn draw_grey_level((gray, gamma): &(std::sync::Arc<craft::cms::Profile>, f64), l
 
 /// The colour chips: a click on a chip opens the Color Picker for that colour (Photoshop), except
 /// with the Eyedropper in hand, where the chip's colour is sampled instead (#11012).
-pub(super) fn color_chips(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+///
+/// With more than one tool column the pair is larger, as in the reference application (#27035): as wide as a whole
+/// one-column rail, padding included, which is about one and a half times the pair a one-column rail holds.
+pub(super) fn color_chips(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize) {
     let mut active = Well::Primary;
-    let Some(out) = Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| chip_pair(app, &mut active).show(ui)).inner else { return };
+    let shown = Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+        let pair = chip_pair(app, &mut active);
+        if columns <= 1 {
+            return pair.show(ui);
+        }
+        let mut pair = pair.fill_width(true);
+        let width = craft::ui::runtime::env::Env::of(ui).tokens.size.rail.width;
+        let size = pair.measure_in(ui, Proposal::Width(width));
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        pair.show_at(ui, rect)
+    });
+    let Some(out) = shown.inner else { return };
     match out.clicked {
         Some(Well::Secondary) => {
             chip_action(app, "background");
