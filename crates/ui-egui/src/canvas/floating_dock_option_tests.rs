@@ -32,6 +32,10 @@ struct Desktop {
     place: Rect,
     modifiers: Modifiers,
     time: f64,
+    /// Something in the window discards the pass that hears the button go up, so the window's body runs again.
+    discards_the_release: bool,
+    /// How many passes ran the window's body more than once.
+    reruns: usize,
 }
 
 impl Desktop {
@@ -65,7 +69,19 @@ impl Desktop {
                 ..Default::default()
             }
         };
-        ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui)).textures_delta.clear();
+        let discards = desktop.borrow().discards_the_release;
+        let mut runs = 0;
+        let mut output = ctx.run_ui(input, |ui| {
+            (viewport.viewport_ui_cb)(ui);
+            runs += 1;
+            if discards && ui.input(|i| i.pointer.primary_released()) {
+                ui.ctx().request_discard("the test runs the window's body again");
+            }
+        });
+        output.textures_delta.clear();
+        if runs > 1 {
+            desktop.borrow_mut().reruns += 1;
+        }
     }
 }
 
@@ -95,7 +111,15 @@ impl Rig {
 
     /// [`Rig::new`], or with a second view of the first document floating and its first one in the tabs.
     fn floating(how: Move, docking: bool, second_view: bool) -> Self {
-        let desktop = Rc::new(RefCell::new(Desktop { events: HashMap::new(), window: None, place: opens_at(), modifiers: Modifiers::NONE, time: 0.0 }));
+        let desktop = Rc::new(RefCell::new(Desktop {
+            events: HashMap::new(),
+            window: None,
+            place: opens_at(),
+            modifiers: Modifiers::NONE,
+            time: 0.0,
+            discards_the_release: false,
+            reruns: 0,
+        }));
         let shared = Rc::clone(&desktop);
         egui::Context::set_immediate_viewport_renderer(move |ctx, viewport| Desktop::render(&shared, ctx, viewport));
         let h = Harness::builder().with_size(vec2(900.0, 700.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
@@ -292,4 +316,45 @@ fn a_second_view_docks_beside_its_documents_tab() {
         assert!(!rig.floats(), "{how:?}: it docks");
         assert_eq!(rig.tabs(), ["Floating", "Floating", "B", "C"], "{how:?}: beside the first view");
     }
+}
+
+/// Docking only reorders the documents: moved pixels that still float in the active one keep floating, without a
+/// History step.
+#[test]
+fn docking_leaves_a_floating_selection_floating() {
+    for how in [Move::TitleBar, Move::Os] {
+        let mut rig = Rig::new(how, true);
+        rig.button(how, true);
+        rig.steps(1);
+        let tabs = rig.over_tabs();
+        rig.drag_to(tabs);
+        let app = rig.h.state_mut();
+        app.run("select.rect", json!({"x": 10, "y": 10, "width": 40, "height": 40})).unwrap();
+        app.run("select.float", json!({"dx": 5, "dy": 0})).unwrap();
+        let active = app.session.active().expect("a document is active");
+        let (id, steps) = (active.doc.id, active.history.entries().len());
+        rig.button(how, false);
+        rig.steps(3);
+        assert_eq!(rig.tabs(), ["B", "C", "Floating"], "{how:?}: it docks as the last tab");
+        let documents = rig.h.state().session.documents();
+        let document = documents.iter().find(|st| st.doc.id == id).expect("the document is still open");
+        assert!(photocraft_engine::float_cmds::floating(document).is_some(), "{how:?}: the piece still floats");
+        assert_eq!(document.history.entries().len(), steps, "{how:?}: no History step");
+    }
+}
+
+/// A window whose body runs a second time in the pass of the drop, without that pass's events, still docks.
+#[test]
+fn a_drop_seen_only_by_the_first_run_of_the_windows_body_docks() {
+    let how = Move::TitleBar;
+    let mut rig = Rig::new(how, true);
+    rig.desktop.borrow_mut().discards_the_release = true;
+    rig.button(how, true);
+    rig.steps(1);
+    let tabs = rig.over_tabs();
+    rig.drag_to(tabs);
+    rig.button(how, false);
+    rig.steps(3);
+    assert!(rig.desktop.borrow().reruns > 0, "the body ran twice in the pass of the drop");
+    assert!(!rig.floats(), "it docks");
 }

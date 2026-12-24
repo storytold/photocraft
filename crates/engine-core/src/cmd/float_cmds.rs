@@ -472,6 +472,8 @@ fn keeps_floating(id: &str) -> bool {
             | "brush.mixer.sample"
             | "brush.mixer.load"
             | "brush.mixer.clean"
+            // Reorders the open documents: a tab dragged along the strip, a floating window docked last (#26018).
+            | "document.move"
             // Hide Symmetry only hides the axis on the canvas (#17380).
             | "paint.symmetryHide"
             // AI Blend into Scene has no AI service to run it yet: it refuses and changes nothing (#19634).

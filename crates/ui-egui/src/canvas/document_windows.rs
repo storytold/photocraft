@@ -871,7 +871,9 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 if bar.close {
                     cx.request_close();
                 }
-                title_drag = dragged_over_main(ui, id, bar.rect, dock_target).map(|drag| (drag, ui.input(|i| i.modifiers.command)));
+                let drag = dragged_over_main(ui, id, bar.rect, dock_target).map(|drag| (drag, ui.input(|i| i.modifiers.command)));
+                // A second run of the body in one pass hears no events: the drop the first run saw stays.
+                title_drag = drag.or(title_drag);
                 bar_rect = Some(bar.rect);
             }
             // A press in this window ends a Properties › Transform field's hold on Enter (#18645).
