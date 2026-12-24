@@ -838,8 +838,9 @@ fn strokes_layer_mask(s: &Session, p: &Value) -> Result<bool> {
 /// the mask takes the same grey as from a stroke drawn by hand.
 fn stroke_mask(s: &mut Session, p: &Value, tool: &str, lines: &[vector::Polyline], simulate: bool) -> Result<Value> {
     let mut params = p.clone();
-    // Smoothing (a hand-drawing aid) would cut the path's corners.
+    // Smoothing (a hand-drawing aid) would cut the path's corners, and `fill` would paint inside the outline.
     params["smoothing"] = json!(false);
+    params["fill"] = json!(false);
     params["erase"] = json!(tool == "eraser");
     if let Some(percent) = f64p(p, "opacity") {
         params["opacity"] = json!(percent / 100.0);

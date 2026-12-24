@@ -105,6 +105,21 @@ fn a_grayscale_document_takes_the_same_grey_as_by_hand() {
     }
 }
 
+/// `fill` belongs to a hand-drawn stroke: a path is only stroked.
+#[test]
+fn a_fill_flag_leaves_the_inside_of_the_path_alone() {
+    let triangle = json!({"subpaths": [{"closed": true, "knots": [[20, 10], [80, 10], [50, 50]]}]});
+    let [plain, flagged] = [json!({}), json!({"fill": true})].map(|extra| {
+        let mut s = masked_layer(8);
+        s.execute("path.set", json!({"path": triangle})).unwrap();
+        let mut params = json!({"tool": "brush", "size": 4});
+        params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        s.execute("path.stroke", params).unwrap();
+        mask(&s)
+    });
+    assert_eq!(flagged, plain);
+}
+
 #[test]
 fn a_selection_limits_the_stroke_and_one_undo_takes_it_back() {
     let mut s = masked_layer(8);
