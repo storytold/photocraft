@@ -66,8 +66,9 @@ fn free_transform_far_drag_commits_over_another_layers_pixels() {
 }
 
 #[test]
-fn free_transform_far_drag_keeps_rotation_for_ctrl_nearby_and_background_presses() {
-    for (from, mods) in [([570.0, 230.0], Modifiers::CTRL | Modifiers::COMMAND), ([260.0, 230.0], Modifiers::NONE), ([570.0, 345.0], Modifiers::NONE)] {
+fn free_transform_far_drag_keeps_rotation_for_ctrl_and_nearby_presses() {
+    // [260, 345] is near the box, where only the Background has pixels.
+    for (from, mods) in [([570.0, 230.0], Modifiers::CTRL | Modifiers::COMMAND), ([260.0, 230.0], Modifiers::NONE), ([260.0, 345.0], Modifiers::NONE)] {
         let (mut app, _, _) = app();
         craft::ui::testing::windows::set_os(app.ctx(), craft::host::target::Os::Windows);
         let before = app.session.active().unwrap().history.past_len();
@@ -76,6 +77,47 @@ fn free_transform_far_drag_keeps_rotation_for_ctrl_nearby_and_background_presses
         let transform = app.ui.transform.as_ref().expect("rotating leaves Free Transform open");
         assert!((transform.session.state().angle() - angle).abs() > 5.0, "the drag rotated the box");
         assert_eq!(app.session.active().unwrap().history.past_len(), before);
+    }
+}
+
+/// #25012, measured in the reference application: past the zone, a plain click or drag where only the Background has
+/// pixels applies the transform too, and a drag there does not rotate. With the contextual task bar on, the image
+/// under the bar is where a user meets it.
+#[test]
+fn free_transform_far_press_over_the_background_commits() {
+    for drags in [false, true] {
+        let (mut app, paint, _) = app();
+        app.ui.panels.context_task_bar = true;
+        // Zoomed in, so the image goes on far enough below the box.
+        let view_index = app.session.active_index().unwrap();
+        let pixels_per_point = app.ctx().pixels_per_point();
+        app.ui.views[view_index].set_zoom(1.5, pixels_per_point);
+        app.ui.views[view_index].center = [180.0, 330.0];
+        app.ui.views[view_index].clear_pending();
+        testing::shown(&mut app);
+        let ctx = app.ctx().clone();
+        let [x0, _, x1, y1] = crate::transform_task_bar::shown_rect(&app, &ctx).expect("the task bar shows below the box");
+        let view = testing::view(&app).unwrap();
+        let box_bottom = testing::to_screen(&app, [180.0, 270.0]).y;
+        let under = egui::pos2((x0 + x1) / 2.0, (box_bottom + 230.0).max(y1 + 10.0));
+        let at = view.to_doc(under);
+        let at = [at.x, at.y];
+        assert!(at[1] < 500.0 && at[1] > 280.0, "the press lands on the image, below the bar: {at:?}");
+        assert!(view.rect.contains(under), "and on the canvas");
+        let before = app.session.active().unwrap().history.past_len();
+
+        if drags {
+            drag(&mut app, at, [at[0] + 60.0, at[1] - 40.0], Modifiers::NONE);
+        } else {
+            testing::press(&mut app, at, Modifiers::NONE);
+            testing::release(&mut app, at, Modifiers::NONE);
+        }
+
+        assert!(app.ui.transform.is_none(), "the far press applies the transform (drag: {drags})");
+        let active = app.session.active().unwrap();
+        assert_eq!(active.history.past_len(), before + 1);
+        assert_eq!(active.history.undo_label(), Some("Free Transform"));
+        assert_eq!(bounds(&app, paint), photocraft_geom::Rect::new(150, 210, 210, 270), "the pending scale, not a rotation, was committed");
     }
 }
 
@@ -98,4 +140,32 @@ fn free_transform_far_drag_commits_on_the_pasteboard_at_reduced_zoom() {
     let history = &app.session.active().unwrap().history;
     assert_eq!(history.past_len(), before + 1);
     assert_eq!(history.undo_label(), Some("Free Transform"));
+}
+
+#[test]
+fn free_transform_far_drag_does_not_reopen_or_rotate_with_show_transform_controls_on() {
+    let (mut app, paint, other) = app();
+    app.ui.tool_options.move_show_transform = true;
+    testing::shown(&mut app);
+    let before = app.session.active().unwrap().history.past_len();
+    let other_bounds = bounds(&app, other);
+    let from = [570.0, 230.0];
+    let to = [560.0, 315.0];
+
+    drag(&mut app, from, to, Modifiers::NONE);
+
+    assert!(app.ui.transform.is_none(), "Show Transform Controls must not reopen Free Transform on the committing press");
+    let active = app.session.active().unwrap();
+    assert_eq!(active.history.past_len(), before + 1);
+    assert_eq!(active.history.undo_label(), Some("Free Transform"));
+    assert_eq!(active.selected_layers(), vec![paint], "the same drag cannot select or move the layer under it");
+    assert_eq!(bounds(&app, other), other_bounds);
+    assert_eq!(bounds(&app, paint), photocraft_geom::Rect::new(150, 210, 210, 270), "only the pending scale was committed");
+
+    // After releasing the committing press, a fresh drag on a Show Transform Controls handle still works.
+    let corner = [210.0, 270.0];
+    testing::press(&mut app, corner, Modifiers::NONE);
+    testing::move_to(&mut app, [235.0, 295.0], Modifiers::NONE);
+    assert!(app.ui.transform.is_some(), "a new handle drag after release still starts Free Transform");
+    testing::release(&mut app, [235.0, 295.0], Modifiers::NONE);
 }

@@ -13,12 +13,6 @@ fn fixture(kind: Kind, depth: u32) -> (Box<PhotocraftApp>, u32) {
     (app, id)
 }
 
-/// The colour the picker opened with, as hex.
-fn fields(app: &PhotocraftApp, id: DialogId) -> String {
-    let opening = app.framework.dialogs.get_by_id::<ColorPickerDialog>(id).unwrap().opening().unwrap();
-    color_picker_ui::hex(opening.color.to_rgb_array())
-}
-
 fn set(app: &mut PhotocraftApp, id: DialogId, color: &str) {
     let color = Srgba::from_hex(color).unwrap();
     app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(id).unwrap().set_color(PickedColor::rgb(color));
@@ -82,15 +76,44 @@ fn no_op_keeps_precise_imported_color_and_returning_to_original_removes_preview(
     let before = app.session.active().unwrap().doc.clone();
     let history = app.session.active().unwrap().history.past_len();
     let picker = open(&mut app, Kind::Character, id).unwrap();
-    let original = fields(&app, picker);
+    let original = app.framework.dialogs.get_by_id::<ColorPickerDialog>(picker).unwrap().opening().unwrap();
     set(&mut app, picker, "#ffffff");
     canvas::display_doc(&mut app, 0);
-    set(&mut app, picker, &original);
+    app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(picker).unwrap().set_color(original);
     assert!(Arc::ptr_eq(&canvas::display_doc(&mut app, 0).0, &before));
     assert!(app.text_style_preview.is_none());
     confirm_picker(&mut app, picker);
     assert!(Arc::ptr_eq(&app.session.active().unwrap().doc, &before));
     assert_eq!(app.session.active().unwrap().history.past_len(), history);
+}
+
+#[test]
+fn hdr_style_preview_and_commit_keep_exact_channels_and_cancel_keeps_the_document() {
+    let kind = Kind::Character;
+    let (mut app, id) = fixture(kind, 32);
+    let original = Color::rgba(1.2, -0.2, 0.33333, 0.45678);
+    let changed = Color::rgba(1.25, -0.25, 0.33334, original.alpha);
+    app.run(kind.command(), json!({"id": id, "attrs": {"color": original}})).unwrap();
+    let before = app.session.active().unwrap().doc.clone();
+    let history = app.session.active().unwrap().history.past_len();
+    assert_eq!(color_picker_ui::hex(original.to_rgb()), color_picker_ui::hex(changed.to_rgb()));
+
+    let picker = open(&mut app, kind, id).unwrap();
+    let edited = Srgba { a: changed.alpha, ..Srgba::from_rgb_array(changed.to_rgb()) };
+    app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(picker).unwrap().set_color(PickedColor::rgb(edited));
+    let (shown, _) = canvas::display_doc(&mut app, 0);
+    assert_eq!(color(&shown, kind, id).unwrap(), changed);
+    assert!(Arc::ptr_eq(&app.session.active().unwrap().doc, &before));
+    cancel_picker(&mut app, picker);
+    assert!(Arc::ptr_eq(&app.session.active().unwrap().doc, &before));
+    assert_eq!(app.session.active().unwrap().history.past_len(), history);
+
+    let picker = open(&mut app, kind, id).unwrap();
+    app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(picker).unwrap().set_color(PickedColor::rgb(edited));
+    confirm_picker(&mut app, picker);
+    let st = app.session.active().unwrap();
+    assert_eq!(color(&st.doc, kind, id).unwrap(), changed);
+    assert_eq!(st.history.past_len(), history + 1);
 }
 
 #[test]

@@ -370,10 +370,11 @@ mod tests {
         for cut in 0..bytes.len() {
             assert!(read_asl(&bytes[..cut]).is_err(), "cut {cut}");
         }
-        for i in 0..bytes.len() {
-            let mut c = bytes.clone();
-            c[i] ^= 0xa5;
-            let _ = read_asl(&c);
+        let mut changed = bytes.clone();
+        for (index, &original) in bytes.iter().enumerate() {
+            changed[index] = original ^ 0xa5;
+            let _ = read_asl(&changed);
+            changed[index] = original;
         }
         assert!(read_asl(b"").is_err());
         assert!(read_asl(&craft_psd::grd::write(&[])).is_err());

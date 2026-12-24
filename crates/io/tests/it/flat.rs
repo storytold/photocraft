@@ -1228,3 +1228,71 @@ fn dds_writes_the_alpha_channel_as_the_texture_alpha() {
     let img = photocraft_codecs::decode(&r.bytes).expect("decode dds");
     assert!(!img.layout().has_alpha() || img.data().as_chunks::<4>().0.iter().all(|p| p[3] == 255));
 }
+
+/// Opt-in, release: `cargo test --release -p photocraft-io --test it -- flat::opens_a_jpeg_over_a_gigapixel
+/// --ignored --nocapture`. A 33,000 × 33,000 px grey baseline JPEG (1.09 GP) opens, a few lines
+/// of MCUs at a time into the layer: past the default 2^30 px it failed with "1089000000 pixels
+/// exceed max 1073741824". No JPEG past that cap fits an ordinary test run; [`photocraft_io`]'s
+/// `jpeg_stream_tests` and `jpeg_limits_tests` cover the admission. Needs Linux: the cap is raised
+/// only where free memory is known, and elsewhere the frame is still refused for its pixel count.
+#[test]
+#[ignore = "needs about 5 GB of RAM; run in release"]
+fn opens_a_jpeg_over_a_gigapixel() {
+    use photocraft_codecs::{ChannelLayout, EncodeOptions, Format, Image, SampleType as S};
+    let (w, h) = (33_000u32, 33_000u32);
+    let px: Vec<u8> = (0..h).flat_map(|y| (0..w).map(move |x| ((x / 512 + y / 512) % 2 * 120 + 60) as u8)).collect();
+    let bytes = photocraft_codecs::encode(&Image::from_raw(w, h, ChannelLayout::Gray, S::U8, px).unwrap(), Format::Jpeg, &EncodeOptions::default()).unwrap();
+    let r = photocraft_io::import("big.jpg", &bytes).unwrap();
+    assert_eq!((r.document.size.width, r.document.size.height), (w, h));
+    assert_eq!((r.document.mode, r.document.depth), (ColorMode::Grayscale, SampleType::U8));
+}
+
+/// A 2 × 2 24-bit top-down BMP with `planes` in its header and a non-zero `bfReserved`, as the
+/// file in #26850: red, green over blue, white.
+fn bmp_24_top_down(planes: u16) -> Vec<u8> {
+    const ROWS: [[[u8; 3]; 2]; 2] = [[[255, 0, 0], [0, 255, 0]], [[0, 0, 255], [255, 255, 255]]];
+    let row_bytes = 8; // 2 × 3 bytes, padded to 4
+    let (offset, size) = (54u32, 54 + 2 * row_bytes as u32);
+    let mut b = b"BM".to_vec();
+    b.extend(size.to_le_bytes());
+    b.extend([0xCD, 0x04, 0x50, 0x3D]);
+    b.extend(offset.to_le_bytes());
+    b.extend(40u32.to_le_bytes());
+    b.extend(2i32.to_le_bytes());
+    b.extend((-2i32).to_le_bytes());
+    b.extend(planes.to_le_bytes());
+    b.extend(24u16.to_le_bytes());
+    b.extend(0u32.to_le_bytes());
+    b.extend((2 * row_bytes as u32).to_le_bytes());
+    b.extend([0u8; 16]);
+    for row in ROWS {
+        for [r, g, bl] in row {
+            b.extend([bl, g, r]);
+        }
+        b.extend([0u8; 2]);
+    }
+    b
+}
+
+/// #26850: a BMP whose header says 0 planes (non-standard, but other readers take it as one)
+/// opens as the 24-bit image it is, as one with 1 plane does.
+#[test]
+fn a_bmp_with_zero_planes_opens() {
+    let doc = import("zero planes.bmp", &bmp_24_top_down(0)).expect("opens").document;
+    let one = import("one plane.bmp", &bmp_24_top_down(1)).expect("opens").document;
+    let px = |d: &photocraft_doc::Document, x, y| d.layers[0].surface().unwrap().rgba(x, y);
+    for (x, y, want) in [(0, 0, [1.0, 0.0, 0.0]), (1, 0, [0.0, 1.0, 0.0]), (0, 1, [0.0, 0.0, 1.0]), (1, 1, [1.0, 1.0, 1.0])] {
+        let got = px(&doc, x, y);
+        assert!(got[..3].iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-6), "({x}, {y}): {got:?}");
+        assert_eq!(got, px(&one, x, y));
+    }
+    assert_eq!((doc.bounds().width(), doc.bounds().height(), doc.mode), (2, 2, ColorMode::Rgb));
+}
+
+/// The plane count is only read past: a BMP that is malformed otherwise is still refused.
+#[test]
+fn a_bmp_with_zero_planes_and_a_bad_bit_count_is_still_refused() {
+    let mut bytes = bmp_24_top_down(0);
+    bytes[28] = 7; // 7 bits per pixel
+    assert!(import("bad.bmp", &bytes).is_err());
+}

@@ -81,7 +81,7 @@ pub(super) fn selects_something(s: &Surface) -> bool {
 }
 
 /// True when pixels outside the tiles of `s` are selected.
-pub(super) fn default_selected(s: &Surface) -> bool {
+pub fn default_selected(s: &Surface) -> bool {
     s.default_pixel().first().is_some_and(|v| coverage8(*v) > 0)
 }
 

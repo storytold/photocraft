@@ -135,7 +135,7 @@ fn saved_user_brushes_are_restored_instead_of_replaced_by_the_new_default() {
 #[test]
 fn neighboring_tools_keep_their_existing_shape_and_transfer_defaults() {
     let current = BrushSettings::default();
-    for tool in [Tool::BackgroundEraser, Tool::Healing, Tool::CloneStamp] {
+    for tool in [Tool::BackgroundEraser, Tool::SpotHealing, Tool::CloneStamp] {
         let brush = super::fresh_brush(tool, &current);
         assert_eq!(brush.shape_dynamics, ShapeDynamics::default(), "{tool:?}");
         assert_eq!(brush.transfer, current.transfer, "{tool:?}");

@@ -205,3 +205,45 @@ fn a_curve_the_eyedropper_grew_past_16_points_stays_editable_by_the_apps_editors
         assert!(off <= 0.005 + 1e-4, "point {k} not moved keeps its position: {a:?} vs {b:?}");
     }
 }
+
+/// The Curves commands document per-channel curves for every tone space (gray, the CMYK inks,
+/// Lab lightness/a/b), as Levels does, and `from_params` reads them; the parameter schema must
+/// name those keys too, or a new Curves layer refuses them as unknown parameters.
+#[test]
+fn a_new_curves_layer_takes_the_channel_keys_of_every_tone_space() {
+    let layer_curves = |s: &crate::Session| match s.active().unwrap().doc.layers.last().map(|l| l.content.clone()) {
+        Some(photocraft_doc::LayerContent::Adjustment(Adjustment::Curves { space, per_channel, black, .. })) => (space, per_channel, black),
+        other => panic!("expected a Curves layer, got {other:?}"),
+    };
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8, "mode": "cmyk", "background": "white"})).unwrap();
+    s.execute(
+        "layer.newAdjustmentLayer.curves",
+        json!({"cyan": [[0, 0], [255, 200]], "magenta": [[0, 30], [255, 255]], "yellow": [[0, 0], [255, 255]], "black": [[0, 0], [255, 128]]}),
+    )
+    .unwrap_or_else(|e| panic!("ink channel curves are refused: {e}"));
+    let (space, per_channel, black) = layer_curves(&s);
+    assert_eq!(space, ToneSpace::Cmyk);
+    assert!((per_channel[0][1].output - 200.0 / 255.0).abs() < 1e-6, "the cyan curve lands: {:?}", per_channel[0]);
+    assert_eq!(black.len(), 2, "the black curve is kept, not dropped as identity");
+
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8, "mode": "lab"})).unwrap();
+    s.execute("layer.newAdjustmentLayer.curves", json!({"lightness": [[0, 40], [255, 255]], "a": [[0, 0], [255, 200]], "b": [[0, 55], [255, 255]]}))
+        .unwrap_or_else(|e| panic!("Lab channel curves are refused: {e}"));
+    let (space, per_channel, _) = layer_curves(&s);
+    assert_eq!(space, ToneSpace::Lab);
+    assert!((per_channel[0][0].output - 40.0 / 255.0).abs() < 1e-6, "the lightness curve lands: {:?}", per_channel[0]);
+
+    // `gray` names the composite curve, as it does for Levels.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8, "background": "#998066"})).unwrap();
+    s.execute("layer.newAdjustmentLayer.curves", json!({"gray": [[0, 0], [128, 200], [255, 255]]}))
+        .unwrap_or_else(|e| panic!("the gray curve is refused: {e}"));
+    match s.active().unwrap().doc.layers.last().map(|l| l.content.clone()) {
+        Some(photocraft_doc::LayerContent::Adjustment(Adjustment::Curves { master, .. })) => {
+            assert_eq!(master.len(), 3, "the gray curve becomes the composite: {master:?}");
+        }
+        other => panic!("expected a Curves layer, got {other:?}"),
+    }
+}

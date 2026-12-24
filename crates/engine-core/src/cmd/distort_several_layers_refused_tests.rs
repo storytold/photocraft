@@ -50,29 +50,24 @@ fn several_pixel_layers_refuse_distorts_without_edits() {
 }
 
 #[test]
-fn single_layers_and_group_plus_layer_keep_distorts_enabled() {
+fn single_layers_keep_distorts_enabled() {
     for grouped in [false, true] {
-        let (mut s, _, b, group) = setup(grouped);
+        let (mut s, _, b, _) = setup(grouped);
         s.select_layer(b).unwrap();
         for cmd in COMMANDS {
             assert!(s.is_enabled(cmd), "{cmd}, grouped={grouped}");
-        }
-        if let Some(g) = group {
-            s.restore_layer_selection(Some(b), &[g, b], Some(g)).unwrap();
-            for cmd in COMMANDS {
-                assert!(s.is_enabled(cmd), "{cmd}: group plus layer");
-            }
         }
     }
 }
 
 #[test]
-fn one_selected_linked_layer_keeps_distorts_enabled() {
+fn one_selected_unlinked_layer_keeps_distorts_enabled() {
     let (mut s, _, b, _) = setup(false);
     s.execute("layer.linkLayers", json!({})).unwrap();
+    s.execute("layer.linkLayers", json!({"linked": false})).unwrap();
     s.select_layer(b).unwrap();
     for cmd in COMMANDS {
-        assert!(s.is_enabled(cmd), "{cmd}: one selected linked layer");
+        assert!(s.is_enabled(cmd), "{cmd}: one selected layer once unlinked");
     }
 }
 

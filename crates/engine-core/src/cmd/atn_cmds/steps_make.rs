@@ -289,16 +289,22 @@ fn gradient_desc(p: &Value, set: bool) -> Option<Descriptor> {
         ));
     }
     let default_trns = vec![json!([0, 100]), json!([1, 100])];
-    let trns: Option<Vec<D>> = p
+    let trns: Option<Vec<(f64, D)>> = p
         .get("transparency")
         .and_then(Value::as_array)
         .unwrap_or(&default_trns)
         .iter()
         .map(|s| {
             let [at, o] = s.as_array()?.as_slice() else { return None };
-            Some(D::Descriptor(desc("TrnS").with("Opct", pct(o.as_f64()?)).with("Lctn", location(at)?).with("Mdpn", long(50.0))))
+            Some((at.as_f64()?, D::Descriptor(desc("TrnS").with("Opct", pct(o.as_f64()?)).with("Lctn", location(at)?).with("Mdpn", long(50.0)))))
         })
         .collect();
+    // Playback sorts the transparency stops by location and reading refuses them out of order, so
+    // they are written in order (#24795); a stable sort keeps stops at one location as given.
+    let trns = trns.map(|mut t| {
+        t.sort_by(|a, b| a.0.total_cmp(&b.0));
+        t.into_iter().map(|(_, d)| d).collect::<Vec<_>>()
+    });
     let mut grad = desc("Grdn").with("Nm  ", text("Custom")).with("GrdF", enm("GrdF", "CstS"));
     if let Some(i) = intr {
         grad = grad.with("Intr", D::Double(i));
@@ -426,10 +432,11 @@ fn blend_if_from(list: &[D]) -> Option<Value> {
                 .collect();
             match v.iter().flatten().count() {
                 0 if keys.iter().all(|k| e.get(k).is_none()) => Some(None),
-                // In order, as the command takes them; an inverted range stays a Photoshop step.
+                // Each pair ordered on its own, as the command takes them; an inverted pair stays a
+                // Photoshop step.
                 4 => {
                     let q: Vec<i32> = v.into_iter().flatten().collect();
-                    q.windows(2).all(|w| w[0] <= w[1]).then(|| Some(json!(q)))
+                    (q[0] <= q[1] && q[2] <= q[3]).then(|| Some(json!(q)))
                 }
                 _ => None,
             }
@@ -478,7 +485,7 @@ fn blend_if_to(v: &Value) -> Option<D> {
                 [a, b, c, w] => [*a, *b, *c, *w],
                 _ => return None,
             };
-            if !q.iter().all(|x| (0.0..=255.0).contains(x) && x.fract() == 0.0) || !q.windows(2).all(|w| w[0] <= w[1]) {
+            if !q.iter().all(|x| (0.0..=255.0).contains(x) && x.fract() == 0.0) || q[0] > q[1] || q[2] > q[3] {
                 return None;
             }
             for (k, x) in keys.iter().zip(q) {

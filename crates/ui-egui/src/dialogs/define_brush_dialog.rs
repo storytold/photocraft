@@ -50,7 +50,7 @@ impl Preview {
     pub(super) fn show(&self, ui: &mut egui::Ui) {
         Stack::new().show(ui, |ui, _| {
             if let Some((image, size, key)) = &self.0 {
-                Picture::new(tl!("Brush tip preview"), *key, &|| image.clone()).extent(PictureSize::Thumb(ThumbSize::Large)).checker(false).show(ui);
+                Picture::new(tl!("Brush tip preview"), *key, || image.clone()).extent(PictureSize::Thumb(ThumbSize::Large)).checker(false).show(ui);
                 Text::new(Env::of(ui).units().number_ungrouped(f64::from(*size), 0..=0)).show(ui);
             } else {
                 Text::new(tl!("Brush tip preview unavailable")).show(ui);

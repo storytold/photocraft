@@ -129,6 +129,19 @@ fn polygon_field_drags_keep_one_step_and_ignore_dispatch_metadata() {
         assert_eq!(steps(&s), n + 1);
         assert_eq!(last_step(&s), Some(name), "{key}");
     }
+    // At History States = 1 no past state is kept, yet the run is still named for its change.
+    for (key, values, name) in [("sides", [5, 8], "Change Polygon Sides"), ("cornerRadius", [0, 15], "Change Rounded Polygon")] {
+        let mut s = session();
+        let id = create(&mut s, polygon(5));
+        s.active_mut().unwrap().history.max_states = 1;
+        for v in values {
+            let mut params = json!({"layer": id, "coalesce": "polygon-field-drag"});
+            params[key] = json!(v);
+            s.execute("shape.edit", params).unwrap();
+        }
+        assert_eq!(steps(&s), 0, "{key}: only the current state is kept");
+        assert_eq!(s.active().unwrap().history.current_label(), name, "{key}");
+    }
 }
 
 #[test]

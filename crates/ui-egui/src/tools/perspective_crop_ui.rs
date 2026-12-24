@@ -198,8 +198,7 @@ pub(crate) struct CloseDocument {
 /// the answer, and goes on to the unsaved-changes question as ever. Clicked corners without a quad don't ask, and
 /// neither does closing another document or a prompt that is already up (not measured).
 ///
-/// The reference orders the prompt Crop, Cancel, Don't Crop, so Don't Crop takes the `Other` role: Windows puts it
-/// after Cancel, and the other platforms keep their own order for it.
+/// The reference orders the prompt Crop, Cancel, Don't Crop: the prompt keeps that order on every platform (#21052).
 pub(crate) fn ask_before_close(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
     if id != "file.close" || app.discard.is_some() || menu_document(app).is_none() {
         return false;
@@ -213,9 +212,10 @@ pub(crate) fn ask_before_close(app: &mut PhotocraftApp, id: &str, params: &Value
     let prompt = StandardPrompt::custom(tl!("Crop the image before closing?").to_owned())
         .title(tl!("PhotoCraft").to_owned())
         .button(PromptChoice::Proceed, tl!("Crop").to_owned())
-        .button(PromptChoice::Alternate, tl!("Don't Crop").to_owned())
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .button(PromptChoice::Alternate, tl!("Don't Crop").to_owned())
         .alternate_role(DialogRole::Other)
+        .preserve_button_order(true)
         .tag(CloseDocument { doc, params: params.clone() });
     // One prompt at a time: a second close while it is up leaves it as it is.
     let _ = crate::dialogs::alerts::open_prompt(app, prompt);
@@ -268,8 +268,8 @@ pub(crate) struct SwitchTool {
 /// keeps the tool and the quad. Returns whether it asked: the caller switches at once otherwise. Clicked corners
 /// without a quad don't ask (not measured).
 ///
-/// The reference orders this prompt Crop, Cancel, Don't Crop (#11969), so Don't Crop takes the `Other` role: Windows
-/// puts it after Cancel, and the other platforms keep their order (Don't Crop, Cancel, Crop), which was not measured.
+/// The reference orders this prompt Crop, Cancel, Don't Crop (#11969): the prompt keeps that order on every platform
+/// (#14965).
 pub(crate) fn ask_before_switch(app: &mut PhotocraftApp, tool: Tool) -> bool {
     if app.ui.tool != Tool::PerspectiveCrop || tool == Tool::PerspectiveCrop || quad(app).is_none() {
         return false;
@@ -278,9 +278,10 @@ pub(crate) fn ask_before_switch(app: &mut PhotocraftApp, tool: Tool) -> bool {
     let prompt = StandardPrompt::custom(tl!("Crop the image?").to_owned())
         .title(tl!("PhotoCraft").to_owned())
         .button(PromptChoice::Proceed, tl!("Crop").to_owned())
-        .button(PromptChoice::Alternate, tl!("Don't Crop").to_owned())
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .button(PromptChoice::Alternate, tl!("Don't Crop").to_owned())
         .alternate_role(DialogRole::Other)
+        .preserve_button_order(true)
         .tag(SwitchTool { tool, doc });
     // One prompt at a time: a click while a prompt is open leaves it as it is.
     let _ = crate::dialogs::alerts::open_prompt(app, prompt);
@@ -466,18 +467,21 @@ pub fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     }
 }
 
-/// Reach, in points, of a corner handle: a double-click this close to one is the handle's, not the quad's (#11806).
+/// Reach, in points, of a corner or edge midpoint handle: a double-click this close to one is the handle's, not the
+/// quad's (#11806, #11801).
 const HANDLE_REACH: f32 = 8.0;
 
 /// Whether a double-click at screen point `at` commits the pending quad (#11806): inside it (wound either way, as a
-/// quad flipped on one axis is), off its corner handles. A double-click on a handle or outside does nothing.
+/// quad flipped on one axis is), off its corner and edge midpoint handles. A double-click on a handle or outside does
+/// nothing.
 fn commits_at(app: &PhotocraftApp, at: egui::Pos2) -> bool {
     let (Some(view), Some(quad)) = (crate::canvas::document_display::active_view(app), quad(app)) else { return false };
     if !view.rect.contains(at) {
         return false;
     }
     let screen = quad.map(|[x, y]| view.to_screen(craft::behavior::kurbo::Point::new(x, y)));
-    if screen.iter().any(|c| c.distance(at) <= HANDLE_REACH) {
+    let mids = (0..4).map(|i| screen[i].lerp(screen[(i + 1) % 4], 0.5));
+    if screen.iter().copied().chain(mids).any(|c| c.distance(at) <= HANDLE_REACH) {
         return false;
     }
     let sides: Vec<f32> = (0..4)

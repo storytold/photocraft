@@ -1372,6 +1372,47 @@ fn a_set_recreated_under_a_deleted_name_elsewhere_takes_the_old_file_with_it() {
     assert_eq!(p.menu_sets["Painting"].hidden, ["file.new"], "the reopened set is the one that was saved elsewhere");
 }
 
+/// A replacement that LANDED stays saved when only the old file's removal fails: the rollback is for a
+/// set whose new copy never reached the disk. The repro: delete Painting, recreate it elsewhere with
+/// every item shown, and refuse the trash at OK.
+#[test]
+fn a_landed_replacement_stays_saved_when_the_old_file_cannot_be_removed() {
+    let tmp = tempfile::tempdir().expect("a settings folder");
+    let text = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+",
+        "<photocraft-menu-settings version=\"2\" filename=\"$$$/FileName/Presets/MenuCustomization/Painting=Painting\" modified=\"0\">
+",
+        "  <command kind=\"static\" id=\"10\" parentMenuID=\"2\" menuType=\"0\" hidden=\"1\" color=\"0\"/>
+",
+        "</photocraft-menu-settings>
+",
+    );
+    let old = write_set_file(tmp.path(), "Painting", text.as_bytes());
+    let recreated = tmp.path().join("elsewhere").join("Painting.MNU");
+    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![recreated.clone()])]));
+    let mut h = file_harness(files, tmp.path());
+    open_menus(&mut h);
+    choose(&mut h, "Painting");
+    button(&h, DELETE).click();
+    h.run_steps(2);
+    answer(&mut h, YES);
+    // The recreated set differs from the deleted one: it hides Layers › Merge Visible instead.
+    let draft = &mut h.state_mut().prefs_rt.shortcuts.as_mut().expect("the dialog is open").menus;
+    draft.hidden = ["layer.mergeVisible".to_string()].into();
+    h.run_steps(2);
+    button(&h, SAVE).click();
+    h.run_steps(4);
+    assert_eq!(row_value(&h), "Painting");
+    h.state_mut().services.trash = Some(Box::new(|_: &str| Err("the volume has no trash".to_string())));
+    ok(&mut h);
+    assert!(recreated.exists() && old.exists(), "the replacement landed and the old file stayed");
+    let line = h.state().ui.status.clone();
+    assert!(h.state().ui.status_error && line.contains("not deleted"), "the failed removal is said: {line}");
+    let p = h.state().session.prefs();
+    assert_eq!(p.menu_sets["Painting"].hidden, ["layer.mergeVisible"], "the saved replacement, not the deleted set");
+}
+
 /// A Save that cannot write must not cost the user the file of the set they deleted: only a write that
 /// LANDED answers for a path. The repro: the folder holds `menu-sets/Painting.MNU`, the row deletes
 /// Painting, and a Save sends the same name to `elsewhere/Painting.MNU` - a folder is standing there,
@@ -1418,4 +1459,75 @@ fn a_recreated_set_the_save_cannot_write_leaves_the_old_file_standing() {
     assert!(line.contains("elsewhere"), "and the line names the destination that refused it: {line}");
     let p = h.state().session.prefs();
     assert!(p.menu_sets.contains_key("Painting"), "the set is still a saved set in the preferences: {:?}", p.menu_sets.keys().collect::<Vec<_>>());
+}
+
+fn unreadable_painting(dir: &std::path::Path) -> std::path::PathBuf {
+    let folder = menu_sets::folder(dir);
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("Painting.mnu");
+    std::fs::write(&path, b"<broken").unwrap();
+    path
+}
+
+#[test]
+fn unreadable_save_keeps_the_saved_copy_and_reopens_modified() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = unreadable_painting(tmp.path());
+    let mut h = file_harness(Arc::new(ScriptedFiles::new()), tmp.path());
+    with_numbered_sets(h.state_mut());
+    let original = h.state().session.prefs().menu_sets["Painting"].clone();
+    open_menus(&mut h);
+    show_all(&mut h);
+    button(&h, SAVE).click();
+    h.run_steps(3);
+    ok(&mut h);
+    assert_eq!(std::fs::read(&path).unwrap(), b"<broken");
+    assert_eq!(h.state().session.prefs().menu_sets["Painting"], original);
+    assert!(h.state().ui.status_error && h.state().ui.status.contains("not saved"), "{}", h.state().ui.status);
+    assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    std::fs::write(&path, menu_sets::to_mnu("Painting", &original, &[])).unwrap();
+    open_menus(&mut h);
+    assert_eq!(row_value(&h), "Painting (modified)");
+    assert!(h.state().session.prefs().menus.hidden.is_empty());
+}
+
+#[test]
+fn unreadable_delete_reports_the_discovered_path_and_preserves_both_copies() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = unreadable_painting(tmp.path());
+    let mut h = file_harness(Arc::new(ScriptedFiles::new()), tmp.path());
+    with_numbered_sets(h.state_mut());
+    open_menus(&mut h);
+    button(&h, DELETE).click();
+    h.run_steps(2);
+    answer(&mut h, YES);
+    ok(&mut h);
+    let line = &h.state().ui.status;
+    assert!(h.state().ui.status_error && line.contains("not deleted") && line.contains("Painting.mnu"), "{line}");
+    assert_eq!(std::fs::read(&path).unwrap(), b"<broken");
+    assert!(h.state().session.prefs().menu_sets.contains_key("Painting"));
+}
+
+#[test]
+fn unreadable_after_open_does_not_commit_a_failed_write_or_discard_another_save() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = file_harness(Arc::new(ScriptedFiles::new()), tmp.path());
+    with_numbered_sets(h.state_mut());
+    let original = h.state().session.prefs().menu_sets["Painting"].clone();
+    open_menus(&mut h);
+    show_all(&mut h);
+    button(&h, SAVE).click();
+    h.run_steps(3);
+    choose(&mut h, "Web");
+    show_all(&mut h);
+    button(&h, SAVE).click();
+    h.run_steps(3);
+    let path = write_set_file(tmp.path(), "Painting", b"<broken");
+    ok(&mut h);
+    let prefs = h.state().session.prefs();
+    assert_eq!(prefs.menu_sets["Painting"], original);
+    assert_eq!(std::fs::read(path).unwrap(), b"<broken");
+    assert!(prefs.menu_sets["Web"].hidden.is_empty());
+    assert!(set_file(tmp.path(), "Web").is_some());
+    assert!(h.state().ui.status_error && h.state().ui.status.contains("not saved"), "{}", h.state().ui.status);
 }

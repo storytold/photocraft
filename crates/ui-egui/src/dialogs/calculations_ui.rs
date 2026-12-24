@@ -65,6 +65,8 @@ pub(crate) fn rows(channels: Vec<(String, Label)>, channel_default: &str, blendi
         Param::section(tl!("Source 2")),
         channel("source2Channel").not_remembered(),
         Param::new("source2Invert", tl!("Invert"), ParamKind::bool(false)).not_remembered(),
+        // Ends the Source 2 group: Blending and the rows after it are not part of it (#24857).
+        Param::section_end("__source2End"),
         blending,
         percent.not_remembered(),
         for_add_and_subtract(Param::new("scale", tl!("Scale"), ParamKind::range(1.0, 2.0, 1.0, SliderScale::Linear)).decimals(3)).not_remembered(),

@@ -21,6 +21,15 @@ pub(crate) fn alt_flipped(tool: Tool, alt: bool) -> Tool {
     }
 }
 
+/// Marks a Dodge or Burn stroke that ⌥ swapped from the other tool (`alt_flipped`), so the engine
+/// tones it as the reference does with Protect Tones off (#12676): `p` is the stroke's
+/// `paint.dodge` / `paint.burn` params. With Protect Tones on the result stays the other tool's own.
+pub(crate) fn alt_swap(tool: Tool, alt: bool, p: &mut Value) {
+    if alt && matches!(tool, Tool::Dodge | Tool::Burn) {
+        p["altSwap"] = json!(true);
+    }
+}
+
 /// A Smudge stroke with ⌥ held at the press turns Finger Painting the other way for that one stroke, as in Photoshop
 /// (#12957): `p` is the stroke's `paint.smudge` params. The options bar keeps its value. Only measured at Strength
 /// 100 %, so a lower Strength keeps today's behaviour (the issue's "not measured" case).
@@ -57,10 +66,33 @@ fn clone_params_for(app: &PhotocraftApp, stroke_tool: Tool) -> Option<Value> {
     let sample = if clone_stamp_indexed(app) { "current" } else { o.clone_sample.as_str() };
     let aligned = if stroke_tool == Tool::Healing { o.healing_aligned } else { o.clone_aligned };
     let mut p = json!({"aligned": aligned, "sampleLayer": sample, "mode": mode, "wrap": app.ui.view.pattern_preview});
+    if stroke_tool == Tool::Healing {
+        p["ignoreAdjustments"] = json!(o.healing_ignore_adjustments);
+    }
     // The Healing Brush's Replace row (#12101): the stroke copies the source; the word rides the
     // params in place of the brush's blend mode. The Clone Stamp never sends it.
     if app.ui.tool == Tool::Healing && o.healing_replace {
         p["mode"] = json!("replace");
+    }
+    // The Healing Brush's Source: Pattern (#12104). The control alone decides: an Alt-click puts
+    // it back to Sampled (`set_source`), and Pattern picked after that paints the pattern again.
+    // The stroke's press tool speaks for it, as Aligned and Behind already do: a tool key pressed
+    // while the Healing button is held must not drop the pattern source at the release.
+    let mut pattern_source = false;
+    if stroke_tool == Tool::Healing && o.healing_source == "pattern" {
+        pattern_source = true;
+        p["sourceMode"] = json!("pattern");
+        // The tool's last pick while the library still has it, as the bar's swatch shows.
+        let items = &app.session.patterns.items;
+        let id = items
+            .iter()
+            .find(|p| p.id == o.healing_pattern)
+            .or_else(|| photocraft_engine::presets::patterns::current(&app.session))
+            .or(items.first())
+            .map(|p| p.id.clone());
+        if let Some(id) = id {
+            p["pattern"] = json!(id);
+        }
     }
     if app.ui.tool == Tool::CloneStamp {
         p["opacity"] = json!(app.session.tools.brush.opacity * 100.0);
@@ -70,6 +102,10 @@ fn clone_params_for(app: &PhotocraftApp, stroke_tool: Tool) -> Option<Value> {
     // the aligned pairing and applies the slot's scale/rotation/flip. An empty slot refuses to
     // paint, as with no source at all: `ui.clone_source` / `ui.clone_offset` carry no document,
     // so falling back to them would read another document's coordinates from this one's pixels.
+    // A pattern-source stroke asks for no source point at all (#12104).
+    if pattern_source {
+        return Some(p);
+    }
     app.session.presets().clone.active().source?;
     Some(p)
 }
@@ -129,6 +165,7 @@ fn history_brush_params_with(app: &PhotocraftApp, erase_to_history: bool) -> Val
         if crate::eraser_ui::block_mode(app, Tool::Eraser) {
             p["block"] = json!(true);
             p["zoom"] = json!(app.point_zoom());
+            p["displayScale"] = json!(app.canvas_ppp());
         }
     }
     p
@@ -145,7 +182,10 @@ pub(crate) fn dab_params(app: &PhotocraftApp, tool: Tool) -> Option<(&'static st
     let o = &app.ui.tool_options;
     Some(match tool {
         Tool::Blur => ("paint.blur", json!({"strength": o.strength, "sampleAllLayers": o.sample_all.blur, "mode": o.blur_mode.label()})),
-        Tool::Sharpen => ("paint.sharpen", json!({"strength": o.strength, "protectDetail": o.protect_detail, "sampleAllLayers": o.sample_all.sharpen})),
+        Tool::Sharpen => (
+            "paint.sharpen",
+            json!({"strength": o.strength, "protectDetail": o.protect_detail, "sampleAllLayers": o.sample_all.sharpen, "mode": o.sharpen_mode.label()}),
+        ),
         Tool::Smudge => (
             "paint.smudge",
             json!({"strength": o.strength, "fingerPainting": o.finger_painting, "sampleAllLayers": o.sample_all.smudge, "mode": o.smudge_mode.label()}),
@@ -250,13 +290,17 @@ pub(crate) fn clone_stamp_without_source(app: &mut PhotocraftApp, tool: Tool) ->
     true
 }
 
-/// The `points` a sequential-dab stroke paints with: the drag's positions and pressures. A Dodge
-/// stroke whose brush has Airbrush build-up on carries each point's time as well, in the
+/// The `points` a sequential-dab stroke paints with: the drag's positions and pressures. A Dodge or
+/// Burn stroke whose brush has Airbrush build-up on carries each point's time as well, in the
 /// `[x, y, pressure, tiltX, tiltY, rotation, timeMs]` shape `paint.stroke` uses, so the dabs a
 /// pointer held still keeps laying are part of the stroke its command replays (#12682). The live
 /// preview is fed the same times, so its pixels and the command's agree.
 pub(crate) fn dab_points(app: &PhotocraftApp, tool: Tool, points: &[[f64; 3]]) -> Value {
-    if tool == Tool::Dodge && app.session.tools.brush.build_up { json!(app.stylus.stroke_points(points)) } else { json!(points) }
+    if (matches!(tool, Tool::Dodge | Tool::Burn) && app.session.tools.brush.build_up) || (tool == Tool::Smudge && !app.session.tools.brush.spacing_enabled) {
+        json!(app.stylus.stroke_points(points))
+    } else {
+        json!(points)
+    }
 }
 
 /// Finish a stroke with a retouching tool. Returns false if `tool` isn't one.
@@ -369,12 +413,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
             // ("Move Selection"), leaving the bar New; a stroke outside replaces the selection
             // below. A drag that starts inside and ends outside was not measured and keeps
             // today's Add stroke.
-            let inside = !xy.is_empty()
-                && o.quick_selection_mode == crate::state::QuickSelectionMode::New
-                && !mods.shift
-                && !mods.alt
-                && selected
-                && patch_drags_selection(app, xy[0], mods);
+            let inside = !xy.is_empty() && quick_selection_moves_outline(app, xy[0], mods);
             if inside {
                 let (start, end) = (xy[0], xy[xy.len() - 1]);
                 // A click never leaves the press point; a drag that comes back to it moves by zero.
@@ -415,6 +454,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
         _ => return false,
     };
     alt_finger_painting(tool, mods.alt, &mut p);
+    alt_swap(tool, mods.alt, &mut p);
     // The layer mask, an alpha channel or the Quick Mask when targeted, as the Brush paints.
     p["target"] = crate::canvas::paint_target(app);
     p["points"] = if p["brush"]["buildUp"].as_bool() == Some(true) && photocraft_engine::retouch_cmds::history_eraser_takes_time(&app.session, &p, cmd) {
@@ -904,6 +944,15 @@ pub fn patch_drags_selection(app: &PhotocraftApp, at: [f64; 2], mods: Mods) -> b
     sel.sample_channel(at[0].floor() as i32, at[1].floor() as i32, 0) > 0.0
 }
 
+/// Whether a Quick Selection press at `at` takes the selection's outline instead of painting: mode
+/// New, inside the selection, without ⇧ or ⌥ (#12925). The release and the pointer both ask it, so
+/// the pointer shows what the press does (#28278). Color modes the tool refuses move nothing.
+pub(crate) fn quick_selection_moves_outline(app: &PhotocraftApp, at: [f64; 2], mods: Mods) -> bool {
+    app.ui.tool_options.quick_selection_mode == crate::state::QuickSelectionMode::New
+        && app.session.active().is_some_and(|st| photocraft_engine::smartselect_cmds::quick_mode_refusal(st.doc.mode).is_none())
+        && patch_drags_selection(app, at, mods)
+}
+
 /// The Patch or Content-Aware Move press.
 #[derive(Clone, Debug)]
 pub(crate) struct PatchPress {
@@ -1338,6 +1387,8 @@ pub fn set_source(app: &mut PhotocraftApp, x: f64, y: f64) {
     }
     app.ui.clone_source = Some([x.round(), y.round()]);
     app.ui.clone_offset = None;
+    // Sampling a source with ⌥/Alt puts the Healing Brush's Source control back to Sampled (#12104).
+    app.ui.tool_options.healing_source = "sampled".into();
     let template = "Clone source set at {x}, {y}";
     app.ui.status = crate::i18n::fmt(tl!(template), &[("x", &format!("{x:.0}")), ("y", &format!("{y:.0}"))]);
     app.ui.status_error = false;
@@ -1402,6 +1453,10 @@ mod smudge_bar_angle_tests;
 #[cfg(test)]
 #[path = "../healing_aligned_default_tests.rs"]
 mod healing_aligned_default_tests;
+
+#[cfg(test)]
+#[path = "../healing_ignore_adjustments_bar_tests.rs"]
+mod healing_ignore_adjustments_bar_tests;
 
 #[cfg(test)]
 #[path = "../smudge_bar_pressure_size_tests.rs"]

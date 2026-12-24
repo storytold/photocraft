@@ -34,7 +34,8 @@ pub use tool_options::{
     SampleAllLayers, SelectionOverlayColor, ToolOptions, WarpGuideColor, WarpGuideOptions, WarpGuideShow,
 };
 use tool_options::{default_brush_tool, yes};
-pub use transform::{CamTransform, ContentAwareOptions, DocMap, Extras, FreeTransform, MadeLayer, Placed, SessionWarp, placed_state};
+pub(crate) use transform::TransformHint;
+pub use transform::{CamTransform, ContentAwareOptions, DocMap, Extras, FreeTransform, MadeLayer, Placed, SessionWarp, cylinder_moved, placed_state};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Panels {
@@ -351,7 +352,7 @@ impl ExtraViews {
     }
 
     /// Every kept view with its key.
-    pub fn iter(&self) -> impl Iterator<Item = &(ViewKey, View)> {
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &(ViewKey, View)> + Clone {
         self.others.iter()
     }
 
@@ -399,6 +400,9 @@ impl Default for DocumentSnap {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UiState {
     pub tool: Tool,
+    /// Lens Correction batch settings from the last successful menu OK, for this session only.
+    #[serde(skip)]
+    pub lens_batch_kept: craft::ui::patterns::form_dialogs::DialogFields,
     /// Session-only Import Data Set settings and the current opening.
     #[serde(skip)]
     pub import_data_set_dialog: crate::import_data_set_dialog::State,
@@ -583,6 +587,9 @@ pub struct UiState {
     /// Selected row in the Paths panel ("work" or a saved path name).
     #[serde(default)]
     pub selected_path: Option<String>,
+    /// Whether `selected_path` "layer" is a saved path called that and not the active layer's own path (#23869).
+    #[serde(default)]
+    pub selected_path_saved: bool,
     /// The document and Work Path deselected by making a selection from it with the Pen or Path
     /// Selection tool (#6079): the canvas hides that path until a path is selected again or the
     /// Work Path changes.
@@ -598,6 +605,10 @@ pub struct UiState {
     /// document has its own, kept in `layer_filters` while another is active (#10877); not saved.
     #[serde(skip)]
     pub layer_filter: LayerFilter,
+    /// The active document's filter switch is off (#18186): the panel lists every layer and the filter keeps its
+    /// criteria. Kept per document with `layer_filter`; not saved.
+    #[serde(skip)]
+    pub layer_filter_off: bool,
     /// The other open documents' Layers panel filters (`crate::layer_filter_ui::per_document`).
     #[serde(skip)]
     pub layer_filters: crate::layer_filter_ui::per_document::DocumentFilters,
@@ -782,7 +793,7 @@ fn brushes_list() -> Tracked<PresetState<BrushKey>> {
 
 /// A saved Brushes panel state: groups opened or closed under a built-in group's old name keep
 /// that state under its new name (#17654).
-fn brushes_saved<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Tracked<PresetState<BrushKey>>, D::Error> {
+pub(crate) fn brushes_saved<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Tracked<PresetState<BrushKey>>, D::Error> {
     let mut state = <PresetState<BrushKey> as serde::Deserialize>::deserialize(d)?;
     state.toggled = std::mem::take(&mut state.toggled)
         .into_iter()
@@ -799,6 +810,7 @@ impl Default for UiState {
     fn default() -> Self {
         Self {
             tool: Tool::Move,
+            lens_batch_kept: Default::default(),
             import_data_set_dialog: Default::default(),
             group_tools: Vec::new(),
             spring: None,
@@ -862,6 +874,7 @@ impl Default for UiState {
             artboard_tool: Default::default(),
             shell: Default::default(),
             layer_filter: LayerFilter::default(),
+            layer_filter_off: false,
             layer_filters: Default::default(),
             layers_settings: LayersSettings::default(),
             pen: None,
@@ -874,6 +887,7 @@ impl Default for UiState {
             direct_selection: Default::default(),
             type_path_geometry_cache: Default::default(),
             selected_path: None,
+            selected_path_saved: false,
             hidden_work_path: None,
             freeform_enter_ready: None,
             panels: Panels::default(),

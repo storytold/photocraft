@@ -196,6 +196,43 @@ fn paint_commands_bound_hostile_time_and_reject_oversized_brushes() {
 }
 
 #[test]
+fn brush_size_and_spacing_below_or_above_their_range_are_refused_everywhere() {
+    let mut s = session(40, 40);
+    let before = s.tools.brush.clone();
+    // tools.setBrush, top level and nested: size below 0.5 px, spacing outside 1..1000 %.
+    for patch in [
+        json!({"size": -5}),
+        json!({"size": 0}),
+        json!({"size": 0.4}),
+        json!({"spacing": 99999}),
+        json!({"spacing": 0}),
+        json!({"spacing": -1}),
+        json!({"brush": {"size": -5}}),
+        json!({"brush": {"spacing": 99999}}),
+        json!({"brush": {"dualBrush": {"enabled": true, "size": 0}}}),
+        json!({"brush": {"dualBrush": {"enabled": true, "spacing": 99999}}}),
+    ] {
+        let err = s.execute("tools.setBrush", patch.clone()).expect_err(&format!("{patch} must be refused"));
+        assert!(err.to_string().contains("between"), "{patch}: {err}");
+    }
+    assert_eq!(s.tools.brush.size, before.size, "a refused update leaves the session brush alone");
+    assert_eq!(s.tools.brush.spacing, before.spacing);
+    // The ends of the ranges stay valid.
+    s.execute("tools.setBrush", json!({"size": 0.5, "spacing": 0.01})).unwrap();
+    s.execute("tools.setBrush", json!({"size": 5000, "spacing": 10})).unwrap();
+
+    // Every preset write refuses them too, and nothing is stored.
+    let count = s.execute("brush.presets.list", json!({})).unwrap().to_string();
+    for brush in [json!({"size": -5, "spacing": 99999}), json!({"size": 0}), json!({"spacing": 99999})] {
+        assert!(s.execute("brush.presets.save", json!({"name": "Neg", "brush": brush})).is_err(), "{brush}");
+    }
+    assert_eq!(s.execute("brush.presets.list", json!({})).unwrap().to_string(), count, "no bad preset was stored");
+    s.execute("brush.presets.save", json!({"name": "Fine", "brush": {"size": 12, "spacing": 0.5}})).unwrap();
+    assert!(s.execute("brush.presets.update", json!({"name": "Fine", "brush": {"size": -5}})).is_err());
+    assert!(s.execute("paint.stroke", json!({"points": [[8, 8]], "brush": {"size": -5}})).is_err(), "strokes refuse them as well");
+}
+
+#[test]
 fn replay_is_deterministic() {
     let params = json!({"points": [[10, 50], [60, 30, 0.7], [120, 60, 0.9], [180, 40]], "preset": "Spatter", "color": "#ff8800"});
     let run = || {
@@ -370,6 +407,26 @@ fn live_color_replacement_matches_the_commit() {
     }
 }
 
+/// A stroke that ends where spacing puts a dab leaves that dab out, in the preview as in the commit
+/// (#12524): a pixel only that dab reaches keeps its colour.
+#[test]
+fn the_live_color_replacement_ends_where_the_commit_does() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 40, "background": "#ff0000"})).unwrap();
+    s.execute("tools.setColors", json!({"foreground": "#00ff00"})).unwrap();
+    let opts = |p: Value| json!({"points": p, "size": 20, "hardness": 100, "spacing": 0.5, "target": "pixels"});
+    let mut live = live_color_replacement(&s, &opts(json!([[20, 20]]))).unwrap();
+    live.push(&[StrokePoint::new(60.0, 20.0, 1.0)]).unwrap();
+    let shown = live.doc.clone();
+    s.execute("paint.colorReplacement", opts(json!([[20, 20], [60, 20]]))).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    for (what, doc) in [("preview", &shown), ("commit", &s.active().unwrap().doc)] {
+        let surf = doc.layer(id).unwrap().surface().unwrap();
+        assert!(surf.rgba(55, 20)[1] > 0.4, "{what}: the last dab inside the stroke");
+        assert_eq!(surf.rgba(65, 20), [1.0, 0.0, 0.0, 1.0], "{what}: no dab on the end");
+    }
+}
+
 /// The Anti-alias-off preview modulates its first dabs like the commit: `with_footprint_mods`
 /// decides how a footprint is rasterised, per dab, so the points the live stroke starts with must
 /// not be rendered before it is set. With Wet Edges on a soft tip the commit leaves half strength
@@ -467,6 +524,35 @@ fn presets_save_load_delete_round_trip() {
     assert_eq!(s.tools.presets.len(), n0);
     assert!(s.execute("brush.presets.delete", json!({"name": "Mine"})).is_err());
     assert!(s.execute("brush.presets.save", json!({})).is_err());
+}
+
+/// Saving or updating a preset checks the brush as `tools.setBrush` does, so a preset that could
+/// never be picked again is refused and nothing is stored.
+#[test]
+fn presets_save_and_update_refuse_brushes_set_brush_refuses() {
+    let mut s = session(10, 10);
+    s.execute("brush.presets.save", json!({"name": "Mine"})).unwrap();
+    let too_big = f64::from(photocraft_paint::MAX_BRUSH_SIZE) * 2.0;
+    let too_far = f64::from(photocraft_paint::MAX_SCATTER) * 2.0;
+    let bad = [
+        json!({"size": too_big}),
+        json!({"dualBrush": {"enabled": true, "size": too_big}}),
+        json!({"scattering": {"enabled": true, "scatter": {"jitter": too_far}}}),
+        json!({"scattering": {"enabled": true, "scatter": {"jitter": -0.5}}}),
+        json!({"dualBrush": {"enabled": true, "scatter": too_far}}),
+    ];
+    for patch in bad {
+        assert!(s.execute("tools.setBrush", json!({"brush": patch.clone()})).is_err(), "setBrush refuses {patch}");
+        let (presets, current, brush) = (s.tools.presets.clone(), s.tools.current_preset.clone(), s.tools.brush.clone());
+        assert!(s.execute("brush.presets.save", json!({"name": "Bad", "brush": patch.clone()})).is_err(), "save refuses {patch}");
+        assert!(s.execute("brush.presets.save", json!({"name": "Mine", "brush": patch.clone()})).is_err(), "replace refuses {patch}");
+        assert!(s.execute("brush.presets.update", json!({"name": "Mine", "brush": patch.clone()})).is_err(), "update refuses {patch}");
+        assert_eq!((&s.tools.presets, &s.tools.current_preset, &s.tools.brush), (&presets, &current, &brush), "nothing changed for {patch}");
+    }
+    // The limits themselves still save, and a disabled section's values are not checked.
+    let at_limit = json!({"size": photocraft_paint::MAX_BRUSH_SIZE, "dualBrush": {"enabled": false, "size": too_big}});
+    s.execute("brush.presets.save", json!({"name": "Edge", "brush": at_limit})).unwrap();
+    s.execute("tools.setBrush", json!({"preset": "Edge"})).unwrap();
 }
 
 /// The New Brush Preset dialog's boxes (#4490): a preset saved without Capture Brush Size or
@@ -627,6 +713,24 @@ fn every_size_change_scales_the_dual_tip_and_keeps_its_proportion() {
     // Painting with the sub-pixel dual tip works (the renderer bounds it).
     s.execute("tools.setBrush", json!({"brush": {"size": 1}})).unwrap();
     s.execute("paint.stroke", json!({"points": [[4, 16], [28, 16]]})).unwrap();
+}
+
+/// The size range check has no floor for the dual tip: a 1000 px brush with a 5 px dual tip shrunk
+/// to 1 px (0.005 px dual tip) is accepted and grows back to 5 px, while a typed 0 or negative dual
+/// size is still refused (#26499, #4809).
+#[test]
+fn a_tiny_scaled_dual_tip_is_accepted_and_grows_back() {
+    let mut s = session(32, 32);
+    s.execute("tools.setBrush", json!({"brush": {"size": 1000, "dualBrush": {"enabled": true, "size": 5}}})).unwrap();
+    s.execute("tools.setBrush", json!({"brush": {"size": 1}})).unwrap();
+    assert_eq!(s.tools.brush.size, 1.0);
+    assert!(s.tools.brush.dual_brush.size < 0.01, "scaled below the old floor: {}", s.tools.brush.dual_brush.size);
+    s.execute("paint.stroke", json!({"points": [[4, 16], [28, 16]], "size": 1})).unwrap();
+    s.execute("tools.setBrush", json!({"brush": {"size": 1000}})).unwrap();
+    assert!((s.tools.brush.dual_brush.size - 5.0).abs() < 1e-3, "back to 5 px: {}", s.tools.brush.dual_brush.size);
+    for typed in [0.0, -3.0] {
+        assert!(s.execute("tools.setBrush", json!({"brush": {"dualBrush": {"size": typed}}})).is_err(), "{typed}");
+    }
 }
 
 /// Picking a preset that captured its size sets both diameters from the preset: the dual tip is
@@ -1606,7 +1710,11 @@ fn restored_brush_settings_are_clamped_or_rejected() {
     assert_eq!((b.size, b.opacity, b.flow, b.hardness, b.smoothing.amount), (1.0, 1.0, 0.0, 0.25, 1.0));
     let round = restored_settings(&s, &remembered_settings(&b).unwrap()).unwrap();
     assert_eq!(round, b, "a remembered brush reads back as it was");
-    for bad in [json!({"size": 1e30}), json!({"size": "big"}), json!(null), json!([1]), json!("brush")] {
+    let low = restored_settings(&s, &json!({"spacing": 0.0})).unwrap();
+    assert!(low.spacing > 0.0, "a spacing remembered below its range reads back at the minimum");
+    let dual = restored_settings(&s, &json!({"dualBrush": {"enabled": true, "spacing": 0.0, "size": 0.0}})).unwrap();
+    assert!(dual.dual_brush.enabled && dual.dual_brush.spacing > 0.0 && dual.dual_brush.size > 0.0, "a dual tip remembered below its range reads back lifted");
+    for bad in [json!({"spacing": 99999}), json!({"size": 1e30}), json!({"size": "big"}), json!(null), json!([1]), json!("brush")] {
         assert!(restored_settings(&s, &bad).is_none(), "{bad}");
     }
 }
@@ -1823,6 +1931,18 @@ fn picking_a_preset_whose_tip_file_is_broken_keeps_the_current_brush() {
     let err = t.execute("tools.setBrush", json!({"preset": "Lost"})).unwrap_err().to_string();
     assert!(err.contains(&key), "{err}");
     assert_eq!(*t.tools.brush, before, "a failed pick leaves the brush alone");
+
+    // A tip grid's click names the preset before it sets the brush.
+    let current = t.tools.current_preset.clone();
+    assert!(t.execute("brush.presets.setCurrent", json!({"name": "Lost"})).is_err());
+    assert_eq!(t.tools.current_preset, current, "nor does it become the current preset");
+
+    // The click copies the tip alone, so a texture or dual tip that can't be loaded does not matter.
+    let lib = std::sync::Arc::make_mut(&mut *t.tools.presets);
+    let lost = lib.iter_mut().find(|p| p.name == "Lost").unwrap();
+    lost.brush.dual_brush.tip = std::mem::replace(&mut *lost.brush.tip, TipShape::Round);
+    t.execute("brush.presets.setCurrent", json!({"name": "Lost"})).unwrap();
+    assert_eq!(t.tools.current_preset.as_deref(), Some("Lost"));
 }
 
 #[test]
@@ -2106,4 +2226,54 @@ fn a_brush_dab_into_a_feathered_mask_damages_the_feathers_halo() {
     let dab = dab_at(&mut s, 200, 200);
     assert_eq!(s.active().unwrap().last_damage, Some(dab));
     assert!(unchanged_outside(&before, &s.active().unwrap().doc, dab));
+}
+
+/// A transparent (or, for erasing, black-filled) layer with Pressure for Opacity on and an Opacity Jitter of 100 %
+/// stored under an unchecked Transfer (#23682).
+fn jitter_session(filled: bool) -> Session {
+    let mut s = session(200, 20);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    if filled {
+        s.execute("edit.fill", json!({"contents": "color", "color": [0.0, 0.0, 0.0, 1.0]})).unwrap();
+    }
+    s.execute("tools.setBrush", json!({"brush": {"pressureOpacity": true, "opacity": 1.0, "transfer": {"enabled": false, "opacity": {"jitter": 1.0}}}}))
+        .unwrap();
+    s
+}
+
+/// The alpha under the centre of each of 24 separate clicks at a constant pen pressure of 0.8.
+fn click_alphas(s: &mut Session, command: &str, extra: &Value) -> Vec<f32> {
+    for i in 0..24 {
+        let mut p = json!({"points": [[5.0 + 8.0 * f64::from(i), 10.0, 0.8]], "size": 3, "color": "#000000"});
+        for (k, v) in extra.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        s.execute(command, p).unwrap();
+    }
+    (0..24).map(|i| rgba(s, 5 + 8 * i, 10)[3]).collect()
+}
+
+fn alpha_spread(v: &[f32]) -> f32 {
+    v.iter().fold(f32::MIN, |m, x| m.max(*x)) - v.iter().fold(f32::MAX, |m, x| m.min(*x))
+}
+
+/// #23682: Pressure for Opacity shows Transfer as on in Brush Settings for the Pencil, so its Opacity Jitter
+/// varies the dabs even while the stored Transfer check is off.
+#[test]
+fn pressure_for_opacity_applies_the_opacity_jitter_with_transfer_unchecked() {
+    let mut s = jitter_session(false);
+    let alphas = click_alphas(&mut s, "paint.pencil", &json!({}));
+    assert!(alpha_spread(&alphas) > 0.1, "the jitter varies the clicks at a constant pressure: {alphas:?}");
+}
+
+/// Brush Settings shows Transfer on for Pressure for Opacity only with the Pencil, so the Eraser's Pencil mode and a
+/// Brush with an aliased preset paint as their panel says: no jitter.
+#[test]
+fn other_tips_keep_the_stored_transfer_check_with_pressure_for_opacity() {
+    let mut s = jitter_session(true);
+    let erased = click_alphas(&mut s, "paint.pencil", &json!({"erase": true}));
+    assert!(alpha_spread(&erased) < 1e-4, "the Eraser's Pencil mode: every click erases alike: {erased:?}");
+    let mut s = jitter_session(false);
+    let painted = click_alphas(&mut s, "paint.stroke", &json!({"brush": {"aliased": true, "hardness": 1.0}}));
+    assert!(alpha_spread(&painted) < 1e-4, "an aliased Brush preset: every click paints alike: {painted:?}");
 }

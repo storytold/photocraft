@@ -418,14 +418,14 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect, host: CanvasH
     }
     let (layer, frame, canvas) = active_gradient(app)?;
     let committed = fill_of(&layer)?.clone();
+    let document = app.session.active()?.doc.id;
     // A drag in Properties previews its fill (`app.gradient.panel`) and can reorder the stops: the overlay shows that
     // preview too, so the selection both share names the same stop in both. The committed fill once it ends.
     let fill = app
         .gradient
-        .panel
-        .clone()
+        .panel_in_document(document)
         .filter(|(id, _)| *id == layer.id)
-        .and_then(|(_, params)| edited_fill(app, &layer, canvas, cmds::SET, &params))
+        .and_then(|(_, params)| edited_fill(app, &layer, canvas, cmds::SET, params))
         .unwrap_or(committed);
     let (start, end) = photocraft_compose::gradient_fill::fill_handles(&fill, frame)?;
     let Fill::Gradient { style, reverse, aspect_ratio, .. } = &fill else { return None };

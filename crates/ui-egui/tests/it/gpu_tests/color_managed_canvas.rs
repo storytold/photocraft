@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use photocraft_ui_egui::PhotocraftApp;
 use serde_json::json;
 
+type Harness = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
+
 /// Cancels the open dialog `id` names (the `dialog` of a menu invoke reply), as its Cancel button does.
 fn close_dialog(harness: &mut egui_kittest::Harness<'_, Box<PhotocraftApp>>, id: serde_json::Value) {
     let ctx = harness.ctx.clone();
@@ -19,9 +21,8 @@ fn close_dialog(harness: &mut egui_kittest::Harness<'_, Box<PhotocraftApp>>, id:
     assert_eq!(reply["ok"], true, "the dialog closes: {reply}");
 }
 
-/// Renders the UI with one 512² document of `rgb` tagged with `profile`; returns the median
-/// colour of a patch at the centre of the canvas, for the GPU and the CPU canvas.
-fn render(profile: &str, rgb: [f32; 3], reopen: bool) -> Option<([u8; 3], [u8; 3])> {
+/// Share device/app setup, not frames: each profile still renders its own GPU and CPU canvas.
+fn harness() -> Option<(Harness, photocraft_ui_egui::gpu_canvas::GpuCanvas)> {
     let float_targets = Arc::new(AtomicBool::new(false));
     let ft = float_targets.clone();
     let observer = Arc::new(std::sync::Mutex::new(None));
@@ -38,7 +39,7 @@ fn render(profile: &str, rgb: [f32; 3], reopen: bool) -> Option<([u8; 3], [u8; 3
             app
         })
     }));
-    let Ok(mut harness) = built else {
+    let Ok(harness) = built else {
         eprintln!("skipping: no GPU adapter");
         return None;
     };
@@ -46,16 +47,38 @@ fn render(profile: &str, rgb: [f32; 3], reopen: bool) -> Option<([u8; 3], [u8; 3
         eprintln!("skipping: adapter can't render Rgba32Float");
         return None;
     }
+    let observer = observer.lock().expect("GPU observer lock").clone().expect("GPU observer");
+    Some((harness, observer))
+}
+
+/// Renders one 512² document of `rgb` tagged with `profile`; returns the median colour of
+/// a patch at the centre of the canvas, for the GPU and CPU canvas. Colour failures are
+/// accumulated so the other profile's independent oracles still run.
+fn render(
+    harness: &mut Harness,
+    observer: &photocraft_ui_egui::gpu_canvas::GpuCanvas,
+    profile: &str,
+    rgb: [f32; 3],
+    reopen: bool,
+    failures: &mut Vec<String>,
+) -> ([u8; 3], [u8; 3]) {
     // Outside the catch_unwind: a failing setup command fails the test instead of reading as
     // "no GPU adapter" (#760).
     let hex = format!("#{:02x}{:02x}{:02x}", (rgb[0] * 255.0).round() as u8, (rgb[1] * 255.0).round() as u8, (rgb[2] * 255.0).round() as u8);
     let app = harness.state_mut();
+    let previous_doc = app.session.active().map(|state| state.doc.id);
+    app.ui.view.flip_horizontal = false;
     app.run("file.new", json!({"width": 512, "height": 512, "mode": "rgb", "depth": 8})).expect("new");
     app.run("edit.assignProfile", json!({"profile": profile})).expect("assign");
     app.run("edit.fill", json!({"color": hex})).expect("fill");
     // Native loading starts at revision one; preserve that collision in the reopen case.
     if reopen {
         app.session.active_mut().expect("active document").revision = 1;
+    }
+    let doc_id = app.session.active().expect("new active document").doc.id;
+    if profile == "srgb" {
+        assert_ne!(previous_doc, Some(doc_id), "sRGB must render a new document after P3");
+        assert!(!observer.has(doc_id.0, [512, 512]), "the new sRGB canvas has not been uploaded yet");
     }
     let sample = |harness: &mut egui_kittest::Harness<'_, Box<PhotocraftApp>>| {
         harness.run_steps(6);
@@ -72,13 +95,29 @@ fn render(profile: &str, rgb: [f32; 3], reopen: bool) -> Option<([u8; 3], [u8; 3
         px.sort();
         px[px.len() / 2]
     };
-    let gpu = sample(&mut harness);
+    let gpu = sample(harness);
+    if profile == "srgb" {
+        let app = harness.state();
+        assert_eq!(app.session.active().expect("sRGB remains active").doc.id, doc_id);
+        let current = photocraft_ui_egui::render_path::inspect(app)["current"].clone();
+        // A software wgpu adapter still draws the GPU canvas; a view/compositor fallback does not.
+        assert!(current.is_null() || current["kind"] == "softwareAdapter", "sRGB screenshot used a fallback: {current}");
+        let (format, size, texels) = observer.read_texels(doc_id.0).expect("fresh sRGB GPU canvas after unflipping the view");
+        // The 8-bit display texture stores premultiplied, sRGB-encoded RGBA; this fill is opaque.
+        assert_eq!(format, eframe::wgpu::TextureFormat::Rgba8Unorm);
+        assert_eq!(size, [512, 512]);
+        let pixel = texels[256 * 512 + 256];
+        assert_eq!(pixel[3], 1.0);
+        for (got, value) in pixel[..3].iter().zip(rgb) {
+            let expected = (value * 255.0).round();
+            assert!((got * 255.0 - expected).abs() <= 1.0, "sRGB GPU canvas texel: {pixel:?}, input {rgb:?}");
+        }
+    }
     if reopen {
         let doc = harness.state().session.active().expect("active document").doc.clone();
         let id = doc.id;
         let bytes = photocraft_format::save_to_bytes(&doc, &photocraft_format::SaveOptions::default()).expect("save native document");
         drop(doc);
-        let observer = observer.lock().expect("GPU observer lock").clone().expect("GPU observer");
         let (request, _) = photocraft_ui_egui::control::ControlRequest::new("ui.menu.invoke", json!({"id":"filter.blur.gaussianBlur"}));
         let ctx = harness.ctx.clone();
         let response = photocraft_ui_egui::control::handle(harness.state_mut(), &ctx, &request);
@@ -98,9 +137,11 @@ fn render(profile: &str, rgb: [f32; 3], reopen: bool) -> Option<([u8; 3], [u8; 3
         harness.run_steps(6);
         assert!(observer.has(preview, [512, 512]), "same-ID reopen uploads the still-open filter preview again");
         // PLAN: the sheet names `app.framework.dialogs.close(id)`; an integration test sees only the public API and the host has no `close`, so the dialog closes through the `ui.dialog.cancel` request.
-        close_dialog(&mut harness, filter_dialog);
-        let after_reopen = sample(&mut harness);
-        assert!((0..3).all(|i| gpu[i].abs_diff(after_reopen[i]) <= 1), "GPU native reopen changed display color: {gpu:?} -> {after_reopen:?}");
+        close_dialog(harness, filter_dialog);
+        let after_reopen = sample(harness);
+        if !(0..3).all(|i| gpu[i].abs_diff(after_reopen[i]) <= 1) {
+            failures.push(format!("{profile}: GPU native reopen changed display color: {gpu:?} -> {after_reopen:?}"));
+        }
         let (request, _) = photocraft_ui_egui::control::ControlRequest::new("ui.menu.invoke", json!({"id":"image.adjustments.brightnessContrast"}));
         let photocraft_ui_egui::control::Reply::Done(opened) = photocraft_ui_egui::control::handle(harness.state_mut(), &ctx, &request) else {
             panic!("the adjustment dialog did not open")
@@ -113,12 +154,12 @@ fn render(profile: &str, rgb: [f32; 3], reopen: bool) -> Option<([u8; 3], [u8; 3
         harness.state_mut().session.add_document(photocraft_format::load_from_bytes(&bytes).expect("reopen adjustment owner"), None);
         harness.state_mut().sync_views();
         photocraft_ui_egui::adjust_preview::display_doc(harness.state_mut(), 0).expect("rebuilt adjustment preview");
-        close_dialog(&mut harness, adjustment_dialog);
+        close_dialog(harness, adjustment_dialog);
     }
     harness.state_mut().ui.view.flip_horizontal = true;
-    let cpu = sample(&mut harness);
-    eprintln!("gpu {gpu:?} cpu {cpu:?}");
-    Some((gpu, cpu))
+    let cpu = sample(harness);
+    eprintln!("{profile}: gpu {gpu:?} cpu {cpu:?}");
+    (gpu, cpu)
 }
 
 fn close(a: [u8; 3], b: [f32; 3], tol: f32) -> bool {
@@ -126,18 +167,24 @@ fn close(a: [u8; 3], b: [f32; 3], tol: f32) -> bool {
 }
 
 #[test]
-fn display_p3_is_converted_on_gpu_and_cpu_canvases() {
+fn display_p3_and_srgb_keep_their_gpu_and_cpu_canvas_colors() {
     let _gpu = photocraft_testkit::gpu_lock();
+    let Some((mut harness, observer)) = harness() else { return };
+    let mut failures = Vec::new();
     // P3 (0.8, 0.5, 0.3) → sRGB (216.7, 122.9, 64.3) (see engine display_color_tests); raw would be (204, 128, 77).
-    let Some((gpu, cpu)) = render("display-p3", [0.8, 0.5, 0.3], true) else { return };
-    assert!(close(cpu, [216.7, 122.9, 64.3], 2.0), "CPU canvas {cpu:?}");
-    assert!(close(gpu, [216.7, 122.9, 64.3], 3.0), "GPU canvas {gpu:?}");
-}
-
-#[test]
-fn srgb_documents_are_unchanged() {
-    let _gpu = photocraft_testkit::gpu_lock();
-    let Some((gpu, cpu)) = render("srgb", [0.8, 0.5, 0.3], false) else { return };
-    assert!(close(cpu, [204.0, 128.0, 77.0], 1.0), "CPU canvas {cpu:?}");
-    assert!(close(gpu, [204.0, 128.0, 77.0], 1.0), "GPU canvas {gpu:?}");
+    for (profile, reopen, expected, cpu_tolerance, gpu_tolerance) in
+        [("display-p3", true, [216.7, 122.9, 64.3], 2.0, 3.0), ("srgb", false, [204.0, 128.0, 77.0], 1.0, 1.0)]
+    {
+        let (gpu, cpu) = render(&mut harness, &observer, profile, [0.8, 0.5, 0.3], reopen, &mut failures);
+        for (backend, got, tolerance) in [("CPU", cpu, cpu_tolerance), ("GPU", gpu, gpu_tolerance)] {
+            if !close(got, expected, tolerance) {
+                failures.push(format!("{profile} {backend} canvas {got:?}, expected {expected:?} within {tolerance}"));
+            }
+        }
+        // The next profile starts with a fresh document and the GPU path, without retaining
+        // the previous case's previews, pixels or CPU flip. Only the expensive harness stays.
+        harness.state_mut().run("file.close", json!({})).expect("close profile case");
+        assert!(harness.state().session.documents().is_empty(), "{profile}: case document closed");
+    }
+    assert!(failures.is_empty(), "canvas colour cases failed:\n{}", failures.join("\n"));
 }

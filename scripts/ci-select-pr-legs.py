@@ -86,9 +86,13 @@ def emit(outputs):
 
 
 def resolve_diff_base(base, gpu_select, cwd=None):
-    """Return `(diff_base, changed_files)` from `base`, falling back to `HEAD^1` on merge commits."""
+    """Return `(diff_base, changed_files)` from `base`, falling back to `HEAD^1` on merge commits.
+
+    `diff_base` is the commit ID Git resolved, so the helper's argument list never carries the
+    command-line text."""
     try:
-        return base, gpu_select.changed_files(base, cwd=cwd)
+        commit = gpu_select.commit_id(base, cwd=cwd)
+        return commit, gpu_select.changed_files(commit, cwd=cwd)
     except (subprocess.CalledProcessError, ValueError):
         pass
     is_merge = subprocess.run(
@@ -97,13 +101,16 @@ def resolve_diff_base(base, gpu_select, cwd=None):
     )
     if is_merge.returncode == 0:
         try:
-            return 'HEAD^1', gpu_select.changed_files('HEAD^1', cwd=cwd)
+            commit = gpu_select.commit_id('HEAD^1', cwd=cwd)
+            return commit, gpu_select.changed_files(commit, cwd=cwd)
         except (subprocess.CalledProcessError, ValueError):
             pass
     return None, None
 
 
 def _gpu_cli(flag, base):
+    if base.startswith('-'):
+        raise ValueError(f"diff base {base!r} looks like an option")
     cmd = [sys.executable, str(Path(__file__).with_name('ci-windows-gpu-tests.py'))]
     if flag:
         cmd.append(flag)
@@ -138,7 +145,7 @@ def main(argv):
         windows_gpu = _gpu_cli('', diff_base)
         linux_skip = _gpu_cli('--skip-linux', diff_base).split()
         windows_skip = _gpu_cli('--skip-neutral', diff_base)
-    except (subprocess.CalledProcessError, OSError) as exc:
+    except (subprocess.CalledProcessError, OSError, ValueError) as exc:
         print(f"::warning::ci-windows-gpu-tests.py failed ({exc}); failing open to every job")
         emit(all_legs())
         return 0

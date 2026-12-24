@@ -92,6 +92,28 @@ cargo test --doc --workspace               # nextest does not run doctests
 
 [cargo-nextest](https://nexte.st) runs each test in its own process. `.config/nextest.toml` puts the GPU tests (`photocraft-gpu`, and every test in a module named `gpu_tests` or `<name>_gpu_tests`: the tests that build a wgpu device) in a group of at most 4 at a time, because each process opens its own wgpu device and the in-process `gpu_lock()` no longer serializes them. Every other test runs on the CPU canvas at full parallelism, so a new test that needs a device goes in such a module. On a 32-thread Windows machine the full workspace went from 297 s (`cargo test`) to about 120 s (#2204). Ignored tests run with `cargo nextest run --run-ignored only`. The longest sweeps (`photocraft-testkit`'s `Sweep`) run a quarter of their cases, a different quarter each UTC day; `PHOTOCRAFT_FULL_SWEEP=1` runs all of them, and `PHOTOCRAFT_SWEEP_PART=<n>` replays the part a failing run printed. CI runs it with `--profile ci` (fail-fast, a 10-minute hang timeout), plus `cargo test --doc` for the doctests (#6117); `PHOTOCRAFT_FULL_SWEEP=1 cargo test --workspace` stays the final check before a PR.
 
+**Installed fonts.** With plain `cargo test`, set `PHOTOCRAFT_NO_SYSTEM_FONTS=1`:
+
+```sh
+PHOTOCRAFT_NO_SYSTEM_FONTS=1 cargo test -p <crate>
+```
+
+In PowerShell or cmd the variable stays set for the rest of the session, until you remove it:
+
+```powershell
+$env:PHOTOCRAFT_NO_SYSTEM_FONTS = "1"
+cargo test -p <crate>
+Remove-Item Env:PHOTOCRAFT_NO_SYSTEM_FONTS
+```
+
+```bat
+set PHOTOCRAFT_NO_SYSTEM_FONTS=1
+cargo test -p <crate>
+set PHOTOCRAFT_NO_SYSTEM_FONTS=
+```
+
+Without the variable, tests that use the shared text engine scan every font installed on your machine (`photocraft-text`'s own unit tests never do), and Match Font tests compare the text with each one. With a large font library that takes minutes to hours: on a Mac with about 2,450 font faces, four Match Font tests took 40 to 78 minutes each, and about a second together with the variable set. nextest skips the scan by itself (#15377), so CI's nextest runs never scan; the nightly FreeBSD job uses plain `cargo test` and does. Tests that build their own engine with `TextEngine::with_system_fonts` still load installed fonts, with either runner. One `photocraft-engine-core` test, `an_installed_family_is_registered_and_its_type_layers_are_redrawn`, loads them into the shared engine even with the variable set, so in a plain `cargo test` run of that whole crate, tests that run after it see them, Match Font tests included. To avoid that, run only the module you are working on (`cargo test -p photocraft-engine-core <module>::`). Tests that check for an installed font in the shared engine, such as `converting_48_point_arial_uses_its_line_height` (Arial), take their fallback branch when the scan is skipped; to run their installed-font checks, use plain `cargo test` with the variable unset.
+
 ### Long matrix tests and CI timings
 
 Nextest's `SLOW` line at 60 seconds is a progress warning, not a sleep or a failed test.
@@ -307,18 +329,20 @@ cargo run -p photocraft-cli -- run in.png --cmd layer.new.layer --params '{"name
                                           --cmd filter.blur.gaussianBlur --params '{"radius":3}' --out out.psd
 cargo run -p photocraft-cli -- run --new '{"width":800,"height":600}' --cmd document.inspect
 cargo run -p photocraft-cli -- batch --actions actions.json --in photos/ --out done/ --format jpg
-cargo run -p photocraft-cli -- commands --filter blur                    # the command registry
-cargo run -p photocraft-cli -- commands file.automate.photomerge           # parameters for one command ID
+cargo run -p photocraft-cli -- commands                                  # command groups and their most used ids
+cargo run -p photocraft-cli -- commands shape                            # the ids of one group
+cargo run -p photocraft-cli -- commands type.create type.info            # parameters of the commands named
+cargo run -p photocraft-cli -- commands --filter blur                    # search ids, labels and keywords
 cargo run -p photocraft-cli --example man-and-completions -- out/       # man pages + bash/zsh/fish/elvish/PowerShell completions
 ```
 
-`commands <ID> --json` returns one registry entry as an object. `commands --json` returns an array, with an optional `--filter` for discovery.
+`commands` alone prints a short overview; `--all` lists every command with its label and menu. `commands <ID> --json` returns one registry entry as an object. `commands --json`, and `--json` with a group or several IDs, return an array. `--filter` searches all commands, with or without `--json`, and cannot be combined with IDs or groups.
 
 The Linux AppImage includes the same CLI. Select it with a leading `--cli`:
 
 ```sh
 ./photocraft-<version>-linux-x86_64.AppImage --cli --help
-./photocraft-<version>-linux-x86_64.AppImage --cli mcp
+./photocraft-<version>-linux-x86_64.AppImage --cli mcp --automation-read-root <project> --automation-write-root <project>
 ln -s photocraft-<version>-linux-x86_64.AppImage photocraft-cli
 ./photocraft-cli commands --filter blur
 ```
@@ -358,10 +382,10 @@ At startup the desktop lists recovery metadata, then decodes one document at a t
 
 `photocraft-cli mcp` serves MCP on stdio using `crates/automation`, which is built on `rmcp`:
 
-- **Headless:** `photocraft-cli mcp --headless --automation-read-root <project> --automation-read-root <library> --automation-write-root <project>`. This is the setup for agents (client configuration: [MCP conventions](mcp.md#set-up)); use `--headless` in scripts, tests and agent sessions so the session never reaches a window. It drives an in-process engine session with ordered read directories and one write directory.
-- **Live app:** start `photocraft --control 7878 --control-token-file <private-path> --automation-read-root <project> --automation-read-root <library> --automation-write-root <project>`, then run `photocraft-cli mcp --bridge 127.0.0.1:7878 --control-token-file <private-path>`. The desktop process owns the roots; root flags on the bridging CLI are a usage error. See `docs/control-protocol.md#mcp-bridge`.
+- **Headless:** `photocraft-cli mcp --headless --automation-read-root <project> --automation-read-root <library> --automation-write-root <project>`. Without `--bridge`, `mcp` refuses to start unless both kinds of root are given. This is the setup for agents (client configuration: [MCP conventions](mcp.md#set-up)); use `--headless` in scripts, tests and agent sessions so the session never reaches a window. It drives an in-process engine session with ordered read directories and one write directory.
+- **Live app:** start `photocraft --control 7878 --control-token-file <private-path> --automation-read-root <project> --automation-read-root <library> --automation-write-root <project>`, then run `photocraft-cli mcp --bridge 127.0.0.1:7878 --control-token-file <private-path>`. The desktop process owns the roots and keeps the bridge's requests inside them, so the bridging CLI needs none; root flags on it are a usage error. See `docs/control-protocol.md#mcp-bridge`.
 
-For headless MCP clients, pass absolute paths to deliberately chosen trusted workspace directories in the launch arguments. Desktop `PHOTOCRAFT_AUTOMATION_READ_ROOT` and `PHOTOCRAFT_AUTOMATION_WRITE_ROOT` environment variables do **not** grant headless CLI access. Omitting a root flag deliberately denies that direction of access.
+For headless MCP clients, pass absolute paths to deliberately chosen trusted workspace directories in the launch arguments. Desktop `PHOTOCRAFT_AUTOMATION_READ_ROOT` and `PHOTOCRAFT_AUTOMATION_WRITE_ROOT` environment variables do **not** grant headless CLI access. Both kinds of root are required: without `--bridge`, `mcp` refuses to start (usage error) when either is missing, rather than starting with that direction of access denied.
 
 Read flags accumulate in order, including mixed `--automation-read-root <dir>` and
 `--automation-read-root=<dir>` syntax; duplicate read roots are allowed. A headless relative read
@@ -564,7 +588,7 @@ generated; never edit it by hand.
 
 ```sh
 cargo xtask scorecard            # regenerate docs/scorecard.md
-cargo xtask scorecard --check    # what CI runs: fails if the committed file is stale
+cargo xtask scorecard --check    # fails if the committed file is stale; the CI step only warns
 cargo xtask perf                 # full benchmark run (tens of minutes, release build)
 cargo xtask perf --quick         # small synthetic documents (about a minute once built)
 cargo xtask perf --update-baseline   # also write perf/baseline.json from this run (refused when contended)
@@ -671,7 +695,8 @@ nobody measured on that machine.
 bench `--json` support through `photocraft_testkit::perf::{row, report, write_report}`, then add a
 `[[scenario]]` to `perf/budgets.toml` and run `cargo xtask scorecard`.
 
-**CI.** `ci.yml` runs `cargo xtask scorecard --check`. `perf-nightly.yml` runs `cargo xtask perf`
+**CI.** The gate's `scorecard` step fails when the scorecard can't be generated, and warns when the committed
+file is stale: pull requests that are each current can be stale once merged together. `perf-nightly.yml` runs `cargo xtask perf`
 on a fixed macOS runner every night (and on demand), posts the table as the job summary, uploads
 `results.json`, and fails on a broken budget or regression. It never runs on pull requests: the
 release build of the benches alone takes longer than PR CI should. To give the nightly runner
@@ -710,7 +735,7 @@ How the web shell (`apps/photocraft-web/src/web.rs`) differs from desktop:
 
 - **File dialogs** use `rfd::AsyncFileDialog`. Chosen file contents arrive asynchronously through `Services::file_dialog`; this includes File › Open and single-file commands such as Place Embedded.
 - **Save / Save As / Export** trigger a browser download of the encoded bytes. The shell does this with a Blob, an object URL and a temporary `<a download>`, all created from Rust. There is no save dialog, so the suggested name becomes the download name.
-- **Drag-and-drop:** `WebShell` takes the frame's `dropped_files` before the app sees them. It reads each file with `DroppedFile::bytes_async` (files to open in name order) and pushes the bytes into `Services::inbox`.
+- **Drag-and-drop:** `WebShell` takes the frame's `dropped_files` before the app sees them, except files dropped on the document tab strip, which the framework opens at the slot the strip marks. It reads each file with `DroppedFile::bytes_async` (files to open in name order) and pushes the bytes of files routed to open into `Services::inbox`; files dropped on the canvas for placing go to `Services::place_inbox` with the document id.
 - **Startup failures:** `index.html` shows "Loading PhotoCraft…" until the app removes it, or replaces it with the error when the web runner fails to start. If the `.wasm` never downloads or doesn't match the page's `.js` (a stale cached `index.html` after a deploy), no Rust runs at all, so the page itself (CSS only, no script) adds a hint with a Reload link after 20 seconds.
 - **No control server:** browsers can't listen on TCP. To automate the web build, drive headless Chrome with `--remote-debugging-port`. `Page.setInterceptFileChooserDialog` plus `DOM.setFileInputFiles` covers Open, `Input.dispatchDragEvent` with `files` covers drops, and `Browser.setDownloadBehavior` captures downloads.
 - Headless Chrome on macOS (`--headless=new --enable-unsafe-webgpu`) gets a real WebGPU adapter.
@@ -1023,6 +1048,17 @@ physical RAM (excluding swap) and, where measurable, system commit headroom:
   destroyed composite or a malformed layer tag does not bypass the obvious bound: the
   codecs' per-buffer limit (`Limits::max_alloc`) and the flat band check still apply to a page
   opened without Photoshop layers.
+- A thread of a rayon pool never waits for the decode gate. While another import holds the
+  gate, an import on a pool worker decodes alongside it, after the same admission checks. Work
+  stealing can start that import on a worker in the middle of a job of the holder's own parallel
+  decode, and the holder cannot release the gate before that job returns, so waiting there
+  would stop both for good (#24782). Other threads still wait their turn. An import admitted
+  this way is not kept apart from the holder's: each checks memory on its own, so the two can
+  count the same free memory. Another import that such a worker picks up while it decodes is
+  not nested in the worker's own import: it runs its own memory checks and gets its own
+  allowance, and the worker's import gets its state back when it ends. The worker cannot tell
+  such an import from one that a cancel or progress callback of its own import starts, so that
+  one is independent too.
 
 Headless RPC and MCP report approval-required memory errors with byte counts (`required`,
 `softLimit`, `hardLimit`, and `availableRam` when known); here `availableRam` means available

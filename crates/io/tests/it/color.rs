@@ -37,7 +37,7 @@ fn psd_icc_roundtrip_byte_exact() {
             ColorSpace::Lab => ColorMode::Lab,
             _ => ColorMode::Rgb,
         };
-        let mut d = gen_doc(mode, SampleType::U8, Features::PIXELS);
+        let mut d = single(mode, SampleType::U8, false);
         d.icc_profile = Some(Arc::new(icc.clone()));
         let r = export(&d, "x.psd", &ExportOptions::default()).unwrap();
         let back = import("x.psd", &r.bytes).unwrap().document;
