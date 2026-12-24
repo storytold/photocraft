@@ -303,6 +303,47 @@ fn disable_and_enable_mask_toggle_it_with_named_steps() {
     assert_eq!((history(&h), undo_label(&h).as_deref()), (before + 2, Some("Enable Layer Mask")));
 }
 
+/// The atlas picture (texture and the corner of its cell) the last frame painted on the button named `label`.
+fn button_icon(h: &AppHarness, label: &str) -> (egui::TextureId, egui::Pos2) {
+    fn find(shape: &egui::Shape, button: egui::Rect) -> Option<(egui::TextureId, egui::Pos2)> {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, button)),
+            egui::Shape::PaintChunk(shapes) => shapes.iter().find_map(|shape| find(&shape.shape, button)),
+            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() && button.contains_rect(mesh.calc_bounds()) => {
+                mesh.vertices.first().map(|v| (mesh.texture_id, v.uv))
+            }
+            egui::Shape::Rect(rect) if button.contains_rect(rect.rect) => rect.brush.as_ref().map(|brush| (brush.fill_texture_id, brush.uv.min)),
+            _ => None,
+        }
+    }
+    let button = h.get_by_label(label).rect().expand(1.0);
+    h.output().shapes.iter().find_map(|shape| find(&shape.shape, button)).unwrap_or_else(|| panic!("no icon on {label}"))
+}
+
+/// #29092: the switch shows what a click does, a crossed-out mask while the mask is on and a plain one while it is off.
+#[test]
+fn the_mask_switch_shows_another_icon_while_the_mask_is_off() {
+    let (mut h, _) = harness(Kind::Pixel);
+    let on = button_icon(&h, "Disable mask");
+    h.get_by_label("Disable mask").click();
+    h.run_steps(4);
+    assert_ne!(button_icon(&h, "Enable mask"), on, "the icon changes with the mask's state");
+    h.get_by_label("Enable mask").click();
+    h.run_steps(4);
+    assert_eq!(button_icon(&h, "Disable mask"), on, "and comes back with the mask");
+
+    // The crossed-out glyph is the one of a mask that is on: ink where only the diagonal runs.
+    let (crossed, _) = super::toggle_look(true);
+    let (_, svg) = crate::icon_data::ICONS.iter().find(|(name, _)| *name == crossed.name()).expect("the crossed-out mask is PhotoCraft's own glyph");
+    let size = egui::load::SizeHint::Size { width: 96, height: 96, maintain_aspect_ratio: true };
+    let image = egui_extras::image::load_svg_bytes_with_size(svg, size, &Default::default()).unwrap();
+    // In units of the 24-unit drawing.
+    let ink = |x: usize, y: usize| image[(x * 4, y * 4)].a() > 64;
+    assert!(ink(3, 3) && ink(12, 12) && ink(21, 21), "a stroke from corner to corner");
+    assert!(ink(14, 10) && ink(10, 14), "over the mask's disc");
+    assert!(!ink(13, 11) && !ink(11, 13), "set off from the disc on both sides");
+}
+
 #[test]
 fn the_mask_view_menu_switches_the_view_with_no_step() {
     let (mut h, _) = harness(Kind::Pixel);
