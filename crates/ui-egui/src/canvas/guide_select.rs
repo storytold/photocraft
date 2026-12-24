@@ -46,8 +46,20 @@ pub struct SelectedGuide {
 /// The selected guide's orientation and index in the active document, while guides can be
 /// interacted with (shown, unlocked) and the guide itself is drawn (not hidden on an inactive artboard).
 pub fn selected(app: &PhotocraftApp) -> Option<(bool, usize)> {
+    interactive(app).then(|| remembered(app))?
+}
+
+/// The guide Edit Selected Guides opens on: the [`selected`] one, also while View › Show › Guides hides the guides
+/// (#29715). Guides that Extras hides and those of a document with artboards were not measured.
+pub fn editable(app: &PhotocraftApp) -> Option<(bool, usize)> {
+    let hidden = app.ui.view.extras && !app.ui.extras.lock_guides && app.session.active()?.doc.artboards().is_empty();
+    (hidden || interactive(app)).then(|| remembered(app))?
+}
+
+/// The guide the selection names in the active document, if it is still there and not hidden on an inactive artboard.
+fn remembered(app: &PhotocraftApp) -> Option<(bool, usize)> {
     let sel = app.ui.selected_guide?;
-    if !interactive(app) || app.session.active_index() != Some(sel.doc) {
+    if app.session.active_index() != Some(sel.doc) {
         return None;
     }
     let guides = &app.session.active()?.doc.guides;
