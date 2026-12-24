@@ -206,6 +206,7 @@ impl PhotocraftApp {
             canvas_hover_layer: None,
             clone_preview: None,
             info_sample: None,
+            alt_hover_sample: None,
             info_cmyk_sample: None,
             os_clip_sig: None,
             os_clip_svg: None,
@@ -220,6 +221,7 @@ impl PhotocraftApp {
             transform_preparing: None,
             held_notice: None,
             placed_box_memo: None,
+            point_box_memo: Default::default(),
             move_mods: Default::default(),
             nudge_bundle: Default::default(),
             style_preview: None,
@@ -372,6 +374,8 @@ impl eframe::App for PhotocraftApp {
         crate::panels::layers_arrows_to_tool(self, ctx, raw_input);
         // The open tool preset picker's keys, before its list's key focus takes them (#19790).
         crate::panels::options_bar::tool_preset_picker_keys(self, ctx, raw_input);
+        // The press that may close a list of the Warp bar, before the list takes it (#27757).
+        crate::transform_tool::note_press(ctx, raw_input);
         // Another application can change the OS clipboard only while this window is away: probe it again on return.
         let focus_id = egui::Id::unique("photocraft-window-was-focused");
         if raw_input.focused && !ctx.data(|d| d.get_temp::<bool>(focus_id)).unwrap_or(true) {

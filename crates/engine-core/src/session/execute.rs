@@ -182,6 +182,9 @@ impl Session {
         if self.names_existing_layer(spec.id, params) {
             return Ok(());
         }
+        if let Some(r) = crate::type_dynamic_cmds::enabled_for_layer(self, spec.id, params) {
+            return r;
+        }
         // Define Custom Shape on a path the call names (`work` or a saved path): the precondition judges that path,
         // not only the implicit one, as the command itself resolves it (CodeRabbit on #16186).
         if spec.id == "edit.defineCustomShape"
@@ -239,6 +242,9 @@ impl Session {
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
             return Err(why.into());
         }
+        if let Some(why) = commands::fill_several_layers_refusal(self, spec.id, params) {
+            return Err(why.into());
+        }
         // A named layer is converted whatever else is selected; the menu (no params) is greyed
         // with several layers selected (#17306).
         if spec.id == crate::background_cmds::CMD && params.get("layer").is_some_and(|l| !l.is_null()) {
@@ -262,6 +268,11 @@ impl Session {
         // Kana and Roman Italics listing their `layers` are judged on those layers, not on the
         // selection the menu reads (#18312).
         if let Some(r) = crate::type_extra_cmds::japanese_feature_enabled_with(spec.id, self, params) {
+            return r;
+        }
+        // A type convert command naming its layer is judged on that layer, not on the selection the
+        // menu reads (#27881).
+        if let Some(r) = crate::type_extra_cmds::named_convert_enabled(spec.id, self, params) {
             return r;
         }
         // Isolate Layers dropping its set (`{"on": false}`) needs a document only: the Layers panel drops a snapshot it
@@ -440,6 +451,7 @@ impl Session {
         ctx.check()?;
         *st.doc_mut() = Arc::new(doc);
         st.set_active_layer(active);
+        crate::select_extra_cmds::isolate_new_layers(st, &before);
         fix_selection(st);
         channel_cmds::fix_view(st);
         // A canvas-size change (crop, Canvas Size, Image Size, rotation) moves the Color Sampler
