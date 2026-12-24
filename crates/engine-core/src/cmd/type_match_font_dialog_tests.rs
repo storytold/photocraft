@@ -153,7 +153,7 @@ fn the_command_needs_a_document() {
 /// `source` renamed to the family `family` with the PostScript name `ps` and, with `instances`
 /// given, made a variable face: a `wght` axis (100-900, default 400) with those named instances
 /// (subfamily name, weight), none naming its own PostScript name. Outlines do not vary.
-fn probe_face(source: &[u8], family: &str, ps: &str, instances: &[(&str, f32)]) -> Vec<u8> {
+pub(super) fn probe_face(source: &[u8], family: &str, ps: &str, instances: &[(&str, f32)]) -> Vec<u8> {
     let mut names = vec![(1u16, family), (2, "Regular"), (6, ps), (16, family), (17, "Regular")];
     if !instances.is_empty() {
         names.push((256, "Weight"));
@@ -246,7 +246,7 @@ fn a_chosen_instance_of_a_variable_face_gives_its_own_face() {
 }
 
 /// `font` marked italic in its OS/2 and head tables, as an italic face of a family is.
-fn slanted(mut font: Vec<u8>) -> Vec<u8> {
+pub(super) fn slanted(mut font: Vec<u8>) -> Vec<u8> {
     let count = u16::from_be_bytes([font[4], font[5]]) as usize;
     for i in 0..count {
         let r = 12 + i * 16;
