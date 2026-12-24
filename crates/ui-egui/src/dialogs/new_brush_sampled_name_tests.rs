@@ -70,3 +70,24 @@ fn a_tip_name_that_ends_in_numbers_counts_on_after_each_save() {
         }
     }
 }
+
+#[test]
+fn a_tip_without_a_name_keeps_it_after_the_preset_it_came_with_is_deleted() {
+    let tip = photocraft_paint::GrayTile::from_fn(8, 8, |x, _| if x < 4 { 1.0 } else { 0.0 });
+    // The second name ends like the brush's size, which only the old scheme appended.
+    for original in ["Dune Grass", "Charcoal 40"] {
+        let mut h = harness();
+        std::sync::Arc::make_mut(&mut *h.state_mut().session.tools.presets).push(photocraft_paint::BrushPreset {
+            name: original.into(),
+            brush: photocraft_paint::BrushSettings { tip: photocraft_paint::TipShape::Sampled(tip.clone()).into(), size: 40.0, ..Default::default() },
+            builtin: false,
+            group: String::new(),
+            folder: Vec::new(),
+            captures: Default::default(),
+        });
+        assert_eq!(suggestion(&mut h, json!({"preset": original})), format!("{original} 1"));
+        close(&mut h, "OK");
+        h.state_mut().run("brush.presets.delete", json!({"name": original})).unwrap();
+        assert_eq!(suggestion(&mut h, json!({"preset": format!("{original} 1")})), format!("{original} 2"));
+    }
+}

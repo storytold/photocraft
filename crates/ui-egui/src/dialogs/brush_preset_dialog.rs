@@ -27,20 +27,21 @@ pub(crate) fn owns(key: &str) -> bool {
     key == KEY
 }
 
-/// The tip name for `brush`: its own tip name. A sampled tip without one (a brush saved before tips
-/// kept their names, or an import that names no tip) goes by the first library preset with the same
-/// tip, which is the one the tip came with.
+/// The tip name for `brush`: its own tip name, or the one the library gives a sampled tip without one.
 fn tip_name<'a>(presets: &'a [BrushPreset], brush: &'a BrushSettings) -> &'a str {
-    if !matches!(*brush.tip, TipShape::Round)
-        && brush.tip_name.as_deref().is_none_or(|n| n.trim().is_empty())
-        && let Some(preset) = presets.iter().find(|p| same_tip(&p.brush, brush))
-    {
-        return match preset.brush.tip_name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-            Some(name) => name,
-            None => without_numbers(&preset.name, preset.brush.size),
-        };
+    library_tip_name(presets, brush).unwrap_or_else(|| brush.tip_display_name())
+}
+
+/// A sampled tip without a name (a brush saved before tips kept their names, or an import that names
+/// no tip) goes by the first library preset with the same tip, which is the one the tip came with.
+/// `None` when the brush has its own tip name, its tip is round or no preset has its tip.
+fn library_tip_name<'a>(presets: &'a [BrushPreset], brush: &BrushSettings) -> Option<&'a str> {
+    if matches!(*brush.tip, TipShape::Round) || brush.tip_name.as_deref().is_some_and(|n| !n.trim().is_empty()) {
+        return None;
     }
-    brush.tip_display_name()
+    let preset = presets.iter().find(|p| same_tip(&p.brush, brush))?;
+    let own = preset.brush.tip_name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+    Some(own.unwrap_or_else(|| without_numbers(&preset.name, preset.brush.size)))
 }
 
 /// Whether two brushes have the same sampled tip. A stored tip may hold only its preview, which other
@@ -207,7 +208,9 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     photocraft_engine::brush_defs::validate_brush(&brush, "brush.presets.save").map_err(|e| Label::from(e.to_string()))
 }
 
-/// OK: save the preset with the boxes as chosen. It becomes the current brush, as in Photoshop.
+/// OK: save the preset with the boxes as chosen. It becomes the current brush, as in Photoshop. A
+/// sampled tip without a name is saved with the one the library gives it, so the new preset keeps it
+/// once the preset it came from is gone.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let f = &result.fields;
     if let Some(why) = problem(&preset_names(app), name(f)) {
@@ -220,7 +223,13 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
         "toolSettings": tool_settings,
         "color": tool_settings && on(f, "color"),
     });
-    let brush = params::captured(app, KEY)["brush"].clone();
+    let mut brush = params::captured(app, KEY)["brush"].clone();
+    // A brush that can't be merged is left to the save to report.
+    if let Ok(pending) = pending_brush(app)
+        && let Some(tip) = library_tip_name(&app.session.tools.presets, &pending)
+    {
+        brush["tipName"] = json!(tip);
+    }
     if brush != Value::Null {
         p["brush"] = brush;
     }

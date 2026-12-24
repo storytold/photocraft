@@ -76,7 +76,8 @@ fn a_long_tip_name_leaves_room_for_the_unique_number() {
     let mut h = harness();
     h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
     let ctx = h.ctx.clone();
-    let long = format!("A{}Z", "😀".repeat(119));
+    // 240 units, cut differently for the two suffixes below: " 1" keeps 118 emoji, " 10" keeps 117.
+    let long = format!("AB{}", "😀".repeat(119));
     h.state_mut().run("tools.setBrush", json!({"preset": "Chalk"})).unwrap();
     h.state_mut().run("tools.setBrush", json!({"brush": {"tipName": long, "size": 40}})).unwrap();
     let id = open(h.state_mut(), None);
