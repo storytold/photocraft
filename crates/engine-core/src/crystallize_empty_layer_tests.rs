@@ -1,5 +1,6 @@
 //! #27719: Crystallize on a pixel layer with nothing on it stops with a message, as in the reference application,
-//! instead of adding a history state that changes nothing and taking Last Filter's place.
+//! instead of adding a history state that changes nothing and taking Last Filter's place. #30223: Facet and Fragment
+//! stop the same way.
 
 use std::sync::Arc;
 
@@ -14,6 +15,7 @@ use crate::adjust_cmds::{BLACK_WHITE_EMPTY, BLACK_WHITE_ID};
 use crate::jobs::Started;
 
 const CRYSTALLIZE: &str = "filter.pixelate.crystallize";
+const FILTERS: [&str; 3] = [CRYSTALLIZE, "filter.pixelate.facet", "filter.pixelate.fragment"];
 const EMPTY: &str = "Could not complete the command because the selected area is empty.";
 
 /// A 32 x 32 document with a white Background, alpha channel 0, a layer with a coloured square and, on top and active,
@@ -63,21 +65,25 @@ fn runs(s: &mut Session, params: Value) {
 
 #[test]
 fn an_empty_pixel_layer_is_refused_and_last_filter_keeps_the_filter_before() {
-    let (mut s, painted, empty) = session();
-    s.execute("layer.select", json!({"layer": painted.0})).unwrap();
-    s.execute("filter.pixelate.mosaic", json!({"cellSize": 5})).unwrap();
-    s.execute("layer.select", json!({"layer": empty.0})).unwrap();
-    refused(&mut s, CRYSTALLIZE, json!({"cellSize": 5}));
-    assert_eq!(crate::filters::last_filter(&s).map(|(id, _)| id).as_deref(), Some("filter.pixelate.mosaic"));
+    for id in FILTERS {
+        let (mut s, painted, empty) = session();
+        s.execute("layer.select", json!({"layer": painted.0})).unwrap();
+        s.execute("filter.pixelate.mosaic", json!({"cellSize": 5})).unwrap();
+        s.execute("layer.select", json!({"layer": empty.0})).unwrap();
+        refused(&mut s, id, json!({}));
+        assert_eq!(crate::filters::last_filter(&s).map(|(id, _)| id).as_deref(), Some("filter.pixelate.mosaic"));
+    }
 }
 
 #[test]
-fn last_filter_repeating_crystallize_is_refused_on_an_empty_layer() {
-    let (mut s, painted, empty) = session();
-    s.execute("layer.select", json!({"layer": painted.0})).unwrap();
-    runs(&mut s, json!({"cellSize": 5}));
-    s.execute("layer.select", json!({"layer": empty.0})).unwrap();
-    refused(&mut s, "filter.lastFilter", json!({}));
+fn last_filter_repeating_the_filter_is_refused_on_an_empty_layer() {
+    for id in FILTERS {
+        let (mut s, painted, empty) = session();
+        s.execute("layer.select", json!({"layer": painted.0})).unwrap();
+        s.execute(id, json!({})).expect("the painted layer is not empty");
+        s.execute("layer.select", json!({"layer": empty.0})).unwrap();
+        refused(&mut s, "filter.lastFilter", json!({}));
+    }
 }
 
 #[test]
@@ -129,13 +135,13 @@ fn a_smart_object_takes_it_as_a_smart_filter() {
     assert_eq!(sm.smart_filters.len(), 1);
 }
 
-/// Runs Crystallize while a piece floats, as a command or as a background job, and checks that the refusal leaves the
+/// Runs `id` while a piece floats, as a command or as a background job, and checks that the refusal leaves the
 /// piece floating and the document alone.
-fn refused_while_floating(s: &mut Session, call: Value, start_job: bool) {
+fn refused_while_floating(s: &mut Session, id: &str, call: Value, start_job: bool) {
     let st = s.active().unwrap();
     assert!(crate::float_cmds::floating(st).is_some(), "a piece floats");
     let (doc, steps, revision) = (st.doc.clone(), st.history.past_len(), st.revision);
-    let error = if start_job { s.start(CRYSTALLIZE, call).err() } else { s.execute(CRYSTALLIZE, call).err() }.expect("the layer is empty");
+    let error = if start_job { s.start(id, call).err() } else { s.execute(id, call).err() }.expect("the layer is empty");
     assert!(error.to_string().ends_with(EMPTY), "{error}");
     let st = s.active().unwrap();
     assert!(crate::float_cmds::floating(st).is_some(), "the piece still floats");
@@ -145,14 +151,14 @@ fn refused_while_floating(s: &mut Session, call: Value, start_job: bool) {
 /// Refusing in the filter alone would drop the piece first: a Move in the history for a call that does nothing.
 #[test]
 fn a_refused_call_leaves_the_floating_piece_and_the_history_alone() {
-    for start_job in [false, true] {
+    for (id, start_job) in FILTERS.into_iter().flat_map(|id| [(id, false), (id, true)]) {
         let (mut s, painted, empty) = session();
         s.execute("layer.select", json!({"layer": painted.0})).unwrap();
         s.execute("select.rect", json!({"x": 8, "y": 8, "width": 6, "height": 6})).unwrap();
         s.execute("select.float", json!({"dx": 1})).unwrap();
-        refused_while_floating(&mut s, json!({"cellSize": 5, "layer": empty.0}), start_job);
+        refused_while_floating(&mut s, id, json!({"layer": empty.0}), start_job);
         let steps = s.active().unwrap().history.past_len();
-        s.execute(CRYSTALLIZE, json!({"cellSize": 5})).expect("the painted layer is not empty");
+        s.execute(id, json!({})).expect("the painted layer is not empty");
         assert_eq!(s.active().unwrap().history.past_len(), steps + 2, "the piece dropped, then the filter ran");
     }
 }
@@ -162,7 +168,7 @@ fn a_refused_call_leaves_the_floating_piece_and_the_history_alone() {
 /// erased copy of the layer, which holds nothing, to stand in for that failure.
 #[test]
 fn a_refusal_after_the_drop_puts_the_floating_piece_back() {
-    for start_job in [false, true] {
+    for (id, start_job) in FILTERS.into_iter().flat_map(|id| [(id, false), (id, true)]) {
         let (mut s, painted, _) = session();
         s.edit("an imported background", |doc, _| {
             let mut surface = Surface::with_default(PixelFormat::RGBA8, &[1.0; 4]);
@@ -180,7 +186,7 @@ fn a_refusal_after_the_drop_puts_the_floating_piece_back() {
         erased.layer_mut(painted).unwrap().surface_mut().unwrap().fill_rect(canvas, &[0.0; 4]);
         let lost = crate::float_cmds::CutParts::new(&erased, painted, false, [1.0; 4], false).unwrap();
         s.active_mut().unwrap().floating.as_mut().unwrap().parts = Arc::new(lost);
-        refused_while_floating(&mut s, json!({"cellSize": 5}), start_job);
+        refused_while_floating(&mut s, id, json!({}), start_job);
     }
 }
 
