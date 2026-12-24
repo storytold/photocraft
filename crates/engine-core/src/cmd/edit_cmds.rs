@@ -1535,7 +1535,15 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 let r = copy_now(s)?;
                 let bg = s.tools.background;
-                s.edit("Cut Pixels", |doc, _| clear_selected(doc, id, bg))?;
+                // A targeted alpha channel or the Quick Mask also ends up here, and keeps its selection.
+                let deselect = !crate::channel_cmds::is_channel_target(p);
+                s.edit("Cut Pixels", |doc, _| {
+                    clear_selected(doc, id, bg)?;
+                    if deselect {
+                        doc.selection = None;
+                    }
+                    Ok(())
+                })?;
                 Ok(r)
             }
         ),
@@ -1651,6 +1659,10 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "edit_cut_selection_tests.rs"]
+mod edit_cut_selection_tests;
 
 #[cfg(test)]
 #[path = "flatten_history_match_tests.rs"]
