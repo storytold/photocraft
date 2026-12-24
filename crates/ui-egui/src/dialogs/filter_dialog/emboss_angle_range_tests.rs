@@ -42,13 +42,23 @@ fn alerts(h: &H) -> Vec<String> {
     h.state().framework.dialogs.open_dialogs().iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_string)).collect()
 }
 
-/// Types `input` over the Angle field and leaves it with Tab.
-fn type_angle(h: &mut H, input: &str) {
-    h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Angle"))).expect("the Angle field").click();
+/// Clicks into the number field whose name starts with `name`.
+fn focus(h: &mut H, name: &str) {
+    h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with(name))).expect("the field").click();
     h.run_steps(2);
+}
+
+/// Types `input` over the Angle field, without leaving it.
+fn enter_angle(h: &mut H, input: &str) {
+    focus(h, "Angle");
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     h.event(Event::Text(input.into()));
     h.run_steps(2);
+}
+
+/// Types `input` over the Angle field and leaves it with Tab.
+fn type_angle(h: &mut H, input: &str) {
+    enter_angle(h, input);
     h.key_press(Key::Tab);
     h.run_steps(4);
 }
@@ -81,6 +91,89 @@ fn a_typed_angle_past_a_whole_turn_inserts_the_closest_limit_with_an_alert() {
         assert_eq!(angle(&h, id), limit, "{typed}");
         let alerts = alerts(&h);
         assert!(alerts.len() == 1 && alerts[0].contains("-360") && alerts[0].contains("360") && alerts[0].contains("integer"), "{typed}: {alerts:?}");
+    }
+}
+
+#[test]
+fn enter_past_the_range_alerts_and_leaves_the_dialog_open() {
+    let (mut h, id) = open(CMD);
+    enter_angle(&mut h, "400");
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert_eq!(angle(&h, id), 360.0);
+    assert_eq!(alerts(&h).len(), 1);
+}
+
+#[test]
+fn the_dialog_opens_with_the_last_confirmed_angle() {
+    let (mut h, id) = open(CMD);
+    let first = angle(&h, id);
+    type_angle(&mut h, "200");
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+    let id = super::open(h.state_mut(), CMD).unwrap();
+    h.run_steps(4);
+    assert_eq!(angle(&h, id), 200.0);
+
+    // Cancel keeps the confirmed one.
+    type_angle(&mut h, "45");
+    crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+    let id = super::open(h.state_mut(), CMD).unwrap();
+    h.run_steps(4);
+    assert_eq!(angle(&h, id), 200.0);
+    assert_ne!(first, 200.0);
+}
+
+/// Undo in the Angle field after the dialog took another row's change back is the dialog's next step, not one through
+/// the text typed into the field before.
+#[test]
+fn the_dialogs_undo_starts_the_fields_text_afresh() {
+    let (mut h, id) = open(CMD);
+    let first = angle(&h, id);
+    // Two groups in the field's own history: a pause seals the first.
+    enter_angle(&mut h, "4");
+    h.run_steps(150);
+    h.event(Event::Text("5".into()));
+    h.run_steps(150);
+    h.key_press(Key::Tab);
+    h.run_steps(4);
+    assert_eq!(angle(&h, id), 45.0);
+
+    let height = |h: &H| h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().number("height").unwrap();
+    let before = height(&h);
+    focus(&mut h, "Height");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(Event::Text("20".into()));
+    h.run_steps(2);
+    h.key_press(Key::Tab);
+    h.run_steps(4);
+    assert_ne!(height(&h), before);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(4);
+    assert_eq!((height(&h), angle(&h, id)), (before, 45.0), "the dialog took Height back");
+
+    focus(&mut h, "Angle");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(4);
+    assert_eq!(angle(&h, id), first);
+}
+
+/// What the dial says it shows.
+fn dial_value(h: &H) -> f64 {
+    h.query_all_by_role(Role::Slider)
+        .find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Angle")))
+        .and_then(|n| n.accesskit_node().numeric_value())
+        .expect("the Angle dial's value")
+}
+
+#[test]
+fn the_dial_shows_the_direction_emboss_draws() {
+    for (typed, shown) in [("200", -160.0), ("360", 180.0), ("-360", 180.0), ("0", 0.0)] {
+        let (mut h, _) = open(CMD);
+        type_angle(&mut h, typed);
+        assert_eq!(dial_value(&h), shown, "{typed}");
     }
 }
 

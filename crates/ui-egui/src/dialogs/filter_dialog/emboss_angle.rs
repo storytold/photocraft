@@ -8,11 +8,13 @@ use craft::ui::dialog::Alert;
 use craft::ui::layout_components::Row;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamWords};
 use craft::ui::runtime::env::{Env, Label, UnitKind};
+use craft::ui::runtime::memory::{MemoryStage, SaveKey, saved_value, set_saved_value};
 use craft::ui::text::{NumberField, RangeAlert};
 use craft::ui::value_drag::AngleDial;
 
 use crate::PhotocraftApp;
 
+pub(super) const COMMAND: &str = "filter.stylize.emboss";
 const KEY: &str = "angle";
 
 /// The Angle row labelled `label`, over the schema's `min` to `max`.
@@ -20,6 +22,7 @@ pub(super) fn param(label: Label, min: f64, max: f64, default: f64) -> Param {
     Param::custom(KEY, label.clone(), move |ui, fields, cx| {
         let value = fields.number(KEY).filter(|v| v.is_finite()).unwrap_or(default).clamp(min, max);
         let field_name = Env::of(ui).words::<ParamWords>().angle_field.fill(&[("name", label.as_str())]);
+        let session = text_session(ui, fields);
         let row = Row::new().show(ui, |ui, _| {
             let dial = AngleDial::new(Bind::given(one_turn(value)).reset(one_turn(default))).label(label.clone()).id_salt("dial").show(ui);
             cx.gesture(&dial.events);
@@ -28,6 +31,7 @@ pub(super) fn param(label: Label, min: f64, max: f64, default: f64) -> Param {
                 .codec(codec)
                 .range(min..=max)
                 .commit_decimals(0)
+                .edit_target(session)
                 .id_salt("field")
                 .show(ui);
             cx.gesture(&field.edit.events);
@@ -39,6 +43,7 @@ pub(super) fn param(label: Label, min: f64, max: f64, default: f64) -> Param {
             }
             if let Some(v) = dial.value().copied().or(field.edit.value().copied().flatten()) {
                 fields.set(KEY, v);
+                ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<TextSession>(session_id()).left = Some(fields.clone()));
             }
         });
         row.output
@@ -47,9 +52,35 @@ pub(super) fn param(label: Label, min: f64, max: f64, default: f64) -> Param {
     .on_set(set)
 }
 
-/// `angle` as the dial shows it: the same direction within half a turn.
+/// The dialog's values as the row last left them, and how often they changed outside it.
+#[derive(Clone, Default)]
+struct TextSession {
+    left: Option<DialogFields>,
+    outside: u64,
+}
+
+fn session_id() -> egui::Id {
+    egui::Id::unique("pc-emboss-angle-session")
+}
+
+/// The field's edit target: another one once the values changed outside the row, by the dialog's Undo or Redo too, so
+/// the field's own Undo can't step through text typed before that.
+fn text_session(ui: &egui::Ui, fields: &DialogFields) -> u64 {
+    ui.ctx().data_mut(|d| {
+        let session = d.get_temp_mut_or_default::<TextSession>(session_id());
+        if session.left.as_ref() != Some(fields) {
+            session.left = Some(fields.clone());
+            session.outside += 1;
+        }
+        session.outside
+    })
+}
+
+/// `angle` as the dial shows it: the direction Emboss draws, within half a turn. A whole turn either way is 180.
 fn one_turn(angle: f64) -> f64 {
-    if angle > 180.0 {
+    if angle.abs() == 360.0 {
+        180.0
+    } else if angle > 180.0 {
         angle - 360.0
     } else if angle < -180.0 {
         angle + 360.0
@@ -63,6 +94,22 @@ fn set(fields: &mut DialogFields, key: &str, value: serde_json::Value) -> Result
     let angle = value.as_f64().filter(|v| (-360.0..=360.0).contains(v)).ok_or_else(|| format!("{key} takes a number from -360 to 360"))?;
     fields.set(key, FieldValue::Number(angle));
     Ok(())
+}
+
+/// The Angle of the last confirmed Emboss, which its dialog opens with.
+pub(super) fn remembered(ctx: &egui::Context) -> Option<f64> {
+    let key = SaveKey::named(crate::dialogs::params::memory_scope(COMMAND));
+    MemoryStage::peek_saved::<Option<DialogFields>>(ctx, &key)?.number(KEY).filter(|v| (-360.0..=360.0).contains(v))
+}
+
+/// Keeps the Angle of a confirmed Emboss beside the dialog's other saved values: the framework's memory leaves out the
+/// rows an app draws.
+pub(super) fn remember(ctx: &egui::Context, fields: &DialogFields) {
+    let Some(angle) = fields.number(KEY) else { return };
+    let key = SaveKey::named(crate::dialogs::params::memory_scope(COMMAND));
+    let mut saved = saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
+    saved.set(KEY, angle);
+    set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
 }
 
 /// Where the Angle field leaves its range alert for [`show_alert`].
