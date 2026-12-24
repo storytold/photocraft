@@ -151,9 +151,9 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     panel("patterns", || tl!("Patterns").to_string(), "grid", LEAST, super::preset_panels::patterns_panel),
     PanelEntry {
         heights: Some(PROPERTIES_HEIGHTS),
-        rows: super::properties::masks_flyout::panel_rows,
-        states: super::properties::masks_flyout::source_states,
-        run: super::properties::masks_flyout::run_fired,
+        rows: super::properties::flyout_rows,
+        states: super::properties::flyout_states,
+        run: super::properties::run_flyout,
         closing_rows_only: true,
         menu_button: true,
         close_held: super::properties::masks_flyout::close_held,
