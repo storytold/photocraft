@@ -750,6 +750,30 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+/// Color Halftone's command, whose values a call may leave out ([`supply_last_halftone_values`]).
+pub(crate) const COLOR_HALFTONE: &str = "filter.pixelate.colorHalftone";
+
+/// The values Color Halftone keeps between runs: Max. Radius and the four screen angles.
+const HALFTONE_VALUES: [&str; 5] = ["maxRadius", "channel1", "channel2", "channel3", "channel4"];
+
+/// `params` of a Color Halftone call with the values it leaves out taken from the session's last Color Halftone run in
+/// `journal`, as the reference application's scripted run takes them; before any run they keep their defaults (radius
+/// 8, angles 108, 162, 90 and 45). A filter run in between doesn't change them (#27341).
+pub(crate) fn supply_last_halftone_values(journal: &[(String, Value)], params: &mut Value) {
+    let Some(last) = journal.iter().rev().find(|(id, _)| id == COLOR_HALFTONE).map(|(_, p)| p) else { return };
+    if params.is_null() {
+        *params = json!({});
+    }
+    let Some(object) = params.as_object_mut() else { return };
+    for key in HALFTONE_VALUES {
+        if !object.contains_key(key)
+            && let Some(value) = last.get(key)
+        {
+            object.insert(key.to_owned(), value.clone());
+        }
+    }
+}
+
 /// The most recent filter command in the session journal, retargeted at the active layer: dialogs
 /// such as the Filter Gallery record the layer they ran on, and Last Filter applies to the
 /// current layer, as in Photoshop (#1270).
