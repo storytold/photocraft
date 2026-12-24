@@ -2,8 +2,9 @@
 //! Save Pixel Aspect Ratio, Delete Pixel Aspect Ratio, Reset Pixel Aspect Ratios, Show Extras Options and 32-bit Preview Options.
 //!
 //! The set lives at `app.workspaces` and is written to `Preferences::workspace_set` by [`store`] after every change
-//! of it; what a workspace captures beside its layout (shortcuts, menus, toolbar) and its options bar's place are in
-//! `Preferences::workspace_extras` by workspace id. [`ShellUi`] is the serialisable shell state of `UiState`.
+//! of it; what a workspace captures beside its layout (shortcuts, menus, toolbar), its options bar's place and
+//! whether that bar shows are in `Preferences::workspace_extras` by workspace id. [`ShellUi`] is the serialisable
+//! shell state of `UiState`.
 
 use craft::behavior::IconId;
 use craft::behavior::dock::{NamedWorkspace, WorkspaceChrome, WorkspaceError, WorkspaceKeeps, WorkspaceSet};
@@ -72,6 +73,10 @@ const EXTRAS: [&str; 3] = ["shortcuts", "menus", "toolbar"];
 
 /// The key of a workspace's extras that holds its options bar's place. Every workspace keeps it, whatever it captures.
 const OPTIONS_BAR: &str = "optionsBar";
+
+/// The key of a workspace's extras that says whether its options bar shows, written when the workspace is left or
+/// saved. For the current workspace the live `Panels::options_bar` counts instead.
+const OPTIONS_BAR_SHOWN: &str = "optionsBarShown";
 
 /// The commands that float the options bar at a place and dock it under the menu bar again.
 const FLOAT_OPTIONS_BAR: &str = "window.optionsBar.float";
@@ -210,20 +215,37 @@ pub(crate) fn set_options_place(app: &mut PhotocraftApp, place: OptionsBarPlace)
         app.workspaces.options_place = place;
     }
     let current = app.workspaces.set.current.clone();
-    let value = serde_json::to_value(place).unwrap_or_default();
-    let stored = app.session.prefs().workspace_extras.get(&current).and_then(|extras| extras.get(OPTIONS_BAR));
-    if stored != Some(&value) {
-        app.session.prefs.edit(|p| {
-            let extras = p.workspace_extras.entry(current).or_insert_with(|| Value::Object(Map::new()));
-            if !extras.is_object() {
-                *extras = Value::Object(Map::new());
-            }
-            if let Some(extras) = extras.as_object_mut() {
-                extras.insert(OPTIONS_BAR.to_owned(), value);
-            }
-        });
-    }
+    set_extra(app, current, OPTIONS_BAR, serde_json::to_value(place).unwrap_or_default());
     Ok(place)
+}
+
+/// Writes `value` under `key` in the extras of workspace `id`, when it differs from the stored one.
+fn set_extra(app: &mut PhotocraftApp, id: String, key: &str, value: Value) {
+    if app.session.prefs().workspace_extras.get(&id).and_then(|extras| extras.get(key)) == Some(&value) {
+        return;
+    }
+    app.session.prefs.edit(|p| {
+        let extras = p.workspace_extras.entry(id).or_insert_with(|| Value::Object(Map::new()));
+        if !extras.is_object() {
+            *extras = Value::Object(Map::new());
+        }
+        if let Some(extras) = extras.as_object_mut() {
+            extras.insert(key.to_owned(), value);
+        }
+    });
+}
+
+/// Whether workspace `id` was left or saved with its options bar showing; true when it keeps nothing that reads.
+fn options_shown_of(prefs: &Preferences, id: &str) -> bool {
+    prefs.workspace_extras.get(id).and_then(|extras| extras.get(OPTIONS_BAR_SHOWN)).and_then(Value::as_bool).unwrap_or(true)
+}
+
+/// Remembers for workspace `id`, which is being left, whether the options bar shows.
+fn keep_options_shown(app: &mut PhotocraftApp, id: String) {
+    let shown = app.ui.panels.options_bar;
+    if options_shown_of(app.session.prefs(), &id) != shown {
+        set_extra(app, id, OPTIONS_BAR_SHOWN, Value::Bool(shown));
+    }
 }
 
 /// The options bar's place as `ui.inspect` and the commands report it: docked or floating, and the floating bar's
@@ -337,6 +359,7 @@ fn restore_extras(app: &mut PhotocraftApp, id: &str) {
 pub fn select(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
     let toolbar_steps = toolbar_steps(&app.ui.docking);
     let locked = app.workspaces.set.locked;
+    let left = app.workspaces.set.current.clone();
     app.workspaces.set.select(id, std::sync::Arc::make_mut(&mut app.ui.docking)).map_err(refused)?;
     if let Some(steps) = toolbar_steps.filter(|_| app.workspaces.set.builtin.iter().any(|w| w.id == id)) {
         let action = craft::behavior::dock::Action::set_column_steps(crate::panels::registry::TOOLBAR.to_owned(), steps);
@@ -344,7 +367,9 @@ pub fn select(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
         let _ = std::sync::Arc::make_mut(&mut app.ui.docking).apply(action, locked, |panel: &String| crate::panels::registry::permissions(panel));
     }
     restore_extras(app, id);
-    // Each workspace has its own options bar place, whatever it captures.
+    // Each workspace has its own options bar, shown or hidden and at its own place, whatever it captures.
+    keep_options_shown(app, left);
+    app.ui.panels.options_bar = options_shown_of(app.session.prefs(), id);
     let options_place = options_place_of(app.session.prefs(), id);
     if app.workspaces.options_place != options_place {
         app.workspaces.options_place = options_place;
@@ -367,12 +392,17 @@ pub fn save(app: &mut PhotocraftApp, name: &str) -> Result<String, String> {
 
 fn save_keeping(app: &mut PhotocraftApp, name: &str, keeps: WorkspaceKeeps) -> Result<String, String> {
     let live = craft::behavior::dock::Workspace::clone(&app.ui.docking);
+    let left = app.workspaces.set.current.clone();
     let id = app.workspaces.set.save(name, live, WorkspaceChrome::default(), keeps).map_err(refused)?;
+    keep_options_shown(app, left);
     let mut extras = captured(app.session.prefs(), keeps);
-    // The new workspace takes the live options bar place with the live layout.
+    // The new workspace takes the live options bar, its place and whether it shows, with the live layout.
     let options_place = app.workspaces.options_place;
     if options_place != OptionsBarPlace::default() {
         extras.insert(OPTIONS_BAR.to_owned(), serde_json::to_value(options_place).unwrap_or_default());
+    }
+    if !app.ui.panels.options_bar {
+        extras.insert(OPTIONS_BAR_SHOWN.to_owned(), Value::Bool(false));
     }
     app.session.prefs.edit(|p| {
         if extras.is_empty() {
