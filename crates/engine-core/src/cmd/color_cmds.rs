@@ -1192,13 +1192,14 @@ fn profile_json(p: &Profile) -> Value {
 // ------------------------------------------------------------------ conversion
 
 /// [`try_convert_surface`] for callers that can't refuse: without the memory the process ends, and
-/// a tile that can't be read back converts as a placeholder no edit commits.
+/// a tile that can't be read back converts as a placeholder no edit commits, the others as ever.
 pub fn convert_surface(s: &Surface, from: ColorMode, to: PixelFormat, t: &Transform) -> Surface {
     use photocraft_raster::AllocationError::{LengthMismatch, NotEnoughMemory, ScratchRead, SizeOverflow};
-    match converted_surface(s, from, to, t) {
+    match converted_surface(s, from, to, t, Unreadable::Placeholder) {
         Ok(out) => out,
         Err(NotEnoughMemory { .. } | SizeOverflow) => std::alloc::handle_alloc_error(std::alloc::Layout::new::<photocraft_raster::Tile>()),
-        Err(ScratchRead(_) | LengthMismatch { .. }) => s.convert(PixelFormat { sample: s.format().sample, ..to }),
+        // Only from the generic conversion of a surface `t` doesn't fit.
+        Err(ScratchRead(_) | LengthMismatch { .. }) => s.convert(to),
     }
 }
 
@@ -1206,10 +1207,23 @@ pub fn convert_surface(s: &Surface, from: ColorMode, to: PixelFormat, t: &Transf
 /// Surfaces whose model is not `from` fall back to the generic per-pixel conversion.
 pub fn try_convert_surface(s: &Surface, from: ColorMode, to: PixelFormat, t: &Transform) -> Result<Surface> {
     crate::allocation::checkpoint("converting the colours")?;
-    Ok(converted_surface(s, from, to, t)?)
+    Ok(converted_surface(s, from, to, t, Unreadable::Refuse)?)
 }
 
-fn converted_surface(s: &Surface, from: ColorMode, to: PixelFormat, t: &Transform) -> std::result::Result<Surface, photocraft_raster::AllocationError> {
+/// What [`converted_surface`] does with a tile whose scratch copy can't be read back.
+#[derive(Clone, Copy)]
+enum Unreadable {
+    Refuse,
+    Placeholder,
+}
+
+fn converted_surface(
+    s: &Surface,
+    from: ColorMode,
+    to: PixelFormat,
+    t: &Transform,
+    unreadable: Unreadable,
+) -> std::result::Result<Surface, photocraft_raster::AllocationError> {
     use photocraft_raster::AllocationError;
     let sf = s.format();
     if sf.mode != from || t.inputs() != sf.mode.color_channels() || t.outputs() != to.mode.color_channels() || sf.alpha != to.alpha {
@@ -1249,7 +1263,12 @@ fn converted_surface(s: &Surface, from: ColorMode, to: PixelFormat, t: &Transfor
         let bytes = dst_len * batch.len();
         let mut staging = photocraft_raster::scratch::try_take_exact(bytes, 0u8).ok_or(AllocationError::NotEnoughMemory { bytes })?;
         {
-            let sources = batch.iter().map(|tile| tile.try_bytes()).collect::<std::result::Result<Vec<_>, _>>().map_err(AllocationError::ScratchRead)?;
+            let sources = match unreadable {
+                Unreadable::Refuse => {
+                    batch.iter().map(|tile| tile.try_bytes()).collect::<std::result::Result<Vec<_>, _>>().map_err(AllocationError::ScratchRead)?
+                }
+                Unreadable::Placeholder => batch.iter().map(|tile| tile.bytes()).collect(),
+            };
             let jobs: Vec<(&[u8], &mut [u8])> = sources.iter().map(|bytes| &**bytes).zip(staging.chunks_mut(dst_len.max(1))).collect();
             let _ = t.convert_bytes_many(kind, jobs, ss, ds, true);
         }
