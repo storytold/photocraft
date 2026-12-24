@@ -279,7 +279,9 @@ pub(crate) fn hidden_content_in_added_area(doc: &Document, active: Option<LayerI
         [false, false, false, true] => Rect::new(r.x0, canvas.y1.max(r.y0), r.x1, r.y1),
         _ => return false,
     };
-    // The layers `fill_uncovered` fills: the active layer alone when it has pixels to sample.
+    // The layer `fill_uncovered` fills: the active layer when it has pixels to sample, else the
+    // Background. In that unmeasured fallback the active layer's own hidden pixels still don't count
+    // as another layer's, as before.
     let own = if delete { active_target(doc, active) } else { None };
     let samples_own = own.and_then(|id| doc.layer(id)?.surface()).is_some_and(|surf| has_pixels_in(surf, canvas.intersect(&r)));
     let filled = [own, if samples_own { None } else { target_layer(doc, active).ok() }];
