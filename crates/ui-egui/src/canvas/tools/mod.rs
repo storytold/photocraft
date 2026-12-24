@@ -124,10 +124,6 @@ pub(crate) struct CanvasTools {
     /// Secondary angles before their first shared update, keyed by document identity. Keep these through an option
     /// change so cancelling a live drag can still undo its earlier updates without changing any other camera state.
     rotation_before: HashMap<photocraft_doc::DocId, f32>,
-    /// The snap lines of each document's own canvas's last pass: an alignment that wasn't there pulses a haptic mouse.
-    /// One history per canvas, since every document shown at once has its own canvas. Keyed by the document's id and the
-    /// canvas's window, not its index, so a document that takes a closed one's place starts with no history.
-    snapped_before: std::collections::HashMap<(u64, Option<u64>), Vec<crate::haptics::Alignment>>,
     /// The app context's frame loop for the canvas test driver (`canvas::testing`).
     #[cfg(test)]
     pub(crate) frames: Option<craft::ui::testing::Frames>,
@@ -165,7 +161,6 @@ impl Default for CanvasTools {
             stroke_origin: None,
             inactive_eyedropper_from: None,
             rotation_before: HashMap::new(),
-            snapped_before: Default::default(),
             #[cfg(test)]
             frames: None,
             #[cfg(test)]
@@ -1050,6 +1045,10 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         let response = tool_host.smart_guide_color(smart).temporary_tool(temporary).run(ui, out, selected);
         (response, selected.autoscrolls_on_hover())
     });
+    // `out.space` is the view this pass started from, before the drag's turn.
+    if let (Some(angle), Some(space)) = (response.rotation, out.space.as_ref()) {
+        crate::haptics::on_rotation(app, pointer::mods(&ctx).shift, space.view.rotation, angle);
+    }
     // A secondary press in the pass of the primary press that began the drag comes after the host started it.
     if primary && !dragging && !consumed_secondary && tools.gradient.from.is_some() {
         consumed_secondary = crate::gradient_ui::tool::secondary_press(app, &mut tools.gradient, &ctx, out, true, reposition);
@@ -1101,26 +1100,6 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         _ => {}
     }
     after_run(app, &mut tools, host, &response);
-    {
-        // A closed document's history goes, even when it closed with an alignment showing. So does a canvas's that is
-        // no longer its document's own (the document moved to a floating window, or its window closed): it starts
-        // afresh when it becomes the primary one again.
-        let documents = app.session.documents();
-        tools.snapped_before.retain(|(doc, window), _| {
-            documents.iter().enumerate().any(|(idx, state)| state.doc.id.0 == *doc && CanvasHost::primary(app, idx).window == *window)
-        });
-    }
-    if primary {
-        let documents = app.session.documents();
-        if let Some(key) = documents.get(host.idx).map(|state| (state.doc.id.0, host.window)) {
-            let before = tools.snapped_before.entry(key).or_default();
-            crate::haptics::on_snap_lines(app, before, &response.snapped);
-            // A canvas with no alignment keeps no history.
-            if before.is_empty() {
-                tools.snapped_before.remove(&key);
-            }
-        }
-    }
     #[cfg(test)]
     if primary {
         tools.last_response = Some(response.clone());

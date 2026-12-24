@@ -93,6 +93,7 @@ impl PhotocraftApp {
             adjust_previous: None,
             reorder_preview: None,
             reorder_preview_hit: false,
+            haptics_shown: Default::default(),
             patch_preview: None,
             cam_preview: None,
             cam_drag: None,

@@ -89,11 +89,14 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
         pv.warp_grid.picked = picked;
     }
     let mut need_warp = false;
+    let mut turned = None;
     let settings = super::settings(app);
     if let Some(t) = app.ui.transform.as_mut() {
         let had_warp = t.session.warp().is_some();
         let hint = t.hint_state();
+        let angle = crate::haptics::box_angle(t.session.quad());
         need_warp = apply_edits(t, &edits, now);
+        turned = (held == Some(BoxPart::Outside)).then(|| (angle, crate::haptics::box_angle(t.session.quad())));
         t.note_press(held, craft::ui::runtime::pointer::mods(ui.ctx()), &settings);
         // The Info panel may have run before the canvas in this frame: its hint names the drag (#25382).
         if t.hint_state() != hint {
@@ -101,6 +104,9 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
         }
         // The box's menu can switch Warp off: its texels come back as on [`begin::leave_warp`].
         begin::swap_texels_if_warp_left(app, had_warp);
+    }
+    if let Some((before, after)) = turned {
+        crate::haptics::on_rotation(app, craft::ui::runtime::pointer::mods(ui.ctx()).shift, before, after);
     }
     if need_warp && let Err(error) = begin::enter_warp(app, ui.ctx()) {
         app.ui.status = error;

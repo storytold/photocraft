@@ -1136,10 +1136,7 @@ pub fn apply_content_aware_move(app: &mut PhotocraftApp, off: [i32; 2]) {
         return;
     }
     let p = content_aware_move_params(app, [i64::from(off[0]), i64::from(off[1])]);
-    let moved = app.run("paint.contentAwareMove", p);
-    // A pulse on a haptic mouse as the move lands.
-    crate::haptics::on_move(app, &moved);
-    if let Err(e) = moved {
+    if let Err(e) = app.run("paint.contentAwareMove", p) {
         content_aware_move_failed(app, e);
     }
 }
@@ -1326,9 +1323,7 @@ pub fn finish_object_selection(app: &mut PhotocraftApp, start: [f64; 2], end: [f
         let here = photocraft_geom::Rect::from_xywh((end[0] as f32).floor() as i32, (end[1] as f32).floor() as i32, 1, 1);
         let no_pixels = photocraft_engine::smartselect_cmds::click_reports_sampled_pixels_error(&app.session, sample_all, here);
         if !no_pixels {
-            let before = crate::haptics::selection(app);
-            let r = app.run("select.object", json!({"point": [end[0], end[1]], "mode": mode, "sampleAllLayers": sample_all, "hardEdge": hard_edge}));
-            crate::haptics::on_selection(app, before.as_ref(), &r);
+            let _ = app.run("select.object", json!({"point": [end[0], end[1]], "mode": mode, "sampleAllLayers": sample_all, "hardEdge": hard_edge}));
         }
         crate::object_finder::clear(app);
         return;
@@ -1337,13 +1332,10 @@ pub fn finish_object_selection(app: &mut PhotocraftApp, start: [f64; 2], end: [f
         // Object Finder off: the click has nothing to select from, so it does nothing (#12864).
         return;
     }
-    let before = crate::haptics::selection(app);
     let r = app.run(
         "select.object",
         json!({"rect": [x.round(), y.round(), w.round(), h.round()], "mode": mode, "sampleAllLayers": sample_all, "hardEdge": hard_edge, "recordEmptyArea": true}),
     );
-    // A pulse on a haptic mouse when Object Selection selects something.
-    crate::haptics::on_selection(app, before.as_ref(), &r);
     if matches!(r, Ok(ref v) if v.get("changed").and_then(Value::as_bool) == Some(false)) {
         let why = tl!("Couldn't find an object to select. There might not be enough edge contrast, or the object might be too small.");
         let _ = crate::dialogs::alerts::alert_once(app, why, OBJECT_NOT_FOUND_PREF);
