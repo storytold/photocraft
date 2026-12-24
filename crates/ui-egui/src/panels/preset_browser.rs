@@ -22,6 +22,7 @@ use craft::ui::primitives::{ContentPainterCx, FacePaint, IconSpec};
 use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::commands::{CommandSet as _, CommandState};
 use craft::ui::runtime::env::Env;
+use craft::ui::runtime::focus;
 use craft::ui::tile_grid::TileZoom;
 use egui::{Color32, ColorImage, Pos2, Rect, TextureId, pos2};
 use photocraft_engine::pattern_cmds::PatternLibrary;
@@ -1509,9 +1510,42 @@ pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         row_menu_needs_row: true,
         ..Look::default()
     };
+    let panel = ui.max_rect();
     let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, TOOL_PRESETS, &source, look);
+    keys_to_canvas_after_click(ui, panel);
     remember_current_tool_only(app, flag.get());
     apply(app, ui.ctx(), TOOL_PRESETS, &[], &keys, events);
+}
+
+/// A click in the Tool Presets panel, whose body is `panel`, leaves the keys with the canvas (#31171): once the pointer is
+/// up, the list gives up the key focus the press gave it, so Space, Enter, Delete and Escape reach the tool. The same
+/// goes for the focus that comes back to the list from a row menu or a rename. A list reached with Tab, F6 or by
+/// assistive technology keeps the focus and its keys.
+fn keys_to_canvas_after_click(ui: &egui::Ui, panel: Rect) {
+    if !super::region_versions::real_pass(ui) {
+        return;
+    }
+    let ctx = ui.ctx();
+    let clicked_id = egui::Id::unique("photocraft.tool-presets.clicked");
+    let (pressed, down, moved_by_keys) = ctx.input(|i| {
+        let pressed = i.pointer.any_pressed() && i.pointer.press_origin().is_some_and(|at| panel.contains(at));
+        let moved_by_keys = i.events.iter().any(|event| match event {
+            egui::Event::Key { key: egui::Key::Tab | egui::Key::F6, pressed: true, .. } => true,
+            egui::Event::AccessKitActionRequest(request) => request.action == egui::accesskit::Action::Focus,
+            _ => false,
+        });
+        (pressed, i.pointer.any_down(), moved_by_keys)
+    });
+    let was_clicked: bool = ctx.data(|d| d.get_temp(clicked_id)).unwrap_or(false);
+    let clicked = pressed || (was_clicked && !moved_by_keys);
+    if clicked != was_clicked {
+        ctx.data_mut(|d| d.insert_temp(clicked_id, clicked));
+    }
+    let list = PresetBrowser::<PresetKey>::list_id(browser_id(TOOL_PRESETS));
+    let on_list = focus::focused_rec(ctx).is_some_and(|rec| rec.stop.id == list || rec.stop.root == list);
+    if clicked && on_list && !down {
+        focus::release_keyboard(ctx);
+    }
 }
 
 /// The Tool Presets rows: each preset, as (name, tool name), with its tool's icon. The options bar's tool preset picker
@@ -3105,6 +3139,10 @@ mod shape_panel_groups_tests;
 #[cfg(test)]
 #[path = "tool_presets_delete_confirm_tests.rs"]
 mod tool_presets_delete_confirm_tests;
+
+#[cfg(test)]
+#[path = "tool_presets_keys_after_click_tests.rs"]
+mod tool_presets_keys_after_click_tests;
 
 #[cfg(test)]
 #[path = "tool_presets_row_tooltip_tests.rs"]

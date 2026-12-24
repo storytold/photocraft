@@ -61,7 +61,7 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
 }
 
 /// Whether `ui` is in a pass that shows the panel as it stands, not one that only measures it.
-fn real_pass(ui: &egui::Ui) -> bool {
+pub(super) fn real_pass(ui: &egui::Ui) -> bool {
     !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx())
 }
 
