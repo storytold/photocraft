@@ -227,6 +227,29 @@ fn one_embedded_smart(s: &Session) -> std::result::Result<(), String> {
         _ => Err("several layers are selected; New Smart Object via Copy works on one smart object".into()),
     }
 }
+/// Export Contents runs on smart object `id`: its file is kept in the document (#27007). A graphic linked to a library
+/// was not measured and stays enabled.
+fn exportable(s: &Session, id: LayerId) -> std::result::Result<(), String> {
+    let doc = &s.active().ok_or("no document open")?.doc;
+    let l = doc.layer(id).ok_or("no active layer")?;
+    match &l.content {
+        LayerContent::Smart(sm) if is_linked_outside(&doc.metadata, l) && !photocraft_io::linked::is_library_linked(&doc.metadata, &sm.source) => {
+            Err("the smart object is linked; Export Contents works on an embedded smart object".into())
+        }
+        LayerContent::Smart(_) => Ok(()),
+        other => Err(format!("the layer is {} {} layer, not a smart object", other.article(), other.kind_name())),
+    }
+}
+/// Export Contents without `layer`: exactly one smart object selected, an embedded one (#27007).
+fn one_exportable_smart(s: &Session) -> std::result::Result<(), String> {
+    unmixed(s)?;
+    has_smart(s)?;
+    let Some(layers) = selected_layers(s)? else { return Ok(()) };
+    if layers.len() > 1 {
+        return Err("several smart objects are selected; Export Contents works on one smart object".into());
+    }
+    exportable(s, s.active().and_then(|d| d.active_layer).ok_or("no active layer")?)
+}
 /// Several layers selected that mix smart objects with other layers (#18459, observed in the
 /// reference with a smart object and a pixel layer, in either order): Convert to Smart Object,
 /// Update All Modified Content, Embed All Linked, Convert to Linked… and Convert to Layers stay
@@ -438,6 +461,22 @@ pub(crate) fn explicit_replace_enabled(s: &Session, id: &str, p: &Value) -> Opti
     crate::commands::explicit_layer(s, p).ok().flatten()?;
     Some(contents::replace_targets(s, p).map_err(|e| e.to_string()).and_then(|ids| none_locked(s, &ids)))
 }
+/// Export Contents naming its layer exports that smart object whatever else is selected (#27007). A `layer` that
+/// names no layer is refused with its reason, as the run does, instead of judging the selection.
+pub(crate) fn explicit_export_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    if id != "layer.smartObjects.exportContents" {
+        return None;
+    }
+    let layer = match crate::commands::explicit_layer(s, p) {
+        Ok(Some(layer)) => layer,
+        Ok(None) => return None,
+        Err(e) => return Some(Err(e.to_string())),
+    };
+    if s.active()?.doc.layer(layer).is_none() {
+        return Some(Err(format!("no layer with id {}", layer.0)));
+    }
+    Some(exportable(s, layer))
+}
 fn not_smart(s: &Session) -> std::result::Result<(), String> {
     super::enabled::has_layer(s)?;
     if active_smart(s).is_ok() { Err("the layer is already a smart object".into()) } else { Ok(()) }
@@ -591,7 +630,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Export Contents…",
             SO,
             r##"{"layer":id?,"path":str (another extension than the contents' own exports them in that format)}"##,
-            |s| unmixed(s).and_then(|_| has_smart(s)),
+            one_exportable_smart,
             export_contents
         ),
         spec!("layer.smartObjects.relinkToFile", "Relink to File…", SO, r##"{"layer":id?,"path":str}"##, replaceable_smart, |s, p| {
@@ -777,6 +816,8 @@ mod unpack;
 mod convert_opacity_tests;
 #[cfg(test)]
 mod document_wide_enabled_tests;
+#[cfg(test)]
+mod export_contents_enabled_tests;
 #[cfg(test)]
 mod history_names_tests;
 #[cfg(test)]
