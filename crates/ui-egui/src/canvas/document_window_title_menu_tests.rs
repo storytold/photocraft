@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use craft::ui::runtime::windows::WindowHost;
-use egui::accesskit::Role;
+use craft::ui::shell::ScreenMode;
+use egui::accesskit::{Action, ActionRequest, NodeId, Role, TreeId};
 use egui::{Event, Modifiers, PointerButton, Pos2, Rect, ViewportCommand, ViewportId, pos2, vec2};
 use egui_kittest::Harness;
 use serde_json::json;
@@ -23,6 +24,7 @@ fn window_rect() -> Rect {
 /// What a node of a window's access tree showed.
 #[derive(Clone, Debug)]
 struct Shown {
+    id: NodeId,
     role: Role,
     label: String,
     rect: Rect,
@@ -79,7 +81,8 @@ impl Host {
         let mut host = host.borrow_mut();
         host.commands.extend(full.viewport_output.get(&id).map(|output| output.commands.clone()).unwrap_or_default());
         if let Some(update) = full.platform_output.accesskit_update.take() {
-            let nodes = update.nodes.iter().map(|(_, n)| Shown {
+            let nodes = update.nodes.iter().map(|(id, n)| Shown {
+                id: *id,
                 role: n.role(),
                 label: n.label().unwrap_or_default().to_owned(),
                 rect: n.bounds().map_or(Rect::NOTHING, |b| Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32))),
@@ -173,12 +176,23 @@ impl Desktop {
     }
 
     fn bar(&self) -> Rect {
-        self.nodes(Role::Group).into_iter().find(|n| n.label.contains("floated") && n.rect.top() <= 1.0 && n.rect.height() < 60.0).expect("the title bar").rect
+        self.bar_node().rect
+    }
+
+    fn bar_node(&self) -> Shown {
+        self.nodes(Role::Group).into_iter().find(|n| n.label.contains("floated") && n.rect.top() <= 1.0 && n.rect.height() < 60.0).expect("the title bar")
     }
 
     /// A point on the bar's free band, between the app mark and the centred title.
     fn band(&self) -> Pos2 {
         self.bar().left_center() + vec2(70.0, 0.0)
+    }
+
+    /// The context menu action of the bar's access node.
+    fn ask_for_the_menu(&mut self) {
+        let request = ActionRequest { action: Action::ShowContextMenu, target_tree: TreeId::ROOT, target_node: self.bar_node().id, data: None };
+        self.send(vec![Event::AccessKitActionRequest(request)]);
+        self.steps(3);
     }
 
     fn pick(&mut self, label: &str) {
@@ -256,6 +270,47 @@ fn an_entry_picked_as_its_window_closes_leaves_the_other_document_alone() {
     assert_eq!(d.h.state().session.documents().len(), 1, "the window closed its document");
     assert_eq!(d.active(), "docked");
     assert!(d.h.state().top_dialog().is_none(), "the command ran on the other document");
+}
+
+/// The dialog an entry opens lets releases through to the window but no press, so a right click there is a release alone.
+#[test]
+fn a_right_click_under_a_dialog_opens_nothing() {
+    let mut d = Desktop::new();
+    let at = d.band();
+    d.click(at, PointerButton::Secondary);
+    d.pick("Image Size…");
+    assert!(d.h.state().dialog_open());
+    d.click(at, PointerButton::Secondary);
+    assert!(d.labels().is_empty(), "{:?}", d.labels());
+    d.ask_for_the_menu();
+    assert!(d.labels().is_empty(), "{:?}", d.labels());
+}
+
+#[test]
+fn assistive_technology_opens_the_menu() {
+    let mut d = Desktop::new();
+    d.ask_for_the_menu();
+    assert_eq!(d.labels(), ROWS);
+    assert_eq!(d.active(), "floated");
+}
+
+#[test]
+fn the_menu_stays_closed_after_full_screen_hid_its_window() {
+    let mut d = Desktop::new();
+    // Full screen hides the windows only when no document is in the main window.
+    d.h.state_mut().run("file.close", json!({"save": false})).unwrap();
+    d.steps(3);
+    assert_eq!(d.active(), "floated");
+    let at = d.band();
+    d.click(at, PointerButton::Secondary);
+    assert_eq!(d.labels(), ROWS);
+    d.h.state_mut().ui.view.screen_mode = ScreenMode::FullScreen;
+    d.steps(4);
+    d.h.state_mut().ui.view.screen_mode = ScreenMode::Standard;
+    d.host.borrow_mut().shown.clear();
+    d.steps(4);
+    assert!(d.bar().is_positive(), "the window is back");
+    assert!(d.labels().is_empty(), "{:?}", d.labels());
 }
 
 #[test]

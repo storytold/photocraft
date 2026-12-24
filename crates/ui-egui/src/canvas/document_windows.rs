@@ -6,7 +6,7 @@ use craft::behavior::canvas::zoom::wrapped_canvas;
 use craft::behavior::kurbo::Size;
 use craft::host::target::WindowState;
 use craft::ui::canvas::{ToolHost, ViewCommands, ViewRequest};
-use craft::ui::contract::overlay::{Anchor, Opener};
+use craft::ui::contract::overlay::{Anchor, Opener, offer_context_menu};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, SizeLimits, Trigger};
 use craft::ui::menu::Menu;
 use craft::ui::runtime::env::Env;
@@ -1651,29 +1651,44 @@ struct TitleBarMenu {
     open: Option<(ViewKey, egui::Pos2)>,
     /// The last press of the secondary button in the window went down on the bar's move band.
     pressed_here: bool,
+    /// The app's frame that last showed the bar.
+    frame: u64,
 }
 
-/// The menu a right click on the title bar `bar` of the floating window `window` opens at the pointer (#27778). The
-/// click makes the view `key`, which the window shows, the active one, so the entries are enabled as in the menu bar.
+/// The menu a right click on the title bar `bar` of the floating window `window` opens at the pointer (#27778), and
+/// assistive technology's context menu action on the bar opens under it, unless a dialog is open. The request makes the view `key`, which the window shows, the active one, so the entries are enabled as in the menu bar.
 /// The app mark, the caption buttons and the resize edges open nothing. Returns the command picked in this pass.
 fn title_bar_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, window: u64, key: ViewKey, bar: &ShownBar) -> Option<&'static str> {
     let ctx = ui.ctx().clone();
     let id = egui::Id::unique(("floating document title bar menu", window));
     let mut menu = ctx.data(|d| d.get_temp::<TitleBarMenu>(id)).unwrap_or_default();
+    // A frame without the bar took its menu away: it stays closed when the bar shows again.
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    if menu.frame.saturating_add(1) < frame {
+        menu = TitleBarMenu::default();
+    }
+    menu.frame = frame;
     let regions = WindowHost::of(&ctx).caption_regions(ctx.viewport_id());
     let on_band =
         |at: egui::Pos2| bar.rect.contains(at) && !bar.mark.contains(at) && regions.as_ref().is_some_and(|regions| regions.hit(at) == Some(WindowHit::Move));
     // A drag with the secondary button that began elsewhere (a brush resize on the canvas) and ends here is no click.
-    let pressed = ctx.input(|i| {
-        i.events.iter().rev().find_map(|event| match event {
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: true, .. } => Some(*pos),
+    let (pressed, ends_released) = ctx.input(|i| {
+        let secondary = |event: &egui::Event| match event {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, .. } => Some((*pos, *pressed)),
             _ => None,
-        })
+        };
+        let pressed = i.events.iter().rev().filter_map(secondary).find(|(_, pressed)| *pressed).map(|(at, _)| at);
+        (pressed, i.events.iter().rev().find_map(secondary).is_some_and(|(_, pressed)| !pressed))
     });
     if let Some(at) = pressed {
         menu.pressed_here = on_band(at);
     }
-    if let Some(at) = Opener::context_release_at(&bar.response).filter(|&at| menu.pressed_here && on_band(at)) {
+    let clicked = Opener::context_release_at(&bar.response).filter(|&at| menu.pressed_here && on_band(at));
+    // A release ends its press: one whose own press never came, as under a modal dialog, opens nothing.
+    menu.pressed_here &= !ends_released;
+    offer_context_menu(&ctx, bar.response.id);
+    let requested = Opener::context_key_at(&bar.response).filter(|_| !app.dialog_open()).map(|rect| rect.left_bottom());
+    if let Some(at) = clicked.or(requested) {
         if active_key(app) != Some(key) {
             activate_view(app, key);
             ctx.data_mut(|d| d.remove::<DeferredActivation>(deferred_activation_key()));
