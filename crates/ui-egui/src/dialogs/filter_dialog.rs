@@ -1066,7 +1066,7 @@ fn dialog_title(command: &str, label: &str) -> Label {
 /// The build closure of a command dialog over its values, over the active document's canvas: its droppers, the Blur
 /// Gallery's pins and the preview pane's locator take presses there.
 fn builder(
-    app: &PhotocraftApp,
+    app: &mut PhotocraftApp,
     command: &str,
     title: Label,
     params: Vec<Param>,
@@ -1081,6 +1081,8 @@ fn builder(
     let listed = Mutex::new((photocraft_engine::installed_profiles::changes(), params));
     let fade_opened = (command == super::fade_modes::COMMAND).then(|| fade_opening(app, command, &reset));
     let fade_state = Arc::new(Mutex::new(FadeResetState::default()));
+    // Bitmap's Custom Pattern row picks from the pattern library, as Edit > Fill's does (#29013).
+    let patterns = (command == crate::bitmap_dialog::COMMAND).then(|| crate::panels::preset_browser::pattern_swatches(app));
     move |fields: &mut DialogFields| {
         let reset = match &fade_opened {
             Some(opening) => fade_reset(&reset, fields, opening, &fade_state),
@@ -1119,6 +1121,9 @@ fn builder(
         }
         if let Some(canvas) = canvas {
             dialog = dialog.canvas(canvas);
+        }
+        if let Some(patterns) = &patterns {
+            dialog = dialog.patterns(crate::panels::preset_browser::pattern_source(patterns.clone()));
         }
         if key == "image.mode.colorTable" {
             dialog = dialog.extra_buttons(vec![
