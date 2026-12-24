@@ -828,6 +828,9 @@ pub struct StampParams<'a> {
     pub selection: Option<&'a [f32]>,
     pub lock_transparent: bool,
     pub alpha: Option<usize>,
+    /// White in the destination's colour channels: a stroke also starts where the destination is
+    /// closer to it than Tolerance. `None` leaves that rule out.
+    pub white: Option<&'a [f32]>,
 }
 
 fn dest_pixels(p: &StampParams<'_>) -> Result<u64, StampError> {
@@ -984,12 +987,48 @@ const START_RADIUS: f32 = 2.5;
 /// scale, so their threshold is equivalent to Euclidean distance greater than Tolerance.
 const TOLERANCE_SCALE: f32 = 0.6;
 
-/// Mean difference between `src` and `dest` around the dab's centre, where its stroke starts
-/// (working-space peak is 1). Per pixel it is the larger of the scaled Euclidean colour distance
-/// and the alpha change. The flag records whether colour contributes to the mean, requiring a
-/// strict threshold while alpha-only changes keep their inclusive threshold. Fully transparent
-/// source samples are left out; an entirely transparent start has a mean of `0.0`.
-fn start_diff(p: &StampParams<'_>, dab: &Dab) -> Option<(f32, bool)> {
+/// Alpha from which a pixel counts as opaque: full coverage, less only the rounding error of
+/// interpolating it.
+const OPAQUE: f32 = 1.0 - 1.0e-6;
+
+/// What Tolerance measures around a stroke's start.
+struct StartDiff {
+    /// Mean difference between the source and the destination, in working-space units.
+    source: f32,
+    /// Whether colour contributes to `source`: colour has to exceed the threshold, while alpha-only
+    /// changes may also meet it.
+    colour: bool,
+    /// Mean Euclidean distance between the destination and white, `None` where the near-white rule
+    /// does not apply: no white given, or pixels that are not opaque on both sides.
+    white: Option<f32>,
+}
+
+impl StartDiff {
+    /// Whether a stroke starts here: far enough from the source, or close enough to white (#28459).
+    fn starts(&self, tolerance: f32) -> bool {
+        let threshold = tolerance * TOLERANCE_SCALE;
+        self.source > threshold || (!self.colour && self.source == threshold) || self.white.is_some_and(|d| d < tolerance)
+    }
+}
+
+/// Euclidean distance between the colour channels of `px` and `white`, `None` when `white` has
+/// fewer channels.
+fn white_distance(px: &[f32], white: &[f32], alpha: Option<usize>) -> Option<f32> {
+    let mut sum = 0.0f32;
+    for (i, &v) in px.iter().enumerate() {
+        if alpha != Some(i) {
+            let d = v - white.get(i)?;
+            sum += d * d;
+        }
+    }
+    Some(sum.sqrt())
+}
+
+/// Mean differences around the dab's centre, where its stroke starts (working-space peak is 1).
+/// Per pixel the difference between `src` and `dest` is the larger of the scaled Euclidean colour
+/// distance and the alpha change. Fully transparent source samples are left out; an entirely
+/// transparent start has a mean of `0.0`.
+fn start_diff(p: &StampParams<'_>, dab: &Dab) -> Option<StartDiff> {
     if !(dab.x.is_finite() && dab.y.is_finite()) {
         return None;
     }
@@ -1000,6 +1039,7 @@ fn start_diff(p: &StampParams<'_>, dab: &Dab) -> Option<(f32, bool)> {
     let mut sampled = vec![0.0f32; p.ch];
     // Avoid summation drift turning equal per-pixel distances into a larger neighbourhood mean.
     let mut sum = 0.0f64;
+    let mut white_sum = p.white.map(|_| 0.0f64);
     let mut count = 0u32;
     let mut transparent = 0u32;
     let mut colour_contributes = false;
@@ -1021,8 +1061,13 @@ fn start_diff(p: &StampParams<'_>, dab: &Dab) -> Option<(f32, bool)> {
             }
             if p.alpha.is_some_and(|a| sampled.get(a).is_some_and(|&v| v == 0.0)) {
                 transparent = transparent.saturating_add(1);
+                white_sum = None;
                 continue;
             }
+            // Partly transparent pixels keep the source rule alone.
+            let opaque = p.alpha.is_none_or(|a| [dst.get(a), sampled.get(a)].into_iter().flatten().all(|&v| v >= OPAQUE));
+            let to_white = p.white.filter(|_| opaque).and_then(|white| white_distance(dst, white, p.alpha));
+            white_sum = white_sum.zip(to_white).map(|(sum, d)| sum + f64::from(d));
             let (mut colour, mut alpha) = (0.0f32, 0.0f32);
             for i in 0..nch {
                 let Some((&s, &d)) = sampled.get(i).zip(dst.get(i)) else { continue };
@@ -1040,10 +1085,11 @@ fn start_diff(p: &StampParams<'_>, dab: &Dab) -> Option<(f32, bool)> {
     }
     if count == 0 {
         // Stamping a fully transparent sample leaves the pixel as it is.
-        return (transparent > 0).then_some((0.0, false));
+        return (transparent > 0).then_some(StartDiff { source: 0.0, colour: false, white: None });
     }
-    let mean = (sum / f64::from(count)) as f32;
-    mean.is_finite().then_some((mean, colour_contributes))
+    let source = (sum / f64::from(count)) as f32;
+    let white = white_sum.map(|sum| (sum / f64::from(count)) as f32);
+    source.is_finite().then_some(StartDiff { source, colour: colour_contributes, white })
 }
 
 /// Stamp posed dabs into `dest`, tile by tile, reading `src` at each dab's rotated positions.
@@ -1073,10 +1119,9 @@ pub fn stamp_blended(p: &mut StampParams<'_>, blend: Option<NativeBlend>) -> Res
     let tiles = tile_grid(p.dest_w, p.dest_h, p.dest_origin, p.tile);
     let mut written = 0u32;
     let dabs: Vec<Dab> = p.dabs.to_vec();
-    let threshold = p.tolerance * TOLERANCE_SCALE;
     for dab in &dabs {
         let Some(bounds) = dab_bounds(dab) else { continue };
-        if p.tolerance > 0.0 && start_diff(p, dab).is_some_and(|(m, colour)| m < threshold || (colour && m == threshold)) {
+        if p.tolerance > 0.0 && start_diff(p, dab).is_some_and(|d| !d.starts(p.tolerance)) {
             continue;
         }
         let overlapping: Vec<(i32, i32, i32, i32)> = tiles.iter().copied().filter(|t| dab_intersects(dab, *t)).collect();
@@ -1154,13 +1199,12 @@ pub fn stamp_strokes(p: &mut StampParams<'_>, strokes: &[Stroke], blend: Option<
     }
     let tiles = tile_grid(p.dest_w, p.dest_h, p.dest_origin, p.tile);
     let all: &[Dab] = p.dabs;
-    let threshold = p.tolerance * TOLERANCE_SCALE;
     let mut written = 0u32;
     for stroke in strokes {
         let Some(dabs) = all.get(stroke.first..stroke.first.saturating_add(stroke.len)) else { return Err(StampError::Mismatched) };
         let Some(head) = dabs.first() else { continue };
         // A start with no source pixel to compare (beyond the source's edge) changed nothing there.
-        if p.tolerance > 0.0 && start_diff(p, head).is_none_or(|(m, colour)| m < threshold || (colour && m == threshold)) {
+        if p.tolerance > 0.0 && start_diff(p, head).is_none_or(|d| !d.starts(p.tolerance)) {
             continue;
         }
         let Some(colour) = stroke_colour(p, stroke.start, stroke.sigma) else { continue };
@@ -1187,5 +1231,7 @@ mod stroke_generator_tests;
 mod tests;
 #[cfg(test)]
 mod tolerance_distance_tests;
+#[cfg(test)]
+mod tolerance_near_white_tests;
 #[cfg(test)]
 mod tolerance_tests;
