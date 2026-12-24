@@ -187,7 +187,9 @@ fn confirm_edit(app: &mut PhotocraftApp, guide: &Guide) -> Result<(), String> {
     if let Some(i) = index {
         crate::guide_select::select(app, to, i);
     }
-    if !app.active_show().guides {
+    // Canvas Guides draws them, also when it is off by itself.
+    let show = app.active_show();
+    if !(show.guides && show.canvas_guides) {
         app.set_show_canvas_guides(true);
     }
     Ok(())

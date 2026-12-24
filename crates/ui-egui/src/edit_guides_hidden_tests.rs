@@ -92,6 +92,21 @@ fn a_change_moves_the_hidden_guide_and_shows_the_guides() {
     assert_eq!(guide_select::selected(h.state()), Some((true, 0)));
 }
 
+/// View > Show > Canvas Guides hides them too, with Guides still on for the artboards.
+#[test]
+fn a_change_shows_the_guides_that_canvas_guides_hides() {
+    let mut h = harness();
+    invoke(&mut h, "view.show.canvasGuides").unwrap();
+    assert!(h.state().active_show().guides && guide_select::selected(h.state()).is_none(), "hidden by Canvas Guides alone");
+    let id = open(&mut h);
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "position", json!(80.0)).unwrap();
+    h.run_steps(3);
+    confirm(&mut h, id);
+    assert_eq!(vertical(&h), [80.0]);
+    assert_eq!(guide_select::selected(h.state()), Some((true, 0)), "shown and selected again");
+}
+
 #[test]
 fn hidden_guides_take_no_click_or_key_and_a_lock_greys_the_entry() {
     let mut h = harness();
