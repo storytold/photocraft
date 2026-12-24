@@ -232,6 +232,20 @@ fn pick(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "layer": target.0 }))
 }
 
+/// Whether a solid-colour fill layer shows in `area` (within the canvas) through its pixel mask
+/// (#28546); its own bounds are the canvas. `true` for every other layer: a pixel layer counts also
+/// where its mask hides it, and other fills and a vector mask were not measured.
+fn shows_through_mask(l: &photocraft_doc::Layer, canvas: Rect, area: Rect) -> bool {
+    let Some(mask) = l.mask.as_ref().filter(|m| m.enabled && m.density >= 1.0) else { return true };
+    if !matches!(l.content, LayerContent::Fill(photocraft_doc::Fill::Solid(_))) || l.vector_mask.is_some() {
+        return true;
+    }
+    // With a feather the mask as the canvas shows it (the renderer's own copy), else its stored values.
+    let feathered = photocraft_compose::masks::combined_mask(l, canvas);
+    let shown = feathered.as_ref().unwrap_or(&mask.surface);
+    area.tiles().any(|tile| shown.read_region(tile.rect().intersect(&area)).iter().any(|v| *v > 0.0))
+}
+
 /// Visible layers whose content touches document rect `r`, top to bottom, excluding the locked
 /// Background and layers with effective All locks. A layer on an artboard counts only where the
 /// board shows it. Without artboards a layer's own pixels or shape count also outside the canvas
@@ -315,7 +329,7 @@ fn layers_in_rect_with_locks(doc: &Document, r: Rect, group: bool, skip_position
                 b = if b.is_empty() { drawn } else { b.union(&drawn) };
             }
         }
-        if b.is_empty() || b.intersect(&r).is_empty() {
+        if b.is_empty() || b.intersect(&r).is_empty() || !shows_through_mask(l, canvas, b.intersect(&r)) {
             continue;
         }
         let id = if group { top_group(doc, l.id) } else { l.id };
@@ -404,6 +418,10 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "pick_artboard_empty_spot_tests.rs"]
 mod pick_artboard_empty_spot_tests;
+
+#[cfg(test)]
+#[path = "pick_marquee_fill_mask_tests.rs"]
+mod pick_marquee_fill_mask_tests;
 
 #[cfg(test)]
 #[path = "pick_board_position_lock_tests.rs"]
