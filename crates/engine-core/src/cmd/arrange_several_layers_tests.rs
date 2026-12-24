@@ -131,11 +131,12 @@ fn the_background_and_artboards_keep_their_place() {
     choose(&mut s, &["B", "Background"]);
     assert!(s.execute("layer.arrange.bringToFront", json!({})).is_err());
 
-    for select in [["L", "R"], ["Left", "Right"], ["L", "Right"], ["Left", "L"]] {
-        for command in ["sendToBack", "bringToFront"] {
-            assert_only_the_active_layer_moves(two_artboards, &select, command);
-        }
+    let (boards, swapped) = ("Right{ R } Left{ L } Background", "Left{ L } Right{ R } Background");
+    for (select, to_back) in [(["L", "R"], boards), (["Left", "Right"], swapped), (["L", "Right"], swapped), (["Left", "L"], boards)] {
+        assert_only_the_active_layer_moves(two_artboards, &select, "sendToBack", to_back);
+        assert_only_the_active_layer_moves(two_artboards, &select, "bringToFront", boards);
     }
+    assert_only_the_active_layer_moves(two_artboards, &["R", "Left"], "bringToFront", swapped);
 }
 
 /// Artboard Right with layer R above artboard Left with layer L.
@@ -152,16 +153,14 @@ fn two_artboards() -> Session {
     s
 }
 
-/// With `select` selected, the last of them active, `command` does what it does with that one selected alone.
-fn assert_only_the_active_layer_moves(document: fn() -> Session, select: &[&str], command: &str) {
-    let result_of = |select: &[&str]| {
+/// With `select` selected, the last of them active, and with that one selected alone, `command` gives the rows `want`.
+fn assert_only_the_active_layer_moves(document: fn() -> Session, select: &[&str], command: &str, want: &str) {
+    for selected in [select, &select[select.len() - 1..]] {
         let mut s = document();
-        choose(&mut s, select);
-        let result = s.execute(&format!("layer.arrange.{command}"), json!({})).map_err(|e| e.to_string());
-        (result, rows(&s))
-    };
-    let alone = &select[select.len() - 1..];
-    assert_eq!(result_of(select), result_of(alone), "{command} {select:?}");
+        choose(&mut s, selected);
+        let result = if rows(&s) == want { json!({"moved": false}) } else { Value::Null };
+        assert_eq!((arrange(&mut s, command), rows(&s).as_str()), (result, want), "{command} {selected:?}");
+    }
 }
 
 /// The stack with Grp as a frame.
@@ -183,8 +182,9 @@ fn a_layer_in_a_frame_stays_in_it() {
     choose(&mut s, &["G1", "C"]);
     arrange(&mut s, "bringToFront");
     assert_eq!(rows(&s), "C E D Grp{ G1 G2 } B A Background", "only the active layer moves");
-    for select in [["C", "G1"], ["Grp", "G1"], ["G1", "Grp"]] {
-        assert_only_the_active_layer_moves(framed_stack, &select, "bringToFront");
+    let frame_on_top = "Grp{ G1 G2 } E D C B A Background";
+    for (select, want) in [(["C", "G1"], STACK), (["Grp", "G1"], STACK), (["G1", "Grp"], frame_on_top)] {
+        assert_only_the_active_layer_moves(framed_stack, &select, "bringToFront", want);
     }
 }
 
