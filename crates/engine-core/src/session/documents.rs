@@ -27,12 +27,14 @@ impl Session {
         &self.docs
     }
 
-    /// IDs of the documents still open, in the order they opened. Moving tabs does not change this order.
+    /// IDs of the documents still open, in the order they opened. A member of a set opened together, or a
+    /// replacement for another document, takes its place through [`Self::move_in_opening_order`]. Moving tabs does
+    /// not change this order.
     pub fn document_opening_order(&self) -> &[photocraft_doc::DocId] {
         &self.open_document_order
     }
 
-    /// Changes whenever a document is opened, closed, renamed or moved to another position.
+    /// Changes whenever a document is opened, closed, renamed or moved to another position, in the tabs or in the opening order.
     pub fn documents_generation(&self) -> u64 {
         self.documents_generation
     }
@@ -199,6 +201,17 @@ impl Session {
         self.active = active.and_then(|id| self.docs.iter().position(|d| d.doc.id == id));
         self.note_active_change();
         Some(to)
+    }
+
+    /// Move the open document `id` to position `to` (clamped to the last) of the opening order, for a document whose
+    /// place is known better than by when its load finished: a file of a set opened together, or a replacement for
+    /// another document. Tabs stay where they are, as [`Self::move_document`] leaves this order alone.
+    pub fn move_in_opening_order(&mut self, id: photocraft_doc::DocId, to: usize) {
+        let Some(from) = self.open_document_order.iter().position(|&open| open == id) else { return };
+        // The Window menu numbers the documents in this order.
+        if move_item(&mut self.open_document_order, from, to).is_some_and(|to| to != from) {
+            self.documents_generation = self.documents_generation.wrapping_add(1);
+        }
     }
 
     /// Resolve a Photoshop action's offset in opening order, returning its current tab index.

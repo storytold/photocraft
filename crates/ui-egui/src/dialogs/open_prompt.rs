@@ -396,7 +396,7 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
         st.source_read_only = read_only;
         photocraft_engine::fx_view_cmds::collapse_all(st);
     }
-    let slot = crate::jobs_ui::tab_slot(app, slot, order);
+    let slot = crate::jobs_ui::tab_slot(app, document, slot, order);
     let index = match slot {
         Some(slot) => app
             .run("document.move", json!({"document": index, "to": slot}))
