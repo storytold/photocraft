@@ -762,10 +762,15 @@ impl PhotocraftApp {
     /// tab. Restore by ID as script events can close or reorder documents during a save.
     pub(crate) fn with_document<T>(&mut self, id: DocId, run: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
         let active = self.session.active().map(|d| d.doc.id);
+        // The user doesn't visit `id`, so a view sync while it is active leaves the Eraser its last point (#28525).
+        let stroke_end = self.last_stroke_end;
         self.refocus(id)?;
         let result = run(self);
         if let Some(active) = active {
             let _ = self.refocus(active);
+            if active != id {
+                self.last_stroke_end = stroke_end;
+            }
         }
         result
     }

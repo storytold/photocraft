@@ -72,6 +72,24 @@ fn the_eraser_forgets_its_point_and_starts_again_from_the_next_dab() {
     }
 }
 
+/// A save that ends while another document is in front makes its own document active for a moment.
+#[test]
+fn a_save_of_another_document_is_no_visit() {
+    let mut app = app(Tool::Eraser);
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    let other = app.active_doc_id().unwrap();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "window.nextDocument", json!({})).unwrap();
+    testing::click(&mut app, FIRST, Modifiers::NONE);
+    app.with_document(other, |app| {
+        app.saved(other, 1, "other.psd", &[], false);
+        Ok(())
+    })
+    .unwrap();
+    testing::click(&mut app, SECOND, Modifiers::SHIFT);
+    assert!(line(&app, FIRST, SECOND));
+}
+
 #[test]
 fn without_a_visit_and_with_the_brush_the_line_stays() {
     for (tool, visits) in [(Tool::Eraser, false), (Tool::Brush, true)] {

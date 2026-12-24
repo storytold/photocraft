@@ -907,7 +907,8 @@ impl PhotocraftApp {
             crate::tools::gradient_ui::reset_greyed_mode(self);
             // The Eraser's last point ends with a visit to another document, so the next ⇧-click there is a lone mark
             // (#28525). Lines of the other painting tools were not measured.
-            if self.ui.tool == state::Tool::Eraser {
+            let elsewhere = self.last_stroke_end.is_some_and(|(id, _)| document.as_ref().map(|d| d.0) != Some(id));
+            if elsewhere && self.ui.tool == state::Tool::Eraser {
                 self.last_stroke_end = None;
             }
         }
