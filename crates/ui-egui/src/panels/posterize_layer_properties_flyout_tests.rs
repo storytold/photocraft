@@ -86,10 +86,15 @@ fn a_posterize_layer_lists_auto_select_and_reset_in_order_with_no_presets() {
 /// The menu is not measured in CMYK, Lab or Indexed documents: a Posterize layer there keeps the menu it had.
 #[test]
 fn unmeasured_document_modes_keep_the_menu_without_posterize_rows() {
-    for mode in ["cmyk", "lab"] {
+    for mode in ["cmyk", "lab", "indexed"] {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", json!({"width": 24, "height": 16, "mode": mode})).unwrap();
+        // The Indexed document is built in RGB with the Posterize layer, then its mode is set.
+        app.run("file.new", json!({"width": 24, "height": 16, "mode": if mode == "indexed" { "rgb" } else { mode }})).unwrap();
         app.run("layer.newAdjustmentLayer.posterize", json!({})).unwrap();
+        if mode == "indexed" {
+            let state = app.session.active_mut().unwrap();
+            std::sync::Arc::make_mut(state.doc_mut()).mode = photocraft_doc::ColorMode::Indexed;
+        }
         app.ui.mask_target = false;
         let state = app.session.active().unwrap();
         assert_ne!(state.doc.mode, photocraft_doc::ColorMode::Rgb, "{mode}: the document is in the asked mode");
