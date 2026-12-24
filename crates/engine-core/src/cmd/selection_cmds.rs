@@ -361,13 +361,16 @@ fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "selected": selected }))
 }
 
-fn parse_color(p: &Value) -> [f32; 3] {
+/// `linear`: the document holds linear light, so a hex colour, which is tone-encoded, is decoded to match its pixels
+/// (#26965). An array is taken as stored.
+fn parse_color(p: &Value, linear: bool) -> [f32; 3] {
     match p.get("color") {
         Some(Value::Array(a)) if a.len() >= 3 => [0, 1, 2].map(|i| a[i].as_f64().unwrap_or(0.0) as f32),
         Some(Value::String(h)) => {
             let h = h.trim_start_matches('#');
             let c = |i: usize| h.get(i..i + 2).and_then(|x| u8::from_str_radix(x, 16).ok()).map_or(0.0, |v| f32::from(v) / 255.0);
-            [c(0), c(2), c(4)]
+            let encoded = [c(0), c(2), c(4)];
+            if linear { encoded.map(photocraft_color::convert::srgb_to_linear) } else { encoded }
         }
         _ => [0.0; 3],
     }
@@ -487,13 +490,18 @@ impl ColorRangeSamples {
                 order
             }
         };
+        // As Image > Mode > 32 Bits/Channel tags it. Other profiles and untagged documents were not measured.
+        let linear = s.active().is_some_and(|d| {
+            d.doc.depth == photocraft_doc::SampleType::F32
+                && crate::color_cmds::embedded_profile(&d.doc).is_some_and(|p| p.same_colors(craft_cms::Builtin::LinearSrgb.profile()))
+        });
         let mut fixed: Vec<[f32; 3]> = Vec::new();
         if let Some(cs) = p.get("colors") {
             let cs = cs.as_array().ok_or_else(|| bad("`colors` must be a list of colours".into()))?;
-            fixed.extend(cs.iter().map(|c| parse_color(&json!({ "color": c }))));
+            fixed.extend(cs.iter().map(|c| parse_color(&json!({ "color": c }), linear)));
         }
         if p.get("color").is_some() {
-            fixed.push(parse_color(p));
+            fixed.push(parse_color(p, linear));
         }
         // Localized Color Clusters: Range is a percentage of the canvas's longer side.
         let plus_at: Vec<(f32, f32)> = plus.iter().filter_map(|x| x.at).collect();
@@ -1089,6 +1097,8 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod color_range_32_bit_color_tests;
 #[cfg(test)]
 mod wand_rgb_channel_tests;
 
