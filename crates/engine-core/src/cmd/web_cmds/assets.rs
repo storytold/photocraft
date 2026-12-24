@@ -86,17 +86,21 @@ pub fn parse_asset_name(name: &str, dpi: f64) -> Vec<AssetSpec> {
 
 /// [`parse_asset_name`] with the reason why in place of an asset whose quality or scale is impossible (#29962).
 fn parse_assets(name: &str, dpi: f64) -> Vec<std::result::Result<AssetSpec, String>> {
+    let parse = |item: &str| {
+        let zero = item.split_whitespace().next().filter(|first| first.strip_suffix('%').is_some_and(|n| n.parse() == Ok(0.0)));
+        match zero.and_then(|scale| Some((scale, item.trim_start().strip_prefix(scale)?))) {
+            Some((scale, rest)) if !parse_items(rest, dpi).is_empty() => vec![Err(format!("invalid scale: {scale}"))],
+            // Without an asset after it, the 0 % is part of a name like any other text.
+            _ => parse_items(item, dpi),
+        }
+    };
+    name.split([',', '+']).flat_map(parse).collect()
+}
+
+/// [`parse_assets`] where a scale of 0 stays in the file name, as [`parse_size`] leaves it.
+fn parse_items(name: &str, dpi: f64) -> Vec<std::result::Result<AssetSpec, String>> {
     let mut out = Vec::new();
     for item in name.split([',', '+']) {
-        // `parse_size` leaves a scale of 0 in the name.
-        let zero = item.split_whitespace().next().filter(|first| first.strip_suffix('%').is_some_and(|n| n.parse() == Ok(0.0)));
-        if let Some(scale) = zero {
-            let rest = item.trim_start().trim_start_matches(|c: char| !c.is_whitespace());
-            if !parse_assets(rest, dpi).is_empty() {
-                out.push(Err(format!("invalid scale: {scale}")));
-            }
-            continue;
-        }
         let (scale, width, height, rest) = parse_size(item, dpi);
         let file = rest.trim();
         let Some((stem_part, ext)) = file.rsplit_once('.') else { continue };

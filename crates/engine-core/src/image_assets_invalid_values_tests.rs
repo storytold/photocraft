@@ -71,11 +71,21 @@ fn a_bad_file_does_not_stop_another_one_of_the_same_layer() {
     assert_eq!((files, errors.len()), (vec!["b.png".to_string()], 1));
 }
 
+/// A layer name has no limit, so neither may the number of its scales.
+#[test]
+fn a_long_row_of_zero_scales_is_one_error() {
+    let name = "0% ".repeat(200_000) + "a.png";
+    let (_dir, files, errors) = written(&[&name]);
+    assert!(files.is_empty(), "{files:?}");
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0]["error"], "invalid scale: 0%");
+}
+
 /// Text that is no scale stays part of the name, also at 0 % when no asset follows.
 #[test]
 fn the_other_names_give_the_same_files() {
-    let (dir, files, errors) = written(&["-50% neg.png", "50 % spaced.png", "j1.jpg1", "j10.jpg10", "j100.jpg100%", "0% of nothing"]);
-    assert_eq!((files, errors), (["-50% neg.png", "50 % spaced.png", "j1.jpg", "j10.jpg", "j100.jpg"].map(String::from).to_vec(), vec![]));
+    let (dir, files, errors) = written(&["-50% neg.png", "50 % spaced.png", "0% .png", "j1.jpg1", "j10.jpg10", "j100.jpg100%", "0% of nothing"]);
+    assert_eq!((files, errors), (["-50% neg.png", "0% .png", "50 % spaced.png", "j1.jpg", "j10.jpg", "j100.jpg"].map(String::from).to_vec(), vec![]));
     for name in ["-50% neg.png", "50 % spaced.png"] {
         assert_eq!(size(&dir.path().join(name)), (20, 40), "{name}");
     }
