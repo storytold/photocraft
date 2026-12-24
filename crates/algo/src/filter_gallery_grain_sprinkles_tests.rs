@@ -27,7 +27,7 @@ fn sprinkled_share(intensity: f32) -> f32 {
 
     let is = |p: &[f32], c: [f32; 4]| p.iter().zip(c).all(|(a, b)| (a - b).abs() < 1e-5);
     let mut dots = 0;
-    for p in out.chunks_exact(4) {
+    for p in out.as_chunks::<4>().0 {
         if is(p, PAPER) {
             dots += 1;
         } else {
