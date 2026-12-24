@@ -152,6 +152,8 @@ pub mod plugin_cmds;
 pub mod preset_import_cmds;
 pub mod print_cmds;
 #[cfg(test)]
+mod picture_frame_selection_tests;
+#[cfg(test)]
 mod remove_background_locked_layer_tests;
 #[cfg(test)]
 mod remove_background_mask_target_tests;

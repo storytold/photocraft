@@ -185,12 +185,23 @@ fn run_tree(s: &mut Session, p: &Value) -> Result<Value> {
     draw(s, "Tree…", p, prims, json!({ "treeType": name }))
 }
 
+/// The area Picture Frame is laid out in: the selection's bounds inside the canvas, or the whole
+/// canvas without a selection. `draw` still clips the result to the selection's shape.
+fn frame_area(s: &Session) -> Result<Rect> {
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let canvas = d.doc.bounds();
+    Ok(match &d.doc.selection {
+        Some(sel) => canvas.intersect(&sel.content_bounds()),
+        None => canvas,
+    })
+}
+
 fn run_frame(s: &mut Session, p: &Value) -> Result<Value> {
     let mut m = normalized(p, &["vineColor", "flowerColor", "leafColor"]);
     index_param(&mut m, "frame", &render2::FRAME_STYLES);
     whole_numbers(&mut m, &["frame", "lines", "seed"]);
     let spec: FrameSpec = spec_from(m)?;
-    let prims = render2::picture_frame(&spec, canvas(s)?);
+    let prims = render2::picture_frame(&spec, frame_area(s)?);
     let name = render2::FRAME_STYLES[(spec.frame.clamp(1, render2::FRAME_STYLES.len() as u32) - 1) as usize];
     draw(s, "Picture Frame…", p, prims, json!({ "frame": name }))
 }
