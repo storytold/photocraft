@@ -62,9 +62,8 @@ fn span(lines: &[SnapLine], along: Axis, at: i32) -> Option<(f64, f64)> {
 #[test]
 fn a_sideways_drag_draws_the_start_centre_and_bottom() {
     let lines = drag(&mut document(START, false), START, [667, 400]);
-    for y in [460, 520] {
-        assert_eq!(span(&lines, Axis::X, y), Some((600.0, 817.0)), "y={y}: {lines:?}");
-    }
+    assert_eq!(span(&lines, Axis::X, 460), Some((675.0, 742.0)), "centre to centre (#17238): {lines:?}");
+    assert_eq!(span(&lines, Axis::X, 520), Some((600.0, 817.0)), "{lines:?}");
 }
 
 #[test]
@@ -111,10 +110,11 @@ fn a_mask_or_another_zoom_draws_none() {
     }
 }
 
-/// Type is not measured with Snap off either. With Snap on the same drag draws its start position lines.
+/// Type, point type too, is not measured with Snap off either. With Snap on the same drag draws its start position lines.
 #[test]
 fn paragraph_and_vertical_type_draw_none_with_snap_off() {
     for params in [
+        json!({"x": 400, "y": 560, "text": "Hxg", "font": "Inter", "size": 40}),
         json!({"box": [400, 560, 150, 60], "text": "Hxg", "font": "Inter", "size": 40}),
         json!({"x": 400, "y": 560, "text": "Hxg", "font": "Inter", "size": 40, "orientation": "vertical"}),
     ] {
@@ -125,4 +125,26 @@ fn paragraph_and_vertical_type_draw_none_with_snap_off() {
             assert_eq!(lines.iter().any(|l| l.along == Axis::X), snap, "{params}, snap {snap}: {lines:?}");
         }
     }
+}
+
+/// Point type draws only some of the lines its box lines up with, so a start position line gives way to another layer's
+/// only where that one is drawn. A layer level with the type here gets its centre line alone.
+#[test]
+fn point_type_keeps_the_start_lines_another_layer_does_not_draw() {
+    let mut app = document(START, true);
+    app.run("type.create", json!({"x": 400, "y": 560, "text": "Hxg", "font": "Inter", "size": 40})).unwrap();
+    let st = app.session.active().unwrap();
+    let [_, top, _, bottom] = crate::snap_ui::snapping_rect(&st.doc, st.active_layer.unwrap()).unwrap().map(|v| v as i32);
+    let type_layer = st.active_layer.unwrap().0;
+    app.run("layer.new.layer", json!({"name": "level"})).unwrap();
+    app.run("select.rect", json!({"x": 800, "y": top, "width": 50, "height": bottom - top})).unwrap();
+    app.run("edit.fill", json!({"color": "#3366ff"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.select", json!({"layer": type_layer})).unwrap();
+    let lines = drag_by(&mut app, [410.0, 550.0], [67.0, 0.0]);
+    for y in [top, bottom] {
+        assert!(span(&lines, Axis::X, y).is_some(), "start line at {y}: {lines:?}");
+    }
+    let centre = f64::from(top + bottom) / 2.0;
+    assert_eq!(lines.iter().filter(|l| l.along == Axis::X && (l.position - centre).abs() < 1e-6).count(), 1, "the other layer's alone: {lines:?}");
 }

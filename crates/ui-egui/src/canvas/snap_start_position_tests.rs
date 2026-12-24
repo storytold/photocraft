@@ -178,7 +178,7 @@ fn an_unaligned_drag_draws_no_line_and_keeps_the_raw_offset() {
     assert_eq!((b.x0, b.y0, b.x1, b.y1), ((M[0] + dx) as i32, (M[1] + dy) as i32, (M[2] + dx) as i32, (M[3] + dy) as i32));
 }
 
-/// Other layers keep pulling and lining exactly as before, with the start box in the set: the
+/// Other layers keep pulling and lining exactly as before; the start box only marks (#28344): the
 /// quiet layer's edge still takes the live box's edge.
 /// Guard test, passes on old `upstream/main` as well: it pins the neighbours the change must not move.
 #[test]
@@ -237,7 +237,7 @@ fn two_layers_dragged_together_add_no_start_position_target() {
 
 /// Neighbour case: Escape cancels a Move drag, and the start box goes with the drag - the press point
 /// and its edges are no targets once the host has cancelled the gesture.
-/// Red without the start box: the assertion before the cancel needs the start box as a target; the
+/// Red without the start box: the assertion before the cancel needs the lines its marks draw; the
 /// assertions after the cancel pass on old `upstream/main` as well.
 #[test]
 fn a_cancelled_drag_leaves_no_start_position_target() {
