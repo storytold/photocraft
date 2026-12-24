@@ -88,6 +88,18 @@ pub fn press_refused(app: &mut PhotocraftApp) -> bool {
     indexed
 }
 
+/// A press that would paint the mask of a hidden adjustment layer: an alert that says so, and no stroke (#31672).
+pub fn hidden_refused(app: &mut PhotocraftApp) -> bool {
+    follow_active_layer(app);
+    // `finish_stroke` has its own alert for an entry the document can't take.
+    if unavailable_kind(app).is_some() || ab::hidden_refusal(&app.session, kind(app)).is_none() {
+        return false;
+    }
+    let message = crate::i18n::fmt(tl!(crate::brush_refusal::HIDDEN), &[("tool", tl!("adjustment brush"))]);
+    let _ = crate::dialogs::alerts::alert(app, message);
+    true
+}
+
 /// Whether a press of `tool` is a "Choose an object" click or drag (#17619, #17620): the Adjustment
 /// Brush with its button on.
 pub fn choosing(app: &PhotocraftApp, tool: Tool) -> bool {
