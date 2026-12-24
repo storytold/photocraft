@@ -15,6 +15,7 @@ fn paints(shape: &Shape, wanted: &str) -> bool {
     match shape {
         Shape::Text(text) => text.galley.text() == wanted,
         Shape::Vec(shapes) => shapes.iter().any(|shape| paints(shape, wanted)),
+        Shape::PaintChunk(shapes) => shapes.iter().any(|clipped| paints(&clipped.shape, wanted)),
         _ => false,
     }
 }
