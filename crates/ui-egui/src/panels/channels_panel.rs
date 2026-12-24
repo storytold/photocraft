@@ -286,12 +286,14 @@ fn reveal(ctx: &egui::Context, st: &photocraft_engine::DocState, rows: &[Channel
     if before.document != now.document || before.active == now.active {
         return None;
     }
-    // Deleting the active channel falls back to the composite: the list does not jump to it.
-    let deleted = now.channels.len() < before.channels.len() && st.channel_view.target == ChannelTarget::Composite;
+    let count = |shown: &Shown, name: &String| shown.channels.iter().filter(|other| *other == name).count();
+    // Deleting the active channel falls back to the composite: the list does not jump to it. The channel that went must
+    // be the active one (its name occurs less often now), not another one deleted before the composite was targeted.
+    let deleted = st.channel_view.target == ChannelTarget::Composite && before.active_name().is_some_and(|name| count(&now, name) < count(&before, name));
     // Rows are named by their index, so a move or a deleted channel above gives the same active channel another row.
     // Channels have no id, and two can share a name: the name tells the channel only while it is the only one of that
     // name and no channel was added or renamed.
-    let only = |shown: &Shown, name: &String| shown.channels.iter().filter(|other| *other == name).count() == 1;
+    let only = |shown: &Shown, name: &String| count(shown, name) == 1;
     let renumbered = now.channels != before.channels
         && now.channels.iter().all(|name| before.channels.contains(name))
         && now.active_name().is_some_and(|name| before.active_name() == Some(name) && only(&before, name) && only(&now, name));

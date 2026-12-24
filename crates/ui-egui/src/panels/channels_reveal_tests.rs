@@ -100,6 +100,17 @@ fn deleting_the_active_channel_leaves_the_list_at_its_place() {
     assert!(in_view(&h, &format!("Alpha {}", CHANNELS - 1)), "the last channel left is in view");
 }
 
+/// Another channel is deleted and the composite targeted before the panel draws again: the active channel was not the
+/// deleted one, so the composite is revealed.
+#[test]
+fn the_composite_targeted_after_deleting_another_channel_scrolls_into_view() {
+    let mut h = harness();
+    assert!(!in_view(&h, "RGB"), "the list is at its end");
+    h.state_mut().run("channel.delete", json!({"channel": 0})).unwrap();
+    run(&mut h, "channel.target", json!({"channel": "composite"}));
+    assert!(in_view(&h, "RGB"), "the composite is in view");
+}
+
 /// The layer mask's row goes with its layer: fewer rows without a deleted channel.
 #[test]
 fn a_channel_made_active_while_the_mask_row_goes_scrolls_into_view() {
