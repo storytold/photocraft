@@ -76,9 +76,9 @@ pub(crate) fn opened_by_delete_key<R>(ctx: &egui::Context, f: impl FnOnce() -> R
     r
 }
 
-/// The blend modes Fill greys on the Quick Mask channel (#17488): the colour-only modes, which a channel can't take,
-/// and Behind and Clear.
-const QUICK_MASK_GREYED_MODES: [BlendMode; 6] =
+/// The blend modes Fill greys on a mask or a single channel (#17488, #27910): the colour-only modes, which one channel
+/// can't take, and Behind and Clear.
+const CHANNEL_GREYED_MODES: [BlendMode; 6] =
     [BlendMode::DarkerColor, BlendMode::LighterColor, BlendMode::Hue, BlendMode::Saturation, BlendMode::Color, BlendMode::Luminosity];
 
 /// The target Fill edits: a layer mask or channel the panels target, else the paint target.
@@ -100,9 +100,17 @@ fn quick_mask(app: &PhotocraftApp) -> bool {
     fill_target(app).as_str() == Some("quickMask")
 }
 
-/// The keys of the Mode entries greyed on the Quick Mask channel.
-fn quick_mask_greyed_keys() -> impl Iterator<Item = String> {
-    QUICK_MASK_GREYED_MODES.iter().map(|m| m.key().to_string()).chain(["behind".to_string(), "clear".to_string()])
+/// Whether Fill's `target` (as `edit.fill` takes it) is one channel: a mask, the Quick Mask, an alpha or spot channel, or
+/// a colour channel targeted alone (#27910). Two or more colour channels together are not measured and keep every option.
+fn single_channel(target: &Value) -> bool {
+    photocraft_engine::channel_cmds::gray_target(&json!({ "target": target })).is_some()
+        || target.get("color").is_some()
+        || target.get("colors").and_then(Value::as_array).is_some_and(|colors| colors.len() == 1)
+}
+
+/// The keys of the Mode entries greyed on a [`single_channel`].
+fn channel_greyed_keys() -> impl Iterator<Item = String> {
+    CHANNEL_GREYED_MODES.iter().map(|m| m.key().to_string()).chain(["behind".to_string(), "clear".to_string()])
 }
 
 /// Whether Fill's `target` (as `edit.fill` takes it) has transparency for Behind and Clear: not the Background
@@ -166,11 +174,11 @@ fn rows(app: &PhotocraftApp, first_pattern: Option<String>, preserve: Option<boo
         "preserveTransparency" => row.enabled_when_in("mode", BlendMode::LAYER_MODES.map(|m| m.key())),
         _ => row,
     }));
-    if quick_mask {
-        // The modes the document greys stay greyed; the channel adds its own (#17488).
+    if single_channel(&fill_target(app)) {
+        // The modes the document greys stay greyed; the channel adds its own (#17488, #27910).
         for row in rows.iter_mut().filter(|row| row.key == "mode") {
             let greyed: Vec<String> =
-                BlendMode::LAYER_MODES.iter().map(|m| m.key().to_string()).filter(|k| !row.option_enabled(k)).chain(quick_mask_greyed_keys()).collect();
+                BlendMode::LAYER_MODES.iter().map(|m| m.key().to_string()).filter(|k| !row.option_enabled(k)).chain(channel_greyed_keys()).collect();
             *row = row.clone().disabled_options(greyed);
         }
     }
@@ -200,8 +208,8 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
     let target = fill_target(app);
     // Alpha and Quick Mask belong to the document, independently of its active layer.
     let layer_bound = target.as_str() != Some("quickMask") && target.get("channel").is_none();
-    // Preserve Transparency has no meaning on the Quick Mask channel: greyed off there (#17488).
-    let preserve = if target.as_str() == Some("quickMask") { Some(false) } else { forced_preserve_transparency(app, &target) };
+    // Preserve Transparency has no meaning on a mask or a channel: greyed off there (#17488, #27910).
+    let preserve = if single_channel(&target) { Some(false) } else { forced_preserve_transparency(app, &target) };
     let surroundings = surroundings_available(app, &target);
     let mut held = json!({ "target": target });
     if let Some(st) = app.session.active() {
@@ -332,10 +340,10 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
 /// Fill with the confirmed choices; they are remembered only when the fill succeeded.
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     let captured = captured(app, &result.key);
-    // The Mode entries the dialog greyed on the Quick Mask channel: the channel's and the document's.
-    let greyed: Vec<String> = if captured.get("target").and_then(Value::as_str) == Some("quickMask") {
+    // The Mode entries the dialog greyed on a mask or a channel: the channel's and the document's.
+    let greyed: Vec<String> = if captured.get("target").is_some_and(single_channel) {
         let document = app.session.active().map_or(&[][..], |st| photocraft_engine::fill_cmds::greyed_modes(st.doc.mode, st.doc.depth));
-        quick_mask_greyed_keys().chain(document.iter().map(|m| m.key().to_string())).collect()
+        channel_greyed_keys().chain(document.iter().map(|m| m.key().to_string())).collect()
     } else {
         Vec::new()
     };
@@ -372,8 +380,8 @@ pub(crate) fn report_error(app: &mut PhotocraftApp, e: String) {
     }
 }
 
-/// Remembers the choices of `result`. A Mode remembered before that the Quick Mask dialog `greyed` is kept for the
-/// next fill elsewhere (#17488).
+/// Remembers the choices of `result`. A Mode remembered before that the dialog `greyed` on a mask or a channel is
+/// kept for the next fill elsewhere (#17488, #27910).
 fn remember_choices(ctx: &egui::Context, result: &ParamResult, greyed: &[String]) {
     let kept_mode = (!greyed.is_empty()).then(|| remembered_mode(ctx, &result.key)).flatten();
     remember_blending(ctx, result);
@@ -413,6 +421,8 @@ mod fill_quick_mask_greyed_tests;
 mod fill_threshold_mode_tests;
 #[cfg(test)]
 mod list_separators_tests;
+#[cfg(test)]
+mod mask_channel_greyed_tests;
 #[cfg(test)]
 mod no_selection_fallback_tests;
 #[cfg(test)]

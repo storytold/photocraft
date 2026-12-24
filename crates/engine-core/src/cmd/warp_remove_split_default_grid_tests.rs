@@ -1,6 +1,6 @@
 //! #12912: removing the only split of a one-way split of the Default warp grid gives back the
 //! Default grid (one patch, its thirds drawn as guides), for a horizontal and a vertical split.
-//! Other grids, and thirds that were edited after the split, keep today's behaviour.
+//! Other grids keep their own lines, also a grid of three columns at the thirds (#27820).
 
 use super::*;
 
@@ -39,7 +39,7 @@ fn assert_mesh_near(got: &BezierMesh, want: &BezierMesh) {
 fn removing_the_only_horizontal_split_gives_back_the_default_grid() {
     let mut s = session();
     let split = split_cmd(&mut s, "edit.transform.splitWarpHorizontally", default_grid(), [400.0, 320.0]);
-    assert_eq!((split.us.len(), split.vs.len()), (4, 3), "3 columns x 2 rows");
+    assert_eq!((split.us.len(), split.vs.len()), (2, 3), "1 column x 2 rows");
     let m = split_cmd(&mut s, "edit.transform.removeWarpSplit", split, [400.0, 320.0]);
     assert_eq!((m.us.as_slice(), m.vs.as_slice()), ([0.0, 1.0].as_slice(), [0.0, 1.0].as_slice()));
     assert_mesh_near(&m, &default_grid());
@@ -49,7 +49,7 @@ fn removing_the_only_horizontal_split_gives_back_the_default_grid() {
 fn removing_the_only_vertical_split_gives_back_the_default_grid() {
     let mut s = session();
     let split = split_cmd(&mut s, "edit.transform.splitWarpVertically", default_grid(), [300.0, 200.0]);
-    assert_eq!((split.us.len(), split.vs.len()), (3, 4), "2 columns x 3 rows");
+    assert_eq!((split.us.len(), split.vs.len()), (3, 2), "2 columns x 1 row");
     let m = split_cmd(&mut s, "edit.transform.removeWarpSplit", split, [300.0, 200.0]);
     assert_eq!((m.us.as_slice(), m.vs.as_slice()), ([0.0, 1.0].as_slice(), [0.0, 1.0].as_slice()));
     assert_mesh_near(&m, &default_grid());
@@ -64,20 +64,18 @@ fn a_bent_default_grid_comes_back_bent() {
     bent.points[nx + 2] = [bent.points[nx + 2][0] + 25.0, bent.points[nx + 2][1]];
     let mut s = session();
     let split = split_cmd(&mut s, "edit.transform.splitWarpHorizontally", bent.clone(), [400.0, 320.0]);
-    // On the row line, halfway across: well clear of the column thirds.
+    // On the row line, halfway across.
     let at = split.eval(0.5, split.vs[1]);
     let m = split_cmd(&mut s, "edit.transform.removeWarpSplit", split, at);
     assert_mesh_near(&m, &bent);
 }
 
 #[test]
-fn edited_thirds_are_kept() {
-    // An anchor on a third moved after the split: merging would lose it, so the columns stay.
+fn a_three_column_grid_is_not_merged_into_the_default_grid() {
+    // Custom grid of 3 columns x 1 row: its lines sit at the thirds, but they are its own.
     let mut s = session();
-    let mut split = split_cmd(&mut s, "edit.transform.splitWarpHorizontally", default_grid(), [400.0, 320.0]);
-    let nx = split.nx();
-    split.points[3][0] += 20.0;
-    split.points[nx * 3 + 3][0] += 20.0;
+    let split = split_cmd(&mut s, "edit.transform.splitWarpHorizontally", BezierMesh::identity(BOX, 3, 1), [400.0, 320.0]);
+    assert_eq!((split.us.len(), split.vs.len()), (4, 3), "3 columns x 2 rows");
     let m = split_cmd(&mut s, "edit.transform.removeWarpSplit", split, [400.0, 320.0]);
     assert_eq!(m.us, THIRDS.to_vec(), "the three columns stay");
     assert_eq!(m.vs, vec![0.0, 1.0], "the row line is removed");
