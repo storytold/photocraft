@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use photocraft_doc::LayerId;
 
 use super::composite::{composite_stack_at, composite_stack_at_with};
@@ -68,6 +70,39 @@ pub fn render_cached(doc: &Document, rect: Rect, cache: &PrefixCache) -> Buffer 
     match render_tiled_with_alloc(doc, rect, RENDER_TILE, &cx, Some(cache), &InfallibleBufferAlloc) {
         Ok(buffer) => buffer,
         Err(never) => match never {},
+    }
+}
+
+/// [`render`] (with `cache`, [`render_cached`]) that gives up (`None`) soon after `stop` is set, in
+/// the middle of a tile too: for a redraw that may be replaced while it runs.
+pub fn render_until(doc: &Document, rect: Rect, cache: Option<&PrefixCache>, stop: &AtomicBool) -> Option<Buffer> {
+    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
+    let cx = Ctx::for_doc(doc, &patterns);
+    render_tiled_with_alloc(doc, rect, RENDER_TILE, &cx, cache, &StoppableBufferAlloc(stop)).ok()
+}
+
+/// [`InfallibleBufferAlloc`] that fails once its flag is set: every tile takes several buffers.
+struct StoppableBufferAlloc<'a>(&'a AtomicBool);
+
+/// The render was told to stop.
+struct Stopped;
+
+impl BufferAlloc for StoppableBufferAlloc<'_> {
+    type Error = Stopped;
+    fn check(&self) -> Result<(), Stopped> {
+        if self.0.load(Ordering::Relaxed) { Err(Stopped) } else { Ok(()) }
+    }
+    fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<Buffer, Stopped> {
+        self.check()?;
+        Ok(Buffer::filled(rect, color))
+    }
+    fn clone(&self, buffer: &Buffer) -> Result<Buffer, Stopped> {
+        self.check()?;
+        Ok(buffer.clone())
+    }
+    fn scalar_filled(&self, rect: Rect, value: f32) -> Result<Vec<f32>, Stopped> {
+        self.check()?;
+        Ok(photocraft_raster::scratch::take(rect.width() as usize * rect.height() as usize, value))
     }
 }
 
@@ -901,6 +936,10 @@ mod fallible_bands_tests {
     impl BufferAlloc for FailBufferAt {
         type Error = usize;
 
+        fn check(&self) -> Result<(), Self::Error> {
+            self.attempt()
+        }
+
         fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<Buffer, Self::Error> {
             self.attempt()?;
             Buffer::try_filled(rect, color).map_err(|_| usize::MAX)
@@ -966,6 +1005,20 @@ mod fallible_bands_tests {
         assert_eq!(composited, regular);
         let alloc = FallibleBufferAlloc;
         assert_eq!(render_tiled_with_alloc(&doc, rect, 8, &ctx, None, &alloc).unwrap(), regular);
+    }
+
+    /// The native CMYK and Lab passes take one buffer for the whole rect: they stop at a band.
+    #[test]
+    fn native_ink_and_lab_renders_stop_after_their_output_buffer() {
+        for mode in [ColorMode::Cmyk, ColorMode::Lab] {
+            let mut doc = Document::with_background("native", Size::new(64, 64), mode, SampleType::U8, Color::WHITE);
+            doc.layers.push(Layer::new("invert", LayerContent::Adjustment(Adjustment::Invert)));
+            assert!(native::render_cmyk(&doc, doc.bounds(), 8).is_some() || native_lab::render_lab(&doc, doc.bounds(), 8).is_some(), "{mode:?} is native");
+            let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(&doc);
+            let cx = Ctx::for_doc(&doc, &patterns);
+            let alloc = FailBufferAt { fail_at: 2, attempts: AtomicUsize::new(0) };
+            assert_eq!(render_tiled_with_alloc(&doc, doc.bounds(), 8, &cx, None, &alloc).err(), Some(2), "{mode:?}");
+        }
     }
 
     #[test]
