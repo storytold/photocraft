@@ -2938,9 +2938,47 @@ fn a_box_mode_holds_the_warp_over_an_unlinked_mask() {
     assert!(super::unsaved_transform(&app).is_some(), "the held bend is an unsaved change, so a close asks first");
     assert!(!hidden(&pv.textures), "the box's texels leave the mask to the composite");
     assert!(pv.other_texels.as_ref().is_some_and(|o| hidden(&o.texture)), "Warp's texels, with the mask, are kept for the held warp");
+    let picture = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64.0, 64.0));
+    let shapes = navigator_shapes(&app, &ctx, picture);
+    let Some(egui::Shape::Mesh(mesh)) = shapes.first() else { panic!("the Navigator draws the layer") };
+    let top = || mesh.vertices.iter().filter(|v| v.uv.y == 0.0).map(|v| v.pos.y);
+    let (highest, lowest) = (top().fold(f32::MAX, f32::min), top().fold(f32::MIN, f32::max));
+    assert!(lowest - highest > 1.0, "the Navigator draws the held bend: its top edge spans y {highest} to {lowest}");
     enter_warp(&mut app, &ctx).unwrap();
     assert!(open(&app).session.warp().is_some(), "Warp mode goes on with the held warp");
     assert!(hidden(&app.transform_preview.as_ref().unwrap().textures), "on Warp's texels, with the mask");
+}
+
+/// The layers clipped to a moving base are drawn by the Navigator's composite, which doesn't bend: under a warp
+/// held in a box mode the Navigator keeps them, and leaves the bend out.
+#[test]
+fn the_navigator_keeps_the_layers_clipped_to_a_base_under_a_held_warp() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 32, 32));
+    let ctx = app.ctx().clone();
+    let base = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("clip", |doc, _| {
+            let mut top = photocraft_doc::Layer::raster("top", photocraft_color::PixelFormat::RGBA8);
+            top.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 64, 64), &[0.0, 1.0, 0.0, 1.0]);
+            top.clipped = true;
+            doc.layers.push(top);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("layer.select", json!({ "layer": base.0 })).unwrap();
+    app.sync_views();
+    begin(&mut app, &ctx).unwrap();
+    enter_warp(&mut app, &ctx).unwrap();
+    settle(&mut app);
+    let warp = open(&app).session.warp().expect("in Warp").warp.clone();
+    let bent = Warp { style: WarpStyle::Arc, bend: 50.0, ..warp };
+    app.ui.transform.as_mut().unwrap().session.apply(TransformEdit::Warp(SessionWarp::new(bent, false)), 0.0);
+    hold_warp(&mut app);
+    assert!(held_warp(open(&app), app.transform_preview.as_ref().unwrap()).is_some(), "the warp is held");
+    let picture = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64.0, 64.0));
+    navigator_shapes(&app, &ctx, picture);
+    let composites = app.transform_preview.as_ref().unwrap().navigator_styled.get().map(|p| p.builds());
+    assert_eq!(composites, Some(1), "the base and the layer clipped to it are composited for the Navigator");
 }
 
 /// A cylinder on a pixel layer commits as previewed: the pixels wrap round between the
