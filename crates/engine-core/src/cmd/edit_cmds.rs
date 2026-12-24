@@ -900,7 +900,7 @@ pub(crate) fn shifted(surface: &Surface, dx: i32, dy: i32) -> Surface {
 /// Paste into the targeted layer mask, alpha channel or Quick Mask (`"target"`) instead of as a
 /// new layer (Photoshop, #1035): the pasted pixels' luminosity, placed as a paste places them
 /// (into a mask on another artboard too), over what was there. Their transparency, and `limit` (Paste Into / Outside), let it show
-/// through. One history step.
+/// through. The pasted pixels end up selected (#29072). One history step.
 pub(crate) fn paste_to_target(s: &mut Session, p: &Value, in_place: bool, limit: Option<&Surface>, label: &str) -> Result<Value> {
     crate::allocation::checkpoint("pasting pixels")?;
     let clip = s.clipboard.as_ref().cloned().ok_or(EngineError::Other("the clipboard is empty".into()))?;
@@ -916,6 +916,7 @@ pub(crate) fn paste_to_target(s: &mut Session, p: &Value, in_place: bool, limit:
     let (dx, dy) = shift.unwrap_or_else(|| paste_offset(&clip, d.doc.id, canvas, p, in_place));
     let src = shifted(&clip.surface, dx, dy);
     let area = src.content_bounds().intersect(&canvas);
+    let pasted = crate::channel_clip::pasted_selection(&src, area)?;
     s.edit(label, |doc, _| {
         // A spot channel stores ink: the paste goes over its tone, then back to ink (#5787).
         let spot = crate::channel_cmds::is_spot_target(doc, p);
@@ -928,7 +929,7 @@ pub(crate) fn paste_to_target(s: &mut Session, p: &Value, in_place: bool, limit:
             crate::channel_cmds::invert_region(surf, area)?;
         }
         surf.prune();
-        doc.selection = None;
+        doc.selection = pasted;
         Ok(())
     })?;
     Ok(json!({"target": p.get("target"), "offset": [dx, dy]}))
