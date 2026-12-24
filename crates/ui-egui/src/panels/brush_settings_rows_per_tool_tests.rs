@@ -193,7 +193,7 @@ fn the_move_tool_empties_the_stroke_preview() {
             h.step();
             let size = h.get_by_label("Stroke preview").rect().size() * h.ctx.pixels_per_point();
             let size = [size.x.round() as usize, size.y.round() as usize];
-            for (_, delta) in &h.output().textures_delta.set {
+            for delta in h.output().textures_delta.set.values().flatten() {
                 let egui::ImageData::Color(image) = &delta.image;
                 if image.size == size {
                     picture = Some(image.pixels.iter().any(|pixel| pixel.a() > 0));
