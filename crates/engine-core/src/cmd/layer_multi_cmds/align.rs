@@ -216,7 +216,18 @@ pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
     let sel = selected(s);
     let kind = kind.to_string();
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
-    let moved = s.edit("Distribute", |doc, _| {
+    let name = match kind.as_str() {
+        "topEdges" => "Distribute Top Edges",
+        "verticalCenters" => "Distribute Vertical Centers",
+        "bottomEdges" => "Distribute Bottom Edges",
+        "leftEdges" => "Distribute Left Edges",
+        "horizontalCenters" => "Distribute Horizontal Centers",
+        "rightEdges" => "Distribute Right Edges",
+        "horizontally" => "Distribute Horizontally",
+        "vertically" => "Distribute Vertically",
+        _ => "Distribute",
+    };
+    let moved = s.edit(name, |doc, _| {
         let mut items = bounded_layers(doc, top_level(doc, &sel));
         if items.len() < 3 {
             return Err(EngineError::Other("distributing needs three or more layers with content".into()));
