@@ -1060,7 +1060,7 @@ const COLOR_BALANCE_BITMAP_ALERT: &str = "The command \"Color Balance\" is not c
 /// constants and are looked up as they are.
 pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use crate::shortcut_dispatch::LAYER_LOCKED;
-    use photocraft_engine::adjust_cmds::{BRIGHTNESS_CONTRAST_EMPTY, BRIGHTNESS_CONTRAST_UNAVAILABLE, exposure_mode_refusal_parts};
+    use photocraft_engine::adjust_cmds::{BRIGHTNESS_CONTRAST_EMPTY, BRIGHTNESS_CONTRAST_UNAVAILABLE, COLOR_BALANCE_EMPTY, exposure_mode_refusal_parts};
     use photocraft_engine::commands::GROUP_LOCKED;
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
@@ -1086,6 +1086,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         GROUP_LOCKED,
         SMART_CONTENTS_OPEN,
         COLOR_BALANCE_BITMAP_ALERT,
+        COLOR_BALANCE_EMPTY,
     ]
     .into_iter()
     .find_map(|reason| {
@@ -1097,6 +1098,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
             CAF_LOCKED_GROUP => tl!("the layer's group is locked, so Content-Aware Fill cannot add a layer to it"),
             GROUP_LOCKED => tl!("Could not complete your request because its group is locked"),
             COLOR_BALANCE_BITMAP_ALERT => tl!("The command \"Color Balance\" is not currently available."),
+            COLOR_BALANCE_EMPTY => tl!("Could not complete the Color Balance command because the active layer is empty."),
             SMART_CONTENTS_OPEN => {
                 tl!("a smart object's contents are open for editing; close the contents document (save it first to keep its edits) before converting it")
             }
@@ -1122,6 +1124,23 @@ mod color_balance_bitmap_alert_tests {
 
         assert!(error.ends_with(COLOR_BALANCE_BITMAP_ALERT));
         assert_eq!(app.ui.status, "Commande Balance des couleurs indisponible");
+    }
+
+    #[test]
+    fn empty_color_balance_translates_status_without_changing_the_command_error() {
+        use photocraft_engine::adjust_cmds::COLOR_BALANCE_EMPTY;
+
+        let mut session = photocraft_engine::Session::new();
+        session.execute("file.new", json!({"width": 16, "height": 16, "mode": "rgb", "background": "white"})).unwrap();
+        session.execute("layer.new.layer", json!({"name": "Empty"})).unwrap();
+        let mut app = PhotocraftApp::new(session, crate::Services::default());
+        let message = "Impossible de terminer la balance des couleurs : le calque actif est vide.";
+        let catalog: &'static str = format!("\t{COLOR_BALANCE_EMPTY}\t{message}\n").leak();
+        let language = crate::i18n::fixture_lang("fr", catalog);
+        let error = crate::i18n::with_language(language, || app.run("image.adjustments.colorBalance", json!({"midtones": [8, 0, 0]}))).unwrap_err();
+
+        assert_eq!(error, COLOR_BALANCE_EMPTY);
+        assert_eq!(app.ui.status, message);
     }
 }
 
