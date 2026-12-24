@@ -340,8 +340,13 @@ fn edit_character_list<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Docu
     let text_edit = s.active().and_then(|st| st.coalesce.clone()).filter(is_text_edit);
     let out = s.edit_with(label, record, f)?;
     // An unrecorded edit ends the coalescing. A text edit in progress goes on, so what is typed
-    // next still joins its one state and Cancel takes all of it back.
+    // next still joins its one state and Cancel takes all of it back. Its Undo Typing steps are
+    // forgotten, as at any edit outside the text edit: a step back would restore the list from
+    // before this edit, while the journal (an Actions recording) keeps the edit.
     if !record && let Some(st) = s.active_mut() {
+        if text_edit.is_some() {
+            st.type_steps = Default::default();
+        }
         st.coalesce = text_edit;
     }
     Ok(out)

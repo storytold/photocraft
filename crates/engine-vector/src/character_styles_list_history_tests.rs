@@ -246,6 +246,32 @@ fn a_list_edit_in_a_text_edit_leaves_the_edit_one_state_to_cancel() {
     }
 }
 
+/// Undo Typing restores a whole document, so it must not reach back over a list edit: that would
+/// bring the old list back while the journal (an Actions recording) still holds the edit.
+#[test]
+fn undo_typing_does_not_cross_a_list_edit() {
+    for cmd in ["type.characterStyle.rename", "type.characterStyle.delete"] {
+        let (mut s, layer, style) = session();
+        let replace = |start: u64, text: &str| json!({"layer": layer, "replace": {"start": start, "end": start, "text": text}, "coalesce": TEXT_EDIT});
+        s.execute("type.edit", replace(0, "a")).unwrap();
+        s.execute("type.edit", replace(1, "b")).unwrap();
+        let steps = |s: &Session| s.active().unwrap().type_steps.available(TEXT_EDIT, s.active().unwrap().coalesce.as_deref());
+        assert_eq!(steps(&s).0, 1, "{cmd}: a step before the list edit (the first change starts the state)");
+        let params = list_edits(style).into_iter().find(|(c, _)| *c == cmd).unwrap().1;
+        s.execute(cmd, params).unwrap();
+        let list = names(&s);
+        assert_eq!(steps(&s), (0, 0), "{cmd}: nothing to step back to");
+        let r = s.execute("type.editStep", json!({"session": TEXT_EDIT, "direction": "back"})).unwrap();
+        assert_eq!(r["stepped"], json!(false), "{cmd}");
+        assert_eq!(names(&s), list, "{cmd}: the list edit stays");
+        assert!(s.journal.iter().any(|(id, _)| id == cmd), "{cmd}: the journal keeps the edit as the document does");
+        // Typing on starts the steps again.
+        s.execute("type.edit", replace(2, "c")).unwrap();
+        assert_eq!(steps(&s).0, 1, "{cmd}");
+        assert_eq!(s.active().unwrap().coalesce.as_deref(), Some(TEXT_EDIT), "{cmd}");
+    }
+}
+
 #[test]
 fn paragraph_style_list_edits_still_add_a_state_each() {
     let (mut s, _, _) = session();
