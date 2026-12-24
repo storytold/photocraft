@@ -1,0 +1,146 @@
+//! #28438: Layer › Rename Layer brings the Layers panel into view with the name field open, wherever the panel was:
+//! behind another tab, closed, collapsed to its tab bar, or hidden with the others by Tab or Shift+Tab. The real window,
+//! the menu's command and the real keys; what shows is read from the accessibility tree.
+
+use egui::accesskit::Role;
+use egui::{Key, Modifiers};
+use egui_kittest::kittest::{NodeT, Queryable};
+use photocraft_engine::Session;
+use serde_json::{Value, json};
+
+use crate::control::{ControlRequest, Reply, handle};
+use crate::layers_panel_nodes::{H, harness};
+use crate::panel_docking::{is_front, is_shown, show_panel};
+
+const NAME: &str = "Old name";
+
+/// The window on a document whose active layer is [`NAME`].
+fn window() -> H {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
+    s.execute("layer.new.layer", json!({"name": NAME})).unwrap();
+    harness(s)
+}
+
+fn invoke(h: &mut H, method: &str, params: Value) {
+    let ctx = h.ctx.clone();
+    let (request, _reply) = ControlRequest::new(method, params);
+    let Reply::Done(reply) = handle(h.state_mut(), &ctx, &request) else { panic!("{method}: expected an immediate reply") };
+    assert_eq!(reply["ok"], true, "{method}: {reply}");
+    h.run_steps(6);
+}
+
+fn rename(h: &mut H) {
+    invoke(h, "ui.menu.invoke", json!({"id": "layer.renameLayer"}));
+}
+
+/// The name field is open on the active layer.
+fn field_open(h: &H) -> bool {
+    h.query_all_by_role(Role::TextInput).any(|node| node.accesskit_node().value().as_deref() == Some(NAME))
+}
+
+/// The Layers panel's body is drawn.
+fn layers_drawn(h: &H) -> bool {
+    h.query_all_by_label_contains("Create a new layer").next().is_some()
+}
+
+/// The tab of `panel` is drawn.
+fn tab_drawn(h: &H, panel: &str) -> bool {
+    h.query_all_by_role(Role::Tab).any(|node| node.accesskit_node().label().as_deref() == Some(panel))
+}
+
+fn tools_drawn(h: &H) -> bool {
+    h.query_all_by_label_contains("Move Tool").next().is_some()
+}
+
+fn press(h: &mut H, modifiers: Modifiers, key: Key) {
+    h.key_press_modifiers(modifiers, key);
+    h.run_steps(6);
+}
+
+/// Types a name over the open field's and commits it: the active layer has it, and the panel stays.
+fn type_the_name(h: &mut H) {
+    assert!(field_open(h), "the name field is open");
+    h.event(egui::Event::Text("New name".into()));
+    h.run_steps(2);
+    press(h, Modifiers::NONE, Key::Enter);
+    let st = h.state().session.active().unwrap();
+    assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "New name");
+    assert!(!field_open(h) && layers_drawn(h), "Enter closes the field and leaves the panel");
+    assert!(h.state().layers_rename.is_none(), "no request is left");
+}
+
+#[test]
+fn behind_another_tab_the_panel_comes_to_the_front() {
+    let mut h = window();
+    show_panel(h.state_mut(), "channels", Some(true)).unwrap();
+    h.run_steps(6);
+    assert!(!layers_drawn(&h));
+    rename(&mut h);
+    type_the_name(&mut h);
+}
+
+#[test]
+fn a_closed_panel_opens_and_stays() {
+    let mut h = window();
+    show_panel(h.state_mut(), "layers", Some(false)).unwrap();
+    h.run_steps(6);
+    assert!(!is_shown(h.state(), "layers"));
+    rename(&mut h);
+    type_the_name(&mut h);
+}
+
+#[test]
+fn a_panel_collapsed_to_its_tab_bar_expands_and_stays() {
+    let mut h = window();
+    invoke(&mut h, "ui.set", json!({"dock": {"collapsed": ["layers"]}}));
+    assert!(!is_front(h.state(), "layers") && !layers_drawn(&h));
+    rename(&mut h);
+    type_the_name(&mut h);
+}
+
+/// With the panels hidden by `hide`, only the Layers group shows; Tab brings the others back, and hides Layers with them
+/// the next time.
+fn hidden_panels_show_the_layers_group_alone(hide: Modifiers, tools: bool) {
+    let mut h = window();
+    assert!(tab_drawn(&h, "Properties"));
+    press(&mut h, hide, Key::Tab);
+    assert!(!layers_drawn(&h) && !tab_drawn(&h, "Properties"));
+    rename(&mut h);
+    let alone = |h: &H| tab_drawn(h, "Channels") && !tab_drawn(h, "Properties") && tools_drawn(h) == tools;
+    assert!(alone(&h), "the Layers group shows alone");
+    type_the_name(&mut h);
+    assert!(alone(&h), "and still does after Enter");
+
+    // The key goes to the window, not to the row the rename left focused.
+    h.ctx.memory_mut(|memory| memory.stop_text_input());
+    h.run_steps(2);
+    press(&mut h, Modifiers::NONE, Key::Tab);
+    assert!(layers_drawn(&h) && tab_drawn(&h, "Properties") && tools_drawn(&h), "Tab brings the other panels back");
+    press(&mut h, Modifiers::NONE, Key::Tab);
+    assert!(!layers_drawn(&h) && !tab_drawn(&h, "Properties"), "and hides them all again");
+}
+
+#[test]
+fn after_tab_the_layers_group_shows_alone() {
+    hidden_panels_show_the_layers_group_alone(Modifiers::NONE, false);
+}
+
+#[test]
+fn after_shift_tab_the_layers_group_shows_beside_the_tools() {
+    hidden_panels_show_the_layers_group_alone(Modifiers::SHIFT, true);
+}
+
+/// Full Screen hides the panels itself: the group shows over the image, and Tab shows all of them.
+#[test]
+fn in_full_screen_the_layers_group_shows_alone() {
+    let mut h = window();
+    h.state_mut().session.edit_prefs(|p| {
+        p.dialogs.insert(crate::dialogs::full_screen_notice::PREF.into(), json!({"skip": true}));
+    });
+    invoke(&mut h, "ui.menu.invoke", json!({"id": "view.screenMode.fullScreen"}));
+    assert!(!layers_drawn(&h));
+    rename(&mut h);
+    assert!(tab_drawn(&h, "Channels") && !tab_drawn(&h, "Properties"), "the Layers group shows alone");
+    type_the_name(&mut h);
+}

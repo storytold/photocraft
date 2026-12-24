@@ -432,5 +432,9 @@ mod long_name_row_tests;
 mod name_middle_ellipsis_tests;
 
 #[cfg(test)]
+#[path = "layers_rename_show_panel_tests.rs"]
+mod rename_show_panel_tests;
+
+#[cfg(test)]
 #[path = "layers_remove_wait_paint_tests.rs"]
 mod remove_wait_paint_tests;

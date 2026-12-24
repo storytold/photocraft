@@ -19,7 +19,7 @@ use craft::ui::menu::PanelRow;
 use craft::ui::patterns::dock::{DockArea, DockAreaOutput};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
-use craft::ui::runtime::env::Label;
+use craft::ui::runtime::env::{Env, Label, Overrides, PaneEdge, ShellCx, ShellEntry, with_env};
 use craft::ui::runtime::{
     focus::{self, FocusTarget},
     measure, overlay,
@@ -322,6 +322,14 @@ pub(crate) struct DockModel {
     flyout_requested: bool,
     flyout_focus: Option<(&'static str, DocKey)>,
     toolbar_extra: u16,
+    /// The panel whose group shows while Tab or Shift+Tab hides the others ([`show_over_hidden`]).
+    over_hidden: Option<OverHidden>,
+}
+
+/// A panel shown while the others are hidden, and the panels of its group as the last pass kept them.
+struct OverHidden {
+    panel: String,
+    group: Arc<Tracked<BTreeSet<PanelKey>>>,
 }
 
 impl Default for DockModel {
@@ -332,8 +340,50 @@ impl Default for DockModel {
             flyout_requested: false,
             flyout_focus: None,
             toolbar_extra: 0,
+            over_hidden: None,
         }
     }
+}
+
+/// [`show_panel`] for a command that needs its panel on screen: while Tab or Shift+Tab hides the panels, `id`'s group
+/// shows alone, and stays until the panels show again (#28438).
+pub(crate) fn show_over_hidden(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
+    let panel = registry::normalize(id).ok_or_else(|| format!("`{id}` is not a registered panel"))?;
+    show_panel(app, panel, Some(true))?;
+    // The next dock pass drops it again when nothing is hidden.
+    app.dock_model.over_hidden = Some(OverHidden { panel: panel.to_owned(), group: Arc::default() });
+    Ok(())
+}
+
+/// Whether [`show_over_hidden`] keeps `id`'s group on screen while the panels are hidden.
+pub(crate) fn shows_over_hidden(app: &PhotocraftApp, id: &str) -> bool {
+    app.dock_model.over_hidden.as_ref().is_some_and(|over| over.group.contains(&PanelKey::of(id)))
+}
+
+/// The panels to keep while `shell` hides the others: the group of the panel [`show_over_hidden`] showed, with the
+/// toolbar when `tools` stay. Once the shell shows the panels, or the panel left the workspace, there are none.
+fn kept_over_hidden(app: &mut PhotocraftApp, shell: Option<&ShellCx>, tools: bool) -> Option<Arc<Tracked<BTreeSet<PanelKey>>>> {
+    let over = app.dock_model.over_hidden.as_mut()?;
+    let layout = app.ui.docking.layout();
+    let hidden = shell.is_some_and(|shell| !shell.dock_visible(PaneEdge::Top) && !shell.dock_flipped());
+    let place = layout.place(&over.panel).filter(|_| hidden);
+    let Some(place) = place else {
+        app.dock_model.over_hidden = None;
+        return None;
+    };
+    let mut keep: BTreeSet<PanelKey> = match (layout.group(&place), layout.node_of(&place)) {
+        (Some(group), _) => group.panels.iter().map(|panel| PanelKey::of(panel)).collect(),
+        (None, Some(Node::Tabs { panels, .. })) => panels.iter().map(|panel| PanelKey::of(panel)).collect(),
+        _ => BTreeSet::from([PanelKey::of(&over.panel)]),
+    };
+    if tools {
+        keep.insert(PanelKey::of(TOOLBAR));
+    }
+    // The set's revision keys the dock's pruned layout, so it moves only with the set.
+    if **over.group != keep {
+        over.group = Arc::new(Tracked::new(keep));
+    }
+    Some(Arc::clone(&over.group))
 }
 
 /// Notes the tool columns the docked toolbar needs in its group, `room` tall, beyond its column's own, as the pass
@@ -836,6 +886,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
         && matches!(layout.place(&TOOLBAR.to_owned()), Some(PanelPlace::Dock { ref path, column: 0, .. })
             if matches!(layout.root.as_ref().and_then(|root| node_at(root, path)),
                 Some(Node::Dock { side: DockEdge::Start, columns, .. }) if columns.len() == 2));
+    let shell = Env::of(ui).get::<ShellEntry>().0;
+    let over_hidden = kept_over_hidden(app, shell.as_ref(), panels_hidden && !hide_toolbar);
+    // The dock keeps named panels only while the shell says that it hides the panels alone, so after Tab it is told that.
+    let shell = shell.filter(|_| over_hidden.is_some()).map(|shell| shell.with_chrome_hidden(false).with_panels_hidden(true));
     // A dock revealed at a window edge covers the canvas instead of taking room from it (#19876).
     // A docked tab's right click opens its short tab menu (#11405); the panel menu button keeps the panel's own menu,
     // which starts with Tab Group, the tabs of the panel's group (#19814).
@@ -854,9 +908,20 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
         if auto_collapse {
             area = area.auto_collapse();
         }
-        if panels_hidden {
+        if let Some(keep) = over_hidden.as_deref() {
+            area = area.hide(HidePanels::Except(keep));
+        } else if panels_hidden {
             area = area.hide(if hide_toolbar { HidePanels::All } else { HidePanels::Except(&keeps_toolbar) });
         }
+        let show = |ui: &mut egui::Ui| match shell {
+            Some(shell) => {
+                let hides = |set: &mut Overrides| {
+                    set.values.set(ShellEntry(Some(shell.clone())));
+                };
+                with_env(ui, hides, |ui| area.flyout(Bind::given(flyout)).show(ui))
+            }
+            None => area.flyout(Bind::given(flyout)).show(ui),
+        };
         // Hiding the toolbar with its side's panels leaves that side's edge reveal strip free, as the shell does for the
         // sides it hides itself: the canvas then takes the same room as after Tab.
         if hide_toolbar {
@@ -866,9 +931,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
             } else {
                 room.min.x += craft::ui::shell::EDGE_REVEAL_STRIP;
             }
-            ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| area.flyout(Bind::given(flyout)).show(ui)).inner
+            ui.scope_builder(egui::UiBuilder::new().max_rect(room), show).inner
         } else {
-            area.flyout(Bind::given(flyout)).show(ui)
+            show(ui)
         }
     };
     #[cfg(test)]
