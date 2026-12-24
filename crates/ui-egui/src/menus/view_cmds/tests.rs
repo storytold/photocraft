@@ -980,6 +980,34 @@ fn batch_pdf_save_option_is_forwarded_for_same_folder_format_only() {
     assert!(!opened_params.contains_key("overrideSaveAs"), "Opened Files does not redirect recorded Save As");
 }
 
+/// Folder Batch takes over the destination of a recorded PDF/X save, not its print choices.
+#[test]
+fn batch_writes_the_actions_pdf_x() {
+    let (mut app, _) = app_with(0);
+    let dir = tempfile::tempdir().unwrap();
+    let (input, output) = (dir.path().join("in"), dir.path().join("out"));
+    std::fs::create_dir(&input).unwrap();
+    app.session.execute("file.new", json!({"width": 72, "height": 72})).unwrap();
+    app.session.execute("file.saveACopy", json!({"path": input.join("source.psd").to_string_lossy()})).unwrap();
+    let recorded = json!({"path": "r.pdf", "pdfStandard": "x4-2008", "pdfOutputProfile": "working-cmyk", "pdfBleedMm": 3.0, "pdfConvert": false});
+    app.session.actions_mut().list.push(Action::new("Print", vec![ActionStep::new("file.saveAs", recorded)])).unwrap();
+    let mut params = serde_json::Map::new();
+    params.insert("action".into(), json!("Print"));
+    params.insert("input".into(), json!(input.to_string_lossy()));
+    params.insert("output".into(), json!(output.to_string_lossy()));
+    let fields = craft::ui::patterns::form_dialogs::DialogFields::from_pairs([
+        ("source", FieldValue::from("folder")),
+        ("__batchFormatExplicit", FieldValue::Bool(false)),
+    ]);
+    super::dialogs::batch_playback_params(&app, &fields, &mut params);
+    let result = app.session.execute("file.automate.batch", Value::Object(params)).unwrap();
+    assert_eq!(result["errors"], json!([]), "{result}");
+    let pdf = std::fs::read(output.join("source.pdf")).unwrap();
+    let has = |text: &str| pdf.windows(text.len()).any(|window| window == text.as_bytes());
+    assert!(has("GTS_PDFX") && has("/ICCBased"), "PDF/X-4 with the colour kept");
+    assert!(has("/TrimBox [8.50"), "the 3 mm bleed is outside the trim");
+}
+
 /// A fresh form leaves the documented `same` default when an action has multiple save points.
 #[test]
 fn batch_form_does_not_infer_pdf_from_multiple_recorded_saves() {

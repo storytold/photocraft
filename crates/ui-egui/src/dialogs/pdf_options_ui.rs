@@ -177,6 +177,8 @@ struct Facts {
     needs_plates: bool,
     /// The page in points, which the bleed has to leave a trim in.
     page_pt: (f64, f64),
+    /// The artboards' sizes in millimetres: a plain PDF has a page for each.
+    artboards_mm: Vec<(f64, f64)>,
 }
 
 impl Facts {
@@ -547,7 +549,11 @@ fn summary(ui: &mut Ui, facts: &Facts, work: &Work) {
         value(ui, "compatibility", tl!("Compatibility"), compatibility(work.standard));
         value(ui, "conversion", tl!("Color Conversion"), conversion(work));
         value(ui, "destination", tl!("Destination"), &destination(facts, work));
-        value(ui, "page", tl!("Page"), &size(w, h));
+        // A PDF/X is one page, the whole canvas; a plain PDF has a page for each artboard.
+        let mut pages: Vec<String> = if work.standard.is_none() { facts.artboards_mm.iter().map(|(w, h)| size(*w, *h)).collect() } else { Vec::new() };
+        pages.dedup();
+        let page = if pages.is_empty() { size(w, h) } else { pages.join(", ") };
+        value(ui, "page", tl!("Page"), &page);
         if work.standard.is_some() {
             value(ui, "trim", tl!("Trim"), &size((w - 2.0 * work.bleed_mm).max(0.0), (h - 2.0 * work.bleed_mm).max(0.0)));
         }
@@ -609,6 +615,12 @@ pub struct Parked {
     pub spot_plates: Option<bool>,
 }
 
+/// The size in millimetres of the page a plain PDF gets for each artboard with an area.
+fn artboard_pages(doc: &Document) -> Vec<(f64, f64)> {
+    let mm = |px: u32| f64::from(px) * 25.4 / f64::from(doc.resolution_dpi.max(1.0));
+    doc.artboards().iter().map(|(_, _, a)| (mm(a.rect.width()), mm(a.rect.height()))).filter(|(w, h)| *w > 0.0 && *h > 0.0).collect()
+}
+
 /// The dialog for a save of `doc`, on the last answer.
 fn dialog(app: &PhotocraftApp, doc: &Document, spot_plates: Option<bool>) -> PdfOptionsDialog {
     // A Multichannel PDF is its spot plates: there is nothing to write without them.
@@ -624,6 +636,7 @@ fn dialog(app: &PhotocraftApp, doc: &Document, spot_plates: Option<bool>) -> Pdf
         spots: doc.channels.iter().filter(|ch| ch.spot.is_some()).map(|ch| ch.name.clone()).collect(),
         needs_plates: spot_plates == Some(true),
         page_pt: pdf_page_size(doc),
+        artboards_mm: artboard_pages(doc),
     };
     // The document's own condition when every standard takes it, else the first that fits.
     let mut work = Work { profile: facts.candidates.iter().position(|c| c.fits(PdfXStandard::X1a2001)).unwrap_or(0), ..Work::default() };

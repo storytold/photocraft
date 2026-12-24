@@ -1277,8 +1277,10 @@ pub(crate) fn batch_playback_params(app: &PhotocraftApp, fields: &DialogFields, 
     }
     if folder && let Some(params) = pdf_save {
         map.insert("overrideSaveAs".into(), json!(true));
-        if let Some(spot_plates) = params.get("pdfSpotPlates") {
-            map.insert("pdfSpotPlates".into(), spot_plates.clone());
+        for key in ["pdfSpotPlates", "pdfStandard", "pdfOutputProfile", "pdfBleedMm", "pdfConvert"] {
+            if let Some(choice) = params.get(key) {
+                map.insert(key.into(), choice.clone());
+            }
         }
     }
 }

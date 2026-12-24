@@ -484,6 +484,23 @@ fn a_multichannel_document_needs_its_plates() {
     }
 }
 
+/// The summary names the pages the file gets: one for each artboard in a plain PDF, the canvas in a
+/// PDF/X.
+#[test]
+fn the_summary_shows_the_artboards_pages() {
+    let (mut h, _writes) = pdf_app_with("boards.pdf", |app| {
+        app.run("layer.new.artboard", json!({"x": 0, "y": 0, "width": 2, "height": 4})).unwrap();
+    });
+    ask(&mut h);
+    set(&mut h, "section", json!("summary"));
+    let shows = |h: &Prompted, text: &str| h.query_all_by_label_contains(text).count() + h.query_all_by_value(text).count() > 0;
+    let (board, canvas) = ("50.8 × 101.6 mm", "203.2 × 203.2 mm");
+    assert_eq!((shows(&h, board), shows(&h, canvas)), (true, false));
+    set(&mut h, "pdfOutputProfile", json!("working-cmyk"));
+    set(&mut h, "pdfStandard", json!("x4-2008"));
+    assert_eq!((shows(&h, board), shows(&h, canvas)), (false, true));
+}
+
 /// Plates asked for by name aren't dropped for PDF/X: the dialog refuses the standard, as a save
 /// that names both does.
 #[test]
