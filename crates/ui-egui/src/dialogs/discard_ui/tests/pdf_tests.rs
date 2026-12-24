@@ -361,13 +361,19 @@ fn a_control_client_does_not_open_the_dialog() {
 }
 
 /// A recorded File › Save writes the file of the document it is played on: a print standard in it is
-/// refused for a PSD, not dropped, as it is for a control client's save without a path.
+/// refused for a file of another format, not dropped, as it is in a script's or a control client's save
+/// without a path.
 #[test]
-fn a_print_standard_is_not_dropped_for_the_documents_own_psd() {
+fn a_print_standard_is_not_dropped_for_the_documents_own_file() {
     let (mut h, writes) = pdf_app("unused.pdf");
+    let ctx = h.ctx.clone();
     let app = h.state_mut();
-    app.session.active_mut().unwrap().path = Some("own.psd".into());
     let step = json!({"pdfStandard": "x4-2008", "pdfOutputProfile": "working-cmyk"});
+    for own in ["own.jpg", "own.psd"] {
+        app.session.active_mut().unwrap().path = Some(own.into());
+        let scripted = crate::menus::invoke(app, &ctx, "file.save", step.clone()).unwrap_err();
+        assert!(scripted.contains("PDF/X-4") && app.parked_save.is_none(), "{own}: {scripted}");
+    }
     let played = app.replay_save("file.save", &step).unwrap_err();
     let asked = app.save_automation_with(None, FormatChoices::from_params(&step, "app.save").unwrap()).unwrap_err();
     assert!(played.contains("PDF/X-4") && asked.contains("PDF/X-4"), "{played} / {asked}");
