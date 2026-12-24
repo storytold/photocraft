@@ -2393,12 +2393,12 @@ fn preview_source_revisions_follow_only_referenced_documents() {
 }
 
 /// The Indexed Color matte menu and its colour picker reach the command: each fixed choice and a
-/// colour picked under Other… change the edge colour OK applies.
+/// colour picked under Custom… change the edge colour OK applies.
 #[test]
 fn indexed_matte_dropdown_and_picker_change_the_applied_edge_color() {
     use egui::accesskit::Role;
 
-    for (choice, matte) in [("Black", [0.0, 0.0, 0.0]), ("50% Gray", [128.0 / 255.0; 3]), ("Netscape Gray", [192.0 / 255.0; 3]), ("Other…", [0.0, 0.0, 1.0])]
+    for (choice, matte) in [("Black", [0.0, 0.0, 0.0]), ("50% Gray", [128.0 / 255.0; 3]), ("Netscape Gray", [192.0 / 255.0; 3]), ("Custom…", [0.0, 0.0, 1.0])]
     {
         let mut session = photocraft_engine::Session::new();
         session.execute("file.new", json!({"width": 2, "height": 1, "depth": 32, "background": "transparent"})).unwrap();
@@ -2418,7 +2418,7 @@ fn indexed_matte_dropdown_and_picker_change_the_applied_edge_color() {
         harness.run_steps(2);
         harness.get_by_label(choice).click();
         harness.run_steps(3);
-        if choice == "Other…" {
+        if choice == "Custom…" {
             assert_eq!(top_dialog(harness.state()), id, "the matte colour is a row of the dialog, not a child picker");
             set(harness.state_mut(), id, "matteColor", json!([0.0, 0.0, 1.0]));
             harness.run_steps(3);
@@ -2435,9 +2435,9 @@ fn indexed_matte_dropdown_and_picker_change_the_applied_edge_color() {
     }
 }
 
-/// Other… shows the Matte Color row in the same dialog, None hides it again.
+/// Custom… shows the Matte Color row in the same dialog, None hides it again.
 #[test]
-fn indexed_matte_other_shows_the_color_row_and_none_hides_it() {
+fn indexed_matte_custom_shows_the_color_row_and_none_hides_it() {
     use egui::accesskit::Role;
 
     let mut session = photocraft_engine::Session::new();
@@ -2449,13 +2449,13 @@ fn indexed_matte_other_shows_the_color_row_and_none_hides_it() {
     assert!(try_set(harness.state_mut(), id, "matteColor", json!([0.0, 0.0, 1.0])).is_err(), "no colour row while the matte is None");
     harness.query_all_by_role(Role::ComboBox).find(|node| node.value().as_deref() == Some("None")).expect("Matte dropdown").click();
     harness.run_steps(2);
-    harness.get_by_label("Other…").click();
+    harness.get_by_label("Custom…").click();
     harness.run_steps(3);
-    assert_eq!(top_dialog(harness.state()), id, "Other… opens no child dialog");
+    assert_eq!(top_dialog(harness.state()), id, "Custom… opens no child dialog");
     assert_eq!(fields_of(harness.state(), id).text("matte"), Some("custom"));
     set(harness.state_mut(), id, "matteColor", json!([0.0, 0.0, 1.0]));
 
-    harness.query_all_by_role(Role::ComboBox).find(|node| node.value().as_deref() == Some("Other…")).expect("Matte dropdown").click();
+    harness.query_all_by_role(Role::ComboBox).find(|node| node.value().as_deref() == Some("Custom…")).expect("Matte dropdown").click();
     harness.run_steps(2);
     harness.get_by_label("None").click();
     harness.run_steps(3);
