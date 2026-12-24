@@ -229,8 +229,8 @@ fn replace_asks_to_save_and_then_loads_in_place_of_the_list() {
 }
 
 /// #28404: the open panel menu shows the set files in the tool presets folder, also one another program wrote, and drops
-/// a deleted one. The app gets no input meanwhile and draws only the frames it asks for itself; until the menu opens it
-/// reads nothing.
+/// a deleted one. The app gets no input meanwhile and draws only the frames it asks for itself; until the panel is shown
+/// it reads nothing.
 #[test]
 fn the_menu_follows_the_files_in_the_tool_presets_folder() {
     use egui::accesskit::Role;
@@ -242,14 +242,19 @@ fn the_menu_follows_the_files_in_the_tool_presets_folder() {
     let files = Arc::new(ScriptedFiles::held());
     let mut app = app(&files);
     app.session.presets_mut().tool_presets_folder = Some(dir.path().to_path_buf());
-    crate::panels::panel_docking::show_panel(&mut app, TOOL_PRESETS.id, Some(true)).unwrap();
-    app.run("window.panel.move", json!({"panel": TOOL_PRESETS.id, "anchor": "layers", "zone": "tab"})).unwrap();
-    app.run("window.panel.activate", json!({"panel": TOOL_PRESETS.id})).unwrap();
+    // Panels are shown beside a document.
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
     let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
     // Tall enough for the whole menu.
     h.set_size(egui::vec2(1440.0, 1800.0));
     h.run_steps(8);
-    assert_eq!(last_read(&h.ctx), None, "a closed menu reads no disk");
+    assert_eq!(last_read(&h.ctx), None, "a closed panel reads no disk");
+
+    let app = h.state_mut();
+    crate::panels::panel_docking::show_panel(app, TOOL_PRESETS.id, Some(true)).unwrap();
+    app.run("window.panel.move", json!({"panel": TOOL_PRESETS.id, "anchor": "layers", "zone": "tab"})).unwrap();
+    app.run("window.panel.activate", json!({"panel": TOOL_PRESETS.id})).unwrap();
+    h.run_steps(8);
 
     let at = h.get_by_role_and_label(Role::TabPanel, "Tool Presets").get_by_role_and_label(Role::Button, "Panel Menu").rect().center();
     h.event(egui::Event::PointerMoved(at));
