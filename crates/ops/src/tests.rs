@@ -796,6 +796,9 @@ fn snapshot_tiles_count_against_the_budget() {
     assert_eq!(h.trim_with(&cur, &snaps), 4);
     assert_eq!(h.past_len(), 2);
     assert_eq!(h.pixel_bytes(&cur) + h.extra_bytes(&cur, &snaps), 5 * tile);
+    let kept = h.state(0).unwrap();
+    assert_eq!(h.extra_bytes(&cur, &[&kept]), 0, "a counted state's tile is history's");
+    assert_eq!(h.extra_bytes(&cur, &[&own, &own]), tile, "a tile two documents share counts once");
     // Still keeps the last step undoable.
     h.max_bytes = 1;
     h.trim_with(&cur, &snaps);

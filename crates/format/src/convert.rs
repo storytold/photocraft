@@ -866,6 +866,7 @@ impl Loader<'_> {
             text_styles: m.text_styles.clone(),
             slices,
             from_artboard: Vec::new(),
+            canvas_state: Default::default(),
         };
         // A type layer saved before paragraphs kept their hyphenation limits holds the limits'
         // defaults in them; the limits are in its kept type data and the document's shared text

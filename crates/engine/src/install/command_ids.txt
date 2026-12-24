@@ -53,6 +53,8 @@ document.activate
 document.move
 command.list
 document.pixel
+document.before
+document.openBefore
 layer.newAdjustmentLayer.light
 layer.newAdjustmentLayer.brightnessContrast
 image.adjustments.brightnessContrast

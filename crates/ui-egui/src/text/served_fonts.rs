@@ -105,12 +105,13 @@ pub fn install(app: &mut PhotocraftApp, ctx: &egui::Context, delivered: Vec<(Str
 /// edited (a PSD layer re-rendered) or deleted (#6087).
 pub(super) fn pick(session: &photocraft_engine::Session, families: &[String], layers: &mut Vec<TypeLayerRef>) {
     for st in session.documents() {
-        let first = st.snapshots().iter().find(|s| s.id == 0).map(|s| &s.doc);
+        // The kept one, or the first snapshot once the kept one was released.
+        let opened = st.opened_or_first_snapshot();
         // While it still is the open document, a layer picked there is picked in the snapshot too
         // (without checking it twice): a busy document is refreshed later, and by then a finished
         // job can have moved the open document on.
-        let shared = first.is_some_and(|f| Arc::ptr_eq(f, &st.doc));
-        let first = first.filter(|_| !shared);
+        let shared = opened.is_some_and(|opened| Arc::ptr_eq(opened, &st.doc));
+        let first = opened.filter(|_| !shared);
         for (doc, first_snapshot) in std::iter::once((&st.doc, false)).chain(first.map(|d| (d, true))) {
             for (_, _, l) in doc.walk() {
                 if let LayerContent::Text(t) = &l.content
