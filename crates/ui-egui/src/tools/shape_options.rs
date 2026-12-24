@@ -818,6 +818,10 @@ mod line_tool_wh_range_tests;
 mod shape_fields_arrow_step_decimals_tests;
 
 #[cfg(test)]
+#[path = "../shape_radius_weight_decimals_tests.rs"]
+mod shape_radius_weight_decimals_tests;
+
+#[cfg(test)]
 #[path = "star_points_field_tests.rs"]
 mod star_points_field_tests;
 
