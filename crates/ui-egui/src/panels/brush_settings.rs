@@ -70,11 +70,12 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let mut reported = SectionOut::default();
     // The stack's body can run twice in a pass, so each run builds its own panel. It fills its group's room, so the
     // pane scrolls and the strip with its buttons stays in view in a short group.
+    let shown = brush_preview::strip_brush(&before, app.stylus.pen_seen());
     let out = Stack::new().fill().show(ui, |ui, _| {
         let strip = BrushStrokeStrip::new(
             tl!("Stroke preview"),
-            Revision::of(&(brush_preview::preview_sig(&before), text)),
-            StripImage::new(|size| brush_preview::stroke_image(&before, size, text)),
+            Revision::of(&(brush_preview::preview_sig(&shown), text)),
+            StripImage::new(|size| brush_preview::stroke_image(&shown, size, text)),
         );
         let panel = BrushSettingsPanel::new(tl!("Brush Settings"), &rows, Bind::bound(&mut section)).link_row().strip(strip);
         let panel = if can_update { panel.can_update() } else { panel };

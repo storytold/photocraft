@@ -3,13 +3,14 @@
 //! depends on; the framework's texture store keys its textures by them, so a preview re-renders
 //! only when something that changes it changes.
 
+use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use craft::draw::ui::brush_settings::PreviewStroke;
 use egui::Color32;
 use photocraft_engine::BrushSettings;
-use photocraft_engine::paint::{self, Pattern, StrokePoint, TipShape};
+use photocraft_engine::paint::{self, Control, Pattern, ResponseCurve, StrokePoint, TipShape};
 
 fn js<T: serde::Serialize>(h: &mut DefaultHasher, v: &T) {
     serde_json::to_vec(v).unwrap_or_default().hash(h);
@@ -59,6 +60,31 @@ pub fn preview_sig(b: &BrushSettings) -> u64 {
         p => js(&mut h, p),
     }
     h.finish()
+}
+
+/// The brush whose stroke the Brush Settings strip shows for `b`. A mouse stroke has no pressure reading and paints
+/// at full pressure, so until a pen is there (`pen`) a size set to Pen Pressure is held at its full-pressure value
+/// and the stroke keeps an even width (#27465). Everything else, Brush Pose with its own pressure included, still
+/// previews with the test stroke's simulated pen. The strip takes both its signature and its picture from this
+/// brush, so it is redrawn when a pen appears.
+pub(super) fn strip_brush(b: &BrushSettings, pen: bool) -> Cow<'_, BrushSettings> {
+    let shape = &b.shape_dynamics;
+    let sized = b.pressure_size || (shape.enabled && shape.size.control == Control::PenPressure);
+    if pen || !sized || b.pose.enabled {
+        return Cow::Borrowed(b);
+    }
+    let mut even = b.clone();
+    let size = &mut even.shape_dynamics.size;
+    if b.pressure_size {
+        // The options bar's Pressure for Size replaces the section's control, whichever it is.
+        even.pressure_size = false;
+        size.control = Control::Off;
+    } else {
+        // A response curve can end below 1: full pressure is its end, not always the whole size.
+        let full = size.curve.eval(1.0);
+        size.curve = ResponseCurve::new(&[[0.0, full], [1.0, full]]);
+    }
+    Cow::Owned(even)
 }
 
 /// Signature of a tip thumbnail's inputs.

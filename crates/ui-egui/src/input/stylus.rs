@@ -36,6 +36,9 @@
 //! Automation simulates a pen with `ui.pointer` events carrying `pressure`, `tiltX`, `tiltY`
 //! and `rotation`.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use craft::behavior::PointerSample;
 use craft::ui::runtime::pen::PenSource;
 
@@ -104,7 +107,12 @@ impl PenSample {
 /// The pen readings a platform backend writes: the runtime's pen source (`InstallSpec::pen`), which gives each pointer
 /// move the canvas takes its own reading. Cloning shares it.
 #[derive(Clone, Default)]
-pub struct StylusFeed(PenSource);
+pub struct StylusFeed {
+    readings: PenSource,
+    /// A pen has reported since the app started. No platform tells whether a tablet is plugged in, so a pen is
+    /// there from its first reading on (desktop pens report while they hover).
+    seen: Arc<AtomicBool>,
+}
 
 impl std::fmt::Debug for StylusFeed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -126,17 +134,20 @@ impl StylusFeed {
 
     /// The runtime's pen source behind the feed.
     pub(crate) fn source(&self) -> PenSource {
-        self.0.clone()
+        self.readings.clone()
     }
 
     /// Queues one reading in order; `None` = the pen left the tablet (a mouse).
     pub fn set(&self, s: Option<PenSample>) {
-        self.0.set(s.map(|s| s.sanitized().pointer()));
+        if s.is_some() {
+            self.seen.store(true, Ordering::Relaxed);
+        }
+        self.readings.set(s.map(|s| s.sanitized().pointer()));
     }
 
     /// The current reading (`None` = no pen down).
     pub fn get(&self) -> Option<PenSample> {
-        self.0.current().map(PenSample::of_pointer)
+        self.readings.current().map(PenSample::of_pointer)
     }
 }
 
@@ -219,7 +230,16 @@ impl Stylus {
         self.pose = sample.map(PenSample::of_pointer);
         if let Some(p) = self.pose {
             self.peak = self.peak.max(p.pressure);
+            // Automation's simulated pen reaches the app only here; a mouse reads as full pressure with no tilt.
+            if p.pressure < 1.0 || p.tilt_x != 0.0 || p.tilt_y != 0.0 || p.rotation != 0.0 {
+                self.feed.seen.store(true, Ordering::Relaxed);
+            }
         }
+    }
+
+    /// Whether a pen has been used since the app started (hovering included, where the platform reports it).
+    pub(crate) fn pen_seen(&self) -> bool {
+        self.feed.seen.load(Ordering::Relaxed)
     }
 
     /// The current pen sample, `None` for a mouse (and for any pen while Use Tablet Pressure is
