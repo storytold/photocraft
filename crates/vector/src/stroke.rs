@@ -457,11 +457,20 @@ fn dash_polyline_budgeted(pl: &Polyline, pattern: &[f64], offset: f64, steps_lef
         }
         // The vertex at `b` is a join inside a dash: keep it (already pushed when reached).
     }
-    // A zero-length gap that ends exactly at the path's end is already over, as at the start:
-    // advance through any consecutive zero-length phases so each zero-length dash there
-    // still dots. At most one pattern cycle is examined, so this always terminates; the
-    // first nonzero phase stops it (a nonzero dash starting at the end draws nothing).
-    if cur.is_none() && left <= 1e-12 {
+    // A zero-length phase that ends exactly at the path's end is already over, as at the
+    // start: advance through any consecutive zero-length phases so each zero-length dash
+    // there still dots. The walk can strand either state at the end, because it exits
+    // before consuming the phases that follow: a zero-length gap just entered (`cur` is
+    // `None`, as in [4, 0, 0, 0, 0, 2] on 4 px) or a zero-length dash just entered (`cur`
+    // is its single point, as in [0, 4, 0, 0, 0, 2] on 4 px, where the gap before it
+    // consumed the last step). Emit that pending dot before advancing, or the
+    // final-piece check below would see the nonzero phase the advance stops at and drop
+    // it. At most one pattern cycle is examined, so this always terminates; the first
+    // nonzero phase stops it (a nonzero dash starting at the end draws nothing).
+    if left <= 1e-12 && (cur.is_none() || (idx % 2 == 0 && pat[idx] <= 1e-12 && cur.as_ref().is_some_and(|c| c.pts.len() == 1))) {
+        if let Some(c) = cur.take() {
+            out.push(c);
+        }
         for _ in 0..pat.len() {
             idx = (idx + 1) % pat.len();
             left = pat[idx];
@@ -558,6 +567,23 @@ mod tests {
         assert_eq!(d.len(), 3);
         assert_eq!(d[1].pts, [(4.0, 0.0)]);
         assert_eq!(d[2].pts, [(4.0, 0.0)]);
+        // The same two endpoint dots when the gap before them, not a dash, consumed the
+        // last step and stranded the first zero-length dash as the current piece.
+        let d = dash_polyline(&line(&[(0.0, 0.0), (4.0, 0.0)], false), &[0.0, 4.0, 0.0, 0.0, 0.0, 2.0], 0.0);
+        assert_eq!(d.len(), 3);
+        assert_eq!(d[0].pts, [(0.0, 0.0), (0.0, 0.0)]);
+        assert_eq!(d[1].pts, [(4.0, 0.0)]);
+        assert_eq!(d[2].pts, [(4.0, 0.0)]);
+        // Advancing past that stranded dot still stops at a nonzero dash: it starts at
+        // the end and draws nothing, so no second endpoint dot.
+        let d = dash_polyline(&line(&[(0.0, 0.0), (4.0, 0.0)], false), &[0.0, 4.0, 0.0, 0.0, 8.0, 2.0], 0.0);
+        assert_eq!(d.len(), 2);
+        assert_eq!(d[1].pts, [(4.0, 0.0)]);
+        // The advance wraps the pattern: [0, 2, 0, 0] dots twice at 2 px, once per cycle.
+        let d = dash_polyline(&line(&[(0.0, 0.0), (2.0, 0.0)], false), &[0.0, 2.0, 0.0, 0.0], 0.0);
+        assert_eq!(d.len(), 3);
+        assert_eq!(d[1].pts, [(2.0, 0.0)]);
+        assert_eq!(d[2].pts, [(2.0, 0.0)]);
         // A one-point path dots in an on phase and not in a gap, as an undashed one does.
         let dot = line(&[(5.0, 5.0)], false);
         assert_eq!(dash_polyline(&dot, &[0.0, 12.0], 0.0).len(), 1);
@@ -565,6 +591,8 @@ mod tests {
         assert!(dash_polyline(&dot, &[0.0, 12.0], 6.0).is_empty());
         // A zero-length gap ending at the point does not hide the on phase after it.
         assert_eq!(dash_polyline(&dot, &[1.0, 0.0, 1.0, 1.0], 1.0).len(), 1);
+        // Consecutive zero-length dashes at the point each dot, as at a path's end.
+        assert_eq!(dash_polyline(&dot, &[0.0, 0.0, 0.0, 2.0], 0.0).len(), 2);
         // The kept piece really draws: a round cap on it is a disc at the end point.
         let st = StrokeStyle { width: 4.0, cap: LineCap::Round, dashes: vec![0.0, 12.0], ..Default::default() };
         let polys = stroke_polygons(std::slice::from_ref(&pl), &st, 0.1);
