@@ -25,6 +25,8 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     // Script Levels input points past the dialog's range clamp, or cross into a threshold (#25750).
     ("image.adjustments.levels", "inBlack"),
     ("image.adjustments.levels", "inWhite"),
+    // A scripted Crystallize takes the closest whole size from 3 to 300 (#27718).
+    ("filter.pixelate.crystallize", "cellSize"),
 ];
 
 /// The commands whose values are checked against their schema: the pixel filters (the gallery
