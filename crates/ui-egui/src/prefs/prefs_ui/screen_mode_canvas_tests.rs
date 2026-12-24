@@ -65,6 +65,19 @@ fn the_grid_lists_the_four_rows_in_order_with_their_defaults_and_the_note() {
         assert!((color.0.left() - rows[0].0.0.left()).abs() < 0.5 && (border.0.left() - rows[0].1.0.left()).abs() < 0.5, "the lists line up in columns");
     }
     assert!(h.query_all_by_label_contains("GPU drawing in RGB documents").next().is_some(), "the note about the Artboards row");
+    h.get_by_role_and_label(Role::Image, "Note");
+}
+
+#[test]
+fn searching_either_old_row_name_finds_the_grid() {
+    for query in ["canvas color", "canvas border"] {
+        let mut h = window();
+        h.get_by_label("Search settings").click();
+        h.run_steps(2);
+        h.get_by_label("Search settings").type_text(query);
+        h.run_steps(4);
+        assert!(h.query_by_role_and_label(Role::ComboBox, "Artboards border").is_some(), "{query}");
+    }
 }
 
 #[test]
@@ -89,6 +102,7 @@ fn select_custom_color_sets_the_row_it_was_picked_in() {
     let mut h = window();
     let before = draft(&h);
     choose(&mut h, "Artboards color", "Select Custom Color…");
+    h.get_by_role_and_label(Role::Dialog, "Color Picker (Artboards Canvas Color)");
     let id = h.state().framework.dialogs.open_dialogs().last().unwrap().id;
     let ctx = h.ctx.clone();
     crate::color_picker_ui::testing::set_color(h.state_mut(), id, "#2a5d3c");

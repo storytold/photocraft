@@ -22,13 +22,15 @@ const COLORS: [(&str, &str); 6] =
 /// The border entries of every row, in order.
 const BORDERS: [(&str, &str); 3] = [("line", "Line"), ("dropShadow", "Drop Shadow"), ("none", "None")];
 
-/// The row's label, then the names of its colour and its border list.
-fn names(slot: PasteboardSlot) -> [&'static str; 3] {
+/// The row's label, the names of its colour and its border list, and the title of its Color Picker.
+fn names(slot: PasteboardSlot) -> [&'static str; 4] {
     match slot {
-        PasteboardSlot::Standard => ["Standard Screen Mode", "Standard Screen Mode color", "Standard Screen Mode border"],
-        PasteboardSlot::FullScreenWithMenus => ["Full Screen with Menus", "Full Screen with Menus color", "Full Screen with Menus border"],
-        PasteboardSlot::FullScreen => ["Full Screen", "Full Screen color", "Full Screen border"],
-        PasteboardSlot::Artboards => ["Artboards", "Artboards color", "Artboards border"],
+        PasteboardSlot::Standard => ["Standard Screen Mode", "Standard Screen Mode color", "Standard Screen Mode border", "Standard Screen Mode Canvas Color"],
+        PasteboardSlot::FullScreenWithMenus => {
+            ["Full Screen with Menus", "Full Screen with Menus color", "Full Screen with Menus border", "Full Screen with Menus Canvas Color"]
+        }
+        PasteboardSlot::FullScreen => ["Full Screen", "Full Screen color", "Full Screen border", "Full Screen Canvas Color"],
+        PasteboardSlot::Artboards => ["Artboards", "Artboards color", "Artboards border", "Artboards Canvas Color"],
     }
 }
 
@@ -45,14 +47,14 @@ pub(super) fn grid(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex
         Text::new(tl!("Color")).show(ui);
         Text::new(tl!("Border")).show(ui);
         for slot in PasteboardSlot::ALL {
-            let [label, color, border] = names(slot);
+            let [label, color, border, _] = names(slot);
             Text::new(tl!(label)).show(ui);
             color_select(ui, draft, slot, tl!(color), pending);
             border_select(ui, draft, slot, tl!(border));
         }
     });
     Row::new().show(ui, |ui, _| {
-        Icon::new(IconSpec::svg(IconId::new("info"))).label(tl!("Artboards")).show(ui);
+        Icon::new(IconSpec::svg(IconId::new("info"))).label(tl!("Note")).show(ui);
         Text::new(tl!("The Artboards settings take effect only with GPU drawing in RGB documents.")).show(ui);
     });
 }
@@ -73,9 +75,10 @@ fn color_select(ui: &mut egui::Ui, draft: &mut SettingsDraft, slot: PasteboardSl
         Some(Some(value)) => draft.set(slot.color_key(), &value),
         Some(None) => {
             let key = slot.custom_color_key();
+            let [.., title] = names(slot);
             let hex: String = draft.get(key).unwrap_or_default();
             let [r, g, b] = prefs::parse_hex(&hex).unwrap_or([0x60, 0x90, 0xc0]);
-            let request = ColorRequest::new(key, Srgba::from(Rgba::rgb(r, g, b))).title(tl!("Custom Canvas Color"));
+            let request = ColorRequest::new(key, Srgba::from(Rgba::rgb(r, g, b))).title(tl!(title));
             *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request);
         }
         None => {}

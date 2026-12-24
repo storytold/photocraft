@@ -10,7 +10,7 @@ use crate::PhotocraftApp;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-const PICKER: &str = "Color Picker (Custom Canvas Color)";
+const PICKER: &str = "Color Picker (Standard Screen Mode Canvas Color)";
 const ENTRIES: [&str; 7] = ["Default", "Black", "Dark Gray", "Medium Gray", "Light Gray", "Custom", "Select Custom Color…"];
 
 /// Preferences open on the Interface page, after `values` were saved.

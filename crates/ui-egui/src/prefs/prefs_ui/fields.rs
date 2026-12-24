@@ -538,9 +538,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // (the backend's row) draws the adapter on Linux, and the recent files' open times show on Home.
     // The canvas colour of Standard Screen Mode draws the whole Color / Border grid, a row per screen mode and one for
     // artboards (#25948); Select Custom Color… in a colour list sets that row's custom colour (#25946). The label is
-    // what the search reads.
+    // what the search reads, as one run of text, so it holds both settings' names whole.
     tweak(&mut rules, super::custom_rows::CANVAS_COLOR, |r| {
-        r.label("Canvas Color and Border: Standard Screen Mode, Full Screen with Menus, Full Screen, Artboards").custom_rows()
+        r.label("Canvas Color, Canvas Border: Standard Screen Mode, Full Screen with Menus, Full Screen, Artboards").custom_rows()
     });
     for path in [
         "interface.theme",
