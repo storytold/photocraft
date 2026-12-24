@@ -9,7 +9,7 @@ use craft::theme::{ModeChoice, Rgba, Size, Srgba, TextSize, ThemeId};
 use craft::theme_store::{AppearanceAction, AppearanceDraft, SelectionChange, SuiteView, Target};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
-use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft::ui::contract::{Bind, Entry, FieldLayout, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
 use craft::ui::display::{Icon, Picture, PictureSize, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout::RowAlign;
@@ -21,7 +21,7 @@ use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
 use craft::ui::primitives::painted_image;
 use craft::ui::runtime::cursor::CursorBitmap;
-use craft::ui::runtime::env::{Env, Label, Word};
+use craft::ui::runtime::env::{Env, Label, UnitKind, Word};
 use craft::ui::runtime::requests::ColorRequest;
 use craft::ui::sections::{GroupBox, Section};
 use craft::ui::style::TypeRole;
@@ -32,8 +32,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 use super::fields::{
-    HAPTIC_REQUIREMENTS, NOTIFICATIONS_INTRO, NOTIFICATIONS_SYSTEM_ALERTS, PrefPages, QUIET_MODE, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, RICH_TOOLTIPS,
-    choice_label,
+    AUTOSAVE, AUTOSAVE_MINUTES, HAPTIC_REQUIREMENTS, NOTIFICATIONS_INTRO, NOTIFICATIONS_SYSTEM_ALERTS, PrefPages, QUIET_MODE, RECENT_FONTS,
+    RESET_WARNING_DIALOGS_ROW, RICH_TOOLTIPS, SAVE_IN_BACKGROUND, choice_label,
 };
 use super::{PhotocraftApp, prefs};
 use craft::ui::patterns::preferences::{CustomSettings, PreferencesWords, SettingsDraft};
@@ -200,6 +200,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             }
             QUIET_MODE => quiet_mode_row(ui, draft),
             RICH_TOOLTIPS => rich_tooltips_row(ui, draft),
+            SAVE_IN_BACKGROUND | AUTOSAVE | AUTOSAVE_MINUTES => recovery_row(ui, key, draft),
             APPEARANCE_MODE => self.appearance_row(ui, draft),
             RAW_RESOLUTION => raw_resolution_row(ui, draft),
             SPRING_TIMING => spring_timing_row(ui, draft),
@@ -333,6 +334,54 @@ fn connect_agents_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, status: &cra
             Text::new(words.listening.fill(&[("port", &port.to_string())])).show(ui);
         }
     }
+}
+
+/// File Handling › Save in Background, Automatically Save Recovery Information Every and Recovery Interval (#25906):
+/// background saving off unticks and greys the recovery check box, which stays unticked when background saving comes
+/// back, and recovery off greys the interval, which keeps its value. The other rows change state away from the focus,
+/// so the change is announced.
+fn recovery_row(ui: &mut egui::Ui, key: &str, draft: &mut SettingsDraft) {
+    let background = draft.get(SAVE_IN_BACKGROUND).unwrap_or(true);
+    let autosave = background && draft.get(AUTOSAVE).unwrap_or(true);
+    if key == AUTOSAVE_MINUTES {
+        let stored = draft.get(AUTOSAVE_MINUTES).unwrap_or_else(|| prefs::FileHandling::default().autosave_minutes);
+        let env = Env::of(ui);
+        let options =
+            craft::platform::autosave::INTERVAL_CHOICES_MINUTES.map(|minutes| Entry::new(minutes, env.units().show(UnitKind::Minutes, f64::from(minutes))));
+        let label = Word::keyed("setting.fileHandling.autosaveMinutes", "Recovery Interval");
+        let picked = Select::new(label, Bind::given(stored), &options).enabled(autosave).show(ui);
+        if let Some(minutes) = picked.events.landed() {
+            draft.set(key, minutes);
+        }
+        return;
+    }
+    let (label, was, enabled) = if key == SAVE_IN_BACKGROUND {
+        (Word::keyed("setting.fileHandling.saveInBackground", "Save in Background"), background, true)
+    } else {
+        (Word::keyed("setting.fileHandling.autosave", "Automatically Save Recovery Information Every"), autosave, background)
+    };
+    let mut on = was;
+    // The check box stands in the control column with its own label, as the window's other check boxes do.
+    Field::new(label).id_salt(key).side(SideLabel::new().kind(LabelKind::Hidden).layout(FieldLayout::After)).show(ui, |ui, _| {
+        Stack::new().show(ui, |ui, _| {
+            Checkbox::new(Bind::bound(&mut on)).label(label).enabled(enabled).show(ui);
+        });
+    });
+    if on == was {
+        return;
+    }
+    draft.set(key, &on);
+    if key == SAVE_IN_BACKGROUND {
+        // Also when it comes back on: the draft may still hold a tick from before another source turned it off.
+        draft.set(AUTOSAVE, &false);
+    }
+    let note = match (key == SAVE_IN_BACKGROUND, on) {
+        (true, true) => tl!("Saving recovery information is available."),
+        (true, false) => tl!("Saving recovery information and its interval are off while Save in Background is off."),
+        (false, true) => tl!("The recovery interval is available."),
+        (false, false) => tl!("The recovery interval is unavailable."),
+    };
+    craft::ui::runtime::access::announce(ui.ctx(), note, craft::ui::runtime::access::Politeness::Polite);
 }
 
 /// Enable quiet mode (#17390): off by default, no description line. Turning it on or off changes only its own key:

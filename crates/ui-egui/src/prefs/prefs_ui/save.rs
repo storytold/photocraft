@@ -69,6 +69,21 @@ fn hand_over(app: &mut PhotocraftApp, now: Option<Instant>) {
     app.prefs_rt.saved_rev = rev;
 }
 
+/// Shows the values another instance saved, which the store merged into ours.
+#[cfg(not(target_arch = "wasm32"))]
+fn adopt_merged(app: &mut PhotocraftApp, merged: prefs::SavedPrefs) {
+    let previous_tool_colors = app.session.prefs().tool_colors.0.clone();
+    let stored_autosave = merged.prefs.file_handling.autosave;
+    app.session.set_saved_prefs(merged);
+    crate::tool_memory::restore_colors_after_merge(app, &previous_tool_colors);
+    app.prefs_rt.saved_rev = app.session.prefs.rev();
+    // One instance turned background saving off, the other recovery on: the merged file holds both, and the session
+    // turned recovery off (#25906). Mark the preferences changed, so the next save writes that.
+    if stored_autosave && !app.session.prefs().file_handling.autosave {
+        app.session.prefs.edit(|_| ());
+    }
+}
+
 /// Saves the preferences through the store: hands over a change, ticks the store (its debounce and
 /// retry backoff), and reports a failed write once and its recovery. Returns when to tick again.
 #[cfg(not(target_arch = "wasm32"))]
@@ -84,10 +99,11 @@ fn store_preferences(app: &mut PhotocraftApp, now: Instant) -> Option<Instant> {
         craft::settings::SaveStatus::Idle | craft::settings::SaveStatus::Pending => {}
     }
     if let Some(merged) = merged {
-        let previous_tool_colors = app.session.prefs().tool_colors.0.clone();
-        app.session.set_saved_prefs(merged);
-        crate::tool_memory::restore_colors_after_merge(app, &previous_tool_colors);
-        app.prefs_rt.saved_rev = app.session.prefs.rev();
+        adopt_merged(app, merged);
+        if app.session.prefs.rev() != app.prefs_rt.saved_rev {
+            // The next tick hands the correction over; without a deadline an idle window would not run one.
+            return Some(now);
+        }
     }
     result.next_deadline
 }
@@ -134,22 +150,32 @@ fn saved(app: &mut PhotocraftApp) {
     app.ui.status_error = false;
 }
 
+/// The most writes one [`save_preferences`] makes while other instances keep leaving it a correction.
+#[cfg(not(target_arch = "wasm32"))]
+const SAVE_PASSES: usize = 8;
+
 /// Write the preferences now, for choices that need the result immediately (recovery, "don't
-/// show again"). The change stays pending in the store, and is retried, when the write fails.
+/// show again"). The change stays pending in the store, and is retried, when the write fails or a
+/// correction is still unwritten after [`SAVE_PASSES`] writes.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn save_preferences(app: &mut PhotocraftApp) -> Result<(), String> {
-    hand_over(app, None);
-    let Some((store, _)) = app.services.settings.as_mut() else { return Ok(()) };
-    store.flush().map_err(|e| e.to_string())?;
-    let merged = store.take_merged_change().then(|| store.get().clone());
-    if let Some(merged) = merged {
-        let previous_tool_colors = app.session.prefs().tool_colors.0.clone();
-        app.session.set_saved_prefs(merged);
-        crate::tool_memory::restore_colors_after_merge(app, &previous_tool_colors);
-        app.prefs_rt.saved_rev = app.session.prefs.rev();
+    // Again while adopting another instance's values leaves a correction to write: at exit no later save would.
+    for _ in 0..SAVE_PASSES {
+        hand_over(app, None);
+        let Some((store, _)) = app.services.settings.as_mut() else { return Ok(()) };
+        store.flush().map_err(|e| e.to_string())?;
+        if let Some(merged) = store.take_merged_change().then(|| store.get().clone()) {
+            adopt_merged(app, merged);
+        }
+        if app.session.prefs.rev() == app.prefs_rt.saved_rev {
+            saved(app);
+            return Ok(());
+        }
     }
-    saved(app);
-    Ok(())
+    hand_over(app, None);
+    // An idle window would otherwise run no tick to write it.
+    app.ctx().request_repaint();
+    Err(tl!("The settings file kept changing while it was being saved.").into())
 }
 
 /// Write the preferences now (the web build's storage).

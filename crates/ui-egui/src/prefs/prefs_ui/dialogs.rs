@@ -848,6 +848,10 @@ mod notifications_page_tests;
 mod quiet_mode_tests;
 
 #[cfg(test)]
+#[path = "file_handling_tests.rs"]
+mod file_handling_tests;
+
+#[cfg(test)]
 #[path = "interface_show_menu_colors_tests.rs"]
 mod interface_show_menu_colors_tests;
 

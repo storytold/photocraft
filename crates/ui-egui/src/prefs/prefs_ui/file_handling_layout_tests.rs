@@ -109,8 +109,17 @@ fn the_dropdowns_list_the_reference_entries_in_its_order() {
     assert_eq!(dropdown("fileHandling.imagePreviews", &defaults).1, ["Never Save", "Always Save", "Ask When Saving"]);
     assert_eq!(dropdown("fileHandling.maximizePsdCompatibility", &defaults).1, ["Never", "Always", "Ask"]);
     assert_eq!(dropdown(FILE_EXTENSION, &defaults).1, ["Use Lower Case", "Use Upper Case"]);
-    let (_, intervals) = dropdown("fileHandling.autosaveMinutes", &defaults);
-    assert_eq!(intervals.len(), craft::platform::autosave::INTERVAL_CHOICES_MINUTES.len(), "one entry per stored interval: {intervals:?}");
+}
+
+/// The app draws the interval itself, so its entries are read from the open window.
+#[test]
+fn the_recovery_interval_lists_every_stored_interval() {
+    let mut h = page();
+    let interval = h.get_all_by_role(Role::ComboBox).find(|node| label(node) == "Recovery Interval").expect("the interval dropdown");
+    interval.click();
+    h.run_steps(4);
+    let options = h.query_all_by_role(Role::ListBoxOption).count() + h.query_all_by_role(Role::MenuItemRadio).count();
+    assert_eq!(options, craft::platform::autosave::INTERVAL_CHOICES_MINUTES.len(), "one entry per stored interval");
 }
 
 #[test]

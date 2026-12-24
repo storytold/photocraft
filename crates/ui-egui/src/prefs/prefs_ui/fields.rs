@@ -373,6 +373,10 @@ pub(super) const NOTIFICATIONS_INTRO: &str = "notifications.intro";
 pub(super) const QUIET_MODE: &str = "notifications.quietMode";
 /// Rich Tooltips (#17389), drawn indented under [`QUIET_MODE`], which turns it off.
 pub(super) const RICH_TOOLTIPS: &str = "notifications.richTooltips";
+/// File Handling › Save in Background: off, it turns [`AUTOSAVE`] off (#25906).
+pub(super) const SAVE_IN_BACKGROUND: &str = "fileHandling.saveInBackground";
+pub(super) const AUTOSAVE: &str = "fileHandling.autosave";
+pub(super) const AUTOSAVE_MINUTES: &str = "fileHandling.autosaveMinutes";
 /// The Haptic Response box's requirement line (#25897); no setting behind it.
 pub(super) const HAPTIC_REQUIREMENTS: &str = "enhancedControls.hapticRequirements";
 /// Tools › Enable Gestures (#18997), which edits [`TOUCH_GESTURES`].
@@ -891,9 +895,9 @@ fn file_handling_page(rules: &mut BTreeMap<String, SettingRule>) {
     });
     tweak(rules, FILE_EXTENSION, |r| r.label("File Extension").choices(&[("lower", "Use Lower Case"), ("upper", "Use Upper Case")]).group(SAVING));
     tweak(rules, LOWERCASE_EXTENSION, |r| r.hidden());
-    row(rules, "saveInBackground", &|r| r.label("Save in Background").group(SAVING));
-    row(rules, "autosave", &|r| r.label("Automatically Save Recovery Information Every").group(SAVING));
-    row(rules, "autosaveMinutes", &|r| r.label("Recovery Interval").minutes(&craft::platform::autosave::INTERVAL_CHOICES_MINUTES).group(SAVING));
+    row(rules, "saveInBackground", &|r| r.label("Save in Background").group(SAVING).custom_rows());
+    row(rules, "autosave", &|r| r.label("Automatically Save Recovery Information Every").group(SAVING).custom_rows());
+    row(rules, "autosaveMinutes", &|r| r.label("Recovery Interval").group(SAVING).custom());
     row(rules, "doNotAppendCopy", &|r| r.group(SAVING));
     row(rules, "ignoreExifProfileTag", &|r| r.label("Ignore EXIF Profile Tag").group(COMPATIBILITY));
     row(rules, "ignoreRotationMetadata", &|r| r.label("Ignore Rotation Metadata").group(COMPATIBILITY));
