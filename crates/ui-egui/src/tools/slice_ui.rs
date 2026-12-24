@@ -507,8 +507,10 @@ fn take_divide(app: &mut PhotocraftApp) {
                     _ => {}
                 }
             }
-            if let Err(e) = app.run("slice.divide", params) {
-                report(app, e);
+            match app.run("slice.divide", params) {
+                // The first piece takes over the divided slice's number: leave none of the pieces selected.
+                Ok(_) => app.ui.slices.selected = None,
+                Err(e) => report(app, e),
             }
         }
         Some(DialogResult::Cancel) => app.ui.slices.divide = None,
@@ -517,6 +519,9 @@ fn take_divide(app: &mut PhotocraftApp) {
         None => {}
     }
 }
+
+#[cfg(test)]
+mod divide_selection_tests;
 
 #[cfg(test)]
 mod tests;
