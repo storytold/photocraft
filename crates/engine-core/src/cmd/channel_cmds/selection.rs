@@ -91,19 +91,15 @@ pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "channel": i, "name": name, "document": di }))
 }
 
-/// The history name of `select.loadSelection` with `p`. The Layers panel names its layer by id (a thumbnail
-/// ⌘-click, Select Pixels), and those loads take Photoshop's names (#16786): `Selection Change` for a shape's
-/// path or a vector mask, `Load Selection` for another layer's transparency or a layer mask. Calls that don't
-/// name a layer by id (Select › Load Selection) keep their names.
+/// The Load Selection dialog omits the layer id and uses one name for every operation.
+/// Layers panel gestures include an id and keep their thumbnail-specific names (#16786).
 fn load_label(doc: &Document, p: &Value) -> &'static str {
     let channel = p.get("channel").and_then(|v| parse_ref(v, doc));
     let layer = p.get("layer").and_then(Value::as_u64).and_then(|id| doc.layer(super::LayerId(id)));
     match (channel, layer) {
         (Some(ChanRef::Transparency), Some(l)) if matches!(l.content, super::LayerContent::Shape(_)) => "Selection Change",
-        (Some(ChanRef::Transparency), Some(l)) if !l.is_group() => "Load Selection",
+        (Some(ChanRef::Transparency), Some(l)) if l.is_group() => "Load Transparency",
         (Some(ChanRef::VectorMask), Some(l)) if l.vector_mask.is_some() => "Selection Change",
-        (Some(ChanRef::Transparency), _) => "Load Transparency",
-        (Some(ChanRef::LayerMask), None) => "Load Layer Mask",
         _ => "Load Selection",
     }
 }
