@@ -4,7 +4,7 @@ use craft::behavior::kurbo::{Point, Vec2};
 use craft::draw::ui::transform::{TransformEdit, TransformPreset, TransformRequest};
 use craft::imaging::ui::transform_preview::PreviewTextures;
 
-use super::begin::{fold_made, moves_group, moving_layers, rect_to_quad_affine, take_back_made};
+use super::begin::{fold_made, moving_layers, rect_to_quad_affine, take_back_made, warp_refusal};
 use super::preview::Preparation;
 use super::{
     Arc, DocId, FreeTransform, JobEvent, JobId, JobOutcome, LayerContent, LayerId, MadeLayer, OpenPreview, PhotocraftApp, SessionWarp, Several, Warp, json,
@@ -1058,8 +1058,8 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return Some(false);
     }
     let t = app.ui.transform.as_ref()?;
-    // One box over several layers doesn't warp (#6501), nor one over a group (#16731), and not
-    // while its commit runs either.
+    // One box over several layers doesn't warp (#6501), nor one over a group (#16731) or a layer linked to the
+    // Background (#28320), and not while its commit runs either.
     if matches!(
         id,
         "edit.transform.warp"
@@ -1069,7 +1069,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
             | "edit.transform.splitWarpVertically"
             | "edit.transform.removeWarpSplit"
             | "edit.transform.convertWarpAnchorPoint"
-    ) && (!t.layers.is_empty() || moves_group(app, t))
+    ) && warp_refusal(app).is_some()
     {
         return Some(false);
     }
