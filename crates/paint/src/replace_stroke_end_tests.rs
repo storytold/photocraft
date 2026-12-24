@@ -69,8 +69,8 @@ fn centres(size: f32, xs: &[f64]) -> Vec<f64> {
 /// next does not take the held one's place.
 #[test]
 fn a_trembling_pointer_does_not_lose_the_held_dab() {
-    let mut xs = vec![19.5, 20.0];
-    xs.extend((0..84).map(|i| if i % 2 == 0 { 20.003 } else { 19.997 }));
+    let mut xs = vec![19.0, 20.0];
+    xs.extend((0..168).map(|i| if i % 2 == 0 { 20.003 } else { 19.997 }));
     xs.push(21.0);
     let dabs = centres(1.0, &xs);
     assert!(dabs.iter().any(|x| (x - 20.0).abs() < 1e-6), "the dab due at 20 is laid: {dabs:?}");
