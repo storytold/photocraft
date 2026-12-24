@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use photocraft_algo::resample::Resample;
 use photocraft_algo::transform::{Homography, Interp};
 use photocraft_color::{ColorMode, PixelFormat};
-use photocraft_doc::{BlendMode, CanvasState, Document, Layer, LayerContent, LayerId, Size, SmartSource, VectorMask};
+use photocraft_doc::{BlendMode, CanvasState, Document, Fill, FillCache, Layer, LayerContent, LayerId, Size, SmartSource, VectorMask};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
@@ -159,7 +159,8 @@ impl BeforeImage {
             self.release();
             return Ok(self.opened.clone());
         }
-        let held = self.held.get();
+        // One with unreadable tiles is made again from the opened document.
+        let held = self.held.get().filter(|p| p.doc.scratch_health().is_ok());
         let mut steps = Vec::new();
         let mut from = at;
         while held.as_ref().is_none_or(|p| p.at.0 != from.0)
@@ -183,6 +184,7 @@ impl BeforeImage {
                 doc.selection = None;
                 doc.quick_mask = None;
                 keep_as_opened(&mut doc);
+                draw_unaligned_gradients(&mut doc);
                 let background = open_background(&mut doc);
                 (doc, background, false)
             }
@@ -222,6 +224,66 @@ fn keep_as_opened(doc: &mut Document) {
         }
         _ => {}
     });
+}
+
+/// Whether the file stored, or [`draw_unaligned_gradients`] drew, the pixels of the fill layer `l`.
+fn has_fill_pixels(l: &Layer) -> bool {
+    matches!(&l.content, LayerContent::Fill(fill) if l.fill_cache.as_ref().is_some_and(|c| c.fill == *fill))
+}
+
+/// A gradient that is not aligned with its layer spans the canvas, so a new canvas size would lay it out again: it keeps
+/// the pixels it has on the opened canvas. A canvas too large to draw whole leaves it as it is.
+fn draw_unaligned_gradients(doc: &mut Document) {
+    let canvas = doc.bounds();
+    if u64::from(canvas.width()) * u64::from(canvas.height()) > photocraft_compose::MAX_RENDER_PIXELS {
+        return;
+    }
+    let mut fills = Vec::new();
+    image_cmds::for_each_layer(&mut doc.layers, &mut |l| {
+        if let LayerContent::Fill(fill @ Fill::Gradient { align: false, .. }) = &l.content
+            && !has_fill_pixels(l)
+        {
+            fills.push((l.id, fill.clone()));
+        }
+    });
+    for (id, fill) in fills {
+        let mut alone = doc.clone();
+        alone.layers = vec![Layer::new("Fill", LayerContent::Fill(fill.clone()))].into();
+        let surface = photocraft_compose::composite_to_surface(&alone, canvas, doc.pixel_format(), None);
+        if let Some(l) = doc.layer_mut(id) {
+            l.fill_cache = Some(FillCache { fill, surface });
+        }
+    }
+}
+
+/// Turns `doc` by any angle. A turn draws fills again from their settings; here the pixels they have turn along.
+fn turn_with_fill_pixels(doc: &mut Document, turn: impl Fn(&mut Document) -> Result<()>) -> Result<()> {
+    let (mut ids, mut pixels) = (Vec::new(), Vec::new());
+    image_cmds::for_each_layer(&mut doc.layers, &mut |l| {
+        if has_fill_pixels(l)
+            && let Some(stored) = &l.fill_cache
+        {
+            ids.push(l.id);
+            pixels.push(Layer::new("Fill", LayerContent::Raster(stored.surface.clone())));
+        }
+    });
+    let turned = if pixels.is_empty() {
+        None
+    } else {
+        let mut alone = doc.clone();
+        alone.layers = pixels.into();
+        turn(&mut alone)?;
+        Some(alone)
+    };
+    turn(doc)?;
+    for (id, from) in ids.into_iter().zip(turned.iter().flat_map(|d| d.layers.iter())) {
+        if let (LayerContent::Raster(surface), Some(l)) = (&from.content, doc.layer_mut(id))
+            && let LayerContent::Fill(fill) = &l.content
+        {
+            l.fill_cache = Some(FillCache { fill: fill.clone(), surface: surface.clone() });
+        }
+    }
+    Ok(())
 }
 
 /// Ends the whole picture at the canvas: layers can hold pixels, masks and effects past it, which a canvas change would
@@ -306,7 +368,7 @@ impl CanvasStep {
         match self {
             Self::Turn(turn) => canvas_geom::turn_canvas(doc, *turn),
             Self::Rotate { degrees, flush, interp, image_rotation } => {
-                crate::mode_cmds::turn_document(doc, *degrees, *flush, *interp, [0.0; 4], *image_rotation, true)?;
+                turn_with_fill_pixels(doc, |doc| crate::mode_cmds::turn_document(doc, *degrees, *flush, *interp, [0.0; 4], *image_rotation, true).map(|_| ()))?;
             }
             Self::Resize { resolution, resample, scale_styles } => {
                 if let Some(dpi) = resolution {

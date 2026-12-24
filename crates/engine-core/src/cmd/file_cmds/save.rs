@@ -399,7 +399,7 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let warnings = save_doc(&doc, &path, opts)?;
     if let Some(st) = s.active_mut() {
-        st.copied_to(&path);
+        st.copied_to(&path, doc.canvas_state);
     }
     Ok(json!({"path": path, "warnings": warnings}))
 }

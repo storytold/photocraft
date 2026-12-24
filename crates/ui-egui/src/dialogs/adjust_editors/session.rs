@@ -278,7 +278,7 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
             EditEvent::Update { value: proposed, .. } => {
                 let params = values::to_params(proposed, &vcx, true);
                 record.proposed = Some((params.clone(), proposed.clone()));
-                app.live_adjust = Some((id, params));
+                show_live(app, id, params);
             }
             EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
                 // A named preset or Auto can start a separate History action. Black & White and
@@ -328,6 +328,12 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
     app.adjust_session = Some(record);
 }
 
+/// Shows `params` on the layer while they are chosen. The comparison with the original holds the edit back, so it shows
+/// none either.
+fn show_live(app: &mut PhotocraftApp, id: LayerId, params: Value) {
+    app.live_adjust = (!crate::canvas::compare_split::blocks(app, "layer.setAdjustment")).then_some((id, params));
+}
+
 /// Runs one `layer.setAdjustment` for `value` unless it is the layer's committed value, and ends
 /// the preview. `coalesce` joins the edit to the step before it.
 fn commit(app: &mut PhotocraftApp, id: LayerId, committed: &AdjustValue, value: &AdjustValue, vcx: &ValueCx, coalesce: Option<String>) {
@@ -356,7 +362,7 @@ fn follow_color_pick(app: &mut PhotocraftApp, ui: &egui::Ui, id: LayerId, kind: 
             if let Some(picked) = current {
                 let mut preview = pick.before.clone();
                 if answer_color(&mut preview, &pick.key, picked.color) {
-                    app.live_adjust = Some((id, values::to_params(&preview, vcx, true)));
+                    show_live(app, id, values::to_params(&preview, vcx, true));
                 }
             }
             record.pick = Some(pick);

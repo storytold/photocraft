@@ -2912,7 +2912,7 @@ pub(crate) fn write_copy(app: &mut PhotocraftApp, doc: &photocraft_doc::Document
     app.detach_others_from_file(path, doc.id);
     app.restamp_own_file(doc.id, path);
     if let Some(st) = app.session.document_mut(doc.id) {
-        st.copied_to(path);
+        st.copied_to(path, doc.canvas_state);
     }
     let template = "Saved a copy as {path}";
     app.ui.status = crate::i18n::fmt(tl!(template), &[("path", path)]);

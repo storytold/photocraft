@@ -845,7 +845,7 @@ impl PhotocraftApp {
         if (copy || !arm)
             && let Some(st) = self.session.document_mut(doc)
         {
-            st.copied_to(path);
+            st.copied_to(path, st.doc.canvas_state);
         }
         if !copy {
             // A background save may finish while another document is active (or after its

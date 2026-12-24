@@ -376,6 +376,33 @@ fn every_adjustment_control_family_edits_through_properties() {
     }
 }
 
+/// The comparison with the original holds the edit back, so a slider previews none on the current side.
+#[test]
+fn a_slider_previews_nothing_while_comparing_with_the_original() {
+    let mut h = app_harness("brightnessContrast", "rgb", 8);
+    let (_, before) = layer(&h);
+    let r = sliders(&h)[0];
+    for comparing in [false, true] {
+        if comparing {
+            h.state_mut().run("edit.undo", json!({})).unwrap();
+            let ctx = h.ctx.clone();
+            crate::menus::invoke(h.state_mut(), &ctx, crate::canvas::compare_split::COMMAND, json!({})).unwrap();
+            h.run_steps(4);
+        }
+        h.hover_at(r.center());
+        h.run_steps(1);
+        h.drag_at(r.center());
+        h.run_steps(1);
+        h.hover_at(r.center() + vec2(r.width() * 0.2, 0.0));
+        h.run_steps(1);
+        assert_eq!(h.state().live_adjust.is_some(), !comparing, "comparing: {comparing}");
+        h.drop_at(r.center() + vec2(r.width() * 0.2, 0.0));
+        h.run_steps(3);
+        assert_eq!(layer(&h).1 == before, comparing, "comparing: {comparing}");
+    }
+    assert!(crate::canvas::compare_split::on(h.state()));
+}
+
 /// #8047: the framework Channel Mixer editor has red, green and blue outputs only, so a CMYK
 /// document's mixer (cyan, magenta, yellow and black outputs) is not opened in it. The Properties
 /// panel says why and edits nothing, the Image › Adjustments dialog refuses with the same reason,

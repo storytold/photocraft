@@ -368,9 +368,16 @@ fn the_toolbars_edit_row_opens_no_dialog_while_it_is_on() {
     assert!(app.ui.status_error && on(app), "it says why: {}", app.ui.status);
 }
 
-/// Save a Copy over the document's own file from the desktop, then Revert: the opened image turns with the file.
+/// Save a Copy over the document's own file from the desktop, then Revert: the opened image turns with the file. An edit
+/// made while the file is chosen (`later`) is not in the copy.
 #[test]
 fn a_copy_over_the_own_file_keeps_the_images_aligned_after_revert() {
+    for later in [false, true] {
+        copy_over_the_own_file(later);
+    }
+}
+
+fn copy_over_the_own_file(later: bool) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("own.pcraft").to_string_lossy().into_owned();
     let bytes = |doc: &photocraft_doc::Document| photocraft_format::save_to_bytes(doc, &Default::default()).map_err(|e| e.to_string());
@@ -388,14 +395,15 @@ fn a_copy_over_the_own_file_keeps_the_images_aligned_after_revert() {
     let file = bytes(&session.active().unwrap().doc).unwrap();
     std::fs::write(&path, &file).unwrap();
     photocraft_engine::file_cmds::open_bytes_as(&mut app.session, "own.pcraft", &file, None, Some(path.clone())).unwrap();
+    let opened = app.session.active().unwrap().doc.clone();
     app.run("image.imageRotation.180", json!({})).unwrap();
-    let doc = app.session.active().unwrap().doc.clone();
+    let doc = if later { opened } else { app.session.active().unwrap().doc.clone() };
     crate::view_cmds::write_copy(&mut app, &doc, &path, crate::FormatChoices::default()).unwrap();
     app.session.execute("file.revert", json!({})).unwrap();
     let mut at = |id: &str| [5, 35].map(|x| app.session.execute(id, json!({"x": x, "y": 10})).unwrap());
     let [left, right] = at("document.pixel");
     assert_ne!(left, right, "the file has a red side");
-    assert_eq!(at("document.before").map(|before| before["pixel"].clone()), [left, right]);
+    assert_eq!(at("document.before").map(|before| before["pixel"].clone()), [left, right], "later: {later}");
 }
 
 #[test]
