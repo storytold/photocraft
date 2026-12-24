@@ -235,6 +235,43 @@ fn a_release_without_a_press_does_not_reuse_an_earlier_one() {
     assert!(labels(&h).is_empty(), "{:?}", labels(&h));
 }
 
+/// A right drag that began on a tab or its close button and ends on the empty bar is not a click on the bar.
+#[test]
+fn a_drag_from_a_tab_released_on_the_empty_bar_opens_no_menu() {
+    let mut h = harness();
+    let at = empty_bar(&h);
+    let on_tab = tab(&h, "docA").center();
+    secondary(&mut h, on_tab, true);
+    secondary(&mut h, at, false);
+    assert!(!labels(&h).iter().any(|label| label == "Close Others"), "{:?}", labels(&h));
+
+    let close = h
+        .query_all_by_role(Role::Button)
+        .find(|n| n.accesskit_node().label().is_some_and(|label| label.starts_with("Close docA")))
+        .expect("the tab's close button")
+        .rect()
+        .center();
+    secondary(&mut h, close, true);
+    secondary(&mut h, at, false);
+    assert!(!labels(&h).iter().any(|label| label == "Close Others"), "{:?}", labels(&h));
+
+    right_click(&mut h, at);
+    assert_eq!(labels(&h), ROWS, "a click on the empty bar still opens it");
+}
+
+/// The bar's menu works on the active view: when another becomes active while it is open, it closes.
+#[test]
+fn the_menu_closes_when_another_document_becomes_active() {
+    let mut h = harness();
+    let at = empty_bar(&h);
+    right_click(&mut h, at);
+    assert_eq!(labels(&h), ROWS);
+    h.state_mut().session.set_active(0);
+    h.run_steps(4);
+    assert!(labels(&h).is_empty(), "{:?}", labels(&h));
+    assert_eq!(names(&h).len(), 3);
+}
+
 /// Not measured in the reference, so unchanged: no menu while the active document is in a floating window.
 #[test]
 fn no_menu_while_the_active_document_floats() {

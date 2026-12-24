@@ -32,7 +32,7 @@ struct TabMenu {
     asked: Option<(ViewKey, Pos2)>,
     /// What the right click was on.
     on: MenuOn,
-    /// Whether the secondary button is held from a press on the strip.
+    /// Whether the secondary button is held from a press on the strip's empty part.
     pressed_here: bool,
 }
 
@@ -42,7 +42,8 @@ enum MenuOn {
     /// A tab: every row, for that tab's view.
     #[default]
     Tab,
-    /// The empty part of the main window's bar (#27776): the rows for the bar as a whole, for the active view.
+    /// The empty part of the main window's bar (#27776): the rows for the bar as a whole, for the active view while the
+    /// menu is open.
     EmptyBar,
 }
 
@@ -62,9 +63,9 @@ pub(super) fn strip(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<
         app.dock_drop_rect = Some(response.rect);
     }
     let mut menu = cx.keep::<TabMenu>().clone();
-    // The strip reports where the button came up; a drag that began elsewhere (a brush resize on the canvas) and ends
-    // over the bar asks for no menu.
-    let began_here = follow_secondary(&ctx, &response, out.empty_context_release, &mut menu.pressed_here);
+    // The strip reports where the button came up; a drag that began elsewhere (a brush resize on the canvas, a tab) and
+    // ends over the bar asks for no menu.
+    let began_here = follow_secondary(&ctx, &response, out.hovered.is_some(), out.empty_context_release, &mut menu.pressed_here);
     let empty = out.empty_context_release.filter(|_| began_here);
     if let Some(asked) = apply(app, &ctx, out) {
         menu.asked = Some(asked);
@@ -75,14 +76,21 @@ pub(super) fn strip(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<
         menu.asked = Some((key, at));
         menu.on = MenuOn::EmptyBar;
     }
+    // The bar's menu works on the active view: when another one becomes active, it closes instead of acting on the
+    // view that was active when it opened.
+    if menu.on == MenuOn::EmptyBar && menu.asked.is_some_and(|(key, _)| active_key(app) != Some(key)) {
+        menu.asked = None;
+    }
     tab_menu(app, ui, &mut menu.asked, menu.on, &response);
     *cx.keep::<TabMenu>() = menu;
 }
 
 /// Follows the secondary button through this pass's input, in order. `pressed_here` holds, from pass to pass,
-/// whether it is held from a press on `bar` itself, not on a menu or window over it. Returns whether the press that the
-/// release at `release` ended was one: a pass can hold another press after that release.
-fn follow_secondary(ctx: &egui::Context, bar: &Response, release: Option<Pos2>, pressed_here: &mut bool) -> bool {
+/// whether it is held from a press on the empty part of `bar`: not on a tab or its close button (`over_tab`: the
+/// strip reports a tab under the pointer at the end of this pass), nor on a menu or window over the bar. Returns
+/// whether the press that the release at `release` ended was one: a pass can hold another press after that release.
+fn follow_secondary(ctx: &egui::Context, bar: &Response, over_tab: bool, release: Option<Pos2>, pressed_here: &mut bool) -> bool {
+    let latest = ctx.input(|i| i.pointer.latest_pos());
     let events: Vec<(Pos2, bool)> = ctx.input(|i| {
         let secondary = i.events.iter().filter_map(|event| match event {
             egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, .. } => Some((*pos, *pressed)),
@@ -93,7 +101,10 @@ fn follow_secondary(ctx: &egui::Context, bar: &Response, release: Option<Pos2>, 
     let mut began_here = false;
     for (pos, pressed) in events {
         if pressed {
-            *pressed_here = bar.rect.contains(pos) && ctx.layer_id_at(pos) == Some(bar.layer_id);
+            // The strip names the tab under the pointer where this pass left it: a press elsewhere in the pass (the
+            // pointer moved on before the pass ended) has no answer, and counts for nothing.
+            let off_tab = latest == Some(pos) && !over_tab;
+            *pressed_here = off_tab && bar.rect.contains(pos) && ctx.layer_id_at(pos) == Some(bar.layer_id);
         } else {
             // A release whose press this strip never saw finds nothing left from an earlier click.
             let held = std::mem::take(pressed_here);
@@ -293,8 +304,8 @@ fn run(app: &mut PhotocraftApp, ctx: &egui::Context, id: &'static str, params: s
 }
 
 /// The menu for the document a right click (or the menu key) named, at the place the request gave, with the rows for
-/// what the click was `on`. It closes when an entry runs, when it is dismissed and when its document is gone. `menu` is
-/// the strip's open menu.
+/// what the click was `on`. It closes when an entry runs, when it is dismissed and when its document is gone; the bar's
+/// menu also closes when another view becomes active (`strip`). `menu` is the strip's open menu.
 fn tab_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, menu: &mut Option<(ViewKey, Pos2)>, on: MenuOn, strip: &Response) {
     let Some((key, at)) = *menu else { return };
     let id = key.doc;
