@@ -1239,7 +1239,7 @@ impl<'a> Planner<'a> {
     /// adjust::apply_with on a slot (consumes it).
     fn adjust(&mut self, adj: &Adjustment, src: Slot) -> Result<Slot, Unsupported> {
         if reads_neighbours(adj) {
-            return Err(Unsupported(format!("{} reads the pixels around each pixel or lays a veil (evaluated on the CPU)", adj.label())));
+            return Err(Unsupported(format!("{} reads other pixels or lays a veil (evaluated on the CPU)", adj.label())));
         }
         // The RAW Develop pipeline has no kernel here (#1755).
         if matches!(adj, Adjustment::RawDevelop { .. }) {
