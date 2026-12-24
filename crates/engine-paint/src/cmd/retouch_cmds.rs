@@ -110,7 +110,12 @@ pub(crate) fn reject_huge_stroke(cmd: &str, stroke: &Stroke) -> Result<()> {
 /// Refuse a dab stroke whose rendered extent plus `halo` exceeds `max` pixels, before the dense
 /// working copy is read. [`reject_huge_stroke`] only sees the input points.
 pub(crate) fn reject_huge_extent(cmd: &str, stroke: &Stroke, halo: i32, max: u64) -> Result<()> {
-    if photocraft_paint::retouch::dab_stroke_area(stroke, halo) > max {
+    reject_huge_area(cmd, photocraft_paint::retouch::dab_stroke_area(stroke, halo), max)
+}
+
+/// Refuse a rendered extent of `area` pixels above `max`.
+pub(crate) fn reject_huge_area(cmd: &str, area: u64, max: u64) -> Result<()> {
+    if area > max {
         return Err(bad(cmd, format!("stroke too large (at most {max} px)")));
     }
     Ok(())
@@ -608,6 +613,9 @@ mod spot_healing_mode_tests;
 
 #[cfg(test)]
 mod heal_ignore_adjustments_tests;
+
+#[cfg(test)]
+mod live_dab_tilt_tests;
 
 #[cfg(test)]
 mod clone_source_layer_tests;

@@ -6,7 +6,7 @@
 
 use photocraft_geom::Point;
 
-use crate::brush::{BrushSettings, Control, Dynamic, Smoothing};
+use crate::brush::{BrushSettings, Control, Dynamic, MAX_BRUSH_SIZE, Smoothing};
 use crate::rng::{rand_signed, rand01, stream};
 use crate::{Dab, FineDab, StrokePoint};
 
@@ -909,6 +909,7 @@ pub fn control_value(c: Control, fade_steps: u32, s: &StepInput) -> f32 {
         Control::Fade => 1.0 - (s.step as f32 / fade_steps.max(1) as f32).min(1.0),
         Control::PenPressure => p.pressure.clamp(0.0, 1.0),
         // Upright pen = 1, flat pen = 0 (a mouse reports no tilt, so paints at full value).
+        // Size does not use this value: see `unfloored_base_diameter`.
         Control::PenTilt => 1.0 - (p.tilt_x.hypot(p.tilt_y) / 90.0).clamp(0.0, 1.0),
         Control::StylusWheel => p.wheel.clamp(0.0, 1.0),
         Control::Rotation => (p.rotation.rem_euclid(360.0)) / 360.0,
@@ -1053,11 +1054,23 @@ pub(crate) fn unfloored_base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
     // Diameter, as in the reference (#17766).
     if b.pressure_size {
         f = s.point.pressure.clamp(0.0, 1.0);
-    } else if sd.enabled && sd.size.control != Control::Off {
+    } else if sd.enabled && !matches!(sd.size.control, Control::Off | Control::PenTilt) {
+        // Pen Tilt does not shrink the size; Tilt Scale stretches the tip's height (`tilt_height`).
         let min = sd.size.minimum.clamp(0.0, 1.0);
         f = min + (1.0 - min) * dynamic_value(&sd.size, s);
     }
     b.size * f
+}
+
+/// How much a leaning pen stretches the tip's height with the size control on Pen Tilt: measured
+/// as 1 + Tilt Scale × tilt / 90°, whatever the direction of the lean; the width stays (#27096).
+fn tilt_height(b: &BrushSettings, p: &StrokePoint) -> f32 {
+    let sd = &b.shape_dynamics;
+    if !sd.enabled || sd.size.control != Control::PenTilt {
+        return 1.0;
+    }
+    let k = 1.0 + sd.tilt_scale.clamp(0.0, 2.0) * p.tilt_x.hypot(p.tilt_y).clamp(0.0, 90.0) / 90.0;
+    if k.is_finite() { k } else { 1.0 }
 }
 
 /// Distance after this dab: checked spacing uses its current pre-jitter short axis.
@@ -1071,7 +1084,8 @@ fn nominal_step_len(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {
     let step = if brush.build_up { step.saturating_sub(1) } else { step };
     let s = StepInput { point: *p, direction: 0.0, initial_direction: 0.0, step, timed: false };
     let d = base_diameter(brush, &s).max(1.0);
-    let short_axis = if !brush.spacing_enabled || (brush.aliased && brush.square) { d } else { d * brush.roundness.clamp(0.01, 1.0) };
+    let short_axis =
+        if !brush.spacing_enabled || (brush.aliased && brush.square) { d } else { d * (brush.roundness.clamp(0.01, 1.0) * tilt_height(brush, p)).min(1.0) };
     f64::from(short_axis * brush.spacing.max(0.01))
 }
 
@@ -1161,12 +1175,10 @@ impl DabBuilder {
             }
             // Tilt Scale and Brush Projection (Shape Dynamics).
             let (mut proj_angle, mut proj_scale) = (0.0, 1.0);
+            // The stretched height stops at the largest brush size.
+            let height = tilt_height(b, &s.point).min((MAX_BRUSH_SIZE / (diameter * roundness)).max(1.0));
             if sd.enabled {
                 let tilt = s.point.tilt_x.hypot(s.point.tilt_y).clamp(0.0, 90.0);
-                if sd.size.control == Control::PenTilt && sd.tilt_scale > 0.0 {
-                    let k = 1.0 - sd.tilt_scale.clamp(0.0, 2.0) * 0.5 * tilt / 90.0;
-                    roundness = (roundness * k).clamp(0.01, 1.0);
-                }
                 if sd.brush_projection {
                     angle += s.point.rotation;
                     if tilt > 0.0 {
@@ -1249,6 +1261,7 @@ impl DabBuilder {
                 alpha: flow.clamp(0.0, 1.0),
                 angle: angle.to_radians(),
                 roundness,
+                height,
                 flip_x: fx,
                 flip_y: fy,
                 opacity: opacity.clamp(0.0, 1.0),
@@ -1307,6 +1320,7 @@ impl DualBuilder {
                 alpha: 1.0,
                 angle: d.angle.to_radians(),
                 roundness: d.roundness.clamp(0.01, 1.0),
+                height: 1.0,
                 flip_x: flip,
                 flip_y: false,
                 opacity: 1.0,
@@ -1537,8 +1551,7 @@ impl BackgroundEraserSpacing {
         );
         if let Some(tip) = dabs.get(first) {
             let (sin, cos) = f64::from(tip.angle).sin_cos();
-            self.last =
-                Some(BackgroundEraserStamp { at, radius: f64::from(tip.radius), short_radius: f64::from((tip.radius * tip.roundness).max(0.5)), sin, cos });
+            self.last = Some(BackgroundEraserStamp { at, radius: f64::from(tip.radius), short_radius: f64::from(tip.half_height()), sin, cos });
             walker.step += 1;
         }
         true
@@ -1549,19 +1562,24 @@ impl BackgroundEraserSpacing {
     }
 
     fn constant_pitch(brush: &BrushSettings, from: &StrokePoint, to: &StrokePoint, step: u64) -> bool {
+        let shape = &brush.shape_dynamics;
+        // The lean stretches the tip, and with it the pitch, at every size and Pressure for Size. Not
+        // at Tilt Scale 0, nor on a round tip, whose short axis is its width.
+        let stretches = shape.enabled && shape.size.control == Control::PenTilt && shape.tilt_scale > 0.0 && brush.roundness < 1.0;
+        if stretches && (from.tilt_x != to.tilt_x || from.tilt_y != to.tilt_y) {
+            return false;
+        }
         if brush.size <= 1.0 {
             return true;
         }
         if brush.pressure_size {
             return from.pressure == to.pressure;
         }
-        let shape = &brush.shape_dynamics;
         !shape.enabled
             || match shape.size.control {
-                Control::Off | Control::Direction | Control::InitialDirection => true,
+                Control::Off | Control::Direction | Control::InitialDirection | Control::PenTilt => true,
                 Control::Fade => step >= u64::from(shape.size.fade_steps.max(1)),
                 Control::PenPressure => from.pressure == to.pressure,
-                Control::PenTilt => from.tilt_x == to.tilt_x && from.tilt_y == to.tilt_y,
                 Control::StylusWheel => from.wheel == to.wheel,
                 Control::Rotation => from.rotation == to.rotation,
             }

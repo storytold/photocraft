@@ -150,8 +150,8 @@ pub struct ShapeDynamics {
     /// Size jitter / control; `minimum` is Photoshop's Minimum Diameter.
     pub size: Dynamic,
     /// Tilt Scale, 0..2 (0–200 %): with the size control on Pen Tilt, how much a tilted pen
-    /// squashes the tip's height (before the tip angle is applied). At full tilt the height is
-    /// scaled by `1 − tiltScale / 2`, so 0 leaves the tip alone and 200 % flattens it.
+    /// stretches the tip's height (before the tip angle is applied): the height is scaled by
+    /// `1 + tiltScale × tilt / 90°`, the width is unchanged, and 0 leaves the tip alone.
     pub tilt_scale: f32,
     /// Angle jitter (fraction of ±180°) / control.
     pub angle: Dynamic,
