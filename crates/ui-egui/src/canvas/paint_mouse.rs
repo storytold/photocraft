@@ -129,6 +129,11 @@ pub(crate) fn brush_for_tool(app: &PhotocraftApp, tool: Tool) -> Option<(BrushSe
                 _ => false,
             };
             let shape_dynamics = if untouched_preset { BrushSettings::default().shape_dynamics } else { current.shape_dynamics.clone() };
+            // So is the link of Flow to pen pressure that the toning, focus, Smudge and Mixer brushes start with (#29324).
+            let mut linked = BrushSettings::default();
+            link_flow_to_pressure(&mut linked);
+            let untouched_link = flow_starts_on_pressure(outgoing_tool) && current.transfer == linked.transfer;
+            let transfer = if untouched_link { fresh.transfer } else { current.transfer.clone() };
             let mut b = BrushSettings {
                 smoothing: first_smoothing(),
                 mode: photocraft_color::BlendMode::Normal,
@@ -142,8 +147,10 @@ pub(crate) fn brush_for_tool(app: &PhotocraftApp, tool: Tool) -> Option<(BrushSe
                 size,
                 pressure_size,
                 shape_dynamics,
+                transfer,
                 ..current
             };
+            own_pressure_links(tool, &mut b);
             // The Remove tool's Pressure for size toggle is its only size control: a pen-pressure or stylus size
             // control carried over from the outgoing brush would still size the dabs while the toggle reads off.
             if tool == Tool::Remove {
@@ -393,8 +400,6 @@ pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings 
             brush.mixer.load_after_stroke = true;
             brush.mixer.clean_after_stroke = true;
             brush.mixer.sample_all_layers = false;
-            brush.transfer.enabled = true;
-            brush.transfer.flow.control = photocraft_engine::paint::brush::Control::PenPressure;
         }
         Tool::Eraser => {
             (brush.size, brush.hardness, brush.spacing) = ERASER_TOOL_TIP;
@@ -439,6 +444,8 @@ pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings 
         Tool::PatternStamp => {
             (brush.size, brush.hardness, brush.spacing) = PATTERN_STAMP_TIP;
             brush.smoothing.amount = 0.0;
+            // Lighter pressure thins its strokes and leaves the pattern at full strength (#29324).
+            crate::bg_eraser_popup::set_size_control(&mut brush, crate::bg_eraser_popup::PEN_PRESSURE);
         }
         Tool::Remove => brush.size = REMOVE_TOOL_SIZE,
         Tool::AdjustmentBrush => (brush.size, brush.hardness) = ADJUSTMENT_BRUSH_TIP,
@@ -455,7 +462,46 @@ pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings 
     if tool == Tool::HistoryBrush {
         crate::bg_eraser_popup::set_size_control(&mut brush, crate::bg_eraser_popup::PEN_PRESSURE);
     }
+    if flow_starts_on_pressure(tool) {
+        link_flow_to_pressure(&mut brush);
+    }
     session_fields(current, &brush)
+}
+
+/// The tools whose effect gets weaker with lighter pen pressure, or Stroke Path's simulated one, at the full size of the
+/// tip (#29324).
+fn flow_starts_on_pressure(tool: Tool) -> bool {
+    matches!(tool, Tool::Burn | Tool::Dodge | Tool::Sponge | Tool::Smudge | Tool::Blur | Tool::Sharpen | Tool::MixerBrush)
+}
+
+/// Turns Transfer on with its Flow following pen pressure down to nothing. Dynamics that a Transfer switched off still
+/// holds don't come on with it.
+fn link_flow_to_pressure(brush: &mut BrushSettings) {
+    use photocraft_engine::paint::brush::{Control, Dynamic, Transfer};
+    let transfer = if brush.transfer.enabled { brush.transfer.clone() } else { Transfer::default() };
+    let flow = Dynamic { control: Control::PenPressure, minimum: 0.0, ..transfer.flow };
+    brush.transfer = Transfer { enabled: true, flow, ..transfer };
+}
+
+/// The links to pen pressure `tool` starts with when it takes the outgoing brush (#29324): it neither inherits the
+/// other tool's nor loses its own.
+fn own_pressure_links(tool: Tool, brush: &mut BrushSettings) {
+    use crate::bg_eraser_popup::{OFF, PEN_PRESSURE, set_size_control};
+    use photocraft_engine::paint::brush::Control;
+    if flow_starts_on_pressure(tool) {
+        set_size_control(brush, OFF);
+        link_flow_to_pressure(brush);
+    } else if tool == Tool::PatternStamp {
+        if !brush.shape_dynamics.enabled {
+            brush.shape_dynamics = Default::default();
+        }
+        set_size_control(brush, PEN_PRESSURE);
+        for strength in [&mut brush.transfer.opacity, &mut brush.transfer.flow] {
+            if strength.control == Control::PenPressure {
+                strength.control = Control::Off;
+            }
+        }
+    }
 }
 
 /// Photoshop's 10 % stroke smoothing, what a tool's brush starts at.
@@ -759,3 +805,7 @@ mod mixer_toggle_other_tool_tests;
 #[cfg(test)]
 #[path = "build_up_first_use_tests.rs"]
 mod build_up_first_use_tests;
+
+#[cfg(test)]
+#[path = "stroke_path_pressure_strength_tests.rs"]
+mod stroke_path_pressure_strength_tests;

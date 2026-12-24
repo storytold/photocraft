@@ -411,9 +411,14 @@ fn tools_first_picked_after_the_healing_brush_do_not_inherit_its_pen_pressure_si
         assert!(app.session.tools.brush.shape_dynamics.enabled, "the Healing Brush starts at Pen Pressure");
         app.ui.tool = tool;
         sync_tool_brush(&mut app);
-        let generic = BrushSettings::default().shape_dynamics;
-        assert_eq!(app.session.tools.brush.shape_dynamics, generic, "{tool:?} starts with the generic dynamics");
-        assert!(!app.session.tools.brush.shape_dynamics.enabled, "{tool:?} starts with Shape Dynamics off");
+        // The Pattern Stamp's size follows pen pressure by itself (#29324).
+        let own = tool == Tool::PatternStamp;
+        let mut generic = BrushSettings::default();
+        if own {
+            crate::bg_eraser_popup::set_size_control(&mut generic, crate::bg_eraser_popup::PEN_PRESSURE);
+        }
+        assert_eq!(app.session.tools.brush.shape_dynamics, generic.shape_dynamics, "{tool:?} starts with the generic dynamics");
+        assert_eq!(app.session.tools.brush.shape_dynamics.enabled, own, "{tool:?} starts with Shape Dynamics off");
     }
     // Dynamics the user edited are still passed on.
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
