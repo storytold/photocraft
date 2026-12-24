@@ -17,16 +17,22 @@ fn session() -> (Session, LayerId, LayerId) {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 100, "height": 70, "background": "white"})).unwrap();
     let background = s.active().unwrap().doc.layers[0].id;
-    let a = LayerId(s.execute("layer.new.layer", json!({"name": "A"})).unwrap()["layer"].as_u64().unwrap());
+    let a = layer(&mut s, A_RECT);
+    assert!(s.active().unwrap().doc.is_background(background));
+    (s, background, a)
+}
+
+/// A new pixel layer with a red block at `rect`.
+fn layer(s: &mut Session, rect: Rect) -> LayerId {
+    let id = LayerId(s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap());
     s.edit("fill", |doc, _| {
-        let surface = doc.layer_mut(a).unwrap().surface_mut().unwrap();
+        let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
         let px = photocraft_raster::from_rgba(&surface.format(), [1.0, 0.0, 0.0, 1.0]);
-        surface.fill_rect(A_RECT, &px);
+        surface.fill_rect(rect, &px);
         Ok(())
     })
     .unwrap();
-    assert!(s.active().unwrap().doc.is_background(background));
-    (s, background, a)
+    id
 }
 
 fn select(s: &mut Session, layers: [LayerId; 2]) {
@@ -96,12 +102,41 @@ fn a_named_layer_still_turns_with_the_background_selected() {
 fn several_layers_without_the_background_still_turn_together() {
     for id in PRESETS {
         let (mut s, background, a) = session();
-        let b = LayerId(s.execute("layer.duplicateLayer", json!({})).unwrap()["layer"].as_u64().unwrap());
-        s.execute("edit.transform", json!({"layer": b.0, "matrix": [1, 0, 0, 1, 40, 25]})).unwrap();
+        let b = layer(&mut s, Rect::new(50, 40, 60, 45));
         let before = [bounds(&s, a), bounds(&s, b)];
         select(&mut s, [a, b]);
         s.execute(id, json!({})).unwrap_or_else(|e| panic!("{id}: {e}"));
         assert_ne!([bounds(&s, a), bounds(&s, b)], before, "{id}: both turned about their common centre");
+        assert!(s.active().unwrap().doc.is_background(background), "{id}: the Background stays");
+    }
+}
+
+/// Selected pixels moved but not dropped yet stay so: dropping them would add a History step and move the selection.
+#[test]
+fn a_refusal_leaves_a_floating_selection_floating() {
+    let (mut s, background, a) = session();
+    select(&mut s, [background, a]);
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 10, "height": 10})).unwrap();
+    s.execute("select.float", json!({"dx": 5})).unwrap();
+    let floating = |s: &Session| s.active().is_some_and(|st| crate::float_cmds::floating(st).is_some());
+    assert!(floating(&s));
+    all_refused(&mut s, &json!({}));
+    assert!(floating(&s), "the piece still floats");
+}
+
+/// The layer's mask, targeted and unlinked, turns by itself: the Background among the selected layers doesn't matter.
+#[test]
+fn a_targeted_unlinked_mask_still_turns() {
+    for id in PRESETS {
+        let (mut s, background, a) = session();
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+        s.edit("unlink", |doc, _| {
+            doc.layer_mut(a).unwrap().mask.as_mut().unwrap().linked = false;
+            Ok(())
+        })
+        .unwrap();
+        select(&mut s, [background, a]);
+        s.execute(id, json!({"target": "mask"})).unwrap_or_else(|e| panic!("{id}: {e}"));
         assert!(s.active().unwrap().doc.is_background(background), "{id}: the Background stays");
     }
 }

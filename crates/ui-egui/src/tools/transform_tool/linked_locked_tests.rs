@@ -82,6 +82,14 @@ fn a_layer_linked_to_the_background_is_refused() {
         f.app.run("select.rect", json!({"x": 10, "y": 10, "width": 40, "height": 40})).unwrap();
         f.assert_refused(id, message);
     }
+    // Selected pixels moved but not dropped yet keep floating.
+    for (id, message) in REFUSED {
+        let mut f = linked_to(0);
+        f.app.run("select.rect", json!({"x": 30, "y": 40, "width": 20, "height": 20})).unwrap();
+        f.app.run("select.float", json!({"dx": 5})).unwrap();
+        f.assert_refused(id, message);
+        assert!(photocraft_engine::float_cmds::floating(f.app.session.active().unwrap()).is_some(), "{id}: still floating");
+    }
     // Free Transform on a copy refuses before it makes the copy.
     linked_to(0).assert_refused("edit.freeTransformCopy", REFUSED[0].1);
 }
@@ -144,6 +152,29 @@ fn a_named_layer_still_turns_alone() {
         let (layer, steps) = (f.layers[1].0, f.app.session.active().unwrap().history.past_len());
         invoke(&mut f.app, &f.ctx, id, json!({"layer": layer})).unwrap_or_else(|e| panic!("{id}: {e}"));
         assert_eq!(f.app.session.active().unwrap().history.past_len(), steps + 1, "{id}");
+    }
+}
+
+/// An unlinked mask that is targeted moves by itself, so the link of its layer doesn't matter.
+#[test]
+fn a_targeted_unlinked_mask_still_opens_its_box() {
+    for (id, _) in &REFUSED[..2] {
+        let mut f = linked_to(0);
+        let layer = f.layers[1];
+        f.app.run("layer.layerMask.revealAll", json!({})).unwrap();
+        f.app.run("select.rect", json!({"x": 30, "y": 40, "width": 20, "height": 20})).unwrap();
+        f.app.run("edit.fill", json!({"contents": "black", "target": "mask"})).unwrap();
+        f.app.run("select.deselect", json!({})).unwrap();
+        f.app
+            .session
+            .edit("unlink", |doc, _| {
+                doc.layer_mut(layer).unwrap().mask.as_mut().unwrap().linked = false;
+                Ok(())
+            })
+            .unwrap();
+        f.app.run("channel.target", json!({"channel": "mask"})).unwrap();
+        f.run(id).unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert!(f.app.ui.transform.is_some() && alerts(&f.app).is_empty(), "{id}: the mask's own box opens");
     }
 }
 

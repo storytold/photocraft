@@ -220,15 +220,19 @@ pub(crate) fn refuse_locked(app: &mut PhotocraftApp, message: &'static str) -> S
     message.into()
 }
 
-/// The alert that refuses `entry` because of a layer linked to `targets`, the selected layers (#28317). The entries
-/// and locks not measured in the reference give `None`.
-fn linked_refusal(doc: &Document, targets: &[LayerId], entry: Entry) -> Option<&'static str> {
+/// The alert that refuses `entry` because of a layer linked to the selected ones (#28317). A mask or channel that opens
+/// a box of its own, and the entries and locks not measured in the reference, give `None`.
+fn linked_refusal(app: &PhotocraftApp, entry: Entry) -> Option<&'static str> {
     use photocraft_engine::transform_cmds as tc;
-    match entry {
-        Entry::Command => tc::linked_layer_locked(doc, targets).then_some(LINKED_LOCKED),
-        Entry::Scaling => tc::linked_background(doc, targets).map(|_| TRANSFORM_LINKED_LOCKED),
+    let st = app.session.active()?;
+    let targets = tc::selection_targets(st);
+    let message = match entry {
+        Entry::Command => tc::linked_layer_locked(&st.doc, &targets).then_some(LINKED_LOCKED),
+        Entry::Scaling => tc::linked_background(&st.doc, &targets).map(|_| TRANSFORM_LINKED_LOCKED),
         _ => None,
-    }
+    }?;
+    let target = json!({ "target": crate::canvas::paint_target(app) });
+    matches!(lone_surface(st, &target), Ok(None)).then_some(message)
 }
 
 /// Whether Edit > Free Transform or Transform > Scale (`command`) would refuse the selected layers for a linked one:
@@ -239,7 +243,7 @@ pub(crate) fn refuses_linked(app: &PhotocraftApp, command: &str) -> bool {
         "edit.transform.scale" => Entry::Scaling,
         _ => return false,
     };
-    app.session.active().is_some_and(|st| linked_refusal(&st.doc, &photocraft_engine::transform_cmds::selection_targets(st), entry).is_some())
+    linked_refusal(app, entry).is_some()
 }
 
 fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Result<(), String> {
@@ -251,6 +255,10 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     }
     if crate::canvas::multiple_color_target(app) {
         return Err("Move and transforms on several colour channels are not implemented yet".into());
+    }
+    // Before a floating selection drops, which would add a History step.
+    if let Some(message) = linked_refusal(app, entry) {
+        return Err(refuse_locked(app, message));
     }
     if app.session.active().is_some_and(|st| photocraft_engine::float_cmds::floating(st).is_some()) {
         app.run("select.drop", json!({}))?;
@@ -270,9 +278,6 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     let id = st.active_layer.ok_or("no active layer")?;
     // Several layers selected: one box moves them all, as in Photoshop (#6501).
     let targets = photocraft_engine::transform_cmds::selection_targets(st);
-    if let Some(message) = linked_refusal(&doc, &targets, entry) {
-        return Err(refuse_locked(app, message));
-    }
     // The selection takes its linked layers along, as `edit.transform` does: in Photoshop the box
     // over one linked layer frames and moves the whole link group (#11217), but not a linked
     // Background (`box_targets`). Unlinked, unchanged.
