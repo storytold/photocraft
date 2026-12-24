@@ -630,8 +630,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if document_derived(command, &p.key) {
                 p = p.not_remembered();
             }
-            // Global Light's Altitude takes whole degrees, as its Angle does (#14980).
-            if command == "layer.layerStyle.globalLight" && p.key == "altitude" {
+            // Global Light's Altitude takes whole degrees, as its Angle does (#14980). Expand grows by whole pixels, so
+            // its slider stops on them (#26983).
+            if (command == "layer.layerStyle.globalLight" && p.key == "altitude") || (command == "select.modify.expand" && p.key == "radius") {
                 p = p.decimals(0);
             }
             // Gaussian Blur takes tenths of a pixel (its command runs 0.1 to 1000), not whole pixels (#21811).
@@ -1534,6 +1535,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         // The greyed checkbox is display-only: keep its remembered value but never flatten this document.
         map.insert("flatten".into(), json!(false));
     }
+    apply_whole_expand_radius(command, fields, &mut map);
     apply_match_color_selection_params(command, fields, &mut map);
     if let Some(spec) = photocraft_engine::commands::find(command) {
         for key in document_keys(spec.params) {
@@ -1729,6 +1731,15 @@ fn source_index(fields: &Map<String, Value>) -> Option<usize> {
 pub(super) fn set_match_color_selection_checkbox(fields: &mut DialogFields, key: &str, checked: bool) {
     fields.set(key, checked);
     fields.set(format!("__{key}Edited"), true);
+}
+
+/// A radius remembered from before Expand's slider moved in whole pixels goes out as the field shows it (#26983).
+fn apply_whole_expand_radius(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
+    if command == "select.modify.expand"
+        && let Some(radius) = fields.number("radius")
+    {
+        params.insert("radius".into(), json!(radius.round_ties_even()));
+    }
 }
 
 fn apply_match_color_selection_params(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
@@ -2877,6 +2888,9 @@ mod assign_profile_cancel_memory_tests;
 #[cfg(test)]
 #[path = "assign_profile_32bit_tests.rs"]
 mod assign_profile_32bit_tests;
+#[cfg(test)]
+#[path = "expand_selection_slider_tests.rs"]
+mod expand_selection_slider_tests;
 
 #[cfg(test)]
 #[path = "../define_custom_shape_thumbnail_tests.rs"]
