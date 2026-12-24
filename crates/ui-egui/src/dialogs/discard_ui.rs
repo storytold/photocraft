@@ -326,7 +326,8 @@ fn invoke_after_prompt(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
 }
 
 /// Saves `doc`; true once it is saved. A document without a file to write back to asks where in
-/// the save dialog: the prompt then hides until it is answered, and moves on only if it saved.
+/// the save dialog: the prompt then hides until it is answered, and moves on only if it saved (see also
+/// [`save_as_cancelled`]).
 fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, from_control: bool) -> Result<bool, String> {
     let Some(i) = index_of(app, doc) else { return Ok(false) };
     app.session.set_active(i);
@@ -340,6 +341,9 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, from_control: 
     if saved.is_ok() && app.file_dialog_open() {
         let ctx = ctx.clone();
         app.after_file_dialog(move |app, saved| {
+            if saved.as_ref().is_err_and(|e| e == crate::file_dialog::CANCELLED) {
+                save_as_cancelled(app, doc);
+            }
             let saved = saved.map_err(couldnt_save)?;
             saved_document(app, &ctx, doc);
             Ok(saved)
@@ -352,8 +356,19 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, from_control: 
         Ok(_) => Ok(!app.save_options_open()
             && !app.saving()
             && index_of(app, doc).is_some_and(|i| app.services.write_unconfirmed || !app.session.documents()[i].is_dirty())),
-        Err(e) if e == crate::file_dialog::CANCELLED => Ok(false),
+        Err(e) if e == crate::file_dialog::CANCELLED => {
+            save_as_cancelled(app, doc);
+            Ok(false)
+        }
         Err(e) => Err(couldnt_save(e)),
+    }
+}
+
+/// Cancel in the Save As dialog cancels a Close of this one document (#29996). Close All, Close Others and Exit ask about
+/// it again.
+fn save_as_cancelled(app: &mut PhotocraftApp, doc: DocId) {
+    if app.discard.as_ref().is_some_and(|p| p.id == "file.close" && p.docs.first() == Some(&doc)) {
+        app.discard = None;
     }
 }
 
