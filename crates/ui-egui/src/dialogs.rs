@@ -298,8 +298,9 @@ pub(crate) mod params {
         save: Option<SaveKey>,
         build: impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static,
     ) -> DialogId {
-        let captured = if matches!(key, "layer.new.frameFromLayers" | "layer.frame.convert") {
-            // These forms describe the opening document; switching tabs must not redirect OK.
+        let captured = if matches!(key, "layer.new.frameFromLayers" | "layer.frame.convert" | "view.proofSetup") {
+            // These forms describe the opening document; switching tabs must not redirect OK. Proof Setup's
+            // values and its kept profile are that document's setup (#27936).
             let mut captured = captured.as_object().cloned().unwrap_or_default();
             captured.insert("frameDocument".into(), serde_json::json!(app.session.active().map(|st| st.doc.id.0)));
             Value::Object(captured)

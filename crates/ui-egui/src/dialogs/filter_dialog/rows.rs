@@ -326,7 +326,8 @@ pub(crate) fn proof_kept_entry(id: &str, installed: &[InstalledProfile]) -> Opti
 
 /// Rebuilds the installed-profile entries of `params` (listed at open). Safe to call again: the
 /// previous paths are dropped first, so a profile imported while the dialog is open appears on the next frame.
-pub(crate) fn refresh_installed(command: &str, params: &mut [Param]) {
+/// `kept` is the profile of the setup Proof Setup opened on; it stays listed while no group lists it.
+pub(crate) fn refresh_installed(command: &str, params: &mut [Param], kept: Option<&str>) {
     if !params.iter().any(|p| installed_filter(command, &p.key).is_some()) {
         return;
     }
@@ -338,8 +339,8 @@ pub(crate) fn refresh_installed(command: &str, params: &mut [Param]) {
             && let ParamKind::Choice { options, .. } = &p.kind
         {
             let leading = options.iter().filter(|(id, _)| PROOF_LEADING.contains(&id.as_str())).cloned().collect();
-            // The setup's own entry comes last; a path stays with it when its file is gone.
-            let kept = options.last().filter(|(id, _)| proof_kept_entry(id, &installed).is_some()).cloned();
+            // A path stays listed when its file is gone.
+            let kept = kept.and_then(|id| proof_kept_entry(id, &installed));
             *p = proof_profile_row(p.clone(), leading, kept, &installed);
             continue;
         }

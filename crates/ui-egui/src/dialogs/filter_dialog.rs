@@ -1036,6 +1036,7 @@ fn builder(
     // The rows with the installed profiles listed at open, and the Profiles folder change they list. This runs every
     // frame, so the folder is scanned again only after Load… (or another import) changed it.
     let listed = Mutex::new((photocraft_engine::installed_profiles::changes(), params));
+    let proof_kept = if command == "view.proofSetup" { proof_setup_profile(app) } else { None };
     let fade_opened = (command == super::fade_modes::COMMAND).then(|| fade_opening(app, command, &reset));
     let fade_state = Arc::new(Mutex::new(FadeResetState::default()));
     move |fields: &mut DialogFields| {
@@ -1050,7 +1051,7 @@ fn builder(
             // restore installed profiles from other colour spaces; reopen it to refresh its list.
             if listed.0 != changes && key != "edit.assignProfile" {
                 listed.0 = changes;
-                rows::refresh_installed(&key, &mut listed.1);
+                rows::refresh_installed(&key, &mut listed.1, proof_kept.as_deref());
             }
             listed.1.clone()
         };

@@ -163,7 +163,7 @@ fn a_setup_on_a_profile_file_that_is_gone_stays_listed_after_a_refresh_and_ok_ke
     // Load… while the dialog is open rebuilds the menu from the installed profiles.
     let spec = photocraft_engine::commands::find(PROOF).unwrap().params;
     let mut params = filter_dialog::params(&mut app, PROOF, spec);
-    rows::refresh_installed(PROOF, &mut params);
+    rows::refresh_installed(PROOF, &mut params, Some(&path));
     let row = params.iter().find(|p| p.key == "profile").unwrap();
     assert_eq!(options(row).last().map(|(id, _)| id.as_str()), Some(path.as_str()), "the setup's file stays listed");
 
@@ -180,4 +180,50 @@ fn a_setup_on_a_profile_file_that_is_gone_stays_listed_after_a_refresh_and_ok_ke
     let setup = app.session.color().proof(doc).setup;
     assert_eq!((setup.name.as_str(), setup.profile.description.as_str()), (path.as_str(), proofed.as_str()), "the profile stays");
     assert_ne!(setup.intent, was, "the other settings change");
+}
+
+#[test]
+fn a_refresh_keeps_the_setups_own_profile_and_drops_another_whose_file_is_gone() {
+    let installed = |path: &str, description: &str, color_space| InstalledProfile {
+        path: path.into(),
+        description: description.into(),
+        class: ProfileClass::Output,
+        color_space,
+    };
+    // The setup's press profile is listed among the installed CMYK ones, with a Gray one after it.
+    let listed_at_open = [installed("/gone/press.icc", "Press CMYK", ColorSpace::Cmyk), installed("/gone/news.icc", "Newsprint Gray", ColorSpace::Gray)];
+    let leading = rows::PROOF_LEADING.map(|id| (id.to_owned(), Label::from(id.to_uppercase()))).to_vec();
+    let blank = Param::new("profile", "Profile", ParamKind::choice(Vec::new(), Some("working-cmyk".into())));
+    let opened = rows::proof_profile_row(blank, leading, None, &listed_at_open);
+    assert_eq!(options(&opened).last().map(|(id, _)| id.as_str()), Some("/gone/news.icc"));
+
+    // Load… finds neither file in the Profiles folder any more.
+    for (setup, kept) in [("/gone/press.icc", Some("/gone/press.icc")), ("srgb", None)] {
+        let mut params = vec![opened.clone()];
+        rows::refresh_installed(PROOF, &mut params, Some(setup));
+        let ids: Vec<String> = options(&params[0]).into_iter().map(|(id, _)| id).collect();
+        assert!(!ids.iter().any(|id| id == "/gone/news.icc"), "on {setup}: another profile that is gone is dropped");
+        assert_eq!(ids.iter().any(|id| id == "/gone/press.icc"), kept.is_some(), "on {setup}: the setup's own file stays listed");
+        assert!(ids.iter().any(|id| id == "srgb"), "the built-ins stay");
+    }
+}
+
+#[test]
+fn ok_after_another_document_became_active_is_refused_and_changes_neither() {
+    let mut app = app("rgb");
+    let opening = app.session.active().unwrap().doc.id;
+    app.run(PROOF, json!({"profile": "lab-d50"})).unwrap();
+    let (id, _) = open(&mut app);
+    app.run("file.new", json!({"width": 8, "height": 8, "mode": "rgb"})).unwrap();
+    let other = app.session.active().unwrap().doc.id;
+    let other_before = app.session.color().proof(other).setup;
+    let ctx = app.ctx().clone();
+    assert!(crate::dialogs::confirm(&mut app, &ctx, id).is_err(), "OK on another document is refused");
+    assert_eq!(app.session.color().proof(other).setup.name, other_before.name, "the other document's setup is untouched");
+    assert!(!app.framework.dialogs.is_empty(), "the dialog stays open");
+
+    app.session.set_active(0);
+    assert_eq!(app.session.active().unwrap().doc.id, opening);
+    crate::dialogs::confirm(&mut app, &ctx, id).expect("OK on the opening document");
+    assert_eq!(app.session.color().proof(opening).setup.name, "lab-d50");
 }
