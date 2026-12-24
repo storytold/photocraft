@@ -840,15 +840,16 @@ opaque JSON value counts as one setting. It is a heuristic lower bound: a generi
 
 const STALE: &str = "docs/scorecard.md is stale: run `cargo xtask scorecard` and commit the result";
 
-fn is_stale(path: &Path, text: &str) -> bool {
-    std::fs::read_to_string(path).unwrap_or_default().replace("\r\n", "\n") != text
+fn is_stale(path: &Path, text: &str) -> Result<bool, String> {
+    let committed = std::fs::read_to_string(path).map_err(|e| format!("read {OUT}: {e}; run `cargo xtask scorecard` and commit the result"))?;
+    Ok(committed.replace("\r\n", "\n") != text)
 }
 
 /// The CI step: a stale file is a warning, because pull requests that are each current can be stale once merged together.
-/// Sources the scorecard can't be generated from are an error.
+/// A missing file, or sources the scorecard can't be generated from, are an error.
 pub fn ci_step(root: &Path) -> Result<(), String> {
     let text = render(&gather(root)?);
-    if !is_stale(&root.join(OUT), &text) {
+    if !is_stale(&root.join(OUT), &text)? {
         println!("{OUT} is up to date");
     } else if std::env::var_os("GITHUB_ACTIONS").is_some() {
         println!("::warning file={OUT}::{STALE}");
@@ -867,7 +868,7 @@ pub fn run(root: &Path, rest: &[&str]) -> Result<(), String> {
     let text = render(&inp);
     let path = root.join(OUT);
     if check {
-        if is_stale(&path, &text) {
+        if is_stale(&path, &text)? {
             return Err(STALE.to_owned());
         }
         println!("{OUT} is up to date");
