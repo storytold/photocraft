@@ -417,8 +417,8 @@ fn can_reselect(s: &Session) -> std::result::Result<(), String> {
     reselect_target(s).map(|_| ()).ok_or_else(|| "there is no selection to restore".into())
 }
 
-/// Edit › Paste Special › Paste Into (or Outside): the clipboard centred on the selection, not
-/// clamped to the canvas, as a new layer masked to the selection (or its inverse), or into the
+/// Edit › Paste Special › Paste Into (or Outside): the clipboard centred on the selection and kept
+/// on the canvas like a paste, as a new layer masked to the selection (or its inverse), or into the
 /// targeted mask or channel. One history step.
 fn paste_into(s: &mut Session, p: &Value, outside: bool) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -437,7 +437,8 @@ fn paste_into(s: &mut Session, p: &Value, outside: bool) -> Result<Value> {
         selection
     };
     let label = if outside { "Paste Outside" } else { "Paste Into" };
-    // Centred on the selection, even where that runs off the canvas (not clamped like a paste).
+    // Centred on the selection, even where that runs off the canvas; a new layer's pixels are kept
+    // on it below.
     let mut params = json!({"center": [(b.x0 + b.x1) as f64 / 2.0, (b.y0 + b.y1) as f64 / 2.0], "clampToCanvas": false});
     if let Some(c) = p.get("center") {
         params["center"] = c.clone();
@@ -466,6 +467,14 @@ fn paste_into(s: &mut Session, p: &Value, outside: bool) -> Result<Value> {
     let group = d.active_layer.and_then(|a| d.doc.path_of(a)).and_then(|p| d.doc.layer_at(p.split_last()?.1).map(|g| g.id));
     if let Some(g) = group {
         crate::commands::check_all_unlocked(&d.doc, g)?;
+    }
+    // The new layer's pixels stay on the canvas, as a paste's do (#29682). Not around an explicit
+    // `center` or in a document with artboards, where `edit.paste` would move them between boards.
+    if p.get("center").is_none()
+        && !d.doc.has_artboards()
+        && let Some(params) = params.as_object_mut()
+    {
+        params.remove("clampToCanvas");
     }
     let key = step_key(s, "pasteInto");
     params["coalesce"] = json!(key);
@@ -1591,6 +1600,10 @@ mod layer_from_background_history_tests;
 #[cfg(test)]
 #[path = "layer_from_background_dialog_tests.rs"]
 mod layer_from_background_dialog_tests;
+
+#[cfg(test)]
+#[path = "edit_paste_into_canvas_edge_tests.rs"]
+mod edit_paste_into_canvas_edge_tests;
 
 #[cfg(test)]
 #[path = "layer_from_background_greyed_mode_tests.rs"]

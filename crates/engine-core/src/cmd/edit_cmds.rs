@@ -544,8 +544,8 @@ fn source_board(d: &crate::DocState, merged: bool, bounds: Rect) -> Option<(Laye
 /// dragged between boards does. Copying a design from one board and pasting it with another
 /// board's layer selected puts it at the same spot there, instead of where it was on the first
 /// board (outside the second, which hid it) or in the middle of the view. Only within one
-/// document, and not for Paste Into / Outside (`"clampToCanvas": false`), which centre on the
-/// selection. `active` is the layer the paste lands beside; the board is its board. Returns the
+/// document, and not for Paste Into / Outside (`"clampToCanvas": false` in a document with
+/// artboards), which centre on the selection. `active` is the layer the paste lands beside; the board is its board. Returns the
 /// shift and that board, which the pasted layer then joins ([`join_board`]).
 pub(crate) fn board_shift(clip: &Clip, doc: &Document, active: Option<LayerId>, p: &Value, new_layer: bool) -> Option<(i32, i32, LayerId)> {
     if p.get("clampToCanvas").and_then(Value::as_bool) == Some(false) || clip.source != Some(doc.id) {
@@ -838,7 +838,8 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
 /// canvas and no `center` is given), else onto `center` (the view centre from the UI) or the
 /// canvas centre, then kept on the canvas as Photoshop keeps it: pixels that fit stay wholly
 /// inside, larger ones start at the canvas's top-left corner (#6759). `"clampToCanvas": false`
-/// skips that, for Paste Into / Outside, which centre on the selection.
+/// skips that, for Paste Into / Outside a selection with a mask or channel targeted, around an
+/// explicit `center` or in a document with artboards.
 pub(crate) fn paste_offset(clip: &Clip, doc: DocId, canvas: Rect, p: &Value, in_place: bool) -> (i32, i32) {
     paste_offset_with_selection(clip, doc, canvas, p, in_place, None)
 }

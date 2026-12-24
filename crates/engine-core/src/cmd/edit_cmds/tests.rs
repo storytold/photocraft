@@ -400,15 +400,15 @@ fn paste_larger_than_the_canvas_starts_at_its_top_left() {
     }
 }
 
-/// Paste Into centres on the selection even where that runs off the canvas.
+/// Paste Into centres on the selection, then moves the pixels back onto the canvas (#29682).
 #[test]
-fn paste_into_is_not_clamped_to_the_canvas() {
+fn paste_into_is_clamped_to_the_canvas() {
     let mut s = session();
     s.execute("select.rect", json!({"x": 10, "y": 10, "width": 40, "height": 20})).unwrap();
     s.execute("edit.copy", json!({})).unwrap();
     s.execute("select.rect", json!({"x": 90, "y": 90, "width": 10, "height": 10})).unwrap();
     s.execute("edit.pasteSpecial.pasteInto", json!({})).unwrap();
-    assert_eq!(active_bounds(&s), Rect::new(75, 85, 115, 105));
+    assert_eq!(active_bounds(&s), Rect::new(60, 80, 100, 100));
 }
 
 /// The clamp never overflows or panics: NaN, infinite and `i32`-limit shifts saturate (Rule 9).
