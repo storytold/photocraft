@@ -962,6 +962,12 @@ fn set_mask_target(app: &mut PhotocraftApp, target: bool, colour_rows_of_any_lay
 fn artboard_mask_target_after_row_click(app: &mut PhotocraftApp, p: &Value) {
     let landed = p.get("layer").and_then(Value::as_u64).is_some_and(|board| app.session.active().is_some_and(|st| st.active_layer == Some(LayerId(board))));
     if landed {
+        // A vector mask the engine targeted would be targeted again by the sync below, and the layer mask would not be.
+        if let Some(st) = app.session.active_mut()
+            && st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::VectorMask
+        {
+            st.channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::Composite;
+        }
         set_mask_target(app, true, true);
     } else if p.get("was_active").and_then(Value::as_bool) == Some(false) {
         set_mask_target(app, false, false);

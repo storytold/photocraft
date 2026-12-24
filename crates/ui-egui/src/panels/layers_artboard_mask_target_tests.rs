@@ -110,20 +110,37 @@ fn a_click_on_a_masked_artboards_name_takes_a_targeted_colour_channel_off() {
     assert!(app.layer_mask_targeted());
 }
 
-/// The target waits for the select: one that never lands must not target the mask of the layer that stays active.
+/// A vector mask targeted on the board gives way to the layer mask the name click targets.
+#[test]
+fn a_click_on_a_masked_artboards_name_takes_its_targeted_vector_mask_off() {
+    let (mut app, rows) = app();
+    let path = json!({"subpaths": [{"knots": [[30, 30], [80, 30], [80, 80]]}]});
+    app.run("layer.vectorMask.add", json!({"layer": rows.masked.0, "path": path})).unwrap();
+    app.sync_views();
+    click(&mut app, rows.masked, Some(LayerPart::VectorMask));
+    app.run("channel.target", json!({"channel": "vectorMask"})).unwrap();
+    assert!(app.ui.vector_mask_target, "the vector mask is targeted");
+    assert_eq!(app.session.active().unwrap().channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::VectorMask);
+    click(&mut app, rows.masked, None);
+    assert!(app.ui.mask_target && !app.ui.vector_mask_target, "the layer mask is targeted instead");
+    assert!(app.layer_mask_targeted());
+}
+
+/// The target waits for the select: one that never lands (refused over automation) must not target the mask of the layer
+/// that stays active, and leaves it as a click on a layer that was not active did before: its mask untargeted.
 #[test]
 fn a_name_click_whose_select_is_refused_targets_no_mask() {
-    let (mut app, rows) = app();
-    click(&mut app, rows.pixel, Some(LayerPart::Pixels));
-    assert!(!app.layer_mask_targeted());
-    let ctx = app.ctx().clone();
-    let actions = vec![
-        ("layer.select".into(), json!({"layer": 999_999, "mode": "replace"})),
-        (super::ARTBOARD_MASK_TARGET_AFTER_ROW_CLICK.into(), json!({"layer": rows.masked.0, "was_active": false})),
-    ];
-    super::run_actions(&mut app, &ctx, actions);
-    assert_eq!(app.session.active().unwrap().active_layer, Some(rows.pixel), "the refused select leaves the pixel layer active");
-    assert!(!app.layer_mask_targeted(), "the pixel layer's mask is not targeted");
+    for pixel_mask_targeted in [false, true] {
+        let (mut app, rows) = app();
+        click(&mut app, rows.pixel, Some(if pixel_mask_targeted { LayerPart::LayerMask } else { LayerPart::Pixels }));
+        assert_eq!(app.layer_mask_targeted(), pixel_mask_targeted, "the pixel layer's mask starts as set up");
+        app.services.automation_command =
+            Some(Box::new(|id, _| if id == "layer.select" { Err(photocraft_engine::EngineError::Other("selects denied".into())) } else { Ok(()) }));
+        app.automation_input = true;
+        select(&mut app, LayerSelect::new(SelectionChange::Set(vec![rows.masked]), None).by_click());
+        assert_eq!(app.session.active().unwrap().active_layer, Some(rows.pixel), "the refused select leaves the pixel layer active");
+        assert!(!app.layer_mask_targeted(), "pixel_mask_targeted {pixel_mask_targeted}: no mask is targeted");
+    }
 }
 
 /// Not measured, so unchanged: these select the board and leave its mask untargeted.
