@@ -314,6 +314,15 @@ fn check_full(g: &mut Gpu, doc: &Document, what: &str) -> Diff {
     diff_rect_full(g, doc, doc.bounds(), what).unwrap_or_else(|e| panic!("{e}"))
 }
 
+/// A layer of many tiles uploads them together in one buffer (`put_tile_batch`): each tile must
+/// arrive at its own place, with every tile holding other pixels.
+#[test]
+fn tiles_uploaded_in_one_batch_keep_their_places() {
+    let Some(mut g) = gpu() else { return };
+    let doc = base_doc(TILE_SIZE as u32 * 3, TILE_SIZE as u32 * 3);
+    check(&mut g, &doc, "3 x 3 tiles of noise");
+}
+
 /// Growing a layer's tile footprint keeps the old texels in the overlap (`keep_overlap`)
 /// while the same update rewrites tiles inside that overlap (#6243): whatever submission
 /// shape the copy takes, the kept overlap must never overwrite tiles the same update

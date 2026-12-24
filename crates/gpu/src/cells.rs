@@ -29,7 +29,7 @@ fn put_converted_batch<T>(
         groups.iter().zip(bytes).map(|((_, coords), bytes)| put_tiles(device, queue, encoder, r, coords, bytes)).sum()
     } else {
         let uploads: Vec<_> = groups.iter().zip(bytes).map(|((_, coords), bytes)| (coords.as_slice(), bytes.as_slice())).collect();
-        put_tile_batch(device, queue, encoder, r, &uploads)
+        put_tile_batch(device, encoder, r, &uploads)
     }
 }
 
