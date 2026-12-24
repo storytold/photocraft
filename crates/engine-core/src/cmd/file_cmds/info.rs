@@ -204,7 +204,8 @@ fn attr_value<'a>(xmp: &'a str, at: usize, prop: &str) -> Option<(usize, &'a str
 /// Whether File Info's Copyright Status reads Copyrighted (`xmpRights:Marked` is `True`): the
 /// document's tab and window title then start with "© " (#13821).
 pub fn copyright_marked(xmp: Option<&str>) -> bool {
-    xmp.and_then(rights_marked) == Some("True")
+    // As File Info shows it; most packets do not name the property at all.
+    xmp.is_some_and(|packet| packet.contains("Marked")) && read_file_info(xmp)["copyrightStatus"] == "copyrighted"
 }
 
 /// File Info fields read from an XMP packet.

@@ -2,7 +2,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 use craft::host::{PickRequest, Picked};
 use craft::ui::contract::{Bind, Entry, Props as _, SaveKey, Show as _};
-use craft::ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
+use craft::ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, FormDialog, Param, ParamKind, ParamRows, set_param_field};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::memory::{saved_value, set_saved_value};
@@ -10,7 +10,7 @@ use photocraft_doc::DocId;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{COMMAND, FileInfoDialog, PhotocraftApp, command_params, initial_fields};
+use super::{COMMAND, FileInfoDialog, Label, Notice, NoticeLayout, PhotocraftApp, Tone, command_params, initial_fields};
 
 const IMPORT: &str = "file.fileInfo.importOptions";
 const LAST_TEMPLATE: SaveKey = SaveKey::new("photocraft.fileInfo.template");
@@ -49,7 +49,11 @@ impl State {
         let folder = None;
         let selected = saved_value(app.ctx(), &LAST_TEMPLATE);
         let mut state = Self { packet: None, folder, files: Vec::new(), selected, pending: None, error: None };
-        if let Err(error) = state.refresh(app) {
+        // An automation client that only opened the dialog did not ask for the list, so a refusal is not its error.
+        let automated = app.automation_input || app.session.authorize.is_some();
+        if let Err(error) = state.refresh(app)
+            && !automated
+        {
             state.error = Some(error);
         }
         // A remembered template that was deleted or renamed has no entry the dropdown could show.
@@ -75,7 +79,7 @@ impl State {
         let available = self.folder.is_some() && !cfg!(target_arch = "wasm32");
         // Closed-field steps must not start file operations. Activate them from the open menu only.
         let mut entries = vec![
-            Entry::new(Choice::Folder, tl!("Template Folder")),
+            Entry::new(Choice::Folder, tl!("Template Folder")).stepped(false),
             Entry::separator(),
             Entry::new(Choice::Import, tl!("Import…")).enabled(available).stepped(false),
             Entry::new(Choice::Export, tl!("Export…")).enabled(available).stepped(false),
@@ -180,7 +184,7 @@ fn import_path(app: &mut PhotocraftApp, owner: Owner, path: String) -> Result<()
     let mut fields = DialogFields::new();
     fields.set("mode", "replaceAll");
     fields.snapshot();
-    app.framework.dialogs.open_child(ImportOptions { owner, packet, fields }, owner.id);
+    app.framework.dialogs.open_child(ImportOptions { owner, packet, fields, held: HeldAnswer::new() }, owner.id);
     Ok(())
 }
 
@@ -268,36 +272,47 @@ fn choose(_: &mut PhotocraftApp, _: Owner, _: Choice) -> Result<(), String> {
 
 pub(super) fn take(app: &mut PhotocraftApp) {
     if let Some(owner) = owner(app) {
-        let choice = app.framework.dialogs.get_mut_by_id::<FileInfoDialog>(owner.id).and_then(|dialog| dialog.templates.pending.take());
+        let choice = app.framework.dialogs.get_mut_by_id::<FileInfoDialog>(owner.id).and_then(|dialog| {
+            let choice = dialog.templates.pending.take()?;
+            dialog.templates.error = None;
+            Some(choice)
+        });
         if let Some(choice) = choice
             && let Err(error) = choose(app, owner, choice)
         {
             report(app, owner, error);
         }
     }
-    while let Some(result) = app.framework.dialogs.take::<ImportOptions>() {
-        let DialogResult::Ok((owner, packet, mode)) = result else { continue };
-        if !current(app, owner) {
-            continue;
-        }
-        let Some(dialog) = app.framework.dialogs.get_by_id::<FileInfoDialog>(owner.id) else { continue };
-        let mut operation = dialog.templates.operation(&dialog.fields, "apply");
-        operation["packet"] = json!(packet);
-        operation["mode"] = json!(mode);
-        match run(app, owner, operation) {
-            Ok(result) => {
-                if let Some(packet) = result["packet"].as_str()
-                    && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<FileInfoDialog>(owner.id)
-                {
-                    dialog.fields = initial_fields(&result["fields"]);
-                    dialog.templates.packet = Some(packet.into());
-                    *dialog.raw.borrow_mut() = None;
-                    dialog.templates.error = None;
-                }
-            }
-            Err(error) => report(app, owner, error),
+    let asked = app.framework.dialogs.get_mut_by_id::<ImportOptions>(dialog_id(IMPORT)).and_then(|options| {
+        let mode = options.held.take()?;
+        Some((options.owner, options.packet.clone(), mode))
+    });
+    if let Some((owner, packet, mode)) = asked {
+        let imported = import(app, owner, &packet, &mode).map_err(Label::from);
+        if let Some(options) = app.framework.dialogs.get_mut_by_id::<ImportOptions>(dialog_id(IMPORT)) {
+            options.held.answer(imported);
         }
     }
+    // The import already ran while its OK was held.
+    while app.framework.dialogs.take::<ImportOptions>().is_some() {}
+}
+
+/// Merges the picked template into File Info's draft.
+fn import(app: &mut PhotocraftApp, owner: Owner, packet: &str, mode: &str) -> Result<(), String> {
+    let changed = || tl!("The File Info dialog changed. Choose the template again.").to_owned();
+    let dialog = app.framework.dialogs.get_by_id::<FileInfoDialog>(owner.id).filter(|_| current(app, owner)).ok_or_else(changed)?;
+    let mut operation = dialog.templates.operation(&dialog.fields, "apply");
+    operation["packet"] = json!(packet);
+    operation["mode"] = json!(mode);
+    let result = run(app, owner, operation)?;
+    let packet = result["packet"].as_str().ok_or_else(|| tl!("The metadata template has no packet.").to_owned())?;
+    let dialog = app.framework.dialogs.get_mut_by_id::<FileInfoDialog>(owner.id).ok_or_else(changed)?;
+    dialog.fields = initial_fields(&result["fields"]);
+    dialog.templates.packet = Some(packet.into());
+    *dialog.raw.borrow_mut() = None;
+    dialog.templates.error = None;
+    dialog.held.clear_refusal();
+    Ok(())
 }
 
 fn rows() -> Vec<Param> {
@@ -316,10 +331,20 @@ struct ImportOptions {
     owner: Owner,
     packet: String,
     fields: DialogFields,
+    /// The chosen mode, held until the import ran, so a refused one keeps the dialog open with its reason.
+    held: HeldAnswer<String>,
+}
+
+impl ImportOptions {
+    fn file_ok(&mut self) {
+        if !self.held.is_waiting() {
+            self.held.file(self.fields.text("mode").unwrap_or("replaceAll").to_owned());
+        }
+    }
 }
 
 impl StackDialog for ImportOptions {
-    type Result = (Owner, String, String);
+    type Result = ();
     fn id(&self) -> DialogId {
         dialog_id(IMPORT)
     }
@@ -333,24 +358,47 @@ impl StackDialog for ImportOptions {
         if field != "mode" {
             return Err(FieldRefusal::Unknown.message(field));
         }
+        self.held.clear_refusal();
         set_param_field(&rows(), &mut self.fields, field, value)
     }
-    fn confirm(&mut self, _: &egui::Context) -> Option<Self::Result> {
-        Some((self.owner, self.packet.clone(), self.fields.text("mode").unwrap_or("replaceAll").to_owned()))
+    fn held_state(&self) -> Option<HeldOk> {
+        self.held.state()
     }
-    fn show(&mut self, ui: &mut egui::Ui, _: &DialogStack) -> Option<DialogResult<Self::Result>> {
-        let rows = rows();
-        let shown = FormDialog::new(tl!("Import Options"), Bind::bound(&mut self.fields)).show(ui, |ui, _, fields| {
-            ParamRows::new(tl!("Import Options"), &rows, Bind::bound(fields)).show(ui);
-            true
-        });
-        if let Some(fields) = shown.accepted {
-            Some(DialogResult::Ok((self.owner, self.packet.clone(), fields.text("mode").unwrap_or("replaceAll").to_owned())))
-        } else if shown.closed.is_some() {
-            Some(DialogResult::Cancel)
-        } else {
-            None
+    fn confirm(&mut self, _: &egui::Context) -> Option<()> {
+        if self.held.finish().is_some() {
+            return Some(());
         }
+        self.file_ok();
+        None
+    }
+    fn show(&mut self, ui: &mut egui::Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        let measuring = craft::ui::runtime::measure::active(ui.ctx());
+        if !measuring && self.held.finish().is_some() {
+            return Some(DialogResult::Ok(()));
+        }
+        let rows = rows();
+        let refusal = self.held.refusal().map(|(reason, _)| reason.clone());
+        let before = self.fields.clone();
+        let shown = FormDialog::new(tl!("Import Options"), Bind::bound(&mut self.fields)).accept_stays_open(true).ok_enabled(!self.held.is_waiting()).show(
+            ui,
+            |ui, _, fields| {
+                ParamRows::new(tl!("Import Options"), &rows, Bind::bound(fields)).show(ui);
+                if let Some(reason) = &refusal {
+                    Notice::new(Tone::Bad, reason.clone()).layout(NoticeLayout::Inline).show(ui);
+                }
+                true
+            },
+        );
+        if measuring {
+            return None;
+        }
+        if self.fields != before {
+            self.held.clear_refusal();
+        }
+        if shown.picked == Some(0) || shown.accepted.is_some() {
+            self.file_ok();
+        }
+        (shown.closed.is_some() && !self.held.is_waiting()).then_some(DialogResult::Cancel)
     }
 }
 

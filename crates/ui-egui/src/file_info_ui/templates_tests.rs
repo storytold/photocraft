@@ -303,3 +303,80 @@ fn undoing_an_import_with_identical_basic_fields_restores_the_whole_packet() {
     crate::dialogs::confirm(h.state_mut(), &ctx, dialog_id(COMMAND)).unwrap();
     assert_eq!(h.state().session.active().unwrap().doc.metadata.xmp, opening);
 }
+
+/// A template whose keywords are a list of another kind than the document's cannot be appended.
+fn keywords(list: &str) -> String {
+    packet("Opening", &format!("<dc:subject><rdf:{list}><rdf:li>word</rdf:li></rdf:{list}></dc:subject>"))
+}
+
+#[test]
+fn a_refused_import_keeps_import_options_open_and_tells_the_caller() {
+    let (mut app, dir, _) = app();
+    let ctx = app.ctx().clone();
+    app.session
+        .edit("Keywords", |doc, _| {
+            doc.metadata.xmp = Some(keywords("Bag").into());
+            Ok(())
+        })
+        .unwrap();
+    let path = dir.path().join("Sequence.xmp");
+    std::fs::write(&path, keywords("Seq")).unwrap();
+    let owner = owner(&app).unwrap();
+    import_path(&mut app, owner, path.to_str().unwrap().into()).unwrap();
+    app.framework.dialogs.set_json_field(&ctx, dialog_id(IMPORT), "mode", json!("append")).unwrap();
+    assert!(crate::dialogs::confirm(&mut app, &ctx, dialog_id(IMPORT)).is_err());
+    assert!(app.framework.dialogs.is_open::<ImportOptions>());
+    assert!(draft(&app).templates.packet.is_none());
+    app.framework.dialogs.set_json_field(&ctx, dialog_id(IMPORT), "mode", json!("replaceMatching")).unwrap();
+    crate::dialogs::confirm(&mut app, &ctx, dialog_id(IMPORT)).unwrap();
+    assert!(!app.framework.dialogs.is_open::<ImportOptions>());
+    assert!(draft(&app).templates.packet.is_some());
+}
+
+#[test]
+fn a_new_choice_drops_the_error_of_the_last_one() {
+    let (mut app, dir, _) = app();
+    let bad = dir.path().join("bad.xmp");
+    std::fs::write(&bad, "not XML").unwrap();
+    let pick = |app: &mut PhotocraftApp, choice| {
+        app.framework.dialogs.get_mut_by_id::<FileInfoDialog>(dialog_id(COMMAND)).unwrap().templates.pending = Some(choice);
+        take(app);
+    };
+    pick(&mut app, Choice::Saved(bad.to_str().unwrap().into()));
+    assert!(draft(&app).templates.error.is_some());
+    pick(&mut app, Choice::Import);
+    assert!(draft(&app).templates.error.is_none());
+}
+
+#[test]
+fn opening_file_info_and_importing_records_no_action_steps() {
+    let (mut app, dir, _) = app();
+    let ctx = app.ctx().clone();
+    let path = dir.path().join("Imported.xmp");
+    std::fs::write(&path, packet("Imported", "")).unwrap();
+    crate::dialogs::cancel(&mut app, &ctx, dialog_id(COMMAND)).unwrap();
+    let recorded = app.session.journal.len();
+    crate::file_info_ui::open(&mut app).unwrap();
+    let owner = owner(&app).unwrap();
+    import_path(&mut app, owner, path.to_str().unwrap().into()).unwrap();
+    crate::dialogs::confirm(&mut app, &ctx, dialog_id(IMPORT)).unwrap();
+    assert_eq!(app.session.journal.len(), recorded, "only the accepted File Info edit is a step");
+    crate::dialogs::confirm(&mut app, &ctx, dialog_id(COMMAND)).unwrap();
+    assert_eq!(app.session.journal.len(), recorded + 1);
+}
+
+#[test]
+fn a_client_that_may_not_list_templates_opens_file_info_without_an_error() {
+    let (mut app, _, _) = app();
+    let ctx = app.ctx().clone();
+    crate::dialogs::cancel(&mut app, &ctx, dialog_id(COMMAND)).unwrap();
+    app.services.automation_command =
+        Some(Box::new(
+            |_, params| {
+                if params.get("template").is_some() { Err(photocraft_engine::EngineError::Other("templates denied".into())) } else { Ok(()) }
+            },
+        ));
+    app.automation_input = true;
+    crate::file_info_ui::open(&mut app).unwrap();
+    assert!(draft(&app).templates.error.is_none());
+}

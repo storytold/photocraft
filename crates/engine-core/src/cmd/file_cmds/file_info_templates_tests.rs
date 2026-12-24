@@ -468,3 +468,26 @@ fn file_info_templates_edit_keeps_the_first_named_subject_ahead_of_a_sibling_tit
     let exported = session.execute("file.fileInfo", json!({"template":{"action":"export","base":source,"fields":{"title":"Edited"}}})).unwrap();
     assert_eq!(read_file_info(exported["packet"].as_str())["title"], "Edited");
 }
+
+#[test]
+fn file_info_reads_and_clears_fields_spread_over_two_subjects() {
+    // An edit on an older version left the other fields on the file's own subject.
+    let named =
+        packet("<dc:creator><rdf:Seq><rdf:li>Author</rdf:li></rdf:Seq></dc:creator><dc:title>Older title</dc:title><rights:Marked>True</rights:Marked>")
+            .replace("rdf:about=\"\"", "rdf:about=\"uuid:x\" xmlns:rights=\"http://ns.adobe.com/xap/1.0/rights/\"");
+    let edited = r#"<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Title</dc:title></rdf:Description></rdf:RDF>"#;
+    let source = named.replace("</rdf:RDF>", edited);
+    let mut session = session();
+    session
+        .edit("Two subjects", |doc, _| {
+            doc.metadata.xmp = Some(source.into());
+            Ok(())
+        })
+        .unwrap();
+    let shown = session.execute("file.fileInfo", json!({})).unwrap();
+    assert_eq!((&shown["title"], &shown["author"], &shown["copyrightStatus"]), (&json!("Title"), &json!("Author"), &json!("copyrighted")));
+    assert!(super::copyright_marked(session.active().unwrap().doc.metadata.xmp.as_deref()));
+    let cleared = session.execute("file.fileInfo", json!({"title":"","copyrightStatus":"publicDomain"})).unwrap();
+    assert_eq!((&cleared["title"], &cleared["author"], &cleared["copyrightStatus"]), (&json!(""), &json!("Author"), &json!("publicDomain")));
+    assert!(!super::copyright_marked(session.active().unwrap().doc.metadata.xmp.as_deref()));
+}

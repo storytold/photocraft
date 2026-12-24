@@ -649,7 +649,7 @@ impl StackDialog for FileInfoDialog {
         if !measuring && self.held.finish().is_some() {
             return Some(DialogResult::Ok(()));
         }
-        let before = self.fields.clone();
+        let before = (self.fields.clone(), self.templates.packet.clone());
         let old_category = self.category;
         let mut selected = self.category;
         let mut reset_scroll = self.reset_scroll;
@@ -761,7 +761,7 @@ impl StackDialog for FileInfoDialog {
         if selected != old_category {
             set_saved_value(ui.ctx(), &LAST_CATEGORY, selected.to_owned());
         }
-        if self.fields != before || selected != old_category {
+        if self.fields != before.0 || !same_packet(self.templates.packet.as_ref(), before.1.as_ref()) || selected != old_category {
             self.held.clear_refusal();
         }
         if shown.picked == Some(0) || shown.accepted.is_some() {
