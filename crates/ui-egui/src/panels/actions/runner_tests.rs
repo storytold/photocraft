@@ -2284,7 +2284,7 @@ fn deferred_duplicate_tool_preset_matches_the_recorded_occurrence() {
     app.ui.tool = Tool::Brush;
     app.ui.brush_tool = Tool::Brush;
     app.ui.tool_brushes.push((Tool::Eraser, photocraft_engine::BrushSettings { size: 12.0, ..Default::default() }));
-    app.session.tools.tool_presets.push((format!("{:?}", Tool::Eraser), "Chalk".into()));
+    app.session.tools.tool_presets.push((format!("{:?}", Tool::Eraser), "Chalk".into(), 0));
     use photocraft_engine::presets::{PresetsExt, tools::ToolPreset};
     for size in [31.0, 73.0] {
         app.session.presets_mut().tool_presets.push(ToolPreset {
