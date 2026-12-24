@@ -901,6 +901,10 @@ fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32) -> Result<Value> 
         s.set_sampler_map(photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] });
     }
     s.edit("Bitmap", |doc, active| {
+        // The whole image converts and the selection goes with this step (#29000). Quick Mask is left as it was.
+        if doc.quick_mask.is_none() {
+            doc.selection = None;
+        }
         if (nw, nh) != (doc.size.width, doc.size.height) {
             crate::image_cmds::resample_doc(doc, CMD, nw, nh, photocraft_algo::resample::Resample::Bicubic)?;
         }
@@ -1096,6 +1100,9 @@ pub fn display_document(doc: &Document) -> Option<Document> {
     Some(out)
 }
 
+#[cfg(test)]
+#[path = "bitmap_selection_tests.rs"]
+mod bitmap_selection_tests;
 #[cfg(test)]
 #[path = "rotate_canvas_right_angle_tests.rs"]
 mod rotate_canvas_right_angle_tests;
