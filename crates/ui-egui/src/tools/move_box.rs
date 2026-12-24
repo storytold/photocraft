@@ -27,6 +27,15 @@ pub(crate) struct LayerBox {
     clear_on_empty: bool,
 }
 
+impl LayerBox {
+    /// What the box takes in: one pixel past the pointer's travel on each side, as the reference
+    /// application measures and picks (#28544). A drag along one axis only was not measured.
+    fn reach(&self) -> Rect {
+        let rect = Rect::from_points(Point::new(self.start[0], self.start[1]), Point::new(self.end[0], self.end[1]));
+        if rect.width() > 0.0 && rect.height() > 0.0 { rect.inflate(1.0, 1.0) } else { rect }
+    }
+}
+
 /// Start the marquee at `p` after an empty or locked-only hit. With `move_auto_select`, the
 /// real Move tool skips effective Position as well as All locks. Set `clear_on_empty` for its
 /// locked-only press so an empty replacement marquee clears the selection.
@@ -85,8 +94,9 @@ pub(crate) fn release(app: &mut PhotocraftApp, p: [f64; 2]) -> bool {
     }
     let target = app.ui.tool_options.move_target.clone();
     let mode = if b.add { "add" } else { "replace" };
+    let reach = b.reach();
     let p = json!({
-        "x": b.start[0], "y": b.start[1], "width": w, "height": h, "target": target, "mode": mode,
+        "x": reach.x0, "y": reach.y0, "width": reach.width(), "height": reach.height(), "target": target, "mode": mode,
         "moveAutoSelect": b.move_auto_select, "clearOnEmpty": b.clear_on_empty,
     });
     if let Err(e) = app.run("layer.selectInRect", p) {
@@ -105,7 +115,7 @@ pub(crate) fn cancel(app: &mut PhotocraftApp) {
 /// (Show Transformation Values hides it, as it hides the drag readout).
 pub(crate) fn readout(app: &PhotocraftApp, cx: &mut ToolContext<'_>) {
     let Some(b) = app.layer_box else { return };
-    let rect = Rect::from_points(Point::new(b.start[0], b.start[1]), Point::new(b.end[0], b.end[1]));
+    let rect = b.reach();
     let (words, units) = (cx.words::<SelectWords>(), cx.units());
     cx.readout(vec![(words.width.clone(), units.pixels(rect.width())), (words.height.clone(), units.pixels(rect.height()))]);
 }
@@ -116,6 +126,10 @@ pub(crate) fn show(app: &PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect) {
     let rect = Rect::from_points(Point::new(b.start[0], b.start[1]), Point::new(b.end[0], b.end[1]));
     Marquee::rect(tl!("Layer marquee"), rect).show_at(ui, canvas);
 }
+
+#[cfg(test)]
+#[path = "move_marquee_reach_tests.rs"]
+mod move_marquee_reach_tests;
 
 #[cfg(test)]
 mod tests {
