@@ -45,6 +45,9 @@ fn statistics_keeps_only_the_last_confirmed_mode_and_alignment_after_close() {
         assert!(!values.bool("files.useFolder").unwrap_or(false));
         assert!(values.text("files.folder").unwrap_or_default().is_empty());
         assert!(values.list("files").is_none_or(|list| list.is_empty()));
+        // Align is greyed without two listed files, so change it in Folder mode.
+        set(h.state_mut(), id, "files", json!({"files": [], "folder": dir.path(), "useFolder": true})).unwrap();
+        h.run_steps(3);
         set(h.state_mut(), id, "mode", json!("range")).unwrap();
         set(h.state_mut(), id, "align", json!(false)).unwrap();
         if escape {

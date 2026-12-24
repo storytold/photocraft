@@ -171,6 +171,8 @@ mod unsupported_marker_tests;
 mod adjustment_row_glyph_tests;
 #[cfg(test)]
 mod layers_footer_new_layer_tests;
+#[cfg(test)]
+mod layers_footer_refused_tests;
 
 #[cfg(test)]
 mod swatch_type_tests {
@@ -225,6 +227,11 @@ mod mask_properties_tests;
 #[cfg(test)]
 mod color_lookup_layer_props_tests;
 
+#[cfg(test)]
+mod color_lookup_layer_order_captions_tests;
+
+#[cfg(test)]
+mod properties_transform_field_focus_in_box_tests;
 #[cfg(test)]
 mod properties_transform_session_edit_tests;
 

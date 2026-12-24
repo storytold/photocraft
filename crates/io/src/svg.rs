@@ -92,6 +92,13 @@ pub fn is_svg(bytes: &[u8]) -> bool {
     craft_svg::sniff::is_svg(bytes)
 }
 
+/// Check the XML and structural limits of an SVG document without rendering it.
+pub fn check_svg_xml(bytes: &[u8]) -> Result<(), IoError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| IoError::Svg("the SVG is not valid UTF-8".into()))?;
+    let limits = tree_limits(MAX_XML_DEPTH, MAX_RASTER_PIXELS);
+    craft_svg::tree::preflight(text, &limits).map(|_| ()).map_err(svg_parse_error)
+}
+
 /// The fonts text runs are shaped with: the bundled craft fonts plus, on the desktop, the
 /// system's. Loaded once per process.
 fn fonts() -> Arc<usvg::fontdb::Database> {

@@ -306,6 +306,9 @@ struct ProcessorAction {
     script_spent: Cell<u64>,
     /// The caller's automation gate, which an action automation wrote keeps for the actions it calls.
     automation_gate: Option<fn(&str, &Value) -> Result<()>>,
+    /// The caller's package folder name ([`Session::package_folder_name`]), so a Package step names
+    /// its folder as when the action is played (#13098).
+    package_folder_name: Option<crate::PackageFolderName>,
     /// Whether the run is inside a played action, a batch or another processor: it hands its charges back.
     nested: bool,
 }
@@ -367,6 +370,7 @@ fn processor_action(s: &Session, p: &Value) -> Result<Option<ProcessorAction>> {
         spent,
         script_spent: Cell::new(s.recording.script_steps),
         automation_gate: s.automation_gate,
+        package_folder_name: s.package_folder_name.clone(),
         nested,
     }))
 }
@@ -400,6 +404,7 @@ fn run_processor_action(scratch: &mut Session, action: Option<&ProcessorAction>,
     scratch.recording.script_steps = action.script_spent.get();
     // An action automation wrote, called from this one, keeps the gate the caller's session holds.
     scratch.automation_gate = action.automation_gate;
+    scratch.package_folder_name = action.package_folder_name.clone();
     // The steps, and the actions they call, run under the gate of the caller or, with none, the one the action keeps.
     let caller_gate = scratch.authorize;
     scratch.authorize = caller_gate.or(action.gate);
@@ -599,6 +604,9 @@ pub(super) fn load_files_into_stack(s: &mut Session, p: &Value) -> Result<Value>
         // files are not measured and keep today's reference, the first file (it used to be the bottom layer).
         let reference = align_reference(first, n);
         s.execute("edit.autoAlignLayers", json!({"projection": "auto", "reference": reference}))?;
+        // The canvas grows to the union of the aligned layers, as the reference's does (#13999):
+        // no aligned layer is cut off, and the new area is transparent. Nothing moved, no change.
+        s.execute("image.revealAll", json!({}))?;
         if smart {
             s.edit("Convert to Smart Object", |doc, active| {
                 let layers = std::mem::take(&mut *doc.layers);

@@ -1,5 +1,6 @@
-//! #18235: a binary sampled tip drawn at half its size takes the reference application's
-//! half-size shape (`[0.75, 1, 1, 1, 1]` for a solid 10 px tip) instead of a crisp 2 × 2 box mip.
+//! #18235, #19087: a binary sampled tip drawn below its defined size takes the reference
+//! application's shape (at half size `[0.75, 1, 1, 1, 1]` for a solid 10 px tip) and hot spot
+//! instead of a centred 2 × 2 box mip.
 
 use photocraft_geom::Point;
 
@@ -62,26 +63,105 @@ fn the_shape_shifts_by_the_fraction_without_losing_its_left_edge() {
     }
 }
 
-fn bits(ctx: &BrushContext, d: &Dab) -> (Vec<u32>, Rect) {
-    let mut out = Vec::new();
-    ctx.rasterize(d, false, Rect::new(0, 0, 70, 70), &mut out);
-    (out.iter().map(|v| v.to_bits()).collect(), ctx.dab_rect(d, false))
+/// Ink on row 30 (of 0..1) from column 30 + `from`, one dab at `(x, 30.5)` on 16-bit white.
+fn assert_row(w: u32, h: u32, size: f32, x: f64, from: i32, expected: &[f32]) {
+    // The reference stores a tip with small errors of its own (up to 0.02 on a solid one).
+    const TOLERANCE: f32 = 0.02;
+    let s = paint(&brush(w, h, size, 1.0), x, 30.5, PixelFormat::RGBA16);
+    let ink = |i: i32| 1.0 - s.rgba(30 + i, 30)[0];
+    for (i, e) in (from..).zip(expected) {
+        assert!((ink(i) - e).abs() <= TOLERANCE, "{w}x{h}@{size}, x {x}: column 30{i:+} is {}, the reference has {e}", ink(i));
+    }
+    let end = from + expected.len() as i32;
+    assert_eq!((ink(from - 1), ink(end)), (0.0, 0.0), "{w}x{h}@{size}, x {x}: nothing outside {from}..{end}");
 }
 
 #[test]
-fn defined_enlarged_other_reduced_sizes_and_grey_tips_keep_their_sampling() {
-    // The pre-change mapping without the measured paths: a formatless context.
-    for (w, value, size) in [(10, 1.0, 4.0), (10, 1.0, 6.0), (10, 1.0, 3.0), (12, 1.0, 5.0), (10, 0.5, 5.0)] {
-        let b = brush(w, w, size, value);
-        let d = Dab::round(Point::new(30.25, 30.5), size / 2.0, 1.0);
-        let old = BrushContext::new(&b);
-        for format in [PixelFormat::RGBA8, PixelFormat::RGBA16] {
-            assert_eq!(bits(&old.clone().for_format(Some(format)), &d), bits(&old, &d), "{w} px tip ({value}) at {size} px, {format:?}");
+fn solid_tips_at_other_reduced_sizes_match_the_measured_rows() {
+    // Measured in the reference application (#19087), 16-bit, dab at y 30.5.
+    assert_row(10, 10, 9.0, 30.5, -5, &[0.463, 0.964, 0.992, 1.0, 1.0, 1.0, 1.0, 1.0, 0.967, 0.501]);
+    assert_row(10, 10, 8.0, 30.5, -4, &[0.9, 0.963, 1.0, 1.0, 1.0, 1.0, 1.0, 0.849]);
+    assert_row(10, 10, 8.0, 30.0, -5, &[0.433, 0.931, 0.994, 1.0, 1.0, 1.0, 1.0, 0.975, 0.498]);
+    assert_row(10, 10, 7.0, 30.25, -4, &[0.628, 0.931, 1.0, 1.0, 1.0, 1.0, 0.936, 0.249]);
+    assert_row(10, 10, 6.0, 30.75, -3, &[0.592, 0.925, 1.0, 1.0, 1.0, 1.0, 0.249]);
+    // Two blurred levels blended.
+    assert_row(10, 10, 4.0, 30.5, -2, &[0.7, 0.933, 0.961, 0.909, 0.149]);
+    assert_row(20, 20, 7.0, 30.5, -4, &[0.327, 0.827, 1.0, 1.0, 1.0, 1.0, 1.0, 0.596, 0.096]);
+    assert_row(20, 20, 5.0, 30.0, -3, &[0.625, 1.0, 1.0, 1.0, 1.0, 0.25]);
+    // The size counts in whole pixels, halves up.
+    assert_row(10, 10, 7.5, 30.5, -4, &[0.9, 0.963, 1.0, 1.0, 1.0, 1.0, 1.0, 0.849]);
+    // An odd tip is symmetric around its middle pixel.
+    assert_row(9, 9, 6.0, 30.5, -3, &[0.544, 0.917, 1.0, 1.0, 1.0, 0.916, 0.541]);
+}
+
+#[test]
+fn a_reduced_even_tip_is_heavier_up_and_left_of_the_dab_position_like_the_defined_size() {
+    // The hot spot is the centre of source pixel 5 of 10, so more than half of the tip lies before it.
+    for size in [9.0, 7.0, 5.0, 4.0, 3.0] {
+        let s = paint(&brush(10, 10, size, 1.0), 30.5, 30.5, PixelFormat::RGBA16);
+        let ink = |x: i32, y: i32| 1.0 - s.rgba(x, y)[0];
+        let (left, right): (f32, f32) = ((20..30).map(|x| ink(x, 30)).sum(), (31..41).map(|x| ink(x, 30)).sum());
+        let (above, below): (f32, f32) = ((20..30).map(|y| ink(30, y)).sum(), (31..41).map(|y| ink(30, y)).sum());
+        assert!(left > right && above > below, "size {size}: {left} {right}, {above} {below}");
+    }
+}
+
+fn raster(ctx: &BrushContext, d: &Dab, rect: Rect) -> Vec<f32> {
+    let mut out = Vec::new();
+    ctx.rasterize(d, false, rect, &mut out);
+    out
+}
+
+#[test]
+fn the_dab_rectangle_holds_every_painted_pixel_of_a_reduced_tip() {
+    let wide = Rect::new(0, 0, 70, 70);
+    for (w, h) in [(10, 10), (9, 9), (20, 9), (9, 20), (33, 33), (40, 40), (1, 20), (3, 1)] {
+        for size in [0.7, 1.0, 2.5, 4.0, 7.0, 13.0, 19.0, 32.5] {
+            let ctx = BrushContext::new(&brush(w, h, size, 1.0)).for_format(Some(PixelFormat::RGBA16));
+            for (x, y) in [(30.0, 30.5), (30.3, 30.6), (30.75, 30.0)] {
+                let d = Dab::round(Point::new(x, y), size / 2.0, 1.0);
+                let r = ctx.dab_rect(&d, false);
+                let all = raster(&ctx, &d, wide);
+                assert!(all.iter().any(|v| *v > 0.0) && all.iter().all(|v| (0.0..=1.0).contains(v)), "{w}x{h}@{size} paints");
+                for (i, v) in all.iter().enumerate() {
+                    let (px, py) = ((i % 70) as i32, (i / 70) as i32);
+                    assert!(*v == 0.0 || (r.x0..r.x1).contains(&px) && (r.y0..r.y1).contains(&py), "{w}x{h}@{size}: {px},{py} outside {r:?}");
+                }
+            }
         }
     }
-    // Defined size and enlarged: the hotspot item's mapping, untouched by the half-size filter.
-    let s = paint(&brush(10, 10, 10.0, 1.0), 30.5, 30.5, PixelFormat::RGBA16);
-    for x in 23..37 {
-        assert_eq!(1.0 - s.rgba(x, 30)[0], if (25..35).contains(&x) { 1.0 } else { 0.0 }, "{x}");
+}
+
+#[test]
+fn far_and_non_finite_reduced_dabs_paint_nothing_without_a_panic() {
+    let ctx = BrushContext::new(&brush(10, 10, 5.0, 1.0)).for_format(Some(PixelFormat::RGBA8));
+    for c in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e300, -1e300] {
+        let d = Dab::round(Point::new(c, 30.0), 2.5, 1.0);
+        let _ = ctx.dab_rect(&d, false);
+        assert!(raster(&ctx, &d, Rect::new(0, 0, 40, 40)).iter().all(|v| *v == 0.0), "{c}");
     }
+}
+
+#[test]
+fn reduced_grey_tips_and_float_documents_keep_their_sampling() {
+    // The pre-change mapping without the measured paths: a formatless context.
+    let wide = Rect::new(0, 0, 70, 70);
+    for (value, size, format) in [(0.5, 5.0, PixelFormat::RGBA8), (0.5, 7.0, PixelFormat::RGBA16), (1.0, 7.0, PixelFormat::RGBA32F)] {
+        let b = brush(10, 10, size, value);
+        let d = Dab::round(Point::new(30.25, 30.5), size / 2.0, 1.0);
+        let old = BrushContext::new(&b);
+        let new = old.clone().for_format(Some(format));
+        assert_eq!(raster(&new, &d, wide), raster(&old, &d, wide), "{value} at {size} px, {format:?}");
+        assert_eq!(new.dab_rect(&d, false), old.dab_rect(&d, false));
+    }
+}
+
+#[test]
+fn a_one_pixel_tip_has_no_reduced_levels_and_reports_the_size_as_set() {
+    let shown = |side| {
+        let tip = TipShape::Sampled(crate::tile::GrayTile::from_fn(side, side, |_, _| 1.0)).into();
+        crate::outline::sampled_cursor_size(&BrushSettings { size: 0.75, tip, ..Default::default() }, Some(PixelFormat::RGBA8))
+    };
+    assert_eq!(shown(1), 0.75);
+    assert_eq!(shown(2), 1.0);
 }

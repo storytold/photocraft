@@ -1,5 +1,5 @@
 use craft::draw::ui::shape::VectorMode;
-use craft::ui::dialog::{DialogId, StackDialog as _};
+use craft::ui::dialog::DialogId;
 use photocraft_doc::LayerContent;
 use photocraft_doc::vector::LiveShape;
 use serde_json::{Value, json};

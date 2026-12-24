@@ -602,6 +602,59 @@ fn pick16(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>, d: vec4<f32>, i: u32) -> f32
     }
 }
 
+// compose::adjust::grain: seeded monochrome noise fixed to the document pixel grid.
+fn grain_hash(i: i32, j: i32, seed: u32) -> f32 {
+    var v = (bitcast<u32>(i) * 0x8da6b343u) ^ (bitcast<u32>(j) * 0xd8163841u) ^ (seed * 0xcb1ab31fu);
+    v ^= v >> 13u;
+    v *= 0x5bd1e995u;
+    v ^= v >> 15u;
+    return f32(v >> 8u) / 16777216.0;
+}
+
+fn grain_value(x: f32, y: f32, seed: u32) -> f32 {
+    let x0 = floor(x);
+    let y0 = floor(y);
+    let tx = x - x0;
+    let ty = y - y0;
+    let sx = tx * tx * (3.0 - 2.0 * tx);
+    let sy = ty * ty * (3.0 - 2.0 * ty);
+    let i = i32(x0);
+    let j = i32(y0);
+    let top = grain_hash(i, j, seed) + (grain_hash(i + 1, j, seed) - grain_hash(i, j, seed)) * sx;
+    let bottom = grain_hash(i, j + 1, seed) + (grain_hash(i + 1, j + 1, seed) - grain_hash(i, j + 1, seed)) * sx;
+    // Same spread at every position in the cell (compose::adjust::grain::value_noise).
+    let ax = (1.0 - sx) * (1.0 - sx) + sx * sx;
+    let ay = (1.0 - sy) * (1.0 - sy) + sy * sy;
+    return (top + (bottom - top) * sy - 0.5) / sqrt(ax * ay);
+}
+
+fn grain_octave(inv_cell: f32, seed: u32) -> f32 {
+    if (inv_cell == 1.0) {
+        return grain_hash(adj_px.x, adj_px.y, seed) - 0.5;
+    }
+    let pos = vec2<f32>(adj_px) * inv_cell;
+    return grain_value(pos.x, pos.y, seed);
+}
+
+// p0 = (amount, inverse coarse cell, roughness, inverse fine cell).
+fn grain_noise(p0: vec4<f32>, seed: u32) -> f32 {
+    let coarse = grain_octave(p0.y, seed) * 2.0;
+    let fine = grain_octave(p0.w, seed + 7u);
+    return coarse + (fine - coarse) * p0.z;
+}
+
+fn grain(c: vec3<f32>, p0: vec4<f32>, p1: vec4<f32>, hdr: bool) -> vec3<f32> {
+    if (p0.x <= 0.0 || all(c == vec3(0.0)) || all(c == vec3(1.0))) { return c; }
+    var e = c;
+    if (hdr) { e = sign(c) * pow(abs(c), vec3(1.0 / 2.2)); }
+    let l = lum(e);
+    let k = p0.x * clamp(21.0 * min(abs(l), abs(1.0 - l)), 0.0, 1.0);
+    let seed = u32(p1.x) | (u32(p1.y) << 16u);
+    let o = e + vec3(grain_noise(p0, seed) * k);
+    if (hdr) { return sign(o) * pow(abs(o), vec3(2.2)); }
+    return clamp(o, vec3(0.0), vec3(1.0));
+}
+
 // compose::adjust::lut3d_sample
 fn color_lookup(c: vec3<f32>, n: i32, tetra: bool) -> vec3<f32> {
     let m = f32(n - 1);
@@ -692,7 +745,12 @@ fn exposure_encode(v: f32) -> f32 {
 // Mirrors compose::adjust::levels_float; coefficients are master, R, G, B in LUT row 0.
 fn levels_float(record: i32, v: f32) -> f32 {
     let base = record * 5;
-    let t = (v - lut_at(base)) / max(lut_at(base + 1) - lut_at(base), 0.000001);
+    let range = lut_at(base + 1) - lut_at(base);
+    // An empty or reversed input range is a threshold at the black point (#25750).
+    if (!(range > 0.000001)) {
+        return lut_at(base + 3) + select(0.0, 1.0, v > lut_at(base)) * (lut_at(base + 4) - lut_at(base + 3));
+    }
+    let t = (v - lut_at(base)) / range;
     let mapped = sign(t) * pow(abs(t), 1.0 / lut_at(base + 2));
     return lut_at(base + 3) + mapped * (lut_at(base + 4) - lut_at(base + 3));
 }
@@ -778,9 +836,17 @@ fn adjust(c: vec3<f32>) -> vec3<f32> {
                 if (light > 0.0) { ll = hsl.z + (1.0 - hsl.z) * light; }
                 return hsl_to_rgb(rem_euclid(p0.x, 360.0) / 360.0, min(abs(sat), 1.0), ll);
             }
-            // Lightness first, then hue and saturation of the result.
+            // Lightness first, then the range lightness (compose::adjust::range_lightness: towards
+            // the brightest channel when raised, the darkest when lowered), then hue and saturation
+            // of the result.
             var lc = c * (1.0 + light);
             if (light > 0.0) { lc = c + (1.0 - c) * light; }
+            let rl = clamp(dl, -1.0, 1.0);
+            if (rl > 0.0) {
+                lc = lc + (vec3(max(lc.r, max(lc.g, lc.b))) - lc) * rl;
+            } else if (rl < 0.0) {
+                lc = lc + (vec3(min(lc.r, min(lc.g, lc.b))) - lc) * -rl;
+            }
             let lh = rgb_to_hsl(lc);
             hh = rem_euclid(lh.x + (p0.x + dh) / 360.0, 1.0);
             var rgb: vec3<f32>;
@@ -795,13 +861,6 @@ fn adjust(c: vec3<f32>) -> vec3<f32> {
             } else {
                 ss = clamp(scale_saturation(scale_saturation(lh.y, sat), rs), 0.0, 1.0);
                 rgb = hsl_to_rgb(hh, ss, lh.z);
-            }
-            // compose::adjust::range_lightness: towards the brightest channel when raised, the darkest when lowered.
-            let rl = clamp(dl, -1.0, 1.0);
-            if (rl > 0.0) {
-                rgb = rgb + (vec3(max(rgb.r, max(rgb.g, rgb.b))) - rgb) * rl;
-            } else if (rl < 0.0) {
-                rgb = rgb + (vec3(min(rgb.r, min(rgb.g, rgb.b))) - rgb) * -rl;
             }
             return rgb;
         }
@@ -864,6 +923,7 @@ fn adjust(c: vec3<f32>) -> vec3<f32> {
             return o;
         }
         case 15: { return selective_color(c, p0.x > 0.5); }                       // Selective color
+        case 18: { return grain(c, p0, p1, hdr); }                                   // Grain (compose::adjust::grain)
         case 16: {                                                             // Color lookup (3D LUT)
             var o = color_lookup(c, i32(p0.x), p0.y > 0.5);
             if (p0.z > 0.5) { o = clamp(o + bayer4(adj_px) / 255.0, vec3(0.0), vec3(1.0)); }
@@ -1773,6 +1833,21 @@ fn fs_mblur(in: VOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_mglow(in: VOut) -> @location(0) vec4<f32> {
     let p = local(in.pos);
+    if (op.p1.x > 0.5) {
+        let a = textureLoad(tex_b, p, 0).r;
+        if (a == 0.0) { return mout(0.0); }
+        // Linear contour and 50% Range double the raw falloff.
+        let d = textureLoad(tex_a, p, 0).r + 0.5;
+        var ramp = 1.0;
+        if (d > 0.0) { ramp = clamp(1.0 - d / op.p0.y, 0.0, 1.0); }
+        var uniform_w = 0.0;
+        if (a < 1.0) { uniform_w = partial_alpha_patch(p, a); }
+        if (uniform_w > 0.0) {
+            let plateau = 1.0 - (a + op.p1.y) / op.p0.y;
+            ramp = ramp + uniform_w * (plateau - ramp);
+        }
+        return mout(ramp * a);
+    }
     var d = textureLoad(tex_a, p, 0).r + 0.5;
     if (op.p0.z > 0.0 && d == 0.0) {
         let a = textureLoad(tex_b, p, 0).r;
@@ -1796,6 +1871,31 @@ fn fs_mglow(in: VOut) -> @location(0) vec4<f32> {
     return mout(m);
 }
 
+// How much a translucent pixel follows the uniform-patch value (`effects::translucent_patch`):
+// 1 for a uniform neighbourhood, falling linearly to 0 as the non-zero neighbours' alpha range
+// grows (p1.z = slack, p1.w = limit). Pixels outside the chunk count as transparent; an
+// isolated partial pixel (fewer than four non-zero pixels around it) gets 0.
+fn partial_alpha_patch(p: vec2<i32>, a: f32) -> f32 {
+    var covered = 1.0;
+    var low = a;
+    var high = a;
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let q = p + vec2(dx, dy);
+            if ((dx == 0 && dy == 0) || any(q < vec2(0)) || any(q >= chunk.size)) { continue; }
+            let v = textureLoad(tex_b, q, 0).r;
+            if (v != 0.0) {
+                covered += 1.0;
+                low = min(low, v);
+                high = max(high, v);
+            }
+        }
+    }
+    if (covered < 4.0) { return 0.0; }
+    let variation = (high - low - op.p1.z) / (op.p1.w - op.p1.z);
+    return (1.0 - clamp(variation, 0.0, 1.0)) * (1.0 - smoothstep(0.5, 1.0, a));
+}
+
 // Last step of a coverage map: p0 = (|A - B| (satin), 1 - v (1: before the contour, 2: after it,
 // as a centre-source inner glow), contour (LUT row 0), × shape (`layer_tex`)).
 @fragment
@@ -1805,6 +1905,21 @@ fn fs_mfinish(in: VOut) -> @location(0) vec4<f32> {
     if (op.p0.x > 0.5) { v = abs(v - textureLoad(tex_b, p, 0).r); }
     if (op.p0.y > 0.5 && op.p0.y < 1.5) { v = 1.0 - v; }
     if (op.p0.z > 0.5) { v = lut(0, v); }
+    if (op.p1.x > 0.5) {
+        // Inner Glow: integrate the bilinear contoured falloff over a centred unit pixel.
+        // Each axis contributes [1/8, 3/4, 1/8], before the original shape alpha clips it.
+        var area = 36.0 * v;
+        for (var j = -1; j <= 1; j++) {
+            for (var i = -1; i <= 1; i++) {
+                if (i == 0 && j == 0) { continue; }
+                let q = clamp(p + vec2(i, j), vec2(0), chunk.size - vec2(1));
+                var a = textureLoad(tex_a, q, 0).r;
+                if (op.p0.z > 0.5) { a = lut(0, a); }
+                area += select(1.0, 6.0, i == 0 || j == 0) * a;
+            }
+        }
+        v = area * (1.0 / 64.0);
+    }
     if (op.p0.y > 1.5) { v = 1.0 - v; }
     if (op.p0.w > 0.5) { v = v * textureLoad(layer_tex, p, 0).r; }
     return mout(v);

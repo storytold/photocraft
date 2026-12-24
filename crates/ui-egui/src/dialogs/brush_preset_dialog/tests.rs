@@ -72,13 +72,13 @@ fn ok_saves_under_the_name_with_the_boxes_as_set() {
 }
 
 #[test]
-fn a_long_current_name_leaves_room_for_the_size_and_unique_number() {
+fn a_long_tip_name_leaves_room_for_the_size_and_unique_number() {
     let mut h = harness();
     h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
     let ctx = h.ctx.clone();
     let long = format!("A{}Z", "😀".repeat(119));
-    h.state_mut().run("brush.presets.save", json!({"name": long})).unwrap();
-    h.state_mut().run("tools.setBrush", json!({"size": 40})).unwrap();
+    h.state_mut().run("tools.setBrush", json!({"preset": "Chalk"})).unwrap();
+    h.state_mut().run("tools.setBrush", json!({"brush": {"tipName": long, "size": 40}})).unwrap();
     let id = open(h.state_mut(), None);
     h.run_steps(3);
     let suggested = fields(h.state(), id).text("name").unwrap().to_owned();
@@ -95,8 +95,6 @@ fn a_long_current_name_leaves_room_for_the_size_and_unique_number() {
     for n in 2..=9 {
         h.state_mut().run("brush.presets.save", json!({"name": format!("{prefix} 40 {n}")})).unwrap();
     }
-    h.state_mut().run("brush.presets.setCurrent", json!({"name": long})).unwrap();
-    h.state_mut().run("tools.setBrush", json!({"size": 40})).unwrap();
     let id = open(h.state_mut(), None);
     h.run_steps(3);
     let suggested = fields(h.state(), id).text("name").unwrap().to_owned();

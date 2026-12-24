@@ -118,6 +118,33 @@ fn selected_lists_the_snapshot_without_its_groups_and_keeps_it_after_a_click() {
     assert_eq!(inspected["result"]["layerFilter"]["by"], "selected");
 }
 
+/// #27799: under Selected, the copy Ctrl+J makes and the layer the panel's New Layer button makes are listed above the
+/// layer they were made from and selected, and Undo takes the row away.
+#[test]
+fn a_layer_made_under_selected_is_listed_and_selected() {
+    let mut h = fixture();
+    pick_type(&mut h, "Selected");
+    for made in ["Loose copy", "Layer 1"] {
+        let at = name_point(&h, "Loose");
+        click(&mut h, at, Modifiers::NONE);
+        if made == "Loose copy" {
+            h.key_press_modifiers(Modifiers::COMMAND, egui::Key::J);
+        } else {
+            let button = h.get_by_role_and_label(Role::Button, "Create a new layer").rect().center();
+            click(&mut h, button, Modifiers::NONE);
+        }
+        h.run_steps(4);
+        assert!(row_drawn(&h, made), "{made} has a row");
+        assert_eq!(rows(&h), ["Loose", "Deep"], "{made}: the rest of the list stays");
+        assert!(name_point(&h, made).y < name_point(&h, "Loose").y, "{made} is above its source");
+        assert_eq!(selected(&h), [made]);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        h.run_steps(4);
+        assert!(!row_drawn(&h, made), "Undo takes the row of {made} away");
+        assert_eq!(rows(&h), ["Loose", "Deep"]);
+    }
+}
+
 /// With nothing selected, Selected lists no row and the list says so.
 #[test]
 fn selected_with_nothing_selected_says_no_layers_match() {
@@ -159,4 +186,23 @@ fn isolate_layers_sets_the_type_to_selected_and_turns_it_off_again() {
     h.state_mut().run("select.isolateLayers", json!({"on": true})).unwrap();
     h.run_steps(4);
     assert_eq!(rows(&h), ["Other"]);
+}
+
+/// #27800: a listed layer that is deleted leaves the list, undo lists and selects it again, and redo takes the row
+/// away again.
+#[test]
+fn undoing_a_delete_brings_the_row_back_under_selected() {
+    let mut h = fixture();
+    pick_type(&mut h, "Selected");
+    select(&mut h, &["Loose"]);
+    h.state_mut().run("layer.delete", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(rows(&h), ["Deep"]);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(rows(&h), ["Loose", "Deep"], "the restored layer has its row again");
+    assert_eq!(selected(&h), ["Loose"]);
+    h.state_mut().run("edit.redo", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(rows(&h), ["Deep"]);
 }
