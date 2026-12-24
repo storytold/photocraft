@@ -100,6 +100,11 @@ fn alerts(h: &Panel) -> Vec<String> {
     h.state().framework.dialogs.open_dialogs().iter().map(|d| d.fields.as_ref().expect("the alert's text")["message"].to_string()).collect()
 }
 
+/// `text` without the marks that group digits, which differ by region ("9,999", "9 999").
+fn without_grouping(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace() && !matches!(c, '.' | ',' | '\'' | '\u{2019}')).collect()
+}
+
 #[test]
 fn a_value_typed_past_either_end_of_a_field_takes_the_closest_with_one_alert() {
     let format = crate::i18n::framework_i18n().format();
@@ -113,7 +118,7 @@ fn a_value_typed_past_either_end_of_a_field_takes_the_closest_with_one_alert() {
                 assert_eq!(open.len(), 1, "page {section}, {label} {typed}: {open:?}");
                 for end in [low, high] {
                     let end = format.number_ungrouped(end, 0);
-                    assert!(open[0].contains(&end), "page {section}, {label}: {} names {end}", open[0]);
+                    assert!(without_grouping(&open[0]).contains(&without_grouping(&end)), "page {section}, {label}: {} names {end}", open[0]);
                 }
                 h.get_by_label("OK").click();
                 h.run_steps(4);
