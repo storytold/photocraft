@@ -40,6 +40,14 @@ pub(super) fn embedded_source_bytes(meta: &Metadata, src: &SmartSource) -> Optio
     }
 }
 
+/// Whether `src`'s contents are kept in the document ([`embedded_source_bytes`]), without copying them.
+pub(super) fn is_embedded(meta: &Metadata, src: &SmartSource) -> bool {
+    match src {
+        SmartSource::Embedded { .. } => true,
+        SmartSource::Linked { path } => photocraft_io::linked::embedded_payload(meta, path).is_some(),
+    }
+}
+
 /// The actual path is stored in the document, not in the command's params. Recheck it before
 /// reading, reusing embedded PSD bytes rather than parsing their global blocks a second time.
 pub(super) fn authorized_source_bytes(s: &Session, cmd: &str, meta: &Metadata, src: &SmartSource) -> Result<Option<(String, Arc<Vec<u8>>)>> {

@@ -454,7 +454,7 @@ pub(super) fn psd_units_fit_measured(doc: &Document, sm: &SmartObject, measured:
 }
 
 /// [`psd_units_fit`] with the contents' box from `pixels`, asked for only when there is a record.
-fn units_fit(sm: &SmartObject, pixels: impl FnOnce() -> Option<[f64; 4]>) -> Option<(Affine, [f64; 4])> {
+pub(super) fn units_fit(sm: &SmartObject, pixels: impl FnOnce() -> Option<[f64; 4]>) -> Option<(Affine, [f64; 4])> {
     // A linked file's size is recorded once the layer was drawn from the file: from then on its
     // placement is in the file's pixels, also when the file changes size on disk.
     if matches!(sm.source, SmartSource::Linked { .. }) && sm.source_size.is_some() {
@@ -480,7 +480,8 @@ pub(super) fn restate_keeping_record(sm: &mut SmartObject, pixels: impl FnOnce(&
 /// Composes `m`, a fit that only restates `sm`'s placement in the units of its contents' `pixels`
 /// ([`units_fit`]), and keeps its imported Puppet Warp meshes: the art lands where it did, so a mesh
 /// (document pixels) made for the placement before still fits the one after, and its saved placement
-/// follows. A mesh made for another placement stays as it was, and is solved again from its pins.
+/// follows. The saved placement of a mesh made for another one is restated too: left in the old
+/// units, it could equal the new placement by chance, and the mesh would be drawn where it doesn't fit.
 pub(super) fn restate_units(sm: &mut SmartObject, m: &Affine, pixels: [f64; 4]) {
     let before = sm.placement_json();
     compose_fit(sm, m, None, pixels, true);
@@ -490,11 +491,26 @@ pub(super) fn restate_units(sm: &mut SmartObject, m: &Affine, pixels: [f64; 4]) 
     }
     for f in sm.smart_filters.iter_mut().filter(|f| f.command == crate::distort_cmds::PUPPET_SMART) {
         if let Some(mesh) = f.params.get_mut("mesh").and_then(Value::as_object_mut)
-            && mesh.get("placement") == Some(&before)
+            && let Some(made_for) = mesh.get("placement")
         {
-            mesh.insert("placement".into(), after.clone());
+            let restated = if *made_for == before { Some(after.clone()) } else { restated_placement(made_for, m, pixels) };
+            match restated {
+                Some(placement) => mesh.insert("placement".into(), placement),
+                None => mesh.remove("placement"),
+            };
         }
     }
+}
+
+/// `placement` ([`SmartObject::placement_json`]) restated as [`restate_units`] does; `None` when it
+/// can't be read.
+fn restated_placement(placement: &Value, m: &Affine, pixels: [f64; 4]) -> Option<Value> {
+    let transform = Affine { m: serde_json::from_value(placement.get("transform")?.clone()).ok()? };
+    let mut sm = SmartObject::new(SmartSource::Linked { path: String::new() }, transform, None);
+    sm.perspective = serde_json::from_value(placement.get("perspective")?.clone()).ok()?;
+    sm.warp = serde_json::from_value(placement.get("warp")?.clone()).ok()?;
+    compose_fit(&mut sm, m, None, pixels, true);
+    Some(sm.placement_json())
 }
 
 /// Makes `pixels` the stored size of `sm`'s PSD record. False when the record was left as it is.
@@ -505,6 +521,31 @@ pub(super) fn rebase_record(sm: &mut SmartObject, [x0, y0, x1, y1]: [f64; 4]) ->
         sm.psd_raw = Some(Arc::new(raw));
     }
     changed
+}
+
+/// Follows a [`rebase_record`] of a layer from `old_raw` to `new_raw` in every placed block it kept
+/// from the PSD (`SoLd`, `SoLE`): a save may write them all, and they must agree on the stored
+/// `size`. A block that is the record stays the record; another keeps its own metadata.
+pub(super) fn rebase_placed_blocks(blocks: &mut [([u8; 4], Arc<Vec<u8>>)], old_raw: Option<&Arc<Vec<u8>>>, new_raw: Option<&Arc<Vec<u8>>>, size: (f64, f64)) {
+    for (_, data) in blocks.iter_mut().filter(|(key, _)| matches!(key, b"SoLd" | b"SoLE")) {
+        if let (Some(old_raw), Some(new_raw)) = (old_raw, new_raw)
+            && Arc::ptr_eq(data, old_raw)
+        {
+            *data = new_raw.clone();
+        } else if let Some(rebased) = photocraft_io::smart_map::rebase_sold_size(data, size) {
+            *data = Arc::new(rebased);
+        }
+    }
+}
+
+/// [`rebase_placed_blocks`] after a redraw that may have rebased `old_raw`, the record before it.
+pub(super) fn follow_rebased_record(blocks: &mut [([u8; 4], Arc<Vec<u8>>)], old_raw: Option<&Arc<Vec<u8>>>, sm: &SmartObject) {
+    let (Some(old), Some(new)) = (old_raw, sm.psd_raw.as_ref()) else { return };
+    if !Arc::ptr_eq(old, new)
+        && let Some([x0, y0, x1, y1]) = placed_frame(sm)
+    {
+        rebase_placed_blocks(blocks, old_raw, sm.psd_raw.as_ref(), (x1 - x0, y1 - y0));
+    }
 }
 
 /// `layer`'s placement restated for contents of size `frame`, then its PSD record dropped: for a

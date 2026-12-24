@@ -690,7 +690,10 @@ fn native_update_authorizes_filters_on_every_shared_instance_before_editing() {
 fn native_save_keeps_the_frame_of_a_source_that_decodes_at_another_size() {
     let eps = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 72 36\n%%EndComments\n1 0 0 setrgbcolor\n0 0 72 36 rectfill\nshowpage\n%%EOF\n";
     let svg = |fill: &str| format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="72" height="36"><rect width="72" height="36" fill="{fill}"/></svg>"#);
-    for (preview, stored) in [(false, (72.0, 36.0)), (true, (72.0, 36.0)), (true, (144.0, 72.0))] {
+    // `linked`: the source is in the PSD's linked file blocks, as an import keeps it.
+    for (preview, stored, linked) in
+        [(false, (72.0, 36.0), false), (true, (72.0, 36.0), false), (true, (144.0, 72.0), false), (true, (72.0, 36.0), true), (true, (144.0, 72.0), true)]
+    {
         let (mut s, id) = session(8);
         let spec = photocraft_io::smart_map::PlacedSpec {
             idnt: "authored",
@@ -704,8 +707,15 @@ fn native_save_keeps_the_frame_of_a_source_that_decodes_at_another_size() {
         };
         let sold = photocraft_io::smart_map::sold_bytes(None, &spec, &mut vec![]);
         let state = s.active_mut().unwrap();
-        let LayerContent::Smart(sm) = &mut Arc::make_mut(state.doc_mut()).layer_mut(id).unwrap().content else { panic!("smart") };
-        sm.source = SmartSource::Embedded { file_name: "Logo.eps".into(), bytes: Arc::new(eps.to_vec()) };
+        let doc = Arc::make_mut(state.doc_mut());
+        let file = photocraft_io::linked::LinkedFile { uuid: "authored".into(), file_name: "Logo.eps".into(), bytes: eps.to_vec() };
+        doc.metadata.psd_global_blocks.push((*b"8BIM", *b"lnk2", Arc::new(photocraft_io::linked::encode_linked_file(&file))));
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("smart") };
+        sm.source = if linked {
+            SmartSource::Linked { path: "authored".into() }
+        } else {
+            SmartSource::Embedded { file_name: "Logo.eps".into(), bytes: Arc::new(eps.to_vec()) }
+        };
         sm.vector_preview =
             preview.then(|| photocraft_doc::VectorPreview { source_hash: *blake3::hash(eps).as_bytes(), svg: Arc::new(svg("red").into_bytes()) });
         sm.transform = spec.transform;
@@ -714,6 +724,6 @@ fn native_save_keeps_the_frame_of_a_source_that_decodes_at_another_size() {
         params["previewSvg"] = json!(svg("blue"));
         assert_eq!(s.execute(UPDATE_VECTOR, params).unwrap()["updated"], true);
         let shown = smart(&s.active().unwrap().doc, id).unwrap().cache.as_ref().unwrap().content_bounds();
-        assert_eq!(shown, Rect::new(4, 6, 22, 15), "preview {preview}, stored at {stored:?}");
+        assert_eq!(shown, Rect::new(4, 6, 22, 15), "preview {preview}, stored at {stored:?}, linked {linked}");
     }
 }

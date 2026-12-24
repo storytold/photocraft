@@ -330,6 +330,28 @@ fn restating_the_placement_keeps_an_imported_puppet_mesh() {
     }
 }
 
+/// A scale by the ratio of the two sizes gives the placement, in pixels, the numbers the mesh was made
+/// for in the stored size: the mesh is for the smaller art all the same, and is not drawn.
+#[test]
+fn a_scale_by_the_size_ratio_does_not_revive_an_imported_puppet_mesh() {
+    for k in [0.5, 2.0] {
+        let (mut s, id) = opened(k);
+        s.edit("At the origin", |doc, _| {
+            let LayerContent::Smart(sm) = &mut doc.layer_mut(LayerId(id)).unwrap().content else { panic!("smart") };
+            sm.transform.m[4..].fill(0.0);
+            Ok(())
+        })
+        .unwrap();
+        with_puppet_mesh(&mut s, id);
+        let placement = smart(doc(&s)).1.placement_json();
+        s.execute("edit.transform", json!({"layer": id, "matrix": [1.0 / k, 0, 0, 1.0 / k, 0, 0]})).unwrap();
+        let after = smart(doc(&s)).1;
+        assert_eq!(after.placement_json(), placement, "stored at {k}: the same numbers, in other units");
+        let params = photocraft_engine::commands::distort_cmds::placed_puppet_params("layer.smartObjects.puppetWarp", &after.smart_filters[0].params, &after);
+        assert!(params.get("mesh").is_none(), "stored at {k}: the mesh is not drawn");
+    }
+}
+
 /// New Smart Object via Copy restates the copy's placement too: its mesh follows, as the original's would.
 #[test]
 fn a_copy_keeps_an_imported_puppet_mesh() {

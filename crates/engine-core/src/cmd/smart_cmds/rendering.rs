@@ -1,4 +1,4 @@
-use super::contents::{rebase_record, restate_keeping_record};
+use super::contents::{follow_rebased_record, rebase_record, restate_keeping_record};
 use super::filters::{smart, smart_mut};
 use super::source::{
     RasterConversion, SourceImage, buffer_to_surface, cache_get, cache_key, cache_put, convert_svg_source, in_profile, raster_profile, source_bytes,
@@ -517,6 +517,11 @@ fn preview_box(sm: &SmartObject, bytes: &Arc<Vec<u8>>) -> Option<[f64; 4]> {
     Some([0.0, 0.0, w, h])
 }
 
+/// The box of `sm`'s contents, already read as `original`: [`preview_frame_box`], else [`source_box`].
+pub(super) fn read_contents_box(doc: &Document, sm: &SmartObject, name: &str, original: &Arc<Vec<u8>>) -> Option<[f64; 4]> {
+    preview_box(sm, original).or_else(|| display_box(doc, sm, name, &display_source(sm, original)))
+}
+
 /// `sm` with its placement in the pixels of its contents, read as `original` and drawn as `bytes`:
 /// a layer from a PSD may be placed by another stored size ([`restate_keeping_record`], #27064).
 /// Works from the bytes the render uses, so a linked file isn't read again.
@@ -822,7 +827,7 @@ fn refresh_layer_in(doc: &Document, l: &mut Layer, ctx: &JobCtx) -> Result<bool>
     if matches!(updated.source, SmartSource::Linked { .. })
         && updated.source_size.is_none()
         && updated.psd_raw.is_some()
-        && super::source::embedded_source_bytes(&doc.metadata, &updated.source).is_none()
+        && !super::source::is_embedded(&doc.metadata, &updated.source)
         && let Some([x0, y0, x1, y1]) = display_box(doc, &updated, &name, &bytes)
     {
         updated.source_size = Some(Size::new((x1 - x0) as u32, (y1 - y0) as u32));
@@ -832,6 +837,7 @@ fn refresh_layer_in(doc: &Document, l: &mut Layer, ctx: &JobCtx) -> Result<bool>
         super::mockup::retry_pending_calibration(doc, &mut updated, ctx, render)?;
     }
     updated.cache = Some(render(&updated)?);
+    follow_rebased_record(&mut l.psd_blocks, sm.psd_raw.as_ref(), &updated);
     *sm = updated;
     Ok(true)
 }
@@ -849,6 +855,7 @@ fn refresh_in(doc: &mut Document, id: LayerId, ctx: &JobCtx) -> Result<bool> {
     let ok = refresh_layer_in(doc, &mut l, ctx)?;
     if ok && let Some(dst) = doc.layer_mut(id) {
         dst.content = l.content;
+        dst.psd_blocks = l.psd_blocks;
         // The layer shows the file as it is now: no longer out of date once saved and opened again (#18180).
         crate::link_watch::record_read(doc, id);
     }
@@ -890,7 +897,7 @@ fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool, ctx: &JobCtx) -
     let size = frame.filter(|r| !r.is_empty()).map(|r| Size::new(r.width(), r.height()));
     // Contents stored in the PSD itself can't have been edited since: their size is the one the
     // record's stored size stands for, as on any other redraw.
-    if !recenter || super::source::embedded_source_bytes(&doc.metadata, &sm.source).is_some() {
+    if !recenter || super::source::is_embedded(&doc.metadata, &sm.source) {
         restate_for_render(doc, &mut sm, &name, &original, &bytes);
     } else if sm.psd_raw.is_some()
         && let Some(pixels) = preview_box(&sm, &original).or_else(|| display_box(doc, &sm, &name, &bytes))
@@ -913,6 +920,10 @@ fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool, ctx: &JobCtx) -
     let pixels = render_source(doc, &sm, ctx, &name, &bytes, is_svg, prepared.as_ref())?;
     sm.cache = Some(pixels);
     sm.source_size = size;
+    let old_raw = smart(doc, id)?.psd_raw.clone();
+    if let Some(l) = doc.layer_mut(id) {
+        follow_rebased_record(&mut l.psd_blocks, old_raw.as_ref(), &sm);
+    }
     *smart_mut(doc, id)? = sm;
     // The layer shows the file as it is now: no longer out of date once saved and opened again (#18180).
     crate::link_watch::record_read(doc, id);

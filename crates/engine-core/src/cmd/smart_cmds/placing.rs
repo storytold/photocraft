@@ -148,7 +148,9 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // In the contents' pixels, as the re-render below places it.
     let mut in_pixels = sm.clone();
-    super::contents::restate_keeping_record(&mut in_pixels, |sm| preview_frame_box(&st.doc, sm).or_else(|| source_box(&st.doc, sm)));
+    // Measured once: a linked file read twice may have changed between the reads.
+    let measured = preview_frame_box(&st.doc, sm).or_else(|| source_box(&st.doc, sm));
+    super::contents::restate_keeping_record(&mut in_pixels, |_| measured);
     let sm = &in_pixels;
     // Already at 100 %, unrotated, unskewed, without Distort, Perspective or Warp (a whole-pixel move
     // is no transform: the reset keeps the object where it sits): the reference application leaves
@@ -165,8 +167,7 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
     // The contents' own box in source pixels: 100 % maps it one-to-one onto the document.
     // A native vector's preview frame carries its exact (possibly fractional) size, matching
     // `psd_units_fit` so rebasing `Sz  ` does not diverge from `preview_frame_box`.
-    let [x0, y0, x1, y1] =
-        preview_frame_box(&st.doc, sm).or_else(|| source_box(&st.doc, sm)).ok_or_else(|| other("the smart object's contents are unavailable"))?;
+    let [x0, y0, x1, y1] = measured.ok_or_else(|| other("the smart object's contents are unavailable"))?;
     let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
     let old = placement(sm);
     // The object stays where it is: the average of the placement's four corners, which is its
@@ -203,6 +204,14 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
         // contents a second time.
         if matches!(super::smart(doc, id)?.source, SmartSource::Linked { .. }) {
             refresh_link_or_fail(doc, id, false)?;
+            // Drawn from a linked file that was replaced by one of another size since it was measured:
+            // the placement and the record would describe the old one. (A preview's exact frame may
+            // differ from its whole-pixel canvas by less than one.)
+            if let Some(drawn) = super::smart(doc, id)?.source_size
+                && ((f64::from(drawn.width) - (x1 - x0)).abs() >= 1.0 || (f64::from(drawn.height) - (y1 - y0)).abs() >= 1.0)
+            {
+                return Err(other("the linked file changed while its transform was being reset; try again"));
+            }
         } else {
             refresh_or_fail(doc, id)?;
         }
@@ -219,17 +228,7 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
                 super::contents::rebase_record(sm, [x0, y0, x1, y1]);
                 new_raw = sm.psd_raw.clone();
             }
-            for (key, data) in &mut layer.psd_blocks {
-                if matches!(&*key, b"SoLd" | b"SoLE") {
-                    if let (Some(old_raw), Some(new_raw)) = (&old_raw, &new_raw)
-                        && Arc::ptr_eq(data, old_raw)
-                    {
-                        *data = new_raw.clone();
-                    } else if let Some(rebased) = photocraft_io::smart_map::rebase_sold_size(data, size) {
-                        *data = Arc::new(rebased);
-                    }
-                }
-            }
+            super::contents::rebase_placed_blocks(&mut layer.psd_blocks, old_raw.as_ref(), new_raw.as_ref(), size);
         }
         Ok(json!({"layer": id.0, "transform": to.m}))
     })
@@ -571,13 +570,17 @@ pub(super) fn via_copy(s: &mut Session, p: &Value) -> Result<Value> {
         let mut copy = src.duplicate();
         copy.name = doc.copy_name(&src.name);
         if let LayerContent::Smart(sm) = &mut copy.content {
+            // Read once: the placement is restated for the very contents the copy embeds.
+            let contents = source_bytes(&doc.metadata, &sm.source);
             // The copy drops the PSD record that placed it: restate its placement in source pixels first (#10553).
-            if let Some((m, pixels)) = super::contents::psd_units_fit(doc, sm) {
+            if let Some((name, bytes)) = &contents
+                && let Some((m, pixels)) = super::contents::units_fit(sm, || super::rendering::read_contents_box(doc, sm, name, bytes))
+            {
                 super::contents::restate_units(sm, &m, pixels);
             }
             // Independent contents: resolve to embedded bytes and drop the shared PSD uuid.
             sm.contents_id = SmartContentsId::fresh();
-            if let Some((file_name, bytes)) = source_bytes(&doc.metadata, &sm.source) {
+            if let Some((file_name, bytes)) = contents {
                 sm.source = SmartSource::Embedded { file_name, bytes };
                 sm.source_size = None;
             }
