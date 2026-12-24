@@ -841,6 +841,29 @@ fn a_raw_that_cannot_be_shown_keeps_the_dialog_and_the_filmstrip() {
     assert_eq!(app.raw_shelf[1].kept.as_ref().map(|(p, _)| p), Some(&kept));
 }
 
+/// Showing a filmstrip raw, for the first time or again, decodes nothing on the UI thread, also with more raws than
+/// decodes are kept for, and each previews with the camera tone curve of its own file.
+#[test]
+fn switching_filmstrip_raws_decodes_no_file_and_keeps_each_curve() {
+    let (mut app, dng) = raw_app();
+    let ctx = app.ctx().clone();
+    // Kept decodes and curves are found by file contents: three different files, unlike other tests'.
+    let files: Vec<Vec<u8>> = (0..3).map(|i| [dng.as_slice(), format!("switching_filmstrip_raws {i}").as_bytes()].concat()).collect();
+    for (i, file) in files.iter().enumerate() {
+        app.open_bytes(&format!("{i}.dng"), file).unwrap();
+    }
+    let before = photocraft_io::raw::decodes_on_this_thread();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    for i in [1, 2, 0, 1] {
+        filmstrip::show_raw(&mut app, &ctx, i).unwrap();
+        assert!(knows_raw_curve(&app), "raw {i} previews with its curve");
+    }
+    assert_eq!(photocraft_io::raw::decodes_on_this_thread(), before, "no switch decodes a file");
+    for (held, file) in app.raw_shelf.iter().zip(&files) {
+        assert_eq!(held.raw.curve.as_deref(), Some(&photocraft_io::raw::tone_curve(file)));
+    }
+}
+
 /// Leaving a raw before its preview has caught up: its thumbnail shows the settings it keeps, not
 /// the frame before them. The thumbnail is the app's `raw_shelf[..].thumb`; `set_item_picture`
 /// only forwards it to the workspace's tile.
@@ -927,6 +950,7 @@ fn auto_tone_of_a_never_shown_raw_matches_the_dialogs() {
         path: None,
         bytes: None,
         decoded: None,
+        curve: None,
         developed_with: method,
         demosaic: method,
         crop: None,
@@ -978,6 +1002,7 @@ fn cancel_closes_the_raw_and_the_preference_skips_the_dialog() {
                 developed_with: Default::default(),
                 demosaic: Default::default(),
                 decoded: None,
+                curve: None,
                 crop: None,
                 initial_auto: None,
                 marks: Default::default(),

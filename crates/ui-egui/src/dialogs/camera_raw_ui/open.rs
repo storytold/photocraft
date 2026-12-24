@@ -31,9 +31,13 @@ pub struct RawOpen {
     pub developed_with: photocraft_io::raw::Demosaic,
     /// The method chosen in the dialog: Open re-develops when it differs from `developed_with`.
     pub demosaic: photocraft_io::raw::Demosaic,
-    /// The file decoded once for the dialog's preview and for Open's re-develop (the sensor data
-    /// is 2 bytes per pixel): freed with the last copy of this, when the dialog closes.
+    /// The open's decode of the file, for Open's re-develop (the sensor data is 2 bytes per pixel):
+    /// freed with the last copy of this, when the dialog closes or shows another raw. Without it
+    /// the re-develop decodes the file again, in its job.
     pub decoded: Option<std::sync::Arc<photocraft_io::raw::RawDecode>>,
+    /// The camera tone curve the dialog's preview develops with. The filmstrip keeps it, so a raw
+    /// shown again is not read again.
+    pub(super) curve: Option<std::sync::Arc<Vec<[f32; 2]>>>,
     /// The crop of the file's sidecar (in the raw's stored orientation): Open re-develops and
     /// crops to it. The settings have no crop, so the dialog previews the whole frame.
     pub crop: Option<photocraft_io::camera_raw_xmp::Crop>,
@@ -95,6 +99,7 @@ pub fn queue_open_dialog(
         developed_with: method,
         demosaic: method,
         decoded: None,
+        curve: None,
         crop: report.crop,
         marks: report.marks.clone(),
         read_marks: report.marks,
@@ -128,6 +133,9 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
     app.session.set_active(index);
     let (layer, surf, _) = crate::distort_ui::active_pixels(app)?;
     attach_decode(&mut raw);
+    if let Some(held) = app.raw_shelf.iter_mut().find(|h| h.raw.document == raw.document) {
+        held.raw.curve = raw.curve.clone();
+    }
     if let Some((params, original)) = kept {
         return open_raw_pixels(app, ctx, layer, surf, params, RawStart { raw, original: Some(original), auto_tone: false });
     }
@@ -159,10 +167,11 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
     open_raw_pixels(app, ctx, layer, surf, params, RawStart { raw, original: None, auto_tone })
 }
 
-/// Gives `raw` the decode (the open's kept one, else one made now) the dialog's preview curve and Open's re-develop
-/// share, so the file is decoded once. A raw that already holds its decode, or whose file is gone, is left as it is.
+/// Gives `raw` its preview curve and, when the open's decode is still kept, that decode for Open's re-develop. This
+/// runs on the UI thread, so the file is decoded here only when the open kept neither. A raw that already has its curve,
+/// or whose file is gone, is left as it is.
 fn attach_decode(raw: &mut RawOpen) {
-    if raw.decoded.is_some() {
+    if raw.curve.is_some() {
         return;
     }
     let file = match (&raw.bytes, &raw.path) {
@@ -172,7 +181,12 @@ fn attach_decode(raw: &mut RawOpen) {
         _ => None,
     };
     if let Some(b) = file {
-        raw.decoded = photocraft_io::raw::take_kept_decode(&b).or_else(|| photocraft_io::raw::RawDecode::new(&b).ok().map(std::sync::Arc::new));
+        raw.decoded = photocraft_io::raw::take_kept_decode(&b);
+        let kept = if raw.decoded.is_none() { photocraft_io::raw::kept_tone_curve(&b) } else { None };
+        if raw.decoded.is_none() && kept.is_none() {
+            raw.decoded = photocraft_io::raw::RawDecode::new(&b).ok().map(std::sync::Arc::new);
+        }
+        raw.curve = kept.or_else(|| raw.decoded.as_ref().map(|d| d.tone_curve().to_vec())).map(std::sync::Arc::new);
     }
 }
 
@@ -468,6 +482,7 @@ pub fn opened_without_dialog(app: &mut PhotocraftApp, index: usize, name: &str, 
         path: path.map(str::to_string),
         bytes: None,
         decoded: None,
+        curve: None,
         developed_with: method,
         demosaic: method,
         crop: None,

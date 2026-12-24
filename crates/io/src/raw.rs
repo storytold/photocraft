@@ -282,6 +282,22 @@ pub fn take_kept_decode(bytes: &[u8]) -> Option<Arc<RawDecode>> {
     Some(kept.remove(at))
 }
 
+/// The tone curves of the last raws opened for their dialog: a filmstrip raw whose decode is no longer
+/// kept still previews with its curve (2 KB, the sensor data is up to 90 MB) without decoding the file.
+static KEPT_CURVES: Mutex<Vec<(Fingerprint, Vec<[f32; 2]>)>> = Mutex::new(Vec::new());
+
+const KEPT_CURVES_MAX: usize = 256;
+
+fn kept_curves() -> std::sync::MutexGuard<'static, Vec<(Fingerprint, Vec<[f32; 2]>)>> {
+    KEPT_CURVES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The tone curve ([`RawDecode::tone_curve`]) of `bytes`, if a default open kept it for its dialog.
+pub fn kept_tone_curve(bytes: &[u8]) -> Option<Vec<[f32; 2]>> {
+    let want = Fingerprint::of(bytes);
+    kept_curves().iter().find(|(of, _)| *of == want).map(|(_, curve)| curve.clone())
+}
+
 /// A fitted look's tone curve as knots for [`photocraft_raw::retone`] (which reads them
 /// log-linearly): sampled densely enough that the two agree within a fraction of a code value.
 fn look_knots(t: &photocraft_raw::ToneCurve) -> Vec<[f32; 2]> {
@@ -521,11 +537,19 @@ fn import_raw_with_inner(name: &str, bytes: &[u8], opts: &DevelopOptions, keep: 
     match develop_fitted(bytes, opts, keep) {
         Ok((dev, kept_parts)) => {
             if let Some((sensor, look)) = kept_parts {
+                let decode = Arc::new(RawDecode::from_parts(bytes, sensor, look));
+                let mut curves = kept_curves();
+                curves.retain(|(of, _)| *of != decode.fingerprint);
+                if curves.len() == KEPT_CURVES_MAX {
+                    curves.remove(0);
+                }
+                curves.push((decode.fingerprint, decode.tone_curve.clone()));
+                drop(curves);
                 let mut kept = kept();
                 if kept.len() == KEPT_MAX {
                     kept.remove(0);
                 }
-                kept.push(Arc::new(RawDecode::from_parts(bytes, sensor, look)));
+                kept.push(decode);
             }
             let summary = format!("{DEVELOPED_NOTE} ({} demosaic, as-shot white balance)", opts.demosaic.id());
             developed_document(name, bytes, raw_format, dev, &summary)
