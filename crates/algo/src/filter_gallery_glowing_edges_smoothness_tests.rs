@@ -23,8 +23,8 @@ fn glow(smoothness: f32, tile: i32, lit: impl Fn(i32, i32) -> bool) -> Vec<f32> 
     e.set("smoothness", smoothness);
     let fp = FilterParams::FilterGallery { effects: vec![e] };
     let out = apply_tiled(&s, &fp, b, b, None, tile, Some(b)).read_region(b);
-    assert!(out.chunks_exact(4).all(|p| p[3] == 1.0), "alpha changed");
-    out.chunks_exact(4).map(|p| p[0]).collect()
+    assert!(out.as_chunks::<4>().0.iter().all(|p| p[3] == 1.0), "alpha changed");
+    out.as_chunks::<4>().0.iter().map(|p| p[0]).collect()
 }
 
 fn peak(v: &[f32]) -> f32 {

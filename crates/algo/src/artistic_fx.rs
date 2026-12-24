@@ -1218,13 +1218,13 @@ fn median3(win: &mut Win, radius: i32) {
     let area = Rect::new(0, 0, w + 2 * radius, h + 2 * radius);
     let mut padded = Image::new(area, 3);
     let pw = area.width() as usize;
-    for (i, px) in padded.data.chunks_exact_mut(3).enumerate() {
+    for (i, px) in padded.data.as_chunks_mut::<3>().0.iter_mut().enumerate() {
         let x = ((i % pw) as i32 - radius).clamp(0, w - 1) as usize;
         let y = ((i / pw) as i32 - radius).clamp(0, h - 1) as usize;
         px.copy_from_slice(&win.c[y * win.w + x]);
     }
     let smoothed = median(&padded, Rect::new(radius, radius, radius + w, radius + h), radius as f32, None);
-    for (p, m) in win.c.iter_mut().zip(smoothed.chunks_exact(3)) {
+    for (p, m) in win.c.iter_mut().zip(smoothed.as_chunks::<3>().0) {
         p.copy_from_slice(m);
     }
 }
