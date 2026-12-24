@@ -7,7 +7,7 @@ on:
     branches: [main, release]
     paths: [".github/workflows/**", ".github/actionlint.yaml", "packaging/**", "assets/app-icon/**", "docs/mcp.md", "docs/control-protocol.md", "docs/nightly-signing-policy.example.json", ".github/nightly-signing-policy.json", ".github/nightly-linux-signing-key.asc", "sonar-project.properties"]
   pull_request:
-    # Runs on the `full-ci` label or in a merge batch only (see ci.yml).
+    # Runs on the `run-ci` or `full-ci` label or in a merge batch only (see ci.yml).
     types: [opened, synchronize, reopened, labeled]
     paths: [".github/workflows/**", ".github/actionlint.yaml", "packaging/**", "assets/app-icon/**", "docs/mcp.md", "docs/control-protocol.md", "docs/nightly-signing-policy.example.json", ".github/nightly-signing-policy.json", ".github/nightly-linux-signing-key.asc", "sonar-project.properties"]
   workflow_dispatch:
@@ -16,13 +16,13 @@ permissions:
   contents: read
 
 concurrency:
-  # Adding any label but `full-ci` runs nothing and gets a group of its own, so it cancels no run.
-  group: packaging-lint-${{ (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && github.ref || github.run_id }}
+  # Adding any other label runs nothing and gets a group of its own, so it cancels no run.
+  group: packaging-lint-${{ (github.event.action != 'labeled' || contains(fromJSON('["run-ci", "full-ci"]'), github.event.label.name)) && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   lint:
-    if: (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || (startsWith(github.head_ref, 'integration-') && github.event.pull_request.head.repo.full_name == github.repository))
+    if: (github.event_name != 'pull_request' || github.event.label.name == 'run-ci' || ((github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (contains(github.event.pull_request.labels.*.name, 'full-ci') || (startsWith(github.head_ref, 'integration-') && github.event.pull_request.head.repo.full_name == github.repository))))
     # Intentionally tracked at @main (not SHA-pinned) so org-wide CI improvements, security fixes, and build optimizations propagate without PR churn across all craftapp repos.
     uses: storytold/craft-common-actions/.github/workflows/packaging-lint.yml@main
     with:
@@ -35,7 +35,7 @@ jobs:
 
   verified-appimage-inputs:
     needs: turn
-    if: ${{ !cancelled() && needs.turn.result != 'cancelled' && needs.turn.outputs.run != 'false' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || (startsWith(github.head_ref, 'integration-') && github.event.pull_request.head.repo.full_name == github.repository)) }}
+    if: ${{ !cancelled() && needs.turn.result != 'cancelled' && needs.turn.outputs.run != 'false' && (github.event_name != 'pull_request' || github.event.label.name == 'run-ci' || ((github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (contains(github.event.pull_request.labels.*.name, 'full-ci') || (startsWith(github.head_ref, 'integration-') && github.event.pull_request.head.repo.full_name == github.repository)))) }}
     timeout-minutes: 10
     name: Verified AppImage inputs
     runs-on: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'artcraft-k8s-main' || 'ubuntu-latest' }}
@@ -48,7 +48,7 @@ jobs:
       - run: bash packaging/linux/verified-download-test.sh
 
   windows-install-policy:
-    if: (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || (startsWith(github.head_ref, 'integration-') && github.event.pull_request.head.repo.full_name == github.repository))
+    if: (github.event_name != 'pull_request' || github.event.label.name == 'run-ci' || ((github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (contains(github.event.pull_request.labels.*.name, 'full-ci') || (startsWith(github.head_ref, 'integration-') && github.event.pull_request.head.repo.full_name == github.repository))))
     timeout-minutes: 10
     name: Windows installation policy (no app build)
     runs-on: windows-latest
@@ -77,7 +77,7 @@ jobs:
         run: ./packaging/windows/test-install-policy.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'craft-install-policy-tests')
 
   nightly-source-contract:
-    if: (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || (startsWith(github.head_ref, 'integration-') && github.event.pull_request.head.repo.full_name == github.repository))
+    if: (github.event_name != 'pull_request' || github.event.label.name == 'run-ci' || ((github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (contains(github.event.pull_request.labels.*.name, 'full-ci') || (startsWith(github.head_ref, 'integration-') && github.event.pull_request.head.repo.full_name == github.repository))))
     name: Nightly source contracts (no build or signing)
     runs-on: ubuntu-latest
     timeout-minutes: 5

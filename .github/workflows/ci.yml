@@ -7,19 +7,21 @@ name: CI
 # the Linux gate alone runs a cold build: the safety net for the workspace crates it keeps between
 # runs (`cache-workspace-crates`), and a fresh start for that cache entry.
 #
-# Nothing here runs by itself on a pull request: every job waits for the `full-ci` label, which a
-# maintainer adds, and then runs again on each push while the label stays. For another run of the
-# same commit, remove the label and add it again. AutoCraft's merge batches (`integration-*`
-# branches of this repository) always run, so every change passes the full CI before it reaches
-# main. A pull request without the label shows its jobs as skipped: it is not tested yet. The other
-# workflows that pull requests can start follow the same rule (scripts/test-ci-full-ci-on-request.py).
+# Nothing here runs by itself on a pull request. A maintainer starts it with a label:
+# - `run-ci` runs it once, for the commit the pull request is at. A later push starts nothing: for
+#   another run, remove the label and add it again.
+# - `full-ci` runs every leg, whatever the changes, and runs again on each push while the label stays.
+# AutoCraft's merge batches (`integration-*` branches of this repository) always run, so every change
+# passes the CI before it reaches main. Without a run, the jobs of a pull request show as skipped: it is
+# not tested. The other workflows that pull requests can start follow the same rule
+# (scripts/test-ci-full-ci-on-request.py).
 on:
   push:
     branches: [main]
   schedule:
     - cron: "11 3 * * *"
   pull_request:
-    # `labeled` so that adding `full-ci` starts the heavy legs on an open PR.
+    # `labeled` so that adding `run-ci` or `full-ci` starts a run.
     types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
     inputs:
@@ -75,16 +77,16 @@ env:
   LPDEST: photocraft-no-such-printer
 
 # A newer push to a PR branch cancels its older run. Every push to main gets a run of its own that
-# is never cancelled, so each state of main is checked to the end. Adding any label but `full-ci`
+# is never cancelled, so each state of main is checked to the end. Adding any other label
 # gets a group of its own, so it neither runs anything nor cancels a run.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && github.ref || github.run_id }}
+  group: ci-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || contains(fromJSON('["run-ci", "full-ci"]'), github.event.label.name)) && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Git dependencies come from github.com/storytold, and Cargo.lock is complete and up to date.
   git-sources:
-    if: github.event_name != 'schedule' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || (startsWith(github.head_ref, 'integration-') && github.event.pull_request.head.repo.full_name == github.repository))
+    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.label.name == 'run-ci' || ((github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (contains(github.event.pull_request.labels.*.name, 'full-ci') || (startsWith(github.head_ref, 'integration-') && github.event.pull_request.head.repo.full_name == github.repository))))
     # Tracks @main so suite-wide CI fixes reach every app without a PR in each repository.
     uses: storytold/craft-common-actions/.github/workflows/git-sources.yml@main
 
@@ -102,7 +104,7 @@ jobs:
   # `windows_skip`: the platform-neutral packages whose Windows tests a pull request skips because nothing it
   # changes reaches them (same script); empty on main and `full-ci`.
   platforms:
-    if: github.event_name != 'schedule' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || (startsWith(github.head_ref, 'integration-') && github.event.pull_request.head.repo.full_name == github.repository))
+    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.label.name == 'run-ci' || ((github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (contains(github.event.pull_request.labels.*.name, 'full-ci') || (startsWith(github.head_ref, 'integration-') && github.event.pull_request.head.repo.full_name == github.repository))))
     timeout-minutes: 10
     name: select platforms
     runs-on: ubuntu-24.04
@@ -152,8 +154,8 @@ jobs:
     # `platforms` is skipped on the nightly run, which tests everything. When it fails, its outputs
     # are empty (`linux_skip` included), so the gate still runs and tests everything.
     needs: platforms
-    # Pull requests run the gate only on `full-ci` or as a merge batch (see the header comment).
-    if: ${{ !cancelled() && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || (startsWith(github.head_ref, 'integration-') && github.event.pull_request.head.repo.full_name == github.repository)) }}
+    # Pull requests run the gate only on a label or as a merge batch (see the header comment).
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.label.name == 'run-ci' || ((github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (contains(github.event.pull_request.labels.*.name, 'full-ci') || (startsWith(github.head_ref, 'integration-') && github.event.pull_request.head.repo.full_name == github.repository)))) }}
     # Tracks @main so suite-wide CI fixes reach every app without a PR in each repository.
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
@@ -223,7 +225,7 @@ jobs:
   windows:
     needs: platforms
     # The same rule as the gate.
-    if: needs.platforms.outputs.windows == 'true' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || (startsWith(github.head_ref, 'integration-') && github.event.pull_request.head.repo.full_name == github.repository))
+    if: needs.platforms.outputs.windows == 'true' && (github.event_name != 'pull_request' || github.event.label.name == 'run-ci' || ((github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (contains(github.event.pull_request.labels.*.name, 'full-ci') || (startsWith(github.head_ref, 'integration-') && github.event.pull_request.head.repo.full_name == github.repository))))
     uses: ./.github/workflows/windows-xwin-gate.yml
     with:
       exclude: photocraft-web photocraft-web-boot ${{ needs.platforms.outputs.windows_gpu == 'false' && 'photocraft-gpu' || '' }} ${{ needs.platforms.outputs.windows_skip }}
@@ -311,7 +313,7 @@ jobs:
   test-without-heif:
     needs: [turn, platforms]
     # Drafts skip it like the gate (see the header comment).
-    if: ${{ !cancelled() && needs.turn.result != 'cancelled' && needs.turn.outputs.run != 'false' && github.event_name != 'schedule' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && needs.platforms.outputs.without_heif != 'false' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || (startsWith(github.head_ref, 'integration-') && github.event.pull_request.head.repo.full_name == github.repository)) }}
+    if: ${{ !cancelled() && needs.turn.result != 'cancelled' && needs.turn.outputs.run != 'false' && github.event_name != 'schedule' && needs.platforms.outputs.without_heif != 'false' && (github.event_name != 'pull_request' || github.event.label.name == 'run-ci' || ((github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (contains(github.event.pull_request.labels.*.name, 'full-ci') || (startsWith(github.head_ref, 'integration-') && github.event.pull_request.head.repo.full_name == github.repository)))) }}
     timeout-minutes: 60
     name: test (without heif)
     # The gate's runner: its cache entry is keyed on the OS.
@@ -374,7 +376,7 @@ jobs:
     # PRs run it only when web-relevant files change (see `platforms`); main always does.
     needs: [platforms, turn]
     # The same rule as the gate.
-    if: ${{ !cancelled() && needs.turn.result != 'cancelled' && needs.turn.outputs.run != 'false' && needs.platforms.outputs.web == 'true' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || (startsWith(github.head_ref, 'integration-') && github.event.pull_request.head.repo.full_name == github.repository)) }}
+    if: ${{ !cancelled() && needs.turn.result != 'cancelled' && needs.turn.outputs.run != 'false' && needs.platforms.outputs.web == 'true' && (github.event_name != 'pull_request' || github.event.label.name == 'run-ci' || ((github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (contains(github.event.pull_request.labels.*.name, 'full-ci') || (startsWith(github.head_ref, 'integration-') && github.event.pull_request.head.repo.full_name == github.repository)))) }}
     runs-on: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'artcraft-k8s-main' || 'ubuntu-latest' }}
     env:
       # Match release.yml so PR results reflect what would actually ship.

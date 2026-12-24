@@ -1,7 +1,7 @@
 """Pin when a pull request starts CI (.github/workflows/).
 
-No job of any workflow runs by itself on a pull request: it waits for the `full-ci` label, except on
-AutoCraft's merge batches, which always run. This suite evaluates the jobs' conditions, so neither a
+No job of any workflow runs by itself on a pull request: it waits for the `run-ci` or `full-ci`
+label, except on AutoCraft's merge batches, which always run. This suite evaluates the jobs' conditions, so neither a
 new workflow nor a refactor can start work on every push, or let a merge batch through untested.
 """
 
@@ -100,7 +100,7 @@ def lint_command():
 
 
 CI_JOBS = ('git-sources', 'platforms', 'gate', 'windows', 'test-without-heif', 'web')
-# Release-only builds: no merge batch runs it.
+# Only `full-ci` starts these.
 LABEL_ONLY = ('nightly-macos.yml',)
 REPO = 'storytold/photocraft'
 
@@ -176,6 +176,13 @@ class FullCiOnRequest(unittest.TestCase):
         self.assertEqual({file for file, _ in added}, set(on_pull_requests()))
         self.assertLessEqual({('ci.yml', job) for job in CI_JOBS}, added)
         self.assertEqual(self.started(labels=('bug', 'full-ci')), added)
+
+    def test_run_ci_starts_one_run_of_all_but_the_label_only_workflows(self):
+        full = self.started(labels=('full-ci',))
+        added = self.started(action='labeled', label='run-ci', labels=('run-ci',))
+        self.assertEqual(added, {job for job in full if job[0] not in LABEL_ONLY})
+        self.assertEqual(self.started(labels=('run-ci',)), set(), 'a later push')
+        self.assertEqual(self.started(action='labeled', label='bug', labels=('run-ci', 'bug')), set())
 
     def test_a_merge_batch_of_this_repository_runs_without_the_label(self):
         labelled = {job for job in self.started(labels=('full-ci',)) if job[0] not in LABEL_ONLY}
