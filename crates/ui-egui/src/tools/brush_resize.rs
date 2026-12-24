@@ -281,7 +281,7 @@ impl PaintResize {
         self.apply(app, step);
     }
 
-    /// Asks for the diameter and level readout beside the pointer while a resize runs. `hud`, not `readout`: Show
+    /// Asks for the diameter and level readout beside the press point while a resize runs. A hud, not a readout: Show
     /// Transformation Values never hides it. The request lasts one pass, so the tool repeats it every pass.
     /// The Background Eraser shows its Tolerance on the third row labeled Opacity (#18053).
     /// The round-tip Brush (#16792), the Art History Brush (#18512) and round-tip Mixer Brush (#17736) show their
@@ -318,7 +318,7 @@ impl PaintResize {
             let tolerance = cx.units().text(UnitKind::Percent, f64::from(app.ui.tool_options.cr_tolerance), 0..=0);
             rows.push((words.opacity.clone(), tolerance));
         }
-        cx.hud(rows);
+        self.resize.show_readout(cx, rows);
     }
 
     /// The falloff preview at the press point, shown in the canvas body (`brush_feedback::show`). Nothing while no
