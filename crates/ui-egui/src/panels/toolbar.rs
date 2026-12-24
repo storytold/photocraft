@@ -22,7 +22,7 @@ use photocraft_engine::prefs::ToolbarCustomization;
 use std::sync::Arc;
 
 use crate::app::framework::{SourceStates, derived_states};
-use crate::canvas::compare_split::COMMAND as COMPARE;
+use crate::canvas::compare_split::{COMMAND as COMPARE, button_live};
 
 #[path = "toolbar_compare_tip.rs"]
 mod compare_tip;
@@ -260,10 +260,10 @@ impl QuickMaskState {
 }
 
 /// The footer's command states: the Quick Mask button's accessible description follows the active document's mask, and
-/// the Compare with Original button is greyed while its command is (#28256).
+/// the Compare with Original button is greyed while its command is ([`button_live`], #28256).
 pub(super) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
     let state = QuickMaskState::of(app);
-    let compare = crate::menus::is_enabled(app, COMPARE);
+    let compare = button_live(app);
     let facts = (state, crate::i18n::current().code(), compare);
     derived_states(app, name, &facts, || {
         let hint = match state {
@@ -294,11 +294,13 @@ fn quick_mask_button(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 }
 
 /// A rail button that runs View › Compare with Original (#28256), selected while the comparison shows and greyed
-/// exactly while the command is: no document, artboards, or an edit or dialog open.
+/// while the command is: no document, artboards, or an edit or dialog open. The button takes the enabled state itself:
+/// from its command it takes only the look, and assistive technology would read a greyed button as live.
 fn compare_button(app: &PhotocraftApp, ui: &mut egui::Ui) {
     let tools = [RailTool::new(0_u8, CommandRef::new(COMPARE)).icon(IconSpec::svg(IconId::new("compare-with-original")))];
     let tip = compare_tip::CompareTip::new(app);
-    let button = FlyoutButton::new(&tools, &0).id_salt("compare-with-original").selected(crate::canvas::compare_split::on(app)).tips(&tip);
+    let button =
+        FlyoutButton::new(&tools, &0).id_salt("compare-with-original").selected(crate::canvas::compare_split::on(app)).enabled(button_live(app)).tips(&tip);
     if tip.has(&0) {
         // Like the tools' cards, this one also shows while the plain tooltips are off.
         button.tooltip(TooltipSpec::new(Label::Empty).independent_rich_content()).show_with_tip(ui, |ui| tip.show(&0, ui));

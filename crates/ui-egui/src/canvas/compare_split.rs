@@ -84,6 +84,17 @@ pub(crate) fn tool_before(app: &PhotocraftApp) -> Option<Tool> {
 /// Whether View › Compare with Original can start: a document without artboards, and no edit or dialog open whose
 /// own tool the mode would take away.
 pub(crate) fn available(app: &PhotocraftApp) -> bool {
+    startable(app) && !super::tools::in_gesture(app)
+}
+
+/// Whether the toolbar's button is live (#28256): as the command is, but a gesture on the canvas changes nothing it
+/// shows. Greying it for the length of a stroke would run the docked panels again when the stroke starts and ends.
+pub(crate) fn button_live(app: &PhotocraftApp) -> bool {
+    if super::tools::in_gesture(app) { on(app) || startable(app) } else { crate::menus::is_enabled(app, COMMAND) }
+}
+
+/// [`available`] without the canvas gesture that may be running.
+fn startable(app: &PhotocraftApp) -> bool {
     let ui = &app.ui;
     app.session.active().is_some_and(|st| !st.doc.has_artboards())
         && ui.transform.is_none()
@@ -94,7 +105,6 @@ pub(crate) fn available(app: &PhotocraftApp) -> bool {
         && !crate::crop_ui::pending(app)
         && crate::perspective_crop_ui::menu_document(app).is_none()
         && !crate::retouch_ui::bar::strokes_wait(app)
-        && !super::tools::in_gesture(app)
 }
 
 /// The share of `view`'s width where the centre of an image of `size` lies, kept on the canvas.
