@@ -126,11 +126,12 @@ fn a_fast_pasteboard_click_that_commits_a_value_only_commits() {
     assert_eq!((h.state().session.tools.brush.angle, steps(&h)), (30.0, n));
 }
 
-/// Sends primary clicks at `pos` in one input batch, each with its modifiers, after `key`.
-fn clicks_in_one_batch(h: &mut H, pos: Pos2, key: Option<Key>, clicks: &[Modifiers]) {
+/// Sends primary clicks at `pos` in one input batch, each with its modifiers, after `typed` text and `key`.
+fn clicks_in_one_batch(h: &mut H, pos: Pos2, typed: Option<&str>, key: Option<Key>, clicks: &[Modifiers]) {
     h.hover_at(pos);
     h.run_steps(1);
     let events = &mut h.input_mut().events;
+    events.extend(typed.map(|text| egui::Event::Text(text.into())));
     for pressed in [true, false] {
         events.extend(key.map(|key| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }));
     }
@@ -143,24 +144,30 @@ fn clicks_in_one_batch(h: &mut H, pos: Pos2, key: Option<Key>, clicks: &[Modifie
 }
 
 /// Only the press that ended the edit commits: a later one in the same batch is a stroke, also when the paint tool
-/// refused the first (a Command-click), and so is a click after Enter or Tab.
+/// refused the first (a Command-click), and so is a click after Enter, Escape or Tab. The UI runtime holds a Tab that
+/// follows typing, and the click after it, for the next frame.
 #[test]
 fn a_later_click_in_the_same_batch_is_a_stroke() {
     let command = Modifiers::COMMAND;
-    for (case, key, clicks) in [
-        ("two clicks", None, &[Modifiers::NONE, Modifiers::NONE][..]),
-        ("a Command-click first", None, &[command, Modifiers::NONE][..]),
-        ("Enter first", Some(Key::Enter), &[Modifiers::NONE][..]),
-        ("Tab first", Some(Key::Tab), &[Modifiers::NONE][..]),
+    for (case, typed, key, clicks) in [
+        ("two clicks", None, None, &[Modifiers::NONE, Modifiers::NONE][..]),
+        ("a Command-click first", None, None, &[command, Modifiers::NONE][..]),
+        ("Enter first", None, Some(Key::Enter), &[Modifiers::NONE][..]),
+        ("Escape first", None, Some(Key::Escape), &[Modifiers::NONE][..]),
+        ("Tab first", None, Some(Key::Tab), &[Modifiers::NONE][..]),
+        ("typing and Tab first", Some("0"), Some(Key::Tab), &[Modifiers::NONE][..]),
     ] {
         let mut h = harness();
         // Else the Command-click deselects the layer the next stroke paints on.
         h.state_mut().ui.tool_options.move_auto_select = false;
         let n = steps(&h);
-        draft(&mut h, "Angle", "30");
+        // The batch's own typing ends the value.
+        draft(&mut h, "Angle", if typed.is_some() { "3" } else { "30" });
         let pos = crate::canvas::testing::to_screen(h.state(), PASTEBOARD);
-        clicks_in_one_batch(&mut h, pos, key, clicks);
-        assert_eq!((h.state().session.tools.brush.angle, steps(&h)), (30.0, n + 1), "{case}");
+        clicks_in_one_batch(&mut h, pos, typed, key, clicks);
+        // Escape gives the typing up.
+        let angle = if key == Some(Key::Escape) { 0.0 } else { 30.0 };
+        assert_eq!((h.state().session.tools.brush.angle, steps(&h)), (angle, n + 1), "{case}");
     }
 }
 
