@@ -18,7 +18,7 @@ pub fn specs() -> Vec<CommandSpec> {
         (
             "levels",
             "Levels…",
-            r##"{"inBlack":0..253=0,"gamma":0.01..9.99=1,"inWhite":2..255=255,"outBlack":0..255=0,"outWhite":0..255=255,"red":json,"green":json,"blue":json,"gray":json,"cyan":json,"magenta":json,"yellow":json,"black":json,"lightness":json,"a":json,"b":json,"eyedropper":json} (top level = composite; per channel {"inBlack","gamma","inWhite","outBlack","outWhite"} under red/green/blue, gray, cyan/magenta/yellow/black or lightness/a/b; eyedropper = the dialog's Set Black/Neutral Gray/White Point picker {"point":"black|gray|white","at":[x,y],"size":1..101=1} or {"point",…,"color":[r,g,b] 0..1}: black/white set each channel's input black/white to the sample, gray each channel's gamma so the sample turns neutral at its luma; colour composites: RGB and Grayscale (no gray); Image adjustments targeting a mask, alpha or Quick Mask sample that gray plane in any document mode, applied over the given levels)"##,
+            r##"{"inBlack":0..253=0,"gamma":0.01..9.99=1,"inWhite":2..255=255,"outBlack":0..255=0,"outWhite":0..255=255,"red":json,"green":json,"blue":json,"gray":json,"cyan":json,"magenta":json,"yellow":json,"black":json,"lightness":json,"a":json,"b":json,"eyedropper":json} (top level = composite; per channel {"inBlack","gamma","inWhite","outBlack","outWhite"} under red/green/blue, gray, cyan/magenta/yellow/black or lightness/a/b; eyedropper = the dialog's Set Black/Neutral Gray/White Point picker {"point":"black|gray|white","at":[x,y],"size":1..101=1,"zoom":f64? (the view zoom the averaged box follows, as in document.sampleColor)} or {"point",…,"color":[r,g,b] 0..1}: black/white set each channel's input black/white to the sample, gray each channel's gamma so the sample turns neutral at its luma; colour composites: RGB, CMYK (the cyan, magenta and yellow rows from the sampled inks; the black ink row stays, and a target without the cyan, magenta and yellow inks is refused), Grayscale (no gray) and Lab (no gray; the Lightness row from the stored Lightness, the a and b rows stay, and a target without Lightness is refused); Image adjustments targeting a mask, alpha or Quick Mask sample that gray plane in any document mode, applied over the given levels)"##,
         ),
         (
             "curves",
@@ -318,6 +318,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                     q
                 });
+                let picked = eyedropped.is_some();
                 let adj = match eyedropped {
                     Some(adj) => adj,
                     None => {
@@ -348,7 +349,19 @@ pub fn specs() -> Vec<CommandSpec> {
                 let adj = if matches!(kind.as_str(), "levels" | "curves")
                     && let Some(colors) = crate::color_channels::target(s, p)?
                 {
-                    crate::color_channels::tone_adjustment(&kind, p, adj, doc_mode(s), colors)?
+                    if picked && doc_mode(s) == ColorMode::Lab {
+                        // A Lab colour set reads its rows from named records (#25748): name the Lightness
+                        // row the pick set, and keep the given combined record.
+                        let tone = crate::adjust_params::lab_set_pick_params(s, &kind, p, &adj, colors)?;
+                        let adj = crate::adjust_params::from_command_params(&kind, &tone, None, adjust_mode(s, p))?;
+                        crate::color_channels::tone_adjustment(&kind, &tone, adj, doc_mode(s), colors)?
+                    } else {
+                        if picked && doc_mode(s) == ColorMode::Cmyk {
+                            // The CMYK points write the cyan, magenta and yellow rows only (#25748).
+                            crate::adjust_params::check_cmyk_pick_target(colors)?;
+                        }
+                        crate::color_channels::tone_adjustment(&kind, p, adj, doc_mode(s), colors)?
+                    }
                 } else {
                     adj
                 };

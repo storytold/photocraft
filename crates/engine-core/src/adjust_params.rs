@@ -1181,17 +1181,28 @@ fn inverse_master_target(master: &[CurvePoint], target: f32) -> f32 {
     best_input
 }
 
-/// The sample and colour modes both eyedroppers (Levels, Curves) support: RGB, and Grayscale
-/// without the Neutral Gray picker.
-fn check_eyedropper(cmd: &str, picker: CurvesEyedropper, sample: [f32; 3], mode: ColorMode) -> Result<()> {
+/// The sample and colour modes the eyedroppers support: RGB, and Grayscale without the Neutral
+/// Gray picker. With `ink_and_lab` (Levels, #25748) also CMYK with all three pickers and Lab
+/// without the Neutral Gray picker; Curves keeps refusing both.
+fn check_eyedropper(cmd: &str, picker: CurvesEyedropper, sample: [f32; 3], mode: ColorMode, ink_and_lab: bool) -> Result<()> {
     if sample.iter().any(|v| !v.is_finite()) {
         return Err(bad(cmd, "sample components must be finite"));
     }
-    if !matches!(mode, ColorMode::Rgb | ColorMode::Grayscale) {
-        return Err(bad(cmd, "only RGB and Grayscale documents are supported"));
+    let supported = match mode {
+        ColorMode::Rgb | ColorMode::Grayscale => true,
+        ColorMode::Cmyk | ColorMode::Lab => ink_and_lab,
+        _ => false,
+    };
+    if !supported {
+        let modes = if ink_and_lab { "only RGB, Grayscale, CMYK and Lab documents are supported" } else { "only RGB and Grayscale documents are supported" };
+        return Err(bad(cmd, modes));
     }
-    if mode == ColorMode::Grayscale && picker == CurvesEyedropper::NeutralGray {
-        return Err(bad(cmd, "Neutral Gray is unavailable for Grayscale documents"));
+    if picker == CurvesEyedropper::NeutralGray {
+        match mode {
+            ColorMode::Grayscale => return Err(bad(cmd, "Neutral Gray is unavailable for Grayscale documents")),
+            ColorMode::Lab => return Err(bad(cmd, "Neutral Gray is unavailable for Lab documents")),
+            _ => {}
+        }
     }
     Ok(())
 }
@@ -1244,33 +1255,105 @@ fn set_levels_gamma(c: &mut LevelsChannel, sample: f32, target: f32) {
 /// black/white; Set Neutral Gray Point sets each channel's midtone gamma so the channel maps to
 /// the sample's luma, removing the cast while keeping its brightness. A new white point clears
 /// those channel gammas and keeps the composite. Grayscale picks move only the composite input.
+///
+/// CMYK and Lab (#25748) act on their own rows, with the display sample taken into the rows'
+/// space through the conversions the compositor applies them with. The cyan, magenta and yellow
+/// rows follow the RGB rule on the sample's ink brightness (1 - ink); the black ink row stays for
+/// all three pickers (measured: the picked colour keeps its black ink). In Lab only the Lightness
+/// row moves, to the sample's stored Lightness; the a and b rows stay (measured: the picked colour
+/// keeps its a and b), and Lab has no Neutral Gray picker.
 pub fn levels_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3], mode: ColorMode) -> Result<Adjustment> {
+    levels_eyedropper_rows(base, picker, sample, None, None, mode)
+}
+
+/// The document's own inks or stored Lab values at an `eyedropper` param's `at`, with layer `hide`
+/// hidden, as the three colour rows of a CMYK or Lab Levels read them (ink brightness of cyan,
+/// magenta and yellow, or stored L, a, b): what the rows act on, where a display colour only
+/// approximates them (many ink mixes show as one colour). `None` for a given `color`, for other
+/// modes, and for stacks the native compositors do not work out; those convert the display sample
+/// instead.
+fn levels_native_sample(doc: &photocraft_doc::Document, hide: Option<photocraft_doc::LayerId>, e: &Value) -> Option<[f32; 3]> {
+    use crate::sample_cmds::{SampleLayers, sample_cmyk_at, sample_lab_at};
+    if e.get("color").is_some() || !matches!(doc.mode, ColorMode::Cmyk | ColorMode::Lab) {
+        return None;
+    }
+    let at = e.get("at")?.as_array()?;
+    let (x, y) = (at.first()?.as_f64()?, at.get(1)?.as_f64()?);
+    let size = crate::sample_cmds::size_param(EYEDROPPER, e).ok()?;
+    let zoom = crate::sample_cmds::zoom_param(EYEDROPPER, e).ok()?;
+    let below = match hide {
+        Some(id) => {
+            let mut below = doc.clone();
+            below.layer_mut(id)?.visible = false;
+            Some(below)
+        }
+        None => None,
+    };
+    let src = below.as_ref().unwrap_or(doc);
+    if doc.mode == ColorMode::Cmyk {
+        let [c, m, y, _] = sample_cmyk_at(src, hide, x, y, size, zoom, SampleLayers::All)?.map(|ink| 1.0 - ink);
+        Some([c, m, y])
+    } else {
+        let [l, a, b] = sample_lab_at(src, hide, x, y, size, zoom, SampleLayers::All)?;
+        Some([l / 100.0, (a + 128.0) / 255.0, (b + 128.0) / 255.0])
+    }
+}
+
+/// [`levels_eyedropper`]; `native` is the sample already in the rows' space
+/// ([`levels_native_sample`]), used in place of the converted display `sample` in CMYK and Lab.
+/// Without it a CMYK display sample is separated through `cmyk` (the document's
+/// [`photocraft_compose::cmyk_space`]), the separation the compositor applies the ink rows in.
+fn levels_eyedropper_rows(
+    base: &Value,
+    picker: CurvesEyedropper,
+    sample: [f32; 3],
+    native: Option<[f32; 3]>,
+    cmyk: Option<&std::sync::Arc<photocraft_color::convert::CmykSpace>>,
+    mode: ColorMode,
+) -> Result<Adjustment> {
     const CMD: &str = "levels eyedropper";
-    check_eyedropper(CMD, picker, sample, mode)?;
+    check_eyedropper(CMD, picker, sample, mode, true)?;
     let mut adjustment = from_params("levels", base, None, mode)?;
     let Adjustment::Levels { master, per_channel, space, .. } = &mut adjustment else {
         return Err(bad(CMD, "expected a Levels adjustment"));
     };
-    if *space != ToneSpace::Rgb {
-        return Err(bad(CMD, "only RGB channel Levels are supported"));
+    if *space != default_space(mode) {
+        return Err(bad(CMD, "only Levels on the document's own channels are supported"));
     }
     let sample = sample.map(|v| v.clamp(0.0, 1.0));
     if mode == ColorMode::Grayscale {
         set_levels_input(master, (sample[0] + sample[1] + sample[2]) / 3.0, picker == CurvesEyedropper::Black);
         return Ok(adjustment);
     }
+    // The sample in the space of the three colour rows.
+    let rows = match (*space, native) {
+        (ToneSpace::Rgb, _) => sample,
+        (_, Some(native)) => native,
+        (ToneSpace::Cmyk, None) => {
+            let [c, m, y, _] = photocraft_color::convert::with_cmyk_space(cmyk, || photocraft_color::convert::rgb_to_cmyk(sample)).map(|ink| 1.0 - ink);
+            [c, m, y]
+        }
+        (ToneSpace::Lab, None) => {
+            let [l, a, b] = photocraft_color::convert::srgb_to_lab(sample);
+            [l / 100.0, (a + 128.0) / 255.0, (b + 128.0) / 255.0]
+        }
+    };
+    let rows = rows.map(|v| v.clamp(0.0, 1.0));
     match picker {
         CurvesEyedropper::Black | CurvesEyedropper::White => {
-            for (c, v) in per_channel.iter_mut().zip(sample) {
-                set_levels_input(c, v, picker == CurvesEyedropper::Black);
-                if picker == CurvesEyedropper::White {
+            let is_black = picker == CurvesEyedropper::Black;
+            // Lab moves Lightness alone; RGB and CMYK move their three colour rows, never the black ink.
+            let moved = if *space == ToneSpace::Lab { 1 } else { per_channel.len() };
+            for (c, v) in per_channel.iter_mut().zip(rows).take(moved) {
+                set_levels_input(c, v, is_black);
+                if !is_black {
                     c.gamma = 1.0;
                 }
             }
         }
         CurvesEyedropper::NeutralGray => {
-            let target = rgb_luma(sample);
-            for (c, v) in per_channel.iter_mut().zip(sample) {
+            let target = rgb_luma(rows);
+            for (c, v) in per_channel.iter_mut().zip(rows) {
                 set_levels_gamma(c, v, target);
             }
         }
@@ -1292,7 +1375,7 @@ pub fn adjustment_eyedropper(kind: &str, base: &Value, picker: CurvesEyedropper,
 /// RGB uses the three channel curves. Grayscale uses the composite curve and has no gray picker.
 /// Other colour models stay unsupported until their native channel semantics can be sampled.
 pub fn curves_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3], mode: ColorMode) -> Result<Adjustment> {
-    check_eyedropper("curves eyedropper", picker, sample, mode)?;
+    check_eyedropper("curves eyedropper", picker, sample, mode, false)?;
     // The pickers place points: a pencil-drawn curve is first fitted with points, as when
     // Photoshop leaves the pencil for point editing.
     let mut base = base.clone();
@@ -1338,9 +1421,11 @@ pub fn curves_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3
 /// The `eyedropper` param of the Levels and Curves commands (`kind`), so agents and the CLI can
 /// drive the dialog's Set Black/Neutral Gray/White Point pickers:
 /// `{"point":"black"|"gray"|"white","at":[x,y]}` samples the merged composite at document pixel
-/// (x, y) (`"size"`: the Eyedropper's Sample Size, 1 = Point Sample), or `"color":[r,g,b]` (0–1)
-/// gives the sample directly. The rest of `p` is the adjustment the picker edits. `None` without
-/// the key.
+/// (x, y) (`"size"`: the Eyedropper's Sample Size, 1 = Point Sample; `"zoom"`: the view zoom its
+/// box follows), or `"color":[r,g,b]` (0–1) gives the sample directly. For Levels in CMYK and Lab,
+/// `at` reads the document's own inks or stored Lab values ([`levels_native_sample`]) and a given
+/// `color` is converted into the rows' space. The rest of `p` is the adjustment the picker edits.
+/// `None` without the key.
 pub fn eyedropper_from_params(s: &crate::Session, kind: &str, p: &Value) -> Result<Option<Adjustment>> {
     let Some(e) = p.get("eyedropper") else { return Ok(None) };
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -1349,7 +1434,93 @@ pub fn eyedropper_from_params(s: &crate::Session, kind: &str, p: &Value) -> Resu
     if let Some(o) = base.as_object_mut() {
         o.remove("eyedropper");
     }
+    if kind == "levels" {
+        let cmyk = photocraft_compose::cmyk_space(&d.doc);
+        return levels_eyedropper_rows(&base, picker, sample, levels_native_sample(&d.doc, None, e), cmyk.as_ref(), d.doc.mode).map(Some);
+    }
     adjustment_eyedropper(kind, &base, picker, sample, d.doc.mode).map(Some)
+}
+
+/// Refuses a Levels pick on a CMYK colour set without the cyan, magenta or yellow ink (#25748): the three points set
+/// those inks' rows and never the black ink's, so the pick would change nothing there and be reported as applied.
+pub fn check_cmyk_pick_target(colors: crate::state::ColorChannels) -> Result<()> {
+    if colors.indices().any(|k| k < 3) {
+        return Ok(());
+    }
+    Err(bad(EYEDROPPER, "the CMYK points set the cyan, magenta and yellow inks, which the target leaves out"))
+}
+
+/// What `image.adjustments.levels` refuses about an `eyedropper` in a CMYK or Lab document from its params alone (#25748):
+/// the Neutral Gray point in Lab, a CMYK colour set without cyan, magenta or yellow, a Lab one without Lightness. The
+/// dispatcher runs it before a floating selection drops, so a refused pick leaves the piece floating; `run` repeats the
+/// target checks on the Levels it resolved. A pick on a mask, alpha channel or Quick Mask, or without an `eyedropper`,
+/// passes.
+pub(crate) fn levels_pick_refusal(s: &crate::Session, p: &Value) -> Result<()> {
+    let Some(e) = p.get("eyedropper").filter(|e| !e.is_null()) else { return Ok(()) };
+    let Some(mode) = s.active().map(|st| st.doc.mode).filter(|mode| matches!(mode, ColorMode::Cmyk | ColorMode::Lab)) else { return Ok(()) };
+    if crate::channel_cmds::gray_target(p).is_some() {
+        return Ok(());
+    }
+    let picker = match e.get("point").and_then(Value::as_str) {
+        Some("black") => Some(CurvesEyedropper::Black),
+        Some("gray") => Some(CurvesEyedropper::NeutralGray),
+        Some("white") => Some(CurvesEyedropper::White),
+        _ => None,
+    };
+    if let Some(picker) = picker {
+        check_eyedropper("levels eyedropper", picker, [0.0; 3], mode, true)?;
+    }
+    let Some(colors) = crate::color_channels::target(s, p)? else { return Ok(()) };
+    match mode {
+        ColorMode::Cmyk => check_cmyk_pick_target(colors),
+        _ => check_lab_pick_target(colors),
+    }
+}
+
+/// Refuses a Levels pick on a Lab colour set without Lightness (#25748): the black and white points set that row alone.
+fn check_lab_pick_target(colors: crate::state::ColorChannels) -> Result<()> {
+    if colors.indices().any(|k| k == 0) {
+        return Ok(());
+    }
+    Err(bad(EYEDROPPER, "the Lab black and white points set Lightness, which the target leaves out"))
+}
+
+/// The params of a Levels pick on the Lab colour set `colors` (#25748): `p` without its
+/// `eyedropper`, with the Lightness row of the pick `adj` named, so the set keeps it beside `p`'s
+/// combined record. The pick moves Lightness alone, so a set without Lightness is refused instead
+/// of reported as applied. Without a `lightness` record the pick is taken on the Lightness row as
+/// [`crate::color_channels::tone_adjustment`] reads it: for Lightness alone the top-level record
+/// with `gray` over it; in a set of several components, where those are the combined record, a
+/// row of its own.
+pub(crate) fn lab_set_pick_params(s: &crate::Session, kind: &str, p: &Value, adj: &Adjustment, colors: crate::state::ColorChannels) -> Result<Value> {
+    check_lab_pick_target(colors)?;
+    let own;
+    let adj = if p.get("lightness").is_none_or(Value::is_null) {
+        let mut q = p.clone();
+        if let Some(o) = q.as_object_mut() {
+            o.remove("eyedropper");
+        }
+        let unpicked = from_command_params(kind, &q, None, ColorMode::Lab)?;
+        let unpicked = crate::color_channels::tone_adjustment(kind, &q, unpicked, ColorMode::Lab, colors)?;
+        let row = to_params(&unpicked).get("lightness").cloned();
+        if let (Some(o), Some(row), Some(eyedropper)) = (q.as_object_mut(), row, p.get("eyedropper")) {
+            o.retain(|k, _| !matches!(k.as_str(), "inBlack" | "gamma" | "inWhite" | "outBlack" | "outWhite" | "gray"));
+            o.insert("lightness".to_owned(), row);
+            o.insert("eyedropper".to_owned(), eyedropper.clone());
+        }
+        own = destructive_eyedropper(s, kind, &q)?.ok_or_else(|| bad(EYEDROPPER, "missing eyedropper"))?;
+        &own
+    } else {
+        adj
+    };
+    let mut tone = p.clone();
+    if let (Value::Object(tone), Value::Object(picked)) = (&mut tone, to_params(adj)) {
+        tone.remove("eyedropper");
+        if let Some(row) = picked.get("lightness") {
+            tone.insert("lightness".to_owned(), row.clone());
+        }
+    }
+    Ok(tone)
 }
 
 /// The Image > Adjustments picker: a mask/alpha/Quick Mask is sampled directly in gray levels,
@@ -1408,6 +1579,10 @@ pub fn layer_eyedropper(s: &crate::Session, layer: photocraft_doc::LayerId, p: &
     }
     let current = if user_keys(&rest).is_empty() { adj.clone() } else { from_command_params(kind, &rest, Some(adj), d.doc.mode)? };
     let (picker, sample) = eyedropper_sample(&d.doc, Some(layer), e, None)?;
+    if kind == "levels" {
+        let cmyk = photocraft_compose::cmyk_space(&d.doc);
+        return levels_eyedropper_rows(&to_params(&current), picker, sample, levels_native_sample(&d.doc, Some(layer), e), cmyk.as_ref(), d.doc.mode).map(Some);
+    }
     adjustment_eyedropper(kind, &to_params(&current), picker, sample, d.doc.mode).map(Some)
 }
 
@@ -1573,8 +1748,9 @@ fn eyedropper_color(
             return Err(bad(CMD, "`eyedropper.at` is outside the image"));
         }
         let size = crate::sample_cmds::size_param(CMD, e)?;
+        let zoom = crate::sample_cmds::zoom_param(CMD, e)?;
         if let Some(surface) = gray {
-            let area = crate::sample_cmds::sample_rect(x, y, size, doc.bounds()).ok_or_else(|| bad(CMD, "invalid sample area"))?;
+            let area = crate::sample_cmds::sample_rect_at(x, y, size, zoom, doc.bounds()).ok_or_else(|| bad(CMD, "invalid sample area"))?;
             let mut sum = 0.0f64;
             for y in area.y0..area.y1 {
                 for x in area.x0..area.x1 {
@@ -1603,9 +1779,9 @@ fn eyedropper_color(
                 if let Some(l) = below.layer_mut(id) {
                     l.visible = false;
                 }
-                crate::sample_cmds::sample_color(&below, Some(id), x, y, size, which)
+                crate::sample_cmds::sample_color_at(&below, Some(id), x, y, size, zoom, which)
             }
-            None => crate::sample_cmds::sample_color(doc, None, x, y, size, all),
+            None => crate::sample_cmds::sample_color_at(doc, None, x, y, size, zoom, all),
         };
         if a <= 0.0 {
             return Err(bad(CMD, "the sampled pixel is transparent"));
