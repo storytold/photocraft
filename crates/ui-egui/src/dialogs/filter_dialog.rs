@@ -1735,6 +1735,10 @@ fn apply_match_color_selection_params(command: &str, fields: &DialogFields, para
             let (enabled, checked) = match_color_selection_checkbox(fields, key);
             params.insert(key.into(), json!(enabled && checked));
         }
+        // Ignore Selection is greyed and unchecked without a target selection; the value behind the display is not sent.
+        if fields.bool(MATCH_COLOR_TARGET_SELECTED) != Some(true) && params.contains_key("ignoreSelection") {
+            params.insert("ignoreSelection".into(), json!(false));
+        }
     }
 }
 

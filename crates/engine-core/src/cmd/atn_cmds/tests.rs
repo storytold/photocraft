@@ -4686,7 +4686,8 @@ fn channel_and_color_steps_load_and_save_back() {
             ActionStep::new("channel.split", json!({})),
             ActionStep::new("channel.mergeSpot", json!({})),
             ActionStep::new("image.trap", json!({"width": 2})),
-            ActionStep::new("image.adjustments.matchColor", json!({"luminance": 120, "intensity": 80, "fade": 25})),
+            // No `selection` key: Ignore Selection when Applying Adjustment was checked (#25767).
+            ActionStep::new("image.adjustments.matchColor", json!({"luminance": 120, "intensity": 80, "fade": 25, "ignoreSelection": true})),
         ]
     );
     let saved = s.execute("actions.save", json!({"action": "Inks"})).unwrap();
@@ -4721,7 +4722,7 @@ fn channel_and_color_steps_default_clamp_and_keep() {
         Mapped::Steps(s) => s[0].1.clone(),
         Mapped::Unsupported { .. } => panic!("kept"),
     };
-    assert_eq!(params(from("matchColor", desc("null"))), json!({"luminance": 100, "intensity": 100, "fade": 0}));
+    assert_eq!(params(from("matchColor", desc("null"))), json!({"luminance": 100, "intensity": 100, "fade": 0, "ignoreSelection": true}));
     assert_eq!(params(from("Trap", desc("null").with("Wdth", px(99_999.0)))), json!({"width": 32767.0}));
     let kept = |m: Mapped| matches!(m, Mapped::Unsupported { harmless: false });
     assert!(kept(from("matchColor", desc("null").with("noReference", D::Boolean(false)))));
@@ -4895,7 +4896,13 @@ fn trap_step_without_a_width_saves_back_the_same() {
 fn match_color_recorded_with_source_none_saves() {
     let none = json!({"source": -1, "luminance": 100.0, "intensity": 100.0, "fade": 0.0, "neutralize": false, "useSelectionInSource": false, "useSelectionInTarget": false});
     let d = export_item("image.adjustments.matchColor", &none, "S").unwrap().descriptor.unwrap();
-    let expected = desc("null").with("Lght", D::Integer(100)).with("ClrR", D::Integer(100)).with("Fade", D::Integer(0)).with("noReference", D::Boolean(true));
+    // The selection option at its default (unchecked) is written as `selection` true (#25767).
+    let expected = desc("null")
+        .with("Lght", D::Integer(100))
+        .with("ClrR", D::Integer(100))
+        .with("Fade", D::Integer(0))
+        .with("noReference", D::Boolean(true))
+        .with("selection", D::Boolean(true));
     assert_eq!(d.items, expected.items);
     assert!(export_item("image.adjustments.matchColor", &json!({"source": -1, "sourceLayer": 4}), "S").is_some());
     for source in [json!({"source": 0}), json!({"source": 0, "sourceLayer": 4}), json!({"source": "x"}), json!({"source": -1, "neutralize": true})] {
