@@ -16,7 +16,7 @@ fn grain(rgb: [u8; 3], alpha: f32, intensity: f32, contrast: f32) -> Vec<[f32; 4
     e.set("intensity", intensity);
     e.set("contrast", contrast);
     let out = apply_in(&s, &FilterParams::FilterGallery { effects: vec![e] }, R, R, None, R);
-    out.read_region(R).chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]).collect()
+    out.read_region(R).as_chunks::<4>().0.to_vec()
 }
 
 fn mean(px: &[[f32; 4]]) -> f32 {
