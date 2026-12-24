@@ -56,14 +56,14 @@ fn same_tip(a: &BrushSettings, b: &BrushSettings) -> bool {
     }
 }
 
-/// The name the dialog suggests, as the reference does (#19843, #20184): the tip's own name, the
-/// brush's size in px and the first free number ("Hard Round 40 1"), so OK never overwrites a
-/// preset. It comes from the brush's tip and size, whether or not the brush was picked from a
-/// preset, so saving again suggests "Hard Round 40 2" (#20457).
+/// The name the dialog suggests, as the reference does (#19843, #20184): the tip's own name and the
+/// first free number, so OK never overwrites a preset. A round tip also has the brush's size in px
+/// ("Hard Round 40 1"), a sampled one does not ("Chalk 1", #28227). It comes from the brush's tip,
+/// whether or not the brush was picked from a preset, so saving again suggests "Hard Round 40 2" (#20457).
 pub fn suggested_name(presets: &[BrushPreset], brush: &BrushSettings) -> String {
     let tip = tip_name(presets, brush);
-    let size = brush.size.round() as i64;
-    first_available_name(presets, (1..=presets.len().saturating_add(1)).map(|n| fit_brush_name(tip, &format!(" {size} {n}"))))
+    let size = if matches!(*brush.tip, TipShape::Round) { format!(" {}", brush.size.round() as i64) } else { String::new() };
+    first_available_name(presets, (1..=presets.len().saturating_add(1)).map(|n| fit_brush_name(tip, &format!("{size} {n}"))))
 }
 
 /// An overlong Define Brush Preset default can come from the document's name. Keep the dialog's
@@ -81,8 +81,9 @@ fn first_available_name(presets: &[BrushPreset], mut candidates: impl Iterator<I
 }
 
 /// The tip's name in a preset's name: the name without the "<size> <number>" pairs this dialog
-/// appends for a brush of `size` ("Leaf Stamp 40 1" at 40 px is the Leaf Stamp tip) and without the number an import gives an
-/// unnamed tip ("Sampled Brush 3"). A name that is only numbers stays whole.
+/// appended to a sampled tip's name before #28227, for a brush of `size` ("Leaf Stamp 40 1" at 40 px
+/// is the Leaf Stamp tip), and without the number an import gives an unnamed tip ("Sampled Brush 3").
+/// A name that is only numbers stays whole.
 fn without_numbers(preset: &str, size: f32) -> &str {
     const UNNAMED: &str = "Sampled Brush";
     let numeric = |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit());

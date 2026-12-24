@@ -32,7 +32,7 @@ fn dialog(app: &PhotocraftApp) -> Option<DialogId> {
     open.first().copied()
 }
 
-/// The dialog suggests the current brush's name, its size and the next free number (#19843), never
+/// The dialog suggests the current brush's tip and the next free number (#19843), never
 /// a name in use; OK saves under the typed name with the boxes as set, and the next one is named
 /// after the brush just saved.
 #[test]
@@ -42,7 +42,7 @@ fn ok_saves_under_the_name_with_the_boxes_as_set() {
     h.state_mut().run("tools.setBrush", json!({"preset": "Chalk"})).unwrap();
     let id = open(h.state_mut(), None);
     h.run_steps(3);
-    assert_eq!(fields(h.state(), id).text("name"), Some("Chalk 40 1"));
+    assert_eq!(fields(h.state(), id).text("name"), Some("Chalk 1"));
     let f = fields(h.state(), id);
     assert_eq!((f.bool("captureSize"), f.bool("toolSettings"), f.bool("color")), (Some(false), Some(true), Some(false)));
     // Include Color waits for Include Tool Settings.
@@ -55,15 +55,15 @@ fn ok_saves_under_the_name_with_the_boxes_as_set() {
     crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
     h.run_steps(3);
     assert!(dialog(h.state()).is_none());
-    let p = h.state().session.tools.presets.iter().find(|p| p.name == "Chalk 40 1").expect("saved");
+    let p = h.state().session.tools.presets.iter().find(|p| p.name == "Chalk 1").expect("saved");
     assert_eq!(p.captures, photocraft_paint::PresetCaptures { size: true, tool_settings: true, color: true });
     assert!(h.state().session.tools.presets.iter().any(|p| p.name == "Chalk"), "the preset it came from is still there");
-    assert_eq!(h.state().session.tools.current_preset.as_deref(), Some("Chalk 40 1"));
+    assert_eq!(h.state().session.tools.current_preset.as_deref(), Some("Chalk 1"));
 
-    // Again: still the Chalk tip at its size, with the next free number (#20457); and a name in use greys OK out.
+    // Again: still the Chalk tip, with the next free number (#20457); and a name in use greys OK out.
     let id = open(h.state_mut(), None);
     h.run_steps(3);
-    assert_eq!(fields(h.state(), id).text("name"), Some("Chalk 40 2"), "the tip of the current brush, Chalk 40 1, and the next number");
+    assert_eq!(fields(h.state(), id).text("name"), Some("Chalk 2"), "the tip of the current brush, Chalk 1, and the next number");
     set(h.state_mut(), id, "name", json!("chalk")).unwrap();
     h.run_steps(2);
     let before = h.state().session.tools.presets.len();
@@ -72,7 +72,7 @@ fn ok_saves_under_the_name_with_the_boxes_as_set() {
 }
 
 #[test]
-fn a_long_tip_name_leaves_room_for_the_size_and_unique_number() {
+fn a_long_tip_name_leaves_room_for_the_unique_number() {
     let mut h = harness();
     h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
     let ctx = h.ctx.clone();
@@ -83,7 +83,7 @@ fn a_long_tip_name_leaves_room_for_the_size_and_unique_number() {
     h.run_steps(3);
     let suggested = fields(h.state(), id).text("name").unwrap().to_owned();
     assert!(suggested.encode_utf16().count() <= 240, "the suggestion fits: {} units", suggested.encode_utf16().count());
-    assert!(suggested.ends_with(" 40 1"));
+    assert!(suggested.ends_with(" 1"));
     assert!(set(h.state_mut(), id, "name", json!("A".repeat(241))).is_err(), "dialog automation must honor the name field's cap");
     assert_eq!(fields(h.state(), id).text("name"), Some(suggested.as_str()));
     crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
@@ -91,16 +91,16 @@ fn a_long_tip_name_leaves_room_for_the_size_and_unique_number() {
     assert_eq!(h.state().session.tools.current_preset.as_deref(), Some(suggested.as_str()));
 
     // Reserve the one-digit suggestions so the counter has to grow a digit.
-    let prefix = suggested.strip_suffix(" 40 1").unwrap();
+    let prefix = suggested.strip_suffix(" 1").unwrap();
     for n in 2..=9 {
-        h.state_mut().run("brush.presets.save", json!({"name": format!("{prefix} 40 {n}")})).unwrap();
+        h.state_mut().run("brush.presets.save", json!({"name": format!("{prefix} {n}")})).unwrap();
     }
     let id = open(h.state_mut(), None);
     h.run_steps(3);
     let suggested = fields(h.state(), id).text("name").unwrap().to_owned();
-    assert!(suggested.ends_with(" 40 10"), "the next free suffix is retained");
+    assert!(suggested.ends_with(" 10"), "the next free suffix is retained");
     assert!(suggested.encode_utf16().count() <= 240);
-    let next_prefix = suggested.strip_suffix(" 40 10").unwrap();
+    let next_prefix = suggested.strip_suffix(" 10").unwrap();
     assert!(prefix.starts_with(next_prefix) && next_prefix.len() < prefix.len(), "reserve the extra suffix unit without cutting a character");
     assert!(!h.state().session.tools.presets.iter().any(|preset| preset.name.eq_ignore_ascii_case(&suggested)));
     crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
