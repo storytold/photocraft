@@ -39,7 +39,13 @@ fn bad_values_are_refused_and_change_nothing() {
             let mut attrs = Map::new();
             attrs.insert("size".into(), json!(20));
             attrs.insert((*key).into(), value.clone());
-            let r = s.execute(cmd, json!({"id": id, "name": "Other", "attrs": attrs, "fromSelection": false}));
+            // Each command takes only its own parameters.
+            let params = if cmd.ends_with(".set") {
+                json!({"id": id, "name": "Other", "attrs": attrs})
+            } else {
+                json!({"name": "Other", "attrs": attrs, "fromSelection": false})
+            };
+            let r = s.execute(cmd, params);
             assert!(matches!(r, Err(EngineError::BadParams { ref msg, .. }) if msg.contains(key) && msg.contains(hint)), "{cmd} {key} {value}: {r:?}");
         }
     }
