@@ -7,6 +7,9 @@ use super::{
 use crate::color_cmds::{ColorExt, cms_err, document_profile};
 use craft_cms::TransformOptions;
 
+/// The most characters of a name typed in Save Selection that the channel keeps.
+const MAX_CHANNEL_NAME: usize = 255;
+
 pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "select.saveSelection";
     let op = p.get("operation").and_then(Value::as_str).unwrap_or("new").to_string();
@@ -21,7 +24,8 @@ pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(cmd, "the destination document must have the same size"));
     }
     let channel = p.get("channel").cloned().unwrap_or(Value::Null);
-    let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
+    // As typed, spaces included, but no longer than the reference application keeps it (#31820).
+    let name = p.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).map(|n| n.chars().take(MAX_CHANNEL_NAME).collect::<String>());
     let prev = s.active_index();
     s.set_active(di);
     let r = s.edit("Save Selection", |doc, _| {
