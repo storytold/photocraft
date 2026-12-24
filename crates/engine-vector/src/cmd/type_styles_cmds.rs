@@ -617,10 +617,17 @@ fn duplicate(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     let id = lookup_id(cmd, &st, p, paragraph, paragraph)?;
     let (new_id, name) = if paragraph {
         let src = st.para_style(id).cloned().unwrap_or_default();
-        let name = format!("{} copy", src.name);
         let nid = st.next_para_id().ok_or_else(|| exhausted_id(true))?;
-        let pos = st.paragraph.iter().position(|d| d.id == id).map_or(0, |i| i + 1);
-        st.paragraph.insert(pos, ParagraphStyleDef { id: nid, name: name.clone(), ..src });
+        let taken: HashSet<_> = st.paragraph.iter().chain([&st.basic]).map(|style| style.name.as_str()).collect();
+        // Each collision extends the previous candidate, including the two spaces (#31495).
+        let mut name = src.name;
+        for number in 1..=taken.len() + 1 {
+            name.push_str(&format!("  Copy {number}"));
+            if !taken.contains(name.as_str()) {
+                break;
+            }
+        }
+        st.paragraph.push(ParagraphStyleDef { id: nid, name: name.clone(), ..src });
         (nid, name)
     } else {
         let src = st.char_style(id).cloned().unwrap_or_default();
@@ -977,6 +984,10 @@ mod tests;
 #[cfg(test)]
 #[path = "../character_styles_list_history_tests.rs"]
 mod character_styles_list_history_tests;
+
+#[cfg(test)]
+#[path = "../paragraph_styles_duplicate_tests.rs"]
+mod paragraph_styles_duplicate_tests;
 
 #[cfg(test)]
 #[path = "../character_style_set_features_tests.rs"]
