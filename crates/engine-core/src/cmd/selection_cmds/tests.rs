@@ -540,13 +540,16 @@ fn modify_commands() {
     s.execute("select.modify.smooth", json!({"radius": 2})).unwrap();
     assert!(s.active().unwrap().doc.selection.is_some());
     assert!(!s.is_enabled("select.nothing"));
-    // Out-of-range or non-finite radii are refused and leave the selection alone.
+    // Out-of-range or non-finite radii are refused and leave the selection alone, as are
+    // non-number radii, which used to fall back to the default of 1 and report success.
+    let history = s.active().unwrap().history.past_len();
     for op in ["feather", "smooth", "expand", "contract", "border"] {
-        for r in [json!(1e300), json!(5000), json!(f64::MAX), json!(-5), json!(-0.5), json!(f64::MIN)] {
+        for r in [json!(1e300), json!(5000), json!(f64::MAX), json!(-5), json!(-0.5), json!(f64::MIN), json!("4"), json!(true), json!([4])] {
             assert!(s.execute(&format!("select.modify.{op}"), json!({"radius": r})).is_err(), "{op} {r}");
         }
     }
     assert!(s.active().unwrap().doc.selection.is_some());
+    assert_eq!(s.active().unwrap().history.past_len(), history, "a refused radius adds no history step");
 }
 
 #[test]
