@@ -233,6 +233,11 @@ pub(super) fn load_channel(s: &mut Session, p: &Value, report_weak: bool) -> Res
                 ctx.progress(0.5, "Making selection");
                 return Ok(sel::combine_band_scaled(old.as_ref(), &plane, band, mode));
             }
+            // Combining an empty mask with a selection that is there is not measured: it keeps its values.
+            if (old.is_none() || mode == SelectionMode::Replace) && src.is_empty_vector_mask() {
+                let whole = vec![1.0; area.width() as usize * area.height() as usize];
+                return Ok(sel::combine_scaled(old.as_ref(), &whole, area, mode));
+            }
             let mut plane = match luminosity.map(|l| l.gray(cmd)).transpose()?.flatten() {
                 Some(plane) => plane,
                 None => src.planes(cmd)?.into_iter().next().ok_or_else(|| bad(cmd, "the channel has no pixels"))?,

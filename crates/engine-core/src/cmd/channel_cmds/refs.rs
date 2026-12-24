@@ -386,6 +386,15 @@ impl ResolvedSource {
         }
     }
 
+    /// Whether the source is a vector mask without a path, not inverted by the command. Loaded as a selection
+    /// it selects the whole canvas, also when it hides all (#31394). Its values ([`Self::planes`]), which
+    /// Calculations and Apply Image read, stay the ones it masks with.
+    pub(super) fn is_empty_vector_mask(&self) -> bool {
+        self.r == ChanRef::VectorMask
+            && !self.invert
+            && self.layer.or(self.active).and_then(|id| self.doc.layer(id)).and_then(|l| l.vector_mask.as_ref()).is_some_and(|m| m.path.is_empty())
+    }
+
     /// Apply Image refuses Transparency of Merged as its source on a document with a Background,
     /// whose merged alpha is solid (#14506). Its mask keeps reading it, so only the source asks.
     pub(super) fn refuse_merged_transparency_on_background(&self, cmd: &str) -> Result<()> {
