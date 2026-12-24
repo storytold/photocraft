@@ -203,6 +203,7 @@ mod paint_in_sample_zoom_box;
 mod paint_in_selection_cmds;
 mod paint_in_smart_cmds;
 mod paint_in_smartselect_cmds;
+mod paint_in_stroke_path_smoothing;
 mod paint_in_symmetry_cmds;
 mod paint_in_transform_cmds;
 mod paint_in_vector_cmds;
