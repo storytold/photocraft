@@ -81,13 +81,19 @@ fn tab_without_edits_reaches_the_sliders_and_leaves_the_fields() {
     let mut h = grain();
     let amount = h.get_by_role_and_label(Role::SpinButton, "Amount").rect().center();
     click(&mut h, amount);
-    for label in ["Amount", "Size", "Roughness"] {
+    let fields = ["Amount", "Size", "Roughness"];
+    for label in fields {
         assert!(h.get_by_role_and_label(Role::SpinButton, label).accesskit_node().is_focused(), "{label}");
         key(&mut h, Key::Tab, Modifiers::NONE);
         assert!(h.get_by_role_and_label(Role::Slider, label).accesskit_node().is_focused(), "{label} slider");
         key(&mut h, Key::Tab, Modifiers::NONE);
     }
-    assert!(!h.get_by_role_and_label(Role::SpinButton, "Amount").accesskit_node().is_focused());
+    let focused = h.root().children_recursive().find(|node| node.accesskit_node().is_focused()).expect("Tab moved focus to another control");
+    for label in fields {
+        for role in [Role::SpinButton, Role::Slider] {
+            assert_ne!(focused.accesskit_node().id(), h.get_by_role_and_label(role, label).accesskit_node().id(), "Tab stayed on {label} {role:?}");
+        }
+    }
 }
 
 #[test]
