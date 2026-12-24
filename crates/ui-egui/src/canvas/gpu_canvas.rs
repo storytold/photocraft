@@ -54,7 +54,7 @@ use budget::detect_video_memory;
 use budget::nvidia_video_memory;
 pub use budget::{
     COMPOSITOR_BUILDING, DEFER_PX, MIN_GPU_BUDGET, OVER_BUDGET, OVER_CANVAS_BUDGET, REFRESH_DEFERRED, REFRESH_OVER_BUDGET, canvas_budget, canvas_texture_bytes,
-    memory_budget, physical_memory, video_memory, vram_share,
+    charges_pixels, memory_budget, physical_memory, video_memory, vram_share,
 };
 #[cfg(test)]
 use budget::{NVIDIA_VENDOR, bounded_output, drm_video_memory, parse_nvidia_smi};
@@ -972,13 +972,14 @@ impl GpuCanvas {
         damage: Option<photocraft_geom::Rect>,
         display: Option<&photocraft_engine::display_color::CanvasDisplay>,
     ) -> Refresh {
-        self.refresh_with(key, doc, damage, display, false)
+        self.refresh_with(key, doc, damage, display, false, None)
     }
 
     /// [`GpuCanvas::refresh`], except that with `defer`, a refresh of at least [`DEFER_PX`] (a test
     /// canvas's own threshold, `set_defer_px`) the CPU compositor would draw is left to the caller
     /// (`background_redraw`): the texture is made ready (keeping what it shows when it already fits)
-    /// and the kind is [`REFRESH_DEFERRED`].
+    /// and the kind is [`REFRESH_DEFERRED`]. `prefix_budget` sizes the CPU compositor's prefix cache; it is
+    /// asked only when that compositor draws, as counting the document's memory is slow.
     pub fn refresh_with(
         &self,
         key: u64,
@@ -986,6 +987,7 @@ impl GpuCanvas {
         damage: Option<photocraft_geom::Rect>,
         display: Option<&photocraft_engine::display_color::CanvasDisplay>,
         defer: bool,
+        prefix_budget: Option<&dyn Fn() -> u64>,
     ) -> Refresh {
         if let Some(f) = self.fault() {
             // Nothing reaches the GPU any more; the app switches to the CPU canvas.
@@ -1028,6 +1030,9 @@ impl GpuCanvas {
                 out.gpu_attempt_ms = now_ms() - t0;
                 out.fallback = Some(self.reason(doc, e));
             }
+        }
+        if let Some(budget) = prefix_budget {
+            self.cpu_prefix.set_budget(doc.id, budget());
         }
         let t0 = now_ms();
         let px = region.width() as u64 * region.height() as u64;

@@ -376,11 +376,11 @@ pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usiz
     if present && current {
         // An adjustment preview composited where the view was: catch up where it moved to.
         if let Some(r) = crate::adjust_preview::uncovered(app, id, raw_key, visible) {
-            let r = gpu.refresh(id.0, &doc, Some(r), display.as_deref());
+            let r = gpu.refresh_with(id.0, &doc, Some(r), display.as_deref(), false, Some(&|| crate::background_redraw::prefix_budget(app, id)));
             app.perf.record_refresh(&r);
         }
         if let Some(r) = crate::adjust_preview::live_uncovered(app, id, raw_key, visible) {
-            let r = gpu.refresh(id.0, &doc, Some(r), display.as_deref());
+            let r = gpu.refresh_with(id.0, &doc, Some(r), display.as_deref(), false, Some(&|| crate::background_redraw::prefix_budget(app, id)));
             app.perf.record_refresh(&r);
         }
         // Blend previews keep offscreen pixels untouched until the view reaches them.
@@ -408,8 +408,25 @@ pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usiz
     app.perf.stage.damage_ms += crate::gpu_canvas::now_ms() - budget_start;
     let defer = crate::background_redraw::enabled(app);
     // A CPU fallback's cached composites stay within what Memory Usage leaves, as kept redraws do.
-    gpu.cpu_prefix().set_budget(crate::background_redraw::prefix_budget(app, id));
-    let r = gpu.refresh_with(id.0, &doc, if partial { damage } else { None }, display.as_deref(), defer);
+    // Sizing them counts every tile History holds, so frames the GPU draws skip it while
+    // none of this document's are held.
+    let prefix = gpu.cpu_prefix();
+    let sized = std::cell::Cell::new(false);
+    let prefix_budget = || {
+        sized.set(true);
+        crate::background_redraw::prefix_budget(app, id)
+    };
+    let held = prefix.owner() == Some(id);
+    if held {
+        prefix.set_budget(id, prefix_budget());
+    }
+    let ask = if held { None } else { Some(&prefix_budget as &dyn Fn() -> u64) };
+    let r = gpu.refresh_with(id.0, &doc, if partial { damage } else { None }, display.as_deref(), defer, ask);
+    if r.kind == "gpu-full" {
+        // The GPU draws all of the document again (its compositor was still building, say). Also when
+        // none are held: a redraw cancelled just now may still be compositing its last batch.
+        prefix.release(id);
+    }
     app.perf.gpu_layer_fit = gpu.layer_fit();
     if r.kind == "lost" || r.kind == crate::gpu_canvas::REFRESH_OVER_BUDGET {
         // The device is gone (`gpu_status` then drops the GPU canvas) or the canvas is over the
@@ -425,7 +442,12 @@ pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usiz
         let region = if partial { damage.unwrap_or(doc.bounds()) } else { doc.bounds() };
         crate::background_redraw::start(app, ctx, &gpu, doc.clone(), display.clone(), visible, scale, region, r.fallback.clone(), r.gpu_attempt_ms);
     } else if partial {
-        // The edit drew its damage; blocks of a running redraw still to come follow the edit.
+        // The edit drew its damage; blocks of a running redraw still to come follow the edit. The GPU
+        // drawing the damage skips sizing the cache, and Memory Usage or History may have moved
+        // since the redraw started: the restarted worker stores composites only under the current cap.
+        if !sized.get() && r.kind != "gpu-full" && app.redraws.contains_key(&id) {
+            prefix.set_budget(id, crate::background_redraw::prefix_budget(app, id));
+        }
         crate::background_redraw::restart(app, ctx, &gpu, doc.clone(), display.clone(), visible);
     } else {
         crate::background_redraw::cancel(app, id);
@@ -462,9 +484,16 @@ fn gpu_budget(app: &mut PhotocraftApp, gpu: &crate::gpu_canvas::GpuCanvas, idx: 
     if partial && !changed && gpu.memory_budget().is_some() {
         return;
     }
+    // Composites cached for a document, this one or another, keep to the new Memory Usage too.
+    let prefix = gpu.cpu_prefix();
+    if changed && let Some(owner) = prefix.owner() {
+        prefix.set_budget(owner, crate::background_redraw::prefix_budget(app, owner));
+    }
     let Some(st) = app.session.documents().get(idx) else { return };
-    let pixels = st.memory_bytes() as u64;
-    let budget = crate::gpu_canvas::memory_budget(allowance.0, pixels, crate::gpu_canvas::physical_memory(), gpu.video_memory(), allowance.1);
+    let vram = gpu.video_memory();
+    // Counted only where it comes off the budget: the count walks every tile History holds.
+    let pixels = if crate::gpu_canvas::charges_pixels(vram, allowance.1) { st.memory_bytes() as u64 } else { 0 };
+    let budget = crate::gpu_canvas::memory_budget(allowance.0, pixels, crate::gpu_canvas::physical_memory(), vram, allowance.1);
     gpu.set_memory_budget(budget);
     app.perf.gpu_budget_mb = budget >> 20;
     app.perf.gpu_budget_allowance = allowance;
