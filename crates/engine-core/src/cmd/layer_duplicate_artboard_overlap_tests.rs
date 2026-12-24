@@ -312,10 +312,36 @@ fn the_part_a_mask_shows_picks_the_artboard() {
                 Ok(())
             })
             .unwrap();
-        let id = duplicate(&mut scene.s, scene.outside, &[layer], json!({}))[0];
-        assert_eq!(siblings(&scene.s, id).0, Some(scene.two), "linked {linked}, vector {vector}");
-        assert_eq!(bounds(&scene.s, id), shown, "linked {linked}, vector {vector}");
+        for more in [json!({}), json!({"offset": [0, 0]})] {
+            let id = duplicate(&mut scene.s, scene.outside, &[layer], more)[0];
+            assert_eq!(siblings(&scene.s, id).0, Some(scene.two), "linked {linked}, vector {vector}");
+            assert_eq!(bounds(&scene.s, id), shown, "linked {linked}, vector {vector}");
+        }
     }
+}
+
+/// A layer too large for its vector mask to be rendered over all of it is still measured by the mask's path.
+#[test]
+fn an_unlinked_vector_mask_on_a_huge_layer_picks_the_artboard() {
+    let mut scene = scene();
+    scene.s.set_active(0);
+    let layer = add(&mut scene.s, "Copy", Rect::from_xywh(350, 150, 20, 20));
+    scene
+        .s
+        .edit("grow and mask", |doc, _| {
+            let l = doc.layer_mut(layer).unwrap();
+            // Few pixels, far apart: past the budget of a rendered mask.
+            for x in [0, 6800] {
+                l.surface_mut().unwrap().fill_rect(Rect::from_xywh(x, x, 1, 1), &[1.0, 0.0, 0.0, 1.0]);
+            }
+            let mut mask = photocraft_doc::VectorMask::new(photocraft_vector::shapes::rect(350.0, 150.0, 20.0, 20.0));
+            mask.linked = false;
+            l.vector_mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+    let id = duplicate(&mut scene.s, scene.outside, &[layer], json!({}))[0];
+    assert_eq!(siblings(&scene.s, id).0, Some(scene.two));
 }
 
 #[test]
