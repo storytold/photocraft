@@ -478,7 +478,8 @@ fn export_warnings_reach_status_notice_and_control_response() {
     let (mut app, _) = app_with(Vec::new());
     let ctx = egui::Context::default();
     app.open_file("/pics/cat.psd", b"x").unwrap();
-    let r = menus::invoke(&mut app, &ctx, "file.saveAs", json!({ "path": "/pics/cat.png" })).unwrap();
+    // File › Save with a path: Save As refuses a PNG that can't keep the document (#26060).
+    let r = menus::invoke(&mut app, &ctx, "file.save", json!({ "path": "/pics/cat.png" })).unwrap();
     assert_eq!(r["path"], "/pics/cat.png");
     assert_eq!(r["warnings"][0], "Layers were flattened");
     assert!(app.ui.status.contains("Saved cat.png"), "{}", app.ui.status);
