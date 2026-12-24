@@ -1953,12 +1953,15 @@ impl Session {
         let live_commit = self.live_commit.take();
         self.sync_scratch_state();
         self.sync_mask_overlays();
-        // A refused Exact conversion or Fill must also undo its automatic floating-selection drop:
-        // their refusals (a palette that doesn't fit, a pattern too large to render, memory) say the
-        // document was not changed. The fill keys run Fill, so its refusals are theirs too (#27910).
+        // A refused Exact conversion, Fill, Warp or Content-Aware Scale must also undo its automatic
+        // floating-selection drop: their refusals (a palette that doesn't fit, a pattern too large to
+        // render, memory, a generative layer) say the document was not changed. The fill keys run
+        // Fill, so its refusals are theirs too (#27910).
         let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
             || id == "edit.fill"
             || crate::channel_cmds::FILL_KEY_IDS.contains(&id)
+            || id == "edit.transform.warp"
+            || id == "edit.contentAwareScale"
         {
             self.active.and_then(|index| {
                 self.docs
