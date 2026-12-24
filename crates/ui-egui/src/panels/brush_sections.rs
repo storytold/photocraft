@@ -341,24 +341,28 @@ impl Pane<'_> {
                 });
             });
         } else {
-            let mut row = DynamicControlRow::new(&controls, Bind::bound(&mut d.control), Bind::bound(&mut steps)).curve(open, shaped);
-            if preserve_rotation_curve {
-                row = row.curve_for_unoffered(Control::Rotation);
-            }
-            let result = if needs_pen {
-                Row::new()
-                    .show(ui, |ui, _| {
-                        control_warning(ui, tl!(NO_PEN_LABEL));
-                        row.show(ui)
-                    })
-                    .output
-            } else {
+            let mut control = |ui: &mut Ui| {
+                let mut row = DynamicControlRow::new(&controls, Bind::bound(&mut d.control), Bind::bound(&mut steps)).curve(open, shaped);
+                if preserve_rotation_curve {
+                    row = row.curve_for_unoffered(Control::Rotation);
+                }
                 row.show(ui)
             };
-            if self.out.note_events(&result.steps) {
-                d.fade_steps = steps.round().clamp(1.0, 9999.0) as u32;
+            let result = if needs_pen {
+                let warned = Row::new().show(ui, |ui, _| {
+                    control_warning(ui, tl!(NO_PEN_LABEL));
+                    control(ui)
+                });
+                warned.inner
+            } else {
+                Some(control(ui))
+            };
+            if let Some(result) = result {
+                if self.out.note_events(&result.steps) {
+                    d.fade_steps = steps.round().clamp(1.0, 9999.0) as u32;
+                }
+                curve_toggled = result.curve_toggled;
             }
-            curve_toggled = result.curve_toggled;
         }
         let open = if curve_toggled {
             if !self.app.ui.brush_curves_open.remove(id) {
