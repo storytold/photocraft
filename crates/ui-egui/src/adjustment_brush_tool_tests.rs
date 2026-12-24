@@ -121,7 +121,9 @@ fn the_options_bar_shows_its_controls_in_order() {
 
 #[test]
 fn subtract_and_add_swap_the_colours_and_the_paint() {
-    let mut h = bar(app());
+    let mut app = app();
+    stroke(&mut app, 100.0);
+    let mut h = bar(app);
     h.get_by_label("Subtract from mask areas to remove adjustment from areas of the image").click();
     h.run_steps(2);
     let app = h.state();
@@ -132,6 +134,39 @@ fn subtract_and_add_swap_the_colours_and_the_paint() {
     let app = h.state();
     assert!(!app.ui.tool_options.adjustment_brush_subtract);
     assert_eq!((app.session.tools.foreground, app.session.tools.background), ([1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0]));
+}
+
+/// Subtract acts on an existing adjustment layer only: with a pixel layer active the click leaves Add on, and the
+/// first stroke shows the adjustment. Subtract left on from another layer's mask doesn't carry over either.
+#[test]
+fn a_stroke_that_makes_a_layer_adds_whatever_the_mask_mode_was() {
+    const SUBTRACT: &str = "Subtract from mask areas to remove adjustment from areas of the image";
+    let mut app = app();
+    let pixels = active(&app).id.0;
+    let swatches = (app.session.tools.foreground, app.session.tools.background);
+    let mut h = bar(app);
+    h.get_by_label(SUBTRACT).click();
+    h.run_steps(2);
+    let app = h.state_mut();
+    assert!(!app.ui.tool_options.adjustment_brush_subtract, "Add stays on");
+    assert_eq!((app.session.tools.foreground, app.session.tools.background), swatches);
+    stroke(app, 100.0);
+    assert!(mask_at(app, 100, 100) > 0.98 && mask_at(app, 100, 10) == 0.0);
+    assert_eq!((app.session.tools.foreground, app.session.tools.background), ([1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0]));
+
+    h.run_steps(2);
+    h.get_by_label(SUBTRACT).click();
+    h.run_steps(2);
+    let app = h.state_mut();
+    stroke(app, 100.0);
+    assert!(mask_at(app, 100, 100) < 0.02, "Subtract paints the existing mask black");
+    app.run("layer.select", json!({"layer": pixels})).unwrap();
+    app.sync_views();
+    let n = layers(app);
+    stroke(app, 100.0);
+    assert_eq!(layers(app), n + 1, "{}", app.ui.status);
+    assert!(mask_at(app, 100, 100) > 0.98, "the next new layer is painted white");
+    assert!(!app.ui.tool_options.adjustment_brush_subtract);
 }
 
 #[test]
