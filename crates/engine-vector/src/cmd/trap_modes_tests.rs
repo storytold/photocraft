@@ -43,7 +43,7 @@ fn multichannel_from_cmyk_traps_its_inks_in_one_step() {
     let after = inks(&s);
     assert!(after[1][3] > before[1][3], "magenta spread into the cyan edge");
     assert!(after[0][4] > before[0][4], "cyan spread into the magenta edge");
-    assert_eq!(after[0][0], before[0][0], "pixels away from the edge stay");
+    assert_eq!(after[1][0], 0.0, "no magenta away from the edge");
     let st = s.active().unwrap();
     assert_eq!(st.history.past_len(), steps + 1);
     assert_eq!(st.history.entries().last().map(|e| e.as_str()), Some("Trap"));
@@ -78,4 +78,33 @@ fn multichannel_enlarged_past_the_memory_budget_is_refused() {
     let st = s.active().unwrap();
     assert!(std::sync::Arc::ptr_eq(&st.doc, &before), "the document is untouched");
     assert_eq!(st.history.past_len(), steps);
+}
+
+#[test]
+fn multichannel_trap_stores_no_blank_tiles() {
+    let mut s = cmyk(8);
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    s.execute("image.canvasSize", json!({"width": 2000, "height": 2000, "extensionColor": "transparent"})).unwrap();
+    let tiles =
+        |s: &crate::Session| -> Vec<usize> { s.active().unwrap().doc.channels.iter().filter(|c| c.spot.is_some()).map(|c| c.surface.tile_count()).collect() };
+    let before = tiles(&s);
+    s.execute("image.trap", json!({"width": 1})).unwrap();
+    assert_eq!(tiles(&s), before);
+}
+
+#[test]
+fn a_failed_multichannel_trap_allocation_changes_nothing() {
+    let mut s = cmyk(8);
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let steps = s.active().unwrap().history.past_len();
+    // The interleaved inks, the four planes read into them and the plane written back.
+    for skip in 0..6 {
+        crate::allocation::fail_after_for_test(skip);
+        let e = s.execute("image.trap", json!({"width": 1})).unwrap_err().to_string();
+        assert!(e.contains("not enough memory for Trap"), "allocation {skip}: {e}");
+        let st = s.active().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&st.doc, &before), "allocation {skip}");
+        assert_eq!(st.history.past_len(), steps, "allocation {skip}: no history step");
+    }
 }

@@ -51,19 +51,29 @@ fn trap_inks(s: &mut Session, width: usize) -> Result<()> {
             return Ok(());
         }
         // Canvas Size can grow the document after its conversion was checked. Per pixel: the
-        // interleaved inks and their spread copies (4 B per ink each) and one scratch plane; the
-        // planes read below are dropped before the spread copies are made.
+        // interleaved inks and their spread copies (4 B per ink each) and one scratch plane. Each
+        // ink plane read below is dropped before the next one and before the spread copies.
         crate::allocation::check_dense(bounds, 8 * PROCESS_INKS.len() as u64 + 4, "Trap")?;
         let (w, h) = (bounds.width() as usize, bounds.height() as usize);
         let mut inks: Vec<_> = doc.channels.iter_mut().filter(|c| c.spot.is_some()).collect();
-        let planes: Vec<Vec<f32>> = inks.iter().map(|c| c.surface.read_region(bounds)).collect();
         let n = inks.len();
-        let mut data: Vec<f32> = (0..w * h).flat_map(|i| planes.iter().map(move |p| p[i])).collect();
-        drop(planes);
+        // Exact sizes: a buffer that grows would hold more than the budget counts.
+        let mut data = crate::allocation::filled(w * h * n, 0.0f32, "Trap")?;
+        for (c, ink) in inks.iter().enumerate() {
+            let plane = crate::allocation::read_region(&ink.surface, bounds, "Trap")?;
+            for (v, &ink_value) in data.iter_mut().skip(c).step_by(n).zip(&plane) {
+                *v = ink_value;
+            }
+        }
         photocraft_algo::trap::trap(&mut data, w, h, n, width);
+        let mut plane = crate::allocation::filled(w * h, 0.0f32, "Trap")?;
         for (c, ink) in inks.iter_mut().enumerate() {
-            let plane: Vec<f32> = data.iter().skip(c).step_by(n).copied().collect();
+            for (ink_value, &v) in plane.iter_mut().zip(data.iter().skip(c).step_by(n)) {
+                *ink_value = v;
+            }
             ink.surface.write_region(bounds, &plane);
+            // The write made tiles for the whole canvas; keep only those holding ink.
+            ink.surface.prune();
         }
         Ok(())
     })
