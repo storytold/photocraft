@@ -65,3 +65,17 @@ fn other_multichannel_documents_stay_refused() {
         assert!(s.execute("image.trap", json!({"width": 1})).is_err(), "Multichannel {what}");
     }
 }
+
+#[test]
+fn multichannel_enlarged_past_the_memory_budget_is_refused() {
+    let mut s = cmyk(8);
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    s.execute("image.canvasSize", json!({"width": 300_000, "height": 300_000, "extensionColor": "transparent"})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let steps = s.active().unwrap().history.past_len();
+    let e = s.execute("image.trap", json!({"width": 1})).unwrap_err().to_string();
+    assert!(e.contains("working memory"), "{e}");
+    let st = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&st.doc, &before), "the document is untouched");
+    assert_eq!(st.history.past_len(), steps);
+}

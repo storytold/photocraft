@@ -50,11 +50,16 @@ fn trap_inks(s: &mut Session, width: usize) -> Result<()> {
         if bounds.is_empty() {
             return Ok(());
         }
+        // Canvas Size can grow the document after its conversion was checked. Per pixel: the
+        // interleaved inks and their spread copies (4 B per ink each) and one scratch plane; the
+        // planes read below are dropped before the spread copies are made.
+        crate::allocation::check_dense(bounds, 8 * PROCESS_INKS.len() as u64 + 4, "Trap")?;
         let (w, h) = (bounds.width() as usize, bounds.height() as usize);
         let mut inks: Vec<_> = doc.channels.iter_mut().filter(|c| c.spot.is_some()).collect();
         let planes: Vec<Vec<f32>> = inks.iter().map(|c| c.surface.read_region(bounds)).collect();
         let n = inks.len();
         let mut data: Vec<f32> = (0..w * h).flat_map(|i| planes.iter().map(move |p| p[i])).collect();
+        drop(planes);
         photocraft_algo::trap::trap(&mut data, w, h, n, width);
         for (c, ink) in inks.iter_mut().enumerate() {
             let plane: Vec<f32> = data.iter().skip(c).step_by(n).copied().collect();
