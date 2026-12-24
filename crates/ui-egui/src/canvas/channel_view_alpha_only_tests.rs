@@ -1,6 +1,7 @@
 //! #28416: a Multichannel document that holds only an alpha channel shows it as a colour overlay on
 //! white in Quick Mask, and as a grayscale picture outside it.
 
+use craft::ui::canvas::RasterSource;
 use photocraft_engine::Session;
 use serde_json::json;
 
