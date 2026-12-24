@@ -45,12 +45,29 @@ fn bake_inputs(f: &Fill) -> Option<BakeInputs<'_>> {
     }
 }
 
+/// [`rebake_with`] for the fill or stroke of a shape, which keeps the kind of ramp it has: the shared one that shapes
+/// store, or a fill layer's curve when the shape was read from a fill layer with a vector mask (#27126). An opacity that is
+/// the same all along doesn't always tell which one it had; then it gets the shared one.
+pub fn rebake(edited: Fill, before: &Fill, original: &Fill) -> Fill {
+    let from_layer = matches!(original, Fill::Gradient { opacity_stops, interpolation: Some(src), .. }
+        if gradient_bake::bake_fill_opacity(src).as_ref() == Some(opacity_stops) && gradient_bake::bake_interpolation_opacity(src).as_ref() != Some(opacity_stops));
+    rebake_with(edited, before, original, if from_layer { gradient_bake::bake_fill_opacity } else { gradient_bake::bake_interpolation_opacity })
+}
+
+/// [`rebake_with`] for a fill layer, whose Smooth transparency follows its own curve (#27126).
+pub(super) fn rebake_layer(edited: Fill, before: &Fill, original: &Fill) -> Fill {
+    rebake_with(edited, before, original, gradient_bake::bake_fill_opacity)
+}
+
+/// The opacity stops that draw a record, if its transparency needs any: a fill layer's or the shared ones.
+type BakeOpacity = fn(&GradientInterpolation) -> Option<Vec<(f32, f32)>>;
+
 /// `edited` (a [`source_view`] of `original`, as `before`, with edits) as a fill again. When
 /// nothing baking depends on changed, the original stops are kept exactly (geometry edits don't
 /// bake again); else the view's stops become Photoshop's gradient and are baked. A gradient
 /// that is plain again (Classic, Smoothness 0, not Lab) drops its record: its stops and
-/// midpoints render as they are.
-pub fn rebake(mut edited: Fill, before: &Fill, original: &Fill) -> Fill {
+/// midpoints render as they are. `bake_opacity` gives the opacity stops to draw.
+fn rebake_with(mut edited: Fill, before: &Fill, original: &Fill, bake_opacity: BakeOpacity) -> Fill {
     let unchanged = bake_inputs(&edited) == bake_inputs(before);
     let Fill::Gradient { stops, midpoints, opacity_stops, interpolation, .. } = &mut edited else { return edited };
     if unchanged {
@@ -88,7 +105,7 @@ pub fn rebake(mut edited: Fill, before: &Fill, original: &Fill) -> Fill {
     src.midpoints = if midpoints.iter().all(|m| (m - 0.5).abs() < 1e-6) { Vec::new() } else { std::mem::take(midpoints) };
     midpoints.clear();
     *stops = gradient_bake::bake_interpolation(src);
-    if let Some(baked) = gradient_bake::bake_interpolation_opacity(src) {
+    if let Some(baked) = bake_opacity(src) {
         *opacity_stops = baked;
     }
     edited
