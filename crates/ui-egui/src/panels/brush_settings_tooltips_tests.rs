@@ -1,8 +1,9 @@
 //! #27461: every lock in Brush Settings says in its tooltip which row's settings it locks, and the Brushes row says
-//! what a click on it does. A control's tooltip is its accessible description.
+//! what a click on it does. The tooltips are read as they show under a resting pointer.
 
 use std::collections::HashSet;
 
+use egui::accesskit::Role;
 use egui::vec2;
 use egui_kittest::{
     Harness,
@@ -42,8 +43,14 @@ fn panel(locked: bool) -> Harness<'static, Box<PhotocraftApp>> {
     h
 }
 
-fn tooltip(h: &Harness<'static, Box<PhotocraftApp>>, label: &str) -> String {
-    h.query_all_by_label(label).find_map(|node| node.accesskit_node().description()).unwrap_or_else(|| panic!("{label} has a tooltip"))
+/// The tooltip shown while the pointer rests on the control named `label`, after the tooltip delay.
+fn tooltip(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str) -> String {
+    let at = h.query_all_by_label(label).next().unwrap_or_else(|| panic!("the panel shows {label}")).rect().center();
+    h.event(egui::Event::PointerGone);
+    h.run_steps(45);
+    h.hover_at(at);
+    h.run_steps(45);
+    h.query_all_by_role(Role::Tooltip).find_map(|node| node.accesskit_node().label()).unwrap_or_else(|| panic!("{label} has a tooltip"))
 }
 
 #[test]
@@ -52,9 +59,9 @@ fn every_lock_names_its_row_and_says_what_a_click_does() {
     assert!(!rows.is_empty(), "the panel has locks");
     let mut texts = HashSet::new();
     for locked in [false, true] {
-        let h = panel(locked);
+        let mut h = panel(locked);
         for (_, name) in &rows {
-            let tip = tooltip(&h, &format!("Lock: {name}"));
+            let tip = tooltip(&mut h, &format!("Lock: {name}"));
             assert!(tip.contains(name), "the lock of {name} names it: {tip}");
             assert_eq!(tip.starts_with("Unlock"), locked, "{name}: only a closed lock says that a click unlocks: {tip}");
             assert!(texts.insert(tip.clone()), "no two locks show the same text: {tip}");
@@ -64,6 +71,6 @@ fn every_lock_names_its_row_and_says_what_a_click_does() {
 
 #[test]
 fn the_brushes_row_says_that_it_shows_the_brushes_panel() {
-    let tip = tooltip(&panel(false), "Brushes");
+    let tip = tooltip(&mut panel(false), "Brushes");
     assert!(tip.contains("Brushes panel"), "{tip}");
 }
