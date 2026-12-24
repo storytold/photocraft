@@ -1024,6 +1024,9 @@ fn fade_reset(reset: &DialogFields, fields: &mut DialogFields, opening: &FadeKey
 #[cfg(test)]
 #[path = "fade_reset_tests.rs"]
 mod fade_reset_tests;
+#[cfg(test)]
+#[path = "fibers_reset_tests.rs"]
+mod fibers_reset_tests;
 
 /// The dialog's title: the command's label without its ellipsis.
 pub(crate) fn title_of(label: &str) -> Label {
@@ -1053,6 +1056,9 @@ fn builder(
     preview: bool,
     smart_edit: bool,
 ) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
+    // The form's Reset goes back to the values it opened with, also those of a smart filter, except for the ones given
+    // here: Fibers gives none, so its pattern comes back too (#29844).
+    let reset = if command == "filter.render.fibers" { DialogFields::new() } else { reset };
     let key = command.to_owned();
     let canvas = app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
     // The rows with the installed profiles listed at open, and the Profiles folder change they list. This runs every
