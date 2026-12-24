@@ -205,6 +205,36 @@ fn every_way_out_gives_the_earlier_tool_back_and_another_tool_stands() {
 }
 
 #[test]
+fn enter_belongs_to_a_focused_button_and_leaves_from_the_canvas_and_the_line() {
+    let mut h = compared();
+    let zoom = h.get_all_by_label("Zoom").map(|n| (n.rect().top(), n.accesskit_node().locate().0)).min_by(|a, b| a.0.total_cmp(&b.0)).unwrap().1;
+    let focus = |h: &mut H, node| {
+        h.event(Event::AccessKitActionRequest(ActionRequest { action: Action::Focus, target_tree: TreeId::ROOT, target_node: node, data: None }));
+        h.run_steps(3);
+    };
+    focus(&mut h, zoom);
+    press(&mut h, Key::Enter);
+    assert_eq!((on(h.state()), h.state().ui.tool), (true, Tool::Zoom), "the options bar's button takes Enter");
+
+    for beside in [0.0, 60.0] {
+        invoke(&mut h, COMMAND, json!({"on": true})).unwrap();
+        let at = Pos2::new(line_x(&h) + beside, canvas(&h).bottom() - 60.0);
+        click(&mut h, at);
+        press(&mut h, Key::Enter);
+        assert!(!on(h.state()), "Enter leaves after a press {beside} beside the line");
+    }
+}
+
+#[test]
+fn the_pens_eraser_end_gives_the_earlier_tool_back() {
+    let mut h = compared();
+    h.state_mut().stylus.tool_before_eraser = Some(Tool::Hand);
+    h.state_mut().ui.tool = Tool::Eraser;
+    h.run_steps(2);
+    assert_eq!((on(h.state()), h.state().stylus.tool_before_eraser), (false, Some(Tool::Brush)));
+}
+
+#[test]
 fn another_document_ends_it_and_does_not_show_it() {
     let mut h = harness();
     h.state_mut().run("file.new", json!({"width": 50, "height": 50})).unwrap();
@@ -216,6 +246,13 @@ fn another_document_ends_it_and_does_not_show_it() {
     h.state_mut().session.set_active(1);
     h.run_steps(4);
     assert!(!on(h.state()) && h.state().ui.tool == Tool::Brush);
+
+    // There and back between two frames ends it too.
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+    for document in [0, 1] {
+        h.state_mut().run("document.activate", json!({"document": document})).unwrap();
+    }
+    assert!(!on(h.state()));
 }
 
 #[test]
@@ -255,6 +292,7 @@ fn no_command_edits_while_it_is_on_and_it_leaves_no_trace() {
         // This window has no export service, so only the mode's own rule is asked.
         assert!(!crate::canvas::compare_split::blocks(h.state(), id), "{id} is not held back");
     }
+    assert!(!enabled(&h, "ui.symmetryTransform"));
     // Whatever reaches the engine, from a panel or automation, edits nothing.
     let ids: Vec<&str> = photocraft_engine::commands::command_specs().iter().map(|command| command.id).collect();
     let edits = |h: &mut H, id: &&str| {

@@ -714,6 +714,20 @@ fn delete_cropped_pixels(layers: &mut [Layer], r: Rect) {
     });
 }
 
+/// Keeps only the pixels in `keep`, before a turned crop's turn. Type and smart objects stay whole, as in the crop itself:
+/// the rotation re-renders them, but a smart object whose source is unavailable keeps its cache.
+pub(crate) fn keep_area(doc: &mut Document, keep: Rect) {
+    delete_cropped_pixels(&mut doc.layers, keep);
+    for_each_layer(&mut doc.layers, &mut |l| {
+        if let Some(m) = &mut l.mask {
+            m.surface = crop_surface(&m.surface, keep);
+        }
+    });
+    for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
+        ch.surface = crop_surface(&ch.surface, keep);
+    }
+}
+
 /// The document's only artboard, when it covers exactly the canvas. The Crop tool frames that
 /// board, so its straight crop fits the board to the new canvas, as the reference application's
 /// Crop tool resizes the artboard to the frame. Several boards, or one that covers only part of
@@ -1126,7 +1140,8 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
     // selection crop leaves boards as they are.
     let tool_frame = explicit.is_some();
     let mut filled = false;
-    target.note(s, r, delete);
+    let cut_board = tool_frame && s.active().is_some_and(|d| canvas_artboard(&d.doc).is_some());
+    target.note(s, r, delete, cut_board);
     s.edit("Crop", |doc, active| {
         let original = doc.size;
         let board = if tool_frame { canvas_artboard(doc) } else { None };
@@ -1166,10 +1181,11 @@ impl CropTarget {
     }
 
     /// The next edit crops the active document to `rect` and applies the target.
-    fn note(&self, s: &mut Session, rect: Rect, delete: bool) {
+    /// `cut_board`: the crop fits the canvas's only artboard to the frame.
+    fn note(&self, s: &mut Session, rect: Rect, delete: bool, cut_board: bool) {
         let Some(mode) = s.active().map(|d| d.doc.mode) else { return };
         let resample = self.size.map(|(w, h)| (Size::new(w, h), self.filter_for(mode)));
-        s.set_canvas_step(CanvasStep::Crop { rect, delete, resample, resolution: self.resolution });
+        s.set_canvas_step(CanvasStep::Crop { rect, delete, cut_board, resample, resolution: self.resolution });
     }
 
     /// Applies the target to a document that has just been cropped (inside the crop's history step).
@@ -1335,18 +1351,9 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
         // 10 MP photo took over half a second).
         if delete {
             let keep = turned_crop_source(size, new, angle, target);
+            s.set_canvas_step(CanvasStep::Keep(keep));
             s.edit("Crop", |doc, _| {
-                // Type and smart objects stay whole, as in the crop itself: the rotation re-renders
-                // them, but a smart object whose source is unavailable keeps its cache.
-                delete_cropped_pixels(&mut doc.layers, keep);
-                for_each_layer(&mut doc.layers, &mut |l| {
-                    if let Some(m) = &mut l.mask {
-                        m.surface = crop_surface(&m.surface, keep);
-                    }
-                });
-                for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
-                    ch.surface = crop_surface(&ch.surface, keep);
-                }
+                keep_area(doc, keep);
                 // The crop drops the selection anyway.
                 doc.selection = None;
                 Ok(())
@@ -1369,7 +1376,7 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
         turned?;
         // Color Sampler points follow the crop's origin shift too (the rotation moved them above).
         s.set_sampler_map(crop_target.sampler_map(target));
-        crop_target.note(s, target, delete);
+        crop_target.note(s, target, delete, board.is_some());
         s.edit("Crop", |doc, active| {
             crop_doc(doc, CMD, target, delete, extension)?;
             fit_canvas_artboard(doc, board);
@@ -1467,7 +1474,7 @@ fn trim(s: &mut Session, p: &Value) -> Result<Value> {
     );
     s.set_sampler_map(photocraft_geom::Affine::translate(-f64::from(r.x0), -f64::from(r.y0)));
     let extension = s.tools.background;
-    s.set_canvas_step(CanvasStep::Crop { rect: r, delete: true, resample: None, resolution: None });
+    s.set_canvas_step(CanvasStep::Crop { rect: r, delete: true, cut_board: false, resample: None, resolution: None });
     s.edit("Trim", |doc, _| crop_doc(doc, "image.trim", r, true, extension))?;
     Ok(bounds(r))
 }

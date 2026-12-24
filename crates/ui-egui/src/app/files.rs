@@ -825,6 +825,9 @@ impl PhotocraftApp {
         self.ui.status = crate::i18n::fmt(tl!("Saved {name}"), &[("name", path)]);
         // The file was written, copy or not: another tab bound to it no longer matches it.
         self.detach_others_from_file(path, doc);
+        if copy && let Some(st) = self.session.document_mut(doc) {
+            st.copied_to(path);
+        }
         if !copy {
             // A background save may finish while another document is active (or after its
             // document was closed, when there is nothing left to record).

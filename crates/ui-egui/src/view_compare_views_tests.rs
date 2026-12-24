@@ -232,6 +232,34 @@ fn the_first_escape_only_leaves_the_dropdown() {
     assert!(!on(h.state()), "the second ends the comparison");
 }
 
+#[test]
+fn enter_opens_the_focused_dropdown_and_keeps_comparing() {
+    let mut h = harness(None);
+    compare(&mut h, json!({})).unwrap();
+    h.get_by_role_and_label(Role::ComboBox, "View").focus();
+    h.run_steps(4);
+    press(&mut h, Key::Enter);
+    assert!(on(h.state()), "the dropdown takes Enter");
+    assert!(h.query_by_role_and_label(Role::ListBoxOption, "Original Only").is_some(), "its list is open");
+}
+
+#[test]
+fn a_view_set_through_the_preferences_starts_its_line_at_the_centre() {
+    let mut h = harness(None);
+    compare(&mut h, json!({"view": "leftRight", "position": 0.2})).unwrap();
+    let set = |h: &mut H, view: &str| {
+        h.state_mut().run("prefs.set", json!({"path": "compareView", "value": {"view": view, "zoom": false}})).unwrap();
+        h.run_steps(4);
+        assert_eq!((on(h.state()), shown(h)), (true, json!(view)));
+    };
+    set(&mut h, "topBottom");
+    assert!((line_y(&h) - centre(&h).y).abs() < 1.0, "the level line starts at the image's centre");
+    compare(&mut h, json!({"position": 0.2})).unwrap();
+    set(&mut h, "single");
+    set(&mut h, "topBottom");
+    assert!((line_y(&h) - centre(&h).y).abs() < 1.0, "also after the view without a line");
+}
+
 /// What the canvas draws, on a device of its own.
 mod gpu_tests {
     use super::*;
