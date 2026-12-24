@@ -143,6 +143,24 @@ fn alt_pressed_and_released_between_the_clicks_starts_a_separate_block() {
     assert_marks(&app, Erased, Erased, "Alt tapped");
 }
 
+/// Alt goes down and up in one frame's batch of events: the frame's sampled Alt is as it was, the events are not.
+#[test]
+fn alt_tapped_inside_one_frame_starts_a_separate_block() {
+    use eframe::App as _;
+    for option in [false, true] {
+        let mut app = document("block", option);
+        testing::click(&mut app, START, Modifiers::NONE);
+        let ctx = app.ctx().clone();
+        let mut input = egui::RawInput {
+            events: vec![egui::Event::ModifiersChanged(Modifiers::ALT), egui::Event::ModifiersChanged(Modifiers::NONE)],
+            ..Default::default()
+        };
+        app.raw_input_hook(&ctx, &mut input);
+        testing::click(&mut app, END, Modifiers::SHIFT);
+        assert_marks(&app, kind(option), kind(option), &format!("checkbox {option}, Alt tapped inside one frame"));
+    }
+}
+
 #[test]
 fn alt_held_for_only_one_of_the_clicks_starts_a_separate_block() {
     for option in [false, true] {

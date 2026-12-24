@@ -198,7 +198,8 @@ pub(crate) fn set_erase_to_history(app: &mut PhotocraftApp, on: bool) {
 }
 
 /// Follows Erase to History as the Block Eraser has it while ⌥ is held or not (`alt`): a change forgets the last
-/// point, also when it turns back before the next click (#28494). Called every pass and at each press. While the
+/// point, also when it turns back before the next click (#28494). Called every pass, at each press and at each change of
+/// ⌥ in a frame's raw input ([`track_history_events`]). While the
 /// option is unavailable ⌥ changes nothing, so the point stays.
 pub(crate) fn track_history_option(app: &mut PhotocraftApp, alt: bool) {
     let now = block_mode(app, app.ui.tool).then_some(app.ui.tool_options.erase_to_history != alt);
@@ -206,6 +207,20 @@ pub(crate) fn track_history_option(app: &mut PhotocraftApp, alt: bool) {
     if before.is_some() && now.is_some() && before != now && history_available(app) {
         app.last_stroke_end = None;
         app.block_eraser_history_changed = true;
+    }
+}
+
+/// [`track_history_option`] for each change of ⌥ in a frame's raw input `events`, from `held`, the last pass's ⌥: a
+/// tap that begins and ends inside one frame leaves the frame's sampled ⌥ as it was, but is still a change (#28494).
+pub(crate) fn track_history_events(app: &mut PhotocraftApp, held: bool, events: &[egui::Event]) {
+    let mut alt = held;
+    for event in events {
+        if let egui::Event::ModifiersChanged(m) | egui::Event::Key { modifiers: m, .. } = event
+            && m.alt != alt
+        {
+            alt = m.alt;
+            track_history_option(app, alt || app.ui.shell.latched.alt);
+        }
     }
 }
 
