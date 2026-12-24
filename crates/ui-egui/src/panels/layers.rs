@@ -29,6 +29,10 @@ pub(crate) fn quick_mask_row_tint(st: &photocraft_engine::DocState) -> Option<cr
     Some(craft::ui::style::DataColor::new(egui::Color32::from_rgba_unmultiplied(r, g, b, alpha)))
 }
 
+/// The UTF-16 units the name field takes; the rest of a longer text is dropped without a message, as in the reference
+/// application (#28441). `layer.renameLayer` sets no limit.
+const NAME_FIELD_UNITS: usize = 255;
+
 /// The Layers panel. Its Opacity and Fill fields take the options bar's keys: Enter commits and Escape puts back the
 /// value, and both leave the field, so the next single-key shortcut reaches the app (#19861). Tab still moves between
 /// the two fields.
@@ -104,6 +108,7 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .no_matches_message(tl!("No layers match the filter."))
         .document(st.doc.id)
         .hover_tint(tint)
+        .rename_max_utf16_units(NAME_FIELD_UNITS)
         .blend_controls_enabled(!hold.blend)
         .fill_enabled(!hold.fill)
         .filter_controls_enabled(!hold.filter)
@@ -426,6 +431,10 @@ mod transform_greyed_after_change_tests;
 #[cfg(test)]
 #[path = "layers_long_name_row_tests.rs"]
 mod long_name_row_tests;
+
+#[cfg(test)]
+#[path = "layers_rename_length_tests.rs"]
+mod rename_length_tests;
 
 #[cfg(test)]
 #[path = "layers_name_middle_ellipsis_tests.rs"]
