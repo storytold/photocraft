@@ -261,14 +261,14 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
                 && frame.children().is_some_and(|children| !children.is_empty())
             {
                 // The frame tool selects the child here. A queued row selection would target the frame again.
-                target_on_click(app, frame, active == Some(frame.id), select.part, actions);
+                target_on_click(app, frame, active == Some(frame.id), select.part, false, actions);
                 return;
             }
             let plain_click = plain_row_click(&select);
             selection_actions(select.change, selection, actions);
             let Some(id) = single else { return };
             let Some(l) = layer(&id) else { return };
-            target_on_click(app, l, active == Some(id), select.part, actions);
+            target_on_click(app, l, active == Some(id), select.part, plain_click, actions);
             artboard_tool_on_row_click(app, l, plain_click, actions);
         }
         LayersEvent::Toggle(toggle) => toggle_actions(&doc, toggle, actions),
@@ -448,7 +448,7 @@ fn new_layer_drop(layers: &[LayerId], selection: &[LayerId], alt: bool, actions:
 
 /// A mask released with no drop targets its layer's composite (#20875).
 fn target_composite_on_release(app: &mut PhotocraftApp, l: &Layer, was_active: bool, actions: &mut Vec<Action>) {
-    target_on_click(app, l, was_active, Some(LayerPart::Pixels), actions);
+    target_on_click(app, l, was_active, Some(LayerPart::Pixels), false, actions);
     if l.frame.is_some() {
         // A frame row selects through the frame tool, which leaves the engine's channel target alone: a mask targeted
         // there would be targeted again by the next sync, and so would a mask shown in mask view. A layer or vector
@@ -474,8 +474,8 @@ fn end_mask_view(app: &PhotocraftApp, l: &Layer, actions: &mut Vec<Action>) {
 }
 
 /// A click that selected `l` alone: the thumbnail it landed on becomes the target, as the old
-/// thumbnail clicks did; a frame's click picks the frame tool target.
-fn target_on_click(app: &mut PhotocraftApp, l: &Layer, was_active: bool, part: Option<LayerPart>, actions: &mut Vec<Action>) {
+/// thumbnail clicks did; a frame's click picks the frame tool target. `plain_click`: see [`plain_row_click`].
+fn target_on_click(app: &mut PhotocraftApp, l: &Layer, was_active: bool, part: Option<LayerPart>, plain_click: bool, actions: &mut Vec<Action>) {
     if l.frame.is_some() {
         let target = match part {
             Some(LayerPart::FrameShape) => crate::frame_tool::Target::Frame,
@@ -518,6 +518,9 @@ fn target_on_click(app: &mut PhotocraftApp, l: &Layer, was_active: bool, part: O
         None if matches!(l.content, LayerContent::Adjustment(_) | LayerContent::Fill(_)) && l.mask.is_some() => {
             actions.push(("ui.maskTarget".into(), json!(true)))
         }
+        // So does a plain click on a masked artboard's name (#28376). Keys, right-clicks, modified clicks and sub-rows
+        // are not measured and keep the rule below.
+        None if plain_click && l.artboard().is_some() && l.mask.is_some() => actions.push(("ui.maskTarget".into(), json!(true))),
         None if !was_active => actions.push(("ui.maskTarget".into(), json!(false))),
         None => {}
     }
@@ -1100,6 +1103,10 @@ mod layers_fill_row_target_tests;
 #[cfg(test)]
 #[path = "layers_artboard_row_tool_tests.rs"]
 mod layers_artboard_row_tool_tests;
+
+#[cfg(test)]
+#[path = "layers_artboard_mask_target_tests.rs"]
+mod layers_artboard_mask_target_tests;
 
 #[cfg(test)]
 #[path = "mask_drag_no_drop_select_tests.rs"]
