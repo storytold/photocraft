@@ -12,8 +12,8 @@
 //! * **Chromatic aberration** (lateral): the red and blue planes are scaled radially about the
 //!   centre relative to green (*Fix Red/Cyan Fringe*, *Fix Blue/Yellow Fringe*).
 //! * **Vignetting**: the lens profile's `1 + v1·r² + v2·r⁴ + v3·r⁶` falloff is divided out, then
-//!   the *Vignette Amount / Midpoint* sliders apply an exposure change ramping in from the
-//!   midpoint.
+//!   the *Vignette Amount / Midpoint* sliders apply an exposure change that grows towards the
+//!   corners ([`vignette_gain`]).
 //! * **Transform**: vertical / horizontal perspective as a keystone homography about the frame
 //!   centre, then the angle and the scale.
 //!
@@ -228,16 +228,21 @@ impl LensMap {
         let rs2 = sx * sx + sy * sy;
         let [v1, v2, v3] = self.vig_profile;
         let falloff = (1.0 + v1 * rs2 + v2 * rs2 * rs2 + v3 * rs2 * rs2 * rs2).max(0.05);
-        let start = (1.0 - self.vig_mid) * 0.9;
-        let t = ((rs2.sqrt() - start) / (1.0 - start + 1e-9)).clamp(0.0, 1.0);
-        let ramp = t * t * (3.0 - 2.0 * t);
-        let gain = 2f64.powf(self.vig_amount * 1.5 * ramp) / falloff;
+        let gain = vignette_gain(self.vig_amount, self.vig_mid, rs2) / falloff;
         let sample = Sample { p: to_px(1.0), pr: to_px(1.0 + self.ca_r), pb: to_px(1.0 + self.ca_b), gain: gain as f32 };
         match &self.lcp {
             Some(profile) => profile.sample(sample, self.frame, self.corrections[0], self.corrections[1], self.corrections[2]),
             None => Some(sample),
         }
     }
+}
+
+/// The exposure of the Vignette sliders at the squared radius `r2` (1 in the corner): `amount` 1 gives the corner four
+/// times its light and -1 a quarter of it, and the effect grows with a power of the radius, from 2 at `midpoint` 0 to 10
+/// at 1. Fitted to the values measured for #30702.
+fn vignette_gain(amount: f64, midpoint: f64, r2: f64) -> f64 {
+    let gain = 1.0 + (4f64.powf(amount.abs()) - 1.0) * r2.min(1.0).powf(1.0 + 4.0 * midpoint);
+    if amount < 0.0 { 1.0 / gain } else { gain }
 }
 
 /// Smallest scale (percent) at which every output pixel samples fully inside the frame (Auto Scale).
@@ -598,3 +603,7 @@ mod shared_sample_tests;
 #[cfg(test)]
 #[path = "lens_auto_scale_tests.rs"]
 mod lens_auto_scale_tests;
+
+#[cfg(test)]
+#[path = "lens_vignette_midpoint_tests.rs"]
+mod lens_vignette_midpoint_tests;
