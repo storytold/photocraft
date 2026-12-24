@@ -44,7 +44,11 @@ fn refused(s: &mut Session, cmd: &str, params: Value, want: &str) {
 #[test]
 fn whole_canvas_renders_refuse_a_canvas_past_the_budget() {
     for cmd in ["layer.flattenImage", "layer.stampVisible", "layer.stampDown", "edit.copyMerged"] {
-        refused(&mut huge("white").0, cmd, json!({}), FLATTEN);
+        let (mut s, _) = huge("white");
+        if cmd == "edit.copyMerged" {
+            s.execute("select.rect", json!({"x": 10, "y": 10, "width": 2, "height": 2})).unwrap();
+        }
+        refused(&mut s, cmd, json!({}), FLATTEN);
     }
     // Stamp Visible into an active empty pixel layer, which takes the stamp itself.
     let (mut s, _) = huge("white");

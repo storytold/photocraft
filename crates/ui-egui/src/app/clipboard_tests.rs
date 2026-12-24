@@ -328,6 +328,9 @@ fn newer_unexported_copies_do_not_track_an_older_os_signature() {
                 assert!(old_signature.is_some() && !app.clip_unmirrored);
                 app.run("file.new", serde_json::json!({"width": 8, "height": 8})).unwrap();
                 app.run("edit.fill", serde_json::json!({"color": "#0000ff"})).unwrap();
+                if copy_id == "edit.copyMerged" {
+                    app.run("select.all", serde_json::json!({})).unwrap();
+                }
                 write_fails.store(true, Ordering::SeqCst);
                 app.session.edit_prefs(|prefs| prefs.general.export_clipboard = !disable_export);
                 app.run(copy_id, serde_json::json!({})).unwrap();
