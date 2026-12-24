@@ -2019,6 +2019,8 @@ mod filter_gallery_grain_strength_tests;
 #[cfg(test)]
 mod filter_gallery_graphic_pen_tests;
 #[cfg(test)]
+mod filter_gallery_photocopy_tests;
+#[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;
 #[cfg(test)]
 mod paint_bucket_alpha_edge_tests;
