@@ -25,7 +25,8 @@ fn document(boards: &[[i32; 4]], snap: bool) -> Box<PhotocraftApp> {
     }
     app.sync_views();
     app.ui.views[0].zoom = 1.0;
-    app.ui.views[0].center = [350.0, 300.0];
+    // High enough that no drag ends near the edge of the view, where it would scroll.
+    app.ui.views[0].center = [350.0, 250.0];
     app.ui.views[0].clear_pending();
     app.ui.tool = Tool::Move;
     app.ui.tool_options.move_auto_select = false;
