@@ -3438,6 +3438,10 @@ fn free_transform_selection_of_pixel_layer_targeted_linked_mask_previews_mask() 
 }
 
 #[cfg(test)]
+#[path = "live_mask_tests.rs"]
+mod live_mask_tests;
+
+#[cfg(test)]
 #[path = "warp_arrow_keys_tests.rs"]
 mod warp_arrow_keys_tests;
 

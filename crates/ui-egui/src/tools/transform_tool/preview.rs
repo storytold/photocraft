@@ -32,6 +32,8 @@ pub(crate) struct Prepared {
     unfiltered: Unfiltered,
     /// [`super::OpenPreview::vacated`].
     vacated: Option<VacatedPart>,
+    /// The moving values of a lone layer mask, previewed through its layer ([`super::live_mask`]).
+    live_mask: Option<photocraft_raster::Surface>,
 }
 
 impl Prepared {
@@ -54,6 +56,7 @@ impl Prepared {
             source_authorize: None,
             unfiltered: Unfiltered::new(),
             vacated: None,
+            live_mask: None,
         }
     }
 
@@ -98,6 +101,7 @@ impl Prepared {
         preview.texture_rect = self.texture_rect;
         preview.unfiltered = self.unfiltered;
         preview.vacated = self.vacated;
+        preview.live_mask = self.live_mask.map(|lifted| super::live_mask::LiveMask::new(lifted, revision));
         preview.follow = selected.map(|ids| Follow { revision, hidden: self.hidden, selected: Some(ids) });
         app.transform_preview = Some(preview);
     }
@@ -122,12 +126,17 @@ pub(super) struct PendingPreview<T = Prepared> {
     pub(super) revision: u64,
 }
 
+/// Whether a [`PendingPreview`] builds on a worker. The web build has none: there it runs inside a frame.
+pub(super) fn builds_off_thread(app: &PhotocraftApp) -> bool {
+    !app.session.cooperative_jobs() && !cfg!(target_arch = "wasm32")
+}
+
 impl<T: Send + 'static> PendingPreview<T> {
     pub(super) fn new(
         app: &PhotocraftApp,
         ctx: &egui::Context,
         revision: u64,
-        prepare: impl FnOnce(&dyn Fn() -> bool) -> PreviewResult<T> + Send + 'static,
+        prepare: impl FnOnce(&(dyn Fn() -> bool + Sync)) -> PreviewResult<T> + Send + 'static,
     ) -> Self {
         let (tx, result) = std::sync::mpsc::sync_channel(1);
         let cancel = craft::host::queue::Cancel::new();
@@ -141,11 +150,11 @@ impl<T: Send + 'static> PendingPreview<T> {
                 repaint.request_repaint();
             }
         });
-        let inline = if app.session.cooperative_jobs() || cfg!(target_arch = "wasm32") {
-            Some(build)
-        } else {
+        let inline = if builds_off_thread(app) {
             app.framework.host().jobs().spawn("transform-preview", build);
             None
+        } else {
+            Some(build)
         };
         ctx.request_repaint();
         Self { result, inline, cancel, revision, frame: ctx.cumulative_frame_nr() }
@@ -211,7 +220,7 @@ pub(super) fn open_pending_preview(
     let revision = app.session.active().ok_or("no document")?.revision;
     let selected = if transform.target.is_none() || crate::frame_tool::frame_transform(&transform) { selected_now(app) } else { None };
     let session = transform.id;
-    let pending = PendingPreview::new(app, ctx, revision, prepare);
+    let pending = PendingPreview::new(app, ctx, revision, move |canceled| prepare(canceled));
     let textures = PreviewTextures::new(
         &mut app.texture_serials,
         format!("transform-{session}-pending"),
@@ -228,6 +237,7 @@ pub(super) fn open_pending_preview(
 pub(crate) fn poll_preview(app: &mut PhotocraftApp, ctx: &egui::Context) {
     finish_preview(app, ctx, false);
     super::sharp_type::poll(app, ctx);
+    super::live_mask::poll(app, ctx);
 }
 
 /// Publish the prepared snapshot and its moving pixels together. An explicit switch to Warp
@@ -366,6 +376,7 @@ pub(super) fn prepare_layer(
         texture_rect: (texture != b).then_some(texture),
         unfiltered,
         vacated: fill.map(|fill| VacatedPart { source: doc.clone(), layer: id, fill, failed: None, changes: 0 }),
+        live_mask: None,
     })
 }
 
@@ -439,7 +450,38 @@ pub(super) fn prepare_several(
         texture_rect: None,
         unfiltered: Unfiltered::new(),
         vacated: None,
+        live_mask: None,
     })
+}
+
+/// Whether the picture includes the layer: it, every group around it and the layers these are
+/// clipped to are visible.
+fn layer_drawn(doc: &Document, layer: LayerId) -> bool {
+    let Some(path) = doc.path_of(layer) else { return false };
+    let mut siblings = &doc.layers[..];
+    for i in path {
+        let Some(l) = siblings.get(i) else { return false };
+        let base = siblings.iter().take(i + 1).rfind(|l| !l.clipped);
+        if !l.visible || base.is_some_and(|b| !b.visible) {
+            return false;
+        }
+        siblings = l.children().unwrap_or(&[]);
+    }
+    true
+}
+
+/// Whether the layer's mask changes the picture: not a disabled one, nor one of a layer that isn't drawn.
+pub(super) fn mask_shows(doc: &Document, layer: LayerId) -> bool {
+    doc.layer(layer).and_then(|l| l.mask.as_ref()).is_some_and(|m| m.enabled) && layer_drawn(doc, layer)
+}
+
+/// Whether the box over the layer's mask previews live through the layer. A linked mask of a layer with pixels
+/// that is transformed by itself (a part of it selected) keeps the grey preview: what the reference does there
+/// is not measured (#27065).
+fn previews_live(doc: &Document, layer: LayerId) -> bool {
+    let Some(l) = doc.layer(layer) else { return false };
+    let linked = l.mask.as_ref().is_some_and(|m| m.linked);
+    !linked || matches!(l.content, LayerContent::Adjustment(_) | LayerContent::Fill(_))
 }
 
 pub(super) fn prepare_lone(
@@ -465,6 +507,9 @@ pub(super) fn prepare_lone(
     let (lifted, rest) = tc::split_gray_selected(surf, sel).map_err(|e| e.to_string())?.ok_or("this channel can't be transformed")?;
     check_cancel(canceled)?;
     let mut pd = doc.clone();
+    // Alpha channels and the Quick Mask change nothing in the picture: they keep the grey preview. A mask
+    // that isn't shown now (disabled, or its layer not drawn) keeps its live state: it may show later.
+    let shows_through_layer = *target == json!("mask") && previews_live(doc, layer);
     let tp = json!({ "target": target });
     if let Ok(Some(s)) = tc::lone_target_mut(&mut pd, Some(layer), &tp) {
         *s = rest;
@@ -485,6 +530,7 @@ pub(super) fn prepare_lone(
         texture_rect: None,
         unfiltered: Unfiltered::new(),
         vacated: None,
+        live_mask: shows_through_layer.then_some(lifted),
     })
 }
 

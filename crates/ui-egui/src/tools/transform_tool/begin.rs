@@ -848,9 +848,10 @@ pub(super) fn fold_made(app: &mut PhotocraftApp, document: DocId, layer: LayerId
     }
 }
 
-/// Free Transform of a targeted unlinked layer mask, alpha channel or Quick Mask by itself: the
-/// box frames its content (or the selection) and previews the moving values in grey over the
-/// document with them vacated.
+/// Free Transform of a targeted layer mask, alpha channel or Quick Mask by itself: the box frames its
+/// content (or the selection). An unlinked mask, or a linked one of an adjustment or fill layer, previews
+/// live through its layer ([`super::live_mask`]); the others (a selected part of a pixel layer's linked
+/// mask, alpha channels, the Quick Mask) as the moving values in grey over the document with them vacated.
 fn begin_lone(
     app: &mut PhotocraftApp,
     ctx: &egui::Context,
