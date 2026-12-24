@@ -219,6 +219,11 @@ pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
     let moved = s.edit("Distribute", |doc, _| {
         let mut items = bounded_layers(doc, top_level(doc, &sel));
         if items.len() < 3 {
+            // Two bounded endpoints have nothing to move. A third independent layer
+            // still counts for the history step, but a selected descendant does not.
+            if items.len() == 2 && top_level(doc, &sel).len() >= 3 {
+                return Ok(0);
+            }
             return Err(EngineError::Other("distributing needs three or more layers with content".into()));
         }
         let n = items.len();
@@ -276,6 +281,10 @@ mod align_group_locked_child_tests;
 #[cfg(test)]
 #[path = "align_half_pixel_tests.rs"]
 mod align_half_pixel_tests;
+
+#[cfg(test)]
+#[path = "distribute_empty_layer_tests.rs"]
+mod distribute_empty_layer_tests;
 
 #[cfg(test)]
 #[path = "align_position_lock_enabled_tests.rs"]
