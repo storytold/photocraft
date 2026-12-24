@@ -515,6 +515,16 @@ pub fn restrict_to_color(before: &Document, after: &mut Document, id: LayerId, c
 /// does. A channel has no transparency of its own, so the other channels and the layer's alpha
 /// stay; partly selected pixels blend.
 pub(crate) fn clear_color_channel(doc: &mut Document, id: LayerId, k: usize, background: [f32; 4]) -> Result<()> {
+    fill_color_channel(doc, id, k, background, false)
+}
+
+/// [`clear_color_channel`] for Cut: a fully transparent pixel keeps its stored colour, because the
+/// copy Cut makes doesn't hold it.
+pub(crate) fn cut_color_channel(doc: &mut Document, id: LayerId, k: usize, background: [f32; 4]) -> Result<()> {
+    fill_color_channel(doc, id, k, background, true)
+}
+
+fn fill_color_channel(doc: &mut Document, id: LayerId, k: usize, background: [f32; 4], keep_empty: bool) -> Result<()> {
     let canvas = doc.bounds();
     let sel = doc.selection.clone();
     let area = sel.as_ref().map_or(canvas, |m| m.content_bounds().intersect(&canvas));
@@ -532,6 +542,9 @@ pub(crate) fn clear_color_channel(doc: &mut Document, id: LayerId, k: usize, bac
         sel.as_ref().map(|m| crate::allocation::read_region(m, area, "clearing a channel selection").map(|v| (v, m.format().channels().max(1)))).transpose()?;
     let mut px = crate::allocation::read_region(surf, area, "clearing a channel")?;
     for (i, p) in px.chunks_exact_mut(n).enumerate() {
+        if keep_empty && fmt.alpha && crate::channel_clip::is_empty_pixel(p) {
+            continue;
+        }
         let w = cover.as_ref().map_or(1.0, |(m, mk)| m.get(i * mk).copied().unwrap_or(0.0));
         if let Some(c) = p.get_mut(k) {
             *c += (v - *c) * w.clamp(0.0, 1.0);

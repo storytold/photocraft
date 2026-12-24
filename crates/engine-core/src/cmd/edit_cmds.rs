@@ -1534,11 +1534,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 let id = if colors.is_some() { crate::commands::layer_param(s, p)? } else { active_id(s)? };
                 crate::commands::check_pixels_unlocked(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
                 if let Some(colors) = colors {
-                    let result = crate::channel_clip::copy_colors(s, p, colors)?;
+                    let result = crate::channel_clip::copy_colors(s, p, colors).map_err(crate::channel_clip::cut_refusal)?;
                     let bg = s.tools.background;
                     s.edit("Cut Pixels", |doc, _| {
                         for k in colors.indices() {
-                            crate::channel_cmds::clear_color_channel(doc, id, k, bg)?;
+                            crate::channel_cmds::cut_color_channel(doc, id, k, bg)?;
                         }
                         Ok(())
                     })?;

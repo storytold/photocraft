@@ -126,7 +126,31 @@ fn copying_a_channel_of_an_empty_layer_is_refused_and_keeps_the_clipboard() {
         run(&mut s, "layer.new.layer", json!({}));
         run(&mut s, "channel.target", target.clone());
         assert!(s.execute("edit.copy", json!({})).is_err(), "{target}");
+        let cut = s.execute("edit.cut", json!({})).unwrap_err().to_string();
+        assert!(cut.contains("Could not cut"), "{target}: {cut}");
         assert!(s.clipboard.is_none(), "{target}");
+    }
+}
+
+#[test]
+fn cut_keeps_the_stored_colour_of_transparent_pixels() {
+    for target in [json!({"channel": "red"}), json!({"colors": [0, 1]})] {
+        let mut s = session(8);
+        s.edit("colour under transparency", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 10, 10), &[0.2, 0.4, 0.6, 0.0]);
+            Ok(())
+        })
+        .unwrap();
+        let pixel = |s: &Session, x, y| {
+            let st = s.active().unwrap();
+            st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().pixel(x, y)
+        };
+        let (empty, painted) = (pixel(&s, 5, 5), pixel(&s, 30, 20));
+        s.tools.background = [1.0; 4];
+        run(&mut s, "channel.target", target.clone());
+        run(&mut s, "edit.cut", json!({}));
+        assert_eq!(pixel(&s, 5, 5), empty, "{target}");
+        assert_ne!(pixel(&s, 30, 20), painted, "{target}");
     }
 }
 
