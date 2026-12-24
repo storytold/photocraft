@@ -1192,3 +1192,17 @@ fn rasterize_fill_layer_on_a_huge_document_is_refused_not_a_panic() {
     assert_eq!(s.active().unwrap().history.past_len(), steps);
     assert!(!s.active().unwrap().is_dirty());
 }
+
+#[test]
+fn rasterize_layer_content_guard_stops_at_the_compositor_render_cap() {
+    // 32768 x 32768 px is MAX_RENDER_PIXELS (2^30), the largest canvas `render_layer` fills.
+    let cap = u64::from(32768u32) * u64::from(32768u32);
+    assert_eq!(cap, photocraft_compose::MAX_RENDER_PIXELS);
+    assert!(check_content_area(photocraft_geom::Rect::new(0, 0, 32768, 32768)).is_ok());
+    // One more row is past the cap: refused with the working-memory error, not a later assert.
+    let err = check_content_area(photocraft_geom::Rect::new(0, 0, 32768, 32769)).unwrap_err().to_string();
+    assert!(err.contains("Rasterize Layer"), "{err}");
+    assert!(err.contains("working memory"), "{err}");
+    // The sizes past the old 8 GiB dense budget but under the cap keep working (268 to 1074 MP).
+    assert!(check_content_area(photocraft_geom::Rect::new(0, 0, 20000, 20000)).is_ok());
+}

@@ -1025,6 +1025,13 @@ fn show_only(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "shownAlone": solo }))
 }
 
+/// Refuses a canvas `render_layer` cannot fill. Past the compositor's pixel cap it returns an
+/// empty buffer, which used to reach the region length assert (#25729); below the cap it returns
+/// a full buffer, so every size the compositor still renders keeps rasterizing.
+fn check_content_area(canvas: photocraft_geom::Rect) -> Result<()> {
+    crate::allocation::check_dense_within(canvas, 16, 16 * photocraft_compose::MAX_RENDER_PIXELS, "Rasterize Layer")
+}
+
 /// Pixels of a fill or smart-object layer's content alone (no mask, effects or opacity).
 fn content_pixels(doc: &Document, l: &Layer) -> Result<photocraft_raster::Surface> {
     let mut tmp = l.clone();
@@ -1039,7 +1046,7 @@ fn content_pixels(doc: &Document, l: &Layer) -> Result<photocraft_raster::Surfac
     let canvas = doc.bounds();
     let fmt = doc.pixel_format();
     let n = fmt.channels();
-    crate::allocation::check_dense(canvas, 16 + 4 * n as u64, "Rasterize Layer")?;
+    check_content_area(canvas)?;
     let buf = photocraft_compose::render_layer(&tmp, canvas);
     let mut data = vec![0.0f32; buf.px.len() * n];
     for (p, out) in buf.px.iter().zip(data.chunks_exact_mut(n)) {
