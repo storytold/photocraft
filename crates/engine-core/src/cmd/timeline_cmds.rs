@@ -99,6 +99,67 @@ fn step(s: &mut Session, delta: i64) -> Result<Value> {
     })
 }
 
+fn first_frame(s: &mut Session) -> Result<Value> {
+    with_timeline(s, |t| {
+        if let Some(t) = t {
+            t.current = 0;
+        }
+    })
+}
+
+fn last_frame(s: &mut Session) -> Result<Value> {
+    with_timeline(s, |t| {
+        if let Some(t) = t {
+            t.current = t.duration.saturating_sub(1);
+        }
+    })
+}
+
+/// The optional `frame` param of the work-area commands: a whole number from 0, `None` when it is
+/// left out or `null`. A frame past the timeline's end is not an error: `Timeline::clamp` brings
+/// the work area back inside, as `timeline.setFrame` brings the playhead back.
+fn frame_param(cmd: &str, p: &Value) -> Result<Option<usize>> {
+    let Some(v) = p.get("frame").filter(|v| !v.is_null()) else { return Ok(None) };
+    v.as_u64()
+        .map(|f| Some(usize::try_from(f).unwrap_or(usize::MAX)))
+        .ok_or_else(|| bad(cmd, format!("`frame` must be a whole number of frames from 0, got {v}")))
+}
+
+/// Start the work area on a frame, the playhead's when none is named. The end stays where it is
+/// unless the start reaches it: `Timeline::clamp` then puts the end one frame after the start.
+fn set_work_start(s: &mut Session, p: &Value) -> Result<Value> {
+    let frame = frame_param("timeline.setWorkAreaStart", p)?;
+    with_timeline(s, |t| {
+        if let Some(t) = t {
+            t.work_start = frame.unwrap_or(t.current);
+        }
+    })
+}
+
+/// End the work area on a frame, the playhead's when none is named: that frame is the last one
+/// inside (`workEnd` is the frame after it). The start stays where it is unless it lies after
+/// that frame, and then moves onto it.
+fn set_work_end(s: &mut Session, p: &Value) -> Result<Value> {
+    let frame = frame_param("timeline.setWorkAreaEnd", p)?;
+    with_timeline(s, |t| {
+        if let Some(t) = t {
+            let last = frame.unwrap_or(t.current);
+            t.work_end = last.saturating_add(1);
+            // `Timeline::clamp` keeps the start and pushes the end after it, so the start gives way here.
+            t.work_start = t.work_start.min(last);
+        }
+    })
+}
+
+fn reset_work_area(s: &mut Session) -> Result<Value> {
+    with_timeline(s, |t| {
+        if let Some(t) = t {
+            t.work_start = 0;
+            t.work_end = t.duration;
+        }
+    })
+}
+
 fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
     let fps = fps_param("timeline.setProps", p)?;
     let duration = duration_param("timeline.setProps", p)?;
@@ -160,7 +221,26 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("timeline.setFrame", "Go to Frame", r#"{frame} → {timeline}"#, has_timeline, |s, p| set_frame(s, p)),
         spec!("timeline.nextFrame", "Next Frame", "{} → {timeline}", has_timeline, |s, _| step(s, 1)),
         spec!("timeline.previousFrame", "Previous Frame", "{} → {timeline}", has_timeline, |s, _| step(s, -1)),
+        spec!("timeline.firstFrame", "Go to First Frame", "{} → {timeline}", has_timeline, |s, _| first_frame(s)),
+        spec!("timeline.lastFrame", "Go to Last Frame", "{} → {timeline}", has_timeline, |s, _| last_frame(s)),
+        spec!("timeline.back10Frames", "Go Back 10 Frames", "{} → {timeline}", has_timeline, |s, _| step(s, -10)),
+        spec!("timeline.forward10Frames", "Go Forward 10 Frames", "{} → {timeline}", has_timeline, |s, _| step(s, 10)),
         spec!("timeline.setProps", "Timeline Settings", r#"{fps?, duration?, workStart?, workEnd?} → {timeline}"#, has_timeline, |s, p| set_props(s, p)),
+        spec!(
+            "timeline.setWorkAreaStart",
+            "Set Work Area Start",
+            r#"{"frame":int? (the first timeline frame inside the work area, from 0; default: the playhead's)} → {timeline}"#,
+            has_timeline,
+            |s, p| set_work_start(s, p)
+        ),
+        spec!(
+            "timeline.setWorkAreaEnd",
+            "Set Work Area End",
+            r#"{"frame":int? (the last timeline frame inside the work area, from 0; default: the playhead's)} → {timeline}"#,
+            has_timeline,
+            |s, p| set_work_end(s, p)
+        ),
+        spec!("timeline.resetWorkArea", "Reset Work Area", "{} → {timeline}", has_timeline, |s, _| reset_work_area(s)),
         spec!("timeline.info", "Timeline Info", "{} → {timeline:{…, tracks:[{kind, name, layer, clip:{start, length}}]}}", has_doc, |s, _| info(s)),
     ]
 }
@@ -318,5 +398,107 @@ mod tests {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
         assert!(s.execute("timeline.setFrame", json!({"frame": 1})).is_err());
+    }
+
+    /// Without a timeline only `timeline.create` and `timeline.info` can run. Every other command of the table is
+    /// refused, without a document too: it would find nothing to change and answer `{timeline: null}` as if it had
+    /// worked.
+    #[test]
+    fn only_create_and_info_run_without_a_timeline() {
+        for spec in specs() {
+            if matches!(spec.id, "timeline.create" | "timeline.info") {
+                continue;
+            }
+            let mut s = crate::session();
+            let e = s.execute(spec.id, json!({})).expect_err(spec.id);
+            assert!(matches!(e, EngineError::Disabled(..)), "{}: no document: {e}", spec.id);
+            s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            let before = snapshot(&s);
+            let e = s.execute(spec.id, json!({})).expect_err(spec.id);
+            assert!(matches!(e, EngineError::Disabled(..)), "{}: no timeline: {e}", spec.id);
+            assert_eq!(snapshot(&s), before, "{}: nothing changes", spec.id);
+        }
+    }
+
+    /// A 24-frame timeline whose work area is frames 4 to 11.
+    fn narrowed_work_area() -> Session {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        s.execute("timeline.create", json!({"duration": 24})).unwrap();
+        s.execute("timeline.setProps", json!({"workStart": 4, "workEnd": 12})).unwrap();
+        s
+    }
+
+    fn work_area(r: &Value) -> (u64, u64) {
+        (r["timeline"]["workStart"].as_u64().unwrap(), r["timeline"]["workEnd"].as_u64().unwrap())
+    }
+
+    /// Without `frame` an edge goes to the playhead, and the playhead's frame is inside the area either way: the end
+    /// is stored as the frame after it. Inside the area the other edge stays where it is.
+    #[test]
+    fn a_work_area_edge_without_a_frame_goes_to_the_playhead_whose_frame_stays_inside() {
+        let mut s = narrowed_work_area();
+        s.execute("timeline.setFrame", json!({"frame": 6})).unwrap();
+        assert_eq!(work_area(&s.execute("timeline.setWorkAreaStart", json!({})).unwrap()), (6, 12), "the area starts on the playhead's frame");
+        s.execute("timeline.setFrame", json!({"frame": 9})).unwrap();
+        assert_eq!(work_area(&s.execute("timeline.setWorkAreaEnd", json!({})).unwrap()), (6, 10), "frame 9 is the last one inside");
+    }
+
+    /// The work area always holds a frame, so an edge set past the other one takes that one along: a start on or
+    /// after the end puts the end after it, and an end before the start brings the start onto its frame.
+    #[test]
+    fn a_work_area_edge_set_past_the_other_edge_moves_both() {
+        let mut s = narrowed_work_area();
+        // The frame the area stops before is the first one a start can no longer leave the end behind.
+        let (start, end) = work_area(&s.execute("timeline.setWorkAreaStart", json!({"frame": 12})).unwrap());
+        assert!(start == 12 && end > start, "the end follows the start: {start}..{end}");
+        let (start, end) = work_area(&s.execute("timeline.setWorkAreaEnd", json!({"frame": 2})).unwrap());
+        assert!(start <= 2 && end == 3, "the start gives way to the end: {start}..{end}");
+    }
+
+    /// A frame past the timeline's end is taken as its last frame, as `timeline.setFrame` takes it, up to the
+    /// largest number a request can carry.
+    #[test]
+    fn a_work_area_edge_past_the_timeline_s_end_lands_on_its_last_frame() {
+        for frame in [24, u64::MAX] {
+            let mut s = narrowed_work_area();
+            let (start, end) = work_area(&s.execute("timeline.setWorkAreaEnd", json!({"frame": frame})).unwrap());
+            assert_eq!((start, end), (4, 24), "{frame}: the area ends with the timeline and keeps its start");
+            let (start, end) = work_area(&s.execute("timeline.setWorkAreaStart", json!({"frame": frame})).unwrap());
+            assert_eq!((start, end), (23, 24), "{frame}: the area is the last frame");
+        }
+    }
+
+    /// #1009's sweep for the navigation and work-area commands: on a timeline stored with `duration` 0 or
+    /// `usize::MAX`, a playhead past the end and an inverted work area, each one answers with the playhead and a
+    /// work area of at least one frame on the timeline.
+    #[test]
+    fn navigation_and_work_area_commands_are_safe_on_any_stored_timeline() {
+        const COMMANDS: [&str; 7] = [
+            "timeline.firstFrame",
+            "timeline.lastFrame",
+            "timeline.back10Frames",
+            "timeline.forward10Frames",
+            "timeline.setWorkAreaStart",
+            "timeline.setWorkAreaEnd",
+            "timeline.resetWorkArea",
+        ];
+        // One session for every case: each case stores its own timeline over the one the case before left.
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        for duration in [0, 1, usize::MAX] {
+            for current in [0, usize::MAX] {
+                for cmd in COMMANDS {
+                    let st = s.active_mut().unwrap();
+                    let mut doc = (*st.doc).clone();
+                    doc.timeline = Some(Timeline { fps: f32::NAN, duration, current, work_start: usize::MAX, work_end: 0 });
+                    *st.doc_mut() = Arc::new(doc);
+                    let r = s.execute(cmd, json!({})).unwrap_or_else(|e| panic!("{cmd} d={duration} c={current}: {e}"));
+                    let t = &r["timeline"];
+                    let [d, c, start, end] = ["duration", "current", "workStart", "workEnd"].map(|key| t[key].as_u64().unwrap());
+                    assert!(d >= 1 && c < d && start < end && end <= d, "{cmd} d={duration} c={current}: {t}");
+                }
+            }
+        }
     }
 }

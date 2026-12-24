@@ -1058,7 +1058,14 @@ timeline.delete
 timeline.setFrame
 timeline.nextFrame
 timeline.previousFrame
+timeline.firstFrame
+timeline.lastFrame
+timeline.back10Frames
+timeline.forward10Frames
 timeline.setProps
+timeline.setWorkAreaStart
+timeline.setWorkAreaEnd
+timeline.resetWorkArea
 timeline.info
 layer.videoLayers.newBlankVideoLayer
 layer.videoLayers.insertBlankFrame
