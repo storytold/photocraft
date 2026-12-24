@@ -630,6 +630,15 @@ impl DockPanels<String> for Panels<'_> {
         let closing_only = registry::entry(panel).is_some_and(|entry| entry.closing_rows_only);
         !closing_only || matches!(command, DockCommands::ClosePanel | DockCommands::CloseGroup)
     }
+
+    /// Close and Close Tab Group are greyed while the panel holds them (`PanelEntry::close_held`).
+    fn dock_command_enabled(&self, panel: &String, command: DockCommands) -> bool {
+        !matches!(command, DockCommands::ClosePanel | DockCommands::CloseGroup) || !registry::entry(panel).is_some_and(|entry| (entry.close_held)(self.app))
+    }
+
+    fn panel_menu_button(&self, panel: &String) -> bool {
+        registry::entry(panel).is_some_and(|entry| entry.menu_button)
+    }
 }
 
 /// The panel whose flyout keeps every row uncoloured whatever Edit › Menus says, as measured in the reference
@@ -1718,3 +1727,6 @@ mod dock_shift_tab_left_column_tests;
 #[cfg(test)]
 #[path = "panel_menu_tab_group_tests.rs"]
 mod panel_menu_tab_group_tests;
+#[cfg(test)]
+#[path = "properties_panel_menu_in_box_tests.rs"]
+mod properties_panel_menu_in_box_tests;
