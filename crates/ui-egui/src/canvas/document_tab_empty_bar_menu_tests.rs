@@ -202,6 +202,39 @@ fn a_press_after_the_release_in_the_same_pass_does_not_decide() {
     assert_eq!(labels(&h), ROWS, "the click began and ended on the bar");
 }
 
+/// The bar's own menu lies over part of the bar: a press on it is not one on the bar. A press beside it is.
+#[test]
+fn a_press_on_the_open_menu_does_not_count_as_one_on_the_bar() {
+    let mut h = harness();
+    let at = empty_bar(&h);
+    let beside = at - vec2(60.0, 0.0);
+    let opened_beside = |h: &H| rows(h).first().is_some_and(|row| (row.2.left() - beside.x).abs() < 40.0);
+    right_click(&mut h, at);
+    secondary(&mut h, at + vec2(8.0, 4.0), true);
+    secondary(&mut h, beside, false);
+    assert!(!opened_beside(&h), "{:?}", rows(&h));
+
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+    right_click(&mut h, at);
+    right_click(&mut h, beside);
+    assert!(opened_beside(&h), "a click beside the open menu moves it: {:?}", rows(&h));
+}
+
+/// A press the strip never saw (it was hidden, or the button went down outside the window) counts for nothing, also
+/// after an earlier click on the bar.
+#[test]
+fn a_release_without_a_press_does_not_reuse_an_earlier_one() {
+    let mut h = harness();
+    let at = empty_bar(&h);
+    right_click(&mut h, at);
+    assert_eq!(labels(&h), ROWS);
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+    secondary(&mut h, at, false);
+    assert!(labels(&h).is_empty(), "{:?}", labels(&h));
+}
+
 /// Not measured in the reference, so unchanged: no menu while the active document is in a floating window.
 #[test]
 fn no_menu_while_the_active_document_floats() {

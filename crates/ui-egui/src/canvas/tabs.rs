@@ -32,7 +32,7 @@ struct TabMenu {
     asked: Option<(ViewKey, Pos2)>,
     /// What the right click was on.
     on: MenuOn,
-    /// Whether the last press of the secondary button went down on the strip.
+    /// Whether the secondary button is held from a press on the strip.
     pressed_here: bool,
 }
 
@@ -64,7 +64,7 @@ pub(super) fn strip(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<
     let mut menu = cx.keep::<TabMenu>().clone();
     // The strip reports where the button came up; a drag that began elsewhere (a brush resize on the canvas) and ends
     // over the bar asks for no menu.
-    let began_here = follow_secondary(&ctx, response.rect, out.empty_context_release, &mut menu.pressed_here);
+    let began_here = follow_secondary(&ctx, &response, out.empty_context_release, &mut menu.pressed_here);
     let empty = out.empty_context_release.filter(|_| began_here);
     if let Some(asked) = apply(app, &ctx, out) {
         menu.asked = Some(asked);
@@ -79,22 +79,29 @@ pub(super) fn strip(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<
     *cx.keep::<TabMenu>() = menu;
 }
 
-/// Follows the secondary button through this pass's input, in order. `pressed_here` holds whether its last press went
-/// down on `bar`, from pass to pass. Returns whether the press that the release at `release` ended went down there: a
-/// pass can hold another press after that release.
-fn follow_secondary(ctx: &egui::Context, bar: egui::Rect, release: Option<Pos2>, pressed_here: &mut bool) -> bool {
+/// Follows the secondary button through this pass's input, in order. `pressed_here` holds, from pass to pass,
+/// whether it is held from a press on `bar` itself, not on a menu or window over it. Returns whether the press that the
+/// release at `release` ended was one: a pass can hold another press after that release.
+fn follow_secondary(ctx: &egui::Context, bar: &Response, release: Option<Pos2>, pressed_here: &mut bool) -> bool {
+    let events: Vec<(Pos2, bool)> = ctx.input(|i| {
+        let secondary = i.events.iter().filter_map(|event| match event {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, .. } => Some((*pos, *pressed)),
+            _ => None,
+        });
+        secondary.collect()
+    });
     let mut began_here = false;
-    ctx.input(|i| {
-        for event in &i.events {
-            if let egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, .. } = event {
-                if *pressed {
-                    *pressed_here = bar.contains(*pos);
-                } else if release == Some(*pos) {
-                    began_here = *pressed_here;
-                }
+    for (pos, pressed) in events {
+        if pressed {
+            *pressed_here = bar.rect.contains(pos) && ctx.layer_id_at(pos) == Some(bar.layer_id);
+        } else {
+            // A release whose press this strip never saw finds nothing left from an earlier click.
+            let held = std::mem::take(pressed_here);
+            if release == Some(pos) {
+                began_here = held;
             }
         }
-    });
+    }
     began_here
 }
 
