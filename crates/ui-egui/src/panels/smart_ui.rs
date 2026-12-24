@@ -20,6 +20,10 @@ pub(crate) fn filter_label(f: &photocraft_doc::SmartFilter) -> String {
     if command == "image.adjustments.vibrance" {
         return tl!("Color and vibrance").to_string();
     }
+    // As in the reference application (#31528).
+    if command == "filter.blurGallery.pathBlur" {
+        return tl!("Blur Gallery").to_string();
+    }
     if command == photocraft_engine::smart_cmds::UNSUPPORTED_FILTER {
         let name = f.params.get("name").and_then(Value::as_str).unwrap_or("Smart filter");
         return format!("{} (kept, not editable)", name.trim_end_matches("...").trim_end_matches('…'));

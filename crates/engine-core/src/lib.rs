@@ -425,6 +425,8 @@ mod fill_layer_mode_tests;
 #[cfg(test)]
 mod fill_quick_mask_opacity_rounding_tests;
 #[cfg(test)]
+mod gallery_step_names_tests;
+#[cfg(test)]
 mod group_layers_starts_open_tests;
 #[cfg(test)]
 mod group_modes_gray_lab16_tests;
