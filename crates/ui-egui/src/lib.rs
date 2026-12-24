@@ -1213,6 +1213,8 @@ mod pen_variants_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod adjustment_icon_define_tests;
 #[cfg(test)]
+mod character_styles_delete_confirm_tests;
+#[cfg(test)]
 mod color_replacement_digit_keys_tests;
 #[cfg(test)]
 mod color_replacement_size_pressure_default_tests;

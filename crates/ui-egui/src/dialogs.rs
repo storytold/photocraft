@@ -622,6 +622,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     convert_layers_prompt::answer,
     crate::analysis::dialogs::existing_marker_answer,
     delete_brush_group_alert::answer,
+    delete_character_styles_prompt::answer,
     delete_group_alert::answer,
     delete_layer_prompt::answer,
     mask_trash_prompt::answer,
@@ -1085,6 +1086,7 @@ mod define_pattern_dialog_tests;
 #[cfg(test)]
 mod define_pattern_empty_name_tests;
 pub(crate) mod delete_brush_group_alert;
+pub(crate) mod delete_character_styles_prompt;
 pub mod delete_group_alert;
 pub mod delete_layer_prompt;
 pub mod discard_ui;
