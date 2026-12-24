@@ -82,15 +82,29 @@ pub(crate) fn waiting(app: &PhotocraftApp) -> bool {
     app.framework.dialogs.is_open::<ScratchLaunch>()
 }
 
+/// The change OK would make now, which automation is judged for; `None` for another dialog or an unchanged list.
+pub(crate) fn command_of(app: &PhotocraftApp, id: DialogId) -> Option<(String, Value)> {
+    let disks = app.framework.dialogs.get_by_id::<ScratchLaunch>(id)?.disks();
+    changes(app, &disks).then(|| ("prefs.set".to_owned(), params(&disks)))
+}
+
+fn changes(app: &PhotocraftApp, disks: &[Value]) -> bool {
+    json!(app.session.prefs().scratch_disks.disks) != json!(disks)
+}
+
+fn params(disks: &[Value]) -> Value {
+    json!({"values": {SCRATCH_DISKS: disks}})
+}
+
 /// Stores the list OK answered with; the next frame's upkeep goes on with the start.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(answer) = app.framework.dialogs.take::<ScratchLaunch>() else { return };
     ctx.request_repaint();
     let DialogResult::Ok(disks) = answer else { return };
-    if json!(app.session.prefs().scratch_disks.disks) == json!(disks) {
+    if !changes(app, &disks) {
         return;
     }
-    if let Err(error) = app.run("prefs.set", json!({"values": {SCRATCH_DISKS: disks}})) {
+    if let Err(error) = app.run("prefs.set", params(&disks)) {
         app.ui.status = crate::i18n::fmt(tl!("Preferences weren't saved: {error}"), &[("error", &error)]);
         app.ui.status_error = true;
     }

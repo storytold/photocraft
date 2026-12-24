@@ -1605,7 +1605,7 @@ pub(super) fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
 /// The note under the scratch disks about the window Ctrl+Alt opens at launch (#25984).
 fn scratch_launch_hint(ui: &mut egui::Ui) {
     Row::new().show(ui, |ui, _| {
-        Icon::new(IconSpec::svg(IconId::new("info"))).show(ui);
+        Icon::new(IconSpec::svg(IconId::new("info"))).label(tl!("Info")).show(ui);
         Text::new(tl!("You can also change your scratch disks by holding control-alt when launching PhotoCraft.")).show(ui);
     });
 }

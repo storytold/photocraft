@@ -131,6 +131,27 @@ fn a_control_client_edits_the_list_but_cannot_switch_every_disk_off() {
     assert_eq!(saved(&h), ["/scratch/charlie"]);
 }
 
+/// A refused change is reported to the client and leaves the window open, instead of closing it as if it were stored.
+#[test]
+fn a_control_client_is_told_when_the_policy_refuses_the_disks() {
+    let (mut h, recovered) = launch(Some(true));
+    let before = saved(&h);
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.services.automation_command =
+        Some(Box::new(|id, _| if id == "prefs.set" { Err(photocraft_engine::EngineError::Other("preference changes denied".into())) } else { Ok(()) }));
+    let id = app.top_dialog().expect("the window is open");
+    app.framework.dialogs.set_json_field(&ctx, id, "disks", json!([{"enabled": true, "path": "/scratch/charlie"}])).unwrap();
+    app.automation_input = true;
+    let refused = crate::dialogs::confirm(app, &ctx, id);
+    app.automation_input = false;
+    assert!(refused.is_err_and(|error| error.contains("denied")));
+    h.run_steps(3);
+    assert!(open(&h));
+    assert_eq!(saved(&h), before);
+    assert!(!recovered.load(Ordering::Relaxed), "the start still waits");
+}
+
 #[test]
 fn the_page_mentions_the_keys_only_where_they_can_be_read() {
     for (held, shown) in [(Some(false), true), (None, false)] {
