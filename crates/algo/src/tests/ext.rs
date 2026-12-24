@@ -807,8 +807,8 @@ fn displace_shifts_by_map_and_shear_by_curve() {
     for x in 0..30 {
         assert_eq!(out.pixel(x, 7), s.pixel(x + 3, 7), "x={x}");
     }
-    let sh = run(&s, &FilterParams::Shear { points: vec![[0.0, 0.1], [1.0, 0.1]], undefined: UndefinedAreas::Wrap });
-    assert_eq!(sh.pixel(10, 4), s.pixel(8, 4));
+    let sh = run(&s, &FilterParams::Shear { points: vec![[0.0, 0.2], [1.0, 0.2]], undefined: UndefinedAreas::Wrap });
+    assert_eq!(sh.pixel(10, 4), s.pixel(7, 4));
 }
 
 /// #10444: Photoshop 2025, Displace at 100 % with constant maps on a synthetic image: level 160
