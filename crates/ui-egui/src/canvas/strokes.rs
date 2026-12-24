@@ -836,10 +836,20 @@ pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f6
     if doc != active {
         return None;
     }
+    if tool == Tool::Brush && on_layer_added_since_stroke(app) {
+        return None;
+    }
     if tool == Tool::Pencil && app.ui.tool_options.pencil_auto_erase && PencilAutoEraseEndpoint::current(app) != app.last_pencil_auto_erase {
         return None;
     }
     Some(point)
+}
+
+/// Whether the active layer was added after the last stroke: the Brush starts afresh there (#32202). The layer that
+/// this very press added above a Smart Object or type layer (Create new layer when brushing) does not count.
+fn on_layer_added_since_stroke(app: &PhotocraftApp) -> bool {
+    let active = app.session.active().and_then(|st| st.active_layer);
+    active.zip(app.layers_since_stroke).is_some_and(|(layer, mark)| layer > mark) && crate::rasterize_prompt::brush_new_layer_step(app, Tool::Brush).is_none()
 }
 
 /// Ends a painting gesture at its release: the painting part of the old gesture finish. A click
@@ -920,6 +930,7 @@ fn set_stroke_end(app: &mut PhotocraftApp, d: &PaintStroke, smoothing: Option<&p
     end[1] = sy;
     if let Some(st) = app.session.active() {
         app.last_stroke_end = Some((st.doc.id, end));
+        app.layers_since_stroke = Some(photocraft_doc::LayerId::fresh());
     }
 }
 
@@ -1162,6 +1173,10 @@ pub(crate) fn set_eraser_mode(app: &mut PhotocraftApp, mode: &str) {
         app.last_stroke_end = None;
     }
 }
+
+#[cfg(test)]
+#[path = "brush_shift_click_new_layer_tests.rs"]
+mod brush_shift_click_new_layer_tests;
 
 #[cfg(test)]
 #[path = "eraser_shift_click_mode_change_tests.rs"]

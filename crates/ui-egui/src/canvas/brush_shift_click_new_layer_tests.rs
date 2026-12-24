@@ -1,0 +1,47 @@
+//! #32202: the first Shift+click with the Brush on a layer added after the last stroke paints one dab, not a line from
+//! the point painted on the old layer.
+
+use egui::Modifiers;
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::canvas::testing;
+use crate::state::Tool;
+
+const FIRST: [f64; 2] = [20.5, 20.5];
+const SECOND: [f64; 2] = [100.5, 20.5];
+const THIRD: [f64; 2] = [100.5, 100.5];
+
+/// Whether the active layer is painted halfway between `from` and `to`.
+fn line(app: &PhotocraftApp, from: [f64; 2], to: [f64; 2]) -> bool {
+    let [x, y] = [0, 1].map(|i| ((from[i] + to[i]) / 2.0) as i32);
+    let st = app.session.active().unwrap();
+    st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, y)[3] > 0.5
+}
+
+#[test]
+fn a_new_layer_starts_afresh_and_an_existing_one_goes_on() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 120, "height": 120, "background": "white"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let existing = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("tools.setBrush", json!({"brush": {"size": 8, "hardness": 1.0}})).unwrap();
+    app.session.tools.brush.smoothing.amount = 0.0;
+    crate::tool_memory::select(&mut app, Tool::Brush);
+    testing::shown(&mut app);
+
+    testing::click(&mut app, FIRST, Modifiers::NONE);
+    app.run("layer.select", json!({"layer": existing.0})).unwrap();
+    app.run("select.all", json!({})).unwrap();
+    testing::click(&mut app, SECOND, Modifiers::SHIFT);
+    assert!(line(&app, FIRST, SECOND), "a layer that was already there and another command keep the start point");
+
+    app.run("layer.new.layer", json!({})).unwrap();
+    testing::click(&mut app, THIRD, Modifiers::SHIFT);
+    assert!(line(&app, THIRD, THIRD), "the dab at the click");
+    assert!(!line(&app, SECOND, THIRD), "no line from the old layer");
+    testing::click(&mut app, FIRST, Modifiers::SHIFT);
+    assert!(line(&app, THIRD, FIRST), "the next line starts at that dab");
+}

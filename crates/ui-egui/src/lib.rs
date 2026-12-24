@@ -450,6 +450,8 @@ pub struct PhotocraftApp {
     last_pencil_auto_erase: Option<canvas::strokes::PencilAutoEraseEndpoint>,
     /// Position and pen pressure at the last stroke's endpoint: ⇧-click interpolates from them (#178, #2827).
     last_stroke_end: Option<(DocId, [f64; 3])>,
+    /// An id taken when `last_stroke_end` was recorded: ids only grow, so a layer with a higher one was added since (#32202).
+    layers_since_stroke: Option<photocraft_doc::LayerId>,
     pencil_auto_erase_chain: Option<canvas::strokes::PencilAutoEraseChain>,
     /// Control+Alt-drag brush resize in progress (`brush_resize`, #231).
     pub(crate) brush_resize: brush_resize::PaintResize,
