@@ -617,7 +617,8 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
             None
         };
         let w = doc.size.width as usize;
-        let indices = quantize::quantize(&mut px, w, &pal, dither, amount, transparent);
+        let mut indices = quantize::quantize(&mut px, w, &pal, dither, amount, transparent);
+        quantize::order_forced(&mut pal, &mut indices, kind, forced);
         let index_background = transparent.is_some() && kind == PaletteKind::Exact;
         single_layer(
             doc,

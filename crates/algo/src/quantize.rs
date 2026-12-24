@@ -178,6 +178,27 @@ fn forced_colors(f: Forced) -> Vec<Rgb8> {
     }
 }
 
+/// Lists the forced Primaries or Web entries at the head of a computed palette from white down to black, red changing
+/// slowest and blue fastest, and renumbers `indices` to match. Call it after [`quantize`]: a pixel halfway between two
+/// entries takes the one listed first, so sorting before the match would change pixels. Other palettes keep their order.
+pub fn order_forced(pal: &mut [Rgb8], indices: &mut [u8], kind: PaletteKind, forced: Forced) {
+    let computed = matches!(kind, PaletteKind::Exact | PaletteKind::Perceptual | PaletteKind::Selective | PaletteKind::Adaptive);
+    if !computed || !matches!(forced, Forced::Primaries | Forced::Web) {
+        return;
+    }
+    let Some(head) = pal.get_mut(..forced_colors(forced).len()) else {
+        return;
+    };
+    let before = head.to_vec();
+    head.sort_unstable_by_key(|&color| std::cmp::Reverse(color));
+    let moved: Vec<u8> = before.iter().filter_map(|c| head.iter().position(|h| h == c)).map(|i| i as u8).collect();
+    for index in indices {
+        if let Some(&new) = moved.get(usize::from(*index)) {
+            *index = new;
+        }
+    }
+}
+
 /// Unique 8-bit colours with counts (opaque pixels only), sorted by colour.
 fn histogram(px: &[[f32; 4]]) -> Vec<(Rgb8, u32)> {
     // Pack each opaque pixel into one u32 (r, g, b from the top, so the numeric order is the
@@ -862,5 +883,8 @@ pub fn to_bitmap_custom(gray: &mut [f32], w: usize, map: &[f32], mw: usize, mh: 
     BitmapStrips::custom(w, map, mw, mh).convert(gray);
 }
 
+#[cfg(test)]
+#[path = "quantize_forced_order_tests.rs"]
+mod forced_order_tests;
 #[cfg(test)]
 mod tests;
