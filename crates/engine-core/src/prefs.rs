@@ -2607,8 +2607,10 @@ impl Preferences {
         if page || matches!(path, "interface" | "interface.showTooltips" | "tools" | "tools.showTooltips") {
             next.sync_tooltips(page);
         }
-        // A limit in MB from an older client: the percent is the one limit where the machine's memory is known.
+        // A limit in MB from an older client: the percent is the one limit where the machine's memory is known. The
+        // default is no limit, and what the key reads back as, so writing it back changes nothing.
         if path == "performance.memoryUsageMb"
+            && next.performance.memory_usage_mb != DEFAULT_MEMORY_USAGE_MB
             && let Some(ram) = crate::memory::physical_memory().filter(|&r| r > 0)
         {
             next.performance.memory_usage_percent = Some(nearest_memory_percent(next.performance.memory_usage_mb, ram));

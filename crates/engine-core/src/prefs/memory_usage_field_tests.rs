@@ -74,7 +74,7 @@ fn loading_an_older_file_keeps_its_limit() {
 fn the_last_of_the_two_keys_set_is_the_limit() {
     let Some(ram) = ram() else { return };
     let mut p = Preferences::default();
-    p.set("performance.memoryUsageMb", json!((ram >> 20) / 4)).unwrap();
+    p.set("performance.memoryUsageMb", json!((ram >> 20) / 4 | 1)).unwrap();
     assert_eq!(p.performance.memory_usage_percent, Some(25), "older clients set MB");
     p.set("performance.memoryUsagePercent", json!(80)).unwrap();
     let share = |percent: u64| budget(ram / 100 * percent);
@@ -82,6 +82,16 @@ fn the_last_of_the_two_keys_set_is_the_limit() {
     p.set("performance.memoryUsagePercent", json!(100)).unwrap();
     assert_eq!(p.performance.history_budget_bytes(), share(95), "no more than the process may take");
     assert_eq!(u64::from(p.performance.effective_memory_usage_mb()), (ram / 100 * 95) >> 20, "the transform and GPU budgets read the same limit");
+}
+
+/// The MB key reads back as its default once the percent holds the limit, so writing that back must not change it.
+#[test]
+fn writing_back_the_default_mb_keeps_the_percent() {
+    let mut p = Preferences::default();
+    p.set("performance.memoryUsagePercent", json!(30)).unwrap();
+    let read = p.performance.memory_usage_mb;
+    p.set("performance.memoryUsageMb", json!(read)).unwrap();
+    assert_eq!(p.performance.memory_usage_percent, Some(30));
 }
 
 /// Both limits in one `prefs.set` leave the lower one, as a file with both does, however the request spells them.

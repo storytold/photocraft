@@ -133,6 +133,11 @@ fn the_bar_reaches_the_least_amount_from_one_percent() {
     assert_eq!(amount(&h), 120.0);
     drag_to_end(&mut h, false);
     assert_eq!((amount(&h), percent(&h)), (96.0, 1));
+    // More than one percent of this machine.
+    let mut h = rows(Some(8192), 70);
+    type_amount(&mut h, "100");
+    drag_to_end(&mut h, false);
+    assert_eq!((amount(&h), percent(&h)), (96.0, 1));
 }
 
 /// Left and Right on the bar move the setting by one percent each, from a stored percent, from a typed amount between
@@ -158,6 +163,9 @@ fn an_arrow_key_on_the_bar_moves_one_percent() {
         drag_to_end(&mut h, false);
         assert_eq!(amount(&h), 96.0);
         key(&mut h, egui::Key::ArrowRight, after_least);
+        type_amount(&mut h, "100");
+        assert_eq!(percent(&h), 1, "above the least amount, below the next percent");
+        key(&mut h, egui::Key::ArrowRight, 2);
     }
 }
 
