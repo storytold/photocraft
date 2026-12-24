@@ -263,6 +263,9 @@ mod tab_profile_mismatch_mark_tests;
 mod tabs_tests;
 
 #[cfg(test)]
+mod document_tab_cycle_order_tests;
+
+#[cfg(test)]
 #[path = "screen_mode_floating_documents_tests.rs"]
 mod screen_mode_floating_documents_tests;
 #[cfg(test)]
