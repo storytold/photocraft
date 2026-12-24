@@ -90,7 +90,7 @@ fn placing_into_another_profile_matches_converting_the_source() {
         let dst = crate::color_cmds::document_profile(&s.active().unwrap().doc);
         let mut control = decode_source("control.png", &png()).unwrap();
         let fmt = s.active().unwrap().doc.pixel_format();
-        crate::image_cmds::convert_layers_depth(&mut control.layers, fmt.sample);
+        crate::image_cmds::convert_layers_depth(&mut control.layers, fmt.sample).unwrap();
         control.depth = fmt.sample;
         crate::color_cmds::convert_document(&mut control, &dst, craft_cms::Intent::RelativeColorimetric, true).unwrap();
         let expected = control.layers[0].surface().unwrap().pixel(2, 2);
