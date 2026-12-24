@@ -160,13 +160,16 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
         let l = photocraft_color::convert::srgb_to_lab(fg);
         [(l[1] + 128.0) / 255.0, (l[2] + 128.0) / 255.0]
     };
-    let full_tol = rs.tolerance.clamp(0.0, 1.0);
+    // A non-finite Tolerance acts as 0, as in the Background Eraser: `clamp` alone leaves NaN,
+    // and every `d > NaN` comparison in `match_w` is false, so the whole dab would match.
+    let full_tol = if rs.tolerance.is_finite() { rs.tolerance.clamp(0.0, 1.0) } else { 0.0 };
     let soft = rs.anti_alias && rs.limits != Limits::FindEdges;
     let mut once: Option<[f32; 3]> = None;
     // The dab's own tolerance: on Pen Pressure the Tolerance times the pen pressure at the dab, as
     // the reference measures (#17786); a mouse reports full pressure, so it keeps the whole Tolerance.
+    // A non-finite pressure likewise acts as 0 rather than making the tolerance NaN.
     let dab_tol = move |fp: &Footprint| match rs.tolerance_control {
-        ToleranceControl::PenPressure => full_tol * fp.dab.pressure.clamp(0.0, 1.0),
+        ToleranceControl::PenPressure => full_tol * if fp.dab.pressure.is_finite() { fp.dab.pressure.clamp(0.0, 1.0) } else { 0.0 },
         ToleranceControl::Off | ToleranceControl::StylusWheel => full_tol,
     };
     let match_w = move |d: f32, tol: f32| -> f32 {
@@ -415,6 +418,31 @@ mod tests {
             let changed = (t.rgba(34, 20)[0] - 0.2).abs() > 0.05;
             assert_eq!(changed, island_changed, "{limits:?}");
             assert!(t.rgba(20, 20)[0] > 0.3);
+        }
+    }
+
+    #[test]
+    fn a_non_finite_tolerance_or_pressure_matches_only_the_sampled_colour() {
+        // NaN acts as Tolerance 0 (as in the Background Eraser), not as "everything matches":
+        // the sampled green still recolours, the blue half is untouched.
+        for (tolerance, tolerance_control, pressure) in
+            [(f32::NAN, ToleranceControl::Off, 1.0), (f32::INFINITY, ToleranceControl::Off, 1.0), (0.1, ToleranceControl::PenPressure, f32::NAN)]
+        {
+            let mut s = setup(PixelFormat::RGBA32F);
+            let st = Stroke { points: vec![StrokePoint::new(20.0, 20.0, pressure), StrokePoint::new(60.0, 20.0, pressure)], ..stroke() };
+            let rs = ReplaceSettings {
+                mode: ReplaceMode::Color,
+                sampling: Sampling::Once,
+                limits: Limits::Discontiguous,
+                tolerance,
+                tolerance_control,
+                color: [1.0, 0.0, 0.0, 1.0],
+                ..Default::default()
+            };
+            apply_color_replacement(&mut s, &st, &rs, None, false).unwrap();
+            assert!(s.rgba(20, 20)[0] > 0.3, "exact match still replaced: {:?}", s.rgba(20, 20));
+            let b = s.rgba(60, 20);
+            assert!((b[2] - 0.5).abs() < 1e-3 && (b[0] - 0.1).abs() < 1e-3, "blue untouched at tolerance {tolerance} pressure {pressure}: {b:?}");
         }
     }
 }
