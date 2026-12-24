@@ -1445,6 +1445,8 @@ impl Session {
         let mut opts = import_options(self.prefs());
         // An interactive raw open keeps its sensor data for the Camera Raw dialog it may show.
         opts.keep_raw = confirm_damage && self.prefs().raw_defaults.open_in_camera_raw;
+        // An interactive caller shows what is damaged and asks before the document opens.
+        opts.salvage_pcraft = confirm_damage;
         opts.psd_high_memory_approved = approve_high_memory;
         opts.psd_approved_estimate = approved_estimate;
         let test_memory_scope = photocraft_io::memory::TestMemoryScope::capture();
