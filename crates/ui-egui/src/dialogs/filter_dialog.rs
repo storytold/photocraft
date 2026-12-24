@@ -31,6 +31,8 @@ use crate::PhotocraftApp;
 
 pub(crate) mod artboard_from_layers_preset;
 mod color_settings_presets;
+#[path = "match_color_dialog.rs"]
+mod match_color_dialog;
 pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_preset;
 pub(crate) mod rows;
 mod warp_text_styles;
@@ -1197,10 +1199,10 @@ fn usable_working_rgb(app: &PhotocraftApp, id: DialogId, path: &str) -> bool {
 }
 
 /// How `command`'s dialog lays out: Edit › Fade has its buttons in a column right of its rows, OK above Cancel and the
-/// Preview box under them, as in the reference application (#13815), and so has Replace Color (#26058); every other
-/// dialog stacks its rows over the buttons.
+/// Preview box under them, as in the reference application (#13815), and so have Replace Color (#26058)
+/// and Match Color (#25771); every other dialog stacks its rows over the buttons.
 fn layout_of(command: &str) -> ParamLayout {
-    if command == super::fade_modes::COMMAND || command == REPLACE_COLOR {
+    if command == super::fade_modes::COMMAND || command == REPLACE_COLOR || command == MATCH_COLOR {
         ParamLayout::Below
     } else if command == color_settings_presets::COMMAND {
         // Color Settings' option groups as groups, captions before their controls (#14227).
@@ -1764,11 +1766,16 @@ pub(super) fn match_color_selection_checkbox(fields: &DialogFields, key: &str) -
 /// index after a document closed, a source layer that was deleted, and the identities it compares the next frame with.
 pub(crate) fn reconcile_match_color(app: &mut PhotocraftApp) {
     let id = dialog_id(MATCH_COLOR);
+    if app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_none() {
+        return;
+    }
+    match_color_dialog::preview_shortcut(app);
     let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id) else { return };
     let mut fields = fields_map(dialog.fields());
     fields.insert("__command".into(), json!(MATCH_COLOR));
     let before = fields.clone();
     refresh_match_color_sources(&app.session, &mut fields);
+    match_color_dialog::refresh_thumbnail(app, &fields);
     if fields == before {
         return;
     }

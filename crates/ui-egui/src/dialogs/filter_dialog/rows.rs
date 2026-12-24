@@ -512,12 +512,16 @@ fn match_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
         })
         .enabled_when_in("source", (0..count).map(|i| i.to_string())),
     );
+    // The reference's three groups, labels and access keys (#25771).
+    super::match_color_dialog::arrange(app, params);
 }
 
 fn match_color_selection_checkbox(key: &'static str, label: Label) -> Param {
     Param::custom(key, label.clone(), move |ui, fields, _| {
         let (enabled, checked) = super::match_color_selection_checkbox(fields, key);
-        let shown = Checkbox::new(Bind::given(checked)).label(label.clone()).id_salt(key).enabled(enabled).show(ui);
+        // The letter the row's access key underlines (#25771): the R of Source, the T of Target.
+        let (letter, at) = if key == "useSelectionInSource" { ('r', 20) } else { ('t', 17) };
+        let shown = Checkbox::new(Bind::given(checked)).label(label.clone()).id_salt(key).enabled(enabled).access_key_at(letter, at).show(ui);
         if let Some(value) = shown.value().copied() {
             super::set_match_color_selection_checkbox(fields, key, value);
         }
