@@ -152,15 +152,22 @@ fn skip_locked(app: &PhotocraftApp, idx: usize) -> bool {
 /// The box a Move-tool drag started from, `rect`, as targets that only mark: a single layer lines up with where it
 /// started, but is never pulled there (#28344), so they stay out of the targets that pull and the Move tool draws the
 /// lines of an exact match itself. `None` unless the Move tool drags one layer that is not a group, with no transform
-/// box open; a group and several layers are #28346.
-pub(crate) fn start_marks(app: &PhotocraftApp, rect: [f64; 4]) -> Option<SnapTargets> {
+/// box open; a group and several layers are #28346. With View › Snap off (`snap_on` false) the marks are those measured
+/// for #28343: at 100 %, for a layer without a mask or effects that is neither type nor the Background.
+pub(crate) fn start_marks(app: &PhotocraftApp, rect: [f64; 4], snap_on: bool) -> Option<SnapTargets> {
     if app.ui.tool != Tool::Move || app.ui.transform.is_some() {
         return None;
     }
     let st = app.session.active()?;
     let moved = move_targets(&st.doc, st.selected_layers());
-    let one_layer = matches!(moved.as_slice(), [only] if st.doc.layer(*only).is_some_and(|l| !l.is_group()));
-    if !one_layer {
+    let [only] = moved.as_slice() else { return None };
+    let layer = st.doc.layer(*only).filter(|l| !l.is_group())?;
+    let plain = layer.mask.is_none()
+        && layer.vector_mask.is_none()
+        && layer.effects.items.is_empty()
+        && !matches!(layer.content, photocraft_doc::LayerContent::Text(_))
+        && !st.doc.is_background(*only);
+    if !snap_on && !(plain && app.current_zoom() == 1.0) {
         return None;
     }
     let [x0, y0, x1, y1] = rect;
@@ -176,8 +183,8 @@ pub(crate) fn start_marks(app: &PhotocraftApp, rect: [f64; 4]) -> Option<SnapTar
     ] {
         let mut target = SnapTarget::new(along, position, kind);
         target.span = Some(span);
-        if along == Axis::X && position == y0 {
-            // The dragged box's bottom draws no line on the start's top (#25408).
+        if snap_on && along == Axis::X && position == y0 {
+            // With Snap on the dragged box's bottom draws no line on the start's top (#25408); with Snap off it does (#28343).
             target.except = Some(SnapAnchor::HighEdge);
         }
         marks.add(target);
@@ -586,6 +593,9 @@ mod snap_start_position_opposite_edge_tests;
 #[cfg(test)]
 #[path = "snap_start_position_priority_tests.rs"]
 mod snap_start_position_priority_tests;
+#[cfg(test)]
+#[path = "snap_start_position_snap_off_tests.rs"]
+mod snap_start_position_snap_off_tests;
 #[cfg(test)]
 #[path = "snap_start_position_tests.rs"]
 mod snap_start_position_tests;
