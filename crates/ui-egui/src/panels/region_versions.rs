@@ -129,7 +129,7 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     let right_end = (right_end, super::options_bar::grip_enabled(app));
     // A Layer Style page that a drag on the image edits puts its hint in the bar: the Gradient Overlay and Drop Shadow
     // one, or the Satin one. A page change runs no command, so each hint is in the version.
-    let compare = crate::canvas::compare_split::on(app);
+    let compare = crate::canvas::compare_split::view(app);
     let hint = (crate::layer_style::canvas_drag_hint(app), crate::dialogs::canvas_input::drag_hint(app), compare);
     let view = (bar_view(app), new_type_size(app));
     version(app, (view, sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar(), hint))

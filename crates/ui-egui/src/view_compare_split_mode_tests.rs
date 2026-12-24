@@ -279,14 +279,14 @@ fn no_command_edits_while_it_is_on_and_it_leaves_no_trace() {
 fn automation_switches_it_and_sets_and_reads_the_line() {
     let mut h = harness();
     let answer = invoke(&mut h, COMMAND, json!({"on": true, "position": 0.3})).unwrap();
-    assert_eq!(answer, json!({"on": true, "position": 0.3}));
+    assert_eq!(answer, json!({"on": true, "position": 0.3, "view": "leftRight"}));
     assert_eq!(position(&h), 0.3);
     assert_eq!(invoke(&mut h, COMMAND, json!({"on": true})).unwrap(), answer, "already on: nothing moves");
     for bad in [json!({"position": 1.5}), json!({"position": "left"}), json!({"on": 1})] {
         assert!(invoke(&mut h, COMMAND, bad).is_err());
     }
     assert_eq!(position(&h), 0.3);
-    assert_eq!(invoke(&mut h, COMMAND, json!({"on": false})).unwrap(), json!({"on": false, "position": null}));
+    assert_eq!(invoke(&mut h, COMMAND, json!({"on": false})).unwrap(), json!({"on": false, "position": null, "view": "leftRight"}));
     assert_eq!(h.state().ui.tool, Tool::Brush);
 }
 

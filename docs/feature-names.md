@@ -86,7 +86,8 @@ is a naming record, not a legal determination.
 
 View › Compare with Original (#28252) shows the image as it was opened beside the current one, with a
 line between them that can be moved. The words say what it does. The line is the **Comparison Line**
-and the options bar's button that ends the mode is **Close Comparison**.
+and the options bar's button that ends the mode is **Close Comparison**. Its View dropdown (#28253) offers
+**Split Left/Right**, **Split Top/Bottom** and **Original Only**, which describe what each one shows.
 
 Check of 2026-12-24 (standards/naming.md rule 4):
 
