@@ -1820,6 +1820,7 @@ source = "git+https://github.com/storytold/craft-libs?rev=1430790fcf7683af28e034
 dependencies = [
  "craft-atomic",
  "dirs",
+ "log",
  "toml_edit",
 ]
 
@@ -2293,6 +2294,7 @@ dependencies = [
  "craft-atomic",
  "craft-pcraft-format",
  "craft-zip",
+ "log",
  "ruzstd",
  "thiserror 2.0.21",
 ]
@@ -2984,6 +2986,7 @@ dependencies = [
  "craft-wayland",
  "craft-win32",
  "egui",
+ "log",
  "muda",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
