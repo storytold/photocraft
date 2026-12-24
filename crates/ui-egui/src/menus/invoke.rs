@@ -1015,6 +1015,21 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             let kind = &ls["layer.layerStyle.".len()..];
             crate::layer_style::open(app, Some(kind)).map(dialog_reply).ok_or_else(|| disabled(crate::layer_style::refusal(app)))
         }
+        // The rotations and flips refuse the Background among several selected layers with an alert (#28315).
+        "edit.transform.rotate180"
+        | "edit.transform.rotate90Cw"
+        | "edit.transform.rotate90Ccw"
+        | "edit.transform.flipHorizontal"
+        | "edit.transform.flipVertical" => app.run_typed(id, params).inspect_err(|error| {
+            use photocraft_engine::extra_cmds::{FLIP_LOCKED, ROTATE_LOCKED};
+            let message = match error.to_string().as_str() {
+                ROTATE_LOCKED => tl!("Could not rotate because the layer is locked."),
+                FLIP_LOCKED => tl!("Could not flip because the layer is locked."),
+                _ => return,
+            };
+            let alert = craft::ui::dialog::Alert::new(tl!("PhotoCraft"), message).tone(craft::theme::variant::Tone::Bad, tl!("Error"));
+            crate::dialogs::alerts::show(app, alert);
+        }),
         "layer.videoLayers.reloadFrame" => {
             let r = app.run_typed(id, params)?;
             // #11113: reloading a clip salvaged from a truncated GIF or WebP discloses the loss,
