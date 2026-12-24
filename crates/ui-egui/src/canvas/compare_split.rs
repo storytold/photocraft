@@ -25,6 +25,7 @@ use craft::ui::primitives::{PaintShape, Revision, StrokeWidth};
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::focus::{self, KeyUse};
+use craft::ui::runtime::keys::{Intent, with_canvas_window_intents};
 use craft::ui::style::{ComponentStyle, StyleColor, StyleCx};
 use egui::{Color32, ColorImage, Pos2, Rect, UiBuilder, Vec2};
 use photocraft_engine::display_color::CanvasDisplay;
@@ -71,9 +72,11 @@ pub(crate) fn on(app: &PhotocraftApp) -> bool {
     shown(app).is_some()
 }
 
-/// The part of the canvas's version the mode holds: whether it shows, and where its line is.
-pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<Option<u64>> {
-    shown(app).map(|compare| compare.position.map(f64::to_bits))
+/// The part of the canvas's version the mode holds: whether it shows, where its line is, and the opened document, which
+/// a late font draws again without a change of the current one.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<(Option<u64>, usize)> {
+    let opened = Arc::as_ptr(app.session.active()?.opened_document()) as usize;
+    shown(app).map(|compare| (compare.position.map(f64::to_bits), opened))
 }
 
 /// The tool to remember while the mode has the Hand or Zoom tool: the one it gives back.
@@ -100,10 +103,12 @@ fn startable(app: &PhotocraftApp) -> bool {
         && ui.transform.is_none()
         && ui.text_edit.is_none()
         && ui.symmetry_transform.is_none()
-        && app.distort.puppet.is_none()
+        && !app.distort.active()
+        && !crate::cam_transform::active(app)
+        && !crate::actions::playback::pending(app)
         && !app.dialog_open()
         && !crate::crop_ui::pending(app)
-        && crate::perspective_crop_ui::menu_document(app).is_none()
+        && !crate::perspective_crop_ui::pending(app)
         && !crate::retouch_ui::bar::strokes_wait(app)
 }
 
@@ -282,7 +287,14 @@ pub(crate) fn holds_panel(app: &mut PhotocraftApp, ui: &egui::Ui) -> bool {
 
 /// Enter ends the mode, unless a popup, a dialog or a focused control other than the line has the key.
 pub(crate) fn enter_key(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    if on(app) && idle(app, ctx) && !control_focused(ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
+    if !on(app) || !idle(app, ctx) || control_focused(ctx) {
+        return;
+    }
+    let key = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    // While the canvas or the line has the focus, the key is theirs and comes as what they leave of it. The direction
+    // is for arrows only.
+    let left = with_canvas_window_intents(ctx, false, |intents| intents.take(Intent::Submit));
+    if key || left {
         end(app);
     }
 }

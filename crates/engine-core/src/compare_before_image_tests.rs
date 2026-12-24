@@ -475,7 +475,8 @@ fn making_before_costs_no_undo_state() {
     assert_eq!(st.memory_bytes(), full, "the image went, no state did");
 }
 
-/// Automation that may not open a linked file does not get its pixels by asking for the opened image.
+/// Making the opened image reads no linked file the session may not open. The comparison asks for it outside a command,
+/// where nothing else checks the file.
 #[test]
 fn before_reads_no_linked_file_the_session_may_not_open() {
     let dir = tempfile::tempdir().unwrap();
@@ -494,9 +495,7 @@ fn before_reads_no_linked_file_the_session_may_not_open() {
     s.add_document(doc, None);
     s.authorize = Some(|id, _| if id == "layer.smartObjects.updateModifiedContent" { Err(crate::EngineError::Other("refused".into())) } else { Ok(()) });
     run(&mut s, "image.imageSize", json!({"width": 160, "height": 120}));
-    assert_eq!(run(&mut s, "document.before", json!({"x": 50, "y": 50}))["pixel"][3], 0.0);
-    run(&mut s, "document.openBefore", json!({}));
-    assert!(bounds(&s.active().unwrap().doc, RED).is_empty());
+    assert!(bounds(&before(&s), RED).is_empty());
 }
 
 /// Reading "before" is no edit: a moved selection stays afloat in the document it belongs to.
