@@ -776,7 +776,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // The windows whose close button closed their document's last view, and whether each held the keyboard.
     let mut closed_documents: Vec<(u64, bool)> = Vec::new();
     let mut docked = Vec::new();
-    let dock_target = app.dock_drop_rect;
+    let dock_target = dock_target(app);
     // Whether a window held over the main window's tabs would dock if it were let go now.
     let mut would_dock = false;
     // Which view each window shows and which container shows it this pass, so the window of the active view can be
@@ -1291,6 +1291,13 @@ fn drags_dock(app: &PhotocraftApp, command: bool) -> bool {
     app.session.prefs().workspace.enable_floating_document_window_docking != command
 }
 
+/// The main window's tab strip as a place to dock a floating window, in its points. None while a dialog is open: the
+/// window stays floating, shows no frame, and the document order cannot change under a dialog that holds a tab's
+/// position (Apply Image's Source) or refuses `document.move` (the live-shape question).
+fn dock_target(app: &PhotocraftApp) -> Option<Rect> {
+    if app.dialog_open() { None } else { app.dock_drop_rect }
+}
+
 /// Whether Ctrl (Cmd on macOS) is down during an OS move, in which the app sees no key events: read from the OS
 /// (`Services::command_down`), else the last the app's input told.
 fn command_held(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
@@ -1389,7 +1396,14 @@ fn dragged_over_main(ui: &egui::Ui, window: u64, bar: Rect, target: Option<Rect>
     let (start, drag) = if released {
         (ctx.data_mut(|d| d.remove_temp::<egui::Pos2>(key))?, TabsDrag::Dropped)
     } else if down {
-        (ctx.data(|d| d.get_temp::<egui::Pos2>(key))?, TabsDrag::Held)
+        let start = ctx.data(|d| d.get_temp::<egui::Pos2>(key))?;
+        // On macOS the OS runs the move and sends the app no pointer or key events, and a window move runs no pass:
+        // ask the main window, whose pass paints the frame, to look again soon for as long as the press lasts. (Where
+        // the framework adds the release on the first pass after the move starts, an extra pass would only end it sooner.)
+        if cfg!(target_os = "macos") {
+            ctx.request_repaint_after_for(std::time::Duration::from_millis(50), egui::ViewportId::ROOT);
+        }
+        (start, TabsDrag::Held)
     } else {
         return None;
     };

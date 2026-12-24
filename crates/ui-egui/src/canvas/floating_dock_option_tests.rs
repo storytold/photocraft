@@ -358,3 +358,29 @@ fn a_drop_seen_only_by_the_first_run_of_the_windows_body_docks() {
     assert!(rig.desktop.borrow().reruns > 0, "the body ran twice in the pass of the drop");
     assert!(!rig.floats(), "it docks");
 }
+
+/// A dialog that holds a tab's position (Apply Image's Source) or refuses `document.move` (the live-shape question) may
+/// be open while a window is dragged: it offers no dock target, so the window keeps floating, shows no frame, and the
+/// document order stays as it was.
+#[test]
+fn a_window_dropped_on_the_tabs_while_a_dialog_is_open_keeps_floating() {
+    for how in [Move::TitleBar, Move::Os] {
+        let mut rig = Rig::new(how, true);
+        let ctx = rig.h.ctx.clone();
+        crate::menus::invoke(rig.h.state_mut(), &ctx, "image.applyImage", json!({})).expect("Apply Image opens");
+        rig.steps(3);
+        assert!(rig.h.state().dialog_open(), "{how:?}: the dialog is open");
+        let order = |rig: &Rig| rig.h.state().session.documents().iter().map(|st| st.doc.name.clone()).collect::<Vec<_>>();
+        let before = order(&rig);
+        rig.button(how, true);
+        rig.steps(1);
+        let tabs = rig.over_tabs();
+        rig.drag_to(tabs);
+        assert!(!rig.marked(), "{how:?}: no frame under a dialog");
+        rig.button(how, false);
+        rig.steps(3);
+        assert!(rig.floats(), "{how:?}: the window keeps floating");
+        assert_eq!(order(&rig), before, "{how:?}: the document order is unchanged");
+        assert_eq!(rig.tabs(), ["B", "C"], "{how:?}: no tab was added");
+    }
+}
