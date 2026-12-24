@@ -75,12 +75,16 @@ impl BakedChecker {
     /// number of document pixels (zoomed out, or most zooms between whole ones), or the view turns them off its axes.
     pub(crate) fn of(view: &craft::behavior::CanvasView, ppp: f32, cell: f32, colors: [[u8; 3]; 2]) -> Option<Self> {
         use craft::behavior::kurbo::Vec2;
+        if !view.axis_aligned() {
+            return None;
+        }
         // The device pixels a document pixel spans along its axis, negative when it runs left or up.
         let along = |v: Vec2| {
             let v = view.map_vec(v) * ppp;
-            let (long, short) = if v.x.abs() > v.y.abs() { (v.x, v.y) } else { (v.y, v.x) };
+            let long = if v.x.abs() > v.y.abs() { v.x } else { v.y };
             let whole = long.round();
-            (short.abs() < 1e-3 && whole != 0.0 && (long - whole).abs() < 1e-3).then_some(whole)
+            // Only rounding error may be left: a baked cell that is stretched drifts from the screen's checkerboard.
+            (whole != 0.0 && (long - whole).abs() <= whole.abs() * 1e-6).then_some(whole)
         };
         let (x, y) = (along(Vec2::new(1.0, 0.0))?, along(Vec2::new(0.0, 1.0))?);
         let side = cell / x.abs();

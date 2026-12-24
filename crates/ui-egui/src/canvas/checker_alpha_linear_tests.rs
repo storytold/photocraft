@@ -27,21 +27,23 @@ fn harness(gpu: bool, depth: u32) -> Option<Harness> {
                 if let Some(rs) = cc.wgpu_render_state.as_ref().filter(|_| gpu) {
                     app.set_wgpu(rs.clone());
                 }
-                app.run("file.new", json!({"width": 320, "height": 200, "depth": depth, "background": "transparent"})).unwrap();
-                // Red at 50 % pixel alpha, an opaque blue, and red on a layer at 50 % opacity.
-                fill(&mut app, 32, "#ff0000", 50);
-                fill(&mut app, 128, "#0000ff", 100);
-                app.run("layer.new.layer", json!({})).unwrap();
-                fill(&mut app, 224, "#ff0000", 100);
-                app.run("layer.setProps", json!({"opacity": 0.5})).unwrap();
-                app.run("select.deselect", json!({})).unwrap();
-                app.sync_views();
-                app.run("view.actualPixels", json!({})).unwrap();
                 app
             })
     });
     match built {
         Ok(mut h) => {
+            // Outside the catch: a fixture that fails is a failure, not a missing adapter.
+            let app = h.state_mut();
+            app.run("file.new", json!({"width": 320, "height": 200, "depth": depth, "background": "transparent"})).unwrap();
+            // Red at 50 % pixel alpha, an opaque blue, and red on a layer at 50 % opacity.
+            fill(app, 32, "#ff0000", 50);
+            fill(app, 128, "#0000ff", 100);
+            app.run("layer.new.layer", json!({})).unwrap();
+            fill(app, 224, "#ff0000", 100);
+            app.run("layer.setProps", json!({"opacity": 0.5})).unwrap();
+            app.run("select.deselect", json!({})).unwrap();
+            app.sync_views();
+            app.run("view.actualPixels", json!({})).unwrap();
             h.run_steps(8);
             assert!(!gpu || h.state().perf.gpu, "the canvas draws on the GPU");
             Some(h)
@@ -141,4 +143,16 @@ fn the_cpu_canvas_follows_edits_and_the_grid_setting() {
     h.state_mut().run("prefs.set", grid).unwrap();
     h.run_steps(4);
     assert_near(cells(&mut h, 32.0), [RED_OVER[1], RED_OVER[0]], "swapped cells");
+}
+
+/// The baked cells never drift from the screen's checkerboard: only quarter turns and whole scales have them.
+#[test]
+fn slightly_turned_or_scaled_views_bake_no_cells() {
+    let baked = |zoom: f64, rotation: f64| {
+        let view = craft::behavior::CanvasView::new(egui::Rect::ZERO, Default::default(), zoom).rotation(rotation).flip_x(true);
+        crate::canvas::display::BakedChecker::of(&view, 1.0, 8.0, [WHITE, GREY]).is_some()
+    };
+    assert!(baked(1.0, 0.0) && baked(2.0, 90.0) && baked(4.0, 180.0));
+    assert!(!baked(1.0, 0.05), "a free rotation");
+    assert!(!baked(1.0005, 0.0), "cells of 8.004 device pixels");
 }
