@@ -5,7 +5,10 @@
 use std::sync::Arc;
 
 use photocraft_color::{ColorMode, SampleType};
-use photocraft_doc::{Color, Document, Effects, Fill, FillCache, Layer, LayerContent, LayerMask, PixelFormat, Size, VectorMask};
+use photocraft_doc::{
+    Affine, Artboard, Color, Document, Effects, Fill, FillCache, Group, Layer, LayerContent, LayerMask, PixelFormat, ShapeLayer, Size, SmartObject,
+    SmartSource, TextLayer, VectorMask,
+};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
@@ -352,6 +355,34 @@ fn a_small_perspective_crop_of_a_huge_canvas_has_a_before() {
     aligned(&s, "perspective crop");
 }
 
+/// A crop that only hid pixels leaves them in the opened image; a Perspective Crop whose corners reach back over them
+/// shows them again, in "before" too.
+#[test]
+fn a_perspective_crop_reads_the_pixels_an_earlier_crop_only_hid() {
+    let mut s = painted();
+    run(&mut s, "image.crop", json!({"x": 20, "y": 5, "width": 60, "height": 50, "deleteCroppedPixels": false}));
+    run(&mut s, "image.perspectiveCrop", json!({"corners": [[-20, 5], [50, 5], [50, 45], [-20, 45]], "width": 70, "height": 40}));
+    aligned(&s, "perspective crop over hidden pixels");
+}
+
+/// A turned crop drops the guides, and so does its "before"; a rotation turns them, and so does its "before".
+#[test]
+fn before_has_the_guides_the_current_image_has() {
+    for (id, p, kept) in
+        [("image.crop", json!({"x": 5, "y": 5, "width": 60, "height": 50, "angle": 12}), false), ("image.rotation.arbitrary", json!({"angle": 20}), true)]
+    {
+        let mut doc = picture();
+        doc.guides.vertical.push(20.0);
+        doc.guides.horizontal.push(30.0);
+        let mut s = crate::session();
+        s.add_document(doc, None);
+        run(&mut s, id, p);
+        let now = s.active().unwrap().doc.guides.clone();
+        assert_eq!(now.vertical.is_empty() && now.horizontal.is_empty(), !kept, "{id}");
+        assert_eq!(before(&s).guides, now, "{id}");
+    }
+}
+
 /// A fill layer has no edge of its own; in "before" it ends where the opened canvas did.
 #[test]
 fn a_fill_layer_leaves_the_added_area_transparent() {
@@ -377,34 +408,88 @@ fn what_reaches_past_the_canvas_does_not_show_in_the_added_area() {
     if let Some(photocraft_doc::Effect::DropShadow(shadow)) = to_the_right.items.first_mut() {
         shadow.angle = 180.0;
     }
-    let raster = |at: Rect| {
+    let pixels_of = |at: Rect| {
         let mut surface = Surface::new(PixelFormat::RGBA8);
         surface.fill_rect(at, &GREEN);
-        Layer::new("Pixels", LayerContent::Raster(surface))
+        surface
     };
+    let raster = |at: Rect| Layer::new("Pixels", LayerContent::Raster(pixels_of(at)));
     let fill = || Layer::new("Fill", LayerContent::Fill(Fill::Solid(Color::WHITE)));
     let path = || Some(VectorMask::new(photocraft_vector::shapes::rect(40.0, 10.0, 60.0, 30.0)));
+    // Across the right edge of the canvas.
+    let wide = || Some(VectorMask::new(photocraft_vector::shapes::rect(40.0, 10.0, 70.0, 30.0)));
+    let soft = || Some(VectorMask { feather: 4.0, ..VectorMask::new(photocraft_vector::shapes::rect(40.0, 10.0, 70.0, 30.0)) });
     let pixels = || {
         let mut mask = LayerMask::reveal_all();
         mask.surface.fill_rect(Rect::new(0, 0, 50, 60), &[0.5]);
         Some(mask)
     };
+    let half = || pixels().map(|mask| LayerMask { density: 0.5, ..mask });
+    let feathered = || pixels().map(|mask| LayerMask { feather: 6.0, ..mask });
     let outside = Rect::new(82, 20, 98, 40);
     let across = Rect::new(30, 20, 98, 40);
+    let shape = Layer::new(
+        "Shape",
+        LayerContent::Shape(ShapeLayer {
+            path: photocraft_vector::shapes::rect(60.0, 10.0, 60.0, 30.0),
+            fill: Some(Fill::Solid(Color::rgba(0.0, 1.0, 0.0, 1.0))),
+            ..ShapeLayer::default()
+        }),
+    );
+    let text = Layer::new("Type", LayerContent::Text(TextLayer { cache: Some(pixels_of(across)), ..TextLayer::default() }));
+    let smart = Layer::new(
+        "Smart",
+        LayerContent::Smart(SmartObject::new(
+            SmartSource::Embedded { file_name: "inside.png".into(), bytes: Arc::new(Vec::new()) },
+            Affine::IDENTITY,
+            Some(pixels_of(across)),
+        )),
+    );
+    let group = |effects: Effects| {
+        let children = vec![raster(Rect::new(30, 20, 70, 40))];
+        let group = Group { children, expanded: true, artboard: None, frame_stroke: None };
+        Layer { effects, ..Layer::new("Group", LayerContent::Group(group)) }
+    };
+    let board = || {
+        let group = Group {
+            children: vec![raster(Rect::new(30, 20, 50, 40))],
+            expanded: true,
+            artboard: Some(Artboard::new(Rect::new(0, 0, 100, 60))),
+            frame_stroke: None,
+        };
+        Layer::new("Board", LayerContent::Group(group))
+    };
     let cases = [
         ("a shadow from outside", Layer { effects: shadow.clone(), ..raster(outside) }),
         ("pixels across the edge", raster(across)),
+        ("a shape across the edge", shape),
+        ("type across the edge", text),
+        ("a smart object across the edge", smart),
+        ("a group with a shadow", group(to_the_right.clone())),
+        ("an artboard past the canvas", board()),
         ("a vector mask", Layer { vector_mask: path(), ..raster(across) }),
         ("a vector mask and a shadow", Layer { vector_mask: path(), effects: shadow.clone(), ..raster(across) }),
         ("both masks", Layer { vector_mask: path(), mask: pixels(), ..raster(across) }),
+        ("both masks and a shadow thrown out", Layer { vector_mask: path(), mask: pixels(), effects: to_the_right.clone(), ..raster(across) }),
+        ("both masks and a shadow from outside", Layer { vector_mask: wide(), mask: pixels(), effects: shadow.clone(), ..raster(outside) }),
+        ("a soft vector mask and a half dense pixel mask", Layer { vector_mask: soft(), mask: half(), ..raster(across) }),
+        (
+            "a soft vector mask, a half dense pixel mask and a shadow thrown out",
+            Layer { vector_mask: soft(), mask: half(), effects: to_the_right.clone(), ..raster(across) },
+        ),
+        ("a feathered pixel mask and a soft vector mask", Layer { vector_mask: soft(), mask: feathered(), ..raster(across) }),
         ("a fill with a shadow", Layer { effects: to_the_right.clone(), ..fill() }),
-        ("a fill with a pixel mask and a shadow", Layer { mask: pixels(), effects: to_the_right, ..fill() }),
+        ("a fill with a pixel mask and a shadow", Layer { mask: pixels(), effects: to_the_right.clone(), ..fill() }),
         ("a fill with a vector mask", Layer { vector_mask: path(), ..fill() }),
         ("a fill with both masks", Layer { vector_mask: path(), mask: pixels(), ..fill() }),
+        ("a fill with a vector mask across the edge and a half dense pixel mask", Layer { vector_mask: wide(), mask: half(), ..fill() }),
+        ("a fill with a vector mask across the edge and a feathered pixel mask", Layer { vector_mask: wide(), mask: feathered(), ..fill() }),
+        ("a fill with both masks and a shadow", Layer { vector_mask: wide(), mask: pixels(), effects: to_the_right, ..fill() }),
     ];
     for (what, layer) in cases {
         let mut doc = Document::new("page", Size::new(80, 60), ColorMode::Rgb, SampleType::U8);
         doc.layers.push(layer);
+        crate::canvas_geom::refresh(&mut doc, crate::canvas_geom::Refresh::Shapes);
         let opened = photocraft_compose::flatten(&doc);
         assert!(opened.px.iter().any(|p| p[3] > 0.2), "{what}: the opened image shows it");
         let mut s = crate::session();
