@@ -861,7 +861,11 @@ pub(crate) fn finish(app: &mut PhotocraftApp, stroke: PaintStroke) {
     // Where the next ⇧-click line starts: where the live stroke's paint ended, as the commit takes its pixels.
     let live_smoothing = app.live_stroke.as_ref().map(|l| l.smoothing.clone());
     if connects && app.session.active().is_some() {
-        set_stroke_end(app, &d, live_smoothing.as_ref());
+        if crate::eraser_ui::history_reversed_since_press(app, &d) {
+            app.last_stroke_end = None;
+        } else {
+            set_stroke_end(app, &d, live_smoothing.as_ref());
+        }
         app.pencil_auto_erase_chain = None;
     }
     if d.tool == Tool::MixerBrush {
@@ -1166,6 +1170,10 @@ pub(crate) fn set_eraser_mode(app: &mut PhotocraftApp, mode: &str) {
 #[cfg(test)]
 #[path = "eraser_shift_click_mode_change_tests.rs"]
 mod eraser_shift_click_mode_change_tests;
+
+#[cfg(test)]
+#[path = "eraser_shift_click_history_change_tests.rs"]
+mod eraser_shift_click_history_change_tests;
 
 #[cfg(test)]
 #[cfg(test)]

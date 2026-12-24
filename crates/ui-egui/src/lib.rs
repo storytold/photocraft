@@ -445,6 +445,9 @@ pub struct PhotocraftApp {
     last_pencil_auto_erase: Option<canvas::strokes::PencilAutoEraseEndpoint>,
     /// Position and pen pressure at the last stroke's endpoint: ⇧-click interpolates from them (#178, #2827).
     last_stroke_end: Option<(DocId, [f64; 3])>,
+    /// Erase to History as the Block Eraser last had it, with Alt's reversal; `None` for other tools and modes
+    /// (`eraser_ui::track_history_option`).
+    block_eraser_history: Option<bool>,
     pencil_auto_erase_chain: Option<canvas::strokes::PencilAutoEraseChain>,
     /// Control+Alt-drag brush resize in progress (`brush_resize`, #231).
     pub(crate) brush_resize: brush_resize::PaintResize,

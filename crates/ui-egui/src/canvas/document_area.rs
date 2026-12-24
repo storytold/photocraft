@@ -79,6 +79,7 @@ pub(crate) fn each_pass(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let curve = app.session.prefs().tools.pressure_curve.clone();
     app.stylus.set_pressure_curve(&curve);
     crate::stylus::Stylus::sync_eraser_tool(app);
+    crate::eraser_ui::track_history_option(app, ctx.input(|i| i.modifiers.alt));
     // A Properties Levels/Curves eyedropper left behind by a tool or layer switch is dropped.
     crate::layer_picker::prune(app);
     // A crop left pending when another tool was picked is applied or dropped.

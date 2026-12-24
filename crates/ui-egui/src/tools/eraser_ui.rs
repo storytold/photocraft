@@ -186,6 +186,34 @@ pub(crate) fn planned_drag_tool(app: &PhotocraftApp, tool: Tool, alt: bool, conn
     Some(if tool == Tool::Eraser && app.ui.tool_options.erase_to_history != alt { Tool::HistoryBrush } else { tool })
 }
 
+/// Writes the Erase to History checkbox. In Block mode a change forgets the last point, so the next ⇧-click makes a
+/// mark of its own (#28494). Brush and Pencil modes were not measured and keep the point.
+pub(crate) fn set_erase_to_history(app: &mut PhotocraftApp, on: bool) {
+    if app.ui.tool_options.erase_to_history != on {
+        app.ui.tool_options.erase_to_history = on;
+        if block_mode(app, app.ui.tool) {
+            app.last_stroke_end = None;
+        }
+    }
+}
+
+/// Follows Erase to History as the Block Eraser has it while ⌥ is held or not (`alt`): a change forgets the last
+/// point, also when it turns back before the next click (#28494). Called every pass and at each press. While the
+/// option is unavailable ⌥ changes nothing, so the point stays.
+pub(crate) fn track_history_option(app: &mut PhotocraftApp, alt: bool) {
+    let now = block_mode(app, app.ui.tool).then_some(app.ui.tool_options.erase_to_history != alt);
+    let before = std::mem::replace(&mut app.block_eraser_history, now);
+    if before.is_some() && now.is_some() && before != now && history_available(app) {
+        app.last_stroke_end = None;
+    }
+}
+
+/// Whether ⌥ went down or up between the press and the release of the Block Eraser's `stroke`: Erase to History has
+/// changed since the stroke took it, so its end starts no line (#28494).
+pub(crate) fn history_reversed_since_press(app: &PhotocraftApp, stroke: &crate::canvas::paint_tool::PaintStroke) -> bool {
+    block_mode(app, app.ui.tool) && stroke.modifiers.alt != stroke.live.alt && history_available(app)
+}
+
 /// The measured Erase to History availability on layer pixels without a selection. This does
 /// not alter the saved flag, so Undo, a same-size rotation or a DPI-only change restores it.
 pub(crate) fn history_available(app: &PhotocraftApp) -> bool {
