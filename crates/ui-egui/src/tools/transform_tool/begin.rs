@@ -962,7 +962,8 @@ fn open_path_box(app: &mut PhotocraftApp, params: serde_json::Value, path: photo
         placed: None,
         free_transform_warp: false,
         drag: None,
-        canvas_focus_pending: false,
+        // The Paths panel the path was picked in would keep Escape and Enter for its list.
+        canvas_focus_pending: true,
     });
     Ok(())
 }

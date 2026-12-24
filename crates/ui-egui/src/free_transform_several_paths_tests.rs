@@ -101,13 +101,13 @@ fn escape_leaves_both_paths_and_the_history_alone() {
     let (before, n) = (both(&h), steps(&h));
     click(&mut h, "Free Transform", Modifiers::NONE);
     flip(&mut h);
+    // The click in the Paths panel left the key focus there; the box takes it.
     h.key_press(Key::Escape);
     h.run_steps(4);
-    if h.state().ui.transform.is_some() {
-        crate::transform_tool::cancel(h.state_mut());
-    }
+    assert!(h.state().ui.transform.is_none(), "one press closes the box");
     assert_eq!(both(&h), before);
     assert_eq!(steps(&h), n, "no step was added");
+    assert!(crate::vector_ui::task_bar_free_transform_path(h.state()).is_some(), "both paths stay selected");
 }
 
 /// With one path selected the icon keeps transforming what it did: the pixel layer, as no path component is selected.
