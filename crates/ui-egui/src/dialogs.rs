@@ -324,10 +324,10 @@ pub(crate) mod params {
         let dialog = if key == "edit.assignProfile" { filter_dialog::assign_profile_host(app, dialog) } else { dialog };
         // Color Settings remembers its Preview box across opens (#14230).
         let dialog = if key == "edit.colorSettings" { filter_dialog::color_settings_host(app, dialog) } else { dialog };
-        // Keep Scale Effects' Preview within this app run, including when the dialog is cancelled (#14994).
-        let dialog = if key == crate::filter_dialog::SCALE_EFFECTS {
+        // Keep Scale Effects' and Global Light's Preview within this app run, including when the dialog is cancelled
+        // (#14994, #14674). Global Light with no document has no Preview box, so it neither reads nor writes the choice.
+        let dialog = if let Some(preview) = sticky_preview(key).filter(|_| !filter_dialog::global_light_without_document(app, key)) {
             let ctx = app.ctx();
-            let preview = egui::Id::unique("scale effects preview");
             let dialog = if ctx.data(|data| data.get_temp(preview)).unwrap_or(true) { dialog } else { dialog.preview_off() };
             dialog.on_close_values(move |ctx, _, on| {
                 ctx.data_mut(|data| data.insert_temp(preview, on));
@@ -339,6 +339,16 @@ pub(crate) mod params {
         let dialog = if family_for(key).is_some_and(|family| family.check.is_some()) { dialog.held_ok() } else { dialog };
         app.framework.captured.insert(key.to_owned(), captured);
         app.framework.dialogs.open(dialog)
+    }
+
+    /// The id the dialog `key` keeps its last Preview choice under for this app run, when it keeps one: each dialog
+    /// keeps its own, and a restart opens them with Preview on again.
+    fn sticky_preview(key: &str) -> Option<egui::Id> {
+        match key {
+            crate::filter_dialog::SCALE_EFFECTS => Some(egui::Id::unique("scale effects preview")),
+            crate::filter_dialog::GLOBAL_LIGHT => Some(egui::Id::unique("global light preview")),
+            _ => None,
+        }
     }
 
     /// The per-open state the dialog `key` was opened with, `Value::Null` when it had none.
