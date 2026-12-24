@@ -212,6 +212,17 @@ const COLOR_UP: [(f32, f32); 12] = [
 const COLOR_DOWN: [(f32, f32); 9] =
     [(0.0, 0.0), (1.0, -0.0145), (5.0, -0.0709), (10.0, -0.1373), (20.0, -0.2570), (30.0, -0.3612), (50.0, -0.5312), (75.0, -0.6866), (100.0, -0.7968)];
 
+/// The h of `table` (one of [`COLOR_UP`] and [`COLOR_DOWN`]) at `color` (0 and up). A scripted Color past 100 goes on
+/// along the table's last segment, so −300 turns the hue over and +300 saturates further, as in the reference
+/// (#26563). `color` is bounded to 1000, so the gain stays finite.
+fn color_table_gain(table: &[(f32, f32)], color: f32) -> f32 {
+    let color = color.clamp(0.0, 1000.0);
+    match *table {
+        [.., (xa, ya), (xb, yb)] if color > xb => yb + (yb - ya) * (color - xb) / (xb - xa),
+        _ => interp(table, color),
+    }
+}
+
 /// Midtone: (value, k, p) of k · (Y − ½) · (4Y(1 − Y))^p.
 const MIDTONE: [(f32, f32, f32); 11] = [
     (-100.0, -0.6955, 2.267),
@@ -290,7 +301,7 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
     }
     let color = if amounts { p.color } else { 0.0 };
     let positive_color = color >= 0.0;
-    let color_gain = if positive_color { interp(&COLOR_UP, color) } else { interp(&COLOR_DOWN, -color) };
+    let color_gain = if positive_color { color_table_gain(&COLOR_UP, color) } else { color_table_gain(&COLOR_DOWN, -color) };
     par_rows(px, w, 1, |y, row| {
         for (x, q) in row.iter_mut().enumerate() {
             if q[3] <= 0.0 {
@@ -335,7 +346,8 @@ fn clip_levels(y2: &mut [f32], px: &[[f32; 4]], black: f32, white: f32) {
         return;
     }
     let find = |pct: f32, rev: bool| -> f32 {
-        let target = (pct.clamp(0.0, 50.0) / 100.0 * n as f32) as u32;
+        // A scripted clip goes up to 100 % (#26563); the dialog's fields stop at 50.
+        let target = (pct.clamp(0.0, 100.0) / 100.0 * n as f32) as u32;
         let mut acc = 0;
         for k in 0..4096 {
             let i = if rev { 4095 - k } else { k };

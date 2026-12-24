@@ -21,6 +21,11 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     // Script Levels input points past the dialog's range clamp, or cross into a threshold (#25750).
     ("image.adjustments.levels", "inBlack"),
     ("image.adjustments.levels", "inWhite"),
+    // Script Shadows/Highlights Color and clips keep values past the dialog's ranges, Midtone clamps (#26563).
+    ("image.adjustments.shadowsHighlights", "color"),
+    ("image.adjustments.shadowsHighlights", "midtone"),
+    ("image.adjustments.shadowsHighlights", "blackClip"),
+    ("image.adjustments.shadowsHighlights", "whiteClip"),
 ];
 
 /// The commands whose values are checked against their schema: the pixel filters (the gallery
