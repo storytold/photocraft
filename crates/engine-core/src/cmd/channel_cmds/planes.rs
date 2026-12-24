@@ -1,6 +1,6 @@
 use super::targeting::{Target, target_of};
 use super::view::{ChannelTarget, color_names};
-use super::{ColorMode, DocState, Document, PixelFormat, Rect, Surface, Value};
+use super::{ColorMode, DocState, Document, EngineError, PixelFormat, Rect, Result, Surface, Value};
 
 /// The Levels/Curves Channel popup lists only this channel when the Channels panel has a
 /// single non-composite target (a colour component, layer mask, saved channel or Quick Mask).
@@ -199,6 +199,39 @@ pub(super) fn read_plane(s: &Surface, r: Rect) -> Vec<f32> {
     s.read_region_into(r, &mut v);
     let ch = s.channels();
     if ch > 1 { v.chunks_exact(ch).map(|p| p[0]).collect() } else { v }
+}
+
+/// [`read_plane`] that reports a buffer it cannot have instead of ending the process.
+pub(super) fn try_read_plane(s: &Surface, r: Rect, purpose: &str) -> Result<Vec<f32>> {
+    let mut v = crate::allocation::read_region(s, r, purpose)?;
+    let ch = s.channels();
+    if ch > 1 {
+        let len = v.len() / ch;
+        for i in 0..len {
+            v[i] = v[i * ch];
+        }
+        v.truncate(len);
+    }
+    Ok(v)
+}
+
+/// [`plane_surface`] that reports memory it cannot have instead of ending the process.
+pub(super) fn try_plane_surface(vals: &[f32], r: Rect, fmt: PixelFormat, purpose: &str) -> Result<Surface> {
+    let mut s = Surface::new(fmt);
+    let w = r.width() as usize;
+    let rows = super::refs::source_rows(r.width());
+    let mut y = r.y0;
+    while w > 0 && y < r.y1 {
+        let band = Rect::new(r.x0, y, r.x1, y.saturating_add(rows).min(r.y1));
+        let first = (y - r.y0) as usize * w;
+        let vals = vals.get(first..first + w * band.height() as usize).ok_or_else(|| EngineError::Other("the plane does not cover the canvas".into()))?;
+        let mut clamped = crate::allocation::filled(vals.len(), 0.0f32, purpose)?;
+        clamped.iter_mut().zip(vals).for_each(|(o, v)| *o = v.clamp(0.0, 1.0));
+        s.try_write_region(band, &clamped)?;
+        y = band.y1;
+    }
+    s.prune();
+    Ok(s)
 }
 
 pub(super) fn plane_surface(vals: &[f32], r: Rect, fmt: PixelFormat) -> Surface {
