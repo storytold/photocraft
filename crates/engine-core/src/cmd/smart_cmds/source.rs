@@ -378,7 +378,7 @@ fn convert_source(src: &Document, fmt: PixelFormat, raster: impl FnOnce(PixelFor
         crate::color_cmds::convert_document(&mut doc, &gray_profile, craft_cms::Intent::RelativeColorimetric, true)?;
     }
     if linear {
-        crate::image_cmds::change_depth(&mut doc, SampleType::F32);
+        crate::image_cmds::change_depth(&mut doc, SampleType::F32)?;
     }
     let surface = doc.layers.pop().and_then(|l| match l.content {
         LayerContent::Raster(s) => Some(s),
@@ -439,7 +439,7 @@ pub(super) fn convert_svg_source(source: SourceImage, doc: &Document) -> Result<
     let profile = crate::color_cmds::document_profile(doc);
     let transform = Transform::new(Builtin::Srgb.profile(), &profile, Intent::RelativeColorimetric, true)
         .map_err(|e| other(format!("can't convert the SVG smart object's colours: {e}")))?;
-    let surface = crate::color_cmds::convert_surface(&source.surface, photocraft_color::ColorMode::Rgb, fmt, &transform).convert(fmt);
+    let surface = crate::color_cmds::try_convert_surface(&source.surface, photocraft_color::ColorMode::Rgb, fmt, &transform)?.try_convert(fmt)?;
     Ok(SourceImage { surface: Arc::new(surface), bounds: source.bounds })
 }
 
