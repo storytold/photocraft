@@ -1182,6 +1182,8 @@ pub(crate) mod testing {
 mod navigator_gpu_tests;
 
 #[cfg(test)]
+mod character_styles_new_in_edit_tests;
+#[cfg(test)]
 mod color_picker_drag_tests;
 #[cfg(test)]
 mod color_picker_position_memory_tests;
