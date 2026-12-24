@@ -623,8 +623,8 @@ fn smart_blur_keeps_edges_and_smooths_noise() {
     assert!((out.pixel(20, 15)[0] - 1.0).abs() < 1e-5 && out.pixel(19, 15)[0] < 0.8, "edge kept");
     assert!(variance(&out, Rect::new(4, 4, 16, 26), 0) < variance(&s, Rect::new(4, 4, 16, 26), 0));
     let edges = run(&s, &FilterParams::SmartBlur { radius: 3.0, threshold: 60.0, quality: BlurQuality::High, mode: SmartBlurMode::EdgeOnly });
-    assert_eq!(edges.pixel(20, 15)[0], 1.0);
-    assert_eq!(edges.pixel(30, 15)[0], 0.0);
+    assert_eq!(edges.pixel(19, 15)[0], 1.0);
+    assert_eq!(edges.pixel(20, 15)[0], 0.0);
 }
 
 #[test]

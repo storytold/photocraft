@@ -187,13 +187,21 @@ mod shape_tests;
 
 /// Smart Blur: averages only neighbours within `threshold` levels of the
 /// centre pixel (so edges stay crisp); Edge Only / Overlay Edge draw the
-/// edges (where neighbours differ by more than the threshold) in white.
+/// edges ([`draw_edges`]) in white, on black or on the blurred image.
 ///
 /// Neighbours outside `src` read as zero, as [`Image::get`] does. Pixels whose whole
 /// kernel lies inside `src` (all of them, with the usual halo) read neighbours at
 /// precomputed offsets into the window instead of by coordinates, and for up to five
 /// channels go through [`smart_rows`] (#7921).
 pub(crate) fn smart_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: f32, quality: BlurQuality, mode: SmartBlurMode) -> Vec<f32> {
+    if mode != SmartBlurMode::Normal {
+        let mut res = match mode {
+            SmartBlurMode::EdgeOnly => src.crop(out),
+            _ => smart_blur(src, out, ctx, radius, threshold, quality, SmartBlurMode::Normal),
+        };
+        draw_edges(src, out, ctx, threshold, mode == SmartBlurMode::EdgeOnly, &mut res);
+        return res;
+    }
     let n = src.ch;
     let cc = ncol(ctx, n);
     let r = radius.clamp(0.1, 100.0);
@@ -219,8 +227,6 @@ pub(crate) fn smart_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, thresho
     let data = &src.data[..];
     // The pixel at sample `i`, or zeros outside the window.
     let sample = |i: Option<usize>| i.and_then(|i| data.get(i..i + n)).unwrap_or(&zeros[..n]);
-    let white = native(ctx, [1.0, 1.0, 1.0, 1.0]);
-    let black = native(ctx, [0.0, 0.0, 0.0, 1.0]);
     let mut res = src.crop(out);
     let inner = Rect::new(win.x0.saturating_add(ri), win.y0.saturating_add(ri), win.x1.saturating_sub(ri), win.y1.saturating_sub(ri)).intersect(&out);
     let lin: Vec<isize> = offs.iter().map(|o| o.2).collect();
@@ -252,19 +258,6 @@ pub(crate) fn smart_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, thresho
         }
         let me: [f32; MAXC] = std::array::from_fn(|c| if c < n { px[c] } else { 0.0 });
         let differs = |q: &[f32]| q[..cc].iter().zip(&me).any(|(q, m)| (q - m).abs() > t);
-        if mode != SmartBlurMode::Normal {
-            let edge = [(1, 0), (0, 1), (-1, 0), (0, -1)].into_iter().any(|(dx, dy)| differs(sample(at(x + dx, y + dy))));
-            let a = if ctx.alpha { px[n - 1] } else { 1.0 };
-            if edge {
-                px[..cc].copy_from_slice(&white[..cc]);
-            } else if mode == SmartBlurMode::EdgeOnly {
-                px[..cc].copy_from_slice(&black[..cc]);
-            }
-            if ctx.alpha {
-                px[n - 1] = a;
-            }
-            continue;
-        }
         let interior = x - ri >= win.x0 && x + ri < win.x1 && y - ri >= win.y0 && y + ri < win.y1;
         let centre = if interior { at(x, y) } else { None };
         acc[..n].fill(0.0);
@@ -298,6 +291,23 @@ pub(crate) fn smart_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, thresho
         }
     }
     res
+}
+
+/// Paints the edges of `src` white in `res`, on black if `only`; alpha stays. An edge is one pixel wide: the pixel
+/// whose right or lower neighbour differs by more than the threshold (#31987).
+fn draw_edges(src: &Image, out: Rect, ctx: &Ctx, threshold: f32, only: bool, res: &mut [f32]) {
+    let (n, cc) = (src.ch, ncol(ctx, src.ch));
+    let t = threshold.clamp(0.1, 100.0) / 255.0;
+    let (white, black) = (native(ctx, [1.0; 4]), native(ctx, [0.0, 0.0, 0.0, 1.0]));
+    for (i, px) in res.chunks_exact_mut(n).enumerate() {
+        let (x, y) = xy(out, i);
+        let differs = |dx: i32, dy: i32| (0..cc).any(|c| (src.get(x + dx, y + dy, c) - src.get(x, y, c)).abs() > t);
+        if differs(1, 0) || differs(0, 1) {
+            px[..cc].copy_from_slice(&white[..cc]);
+        } else if only {
+            px[..cc].copy_from_slice(&black[..cc]);
+        }
+    }
 }
 
 /// Smart Blur's normal mode over `inner` (pixels whose whole kernel lies in `src`) for `N`
@@ -369,6 +379,8 @@ fn smart_rows<const N: usize, const A: bool>(src: &Image, out: Rect, inner: Rect
 
 mod dense_rgba;
 
+#[cfg(test)]
+mod smart_edge_modes_tests;
 #[cfg(test)]
 mod smart_tests;
 
