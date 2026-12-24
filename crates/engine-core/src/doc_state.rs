@@ -552,6 +552,9 @@ pub struct ToolState {
     /// The presets of the shell's recently used brushes: library edits keep the ones that share a name on their own
     /// preset, as `tool_presets`, and the shell takes the result over.
     pub followed_presets: Vec<FollowedPreset>,
+    /// The pattern of the preset picked last, when it was saved with Include Pattern: the shell takes it after the
+    /// command and gives it to the Pattern Stamp if that is the active tool (#28230).
+    pub picked_pattern: Option<String>,
     /// Which case-insensitive name match was picked. Commands given only a name pick the first.
     pub current_preset_occurrence: usize,
     /// The remembered group (None for a factory brush) and occurrence within it,
@@ -800,6 +803,7 @@ impl Default for ToolState {
             current_preset: None,
             tool_presets: Vec::new(),
             followed_presets: Vec::new(),
+            picked_pattern: None,
             current_preset_occurrence: 0,
             pending_preset_entry: None,
             brush_rev: 0,

@@ -923,11 +923,15 @@ pub struct PresetCaptures {
     pub tool_settings: bool,
     /// Include Color: picking the preset sets the foreground colour to the brush's `color`.
     pub color: bool,
+    /// Include Pattern: the id of the library pattern the Pattern Stamp had when the preset was made. Picking the
+    /// preset with that tool makes it the tool's pattern again (#28230); `None` keeps the tool's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
 }
 
 impl Default for PresetCaptures {
     fn default() -> Self {
-        Self { size: true, tool_settings: true, color: false }
+        Self { size: true, tool_settings: true, color: false, pattern: None }
     }
 }
 

@@ -301,6 +301,14 @@ impl PhotocraftApp {
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params, target);
         self.run_depth -= 1;
+        // A preset saved with Include Pattern was picked: its pattern is the Pattern Stamp's again, if the library still
+        // has it. Another tool leaves the Pattern Stamp's choice alone (#28230).
+        if let Some(pattern) = self.session.tools.picked_pattern.take()
+            && self.ui.tool == state::Tool::PatternStamp
+            && self.session.patterns.items.iter().any(|p| p.id == pattern)
+        {
+            self.ui.tool_options.pattern_stamp_pattern = Some(pattern);
+        }
         if all_layers {
             // A refused command did not take them; the next one is not limited by them.
             self.session.listed_layers = None;

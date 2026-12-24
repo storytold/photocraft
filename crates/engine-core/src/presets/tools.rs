@@ -817,8 +817,12 @@ fn converted(s: &Session, t: &ToolPreset, name: String, group: &str, cmd: &str) 
         Some(_) => return Err(bad(cmd, format!("tool preset \"{}\": `foreground` must be [r, g, b] or [r, g, b, a] numbers", t.name))),
     };
     let sets = |keys: &[&str]| patch.is_some_and(|p| keys.iter().any(|k| p.get(k).is_some()));
-    let captures =
-        photocraft_paint::PresetCaptures { size: sets(&["size"]), tool_settings: sets(&["mode", "opacity", "flow", "pressureSize", "pressureOpacity"]), color };
+    let captures = photocraft_paint::PresetCaptures {
+        size: sets(&["size"]),
+        tool_settings: sets(&["mode", "opacity", "flow", "pressureSize", "pressureOpacity"]),
+        color,
+        pattern: None,
+    };
     Ok(photocraft_paint::BrushPreset { name, brush, builtin: false, group: group.to_string(), folder: Vec::new(), captures })
 }
 
