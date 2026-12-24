@@ -82,6 +82,26 @@ fn a_drag_inside_at_a_handle_or_just_outside_an_edge_still_scales() {
 }
 
 #[test]
+fn a_modified_drag_from_the_right_or_bottom_line_moves_the_layer_instead_of_starting_a_marquee() {
+    // Cmd with Auto-Select off, and Shift with it on, flip or skip the pick; the line is the box's either way.
+    for (auto_select, mods) in [(false, Modifiers::COMMAND), (true, Modifiers::SHIFT)] {
+        for (at, by) in [([400.0, 312.0], [40.0, 0.0]), ([250.0, 350.0], [0.0, 30.0])] {
+            let mut app = app();
+            app.ui.tool_options.move_auto_select = auto_select;
+            let selected = app.session.active().unwrap().selected_layers().to_vec();
+            testing::press(&mut app, at, mods);
+            testing::move_to(&mut app, [at[0] + by[0] / 2.0, at[1] + by[1] / 2.0], mods);
+            testing::move_to(&mut app, [at[0] + by[0], at[1] + by[1]], mods);
+            assert!(app.layer_box.is_none(), "{at:?} {mods:?}: no marquee starts");
+            testing::release(&mut app, [at[0] + by[0], at[1] + by[1]], mods);
+            assert_eq!(app.session.active().unwrap().selected_layers(), selected, "{at:?} {mods:?}: the layer stays selected");
+            let moved = frame(&app).expect("the layer stays framed");
+            assert_eq!([moved.x0, moved.y0], [200.0 + by[0], 200.0 + by[1]], "{at:?} {mods:?}: the layer moves");
+        }
+    }
+}
+
+#[test]
 fn a_click_on_the_line_past_the_layers_pixels_keeps_it_selected() {
     let mut app = app();
     let selected = app.session.active().unwrap().selected_layers().to_vec();
