@@ -316,6 +316,45 @@ fn is_measured_rgb_mask_erase_target(s: &Session, target: crate::channel_cmds::T
     }
 }
 
+/// The level the Eraser writes on a layer mask of an 8-bit Grayscale, Duotone, CMYK or Lab document (#28505): the
+/// background colour's gray in the working gray space (RGB 0,200,0 writes 153 with Dot Gain 20 %, 171 with Gray Gamma
+/// 2.2), not its luma. `None` for every other target and mode, which keep their conversion, as do the cases that were
+/// not measured: other depths, group masks, and Grayscale documents in Dot Gain 20 % or in another profile than the
+/// working gray. Also `None` in an automation session whose working space is a profile file, which it may not read.
+fn non_rgb_mask_erase_gray(s: &Session, target: crate::channel_cmds::Target, id: Option<photocraft_doc::LayerId>) -> Option<[f32; 4]> {
+    use crate::color_cmds::ColorExt;
+    use photocraft_color::{ColorMode, SampleType};
+    let doc = &s.active()?.doc;
+    if target != crate::channel_cmds::Target::Mask
+        || doc.depth != SampleType::U8
+        || !matches!(doc.mode, ColorMode::Grayscale | ColorMode::Duotone | ColorMode::Cmyk | ColorMode::Lab)
+        || matches!(doc.layer(id?)?.content, photocraft_doc::LayerContent::Group(_))
+        || (s.authorize.is_some() && [ColorMode::Rgb, ColorMode::Grayscale].into_iter().any(|mode| s.color().working_reads_file(None, mode)))
+    {
+        return None;
+    }
+    let working = s.color().working(ColorMode::Grayscale);
+    if doc.mode == ColorMode::Grayscale {
+        let hash = working.content_hash();
+        if hash == craft_cms::Builtin::DotGain20Compat.profile().content_hash() || hash != s.color().document_profile(doc).content_hash() {
+            return None;
+        }
+    }
+    swatch_tone(s, &working, s.tools.background)
+}
+
+/// A swatch colour converted into the gray profile `dst` (relative colorimetric, black point compensation), as equal
+/// R, G and B; `None` when the conversion fails.
+fn swatch_tone(s: &Session, dst: &std::sync::Arc<craft_cms::Profile>, c: [f32; 4]) -> Option<[f32; 4]> {
+    use crate::color_cmds::ColorExt;
+    let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
+    let t = craft_cms::cached(&s.color().working(photocraft_color::ColorMode::Rgb), dst, opts).ok()?;
+    let mut out = [0.0f32; 16];
+    t.eval(&[c[0], c[1], c[2]], &mut out).ok()?;
+    let g = out[0].is_finite().then(|| out[0].clamp(0.0, 1.0))?;
+    Some([g, g, g, c[3]])
+}
+
 /// The target layer (`None` for a channel), brush and zoom of a stroke. On a mask or channel the
 /// eraser paints the background colour (Photoshop).
 fn stroke_target(s: &Session, p: &Value, brush: BrushSettings, ink_erase: bool) -> Result<(Option<photocraft_doc::LayerId>, BrushSettings, f32)> {
@@ -331,6 +370,9 @@ fn stroke_target(s: &Session, p: &Value, brush: BrushSettings, ink_erase: bool) 
     let mut brush = if gray && brush.erase { target.erase_with_background(s, brush) } else { brush };
     if gray && is_eraser && is_measured_rgb_mask_erase_target(s, target, id) {
         brush.color = mask_rgb_gray(brush.color);
+    }
+    if is_eraser && let Some(gray) = non_rgb_mask_erase_gray(s, target, id) {
+        brush.color = gray;
     }
     // Only the measured single RGB8 component takes the Eraser background's flat mask gray (#17705).
     // Channel writeback still restores the unselected samples and original transparency.
@@ -586,16 +628,8 @@ fn ink_erase_grey(s: &Session, p: &Value, brush: &BrushSettings, background: [f3
 /// reference measures (RGB 128,128,128 gives 105, 255,0,0 gives 107, 0,0,255 gives 51). A failed
 /// conversion keeps the colour.
 fn ink_erase_tone(s: &Session, c: [f32; 4]) -> [f32; 4] {
-    use crate::color_cmds::ColorExt;
     let dst = std::sync::Arc::new(craft_cms::Builtin::DotGain20Compat.profile().clone());
-    let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
-    let Ok(t) = craft_cms::cached(&s.color().working(photocraft_color::ColorMode::Rgb), &dst, opts) else { return c };
-    let mut out = [0.0f32; 16];
-    if t.eval(&[c[0], c[1], c[2]], &mut out).is_err() || !out[0].is_finite() {
-        return c;
-    }
-    let g = out[0].clamp(0.0, 1.0);
-    [g, g, g, c[3]]
+    swatch_tone(s, &dst, c).unwrap_or(c)
 }
 
 /// An Eraser stroke in a Multichannel document: `grey` (a tone) painted into every ink channel,
@@ -2865,6 +2899,10 @@ mod brush_indexed_bitmap_width_tests;
 #[cfg(test)]
 #[path = "../eraser_mask_gray_level_tests.rs"]
 mod eraser_mask_gray_level_tests;
+
+#[cfg(test)]
+#[path = "../eraser_mask_level_non_rgb_tests.rs"]
+mod eraser_mask_level_non_rgb_tests;
 
 #[cfg(test)]
 #[path = "color_replacement_modes_tests.rs"]
