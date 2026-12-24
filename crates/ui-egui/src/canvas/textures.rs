@@ -301,6 +301,30 @@ fn effects_only_reach(layers: &[photocraft_doc::Layer]) -> i32 {
         .unwrap_or(0)
 }
 
+/// Side of the parts a large new picture is drawn in: one page of the compositor, so no page is uploaded twice.
+const FILL_BLOCK: i32 = 2048;
+
+/// New pictures from this many pixels on are drawn over several frames.
+const FILL_PX: u64 = 1 << 23;
+
+/// How long one frame goes on drawing parts of a new picture.
+const FILL_MS: f64 = 12.0;
+
+/// Draw the next parts of a large new picture, so uploading it doesn't hold up the window. `None` when the GPU
+/// compositor can't draw it.
+fn fill(gpu: &crate::gpu_canvas::GpuCanvas, doc: &Document, encode_srgb: bool, parts: &mut Vec<DRect>) -> Option<crate::gpu_canvas::Refresh> {
+    let start = crate::gpu_canvas::now_ms();
+    let mut out = crate::gpu_canvas::Refresh { kind: "gpu-rect", ..Default::default() };
+    while out.composite_ms < FILL_MS
+        && let Some(part) = parts.pop()
+    {
+        out.uploads += gpu.composite(doc, part, encode_srgb).ok()?.tiles_uploaded as u64;
+        out.px += u64::from(part.width()) * u64::from(part.height());
+        out.composite_ms = crate::gpu_canvas::now_ms() - start;
+    }
+    Some(out)
+}
+
 /// GPU path: make sure document `idx` is current in the GPU canvas. Edits draw their damage;
 /// unchanged lower-stack composites can be reused by the compositor inside that region.
 /// Returns false if there is no GPU canvas. `live` is the gradient a tool proposes this pass.
@@ -352,7 +376,20 @@ pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usiz
     let size = [doc.size.width, doc.size.height];
     let cache = app.canvases.entry((id, GPU_OUTPUT)).or_default();
     let present = cache.on_gpu && gpu.has(id.0, size);
-    let current = cache.revision == revision && cache.preview_key == preview_key;
+    let mut current = cache.revision == revision && cache.preview_key == preview_key;
+    let encode_srgb = display.as_ref().is_some_and(|d| d.encode_srgb);
+    if present && !cache.unfilled.is_empty() {
+        // Drawn from the document as it is now; the parts already there follow edits through their damage.
+        if raw_key == 0
+            && let Some(r) = fill(&gpu, &doc, encode_srgb, &mut cache.unfilled)
+        {
+            app.perf.record_refresh(&r);
+            ctx.request_repaint();
+        } else {
+            // A preview, or the GPU gave up: everything at once.
+            (current, damage) = (false, None);
+        }
+    }
     // GPU Memory or Memory Usage changed with nothing to redraw: the new budget, and whether the
     // layers fit it, show at once (the status bar's GPU Memory Full).
     if present && app.perf.gpu_budget_allowance != budget_allowance(app) {
@@ -400,6 +437,25 @@ pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usiz
     gpu_budget(app, &gpu, idx, partial, visible);
     app.perf.stage.damage_ms += crate::gpu_canvas::now_ms() - budget_start;
     let defer = crate::background_redraw::enabled(app);
+    let large = u64::from(size[0]) * u64::from(size[1]) >= FILL_PX;
+    if !present && defer && raw_key == 0 && large && gpu.prepare_texture(id.0, &doc).is_some() {
+        let blocks = crate::background_redraw::blocks(doc.bounds(), FILL_BLOCK);
+        let order = crate::background_redraw::order(&blocks, 0..blocks.len(), visible);
+        let mut parts: Vec<DRect> = order.into_iter().rev().filter_map(|i| blocks.get(i).copied()).collect();
+        // Measured after the first part: that one takes over a compositor just built.
+        if let Some(r) = fill(&gpu, &doc, encode_srgb, &mut parts)
+            && let Some(fit) = gpu.measure_fit(&doc).filter(|f| f.fits())
+        {
+            app.perf.gpu_layer_fit = Some(fit);
+            app.perf.record_refresh(&r);
+            app.perf.gpu_uploads = r.uploads;
+            crate::background_redraw::cancel(app, id);
+            crate::render_path::note(app, id.0, crate::render_path::Path::Gpu { full: true });
+            app.canvases.insert((id, GPU_OUTPUT), super::CanvasCache { revision, preview_key, on_gpu: true, unfilled: parts });
+            ctx.request_repaint();
+            return true;
+        }
+    }
     // A CPU fallback's cached composites stay within what Memory Usage leaves, as kept redraws do.
     gpu.cpu_prefix().set_budget(crate::background_redraw::prefix_budget(app, id));
     let r = gpu.refresh_with(id.0, &doc, if partial { damage } else { None }, display.as_deref(), defer);
@@ -441,6 +497,9 @@ pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usiz
     cache.revision = revision;
     cache.preview_key = preview_key;
     cache.on_gpu = true;
+    if !partial {
+        cache.unfilled.clear();
+    }
     true
 }
 

@@ -104,6 +104,57 @@ fn blend_hover_during_background_redraw_restores_committed_pixels() {
     assert_visible_pixels(&mut app, &[bounds]);
 }
 
+#[test]
+fn a_large_new_picture_is_whole_once_its_parts_are_drawn() {
+    let _guard = photocraft_testkit::gpu_lock();
+    let Some(rs) = render_state() else { return };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.set_wgpu(rs);
+    app.background_jobs = true;
+    app.run("file.new", json!({"width":4200,"height":2100,"background":"#336699"})).unwrap();
+    let ctx = app.ctx().clone();
+    let key = (app.session.active().unwrap().doc.id, GPU_OUTPUT);
+    let visible = DRect::new(4000, 2000, 4200, 2100);
+    // One call a frame, at least one part each: more calls than parts.
+    for _ in 0..8 {
+        assert!(ensure_gpu(&mut app, &ctx, 0, visible, None, 1.0));
+    }
+    assert!(app.redraws.is_empty(), "the GPU compositor drew it");
+    assert!(app.canvases[&key].unfilled.is_empty());
+    assert_visible_pixels(&mut app, &[DRect::new(0, 0, 32, 32), DRect::new(2032, 2032, 2064, 2064), DRect::new(4168, 2068, 4200, 2100)]);
+}
+
+#[test]
+fn edits_and_previews_while_parts_are_missing_leave_no_gap() {
+    let _guard = photocraft_testkit::gpu_lock();
+    let Some(rs) = render_state() else { return };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.set_wgpu(rs);
+    app.run("file.new", json!({"width":256,"height":192,"background":"#336699"})).unwrap();
+    let layer = app.run("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    app.run("select.rect", json!({"x":16,"y":16,"width":64,"height":64})).unwrap();
+    app.run("edit.fill", json!({"color":"#cc8844"})).unwrap();
+    let ctx = app.ctx().clone();
+    let (id, bounds) = app.session.active().map(|st| (st.doc.id, st.doc.bounds())).unwrap();
+    assert!(ensure_gpu(&mut app, &ctx, 0, bounds, None, 1.0));
+    let missing = DRect::new(128, 0, 256, 192);
+    // As between two frames of a picture still arriving: its right half is empty.
+    let interrupt = |app: &mut PhotocraftApp| {
+        assert!(app.gpu.as_ref().unwrap().upload_rect(id.0, [128, 0], [128, 192], &[0; 128 * 192 * 4]));
+        app.canvases.get_mut(&(id, GPU_OUTPUT)).unwrap().unfilled = vec![missing];
+    };
+    // Neither the edit nor the preview touches that half.
+    interrupt(&mut app);
+    app.run("edit.fill", json!({"color":"#22aa44"})).unwrap();
+    assert!(ensure_gpu(&mut app, &ctx, 0, bounds, None, 1.0));
+    assert_visible_pixels(&mut app, &[bounds]);
+
+    interrupt(&mut app);
+    crate::blend_preview::hover(&mut app, &[photocraft_doc::LayerId(layer)], Some(BlendMode::Multiply));
+    assert!(ensure_gpu(&mut app, &ctx, 0, bounds, None, 1.0));
+    assert_visible_pixels(&mut app, &[bounds]);
+}
+
 fn settle_redraw(app: &mut PhotocraftApp) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let gpu = app.gpu.clone().unwrap();

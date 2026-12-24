@@ -276,7 +276,7 @@ pub(crate) fn enabled(app: &PhotocraftApp) -> bool {
 }
 
 /// `bounds` cut into `block`-sized blocks, row by row.
-fn blocks(bounds: Rect, block: i32) -> Vec<Rect> {
+pub(super) fn blocks(bounds: Rect, block: i32) -> Vec<Rect> {
     // At least 1: `GpuCanvas::redraw_block` is `BLOCK` or a test's side, and the loop must advance.
     let block = block.max(1);
     let mut out = Vec::new();
@@ -393,7 +393,7 @@ fn preview_area(blocks: &[Rect], todo: &[usize], visible: Rect) -> Rect {
 
 /// The order to draw `wanted` blocks in: those `visible` shows first, then the rest, each group
 /// nearest the view's centre first.
-fn order(blocks: &[Rect], wanted: impl Iterator<Item = usize>, visible: Rect) -> Vec<usize> {
+pub(super) fn order(blocks: &[Rect], wanted: impl Iterator<Item = usize>, visible: Rect) -> Vec<usize> {
     let (cx, cy) = ((visible.x0 as i64 + visible.x1 as i64) / 2, (visible.y0 as i64 + visible.y1 as i64) / 2);
     let mut out: Vec<usize> = wanted.collect();
     out.sort_by_key(|&i| {

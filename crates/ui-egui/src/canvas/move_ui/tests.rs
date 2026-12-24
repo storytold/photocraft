@@ -1087,7 +1087,7 @@ fn a_release_only_reuses_the_preview_that_matches_the_committed_move() {
         let (display, _) = crate::canvas::display::canvas_display(&app, &st.doc, None);
         let display_key = crate::canvas::display::texture_key(display.as_deref(), &st.doc);
         let seen_key = if saw_final_preview { final_key } else { overshoot_key };
-        app.canvases.insert(cache_id, crate::canvas::CanvasCache { revision: before, preview_key: seen_key ^ display_key, on_gpu: true });
+        app.canvases.insert(cache_id, crate::canvas::CanvasCache { revision: before, preview_key: seen_key ^ display_key, on_gpu: true, ..Default::default() });
 
         crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 36.0, y: 25.0 }, m);
 

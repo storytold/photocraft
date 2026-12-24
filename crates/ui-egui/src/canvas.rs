@@ -151,6 +151,8 @@ pub struct CanvasCache {
     pub preview_key: u64,
     /// The current image lives in the GPU canvas (`gpu_canvas`).
     pub on_gpu: bool,
+    /// Parts of a large new picture still to be drawn into the GPU canvas, the next one last (`textures::fill`).
+    pub unfilled: Vec<photocraft_geom::Rect>,
 }
 
 /// Photoshop-style zoom label: "33.3", "100", "12.5".
