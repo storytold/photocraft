@@ -207,14 +207,18 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         crate::state::TaskBarContext::Selection { .. } => crate::tools::selection_task_bar::eligible(app),
         _ => crop || text || image || crate::tools::selection_task_bar::eligible(app),
     };
+    // The comparison draws no task bar but the box of a dropped patch's, so the rect that a bar drew before it began is
+    // not one on screen now (`contextual_task_bar`).
+    let comparing = crate::canvas::compare_split::on(app);
+    let dropped_patch = app.ui.transform.is_none() && crate::cam_transform::active(app);
     let task_bar_rect = app
         .ui
         .task_bar_shown
-        .filter(|_| still)
-        .or_else(|| crate::transform_task_bar::shown_rect(app, app.ctx()))
-        .or_else(|| crate::shape_task_bar::shown_rect(app, app.ctx()))
-        .or_else(|| crate::tools::gradient_task_bar::shown_rect(app, app.ctx()));
-    let frame_bar = if task_bar_rect.is_none() { crate::frame_tool::task_bar::shown(app, ctx) } else { None };
+        .filter(|_| still && !comparing)
+        .or_else(|| crate::transform_task_bar::shown_rect(app, app.ctx()).filter(|_| !comparing || dropped_patch))
+        .or_else(|| crate::shape_task_bar::shown_rect(app, app.ctx()).filter(|_| !comparing))
+        .or_else(|| crate::tools::gradient_task_bar::shown_rect(app, app.ctx()).filter(|_| !comparing));
+    let frame_bar = if task_bar_rect.is_none() && !comparing { crate::frame_tool::task_bar::shown(app, ctx) } else { None };
     let task_bar_rect = task_bar_rect.or_else(|| frame_bar.as_ref().map(|(rect, _)| [rect.min.x, rect.min.y, rect.max.x, rect.max.y]));
     // The contextual task bar's visibility, screen points, and saved location (#10890).
     let mut task_bar = json!({
