@@ -19,7 +19,7 @@ fn gradient(x: f32, y: f32) -> Option<f32> {
 }
 
 fn click(at: [f32; 2], size: f32, area: f32, style: Style, seed: u32, light: impl Fn(f32, f32) -> Option<f32>) -> Generated {
-    generate_strokes(&[[at[0], at[1], 1.0]], size, area, style, seed, PressureFor::default(), light).unwrap()
+    generate_strokes(&[[at[0], at[1], 1.0]], Tip { size, spacing: 0.25 }, area, style, seed, PressureFor::default(), light).unwrap()
 }
 
 fn dabs_of<'a>(g: &'a Generated, s: &Stroke) -> &'a [Dab] {
@@ -66,8 +66,6 @@ fn area_zero_paints_one_stroke_from_the_click_point() {
             assert_eq!(dabs.len(), 1, "Dab is one dab");
         } else {
             assert!(dabs.len() > 2, "{style:?} is a run of tip dabs: {}", dabs.len());
-            let gaps = dabs.windows(2).map(|w| (w[1].x - w[0].x).hypot(w[1].y - w[0].y));
-            assert!(gaps.clone().take(dabs.len() - 2).all(|d| d > spacing_px(10.0, 0.0, style).unwrap()), "{style:?}: further apart than the tip's spacing");
         }
     }
 }
@@ -215,7 +213,7 @@ fn at_a_hard_edge_the_colour_lies_between_and_moves_to_the_far_side_with_the_tip
 #[test]
 fn the_same_press_gives_the_same_strokes() {
     let pts = [[50.0, 50.0, 1.0], [90.0, 60.0, 0.8], [130.0, 40.0, 0.6]];
-    let run = |seed| generate_strokes(&pts, 12.0, 60.0, Style::LooseCurl, seed, PressureFor::default(), gradient).unwrap();
+    let run = |seed| generate_strokes(&pts, Tip { size: 12.0, spacing: 0.25 }, 60.0, Style::LooseCurl, seed, PressureFor::default(), gradient).unwrap();
     assert_eq!(run(4), run(4), "replayable");
     assert_ne!(run(4), run(5), "the seed changes the strokes");
 }

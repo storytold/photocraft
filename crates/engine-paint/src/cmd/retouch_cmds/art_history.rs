@@ -1,6 +1,6 @@
 //! Art History Brush: stylized, oriented dabs sampled from a history state.
 
-use photocraft_algo::art_history::{self, Dab, MAX_COVERAGE, MAX_DABS, NativeBlend, RNG_SEED, StampError, StampParams, Style};
+use photocraft_algo::art_history::{self, Dab, MAX_COVERAGE, MAX_DABS, NativeBlend, RNG_SEED, StampError, StampParams, Style, Tip};
 use photocraft_color::BlendMode;
 use photocraft_engine_core::hidden_target::art_history_bits16_first;
 use photocraft_geom::Rect;
@@ -415,7 +415,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let (stroke, id) = parse_brush(s, p, CMD)?;
-    let _ = stroke;
+    let tip = Tip { size, spacing: stroke.brush.spacing };
     // The four modes mix a pixel's channels together: a mask or one targeted channel has nothing
     // to mix, and was not measured, so it refuses instead of painting as Normal.
     // A single selected colour component (`target: {"color": i}` or one component of the Channels panel) is one channel too.
@@ -453,7 +453,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         let [r, g, b, _] = src_surface.rgba(px, py);
         Some(0.299 * r + 0.587 * g + 0.114 * b)
     };
-    let generated = art_history::generate_strokes(&pts, size, area, style, seed, pressure_for, light).map_err(|e| match e {
+    let generated = art_history::generate_strokes(&pts, tip, area, style, seed, pressure_for, light).map_err(|e| match e {
         StampError::TooLarge => err("stroke too large"),
         _ => err("no stroke points"),
     })?;
@@ -927,6 +927,10 @@ mod art_history_mask_refusal_tests;
 #[cfg(test)]
 #[path = "art_history_hsl_lab_cmyk_tests.rs"]
 mod art_history_hsl_lab_cmyk_tests;
+
+#[cfg(test)]
+#[path = "art_history_spacing_tests.rs"]
+mod art_history_spacing_tests;
 
 #[cfg(test)]
 #[path = "art_history_near_white_tests.rs"]
