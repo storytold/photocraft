@@ -1265,6 +1265,33 @@ fn guides_are_undoable() {
     assert!(s.execute("view.moveGuide", json!({"orientation": "vertical", "index": 3, "position": 1})).is_err());
 }
 
+/// A missing, wrong-typed or misspelled `orientation` must not silently act on the horizontal
+/// guides: deleting with `"vertikal"` used to delete horizontal guide 0 and report success.
+#[test]
+fn guide_commands_refuse_a_bad_orientation() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 100})).unwrap();
+    s.execute("view.newGuide", json!({"orientation": "vertical", "position": 40})).unwrap();
+    s.execute("view.newGuide", json!({"orientation": "horizontal", "position": 12.5})).unwrap();
+    let before = s.active().unwrap().doc.guides.clone();
+    for bad in [json!(null), json!(1), json!(true), json!("vertikal"), json!("Vertical"), json!("diagonal")] {
+        for (cmd, mut p) in
+            [("view.newGuide", json!({"position": 5})), ("view.moveGuide", json!({"index": 0, "position": 5})), ("view.deleteGuide", json!({"index": 0}))]
+        {
+            // Missing orientation first, then the bad value in its place.
+            assert!(s.execute(cmd, p.clone()).is_err(), "{cmd} without orientation");
+            p["orientation"] = bad.clone();
+            let err = s.execute(cmd, p).unwrap_err().to_string();
+            assert!(err.contains("`orientation` must be"), "{cmd} {bad}: {err}");
+        }
+    }
+    assert_eq!(s.active().unwrap().doc.guides, before, "no guide created, moved or deleted");
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("New Guide"), "no history step recorded");
+    // Clearing takes no orientation and still works.
+    s.execute("view.clearGuides", json!({})).unwrap();
+    assert!(s.active().unwrap().doc.guides.horizontal.is_empty());
+}
+
 /// #5034: Move Guide turns a guide with `toOrientation` (⌥ while dragging it), in one undo
 /// step, taking its colour along; a % position is of the new axis.
 #[test]

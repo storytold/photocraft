@@ -1382,7 +1382,14 @@ fn edit_guide(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// View › New Guide / guide moves (undoable as "New Guide" and "Drag Guide").
 fn guide_cmd(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
-    let vertical = p.get("orientation").and_then(Value::as_str).unwrap_or("horizontal") == "vertical";
+    // `orientation` is required for new/move/delete (clearing takes none): anything but the two
+    // documented values is refused, rather than silently acting on the horizontal guides.
+    let vertical = match (op, p.get("orientation").map(|v| v.as_str())) {
+        ("clear", _) => false,
+        (_, Some(Some("vertical"))) => true,
+        (_, Some(Some("horizontal"))) => false,
+        _ => return Err(EngineError::Other("`orientation` must be \"horizontal\" or \"vertical\"".into())),
+    };
     // Move Guide can turn the guide (⌥ while dragging it, as in Photoshop): `toOrientation`.
     let to_vertical = match p.get("toOrientation").map(|v| v.as_str()) {
         None => vertical,
