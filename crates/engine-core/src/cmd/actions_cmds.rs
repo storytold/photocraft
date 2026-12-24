@@ -152,6 +152,13 @@ pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
         // new steps already store the source used at dispatch.
         crate::adjust_params::supply_gradient_map_source(&mut p, || Value::Null);
     }
+    if id == "path.toSelection"
+        && let Some(object) = p.as_object_mut()
+        && !object.contains_key("feather")
+    {
+        // Older saved steps could omit the feather. They meant 0, not the remembered one (#29272).
+        object.entry("remember").or_insert(Value::Bool(false));
+    }
     if id == "type.create" && (p.get("xPercent").is_some() || p.get("yPercent").is_some()) {
         if p.get("box").is_some() || p.get("x").is_some() || p.get("y").is_some() {
             return Err(bad(id, "recorded type position cannot mix percentages with pixel coordinates or a box"));

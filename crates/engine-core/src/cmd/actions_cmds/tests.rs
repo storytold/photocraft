@@ -1903,3 +1903,32 @@ fn cancelled_nested_batch_keeps_its_code_and_partial_results() {
     result["failed"] = json!({"errorCode": "path_not_authorized"});
     assert_eq!(nested_step_failure(0, batch, message, result)["errorCode"], "path_not_authorized");
 }
+
+/// #29272: a saved Make Selection step without a feather still means 0, and a step recorded from a
+/// call that used the remembered feather names it.
+#[test]
+fn make_selection_steps_replay_with_the_feather_they_were_recorded_with() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+    let knots = json!([[16, 16], [48, 16], [48, 48], [16, 48]]);
+    s.execute("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": knots}]}})).unwrap();
+    let bounds = |s: &Session| s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+    let play_saved = |s: &mut Session| {
+        let params = playback_params(s, "path.toSelection", &json!({"name": "work"})).unwrap();
+        s.execute("path.toSelection", params).unwrap();
+    };
+    play_saved(&mut s);
+    let hard = bounds(&s);
+    s.execute("path.toSelection", json!({"feather": 6})).unwrap();
+    let soft = bounds(&s);
+    assert_ne!(hard, soft);
+    play_saved(&mut s);
+    assert_eq!(bounds(&s), hard);
+
+    s.execute("actions.record", json!({"name": "Soft"})).unwrap();
+    s.execute("path.toSelection", json!({})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    s.execute("path.toSelection", json!({"feather": 0})).unwrap();
+    s.execute("actions.play", json!({"action": "Soft"})).unwrap();
+    assert_eq!(bounds(&s), soft);
+}
