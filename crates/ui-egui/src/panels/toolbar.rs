@@ -11,7 +11,7 @@ use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::Menu;
 use craft::ui::popover::Popover;
 use craft::ui::primitives::IconSpec;
-use craft::ui::rails::{FlyoutButton, LastUsed, RailFooter, RailTool, ToolRail, ToolSlot, ToolTips as _, visible_slots};
+use craft::ui::rails::{FlyoutButton, FlyoutMarks, LastUsed, RailFooter, RailTool, ToolRail, ToolSlot, ToolTips as _, visible_slots};
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::focus::request_first_in;
@@ -75,6 +75,9 @@ mod toolbar_groups_on_hover_tests;
 #[cfg(test)]
 #[path = "toolbar_measure_tests.rs"]
 mod toolbar_measure_tests;
+#[cfg(test)]
+#[path = "../toolbar_triangle_hover_pref_tests.rs"]
+mod toolbar_triangle_hover_pref_tests;
 
 // ----------------------------------------------------------------------------- toolbar
 
@@ -293,6 +296,12 @@ fn opens_on_hover(app: &PhotocraftApp) -> bool {
     app.session.prefs().tools.show_tool_groups_on_hover_in_toolbar
 }
 
+/// Which toolbar buttons draw the small corner triangle (#28431): none while the pointer opens their flyouts, else every
+/// tool's, a one-tool slot's too, with the "…", Screen Mode and "Add or generate images" buttons. Quick Mask never does.
+fn corner_marks(app: &PhotocraftApp) -> FlyoutMarks {
+    if opens_on_hover(app) { FlyoutMarks::None } else { FlyoutMarks::Every }
+}
+
 /// The flyout of the "Add or generate images" button between passes.
 #[derive(Clone, Copy, Default)]
 struct AddImageFlyout {
@@ -305,8 +314,8 @@ struct AddImageFlyout {
     closed_by_press: bool,
 }
 
-/// The footer's "Add or generate images" button (#16880): the picture-and-plus icon with the tool flyout's
-/// corner mark and that tooltip. A left or a right click opens its flyout to the button's right, holding the
+/// The footer's "Add or generate images" button (#16880): the picture-and-plus icon with the tool flyouts'
+/// corner mark, while they have one ([`corner_marks`]), and that tooltip. A left or a right click opens its flyout to the button's right, holding the
 /// single current entry "Add from device", which runs [`PLACE_IMAGE`] exactly as File > Place Embedded... does;
 /// Escape or a click outside closes the flyout and changes nothing. The entry is disabled while the File menu's
 /// row is. The ticket marks a shortcut not measured, so the button has none.
@@ -317,7 +326,8 @@ struct AddImageFlyout {
 fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, measuring: bool, key: egui::Id) {
     let tip = tl!("Add or generate images");
     let mut flyout = ui.ctx().data(|d| d.get_temp::<AddImageFlyout>(key)).unwrap_or_default();
-    let mut button = IconButton::new(IconSpec::svg(IconId::new("image-plus"))).label(tip.to_owned()).popup(PopupKind::Menu).popup_mark(PopupMark::ToolGroup);
+    let mark = if corner_marks(app) == FlyoutMarks::None { PopupMark::None } else { PopupMark::ToolGroup };
+    let mut button = IconButton::new(IconSpec::svg(IconId::new("image-plus"))).label(tip.to_owned()).popup(PopupKind::Menu).popup_mark(mark);
     // A flyout that opens under the pointer stands where the tooltip would, so it takes the tooltip's place.
     if !(flyout.open && opens_on_hover(app)) {
         button = button.tooltip(tip.to_owned());
@@ -387,7 +397,7 @@ fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, measuring: bool,
 const FLYOUTS_OPEN: Side = Side::End;
 
 /// The rail over `slots`, with the Extra Tools slot over `extras` in the Edit Toolbar button's cell while it holds tools
-/// (#14620), its flyouts opening on `opens`, under the pointer with `on_hover`, and the "…" slot when `show_more` asks for it.
+/// (#14620), its flyouts opening on `opens`, under the pointer with `on_hover`, its buttons with the corner triangle `marks` asks for, and the "…" slot when `show_more` asks for it.
 fn rail<'a>(
     slots: &'a Tracked<Vec<ToolSlot<Tool>>>,
     extras: &'a Tracked<ToolSlot<Tool>>,
@@ -396,10 +406,11 @@ fn rail<'a>(
     opens: Side,
     show_more: bool,
     on_hover: bool,
+    marks: FlyoutMarks,
 ) -> ToolRail<'a, Tool> {
     // A double-click on a tool's button opens its group's flyout, as in the reference application (#17745); Hand,
     // Zoom and Rotate View keep their view actions below as well.
-    let rail = ToolRail::new(Label::Empty, slots, current, remembered).extras(extras).opens(opens).double_click_flyouts();
+    let rail = ToolRail::new(Label::Empty, slots, current, remembered).extras(extras).opens(opens).flyout_marks(marks).double_click_flyouts();
     let rail = if on_hover { rail.hover_flyouts() } else { rail };
     // Without the "…" slot the rail lays out its tool slots alone (#14622), the Extra Tools with it.
     let rail = if show_more { rail.edit_toolbar(tl!("Edit Toolbar…").to_string()) } else { rail };
@@ -451,7 +462,7 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
             quick_mask_button(app, ui);
         }
         if show_screen_mode {
-            let button = ScreenModeButton::new(app.ui.view.screen_mode).hover_opens(opens_on_hover(app)).show(ui);
+            let button = ScreenModeButton::new(app.ui.view.screen_mode).hover_opens(opens_on_hover(app)).marks(corner_marks(app)).show(ui);
             crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
         }
     };
@@ -474,7 +485,7 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
             }
             if show_screen_mode {
                 row().show(ui, |ui, _| {
-                    let button = ScreenModeButton::new(app.ui.view.screen_mode).hover_opens(opens_on_hover(app)).show(ui);
+                    let button = ScreenModeButton::new(app.ui.view.screen_mode).hover_opens(opens_on_hover(app)).marks(corner_marks(app)).show(ui);
                     crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
                 });
             }
@@ -584,7 +595,9 @@ fn measure_now(app: &mut PhotocraftApp, ui: &egui::Ui, width: f32) -> f32 {
     let current = crate::dialogs::canvas_input::shown_tool(app);
     let opens = FLYOUTS_OPEN;
     let (show_more, ..) = shown(app);
-    rail(&slots, &extras, &current, &remembered, opens, show_more, opens_on_hover(app)).measure_rail(ui, width, |ui, at| footer(app, ui, at, true)).y
+    rail(&slots, &extras, &current, &remembered, opens, show_more, opens_on_hover(app), corner_marks(app))
+        .measure_rail(ui, width, |ui, at| footer(app, ui, at, true))
+        .y
 }
 
 /// Whether `tool` is the one its slot's button shows: the current tool when the slot holds it, else the slot's
@@ -616,8 +629,9 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let (show_more, ..) = shown(app);
     // Rich Tooltips (#17389): a tool's button and flyout row show its card in place of the plain label.
     let cards = tool_cards::ToolCards::new(app);
-    let out =
-        rail(&slots, &extras, &current, &remembered, opens, show_more, opens_on_hover(app)).tips(&cards).show_rail(ui, |ui, at| footer(app, ui, at, false));
+    let out = rail(&slots, &extras, &current, &remembered, opens, show_more, opens_on_hover(app), corner_marks(app))
+        .tips(&cards)
+        .show_rail(ui, |ui, at| footer(app, ui, at, false));
     crate::haptics::on_flyout(app, out.flyout);
 
     // A click on another tool with a Perspective Crop quad pending asks "Crop the image?" first (#11969): the tool and the
