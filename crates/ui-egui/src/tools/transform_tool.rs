@@ -425,6 +425,10 @@ struct OtherTexels {
     /// it (`preview_without_smart_warp` in begin.rs). Texels kept for an ordinary Warp (an unlinked
     /// mask applied, a type layer read again) are not an unwarped source for the stored warp.
     stored_warp: bool,
+    /// `texture` could not be read again after an edit (the source can't be rendered any more): it has the right shape
+    /// for the other mode, so a step into it ([`swap_mode_texels`]) shows it, but picking the mode from the menu
+    /// reads its texels anew instead.
+    stale: bool,
 }
 
 /// Swaps the session's texels with the other mode's, when there are any: the stored warp's edit
@@ -433,6 +437,8 @@ fn swap_mode_texels(pv: &mut OpenPreview) {
     if let Some(o) = pv.other_texels.as_mut() {
         std::mem::swap(&mut pv.textures, &mut o.texture);
         std::mem::swap(&mut pv.texture_rect, &mut o.texture_rect);
+        // What is kept now are the texels the session had, read after the last edit.
+        o.stale = false;
     }
 }
 

@@ -1142,10 +1142,10 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
     if (untouched && existing.is_some()) || moves_kind(app, t, |c| matches!(c, LayerContent::Smart(sm) if has_rendered_smart_filters(sm))) {
         finish_preview(app, ctx, true);
     }
-    // Back into Warp mode after leaving it: the texels it showed are kept.
+    // Back into Warp mode after leaving it: the texels it showed are kept, unless an edit could not read them again.
     if untouched
         && let Some(w) = &existing
-        && app.transform_preview.as_ref().is_some_and(|pv| pv.other_texels.as_ref().is_some_and(|o| o.stored_warp))
+        && app.transform_preview.as_ref().is_some_and(|pv| pv.other_texels.as_ref().is_some_and(|o| o.stored_warp && !o.stale))
     {
         if let Some(pv) = app.transform_preview.as_mut() {
             swap_mode_texels(pv);
@@ -1269,7 +1269,7 @@ fn keep_placed_masks_in_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
     mask.clip_image(&mut image, uv, area);
     let masked = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}-masked"), PreviewPixels::new(image, uv));
     let texture_rect = pv.texture_rect.take();
-    pv.other_texels = Some(OtherTexels { texture: std::mem::replace(&mut pv.textures, masked), texture_rect, stored_warp: false });
+    pv.other_texels = Some(OtherTexels { texture: std::mem::replace(&mut pv.textures, masked), texture_rect, stored_warp: false, stale: false });
 }
 
 /// Whether the active layer is warped: a Warp box is open on it, or it is a smart object with a
@@ -1305,7 +1305,7 @@ fn preview_without_smart_warp(app: &mut PhotocraftApp, ctx: &egui::Context, r: [
     let bare = pv.styled.is_some() && bare_texels(&plain, id, pv.clip.as_ref());
     let (image, uv) = warp_preview_image(&plain, id, b, max_side, bare, pv.styled.is_some());
     let unwarped = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}-unwarped"), PreviewPixels::new(image, uv));
-    pv.other_texels = Some(OtherTexels { texture: std::mem::replace(&mut pv.textures, unwarped), texture_rect: None, stored_warp: true });
+    pv.other_texels = Some(OtherTexels { texture: std::mem::replace(&mut pv.textures, unwarped), texture_rect: None, stored_warp: true, stale: false });
     true
 }
 
@@ -1412,7 +1412,8 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
         let wide = std::mem::replace(&mut pv.textures, warped);
         let texture_rect = pv.texture_rect.take();
         // Texels kept from an earlier entry go: these replace them when the box's are to be kept.
-        pv.other_texels = (texture_rect.is_some() || reframed || masked).then_some(OtherTexels { texture: wide, texture_rect, stored_warp: false });
+        pv.other_texels =
+            (texture_rect.is_some() || reframed || masked).then_some(OtherTexels { texture: wide, texture_rect, stored_warp: false, stale: false });
     } else if let Some(pv) = app.transform_preview.as_mut() {
         // Warp mode shows the box's texels as they are: texels kept from an earlier entry (made
         // for a mask that is off now, say) must not come back on leaving it.

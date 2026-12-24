@@ -886,16 +886,22 @@ fn reread_texels(
     // The session's mode takes `textures`, the other mode's are kept.
     let (shown, kept) = if in_warp { (warped, paired.then_some(boxed)) } else { (Some(boxed), warped) };
     if stored_warp && !in_warp && kept.is_none() {
-        // The source can't be rendered without its warp any more: Warp's texels are stale, and are not gone back to.
-        pv.other_texels = None;
+        // The source can't be rendered without its warp any more: Warp's texels stay, the right shape for a Redo into
+        // Warp, but are marked stale, so that picking Warp from the menu reads them anew.
+        if let Some(o) = pv.other_texels.as_mut() {
+            o.stale = true;
+        }
     }
     if let Some(kept) = kept {
         match pv.other_texels.as_mut() {
-            Some(o) => o.texture = kept,
+            Some(o) => {
+                o.texture = kept;
+                o.stale = false;
+            }
             None => {
                 // A pair made now: the area past the frame goes with the box's texels.
                 let texture_rect = if in_warp { pv.texture_rect.take() } else { None };
-                pv.other_texels = Some(super::OtherTexels { texture: kept, texture_rect, stored_warp: false });
+                pv.other_texels = Some(super::OtherTexels { texture: kept, texture_rect, stored_warp: false, stale: false });
             }
         }
     }

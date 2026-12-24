@@ -640,6 +640,38 @@ fn a_stored_warps_kept_texels_follow_a_blend_mode_set_after_leaving_warp() {
     assert_eq!(shown.pixels.iter().map(|p| p.a()).max(), Some(255), "the composite lays the opacity on once");
 }
 
+/// Warp's texels of a stored warp that can't be read again (its source is gone) stay for a Redo into Warp, which shows
+/// the source without the warp as before, not the box's texels bent a second time; picking Warp from the menu reads
+/// them anew instead of taking the stale ones.
+#[test]
+fn a_redo_into_a_stored_warp_after_its_source_went_missing_shows_the_source_unwarped() {
+    let (mut app, _) = stacked(moving(), vec![band(BlendMode::Normal)]);
+    let above = app.session.active().unwrap().doc.layers.last().unwrap().id;
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("layer.smartObjects.warp", json!({"style": "cylinder", "values": [20, 80, 80, 20, 0.5, 0.5, 0.85], "rect": [20, 20, 80, 80]})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    open_box(&mut app);
+    menu(&mut app, "edit.transform.warp");
+    let unwarped = texels(&app.transform_preview.as_ref().unwrap().textures);
+    assert_eq!(unwarped.size, [60, 60], "Warp shows the source without the stored warp");
+    menu(&mut app, "edit.undo");
+    assert!(app.ui.transform.as_ref().unwrap().session.warp().is_none(), "back in the box");
+    // The linked file goes missing while the box is open.
+    let pv = app.transform_preview.as_mut().unwrap();
+    if let Some(photocraft_doc::LayerContent::Smart(sm)) = std::sync::Arc::make_mut(&mut pv.doc).layer_mut(id).map(|l| &mut l.content) {
+        sm.cache = None;
+        sm.source = photocraft_doc::SmartSource::Linked { path: "missing_source.png".into() };
+    }
+    for blend in [BlendMode::Multiply, BlendMode::Normal] {
+        edit(&mut app, above, |l| l.blend = blend);
+        follow_edits(&mut app);
+    }
+    assert!(app.transform_preview.as_ref().unwrap().other_texels.as_ref().is_some_and(|o| o.stored_warp && o.stale), "Warp's texels are kept, stale");
+    menu(&mut app, "edit.redo");
+    assert!(app.ui.transform.as_ref().unwrap().session.warp().is_some(), "back in Warp");
+    assert_eq!(texels(&app.transform_preview.as_ref().unwrap().textures), unwarped);
+}
+
 /// Warp Text's texels leave the warp to the mesh, also when a Redo comes back into Warp after the layer over the type
 /// changed while the box was out of it. Type of several lines, whose box Warp keeps, has no texels set aside for that.
 #[test]
