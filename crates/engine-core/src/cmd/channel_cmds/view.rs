@@ -103,9 +103,9 @@ impl ChannelView {
             && (doc.quick_mask.is_none() || self.quick_mask_hidden)
             && self.shown_layer_mask(doc).is_none()
     }
-    /// Delete Channel removed alpha channel `i`: drop its eye and shift the later indices. A
-    /// deleted target leaves the composite with every colour channel shown.
-    pub(crate) fn remove_alpha(&mut self, i: usize) {
+    /// Delete Channel removed alpha channel `i`, leaving `doc`: drop its eye and shift the later
+    /// indices. A deleted target leaves the composite with every colour channel shown.
+    pub(crate) fn remove_alpha(&mut self, i: usize, doc: &Document) {
         if i < self.alpha_visible.len() {
             self.alpha_visible.remove(i);
         }
@@ -122,6 +122,11 @@ impl ChannelView {
             Some(ChannelTarget::Alpha(t)) if t > i => Some(ChannelTarget::Alpha(t - 1)),
             t => t,
         };
+        // The ink that is left is the picture now, so its eye comes on (#28410): the canvas
+        // could not tell it from an ink hidden in Quick Mask otherwise.
+        if doc.quick_mask.is_none() && is_lone_ink(doc) {
+            self.set_alpha_visible(0, true);
+        }
     }
     /// Channel Order moved alpha channel `from` to `to` among `n`: its eye and the indices move
     /// with it.
@@ -170,16 +175,10 @@ pub(crate) fn fix_view(st: &mut DocState) {
     let missing_layer_mask = active.is_none_or(|l| l.mask.is_none());
     let missing_vector_mask = active.is_none_or(|l| l.vector_mask.is_none());
     let multichannel = st.doc.mode == ColorMode::Multichannel;
-    let lone_ink = is_lone_ink(&st.doc);
     let st_inks: Vec<bool> = st.doc.channels.iter().map(|c| c.spot.is_some()).collect();
     {
         let v = &mut st.channel_view;
         v.alpha_visible.truncate(n);
-        // Outside Quick Mask the only ink is the picture, so its eye is on (#28410): the canvas
-        // could not tell it from an ink hidden in Quick Mask otherwise.
-        if !quick && lone_ink {
-            v.set_alpha_visible(0, true);
-        }
         if v.all_inks && !(multichannel && matches!(v.target, ChannelTarget::Alpha(i) if st_inks.get(i).copied().unwrap_or(false))) {
             v.all_inks = false;
         }
@@ -300,7 +299,7 @@ pub(crate) enum RedoView {
 impl RedoView {
     fn apply(&self, v: &mut ChannelView, doc: &Document) {
         match *self {
-            Self::DeleteAlpha(i) => v.remove_alpha(i),
+            Self::DeleteAlpha(i) => v.remove_alpha(i, doc),
             Self::MoveAlpha { from, to, n } => v.move_alpha(from, to, n),
             Self::EnterQuickMask => {
                 let ink = doc.mode == ColorMode::Multichannel && matches!(v.target, ChannelTarget::Alpha(_));

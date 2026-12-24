@@ -284,6 +284,12 @@ pub(crate) fn proxy_matches(doc: &Document) -> bool {
     photocraft_compose::proxy::proxy_faithful(doc)
 }
 
+/// Whether `v` shows just the composite of `doc`. The only ink of a Multichannel document is the
+/// picture outside Quick Mask whatever its eye says, and one visible channel is grayscale.
+fn shows_composite(doc: &Document, v: &ChannelView) -> bool {
+    v.is_plain(doc) && (doc.quick_mask.is_some() || lone_ink(doc).is_none())
+}
+
 /// The ink of a Multichannel document that has no other channel.
 fn lone_ink(doc: &Document) -> Option<&AlphaChannel> {
     match doc.channels.as_slice() {
@@ -325,7 +331,7 @@ fn render_with_source(
     active: Option<photocraft_doc::LayerId>,
     source: CompositeSource<'_>,
 ) -> Option<Vec<Color32>> {
-    if v.is_plain(doc) || r.is_empty() {
+    if shows_composite(doc, v) || r.is_empty() {
         return None;
     }
     if let Some(ink) = lone_ink(doc).filter(|_| v.shown_layer_mask(doc).is_none()) {
@@ -558,7 +564,7 @@ impl Overlay {
     pub(crate) fn of(app: &PhotocraftApp, idx: usize, doc: &Document, display: Option<u32>) -> Option<Overlay> {
         let st = app.session.documents().get(idx)?;
         let view = st.channel_view.clone();
-        if view.is_plain(&st.doc) {
+        if shows_composite(&st.doc, &view) {
             return None;
         }
         let look = Look::of(&app.session, st);

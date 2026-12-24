@@ -228,7 +228,8 @@ pub(super) fn delete_channel(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     if let Some(st) = s.active_mut() {
         st.channel_view = view;
-        st.channel_view.remove_alpha(i);
+        let doc = st.doc.clone();
+        st.channel_view.remove_alpha(i, &doc);
         fix_view_now(st);
     }
     keep_view_for_undo_and_redo(s, before, RedoView::DeleteAlpha(i));
