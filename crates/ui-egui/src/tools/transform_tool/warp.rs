@@ -53,7 +53,7 @@ impl GridSelection {
 /// cancelled drag puts back, is none.
 pub(super) fn set_warp(app: &mut PhotocraftApp, warp: Warp) {
     let nudged = nudged(app);
-    write_warp(app, warp, nudged, false, None);
+    write_warp(app, warp, nudged, false, None, None);
 }
 
 /// How far the arrow keys moved the session's warp.
@@ -69,7 +69,7 @@ fn nudged(app: &PhotocraftApp) -> Vec2 {
 /// [`set_warp`] for a warp that has no edits: its own grid is what later edits are told from. The arrow keys' move stays.
 pub(super) fn set_flat_warp(app: &mut PhotocraftApp, warp: Warp) {
     let (flat, nudged) = (warp.to_mesh(1, 1), nudged(app));
-    write_warp(app, warp, nudged, false, Some(flat));
+    write_warp(app, warp, nudged, false, Some(flat), None);
 }
 
 /// [`set_warp`] for Reset, which takes the arrow keys' move back too: an edit also when the warp opened with the very grid
@@ -78,12 +78,13 @@ pub(super) fn set_flat_warp(app: &mut PhotocraftApp, warp: Warp) {
 pub(super) fn set_reset_warp(app: &mut PhotocraftApp, warp: Warp) {
     let on_type = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map_or_else(|| warps_type(app), |w| w.on_type);
     let flat = (!on_type).then(|| warp.to_mesh(1, 1));
-    write_warp(app, warp, Vec2::ZERO, true, flat);
+    write_warp(app, warp, Vec2::ZERO, true, flat, None);
 }
 
 /// The one place the warp glue writes the session's warp; `nudged` is the whole move of the arrow keys and of drags
-/// inside a preset.
-fn write_warp(app: &mut PhotocraftApp, warp: Warp, nudged: Vec2, reset: bool, flat: Option<BezierMesh>) {
+/// inside a preset. `shown` is the mesh the grid proposed, moved: kept to the last digit, since the grid ends a drag when
+/// it gets another mesh back.
+fn write_warp(app: &mut PhotocraftApp, warp: Warp, nudged: Vec2, reset: bool, flat: Option<BezierMesh>, shown: Option<&WarpMesh>) {
     let now = app.nudge_bundle.now;
     let current = app.ui.transform.as_ref().and_then(|t| t.session.warp());
     let flat = flat.or_else(|| current.map(|w| w.flat.clone()));
@@ -97,7 +98,10 @@ fn write_warp(app: &mut PhotocraftApp, warp: Warp, nudged: Vec2, reset: bool, fl
     if let Some(t) = app.ui.transform.as_mut() {
         let flat = flat.unwrap_or_else(|| t.carried_grid(warp.bounds));
         let warp = SessionWarp { replaces_stored, flat_over_stored, ..SessionWarp::new(warp, on_type) };
-        let warp = warp.entered_from(t.changed_quad()).flat_at(flat).moved_by(nudged);
+        let mut warp = warp.entered_from(t.changed_quad()).flat_at(flat).moved_by(nudged);
+        if let Some(shown) = shown {
+            warp.mesh = shown.clone();
+        }
         t.session.apply(TransformEdit::Warp(warp), now);
         if let Some(pv) = app.transform_preview.as_mut() {
             pv.warp_grid.sync(t.session.warp());
@@ -150,11 +154,11 @@ pub(crate) fn grid_edit(app: &mut PhotocraftApp, events: &EditEvents<WarpMesh>, 
         let Some(mesh) = event.landed() else { continue };
         let preset = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| w.warp.clone());
         if let Some((warp, by)) = preset.and_then(|warp| preset_move(&warp, mesh).map(|by| (warp, by))) {
-            write_warp(app, warp, by, false, None);
+            write_warp(app, warp, by, false, None, Some(mesh));
             continue;
         }
-        let moved = moved(app);
-        set_warp(app, Warp::custom(bezier_of(mesh, moved), b));
+        let (moved, nudged) = (moved(app), nudged(app));
+        write_warp(app, Warp::custom(bezier_of(mesh, moved), b), nudged, false, None, Some(mesh));
         applied = true;
     }
     if split

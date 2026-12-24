@@ -168,6 +168,10 @@ fn a_drag_inside_a_preset_moves_the_whole_warp_and_keeps_the_style() {
 fn a_drag_inside_the_default_grid_or_a_custom_warp_pulls_the_surface() {
     let mut h = preset_harness(WarpStyle::Arc, false);
     let arc = session_warp(h.state()).warp.clone();
+    // The move of a preset stays when the style changes, and the grid is drawn with it.
+    let inside = session_warp(h.state()).mesh.eval(0.5, 0.5);
+    drag_from(&mut h, inside, egui::vec2(13.0, 7.0));
+    assert!(session_warp(h.state()).moved.hypot() > 1.0);
     for warp in [Warp::none(arc.bounds), Warp::custom(arc.to_mesh(1, 1), arc.bounds)] {
         set_warp(h.state_mut(), warp);
         h.run_steps(3);
