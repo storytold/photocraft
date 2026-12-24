@@ -59,11 +59,11 @@ fn higher_relief_gives_more_contrast() {
 
 #[test]
 fn black_shows_relief_and_colors_keep_their_hue() {
-    let total = |out: &[f32]| out.chunks_exact(4).map(|p| p[0]).sum::<f32>();
+    let total = |out: &[f32]| out.as_chunks::<4>().0.iter().map(|p| p[0]).sum::<f32>();
     let (low, high) = (total(&patchwork([0.0; 3], 8.0)), total(&patchwork([0.0; 3], 25.0)));
     assert!(low > 0.0 && high > low, "black: {low} then {high}");
     let out = patchwork([0.8, 0.2, 0.2], 8.0);
-    for p in out.chunks_exact(4) {
+    for p in out.as_chunks::<4>().0 {
         assert!(p[0] > 2.5 * p[1] && (p[1] - p[2]).abs() < 1e-6, "hue changed: {p:?}");
         assert_eq!(p[3], 0.5);
     }
