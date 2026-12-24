@@ -194,6 +194,23 @@ fn two_groups_have_the_layers_of_both_as_targets() {
     }
 }
 
+/// The group's box holds a shape's stroke, so the shape's start does too: by its path, 6 px further in, the right edge
+/// would pull the group past its start.
+#[test]
+fn a_stroked_shape_in_a_group_counts_with_its_stroke() {
+    let b = ("B", [300, 120, 450, 240]);
+    let mut app = document(&[b], true);
+    app.run(
+        "shape.create",
+        json!({"kind": "rect", "rect": [640, 120, 100, 80], "fill": "#5a5a5a", "stroke": {"width": 12, "color": "#000000", "align": "center"}}),
+    )
+    .unwrap();
+    app.run("layer.select", json!({"name": "B", "mode": "add"})).unwrap();
+    app.run("layer.groupLayers", json!({"name": "G"})).unwrap();
+    app.ui.tool = Tool::Move;
+    assert_eq!(drag(&mut app, [-4, 200], b).1[0], 0, "back to where the group started");
+}
+
 /// Not measured, so nothing changed: a mask in the group, another zoom, a group selected together with a layer.
 #[test]
 fn unmeasured_drags_have_no_start_targets() {

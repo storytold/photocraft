@@ -197,14 +197,16 @@ fn is_plain(layer: &Layer) -> bool {
 
 /// The box of each shown layer in `moved`, those inside groups and nested groups one by one (#28346). A group's own box
 /// is none of them. Type and adjustment layers, and layers or groups with a mask or effects, are not measured and left
-/// out.
+/// out. Each is measured as the dragged box is: a stroked shape moved on its own by its path, one in a group with its
+/// stroke (see [`snapping_rect`]).
 fn start_boxes(doc: &Document, moved: &[LayerId]) -> Vec<[f64; 4]> {
-    fn push(doc: &Document, layer: &Layer, out: &mut Vec<[f64; 4]>) {
+    fn push(doc: &Document, layer: &Layer, in_group: bool, out: &mut Vec<[f64; 4]>) {
         if !layer.visible || !is_plain(layer) || matches!(layer.content, LayerContent::Text(_) | LayerContent::Adjustment(_)) {
             return;
         }
         match layer.children() {
-            Some(children) => children.iter().for_each(|child| push(doc, child, out)),
+            Some(children) => children.iter().for_each(|child| push(doc, child, true, out)),
+            None if in_group => out.extend(target_rect_of(doc, layer)),
             None => out.extend(stroked_path_rect(doc, layer).or_else(|| target_rect_of(doc, layer))),
         }
     }
@@ -214,7 +216,7 @@ fn start_boxes(doc: &Document, moved: &[LayerId]) -> Vec<[f64; 4]> {
         if doc.path_of(*id).is_some_and(|path| doc.shown_at(&path))
             && let Some(layer) = doc.layer(*id)
         {
-            push(doc, layer, &mut out);
+            push(doc, layer, false, &mut out);
         }
     }
     out
