@@ -118,7 +118,8 @@ fn several_or_no_selected_layers_grey_the_entry() {
 #[test]
 fn a_second_layer_or_a_cleared_selection_resets_the_chosen_fill_for_good() {
     let mut h = bar();
-    let changes: [(&str, fn(&mut H)); 2] = [
+    type Change = (&'static str, fn(&mut H));
+    let changes: [Change; 2] = [
         ("a second pixel layer added", |h| add(h, "B", "add")),
         ("the layer selection cleared", |h| {
             h.state_mut().run("select.deselectLayers", json!({})).unwrap();
