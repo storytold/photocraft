@@ -33,7 +33,7 @@ fn warped_point_text_covers_the_measured_area() {
         ("warpArc", 0.0, true, 50.0, [99, 181, 517, 258]),
     ];
     for (style, value, horizontal, horizontal_distortion, want) in measured {
-        t.warp = Some(TextWarp { style: style.into(), value, horizontal_distortion, vertical_distortion: 0.0, horizontal });
+        t.warp = Some(TextWarp { style: style.into(), value, horizontal_distortion, vertical_distortion: 0.0, horizontal, ..Default::default() });
         let warp = layout_deform(&layout, &t);
         let ink = rasterize_warped(&layout, &t.transform, PixelFormat::RGBA8, t.antialias, warp.as_ref()).surface.content_bounds();
         let got = [ink.x0, ink.y0, ink.x1, ink.y1];
