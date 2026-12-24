@@ -193,9 +193,14 @@ pub(crate) fn stand_in_tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut Eyedrop
 /// clear the gesture's other flags themselves.
 pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut EyedropperState, _response: &ToolHostResponse) {
     let Some(landing) = state.landing else { return };
+    // Another tool in the pass drops the release, so a switch away and back before the frame arrives does not bring it back.
+    if app.ui.tool != Tool::Eyedropper {
+        state.end_frame();
+        return;
+    }
     let Some(grabbed) = state.frame_slot.as_ref().and_then(ScreenshotSlot::take) else { return };
     state.end_frame();
-    if app.ui.tool != Tool::Eyedropper || app.session.tools.foreground != landing.foreground {
+    if app.session.tools.foreground != landing.foreground {
         return;
     }
     if let Some(c) = grabbed.ok().and_then(|frame| frame_pixel(&frame, landing.pixels_per_point, landing.at))
@@ -333,11 +338,13 @@ impl<'a> PcEyedropper<'a> {
                 facts.outer.unwrap_or(facts.inner).contains(desktop).then_some((viewport, desktop, desktop - facts.inner.min.to_vec2()))
             })
             .collect();
-        under
-            .iter()
-            .find(|(viewport, desktop, _)| windows.viewports_at(*desktop).iter().find(|top| under.iter().any(|(held, ..)| held == *top)) == Some(viewport))
-            .map(|(viewport, _, at)| (*viewport, *at))
-            .filter(|(viewport, _)| *viewport != own)
+        // Only the windows the host lists at their own point are shown (not minimized nor hidden); the topmost of them is
+        // the one the pointer is over.
+        let (top, _, at) = under
+            .into_iter()
+            .filter(|(viewport, desktop, _)| windows.viewports_at(*desktop).contains(viewport))
+            .reduce(|best, next| if in_front(&windows, next.0, best.0) { next } else { best })?;
+        (top != own).then_some((top, at))
     }
 
     /// The colour `viewport`'s window shows at its point `at`: the last grabbed frame's pixel there. Each call asks for
@@ -553,6 +560,25 @@ impl<'a> PcEyedropper<'a> {
 /// both keep picking nothing, as the sample function does inside the image area.
 fn measures_window(app: &PhotocraftApp, at: [f64; 2], source: SampleSource) -> bool {
     sampling::off_image(app, at) && reads_window(app, source)
+}
+
+/// Whether window `a` lies in front of window `b` where both are under the pointer. The host orders windows only by
+/// the points it is asked about, each compared with every window's rect in that window's own units, so the two windows
+/// are ordered at a point both rects hold as reported; without one (displays of different scales) by focus, then the
+/// smaller window, as the host breaks a tie.
+fn in_front(windows: &WindowHost, a: egui::ViewportId, b: egui::ViewportId) -> bool {
+    let (Some(a_facts), Some(b_facts)) = (windows.facts(a), windows.facts(b)) else { return false };
+    if a_facts.focused != b_facts.focused {
+        return a_facts.focused;
+    }
+    let (a_rect, b_rect) = (a_facts.outer.unwrap_or(a_facts.inner), b_facts.outer.unwrap_or(b_facts.inner));
+    if a_rect.intersects(b_rect) {
+        let listed = windows.viewports_at(a_rect.intersect(b_rect).center());
+        if let (Some(x), Some(y)) = (listed.iter().position(|v| *v == a), listed.iter().position(|v| *v == b)) {
+            return x < y;
+        }
+    }
+    a_rect.area() < b_rect.area()
 }
 
 /// Whether the running pick may take a window's colour at all: not one from a targeted layer mask, nor a drag off an

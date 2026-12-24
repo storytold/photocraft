@@ -163,6 +163,46 @@ fn a_drag_finds_a_window_on_a_display_of_another_scale() {
     }
 }
 
+/// Windows that lie over one another on displays of different scales report rects in different units, so one window's
+/// rect can miss the point another window is asked about. The drag's own window keeps the focus while the button is
+/// down, so where it lies over B it is the one in front: the pointer reads A, not B.
+#[test]
+fn a_drag_over_a_window_of_another_scale_under_its_own_window_reads_its_own_document() {
+    let mut desktop = Desktop::new();
+    // B is drawn at half scale: it covers 450..775 by 40..290 pixels, A 80..730 by 80..580.
+    desktop.host.borrow_mut().b_display = Some((pos2(900.0, 80.0), 0.5));
+    desktop.steps(4);
+    desktop.press_a();
+    let from_a = pos2(520.0, 70.0);
+    for _ in 0..3 {
+        desktop.event(false, Event::PointerMoved(from_a));
+        desktop.answer_screenshots();
+    }
+    // B shows its picture's colour, with blue 200, there; A's white background is what the pointer is over.
+    near(desktop.h.state().session.tools.foreground, [1.0, 1.0, 1.0]);
+}
+
+/// On a Mac every window's points are the desktop's, so a drag over A's own scroll bar does not find a window at the
+/// pointer's doubled place, where a window on a display of another scale lies.
+#[test]
+fn a_drag_over_a_scroll_bar_with_another_display_scale_reads_its_own_window() {
+    let mut desktop = Desktop::new();
+    craft::ui::testing::windows::set_os(&desktop.h.ctx, craft::host::target::Os::Mac);
+    let host = CanvasHost { idx: 0, window: Some(desktop.a), view: 0 };
+    let rect = ToolHost::shown_space(&desktop.h.ctx, host.canvas_id()).unwrap().view.rect;
+    let bar = pos2(rect.center().x, rect.max.y + 4.0);
+    let doubled = (pos2(80.0, 80.0) + bar.to_vec2()).to_vec2() * 2.0;
+    desktop.host.borrow_mut().b_display = Some(((doubled - vec2(100.0, 100.0)).to_pos2(), 2.0));
+    desktop.steps(4);
+    desktop.press_a();
+    for _ in 0..3 {
+        desktop.event(false, Event::PointerMoved(bar));
+        desktop.answer_screenshots();
+    }
+    // The bar lies over A's image, whose white background is not B's picture.
+    near(desktop.h.state().session.tools.foreground, [1.0, 1.0, 1.0]);
+}
+
 /// A document window stays in front of the main window: over a docked document's image it is what the pointer shows.
 #[test]
 fn a_drag_from_a_docked_document_takes_the_window_floating_over_its_image() {
