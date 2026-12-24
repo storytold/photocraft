@@ -659,6 +659,16 @@ fn matches_auto_erase_foreground(brush: &BrushSettings, surf: &Surface, p0: &Str
     {
         channels.copy_from_slice(&inks);
     }
+    // In an 8-bit Lab layer one exact level matches, the nearest to the foreground. The Pencil may store another one
+    // (`photocraft_color::lab8`), and then its own pixel does not match (#28550). Compared as stored: outside sRGB
+    // two levels can read as the same RGB.
+    if (format.mode, format.sample) == (photocraft_color::ColorMode::Lab, photocraft_color::SampleType::U8)
+        && let [l, a, b, ..] = px[..]
+    {
+        let pixel = surf.pixel(p0.x.floor() as i32, p0.y.floor() as i32);
+        let levels = photocraft_color::lab8::compared_levels([l, a, b]);
+        return c[3] > 0.0 && pixel.iter().zip(levels).all(|(v, level)| (v * 255.0).round() == f32::from(level));
+    }
     let mut probe = Surface::new(format);
     probe.write_pixel(0, 0, &px);
     let stored = probe.rgba(0, 0);
@@ -687,6 +697,8 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
         return Ok(brush);
     }
     let colors = crate::color_channels::stroke_target(s, p)?;
+    // The Eraser's Pencil and Block modes and a stroke into single colour channels were not measured (#28550).
+    brush.lab8_levels = colors.is_none() && !brush.erase && !block;
     if colors.is_none() {
         brush.color = pencil_gray_in_doc(s, brush.color);
     } else if colors.is_some_and(|set| set.len() == 1)
