@@ -667,8 +667,8 @@ impl LayerTree for PhotoLayers {
             }
         });
         type FooterMenus = (Vec<Entry<String>>, Vec<Entry<String>>);
-        static MENUS: crate::i18n::LangCache<bool, FooterMenus> = crate::i18n::LangCache::new();
-        let (adjustments, styles) = MENUS.get_or_build(self.pattern_fill_enabled, || {
+        static MENUS: crate::i18n::LangCache<(), FooterMenus> = crate::i18n::LangCache::new();
+        let (adjustments, styles) = MENUS.get_or_build((), || {
             const ADJUSTMENT_PREFIX: &str = "layer.newAdjustmentLayer.";
             let mut adjustments: Vec<Entry<String>> = photocraft_engine::command_specs()
                 .iter()
@@ -686,9 +686,7 @@ impl LayerTree for PhotoLayers {
             adjustments.extend([
                 Entry::new(SOLID_COLOR.to_string(), tl!("Solid Color…").to_string()).icon(IconSpec::svg(IconId::new("circle_filled"))),
                 Entry::new("layer.newFillLayer.gradient".to_string(), tl!("Gradient…").to_string()).icon(IconSpec::svg(IconId::new("gradient"))),
-                Entry::new(photocraft_engine::pattern_fill_cmds::CREATE.to_string(), tl!("Pattern…").to_string())
-                    .icon(IconSpec::svg(IconId::new("grid")))
-                    .enabled(self.pattern_fill_enabled),
+                Entry::new(photocraft_engine::pattern_fill_cmds::CREATE.to_string(), tl!("Pattern…").to_string()).icon(IconSpec::svg(IconId::new("grid"))),
             ]);
             let mut styles = vec![Entry::new(String::new(), tl!("Blending Options…").to_string()), Entry::separator()];
             styles.extend(crate::layer_style::KINDS.iter().map(|&(kind, label)| Entry::new(kind.to_string(), format!("{}…", tl!(label)))));
@@ -696,10 +694,10 @@ impl LayerTree for PhotoLayers {
         });
         footer.adjustment_menu = adjustments;
         // The language cache is shared across documents. Only disable this document's copy.
-        if !self.solid_color_enabled
-            && let Some(entry) = footer.adjustment_menu.iter_mut().find(|e| e.value().is_some_and(|id| id == SOLID_COLOR))
-        {
-            *entry = entry.clone().enabled(false);
+        for (command, enabled) in [(SOLID_COLOR, self.solid_color_enabled), (photocraft_engine::pattern_fill_cmds::CREATE, self.pattern_fill_enabled)] {
+            if !enabled && let Some(entry) = footer.adjustment_menu.iter_mut().find(|e| e.value().is_some_and(|id| id == command)) {
+                *entry = entry.clone().enabled(false);
+            }
         }
         // The ten effect entries are check items, ticked when the active layer already has that effect, like the
         // fx-badge menu on the layer's own row.
