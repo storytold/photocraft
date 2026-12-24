@@ -102,6 +102,11 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
     if app.services.native_menu.is_some() && !id.starts_with(super::SHOW_ALL_ITEM) {
         app.menu_show_all = super::ShowAll::default();
     }
+    // A row of the host menu runs nothing here: its click is queued for `host.events` and said in the status line,
+    // which is why it counts as a command run above.
+    if let Some(queued) = super::host_menu::click(app, id) {
+        return queued;
+    }
     // Ask before committing a pending Type box so cancelling the warning cannot add a history step.
     if matches!(id, "image.mode.grayscale" | "image.mode.bits32")
         && (params.is_null() || params.as_object().is_some_and(|object| object.is_empty()))

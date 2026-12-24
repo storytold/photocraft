@@ -79,6 +79,7 @@ impl PhotocraftApp {
             texture_serials: Default::default(),
             menu_model: None,
             menu_show_all: Default::default(),
+            host_menu: Default::default(),
             toolbar_slots: Default::default(),
             dock_model: Default::default(),
             preset_art: Default::default(),

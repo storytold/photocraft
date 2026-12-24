@@ -81,3 +81,46 @@ Check of 2026-12-22 (standards/naming.md rule 4): the names list marks "AI Fill"
 2026-11-16 (the owner's trademark list and a US register search). The WIPO Global Brand Database
 search the list still asks for was not run: its result page could not be read without a browser. This
 is a naming record, not a legal determination.
+
+## Host menu (`--host-menu`)
+
+The one extra menu that the program which starts PhotoCraft adds to the menu bar (`--host-menu <file>`,
+`PHOTOCRAFT_HOST_MENU`, the control method `host.events`, the row ids `host.menu.<id>`) is the **host
+menu**; the notices about it and the reasons a menu file is refused call it that. The menu's own title
+and labels come from that program's file and are not PhotoCraft's names.
+
+"Host" already has other meanings in this repository. Code comments use it loosely for the machine
+PhotoCraft runs on and for whatever holds a tool or a window. Two uses are close to this one, and this
+is a third, distinct one:
+
+- a comment in `crates/ui-egui/src/dock.rs` says "the embedding host" for the application PhotoCraft is
+  embedded in, which owns the menu-bar flag of a saved layout;
+- `docs/plugins.md` says "the host" for PhotoCraft's own side of the plug-in interface, the code that
+  runs a WebAssembly plug-in;
+- here the host is the program that launched PhotoCraft and drives it over the control channel.
+
+Check of 2026-12-24 (standards/naming.md rule 4), for "host menu", "Host Menu", `--host-menu` and
+`host.events`:
+
+- *Owner's trademark list:* none to check. The name was not taken from another product's interface and
+  names no company or product.
+- *Web search:* no registration of "Host Menu" was found; the nearest results were marks that hold one
+  of the two words (HOST CONCEPTS, MENU WIZARD). Three unrelated products use "Host menu" descriptively
+  for a menu of their own, none with ™ or ®: the documentation of two monitoring systems by different
+  makers (Zabbix, a menu of shortcuts for a monitored host; Checkmk, the menu of a host's views), and an
+  installation guide by VMS Software that sends its reader to the Host menu of VMware's ESXi host
+  client. In all three the host is a machine, not a launching program. The search also showed that the
+  documentation of two production-pipeline frameworks uses "host" for the application an integration
+  runs in, the reverse of the use here: to their users PhotoCraft would be the host.
+- *Registers:* USPTO Trademark Search, word mark holding the phrase, live or dead: no results for
+  "host menu", "hostmenu", "host menus" or "host events". EUIPO eSearch, verbal element holding the
+  words: no results for "host menu", "hostmenu" or "menu host". Both were asked through the data
+  endpoint their search page calls, since neither page renders without a browser; the same query finds
+  DEV MODE in both, so an empty answer is a real one. TMview was not searched: it rejected the request.
+  The WIPO Global Brand Database was not searched: its result page stands behind an automated-access
+  check.
+- *Decision:* kept, as two ordinary descriptive words. The TMview and WIPO searches are still open, and
+  whether "host" is the right word beside its other meanings is an open question of the feature
+  request.
+
+This is a naming record, not a legal determination.

@@ -40,6 +40,7 @@ mod caps_lock;
 mod crash_guard;
 mod cursor;
 mod gpu_startup;
+mod host_menu;
 mod launch_args;
 mod launch_profile;
 #[cfg(target_os = "macos")]
@@ -615,6 +616,7 @@ fn main() -> eframe::Result {
         frame_latency,
         stroke_trace,
         control: control_port,
+        host_menu: host_menu_file,
         auth,
         automation,
         mut launch_options,
@@ -671,6 +673,13 @@ fn main() -> eframe::Result {
     } else {
         control_setup(&prefs.integrations, control_port, auth, &automation)
     };
+    // The menu of the program that started this launch (`--host-menu`), read now: that program may remove the file
+    // once the window is up. Only the control server set up above reads the menu's choices, so without it the file
+    // is left unread and a notice says why there is no menu.
+    let host_menu = host_menu_file.as_deref().map(|path| {
+        let no_reader = host_menu::no_reader(launch_profile::current().is_nightly(), control_port.is_some(), control.is_some());
+        host_menu::load(path, no_reader)
+    });
 
     #[cfg(target_os = "linux")]
     let native_session = linux_libs::session_from_env(|name| std::env::var(name).ok());
@@ -954,6 +963,11 @@ fn main() -> eframe::Result {
                 app.services.agent_tools = Some(services::agent_tools());
             }
 
+            // Before the macOS menu bar is installed, so its first layout has the menu; after the window's language
+            // is set, which the menu's title is checked in.
+            if let Some(loaded) = host_menu {
+                host_menu::install(&mut app, loaded);
+            }
             #[cfg(target_os = "macos")]
             {
                 app.services.os_events = Some(apple_events.connect(&cc.egui_ctx));

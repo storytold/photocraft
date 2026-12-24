@@ -181,8 +181,8 @@ impl PhotocraftApp {
 }
 
 /// The control methods that cannot land in a painting stroke: they answer while the person holds one. They read, or
-/// (`jobs.cancel`) only stop a job that would change the document.
-const READS: &[&str] = &["engine.commands", "jobs.cancel", "jobs.list", "ui.inspect", "ui.menu.list", "ui.screenshot"];
+/// (`jobs.cancel`) only stop a job that would change the document, or (`host.events`) only take the host menu's choices.
+const READS: &[&str] = &["engine.commands", "host.events", "jobs.cancel", "jobs.list", "ui.inspect", "ui.menu.list", "ui.screenshot"];
 
 /// The id prefix of the UI commands from the menu catalog (`window.panel.info`): they are not engine queries even
 /// when the id ends in a query word, so `engine.execute` does not run them while the person holds a stroke.

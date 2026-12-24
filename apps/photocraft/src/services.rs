@@ -383,7 +383,7 @@ fn image_from_files_within(paths: &[PathBuf], max: u64) -> Result<Option<(u32, u
 /// Open a copied file for reading without waiting: on Unix with `O_NONBLOCK`, so a FIFO opens at
 /// once (and is then refused as not a regular file) instead of blocking until a writer comes.
 /// Links are followed. A regular file reads the same either way.
-fn open_without_waiting(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_without_waiting(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
