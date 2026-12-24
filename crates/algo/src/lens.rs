@@ -7,8 +7,9 @@
 //! * **Distortion**: Brown–Conrady radial terms (D. C. Brown, *Decentering Distortion of Lenses*,
 //!   Photogrammetric Engineering 1966; A. Conrady 1919): an output point at normalised radius
 //!   `r` (1 = half the frame diagonal) samples the source at `r·(1 + k1·r² + k2·r⁴)`, plus the
-//!   tangential `p1, p2` terms. Photoshop's *Remove Distortion* slider adds to `k1`
-//!   (positive values correct barrel distortion).
+//!   tangential `p1, p2` terms. Photoshop's *Remove Distortion* slider adds `d·(1 - r²)` to the
+//!   factor (positive values correct barrel distortion), which scales the middle and leaves the
+//!   corners in place.
 //! * **Chromatic aberration** (lateral): the red and blue planes are scaled radially about the
 //!   centre relative to green (*Fix Red/Cyan Fringe*, *Fix Blue/Yellow Fringe*).
 //! * **Vignetting**: the lens profile's `1 + v1·r² + v2·r⁴ + v3·r⁶` falloff is divided out, then
@@ -156,6 +157,8 @@ pub struct LensMap {
     c: [f64; 2],
     /// Half diagonal (radius normaliser).
     r: f64,
+    /// The slider's share of the radial factor in the centre; it falls to 0 in the corners.
+    slider: f64,
     k1: f64,
     k2: f64,
     p1: f64,
@@ -189,7 +192,8 @@ impl LensMap {
             corrections: [lc.correct_distortion, lc.correct_ca, lc.correct_vignette],
             c,
             r,
-            k1: pk1 - lc.distortion / 100.0 * 0.25,
+            slider: lc.distortion / 100.0,
+            k1: pk1,
             k2: pk2,
             p1: pp1,
             p2: pp2,
@@ -220,7 +224,7 @@ impl LensMap {
         let (ux, uy) = (nx / w, ny / w);
         // Lens distortion (Brown–Conrady).
         let r2 = ux * ux + uy * uy;
-        let radial = 1.0 + self.k1 * r2 + self.k2 * r2 * r2;
+        let radial = 1.0 + self.slider * (1.0 - r2) + self.k1 * r2 + self.k2 * r2 * r2;
         let sx = ux * radial + 2.0 * self.p1 * ux * uy + self.p2 * (r2 + 2.0 * ux * ux);
         let sy = uy * radial + self.p1 * (r2 + 2.0 * uy * uy) + 2.0 * self.p2 * ux * uy;
         let to_px = |k: f64| [self.c[0] + sx * k * self.r, self.c[1] + sy * k * self.r];
@@ -533,19 +537,20 @@ mod tests {
         let m = LensMap::new(&lc, frame);
         let s = m.sample(100.0, 50.0).unwrap();
         assert!((s.p[0] - 100.0).abs() < 1e-9 && (s.p[1] - 50.0).abs() < 1e-9);
-        // Positive Remove Distortion samples corners closer to the centre (pincushion correction).
+        // The corners stay in place, and positive Remove Distortion shrinks the middle.
         let c = m.sample(0.0, 0.0).unwrap();
-        assert!(c.p[0] > 5.0 && c.p[1] > 2.0, "{c:?}");
-        // Transparency leaves the uncovered corners clear; extension and colour fill them.
+        assert!(c.p[0].abs() < 1e-9 && c.p[1].abs() < 1e-9, "{c:?}");
+        assert!(m.sample(90.0, 50.0).unwrap().p[0] < 86.0);
+        // Transparency leaves the uncovered sides clear; extension and colour fill them.
         let src = grid_surface(PixelFormat::new(ColorMode::Rgb, SampleType::U8, false), 200, 100);
-        let neg = LensCorrection { distortion: -60.0, ..Default::default() };
-        let t = correct(&src, frame, &neg);
+        let pos = LensCorrection { distortion: 60.0, ..Default::default() };
+        let t = correct(&src, frame, &pos);
         assert!(t.format().alpha);
-        assert!(t.pixel(0, 0)[3] < 0.01 && t.pixel(100, 50)[3] > 0.99);
-        let e = correct(&src, frame, &LensCorrection { edge: EdgeMode::Extension, ..neg.clone() });
+        assert!(t.pixel(100, 0)[3] < 0.01 && t.pixel(100, 50)[3] > 0.99);
+        let e = correct(&src, frame, &LensCorrection { edge: EdgeMode::Extension, ..pos.clone() });
         assert!(!e.format().alpha);
-        let col = correct(&src, frame, &LensCorrection { edge: EdgeMode::Color([1.0, 0.0, 0.0, 1.0]), ..neg });
-        let p = col.pixel(0, 0);
+        let col = correct(&src, frame, &LensCorrection { edge: EdgeMode::Color([1.0, 0.0, 0.0, 1.0]), ..pos });
+        let p = col.pixel(100, 0);
         assert!(p[0] > 0.99 && p[1] < 0.01, "{p:?}");
     }
 
@@ -598,3 +603,7 @@ mod shared_sample_tests;
 #[cfg(test)]
 #[path = "lens_auto_scale_tests.rs"]
 mod lens_auto_scale_tests;
+
+#[cfg(test)]
+#[path = "lens_distortion_strength_tests.rs"]
+mod lens_distortion_strength_tests;

@@ -1221,13 +1221,13 @@ mod tests {
         for depth in [8, 16, 32] {
             let mut s = session(depth);
             assert!(s.is_enabled(LENS));
-            let before = active_px(&s, 1, 1);
-            let r = s.execute(LENS, json!({"distortion": -40, "vignetteAmount": -50})).unwrap();
+            let before = active_px(&s, 1, 40);
+            let r = s.execute(LENS, json!({"distortion": 40, "vignetteAmount": -50})).unwrap();
             assert!(r["ms"].as_f64().is_some());
-            let after = active_px(&s, 1, 1);
-            assert!(after[3] < 0.5, "depth {depth}: corner cleared by transparency edge: {after:?}");
+            let after = active_px(&s, 1, 40);
+            assert!(after[3] < 0.5, "depth {depth}: middle of the side cleared by transparency edge: {after:?}");
             s.undo();
-            assert_eq!(active_px(&s, 1, 1), before);
+            assert_eq!(active_px(&s, 1, 40), before);
         }
         // EXIF-driven auto profile.
         let mut s = session(8);
