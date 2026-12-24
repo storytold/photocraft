@@ -40,7 +40,7 @@ struct PageColumns<'a>(&'a mut SettingsDocument<PrefPages, PrefsCustom>);
 
 impl PreferencesModel for PageColumns<'_> {
     fn pages(&self) -> Vec<PageSpec<'_>> {
-        let mut pages = self.0.pages();
+        let mut pages = PreferencesModel::pages(&*self.0);
         if let Some(page) = pages.iter_mut().find(|page| page.id == "unitsAndRulers") {
             page.arrangement = PageArrangement::Two;
             // Each group goes to the column that is shorter so far, the first on a tie, so the columns' groups take
