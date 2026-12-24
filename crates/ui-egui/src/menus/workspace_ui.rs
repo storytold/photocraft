@@ -302,6 +302,7 @@ fn captured(prefs: &Preferences, keeps: WorkspaceKeeps) -> Map<String, Value> {
     let mut out = Map::new();
     if keeps.shortcuts {
         out.insert("shortcuts".into(), json!(prefs.shortcuts));
+        out.insert("alternateShortcuts".into(), json!(prefs.alternate_shortcuts));
     }
     if keeps.menus {
         out.insert("menus".into(), serde_json::to_value(&prefs.menus).unwrap_or_default());
@@ -318,9 +319,14 @@ fn restore_extras(app: &mut PhotocraftApp, id: &str) {
     let Some(extras) = app.session.prefs().workspace_extras.get(id).cloned() else { return };
     let take = |key: &str, on: bool| on.then(|| extras.get(key).cloned()).flatten();
     let (shortcuts, menus, toolbar) = (take("shortcuts", keeps.shortcuts), take("menus", keeps.menus), take("toolbar", keeps.toolbar));
+    // Saved with the main keys; a workspace without them leaves the further keys alone.
+    let alternates = take("alternateShortcuts", keeps.shortcuts);
     app.session.prefs.edit(|p| {
         if let Some(v) = shortcuts.and_then(|v| serde_json::from_value(v).ok()) {
             p.shortcuts = v;
+        }
+        if let Some(v) = alternates.and_then(|v| serde_json::from_value(v).ok()) {
+            p.alternate_shortcuts = v;
         }
         if let Some(v) = menus.and_then(|v| serde_json::from_value(v).ok()) {
             p.menus = v;
