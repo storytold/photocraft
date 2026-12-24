@@ -347,6 +347,13 @@ pub struct Blend {
     pub opacity_steps: bool,
 }
 
+impl Blend {
+    /// The opacity of a fully selected pixel.
+    fn full_opacity(&self) -> f32 {
+        if self.opacity_steps { (self.opacity * 255.0).round() / 255.0 } else { self.opacity }
+    }
+}
+
 /// `d` moved towards `c` by `k`, in premultiplied space (straight RGBA in and out).
 pub fn lerp(d: [f32; 4], c: [f32; 4], k: f32) -> [f32; 4] {
     let a = d[3] * (1.0 - k) + c[3] * k;
@@ -673,6 +680,11 @@ impl<'a> Mask<'a> {
         let i = if bytes.len() == bpp { 0 } else { ((y - self.origin.y0) as usize * TILE_SIZE as usize + (x - self.origin.x0) as usize) * bpp };
         bytes.get(i..i + bpp).map_or(0.0, |px| photocraft_color::read_sample(px, self.fmt.sample, 0))
     }
+    /// The coverage at `x`, `y` times `opacity`; a fully selected pixel takes `full_opacity`.
+    fn weight(&self, x: i32, y: i32, opacity: f32, full_opacity: f32) -> f32 {
+        let coverage = self.at(x, y);
+        if coverage >= 1.0 { full_opacity } else { coverage * opacity }
+    }
     /// Fully selected over `r`?
     pub fn full(&self, r: Rect) -> bool {
         (r.y0..r.y1).all(|y| (r.x0..r.x1).all(|x| self.at(x, y) >= 1.0))
@@ -685,8 +697,8 @@ impl<'a> Mask<'a> {
 
 /// Blend into one tile's encoded pixels (`bytes`, the tile at `origin`) over `tr`.
 pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin: Rect, tr: Rect, source: &Source, mask: Option<&Mask>, b: Blend) {
-    let Blend { mode, opacity, keep_alpha, restore, threshold, mask_target, opacity_steps } = b;
-    let full_opacity = if opacity_steps { (opacity * 255.0).round() / 255.0 } else { opacity };
+    let Blend { mode, opacity, keep_alpha, restore, threshold, mask_target, .. } = b;
+    let full_opacity = b.full_opacity();
     let n = fmt.channels();
     let bpp = fmt.bytes_per_pixel();
     let blend = if mode == BlendMode::Dissolve { BlendMode::Normal } else { mode };
@@ -710,8 +722,7 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
     for y in tr.y0..tr.y1 {
         let row = (y - origin.y0) as usize * TILE_SIZE as usize;
         for x in tr.x0..tr.x1 {
-            let coverage = mask.map_or(1.0, |m| m.at(x, y));
-            let mut k = if coverage >= 1.0 { full_opacity } else { coverage * opacity };
+            let mut k = mask.map_or(full_opacity, |m| m.weight(x, y, opacity, full_opacity));
             if threshold {
                 k = if k >= 0.5 { 1.0 } else { 0.0 };
             }
