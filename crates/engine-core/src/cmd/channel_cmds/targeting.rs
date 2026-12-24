@@ -217,6 +217,10 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     {
         return Some(r);
     }
+    // Auto Tone and Auto Contrast take any mask or channel, Auto Color none (#30420).
+    if let Some(r) = crate::edit_cmds::auto_target_enabled(s, id, p) {
+        return Some(r);
+    }
     match target_of(p) {
         // Photoshop greys these out on a targeted mask or channel, so a target named in the params
         // is refused as one from the Channels panel is (#10457).
@@ -279,10 +283,11 @@ pub fn follows_target(id: &str) -> bool {
 /// every routed command but those that act on the smart object itself while its filter mask is
 /// targeted (Edit › Transform, Apply Image, Convert for Smart Filters, Last Filter, Liquify, the
 /// lens filters and Vanishing Point, which add a smart filter, the render filters that make a new
-/// layer, and Desaturate), so neither the shell nor the engine sends those the filter mask.
+/// layer, Desaturate and the Image menu's Auto items), so neither the shell nor the engine sends those the filter mask.
 pub fn follows_filter_mask(id: &str) -> bool {
     routed(id)
         && !id.starts_with("edit.transform.")
+        && !crate::edit_cmds::is_auto_item(id)
         && !matches!(
             id,
             "image.applyImage"
@@ -353,6 +358,7 @@ pub(crate) fn routed(id: &str) -> bool {
         || matches!(id, "paint.magicEraser" | "paint.backgroundEraser" | "paint.colorReplacement" | "shape.paint" | "path.fill" | "path.stroke" | "edit.clear" | "edit.cut")
         || id.starts_with("image.adjustments.")
         || matches!(id, "edit.fill" | "image.applyImage")
+        || crate::edit_cmds::is_auto_item(id)
         || FILL_KEY_IDS.contains(&id)
         || PAINT_IDS.contains(&id)
         // Pasting into a targeted mask or channel (#1035); Copy takes a targeted mask (#2928).
@@ -500,6 +506,7 @@ pub fn color_restriction(s: &Session, id: &str, params: &Value) -> Option<crate:
     // second full-layer restore pass after these commands (painting still needs the guard).
     if id.strip_prefix("image.adjustments.").is_some_and(|kind| crate::adjust_params::default_for(kind, ColorMode::Rgb).is_ok())
         || crate::filters::params_for(id, params).is_some()
+        || crate::edit_cmds::is_auto_item(id)
     {
         return None;
     }

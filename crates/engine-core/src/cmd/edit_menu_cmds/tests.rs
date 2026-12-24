@@ -96,12 +96,13 @@ fn fade_an_alpha_channel_or_the_quick_mask_at_all_depths() {
     }
 }
 
-/// A command that only edits layers (Auto Tone) fades the layer, even given a channel `target`.
+/// A command that only edits layers (Content-Aware Fill) fades the layer, even given a channel `target`.
 #[test]
 fn fade_ignores_a_target_the_command_doesnt_take() {
-    let mut s = session(8);
-    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
-    s.execute("image.autoTone", json!({"target": "quickMask"})).unwrap();
+    let mut s = blob_session(8);
+    s.execute("channel.new", json!({"fill": "black"})).unwrap();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    s.execute("edit.contentAwareFill", json!({"target": {"channel": 0}})).unwrap();
     assert!(matches!(s.edit_state.fade.as_ref().map(|f| f.target), Some(FadeTarget::Pixels(_))));
 }
 
