@@ -1941,6 +1941,8 @@ mod selected_alpha_tests {
 }
 
 #[cfg(test)]
+mod custom_transparent_edge_tests;
+#[cfg(test)]
 mod filter_gallery_graphic_pen_tests;
 #[cfg(test)]
 mod paint_bucket_alpha_edge_tests;
