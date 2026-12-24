@@ -578,6 +578,30 @@ fn unicode_text_over_a_photo_extracts_through_a_pdf_reader() {
     assert!(!content.contains("/ActualText <FEFF00630061006600E9"), "selection spans are clusters, not the entire layer");
 }
 
+/// #27810: a new document carries its mode's default profile, and its text still exports as text. Text and
+/// image then share the device colour space. Another profile does so only when it isn't embedded.
+#[test]
+fn text_stays_selectable_with_the_default_profile_or_without_embedding() {
+    use craft_cms::Builtin;
+    for (mode, profile, embed, selectable) in [
+        (ColorMode::Rgb, Builtin::Srgb, true, true),
+        (ColorMode::Grayscale, Builtin::DotGain20Compat, true, true),
+        (ColorMode::Cmyk, Builtin::CoatedCmyk, true, true),
+        (ColorMode::Rgb, Builtin::DisplayP3, false, true),
+        (ColorMode::Rgb, Builtin::DisplayP3, true, false),
+    ] {
+        let mut d = doc(mode);
+        d.icc_profile = Some(profile.profile().to_bytes());
+        let text = photocraft_doc::TextLayer { text: "Hi".into(), size_pt: 12.0, color: photocraft_color::Color::BLACK.in_mode(mode), ..Default::default() };
+        d.layers.push(Layer::new("Text", LayerContent::Text(text)));
+        let out = export_with_icc(&d, true, None, embed, &Interrupt::NONE).unwrap();
+        let found = lopdf::Document::load_mem(&out.bytes).unwrap().extract_text(&[1]).unwrap_or_default();
+        assert_eq!(found.trim() == "Hi", selectable, "{profile:?} embed {embed}: {found:?}");
+        assert_eq!(has(&out.bytes, "/ICCBased"), !selectable, "{profile:?} embed {embed}");
+        assert_eq!(out.warnings.iter().any(|w| w.contains("not embedded")), selectable && embed, "{:?}", out.warnings);
+    }
+}
+
 #[test]
 fn text_with_compositing_or_a_profile_stays_in_the_raster_backdrop() {
     for case in 0..5 {

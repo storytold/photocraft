@@ -598,7 +598,25 @@ fn non_srgb_rgb_is_converted_to_srgb_for_formats_without_a_profile() {
         assert!(!r.warnings.iter().any(|w| w.contains("converted to sRGB")), "{:?}", r.warnings);
         let back = import("a.bmp", &r.bytes).unwrap().document;
         assert_colors(&column_pixels(&back, cols.len()), &column_pixels(&d, cols.len()), 0.0, "sRGB bmp");
+        assert!(!r.warnings.iter().any(|w| w.contains("ICC profile")), "an untagged file means sRGB: {:?}", r.warnings);
     }
+}
+
+/// A new Grayscale document is tagged with the default working gray, which an untagged gray file is
+/// opened in: a format that stores gray without a profile gets its own samples (#27810).
+#[test]
+fn working_gray_is_written_unchanged_where_the_untagged_file_is_opened_in_it() {
+    let mut d = columns(ColorMode::Grayscale, SampleType::U8, &[&[0.5, 1.0], &[0.25, 1.0]]);
+    d.icc_profile = Some(craft_cms::Builtin::DotGain20Compat.profile().to_bytes());
+    let r = export(&d, "tga", &ExportOptions::default()).unwrap();
+    assert!(!r.warnings.iter().any(|w| w.contains("profile")), "{:?}", r.warnings);
+    let back = import("a.tga", &r.bytes).unwrap().document;
+    assert_eq!(back.mode, ColorMode::Grayscale);
+    let gray = |d: &photocraft_doc::Document| column_pixels(d, 2).iter().map(|p| p[..1].to_vec()).collect::<Vec<_>>();
+    assert_colors(&gray(&back), &gray(&d), 0.0, "tga");
+    // A format that stores only colour is read as sRGB, so there the gray is converted.
+    let r = export(&d, "bmp", &ExportOptions::default()).unwrap();
+    assert!(r.warnings.iter().any(|w| w.contains("converted to sGray")), "{:?}", r.warnings);
 }
 
 /// A linear gray document needs the same display encoding as linear RGB when its profile

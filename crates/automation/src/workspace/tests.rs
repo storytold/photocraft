@@ -2055,6 +2055,18 @@ fn new_document_implicit_profile_is_refused_by_desktop_automation() {
         assert!(playback["failed"]["error"].as_str().unwrap().contains(expected));
         assert_eq!(session.active().unwrap().doc.id, before);
     }
+    // The refusal comes before a floating selection drops.
+    session.execute("select.rect", json!({"x": 0, "y": 0, "width": 1, "height": 1})).unwrap();
+    session.execute("select.float", json!({"dx": 1, "dy": 0})).unwrap();
+    let entries = session.active().unwrap().history.entries();
+    session.execute("file.new", json!({"width": 2, "height": 2})).unwrap_err();
+    assert!(session.active().unwrap().floating.is_some(), "the piece still floats");
+    assert_eq!(session.active().unwrap().history.entries(), entries);
+    // A Bitmap document captures no working space, so a file-backed working gray is not read.
+    session.color_mut().settings.working_gray = path.to_str().unwrap().into();
+    session.execute("file.new", json!({"width": 2, "height": 2, "mode": "bitmap"})).unwrap();
+    assert!(session.active().unwrap().doc.icc_profile.is_none());
+    session.execute("file.new", json!({"width": 2, "height": 2, "mode": "gray"})).unwrap_err();
     // Explicit built-ins and the opt-out don't read the configured path.
     for profile in ["srgb", "none"] {
         session.execute("file.new", json!({"width": 2, "height": 2, "profile": profile})).unwrap();

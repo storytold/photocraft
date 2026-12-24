@@ -362,7 +362,7 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 - **Estimate:** 60–110 h.
 
 ### G9. Panels, preferences and workspace
-- **Progress (2026-10-23, #8832):** New Document captures the current working profile of its colour mode without requiring a manual profile choice. An explicit profile still wins; changing Color Settings later does not reinterpret existing documents. RGB/CMYK/Gray/Lab at 8/16/32 bits are covered by `engine/tests/it/new_document_profile.rs`. Other panel and preference gaps remain open.
+- **Progress (2026-10-23, #8832):** New Document captures the current working profile of its colour mode without requiring a manual profile choice. An explicit profile still wins; changing Color Settings later does not reinterpret existing documents. New RGB, CMYK and Gray documents capture it at 8/16/32 bits; Lab and Bitmap documents stay untagged by default. Covered by `engine/tests/it/new_document_profile.rs`. Other panel and preference gaps remain open.
 - **Progress (2026-10-21):** adjustment clipping is reachable above the Properties editor in a compact dock (#5231), with all-theme layout coverage and 8/16/32-bit scope and undo/redo tests. The normal adjustment-layer scope and remaining estimate stay unchanged.
 - **Progress (2026-10-16, #3222):** UI scale presets are complete: 75–125% in 5% steps,
   then 150–300%, remembered through preferences (UI-217-9).

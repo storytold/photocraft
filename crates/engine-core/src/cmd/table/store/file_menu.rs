@@ -14,7 +14,7 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             |s, p| {
                 use crate::document_preset_cmds::{MAX_DIMENSION, MAX_RESOLUTION, background_color, color_mode, sample_type};
-                crate::document_preset_cmds::validate_new_params(s, p)?;
+                crate::document_preset_cmds::check_new(s, p)?;
                 // A size given as a float (`512.0`, as JSON from a UI field) is still that size (#254).
                 let px = |k: &str, d: u32| match p.get(k) {
                     Some(v) => v
@@ -27,14 +27,6 @@ pub fn specs() -> Vec<CommandSpec> {
                 let (w, h) = (px("width", 1920), px("height", 1080));
                 let mode = color_mode(p.get("mode").and_then(Value::as_str).unwrap_or("rgb")).unwrap_or(ColorMode::Rgb);
                 let spec = p.get("profile").and_then(Value::as_str).unwrap_or("working");
-                // Check the selected mode before reading a desktop preference's ICC path.
-                // Built-in working spaces remain available, including in recorded actions.
-                if (s.authorize.is_some() || crate::jobs::authorization_installed()) && s.color().working_reads_file(Some(spec), mode) {
-                    return Err(EngineError::BadParams {
-                        cmd: "file.new".into(),
-                        msg: "the working profile uses ambient filesystem paths; pass an explicit built-in `profile` or `none`".into(),
-                    });
-                }
                 // A 1-bit Bitmap document is stored as 8-bit gray, like a converted Bitmap image.
                 let depth = sample_type(p.get("depth").and_then(Value::as_u64).unwrap_or(8)).filter(|_| mode != ColorMode::Bitmap).unwrap_or(SampleType::U8);
                 let name = p.get("name").and_then(Value::as_str).unwrap_or("Untitled").to_string();
@@ -64,9 +56,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 doc.resolution_dpi = res;
                 doc.global_light = crate::prefs::normalize_global_light(s.prefs().global_light);
                 // Capture the selected working space when the document opens (#8832), so a document without a
-                // profile is an untagged one (#27810). Lab and Bitmap documents have no working space to capture.
-                let managed = matches!(doc.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Grayscale);
-                if spec != "none" && (managed || spec != "working") {
+                // profile is an untagged one (#27810).
+                if spec != "none" && (spec != "working" || crate::document_preset_cmds::captures_working(doc.mode)) {
                     let prof = s.color().resolve(spec, Some(&doc), None)?;
                     if prof.color_space != crate::color_cmds::mode_space(doc.mode) {
                         return Err(EngineError::BadParams {

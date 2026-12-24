@@ -214,7 +214,7 @@ pub fn register(install: &mut Install) {
     hooks.flush_recording.push(crate::actions_cmds::flush_recording);
 
     // store
-    hooks.check_params.push(|s, id, p| if id == "file.new" { crate::document_preset_cmds::validate_new_params(s, p) } else { Ok(()) });
+    hooks.check_params.push(|s, id, p| if id == "file.new" { crate::document_preset_cmds::check_new(s, p) } else { Ok(()) });
     hooks.after_command.push(|s, _, _| s.sync_preset_store());
     // Clone sources set in a closing document keep their point but stop reading it, and keep its
     // id from a document opened later.
