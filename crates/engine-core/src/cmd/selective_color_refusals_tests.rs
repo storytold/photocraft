@@ -237,10 +237,19 @@ fn an_empty_layer_refusal_leaves_a_floating_selection_floating() {
     let mut s = session(8, "rgb");
     s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
     s.execute("select.float", json!({"dx": 1})).unwrap();
+    // The baseline: the same piece dropped, with no adjustment.
+    let mut dropped = session(8, "rgb");
+    dropped.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+    dropped.execute("select.float", json!({"dx": 1})).unwrap();
+    dropped.execute("select.drop", json!({})).unwrap();
+    assert!(crate::float_cmds::floating(dropped.active().unwrap()).is_none(), "the baseline piece dropped");
     let before = steps(&s);
     s.execute(SELECTIVE, shift()).unwrap();
     assert!(crate::float_cmds::floating(s.active().unwrap()).is_none(), "the piece dropped");
-    assert!(steps(&s) > before, "the adjustment ran");
+    assert_eq!(steps(&s), before + 2, "the Move step and the adjustment step");
+    assert_eq!(steps(&s), steps(&dropped) + 1, "one step more than the drop alone");
+    // The moved red square at 6,6 is shifted by the adjustment: cyan goes into the reds.
+    assert_ne!(active_rgba(&s, 6, 6), active_rgba(&dropped, 6, 6), "the adjustment changed the dropped piece's pixels");
 }
 
 /// A pixel layer without an alpha channel is opaque everywhere, so it is never the empty layer,
