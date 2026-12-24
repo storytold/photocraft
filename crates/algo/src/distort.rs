@@ -78,14 +78,25 @@ fn sphere_1d(rn: f32, a: f32) -> f32 {
     rn + a.abs() * (target - rn)
 }
 
+/// The centre and the half axes Spherize bends within, fitted to the values measured for #32042: the centre is the middle
+/// of the pixel right and below the middle of the bounds, and the ellipse is smaller by one pixel on its longer axis.
+fn sphere(b: Rect) -> (f32, f32, f32, f32) {
+    let (cx, cy, hx, hy) = ellipse(b);
+    let k = 1.0 - 1.0 / hx.max(hy).max(1.0);
+    (cx + 0.5, cy + 0.5, hx * k, hy * k)
+}
+
 pub(crate) fn spherize(src: &Image, out: Rect, ctx: &Ctx, amount: f32, mode: SpherizeMode) -> Vec<f32> {
-    let (cx, cy, hx, hy) = ellipse(ctx.bounds);
+    let (cx, cy, hx, hy) = sphere(ctx.bounds);
+    // The first and the last pixel of a row and a column stay, also along the shorter axis.
+    let (last_x, last_y) = (ctx.bounds.width() as f32 / 2.0 - 1.0, ctx.bounds.height() as f32 / 2.0 - 1.0);
     let a = (amount / 100.0).clamp(-1.0, 1.0);
     remap(src, out, ctx, Edge::Repeat, |x, y| {
         let (dx, dy) = (x - cx, y - cy);
+        let (end_x, end_y) = (dx.abs() >= last_x, dy.abs() >= last_y);
         match mode {
             SpherizeMode::Normal => {
-                if hx <= 0.0 || hy <= 0.0 {
+                if end_x || end_y {
                     return (x, y);
                 }
                 let (u, v) = (dx / hx, dy / hy);
@@ -97,13 +108,13 @@ pub(crate) fn spherize(src: &Image, out: Rect, ctx: &Ctx, amount: f32, mode: Sph
                 (cx + u * k * hx, cy + v * k * hy)
             }
             SpherizeMode::HorizontalOnly => {
-                if dx.abs() >= hx {
+                if end_x || dx.abs() >= hx {
                     return (x, y);
                 }
                 (cx + dx.signum() * hx * sphere_1d(dx.abs() / hx, a), y)
             }
             SpherizeMode::VerticalOnly => {
-                if dy.abs() >= hy {
+                if end_y || dy.abs() >= hy {
                     return (x, y);
                 }
                 (x, cy + dy.signum() * hy * sphere_1d(dy.abs() / hy, a))
