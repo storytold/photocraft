@@ -30,9 +30,28 @@ fn settings(p: &Value) -> Result<CameraRaw> {
     lens_cmds::raw_params(CLEAR_HAZE, &raw)
 }
 
-/// Re-renders a stored Clear Haze smart filter; `None` for other ids.
-pub fn apply_to_surface(id: &str, params: &Value, surf: &Surface, canvas: Rect) -> Option<Surface> {
-    (id == CLEAR_HAZE).then(|| settings(params).ok()).flatten().map(|cr| lens_cmds::camera_raw_surface(surf, canvas, &cr, &DevelopInputs::default()))
+/// Refuses an `area` too large to develop, which RAW Develop's code returns unfiltered. Settings that
+/// change nothing need no buffer, so any size passes with them.
+fn check_size(cr: &CameraRaw, area: Rect) -> Result<()> {
+    if cr.is_identity() || lens_cmds::raw_pixels(area).is_some() {
+        return Ok(());
+    }
+    Err(EngineError::BadParams {
+        cmd: CLEAR_HAZE.into(),
+        msg: format!("the image is too large for Clear Haze ({}×{} px; max {} megapixels)", area.width(), area.height(), lens_cmds::MAX_RAW_PIXELS / 1_000_000),
+    })
+}
+
+/// Re-renders a stored Clear Haze smart filter; `None` for other ids. Like a pixel layer, the object
+/// is filtered outside the canvas too.
+pub fn apply_to_surface(id: &str, params: &Value, surf: &Surface, canvas: Rect) -> Result<Option<Surface>> {
+    if id != CLEAR_HAZE {
+        return Ok(None);
+    }
+    let cr = settings(params)?;
+    let area = canvas.union(&surf.content_bounds());
+    check_size(&cr, area)?;
+    Ok(Some(lens_cmds::camera_raw_surface(surf, area, &cr, &DevelopInputs::default())))
 }
 
 fn clear_haze(s: &mut Session, p: &Value) -> Result<Value> {
@@ -47,21 +66,10 @@ fn clear_haze(s: &mut Session, p: &Value) -> Result<Value> {
         stored["layer"] = layer.clone();
     }
     let cr = settings(&stored)?;
-    // The develop works on the canvas plus the layer's content in one buffer, and silently skips
-    // an area it can't hold: refuse it here instead.
+    // The develop works on the canvas plus the layer's content in one buffer.
     let id = crate::commands::layer_param(s, p)?;
     let area = d.doc.layer(id).and_then(Layer::surface).map_or(d.doc.bounds(), |sf| d.doc.bounds().union(&sf.content_bounds()));
-    if lens_cmds::raw_pixels(area).is_none() {
-        return Err(EngineError::BadParams {
-            cmd: CLEAR_HAZE.into(),
-            msg: format!(
-                "the image is too large for Clear Haze ({}×{} px; max {} megapixels)",
-                area.width(),
-                area.height(),
-                lens_cmds::MAX_RAW_PIXELS / 1_000_000
-            ),
-        });
-    }
+    check_size(&cr, area)?;
     lens_cmds::run_filter(
         s,
         CLEAR_HAZE,

@@ -238,7 +238,7 @@ pub(crate) fn apply_filter_to_surface_in(
         return Ok(Some(out));
     }
     // Clear Haze smart filters (haze_cmds).
-    if let Some(out) = crate::haze_cmds::apply_to_surface(id, params, surf, canvas) {
+    if let Some(out) = crate::haze_cmds::apply_to_surface(id, params, surf, canvas)? {
         return Ok(Some(match selection {
             Some(sel) => crate::lens_cmds::mix_by_selection(surf, &out, sel),
             None => out,
