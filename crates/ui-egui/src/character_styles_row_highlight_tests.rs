@@ -42,7 +42,7 @@ fn harness(kind: &str) -> (AppHarness, Layers) {
         styles.push(id(app.run(&format!("type.{kind}.new"), json!({"name": name, "attrs": {"size": size}, "fromSelection": false})).unwrap(), "id"));
     }
     app.run(&format!("type.{kind}.apply"), json!({"id": styles[0], "layer": loud})).unwrap();
-    app.run("layer.new", json!({})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
     let pixels = app.session.active().unwrap().active_layer.unwrap().0;
     let ctx = app.ctx().clone();
     let panel = format!("{kind}s");
