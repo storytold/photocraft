@@ -3,6 +3,14 @@ use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_raster::Surface;
 
 #[test]
+fn gaussian_kernel_non_finite_or_negative_sigma_is_identity() {
+    for sigma in [f32::NAN, f32::NEG_INFINITY, -1.0, 0.0] {
+        assert_eq!(gaussian_kernel(sigma), vec![1.0], "sigma={sigma}");
+        assert_eq!(gaussian_blur_kernel(sigma), vec![1.0], "sigma={sigma}");
+    }
+}
+
+#[test]
 fn convolution_rows_match_explicit_zero_padding() {
     let out = Rect::new(-5, 2, 8, 11);
     let inner = Rect::new(-3, 4, 6, 9);

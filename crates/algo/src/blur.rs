@@ -22,7 +22,7 @@ pub(crate) mod radial;
 
 /// Normalized Gaussian kernel with standard deviation `sigma` (radius 3σ).
 pub(crate) fn gaussian_kernel(sigma: f32) -> Vec<f32> {
-    if sigma < 0.05 {
+    if !(sigma >= 0.05) {
         return vec![1.0];
     }
     let r = (sigma * 3.0).ceil() as i32;
