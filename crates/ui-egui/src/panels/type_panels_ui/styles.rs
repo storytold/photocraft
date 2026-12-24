@@ -74,6 +74,8 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
             super::run(app, &format!("{prefix}.redefine"), p);
         }
         Some(TextStyleAction::New { from_selection, .. }) => {
+            // The reference application starts a character style empty while no text is edited (#27572).
+            let from_selection = from_selection && (paragraph || app.ui.text_edit.is_some());
             let mut p = tgt.clone();
             p["fromSelection"] = json!(from_selection);
             if let Some(r) = super::run(app, &format!("{prefix}.new"), p)
