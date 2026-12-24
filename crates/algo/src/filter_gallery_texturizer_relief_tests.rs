@@ -44,7 +44,8 @@ fn assert_same(a: &[[f32; 3]], b: &[[f32; 3]], sign: f32) {
 #[test]
 fn every_colour_gets_the_same_added_relief() {
     let mid = changes([0.5; 3], &[]);
-    assert!(spread(&mid) > 0.05, "relief is hard to see: {}", spread(&mid));
+    let levels = spread(&mid) * 255.0;
+    assert!((20.0..=35.0).contains(&levels), "relief strength is {levels} levels");
     for p in &mid {
         assert!((p[0] - p[1]).abs() < 1e-4 && (p[0] - p[2]).abs() < 1e-4, "{p:?}");
     }
@@ -70,6 +71,9 @@ fn relief_scales_and_reverses() {
     let four = changes([0.5; 3], &[("relief", 4.0)]);
     let doubled: Vec<[f32; 3]> = two.iter().map(|p| [p[0] * 2.0, p[1] * 2.0, p[2] * 2.0]).collect();
     assert_same(&four, &doubled, 1.0);
+    let eight = spread(&changes([0.5; 3], &[("relief", 8.0)]));
+    let ratio = eight / spread(&four);
+    assert!((1.8..=2.2).contains(&ratio), "Relief 8 is {ratio} times Relief 4");
     // Light choice 4 is "bottom", the opposite of the default "top".
     let bottom = changes([0.5; 3], &[("light", 4.0)]);
     assert_same(&bottom, &four, -1.0);
