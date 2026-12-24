@@ -23,6 +23,7 @@
 use craft::imaging::raw::VignetteStyle;
 pub use craft_crs::{CROP_KEYS, CRS_NS, Crop, MAX_XMP_BYTES};
 use craft_crs::{CropState, Settings, Value, number, points, signed, toolkit};
+use craft_metadata::{MergeRules, Metadata, XmpValue, merge_xmp};
 use photocraft_algo::camera_raw::{CameraRaw, validate_curve};
 
 type Field = fn(&mut CameraRaw) -> &mut f32;
@@ -305,13 +306,20 @@ pub fn save_with_crop(params: &CameraRaw, crop: Option<Crop>) -> String {
 /// [`save_with_crop`] with the photo's rating and label: a raw file's sidecar as RAW Develop's
 /// Done writes it. A rating of 0 and no label write neither.
 pub fn save_sidecar(params: &CameraRaw, crop: Option<Crop>, marks: &Marks) -> String {
+    let mut settings = settings_of(params);
+    settings.rating = (marks.rating > 0).then(|| marks.rating.min(5) as i8);
+    settings.label = marks.label.clone().filter(|label| !label.trim().is_empty());
+    if let Some(c) = crop {
+        settings.set_crop(c);
+    }
+    settings.to_xmp(TOOLKIT)
+}
+
+/// The `crs:` settings [`save`] writes for `params`.
+fn settings_of(params: &CameraRaw) -> Settings {
     let mut p = params.clone();
     let wb = if p.temperature != 0.0 || p.tint != 0.0 { "Custom" } else { "As Shot" };
-    let mut settings = Settings {
-        rating: (marks.rating > 0).then(|| marks.rating.min(5) as i8),
-        label: marks.label.clone().filter(|label| !label.trim().is_empty()),
-        ..Settings::default()
-    };
+    let mut settings = Settings::default();
     settings.set("Version", "18.4");
     settings.set("ProcessVersion", "15.4");
     settings.set("WhiteBalance", wb);
@@ -327,9 +335,6 @@ pub fn save_sidecar(params: &CameraRaw, crop: Option<Crop>, marks: &Marks) -> St
     }
     let style = STYLES.iter().find(|(_, s)| *s == p.vignette_style).map_or("1", |(n, _)| n);
     settings.set("PostCropVignetteStyle", style);
-    if let Some(c) = crop {
-        settings.set_crop(c);
-    }
     settings.set("ToneCurveName2012", "Custom");
     settings.set("HasSettings", "True");
     for (name, field) in CURVES {
@@ -338,7 +343,108 @@ pub fn save_sidecar(params: &CameraRaw, crop: Option<Crop>, marks: &Marks) -> St
         let items = pts.into_iter().map(|[x, y]| format!("{}, {}", x.round(), y.round())).collect();
         settings.set_seq(name, items);
     }
-    settings.to_xmp(TOOLKIT)
+    settings
+}
+
+/// An existing sidecar with the user's changes written into it, whichever application made it.
+/// Everything else is kept, and with nothing to change the bytes come back as they were.
+///
+/// A setting is written when `params` differs from what the file holds and, given `opened` (the
+/// settings the edit started from), from that too, so one the user didn't touch keeps the file's
+/// value. `rating` and `label` are `Some` when the user changed them. The crop is never touched.
+///
+/// `seen` is what the sidecar held when the photo was opened (`None`: there was none). A property
+/// that would be written or removed, including those an edit brings with it, but no longer holds
+/// what it held then was changed by someone else: unless it already holds what would be written,
+/// that is an error naming it, not an overwrite. Also fails on a file that can't be read as XMP.
+pub fn merge_sidecar(
+    existing: &[u8],
+    seen: Option<&[u8]>,
+    opened: Option<&CameraRaw>,
+    params: &CameraRaw,
+    rating: Option<u8>,
+    label: Option<Option<&str>>,
+) -> Result<Vec<u8>, String> {
+    if opened == Some(params) && rating.is_none() && label.is_none() {
+        return Ok(existing.to_vec());
+    }
+    let mut out = std::str::from_utf8(existing).map_err(|_| "not UTF-8 text".to_string())?.to_string();
+    let have = match Settings::parse(existing) {
+        Ok(settings) => settings,
+        Err(craft_crs::Error::NoSettings) => Settings::default(),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut disk = CameraRaw::default();
+    if !have.entries.is_empty() {
+        load(&mut disk, existing)?;
+    }
+    // A file without develop settings has none to keep: an edit writes all that isn't a default.
+    let base = opened.filter(|opened| !have.entries.is_empty() || *opened == params).map(settings_of);
+    let was = settings_of(&disk);
+    let full = settings_of(params).entries;
+    let mut changed = full.clone();
+    changed.retain(|name, value| was.entries.get(name) != Some(&*value) && base.as_ref().is_none_or(|base| base.entries.get(name) != Some(&*value)));
+    let before = seen.and_then(|seen| Settings::parse(seen).ok()).unwrap_or_default();
+    let on_disk = have.rating.and_then(|stars| u8::try_from(stars).ok()).unwrap_or(0);
+    let rating = rating.map(|stars| stars.min(5)).filter(|stars| *stars != on_disk);
+    let label = label.map(|label| label.filter(|label| !label.trim().is_empty())).filter(|label| *label != have.label.as_deref());
+    if !changed.is_empty() {
+        let curve = changed.keys().any(|name| name.starts_with("ToneCurvePV2012"));
+        for (name, needed) in [
+            ("ToneCurveName2012", curve),
+            ("HasSettings", have.text("HasSettings") != Some("True")),
+            ("Version", have.get("Version").is_none()),
+            ("ProcessVersion", have.get("ProcessVersion").is_none()),
+        ] {
+            if needed && let Some(value) = full.get(name) {
+                changed.insert(name.to_string(), value.clone());
+            }
+        }
+    }
+    // Checked once everything that will be written is known.
+    let mut theirs: Vec<&str> =
+        changed.iter().filter(|(name, value)| have.get(name) != before.get(name) && have.get(name) != Some(*value)).map(|(name, _)| name.as_str()).collect();
+    if rating.is_some() && have.rating != before.rating {
+        theirs.push("Rating");
+    }
+    if label.is_some() && have.label != before.label {
+        theirs.push("Label");
+    }
+    if !theirs.is_empty() {
+        return Err(format!("another program changed {} since the photo was opened", theirs.join(", ")));
+    }
+    if !changed.is_empty() {
+        let owned: Vec<String> = changed.keys().map(|name| format!("crs:{name}")).collect();
+        // The merge copies elements, so text settings are written as elements, not attributes.
+        let as_element = |(name, value): (String, Value)| match value {
+            Value::Text(text) => (name, Value::Structured(XmpValue::Text(text))),
+            other => (name, other),
+        };
+        let fresh = Settings { entries: changed.into_iter().map(as_element).collect(), ..Settings::default() };
+        out = merge(&out, &fresh.to_xmp(TOOLKIT), &owned)?;
+    }
+    let mut owned = Vec::new();
+    if rating.is_some() {
+        owned.push("xmp:Rating".to_string());
+    }
+    if label.is_some() {
+        owned.push("xmp:Label".to_string());
+    }
+    if !owned.is_empty() {
+        let fresh = craft_metadata::write_xmp(&Metadata {
+            rating: rating.filter(|stars| *stars > 0).and_then(|stars| i8::try_from(stars).ok()),
+            label: label.flatten().map(str::to_string),
+            ..Metadata::default()
+        });
+        out = merge(&out, &fresh, &owned)?;
+    }
+    Ok(out.into_bytes())
+}
+
+/// `existing` with the `owned` properties replaced by those `fresh` states.
+fn merge(existing: &str, fresh: &str, owned: &[String]) -> Result<String, String> {
+    let owned: Vec<&str> = owned.iter().map(String::as_str).collect();
+    merge_xmp(existing, fresh, MergeRules { owned: &owned, ..MergeRules::default() }).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -609,5 +715,98 @@ mod tests {
         assert_eq!((back, r.crop), (p.clone(), Some(crop)));
         assert!(r.ignored.is_empty(), "{:?}", r.ignored);
         assert_eq!(load(&mut CameraRaw::default(), save(&p).as_bytes()).unwrap().crop, None);
+    }
+
+    #[test]
+    fn a_merge_changes_only_what_the_user_changed() {
+        let adobe = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Adobe XMP Core 7.0"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmp:Rating="2" xmp:Label="Holiday" crs:Temperature="5500" crs:WhiteBalance="Custom" crs:Exposure2012="+1.00" crs:HasCrop="True" crs:CropTop="0.1"><dc:subject><rdf:Bag><rdf:li>harbour</rdf:li></rdf:Bag></dc:subject></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+        let mut opened = CameraRaw::default();
+        load(&mut opened, adobe).unwrap();
+        assert_eq!(merge_sidecar(adobe, Some(adobe), Some(&opened), &opened, None, None).unwrap(), adobe);
+        assert_eq!(merge_sidecar(adobe, Some(adobe), None, &opened, Some(2), None).unwrap(), adobe, "the values it holds already");
+
+        let edited = cr!(opened.clone() => contrast: 15.0);
+        let out = merge_sidecar(adobe, Some(adobe), Some(&opened), &edited, Some(5), None).unwrap();
+        let text = String::from_utf8(out.clone()).unwrap();
+        for kept in [
+            "crs:Temperature=\"5500\"",
+            "crs:WhiteBalance=\"Custom\"",
+            "crs:Exposure2012=\"+1.00\"",
+            "crs:CropTop=\"0.1\"",
+            "xmp:Label=\"Holiday\"",
+            "<rdf:li>harbour</rdf:li>",
+        ] {
+            assert!(text.contains(kept), "lost {kept}: {text}");
+        }
+        let mut back = CameraRaw::default();
+        let report = load(&mut back, &out).unwrap();
+        assert_eq!((back.contrast, back.exposure, report.marks.rating), (15.0, 1.0, 5));
+        assert_eq!(merge_sidecar(&out, Some(adobe), Some(&opened), &edited, Some(5), None).unwrap(), out, "saving again changes nothing");
+
+        let out = merge_sidecar(&out, Some(&out), Some(&edited), &edited, Some(0), Some(None)).unwrap();
+        assert_eq!(load(&mut CameraRaw::default(), &out).unwrap().marks, Marks::default(), "cleared marks are removed");
+        assert!(merge_sidecar(b"not xml <", None, Some(&opened), &edited, None, None).is_err());
+    }
+
+    #[test]
+    fn a_property_changed_by_another_program_since_opening_is_not_overwritten() {
+        let packet = |exposure: &str, contrast: &str, rating: u8, label: &str| {
+            format!(
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="{rating}" xmp:Label="{label}" crs:Exposure2012="{exposure}" crs:Contrast2012="{contrast}" crs:HasSettings="True"/></rdf:RDF></x:xmpmeta>"#
+            )
+            .into_bytes()
+        };
+        let seen = packet("+1.00", "0", 1, "Red");
+        let mut opened = CameraRaw::default();
+        load(&mut opened, &seen).unwrap();
+        let exposed = cr!(opened.clone() => exposure: 2.0);
+        let merge = |disk: &[u8], params: &CameraRaw, rating, label| merge_sidecar(disk, Some(&seen), Some(&opened), params, rating, label);
+
+        let refused = merge(&packet("+3.00", "0", 1, "Red"), &exposed, None, None).unwrap_err();
+        assert!(refused.contains("Exposure2012"), "{refused}");
+        assert!(merge(&packet("+1.00", "0", 4, "Red"), &opened, Some(2), None).unwrap_err().contains("Rating"));
+        assert!(merge(&packet("+1.00", "0", 1, "Blue"), &opened, None, Some(Some("Tan"))).unwrap_err().contains("Label"));
+        // What someone else changed and the user did not is kept; so is agreeing with it.
+        let out = merge(&packet("+1.00", "+30", 4, "Blue"), &exposed, None, None).unwrap();
+        let mut back = CameraRaw::default();
+        let report = load(&mut back, &out).unwrap();
+        assert_eq!((back.exposure, back.contrast, report.marks.rating), (2.0, 30.0, 4));
+        assert!(merge(&packet("+1.00", "0", 2, "Red"), &opened, Some(2), None).is_ok());
+        // A sidecar that was not there at opening has nothing of the user's to lose to.
+        assert!(merge_sidecar(&packet("+3.00", "0", 1, "Red"), None, None, &exposed, None, None).is_err());
+    }
+
+    #[test]
+    fn what_an_edit_writes_along_is_not_overwritten_when_another_program_changed_it() {
+        let packet = |extra: &str, exposure: &str| {
+            format!(
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="{exposure}" {extra}/></rdf:RDF></x:xmpmeta>"#
+            )
+            .into_bytes()
+        };
+        let all = r#"crs:HasSettings="True" crs:ToneCurveName2012="Linear" crs:Version="15.0" crs:ProcessVersion="11.0""#;
+        let seen = packet(all, "+1.00");
+        let mut opened = CameraRaw::default();
+        load(&mut opened, &seen).unwrap();
+        let exposed = cr!(opened.clone() => exposure: 2.0);
+        let mut curved = opened.clone();
+        curved.point_curve = vec![[0.0, 0.0], [128.0, 150.0], [255.0, 255.0]];
+        let merge = |disk: &[u8], params: &CameraRaw| merge_sidecar(disk, Some(&seen), Some(&opened), params, None, None);
+
+        for (theirs, params, name) in [
+            (all.replace(r#"HasSettings="True""#, r#"HasSettings="False""#), &exposed, "HasSettings"),
+            (all.replace("Linear", "Medium Contrast"), &curved, "ToneCurveName2012"),
+            (all.replace(r#"crs:Version="15.0""#, ""), &exposed, "Version"),
+            (all.replace(r#"crs:ProcessVersion="11.0""#, ""), &exposed, "ProcessVersion"),
+        ] {
+            let refused = merge(&packet(&theirs, "+1.00"), params).unwrap_err();
+            assert!(refused.contains(name), "{name}: {refused}");
+        }
+        // Left alone by an edit that does not write it.
+        let out = merge(&packet(&all.replace("Linear", "Medium Contrast"), "+1.00"), &exposed).unwrap();
+        assert!(String::from_utf8(out).unwrap().contains("Medium Contrast"));
+        // Already what would be written.
+        assert!(merge(&packet(&all.replace("Linear", "Custom"), "+1.00"), &curved).is_ok());
+        assert!(merge(&seen, &exposed).is_ok() && merge(&seen, &curved).is_ok());
     }
 }
