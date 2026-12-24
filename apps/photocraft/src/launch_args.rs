@@ -31,6 +31,10 @@ pub(crate) struct LaunchArgs {
     /// Start with the CPU renderer for this launch (after a graphics driver crash)
     #[arg(long)]
     pub(crate) safe_gpu: bool,
+    /// Ask whether to reset the preferences to their defaults, then start. Holding Ctrl+Alt+Shift
+    /// (Cmd+Option+Shift on macOS) while PhotoCraft starts asks the same
+    #[arg(long, conflicts_with = "control")]
+    pub(crate) reset_preferences: bool,
     /// macOS: keep the menus inside the window instead of the menu bar (the variable: 0, false, no
     /// or off is off; empty is unset)
     #[arg(long, env = "PHOTOCRAFT_IN_WINDOW_MENUS", value_parser = FalseyValueParser::new())]
@@ -290,6 +294,8 @@ mod tests {
             let err = usage_error(&["--frame-latency", latency]);
             assert!(err.contains(&format!("invalid value '{latency}' for '--frame-latency <1-3>'")), "{err}");
         }
+        // Automation has nobody to answer the question.
+        assert!(usage_error(&["--reset-preferences", "--control", "1"]).contains("cannot be used with"));
         assert!(usage_error(&["--safe-gpu", "--safe-gpu"]).contains("cannot be used multiple times"));
         assert!(usage_error(&["--control", "1", "--control", "2"]).contains("cannot be used multiple times"));
         // A token and a token file are either/or for the control server, and ignored without it.
