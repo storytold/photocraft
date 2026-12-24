@@ -1712,6 +1712,10 @@ mod window_character_paragraph_group_tests;
 mod dock_collapsed_column_names_tests;
 
 #[cfg(test)]
+#[path = "dock_column_beside_documents_tests.rs"]
+mod dock_column_beside_documents_tests;
+
+#[cfg(test)]
 #[path = "dock_shift_tab_left_column_tests.rs"]
 mod dock_shift_tab_left_column_tests;
 
