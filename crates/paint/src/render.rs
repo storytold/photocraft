@@ -1553,7 +1553,11 @@ impl StrokeRenderer {
         let col = match (self.per_dab_color, self.fmt) {
             (true, Some(fmt)) => {
                 from_rgba_into(&fmt, dab.color, &mut native);
-                Some(&native[..fmt.mode.color_channels()])
+                let colors = &mut native[..fmt.mode.color_channels()];
+                if let Some(level) = self.ctx.brush.stored_level(dab.color) {
+                    colors.fill(level);
+                }
+                Some(&*colors)
             }
             _ => None,
         };
@@ -1838,6 +1842,10 @@ impl StrokeRenderer {
             && rgb == [b.color[0], b.color[1], b.color[2]]
         {
             src[..4].copy_from_slice(&inks);
+        }
+        // One targeted component takes its level as it is stored (#28557).
+        if let Some(level) = b.stored_level(b.color) {
+            src[..nc].fill(level);
         }
         if let Some(a) = a_idx {
             src[a] = b.color[3];
