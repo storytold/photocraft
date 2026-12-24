@@ -494,11 +494,11 @@ fn mask_start_mode(app: &PhotocraftApp, is_box: bool, alt_at_press: bool, shift_
 pub(crate) fn create_params(app: &PhotocraftApp, is_box: bool, s: &TypeSnapshot) -> serde_json::Value {
     let mask = s.tool.is_type_mask();
     // Preferences ▸ Type: "Fill new type layers with placeholder text" (on by default). The
-    // Horizontal Type Mask gets the Type tool's placeholder, as Photoshop's does (#12072); the
-    // vertical mask's placeholder is not measured yet, so it keeps starting empty.
-    let placeholder = s.tool != crate::state::Tool::VerticalTypeMask && s.placeholder;
-    // A dragged box gets the whole Lorem ipsum paragraph (#12046); the Horizontal Type Mask's box follows the Type
-    // tool's, as #12072 measured.
+    // Vertical Type Mask starts with the same point and paragraph placeholders as the other type
+    // tools (#29459); with the preference off, every tool starts empty.
+    let placeholder = s.placeholder;
+    // A dragged box gets the whole Lorem ipsum paragraph (#12046); the Type Mask tools' boxes
+    // follow the Type tool's, as #12072 and #29459 measured.
     let text = match (placeholder, is_box) {
         (false, _) => "",
         (true, true) => PARAGRAPH_PLACEHOLDER,
@@ -804,6 +804,10 @@ mod mask_placeholder_tests;
 #[cfg(test)]
 #[path = "paragraph_placeholder_tests.rs"]
 mod paragraph_placeholder_tests;
+
+#[cfg(test)]
+#[path = "vertical_mask_placeholder_tests.rs"]
+mod vertical_mask_placeholder_tests;
 
 #[cfg(test)]
 #[path = "mask_click_text_layer_tests.rs"]

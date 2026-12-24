@@ -132,10 +132,15 @@ fn glyphs_selected(app: &PhotocraftApp) -> bool {
 
 #[test]
 fn choosing_another_layer_still_ends_the_mask() {
-    // The vertical mask starts empty: ending it undoes its session, and Background still stands.
-    for (tool, text) in [(Tool::HorizontalTypeMask, "MASK"), (Tool::VerticalTypeMask, "MASK"), (Tool::VerticalTypeMask, "")] {
+    // Ending a mask undoes its session; Background still stands. The vertical mask starts with
+    // placeholder text (#29459), so its empty case deletes the placeholder first.
+    for (tool, text, clear) in [(Tool::HorizontalTypeMask, "MASK", false), (Tool::VerticalTypeMask, "MASK", false), (Tool::VerticalTypeMask, "", true)] {
         let (mut app, _) = pix(tool);
         click(&mut app, 100.0, 200.0, Modifiers::NONE);
+        if clear {
+            crate::canvas::testing::frame(&mut app);
+            crate::canvas::testing::key(&mut app, egui::Key::Backspace, Modifiers::NONE);
+        }
         if !text.is_empty() {
             super::host::type_text(&mut app, text);
         }
