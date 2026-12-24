@@ -409,9 +409,7 @@ impl Backdrop {
         // Half the box's width and height again on every side, so small moves of the box reuse it.
         let (dx, dy) = ((shown.x1 - shown.x0) / 2, (shown.y1 - shown.y0) / 2);
         let wide = Rect::new(shown.x0.saturating_sub(dx), shown.y0.saturating_sub(dy), shown.x1.saturating_add(dx), shown.y1.saturating_add(dy));
-        let bounds = under.doc.bounds();
-        let work = |v: i32| (f64::from(v) * scale).floor() as i32;
-        let in_doc = Rect::new(work(bounds.x0), work(bounds.y0), (f64::from(bounds.x1) * scale).ceil() as i32, (f64::from(bounds.y1) * scale).ceil() as i32);
+        let in_doc = scaled_rect(under.doc.bounds(), scale);
         let wide = wide.intersect(&in_doc).union(&shown);
         let source = |v: i32| ((f64::from(v) + 0.5) / scale).floor() as i32;
         let needed = Rect::new(source(wide.x0), source(wide.y0), source(wide.x1 - 1) + 1, source(wide.y1 - 1) + 1);
@@ -568,6 +566,13 @@ fn rect(r: PixelRect) -> Rect {
     Rect::new(r.x0, r.y0, r.x1, r.y1)
 }
 
+/// Document edges in work pixels, rounded out to cover the same area.
+pub(crate) fn scaled_rect(r: Rect, scale: f64) -> Rect {
+    let low = |v: i32| (f64::from(v) * scale).floor() as i32;
+    let high = |v: i32| (f64::from(v) * scale).ceil() as i32;
+    Rect::new(low(r.x0), low(r.y0), high(r.x1), high(r.y1))
+}
+
 /// Composite the resampled `content` (taken, not copied) with `work`'s style over `plan.shown`, on
 /// transparency.
 /// `work` is [`work_layer`] at `plan.scale`; `doc` gives the global light and the patterns. `None`
@@ -587,7 +592,17 @@ fn compose_over(doc: &Document, work: &Layer, plan: &StylePlan, content: StyledC
     let bounds = rect(plan.bounds);
     let shape: Vec<f32> = content.px.iter().map(|p| p[3]).collect();
     let anchor = work.effects.reference.unwrap_or((f64::from(bounds.x0), f64::from(bounds.y0)));
-    let maps = effects::build_maps(work, shape, content_rect, &doc.global_light, &TextureCtx { rect: content_rect, patterns: &doc.patterns, anchor });
+    // The raster work layer represents the original group's resampled pixels, but the original
+    // document still decides its gradient stroke frame.
+    let stroke_frame = doc.layer(work.id).and_then(|layer| photocraft_compose::group_gradient_stroke_frame(doc, layer)).map(|r| scaled_rect(r, plan.scale));
+    let maps = effects::build_maps_with_stroke_frame(
+        work,
+        shape,
+        content_rect,
+        &doc.global_light,
+        &TextureCtx { rect: content_rect, patterns: &doc.patterns, anchor },
+        stroke_frame,
+    );
     // The maps hold what every pixel needs of its surroundings, so the style is laid over the
     // content band by band, in parallel, as the compositor does tile by tile.
     let shown = rect(plan.shown);
