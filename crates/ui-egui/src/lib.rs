@@ -641,6 +641,8 @@ pub struct PhotocraftApp {
     /// Action playbacks paused at a step dialog, by the token in that dialog's fields
     /// ([`actions::RESUME`]): what to play next and the automation gate it paused under.
     pub(crate) paused_playbacks: actions::PausedPlaybacks,
+    /// The layer selection as the Layers panel filter last left it (#27780).
+    pub(crate) layer_filter_settled: layer_filter_ui::settle::Settled,
     /// Levels/Curves histogram cache: (document, adjustment layer, revision it is valid for).
     pub(crate) tone_hist: Option<(DocId, photocraft_doc::LayerId, u64, std::sync::Arc<tone::Histograms>)>,
     /// Histogram panel: the document's histogram (`histogram_panel`).

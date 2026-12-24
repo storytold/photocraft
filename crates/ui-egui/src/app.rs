@@ -186,6 +186,7 @@ impl PhotocraftApp {
             control_invoked: false,
             run_depth: 0,
             paused_playbacks: Default::default(),
+            layer_filter_settled: Default::default(),
             type_layout: None,
             recorded_type_edit: None,
             type_path_preview: None,

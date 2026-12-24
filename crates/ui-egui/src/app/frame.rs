@@ -362,6 +362,8 @@ impl PhotocraftApp {
         view_cmds::persist(self, &ctx);
         // And the Color panel's options (#9592, #22756).
         crate::color_panel_ui::persist(self);
+        // What this frame did can leave a layer selected that the Layers panel filter hides (#27780).
+        crate::layer_filter_ui::settle::settle(self, &ctx);
         // Synthetic input judges the previews of the dialogs it opened or edited this pass; input
         // that began mid-pass (no snapshot to compare) could have reached any open dialog.
         match self.automation_pass_dialogs.take() {

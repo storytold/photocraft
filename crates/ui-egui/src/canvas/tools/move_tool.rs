@@ -361,13 +361,17 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
             let revealed = crate::layer_reveal::mark(app);
             // After Show Previous / Next Layer Boundary a plain Auto-Select click picks the layer the outline shows (#18432).
             let plain_auto = app.ui.tool_options.move_auto_select && !mods.cmd && mode == "replace" && target == "layer";
-            let _ = match plain_auto.then(|| crate::move_hover::cycled_layer(app, p)).flatten() {
+            let pick = match plain_auto.then(|| crate::move_hover::cycled_layer(app, p)).flatten() {
                 Some(layer) => app.run("layer.select", json!({"layer": layer.0, "mode": "replace"})),
                 None => app.run("layer.pickAt", json!({"x": p[0], "y": p[1], "target": target, "mode": mode, "moveAutoSelect": auto})),
             };
+            let refused = pick.is_ok() && crate::layer_filter_ui::settle::refuse_hidden_pick(app);
             picked = app.session.active().and_then(|st| st.active_layer) != active_before;
             note_move_pick(app, active_before);
             crate::layer_reveal::file(app, revealed);
+            if refused {
+                return (ToolAction::Done, None);
+            }
             if locked_hit {
                 return marquee(app, mods.shift, false, false);
             }
