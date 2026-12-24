@@ -19,6 +19,7 @@ fn filter_dialog_with_preview(background: bool) -> (Box<PhotocraftApp>, DialogId
     let result = crate::filter_dialog::preview_document(&st.doc, st.active_layer, "filter.blur.gaussianBlur", &serde_json::json!({"radius": 4.0}), 1);
     let key = crate::filter_dialog::FilterPreviewKey {
         doc: st.doc.id,
+        path: None,
         revision: st.revision,
         sources: Vec::new(),
         dialog: id,

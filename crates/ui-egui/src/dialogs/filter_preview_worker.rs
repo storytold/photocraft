@@ -220,6 +220,7 @@ mod tests {
     fn key(dialog: u64, revision: u64, colors: u32) -> FilterPreviewKey {
         FilterPreviewKey {
             doc: photocraft_doc::DocId(1),
+            path: None,
             revision,
             sources: Vec::new(),
             dialog: craft::ui::dialog::DialogId::unique(dialog),

@@ -2408,6 +2408,7 @@ pub fn preview_document_with(
 ) -> Option<Document> {
     preview_document_for_target(
         doc,
+        None,
         active,
         command,
         params,
@@ -2421,7 +2422,8 @@ pub fn preview_document_with(
 }
 
 /// Run the preview with the same pixel target as the final command, including individual channels.
-/// `documents` are the open documents in session order: document params (Match Color's Source,
+/// `path` is the document's file: a relative path in the params is taken from its folder, as the
+/// command takes it. `documents` are the open documents in session order: document params (Match Color's Source,
 /// Displace's map) index into them. `color` is the app's Edit › Color Settings: Assign and Convert
 /// to Profile's `working` is the working space chosen there, not the built-in default.
 /// `tool_colors` carries the caller's working-space foreground/background values; standalone
@@ -2429,6 +2431,7 @@ pub fn preview_document_with(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn preview_document_for_target(
     doc: &Document,
+    path: Option<&str>,
     active: Option<photocraft_doc::LayerId>,
     command: &str,
     params: &Value,
@@ -2489,6 +2492,8 @@ pub(crate) fn preview_document_for_target(
     s.set_inline_job_ctx(cancel.cloned());
     let doc_id = proxy.id;
     s.add_document(proxy, None);
+    // Set here and not above, where the opened document's linked files would be looked at.
+    s.active_mut()?.path = path.map(str::to_owned);
     // Bitmap's Output resolution resamples the image: the preview keeps the canvas's size and
     // resolution, so its dots and halftone screen show at their printed size (#5559).
     if command == crate::bitmap_dialog::COMMAND
@@ -2682,6 +2687,8 @@ pub struct FilterPreview {
 #[derive(Clone, Debug, PartialEq)]
 pub struct FilterPreviewKey {
     pub doc: photocraft_doc::DocId,
+    /// The document's file: relative paths in `params` are taken from its folder.
+    pub path: Option<String>,
     pub revision: u64,
     pub sources: Vec<(photocraft_doc::DocId, u64)>,
     pub dialog: DialogId,
