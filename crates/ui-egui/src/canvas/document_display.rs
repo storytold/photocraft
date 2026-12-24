@@ -210,7 +210,7 @@ pub(crate) fn doc_point_at(app: &PhotocraftApp, pos: Pos2) -> Option<Point> {
 /// or Magnetic Lasso outline that is open in this canvas (it replaces the selection when made), a Patch or Content-Aware Move drag
 /// (which replaces it on the active document, never a floating piece), Content-Aware Move's Transform On Drop
 /// box, which draws them where it puts them, and a crop frame that stands for the selection
-/// ([`crate::crop_ui::hides_ants`]).
+/// ([`crate::crop_ui::hides_ants`]) in the window that draws it, the document's own.
 pub(crate) fn ants_shown(app: &PhotocraftApp, idx: usize, window: Option<u64>) -> Option<(i32, i32)> {
     let doc = app.session.documents().get(idx).map(|st| st.doc.id);
     let outlined = doc.is_some_and(|doc| app.canvas_tools.selection.replaces_selection_on(doc, window));
@@ -219,7 +219,7 @@ pub(crate) fn ants_shown(app: &PhotocraftApp, idx: usize, window: Option<u64>) -
     }
     let active = app.session.active_index() == Some(idx);
     let floating = super::tools::selection::floating_outline(app, idx).is_some();
-    if active && crate::crop_ui::hides_ants(app) {
+    if active && crate::crop_ui::hides_ants(app) && CanvasHost::primary(app, idx).window == window {
         return None;
     }
     if active && !floating && app.canvas_tools.retouch.replaces_selection() {

@@ -176,10 +176,14 @@ fn run_selection_with_action_brush(app: &mut PhotocraftApp, params: Value, defer
 }
 
 fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: Value) {
-    let crop_before = app.ui.tool_options.crop.clone();
     // A preset saved by an older build holds the old option keys: read them once, here.
     crate::tool_memory::upgrade(&mut stored);
     let keys = tool.map(crate::tool_reset::option_keys);
+    // A preset with a ratio or size of its own is a choice of it, also when that value is the stored one a selection's
+    // frame ignores.
+    let sets_crop = stored.get("crop").is_some_and(|crop| crop.get("ratio").is_some() || crop.get("size").is_some());
+    let crop_before =
+        if sets_crop && keys.is_none_or(|keys| keys.contains(&"crop")) { crate::crop_ui::shown_options(app) } else { app.ui.tool_options.crop.clone() };
     // Resize Windows to Fit is the preference, not a ToolOptions field (#18192): only a Zoom preset sets it.
     let zoom_resizes = stored.get(ZOOM_RESIZES_WINDOWS).and_then(Value::as_bool).filter(|_| tool.is_none_or(|tool| tool == Tool::Zoom));
     let show_reference_point = stored
@@ -376,6 +380,24 @@ mod tests {
         select(&mut app, "Grid");
         assert_eq!(app.ui.tool_options.crop.guide, craft::behavior::geometry::CropGuide::Grid);
         assert!(!crate::crop_ui::pending(&app));
+    }
+
+    #[test]
+    fn a_crop_tool_preset_with_the_stored_ratio_fits_the_selections_frame() {
+        let mut app = app();
+        app.run("select.rect", json!({"x": 8, "y": 8, "width": 40, "height": 20})).unwrap();
+        app.run("tool.presets.new", json!({"name": "Square", "tool": "crop", "options": {"toolOptions": {"crop_ratio": "1:1"}}})).unwrap();
+        app.run("tool.presets.new", json!({"name": "Grid", "tool": "crop", "options": {"toolOptions": {"crop": {"guide": "grid"}}}})).unwrap();
+        select(&mut app, "Square");
+        app.ui.tool = Tool::Crop;
+        crate::canvas::testing::frame(&mut app);
+        let size = |app: &PhotocraftApp| crate::crop_ui::frame(app).and_then(|frame| frame.crop_size());
+        assert_eq!(size(&app), Some((40.0, 20.0)));
+        select(&mut app, "Grid");
+        assert!(!crate::crop_ui::pending(&app), "a preset without a ratio leaves the selection's frame");
+        select(&mut app, "Square");
+        let (width, height) = size(&app).unwrap();
+        assert!(crate::crop_ui::pending(&app) && (width - height).abs() < 1e-6, "{width} x {height}");
     }
 
     /// Every bool of `value` turned over, so a test sees which options a preset left alone.

@@ -177,13 +177,23 @@ pub(crate) fn reset(app: &mut PhotocraftApp) {
 /// ratio again) leaves the frame alone.
 pub(crate) fn refit(app: &mut PhotocraftApp, before: &CropSettings, editing: bool) {
     let now = &app.ui.tool_options.crop;
-    if now.ratio == before.ratio && now.size == before.size {
+    if now.ratio == before.ratio && now.ratio_fields == before.ratio_fields && now.size == before.size {
         return;
     }
     let Some(document) = document(app) else { return };
     let (settings, units) = (settings(app), units(app));
     let event = app.canvas_tools.crop.tool.refit(&settings, &document, &units, editing);
     handle_event(app, event);
+}
+
+/// The options as the controls show them: no ratio or size while Selection is the chosen entry, so choosing the stored
+/// one again is a change that [`refit`] fits the frame to.
+pub(crate) fn shown_options(app: &PhotocraftApp) -> CropSettings {
+    let mut shown = app.ui.tool_options.crop.clone();
+    if app.canvas_tools.crop.tool.shows_selection_entry(&shown) {
+        shown.clear();
+    }
+    shown
 }
 
 /// The Straighten button.
@@ -409,10 +419,12 @@ pub(crate) fn hides_canvas_edge(app: &PhotocraftApp) -> bool {
 }
 
 /// The selection's marching ants are hidden, as in the reference application: the untouched frame of the selection shows
-/// in their place, and a pending crop hides them until it ends. Classic Mode keeps them.
+/// in their place, and a pending crop hides them until it ends. Classic Mode keeps them, and so does a document the frame
+/// was not made for (the first pass after a switch).
 pub(crate) fn hides_ants(app: &PhotocraftApp) -> bool {
     let session = app.canvas_tools.crop.tool.session();
-    moves_view(app) && !session.dismissed() && (session.pending() || session.from_selection())
+    let own = session.frame_document().is_some_and(|key| app.session.active().is_some_and(|st| key == CropDocKey::new(st.doc.id.0)));
+    own && moves_view(app) && !session.dismissed() && (session.pending() || session.from_selection())
 }
 
 /// The gestures move and turn the image rather than the frame (default mode with the Crop tool).

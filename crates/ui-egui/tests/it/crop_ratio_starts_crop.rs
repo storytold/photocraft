@@ -48,9 +48,14 @@ fn pick_tool(h: &mut Harness, tool: &str) {
 
 /// Chooses `entry` in the options bar's preset list (the task bar under the frame has the same list).
 fn choose(h: &mut Harness, entry: &str) {
-    let lists = h.get_all_by_role_and_label(Role::ComboBox, "Crop ratio");
-    let list = lists.min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).expect("the options bar's preset list");
-    let at = list.rect().center();
+    choose_in(h, 0, entry);
+}
+
+/// Chooses `entry` in the preset list `list` counts from the top: 0 is the options bar's, 1 the task bar's.
+fn choose_in(h: &mut Harness, list: usize, entry: &str) {
+    let mut lists: Vec<_> = h.get_all_by_role_and_label(Role::ComboBox, "Crop ratio").map(|list| list.rect()).collect();
+    lists.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    let at = lists.get(list).expect("the preset list").center();
     click_at(h, at);
     let at = h.get_by_label(entry).rect().center();
     click_at(h, at);
@@ -164,13 +169,16 @@ fn a_size_set_before_the_tool_crops_with_enter_and_never_by_picking_another_tool
 
 #[test]
 fn choosing_the_stored_ratio_fits_the_selections_frame_to_it() {
-    let mut h = harness();
-    h.state_mut().ui.tool_options.crop.ratio = CROP_RATIOS[1];
-    h.state_mut().run("select.rect", json!({"x": 100, "y": 100, "width": 200, "height": 100})).expect("a selection");
-    pick_tool(&mut h, "crop");
-    let selection = shown(&h).rect;
-    assert!(!pending(h.state()) && selection.width() > selection.height() + 1.0, "the selection's own shape: {selection:?}");
-    choose(&mut h, "1 : 1 (Square)");
-    let fitted = shown(&h).rect;
-    assert!(pending(h.state()) && (fitted.width() - fitted.height()).abs() < 1e-6, "{fitted:?}");
+    for list in [0, 1] {
+        let mut h = harness();
+        let crop = &mut h.state_mut().ui.tool_options.crop;
+        (crop.ratio, crop.ratio_fields) = (CROP_RATIOS[1], [1.0, 1.0]);
+        h.state_mut().run("select.rect", json!({"x": 100, "y": 100, "width": 200, "height": 100})).expect("a selection");
+        pick_tool(&mut h, "crop");
+        let selection = shown(&h).rect;
+        assert!(!pending(h.state()) && selection.width() > selection.height() + 1.0, "the selection's own shape: {selection:?}");
+        choose_in(&mut h, list, "1 : 1 (Square)");
+        let fitted = shown(&h).rect;
+        assert!(pending(h.state()) && (fitted.width() - fitted.height()).abs() < 1e-6, "list {list}: {fitted:?}");
+    }
 }

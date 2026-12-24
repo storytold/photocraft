@@ -148,6 +148,19 @@ fn escape_after_an_edit_goes_back_to_the_selections_frame() {
 }
 
 #[test]
+fn only_the_canvas_with_the_frame_hides_the_ants() {
+    let mut app = app(true, |_| {});
+    let idx = app.session.active_index().unwrap();
+    assert!(!ants(&app));
+    assert!(ants_shown(&app, idx, Some(7)).is_some(), "another window of the document shows no frame");
+    // The first look at another document comes before the tool has dropped this one's frame.
+    let doc = Document::with_background("other", Size::new(800, 500), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    app.session.add_document(doc, None);
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 50, "height": 50})).unwrap();
+    assert!(ants(&app), "the frame is the first document's");
+}
+
+#[test]
 fn without_a_selection_the_stored_ratio_shapes_the_frame() {
     let app = app(false, square);
     let rect = shown(&app);
