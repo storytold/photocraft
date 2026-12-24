@@ -3,7 +3,8 @@
 
 use std::collections::BTreeMap;
 
-use craft::ui::patterns::preferences::SettingRule;
+use craft::ui::contract::LeastWidth;
+use craft::ui::patterns::preferences::{RuleKind, SettingRule};
 use photocraft_engine::prefs::{self, SECTIONS};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -770,6 +771,12 @@ fn general_page(rules: &mut BTreeMap<String, SettingRule>) {
         // them through the stand-in rows.
         tweak(rules, stored, |r| r.hidden().keep_on_reset());
         tweak(rules, shown, |r| r.label(label).group(TOOLS_OPTIONS_GROUP).second_column());
+    }
+    // Every dropdown of the page has the reference application's measured width (#26366).
+    for (path, rule) in rules.iter_mut() {
+        if path.starts_with("general.") && matches!(rule.kind, Some(RuleKind::Choice(_))) {
+            rule.choice_width = Some(LeastWidth::Points(250));
+        }
     }
 }
 
