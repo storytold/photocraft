@@ -37,9 +37,31 @@ fn ellipse(b: Rect) -> (f32, f32, f32, f32) {
     (b.x0 as f32 + w / 2.0, b.y0 as f32 + h / 2.0, w / 2.0, h / 2.0)
 }
 
+/// A distort setting held to the filter's own range (the engine clamps its parameters there
+/// too): stored or direct `FilterParams` bypass that clamp, and a NaN or infinite setting
+/// reaches `Image::sample` as a NaN coordinate, NaNing the affected output (the ellipse interior
+/// for Twirl/Pinch/Spherize, everywhere for Ripple and Wave amplitude). A NaN setting has no
+/// direction, so it takes 0 held to the range — it moves nothing where the range includes 0,
+/// as Displace's non-finite scale does in `distort2`, and floors to the minimum for Wave's
+/// positive-only wavelength ranges, exactly as a finite 0 does; an infinity does have a direction,
+/// so it clamps to the range's end as the engine's clamp would — deliberately unlike Displace,
+/// which zeroes infinities too. Finite over-range values likewise clamp to the range.
+fn bounded(v: f32, lo: f32, hi: f32) -> f32 {
+    if v.is_nan() { 0.0_f32.clamp(lo, hi) } else { v.clamp(lo, hi) }
+}
+
+/// A Wave amplitude endpoint. Unlike the wavelength endpoints, 0 amplitude is a meaningful
+/// identity/no-op, so preserve it (and map NaN to it) instead of flooring it to the dialog
+/// minimum; every other value is held to the endpoint's positive range (1–998 for the minimum
+/// endpoint, 1–999 for the maximum), so a positive sub-minimum or over-range/infinite endpoint
+/// clamps as the engine's clamp would.
+fn bounded_wave_amplitude(v: f32, hi: f32) -> f32 {
+    if v == 0.0 || v.is_nan() { 0.0 } else { v.clamp(1.0, hi) }
+}
+
 pub(crate) fn twirl(src: &Image, out: Rect, ctx: &Ctx, angle: f32) -> Vec<f32> {
     let (cx, cy, hx, hy) = ellipse(ctx.bounds);
-    let a = angle.to_radians();
+    let a = bounded(angle, -999.0, 999.0).to_radians();
     remap(src, out, ctx, Edge::Repeat, |x, y| {
         if hx <= 0.0 || hy <= 0.0 {
             return (x, y);
@@ -57,7 +79,7 @@ pub(crate) fn twirl(src: &Image, out: Rect, ctx: &Ctx, angle: f32) -> Vec<f32> {
 
 pub(crate) fn pinch(src: &Image, out: Rect, ctx: &Ctx, amount: f32) -> Vec<f32> {
     let (cx, cy, hx, hy) = ellipse(ctx.bounds);
-    let a = (amount / 100.0).clamp(-1.0, 1.0);
+    let a = bounded(amount, -100.0, 100.0) / 100.0;
     remap(src, out, ctx, Edge::Repeat, |x, y| {
         if hx <= 0.0 || hy <= 0.0 {
             return (x, y);
@@ -80,7 +102,7 @@ fn sphere_1d(rn: f32, a: f32) -> f32 {
 
 pub(crate) fn spherize(src: &Image, out: Rect, ctx: &Ctx, amount: f32, mode: SpherizeMode) -> Vec<f32> {
     let (cx, cy, hx, hy) = ellipse(ctx.bounds);
-    let a = (amount / 100.0).clamp(-1.0, 1.0);
+    let a = bounded(amount, -100.0, 100.0) / 100.0;
     remap(src, out, ctx, Edge::Repeat, |x, y| {
         let (dx, dy) = (x - cx, y - cy);
         match mode {
@@ -144,11 +166,17 @@ fn shape(t: WaveType, phase: f32) -> f32 {
 /// Wave: displace `src` over `out` by the average of `w.generators` seeded waves (at most `MAX_WAVE_GENERATORS`) along each axis.
 pub(crate) fn wave(src: &Image, out: Rect, ctx: &Ctx, w: WaveSpec) -> Vec<f32> {
     let n = w.generators.clamp(1, MAX_WAVE_GENERATORS);
+    // Wavelength endpoints held to the engine/dialog ranges (1–998 / 2–999), with NaN flooring
+    // to the minimum as a finite 0 does. Amplitude endpoints use their own helper: 0 (and NaN,
+    // mapped to 0) is the identity/no-op and must not floor to the dialog minimum, while
+    // positive endpoints clamp to 1–998 / 1–999.
+    let wavelength = (bounded(w.wavelength.0, 1.0, 998.0), bounded(w.wavelength.1, 2.0, 999.0));
+    let amplitude = (bounded_wave_amplitude(w.amplitude.0, 998.0), bounded_wave_amplitude(w.amplitude.1, 999.0));
     let lerp = |(a, b): (f32, f32), t: f32| a + (b - a).max(0.0) * t;
     let gens: Vec<(f32, f32, f32, f32)> = (0..n)
         .map(|i| {
             let r = |k: u32| hash01(i as i32, k as i32, 7, w.seed);
-            (lerp(w.wavelength, r(1)).max(1.0), lerp(w.amplitude, r(2)), r(3) * std::f32::consts::TAU, r(4) * std::f32::consts::TAU)
+            (lerp(wavelength, r(1)).max(1.0), lerp(amplitude, r(2)), r(3) * std::f32::consts::TAU, r(4) * std::f32::consts::TAU)
         })
         .collect();
     let b = ctx.bounds;
@@ -169,7 +197,7 @@ pub(crate) fn ripple(src: &Image, out: Rect, ctx: &Ctx, amount: f32, size: Rippl
         RippleSize::Medium => 16.0,
         RippleSize::Large => 32.0,
     };
-    let amp = amount / 100.0 * len / 8.0;
+    let amp = bounded(amount, -999.0, 999.0) / 100.0 * len / 8.0;
     let b = ctx.bounds;
     remap(src, out, ctx, Edge::Repeat, |x, y| {
         let (lx, ly) = (x - b.x0 as f32, y - b.y0 as f32);
@@ -208,4 +236,56 @@ fn polar_map(x: f32, y: f32, mode: PolarMode, b: Rect, (w, h): (f32, f32), (cx, 
         }
     };
     (sx + 0.5, sy + 0.5)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use photocraft_color::ColorMode;
+
+    /// Stored or direct parameters bypass the engine's clamp: a NaN setting must move nothing
+    /// where 0 is in range — including Wave amplitude, whose 0 is the identity/no-op even
+    /// though the dialog range is positive — and floor to the dialog minimum for Wave
+    /// wavelengths, exactly as a finite 0 does there. An infinite or over-range setting must
+    /// land on the range's end, not turn the affected
+    /// output NaN (a NaN sample coordinate makes its bilinear weights NaN).
+    #[test]
+    fn non_finite_and_over_range_settings_stay_finite() {
+        let rect = Rect::new(0, 0, 16, 12);
+        let mut data = Vec::new();
+        for y in 0..12 {
+            for x in 0..16 {
+                data.extend_from_slice(&[x as f32 / 15.0, y as f32 / 11.0, 0.5, 1.0]);
+            }
+        }
+        let src = Image { rect, ch: 4, data };
+        let ctx = Ctx { bounds: rect, mode: ColorMode::Rgb, alpha: true };
+        let run_wave = |wavelength: (f32, f32), amplitude: (f32, f32)| {
+            wave(&src, rect, &ctx, WaveSpec { generators: 3, wavelength, amplitude, wave_type: WaveType::Sine, undefined: UndefinedAreas::Repeat, seed: 9 })
+        };
+        // Wave amplitude 0 is the identity, and NaN amplitude maps to that same identity.
+        assert_eq!(run_wave((10.0, 20.0), (0.0, 0.0)).as_slice(), src.data.as_slice());
+        assert_eq!(run_wave((10.0, 20.0), (f32::NAN, f32::NAN)).as_slice(), src.data.as_slice());
+        let cases: Vec<(Vec<f32>, Vec<f32>)> = vec![
+            (twirl(&src, rect, &ctx, f32::NAN), twirl(&src, rect, &ctx, 0.0)),
+            (twirl(&src, rect, &ctx, f32::MAX), twirl(&src, rect, &ctx, 999.0)),
+            (twirl(&src, rect, &ctx, f32::NEG_INFINITY), twirl(&src, rect, &ctx, -999.0)),
+            (pinch(&src, rect, &ctx, f32::NAN), pinch(&src, rect, &ctx, 0.0)),
+            (spherize(&src, rect, &ctx, f32::NAN, SpherizeMode::Normal), spherize(&src, rect, &ctx, 0.0, SpherizeMode::Normal)),
+            (ripple(&src, rect, &ctx, f32::NAN, RippleSize::Medium), ripple(&src, rect, &ctx, 0.0, RippleSize::Medium)),
+            (ripple(&src, rect, &ctx, f32::INFINITY, RippleSize::Large), ripple(&src, rect, &ctx, 999.0, RippleSize::Large)),
+            (run_wave((10.0, 20.0), (f32::NAN, f32::NAN)), run_wave((10.0, 20.0), (0.0, 0.0))),
+            (run_wave((10.0, 20.0), (f32::NAN, 5.0)), run_wave((10.0, 20.0), (0.0, 5.0))),
+            (run_wave((10.0, 20.0), (0.5, 0.5)), run_wave((10.0, 20.0), (1.0, 1.0))),
+            (run_wave((10.0, 20.0), (2000.0, 2000.0)), run_wave((10.0, 20.0), (998.0, 999.0))),
+            (run_wave((f32::NAN, f32::NAN), (5.0, 5.0)), run_wave((1.0, 2.0), (5.0, 5.0))),
+            (run_wave((f32::INFINITY, f32::INFINITY), (5.0, 5.0)), run_wave((998.0, 999.0), (5.0, 5.0))),
+            (run_wave((10.0, 20.0), (0.0, f32::INFINITY)), run_wave((10.0, 20.0), (0.0, 999.0))),
+            (run_wave((10.0, 20.0), (-5.0, -1.0)), run_wave((10.0, 20.0), (1.0, 1.0))),
+        ];
+        for (got, expected) in cases {
+            assert!(got.iter().all(|v| v.is_finite()));
+            assert_eq!(got, expected);
+        }
+    }
 }
