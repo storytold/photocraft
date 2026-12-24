@@ -1,8 +1,9 @@
 //! #28340: Free Transform previews a lone smart object the same way whatever Interpolation entry was last picked on a
 //! pixel layer and whatever Preferences › General › Image Interpolation says. Pixel layers, and a pixel layer moved
-//! together with a smart object, keep following the pick, as does a smart object in Scale, whose bar has the menu.
+//! together with a smart object, keep following the pick, as does a smart object in Scale, whose bar has the menu. The
+//! Warp phase's bar has no menu, so a smart object there ignores the pick too.
 
-use craft::draw::ui::transform::Interpolation;
+use craft::draw::ui::transform::{Interpolation, TransformPhase};
 use egui::{Pos2, TextureFilter};
 use egui_kittest::Harness;
 use photocraft_engine::prefs::Interpolation as Pref;
@@ -145,6 +146,21 @@ fn pixel_layers_and_mixed_boxes_keep_following_the_pick() {
             assert_eq!(in_navigator(&h).1, filter, "Navigator, {moving:?}, {pick:?}");
         }
     }
+}
+
+#[test]
+fn a_smart_object_in_the_warp_phase_ignores_the_pick_its_bar_hides() {
+    let mut filters = Vec::new();
+    for pick in [Interpolation::NearestNeighbor, Interpolation::Bilinear] {
+        let mut h = turned_in("edit.transform.scale", Moving::Smart, Some(pick), Pref::BicubicAutomatic);
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, "edit.transform.warp", json!({})).unwrap();
+        h.run_steps(4);
+        let t = h.state().ui.transform.as_ref().expect("an open box");
+        assert_eq!(t.session.phase(), TransformPhase::Warp, "{pick:?}: the box is in Warp");
+        filters.push(in_navigator(&h).1);
+    }
+    assert_eq!(filters, [TextureFilter::Linear; 2], "Navigator, Nearest Neighbor then Bilinear picked");
 }
 
 #[test]

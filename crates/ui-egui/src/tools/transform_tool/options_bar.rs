@@ -1,6 +1,6 @@
 use craft::behavior::geometry::TransformMode;
 use craft::behavior::{IconId, RulerUnits, Ticks};
-use craft::draw::ui::transform::{BarSlot, TransformBar, TransformEdit, TransformGroups, TransformRequest};
+use craft::draw::ui::transform::{BarSlot, TransformBar, TransformEdit, TransformGroups, TransformPhase, TransformRequest};
 use craft::imaging::ui::warp::{CylinderValues, WarpFieldValues, WarpFields, WarpFieldsEdit, WarpFieldsOutput, WarpGridChoice, WarpStyleEntry};
 use craft::theme::Srgba;
 use craft::ui::buttons::{IconButton, PopupMark};
@@ -359,10 +359,16 @@ pub(super) fn transforms_smart_object(app: &PhotocraftApp, t: &crate::state::Fre
 }
 
 /// Whether the bar is a lone smart object's, without the Interpolation menu: Free Transform, Skew, Distort and Perspective.
-/// Scale, Rotate and Warp show the menu there too.
-pub(super) fn shows_smart_object_bar(app: &PhotocraftApp, t: &crate::state::FreeTransform) -> bool {
+/// Scale and Rotate show the menu there too.
+fn shows_smart_object_bar(app: &PhotocraftApp, t: &crate::state::FreeTransform) -> bool {
     transforms_smart_object(app, t)
         && matches!(t.session.current_mode(), TransformMode::Free | TransformMode::Skew | TransformMode::Distort | TransformMode::Perspective)
+}
+
+/// Whether a lone smart object's bar has no Interpolation menu: its bar in Free Transform, Skew, Distort and Perspective,
+/// and the Warp phase in any mode, whose bar holds the Warp fields only.
+pub(super) fn hides_interpolation_menu(app: &PhotocraftApp, t: &crate::state::FreeTransform) -> bool {
+    shows_smart_object_bar(app, t) || (transforms_smart_object(app, t) && t.session.phase() == TransformPhase::Warp)
 }
 
 fn ruler_texts(app: &PhotocraftApp) -> (RulerText, RulerText) {
