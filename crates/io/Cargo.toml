@@ -29,11 +29,7 @@ photocraft-doc = { workspace = true }
 photocraft-compose = { workspace = true }
 photocraft-algo = { workspace = true }
 craft-psd = { workspace = true }
-craft-psd-displace = { package = "craft-psd", version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "2823525586851bf81ccfe9daf838c7a4cafb8ab9" }
-craft-psd-names = { package = "craft-psd", git = "https://github.com/storytold/craft-libs", rev = "040b5202f9ca2ecaedcaea9351fc095c0d3dc5e8", version = "0.1.0" }
-craft-psd-channels = { package = "craft-psd", git = "https://github.com/storytold/craft-libs", rev = "5e2bc54a48c9f03e7ce4eca42775ce5cc051f5d6", version = "0.1.0" }
-craft-psd-duotone = { package = "craft-psd", version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "b9c22554ce0fd2caccdb53b417082a2ff2ef178f" }
-craft-psd-guides = { package = "craft-psd", version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "589842f0da5c5a11e71f39b70092dcb918b92f39" }
+craft = { workspace = true, features = ["imaging"] }
 photocraft-codecs = { workspace = true }
 photocraft-formats = { workspace = true }
 photocraft-raw = { workspace = true }
@@ -50,22 +46,35 @@ craft-xcf = { workspace = true }
 craft-pdn = { workspace = true }
 craft-svg = { workspace = true }
 craft-tiff = { workspace = true }
+craft-metadata = { workspace = true }
 craft-crs = { workspace = true }
 craft-xml = { workspace = true }
 thiserror = { workspace = true }
+# The PSD decode gate never makes a rayon worker wait (psd_gate.rs). The rayon that
+# photocraft-raster already links; naming it adds no crate to the graph.
+rayon = { workspace = true }
 ttf-parser = "0.25.1"
 serde_json = { workspace = true }
 blake3 = { version = "1.8", default-features = false, features = ["pure"] }
 # pdn.rs inflates Paint.NET's gzip pixel chunks.
 flate2 = { workspace = true }
+# flat.rs reads a palette PNG's pixel indices (Color Table, #14342). The png 0.18 that
+# craft-image-codecs already links; naming it adds no crate to the graph.
+png = "0.18"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # The SVG fallback font search keeps each font file's character map (already in the tree through usvg).
 ttf-parser = { version = "0.25", default-features = false }
 # PDF import (pdf_import.rs): craft-pdf rasterizes pages in pure Rust; no shared library ships.
 craft-pdf = { workspace = true }
+# EPS import (eps_import.rs): craft-ps runs the PostScript and writes a PDF for the PDF importer.
+craft-ps = { workspace = true }
 # Editable PDF import (pdf_editable.rs): craft-pdf's Device trait uses kurbo paths and transforms.
 # This is the same kurbo 0.13 that craft-pdf already links; naming it adds no crate to the graph.
 kurbo = { version = "0.13", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+# Already in Cargo.lock. Read the physical file ID from the decoder's handle.
+winapi-util = "0.1"
 
 [dev-dependencies]
 lopdf = { version = "0.38", default-features = false }
@@ -80,3 +89,7 @@ proptest = { workspace = true }
 # Lossless JPEG XL encoder for the JPEG XL DNG preview test (tests only), as in photocraft-raw.
 zune-jpegxl = { version = "=0.5.2", default-features = false, features = ["std"] }
 zune-core = { workspace = true }
+# Baseline JPEGs with chosen sampling factors and restart intervals for the streamed JPEG tests.
+jpeg-encoder = "0.7"
+# The whole-file decode the streamed JPEG import is compared with, sample for sample.
+craft-jpeg.workspace = true

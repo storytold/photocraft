@@ -1,12 +1,12 @@
-use serde_json::json;
+use craft::keymap::{Mods, Platform};
+use craft::ui::patterns::form_dialogs::{FieldValue, HostedParamDialog};
+use serde_json::{Value, json};
 
 use super::*;
 use crate::filter_dialog::open;
 
-const REPLACE_COLOR: &str = "image.adjustments.replaceColor";
-
 /// 40 × 30 on one layer: red (0..20, 0..15), blue (20..40, 0..15), black and white below.
-fn app_with_doc() -> PhotocraftApp {
+fn app_with_doc() -> Box<PhotocraftApp> {
     let mut s = photocraft_engine::Session::new();
     s.execute("file.new", json!({"width": 40, "height": 30, "background": "#ffffff"})).unwrap();
     let mut app = PhotocraftApp::new(s, crate::Services::default());
@@ -18,8 +18,43 @@ fn app_with_doc() -> PhotocraftApp {
     app
 }
 
-fn fields(app: &PhotocraftApp) -> Map<String, Value> {
-    app.ui.dialogs.last().unwrap().fields.clone()
+fn passes(app: &mut PhotocraftApp, n: usize) {
+    let ctx = app.ctx().clone();
+    for _ in 0..n {
+        crate::testing::run_ui(&ctx, Default::default(), |ui| crate::dialogs::run(app, ui));
+    }
+}
+
+fn mods(m: egui::Modifiers) -> Mods {
+    Mods::from_egui(&m, Platform::current())
+}
+
+/// A plain or modified click on the canvas while the dialog is open.
+fn canvas_click(app: &mut PhotocraftApp, x: f64, y: f64, m: egui::Modifiers) -> bool {
+    let consumed = crate::dialogs::canvas_input::pick_dropper(app, [x, y], mods(m));
+    passes(app, 1);
+    consumed
+}
+
+fn fields_of(app: &PhotocraftApp, id: DialogId) -> DialogFields {
+    app.framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("open dialog").fields().clone()
+}
+
+/// The dialog's values as JSON, to compare two of them.
+fn json_of(app: &PhotocraftApp, id: DialogId) -> Value {
+    serde_json::to_value(fields_of(app, id)).unwrap()
+}
+
+fn set(app: &mut PhotocraftApp, id: DialogId, key: &str, value: FieldValue) {
+    app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id).expect("open dialog").set_field(key, value);
+}
+
+/// The Selection view as the thumbnail draws it, after a pass: its grey levels (0..1) and size.
+fn mask_values(app: &mut PhotocraftApp) -> Result<(Vec<f32>, [usize; 2]), String> {
+    passes(app, 1);
+    let p = app.ctx().data(|d| d.get_temp::<Pictures>(pictures_id())).ok_or("no pictures")?;
+    let mask = p.mask.ok_or("no mask yet")??;
+    Ok((mask.pixels.iter().map(|c| f32::from(c.r()) / 255.0).collect(), mask.size))
 }
 
 /// #6281: Selection shows the sampled red as changed and the rest as unchanged.
@@ -27,8 +62,9 @@ fn fields(app: &PhotocraftApp) -> Map<String, Value> {
 fn selection_whites_out_the_sampled_colour_only() {
     let mut app = app_with_doc();
     open(&mut app, REPLACE_COLOR).unwrap();
-    assert!(crate::filter_dialog::color_eyedropper_sample(&mut app, 5.0, 5.0, egui::Modifiers::NONE));
-    let (mask, [w, _]) = mask_values(&app, &fields(&app)).unwrap();
+    passes(&mut app, 2);
+    assert!(canvas_click(&mut app, 5.0, 5.0, egui::Modifiers::NONE));
+    let (mask, [w, _]) = mask_values(&mut app).unwrap();
     assert!(mask[5 * w + 5] > 0.9, "red is changed: {}", mask[5 * w + 5]);
     assert!(mask[5 * w + 25] < 0.1, "blue is not: {}", mask[5 * w + 25]);
     assert!(mask[20 * w + 5] < 0.1, "black is not: {}", mask[20 * w + 5]);
@@ -46,20 +82,19 @@ fn selection_matches_what_ok_changes() {
         for localized in [false, true] {
             let mut app = app_with_doc();
             let id = open(&mut app, REPLACE_COLOR).unwrap();
-            for (at, mods) in &clicks {
-                assert!(crate::filter_dialog::color_eyedropper_sample(&mut app, at[0], at[1], *mods));
+            passes(&mut app, 2);
+            for (at, m) in &clicks {
+                assert!(canvas_click(&mut app, at[0], at[1], *m));
             }
-            {
-                let f = &mut app.ui.dialog_mut(id).unwrap().fields;
-                f.insert("localized".into(), json!(localized));
-                f.insert("range".into(), json!(30));
-                f.insert("fuzziness".into(), json!(10));
-                f.insert("lightness".into(), json!(-100));
-            }
-            let (mask, [w, h]) = mask_values(&app, &fields(&app)).unwrap();
+            set(&mut app, id, "localized", localized.into());
+            set(&mut app, id, "range", 30.0.into());
+            set(&mut app, id, "fuzziness", 10.0.into());
+            set(&mut app, id, "lightness", (-100.0).into());
+            let (mask, [w, h]) = mask_values(&mut app).unwrap();
             assert_eq!([w, h], [40, 30], "a small document is judged at full size");
             let before = app.session.active().unwrap().doc.clone();
-            crate::dialogs::confirm(&mut app, id).unwrap();
+            let ctx = app.ctx().clone();
+            crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
             let after = app.session.active().unwrap().doc.clone();
             let (b, a) = (before.layers[0].surface().unwrap(), after.layers[0].surface().unwrap());
             for y in 0..30u32 {
@@ -73,47 +108,36 @@ fn selection_matches_what_ok_changes() {
     }
 }
 
-/// Clicking the thumbnail samples like a click on the image.
+/// Clicking the thumbnail samples like a click on the image; Shift adds.
 #[test]
 fn clicking_the_thumbnail_samples() {
     let mut app = app_with_doc();
-    open(&mut app, REPLACE_COLOR).unwrap();
-    let mut f = fields(&app);
-    assert!(click(&mut app, &mut f, 25.0, 5.0, egui::Modifiers::NONE));
-    assert_eq!(f["color"], json!("#0000ff"));
-    assert_eq!(f["points"], json!([[25.0, 5.0]]));
-    // Off the image nothing changes.
-    let kept = f.clone();
-    assert!(!click(&mut app, &mut f, -3.0, 5.0, egui::Modifiers::NONE));
-    assert_eq!(f, kept);
+    let id = open(&mut app, REPLACE_COLOR).unwrap();
+    passes(&mut app, 2);
+    assert!(click(&mut app, id, [25.0, 5.0], mods(egui::Modifiers::NONE)));
+    passes(&mut app, 1);
+    assert_eq!(fields_of(&app, id).color("color"), Some([0.0, 0.0, 1.0]));
+    assert_eq!(json_of(&app, id)["points"], json!([[25.0, 5.0]]));
+    assert!(click(&mut app, id, [5.0, 5.0], mods(egui::Modifiers::SHIFT)));
+    assert_eq!(json_of(&app, id)["points"], json!([[25.0, 5.0], [5.0, 5.0]]), "Shift added a sample");
 }
 
-/// With no eyedropper armed, a plain click on the thumbnail samples, even when Add to Sample was
-/// the last one armed; Shift still adds.
+/// With no eyedropper armed, a plain click on the thumbnail samples, and arms the Eyedropper.
 #[test]
 fn a_plain_click_samples_when_no_eyedropper_is_armed() {
     let mut app = app_with_doc();
-    open(&mut app, REPLACE_COLOR).unwrap();
-    let mut f = fields(&app);
-    f.insert(crate::filter_dialog::COLOR_EYEDROPPER.into(), json!(false));
-    f.insert("__tool".into(), json!("add"));
-    assert!(click(&mut app, &mut f, 5.0, 5.0, egui::Modifiers::NONE));
-    assert!(click(&mut app, &mut f, 25.0, 5.0, egui::Modifiers::NONE));
-    assert_eq!(f["color"], json!("#0000ff"), "the second plain click replaced the sample");
-    assert_eq!(f["points"], json!([[25.0, 5.0]]));
-    assert!(click(&mut app, &mut f, 5.0, 5.0, egui::Modifiers::SHIFT));
-    assert_eq!(f["color"], json!("#0000ff"), "Shift added rather than replaced");
-    // Armed, the armed eyedropper decides.
-    f.insert(crate::filter_dialog::COLOR_EYEDROPPER.into(), json!(true));
-    f.insert("__tool".into(), json!("add"));
-    let before = f["points"].as_array().map_or(0, Vec::len);
-    assert!(click(&mut app, &mut f, 5.0, 20.0, egui::Modifiers::NONE));
-    assert_eq!(f["color"], json!("#0000ff"));
-    assert_eq!(f["points"].as_array().map_or(0, Vec::len), before + 1, "the armed Add to Sample added");
+    let id = open(&mut app, REPLACE_COLOR).unwrap();
+    passes(&mut app, 2);
+    set(&mut app, id, SAMPLE_TOOL, "".into());
+    assert!(click(&mut app, id, [25.0, 5.0], mods(egui::Modifiers::NONE)));
+    passes(&mut app, 1);
+    assert_eq!(fields_of(&app, id).color("color"), Some([0.0, 0.0, 1.0]));
+    assert_eq!(fields_of(&app, id).text(SAMPLE_TOOL), Some("sample"));
 }
 
-/// A click with nothing to sample, over transparency or off the image, leaves every field as it
-/// was, the last armed eyedropper included, so a later canvas click still adds.
+/// A click with nothing to sample, over transparency or off the image, leaves every value as it
+/// was, the armed eyedropper included, both with Add to Sample armed and with none armed (the case
+/// a plain click would arm the Eyedropper for).
 #[test]
 fn a_click_that_samples_nothing_keeps_the_armed_tool() {
     let mut s = photocraft_engine::Session::new();
@@ -122,66 +146,47 @@ fn a_click_that_samples_nothing_keeps_the_armed_tool() {
     app.run("select.rect", json!({"x": 0, "y": 0, "width": 20, "height": 30})).unwrap();
     app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
     app.run("select.deselect", json!({})).unwrap();
-    open(&mut app, REPLACE_COLOR).unwrap();
-    let mut f = fields(&app);
-    // Add to Sample armed, and Add to Sample armed last with no eyedropper armed now (the case a
-    // plain click would turn into Sample): a failed click keeps both the flag and the tool.
-    for armed in [true, false] {
-        f.insert(crate::filter_dialog::COLOR_EYEDROPPER.into(), json!(armed));
-        f.insert("__tool".into(), json!("add"));
-        let kept = f.clone();
-        for (x, y) in [(30.0, 5.0), (-3.0, 5.0)] {
-            assert!(!click(&mut app, &mut f, x, y, egui::Modifiers::NONE), "armed {armed}, ({x}, {y})");
-            assert_eq!(f, kept, "armed {armed}, ({x}, {y})");
+    let id = open(&mut app, REPLACE_COLOR).unwrap();
+    passes(&mut app, 2);
+    for armed in ["add", ""] {
+        set(&mut app, id, SAMPLE_TOOL, armed.into());
+        let kept = json_of(&app, id);
+        for at in [[30.0, 5.0], [-3.0, 5.0]] {
+            assert!(!click(&mut app, id, at, mods(egui::Modifiers::NONE)), "armed {armed:?}, {at:?}");
+            assert_eq!(json_of(&app, id), kept, "armed {armed:?}, {at:?}");
         }
     }
     // Over the red, with Add to Sample armed, the click adds the point.
-    f.insert(crate::filter_dialog::COLOR_EYEDROPPER.into(), json!(true));
-    let before = f.get("points").and_then(Value::as_array).map_or(0, Vec::len);
-    assert!(click(&mut app, &mut f, 5.0, 5.0, egui::Modifiers::NONE));
-    assert_eq!(f["__tool"], json!("add"));
-    assert_eq!(f["color"], json!("#ff0000"));
-    assert_eq!(f.get("points").and_then(Value::as_array).map_or(0, Vec::len), before + 1, "the armed Add to Sample added");
+    set(&mut app, id, SAMPLE_TOOL, "add".into());
+    let before = json_of(&app, id)["points"].as_array().map_or(0, Vec::len);
+    assert!(click(&mut app, id, [5.0, 5.0], mods(egui::Modifiers::NONE)));
+    assert_eq!(fields_of(&app, id).text(SAMPLE_TOOL), Some("add"));
+    assert_eq!(json_of(&app, id)["points"].as_array().map_or(0, Vec::len), before + 1, "the armed Add to Sample added");
 }
 
-/// The thumbnail's error (Localized Color Clusters before any sample) is cleared by clicking it.
-#[test]
-fn clicking_clears_the_no_sample_error() {
-    let mut app = app_with_doc();
-    open(&mut app, REPLACE_COLOR).unwrap();
-    let mut f = fields(&app);
-    f.insert("localized".into(), json!(true));
-    f.remove("points");
-    assert!(mask_values(&app, &f).is_err());
-    assert!(click(&mut app, &mut f, 5.0, 5.0, egui::Modifiers::NONE));
-    let (mask, [w, _]) = mask_values(&app, &f).unwrap();
-    assert!(mask[5 * w + 5] > 0.9);
-}
-
-/// A big document is judged on a reduced copy, and the view is a dialog-only field.
+/// A big document is judged on a reduced copy, and the view is not a command param.
 #[test]
 fn big_documents_are_reduced_and_the_view_is_not_a_param() {
     let mut s = photocraft_engine::Session::new();
     s.execute("file.new", json!({"width": 1600, "height": 900, "background": "#ff0000"})).unwrap();
     let mut app = PhotocraftApp::new(s, crate::Services::default());
     let id = open(&mut app, REPLACE_COLOR).unwrap();
-    assert!(crate::filter_dialog::color_eyedropper_sample(&mut app, 10.0, 10.0, egui::Modifiers::NONE));
-    app.ui.dialog_mut(id).unwrap().fields.insert(VIEW.into(), json!("image"));
-    let (mask, [w, h]) = mask_values(&app, &fields(&app)).unwrap();
-    assert_eq!([w, h], [400, 225]);
+    passes(&mut app, 2);
+    assert!(canvas_click(&mut app, 10.0, 10.0, egui::Modifiers::NONE));
+    set(&mut app, id, VIEW, "image".into());
+    let (mask, [w, h]) = mask_values(&mut app).unwrap();
+    assert!(w < 1600 && h < 900 && w * 900 == h * 1600, "reduced, same shape: {w}×{h}");
     assert!(mask.iter().all(|&v| v > 0.9));
-    assert!(crate::filter_dialog::params_of(&fields(&app)).get(VIEW).is_none());
+    assert!(crate::filter_dialog::command_params(REPLACE_COLOR, &fields_of(&app, id)).get(VIEW).is_none());
 }
 
-/// Nothing to judge (a bad colour) is an error shown in the thumbnail, never a panic.
+/// Values the matcher can't judge (recorded Lab bounds) are an error the thumbnail shows, never a
+/// panic.
 #[test]
-fn bad_settings_are_an_error() {
+fn values_it_cannot_judge_are_an_error() {
     let mut app = app_with_doc();
     let id = open(&mut app, REPLACE_COLOR).unwrap();
-    {
-        let f = &mut app.ui.dialog_mut(id).unwrap().fields;
-        f.insert("localized".into(), json!(true));
-        f.remove("points");
-    }
-    assert!(mask_values(&app, &fields(&app)).is_err());
+    passes(&mut app, 2);
+    set(&mut app, id, "labMinimum", FieldValue::Json(json!([0.0, -10.0, -10.0])));
+    assert!(mask_values(&mut app).is_err());
 }

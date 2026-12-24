@@ -196,6 +196,87 @@ fn gradients_are_approximated_with_a_warning() {
 }
 
 #[test]
+fn radial_gradient_fill_and_stroke_keep_their_svg_appearance() {
+    // Original drawings exercising a transformed fill, an off-centre stroke and object units.
+    let cases = [
+        (
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="48" viewBox="0 0 40 24">
+          <defs><radialGradient id="g" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1"
+            gradientTransform="translate(10 6) rotate(30) scale(8)">
+            <stop offset="0.15" stop-color="red"/><stop offset="0.75" stop-color="blue"/>
+          </radialGradient></defs>
+          <g transform="translate(4 3)">
+            <rect id="gradient" x="2.25" y="2.375" width="22.125" height="15" fill="url(#g)" fill-opacity="0.8"/>
+            <rect id="solid" x="28" y="3" width="6" height="6" fill="lime"/>
+          </g>
+        </svg>"##
+                .as_slice(),
+            photocraft_geom::Rect::new(15, 13, 55, 39),
+        ),
+        (
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="48" viewBox="0 0 40 24">
+          <defs><radialGradient id="g" gradientUnits="userSpaceOnUse" cx="9" cy="10" r="6">
+            <stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/>
+          </radialGradient></defs>
+          <g transform="translate(2 1)">
+            <path id="gradient" d="M4 10 H25" fill="none" stroke="url(#g)" stroke-width="6" stroke-linecap="round"/>
+            <rect id="solid" x="28" y="3" width="6" height="6" fill="lime"/>
+          </g>
+        </svg>"##
+                .as_slice(),
+            photocraft_geom::Rect::new(13, 17, 52, 27),
+        ),
+        (
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="48">
+          <defs><radialGradient id="g" cx="25%" cy="70%" r="40%">
+            <stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/>
+          </radialGradient></defs>
+          <rect x="8" y="6" width="36" height="36" fill="url(#g)"/>
+          <rect x="64" y="6" width="12" height="12" fill="lime"/>
+        </svg>"##
+                .as_slice(),
+            photocraft_geom::Rect::new(9, 7, 43, 41),
+        ),
+    ];
+    for (svg, interior) in cases {
+        let opened = import("gradients.svg", svg).unwrap();
+        let (width, height, expected) = svg::rasterize_rgba8(svg).unwrap();
+        let actual = photocraft_compose::flatten(&opened.document).to_rgba8();
+        assert_eq!((actual.width, actual.height), (width, height));
+        // Compare interior pixels so the two path renderers' edge coverage is irrelevant.
+        for y in interior.y0..interior.y1 {
+            for x in interior.x0..interior.x1 {
+                let start = 4 * (y as usize * width as usize + x as usize);
+                let actual = &actual.pixels[start..start + 4];
+                let expected = &expected[start..start + 4];
+                assert!(
+                    actual.iter().zip(expected).all(|(&a, &b)| a.abs_diff(b) <= 3),
+                    "the layer composite differs from the SVG at ({x}, {y}): {actual:?} vs {expected:?}"
+                );
+            }
+        }
+        assert_eq!(opened.document.layers.len(), 2);
+        assert!(opened.document.layers.iter().all(|l| matches!(l.content, LayerContent::Shape(_))));
+        assert!(opened.warnings.is_empty(), "{:?}", opened.warnings);
+    }
+}
+
+#[test]
+fn unsupported_radial_gradient_geometry_keeps_a_warning() {
+    for attrs in [r#"gradientTransform="scale(2 1)""#, r#"fx="10%""#, r#"spreadMethod="repeat""#] {
+        let opened = open(&format!(
+            r##"<svg {NS} width="32" height="32">
+              <defs><radialGradient id="g" {attrs}>
+                <stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/>
+              </radialGradient></defs>
+              <rect width="32" height="32" fill="url(#g)"/>
+            </svg>"##
+        ));
+        assert!(opened.warnings.iter().any(|w| w.contains("radial gradient was approximated")), "{attrs}: {:?}", opened.warnings);
+    }
+}
+
+#[test]
 fn clip_paths_masks_filters_patterns_and_images_are_rasterised() {
     // A clip of one path becomes a vector mask (#4266); one of two shapes is still rasterised.
     let r = open(&format!(
@@ -303,7 +384,8 @@ fn text_becomes_outline_shapes_or_warns_without_a_font() {
     assert_eq!(d.layers[0].name, "II", "the text names its group");
     let LayerContent::Group(g) = &d.layers[0].content else { panic!("{:?}", d.layers[0].content.kind_name()) };
     assert!(g.children.iter().all(|l| matches!(l.content, LayerContent::Shape(_))));
-    let dark = (0..120).filter(|&x| px(d, x, 30)[3] > 0.5).count();
+    let rendered = photocraft_compose::flatten(d);
+    let dark = (0..120).filter(|&x| rendered.get(x, 30)[3] > 0.5).count();
     assert!(dark > 4, "glyph strokes cross the middle row: {dark}");
 }
 
@@ -317,7 +399,10 @@ fn size_comes_from_the_viewbox_and_huge_drawings_shrink_to_fit() {
     assert!(r.warnings.iter().any(|w| w.contains("scaled")), "{:?}", r.warnings);
     // The right half is still the right half.
     let (w, h) = (d.size.width as i32, d.size.height as i32);
-    assert!(px(d, w / 4, h / 2)[3] < 0.01 && px(d, 3 * w / 4, h / 2)[3] > 0.99);
+    let y = h / 2;
+    let alpha_at = |x| photocraft_compose::render(d, photocraft_geom::Rect::from_xywh(x, y, 1, 1)).get(x, y)[3];
+    assert!(alpha_at(w / 4) < 0.01, "the left half stays transparent");
+    assert!(alpha_at(3 * w / 4) > 0.99, "the right half stays opaque");
 }
 
 fn nested(depth: usize) -> String {
@@ -403,6 +488,12 @@ fn deeply_nested_embedded_svg_is_dropped_not_a_stack_overflow() {
             // drawing still renders (its rect is black).
             let r = open(&embed(&base64_data_url("image/svg+xml", nested(svg::MAX_XML_DEPTH - 2).as_bytes())));
             assert!(close(px(&r.document, 4, 4), [0.0, 0.0, 0.0, 1.0]), "{:?}", px(&r.document, 4, 4));
+            // One more child level fits in isolation, but exceeds the shared
+            // allowance once the outer drawing's ancestor is included.
+            let beyond = nested(svg::MAX_XML_DEPTH - 1);
+            let r = open(&embed(&base64_data_url("image/svg+xml", beyond.as_bytes())));
+            assert!(close(px(&r.document, 4, 4), [0.0; 4]), "over-limit child must remain transparent: {:?}", px(&r.document, 4, 4));
+            assert!(r.warnings.iter().any(|warning| warning.contains("omitted")), "over-limit child must be disclosed: {:?}", r.warnings);
         })
         .unwrap()
         .join()
@@ -796,7 +887,9 @@ fn an_svg_round_trips_through_pcraft_as_shapes() {
 fn image_hrefs_to_local_files_are_never_read() {
     // A real PNG on disk, referenced by absolute path and as a file URL: opening an untrusted
     // drawing must not pull it in (only `data:` URLs resolve).
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("svg-local-image");
+    // A directory of this run's own, found at run time: the test archive is built on Linux, so a path
+    // the compiler saw is not one a Windows shard can write.
+    let dir = std::env::temp_dir().join(format!("photocraft-svg-local-image-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("secret.png");
     let img = photocraft_codecs::Image::from_u8(2, 2, photocraft_codecs::ChannelLayout::Rgb, vec![255; 12]).unwrap();

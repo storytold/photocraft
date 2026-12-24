@@ -10,20 +10,22 @@
 //! listener) and the server must prove it holds the control token before the client sends its
 //! own proof. The token itself is never sent, so a process that took the port gets nothing.
 
+use std::future::{Future, pending, ready};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use photocraft_engine::EngineError;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 
-use crate::AutomationError;
 use crate::budgets::MAX_RESPONSE_BYTES;
 use crate::security::{
     AUTH_METHOD, CHALLENGE_METHOD, IO_TIMEOUT, MAX_REQUEST_BYTES, ProofRole, generate_nonce, handshake_proof, is_hex256, proof_matches, validate_token,
 };
+use crate::{AutomationError, AutomationErrorCode};
 
 type Conn = (BufReader<tokio::net::tcp::OwnedReadHalf>, tokio::net::tcp::OwnedWriteHalf);
 
@@ -98,12 +100,18 @@ impl BridgeClient {
         self.dispatch(method, &params, true).await
     }
 
+    /// Cancel setup before sending an edit. Once its write starts, keep the bounded
+    /// exchange alive so the caller can collect the result or the job ID.
+    pub(crate) async fn call_cancellable(&self, method: &str, params: Value, cancelled: impl Future<Output = ()>) -> Result<Value, AutomationError> {
+        self.attempt(method, &params, cancelled).await.map_err(|f| self.failure(method, f, false))
+    }
+
     async fn dispatch(&self, method: &str, params: &Value, read: bool) -> Result<Value, AutomationError> {
-        match self.attempt(method, params).await {
+        match self.attempt(method, params, pending()).await {
             Ok(v) => Ok(v),
             // A dropped socket or an unsent request applied nothing: safe to retry once,
             // and only for a call the caller vouched is a read.
-            Err(Failure::NotSent(_)) | Err(Failure::Transport(_)) if read => match self.attempt(method, params).await {
+            Err(Failure::NotSent(_)) | Err(Failure::Transport(_)) if read => match self.attempt(method, params, pending()).await {
                 Ok(v) => Ok(v),
                 Err(retry) => Err(self.failure(method, retry, read)),
             },
@@ -124,8 +132,7 @@ impl BridgeClient {
         }
     }
 
-    /// One exchange over one connection, reconnecting first when the cached one may be dead.
-    async fn attempt(&self, method: &str, params: &Value) -> Result<Value, Failure> {
+    async fn connection(&self) -> Result<tokio::sync::MutexGuard<'_, Option<(Conn, Instant)>>, Failure> {
         let mut guard = self.conn.lock().await;
         if let Some((_, last_used)) = guard.as_ref()
             && last_used.elapsed() >= self.idle_reconnect
@@ -154,14 +161,32 @@ impl BridgeClient {
             }
             *guard = Some((conn, Instant::now()));
         }
+        Ok(guard)
+    }
+
+    /// One exchange over one connection, reconnecting first when the cached one may be dead.
+    async fn attempt(&self, method: &str, params: &Value, cancelled: impl Future<Output = ()>) -> Result<Value, Failure> {
+        tokio::pin!(cancelled);
+        let mut guard = tokio::select! {
+            biased;
+            () = &mut cancelled => return Err(Failure::Definite(EngineError::Cancelled.into())),
+            connection = self.connection() => connection?,
+        };
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let line = request_line(id, method, params).map_err(Failure::Definite)?;
+        // Encoding the frame may take time. Check again before taking the socket and writing.
+        tokio::select! {
+            biased;
+            () = cancelled => return Err(Failure::Definite(EngineError::Cancelled.into())),
+            () = ready(()) => {}
+        }
         // Out of the cache until answered: a call dropped mid-exchange (a cancelled wait) closes
         // its connection, so no later call shares a socket with a half-sent request or a reply
         // the app is still working on.
         let Some((mut conn, _)) = guard.take() else {
             return Err(Failure::NotSent(format!("not connected to {}", self.addr)));
         };
-        let outcome = tokio::time::timeout(self.timeout, exchange(&mut conn, id, method, params)).await;
+        let outcome = tokio::time::timeout(self.timeout, exchange(&mut conn, id, &line)).await;
         match outcome {
             // An oversized frame leaves unread bytes. Drop this connection and
             // report the budget failure without retrying a possibly completed edit.
@@ -191,7 +216,7 @@ impl BridgeClient {
     async fn authenticate(&self, conn: &mut Conn) -> Result<Result<(), AutomationError>, AutomationError> {
         let client_nonce = generate_nonce()?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let challenge = match exchange(conn, id, CHALLENGE_METHOD, &json!({"clientNonce": client_nonce})).await? {
+        let challenge = match exchange(conn, id, &request_line(id, CHALLENGE_METHOD, &json!({"clientNonce": client_nonce}))?).await? {
             Ok(challenge) => challenge,
             Err(AutomationError::App(e)) => {
                 return Ok(Err(AutomationError::Bridge(format!(
@@ -213,7 +238,7 @@ impl BridgeClient {
         };
         let proof = handshake_proof(&self.token, ProofRole::Client, &client_nonce, server_nonce)?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        Ok(exchange(conn, id, AUTH_METHOD, &json!({"proof": proof})).await?.map(|_| ()))
+        Ok(exchange(conn, id, &request_line(id, AUTH_METHOD, &json!({"proof": proof}))?).await?.map(|_| ()))
     }
 }
 
@@ -241,13 +266,17 @@ enum Failure {
     Definite(AutomationError),
 }
 
-/// Outer `Err` = transport failure with an uncertain outcome; inner = app-level result.
-async fn exchange(conn: &mut Conn, id: u64, method: &str, params: &Value) -> Result<Result<Value, AutomationError>, AutomationError> {
+fn request_line(id: u64, method: &str, params: &Value) -> Result<String, AutomationError> {
     let mut line = serde_json::to_string(&json!({"id": id, "method": method, "params": params})).map_err(|e| AutomationError::Other(e.to_string()))?;
     line.push('\n');
     if line.len() > MAX_REQUEST_BYTES {
-        return Ok(Err(AutomationError::BadRequest(format!("request is {} bytes; maximum is {MAX_REQUEST_BYTES}", line.len()))));
+        return Err(AutomationError::BadRequest(format!("request is {} bytes; maximum is {MAX_REQUEST_BYTES}", line.len())));
     }
+    Ok(line)
+}
+
+/// Outer `Err` = transport failure with an uncertain outcome; inner = reply or budget refusal.
+async fn exchange(conn: &mut Conn, id: u64, line: &str) -> Result<Result<Value, AutomationError>, AutomationError> {
     let io = |e: std::io::Error| AutomationError::Bridge(e.to_string());
     conn.1.write_all(line.as_bytes()).await.map_err(io)?;
     conn.1.flush().await.map_err(io)?;
@@ -279,11 +308,33 @@ fn reply_result(v: &Value) -> Result<Value, AutomationError> {
     if v.get("ok").and_then(Value::as_bool) == Some(true) {
         return Ok(v.get("result").cloned().unwrap_or(Value::Null));
     }
-    let error = v.get("error").and_then(Value::as_str).unwrap_or("unknown error");
-    Err(AutomationError::App(match v.get("result") {
-        Some(result) if !result.is_null() => format!("{error}; partial result: {result}"),
+    Err(app_reply_error(v, None, "unknown error"))
+}
+
+/// The immediate control reply and its polled job status carry the same failure fields.
+pub(crate) fn app_reply_error(v: &Value, known_code: Option<AutomationErrorCode>, default_message: &str) -> AutomationError {
+    let error = v.get("error").and_then(Value::as_str).filter(|error| !error.is_empty()).unwrap_or(default_message);
+    let partial_result = v.get("result").filter(|result| !result.is_null());
+    let message = match partial_result {
+        Some(result) => format!("{error}; partial result: {result}"),
         _ => error.to_owned(),
-    }))
+    };
+    let code = known_code.or_else(|| v.get("errorCode").filter(|value| value.is_string()).and_then(|value| serde_json::from_value(value.clone()).ok()));
+    if let Some(code) = code {
+        let reason = v.get("reason").and_then(Value::as_str).map(str::to_owned);
+        let memory = if code == AutomationErrorCode::BudgetExceeded {
+            v["required"].as_u64().zip(v["hardLimit"].as_u64()).map(|(required, hard_limit)| photocraft_engine::error::AutomationMemoryError {
+                required,
+                soft_limit: v["softLimit"].as_u64(),
+                hard_limit,
+                available_ram: v["availableRam"].as_u64(),
+            })
+        } else {
+            None
+        };
+        return AutomationError::ReportedApp { code, message, reason, memory: memory.map(Box::new), partial_result: partial_result.cloned() };
+    }
+    AutomationError::App(message)
 }
 
 #[cfg(test)]
@@ -300,6 +351,25 @@ mod tests {
         assert!(message.starts_with("cancelled; partial result: ") && message.contains("a.png"), "{message}");
         let Err(AutomationError::App(message)) = reply_result(&json!({"ok": false, "error": "cancelled"})) else { panic!("a failed reply is an app error") };
         assert_eq!(message, "cancelled");
+    }
+
+    #[test]
+    fn a_coded_reply_keeps_its_type_independently_of_the_message() {
+        use crate::AutomationErrorCode;
+
+        let partial = json!({"files": ["a.png"], "cancelled": true});
+        let error = reply_result(&json!({"ok": false, "errorCode": "cancelled", "error": "Annulé", "result": partial})).unwrap_err();
+        assert_eq!(error.to_string(), format!("app: Annulé; partial result: {partial}"));
+        assert!(matches!(error, AutomationError::ReportedApp {
+            code: AutomationErrorCode::Cancelled, partial_result: Some(result), ..
+        } if result == partial));
+
+        let old = reply_result(&json!({"ok": false, "error": "cancelled"})).unwrap_err();
+        let future = reply_result(&json!({"ok": false, "errorCode": "future_code", "error": "cancelled"})).unwrap_err();
+        for error in [old, future] {
+            assert_eq!(error.code(), AutomationErrorCode::InternalError);
+            assert_eq!(error.to_string(), "app: cancelled");
+        }
     }
 
     #[test]

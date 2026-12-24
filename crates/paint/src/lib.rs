@@ -28,6 +28,7 @@ pub mod outline;
 mod pattern_cache;
 pub mod presets;
 pub mod procedural;
+mod reduced_tip;
 pub mod render;
 pub mod replace;
 pub mod retouch;
@@ -42,22 +43,31 @@ pub use brush::{
 pub use curve::ResponseCurve;
 pub use mip_cache::{mip_cache_bytes, purge_mip_cache};
 pub use mixer::MixerSettings;
-pub use render::{BrushContext, StrokeRenderer, UnionLive, grid_center, grid_square, render_stroke, render_stroke_clipped};
+pub use render::{
+    BLOCK_EDGE_AT_ONE_THIRD, BLOCK_EDGE_AT_TWO_THIRDS, BrushContext, StrokeRenderer, UnionLive, block_square, grid_center, grid_square,
+    render_brush_clear_stroke_clipped, render_stroke, render_stroke_clipped,
+};
 pub use tile::{GrayTile, StoredTile};
 
-/// One input sample. Missing stylus data defaults to "mouse": full pressure, no tilt/rotation.
+/// One input sample. Missing stylus data paints at full pressure unless Brush Pose supplies it.
+/// `new` and `Default` retain explicitly supplied pressure; use `without_pressure` for a mouse.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(from = "StrokePointData", into = "StrokePointData")]
 pub struct StrokePoint {
     pub x: f64,
     pub y: f64,
-    /// 0..1, 1 for mouse.
+    /// 0..1, with 1 as the fallback when pressure is absent.
     pub pressure: f32,
+    /// Whether `pressure` was supplied, rather than the fallback for an input without pen data.
+    pub pressure_present: bool,
     /// Degrees -90..90 (W3C Pointer Events `tiltX`/`tiltY`).
     pub tilt_x: f32,
     pub tilt_y: f32,
     /// Barrel rotation in degrees 0..360.
     pub rotation: f32,
+    /// Confirmed reading (including zero), known absence, or unknown legacy provenance.
+    /// Unknown numeric zero uses the Mixer fallback; unknown nonzero keeps legacy callers.
+    pub rotation_present: Option<bool>,
     /// Airbrush stylus wheel 0..1.
     pub wheel: f32,
     /// Timestamp in milliseconds (airbrush build-up and smoothing catch-up).
@@ -66,13 +76,93 @@ pub struct StrokePoint {
 
 impl Default for StrokePoint {
     fn default() -> Self {
-        Self { x: 0.0, y: 0.0, pressure: 1.0, tilt_x: 0.0, tilt_y: 0.0, rotation: 0.0, wheel: 1.0, time: 0.0 }
+        Self { x: 0.0, y: 0.0, pressure: 1.0, pressure_present: true, tilt_x: 0.0, tilt_y: 0.0, rotation: 0.0, rotation_present: None, wheel: 1.0, time: 0.0 }
     }
 }
 
 impl StrokePoint {
+    /// A sample with explicitly supplied pressure, including a pen reporting exactly 1.
     pub fn new(x: f64, y: f64, pressure: f32) -> Self {
         Self { x, y, pressure, ..Default::default() }
+    }
+
+    /// A sample without pen pressure. Brush Pose can supply its pressure when enabled.
+    pub fn without_pressure(x: f64, y: f64) -> Self {
+        Self { x, y, pressure_present: false, ..Default::default() }
+    }
+}
+
+// Keep axis values and their presence independent: missing input can still carry a fallback.
+// Explicit markers preserve absence when older record formats require numeric placeholders.
+// A present `null` axis remains invalid.
+#[derive(Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct StrokePointData {
+    x: f64,
+    y: f64,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present_axis")]
+    pressure: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pressure_present: Option<bool>,
+    tilt_x: f32,
+    tilt_y: f32,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present_axis")]
+    rotation: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present_rotation_flag")]
+    rotation_present: Option<Option<bool>>,
+    wheel: f32,
+    time: f64,
+}
+
+fn present_axis<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f32>, D::Error> {
+    f32::deserialize(d).map(Some)
+}
+
+// Explicit null retains unknown provenance; an omitted flag infers from the supplied axis.
+fn present_rotation_flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<bool>>, D::Error> {
+    Option::<bool>::deserialize(d).map(Some)
+}
+
+impl Default for StrokePointData {
+    fn default() -> Self {
+        // Neutral provenance infers from pressure; missing stylus wheel retains its legacy 1.
+        Self { x: 0.0, y: 0.0, pressure: None, pressure_present: None, tilt_x: 0.0, tilt_y: 0.0, rotation: None, rotation_present: None, wheel: 1.0, time: 0.0 }
+    }
+}
+
+impl From<StrokePointData> for StrokePoint {
+    fn from(p: StrokePointData) -> Self {
+        Self {
+            x: p.x,
+            y: p.y,
+            pressure: p.pressure.unwrap_or(1.0),
+            pressure_present: p.pressure_present.unwrap_or(p.pressure.is_some()),
+            tilt_x: p.tilt_x,
+            tilt_y: p.tilt_y,
+            rotation: p.rotation.unwrap_or(0.0),
+            rotation_present: p
+                .rotation_present
+                .unwrap_or_else(|| Some(p.rotation.is_some() && !(p.pressure_present == Some(false) && p.rotation == Some(0.0)))),
+            wheel: p.wheel,
+            time: p.time,
+        }
+    }
+}
+
+impl From<StrokePoint> for StrokePointData {
+    fn from(p: StrokePoint) -> Self {
+        Self {
+            x: p.x,
+            y: p.y,
+            pressure: (p.pressure_present || p.pressure != 1.0).then_some(p.pressure),
+            pressure_present: (!p.pressure_present).then_some(false),
+            tilt_x: p.tilt_x,
+            tilt_y: p.tilt_y,
+            rotation: Some(p.rotation),
+            rotation_present: Some(p.rotation_present),
+            wheel: p.wheel,
+            time: p.time,
+        }
     }
 }
 
@@ -109,6 +199,30 @@ pub struct Dab {
     /// Mixer Brush multipliers of Wet and Mix (Transfer › Wetness/Mix Jitter), 1 = as set.
     pub wet: f32,
     pub mix: f32,
+    /// The pen pressure at this dab (0..1, 1 for an input without pen data), for effects whose
+    /// own setting follows it, like Color Replacement's Tolerance control (#17786).
+    pub pressure: f32,
+    /// Laid by the airbrush's clock rather than by spacing ([`dynamics::StepInput::timed`]).
+    pub timed: bool,
+    /// The shape of a light-pressure Eraser dab, instead of the round tip's own (#19086).
+    pub fine: Option<FineDab>,
+}
+
+/// A dab a few pixels across: full strength up to `core` from its centre, then a shoulder that
+/// ends `shoulder` further out. Overlapping ones do not build up: a pixel keeps the strongest.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FineDab {
+    pub core: f32,
+    pub shoulder: f32,
+}
+
+impl FineDab {
+    /// Coverage at distance `d` from the centre.
+    #[inline]
+    pub(crate) fn falloff(self, d: f32) -> f32 {
+        let x = ((d - self.core).max(0.0) / self.shoulder).min(1.0);
+        (1.0 - x * x).powi(2)
+    }
 }
 
 impl Dab {
@@ -130,13 +244,19 @@ impl Dab {
             proj_scale: 1.0,
             wet: 1.0,
             mix: 1.0,
+            pressure: 1.0,
+            timed: false,
+            fine: None,
         }
     }
 }
 
 /// All primary dabs of a stroke (smoothing, pose, spacing, build-up and dynamics applied).
 pub fn dabs(stroke: &Stroke) -> Vec<Dab> {
-    let mut g = dynamics::DabGenerator::new(&stroke.brush, 1.0);
+    dabs_with(stroke, dynamics::DabGenerator::new(&stroke.brush, 1.0))
+}
+
+fn dabs_with(stroke: &Stroke, mut g: dynamics::DabGenerator) -> Vec<Dab> {
     let (mut out, mut dual) = (Vec::new(), Vec::new());
     g.push(&stroke.points, &mut out, &mut dual);
     g.finish(&mut out, &mut dual);
@@ -175,13 +295,33 @@ pub(crate) struct TipProfile {
     core: f32,
     shoulder: f32,
     reach: f32,
+    /// Shoulder exponent: 2 is the Gaussian every tip uses; the soft Eraser under Airbrush is steeper.
+    power: f32,
 }
+
+/// The measured soft Eraser tip held still under Airbrush (#17663): the shoulder width as a share of
+/// the radius and its exponent. Mid radius erases more than the Gaussian (+16 px of a 40 px tip
+/// removes about a third of Flow per dab, not a fifth) while the rim still fades as before.
+const ERASER_BUILD_UP_SHOULDER: f32 = 0.75;
+const ERASER_BUILD_UP_POWER: f32 = 2.3;
 
 impl TipProfile {
     #[inline]
     pub(crate) fn new(radius: f32, hardness: f32) -> Self {
         let (core, shoulder) = tip_shape(radius, hardness);
-        Self { core, shoulder, reach: core + 2.6 * shoulder }
+        Self { core, shoulder, reach: core + 2.6 * shoulder, power: 2.0 }
+    }
+
+    /// The round tip of an Eraser with Airbrush on: a hardness-0 tip takes the measured steeper
+    /// shoulder ([`ERASER_BUILD_UP_SHOULDER`]); every other hardness keeps [`Self::new`] (not measured).
+    #[inline]
+    pub(crate) fn eraser_build_up(radius: f32, hardness: f32) -> Self {
+        if hardness != 0.0 {
+            return Self::new(radius, hardness);
+        }
+        let shoulder = (ERASER_BUILD_UP_SHOULDER * radius.max(0.0)).max(tip_shape(radius, hardness).1);
+        // Where `exp(-x^power)` drops below ~0.1 %, as `tip_reach` does for the Gaussian.
+        Self { core: 0.0, shoulder, reach: shoulder * 6.76f32.powf(1.0 / ERASER_BUILD_UP_POWER), power: ERASER_BUILD_UP_POWER }
     }
 
     #[inline]
@@ -196,7 +336,7 @@ impl TipProfile {
         }
         // Keep division: multiplying by a cached reciprocal changes coverage bits.
         let x = (d - self.core) / self.shoulder;
-        soft_exp(x * x)
+        if self.power == 2.0 { soft_exp(x * x) } else { soft_exp(x.powf(self.power)) }
     }
 
     #[inline]
@@ -408,10 +548,73 @@ mod tests {
 
 #[cfg(test)]
 mod airbrush_rate_tests;
+
+#[cfg(test)]
+mod bg_eraser_spacing_half_tip_tests;
 #[cfg(test)]
 mod brush_tests;
 #[cfg(test)]
+mod eraser_soft_build_up_falloff_tests;
+#[cfg(test)]
 mod mixer_click_empty_layer_tests;
+#[cfg(test)]
+mod mixer_load_supply_tests;
+#[cfg(test)]
+mod mixer_wet_mix_tests;
 
 #[cfg(test)]
 mod smoothing_catch_up_default_tests;
+
+#[cfg(test)]
+mod brush_texture_hard_mix_tests;
+
+#[cfg(test)]
+mod brush_dual_hard_mix_tests;
+
+#[cfg(test)]
+mod brush_texture_depth_fade_tests;
+
+#[cfg(test)]
+mod brush_spacing_elliptic_tip_tests;
+
+#[cfg(test)]
+mod brush_pose_no_pen_tests;
+
+#[cfg(test)]
+mod brush_pose_tilt_rotation_fallback_tests;
+
+#[cfg(test)]
+mod brush_flip_jitter_tests;
+
+#[cfg(test)]
+mod brush_roundness_jitter_tests;
+
+#[cfg(test)]
+mod brush_spacing_fade_size_tests;
+
+#[cfg(test)]
+mod brush_noise_strength_tests;
+
+#[cfg(test)]
+mod brush_size_fade_end_tests;
+
+#[cfg(test)]
+mod rotation_control_without_pen_tests;
+
+#[cfg(test)]
+mod pencil_pressure_min_width_tests;
+
+#[cfg(test)]
+mod brush_wet_edges_profile_tests;
+
+#[cfg(test)]
+mod pressure_toggle_override_tests;
+
+#[cfg(test)]
+mod symmetry_diagonal_angle_tests;
+
+#[cfg(test)]
+mod pencil_thin_tip_mask_tests;
+
+#[cfg(test)]
+mod pencil_small_tip_square_tests;

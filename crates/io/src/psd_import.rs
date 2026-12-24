@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use craft_psd::layer::{CHANNEL_REAL_USER_MASK, CHANNEL_TRANSPARENCY, CHANNEL_USER_MASK};
-use craft_psd::resources::ids;
+use craft_psd::resources::{decode_resource_name, ids};
 use craft_psd::tagged::BlockData;
 use craft_psd::{ColorMode as PsdMode, LayerNode, LayerRecord, PsdFile, TaggedBlock};
 use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
@@ -64,9 +64,9 @@ pub(crate) struct Ctx<'a> {
     pub txt2: Option<photocraft_text::engine_data::Value>,
     /// Smart-filter caches from the global `FEid`/`FXid` blocks (filter masks, by placed id).
     pub filter_effects: Vec<craft_psd::filter_effects::FilterEffectsItem>,
-    /// Filter masks already decoded, by placed id: every layer of a source reads the same item, and
-    /// a surface clones by sharing its tiles.
-    pub filter_masks: std::collections::HashMap<String, Option<LayerMask>>,
+    /// Filter-mask pixels decoded once per placed id. Each layer applies its own switches to a
+    /// surface clone, sharing tile storage even when its enabled/linked state differs.
+    pub filter_masks: std::collections::HashMap<String, Option<Surface>>,
     /// The same for the unfiltered pixels the mask mixes back in.
     pub unfiltered: std::collections::HashMap<String, Option<Surface>>,
     /// Pixel bytes retained in [`Self::unfiltered`], held under [`MAX_UNFILTERED_BYTES`].
@@ -90,13 +90,27 @@ pub(crate) struct Ctx<'a> {
 /// size decode in one band, larger ones in bands of whole tile rows.
 const BAND_BYTES: usize = 32 << 20;
 
+/// Maps the few channels of one layer or band in file order. Small reads run on the
+/// importing thread to avoid starting workers for each layer.
+fn map_channels<T: Sync, R: Send>(channels: &[T], decoded_bytes: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    if decoded_bytes <= crate::pixels::INLINE_PIXEL_BYTES {
+        return channels.iter().map(f).collect();
+    }
+    crate::pixels::par_map(channels.iter().collect(), f)
+}
+
 /// Row ranges (`0..h`, relative to a layer whose first row is at document row `top`) to decode a
 /// layer in: each ends on a tile row boundary, so no tile is written by two bands, and holds
 /// about [`BAND_BYTES`] of `row_bytes`-byte rows.
 fn band_rows(top: i32, h: usize, row_bytes: usize) -> Vec<(usize, usize)> {
+    row_bands(top, h, band_height(row_bytes))
+}
+
+/// Rows in a band of a layer with `row_bytes`-byte interleaved rows: a positive multiple of
+/// `TILE_SIZE`. The memory budget charges a layer's working buffers for this many rows.
+pub(crate) fn band_height(row_bytes: usize) -> usize {
     let tile = TILE_SIZE as usize;
-    let rows = (BAND_BYTES / row_bytes.max(1)).max(tile) / tile * tile;
-    row_bands(top, h, rows)
+    (BAND_BYTES / row_bytes.max(1)).max(tile) / tile * tile
 }
 
 // `rows` is a positive multiple of TILE_SIZE. Mask decoding uses one tile row at a
@@ -116,7 +130,7 @@ fn row_bands(top: i32, h: usize, rows: usize) -> Vec<(usize, usize)> {
     out
 }
 
-fn import_format(file: &PsdFile) -> (ColorMode, bool, bool, SampleType) {
+pub(crate) fn import_format(file: &PsdFile) -> (ColorMode, bool, bool, SampleType) {
     let mode = doc_mode(file.header.color_mode).unwrap_or(ColorMode::Rgb);
     let layered = matches!(mode, ColorMode::Grayscale | ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab) && file.header.depth != 1;
     let multichannel = mode == ColorMode::Multichannel && file.header.depth != 1;
@@ -273,10 +287,9 @@ impl Ctx<'_> {
         // A decoder per channel present (a ZIP channel is inflated here, the channels side by
         // side); the rows are then decoded and interleaved a band at a time straight into the
         // tiles, so no buffer of the whole layer (planes or interleaved) is ever held.
-        // par_map reuses the crate's worker pool (one OS thread per channel per layer would
-        // spawn thousands on a file with many layers).
+        let row_bytes = w * (self.cc + 1) * s.bytes();
         let decoders: Vec<Option<craft_psd::Result<craft_psd::RowDecoder<'_>>>> =
-            crate::pixels::par_map(ids.to_vec(), |id| rec.channel(id).map(|ch| ch.row_decoder(w, h, depth, version)));
+            map_channels(&ids, h.saturating_mul(row_bytes), |&id| rec.channel(id).map(|ch| ch.row_decoder(w, h, depth, version)));
         let mut failed = false;
         for (&id, d) in ids.iter().zip(&decoders) {
             if let Some(Err(e)) = d {
@@ -300,9 +313,37 @@ impl Ctx<'_> {
         let mut invert = vec![self.cmyk; self.cc];
         invert.push(false);
         let mut surf = Surface::new(self.fmt);
-        for (b0, b1) in band_rows(r.top, h, w * (self.cc + 1) * s.bytes()) {
-            let planes: Vec<Option<craft_psd::Result<Vec<u8>>>> =
-                crate::pixels::par_map(decoders.iter().collect(), |d| d.as_ref().and_then(|d| d.as_ref().ok()).map(|d| d.rows(b0, b1)));
+        // Per channel, the rows recovered and the strict decoder's first refusal (#24132). Said once
+        // the whole layer is read: a later channel that fails still empties it.
+        let mut clipped: Vec<Option<(usize, String)>> = vec![None; ids.len()];
+        for (b0, b1) in band_rows(r.top, h, row_bytes) {
+            let mut planes: Vec<Option<craft_psd::Result<Vec<u8>>>> =
+                map_channels(&decoders, (b1 - b0).saturating_mul(row_bytes), |d| d.as_ref().and_then(|d| d.as_ref().ok()).map(|d| d.rows(b0, b1)));
+            // A band the strict decoder refused is decoded again by the recovery decoder, only its
+            // own rows, so it needs no more memory than the strict band.
+            for ((&id, p), seen) in ids.iter().zip(&mut planes).zip(&mut clipped) {
+                let Some(Err(e)) = p else { continue };
+                let band = rec
+                    .channel(id)
+                    .filter(|ch| ch.compression == Some(craft_psd::Compression::Rle))
+                    .map(|ch| recover_rle_rows(ch, w, h, b0..b1, depth, version));
+                match band {
+                    Some(Ok((band, rows))) if rows > 0 => {
+                        seen.get_or_insert_with(|| (0, e.to_string())).0 += rows;
+                        *p = Some(Ok(band));
+                    }
+                    // Running out of memory or failing to read while recovering is reported as
+                    // such, not as damage.
+                    Some(Err(re @ (craft_psd::PsdError::OutOfMemory(_) | craft_psd::PsdError::Read(_)))) => {
+                        self.channel_failed(name, id, &re);
+                        return Surface::new(self.fmt);
+                    }
+                    _ => {
+                        self.channel_failed(name, id, e);
+                        return Surface::new(self.fmt);
+                    }
+                }
+            }
             let mut refs: Vec<Option<&[u8]>> = Vec::with_capacity(planes.len());
             for (&id, p) in ids.iter().zip(&planes) {
                 match p {
@@ -334,6 +375,14 @@ impl Ctx<'_> {
             drop(refs);
             photocraft_raster::scratch::give(bytes);
             drop(planes);
+        }
+        for (&id, seen) in ids.iter().zip(clipped) {
+            if let Some((rows, e)) = seen {
+                self.warn_unreadable_data(format!(
+                    "layer \"{name}\": channel {id} has {rows} row{} whose PackBits data doesn't fit the row ({e}); clipped to the row, the rest of the layer is as saved",
+                    if rows == 1 { "" } else { "s" }
+                ));
+            }
         }
         surf.prune();
         // A white background, a solid fill's cache: one tile per value, shared across layers.
@@ -403,21 +452,23 @@ impl Ctx<'_> {
 
     /// The filter mask of the smart object whose `placed` id is `placed`, from the `FEid` cache:
     /// document coordinates, white beyond its bounds (`filterMaskExtendWithWhite`). An all-white
-    /// mask is no mask.
+    /// mask with default enabled/unlinked switches is no mask.
     fn filter_mask(&mut self, placed: &str, stack: &crate::smart_map::FilterStack, name: &str) -> Option<LayerMask> {
-        if let Some(done) = self.filter_masks.get(placed) {
-            return done.clone();
-        }
-        let item = self.filter_effects.iter().find(|i| i.id == placed)?;
-        let mask = match crate::smart_map::mask_from_item(item, self.mask_fmt.sample, stack) {
-            Ok(m) => m,
-            Err(e) => {
-                self.warn(format!("layer \"{name}\": {e}; the filter mask was ignored"));
-                None
-            }
+        let surface = if let Some(done) = self.filter_masks.get(placed) {
+            done.clone()
+        } else {
+            let item = self.filter_effects.iter().find(|i| i.id == placed);
+            let surface = match item.map(|item| crate::smart_map::mask_surface_from_item(item, self.mask_fmt.sample)).transpose() {
+                Ok(surface) => surface.flatten(),
+                Err(e) => {
+                    self.warn(format!("layer \"{name}\": {e}; the filter mask was ignored"));
+                    None
+                }
+            };
+            self.filter_masks.insert(placed.to_string(), surface.clone());
+            surface
         };
-        self.filter_masks.insert(placed.to_string(), mask.clone());
-        mask
+        crate::smart_map::mask_from_surface(surface, self.mask_fmt.sample, stack)
     }
 
     fn apply_common(&mut self, l: &mut Layer, rec: &LayerRecord, blend_override: Option<craft_psd::BlendMode>) {
@@ -460,6 +511,11 @@ impl Ctx<'_> {
         if let Some(fx) = rec.block(b"lmfx").or(single) {
             let (enabled, items) = crate::effects_map::parse_lfx2(&fx.data).unwrap_or_else(|| (blocks::effects_enabled(&fx.data), Vec::new()));
             l.effects = Effects { enabled, items, psd_raw: single.map(|b| Arc::new(b.data.clone())), reference: None };
+            // Groups use only their modern style. A non-group layer can carry the legacy
+            // block alongside it for an unchanged export.
+            if rec.section_type().is_folder() {
+                l.psd_blocks.retain(|(key, _)| key != b"lrFX");
+            }
         } else if let Some(fx) = rec.block(b"lrFX")
             && !rec.section_type().is_folder()
             && let Some((enabled, items)) = crate::effects_map::parse_lrfx(&fx.data)
@@ -479,7 +535,7 @@ impl Ctx<'_> {
         // Advanced Blending channel restrictions (`brst`: the u32 ids of channels left out);
         // also kept in `psd_blocks`, where export rewrites it from the field.
         if let Some(b) = rec.block(b"brst") {
-            l.excluded_channels = crate::blocks::parse_brst(&b.data);
+            l.excluded_channels = craft_psd::tagged::channel_restrictions(&b.data);
         }
         // Advanced Blending (`knko`, `infx`, `clbl`, `tsly`, `lmgm`, `vmgm`); the blocks stay in
         // `psd_blocks`, where export rewrites them from the field in place.
@@ -487,6 +543,8 @@ impl Ctx<'_> {
         // Blend If lives in the layer record's blending ranges.
         l.blend_if = crate::blocks::blend_if_from_ranges(&rec.blending_ranges);
         l.psd_id = rec.layer_id();
+        let r = rec.rect;
+        l.psd_rect = (!r.is_empty()).then(|| Rect::new(r.left, r.top, r.right, r.bottom));
         // The layer's XMP packet (`shmd` › `cust` › `layerXMP`) becomes the field; the rest of
         // `shmd` stays in `psd_blocks`, where export puts the packet back.
         if let Some(i) = l.psd_blocks.iter().position(|(k, _)| k == b"shmd")
@@ -502,6 +560,49 @@ impl Ctx<'_> {
         }
         let name = l.name.clone();
         l.mask = self.record_mask(rec, &name);
+    }
+
+    /// A generative layer's prompt and variations (`pcGn`, #17243) become the field and leave
+    /// `psd_blocks`, where export writes them back from the field. Only a pixel layer has them. A
+    /// block that can't be read leaves the layer as the pixels it shows, with a warning: a later
+    /// version's block stays in `psd_blocks` as it is, so saving keeps it, and a damaged one is
+    /// dropped. Variations that don't fit in memory fail the open, as the layers' pixels do.
+    fn generative_block(&mut self, l: &mut Layer) {
+        use crate::generative_map::{PSD_KEY, ReadError};
+        let LayerContent::Raster(shown) = &l.content else { return };
+        let Some(data) = l.psd_blocks.iter().find(|(k, _)| *k == PSD_KEY).map(|(_, data)| Arc::clone(data)) else { return };
+        let format = shown.format();
+        let decoded = crate::generative_map::read(data.as_slice(), format, &self.ctl);
+        if !matches!(decoded, Err(ReadError::Newer(_))) {
+            l.psd_blocks.retain(|(k, _)| *k != PSD_KEY);
+        }
+        match decoded {
+            Ok(g) => l.generative = Some(Arc::new(g)),
+            Err(ReadError::Memory(e)) => self.allocation_failed(format!("layer \"{}\" generative variations: {e}", l.name)),
+            // The open checks its interrupt again before it returns a document.
+            Err(ReadError::Cancelled) => {}
+            Err(e) => self.warn(format!("layer \"{}\": its generative variations could not be read ({e}); it opens as the pixels it shows", l.name)),
+        }
+    }
+
+    /// Tells that a layer's Dynamic Text layout is kept and saved but not drawn: `drawn`
+    /// says whether the layer shows the file's pixels (else it is drawn as ordinary type).
+    fn warn_dynamic_layout(&mut self, name: &str, t: &TextLayer, drawn: bool) {
+        use photocraft_doc::text::DynamicLayout;
+        let Some(d) = t.dynamic else { return };
+        if photocraft_text::TextEngine::fits_block(t) || t.text.is_empty() {
+            return;
+        }
+        let layout = match d.layout {
+            DynamicLayout::Block => "block",
+            DynamicLayout::Circle => "circle",
+            DynamicLayout::Arch => "arch",
+            DynamicLayout::Bow => "bow",
+        };
+        let shown =
+            if drawn { "the text shows the file's pixels until it is edited" } else { "the file has no pixels for it, so it is drawn as ordinary type" };
+        let not_drawn = if layout == "block" { "drawn only in a text box, and not for very long text" } else { "not drawn yet" };
+        self.warn(format!("layer \"{name}\": its {layout} layout is kept and saved, but {not_drawn}; {shown}"));
     }
 
     fn layer_from_record(&mut self, rec: &LayerRecord) -> Layer {
@@ -546,6 +647,13 @@ impl Ctx<'_> {
                     if light { "Light" } else { adjust_map::label(k) }
                 ));
             }
+            // Photoshop's CMYK Channel Mixer is checked against its own files, but not yet with
+            // Monochrome on (#8047): say so. Unedited, its block is saved back as it was read.
+            if matches!(adj, photocraft_doc::Adjustment::ChannelMixer { cmyk: Some(_), monochrome: true, .. }) {
+                self.warn(format!(
+                    "layer \"{name}\": a monochrome CMYK Channel Mixer may not render as in Photoshop yet; unless edited, it is saved back unchanged"
+                ));
+            }
             LayerContent::Adjustment(adj)
         } else if let Some(block) = rec.block(b"TySh") {
             // Only canonical type data with a safe transform can become a text layer. A retained
@@ -577,6 +685,8 @@ impl Ctx<'_> {
                 let cache = self.record_surface(rec, &name);
                 let drawn = !cache.content_bounds().is_empty() || photocraft_text::psd::engine_text_is_blank(&block.data);
                 t.cache = drawn.then_some(cache);
+                self.warn_dynamic_layout(&name, &t, drawn);
+                t.cache_from_file = Some(drawn);
                 t.psd_raw = principal(b"TySh");
                 LayerContent::Text(t)
             } else {
@@ -638,9 +748,11 @@ impl Ctx<'_> {
         };
         let rendered = matches!(content, LayerContent::Shape(_) | LayerContent::Text(_) | LayerContent::Smart(_));
         let mut l = Layer::new(name, content);
+        self.warn_unreadable_placed_warp(&l, rec, smart_key);
         l.psd_blocks = blocks;
         l.fill_cache = fill_cache;
         self.apply_common(&mut l, rec, None);
+        self.generative_block(&mut l);
         // Mask flag bit 3: the user mask was rendered from vector data. For
         // shape/text/smart layers the cached pixels already include that
         // coverage, so applying it again would double-mask.
@@ -650,7 +762,39 @@ impl Ctx<'_> {
         if !matches!(l.content, LayerContent::Shape(_)) {
             self.apply_vector_mask(&mut l, rec);
         }
+        self.pattern_phase_from_mask(&mut l);
         l
+    }
+
+    /// The file measures a pattern fill's phase from the document origin; the layer from the
+    /// corner of its hide-all mask, so this runs once the masks are in place (#19990). The stored
+    /// pixels stay the rendering of the fill they were read with.
+    fn pattern_phase_from_mask(&self, l: &mut Layer) {
+        let canvas = Rect::new(0, 0, self.file.header.width as i32, self.file.header.height as i32);
+        if let Some((dx, dy)) = blocks::pattern_phase_shift(l, canvas)
+            && let LayerContent::Fill(f) = &mut l.content
+        {
+            let read = f.clone();
+            blocks::shift_pattern_phase(f, (-dx, -dy));
+            if let Some(cache) = l.fill_cache.as_mut().filter(|c| c.fill == read) {
+                cache.fill = f.clone();
+            }
+        }
+    }
+
+    /// Warns for a smart object whose placed-layer warp can't be read. The stored pixels are the
+    /// reference application's warped render; only a re-render loses it. The layer id tells
+    /// same-named copies apart.
+    fn warn_unreadable_placed_warp(&mut self, l: &Layer, rec: &LayerRecord, smart_key: Option<&[u8; 4]>) {
+        if matches!(l.content, LayerContent::Smart(_))
+            && let Some(k) = smart_key
+            && rec.block(k).is_some_and(|b| blocks::placed_warp_unreadable(k, &b.data))
+        {
+            self.warn(format!(
+                "layer \"{}\" (id {}): its smart object warp could not be read; the layer keeps its warped pixels, but Replace Contents and other re-renders draw its contents without the warp",
+                l.name, l.id.0
+            ));
+        }
     }
 
     fn smart_content(&mut self, rec: &LayerRecord, name: &str, k: &[u8; 4], principal: &impl Fn(&[u8; 4]) -> Option<Arc<Vec<u8>>>) -> LayerContent {
@@ -676,7 +820,8 @@ impl Ctx<'_> {
         // ones (`FEid`) back in through it; our smart objects hold the mixed result.
         let stored = self.record_surface(rec, name);
         let shown = stack.enabled && stack.filters.iter().any(|f| f.visible);
-        let cache = match (&placed, filter_mask.as_ref().filter(|m| m.enabled && shown)) {
+        // A pruned white mask leaves the stored filtered pixels unchanged and needs no source.
+        let cache = match (&placed, filter_mask.as_ref().filter(|m| m.enabled && shown && m.surface.tile_count() != 0)) {
             (Some(p), Some(m)) => {
                 let unfiltered = match self.unfiltered.get(&p.placed) {
                     Some(done) => done.clone(),
@@ -712,8 +857,13 @@ impl Ctx<'_> {
         });
         let mut sm = SmartObject {
             contents_id,
+            // The uuid of the file in the linked-layer blocks, embedded (`liFD`) or not: the bytes stay
+            // in the preserved block, and `linked::is_embedded` tells the two kinds apart.
             source: SmartSource::Linked { path: id },
+            source_size: None,
             vector_preview,
+            // Any `pcVz` block may be the marker: an unknown payload can be stored ahead of it.
+            svgz_as_vector: rec.blocks.iter().any(|b| b.key == crate::svg::PSD_VECTOR_SVGZ && b.data.as_slice() == crate::svg::PSD_VECTOR_SVGZ_V1),
             transform,
             smart_filters: stack.filters,
             cache: Some(cache),
@@ -722,6 +872,7 @@ impl Ctx<'_> {
             filter_mask,
             warp,
             stack_mode: None,
+            interpolation: None,
             perspective,
         };
         crate::smart_map::pin_puppet_meshes(&mut sm);
@@ -877,6 +1028,93 @@ const LAYER_INFO_KEYS: [&[u8; 4]; 50] = [
     b"FMsk", b"PxSc", b"PxSD", b"cinf", b"ffxi", b"shpa", b"anFX", b"SoCo", b"GdFl", b"PtFl", b"TySh", b"tySh", b"SoLd", b"SoLE", b"PlLd", b"plLd",
 ];
 
+/// Rows `band` of a layer channel's `h`-row RLE plane decoded row by row for recovery (#24132): a
+/// row the strict PackBits decoder refuses because a complete packet runs past the row's end is
+/// decoded by craft-psd's recovery decoder, which clips the packet. Returns the band and how many
+/// rows were clipped. A row that ends short (a packet cut short, or too few samples), or data that
+/// isn't there, is still an error. Only the band's bytes are read and only its rows are held.
+fn recover_rle_rows(
+    ch: &craft_psd::ChannelData,
+    w: usize,
+    h: usize,
+    band: std::ops::Range<usize>,
+    depth: u16,
+    version: craft_psd::Version,
+) -> craft_psd::Result<(Vec<u8>, usize)> {
+    use craft_psd::PsdError;
+    use craft_psd::compression::packbits;
+    use std::borrow::Cow;
+    let row_bytes = if depth == 1 { w.div_ceil(8) } else { w * usize::from(depth / 8) };
+    let read = |at: usize, len: usize| match &ch.stored {
+        Some(stored) => stored.read_part(at as u64, len as u64).map(Cow::Owned),
+        None => at.checked_add(len).and_then(|end| ch.data.get(at..end)).map(Cow::Borrowed).ok_or(PsdError::UnexpectedEof { offset: at, needed: len }),
+    };
+    let size = if version.is_psb() { 4 } else { 2 };
+    let table_len = h.checked_mul(size).ok_or(PsdError::LimitExceeded("RLE row table size overflows"))?;
+    // The counts up to the band's end: the earlier ones say where the band starts.
+    let table = read(0, band.end.min(h) * size)?;
+    let count = |count: &[u8]| match *count {
+        [a, b] => usize::from(u16::from_be_bytes([a, b])),
+        [a, b, c, d] => usize::try_from(u32::from_be_bytes([a, b, c, d])).unwrap_or(usize::MAX),
+        _ => 0,
+    };
+    let (before, counts) = table.split_at_checked(band.start * size).ok_or(PsdError::LimitExceeded("RLE band outside its plane"))?;
+    let start = before.chunks_exact(size).map(count).fold(table_len, usize::saturating_add);
+    let len = counts.chunks_exact(size).map(count).fold(0, usize::saturating_add);
+    let data = read(start, len)?;
+    let plane_len = row_bytes.checked_mul(band.len()).ok_or(PsdError::LimitExceeded("band size overflows"))?;
+    let mut plane = Vec::new();
+    plane.try_reserve_exact(plane_len).map_err(|_| PsdError::OutOfMemory("not enough memory to recover the channel"))?;
+    let mut clipped = 0;
+    let mut at = 0_usize;
+    for n in counts.chunks_exact(size).map(count) {
+        let end = at.checked_add(n).filter(|&end| end <= data.len()).ok_or(PsdError::UnexpectedEof { offset: at, needed: n })?;
+        let src = &data[at..end];
+        at = end;
+        // A row with fewer samples than it is wide was cut, not overflowed: padding it would
+        // make pixels up, so it stays an error.
+        if !packbits_samples(src).is_some_and(|n| n >= row_bytes) {
+            return Err(PsdError::Decompress("PackBits row ended early".into()));
+        }
+        let start = plane.len();
+        plane.resize(start + row_bytes, 0);
+        if packbits::decode_to_slice(src, &mut plane[start..]).is_err() {
+            plane.truncate(start);
+            packbits::decode_padded_into(src, row_bytes, row_bytes, &mut plane)?;
+            clipped += 1;
+        }
+    }
+    Ok((plane, clipped))
+}
+
+/// How many samples the PackBits packets of `src` hold, before any clipping to the row; `None`
+/// when a packet is cut short, which clipping would not notice once the row is full.
+fn packbits_samples(src: &[u8]) -> Option<usize> {
+    let (mut at, mut n) = (0usize, 0usize);
+    while let Some(&h) = src.get(at) {
+        at += 1;
+        match h {
+            0..=127 => {
+                let len = usize::from(h) + 1;
+                if src.len() - at < len {
+                    return None;
+                }
+                n = n.saturating_add(len);
+                at += len;
+            }
+            128 => {}
+            _ => {
+                if at >= src.len() {
+                    return None;
+                }
+                n = n.saturating_add(257 - usize::from(h));
+                at += 1;
+            }
+        }
+    }
+    Some(n)
+}
+
 /// The key of an adjustment layer whose type no mapper knows (#6575), e.g. Photoshop 4's
 /// `hue ` or a type newer than PhotoCraft. Photoshop writes every adjustment layer without
 /// pixels and with "pixel data irrelevant" set (every one in the corpus; pixel, type and smart
@@ -904,7 +1142,7 @@ fn be_to_ne_plane(plane: &[u8], s: SampleType, n: usize) -> craft_psd::Result<Ve
 }
 
 pub(crate) fn unicode_names(data: &[u8]) -> Vec<String> {
-    craft_psd_names::unicode_names::records(data)
+    craft_psd::unicode_names::records(data)
         .map(|b| {
             let units: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect();
             String::from_utf16_lossy(&units).trim_end_matches('\0').to_string()
@@ -978,13 +1216,9 @@ fn write_rgba8(s: &mut Surface, canvas: Rect, data: &[u8]) -> Result<(), String>
 }
 
 pub(crate) fn parse_guides(data: &[u8], doc: &mut Document) {
-    let rd = |at: usize| data.get(at..at + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
-    let Some(count) = rd(12) else { return };
-    for i in 0..count as usize {
-        let at = 16 + i * 5;
-        let (Some(loc), Some(&dir)) = (rd(at), data.get(at + 4)) else { break };
-        let pos = f64::from(loc as i32) / 32.0;
-        if dir == 1 {
+    for g in craft_psd::guides::parse_v1_prefix(data) {
+        let pos = f64::from(g.location) / 32.0;
+        if g.direction == 1 {
             doc.guides.horizontal.push(pos);
         } else {
             doc.guides.vertical.push(pos);
@@ -1031,6 +1265,22 @@ fn mark_background(file: &PsdFile, layers: &mut [Layer]) {
         bottom.locks.transparency = true;
         bottom.locks.position = true;
     }
+}
+
+/// Layer Mask Display Options from the global layer mask info: colour space 0 (RGB) with 16-bit
+/// components, and the opacity in percent. Another colour space, or a short or out-of-range record,
+/// gives `None`: the document then opens with the value last confirmed.
+fn mask_overlay(file: &PsdFile) -> Option<photocraft_doc::MaskOverlay> {
+    let m = file.global_layer_mask.as_ref()?;
+    if m.overlay_color_space()? != 0 {
+        return None;
+    }
+    let [r, g, b, _] = m.color_components()?;
+    let opacity = m.opacity().filter(|&o| o <= 100)?;
+    // The kind byte ends the required record; one cut before it is short.
+    m.kind()?;
+    let c = |v: u16| f32::from(v) / 65535.0;
+    Some(photocraft_doc::MaskOverlay { color: photocraft_doc::Color::rgb(c(r), c(g), c(b)), opacity: f32::from(opacity) / 100.0 })
 }
 
 /// Converts a parsed PSD into a document, preserving best-effort recovery warnings.
@@ -1149,6 +1399,91 @@ pub(crate) fn can_recover_layers(file: &PsdFile) -> bool {
     import_format(file).1 && !file.layers().is_empty()
 }
 
+/// The largest encoded merged image kept to be written back (#4089). A larger one is rendered
+/// again on save, as before, rather than held in memory for the whole session.
+const MAX_KEPT_MERGED_BYTES: u64 = 256 << 20;
+
+/// The bytes of the merged image read from the file between two checks for a cancel.
+const KEPT_MERGED_READ_CHUNK: usize = 4 << 20;
+
+/// The opened file's merged image, which a PSD save writes back while the document still shows
+/// what it showed when opened (#4089); the returned function records that state. Only a layered
+/// file with a real merged image (not the white placeholder) keeps one: in any other file the
+/// merged image is the document's own pixels, and writing those gives it back.
+///
+/// The kept copy is not in the import's memory estimate, which admits the file without it: it
+/// takes what the import's allowance has left (`psd_max_pixel_bytes` included), and when that is
+/// too little nothing is kept and a save renders the merged image as before.
+///
+/// Bytes left in the file are read in pieces of [`KEPT_MERGED_READ_CHUNK`], checking `ctl` between
+/// them, so a cancel during a slow read is seen; it fails with [`IoError::Cancelled`].
+pub(crate) fn merged_to_keep(
+    file: &PsdFile,
+    ctl: &photocraft_raster::Interrupt,
+) -> Result<Option<impl FnOnce(&Document) -> photocraft_doc::PsdMergedImage + use<>>, crate::IoError> {
+    use crate::IoError;
+    let (_, layered, multichannel, _) = import_format(file);
+    let image = &file.image_data;
+    let known = !matches!(image.compression, craft_psd::compression::Compression::Unknown(_));
+    // An unassigned colour mode opens as RGB, which a save never writes the stored image for.
+    let known_mode = doc_mode(file.header.color_mode).is_some();
+    if !layered || multichannel || !known_mode || file.layers().is_empty() || file.has_real_merged_data() != Some(true) || !known {
+        return Ok(None);
+    }
+    let len = image.encoded_len();
+    // Bytes left in the source are read into a buffer that is kept as it is, and bytes in memory
+    // are copied once: either way the extra memory is the encoded length.
+    if len > MAX_KEPT_MERGED_BYTES || crate::psd_gate::consume_attempt_allowance(len).is_err() {
+        return Ok(None);
+    }
+    let mut data = Vec::new();
+    match &image.stored {
+        // Read in pieces straight into the kept buffer, so a cancel is seen between them on slow
+        // storage and no second buffer is held. A failed read keeps nothing; the save then renders
+        // the merged image as before.
+        Some(stored) => {
+            let Ok(total) = usize::try_from(stored.len) else {
+                return Ok(None);
+            };
+            if data.try_reserve_exact(total).is_err() {
+                return Ok(None);
+            }
+            data.resize(total, 0);
+            let mut at = 0;
+            while at < total {
+                ctl.check().map_err(|_| IoError::Cancelled)?;
+                let end = total.min(at.saturating_add(KEPT_MERGED_READ_CHUNK));
+                let Some(part) = data.get_mut(at..end) else {
+                    return Ok(None);
+                };
+                if stored.source.get().read_at(stored.offset.saturating_add(at as u64), part).is_err() {
+                    return Ok(None);
+                }
+                at = end;
+            }
+        }
+        None => {
+            if data.try_reserve_exact(image.data.len()).is_err() {
+                return Ok(None);
+            }
+            data.extend_from_slice(&image.data);
+        }
+    }
+    let h = &file.header;
+    let (compression, version, channels, depth, mode, has_alpha) =
+        (image.compression.as_u16(), h.version.as_u16(), h.channels, h.depth, h.color_mode.as_u16(), file.merged_has_alpha());
+    Ok(Some(move |doc: &Document| photocraft_doc::PsdMergedImage {
+        compression,
+        data: Arc::new(data),
+        version,
+        channels,
+        depth,
+        mode,
+        has_alpha,
+        shows: Arc::new(photocraft_doc::CompositeState::of(doc)),
+    }))
+}
+
 /// Reads the document-level metadata; the second value is the allocation failure that stopped a
 /// pattern from being read, which fails the open.
 fn read_initial_metadata(
@@ -1160,13 +1495,26 @@ fn read_initial_metadata(
     warnings: &mut Vec<String>,
 ) -> (bool, Option<String>) {
     let header = &file.header;
+    // An unusable resolution is reported after the loop, once no later resource can set one.
+    let (mut resolution_set, mut unusable_resolution) = (false, None);
+    // Each opened saved path's position among the file's saved path resources: the `pths` block
+    // lists them in that order.
+    let (mut saved_paths, mut path_ordinals) = (0usize, Vec::new());
     for resource in &file.resources {
         match resource.id {
             ids::RESOLUTION_INFO => {
                 if let Ok(info) = craft_psd::ResolutionInfo::from_bytes(&resource.data) {
                     let (x, y) = (info.h_res(), info.v_res());
-                    doc.resolution_dpi = x as f32;
-                    warnings.extend(crate::unequal_resolution_warning(x, y));
+                    // Below 1 ppi (the low end of the document range) the field is not a usable
+                    // resolution: some converters write the raw integer 1, 1/65536 ppi, and type
+                    // sized in points then lays out under a pixel (#21255). Keep the default.
+                    if x.is_finite() && x >= 1.0 {
+                        doc.resolution_dpi = x as f32;
+                        resolution_set = true;
+                        warnings.extend(crate::unequal_resolution_warning(x, y));
+                    } else {
+                        unusable_resolution = Some((x, y));
+                    }
                 }
             }
             ids::ICC_PROFILE => doc.icc_profile = Some(Arc::new(resource.data.clone())),
@@ -1183,27 +1531,43 @@ fn read_initial_metadata(
                     }
                 }
             }
-            id if crate::vector_map::SAVED_PATHS.contains(&id) => match crate::vector_map::path_from_resource(&resource.data, header.width, header.height) {
-                Some(path) => doc.paths.push(photocraft_doc::NamedPath {
-                    name: String::from_utf8_lossy(&resource.name).into_owned(),
-                    path,
-                    psd_raw: Some(Arc::new(resource.data.clone())),
-                }),
-                None => doc.metadata.psd_resources.push((id, String::from_utf8_lossy(&resource.name).into_owned(), Arc::new(resource.data.clone()))),
-            },
+            id if crate::vector_map::SAVED_PATHS.contains(&id) => {
+                match crate::vector_map::path_from_resource(&resource.data, header.width, header.height) {
+                    Some(path) => {
+                        path_ordinals.push(saved_paths);
+                        doc.paths.push(photocraft_doc::NamedPath {
+                            name: String::from_utf8_lossy(&resource.name).into_owned(),
+                            path,
+                            psd_raw: Some(Arc::new(resource.data.clone())),
+                            symmetry: None,
+                        });
+                    }
+                    None => doc.metadata.psd_resources.push((id, decode_resource_name(&resource.name), Arc::new(resource.data.clone()))),
+                }
+                saved_paths += 1;
+            }
             crate::vector_map::WORK_PATH => doc.work_path = crate::vector_map::path_from_resource(&resource.data, header.width, header.height),
             crate::vector_map::CLIPPING_PATH => {
-                let len = usize::from(resource.data.first().copied().unwrap_or(0));
-                let name = resource.data.get(1..1 + len).map(|bytes| String::from_utf8_lossy(bytes).into_owned()).unwrap_or_default();
-                doc.clipping_path = Some(photocraft_doc::ClippingPath { name, flatness: 0.0 });
-                doc.metadata.psd_resources.push((resource.id, String::from_utf8_lossy(&resource.name).into_owned(), Arc::new(resource.data.clone())));
+                let name = String::from_utf8_lossy(craft_psd::path::clipping_path_name(&resource.data).unwrap_or_default()).into_owned();
+                doc.clipping_path = Some(photocraft_doc::ClippingPath { name, flatness: crate::vector_map::clipping_flatness(&resource.data) });
+                doc.metadata.psd_resources.push((resource.id, decode_resource_name(&resource.name), Arc::new(resource.data.clone())));
             }
             crate::channel_map::ALPHA_IDENTIFIERS if !multichannel => {}
             id if MAPPED_RESOURCES.contains(&id) => {}
-            id => doc.metadata.psd_resources.push((id, String::from_utf8_lossy(&resource.name).into_owned(), Arc::new(resource.data.clone()))),
+            id => doc.metadata.psd_resources.push((id, decode_resource_name(&resource.name), Arc::new(resource.data.clone()))),
         }
     }
+    if let (false, Some((x, y))) = (resolution_set, unusable_resolution) {
+        warnings.push(format!(
+            "the stored resolution ({x} ppi horizontal, {y} ppi vertical) is below 1 ppi; the document opens at {} ppi for both",
+            doc.resolution_dpi
+        ));
+    }
     crate::guides_map::apply_colors(doc);
+    let first_path = doc.paths.len().saturating_sub(path_ordinals.len());
+    if let Some(opened) = doc.paths.get_mut(first_path..) {
+        crate::path_symmetry_map::apply(global, &path_ordinals, opened);
+    }
     doc.metadata.psd_global_blocks.extend(global.iter().cloned());
     // A 16/32-bit file whose layer block can't be parsed would otherwise open as a flattened
     // file without a word (#2700). The raw block is kept, but a PSD save writes the document's
@@ -1263,7 +1627,7 @@ pub(crate) fn psd_to_document_decoded_integrity(
 /// rechecks the fresh measurement once admitted, so a refused file never waits behind an active
 /// decode and a memory drop during the wait is seen before any pixel is decoded.
 fn legacy_admission(est: &crate::psd_budget::PsdMemoryEstimate, ctl: &photocraft_raster::Interrupt) -> Result<crate::psd_gate::AdmissionGuard, crate::IoError> {
-    if crate::psd_gate::is_holding_admission() {
+    if crate::psd_gate::in_enclosing_attempt() {
         // Cancellation is checked before the charge and admission is reentrant here, so a
         // cancelled or refused nested conversion never spends its parent's allowance.
         ctl.check().map_err(|_| crate::IoError::Cancelled)?;
@@ -1317,6 +1681,7 @@ fn psd_to_document_global(
         warnings.push(format!("unknown color mode {}; importing as RGB", h.color_mode.as_u16()));
     }
     let mut doc = Document::new("Untitled", Size::new(h.width, h.height), mode, depth);
+    doc.mask_overlay = mask_overlay(file);
     let (damaged, pattern_error) = read_initial_metadata(file, &global, &mut doc, layered, multichannel, &mut warnings);
 
     let fmt = doc.pixel_format();
@@ -1379,6 +1744,7 @@ fn finish_import(mut doc: Document, mut cx: Ctx<'_>, ctl: &photocraft_raster::In
     cx.warnings.extend(warnings);
     crate::slices_map::import(&mut doc);
     cx.warnings.extend(crate::text_styles_map::import(&mut doc));
+    cx.warnings.extend(crate::timeline_map::import(&mut doc));
     if ctl.cancelled() {
         return None;
     }
@@ -1416,6 +1782,8 @@ fn decode_merged(
     }
 }
 
+/// Fill `doc` from a decoded PSD: its Multichannel planes, its layers, or its flattened
+/// composite, whichever the file holds, then the alpha and spot channels beside them.
 fn import_decoded_content(import: DecodedImport<'_>, doc: &mut Document, cx: &mut Ctx<'_>) {
     if cx.fatal_error.is_some() {
         return;
@@ -1434,6 +1802,8 @@ fn import_decoded_content(import: DecodedImport<'_>, doc: &mut Document, cx: &mu
     }
 }
 
+/// Fill `doc` from a Multichannel PSD's merged planes, with the channel names the file carries.
+/// A plane size that overflows `usize` fails the import with an error; a missing plane is a warning.
 fn import_multichannel(file: &PsdFile, merged: &Option<craft_psd::Result<Vec<u8>>>, doc: &mut Document, cx: &mut Ctx<'_>) {
     if let Some(Ok(all)) = merged {
         let names = file.alpha_channel_names();
@@ -1451,7 +1821,7 @@ fn import_layered(import: DecodedImport<'_>, doc: &mut Document, cx: &mut Ctx<'_
     let cc = fmt.mode.color_channels();
     let tree = file.layer_tree_max_depth(photocraft_doc::MAX_GROUP_DEPTH);
     let space = photocraft_compose::cmyk_space(doc);
-    doc.layers = photocraft_color::convert::with_cmyk_space(space.as_ref(), || cx.build(&tree, 0));
+    doc.layers = photocraft_color::convert::with_cmyk_space(space.as_ref(), || cx.build(&tree, 0)).into();
     mark_background(file, &mut doc.layers);
     if let Some(Ok(craft_psd::resources::ResourceData::LayerGroupInfo(groups))) =
         file.resources.iter().find(|r| r.id == ids::LAYER_GROUP_INFO).and_then(craft_psd::resources::ImageResource::parsed)
@@ -1577,6 +1947,46 @@ fn import_flattened(
         Err(_) if matches!(merged, Some(Err(_))) => {}
         Err(error) => cx.warn_unreadable_data(format!("the image could not be read: {error}")),
     }
+    if h.color_mode == PsdMode::Indexed && cx.fatal_error.is_none() {
+        import_indexed_quick_mask(file, merged, sizes, canvas, doc, cx);
+    }
+}
+
+/// The Quick Mask of an Indexed file: the extra channel resource 1022 names, past the index
+/// plane, with its DisplayInfo record (colour, opacity, kind). Other extra channels of these
+/// files are not read.
+fn import_indexed_quick_mask(
+    file: &PsdFile,
+    merged: &Option<craft_psd::Result<Vec<u8>>>,
+    sizes: Option<(usize, usize)>,
+    canvas: Rect,
+    doc: &mut Document,
+    cx: &mut Ctx<'_>,
+) {
+    let (Some(r), Some(Ok(all)), Some((_, plane))) = (file.resource(crate::channel_map::QUICK_MASK_INFO), merged, sizes) else { return };
+    let Some(&[hi, lo]) = r.data.get(..2) else { return };
+    let idx = usize::from(u16::from_be_bytes([hi, lo]));
+    if idx < 1 || idx >= usize::from(file.header.channels) || file.header.depth != 8 {
+        return;
+    }
+    let Some(p) = merged_plane(all, idx, plane) else {
+        return cx.warn_unreadable_data(format!("merged extra channel {idx} is incomplete and was not imported"));
+    };
+    let mut s = Surface::new(cx.mask_fmt);
+    if let Err(error) = s.try_write_interleaved(canvas, p) {
+        return cx.allocation_failed(format!("extra channel {idx}: {error}"));
+    }
+    s.prune();
+    let name = file.alpha_channel_names().get(idx - 1).cloned().unwrap_or_else(|| "Quick Mask".into());
+    let mut channel = [AlphaChannel::new(name, s)];
+    if let Some(r) = file.resource(crate::channel_map::DISPLAY_INFO) {
+        crate::channel_map::apply_display_info(&r.data, true, idx - 1, &mut channel);
+    } else if let Some(r) = file.resource(crate::channel_map::DISPLAY_INFO_OLD) {
+        crate::channel_map::apply_display_info(&r.data, false, idx - 1, &mut channel);
+    }
+    let [mut channel] = channel;
+    channel.spot = None;
+    doc.quick_mask = Some(channel);
 }
 
 /// Spot inks whose DisplayInfo colour is in a space PhotoCraft doesn't read take their colour
@@ -1669,3 +2079,11 @@ fn import_extra_channels(import: DecodedImport<'_>, doc: &mut Document, cx: &mut
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "psd_import_embedded_smart_source_tests.rs"]
+mod embedded_smart_source_tests;
+
+#[cfg(test)]
+#[path = "psd_import_library_link_tests.rs"]
+mod library_link_tests;

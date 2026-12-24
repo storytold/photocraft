@@ -20,7 +20,7 @@ use craft_pdf::raster::{self, RenderCache};
 #[cfg(not(target_arch = "wasm32"))]
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 #[cfg(not(target_arch = "wasm32"))]
-use photocraft_doc::{Artboard, Document, Group, Layer, LayerContent};
+use photocraft_doc::{Artboard, ArtboardBackground, Document, Group, Layer, LayerContent};
 #[cfg(not(target_arch = "wasm32"))]
 use photocraft_geom::{Rect, Size};
 use photocraft_raster::Interrupt;
@@ -45,9 +45,33 @@ pub fn import(_name: &str, _bytes: &[u8], _opts: &ImportOptions, _ctl: &Interrup
     Err(IoError::Unsupported("PDF import needs the desktop build".into()))
 }
 
+/// How many pages the PDF `bytes` has, without rendering any; `None` when it can't be read.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn page_count(bytes: &[u8]) -> Option<usize> {
+    craft_pdf::open_slice_with_options(bytes, None, &craft_pdf::OpenOptions::default()).ok().map(|pdf| pdf.pages().len())
+}
+
+/// The web build reads no PDF.
+#[cfg(target_arch = "wasm32")]
+pub fn page_count(_bytes: &[u8]) -> Option<usize> {
+    None
+}
+
 /// Renders the selected PDF pages and opens each as one artboard.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn import(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -> Result<ImportResult, IoError> {
+    import_pages(name, bytes, opts, ctl, true)
+}
+
+/// Same as [`import`] (pages stay transparent where nothing is painted, #15407), for a PDF made from
+/// artwork that has no page of its own (a converted EPS).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn import_transparent(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -> Result<ImportResult, IoError> {
+    import_pages(name, bytes, opts, ctl, true)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt, transparent: bool) -> Result<ImportResult, IoError> {
     /// The most pages one import renders.
     const MAX_PAGES: usize = 16;
     /// Gap between the artboards, in document pixels.
@@ -158,7 +182,7 @@ pub fn import(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -
                     if layers.iter().any(|layer| matches!(&layer.content, LayerContent::Text(_))) {
                         editable_text = true;
                     }
-                    let group = Group { children: layers, expanded: true, artboard: Some(Artboard::new(rect)), frame_stroke: None };
+                    let group = Group { children: layers, expanded: true, artboard: Some(page_artboard(rect, transparent)), frame_stroke: None };
                     doc.layers.push(Layer::new(format!("Page {page_number}"), LayerContent::Group(group)));
                     x = x.saturating_add(width).saturating_add(GAP);
                     ctl.progress((index + 1) as f32 / count as f32);
@@ -182,12 +206,15 @@ pub fn import(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -
             scale: [(dpi / 72.0) as f32; 2],
             size: Some([width, height]),
             offset: [0.0, 0.0],
-            // PDF pages composite onto white, as every PDF viewer and the previous importer did.
-            // craft-pdf returns premultiplied RGBA8; an opaque background makes alpha 1, so the
-            // bytes below can be written as straight alpha. A transparent background would need
-            // un-premultiplying (dividing each colour by alpha) first.
-            background: [255, 255, 255, 255],
+            // Transparent, like the reference application's PDF import: areas the page paints
+            // nothing on stay clear (#15407). craft-pdf returns premultiplied RGBA8, which the
+            // band conversion below un-premultiplies.
+            background: [0, 0, 0, 0],
             color_replacement: None,
+            // craft-pdf's own default: up to 2^31 coverage values per page.
+            max_coverage: None,
+            // The page's own anti-aliased edges, as before the option existed.
+            hard_edges: false,
         };
         let rendered = render_page(page, &cache, &options, ctl).map_err(|error| render_error(page_number, dpi, error))?;
         if rendered.diagnostics.image_decode_failed {
@@ -217,13 +244,13 @@ pub fn import(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -
         for (band, rows) in bytes.chunks(band_bytes).enumerate() {
             ctl.check().map_err(|_| IoError::Cancelled)?;
             data.clear();
-            data.extend(rows.iter().map(|&value| f32::from(value) / 255.0));
+            data.extend(rows.as_chunks::<4>().0.iter().flat_map(|px| straight_rgba(px)));
             let top = (band * BAND_ROWS) as i32;
             let band_height = (rows.len() / row_bytes) as u32;
             surface.write_region(Rect::from_xywh(x as i32, top, width, band_height), &data);
         }
         let layer = Layer::new(format!("Page {page_number}"), LayerContent::Raster(surface));
-        let group = Group { children: vec![layer], expanded: true, artboard: Some(Artboard::new(rect)), frame_stroke: None };
+        let group = Group { children: vec![layer], expanded: true, artboard: Some(page_artboard(rect, transparent)), frame_stroke: None };
         doc.layers.push(Layer::new(format!("Page {page_number}"), LayerContent::Group(group)));
         x = x.saturating_add(width).saturating_add(GAP);
         ctl.progress((index + 1) as f32 / count as f32);
@@ -234,6 +261,17 @@ pub fn import(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -
     }
 
     Ok(ImportResult { warnings, document: doc, source_read_only: false, preview_only: false })
+}
+
+/// One premultiplied RGBA8 pixel from craft-pdf as straight-alpha floats in 0..=1. A fully clear
+/// pixel has no colour to recover and becomes clear black.
+fn straight_rgba(px: &[u8]) -> [f32; 4] {
+    let a = f32::from(px[3]) / 255.0;
+    if a == 0.0 {
+        return [0.0; 4];
+    }
+    let c = |v: u8| (f32::from(v) / 255.0 / a).min(1.0);
+    [c(px[0]), c(px[1]), c(px[2]), a]
 }
 
 /// Renders one page, forwarding `ctl`'s cancellation to craft-pdf while it interprets content.
@@ -274,6 +312,16 @@ fn render_page<'a>(
 }
 
 /// One page's raster width or height in pixels at `dpi`, at least one.
+/// A page's artboard: white like a PDF page, or transparent for artwork with no page (an EPS).
+#[cfg(not(target_arch = "wasm32"))]
+fn page_artboard(rect: Rect, transparent: bool) -> Artboard {
+    let mut artboard = Artboard::new(rect);
+    if transparent {
+        artboard.background = ArtboardBackground::Transparent;
+    }
+    artboard
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn page_pixels(points: f64, dpi: f64) -> u32 {
     (points * dpi / 72.0).round().max(1.0) as u32
@@ -338,23 +386,50 @@ fn render_error(page: usize, dpi: f64, error: raster::Error) -> IoError {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
+    use std::fmt::Write as _;
     use std::sync::atomic::AtomicUsize;
 
     use lopdf::{Document as PdfDocument, Object, Stream, dictionary};
 
     use super::*;
 
+    /// #15407: craft-pdf's premultiplied pixels become straight alpha, so a half-covered edge
+    /// keeps its colour instead of darkening, and clear stays clear.
+    #[test]
+    fn premultiplied_pixels_become_straight_alpha() {
+        assert_eq!(straight_rgba(&[0, 0, 0, 0]), [0.0; 4]);
+        assert_eq!(straight_rgba(&[255, 0, 0, 255]), [1.0, 0.0, 0.0, 1.0]);
+        let [r, g, b, a] = straight_rgba(&[0, 0, 128, 128]);
+        assert_eq!((r, g), (0.0, 0.0));
+        assert!((b - 1.0).abs() < 1e-6, "half-covered blue stays full blue, got {b}");
+        assert!((a - 128.0 / 255.0).abs() < 1e-6);
+        assert!(straight_rgba(&[200, 0, 0, 100])[0] <= 1.0, "colour above alpha is clamped");
+    }
+
     /// A one-page PDF whose content stream is `operators` short strokes: rendering costs time
     /// per operator, not per pixel.
     fn dense_operator_pdf(operators: usize) -> Result<Vec<u8>, lopdf::Error> {
         let mut pdf = PdfDocument::with_version("1.5");
         let pages_id = pdf.new_object_id();
+        // Both coordinates repeat at the end of the grid. Reuse its exact PDF commands
+        // so the cancellation case still renders the same number and order of strokes.
+        const COLUMNS: usize = 200;
+        const ROWS: usize = 100;
+        const STROKES_PER_GRID: usize = COLUMNS * ROWS;
+        let distinct_strokes = operators.min(STROKES_PER_GRID);
+        let mut grid = String::with_capacity(distinct_strokes * 24);
+        for i in 0..distinct_strokes {
+            let x = (i % COLUMNS) as f32 * 0.5;
+            let y = (i / COLUMNS) as f32 * 0.5;
+            writeln!(grid, "{x:.1} {y:.1} m {:.1} {y:.1} l S", x + 0.4).map_err(std::io::Error::other)?;
+        }
         let mut content = String::with_capacity(operators.saturating_mul(24));
         content.push_str("0 0 1 RG 0.5 w\n");
-        for i in 0..operators {
-            let x = (i % 200) as f32 * 0.5;
-            let y = ((i / 200) % 100) as f32 * 0.5;
-            content.push_str(&format!("{x:.1} {y:.1} m {:.1} {y:.1} l S\n", x + 0.4));
+        for _ in 0..operators / STROKES_PER_GRID {
+            content.push_str(&grid);
+        }
+        for stroke in grid.split_inclusive('\n').take(operators % STROKES_PER_GRID) {
+            content.push_str(stroke);
         }
         let content_id = pdf.add_object(Stream::new(dictionary! {}, content.into_bytes()));
         let page_id = pdf.add_object(dictionary! {
@@ -387,8 +462,15 @@ mod tests {
         let pdf = dense_operator_pdf(1_000_000).expect("writing the dense PDF");
         let document = craft_pdf::open_slice_with_options(&pdf, None, &craft_pdf::OpenOptions::default()).expect("the dense PDF opens");
         let cache = RenderCache::new();
-        let options =
-            raster::Options { scale: [1.0, 1.0], size: Some([200, 100]), offset: [0.0, 0.0], background: [255, 255, 255, 255], color_replacement: None };
+        let options = raster::Options {
+            scale: [1.0, 1.0],
+            size: Some([200, 100]),
+            offset: [0.0, 0.0],
+            background: [255, 255, 255, 255],
+            color_replacement: None,
+            max_coverage: None,
+            hard_edges: false,
+        };
         let polls = AtomicUsize::new(0);
         // `render_page` checks once before spawning; the watcher then polls every 5 ms. Ten
         // polls put the cancellation about 45 ms into a render that takes much longer.

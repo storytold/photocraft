@@ -1,9 +1,8 @@
 //! Vector data ⇄ PSD: synthetic round trips of paths, shape layers and vector masks, plus a
-//! corpus check (`corpus/psd`, feature `corpus`) that compares our rasterization
-//! of every plain shape layer with the pixels Photoshop stored for it.
+//! corpus check (`corpus/psd`: its sample in `photocraft_testkit::corpus`, every file with
+//! `PHOTOCRAFT_FULL_SWEEP=1`; feature `corpus`) that compares our rasterization of every plain
+//! shape layer with the pixels Photoshop stored for it.
 
-#[cfg(feature = "corpus")]
-use std::path::{Path as FsPath, PathBuf};
 #[cfg(feature = "corpus")]
 use std::sync::Arc;
 
@@ -11,8 +10,8 @@ use std::sync::Arc;
 use craft_psd::PsdFile;
 use photocraft_color::{Color, ColorMode, SampleType};
 use photocraft_doc::{
-    Document, Fill, Knot, Layer, LayerContent, LineCap, LineJoin, LiveShape, NamedPath, Path, PathOp, ShapeLayer, ShapeStroke, Size, StrokeAlign, Subpath,
-    VectorMask,
+    Document, Fill, GradientStyle, Knot, Layer, LayerContent, LineCap, LineJoin, LiveShape, NamedPath, Path, PathOp, Pattern, ShapeLayer, ShapeStroke, Size,
+    StrokeAlign, Subpath, VectorMask,
 };
 use photocraft_geom::{Point, Rect};
 use photocraft_io::*;
@@ -52,10 +51,10 @@ fn shape_layer(sh: ShapeLayer) -> Layer {
 #[test]
 fn saved_paths_work_path_and_clipping_roundtrip() {
     let mut d = doc();
-    d.paths.push(NamedPath { name: "Outline".into(), path: path(), psd_raw: None });
+    d.paths.push(NamedPath { name: "Outline".into(), path: path(), psd_raw: None, symmetry: None });
     let mut inv = path();
     inv.inverted = true;
-    d.paths.push(NamedPath { name: "Inverted".into(), path: inv, psd_raw: None });
+    d.paths.push(NamedPath { name: "Inverted".into(), path: inv, psd_raw: None, symmetry: None });
     d.work_path = Some(Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (128.0, 0.0), (128.0, 128.0)])]));
     d.clipping_path = Some(photocraft_doc::ClippingPath { name: "Outline".into(), flatness: 0.0 });
     let b = roundtrip(&d);
@@ -76,6 +75,88 @@ fn saved_paths_work_path_and_clipping_roundtrip() {
     let mut b3 = c.clone();
     b3.clipping_path = None;
     assert!(roundtrip(&b3).clipping_path.is_none());
+}
+
+#[test]
+fn clipping_path_resource_2999_unchanged_flatness_only_and_new_export() {
+    let mut d = doc();
+    d.paths.push(NamedPath { name: "Outline".into(), path: path(), psd_raw: None, symmetry: None });
+    d.clipping_path = Some(photocraft_doc::ClippingPath { name: "Outline".into(), flatness: 2.5 });
+
+    // New export: writes Pascal name + 16.16 fixed flatness.
+    let fresh_bytes = export(&d, "x.psd", &ExportOptions::default()).unwrap().bytes;
+    let fresh_file = craft_psd::PsdFile::from_bytes(&fresh_bytes).unwrap();
+    let fresh_2999 = fresh_file.resources.iter().find(|r| r.id == 2999).expect("2999 resource");
+    assert_eq!(fresh_2999.data, b"\x07Outline\x00\x02\x80\x00");
+
+    // Imported 2999 with extra trailing bytes (e.g. fill-rule) is preserved unchanged when name matches.
+    let mut custom_file = fresh_file.clone();
+    let custom_payload = b"\x07Outline\x00\x01\x00\x00\x00\x00\x00\x01".to_vec();
+    custom_file.resources.iter_mut().find(|r| r.id == 2999).unwrap().data = custom_payload.clone();
+    let mut imported = import("x.psd", &custom_file.to_bytes().unwrap()).unwrap().document;
+    assert_eq!(imported.clipping_path.as_ref().unwrap().flatness, 1.0);
+    let reexported = export(&imported, "x.psd", &ExportOptions::default()).unwrap().bytes;
+    let reexported_2999 = craft_psd::PsdFile::from_bytes(&reexported).unwrap().resources.into_iter().find(|r| r.id == 2999).unwrap();
+    assert_eq!(reexported_2999.data, custom_payload);
+
+    // A flatness-only edit changes only the fixed-point field, not the Pascal name or suffix.
+    imported.clipping_path.as_mut().unwrap().flatness = 5.0;
+    let flatness_edit = export(&imported, "x.psd", &ExportOptions::default()).unwrap().bytes;
+    let flatness_2999 = craft_psd::PsdFile::from_bytes(&flatness_edit).unwrap().resources.into_iter().find(|r| r.id == 2999).unwrap();
+    assert_eq!(flatness_2999.data, b"\x07Outline\x00\x05\x00\x00\x00\x00\x00\x01");
+    let mut edited = import("x.psd", &flatness_edit).unwrap().document;
+    assert_eq!(edited.clipping_path.as_ref().unwrap().flatness, 5.0);
+
+    // Printer default (zero) is also an explicit edit and retains the fill rule and tail.
+    edited.clipping_path.as_mut().unwrap().flatness = 0.0;
+    let reset = export(&edited, "x.psd", &ExportOptions::default()).unwrap().bytes;
+    let reset_2999 = craft_psd::PsdFile::from_bytes(&reset).unwrap().resources.into_iter().find(|r| r.id == 2999).unwrap();
+    assert_eq!(reset_2999.data, b"\x07Outline\x00\x00\x00\x00\x00\x00\x00\x01");
+
+    // Legacy resources without a flatness field keep their bytes unless flatness is edited.
+    let resource = custom_file.resources.iter_mut().find(|r| r.id == 2999).unwrap();
+    resource.data = b"\x07Outline".to_vec();
+    let mut legacy = import("x.psd", &custom_file.to_bytes().unwrap()).unwrap().document;
+    let legacy_unchanged = export(&legacy, "x.psd", &ExportOptions::default()).unwrap().bytes;
+    let legacy_2999 = craft_psd::PsdFile::from_bytes(&legacy_unchanged).unwrap().resources.into_iter().find(|r| r.id == 2999).unwrap();
+    assert_eq!(legacy_2999.data, b"\x07Outline");
+    legacy.clipping_path.as_mut().unwrap().flatness = 1.5;
+    let legacy_edit = export(&legacy, "x.psd", &ExportOptions::default()).unwrap().bytes;
+    let legacy_2999 = craft_psd::PsdFile::from_bytes(&legacy_edit).unwrap().resources.into_iter().find(|r| r.id == 2999).unwrap();
+    assert_eq!(legacy_2999.data, b"\x07Outline\x00\x01\x80\x00");
+}
+
+#[test]
+fn clipping_path_resource_2999_duplicate_and_rename_parity() {
+    let mut d = doc();
+    d.paths.push(NamedPath { name: "Outline".into(), path: path(), psd_raw: None, symmetry: None });
+    d.paths.push(NamedPath { name: "Other".into(), path: path(), psd_raw: None, symmetry: None });
+    d.clipping_path = Some(photocraft_doc::ClippingPath { name: "Outline".into(), flatness: 1.0 });
+
+    let fresh_bytes = export(&d, "x.psd", &ExportOptions::default()).unwrap().bytes;
+    let mut file = craft_psd::PsdFile::from_bytes(&fresh_bytes).unwrap();
+    let last_payload = b"\x07Outline\x00\x03\x00\x00\x00\x00\x00\x01".to_vec();
+    file.resources.push(craft_psd::ImageResource::new(2999, last_payload.clone()));
+
+    let mut imported = import("x.psd", &file.to_bytes().unwrap()).unwrap().document;
+    assert_eq!(imported.clipping_path.as_ref().unwrap().flatness, 3.0);
+
+    // Unchanged relative to the last matching 2999 resource preserves its bytes.
+    let unchanged = export(&imported, "x.psd", &ExportOptions::default()).unwrap().bytes;
+    let unchanged_2999: Vec<_> = craft_psd::PsdFile::from_bytes(&unchanged).unwrap().resources.into_iter().filter(|r| r.id == 2999).map(|r| r.data).collect();
+    assert_eq!(unchanged_2999.last().unwrap(), &last_payload);
+
+    // Flatness edit updates the fixed-point field while preserving the trailing fill-rule bytes.
+    imported.clipping_path.as_mut().unwrap().flatness = 4.0;
+    let edited = export(&imported, "x.psd", &ExportOptions::default()).unwrap().bytes;
+    let edited_2999: Vec<_> = craft_psd::PsdFile::from_bytes(&edited).unwrap().resources.into_iter().filter(|r| r.id == 2999).map(|r| r.data).collect();
+    assert_eq!(edited_2999.last().unwrap(), b"\x07Outline\x00\x04\x00\x00\x00\x00\x00\x01");
+
+    // Renaming the clipping path drops the old 2999 resources and emits a fresh one.
+    imported.clipping_path = Some(photocraft_doc::ClippingPath { name: "Other".into(), flatness: 2.0 });
+    let renamed = export(&imported, "x.psd", &ExportOptions::default()).unwrap().bytes;
+    let renamed_2999: Vec<_> = craft_psd::PsdFile::from_bytes(&renamed).unwrap().resources.into_iter().filter(|r| r.id == 2999).map(|r| r.data).collect();
+    assert_eq!(renamed_2999, vec![b"\x05Other\x00\x02\x00\x00".to_vec()]);
 }
 
 #[test]
@@ -135,6 +216,217 @@ fn shape_layer_typed_roundtrip() {
     }
 }
 
+/// The pixels the unstroked shape `layer` renders over the 256-px canvas. `render_shape` leaves a
+/// pattern fill transparent (it has no pattern table), so a pattern is laid out from `d`'s
+/// patterns by the compositor's fill-layer renderer and clipped to the shape's coverage.
+fn shape_pixels(d: &Document, layer: &Layer) -> photocraft_raster::Surface {
+    let (fmt, canvas) = (photocraft_color::PixelFormat::RGBA8, Rect::new(0, 0, 256, 256));
+    let LayerContent::Shape(sh) = &layer.content else { panic!("not a shape") };
+    assert!(sh.stroke.is_none(), "shape_pixels renders the fill only");
+    let Some(f @ Fill::Pattern { .. }) = &sh.fill else { return photocraft_vector::render_shape(sh, fmt, canvas) };
+    let coverage = photocraft_vector::render_shape(&ShapeLayer { fill: Some(Fill::Solid(Color::WHITE)), ..sh.clone() }, fmt, canvas);
+    let paint = photocraft_compose::render_fill_content(layer, f, canvas, &d.patterns);
+    assert_eq!(paint.rect, canvas);
+    let mut data = Vec::with_capacity(paint.px.len() * 4);
+    for (i, p) in paint.px.iter().enumerate() {
+        let (x, y) = ((i % 256) as i32, (i / 256) as i32);
+        data.extend_from_slice(&[p[0], p[1], p[2], p[3] * coverage.pixel(x, y)[3]]);
+    }
+    let mut out = photocraft_raster::Surface::new(fmt);
+    out.write_region(canvas, &data);
+    out
+}
+
+/// Saves `d` with a "Shape" layer whose fill `fill` lives in a kept `vscg` block, as PSD and
+/// as PSB, first unedited and then with the fill changed to `edited` (a fill of the same type).
+/// Each save must keep the fill in `vscg` alone, with no `SoCo`/`GdFl`/`PtFl` next to it, and
+/// reopen as a shape with the fill it was saved with (#1281).
+fn assert_vscg_fill_is_not_doubled(mut d: Document, fill: Fill, edited: Fill) {
+    let fill_keys = |bytes: &[u8]| -> Vec<[u8; 4]> {
+        let f = craft_psd::PsdFile::from_bytes(bytes).unwrap();
+        let l = f.layers().iter().find(|l| l.name() == "Shape").expect("shape record");
+        l.blocks.iter().map(|b| b.key).filter(|k| matches!(k, b"vscg" | b"SoCo" | b"GdFl" | b"PtFl")).collect()
+    };
+    let sh = ShapeLayer { path: path(), fill: Some(fill.clone()), ..Default::default() };
+    let mut layer = shape_layer(sh);
+    layer.psd_blocks.push((*b"vscg", std::sync::Arc::new(photocraft_io::vector_map::vscg_bytes(&fill))));
+    let at = d.layers.len();
+    d.layers.push(layer);
+    for (step, want) in [("unedited", fill), ("edited", edited)] {
+        // The edited step changes the model only: the kept `vscg` still holds the old fill and
+        // must be rewritten.
+        let LayerContent::Shape(s) = &mut d.layers[at].content else { panic!("not a shape") };
+        s.fill = Some(want.clone());
+        // Re-render the layer pixels too, as an edit does, so the save carries the new fill's
+        // pixels. Sample a point inside the path, outside its subtracted triangle: every fixture
+        // fill is opaque there, so a blank sample would make the pixel check below vacuous.
+        let fresh = shape_pixels(&d, &d.layers[at]);
+        let expected = fresh.pixel(60, 80);
+        assert!(expected.get(3).is_some_and(|a| *a > 0.0), "{step}: the rendered fill is blank: {expected:?}");
+        let LayerContent::Shape(s) = &mut d.layers[at].content else { panic!("not a shape") };
+        s.cache = Some(fresh);
+        for psb in [false, true] {
+            let name = if psb { "x.psb" } else { "x.psd" };
+            let out = export(&d, name, &ExportOptions { force_psb: psb, ..Default::default() }).unwrap();
+            assert_eq!(out.bytes.get(4..6), Some(&[0, u8::from(psb) + 1][..]), "{name}: version");
+            assert_eq!(fill_keys(&out.bytes), vec![*b"vscg"], "{name}: {step}");
+            let back = import(name, &out.bytes).unwrap().document;
+            let LayerContent::Shape(s) = &back.layers[at].content else { panic!("{name}: {step}: not a shape") };
+            assert_eq!(s.fill.as_ref(), Some(&want), "{name}: {step}");
+            // The saved layer pixels are the rendering of the fill that was saved.
+            assert_eq!(s.cache.as_ref().expect("stored pixels").pixel(60, 80), expected, "{name}: {step}: pixels");
+        }
+    }
+}
+
+/// #1281: a solid-colour shape whose fill lives in `vscg`, as in every shape Photoshop writes,
+/// saves that fill in `vscg` alone (also after the fill is edited), never with an added `SoCo`
+/// next to it.
+#[test]
+fn vscg_shape_fill_is_not_doubled_by_a_fill_block() {
+    assert_vscg_fill_is_not_doubled(doc(), Fill::Solid(Color::rgb(1.0, 0.0, 0.0)), Fill::Solid(Color::rgb(0.0, 0.0, 1.0)));
+}
+
+/// #1281: a gradient shape whose fill lives in `vscg` saves it there alone, never with an added
+/// `GdFl`, and reopens with the same gradient, also after the gradient is edited.
+#[test]
+fn vscg_gradient_shape_fill_is_not_doubled_by_a_fill_block() {
+    let (red, blue, green) = (Color::rgb(1.0, 0.0, 0.0), Color::rgb(0.0, 0.0, 1.0), Color::rgb(0.0, 1.0, 0.0));
+    let fill = Fill::gradient(vec![(0.0, red), (1.0, blue)], 45.0, 0.5, GradientStyle::Radial, true);
+    let edited = Fill::gradient(vec![(0.0, green), (0.25, red), (1.0, blue)], 30.0, 1.0, GradientStyle::Linear, false);
+    assert_vscg_fill_is_not_doubled(doc(), fill, edited);
+}
+
+/// #1281: a pattern shape whose fill lives in `vscg` saves it there alone, never with an added
+/// `PtFl`, and reopens with the same pattern reference, scale and placement, also after they
+/// are edited.
+#[test]
+fn vscg_pattern_shape_fill_is_not_doubled_by_a_fill_block() {
+    let mut surface = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+    surface.fill_rect(Rect::new(0, 0, 4, 4), &[0.2, 0.4, 0.9, 1.0]);
+    let id = "059289fb-0000-4000-8000-000000001281".to_string();
+    let mut d = doc();
+    d.patterns.push(Pattern { id: id.clone(), name: "Blue".into(), width: 4, height: 4, source_mode: None, source_table: None, surface });
+    let fill = Fill::Pattern { name: "Blue".into(), scale: 0.5, id: id.clone(), angle: 30.0, link: true, phase: (2.0, 3.0) };
+    let edited = Fill::Pattern { name: "Blue".into(), scale: 2.0, id, angle: 0.0, link: false, phase: (0.0, 0.0) };
+    assert_vscg_fill_is_not_doubled(d, fill, edited);
+}
+
+/// #1281: a shape saved by an earlier PhotoCraft keeps its fill in `vscg` and also in a standalone
+/// `SoCo`/`GdFl` block. After the fill is edited, PSD and PSB saves hold the edited fill in
+/// `vscg` alone: the standalone block, which would still hold the old fill, is dropped.
+#[test]
+fn vscg_shape_drops_a_stale_standalone_fill_block() {
+    let (red, blue, green) = (Color::rgb(1.0, 0.0, 0.0), Color::rgb(0.0, 0.0, 1.0), Color::rgb(0.0, 1.0, 0.0));
+    let gradient = Fill::gradient(vec![(0.0, red), (1.0, blue)], 45.0, 0.5, GradientStyle::Radial, true);
+    for (fill, edited) in [(Fill::Solid(red), Fill::Solid(blue)), (gradient, Fill::Solid(green))] {
+        let mut d = doc();
+        let mut layer = shape_layer(ShapeLayer { path: path(), fill: Some(fill.clone()), ..Default::default() });
+        layer.psd_blocks.push((*b"vscg", std::sync::Arc::new(photocraft_io::vector_map::vscg_bytes(&fill))));
+        let (key, mut stale) = photocraft_io::blocks::write_fill(&fill);
+        stale.resize(stale.len().next_multiple_of(4), 0);
+        layer.psd_blocks.push((key, std::sync::Arc::new(stale)));
+        let at = d.layers.len();
+        d.layers.push(layer);
+        let LayerContent::Shape(s) = &mut d.layers[at].content else { panic!("not a shape") };
+        s.fill = Some(edited.clone());
+        let fresh = shape_pixels(&d, &d.layers[at]);
+        let LayerContent::Shape(s) = &mut d.layers[at].content else { panic!("not a shape") };
+        s.cache = Some(fresh);
+        for psb in [false, true] {
+            let name = if psb { "x.psb" } else { "x.psd" };
+            let out = export(&d, name, &ExportOptions { force_psb: psb, ..Default::default() }).unwrap();
+            let f = craft_psd::PsdFile::from_bytes(&out.bytes).unwrap();
+            let l = f.layers().iter().find(|l| l.name() == "Shape").expect("shape record");
+            let fills: Vec<_> = l.blocks.iter().filter(|b| matches!(&b.key, b"vscg" | b"SoCo" | b"GdFl" | b"PtFl")).collect();
+            assert_eq!(fills.iter().map(|b| b.key).collect::<Vec<_>>(), vec![*b"vscg"], "{name}: {key:?}");
+            assert_eq!(photocraft_io::vector_map::fill_from_vscg(&fills[0].data).as_ref(), Some(&edited), "{name}: vscg");
+            let back = import(name, &out.bytes).unwrap().document;
+            let LayerContent::Shape(s) = &back.layers[at].content else { panic!("{name}: not a shape") };
+            assert_eq!(s.fill.as_ref(), Some(&edited), "{name}");
+        }
+    }
+}
+
+/// `vogk` as the reference application writes it for a rectangle on `rect` (`[x, y, w, h]`, where
+/// it is now) with `radii`, after a move or scale recorded as `trnf` (`[xx, xy, yx, yy, tx, ty]`).
+fn transformed_vogk(rect: [f64; 4], radii: f64, trnf: [f64; 6]) -> Vec<u8> {
+    use craft_psd::descriptor::{Descriptor, Value, VersionedDescriptor};
+    let px = |v: f64| Value::UnitFloat { unit: *b"#Pxl", value: v };
+    let [x, y, w, h] = rect;
+    let bbox = Descriptor::new("unitRect")
+        .with("unitValueQuadVersion", Value::Integer(1))
+        .with("Top ", px(y))
+        .with("Left", px(x))
+        .with("Btom", px(y + h))
+        .with("Rght", px(x + w));
+    let pnt = |p: [f64; 2]| Value::Descriptor(Descriptor::new("Pnt ").with("Hrzn", Value::Double(p[0])).with("Vrtc", Value::Double(p[1])));
+    let corners = [("rectangleCornerA", [x, y]), ("rectangleCornerB", [x + w, y]), ("rectangleCornerC", [x + w, y + h]), ("rectangleCornerD", [x, y + h])]
+        .into_iter()
+        .fold(Descriptor::new("null"), |d, (k, p)| d.with(k, pnt(p)));
+    let rounded = ["topRight", "topLeft", "bottomLeft", "bottomRight"]
+        .into_iter()
+        .fold(Descriptor::new("radii").with("unitValueQuadVersion", Value::Integer(1)), |d, k| d.with(k, px(radii)));
+    let t = ["xx", "xy", "yx", "yy", "tx", "ty"].into_iter().zip(trnf).fold(Descriptor::new("Trnf"), |d, (k, v)| d.with(k, Value::Double(v)));
+    let o = Descriptor::new("null")
+        .with("keyOriginType", Value::Integer(if radii > 0.0 { 2 } else { 1 }))
+        .with("keyOriginResolution", Value::Double(72.0))
+        .with("keyOriginRRectRadii", Value::Descriptor(rounded))
+        .with("keyOriginShapeBBox", Value::Descriptor(bbox))
+        .with("keyOriginBoxCorners", Value::Descriptor(corners))
+        .with("Trnf", Value::Descriptor(t))
+        .with("keyOriginIndex", Value::Integer(0));
+    let d = Descriptor::new("null").with("keyDescriptorList", Value::List(vec![Value::Descriptor(o)]));
+    let mut out = 1u32.to_be_bytes().to_vec();
+    out.extend(VersionedDescriptor::new(d).to_bytes());
+    out
+}
+
+/// The shape a PSD shape layer opens as, from its path (`vsms`) and its origination (`vogk`).
+fn opened(path: &Path, vogk: &[u8]) -> ShapeLayer {
+    let vsms = vector_map::vmsk_bytes(path, 0, 256, 256);
+    let mut sh = ShapeLayer::default();
+    let block = |k: &[u8; 4]| match k {
+        b"vsms" => Some(vsms.clone()),
+        b"vogk" => Some(vogk.to_vec()),
+        _ => None,
+    };
+    vector_map::shape_from_blocks(&mut sh, &block, 256, 256, 72.0);
+    sh
+}
+
+/// #22755: a rectangle moved or scaled after it was drawn opens as a live rectangle on the box
+/// its path fills, so Properties shows its Shape section and corner radii, and saving keeps its
+/// `vogk`. A rotated one stays a plain path.
+#[test]
+fn moved_and_scaled_rectangles_open_live() {
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-3;
+    let on_path = |live: &Option<LiveShape>, path: &Path| {
+        let (l, t, r, b) = path.control_bounds().unwrap();
+        matches!(live, Some(LiveShape::Rect { rect, .. }) if close(rect[0], l) && close(rect[1], t) && close(rect[0] + rect[2], r) && close(rect[1] + rect[3], b))
+    };
+    // Drawn at 10,20 40x30 with 4 px corners, then scaled 2x and moved to 25,34 80x60.
+    let path = photocraft_vector::shapes::rounded_rect(25.0, 34.0, 80.0, 60.0, [8.0; 4]);
+    let vogk = transformed_vogk([25.0, 34.0, 80.0, 60.0], 8.0, [2.0, 0.0, 0.0, 2.0, 5.0, -6.0]);
+    let sh = opened(&path, &vogk);
+    assert!(on_path(&sh.live, &path), "a scaled, moved rounded rectangle is live on its path's box: {:?}", sh.live);
+    assert!(matches!(sh.live, Some(LiveShape::Rect { radii, .. }) if radii.iter().all(|r| close(*r, 8.0))), "{:?}", sh.live);
+    let mut raw = vec![(*b"vogk", vogk.clone())];
+    vector_map::shape_blocks(&sh, &mut raw, 256, 256, 72.0);
+    assert!(raw.iter().any(|(k, d)| k == b"vogk" && *d == vogk), "an unedited origination saves unchanged");
+
+    // Moved only, square corners.
+    let path = photocraft_vector::shapes::rect(8.0, -14.0, 22.0, 22.0);
+    let sh = opened(&path, &transformed_vogk([8.0, -14.0, 22.0, 22.0], 0.0, [1.0, 0.0, 0.0, 1.0, 3.0, -8.0]));
+    assert!(on_path(&sh.live, &path), "a moved rectangle is live on its path's box: {:?}", sh.live);
+
+    // A rotation, or round corners scaled unevenly, has no live rectangle.
+    let rotated = transformed_vogk([8.0, -14.0, 22.0, 22.0], 0.0, [0.0, 1.0, -1.0, 0.0, 60.0, 0.0]);
+    assert_eq!(opened(&path, &rotated).live, None);
+    let uneven = transformed_vogk([8.0, -14.0, 22.0, 22.0], 4.0, [2.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    assert_eq!(opened(&path, &uneven).live, None);
+}
+
 /// #6180: Appearance fill and stroke alphas survive PSD save/load, and a redraw
 /// (move/crop) uses those values instead of snapping to opaque.
 #[test]
@@ -168,37 +460,64 @@ fn rectangle_appearance_alphas_survive_psd_and_redraw() {
 
 #[test]
 fn custom_stroke_styles_roundtrip_through_psd_vstk() {
+    let base = doc();
+    let clip = base.bounds();
     for align in [StrokeAlign::Inside, StrokeAlign::Center, StrokeAlign::Outside] {
         for (cap, join) in [(LineCap::Butt, LineJoin::Miter), (LineCap::Round, LineJoin::Round), (LineCap::Square, LineJoin::Bevel)] {
+            let want = ShapeStroke {
+                width: 5.0,
+                paint: Fill::Solid(Color::rgb(0.0, 0.0, 1.0)),
+                opacity: 0.5,
+                align,
+                cap,
+                join,
+                miter_limit: 2.0,
+                dashes: vec![0.0, 2.0, 4.0, 1.0],
+                dash_offset: -0.5,
+            };
+            let shape = ShapeLayer {
+                path: Path::new(vec![Subpath::polygon(&[(32.0, 32.0), (160.0, 32.0), (96.0, 160.0)])]),
+                stroke: Some(want.clone()),
+                ..Default::default()
+            };
+            // The RGBA8 cache and the reference pixels are independent of PSD sample depth.
+            let before = photocraft_vector::CompiledShape::new(&shape, 0.01, clip).render_rgba(clip);
+            let cached = shape_layer(shape).content;
             for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
-                let mut d = doc();
+                let mut d = base.clone();
                 d.depth = depth;
-                let want = ShapeStroke {
-                    width: 5.0,
-                    paint: Fill::Solid(Color::rgb(0.0, 0.0, 1.0)),
-                    opacity: 0.5,
-                    align,
-                    cap,
-                    join,
-                    miter_limit: 2.0,
-                    dashes: vec![0.0, 2.0, 4.0, 1.0],
-                    dash_offset: -0.5,
-                };
-                let sh = ShapeLayer {
-                    path: Path::new(vec![Subpath::polygon(&[(32.0, 32.0), (160.0, 32.0), (96.0, 160.0)])]),
-                    stroke: Some(want.clone()),
-                    ..Default::default()
-                };
-                d.layers.push(shape_layer(sh.clone()));
+                d.layers.push(Layer::new("Shape", cached.clone()));
                 let back = roundtrip(&d);
                 let LayerContent::Shape(result) = &back.layers[1].content else { panic!("not a shape") };
                 assert_eq!(result.stroke.as_ref().unwrap(), &want);
-                let clip = d.bounds();
-                let before = photocraft_vector::CompiledShape::new(&sh, 0.01, clip).render_rgba(clip);
                 let after = photocraft_vector::CompiledShape::new(result, 0.01, clip).render_rgba(clip);
                 assert_eq!(before, after);
             }
         }
+    }
+}
+
+#[test]
+fn shape_layers_write_pixel_data_irrelevance_flag() {
+    let mut d = doc();
+    let solid = ShapeLayer {
+        path: photocraft_vector::shapes::rect(16.0, 16.0, 96.0, 96.0),
+        fill: Some(Fill::Solid(Color::rgb(1.0, 0.0, 0.0))),
+        ..ShapeLayer::default()
+    };
+    let gradient = ShapeLayer {
+        path: photocraft_vector::shapes::rect(128.0, 128.0, 96.0, 96.0),
+        fill: Some(Fill::gradient(vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))], 90.0, 1.0, Default::default(), false)),
+        ..ShapeLayer::default()
+    };
+    d.layers.push(shape_layer(solid));
+    d.layers.push(shape_layer(gradient));
+
+    let bytes = export(&d, "x.psd", &ExportOptions::default()).unwrap().bytes;
+    let file = craft_psd::PsdFile::from_bytes(&bytes).unwrap();
+
+    for record in file.layers().iter().rev().take(2) {
+        assert_eq!(record.flags.0 & 0x10, 0x10, "shape layer flags");
     }
 }
 
@@ -276,29 +595,13 @@ fn vector_mask_roundtrip_and_removal() {
     assert!(roundtrip(&g).layers[1].vector_mask.is_some());
 }
 
-#[cfg(feature = "corpus")]
-fn collect(dir: &FsPath, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    for e in rd.flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            collect(&p, out);
-        } else if p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("psd") || e.eq_ignore_ascii_case("psb")) {
-            out.push(p);
-        }
-    }
-}
-
 /// Every plain shape layer in the corpus (solid fill, no stroke, no effects, visible fill):
 /// our fill coverage vs the alpha of Photoshop's pixels. Reported; asserted loosely.
 #[cfg(feature = "corpus")]
 #[test]
 fn corpus_shape_coverage_matches_photoshop() {
-    let root = FsPath::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/psd");
-    assert!(root.is_dir(), "{} is missing: run `cargo xtask corpus --all`", root.display());
-    let mut files = Vec::new();
-    collect(&root, &mut files);
-    files.sort();
+    let root = photocraft_testkit::corpus::root().join("psd");
+    let files = photocraft_testkit::corpus::psd_files("psd");
     let (mut n, mut good) = (0, 0);
     for p in &files {
         let name = p.strip_prefix(&root).unwrap_or(p).display().to_string();
@@ -334,7 +637,8 @@ fn corpus_shape_coverage_matches_photoshop() {
         }
     }
     eprintln!("vector corpus: {good}/{n} plain shape layers with IoU > 0.97");
-    assert!(n == 0 || good * 10 >= n * 9, "{good}/{n}");
+    assert!(n > 0, "no plain shape layers in the corpus files of this run");
+    assert!(good * 10 >= n * 9, "{good}/{n}");
 }
 
 /// (layer name, block key, data).
@@ -345,11 +649,7 @@ type NamedBlock = (String, [u8; 4], Arc<Vec<u8>>);
 #[cfg(feature = "corpus")]
 #[test]
 fn corpus_vector_blocks_survive_roundtrip() {
-    let root = FsPath::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/psd");
-    assert!(root.is_dir(), "{} is missing: run `cargo xtask corpus --all`", root.display());
-    let mut files = Vec::new();
-    collect(&root, &mut files);
-    files.sort();
+    let files = photocraft_testkit::corpus::psd_files("psd");
     let keys: [&[u8; 4]; 6] = [b"vmsk", b"vsms", b"vogk", b"vstk", b"vscg", b"SoCo"];
     let mut checked = 0;
     for p in &files {
@@ -387,4 +687,5 @@ fn corpus_vector_blocks_survive_roundtrip() {
         }
     }
     eprintln!("vector corpus: {checked} vector blocks byte-identical after round trip");
+    assert!(checked > 0, "no vector blocks in the corpus files of this run");
 }

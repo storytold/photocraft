@@ -3,40 +3,68 @@
 //! not at all), Image shows the picture to sample from. Clicking the thumbnail samples like a click
 //! on the canvas (Shift adds, Alt subtracts). The mask comes from the command's own matcher
 //! (`ReplaceColorMatch`) on a reduced copy of the document, so it shows what OK would change.
+//!
+//! The row ([`row`]) only draws: [`feed`] runs each pass with the app, builds the pictures for the
+//! open dialog's values, and answers a click the row left for it.
 
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use egui::{Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use craft::keymap::Mods;
+use craft::ui::choice::{Radio, RadioGroup};
+use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft::ui::dialog::{DialogId, StackDialog as _};
+use craft::ui::layout_components::{Row, Stack};
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, PreviewPane, PreviewState, PreviewView};
+use craft::ui::primitives::TextureCache;
+use craft::ui::runtime::env::Label;
+use craft::ui::runtime::pointer;
+use egui::Color32;
+use egui::load::SizedTexture;
 use photocraft_doc::{DocId, Document};
 use photocraft_engine::adjust_cmds::ReplaceColorMatch;
-use serde_json::{Map, Value, json};
+use photocraft_engine::color_cmds::ColorExt as _;
+use serde_json::Value;
 
 use crate::PhotocraftApp;
-use crate::theme::Tokens;
+use crate::filter_dialog::{REPLACE_COLOR, SAMPLE_TOOL};
 
-/// The thumbnail's frame, in points.
-const THUMB: egui::Vec2 = egui::vec2(200.0, 150.0);
 /// Longest side of the reduced document the mask is judged on, in pixels.
 const PREVIEW: u32 = 400;
-/// Which of the two views the dialog shows (a dialog-only field, never a command param).
-const VIEW: &str = "__view";
+/// Which of the two views the dialog shows: `selection` or `image` (the row's own key, never a
+/// command param).
+pub(crate) const VIEW: &str = "replaceColorView";
 
-/// The cached reduced document and the texture last drawn from it.
+/// The pictures for the open dialog: the reduced document (per document revision) and what each
+/// view shows of it.
 #[derive(Clone)]
-struct Cache {
+struct Pictures {
     doc: DocId,
     revision: u64,
     /// One proxy pixel stands for `k` document pixels.
     k: u32,
+    /// The document's size, in its pixels.
+    size: [u32; 2],
     proxy: Arc<Document>,
-    key: u64,
-    shown: Option<(egui::TextureHandle, [usize; 2])>,
-    error: Option<String>,
+    image: Result<Arc<egui::ColorImage>, String>,
+    /// What the mask was drawn for, and the mask (`None` until the first draw).
+    mask_key: u64,
+    mask: Option<Result<Arc<egui::ColorImage>, String>>,
 }
 
-fn cache_id() -> egui::Id {
-    egui::Id::unique("replace-color-preview")
+/// A press on the thumbnail the row leaves for [`feed`]: a document point and the modifiers.
+#[derive(Clone, Copy, Default)]
+struct Click {
+    at: [f64; 2],
+    mods: Mods,
+}
+
+fn pictures_id() -> egui::Id {
+    egui::Id::unique("replace-color-thumbnail")
+}
+
+fn click_id() -> egui::Id {
+    egui::Id::unique("replace-color-thumbnail-click")
 }
 
 /// The pixels Replace Color edits, on the proxy: the active layer's own, or the composite when the
@@ -69,136 +97,142 @@ fn selection_mask(app: &PhotocraftApp, proxy: &Document, k: u32, params: &Value)
     Ok(m.coverage(&px, proxy.size.width as usize, k as f32, [0.0, 0.0]).into_iter().map(|v| v.clamp(0.0, 1.0)).collect())
 }
 
-/// The Selection view's values for the dialog's fields and the proxy's size, as the thumbnail
-/// draws them.
-#[cfg(test)]
-fn mask_values(app: &PhotocraftApp, f: &Map<String, Value>) -> Result<(Vec<f32>, [usize; 2]), String> {
-    let doc = app.session.active().ok_or("no document")?.doc.clone();
-    let (k, proxy) = proxy_of(&doc);
-    let mask = selection_mask(app, &proxy, k, &crate::filter_dialog::params_of(f))?;
-    Ok((mask, [proxy.size.width as usize, proxy.size.height as usize]))
+/// The Image view: the proxy as the canvas shows it.
+fn image_of(app: &PhotocraftApp, proxy: &Document) -> Result<Arc<egui::ColorImage>, String> {
+    let buf = photocraft_compose::thumbnail_buffer(proxy, proxy.size.width.max(proxy.size.height));
+    let thumb = app.session.color().canvas_display(proxy).map_err(|e| e.to_string())?.to_rgba8(&buf);
+    let (w, h) = (proxy.size.width as usize, proxy.size.height as usize);
+    if [thumb.width as usize, thumb.height as usize] != [w, h] || thumb.pixels.len() != w * h * 4 {
+        return Err(format!("the image thumbnail is {}×{}, expected {w}×{h}", thumb.width, thumb.height));
+    }
+    Ok(Arc::new(egui::ColorImage::from_rgba_unmultiplied([w, h], &thumb.pixels)))
 }
 
-fn key_of(app: &PhotocraftApp, params: &Value, image: bool) -> u64 {
+fn key_of(app: &PhotocraftApp, params: &Value) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     params.to_string().hash(&mut h);
-    image.hash(&mut h);
     app.session.tools.foreground.map(f32::to_bits).hash(&mut h);
     app.session.active().and_then(|d| d.active_layer).hash(&mut h);
-    h.finish()
+    h.finish().max(1)
 }
 
-/// What the thumbnail shows for the dialog's fields: the texture and its size in proxy pixels, or
-/// why it can't be drawn.
-fn refresh(app: &PhotocraftApp, ctx: &egui::Context, f: &Map<String, Value>, image: bool) -> Option<Cache> {
+/// The open Replace Color dialog and its values.
+fn open_dialog(app: &PhotocraftApp) -> Option<(DialogId, DialogFields)> {
+    app.framework.dialogs.stack().ids().find_map(|id| {
+        let d = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).filter(|d| d.key() == Some(REPLACE_COLOR))?;
+        Some((id, d.fields().clone()))
+    })
+}
+
+/// The pictures for `fields`, made current: the proxy for the document's revision, the mask for
+/// the values. `None` without a document.
+fn refresh(app: &PhotocraftApp, ctx: &egui::Context, fields: &DialogFields) -> Option<Pictures> {
     let st = app.session.active()?;
-    let (doc_id, revision) = (st.doc.id, st.revision);
-    let mut cache = ctx.data(|d| d.get_temp::<Cache>(cache_id())).filter(|c| c.doc == doc_id && c.revision == revision).unwrap_or_else(|| {
+    let (doc, revision) = (st.doc.id, st.revision);
+    let mut p = ctx.data(|d| d.get_temp::<Pictures>(pictures_id())).filter(|p| p.doc == doc && p.revision == revision).unwrap_or_else(|| {
         let (k, proxy) = proxy_of(&st.doc);
-        Cache { doc: doc_id, revision, k, proxy, key: 0, shown: None, error: None }
+        let image = image_of(app, &proxy);
+        Pictures { doc, revision, k, size: [st.doc.size.width, st.doc.size.height], proxy, image, mask_key: 0, mask: None }
     });
-    let params = crate::filter_dialog::params_of(f);
-    let key = key_of(app, &params, image);
-    if cache.key != key || (cache.shown.is_none() && cache.error.is_none()) {
-        let area = cache.proxy.bounds();
-        let size = [area.width() as usize, area.height() as usize];
-        let drawn = if image {
-            let px = photocraft_compose::render(&cache.proxy, area).into_px();
-            let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-            Ok(px.iter().map(|p| Color32::from_rgba_unmultiplied(q(p[0]), q(p[1]), q(p[2]), q(p[3]))).collect::<Vec<_>>())
-        } else {
-            selection_mask(app, &cache.proxy, cache.k, &params).map(|m| m.into_iter().map(|v| Color32::from_gray((v * 255.0 + 0.5) as u8)).collect())
-        };
-        match drawn {
-            Ok(pixels) => {
-                let img = egui::ColorImage::new(size, pixels);
-                let tex = match cache.shown.take() {
-                    Some((mut t, _)) => {
-                        t.set(img, egui::TextureOptions::LINEAR);
-                        t
-                    }
-                    None => ctx.load_texture("replace-color-preview", img, egui::TextureOptions::LINEAR),
-                };
-                cache.shown = Some((tex, size));
-                cache.error = None;
-            }
-            Err(e) => {
-                log::warn!("Replace Color preview: {e}");
-                cache.shown = None;
-                cache.error = Some(e);
-            }
+    let params = crate::filter_dialog::command_params(REPLACE_COLOR, fields);
+    let key = key_of(app, &params);
+    if p.mask.is_none() || p.mask_key != key {
+        let size = [p.proxy.size.width as usize, p.proxy.size.height as usize];
+        let mask = selection_mask(app, &p.proxy, p.k, &params).map(|m| {
+            let px = m.into_iter().map(|v| Color32::from_gray((v * 255.0 + 0.5) as u8)).collect();
+            Arc::new(egui::ColorImage::new(size, px))
+        });
+        if let Err(e) = &mask {
+            log::warn!("Replace Color preview: {e}");
         }
-        cache.key = key;
+        p.mask = Some(mask);
+        p.mask_key = key;
     }
-    ctx.data_mut(|d| d.insert_temp(cache_id(), cache.clone()));
-    Some(cache)
+    ctx.data_mut(|d| d.insert_temp(pictures_id(), p.clone()));
+    Some(p)
 }
 
-/// The thumbnail and its Selection / Image choice, drawn in the dialog between the Selection
-/// settings and the Replacement sliders.
-pub(crate) fn thumbnail(app: &mut PhotocraftApp, ui: &mut egui::Ui, f: &mut Map<String, Value>) {
-    let t = Tokens::get(ui.ctx());
-    let image = f.get(VIEW).and_then(Value::as_str) == Some("image");
-    ui.add_space(4.0);
-    // Centred in the dialog, with the view choice under it, as in Photoshop.
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width().max(THUMB.x), THUMB.y), Sense::hover());
-    let frame = Rect::from_center_size(row.center(), THUMB);
-    let resp = ui.interact(frame, ui.scope_id().with("replace-color-thumbnail"), Sense::click());
-    ui.painter().rect_filled(frame, 0.0, t.canvas);
-    let cache = refresh(app, ui.ctx(), f, image);
-    let doc_size = app.session.active().map(|st| [f64::from(st.doc.size.width.max(1)), f64::from(st.doc.size.height.max(1))]);
-    // Where the image sits in the frame: from the texture, or the document's shape when the
-    // Selection view can't be drawn, so a click can still sample and clear the error.
-    let shown = cache.as_ref().and_then(|c| c.shown.clone());
-    let [w, h] = match (&shown, doc_size) {
-        (Some((_, size)), _) => size.map(|v| v.max(1) as f32),
-        (None, Some(size)) => size.map(|v| v as f32),
-        (None, None) => [1.0, 1.0],
+/// The dialogs' turn each pass: answers a click the thumbnail left, then keeps the open Replace
+/// Color dialog's pictures current. Rebuilds nothing while the values and the document are unchanged.
+pub(crate) fn feed(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let pending = ctx.data_mut(|d| d.remove_temp::<Click>(click_id()));
+    let Some((id, _)) = open_dialog(app) else {
+        ctx.data_mut(|d| d.remove::<Pictures>(pictures_id()));
+        return;
     };
-    let scale = (THUMB.x / w).min(THUMB.y / h);
-    let img = Rect::from_center_size(frame.center(), vec2(w * scale, h * scale));
-    if let Some((tex, _)) = &shown {
-        ui.painter().image(tex.id(), img, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    if let Some(c) = pending
+        && click(app, id, c.at, c.mods)
+    {
+        ctx.request_repaint();
     }
-    // Response::clicked may take an accessibility input lock: ask before reading the pointer.
-    let clicked = resp.clicked();
-    if let (Some(p), Some([dw, dh])) = (resp.interact_pointer_pos().filter(|p| clicked && img.contains(*p)), doc_size) {
-        let x = (f64::from((p.x - img.left()) / img.width()) * dw).floor().clamp(0.0, dw - 1.0);
-        let y = (f64::from((p.y - img.top()) / img.height()) * dh).floor().clamp(0.0, dh - 1.0);
-        click(app, f, x, y, ui.input(|i| i.modifiers));
+    if let Some((_, fields)) = open_dialog(app) {
+        refresh(app, ctx, &fields);
     }
-    if let Some(e) = cache.as_ref().and_then(|c| c.error.as_deref()) {
-        let g = ui.painter().layout(e.to_string(), egui::FontId::proportional(11.0), t.text_faint, frame.width() - 16.0);
-        ui.painter().galley(frame.center() - g.size() / 2.0, g, t.text_faint);
-    }
-    ui.painter().rect_stroke(frame, 0.0, Stroke::new(1.0, t.field_border), StrokeKind::Outside);
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, ui.is_enabled(), tl!("Preview")));
-    ui.add_space(2.0);
-    ui.horizontal(|ui| {
-        ui.add_space((ui.available_width() - THUMB.x).max(0.0) / 2.0);
-        if crate::color_range_ui::radio(ui, !image, "Selection").clicked() {
-            f.insert(VIEW.into(), json!("selection"));
-        }
-        ui.add_space(8.0);
-        if crate::color_range_ui::radio(ui, image, "Image").clicked() {
-            f.insert(VIEW.into(), json!("image"));
-        }
-    });
-    ui.add_space(4.0);
 }
 
-/// A click on the thumbnail at document point (x, y). The Add / Subtract eyedropper it uses is the
-/// armed one; with none armed a plain click samples, as the canvas does, whatever tool was armed
-/// last. A click with nothing to sample (off the image, or over transparency) changes nothing, the
-/// armed tool included.
-fn click(app: &mut PhotocraftApp, f: &mut Map<String, Value>, x: f64, y: f64, mods: egui::Modifiers) -> bool {
-    if crate::canvas::composite_color(app, x, y).is_none() {
+/// A click on the thumbnail at document point `at`. The Add / Subtract eyedropper it uses is the
+/// armed one; with none armed a plain click samples, as the Eyedropper does. A click with nothing
+/// to sample (off the image, or over transparency) changes nothing, the armed tool included.
+/// Returns whether the dialog's values changed.
+pub(crate) fn click(app: &mut PhotocraftApp, id: DialogId, at: [f64; 2], mods: Mods) -> bool {
+    if crate::canvas::composite_color(app, at[0], at[1]).is_none() {
         return false;
     }
-    if f.get(crate::filter_dialog::COLOR_EYEDROPPER).and_then(Value::as_bool) != Some(true) {
-        f.insert("__tool".into(), json!("sample"));
+    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id).filter(|d| d.key() == Some(REPLACE_COLOR)) else { return false };
+    if dialog.fields().text(SAMPLE_TOOL).is_none_or(str::is_empty) {
+        dialog.set_field(SAMPLE_TOOL, "sample".into());
     }
-    crate::filter_dialog::sample_into(app, f, x, y, mods)
+    crate::filter_dialog::replace_color_sample(app, id, at, mods)
+}
+
+/// The texture of `image`, kept by the texture cache under `key`.
+fn texture(ctx: &egui::Context, image: &Arc<egui::ColorImage>, key: (&'static str, u64)) -> SizedTexture {
+    let [w, h] = image.size;
+    let id = TextureCache::texture(ctx, key, || (**image).clone());
+    SizedTexture::new(id, egui::vec2(w as f32, h as f32))
+}
+
+/// The thumbnail and its Selection / Image choice: the row drawn where Replace Color's Hue,
+/// Saturation and Lightness begin.
+pub(crate) fn row() -> Param {
+    Param::custom(VIEW, Label::from(tl!("Thumbnail")), |ui, fields, _cx| {
+        let image = fields.text(VIEW) == Some("image");
+        let pictures = ui.ctx().data(|d| d.get_temp::<Pictures>(pictures_id()));
+        let state = match &pictures {
+            None => PreviewState::Pending(None),
+            Some(p) => {
+                let (picture, key) = if image { (Some(&p.image), ("image", p.revision)) } else { (p.mask.as_ref(), ("mask", p.mask_key)) };
+                match picture {
+                    None => PreviewState::Pending(None),
+                    Some(Ok(img)) => PreviewState::Ready(texture(ui.ctx(), img, key)),
+                    Some(Err(e)) => PreviewState::Failed(Label::from(e.clone())),
+                }
+            }
+        };
+        Stack::new()
+            .show(ui, |ui, _| {
+                let pane = PreviewPane::state(Label::from(tl!("Thumbnail")), state.clone(), &PreviewView::fixed()).aspect(1.0).click_centres(false).show(ui);
+                if let (Some(at), Some(p)) = (pane.clicked, &pictures) {
+                    // The picture is the proxy, reduced `k` times: the sample is the centre of its pixel in document pixels.
+                    let k = f64::from(p.k);
+                    let doc = |v: f32, side: u32| (f64::from(v.floor().max(0.0)) * k + (k / 2.0).floor()).min(f64::from(side.max(1) - 1));
+                    let click = Click { at: [doc(at.x, p.size[0]), doc(at.y, p.size[1])], mods: pointer::mods(ui.ctx()) };
+                    ui.ctx().data_mut(|d| d.insert_temp(click_id(), click));
+                    ui.ctx().request_repaint();
+                }
+                let group = RadioGroup::new(Label::from(tl!("Show")), Bind::given(image)).show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| {
+                        Radio::new(false).label(Label::from(tl!("Selection"))).show(ui);
+                        Radio::new(true).label(Label::from(tl!("Image"))).show(ui);
+                    });
+                });
+                if let Some(&show_image) = group.output.value() {
+                    fields.set(VIEW, if show_image { "image" } else { "selection" });
+                }
+            })
+            .output
+    })
+    .opens_with("selection")
 }
 
 #[cfg(test)]

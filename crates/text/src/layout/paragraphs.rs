@@ -1,3 +1,4 @@
+use super::style::effective_horizontal_scale;
 use super::{CharStyle, Layout, PositionedLayoutItem, Range, RunBrush};
 
 /// Photoshop's default tab stops: every half inch, measured from the anchor of point text or the
@@ -33,7 +34,7 @@ pub(super) fn tab_widths(layout: &Layout<RunBrush>, tabs: &[usize], styles: &[Ch
                 continue;
             }
             seen.push(run.index());
-            let scale = styles.get(gr.style().brush.0 as usize).map_or(1.0, |st| if st.horizontal_scale > 0.0 { st.horizontal_scale } else { 1.0 });
+            let scale = styles.get(gr.style().brush.0 as usize).map_or(1.0, effective_horizontal_scale);
             for c in run.visual_clusters() {
                 let advance = c.advance();
                 match tabs.binary_search(&c.text_range().start).ok().and_then(|i| out.get_mut(i)) {

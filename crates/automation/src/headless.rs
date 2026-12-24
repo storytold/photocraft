@@ -16,7 +16,7 @@ use crate::{AuthorizedWorkspace, AutomationError, files};
 fn untrusted(filesystem: Filesystem) -> Headless {
     let mut session = Session::new();
     session.authorize = Some(authorize_engine_step);
-    Headless { session, writers: HashMap::new(), filesystem, renderer: None, pending_diagnostics: Vec::new(), waited: HashMap::new() }
+    Headless { session, writers: HashMap::new(), sources: HashMap::new(), filesystem, renderer: None, pending_diagnostics: Vec::new(), waited: HashMap::new() }
 }
 
 enum Filesystem {
@@ -25,11 +25,25 @@ enum Filesystem {
     Workspace(AuthorizedWorkspace),
 }
 
+/// The folders a session may open from and save to (`agent_folders`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionFolders {
+    /// Read roots in lookup order; empty is none.
+    pub read: Vec<PathBuf>,
+    /// The write root, if any.
+    pub write: Option<PathBuf>,
+    /// A trusted local session: any path the user can reach, no folder limits.
+    pub any_path: bool,
+}
+
 /// A headless editing session.
 pub struct Headless {
     pub session: Session,
     /// Incremental `.pcraft` writers per document id.
     writers: HashMap<u64, PcraftWriter>,
+    /// The file each opened document was read from, per document id, so opening that file
+    /// again returns the open document instead of a second copy (#19193).
+    sources: HashMap<u64, PathBuf>,
     filesystem: Filesystem,
     /// Jobs a caller waits on ([`Headless::command_begin`]), with their outcome once they end.
     /// Kept here because `jobs.list` holds only the last few jobs that ended.
@@ -75,6 +89,7 @@ impl Headless {
         Self {
             session: Session::new(),
             writers: HashMap::new(),
+            sources: HashMap::new(),
             filesystem: Filesystem::TrustedLocal,
             renderer: None,
             pending_diagnostics: Vec::new(),
@@ -86,6 +101,15 @@ impl Headless {
     /// Each step of `actions.play` is checked with [`authorize_engine_step`].
     pub fn with_workspace(workspace: AuthorizedWorkspace) -> Self {
         untrusted(Filesystem::Workspace(workspace))
+    }
+
+    /// The folders this session may open from and save to.
+    pub fn folders(&self) -> SessionFolders {
+        match &self.filesystem {
+            Filesystem::Denied => SessionFolders::default(),
+            Filesystem::TrustedLocal => SessionFolders { any_path: true, ..SessionFolders::default() },
+            Filesystem::Workspace(w) => SessionFolders { read: w.read_folders(), write: w.write_folder(), any_path: false },
+        }
     }
 
     /// Configure a custom [`photocraft_io::BandRenderer`] for flat exports and previews.
@@ -144,10 +168,12 @@ impl Headless {
     }
 
     fn doc_index(&self, index: Option<usize>) -> Result<usize, AutomationError> {
+        use photocraft_engine::error::AutomationErrorCode;
+        let missing = |message| AutomationError::Engine(photocraft_engine::EngineError::Automation { code: AutomationErrorCode::NoDocument, message });
         match index {
             Some(i) if i < self.session.documents().len() => Ok(i),
-            Some(i) => Err(AutomationError::BadRequest(format!("no document at index {i}"))),
-            None => self.session.active_index().ok_or_else(|| AutomationError::BadRequest("no document open".into())),
+            Some(i) => Err(missing(format!("no document at index {i}"))),
+            None => self.session.active_index().ok_or_else(|| missing("no document open".into())),
         }
     }
 
@@ -174,15 +200,39 @@ impl Headless {
 
     /// Open a file with optional high-memory approval and make it the active document.
     pub fn open_with_approval(&mut self, path: &Path, approve_high_memory: bool) -> Result<Value, AutomationError> {
-        let opts = photocraft_io::ImportOptions { psd_high_memory_approved: approve_high_memory, ..Default::default() };
+        let opts = photocraft_io::ImportOptions {
+            psd_high_memory_approved: approve_high_memory,
+            // As File › Open and Revert read it, so a Revert keeps the shape the file opened in (#25913).
+            ignore_rotation: self.session.prefs().file_handling.ignore_rotation_metadata,
+            ..Default::default()
+        };
         self.open_with_options(path, &opts)
     }
 
     /// Open a file with custom import options and make it the active document.
     pub fn open_with_options(&mut self, path: &Path, opts: &photocraft_io::ImportOptions) -> Result<Value, AutomationError> {
         let requested = path.to_str().ok_or_else(|| AutomationError::BadRequest("automation paths must be valid UTF-8".into()))?;
+        // A template opens as a new untitled document every time; any other file that is
+        // already open is that document, unsaved edits included.
+        let template = file_cmds::template_name(&self.session, requested).is_some();
+        let source = if template { None } else { self.source_of(requested) };
+        if let Some(index) = source.as_ref().and_then(|source| self.open_index_of(source)) {
+            self.session.set_active(index);
+            let d = &self.session.documents()[index];
+            return Ok(json!({
+                "index": index,
+                "name": d.doc.name,
+                "width": d.doc.size.width,
+                "height": d.doc.size.height,
+                "layers": d.doc.layer_count(),
+                "warnings": [],
+                "alreadyOpen": true,
+            }));
+        }
         let (mut o, save_path) = match &self.filesystem {
-            Filesystem::Denied => return Err(AutomationError::BadRequest("automation filesystem access is not granted: read authority is absent".into())),
+            Filesystem::Denied => {
+                return Err(AutomationError::PathNotAuthorized("automation filesystem access is not granted: read authority is absent".into()));
+            }
             Filesystem::TrustedLocal => (files::open_with_options(path, opts)?, Some(requested.to_string())),
             Filesystem::Workspace(workspace) => {
                 let (bytes, save_path) = workspace.read_with_save_path(requested)?;
@@ -204,6 +254,9 @@ impl Headless {
             st.source_read_only = o.source_read_only;
         }
         let d = &self.session.documents()[index];
+        if let Some(source) = source {
+            self.sources.insert(d.doc.id.0, source);
+        }
         let mut warnings = o.warnings;
         warnings.extend(photocraft_engine::type_extra_cmds::missing_font_warnings(&d.doc));
         Ok(json!({
@@ -214,6 +267,38 @@ impl Headless {
             "layers": d.doc.layer_count(),
             "warnings": warnings,
         }))
+    }
+
+    /// Where on disk the file `requested` names is, spelled one way for every spelling of it.
+    fn source_of(&self, requested: &str) -> Option<PathBuf> {
+        let location = match &self.filesystem {
+            Filesystem::Denied => return None,
+            Filesystem::TrustedLocal => PathBuf::from(requested),
+            Filesystem::Workspace(workspace) => workspace.location(requested)?,
+        };
+        Some(std::fs::canonicalize(&location).unwrap_or(location))
+    }
+
+    /// [`Self::source_of`] for a file just written to `requested`: located by the write authority.
+    fn saved_source_of(&self, requested: &str) -> Option<PathBuf> {
+        let location = match &self.filesystem {
+            Filesystem::Denied => return None,
+            Filesystem::TrustedLocal => PathBuf::from(requested),
+            Filesystem::Workspace(workspace) => workspace.write_location(requested)?,
+        };
+        Some(std::fs::canonicalize(&location).unwrap_or(location))
+    }
+
+    fn replaces_source(&self, requested: &str, source: &Path) -> bool {
+        if let Filesystem::Workspace(workspace) = &self.filesystem {
+            return workspace.replaces_file(requested, source);
+        }
+        self.saved_source_of(requested).is_some_and(|target| target == source)
+    }
+
+    /// The index of the open document read from `source`, if one is open.
+    fn open_index_of(&self, source: &Path) -> Option<usize> {
+        self.session.documents().iter().position(|d| self.sources.get(&d.doc.id.0).is_some_and(|s| s == source))
     }
 
     /// Place a file into a document as a Smart Object layer: the capability-scoped counterpart
@@ -232,7 +317,7 @@ impl Headless {
             let bytes = match &this.filesystem {
                 Filesystem::Workspace(workspace) => workspace.read(path)?,
                 _ => {
-                    return Err(AutomationError::BadRequest("automation filesystem access is not granted: read authority is absent".into()));
+                    return Err(AutomationError::PathNotAuthorized("automation filesystem access is not granted: read authority is absent".into()));
                 }
             };
             let name = Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path);
@@ -245,7 +330,7 @@ impl Headless {
 
     /// Replace a smart object's contents with a file from the read root: the capability-scoped
     /// `layer.smartObjects.replaceContents`, which takes an ambient `path` and is refused in
-    /// automation (#8061). `params` is the command's own (`layer`).
+    /// automation (#8061). `params` is the command's own (`layer`, `fit`).
     pub fn replace_smart_object(&mut self, index: Option<usize>, path: &str, params: &Value) -> Result<Value, AutomationError> {
         self.on_doc(index, |this| {
             let mut opts = params.as_object().cloned().unwrap_or_default();
@@ -253,10 +338,12 @@ impl Headless {
             if matches!(&this.filesystem, Filesystem::TrustedLocal) {
                 return this.command_run("layer.smartObjects.replaceContents", Value::Object(opts));
             }
+            // A bad `fit` is refused before the file is read, as the command itself does.
+            photocraft_engine::smart_cmds::Fit::from_params("layer.smartObjects.replaceContents", params)?;
             let bytes = match &this.filesystem {
                 Filesystem::Workspace(workspace) => workspace.read(path)?,
                 _ => {
-                    return Err(AutomationError::BadRequest("automation filesystem access is not granted: read authority is absent".into()));
+                    return Err(AutomationError::PathNotAuthorized("automation filesystem access is not granted: read authority is absent".into()));
                 }
             };
             let name = Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path);
@@ -281,7 +368,7 @@ impl Headless {
             this.sync_jobs();
             let workspace = match &this.filesystem {
                 Filesystem::Workspace(workspace) => workspace,
-                _ => return Err(AutomationError::BadRequest("automation filesystem access is not granted: write authority is absent".into())),
+                _ => return Err(AutomationError::PathNotAuthorized("automation filesystem access is not granted: write authority is absent".into())),
             };
             let mut outputs = workspace.export_sequence(dir)?;
             let report = file_cmds::export_layers_report_with(&this.session, params, |name, bytes| {
@@ -297,7 +384,7 @@ impl Headless {
         })
     }
 
-    /// Export each data set of a document as its own flattened file beneath the write root: the
+    /// Export each data set of a document as its own file (a layered PSD unless `format` names another) beneath the write root: the
     /// capability-scoped `file.export.dataSetsAsFiles` (#3216). As in the command, the whole
     /// batch is planned first and colliding names are refused before any file is written; the
     /// directory itself is created before that, so a refused batch can leave it empty behind.
@@ -311,13 +398,27 @@ impl Headless {
             this.sync_jobs();
             let workspace = match &this.filesystem {
                 Filesystem::Workspace(workspace) => workspace,
-                _ => return Err(AutomationError::BadRequest("automation filesystem access is not granted: write authority is absent".into())),
+                _ => return Err(AutomationError::PathNotAuthorized("automation filesystem access is not granted: write authority is absent".into())),
             };
             let mut outputs = workspace.export_sequence(dir)?;
-            let written = photocraft_engine::export_data_sets_with(&this.session, params, |name, bytes| {
+            let report = photocraft_engine::export_data_sets_report_with(&this.session, params, |name, bytes| {
                 outputs.write(name, bytes).map_err(|e| photocraft_engine::EngineError::Other(e.to_string()))
             });
-            exported(dir, written, &mut outputs)
+            // The sets a missing replacement image left out or stopped at, as the command says (#13767).
+            let (written, report) = match report {
+                Ok(report) => (Ok(report.files.clone()), Some(report)),
+                Err(error) => (Err(error), None),
+            };
+            let mut result = exported(dir, written, &mut outputs)?;
+            if let Some(report) = report {
+                let full = report.json(Vec::new());
+                for key in ["warnings", "skipped", "stopped"] {
+                    if let Some(value) = full.get(key) {
+                        result[key] = value.clone();
+                    }
+                }
+            }
+            Ok(result)
         })
     }
 
@@ -335,9 +436,9 @@ impl Headless {
             let text = match &this.filesystem {
                 Filesystem::Workspace(workspace) => {
                     let bytes = workspace.read(path)?;
-                    String::from_utf8(bytes).map_err(|e| AutomationError::BadRequest(format!("automation read `{path}` is not valid UTF-8: {e}")))?
+                    photocraft_engine::decode_data_sets(&bytes, params)?
                 }
-                _ => return Err(AutomationError::BadRequest("automation filesystem access is not granted: read authority is absent".into())),
+                _ => return Err(AutomationError::PathNotAuthorized("automation filesystem access is not granted: read authority is absent".into())),
             };
             this.sync_jobs();
             Ok(photocraft_engine::import_data_sets_text(&mut this.session, &text, params)?)
@@ -348,6 +449,8 @@ impl Headless {
     /// saves to the document's own path.
     pub fn save(&mut self, index: Option<usize>, path: Option<&Path>, format: Option<&str>, opts: &ExportOptions) -> Result<Value, AutomationError> {
         let i = self.doc_index(index)?;
+        // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
+        self.session.own_mask_overlay(i);
         let (stored_path, doc) = {
             let state = &self.session.documents()[i];
             (state.path.clone(), state.doc.clone())
@@ -373,8 +476,20 @@ impl Headless {
             }
         };
         let target_text = target.to_str().ok_or_else(|| AutomationError::BadRequest("automation paths must be valid UTF-8".into()))?;
+        let effective =
+            format.map(|f| f.trim_start_matches('.').to_ascii_lowercase()).or_else(|| target.extension().map(|ext| ext.to_string_lossy().to_ascii_lowercase()));
+        if file_cmds::mockup_export_loses_editability(&doc, effective.as_deref())
+            && (stored_path.as_deref() == Some(target_text) || self.sources.get(&doc.id.0).is_some_and(|source| self.replaces_source(target_text, source)))
+        {
+            return Err(AutomationError::BadRequest("Export the mockup to a different file to preserve the editable original.".into()));
+        }
+        // Headless edits and saves often run back to back, before the idle pool drains.
+        // Free unused filter buffers before allocating the encoder's working set (#1637).
+        photocraft_raster::scratch::release();
         let mut warnings = match &self.filesystem {
-            Filesystem::Denied => return Err(AutomationError::BadRequest("automation filesystem access is not granted: write authority is absent".into())),
+            Filesystem::Denied => {
+                return Err(AutomationError::PathNotAuthorized("automation filesystem access is not granted: write authority is absent".into()));
+            }
             Filesystem::TrustedLocal => {
                 let writer = self.writers.entry(doc.id.0).or_default();
                 // Export warnings of a failed write stay in `pending_diagnostics`, whatever the
@@ -411,6 +526,12 @@ impl Headless {
             }
         };
         warnings.extend(photocraft_engine::type_extra_cmds::missing_font_warnings(&doc));
+        // Copy or not, another document that was read from the file just replaced no longer is
+        // that file: opening it reads what was written.
+        let written = self.saved_source_of(target_text);
+        if let Some(written) = &written {
+            self.sources.retain(|id, other| *id == doc.id.0 || other != written);
+        }
         // A layered document save (PSD, PSB, OpenRaster or .pcraft) that holds the whole document is a
         // full write, not a flattened copy: record the current revision as saved so the session
         // stops reporting `dirty`, and make the file the document's path. A flat export (PNG,
@@ -421,8 +542,14 @@ impl Headless {
         if ext.as_deref().is_some_and(|e| file_cmds::holds(&doc, e)) {
             // Saving by index must not retarget the next automation command.
             self.on_doc(Some(i), |this| {
-                if let Some(st) = this.session.active_mut() {
-                    st.saved_to(target.to_string_lossy().into_owned());
+                this.session.saved_to(target.to_string_lossy().into_owned());
+                // The document is now the file it was written to, not the one it was read from:
+                // opening the original again reads it afresh, and opening the new file returns
+                // this document (#19193).
+                // The write target names it, not the read roots (a write-only root has none).
+                this.sources.remove(&doc.id.0);
+                if let Some(source) = written {
+                    this.sources.insert(doc.id.0, source);
                 }
                 // History Options › Automatically Create New Snapshot When Saving (#2966).
                 photocraft_engine::history_options_cmds::snapshot_on_save(&mut this.session);
@@ -436,7 +563,7 @@ impl Headless {
     pub fn write_render(&self, path: &Path, bytes: &[u8]) -> Result<(), AutomationError> {
         let requested = path.to_str().ok_or_else(|| AutomationError::BadRequest("automation paths must be valid UTF-8".into()))?;
         match &self.filesystem {
-            Filesystem::Denied => Err(AutomationError::BadRequest("automation filesystem access is not granted: write authority is absent".into())),
+            Filesystem::Denied => Err(AutomationError::PathNotAuthorized("automation filesystem access is not granted: write authority is absent".into())),
             Filesystem::TrustedLocal => photocraft_format::atomic_write(path, bytes).map_err(|error| AutomationError::Io(error.to_string())),
             Filesystem::Workspace(workspace) => workspace.write(requested, bytes),
         }
@@ -468,7 +595,9 @@ impl Headless {
     }
 
     pub fn select(&mut self, index: usize) -> Result<Value, AutomationError> {
-        if self.session.set_active(index) { Ok(self.session_list()) } else { Err(AutomationError::BadRequest(format!("no document at index {index}"))) }
+        let index = self.doc_index(Some(index))?;
+        self.session.set_active(index);
+        Ok(self.session_list())
     }
 
     pub fn close(&mut self, index: Option<usize>) -> Result<Value, AutomationError> {
@@ -476,6 +605,7 @@ impl Headless {
         if let Some(d) = self.session.close(i) {
             let id = d.doc.id;
             self.writers.remove(&id.0);
+            self.sources.remove(&id.0);
             // Release this document's GPU caches now instead of keeping them until another
             // document renders or the server exits.
             if let Some(r) = self.renderer.as_mut() {
@@ -583,6 +713,7 @@ impl Headless {
             if id == "file.export.renderVideo" {
                 return self.render_video(params, |_, _| true).map(Admitted::Done);
             }
+            photocraft_engine::registry::spec(id)?;
             authorize_engine_command(id, &params)?;
         }
         // Background jobs that finished since the last request (or batch step) are applied first.
@@ -600,6 +731,7 @@ impl Headless {
         let removed: Vec<_> = before.iter().copied().filter(|id| !after.contains(id)).collect();
         for id in removed {
             self.writers.remove(&id.0);
+            self.sources.remove(&id.0);
             if let Some(r) = self.renderer.as_mut() {
                 r.forget_document(id);
             }
@@ -613,7 +745,7 @@ impl Headless {
     pub(crate) fn render_video(&mut self, params: Value, progress: impl FnMut(usize, usize) -> bool) -> Result<Value, AutomationError> {
         self.sync_jobs();
         let Filesystem::Workspace(workspace) = &self.filesystem else {
-            return Err(AutomationError::BadRequest("automation filesystem access is not granted: write authority is absent".into()));
+            return Err(AutomationError::PathNotAuthorized("automation filesystem access is not granted: write authority is absent".into()));
         };
         let dir = params.get("dir").and_then(Value::as_str).ok_or_else(|| AutomationError::BadRequest("renderVideo needs `dir`".into()))?;
         let mut outputs = workspace.export_sequence(dir)?;

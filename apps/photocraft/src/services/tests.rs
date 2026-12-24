@@ -1,8 +1,9 @@
 use super::*;
+use photocraft_codecs::{ChannelLayout, EncodeOptions, Image};
 use photocraft_engine::Session;
 use photocraft_format::list_recovery;
 use photocraft_ui_egui::{PhotocraftApp, prefs_ui};
-use serde_json::{Value, json};
+use serde_json::json;
 
 /// #6607: a PSD/PSB save streams the file model into the temporary file, which then holds
 /// exactly the exported bytes; a serializer error halfway leaves the old file and no
@@ -39,73 +40,13 @@ fn a_psd_save_streams_the_exported_bytes_and_keeps_the_old_file_on_error() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// #6601: a chosen path whose name isn't valid Unicode is reported, never handed on lossily
-/// (Open would fail with "No such file", Save would write a second, renamed file).
-#[test]
-fn a_chosen_path_that_is_not_valid_unicode_is_an_error_not_another_name() {
-    #[cfg(unix)]
-    let bad = {
-        use std::os::unix::ffi::OsStrExt;
-        std::env::temp_dir().join(std::ffi::OsStr::from_bytes(b"img\xFF.png"))
-    };
-    #[cfg(windows)]
-    let bad = {
-        use std::os::windows::ffi::OsStringExt;
-        let mut wide: Vec<u16> = "img".encode_utf16().collect();
-        wide.push(0xD800);
-        wide.extend(".png".encode_utf16());
-        std::env::temp_dir().join(std::ffi::OsString::from_wide(&wide))
-    };
-    let good = std::env::temp_dir().join("ok.png");
-    let save = |path: &Path| answer_one(path, true, FileDialogAnswer::SaveTo);
-    assert!(matches!(save(&bad), FileDialogAnswer::Unavailable(e) if e.contains("not valid Unicode") && e.contains("another name")));
-    assert!(matches!(save(&good), FileDialogAnswer::SaveTo(p) if p == good.to_str().unwrap()));
-    let open = answer([good.as_path(), bad.as_path()], false, FileDialogAnswer::Paths);
-    assert!(matches!(open, FileDialogAnswer::Unavailable(e) if e.contains("open it again")));
-}
-
-/// #6121: the file type picked in the save dialog gives the name its extension where the
-/// dialog left the one it opened with, and only there.
-#[test]
-fn the_picked_file_type_gives_the_name_its_extension() {
-    let exts = |e: &[&str]| e.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let (png, psd) = (exts(&["png"]), exts(&["psd", "psb"]));
-    let opened = Some("Untitled-1.psd");
-    let cases = [
-        // PNG picked, the name as the dialog opened (or renamed, its extension kept).
-        ("/pics/Untitled-1.psd", opened, &png, "/pics/Untitled-1.png"),
-        ("/pics/art.psd", opened, &png, "/pics/art.png"),
-        ("/pics/ART.PSD", opened, &png, "/pics/ART.png"),
-        // No extension: the type's. One PhotoCraft doesn't save is part of the name.
-        ("/pics/art", opened, &png, "/pics/art.png"),
-        ("/pics/scan.2024", opened, &png, "/pics/scan.2024.png"),
-        // Typed, an extension PhotoCraft saves is the user's: kept, whatever the type says
-        // (the PSD type untouched, or PNG picked and .jpg typed).
-        ("/pics/art.png", opened, &psd, "/pics/art.png"),
-        ("/pics/art.jpg", opened, &png, "/pics/art.jpg"),
-        ("/pics/art.pcraft", opened, &png, "/pics/art.pcraft"),
-        // Already the type's: kept, including its other extensions.
-        ("/pics/art.png", opened, &png, "/pics/art.png"),
-        ("/pics/art.PNG", opened, &png, "/pics/art.PNG"),
-        ("/pics/big.psb", opened, &psd, "/pics/big.psb"),
-        // The dialog opened on a .pcraft: that is the extension the type replaces.
-        ("/pics/art.pcraft", Some("art.pcraft"), &png, "/pics/art.png"),
-        ("/pics/art.psd", Some("art.pcraft"), &png, "/pics/art.psd"),
-    ];
-    for (typed, opened, chosen, want) in cases {
-        assert_eq!(with_chosen_type(Path::new(typed), opened, chosen), PathBuf::from(want), "{typed} (opened {opened:?})");
-    }
-    // No type picked: the name as typed.
-    assert_eq!(with_chosen_type(Path::new("/pics/art.psd"), opened, &[]), PathBuf::from("/pics/art.psd"));
-}
-
 /// Regression using the real clipboard on an isolated Windows CI runner.
 #[cfg(target_os = "windows")]
 #[test]
 #[ignore = "requires exclusive use of the Windows clipboard"]
 fn busy_native_clipboard_preserves_copied_shape() {
     for id in ["edit.paste", "edit.pasteSpecial.pasteInPlace"] {
-        let mut native = native(None);
+        let mut native = native(None, craft::host::Wake::none(), settings_store());
         let services =
             Services { clipboard_set_image: native.clipboard_set_image.take(), clipboard_get_image: native.clipboard_get_image.take(), ..Default::default() };
         let mut app = PhotocraftApp::new(Session::new(), services);
@@ -147,80 +88,35 @@ fn busy_native_clipboard_preserves_copied_shape() {
     }
 }
 
+/// Each reads' worker reports only its own open result: a new worker starts with the flag unset
+/// after an earlier one failed to open, and a retired worker that fails to open late does not mark
+/// the current one unreadable.
 #[cfg(all(unix, not(target_os = "macos")))]
 #[test]
-fn open_filters_cover_uppercase_and_mixed_case_extensions() {
-    // Matches `text` against a glob of literals and `[..]` classes, as the portal would after `*.`.
-    fn matches(glob: &str, text: &str) -> bool {
-        let mut text = text.chars();
-        let mut glob = glob.chars();
-        while let Some(g) = glob.next() {
-            let class: String = if g == '[' { glob.by_ref().take_while(|&c| c != ']').collect() } else { g.to_string() };
-            if !text.next().is_some_and(|t| class.contains(t)) {
-                return false;
-            }
-        }
-        text.next().is_none()
-    }
-    assert_eq!(open_filter_extensions(&["cr2", "pcraft"]), ["[cC][rR]2", "[pP][cC][rR][aA][fF][tT]"]);
-    let globs = open_filter_extensions(OPEN_EXTS);
-    assert_eq!(globs.len(), OPEN_EXTS.len());
-    for (ext, glob) in OPEN_EXTS.iter().zip(&globs) {
-        // Every casing: lower, UPPER, and alternating both ways (JpG, jPg).
-        let alternating = |upper_first: bool| -> String {
-            ext.chars().enumerate().map(|(i, c)| if (i % 2 == 0) == upper_first { c.to_ascii_uppercase() } else { c }).collect()
-        };
-        for name in [ext.to_string(), ext.to_ascii_uppercase(), alternating(true), alternating(false)] {
-            assert!(matches(glob, &name), "{glob} should match .{name}");
-        }
-        assert!(!matches(glob, &format!("{ext}x")) && !matches(glob, &ext[..ext.len() - 1]), "{glob} matches only .{ext}");
-    }
-    assert!(!globs.iter().any(|glob| matches(glob, "txt")));
-    let svg_filter = open_filters().into_iter().find(|(name, _)| *name == "SVG").map(|(_, exts)| exts).unwrap_or_default();
-    assert_eq!(svg_filter, open_filter_extensions(SVG_EXTS));
-    let psd_filter = open_filters().into_iter().find(|(name, _)| *name == "Photoshop").map(|(_, exts)| exts).unwrap_or_default();
-    assert_eq!(psd_filter, open_filter_extensions(&["psd", "psb", "psdt"]));
-    assert!(psd_filter.iter().any(|glob| matches(glob, "psd")) && psd_filter.iter().any(|glob| matches(glob, "PSD")));
-    assert!(svg_filter.iter().any(|glob| matches(glob, "svg")) && svg_filter.iter().any(|glob| matches(glob, "svgz")));
-}
-
-/// #6337: after All Formats, every format File › Open reads has its own filter, and no filter
-/// offers an extension All Formats doesn't.
-#[test]
-fn every_open_format_has_its_own_filter() {
-    let filters = open_filters();
-    assert_eq!(filters[0], ("All Formats", open_filter_extensions(OPEN_EXTS)), "All Formats comes first");
-    let mut named: Vec<&str> = OPEN_FILTERS.iter().flat_map(|(_, exts)| exts.iter().copied()).collect();
-    let total = named.len();
-    named.sort_unstable();
-    named.dedup();
-    assert_eq!(named.len(), total, "an extension is listed under two filters");
-    let mut all = OPEN_EXTS.to_vec();
-    all.sort_unstable();
-    assert_eq!(named, all, "the named filters cover All Formats exactly");
-    let names: Vec<&str> = filters.iter().map(|(name, _)| *name).collect();
-    for name in ["Photoshop", "Affinity", "HEIF", "PNG", "JPEG", "TIFF", "Portable Bitmap", "OpenEXR", "Radiance HDR", "Paint.NET"] {
-        assert!(names.contains(&name), "{name}");
-    }
-}
-
-#[cfg(not(all(unix, not(target_os = "macos"))))]
-#[test]
-fn open_filters_keep_literal_extensions_on_windows_and_macos() {
-    assert_eq!(open_filter_extensions(OPEN_EXTS), OPEN_EXTS);
-    assert_eq!(open_filter_extensions(&["pcraft"]), ["pcraft"]);
-    assert_eq!(open_filters().into_iter().find(|(name, _)| *name == "SVG").map(|(_, exts)| exts), Some(vec!["svg".to_string(), "svgz".to_string()]));
-    assert_eq!(
-        open_filters().into_iter().find(|(name, _)| *name == "Photoshop").map(|(_, exts)| exts),
-        Some(vec!["psd".to_string(), "psb".to_string(), "psdt".to_string()])
-    );
-}
-
-#[test]
-fn native_services_provide_update_transport() {
-    let services = native(None);
-    assert!(services.check_updates.is_some());
-    assert!(services.last_update.is_some());
+fn each_clipboard_reader_reports_only_its_own_open_failure() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut os = OsClipboard::default();
+    let start = |os: &mut OsClipboard| -> Arc<AtomicBool> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        os.start_reads(move |unopened: Arc<AtomicBool>, _| {
+            tx.send(unopened).unwrap();
+            |request| Answer::failed(request, "no clipboard in this test".into())
+        });
+        assert!(os.reads.is_some(), "the worker started");
+        rx.recv().unwrap()
+    };
+    let first = start(&mut os);
+    // A copy takes the first worker out of use while it is still opening.
+    os.retired.extend(os.reads.take());
+    let second = start(&mut os);
+    first.store(true, Ordering::SeqCst);
+    assert!(!os.unopened(), "a retired worker's late failure is not the current worker's");
+    second.store(true, Ordering::SeqCst);
+    assert!(os.unopened(), "the current worker's failure is reported");
+    // The reads stop, and the next read starts a new worker.
+    os.reads = None;
+    start(&mut os);
+    assert!(!os.unopened(), "a new worker starts with no failure of its own");
 }
 
 #[test]
@@ -238,174 +134,6 @@ fn xwayland_command_matches_how_photocraft_was_installed() {
     assert_eq!(xwayland_command(Some(""), Some(""), true).as_deref(), Some("WAYLAND_DISPLAY= photocraft"));
     // No X server (XWayland disabled): nothing to suggest.
     assert_eq!(xwayland_command(None, Some("/opt/p.AppImage"), false), None);
-}
-
-/// Tests every native save dialog and records the suggested file name. Each name's file type must come first
-/// in the save panel, or the panel appends the first type's extension (`photo.webp.psd`, `photo.gif.psd`).
-#[test]
-fn every_save_dialog_leads_with_its_own_extension() {
-    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
-    let log = asked.clone();
-    // Record each save dialog's suggested name and cancel it, as the user would.
-    let services = Services {
-        file_dialog: Some(Box::new(move |request, _parent, reply| {
-            if let FileDialogRequest::Save { suggested } = request {
-                log.borrow_mut().push(suggested);
-            }
-            reply.send(None);
-        })),
-        ..Default::default()
-    };
-    let mut app = PhotocraftApp::new(Session::new(), services);
-    let ctx = egui::Context::default();
-    // Dialogs are shown on the next frame: poll once so each is answered before the next asks.
-    let invoke = |app: &mut PhotocraftApp, id: &str| {
-        let r = photocraft_ui_egui::menus::invoke(app, &ctx, id, json!({}));
-        app.poll_file_dialog(&ctx, None);
-        r
-    };
-    let dialog = |app: &mut PhotocraftApp, id: &str, fields: Value| {
-        let d = invoke(app, id).unwrap()["dialog"].as_u64().unwrap();
-        for (k, v) in fields.as_object().unwrap() {
-            app.ui.dialog_mut(d).unwrap().fields.insert(k.clone(), v.clone());
-        }
-        let _ = photocraft_ui_egui::dialogs::confirm(app, d);
-        app.poll_file_dialog(&ctx, None);
-    };
-    new_doc(&mut app, "#ff0000");
-    // Save As, Save a Copy.
-    // Files in a format Save As can't write, like .dng, should suggest .psd instead.
-    let _ = invoke(&mut app, "file.saveAs");
-    for name in ["cat.pcraft", "cat.jpeg", "cat.gif", "cat.bmp", "cat.dng"] {
-        app.session.active_mut().unwrap().path = Some(name.into());
-        let _ = invoke(&mut app, "file.saveAs");
-    }
-    let _ = invoke(&mut app, "file.saveACopy");
-    // Export As, Quick Export, Save for Web (with and without slices).
-    for format in ["png", "jpg", "webp", "tif", "tga"] {
-        dialog(&mut app, "file.export.exportAs", json!({"format": format}));
-    }
-    for format in ["png", "jpg", "gif", "webp"] {
-        app.run("prefs.set", json!({"path": "export.quickExportFormat", "value": format})).unwrap();
-        let _ = invoke(&mut app, "file.export.quickExportAsPng");
-    }
-    for format in ["gif", "png8", "png24", "jpeg", "webp", "wbmp"] {
-        dialog(&mut app, "file.export.saveForWebLegacy", json!({"format": format}));
-    }
-    app.run("slice.new", json!({"x": 0, "y": 0, "width": 2, "height": 2})).unwrap();
-    dialog(&mut app, "file.export.saveForWebLegacy", json!({"html": true}));
-    // Measurement Log, Export/Import Presets.
-    app.run("image.analysis.recordMeasurements", json!({})).unwrap();
-    let _ = invoke(&mut app, "measurementLog.export");
-    dialog(&mut app, "edit.presets.exportImportPresets", json!({"action": "export"}));
-    let asked = asked.borrow();
-    let exts: Vec<&str> = asked.iter().filter_map(|s| s.rsplit_once('.').map(|(_, e)| e)).collect();
-    // The extension each save above should suggest, in order.
-    let want = [
-        "psd",                            // Save As untitled
-        "pcraft jpeg gif bmp psd",        // Save As opened .pcraft .jpeg .gif .bmp .dng
-        "psd",                            // Save a Copy
-        "png jpg webp tif tga",           // Export As
-        "png jpg gif webp",               // Quick Export
-        "gif png png jpg webp wbmp html", // Save for Web: gif png8 png24 jpeg webp wbmp, then with slices
-        "csv pcpresets",                  // Measurement Log, Export Presets
-    ]
-    .join(" ");
-    assert_eq!(exts, want.split(' ').collect::<Vec<_>>());
-    for (name, ext) in asked.iter().zip(exts) {
-        // The first type's first extension is the one Windows adds to the bare name.
-        assert_eq!(save_filters(name)[0].1.first().map(String::as_str), Some(ext), "{name}: {:?}", save_filters(name)[0]);
-    }
-    assert_eq!(save_filters("Untitled")[0].0, "PSD Document", "no extension keeps the default");
-}
-
-/// Every flat format Save As offers is one PhotoCraft writes, and ICO is among them (#4357).
-#[test]
-fn save_as_offers_only_writable_formats_including_ico() {
-    // Layered formats, and PDF, are written by `photocraft-io`, not a codec.
-    let layered = ["psd", "psb", "pcraft", "ora", "pdf"];
-    for (name, exts) in SAVE_FILTERS {
-        for ext in exts.iter().filter(|e| !layered.contains(e)) {
-            let format = photocraft_codecs::from_extension(ext).unwrap_or_else(|| panic!("{name}: .{ext} is no known format"));
-            assert!(format.caps().write, "{name}: .{ext} can't be written");
-        }
-    }
-    for ext in ["ico", "gif", "bmp", "dds", "pnm", "hdr", "dib", "jpeg", "tiff"] {
-        assert!(save_filters("Untitled-1.psd").iter().any(|(_, exts)| exts.iter().any(|e| e == ext)), ".{ext} is offered");
-    }
-    // The codec writes P5/P6/P7/PF from the image, never from the name, so Netpbm offers only the
-    // neutral .pnm (#3609; CodeRabbit on #9775): a .pbm, .pgm or .pfm name would hold other data.
-    let netpbm = save_filters("Untitled").into_iter().find(|(name, _)| name == "Netpbm").map(|(_, exts)| exts);
-    assert_eq!(netpbm, Some(vec!["pnm".to_string()]));
-    // The suggested name itself becomes .pnm, as macOS and rfd keep it (CodeRabbit on #9775).
-    assert_eq!(netpbm_as_pnm("scans/image.pgm"), Path::new("scans/image.pnm").to_string_lossy());
-    assert_eq!(netpbm_as_pnm("image.PFM"), "image.pnm");
-    assert_eq!(netpbm_as_pnm("image.png"), "image.png");
-    assert_eq!(netpbm_as_pnm("Untitled-1"), "Untitled-1");
-    // Also when Save As starts from a subtype's name: no filter offers that subtype again.
-    for name in ["image.pbm", "image.pgm", "image.ppm", "image.pam", "image.pfm"] {
-        let filters = save_filters(name);
-        assert_eq!(filters[0], ("Netpbm".to_string(), vec!["pnm".to_string()]), "{name}");
-        let subtype = name.rsplit('.').next().unwrap_or_default();
-        assert!(!filters.iter().any(|(_, exts)| exts.iter().any(|e| e == subtype)), "{name}: .{subtype} is offered");
-    }
-    // File Open lists readable Save As formats in their own type. Export-only formats must
-    // stay absent from both Open filters rather than advertising an unavailable decoder.
-    for (name, exts) in SAVE_FILTERS {
-        for ext in exts.iter().filter(|e| **e != "pdf") {
-            if photocraft_codecs::from_extension(ext).is_some_and(|format| !format.caps().read) {
-                assert!(!OPEN_EXTS.contains(ext), "{name}: export-only .{ext} must not appear in All Formats");
-                assert!(!OPEN_FILTERS.iter().any(|(_, open)| open.contains(ext)), "{name}: export-only .{ext} must not appear in an Open type");
-                continue;
-            }
-            assert!(OPEN_EXTS.contains(ext), "{name}: Open's All Formats lacks .{ext}");
-            assert!(OPEN_FILTERS.iter().any(|(_, open)| open.contains(ext)), "{name}: no Open type lists .{ext}");
-        }
-    }
-    assert_eq!(save_filters("icon.ico")[0].0, "ICO", "an .ico name leads with its own type");
-    // What Save As writes there: an icon up to 256×256, and a clear error past that.
-    let doc = |side: u32| {
-        let mut s = Session::new();
-        s.execute("file.new", json!({"width": side, "height": side})).unwrap();
-        s.active().unwrap().doc.clone()
-    };
-    let opts = export_options(&photocraft_ui_egui::ExportSettings::default());
-    let icon = photocraft_io::export(&doc(256), "icon.ico", &opts).unwrap();
-    assert_eq!(icon.bytes[..4], [0, 0, 1, 0], "an ICO header");
-    // And what the Netpbm and Radiance rows write.
-    let pnm = photocraft_io::export(&doc(4), "x.pnm", &opts).unwrap();
-    assert_eq!(pnm.bytes[..2], *b"P6", "an RGB document saves as a binary pixmap");
-    let hdr = photocraft_io::export(&doc(4), "x.hdr", &opts).unwrap();
-    assert!(hdr.bytes.starts_with(b"#?RADIANCE"), "a Radiance header");
-    let err = photocraft_io::export(&doc(300), "icon.ico", &opts).map(|_| ()).unwrap_err().to_string();
-    assert!(err.contains("256"), "{err}");
-}
-
-/// #4394: with File name extensions shown, Windows kept `image.psd` when the type was changed to
-/// PhotoCraft. Given the bare `image`, it adds the extension of whichever type is picked
-/// (checked by hand with rfd 0.17.2 on Windows 11), defaulting to the first type's.
-#[test]
-fn the_windows_save_dialog_gets_a_bare_name_so_the_type_picks_the_extension() {
-    for (suggested, name, first) in [
-        ("/pics/image.psd", "image", "psd"),
-        ("/pics/image.psb", "image", "psb"),
-        ("/pics/image.pcraft", "image", "pcraft"),
-        ("/pics/sky.fit", "sky", "fit"),
-        ("cat.jpeg", "cat", "jpeg"),
-        ("swatches.aco", "swatches", "aco"),
-    ] {
-        assert_eq!(dialog_file_name(suggested, true).as_deref(), Some(name), "{suggested}");
-        assert_eq!(save_filters(suggested)[0].1[0], first, "{suggested}");
-        // Elsewhere the dialogs keep the whole name (see `dialog_file_name`).
-        let whole = Path::new(suggested).file_name().unwrap().to_string_lossy().into_owned();
-        assert_eq!(dialog_file_name(suggested, false), Some(whole), "{suggested}");
-    }
-    // Kept whole: a second dot (Windows could keep `scan.jpg`), the user's upper case, no
-    // extension, and a dotfile.
-    for name in ["scan.jpg.psd", "my.photo.psd", "transparent.PNG", "Untitled", ".psd"] {
-        assert_eq!(dialog_file_name(name, true).as_deref(), Some(name));
-    }
-    assert_eq!(dialog_file_name("", true), None);
 }
 
 /// A name in another letter case reaches the same file where the file system ignores case
@@ -475,10 +203,10 @@ const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
 
 /// One app launch with crash recovery in `dir` (dropping it is the crash: background writes
 /// already queued finish, nothing else runs).
-fn launch(dir: &Path) -> PhotocraftApp {
+fn launch(dir: &Path) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(Session::new(), recovery_services(Some(dir.to_path_buf())));
-    let ctx = egui::Context::default();
-    prefs_ui::tick(&mut app, &ctx);
+    let ctx = app.ctx().clone();
+    prefs_ui::tick(&mut app, &ctx, std::time::Instant::now());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while app.session.has_jobs() && std::time::Instant::now() < deadline {
         photocraft_ui_egui::jobs_ui::tick(&mut app, &ctx);
@@ -504,17 +232,17 @@ fn new_doc(app: &mut PhotocraftApp, color: &str) {
 
 fn autosave(app: &mut PhotocraftApp, ctx: &egui::Context) {
     prefs_ui::autosave_now(app);
-    prefs_ui::tick(app, ctx);
+    prefs_ui::tick(app, ctx, std::time::Instant::now());
 }
 
 #[test]
 fn recovered_documents_survive_a_second_crash_until_saved_or_closed() {
     let dir = std::env::temp_dir().join(format!("photocraft-recovery-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let ctx = egui::Context::default();
     // Launch 1: two unsaved documents are autosaved, then the app crashes.
     {
         let mut app = launch(&dir);
+        let ctx = app.ctx().clone();
         new_doc(&mut app, "#ff0000");
         new_doc(&mut app, "#0000ff");
         autosave(&mut app, &ctx);
@@ -523,16 +251,18 @@ fn recovered_documents_survive_a_second_crash_until_saved_or_closed() {
     // Launch 2 recovers both and crashes again before its first autosave (#444).
     {
         let mut app = launch(&dir);
+        let ctx = app.ctx().clone();
         let mut docs = open_docs(&app);
         docs.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
         assert_eq!(docs, [(BLUE, true), (RED, true)], "recovered and still unsaved");
-        prefs_ui::tick(&mut app, &ctx);
+        prefs_ui::tick(&mut app, &ctx, std::time::Instant::now());
     }
     assert_eq!(list_recovery(&dir).len(), 2, "recovering keeps the entries on disk");
     // Launch 3 has both again; autosaving unchanged documents adds nothing, a new document
     // (whose id may repeat one from an earlier launch) gets an entry of its own.
     {
         let mut app = launch(&dir);
+        let ctx = app.ctx().clone();
         assert_eq!(app.session.documents().len(), 2);
         autosave(&mut app, &ctx);
         new_doc(&mut app, "#00ff00");
@@ -541,42 +271,53 @@ fn recovered_documents_survive_a_second_crash_until_saved_or_closed() {
     assert_eq!(list_recovery(&dir).len(), 3);
     // Launch 4: closing and saving recovered documents removes their entries, no duplicates.
     let mut app = launch(&dir);
+    let ctx = app.ctx().clone();
     assert_eq!(app.session.documents().len(), 3);
     let red = index_of(&app, RED);
     app.run("file.close", json!({"document": red})).unwrap();
     // Saving marks the revision saved (the file write itself is the save service's job).
-    assert!(app.session.set_active(index_of(&app, BLUE)));
+    let blue = index_of(&app, BLUE);
+    assert!(app.session.set_active(blue));
     let st = app.session.active_mut().unwrap();
     st.saved_revision = st.revision;
-    prefs_ui::tick(&mut app, &ctx);
+    prefs_ui::tick(&mut app, &ctx, std::time::Instant::now());
     let left = list_recovery(&dir);
     assert_eq!(left.len(), 1);
     assert_eq!(photocraft_compose::flatten(&photocraft_format::recover(&left[0]).unwrap()).px.first().copied(), Some(GREEN));
     let green = index_of(&app, GREEN);
     app.run("file.close", json!({"document": green})).unwrap();
-    prefs_ui::tick(&mut app, &ctx);
+    prefs_ui::tick(&mut app, &ctx, std::time::Instant::now());
     assert!(list_recovery(&dir).is_empty());
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A background autosave that fails reaches the status line, and the same revision is written at
+/// the next interval with no edit in between (not before it). Time moves only through the `now`
+/// each tick hands the autosave timer; ticks repeated at one `now` queue nothing new.
 #[test]
 fn failed_background_autosave_is_reported_and_retried_without_another_edit() {
     let dir = temp("autosave-retry");
     let recovery = dir.join("Recovery");
     // A regular file prevents creation of the recovery bundle directory.
     std::fs::write(&recovery, b"blocked").unwrap();
-    let ctx = egui::Context::default();
     let mut app = launch(&recovery);
+    let ctx = app.ctx().clone();
+    app.run("prefs.set", json!({"path": "fileHandling.autosaveMinutes", "value": 5})).unwrap();
     new_doc(&mut app, "#ff0000");
     let revision = app.session.active().unwrap().revision;
     assert_ne!(revision, 0, "a sidecar-less bundle lists as revision 0");
-    autosave(&mut app, &ctx);
+    let interval = std::time::Duration::from_secs(5 * 60);
+    // The changed interval restarts the clock at this tick; the next one at the interval writes.
+    let start = std::time::Instant::now();
+    prefs_ui::tick(&mut app, &ctx, start);
+    let first = start + interval;
+    prefs_ui::tick(&mut app, &ctx, first);
 
     let mut failed = false;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while std::time::Instant::now() < deadline {
-        prefs_ui::tick(&mut app, &ctx);
+        prefs_ui::tick(&mut app, &ctx, first);
         if app.ui.status.starts_with("Autosave failed:") {
             failed = true;
             break;
@@ -587,10 +328,15 @@ fn failed_background_autosave_is_reported_and_retried_without_another_edit() {
     assert!(app.ui.status_error);
     assert!(list_recovery(&recovery).is_empty());
 
-    // No edit occurs: retrying this very same revision must still work.
+    // No edit occurs. Before the next interval nothing is written, even with the folder back.
     std::fs::remove_file(&recovery).unwrap();
     std::fs::create_dir(&recovery).unwrap();
-    autosave(&mut app, &ctx);
+    prefs_ui::tick(&mut app, &ctx, first + interval / 2);
+    let queued = app.services.flush_autosaves.as_mut().unwrap()();
+    assert!(queued.is_empty() && list_recovery(&recovery).is_empty(), "retried before the interval: {queued:?}");
+    // At the next interval the very same revision is written.
+    let second = first + interval;
+    prefs_ui::tick(&mut app, &ctx, second);
     // The worker commits the bundle's manifest before it publishes the sidecar, and
     // `list_recovery` lists a committed sidecar-less bundle (revision 0) on its own, so
     // the first non-empty listing can come from the middle of the write. Wait for the write
@@ -598,7 +344,7 @@ fn failed_background_autosave_is_reported_and_retried_without_another_edit() {
     let mut recovered = Vec::new();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while std::time::Instant::now() < deadline {
-        prefs_ui::tick(&mut app, &ctx);
+        prefs_ui::tick(&mut app, &ctx, second);
         recovered = list_recovery(&recovery);
         if recovered.iter().any(|e| e.info.revision == revision) {
             break;
@@ -640,7 +386,7 @@ fn copied_image_file_pastes_its_pixels() {
     let dir = temp("png");
     let png = dir.join("red.png");
     std::fs::write(&png, red_png(3, 2)).unwrap();
-    let (w, h, px) = image_from_files(&[png]).unwrap();
+    let (w, h, px) = image_from_files(&[png]).unwrap().unwrap();
     assert_eq!((w, h), (3, 2));
     assert_eq!(px, [255u8, 0, 0, 255].repeat(6));
 }
@@ -652,7 +398,7 @@ fn crlf_from_a_uri_list_is_ignored() {
     let png = dir.join("red image.png");
     std::fs::write(&png, red_png(2, 2)).unwrap();
     let with_cr = PathBuf::from(format!("{}\r", png.display()));
-    assert_eq!(image_from_files(&[with_cr]).map(|(w, h, _)| (w, h)), Some((2, 2)));
+    assert_eq!(image_from_files(&[with_cr]).unwrap().map(|(w, h, _)| (w, h)), Some((2, 2)));
 }
 
 #[test]
@@ -662,9 +408,98 @@ fn non_images_are_skipped_for_the_first_image() {
     std::fs::write(&txt, b"not an image").unwrap();
     std::fs::write(&png, red_png(4, 1)).unwrap();
     let missing = dir.join("gone.png");
-    assert_eq!(image_from_files(&[missing.clone(), txt.clone(), dir.clone(), png]).map(|(w, h, _)| (w, h)), Some((4, 1)));
-    assert!(image_from_files(&[missing, txt, dir]).is_none());
-    assert!(image_from_files(&[]).is_none());
+    assert_eq!(image_from_files(&[missing, txt.clone(), dir.clone(), png]).unwrap().map(|(w, h, _)| (w, h)), Some((4, 1)));
+    assert_eq!(image_from_files(&[txt, dir.clone(), dir.join("gone.txt")]), Ok(None));
+    assert_eq!(image_from_files(&[]), Ok(None));
+}
+
+/// #25471: a copied file larger than the bound is the paste's error, not read whole, and a FIFO
+/// named like an image is refused without opening it (opening it blocks until a writer comes).
+#[test]
+fn copied_files_are_bounded_and_must_be_regular() {
+    let dir = temp("bounded");
+    let png = dir.join("red.png");
+    std::fs::write(&png, red_png(3, 2)).unwrap();
+    let size = std::fs::metadata(&png).unwrap().len();
+    let error = image_from_files_within(std::slice::from_ref(&png), size - 1).unwrap_err();
+    assert!(error.starts_with("Can't read red.png: ") && error.contains("larger than"), "{error}");
+    assert_eq!(image_from_files_within(&[png], size).unwrap().map(|(w, h, _)| (w, h)), Some((3, 2)));
+    #[cfg(unix)]
+    {
+        let fifo = dir.join("pipe.png");
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().expect("mkfifo").success());
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(image_from_files(&[fifo]));
+        });
+        let result = result.recv_timeout(std::time::Duration::from_secs(10)).expect("a FIFO doesn't block the paste");
+        let error = result.unwrap_err();
+        assert!(error.contains("not a regular file"), "{error}");
+    }
+    // In a Flatpak, a file refused for what it is gets no advice about sharing its folder.
+    let refused = std::io::Error::new(std::io::ErrorKind::InvalidData, "it is larger than 1024 MB");
+    let message = unreadable_file_message(&dir.join("big.png"), &refused, Some("build.storytold.PhotoCraft"));
+    assert_eq!(message, "Can't read big.png: it is larger than 1024 MB");
+    let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+    assert!(unreadable_file_message(&dir.join("big.png"), &missing, Some("build.storytold.PhotoCraft")).contains("flatpak override"));
+}
+
+/// #17999: a copied image file the app can't open (in a Flatpak, one outside the shared
+/// folders, which reads as missing) is the paste's error, not a quiet "nothing to paste".
+#[test]
+fn an_unreadable_copied_image_is_the_pastes_error() {
+    let dir = temp("unreadable");
+    let (txt, gone) = (dir.join("notes.txt"), dir.join("HDD 2TB").join("photo.PNG"));
+    std::fs::write(&txt, b"not an image").unwrap();
+    let error = image_from_files(&[txt, gone.clone()]).unwrap_err();
+    assert!(error.starts_with("Can't read photo.PNG: "), "{error}");
+    // The file list is read first, so the error also stops the clipboard image read (Finder
+    // puts the file's icon there).
+    let got = clipboard_image(&mut (), |_| Ok(Some(vec![gone.clone()])), |_| Ok(Some((1, 1, vec![0; 4]))), |_| Ok(None));
+    assert_eq!(got, Err(error));
+}
+
+#[test]
+fn an_unreadable_file_in_a_flatpak_says_how_to_reach_it() {
+    let path = std::path::Path::new("/media/me/HDD 2TB/Imgs/cat.png");
+    let error = std::io::Error::from(std::io::ErrorKind::NotFound);
+    let plain = unreadable_file_message(path, &error, None);
+    assert_eq!(plain, format!("Can't read cat.png: {error}"));
+    assert_eq!(unreadable_file_message(path, &error, Some("")), plain);
+    let sandboxed = unreadable_file_message(path, &error, Some("ai.storyteller.photocraft"));
+    assert!(sandboxed.starts_with(&plain), "{sandboxed}");
+    assert!(sandboxed.contains("File › Open"), "{sandboxed}");
+    assert!(sandboxed.contains("`flatpak override --user --filesystem='/media/me/HDD 2TB/Imgs' ai.storyteller.photocraft`"), "{sandboxed}");
+    // The folder is one literal shell word: no expansion, and a quote in the name survives.
+    let odd = unreadable_file_message(std::path::Path::new("/media/me/$Photos/Bob's/cat.png"), &error, Some("ai.storyteller.photocraft"));
+    assert!(odd.contains(r"--filesystem='/media/me/$Photos/Bob'\''s' ai.storyteller.photocraft`"), "{odd}");
+}
+
+/// Flatpak reads `--filesystem=PATH[:MODE]`: an unescaped `:` starts the mode suffix (`:ro`) and
+/// a backslash escapes the next character (`parse_filesystem_flags`), so both are escaped for
+/// Flatpak before the shell quoting. The override only applies when the app starts, so the
+/// message also says to restart.
+#[test]
+fn the_flatpak_hint_escapes_the_folder_and_says_to_restart() {
+    let error = std::io::Error::from(std::io::ErrorKind::NotFound);
+    let hint = |path: &str| unreadable_file_message(std::path::Path::new(path), &error, Some("ai.storyteller.photocraft"));
+    let colon = hint("/home/user/photos:ro/cat.png");
+    assert!(colon.contains(r"--filesystem='/home/user/photos\:ro' ai.storyteller.photocraft`"), "{colon}");
+    let backslash = hint(r"/home/user/a\b/cat.png");
+    assert!(backslash.contains(r"--filesystem='/home/user/a\\b' ai.storyteller.photocraft`"), "{backslash}");
+    assert!(colon.ends_with("`, then restart PhotoCraft and paste again."), "{colon}");
+}
+
+/// A copied folder named like an image opens but can't be read (EISDIR): it isn't an image,
+/// so it is skipped like other non-images rather than reported as an unreadable file.
+#[test]
+fn a_folder_named_like_an_image_is_skipped_not_reported() {
+    let folder = temp("folder-named-png").join("archive.png");
+    std::fs::create_dir_all(&folder).unwrap();
+    assert_eq!(image_from_files(std::slice::from_ref(&folder)), Ok(None));
+    // A missing image-named file next to it is still the paste's error.
+    let gone = folder.with_file_name("gone.png");
+    assert!(image_from_files(&[folder, gone]).unwrap_err().starts_with("Can't read gone.png: "));
 }
 
 #[test]
@@ -672,7 +507,7 @@ fn a_damaged_image_is_skipped_not_a_panic() {
     let dir = temp("damaged");
     let bad = dir.join("cut.png");
     std::fs::write(&bad, &red_png(8, 8)[..20]).unwrap();
-    assert!(image_from_files(&[bad]).is_none());
+    assert_eq!(image_from_files(&[bad]), Ok(None));
 }
 
 fn encoded(format: photocraft_codecs::Format, w: u32, h: u32) -> Vec<u8> {
@@ -684,14 +519,14 @@ fn encoded(format: photocraft_codecs::Format, w: u32, h: u32) -> Vec<u8> {
 fn non_png_clipboard_images_paste() {
     // #2546: a screenshot tool that offers only image/bmp or image/jpeg pasted nothing.
     let bmp = encoded(photocraft_codecs::Format::Bmp, 3, 2);
-    let offers = vec!["text/plain".to_string(), "image/bmp".to_string()];
+    let offers = vec!["text/plain".to_string(), SVG.to_string(), "image/bmp".to_string()];
     let mut asked = Vec::new();
     let got = image_from_offers(&offers, |mime| {
         asked.push(mime.to_string());
         Some(bmp.clone())
     });
     assert_eq!(got, Some((3, 2, [255u8, 0, 0, 255].repeat(6))));
-    assert_eq!(asked, ["image/bmp"], "text offers are never fetched");
+    assert_eq!(asked, ["image/bmp"], "only the bitmap is fetched");
 
     let jpeg = encoded(photocraft_codecs::Format::Jpeg, 16, 8);
     let offers = vec!["image/jpeg".to_string()];
@@ -726,8 +561,8 @@ fn tga_is_trusted_only_with_its_extension() {
     let (tga, bin) = (dir.join("red.tga"), dir.join("red.bin"));
     std::fs::write(&tga, tga_1x1()).unwrap();
     std::fs::write(&bin, tga_1x1()).unwrap();
-    assert_eq!(image_from_files(&[tga]), Some((1, 1, vec![255, 0, 0, 255])));
-    assert!(image_from_files(&[bin]).is_none());
+    assert_eq!(image_from_files(&[tga]), Ok(Some((1, 1, vec![255, 0, 0, 255]))));
+    assert_eq!(image_from_files(&[bin]), Ok(None));
 }
 
 /// A 121 × 81 white rectangle with a 1-unit black stroke, written as markup the way a vector
@@ -743,7 +578,7 @@ const HALF_RED: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" he
 
 /// The clipboard as `clipboard_image` reads it when it holds only `text`.
 fn from_text(text: &str) -> Option<(u32, u32, Vec<u8>)> {
-    clipboard_image(&mut (), |_| Ok(None), |_| Ok(None), |_| Ok(Some(text.to_string()))).expect("no read fails")
+    clipboard_svg_image(Ok(None), || Ok(Some(text.to_string()))).expect("no read fails")
 }
 
 #[test]
@@ -759,6 +594,131 @@ fn svg_clipboard_source_preserves_markup_and_bounds_its_size() {
 }
 
 #[test]
+fn artwork_paste_prefers_the_native_svg_clipboard_flavor() {
+    use craft::platform::clipboard::{Flavor, MemoryClipboard};
+    let mut clipboard = Clipboard::new(MemoryClipboard::default());
+    let _ = clipboard.write(&[Flavor::new(SVG, HALF_RED.as_bytes().to_vec())]).unwrap();
+    let native = clipboard_svg(read_native_svg(&mut clipboard), || Err("text was read instead of the SVG offer".into())).unwrap();
+    assert_eq!(native.as_deref(), Some(HALF_RED.as_bytes()));
+
+    let _ = clipboard.write(&[Flavor::new(SVG, b"invalid SVG".to_vec())]).unwrap();
+    let fallback = clipboard_svg(read_native_svg(&mut clipboard), || Ok(Some(HALF_RED.into()))).unwrap();
+    assert_eq!(fallback.as_deref(), Some(HALF_RED.as_bytes()));
+}
+
+#[test]
+fn an_svg_read_failure_uses_valid_text_or_returns_the_error() {
+    let failed = || Err("the clipboard is busy".to_string());
+    let fallback = clipboard_svg(failed(), || Ok(Some(HALF_RED.into()))).unwrap();
+    assert_eq!(fallback.as_deref(), Some(HALF_RED.as_bytes()));
+    assert_eq!(clipboard_svg(failed(), || Ok(Some("just words".into()))), failed());
+    assert_eq!(clipboard_svg(failed(), || Err("text read failed".into())), failed());
+    let mut oversized = HALF_RED.as_bytes().to_vec();
+    oversized.resize((16 << 20) + 1, b' ');
+    let fallback = clipboard_svg(Ok(Some(oversized)), || Ok(Some(HALF_RED.into()))).unwrap();
+    assert_eq!(fallback.as_deref(), Some(HALF_RED.as_bytes()));
+}
+
+#[test]
+fn an_unrenderable_native_svg_falls_back_to_svg_text() {
+    let invalid = b"<svg width='40' height='20'><g></svg>".to_vec();
+    let artwork = clipboard_svg(Ok(Some(invalid.clone())), || Ok(Some(HALF_RED.into()))).unwrap().unwrap();
+    assert_eq!(artwork, HALF_RED.as_bytes());
+    let image = clipboard_svg_image(Ok(Some(invalid.clone())), || Ok(Some(HALF_RED.into()))).unwrap().unwrap();
+    assert_eq!(pixel(&image, 5, 10), [255, 0, 0, 255]);
+    assert!(clipboard_svg_image(Ok(Some(invalid)), || Ok(None)).is_err());
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn text_stays_available_while_a_native_svg_read_is_pending() {
+    use std::{sync::mpsc, time::Duration};
+
+    let (finish, pending) = mpsc::channel();
+    let svg_reads = clipboard_reads::Loads::spawn("test-svg", Duration::ZERO, move |_| {
+        pending.recv().unwrap();
+        Answer::Svg(Ok(None))
+    });
+    let reads = clipboard_reads::Loads::spawn("test-text", Duration::ZERO, |_| Answer::Text(Ok(Some(HALF_RED.into()))));
+    let mut clipboard = OsClipboard { reads, svg_reads, ..Default::default() };
+    let svg = clipboard.svg_reads.as_mut().unwrap().ask(Request::Svg).unwrap();
+    let text = clipboard.read(Request::Text).text();
+    clipboard.forget_unanswered_svg();
+    finish.send(()).unwrap();
+    assert_eq!(text.unwrap().as_deref(), Some(HALF_RED));
+    assert!(clipboard.svg_reads.is_none());
+    assert_eq!(clipboard.svg_retired.len(), 1);
+    assert_eq!(svg.recv().unwrap().svg(), Ok(None));
+}
+
+#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+#[test]
+fn an_unanswered_native_svg_read_can_be_replaced() {
+    use std::{sync::mpsc, time::Duration};
+
+    let (finish, pending) = mpsc::channel();
+    let svg_reads = clipboard_reads::Loads::spawn("test-svg", Duration::ZERO, move |_| {
+        pending.recv().unwrap();
+        Answer::Svg(Ok(None))
+    });
+    let mut clipboard = OsClipboard { svg_reads, ..Default::default() };
+    let older = clipboard.svg_reads.as_mut().unwrap().ask(Request::Svg).unwrap();
+    let unanswered = Answer::Svg(Err("the clipboard's owner didn't send its data within 2 s".into()));
+    clipboard.finish_svg_read(&unanswered);
+    let retired = clipboard.svg_reads.is_none() && clipboard.svg_retired.len() == 1;
+    clipboard.svg_reads = clipboard_reads::Loads::spawn("test-new-svg", Duration::ZERO, |_| Answer::Svg(Ok(Some(HALF_RED.as_bytes().to_vec()))));
+    let current = clipboard.read(Request::Svg).svg();
+    finish.send(()).unwrap();
+    assert!(retired);
+    assert_eq!(current.unwrap().as_deref(), Some(HALF_RED.as_bytes()));
+    assert_eq!(older.recv().unwrap().svg(), Ok(None));
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn paste_turns_native_svg_on_the_clipboard_into_a_layer() {
+    use std::time::Duration;
+
+    for (read_files, bitmap_error) in [
+        (false, None),
+        (false, Some(clipboard_reads::BUSY)),
+        (false, Some("the bitmap could not be decoded")),
+        (true, Some("the clipboard's owner didn't send its data within 2 s")),
+    ] {
+        let reads = clipboard_reads::Loads::spawn("test-clipboard", Duration::ZERO, move |request| match bitmap_error {
+            Some(error) => Answer::failed(request, error.into()),
+            None => Answer::Image(Ok(None)),
+        });
+        let svg_reads = clipboard_reads::Loads::spawn("test-svg", Duration::ZERO, |request| match request {
+            Request::HasSvg => Answer::HasSvg(Ok(true)),
+            _ => Answer::Svg(Ok(Some(HALF_RED.as_bytes().to_vec()))),
+        });
+        let clipboard = Rc::new(RefCell::new(OsClipboard { reads, svg_reads, ..Default::default() }));
+        let probe = clipboard.clone();
+        let services = Services {
+            clipboard_get_image: Some(Box::new(move || native_clipboard_pixels(&mut clipboard.borrow_mut(), read_files, &Cell::new(false)))),
+            clipboard_has_image: Some(Box::new(move || native_clipboard_has_image(&mut probe.borrow_mut(), false))),
+            clipboard_has_text: Some(Box::new(|| true)),
+            ..Default::default()
+        };
+        let mut app = PhotocraftApp::new(Session::new(), services);
+        let ctx = app.ctx().clone();
+        app.run("file.new", json!({"width": 300, "height": 200})).unwrap();
+        let layers = app.session.active().unwrap().doc.layers.len();
+        for id in ["edit.paste", "edit.pasteSpecial.pasteInPlace", "file.newFromClipboard"] {
+            assert!(photocraft_ui_egui::menus::is_enabled(&app, id), "{id}");
+        }
+        let result = photocraft_ui_egui::menus::invoke(&mut app, &ctx, "edit.paste", json!({})).unwrap();
+        assert_ne!(result["pasted"], json!(false), "{result}");
+        let active = app.session.active().unwrap();
+        assert_eq!(active.doc.layers.len(), layers + 1);
+        let surface = active.doc.layer(active.active_layer.unwrap()).unwrap().surface().unwrap();
+        let bounds = surface.content_bounds();
+        assert_eq!((bounds.width(), bounds.height()), (20, 20));
+    }
+}
+
+#[test]
 fn a_panicking_svg_clipboard_read_is_reported_and_can_be_retried() {
     let panics = Rc::new(Cell::new(true));
     let fail = panics.clone();
@@ -771,6 +731,19 @@ fn a_panicking_svg_clipboard_read_is_reported_and_can_be_retried() {
     assert!(get().unwrap_err().contains("Paste failed"));
     panics.set(false);
     assert_eq!(get().unwrap().unwrap(), HALF_RED.as_bytes());
+}
+
+#[test]
+fn a_panicking_text_clipboard_read_is_reported_and_can_be_retried() {
+    let panics = Cell::new(true);
+    let mut read = guarded_clipboard_text(move || {
+        if panics.replace(false) {
+            panic!("text clipboard reader bug");
+        }
+        Ok(Some("plain text".into()))
+    });
+    assert!(read().unwrap_err().contains("Paste failed"));
+    assert_eq!(read().unwrap().as_deref(), Some("plain text"));
 }
 
 fn pixel(img: &(u32, u32, Vec<u8>), x: u32, y: u32) -> [u8; 4] {
@@ -816,6 +789,8 @@ fn svg_clipboard_text_accepts_a_long_xml_preamble() {
         assert_eq!((img.0, img.1), (40, 20));
         assert_eq!(pixel(&img, 5, 10), [255, 0, 0, 255]);
         assert_eq!(pixel(&img, 30, 10), [0, 0, 0, 0]);
+        let native = clipboard_svg_image(Ok(Some(text.into_bytes())), || Ok(None)).unwrap().unwrap();
+        assert_eq!(native, img);
     }
     assert!(from_text(&format!("<!--{padding}<svg/>--><not-svg/>")).is_none());
     assert!(from_text(&format!("<!--{padding}--><svg><g></svg>")).is_none());
@@ -841,7 +816,7 @@ fn copied_files_and_images_come_before_svg_text() {
     let mut text_read = false;
     let svg_text = |read: &mut bool| {
         *read = true;
-        Ok(Some(COPIED_RECTANGLE.to_string()))
+        Ok(image_from_svg_text(COPIED_RECTANGLE))
     };
     let got = clipboard_image(&mut text_read, |_| Ok(Some(vec![png.clone()])), |_| Ok(Some(blue.clone())), svg_text);
     assert_eq!(got.unwrap().map(|(w, h, _)| (w, h)), Some((3, 2)), "the copied file");
@@ -851,7 +826,7 @@ fn copied_files_and_images_come_before_svg_text() {
     // A copied file that isn't an image (an .svg) falls through to the image, then the text.
     let svg = dir.join("drawing.svg");
     std::fs::write(&svg, COPIED_RECTANGLE).unwrap();
-    let got = clipboard_image(&mut (), |_| Ok(Some(vec![svg.clone()])), |_| Ok(None), |_| Ok(Some(COPIED_RECTANGLE.to_string())));
+    let got = clipboard_image(&mut (), |_| Ok(Some(vec![svg.clone()])), |_| Ok(None), |_| Ok(image_from_svg_text(COPIED_RECTANGLE)));
     assert_eq!(got.unwrap().map(|(w, h, _)| (w, h)), Some((121, 81)));
 }
 
@@ -865,7 +840,7 @@ fn a_failed_clipboard_read_is_an_error_and_the_text_is_not_read() {
     let mut text_read = false;
     let svg_text = |read: &mut bool| {
         *read = true;
-        Ok(Some(COPIED_RECTANGLE.to_string()))
+        Ok(image_from_svg_text(COPIED_RECTANGLE))
     };
     let got = clipboard_image(&mut text_read, |_| busy(), |_| Ok(None), svg_text);
     assert_eq!(got, Err("the clipboard is busy".to_string()), "the file list's error");
@@ -884,7 +859,9 @@ fn only_missing_content_reads_as_nothing_to_paste() {
     use arboard::Error;
     let failures = || [Error::ClipboardOccupied, Error::ClipboardNotSupported, Error::Unknown { description: "broken pipe".to_string() }];
     assert_eq!(clipboard_read(Ok::<_, Error>(vec![PathBuf::from("a.png")])), Ok(Some(vec![PathBuf::from("a.png")])));
-    assert_eq!(clipboard_read::<Vec<PathBuf>>(Err(Error::ContentNotAvailable)), Ok(None));
+    for missing in [Error::ContentNotAvailable, Error::Unknown { description: "incorrect type received from clipboard".to_string() }] {
+        assert_eq!(clipboard_read::<Vec<PathBuf>>(Err(missing)), Ok(None));
+    }
     for error in failures().into_iter().chain([Error::ConversionFailure]) {
         let message = error.to_string();
         assert_eq!(clipboard_read::<Vec<PathBuf>>(Err(error)), Err(message.clone()), "{message}");
@@ -898,6 +875,62 @@ fn only_missing_content_reads_as_nothing_to_paste() {
     }
 }
 
+/// #10231: a large xclip image can answer a file-list request with an INCR transfer arboard
+/// abandons, so the image read never gets a turn. When the target list says there is no
+/// `text/uri-list`, the paste must not ask for one at all.
+#[test]
+fn an_image_only_target_list_never_asks_for_files() {
+    assert!(should_read_file_list(None), "an unknown target list keeps the old read");
+    assert!(should_read_file_list(Some(true)));
+    assert!(!should_read_file_list(Some(false)));
+    let got = read_file_list(Some(false), || panic!("must not request text/uri-list"));
+    assert_eq!(got, Ok(None));
+    let paths = read_file_list(Some(true), || Ok(vec![PathBuf::from("a.png")]));
+    assert_eq!(paths, Ok(Some(vec![PathBuf::from("a.png")])));
+}
+
+/// #10231: a complete X11 `TARGETS` reply without `text/uri-list` must read as an image-only
+/// clipboard, not as an unknown target list; a truncated or malformed reply stays unknown.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_x11_target_list_reply_maps_only_a_complete_atom_list() {
+    let atom_type = u32::from(x11rb::protocol::xproto::AtomEnum::ATOM);
+    let uri_list = 9;
+    assert_eq!(x11_target_list_offers_uri_list(atom_type, 32, 0, [1, 2], uri_list), Some(false));
+    assert_eq!(x11_target_list_offers_uri_list(atom_type, 32, 0, [1, uri_list], uri_list), Some(true));
+    assert_eq!(x11_target_list_offers_uri_list(atom_type, 32, 4, [1, uri_list], uri_list), None, "a truncated list is unknown");
+    assert_eq!(x11_target_list_offers_uri_list(3, 32, 0, [uri_list], uri_list), None, "not an atom list");
+    assert_eq!(x11_target_list_offers_uri_list(atom_type, 8, 0, [uri_list], uri_list), None, "not a 32-bit list");
+}
+
+/// #10231: xclip answers a request for a format it doesn't offer (the copied-file list) with
+/// the image's own type, which arboard reports as an unknown error. The paste still reads the
+/// image instead of stopping at the missing file list.
+#[test]
+fn an_xclip_image_is_read_after_the_missing_file_list() {
+    use arboard::Error;
+    let mismatch = || Error::Unknown { description: "incorrect type received from clipboard".to_string() };
+    let red = (2u32, 2u32, [255u8, 0, 0, 255].repeat(4));
+    let mut text_read = false;
+    let svg_text = |read: &mut bool| {
+        *read = true;
+        Ok(None)
+    };
+    let got = clipboard_image(&mut text_read, |_| clipboard_read::<Vec<PathBuf>>(Err(mismatch())), |_| clipboard_read(Ok::<_, Error>(red.clone())), svg_text);
+    assert_eq!(got, Ok(Some(red)));
+    assert!(!text_read, "the image is pasted without reading the text");
+}
+
+/// The same X11 wrong-type reply to the image request means the clipboard holds no image in
+/// the format asked for, so a drawing copied as SVG markup is still read.
+#[test]
+fn an_x11_wrong_type_image_read_falls_through_to_svg_text() {
+    use arboard::Error;
+    let mismatch = || Error::Unknown { description: "incorrect type received from clipboard".to_string() };
+    let got = clipboard_image(&mut (), |_| Ok(None), |_| clipboard_read::<(u32, u32, Vec<u8>)>(Err(mismatch())), |_| Ok(image_from_svg_text(COPIED_RECTANGLE)));
+    assert_eq!(got.expect("no read fails").map(|(w, h, _)| (w, h)), Some((121, 81)));
+}
+
 /// Edit › Paste with SVG markup as the clipboard's only content adds a new layer that holds the
 /// drawing's art; other text is still a quiet "nothing to paste".
 #[test]
@@ -905,11 +938,11 @@ fn paste_turns_svg_text_on_the_clipboard_into_a_layer() {
     let text: Rc<RefCell<String>> = Rc::new(RefCell::new(HALF_RED.to_string()));
     let clip = text.clone();
     let services = Services {
-        clipboard_get_image: Some(Box::new(move || clipboard_image(&mut (), |_| Ok(None), |_| Ok(None), |_| Ok(Some(clip.borrow().clone()))))),
+        clipboard_get_image: Some(Box::new(move || clipboard_image(&mut (), |_| Ok(None), |_| Ok(None), |_| Ok(image_from_svg_text(&clip.borrow()))))),
         ..Default::default()
     };
     let mut app = PhotocraftApp::new(Session::new(), services);
-    let ctx = egui::Context::default();
+    let ctx = app.ctx().clone();
     app.run("file.new", json!({"width": 300, "height": 200})).unwrap();
     let layers = app.session.active().unwrap().doc.layers.len();
     let r = photocraft_ui_egui::menus::invoke(&mut app, &ctx, "edit.paste", json!({})).unwrap();
@@ -924,6 +957,26 @@ fn paste_turns_svg_text_on_the_clipboard_into_a_layer() {
     assert_eq!(r["pasted"], json!(false));
     assert_eq!(app.ui.status, "Nothing to paste: the clipboard holds no image");
     assert_eq!(app.session.active().unwrap().doc.layers.len(), layers + 1);
+}
+
+/// #17999: Edit › Paste of a copied image file that can't be read shows the read error in the
+/// status bar, where it used to say nothing at all.
+#[test]
+fn pasting_an_unreadable_copied_file_shows_why() {
+    let copied = temp("paste-unreadable").join("Imgs").join("cat.png");
+    let services = Services {
+        clipboard_get_image: Some(Box::new(move || clipboard_image(&mut (), |_| Ok(Some(vec![copied.clone()])), |_| Ok(None), |_| Ok(None)))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 30, "height": 20})).unwrap();
+    let layers = app.session.active().unwrap().doc.layers.len();
+    let r = photocraft_ui_egui::menus::invoke(&mut app, &ctx, "edit.paste", json!({}));
+    assert!(r.is_err(), "{r:?}");
+    assert!(app.ui.status_error);
+    assert!(app.ui.status.starts_with("Can't read cat.png: "), "{}", app.ui.status);
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), layers);
 }
 
 /// #7582: a panic while reading the OS clipboard (in arboard, or decoding a copied file) is
@@ -970,39 +1023,120 @@ fn tiff_options_reach_the_written_file() {
     assert!(!photocraft_codecs::decode(&bytes).unwrap().layout().has_alpha());
 }
 
-/// PSB is a save type of its own: it shows in the list, and the type gives a typed name its
-/// extension. As an extension of the PSD type it was hidden, and KDE's dialog, which adds the
-/// type's first extension, turned `art.psb` into `art.psb.psd`.
-#[test]
-fn psb_is_its_own_save_type() {
-    let filters = save_filters("Untitled-1.psd");
-    let (psd, psb) = (&filters[0], &filters[1]);
-    // The PSD type takes a typed .psb too, so Windows doesn't add .psd after it.
-    assert_eq!(psd.1, vec!["psd".to_string(), "psb".to_string()], "{psd:?}");
-    assert_eq!(psb.1, vec!["psb".to_string()], "{psb:?}");
-    let big = save_filters("big.psb");
-    assert_eq!((big[0].0.as_str(), big[0].1.clone()), ("PSB Large Document", vec!["psb".to_string()]), "a .psb starts on its own type");
-    let chosen = |f: &(String, Vec<String>)| with_chosen_type(Path::new("/pics/art"), Some("art.psd"), &f.1);
-    assert_eq!(chosen(psd), PathBuf::from("/pics/art.psd"));
-    assert_eq!(chosen(psb), PathBuf::from("/pics/art.psb"));
-    let opened = Some("Untitled-1");
-    assert_eq!(with_chosen_type(Path::new("/pics/art.psb"), opened, &psd.1), PathBuf::from("/pics/art.psb"), "a typed .psb stays");
-    // KDE adds the type's first extension after a typed one of its own: that one is taken back,
-    // also from an `art.psb.psd` typed in full (the dialog's answer is the same string).
-    assert_eq!(with_chosen_type(Path::new("/pics/art.psb.psd"), opened, &psd.1), PathBuf::from("/pics/art.psb"), "KDE's art.psb.psd");
-    // A dot that's part of the name stays (.jpg isn't one of the PSD type's).
-    assert_eq!(with_chosen_type(Path::new("/pics/scan.jpg.psd"), opened, &psd.1), PathBuf::from("/pics/scan.jpg.psd"));
+fn dib_header(width: i32, height: i32, bit_count: u16) -> Vec<u8> {
+    let mut dib = vec![0; 40];
+    dib[0..4].copy_from_slice(&40u32.to_le_bytes());
+    dib[4..8].copy_from_slice(&width.to_le_bytes());
+    dib[8..12].copy_from_slice(&height.to_le_bytes());
+    dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+    dib[14..16].copy_from_slice(&bit_count.to_le_bytes());
+    dib[16..20].copy_from_slice(&0u32.to_le_bytes());
+    dib
 }
 
-/// The document formats, then the rest by name, so a long list stays easy to search.
 #[test]
-fn save_types_list_the_document_formats_then_the_rest_by_name() {
-    let names: Vec<&str> = SAVE_FILTERS.iter().map(|(name, _)| *name).collect();
-    assert_eq!(names[..3], ["PSD Document", "PSB Large Document", "PhotoCraft"]);
-    let key = |name: &&str| name.to_ascii_lowercase();
-    assert!(names[3..].is_sorted_by_key(key), "{:?}", &names[3..]);
-    let names: Vec<&str> = OPEN_FILTERS.iter().map(|(name, _)| *name).collect();
-    assert_eq!(names[..2], ["Photoshop", "PhotoCraft"]);
-    let formats = names.iter().position(|name| *name == "Brushes").expect("the app's own resources");
-    assert!(names[2..formats].is_sorted_by_key(key), "{:?}", &names[2..formats]);
+fn windows_cf_dib_32_bit_alpha_is_preserved() {
+    let mut dib = dib_header(1, 1, 32);
+    dib[20..24].copy_from_slice(&4u32.to_le_bytes());
+    dib.extend_from_slice(&[0, 0, 255, 128]); // BGRA, half-transparent red
+
+    let (width, height, rgba) = image_from_cf_dib(&dib).unwrap();
+    assert_eq!((width, height), (1, 1));
+    assert_eq!(rgba, [255, 0, 0, 128]);
+}
+
+#[test]
+fn windows_cf_dib_ignores_unused_zero_alpha_byte() {
+    let mut dib = dib_header(1, 1, 32);
+    dib[20..24].copy_from_slice(&4u32.to_le_bytes());
+    dib.extend_from_slice(&[0, 0, 255, 0]); // BI_RGB defines this byte as unused
+
+    let (width, height, rgba) = image_from_cf_dib(&dib).unwrap();
+    assert_eq!((width, height), (1, 1));
+    assert_eq!(rgba, [255, 0, 0, 255]);
+}
+
+#[test]
+fn windows_cf_dib_decodes_24_bit_rows_and_rejects_malformed_data() {
+    let mut dib = dib_header(1, 1, 24);
+    dib[20..24].copy_from_slice(&4u32.to_le_bytes());
+    dib.extend_from_slice(&[0, 0, 255, 0]); // BGR + row padding
+    assert_eq!(image_from_cf_dib(&dib), Some((1, 1, vec![255, 0, 0, 255])));
+
+    assert!(image_from_cf_dib(&dib[..39]).is_none());
+    let mut compressed = dib;
+    compressed[16..20].copy_from_slice(&1u32.to_le_bytes());
+    assert!(image_from_cf_dib(&compressed).is_none());
+}
+
+#[test]
+fn windows_cf_dib_skips_bitfield_masks_and_declared_color_table() {
+    let mut dib = dib_header(1, 1, 32);
+    dib[16..20].copy_from_slice(&3u32.to_le_bytes()); // BI_BITFIELDS
+    dib[32..36].copy_from_slice(&1u32.to_le_bytes()); // one unused color-table entry
+    dib.extend_from_slice(&0x00ff_0000u32.to_le_bytes());
+    dib.extend_from_slice(&0x0000_ff00u32.to_le_bytes());
+    dib.extend_from_slice(&0x0000_00ffu32.to_le_bytes());
+    dib.extend_from_slice(&[0, 0, 0, 0]); // declared color table precedes pixels
+    dib.extend_from_slice(&[0, 0, 255, 0]); // BGRX red
+
+    assert_eq!(image_from_cf_dib(&dib), Some((1, 1, vec![255, 0, 0, 255])));
+}
+
+#[test]
+fn windows_cf_dibv5_alpha_mask_is_preserved() {
+    let mut dib = vec![0; 124];
+    dib[0..4].copy_from_slice(&124u32.to_le_bytes());
+    dib[4..8].copy_from_slice(&1i32.to_le_bytes());
+    dib[8..12].copy_from_slice(&1i32.to_le_bytes());
+    dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+    dib[14..16].copy_from_slice(&32u16.to_le_bytes());
+    dib[16..20].copy_from_slice(&0u32.to_le_bytes()); // BI_RGB with V5 masks
+    dib[20..24].copy_from_slice(&4u32.to_le_bytes());
+    dib[40..44].copy_from_slice(&0x00ff_0000u32.to_le_bytes());
+    dib[44..48].copy_from_slice(&0x0000_ff00u32.to_le_bytes());
+    dib[48..52].copy_from_slice(&0x0000_00ffu32.to_le_bytes());
+    dib[52..56].copy_from_slice(&0xff00_0000u32.to_le_bytes());
+    dib.extend_from_slice(&[0, 0, 255, 128]); // BGRA, half-transparent red
+
+    assert_eq!(image_from_cf_dib(&dib), Some((1, 1, vec![255, 0, 0, 128])));
+}
+
+#[test]
+fn windows_cf_dibv4_alpha_mask_is_preserved_and_a_v4_without_one_stays_opaque() {
+    let v4 = |alpha_mask: u32| {
+        let mut dib = vec![0; 108];
+        dib[0..4].copy_from_slice(&108u32.to_le_bytes());
+        dib[4..8].copy_from_slice(&1i32.to_le_bytes());
+        dib[8..12].copy_from_slice(&1i32.to_le_bytes());
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+        dib[14..16].copy_from_slice(&32u16.to_le_bytes());
+        dib[20..24].copy_from_slice(&4u32.to_le_bytes());
+        dib[40..44].copy_from_slice(&0x00ff_0000u32.to_le_bytes());
+        dib[44..48].copy_from_slice(&0x0000_ff00u32.to_le_bytes());
+        dib[48..52].copy_from_slice(&0x0000_00ffu32.to_le_bytes());
+        dib[52..56].copy_from_slice(&alpha_mask.to_le_bytes());
+        dib.extend_from_slice(&[0, 0, 255, 128]); // BGRA, half-transparent red
+        dib
+    };
+    assert_eq!(image_from_cf_dib(&v4(0xff00_0000)), Some((1, 1, vec![255, 0, 0, 128])));
+    assert_eq!(image_from_cf_dib(&v4(0)), Some((1, 1, vec![255, 0, 0, 255])));
+}
+
+#[test]
+fn windows_cf_dib_transparency_wins_over_opaque_primary_image() {
+    let opaque_red = || (1, 1, vec![255, 0, 0, 255]);
+    let clear_red = || (1, 1, vec![255, 0, 0, 128]);
+    let black = || (1, 1, vec![0, 0, 0, 255]);
+
+    assert_eq!(prefer_image_with_transparency(Ok(Some(opaque_red())), || Some(clear_red())), Ok(Some(clear_red())));
+    // The primary image keeps transparency of its own, and the DIB is not even read.
+    assert_eq!(prefer_image_with_transparency(Ok(Some(clear_red())), || panic!("DIB read for a primary with alpha")), Ok(Some(clear_red())));
+    // An opaque DIB adds nothing: the primary stays, and a missing primary takes the DIB.
+    assert_eq!(prefer_image_with_transparency(Ok(Some(opaque_red())), || Some(black())), Ok(Some(opaque_red())));
+    assert_eq!(prefer_image_with_transparency(Ok(None), || Some(black())), Ok(Some(black())));
+    // A busy clipboard stays an error unless the DIB read found an image.
+    assert_eq!(prefer_image_with_transparency(Err("busy".into()), || None), Err("busy".into()));
+    assert_eq!(prefer_image_with_transparency(Err("busy".into()), || Some(clear_red())), Ok(Some(clear_red())));
+    assert_eq!(prefer_image_with_transparency(Ok(None), || None), Ok(None));
 }

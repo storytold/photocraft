@@ -1,58 +1,236 @@
-use super::{ControlRequest, PhotocraftApp, Receiver, gpu_canvas};
+//! The control channel's UI-thread side (desktop only, as craft-automation's channel is):
+//! craft-automation's `ControlChannel` hands each request to PhotoCraft's method table
+//! (`crate::control::handle`) and settles its reply now, after the queued synthetic input, after a
+//! job, or through its screenshot queue.
+
+use std::sync::mpsc::Receiver;
+
+use craft::automation::control::{ControlChannel, ControlRequest, ControlResponse};
+use craft::automation::screenshot::{DocumentId, Finished, screenshot_reply, settle_ms};
+use craft::ui::runtime::motion;
+use craft::ui::runtime::windows::WindowHost;
+use photocraft_engine::error::AutomationErrorCode;
+
+use super::PhotocraftApp;
 
 impl PhotocraftApp {
     /// Attach a control channel (requests arrive from a transport thread: TCP, stdin, tests).
-    pub fn with_control(mut self, rx: Receiver<ControlRequest>) -> Self {
-        self.control_rx = Some(rx);
+    pub fn with_control(mut self: Box<Self>, rx: Receiver<ControlRequest>) -> Box<Self> {
+        self.control = Some(ControlChannel::new(rx));
         self
     }
 
-    /// Close this frame's stage record (`frame_stages`): keep it if it was slow, and hand it to
-    /// the stroke trace. `ui_ms` is this pass's UI build. A pass egui will run again
-    /// (`request_discard`, such as a sizing pass) leaves the record open, so a frame is one
-    /// record across all its passes.
-    pub(crate) fn finish_frame(&mut self, ctx: &egui::Context, ui_ms: f64) {
-        self.perf.stage.ui_ms += ui_ms;
-        self.perf.stage.stroking |= self.live_stroke.is_some();
-        if ctx.will_discard() {
-            return;
-        }
-        let stages = std::mem::take(&mut self.perf.stage);
-        let stages = self.slow_frames.finish(stages, gpu_canvas::now_ms(), self.perf.gpu, self.perf.gpu_ms);
-        let info = &self.perf.gpu_info;
-        self.stroke_trace.frame(&stages, stages.stroking, || {
-            let gpu = format!("{} {}", info.backend, info.adapter).trim().to_string();
-            if info.present.is_empty() { gpu } else { format!("{gpu}, {}", info.present) }
-        });
-    }
-
+    /// Logic phase: finish or expire outstanding captures first, so a request admitted here sees
+    /// their released budget, then run the queued requests.
     pub(crate) fn drain_control(&mut self, ctx: &egui::Context) {
-        let Some(rx) = self.control_rx.take() else { return };
-        while let Ok(req) = rx.try_recv() {
-            let reply = req.reply.clone();
-            if req.deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) || !req.dispatch.start() {
-                let _ = reply.send(serde_json::json!({"ok": false, "error": crate::control::expired_error()}));
-                continue;
+        let Some(mut channel) = self.control.take() else { return };
+        let document = self.document_identity();
+        // begin_pass supplied the new RawInput before App::logic: observe every window's geometry
+        // before any completed callback is collected.
+        channel.captures.note_windows(&WindowHost::of(ctx), document);
+        let finished = channel.captures.drain(motion::now(), document);
+        self.finish_captures(finished, None);
+        let settle = settle_ms(ctx.global_style().animation_time);
+        while let Some(req) = channel.next_request() {
+            // A Color panel preference an earlier request changed reaches the panel before this one edits it.
+            crate::color_panel_ui::adopt_outside_change(self);
+            let command = |key| req.params.get(key).and_then(serde_json::Value::as_str);
+            let waits_for_full_screen = matches!(req.method.as_str(), "engine.execute" | "ui.menu.invoke")
+                && command("command").or_else(|| command("id")) == Some("view.screenMode.fullScreen")
+                && req.params.get("wait").and_then(serde_json::Value::as_bool).unwrap_or(true);
+            let refusal = refused_during_stroke(self, &req);
+            if waits_for_full_screen && refusal.is_none() {
+                self.full_screen_wait_reply = Some(req.reply.clone());
             }
-            match crate::control::handle(self, ctx, &req) {
-                crate::control::Outcome::Done(v) => {
-                    let _ = reply.send(v);
-                }
-                crate::control::Outcome::AfterInput => self.input_waiters.push(reply),
-                crate::control::Outcome::AfterJob(job) => self.jobs.waiters.push((job, reply)),
-                crate::control::Outcome::Screenshot { token, path } => {
-                    // Admission is budgeted here, after this pass's completed captures were
-                    // drained, so a just-finished request never causes a false rejection.
-                    let settle = crate::screenshot::settle_ms(ctx.global_style().animation_time);
-                    let document = self.document_identity();
-                    if let Err((reply, e)) = self.captures.admit(token, path, reply, document, settle, crate::screenshot::now()) {
-                        let _ = reply.send(serde_json::json!({"ok": false, "error": e}));
-                    }
-                }
+            let reply = match refusal {
+                Some(refusal) => craft::automation::Reply::from_result(Err(refusal)),
+                None => crate::control::handle(self, ctx, &req),
+            };
+            let waits_on_notice = waits_for_full_screen && self.full_screen_wait_reply.is_none();
+            self.full_screen_wait_reply = None;
+            if !waits_on_notice {
+                channel.settle(req, reply, self.document_identity(), settle);
             }
             // `ui.set` may have changed the edit target: the next request sees its colours.
             self.sync_mask_targets();
         }
-        self.control_rx = Some(rx);
+        self.control = Some(channel);
+    }
+
+    /// UI phase of a real pass (not a hidden logic tick): record the capture geometry, the
+    /// document identity included, and count one settling pass.
+    pub(super) fn note_capture_pass(&mut self, ctx: &egui::Context) {
+        let document = self.document_identity();
+        if let Some(channel) = self.control.as_mut() {
+            channel.captures.note_windows(&WindowHost::of(ctx), document);
+            channel.captures.note_pass();
+        }
+    }
+
+    /// Issue due screenshot requests, at the end of a UI pass whose state will be present: a
+    /// discarded pass (popup sizing, `request_discard`) is re-run, so it captures nothing.
+    pub(super) fn issue_captures(&mut self, ctx: &egui::Context) {
+        if ctx.will_discard() {
+            return;
+        }
+        let document = self.document_identity();
+        let Some(mut channel) = self.control.take() else { return };
+        let finished = channel.captures.issue(&WindowHost::of(ctx), motion::now(), document);
+        self.finish_captures(finished, None);
+        self.control = Some(channel);
+    }
+
+    /// Logic phase: poll while a capture is pending (the transport wakes the UI on arrival, so
+    /// nothing else polls; polling every 50 ms made idle apps render at 20 fps). True while a
+    /// capture waits to be issued: a hidden host runs no UI pass, so the caller asks for one.
+    pub(super) fn poll_captures(&self, ctx: &egui::Context) -> bool {
+        let Some(captures) = self.control.as_ref().map(|channel| &channel.captures) else { return false };
+        if captures.any_pending() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+        captures.any_unissued()
+    }
+
+    /// Reply to finished screenshots; a PNG with a path goes through the automation write
+    /// authority.
+    fn finish_captures(&mut self, finished: Vec<Finished>, failure_code: Option<AutomationErrorCode>) {
+        for capture in finished {
+            let mut write_error = None;
+            let mut reply = match capture.result {
+                Ok(image) => {
+                    screenshot_reply(capture.token, image, capture.region, capture.geometry, capture.path.as_deref(), capture.form, &mut |path, bytes| {
+                        self.services
+                            .automation_write
+                            .as_mut()
+                            .ok_or_else(|| photocraft_engine::EngineError::Automation {
+                                code: AutomationErrorCode::PathNotAuthorized,
+                                message: "automation write authority is not configured".into(),
+                            })
+                            .and_then(|write| write(path, bytes))
+                            .map_err(|error| {
+                                let message = error.to_string();
+                                write_error = Some(error);
+                                message
+                            })
+                    })
+                }
+                Err(error) => {
+                    let mut reply = serde_json::json!({"ok": false, "error": error});
+                    if let Some(code) = failure_code {
+                        reply["errorCode"] = serde_json::json!(code);
+                    }
+                    reply
+                }
+            };
+            if let Some(error) = write_error {
+                error.insert_automation_fields(&mut reply);
+            }
+            if let Some(tx) = capture.reply {
+                let _ = tx.send(reply);
+            }
+        }
+    }
+
+    /// Answers the replies waiting on injected input once the window host has run it, or fails
+    /// them when it withdrew the input.
+    pub(crate) fn poll_input(&mut self, ctx: &egui::Context) {
+        if let Some(channel) = self.control.as_mut() {
+            channel.poll_input(&WindowHost::of(ctx));
+        }
+    }
+
+    /// The active document injected input is queued for now.
+    pub(crate) fn input_target(&self) -> crate::InputTarget {
+        crate::InputTarget { document: self.session.active().map(|_| self.session.active_generation()) }
+    }
+
+    /// Before the frame's input: injected input queued for another active document (a switch away
+    /// and back included) is withdrawn, so it cannot land in the wrong document; the window host
+    /// withdraws it itself when the focus changed.
+    pub(crate) fn withdraw_stale_input(&mut self, ctx: &egui::Context) {
+        let Some(queued) = self.input_queued_for else { return };
+        let host = WindowHost::of(ctx);
+        if host.injected_idle() {
+            self.input_queued_for = None;
+        } else if queued != self.input_target() {
+            host.withdraw_injected(egui::ViewportId::ROOT);
+            self.input_queued_for = None;
+        }
+    }
+
+    /// Job `job` ended: `reply` answers the requests waiting on it.
+    pub(crate) fn reply_job(&mut self, job: photocraft_engine::jobs::JobId, reply: &ControlResponse) {
+        if let Some(channel) = self.control.as_mut() {
+            channel.job_finished(job.0, reply);
+        }
+    }
+
+    /// The app is closing: release pending screenshots' image budget and answer their requests;
+    /// a late callback is inert (it holds only a weak slot).
+    pub(super) fn close_control(&mut self) {
+        let Some(mut channel) = self.control.take() else { return };
+        let finished = channel.captures.cancel_all("the application is closing");
+        self.finish_captures(finished, Some(AutomationErrorCode::Cancelled));
+    }
+
+    /// The active document's identity at admission: a queued capture never applies to another
+    /// document, and the revision makes a saved image attributable to a known state.
+    pub(crate) fn document_identity(&self) -> Option<DocumentId> {
+        self.session.active().map(|st| DocumentId::new(self.session.active_generation(), st.revision))
+    }
+}
+
+/// The control methods that cannot land in a painting stroke: they answer while the person holds one. They read, or
+/// (`jobs.cancel`) only stop a job that would change the document.
+const READS: &[&str] = &["engine.commands", "jobs.cancel", "jobs.list", "ui.inspect", "ui.menu.list", "ui.screenshot"];
+
+/// The id prefix of the UI commands from the menu catalog (`window.panel.info`): they are not engine queries even
+/// when the id ends in a query word, so `engine.execute` does not run them while the person holds a stroke.
+const UI_COMMAND_PREFIX: &str = "window.";
+
+/// The last part of the ids of the engine's query commands (`document.inspect`, `path.info`, `notes.list`,
+/// `actions.get`): `engine.execute` runs them while the person holds a painting stroke.
+const QUERY_VERBS: &[&str] = &["inspect", "info", "list", "get"];
+
+/// Why `req` is refused now: while the person holds a painting stroke, a request that could change the document or
+/// drive the pointer would land in the middle of it (a selection erased the stroke, a layer change moved it, an
+/// injected pointer took it over: #17589, #17590, #17593). Reads still answer, and a stroke automation drives itself
+/// is not gated.
+fn refused_during_stroke(app: &PhotocraftApp, req: &ControlRequest) -> Option<String> {
+    if !app.canvas_tools.person_stroking() || READS.contains(&req.method.as_str()) {
+        return None;
+    }
+    // `engine.execute` names its command by `command` or, failing that, by `id` (`execute_command`).
+    let named = |key: &str| req.params.get(key).and_then(serde_json::Value::as_str);
+    let command = named("command").or_else(|| named("id"));
+    let is_query = |id: &str| !id.starts_with(UI_COMMAND_PREFIX) && id.rsplit('.').next().is_some_and(|verb| QUERY_VERBS.contains(&verb));
+    if req.method == "engine.execute" && command.is_some_and(is_query) {
+        return None;
+    }
+    let what = command.unwrap_or(&req.method);
+    Some(format!("{what} is refused while a painting stroke is held: retry after the stroke ends"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft::automation::screenshot::{CaptureGeometry, ScreenshotRequest};
+
+    #[test]
+    fn closing_control_replies_to_a_pending_capture_as_cancelled() {
+        let (_requests, rx) = std::sync::mpsc::channel();
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default()).with_control(rx);
+        let captures = &mut app.control.as_mut().unwrap().captures;
+        let viewport = egui::ViewportId::ROOT;
+        captures.note_geometry(viewport, CaptureGeometry::new([320.0, 240.0], 8192));
+        let (tx, reply) = std::sync::mpsc::channel();
+        captures.admit(ScreenshotRequest::new(1, viewport, tx), motion::now()).unwrap();
+
+        app.close_control();
+        assert_eq!(
+            reply.try_recv().unwrap(),
+            serde_json::json!({"ok": false, "error": "screenshot 1 cancelled: the application is closing", "errorCode": "cancelled"})
+        );
+        assert!(app.control.is_none());
     }
 }

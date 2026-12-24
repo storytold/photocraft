@@ -38,6 +38,7 @@ fn reference(
             if w <= 0.0 {
                 continue;
             }
+            let w = pickup_weight(w);
             let px: Vec<f32> = match sample {
                 Some(s) => {
                     let v = s.pixel(x, y);
@@ -58,19 +59,25 @@ fn reference(
         let canvas: Vec<f32> = (0..n).map(|c| if c < nc { acc[c] / asum } else { 1.0 }).collect();
         pickup = Some(match pickup.take() {
             None => canvas,
-            Some(p) => p.iter().zip(&canvas).map(|(p, c)| p + (c - p) * PICKUP_RATE * wet * ca).collect(),
+            Some(p) => p.iter().zip(&canvas).map(|(p, c)| p + (c - p) * (pickup_step(wet, mix) * ca)).collect(),
         });
     }
-    let wr = if res.is_some() { amount * (1.0 - mix * wet) } else { 0.0 };
+    // The load's strength and its weight in the colour: the same while nothing is picked up (#11944), the colour
+    // weight of the wet-mix model once something is (#11942).
+    let (load_strength, wr) = match (&res, &pickup) {
+        (None, _) => (0.0, 0.0),
+        (Some(_), None) => (amount, amount),
+        (Some(_), Some(_)) => (amount * (1.0 - mix * wet), load_weight(amount, wet, mix)),
+    };
     let wp = if pickup.is_some() { mix * wet } else { 0.0 };
-    let total = wr + wp;
-    if total > 1e-6 {
+    let (strength, total) = (load_strength + wp, wr + wp);
+    if total > 1e-6 && strength > 1e-6 {
         for c in 0..n {
             let rv = res.as_ref().map_or(0.0, |v| v[c]);
             let pv = pickup.as_ref().map_or(0.0, |v| v[c]);
             paint[c] = (rv * wr + pv * wp) / total;
         }
-        let dep = total.min(1.0) * flow;
+        let dep = strength.min(1.0) * flow;
         for y in r.y0..r.y1 {
             for x in r.x0..r.x1 {
                 let k = fp.at(x, y) * dep;
@@ -80,7 +87,8 @@ fn reference(
                         let local = from_rgba(&fmt, loaded);
                         let local_wr = wr * loaded[3];
                         let local_total = local_wr + wp;
-                        if local_total > 1e-6 {
+                        let local_strength = load_strength * loaded[3] + wp;
+                        if local_total > 1e-6 && local_strength > 1e-6 {
                             let mut mixed = paint.clone();
                             for (c, value) in mixed.iter_mut().enumerate() {
                                 *value = (local.get(c).copied().unwrap_or(0.0) * local_wr
@@ -92,7 +100,7 @@ fn reference(
                             {
                                 *alpha = 1.0;
                             }
-                            over_native(&fmt, work.px_mut(x, y), &mixed, fp.at(x, y) * local_total.min(1.0) * flow, lock_transparency);
+                            over_native(&fmt, work.px_mut(x, y), &mixed, fp.at(x, y) * local_strength.min(1.0) * flow, lock_transparency);
                         }
                     } else {
                         over_native(&fmt, work.px_mut(x, y), &paint, k, lock_transparency);
@@ -101,7 +109,17 @@ fn reference(
             }
         }
     }
-    amount *= 1.0 - 0.08 * (1.0 - load);
+    // The supply drain (#11943) is shared with the optimized kernel; it is not pickup or blending.
+    let (x, y) = (fp.dab.center.x, fp.dab.center.y);
+    let before = match state.last_dab {
+        Some((index, ..)) if fp.index > index => state.travelled,
+        _ => 0.0,
+    };
+    let step = state.last_dab.filter(|(index, ..)| fp.index > *index).map_or(0.0, |(_, lx, ly)| (x - lx).hypot(y - ly) as f32);
+    let after = before + if step.is_finite() { step } else { 0.0 };
+    amount *= supply_left(load, after) / supply_left(load, before);
+    state.travelled = after;
+    state.last_dab = Some((fp.index, x, y));
     state.amount = amount;
     state.pickup = pickup.map(|p| to_rgba(&fmt, &p));
 }

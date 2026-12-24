@@ -1,6 +1,6 @@
 //! Capability-based filesystem policy for untrusted automation paths.
 
-use std::io::{Read, Write};
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Components, Path, PathBuf, Prefix};
 use std::sync::Arc;
 
@@ -70,6 +70,16 @@ impl AuthorizedWorkspace {
         Ok(Self { read: self.read.clone(), write: Some(open_root(path, "write", &self.read)?) })
     }
 
+    /// The read roots as configured at launch, in the order files are looked up.
+    pub fn read_folders(&self) -> Vec<PathBuf> {
+        self.read.iter().map(|root| root.configured_path.clone()).collect()
+    }
+
+    /// The write root as configured at launch, if any.
+    pub fn write_folder(&self) -> Option<PathBuf> {
+        self.write.as_ref().map(|root| root.configured_path.clone())
+    }
+
     /// Read the first matching regular file, trying roots in their configured order.
     /// Only an open that reports NotFound tries the next root. Once opened, errors
     /// (including a non-regular file or a failed bounded read) never select another file.
@@ -93,9 +103,57 @@ impl AuthorizedWorkspace {
         Ok((bytes, save_path))
     }
 
+    /// Where the file or `.pcraft` folder that `path` names is on disk: below the first read
+    /// root that holds it (the root `read` and `open_pcraft` pick), as that root was configured
+    /// at launch. Open Recent lists this, since the person reopens the file outside automation,
+    /// where a root-relative request path names nothing. It grants no access.
+    pub fn location(&self, path: &str) -> Option<PathBuf> {
+        self.read.iter().find_map(|root| {
+            let relative = scoped_path(path, root).ok()??;
+            root.dir.metadata(&relative).ok()?;
+            Some(root.configured_path.join(relative))
+        })
+    }
+
+    /// Where a [`Self::write`] of `path` lands on disk, whether or not the file exists yet: below
+    /// the write root as configured at launch while that spelling still names the held directory,
+    /// else below the canonical root the handle was opened from, so a root given through a link
+    /// that was retargeted still names where writes go. A save records this as the document's
+    /// file, since the window's own Save resolves a root-relative request path against the working
+    /// directory (#21863). It grants no access. `None` without a write root or for a path the
+    /// write would refuse.
+    pub fn write_location(&self, path: &str) -> Option<PathBuf> {
+        let root = self.write.as_ref()?;
+        let relative = scoped_path(path, root).ok()??;
+        // The launch spelling reads as configured; a canonical Windows path is verbatim (`\\?\...`).
+        let held = std::fs::canonicalize(&root.configured_path).is_ok_and(|now| now == root.path);
+        let mut location = if held { root.configured_path.clone() } else { root.path.clone() };
+        // One component at a time, so a verbatim root keeps its form.
+        location.extend(relative.components());
+        Some(location)
+    }
+
+    /// Whether a scoped write would replace the tracked source.
+    pub fn replaces_file(&self, requested: &str, source: &Path) -> bool {
+        #[cfg(windows)]
+        if let Some(entry) = self.unc_replacement_location(requested) {
+            let source = std::fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf());
+            return entry == source || entry.to_string_lossy().eq_ignore_ascii_case(&source.to_string_lossy());
+        }
+        self.write_location(requested).is_some_and(|target| photocraft_engine::file_cmds::same_destination(target, source))
+    }
+
+    /// A UNC write replaces the named entry without following its final component.
+    #[cfg(windows)]
+    pub(crate) fn unc_replacement_location(&self, path: &str) -> Option<PathBuf> {
+        let root = self.write.as_ref().filter(|root| is_unc_root(root))?;
+        let relative = scoped_path(path, root).ok()??;
+        Some(below_root(root, &relative))
+    }
+
     fn open_read(&self, path: &str) -> Result<(cap_std::fs::File, &RootCapability), AutomationError> {
         if self.read.is_empty() {
-            return Err(AutomationError::BadRequest(format!("{DENIED}: read authority is absent")));
+            return Err(AutomationError::PathNotAuthorized(format!("{DENIED}: read authority is absent")));
         }
         let mut not_found = None;
         for root in &self.read {
@@ -118,7 +176,7 @@ impl AuthorizedWorkspace {
     /// path is reported as `Ok(None)` for the caller to fall back to.
     pub fn open_pcraft(&self, path: &str) -> Result<Option<photocraft_doc::Document>, AutomationError> {
         if self.read.is_empty() {
-            return Err(AutomationError::BadRequest(format!("{DENIED}: read authority is absent")));
+            return Err(AutomationError::PathNotAuthorized(format!("{DENIED}: read authority is absent")));
         }
         let mut not_found = None;
         for root in &self.read {
@@ -171,7 +229,7 @@ impl AuthorizedWorkspace {
     /// whole (#5333). The same refusals, the same atomic replace.
     pub fn write_stream(&self, path: &str, write: &mut photocraft_format::atomic::StreamWriter<'_>) -> Result<(), AutomationError> {
         let relative = request_path(path, self.write.as_ref())?;
-        let root = self.write.as_ref().ok_or_else(|| AutomationError::BadRequest(format!("{DENIED}: write authority is absent")))?;
+        let root = self.write.as_ref().ok_or_else(|| AutomationError::PathNotAuthorized(format!("{DENIED}: write authority is absent")))?;
         let leaf = relative.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         // The bytes are an image or document whatever the name says (`format` picks them), so
         // only a file of a kind PhotoCraft writes is replaced: never source, settings or notes
@@ -184,7 +242,7 @@ impl AuthorizedWorkspace {
         if exists && root.dir.metadata(&relative).is_ok_and(|m| !m.is_file()) {
             return Err(AutomationError::BadRequest(format!("automation write refused: `{path}` already exists and is not a regular file")));
         }
-        if exists && !written_kind(&leaf) && !holds_image(&root.dir, &relative) {
+        if exists && !written_kind(&leaf) && (opened_kind(&leaf) || !holds_image(&root.dir, &relative)) {
             return Err(AutomationError::BadRequest(format!(
                 "automation write refused: `{path}` already exists and is not an image or document file PhotoCraft writes; save to a new name"
             )));
@@ -248,26 +306,102 @@ impl Drop for TempRemoval<'_> {
     }
 }
 
-/// Whether `name`'s extension is one of the formats PhotoCraft saves or exports. The image codec
-/// registry, not `photocraft_formats`: that one also names text and office files PhotoCraft only
-/// reads (`txt`, `md`, `csv`, `rtf`…), and notes must never be replaced (#14355). A codec counts
-/// only if this build writes it: PCX, XPM, DICOM and HEIF are read-only.
+/// Whether `name`'s extension is one of the formats PhotoCraft saves or exports. Only the
+/// `photocraft_formats` entries with a raster codec count: that registry also names text and office
+/// files PhotoCraft only reads (`txt`, `md`, `csv`, `rtf`…), and notes must never be replaced
+/// (#14355). A codec counts only if this build writes it: PCX, XPM, DICOM and HEIF are read-only.
 fn written_kind(name: &str) -> bool {
     let Some((_, ext)) = name.rsplit_once('.') else { return false };
     let ext = ext.to_ascii_lowercase();
-    ["psd", "psb", "ora", "pdf", photocraft_format::EXTENSION].contains(&ext.as_str())
-        || photocraft_codecs::from_extension(&ext).is_some_and(|format| format.caps().write)
+    ["psd", "psb", "ora", "pdf", photocraft_format::EXTENSION].contains(&ext.as_str()) || exported_codec(&ext)
 }
 
-/// Whether the file at `relative` starts like an image PhotoCraft writes (PSD/PSB or a writable
-/// codec's magic). Containers that also hold other things (zip, PDF) are judged by name only.
-fn holds_image(dir: &Dir, relative: &Path) -> bool {
-    let mut head = [0u8; 64];
-    let Ok(mut file) = dir.open(relative) else { return false };
-    let Ok(n) = file.read(&mut head) else { return false };
-    let head = &head[..n];
-    head.starts_with(b"8BPS") || photocraft_codecs::detect(head).is_some_and(|format| format.caps().write)
+/// Whether `name`'s extension names an image format PhotoCraft opens: a codec's or a camera raw's.
+/// A file with such a name that is not a [`written_kind`] is refused whatever its bytes: a camera
+/// raw (`.dng`, `.nef`) starts like a TIFF and is not written.
+fn opened_kind(name: &str) -> bool {
+    let Some((_, ext)) = name.rsplit_once('.') else { return false };
+    matches!(photocraft_formats::from_extension(ext), Some(photocraft_formats::Format::Raw)) || photocraft_codecs::from_extension(ext).is_some()
 }
+
+/// Whether export writes files with extension `ext` through an image codec. Export looks the
+/// extension up in `photocraft_formats` and takes that format's raster codec, so a codec the
+/// registry has no entry for is not written even when the codec can encode it.
+fn exported_codec(ext: &str) -> bool {
+    photocraft_formats::from_extension(ext).and_then(photocraft_formats::Format::raster_codec).is_some_and(|format| format.caps().write)
+}
+
+/// Whether the file at `relative` starts like an image PhotoCraft writes (PSD/PSB or a written
+/// codec's magic). Containers that also hold other things (zip, PDF) are judged by name only.
+/// A JPEG-LS file starts like a JPEG and can carry metadata segments ahead of its frame header,
+/// so a file that starts like a JPEG is judged by its frame marker (see [`jpeg_frame_format`]).
+fn holds_image(dir: &Dir, relative: &Path) -> bool {
+    let Ok(file) = dir.open(relative) else { return false };
+    let mut file = BufReader::new(file);
+    let mut head = Vec::new();
+    if (&mut file).take(64).read_to_end(&mut head).is_err() {
+        return false;
+    }
+    if photocraft_io::is_psd(&head) {
+        return true;
+    }
+    let format = match photocraft_codecs::detect(&head) {
+        Some(photocraft_codecs::Format::Jpeg) => jpeg_frame_format(&mut file),
+        format => format,
+    };
+    format.is_some_and(|format| format.extensions().iter().any(|ext| exported_codec(ext)))
+}
+
+/// The format of a file that starts with a JPEG start-of-image marker: JPEG or JPEG-LS, by the
+/// first frame marker after the start of the file. Marker segments ahead of it are skipped by
+/// their length without being read, and stray bytes between segments are skipped as JPEG
+/// decoders skip them. `None` when the frame marker is missing, a scan, the end of the image or
+/// a broken marker comes first, a marker has more than [`MAX_JPEG_PADDING`] stray and fill bytes
+/// ahead of it, or more than [`MAX_JPEG_SEGMENTS`] markers come before it.
+fn jpeg_frame_format(file: &mut BufReader<impl Read + Seek>) -> Option<photocraft_codecs::Format> {
+    file.seek(SeekFrom::Start(2)).ok()?;
+    let mut byte = [0u8; 1];
+    for _ in 0..=MAX_JPEG_SEGMENTS {
+        let mut padding = 0;
+        file.read_exact(&mut byte).ok()?;
+        while byte[0] != 0xFF {
+            padding += 1;
+            if padding > MAX_JPEG_PADDING {
+                return None;
+            }
+            file.read_exact(&mut byte).ok()?;
+        }
+        file.read_exact(&mut byte).ok()?;
+        while byte[0] == 0xFF {
+            padding += 1;
+            if padding > MAX_JPEG_PADDING {
+                return None;
+            }
+            file.read_exact(&mut byte).ok()?;
+        }
+        match byte[0] {
+            0xF7 => return Some(photocraft_codecs::Format::JpegLs),
+            0xC0..=0xCF if !matches!(byte[0], 0xC4 | 0xC8 | 0xCC) => return Some(photocraft_codecs::Format::Jpeg),
+            0x01 | 0xD0..=0xD7 => {}
+            0x00 | 0xD8 | 0xD9 | 0xDA => return None,
+            _ => {
+                let mut length = [0u8; 2];
+                file.read_exact(&mut length).ok()?;
+                let skip = u16::from_be_bytes(length).checked_sub(2)?;
+                file.seek_relative(i64::from(skip)).ok()?;
+            }
+        }
+    }
+    None
+}
+
+/// How many markers [`jpeg_frame_format`] skips before giving up: 4,096 segments of the largest
+/// size cover 256 MiB of metadata.
+const MAX_JPEG_SEGMENTS: usize = 4096;
+
+/// How many stray bytes and `0xFF` fill bytes together [`jpeg_frame_format`] accepts ahead of one
+/// marker.
+const MAX_JPEG_PADDING: usize = 64;
 
 fn read_to_observed_length(reader: &mut impl Read, observed_length: u64) -> Result<Vec<u8>, AutomationError> {
     // Do not reserve from a potentially stale or attacker-controlled metadata length. Read in
@@ -593,7 +727,7 @@ fn is_windows_device_name(component: &str) -> bool {
 }
 
 fn path_error(path: &str, reason: &str) -> AutomationError {
-    AutomationError::BadRequest(format!("automation path rejected: {reason}: `{path}`"))
+    AutomationError::PathNotAuthorized(format!("automation path rejected: {reason}: `{path}`"))
 }
 
 /// A `.pcraft` directory behind the read-root capability: bounded reads, no ambient paths.
@@ -604,11 +738,18 @@ struct DirHandle {
 impl photocraft_format::ByteSource for DirHandle {
     fn get(&self, path: &str, max: usize) -> photocraft_format::Result<Vec<u8>> {
         let missing = || photocraft_format::FormatError::Corrupt(format!("missing `{path}`"));
+        let not_regular = || photocraft_format::FormatError::Corrupt(format!("`{path}` is not a regular file"));
+        // A FIFO or device would block the open itself (a FIFO until a writer appears, and the
+        // UI thread and control channel with it), so the entry's kind is checked before it is
+        // opened (#25472), as `write_stream` does. Links inside the bundle are followed.
+        if !self.dir.metadata(path).map_err(|_| missing())?.is_file() {
+            return Err(not_regular());
+        }
         let mut file = self.dir.open(path).map_err(|_| missing())?;
         let metadata = file.metadata().map_err(|_| missing())?;
         if !metadata.is_file() {
-            // A FIFO or device would block the open and stream without end.
-            return Err(photocraft_format::FormatError::Corrupt(format!("`{path}` is not a regular file")));
+            // Replaced between the check and the open: still never streamed.
+            return Err(not_regular());
         }
         photocraft_format::read_entry(&mut file, metadata.len(), max, path)
     }
@@ -616,7 +757,12 @@ impl photocraft_format::ByteSource for DirHandle {
 
 fn file_error(operation: &str, path: &str, error: std::io::Error) -> AutomationError {
     let kind = error.kind();
-    AutomationError::Io(format!("automation {operation} `{path}` failed ({kind:?}): {error}"))
+    let message = format!("automation {operation} `{path}` failed ({kind:?}): {error}");
+    match kind {
+        std::io::ErrorKind::NotFound => AutomationError::FileNotFound(message),
+        std::io::ErrorKind::PermissionDenied => AutomationError::PathNotAuthorized(format!("I/O: {message}")),
+        _ => AutomationError::Io(message),
+    }
 }
 
 /// Filesystem-bearing engine commands have not yet been converted to consume
@@ -644,6 +790,9 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
     }
     // Contents commands re-check the resolved source in the engine before any disk read.
     // Photoshop's embedded linked-layer blocks count as in-memory sources too.
+    // Rasterize, Reset Transform, Interpolation, New Smart Object via Copy and the warps take no path and
+    // write no file; their re-renders of a linked source pass the session's gate (#18044).
+    // Stack Mode renders from layers already in the smart object; it never opens a path (#18298).
     let in_memory_smart_command = matches!(
         id,
         "layer.smartObjects.convertToSmartObject"
@@ -652,18 +801,25 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
             | "layer.smartObjects.saveContents"
             | "layer.smartObjects.exportSvg"
             | "layer.smartObjects.updateSvg"
-    );
+            | "layer.smartObjects.rasterize"
+            | "layer.smartObjects.resetTransform"
+            | "layer.smartObjects.setInterpolation"
+            | "layer.smartObjects.newSmartObjectViaCopy"
+            | "layer.smartObjects.warp"
+            | "layer.smartObjects.puppetWarp"
+            | "layer.smartObjects.perspectiveWarp"
+    ) || id.starts_with("layer.smartObjects.stackMode.");
     if (id.starts_with("layer.smartObjects.") && !in_memory_smart_command)
         || matches!(
             id,
             "pattern.import"
                 | "pattern.export"
                 | "edit.presets.migratePresets"
-                | "measurementLog.export"
                 | "layer.videoLayers.newVideoLayerFromFile"
                 | "layer.videoLayers.replaceFootage"
                 | "layer.videoLayers.reloadFrame"
         )
+        || (id == "measurementLog.export" && params.get("path").is_some())
         || command_uses_ambient_path(id, params)
         || profile_command_may_read_ambient(id, params)
         || preferences_may_grant_ambient_paths(id, params)
@@ -678,29 +834,53 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
 /// paths. Commands which implicitly resolve those settings are denied even
 /// when their request parameters contain no path. Fresh headless sessions
 /// cannot acquire such settings through the automation interface.
+/// The path-free Measurement Log CSV reply is available only to headless automation.
 pub fn authorize_desktop_engine_command(id: &str, params: &Value) -> Result<(), AutomationError> {
     authorize_engine_command(id, params)?;
-    if id.starts_with("image.mode.") {
+    if (id.starts_with("image.mode.") && !DESKTOP_MODE_CHANGES.contains(&id)) || id == "measurementLog.export" {
         return Err(command_error(id));
     }
     Ok(())
 }
 
+/// Image › Mode commands judged safe in a desktop session, whose Color Settings may name `.icc`
+/// files. Bitmap, Indexed Color, Color Table, Duotone, Multichannel and the bit depths take no
+/// profile. RGB, Grayscale, CMYK and Lab convert from the document's embedded profile (an
+/// untagged RGB or Grayscale document from its working space) to their `profile`: a path there is
+/// refused above ([`params_contain_ambient_path`]), and when either side would fall back to a
+/// working space that is not built in, the engine refuses them under any automation gate before
+/// reading it (`ColorState::working_reads_file`, `ColorState::untagged_reads_file`). Any other `image.mode.*` stays denied until it is judged.
+const DESKTOP_MODE_CHANGES: &[&str] = &[
+    "image.mode.rgb",
+    "image.mode.grayscale",
+    "image.mode.cmyk",
+    "image.mode.lab",
+    "image.mode.bitmap",
+    "image.mode.indexedColor",
+    "image.mode.colorTable",
+    "image.mode.duotone",
+    "image.mode.multichannel",
+    "image.mode.bits8",
+    "image.mode.bits16",
+    "image.mode.bits32",
+];
+
 /// [`authorize_engine_command`] as the function pointer [`photocraft_engine::Session::authorize`]
 /// stores. `actions.play` calls it for every nested step.
 pub fn authorize_engine_step(id: &str, params: &Value) -> photocraft_engine::Result<()> {
-    authorize_engine_command(id, params).map_err(|e| photocraft_engine::EngineError::Other(e.to_string()))
+    authorize_engine_command(id, params).map_err(AutomationError::into_engine_error)
 }
 
 /// [`authorize_desktop_engine_command`] as a [`photocraft_engine::Session::authorize`] hook.
 pub fn authorize_desktop_engine_step(id: &str, params: &Value) -> photocraft_engine::Result<()> {
-    authorize_desktop_engine_command(id, params).map_err(|e| photocraft_engine::EngineError::Other(e.to_string()))
+    authorize_desktop_engine_command(id, params).map_err(AutomationError::into_engine_error)
 }
 
 fn params_contain_ambient_path(id: &str, params: &Value) -> bool {
     let keys: &[&str] = match id {
         "image.adjustments.colorLookup" | "layer.newAdjustmentLayer.colorLookup" | "layer.setAdjustment" => &["file"],
         "filter.distort.displace" => &["mapPath"],
+        "filter.lensCorrection" => &["profilePath"],
         "layer.quickExportAsPng"
         | "layer.exportAs"
         | "image.applyDataSet"
@@ -708,6 +888,8 @@ fn params_contain_ambient_path(id: &str, params: &Value) -> bool {
         | "layer.smartObjects.convertToLayers"
         | "layer.smartObjects.exportSvg"
         | "layer.smartObjects.updateSvg" => &["path"],
+        // The engine passes a linked smart object's file here before Stack Mode re-renders it (#18298).
+        id if id.starts_with("layer.smartObjects.stackMode.") => &["path"],
         "image.mode.rgb" | "image.mode.grayscale" | "image.mode.cmyk" | "image.mode.lab" => &["profile"],
         "edit.assignProfile" | "edit.convertToProfile" | "edit.profileInfo" | "view.proofSetup" | "view.gamutWarning" => &["profile"],
         // New Document's Color Profile (#321) can name an .icc file.
@@ -719,13 +901,13 @@ fn params_contain_ambient_path(id: &str, params: &Value) -> bool {
         params
             .get(*key)
             .and_then(Value::as_str)
-            .is_some_and(|value| if matches!(*key, "file" | "mapPath" | "path") { !value.is_empty() } else { looks_like_path(value) })
+            .is_some_and(|value| if matches!(*key, "file" | "mapPath" | "profilePath" | "path") { !value.is_empty() } else { looks_like_path(value) })
     })
 }
 
 fn profile_command_may_read_ambient(id: &str, params: &Value) -> bool {
     // Installed profiles scan OS and user directories even without a request path.
-    if matches!(id, "color.profileMismatch" | "edit.colorSettings" | "edit.installedProfiles" | "view.proofSetup") {
+    if matches!(id, "color.profileMismatch" | "edit.colorSettings" | "edit.importProfile" | "edit.installedProfiles" | "view.proofSetup") {
         return true;
     }
     // New Document skips exact `working` and `none`; the other working aliases resolve
@@ -772,20 +954,28 @@ fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
         | "brush.presets.importImage"
         | "gradient.presets.importGrd"
         | "shape.presets.importCsh"
-        | "plugin.install"
         | "swatches.import"
         | "style.presets.importAsl"
-        | "layer.layerStyle.contours.load" => {
+        | "layer.layerStyle.contours.load"
+        | "curves.presets.load"
+        | "tool.presets.load" => {
             // `data` wins over `path` in these commands; any `path` without it reads the filesystem.
             params.get("data").is_none() && params.get("path").is_some()
         }
         // With a `path` the file is written there; without one the bytes come back as `data`.
-        "actions.save" | "swatches.export" | "style.presets.exportAsl" | "layer.layerStyle.contours.save" => params.get("path").is_some(),
+        "actions.save" | "swatches.export" | "style.presets.exportAsl" | "layer.layerStyle.contours.save" | "curves.presets.save" | "tool.presets.save" => {
+            params.get("path").is_some()
+        }
+        // ABR and GRD treat a null path as a request for data, just like an omitted path.
+        "brush.presets.exportAbr" | "gradient.presets.exportGrd" => params.get("path").is_some_and(|path| !path.is_null()),
         // Shortcut sets: a .kys read or written by path, or a Summarize page written by path.
         "edit.keyboardShortcuts" => {
             params.get("path").is_some() || ["importKys", "exportKys", "summarize"].iter().any(|k| params.get(*k).and_then(|v| v.get("path")).is_some())
         }
-        "plugin.reload" => true,
+        // Toolbar presets: a .tbr read or written by path.
+        "edit.toolbar" => params.get("path").is_some() || ["loadPreset", "savePreset"].iter().any(|k| params.get(*k).and_then(|v| v.get("path")).is_some()),
+        // Installing and removing write or delete files in the user plug-in folder, with `data` too.
+        "plugin.install" | "plugin.remove" | "plugin.reload" => true,
         _ => false,
     }
 }
@@ -799,7 +989,9 @@ fn looks_like_path(value: &str) -> bool {
 }
 
 fn command_error(id: &str) -> AutomationError {
-    AutomationError::BadRequest(format!("automation command `{id}` uses ambient filesystem paths and is disabled; use capability-scoped document methods"))
+    AutomationError::PathNotAuthorized(format!(
+        "automation command `{id}` uses ambient filesystem paths and is disabled; use capability-scoped document methods"
+    ))
 }
 
 /// An export owns only files it created through this held directory capability. Refuse
@@ -815,7 +1007,7 @@ impl AuthorizedWorkspace {
     /// writes or removes goes through that held directory handle.
     pub(crate) fn export_sequence(&self, path: &str) -> Result<ExportSequence, AutomationError> {
         let relative = request_path(path, self.write.as_ref())?;
-        let root = self.write.as_ref().ok_or_else(|| AutomationError::BadRequest(format!("{DENIED}: write authority is absent")))?;
+        let root = self.write.as_ref().ok_or_else(|| AutomationError::PathNotAuthorized(format!("{DENIED}: write authority is absent")))?;
         ensure_export_dir(root, &relative).map_err(|e| file_error("mkdir", path, e))?;
         let dir = root.dir.open_dir(&relative).map_err(|e| file_error("open export directory", path, e))?;
         Ok(ExportSequence { dir, created: Vec::new() })
@@ -874,3 +1066,7 @@ impl Drop for ExportSequence {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "workspace/stack_mode_allowed_tests.rs"]
+mod stack_mode_allowed_tests;

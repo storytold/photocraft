@@ -19,14 +19,16 @@
 //!   threads itself;
 //! - each program re-runs only over the damage grown by its own reach, and only for effects
 //!   whose settings changed; an unrelated edit (another layer, an adjustment, the effect's colour
-//!   or opacity) reuses everything.
+//!   or opacity) reuses everything. The exception is a move: when the kept maps move with the
+//!   layer, every program that samples a pattern by document position re-runs over the whole
+//!   region even though its settings are the same.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use photocraft_compose::effects::FieldKind;
-use photocraft_doc::{Contour, Effect, GlobalLight, Layer, LayerContent, Pattern};
+use photocraft_doc::{Contour, Effect, GlobalLight, Layer, LayerContent, Pattern, Shadow};
 use photocraft_geom::{Rect, TileCoord};
 use photocraft_raster::{Surface, Tile};
 
@@ -209,13 +211,14 @@ impl B {
     fn bevel_fields(&mut self, width: f32) -> [In; 2] {
         [FieldKind::BevelInside, FieldKind::BevelOutside].map(|k| self.field(k, width))
     }
-    /// `Map::shifted` by whole pixels (`invert`: of `1 - a`); identity shifts of the plain map
-    /// are skipped.
+    /// `Map::shifted`, whole-pixel or sub-pixel (`invert`: of `1 - a`, per tap as the CPU inverts
+    /// its map before sampling); identity shifts of the plain map are skipped. A sub-pixel shift
+    /// reads the tap beyond its base, so the radius ceils rather than truncates.
     fn shift(&mut self, src: In, dx: f32, dy: f32, outside: f32, invert: bool) -> In {
         if dx == 0.0 && dy == 0.0 && !invert {
             return src;
         }
-        let r = dx.abs().max(dy.abs()) as i32;
+        let r = dx.abs().max(dy.abs()).ceil() as i32;
         self.push(stage(Kernel::MShift, Some(src), None, [dx, dy, outside, f32::from(u8::from(invert))], r))
     }
     /// `dilate(src, r)` given `dist_outside(src)`.
@@ -244,10 +247,12 @@ impl B {
     }
     /// A glow's last step: its contour over the Range, then (centre-source inner glows) the
     /// inverse, then × the shape when inner.
-    fn finish_glow(&mut self, a: In, lut: Option<Vec<f32>>, inner: bool, center: bool) {
+    fn finish_glow(&mut self, a: In, lut: Option<Vec<f32>>, inner: bool, center: bool, pixel_area: bool) {
         let mut s =
             stage(Kernel::MFinish, Some(a), None, [0.0, if center { 2.0 } else { 0.0 }, f32::from(u8::from(lut.is_some())), f32::from(u8::from(inner))], 0);
         s.lut = lut.map(Arc::new);
+        s.p1[0] = f32::from(u8::from(pixel_area));
+        s.radius = i32::from(pixel_area);
         if inner {
             s.s = Some(In::Shape);
         }
@@ -255,9 +260,10 @@ impl B {
         self.stages.push(s);
     }
 
+    /// `invert` flips the coverage after the contour (`fs_mfinish` mode 2), as the CPU's `satin_map` (#14981).
     fn finish_lut(&mut self, a: In, b: Option<In>, invert: bool, lut: Option<Vec<f32>>, times_shape: bool, out: usize) {
         let flag = |v: bool| f32::from(u8::from(v));
-        let mut s = stage(Kernel::MFinish, Some(a), b, [flag(b.is_some()), flag(invert), flag(lut.is_some()), flag(times_shape)], 0);
+        let mut s = stage(Kernel::MFinish, Some(a), b, [flag(b.is_some()), 2.0 * flag(invert), flag(lut.is_some()), flag(times_shape)], 0);
         s.lut = lut.map(Arc::new);
         if times_shape {
             s.s = Some(In::Shape);
@@ -296,24 +302,77 @@ fn offset(angle: f32, distance: f32) -> (f32, f32) {
     ((-a.cos() * distance).round(), (a.sin() * distance).round())
 }
 
+/// Which shape supplies the distance fields for a layer style stroke.
+#[derive(Clone, Copy)]
+pub(crate) enum StrokeShape {
+    Raster,
+    VectorOutline,
+    Other,
+}
+
+impl StrokeShape {
+    pub(crate) fn of(layer: &Layer) -> Self {
+        match &layer.content {
+            LayerContent::Raster(_) => Self::Raster,
+            LayerContent::Shape(_) if photocraft_compose::effect_outline(layer).is_none() => Self::VectorOutline,
+            _ => Self::Other,
+        }
+    }
+}
+
 /// The map program of one enabled effect (`build_maps`), without pattern sources.
 #[cfg(test)]
 pub(crate) fn program(e: &Effect, light: &GlobalLight, vector_shape: bool) -> MapProgram {
-    program_with(e, light, vector_shape, &[], (0.0, 0.0))
+    let shape = if vector_shape { StrokeShape::VectorOutline } else { StrokeShape::Raster };
+    program_with(e, light, shape, &[], (0.0, 0.0))
 }
 
 /// The map program of one enabled effect (`build_maps`); bevel textures tile `patterns` from
 /// `anchor` (`effects::TextureCtx`).
-pub(crate) fn program_with(e: &Effect, light: &GlobalLight, vector_shape: bool, patterns: &[Pattern], anchor: (f64, f64)) -> MapProgram {
+pub(crate) fn program_with(e: &Effect, light: &GlobalLight, stroke_shape: StrokeShape, patterns: &[Pattern], anchor: (f64, f64)) -> MapProgram {
     let mut b = B { stages: Vec::new(), fields: Vec::new() };
     let maps = match e {
-        Effect::DropShadow(s) | Effect::InnerShadow(s) => b.shadow(s, light, matches!(e, Effect::InnerShadow(_))),
+        Effect::DropShadow(s) | Effect::InnerShadow(s) => {
+            let angle = if s.use_global_light { light.angle } else { s.angle };
+            b.shadow(s, offset(angle, s.distance), matches!(e, Effect::InnerShadow(_)))
+        }
         Effect::OuterGlow(g) | Effect::InnerGlow(g) => b.glow(g, matches!(e, Effect::InnerGlow(_))),
         Effect::Satin(s) => b.satin(s),
         Effect::BevelEmboss(bv) => b.bevel(bv, light, patterns, anchor),
-        Effect::Stroke(st) => b.stroke(st, vector_shape),
+        Effect::Stroke(st) => b.stroke(st, stroke_shape),
         Effect::ColorOverlay { .. } | Effect::GradientOverlay { .. } | Effect::PatternOverlay { .. } => return MapProgram::empty(),
     };
+    MapProgram { key: b.key(maps), maps, stages: b.stages, fields: b.fields }
+}
+
+/// Programs over a layer's ordinary shape, or one Drop Shadow's inverse-translated shape.
+pub(crate) fn layer_programs(
+    f: &crate::plan::FxLayer<'_>,
+    light: &GlobalLight,
+    stroke_shape: StrokeShape,
+    patterns: &[Pattern],
+    anchor: (f64, f64),
+) -> Vec<MapProgram> {
+    let mut enabled = f.layer.effects.items.iter().filter(|e| e.enabled());
+    if let Some((item, _)) = f.shadow {
+        return match enabled.nth(item) {
+            Some(Effect::DropShadow(s)) => vec![distant_shadow_program(s)],
+            _ => Vec::new(),
+        };
+    }
+    enabled
+        .map(|e| match e {
+            Effect::DropShadow(s) if photocraft_compose::effects::distant_drop_shadow(s) => MapProgram::empty(),
+            _ => program_with(e, light, stroke_shape, patterns, anchor),
+        })
+        .collect()
+}
+
+fn distant_shadow_program(shadow: &Shadow) -> MapProgram {
+    // Coordinate translation is already in the shape input. Keep the fractional AA and the
+    // spread, blur and contour stages in exactly the same program as a short Drop Shadow.
+    let mut b = B { stages: Vec::new(), fields: Vec::new() };
+    let maps = b.shadow(&photocraft_compose::effects::bounded_distant_shadow(shadow), (0.0, 0.0), false);
     MapProgram { key: b.key(maps), maps, stages: b.stages, fields: b.fields }
 }
 
@@ -321,7 +380,7 @@ pub(crate) fn program_with(e: &Effect, light: &GlobalLight, vector_shape: bool, 
 // CPU inputs: shape and distance fields
 
 /// Row-major crop of the region-sized `shape` to `r` (inside `region`).
-fn crop(shape: &[f32], region: Rect, r: Rect) -> Vec<f32> {
+pub(crate) fn crop(shape: &[f32], region: Rect, r: Rect) -> Vec<f32> {
     let sw = region.width() as usize;
     let mut out = Vec::with_capacity(r.width() as usize * r.height() as usize);
     for y in r.y0..r.y1 {
@@ -455,6 +514,28 @@ pub(crate) fn paste(shape: &mut [f32], region: Rect, r: Rect, v: &[f32]) {
     }
 }
 
+/// The smallest rectangle inside `r` holding every pixel where `v` (row-major over `r`) differs
+/// from the region-sized `shape`; empty when they are the same. Bits are compared, so a value
+/// that is not a number never passes for unchanged.
+pub(crate) fn changed(shape: &[f32], region: Rect, r: Rect, v: &[f32]) -> Rect {
+    let (sw, w) = (region.width() as usize, r.width() as usize);
+    let mut d = Rect::EMPTY;
+    if w == 0 {
+        return d;
+    }
+    for (row, src) in v.chunks_exact(w).enumerate() {
+        let o = (r.y0 - region.y0) as usize * sw + row * sw + (r.x0 - region.x0) as usize;
+        let Some(old) = shape.get(o..o + w) else { return r };
+        let same = |i: &usize| src[*i].to_bits() == old[*i].to_bits();
+        let Some(first) = (0..w).find(|i| !same(i)) else { continue };
+        let last = (0..w).rev().find(|i| !same(i)).unwrap_or(first);
+        let y = r.y0 + row as i32;
+        let line = Rect::new(r.x0 + first as i32, y, r.x0 + last as i32 + 1, y + 1);
+        d = if d.is_empty() { line } else { d.union(&line) };
+    }
+    d
+}
+
 // ---------------------------------------------------------------------------------------------
 // Shape identity and damage
 
@@ -491,6 +572,44 @@ pub(crate) fn shape_sources(layer: &Layer) -> (Option<&Surface>, Option<&Surface
     };
     let mask = layer.mask.as_ref().filter(|m| m.enabled).map(|m| &m.surface);
     (content, mask)
+}
+
+/// Where a non-group layer's shape sources (content, mask) were moved from
+/// ([`photocraft_raster::Surface::shifted_from`] of each), and the scratch read-error
+/// generation ([`photocraft_raster::spill::read_error_generation`]) when they were read.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Lineage {
+    sources: [Option<(u64, i32, i32)>; 2],
+    scratch: u64,
+}
+
+/// The [`Lineage`] of `layer`'s shape sources, when its shape is read from them alone wherever
+/// the layer sits: not for a fill layer (its shape ends at the canvas), a shape layer (its
+/// outline), a group, a frame, or a layer with a vector mask or a feathered mask (read from the
+/// canvas-wide combined mask). Not while a scratch tile is unreadable either: a shape read then
+/// may hold placeholder zeros, so maps built from it must not be reused unchecked. Taken before
+/// the shape is read, so a tile that fails or recovers during the read changes the next one.
+pub(crate) fn lineage(layer: &Layer) -> Option<Lineage> {
+    let plain = matches!(layer.content, LayerContent::Raster(_) | LayerContent::Smart(_) | LayerContent::Text(_))
+        && layer.vector_mask.is_none()
+        && layer.frame.is_none()
+        && !photocraft_compose::masks::has_feather(layer);
+    let scratch = photocraft_raster::spill::read_error_generation();
+    let healthy = !photocraft_raster::spill::any_failed();
+    let (content, mask) = shape_sources(layer);
+    (plain && healthy).then(|| Lineage { sources: [content.map(Surface::shifted_from), mask.map(Surface::shifted_from)], scratch })
+}
+
+/// Whether the sources `new` are those `old` came from, moved by (`dx`, `dy`) since, with no
+/// scratch tile failing or recovering in between: then the shape moved unchanged with them,
+/// without reading a pixel.
+pub(crate) fn moved_by(old: &Lineage, new: &Lineage, dx: i32, dy: i32) -> bool {
+    old.scratch == new.scratch
+        && old.sources.iter().zip(&new.sources).all(|(o, n)| match (o, n) {
+            (Some((a, ax, ay)), Some((b, bx, by))) => a == b && bx.checked_sub(*ax) == Some(dx) && by.checked_sub(*ay) == Some(dy),
+            (None, None) => true,
+            _ => false,
+        })
 }
 
 /// Everything a non-group layer's shape depends on except tile contents and position.
@@ -536,6 +655,8 @@ pub(crate) fn shape_key(layer: &Layer, canvas: Rect) -> u64 {
         (m.enabled, m.density.to_bits(), m.feather.to_bits()).hash(&mut h);
     }
     format!("{:?}", layer.vector_mask).hash(&mut h);
+    // Without Transparency Shapes Layer the shape is the masks alone.
+    layer.advanced.transparency_shapes.hash(&mut h);
     h.finish()
 }
 
@@ -552,6 +673,7 @@ pub(crate) fn group_key(layer: &Layer, light: &GlobalLight, pin: &mut dyn FnMut(
     }
     fn walk(l: &Layer, h: &mut std::collections::hash_map::DefaultHasher, pin: Pin) {
         l.id.0.hash(h);
+        std::mem::discriminant(&l.content).hash(h);
         (l.visible, l.clipped, l.opacity.to_bits(), l.fill_opacity.to_bits(), format!("{:?}", l.blend)).hash(h);
         match &l.content {
             LayerContent::Group(g) => {
@@ -566,6 +688,13 @@ pub(crate) fn group_key(layer: &Layer, light: &GlobalLight, pin: &mut dyn FnMut(
                 }
             }
             LayerContent::Adjustment(a) => format!("{a:?}").hash(h),
+            LayerContent::Shape(sh) => {
+                format!("{:?}{:?}{:?}{:?}", sh.path, sh.fill, sh.stroke, sh.live).hash(h);
+                (sh.use_aligned_rendering, sh.density.to_bits(), sh.feather.to_bits()).hash(h);
+                if let Some(s) = &sh.cache {
+                    surface_fp(s, h, pin);
+                }
+            }
             _ => {
                 if let Some(s) = l.surface() {
                     surface_fp(s, h, pin);
@@ -593,10 +722,18 @@ pub(crate) fn group_key(layer: &Layer, light: &GlobalLight, pin: &mut dyn FnMut(
                 surface_fp(&m.surface, &mut h, pin);
             }
             format!("{:?}", layer.vector_mask).hash(&mut h);
+            layer.advanced.transparency_shapes.hash(&mut h);
         }
         _ => walk(layer, &mut h, pin),
     }
     h.finish()
+}
+
+/// The tiles [`group_key`] hashes, for a cache entry to reserve their addresses.
+pub(crate) fn group_pins(layer: &Layer, light: &GlobalLight) -> Vec<std::sync::Weak<Tile>> {
+    let mut pin = Vec::new();
+    group_key(layer, light, &mut |t| pin.push(Arc::downgrade(t)));
+    pin
 }
 
 #[cfg(test)]

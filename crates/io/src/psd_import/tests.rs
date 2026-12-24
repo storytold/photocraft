@@ -319,7 +319,7 @@ fn as_earlier_photocraft_resaved(doc: &Document, stale_ids: &[u32], kept: usize)
 fn a_spot_added_behind_a_kept_alpha_identifiers_resource_keeps_its_ink() {
     let transparent = |names: &[&str]| {
         let mut doc = channels_document(SampleType::U8);
-        doc.layers = vec![Layer::raster("Layer 1", doc.pixel_format())];
+        doc.layers = vec![Layer::raster("Layer 1", doc.pixel_format())].into();
         doc.channels.retain(|c| names.contains(&c.name.as_str()));
         doc
     };
@@ -350,7 +350,7 @@ fn a_spot_added_behind_a_kept_alpha_identifiers_resource_keeps_its_ink() {
 #[test]
 fn a_complete_alpha_identifiers_resource_keeps_photoshop_polarity() {
     let mut doc = channels_document(SampleType::U8);
-    doc.layers = vec![Layer::raster("Layer 1", doc.pixel_format())];
+    doc.layers = vec![Layer::raster("Layer 1", doc.pixel_format())].into();
     let bytes = as_earlier_photocraft_resaved(&doc, &[0, 3, 4, 5], 3);
     let file = PsdFile::from_bytes(&bytes).unwrap();
     assert!(file.merged_has_alpha());
@@ -387,6 +387,18 @@ fn layer_bands_end_on_tile_rows_and_cover_the_layer() {
     }
     // A small layer is one band.
     assert_eq!(band_rows(0, 2000, 8000), vec![(0, 2000)]);
+}
+
+#[test]
+fn the_budget_band_height_is_the_band_the_importer_decodes() {
+    let t = TILE_SIZE as usize;
+    // Narrow, the #11465 layer (7750 px RGBA), and a row wider than a whole band.
+    for (row_bytes, expected) in [(8, BAND_BYTES / 8 / t * t), (31_000, 1024), (BAND_BYTES + 1, t)] {
+        assert_eq!(band_height(row_bytes), expected, "{row_bytes}");
+        let bands = band_rows(0, expected * 3 + 5, row_bytes);
+        assert_eq!(bands.len(), 4, "{row_bytes}");
+        assert!(bands[..3].iter().all(|&(a, b)| b - a == expected), "{row_bytes}: {bands:?}");
+    }
 }
 
 // Tall, narrow masks cross tile bands while keeping these cases only a few KiB.
@@ -639,4 +651,153 @@ fn unicode_names_preserve_empty_lossy_and_terminator_policy() {
     assert_eq!(unicode_names(&data), ["", "\u{fffd}A", "😀", "A\0B"]);
     data.extend([0, 0, 0, 2, 0, 65]);
     assert_eq!(unicode_names(&data), ["", "\u{fffd}A", "😀", "A\0B"]);
+}
+
+#[test]
+fn oversized_tysh_fallback_remains_type_and_roundtrips_raw_block() {
+    for extra in [1, 2] {
+        let mut file = testgen::small(Version::Psd, Compression::Raw);
+        let mut raw = vec![0u8; craft_psd::text::envelope::MAX_BYTES + extra];
+        for (i, value) in [1.0f64, 0.0, 0.0, 1.0, 25.0, 30.0].iter().enumerate() {
+            raw[2 + i * 8..10 + i * 8].copy_from_slice(&value.to_be_bytes());
+        }
+        file.layers_mut()[0].blocks.push(craft_psd::TaggedBlock::new(*b"TySh", raw.clone()));
+        let (doc, _, _) = psd_to_document_decoded_integrity(&file, &photocraft_raster::Interrupt::NONE, None).unwrap();
+        let text = doc
+            .layers
+            .iter()
+            .find_map(|layer| match &layer.content {
+                LayerContent::Text(text) => Some(text),
+                _ => None,
+            })
+            .expect("oversized descriptor must retain a type layer rather than rasterizing");
+        assert!(text.text.is_empty());
+        assert_eq!(text.psd_raw.as_deref().unwrap().as_slice(), raw);
+        let saved = crate::psd_export::document_to_psd(&doc).unwrap();
+        let block = saved.layers().iter().find_map(|layer| layer.block(b"TySh")).unwrap();
+        // Preserve the original payload and count any zero padding in the block length.
+        raw.resize(raw.len().next_multiple_of(4), 0);
+        assert!(block.data == raw, "rewritten TySh differs from the original padded payload");
+    }
+}
+
+/// An implicit white mask must leave the shared unfiltered budget available to a real mask.
+#[test]
+fn white_filter_mask_keeps_unfiltered_budget_for_the_next_placed_item() {
+    let file = testgen::small(Version::Psd, Compression::Raw);
+    let fmt = PixelFormat::new(ColorMode::Rgb, SampleType::U8, true);
+    let r = file.layers()[0].rect;
+    let bounds = Rect::new(r.left, r.top, r.right, r.bottom);
+    let cost = photocraft_raster::tile_storage_bytes(bounds, &fmt);
+    assert!(cost > 0 && cost < MAX_UNFILTERED_BYTES);
+    let mut source = Surface::new(fmt);
+    source.fill_rect(bounds, &[0.0, 1.0, 0.0, 1.0]);
+    let white = LayerMask::reveal_all();
+    let mut nonwhite = white.clone();
+    nonwhite.surface.fill_rect(Rect::from_xywh(bounds.x0, bounds.y0, 1, 1), &[0.0]);
+    let effects = [
+        crate::smart_map::feid_item("white", &source, Some(&white), bounds, fmt).unwrap(),
+        crate::smart_map::feid_item("nonwhite", &source, Some(&nonwhite), bounds, fmt).unwrap(),
+    ];
+    let mut cx = Ctx {
+        file: &file,
+        global: Vec::new(),
+        fmt,
+        mask_fmt: PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false),
+        cc: 3,
+        cmyk: false,
+        warnings: Vec::new(),
+        damaged: false,
+        fatal_error: None,
+        dpi: 72.0,
+        txt2: None,
+        filter_effects: effects.into(),
+        filter_masks: Default::default(),
+        unfiltered: Default::default(),
+        unfiltered_bytes: MAX_UNFILTERED_BYTES - cost,
+        smart_contents: Default::default(),
+        plld_sizes: Default::default(),
+        vector_previews: Default::default(),
+        ctl: photocraft_raster::Interrupt::NONE,
+        done: 0,
+        uniform: Default::default(),
+        total: 0,
+    };
+    let stored = cx.record_surface(&file.layers()[0], "stored").to_interleaved(bounds);
+    let stack = crate::smart_map::FilterStack {
+        filters: vec![photocraft_doc::SmartFilter {
+            command: "filter.blur.gaussianBlur".into(),
+            params: serde_json::json!({"radius": 1.0}),
+            blend: BlendMode::Normal,
+            opacity: 1.0,
+            visible: true,
+        }],
+        mask_linked: true,
+        ..Default::default()
+    };
+    for placed in ["white", "nonwhite"] {
+        let fx = crate::smart_map::filter_fx(&stack, "budget", &mut Vec::new());
+        let spec = crate::smart_map::PlacedSpec {
+            idnt: "fixture",
+            placed,
+            transform: photocraft_geom::Affine::IDENTITY,
+            perspective: None,
+            size: (f64::from(bounds.width()), f64::from(bounds.height())),
+            dpi: 72.0,
+            warp: None,
+            filter_fx: Some(fx),
+        };
+        let data = crate::smart_map::sold_bytes(None, &spec, &mut Vec::new());
+        let mut record = file.layers()[0].clone();
+        record.blocks.push(TaggedBlock::new(*b"SoLd", data.clone()));
+        let LayerContent::Smart(sm) = cx.smart_content(&record, placed, b"SoLd", &|_| Some(Arc::new(data.clone()))) else {
+            panic!("the placed layer became pixels");
+        };
+        let mask = sm.filter_mask.as_ref().unwrap();
+        assert!(mask.enabled && mask.linked);
+        if placed == "white" {
+            assert_eq!(mask.surface.tile_count(), 0);
+            assert_eq!(cx.unfiltered_bytes, MAX_UNFILTERED_BYTES - cost);
+            assert!(!cx.unfiltered.contains_key(placed));
+            assert_eq!(sm.cache.as_ref().unwrap().to_interleaved(bounds), stored, "keep the stored filtered pixels");
+        } else {
+            assert!(mask.surface.tile_count() > 0);
+            assert_eq!(cx.unfiltered_bytes, MAX_UNFILTERED_BYTES);
+            assert!(cx.unfiltered.get(placed).unwrap().is_some());
+            assert_eq!(sm.cache.as_ref().unwrap().sample_channel(bounds.x0, bounds.y0, 1), 1.0);
+        }
+    }
+}
+
+/// #24132: recovery of a band after the first reads that band's rows, from memory or the source.
+#[test]
+fn a_later_band_is_recovered_from_its_own_rows() {
+    // Rows of 4: literals before the band (longer encodings than runs), then a run, then a run
+    // that overflows its row.
+    let rows: [&[u8]; 5] = [&[3, 0, 0, 0, 0], &[3, 1, 1, 1, 1], &[0xFD, 2], &[0xFC, 3], &[0xFD, 4]];
+    let mut data: Vec<u8> = rows.iter().flat_map(|r| u16::try_from(r.len()).unwrap().to_be_bytes()).collect();
+    data.extend(rows.concat());
+    let memory = craft_psd::ChannelData::new(0, Some(Compression::Rle), data.clone());
+    let mut lazy = craft_psd::ChannelData::new(0, Some(Compression::Rle), Vec::new());
+    // The channel starts part way into its source.
+    let len = data.len() as u64;
+    let source = craft_psd::Source::new([vec![9; 3], data].concat());
+    lazy.stored = Some(craft_psd::Stored { source, offset: 3, len });
+    for channel in [memory, lazy] {
+        let (band, clipped) = recover_rle_rows(&channel, 4, 5, 2..4, 8, Version::Psd).unwrap();
+        assert_eq!(band, [[2; 4], [3; 4]].concat());
+        assert_eq!(clipped, 1);
+    }
+}
+
+/// #24132: a truncated packet after an overflowing run is damage, not an overflow to clip.
+#[test]
+fn a_truncated_packet_after_an_overflowing_run_is_not_recovered() {
+    for (row, recovered) in [(&[248u8, 200][..], true), (&[248, 200, 7, 200, 200, 200][..], false)] {
+        let mut data = u16::try_from(row.len()).unwrap().to_be_bytes().to_vec();
+        data.extend(row);
+        let channel = craft_psd::ChannelData::new(0, Some(Compression::Rle), data);
+        let result = recover_rle_rows(&channel, 8, 1, 0..1, 8, Version::Psd);
+        assert_eq!(result.is_ok(), recovered);
+    }
 }
