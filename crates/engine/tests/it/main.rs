@@ -55,6 +55,8 @@ mod camera_raw_noise_clamp;
 mod canvas_artboard_crop;
 #[path = "../../src/channels_multichannel_slot_keys_tests.rs"]
 mod channels_multichannel_slot_keys_tests;
+#[path = "../../src/channels_only_channel_eye_tests.rs"]
+mod channels_only_channel_eye_tests;
 mod clarity_dehaze_layer;
 mod clipping_semantics;
 mod close_document;
