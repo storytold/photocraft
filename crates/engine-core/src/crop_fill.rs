@@ -6,8 +6,10 @@
 //! Which layer: the active pixel layer alone, sampled from its own pixels; the Background keeps the
 //! background colour the crop gave its new area (#28485). The Background is synthesised when it is
 //! the active layer, and in the unmeasured cases (Delete Cropped Pixels off, or a hidden, locked,
-//! nonpixel or empty active layer), which retain the Background-else-active target. Other layers
-//! keep their transparency, as after a plain crop.
+//! nonpixel or empty active layer), which retain the Background-else-active target. Without a
+//! Background the active layer is sampled from its own pixels too, with Delete Cropped Pixels on or
+//! off (#28486). Other layers keep their transparency, as after a plain crop, and a fill that would
+//! add only transparency is left out: that is a plain crop.
 //! Each connected piece of the
 //! uncovered area (each corner, each edge strip) is filled on its own, with Photoshop's sampling
 //! window around that piece, and only pixels the image covers are sampled.
@@ -63,7 +65,7 @@ impl Coverage {
             target_layer(doc, active)
                 .ok()
                 .into_iter()
-                .chain(active_target(doc, active))
+                .chain(active_target(doc, active, true))
                 .filter_map(|id| doc.layer(id).and_then(|l| l.surface()).map(|surface| (id, surface.clone())))
                 .collect(),
         );
@@ -117,7 +119,7 @@ enum Outcome {
     Filled,
     /// The target's image covers the whole canvas.
     NothingUncovered,
-    /// The active layer has no pixels of its own inside the crop to sample.
+    /// The target has no visible pixels inside the crop to sample; it is left as it was.
     NoDonor,
 }
 
@@ -125,7 +127,7 @@ enum Outcome {
 /// module docs). Nothing uncovered: nothing changes. Errors leave `doc` to be rolled back by the
 /// caller's history step. Returns whether any uncovered pixels were filled, for the history name.
 pub(crate) fn fill_uncovered(doc: &mut Document, active: Option<LayerId>, cov: &Coverage, delete: bool) -> Result<bool> {
-    if delete && let Some(id) = active_target(doc, active) {
+    if let Some(id) = active_target(doc, active, delete) {
         match fill_layer(doc, Ok(id), cov, true)? {
             Outcome::Filled => return Ok(true),
             Outcome::NothingUncovered => return Ok(false),
@@ -193,7 +195,7 @@ fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, own_pixel
         }
         (y as usize).checked_mul(w).and_then(|i| i.checked_add(x as usize)).and_then(|i| labels.get(i)).copied().unwrap_or(0)
     };
-    let fill_piece = |(k, bounds): (usize, &Rect)| -> Result<(Rect, Vec<f32>)> {
+    let fill_piece = |(k, bounds): (usize, &Rect)| -> Result<(Rect, Vec<f32>, bool)> {
         let k = k as u32 + 1;
         // A partial active layer can have no donor near a distant turned corner. Only the
         // active target may widen its sampling envelope; its hole and output stay unchanged.
@@ -217,6 +219,7 @@ fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, own_pixel
         )?;
         // The piece's bounds, its pixels from the fill and the rest as they were.
         let mut out = crate::allocation::read_region(surf, *bounds, "Content-Aware crop output")?;
+        let mut visible = false;
         let ww = window.width() as usize;
         for y in bounds.y0..bounds.y1 {
             for x in bounds.x0..bounds.x1 {
@@ -227,19 +230,24 @@ fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, own_pixel
                 let dst = ((y - bounds.y0) as usize * bounds.width() as usize + (x - bounds.x0) as usize) * n;
                 if let (Some(s), Some(d)) = (px.get(src..src + n), out.get_mut(dst..dst + n)) {
                     d.copy_from_slice(s);
+                    visible |= !has_alpha || s.last().is_some_and(|a| *a > 0.0);
                 }
             }
         }
-        Ok((*bounds, out))
+        Ok((*bounds, out, visible))
     };
-    let filled: Vec<(Rect, Vec<f32>)> = if own_pixels {
+    let filled: Vec<(Rect, Vec<f32>, bool)> = if own_pixels {
         // A fallback window can span the canvas: keep only one active-target window live.
         pieces.iter().enumerate().map(fill_piece).collect::<Result<_>>()?
     } else {
         pieces.par_iter().enumerate().map(fill_piece).collect::<Result<_>>()?
     };
+    // Synthesised from transparency alone: writing it would only erase pixels hidden past the canvas.
+    if !filled.iter().any(|(_, _, visible)| *visible) {
+        return Ok(Outcome::NoDonor);
+    }
     let surf = doc.layer_mut(id).and_then(|l| l.surface_mut()).ok_or_else(|| EngineError::Other("Content-Aware fill needs a pixel layer".into()))?;
-    for (r, px) in filled {
+    for (r, px, _) in filled {
         surf.write_region(r, &px);
     }
     Ok(Outcome::Filled)
@@ -282,7 +290,7 @@ pub(crate) fn hidden_content_in_added_area(doc: &Document, active: Option<LayerI
     // The layer `fill_uncovered` fills: the active layer when it has pixels to sample, else the
     // Background. In that unmeasured fallback the active layer's own hidden pixels still don't count
     // as another layer's, as before.
-    let own = if delete { active_target(doc, active) } else { None };
+    let own = active_target(doc, active, delete);
     let samples_own = own.and_then(|id| doc.layer(id)?.surface()).is_some_and(|surf| has_pixels_in(surf, canvas.intersect(&r)));
     let filled = [own, if samples_own { None } else { target_layer(doc, active).ok() }];
     let sample = doc.pixel_format().sample;
@@ -305,13 +313,16 @@ fn has_pixels_in(surf: &Surface, area: Rect) -> bool {
     contains_donor(surf.content_bounds().intersect(&area), |x, y| surf.sample_channel(x, y, a) > 0.0)
 }
 
-/// The active pixel layer the fill goes to instead of the Background below it: only the measured,
-/// editable case. Ancestor visibility and locks count too; all unmeasured cases (and a document
-/// without a Background) are [`target_layer`]'s. A generative layer is left out, as a smart object is:
+/// The active pixel layer the fill synthesises from its own pixels: above a Background, instead of
+/// it and only with Delete Cropped Pixels on; without a Background either way (#28486). Only the
+/// measured, editable case: ancestor visibility and locks count too, and all unmeasured cases are
+/// [`target_layer`]'s. A generative layer is left out, as a smart object is:
 /// its variations would not keep the fill (#17243).
-fn active_target(doc: &Document, active: Option<LayerId>) -> Option<LayerId> {
-    let background = doc.background()?.id;
-    let id = active.filter(|id| *id != background)?;
+fn active_target(doc: &Document, active: Option<LayerId>, delete: bool) -> Option<LayerId> {
+    let id = active?;
+    if doc.background().is_some_and(|background| !delete || background.id == id) {
+        return None;
+    }
     let path = doc.path_of(id)?;
     let layer = doc.layer_at(&path)?;
     (matches!(layer.content, photocraft_doc::LayerContent::Raster(_)) && layer.generative.is_none() && doc.shown_at(&path) && !doc.locks_at(&path).any())
@@ -382,6 +393,10 @@ mod fallback_tests;
 mod background_colour_tests;
 
 #[cfg(test)]
+#[path = "crop_fill_no_background_tests.rs"]
+mod no_background_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -437,7 +452,7 @@ mod tests {
                     d.layers.push(group);
                 }
             }
-            (active_target(&d, Some(id)), id)
+            (active_target(&d, Some(id), true), id)
         };
         let (got, id) = with(Layer::raster("Active", fmt), None);
         assert_eq!(got, Some(id), "a visible, unlocked raster");
@@ -462,7 +477,7 @@ mod tests {
         assert_eq!(with(Layer::raster("Active", fmt), Some(hidden_group)).0, None, "a hidden ancestor");
         let locked_group: fn(&mut Layer) = |g| assert!(g.locks.set("pixels", true));
         assert_eq!(with(Layer::raster("Active", fmt), Some(locked_group)).0, None, "a locked ancestor");
-        assert_eq!(active_target(&base, Some(background)), None, "the Background itself");
-        assert_eq!(active_target(&base, None), None, "no active layer");
+        assert_eq!(active_target(&base, Some(background), true), None, "the Background itself");
+        assert_eq!(active_target(&base, None, true), None, "no active layer");
     }
 }
