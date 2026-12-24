@@ -557,6 +557,34 @@ fn a_float_frame_lands_in_the_documents_colour_space() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A layered 32-bit frame is the picture its file shows: its adjustments work on the file's linear
+/// values, and what they give is converted. So it lands as the same picture saved flat does.
+#[test]
+fn a_layered_float_frame_lands_as_its_flattened_picture_does() {
+    let dir = tmpdir("floatlayers");
+    let (plain, layered, flat) = (format!("{dir}/plain.exr"), format!("{dir}/darker.pcraft"), format!("{dir}/darker.exr"));
+    let mut picture = crate::session();
+    picture.execute("file.new", json!({"width": 16, "height": 12, "depth": 32, "profile": "linear-srgb", "background": "#808080"})).unwrap();
+    let write = |picture: &Session, file: &str, format: &str| {
+        let bytes = photocraft_io::export(&picture.active().unwrap().doc, format, &photocraft_io::ExportOptions::default()).unwrap().bytes;
+        std::fs::write(file, bytes).unwrap();
+    };
+    write(&picture, &plain, "exr");
+    picture.execute("layer.newAdjustmentLayer.exposure", json!({"exposure": -1.0})).unwrap();
+    write(&picture, &layered, "pcraft");
+    write(&picture, &flat, "exr");
+
+    let mut s = session();
+    let mut shown = |file: &str| {
+        let r = s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": file})).unwrap();
+        frame_rgb(&s, LayerId(r["layer"].as_u64().unwrap()), 0)[0]
+    };
+    let (before, layers, one) = (shown(&plain), shown(&layered), shown(&flat));
+    assert!(before - one > 0.05, "the Exposure layer should darken the picture: {before} without it, {one} with it");
+    assert!((layers - one).abs() < 0.01, "the layered frame shows {layers}, its flattened copy {one}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ------------------------------------------------------------------ animated GIF footage
 
 /// An animated GIF of solid `w`x`h` frames: one `(colour, delay in centiseconds)` each.

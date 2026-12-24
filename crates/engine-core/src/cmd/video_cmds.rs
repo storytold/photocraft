@@ -493,14 +493,14 @@ fn load_frames(s: &Session, path: &str, opts: &photocraft_io::ImportOptions) -> 
                 for page in pages {
                     // Same admission policy, caller limit and import settings as any other TIFF
                     // page import: a multi-page TIFF is not a way around the memory budget.
-                    let mut doc = photocraft_io::import_tiff_page_with_options(&name, &bytes, Some(page), opts, &photocraft_raster::Interrupt::NONE)
+                    let doc = photocraft_io::import_tiff_page_with_options(&name, &bytes, Some(page), opts, &photocraft_raster::Interrupt::NONE)
                         .map_err(|e| tiff_page_error(f, &name, page, e))?
                         .document;
-                    frame_color::to_document(s, target, &name, &mut doc)?;
                     // The page is flattened before admission of the next one, so the retained
                     // frames of every page count against the footage limit, as GIF and WebP
                     // frames do.
-                    keep(&mut frames, crate::file_cmds::flattened(&doc, fmt)).map_err(|msg| EngineError::Other(format!("`{}`: {msg}", f.display())))?;
+                    keep(&mut frames, frame_color::flatten(s, target, &name, doc, fmt)?)
+                        .map_err(|msg| EngineError::Other(format!("`{}`: {msg}", f.display())))?;
                 }
                 continue;
             }
@@ -510,9 +510,8 @@ fn load_frames(s: &Session, path: &str, opts: &photocraft_io::ImportOptions) -> 
         if f.extension().is_some_and(|e| e.eq_ignore_ascii_case("tga")) {
             photocraft_io::tga_alpha_channel_to_transparency(&mut doc);
         }
-        frame_color::to_document(s, target, &name, &mut doc)?;
-        keep(&mut frames, crate::file_cmds::flattened_checked(&doc, fmt, "layer.videoLayers.newVideoLayerFromFile")?)
-            .map_err(|msg| EngineError::Other(format!("`{}`: {msg}", f.display())))?;
+        crate::file_cmds::check_flattenable(&doc, "layer.videoLayers.newVideoLayerFromFile")?;
+        keep(&mut frames, frame_color::flatten(s, target, &name, doc, fmt)?).map_err(|msg| EngineError::Other(format!("`{}`: {msg}", f.display())))?;
     }
     // Only a lone GIF or WebP says how fast it plays; a sequence mixing files has no single rate.
     let fps = if files.len() == 1 { fps_from_delays(&delays) } else { None };
