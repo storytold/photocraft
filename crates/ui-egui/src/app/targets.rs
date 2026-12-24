@@ -96,13 +96,17 @@ impl PhotocraftApp {
             && self.session.active().is_some_and(|st| {
                 photocraft_engine::cmd::layer_param(&self.session, &params).ok().and_then(|l| st.doc.layer(l)).is_some_and(mixer_refuses_layer)
             });
+        // With a selection, a Move drag of an adjustment layer whose own icon is targeted moves the layer itself: only a
+        // targeted mask gives up its selected part, and an unlinked mask stays where it is (#27066).
+        let layer_itself = matches!(id, "paint.backgroundEraser" | "select.float")
+            || id == "layer.translate" && self.session.active().is_some_and(|st| st.doc.selection.is_some());
         let target = if self.filter_mask_targeted() && photocraft_engine::channel_cmds::follows_filter_mask(id) {
             "filterMask"
         } else if self.vector_mask_targeted() && photocraft_engine::channel_cmds::follows_vector_mask_target(id) {
             // The Layers panel targets a vector mask: the Rotate/Flip presets turn its path
             // alone, whether it is linked or not (#12283).
             "vectorMask"
-        } else if self.layer_mask_targeted_with_fallbacks(id != "paint.backgroundEraser" && !mixer_content, !mixer_content) {
+        } else if self.layer_mask_targeted_with_fallbacks(!layer_itself && !mixer_content, !mixer_content) {
             "mask"
         } else {
             return params;
