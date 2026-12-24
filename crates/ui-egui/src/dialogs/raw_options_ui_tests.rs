@@ -6,13 +6,13 @@ use egui::Key;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
-type H = Harness<'static, Box<PhotocraftApp>>;
+pub(super) type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// The measured file: 16 bytes, read as 4 rows of 4 gray pixels.
-const NOTES: &[u8] = b"hello world 1234";
+pub(super) const NOTES: &[u8] = b"hello world 1234";
 
 /// A fresh folder holding `bytes` as `notes.txt`; returns the file's path.
-fn notes_file(case: &str, bytes: &[u8]) -> String {
+pub(super) fn notes_file(case: &str, bytes: &[u8]) -> String {
     let dir = std::env::temp_dir().join(format!("photocraft-raw-options-ui-{}-{case}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -22,7 +22,7 @@ fn notes_file(case: &str, bytes: &[u8]) -> String {
 }
 
 /// An app with no document under a harness whose passes run the dialog host.
-fn harness() -> H {
+pub(super) fn harness() -> H {
     let app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     Harness::<'static, Box<PhotocraftApp>>::builder()
         .with_context(app.ctx().clone())
@@ -32,7 +32,7 @@ fn harness() -> H {
 
 /// Open As `path` as the raw type with no Raw Options field, as a recorded step or the menu
 /// with the type chosen sends it.
-fn open_as_raw(h: &mut H, path: &str) -> Result<Value, String> {
+pub(super) fn open_as_raw(h: &mut H, path: &str) -> Result<Value, String> {
     let ctx = h.ctx.clone();
     let result = crate::menus::invoke(h.state_mut(), &ctx, "file.openAs", json!({"path": path, "as": "raw"}));
     h.run_steps(3);
@@ -40,18 +40,18 @@ fn open_as_raw(h: &mut H, path: &str) -> Result<Value, String> {
 }
 
 /// The open Raw Options dialog, if any.
-fn dialog(h: &H) -> Option<DialogId> {
+pub(super) fn dialog(h: &H) -> Option<DialogId> {
     h.state().framework.dialogs.open_dialogs().iter().find(|d| d.key.as_deref() == Some(KIND)).map(|d| d.id)
 }
 
 /// The open dialog's values.
-fn fields(h: &H) -> Value {
+pub(super) fn fields(h: &H) -> Value {
     let open = h.state().framework.dialogs.open_dialogs();
     open.iter().find(|d| d.key.as_deref() == Some(KIND)).and_then(|d| d.fields.clone()).expect("Raw Options is open")
 }
 
 /// Sets the open dialog's field `key` to `value`.
-fn set(h: &mut H, key: &str, value: Value) {
+pub(super) fn set(h: &mut H, key: &str, value: Value) {
     let (id, ctx) = (dialog(h).expect("Raw Options is open"), h.ctx.clone());
     h.state_mut().framework.dialogs.set_json_field(&ctx, id, key, value).unwrap();
     h.run_steps(3);
@@ -70,7 +70,7 @@ fn greyed(h: &H, label: &str) -> bool {
 }
 
 /// The active document's pixels as 8-bit gray values, row by row.
-fn gray_bytes(app: &PhotocraftApp) -> Vec<u8> {
+pub(super) fn gray_bytes(app: &PhotocraftApp) -> Vec<u8> {
     let doc = &app.session.active().unwrap().doc;
     let surface = doc.layers[0].surface().unwrap();
     let (w, h) = (doc.size.width as i32, doc.size.height as i32);
@@ -184,16 +184,16 @@ fn a_second_open_as_raw_is_refused_while_the_dialog_is_up() {
 }
 
 #[test]
-fn ok_with_a_size_the_file_cannot_fill_reports_it_and_opens_nothing() {
+fn ok_with_a_size_that_leaves_bytes_over_reports_it_and_opens_nothing() {
     let path = notes_file("misfit", NOTES);
     let mut h = harness();
     open_as_raw(&mut h, &path).unwrap();
-    set(&mut h, "width", json!(5));
+    set(&mut h, "width", json!(3));
     confirm(&mut h);
     assert!(dialog(&h).is_none());
     assert_eq!(h.state().session.documents().len(), 0);
     let status = &h.state().ui.status;
-    assert!(status.contains("take 20 bytes, but the file has 16"), "{status}");
+    assert!(status.contains("take 12 bytes, but the file has 16"), "{status}");
 }
 
 #[test]
