@@ -160,7 +160,17 @@ fn repair_invalid(app: &mut PhotocraftApp, reset: &[craft::settings::SectionErro
 /// Documents another running PhotoCraft has open are not recovered. A PhotoCraft that just crashed
 /// can still be ending when the next one starts, so those are looked for again for a while.
 pub(super) fn recovery(app: &mut PhotocraftApp, now: web_time::Instant) {
+    // A pending job that no longer runs was cancelled, and its event comes later in the frame:
+    // looking now would take over entries nobody wants opened.
+    if app.prefs_rt.recovery_pending.as_ref().is_some_and(|(job, _)| app.session.job(*job).is_none()) {
+        return;
+    }
     let until = match app.prefs_rt.recovery_retry {
+        // The window may have slept past the end; documents must not open that late.
+        Some((_, until)) if now > until => {
+            app.prefs_rt.recovery_retry = None;
+            None
+        }
         Some((next, until)) if now >= next => Some(until),
         None if !app.prefs_rt.recovery_started => Some(now + RECOVERY_RETRY_FOR),
         _ => None,
@@ -216,8 +226,18 @@ fn start_next_recovery(app: &mut PhotocraftApp) {
         match started {
             Ok(Started::Job(job)) => app.prefs_rt.recovery_pending = Some((job, r.key)),
             Ok(Started::Done(v)) => finish_recovery(app, &r.key, &v),
-            Err(e) => crate::notices::error(app, format!("{label}: {e}")),
+            Err(e) => {
+                release(app, &r.key);
+                crate::notices::error(app, format!("{label}: {e}"));
+            }
         }
+    }
+}
+
+/// The entry `key` won't be opened here, so another PhotoCraft may.
+fn release(app: &mut PhotocraftApp, key: &str) {
+    if let Some(release) = app.services.release_recovery.as_mut() {
+        release(key);
     }
 }
 
@@ -228,13 +248,14 @@ fn finish_recovery(app: &mut PhotocraftApp, key: &str, v: &Value) {
         .zip(v.get("revision").and_then(Value::as_u64))
         .and_then(|(id, revision)| app.session.documents().iter().find(|st| st.doc.id.0 == id).map(|st| (st.doc.id, revision, st.doc.name.clone())));
     let Some((id, revision, name)) = recovered else {
+        release(app, key);
         crate::notices::error(app, "The recovered document is no longer open".into());
         return;
     };
-    // Track the admitted snapshot's revision, even if another job has already edited it.
-    app.autosave.mark_autosaved(id.0, revision);
-    if let Some(adopt) = app.services.adopt_autosave.as_mut() {
-        adopt(id.0, key);
+    // Track the admitted snapshot's revision, even if another job has already edited it. Without
+    // the entry, the document needs an autosave of its own although nothing was edited.
+    if app.services.adopt_autosave.as_mut().is_none_or(|adopt| adopt(id.0, key)) {
+        app.autosave.mark_autosaved(id.0, revision);
     }
     if v.get("firstDocument").and_then(Value::as_bool) == Some(true) {
         app.ui.chrome.home = None;
@@ -254,12 +275,18 @@ pub(crate) fn on_recovery_event(app: &mut PhotocraftApp, e: &JobEvent) -> bool {
     let Some((_, key)) = app.prefs_rt.recovery_pending.take() else { return false };
     match &e.outcome {
         JobOutcome::Done(v) => finish_recovery(app, &key, v),
-        JobOutcome::Failed(err) => crate::notices::error(app, format!("{}: {err}", e.label)),
+        JobOutcome::Failed(err) => {
+            release(app, &key);
+            crate::notices::error(app, format!("{}: {err}", e.label));
+        }
         JobOutcome::Cancelled => {
             // Native bundle decoding cannot stop midway. Cancel admission and the rest of the
             // batch so another large decoder isn't started while this worker finishes. The batch
             // includes entries still waiting for another process to let go of them.
-            app.prefs_rt.recovery_queue.clear();
+            release(app, &key);
+            for skipped in std::mem::take(&mut app.prefs_rt.recovery_queue) {
+                release(app, &skipped.key);
+            }
             app.prefs_rt.recovery_retry = None;
             app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", tl!(&e.label))]);
             app.ui.status_error = false;

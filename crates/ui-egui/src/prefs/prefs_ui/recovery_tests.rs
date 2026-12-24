@@ -23,7 +23,10 @@ fn services(entries: Vec<Recoverable>) -> (Services, RecoveryLog) {
     (
         Services {
             recover: Some(Box::new(move || entries.take().unwrap_or_default())),
-            adopt_autosave: Some(Box::new(move |id, key| adopted.lock().unwrap().push(format!("adopt {id} {key}")))),
+            adopt_autosave: Some(Box::new(move |id, key| {
+                adopted.lock().unwrap().push(format!("adopt {id} {key}"));
+                true
+            })),
             discard_autosave: Some(Box::new(move |id| discarded.lock().unwrap().push(format!("discard {id}")))),
             ..Default::default()
         },
@@ -193,6 +196,99 @@ fn cancelling_recovery_also_stops_waiting_for_entries_held_elsewhere() {
         let names: Vec<_> = app.session.documents().iter().map(|st| st.doc.name.as_str()).collect();
         assert_eq!(names, if cancel { vec![] } else { vec!["First", "Freed"] });
         assert_eq!(log.lock().unwrap().len(), names.len());
+    }
+}
+
+/// Cancel is known to the session at once but reaches recovery with the next poll. A look that is due
+/// in between must not take over more entries, and those already taken are given back.
+#[test]
+fn a_look_due_right_after_cancel_takes_nothing_over() {
+    let (pending, started, release, finished) = gated(document("First"));
+    let mut batches = vec![vec![entry("freed", document("Freed"))], vec![pending, entry("queued", document("Queued"))]];
+    let (mut services, log) = services(Vec::new());
+    services.recover = Some(Box::new(move || batches.pop().unwrap_or_default()));
+    services.recovery_elsewhere = Some(Box::new(|| true));
+    let released = log.clone();
+    services.release_recovery = Some(Box::new(move |key| released.lock().unwrap().push(format!("release {key}"))));
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    let ctx = app.ctx().clone();
+    frame(&mut app, &ctx);
+    started.recv_timeout(Duration::from_secs(10)).unwrap();
+    let job = app.session.jobs()[0].id;
+    crate::jobs_ui::cancel(&mut app, job);
+    super::startup::recovery(&mut app, Instant::now() + Duration::from_secs(5));
+    assert_eq!(app.prefs_rt.recovery_queue.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["queued"]);
+    release.send(()).unwrap();
+    finished.recv_timeout(Duration::from_secs(10)).unwrap();
+    settle(&mut app, &ctx);
+    super::startup::recovery(&mut app, Instant::now() + Duration::from_secs(5));
+    assert!(app.session.documents().is_empty() && !app.session.has_jobs());
+    assert_eq!(*log.lock().unwrap(), ["release pending", "release queued"]);
+}
+
+/// A recovered document counts as autosaved only with its entry. When another PhotoCraft owns the
+/// entry by then, the document is autosaved on its own at the next interval, edited or not.
+#[test]
+fn a_document_that_could_not_adopt_its_entry_is_autosaved_on_its_own() {
+    for adopts in [true, false] {
+        let (mut services, _) = services(vec![entry("work", document("Work"))]);
+        services.adopt_autosave = Some(Box::new(move |_, _| adopts));
+        let mut app = PhotocraftApp::new(Session::new(), services);
+        let ctx = app.ctx().clone();
+        settle(&mut app, &ctx);
+        let st = app.session.active().unwrap();
+        let doc = craft::platform::autosave::AutosaveDoc { id: st.doc.id.0, revision: st.revision, dirty: st.is_dirty() };
+        assert!(doc.dirty);
+        app.autosave.set_interval(craft::platform::autosave::interval_for_minutes(10));
+        app.autosave.autosave_now();
+        let due = app.autosave.due(Instant::now(), [doc]).save;
+        assert_eq!(due, if adopts { vec![] } else { vec![doc.id] });
+    }
+}
+
+/// An entry whose loading can't even start is given back, like one that fails to load.
+#[test]
+fn an_entry_whose_job_cannot_start_is_given_back() {
+    let (mut services, log) = services(vec![entry("work", document("Work"))]);
+    let released = log.clone();
+    services.release_recovery = Some(Box::new(move |key| released.lock().unwrap().push(format!("release {key}"))));
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    // As many background jobs as the session takes, each waiting for its sender to go.
+    let mut running = Vec::new();
+    loop {
+        let (end, wait) = mpsc::channel::<()>();
+        let work = move |_: &photocraft_engine::jobs::JobCtx| {
+            let _ = wait.recv();
+            Ok(())
+        };
+        if app.session.start_job("test.wait", json!({}), "Waiting", false, work, |_, ()| Ok(json!({}))).is_err() {
+            break;
+        }
+        running.push(end);
+    }
+    super::startup::recovery(&mut app, Instant::now());
+    assert_eq!(*log.lock().unwrap(), ["release work"]);
+    assert!(app.prefs_rt.recovery_pending.is_none() && app.session.documents().is_empty());
+}
+
+/// The launch looks again for a minute. A window that slept longer must not open documents then.
+#[test]
+fn an_overdue_look_for_entries_held_elsewhere_is_skipped() {
+    for (after, looks) in [(5, 2), (3600, 1)] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let called = calls.clone();
+        let (mut services, _) = services(Vec::new());
+        services.recover = Some(Box::new(move || {
+            called.fetch_add(1, Ordering::SeqCst);
+            Vec::new()
+        }));
+        services.recovery_elsewhere = Some(Box::new(|| true));
+        let mut app = PhotocraftApp::new(Session::new(), services);
+        let launch = Instant::now();
+        super::startup::recovery(&mut app, launch);
+        super::startup::recovery(&mut app, launch + Duration::from_secs(after));
+        assert_eq!(calls.load(Ordering::SeqCst), looks, "{after} s after launch");
+        assert_eq!(app.prefs_rt.recovery_retry.is_some(), looks == 2);
     }
 }
 
