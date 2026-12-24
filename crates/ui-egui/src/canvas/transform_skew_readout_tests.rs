@@ -62,7 +62,10 @@ fn a_drag_that_leans_the_box_shows_the_skew_angle_in_use() {
         let mut app = opened(command);
         let [halfway, end] = readouts(&mut app, held, from, by);
         assert_eq!(end, [want], "{command} from {from:?} by {by:?}");
-        assert!(halfway.len() == 1 && halfway != end, "{command}: live during the drag: {halfway:?}");
+        let angle = |rows: &[String]| rows[0].trim_end_matches('°').parse::<f64>().unwrap();
+        assert_eq!(halfway.len(), 1, "{command}: {halfway:?}");
+        let part = angle(&halfway) / angle(&end);
+        assert!(part > 0.0 && part < 1.0, "{command}: live during the drag: {halfway:?} on the way to {end:?}");
     }
     let mut app = opened("edit.transform.distort");
     let inward = readouts(&mut app, none, TOP_LEFT, [63.0, 37.0]);
@@ -72,11 +75,20 @@ fn a_drag_that_leans_the_box_shows_the_skew_angle_in_use() {
 #[test]
 fn never_hides_the_skew_angle_and_a_scale_keeps_its_size() {
     let mut app = opened("edit.freeTransform");
-    let [_, scale] = readouts(&mut app, Modifiers::NONE, [700.0, 500.0], [63.0, 37.0]);
-    assert!(scale.iter().any(|text| text == "W:") && !scale.iter().any(|text| text.ends_with('°')), "a scale shows the size: {scale:?}");
+    let sizes = readouts(&mut app, Modifiers::SHIFT, [700.0, 500.0], [60.0, 40.0]);
+    for (rows, [w, h]) in sizes.iter().zip([[530.0, 320.0], [560.0, 340.0]]) {
+        // Two labels and two lengths, and no angle.
+        assert!(rows.len() == 4 && ["W:", "H:"].iter().all(|label| rows.iter().any(|text| text == label)), "a scale shows the size: {rows:?}");
+        let shown: Vec<f64> = rows.iter().filter_map(|text| text.strip_suffix(" px")?.parse().ok()).collect();
+        assert_eq!(shown, [w, h], "{rows:?}");
+    }
 
     let mut app = opened("edit.transform.skew");
     app.run("prefs.set", json!({"values": {"tools.showTransformationValues": "never"}})).unwrap();
     let [halfway, end] = readouts(&mut app, Modifiers::NONE, [450.0, 200.0], [63.0, 0.0]);
     assert!(halfway.is_empty() && end.is_empty(), "Never shows nothing: {end:?}");
+    // The drag did lean the box: shown again, the next one starts from its skew.
+    app.run("prefs.set", json!({"values": {"tools.showTransformationValues": "topRight"}})).unwrap();
+    let [_, end] = readouts(&mut app, Modifiers::NONE, [513.0, 200.0], [60.0, 0.0]);
+    assert_eq!(end, ["-22.3°"], "the hidden drag's 63 pixels and 60 more");
 }
