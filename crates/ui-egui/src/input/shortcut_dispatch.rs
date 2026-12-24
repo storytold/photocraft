@@ -1209,7 +1209,7 @@ fn held_by_perspective_crop(app: &PhotocraftApp, f: &Fired) -> bool {
 /// one. A key-up still runs, so a tool letter or the erase key held since before the stroke is let go. Escape is the
 /// canvas's own key, and the brush size and hardness steps have their own rule ([`run_pressed`]).
 fn held_by_stroke(app: &PhotocraftApp, f: &Fired) -> bool {
-    f.source == FireSource::Key && f.phase != FirePhase::Release && !brush_tip_step(f.command.id.as_str()) && crate::canvas::paint_tool::stroking(app).is_some()
+    f.source == FireSource::Key && f.phase != FirePhase::Release && !brush_tip_step(f.command.id.as_str()) && crate::canvas::tools::stroke_held(app)
 }
 
 /// Selects the tool the key `letter` picks. The group is the tools that have that letter ([`crate::tool_shortcuts::picks`]), in the

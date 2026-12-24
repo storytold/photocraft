@@ -91,6 +91,19 @@ fn the_keys_work_again_after_the_release() {
     assert_eq!(layers(&app), 1, "Delete removes the layer");
 }
 
+/// Automation can change the tool during its stroke, and the stroke's record then outlives the release (#27470): the
+/// keys must not stay silent.
+#[test]
+fn a_stroke_left_open_by_a_tool_change_holds_no_keys() {
+    let mut app = app(Tool::Brush);
+    press(&mut app, [40.0, 100.0], NONE);
+    app.ui.tool = Tool::Move;
+    release(&mut app, [40.0, 100.0], NONE);
+    let before = steps(&app);
+    key(&mut app, Key::Z, Modifiers::COMMAND);
+    assert_eq!(steps(&app), before - 1, "Undo runs once the button is up");
+}
+
 /// A tool letter held since before the stroke is let go during it: the previous tool still comes back afterwards.
 #[test]
 fn a_key_up_during_the_stroke_still_counts() {
