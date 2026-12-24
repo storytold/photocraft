@@ -88,16 +88,15 @@ fn a_set_appended_twice_keeps_every_row_through_a_restart() {
     load(&mut s, "append");
     let before = s.presets().tool_presets.clone();
     assert_eq!(before.len(), builtin().len() + 2 * print_size_set().len(), "the duplicates are kept");
-    let mut names: Vec<&str> = before.iter().map(|p| p.name.as_str()).collect();
-    names.sort_unstable();
-    names.dedup();
-    assert_eq!(names.len(), before.len(), "each row can be selected by its name");
+    let set = print_size_set();
+    assert_eq!(&before[builtin().len()..builtin().len() + set.len()], set.as_slice());
+    assert_eq!(&before[builtin().len() + set.len()..], set.as_slice());
 
     let mut t = crate::session();
     t.load_prefs_json(&s.prefs_to_json()).unwrap();
     assert_eq!(t.presets().tool_presets, before, "a new session lists the same rows");
     let second = &before[before.len() - 1];
-    let r = t.execute("tool.presets.select", json!({"preset": second.name})).unwrap();
+    let r = t.execute("tool.presets.select", json!({"preset": second.name, "occurrence": 1})).unwrap();
     assert_eq!(r["options"], second.options, "the second copy selects its own row");
 }
 
@@ -117,4 +116,95 @@ fn a_refused_load_leaves_the_list_unchanged() {
     let before = s.presets().tool_presets.clone();
     assert!(s.execute("tool.presets.loadSet", json!({"set": "printSize", "mode": "append"})).is_err());
     assert_eq!(s.presets().tool_presets, before);
+}
+
+#[test]
+fn duplicate_rows_have_separate_actions_after_restart() {
+    let mut s = crate::session();
+    load(&mut s, "replace");
+    load(&mut s, "append");
+    let name = s.presets().tool_presets[0].name.clone();
+    let second = print_size_set().len();
+    s.presets_mut().tool_presets[second].options["toolOptions"]["marker"] = json!("second");
+    let mut t = crate::session();
+    t.load_prefs_json(&s.prefs_to_json()).unwrap();
+    let r = t.execute("tool.presets.select", json!({"preset": name, "occurrence": 1})).unwrap();
+    assert_eq!(r["options"]["toolOptions"]["marker"], "second");
+    let first = t.presets().tool_presets[0].clone();
+    t.execute("tool.presets.edit", json!({"action": "rename", "preset": name, "occurrence": 1, "name": "Renamed"})).unwrap();
+    assert_eq!(t.presets().tool_presets[0], first);
+    t.execute("tool.presets.edit", json!({"action": "delete", "preset": "Renamed", "occurrence": 0})).unwrap();
+    assert_eq!(t.presets().tool_presets[0], first);
+    let before = t.presets().tool_presets.clone();
+    assert!(t.execute("tool.presets.edit", json!({"action": "delete", "preset": name, "occurrence": 99})).is_err());
+    assert_eq!(t.presets().tool_presets, before);
+}
+
+#[test]
+fn print_size_replace_keeps_authored_order_with_either_sort_setting() {
+    for sorted in [false, true] {
+        let mut s = crate::session();
+        s.execute("tool.presets.sortByTool", json!({"on": sorted})).unwrap();
+        load(&mut s, "replace");
+        assert_eq!(s.presets().tool_presets, print_size_set());
+        let mut restored = crate::session();
+        restored.load_prefs_json(&s.prefs_to_json()).unwrap();
+        assert_eq!(restored.presets().tool_presets, print_size_set());
+        load(&mut s, "append");
+        let set = print_size_set();
+        assert_eq!(s.presets().tool_presets.len(), 2 * set.len());
+        if sorted {
+            let mut expected = [set.clone(), set].concat();
+            crate::presets::tools::sort(&mut expected);
+            assert_eq!(s.presets().tool_presets, expected);
+        } else {
+            assert_eq!(s.presets().tool_presets, [set.clone(), set].concat());
+        }
+    }
+}
+
+#[test]
+fn deleting_occurrence_zero_removes_only_the_first_duplicate() {
+    let mut s = crate::session();
+    load(&mut s, "replace");
+    load(&mut s, "append");
+    let before = s.presets().tool_presets.clone();
+    let name = before[0].name.clone();
+    let r = s.execute("tool.presets.edit", json!({"action": "delete", "preset": name, "occurrence": 0})).unwrap();
+    assert_eq!(r["deleted"], 1);
+    assert_eq!(s.presets().tool_presets, before[1..]);
+    assert!(s.presets().tool_presets.iter().any(|p| p.name == name));
+}
+
+#[test]
+fn null_occurrence_preserves_legacy_delete_and_invalid_occurrence_is_atomic() {
+    let mut s = crate::session();
+    load(&mut s, "replace");
+    load(&mut s, "append");
+    let before = s.presets().tool_presets.clone();
+    let name = before[0].name.clone();
+    assert!(s.execute("tool.presets.edit", json!({"action": "delete", "preset": name, "occurrence": -1})).is_err());
+    assert_eq!(s.presets().tool_presets, before);
+    s.execute("tool.presets.edit", json!({"action": "delete", "preset": name, "occurrence": null})).unwrap();
+    assert_eq!(s.presets().tool_presets, before[1..]);
+}
+
+#[test]
+fn deleting_an_occurrence_rejects_named_groups_without_mutation() {
+    let mut s = crate::session();
+    load(&mut s, "replace");
+    load(&mut s, "append");
+    let before = s.presets().tool_presets.clone();
+    let name = before[0].name.clone();
+    for occurrence in [None, Some(0), Some(1)] {
+        let mut params = json!({"action": "delete", "preset": name, "group": "Wrong group"});
+        if let Some(occurrence) = occurrence {
+            params["occurrence"] = json!(occurrence);
+        }
+        assert!(s.execute("tool.presets.edit", params).is_err());
+        assert_eq!(s.presets().tool_presets, before);
+    }
+    s.execute("tool.presets.edit", json!({"action": "delete", "preset": name})).unwrap();
+    assert_eq!(s.presets().tool_presets.len(), before.len() - 1);
+    assert_eq!(s.presets().tool_presets.iter().filter(|p| p.name == name).count(), 1);
 }

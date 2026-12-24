@@ -122,8 +122,15 @@ fn take_in(app: &mut PhotocraftApp, source: &Source, mode: &str) {
         Source::Bundled(set) => app.run("tool.presets.loadSet", json!({"set": set, "mode": mode})),
         Source::Saved(path) => app.run("tool.presets.load", json!({"path": path, "mode": mode})),
     };
-    if let Err(error) = result {
-        alerts::alert(app, error);
+    match result {
+        Ok(_) => {
+            // Keep the same preset row when it remains uniquely identifiable. Reconcile its
+            // occurrence after sorted appends, and discard it when replacement removes it.
+            crate::preset_panels::tool_presets::reconcile_selection(app);
+        }
+        Err(error) => {
+            alerts::alert(app, error);
+        }
     }
 }
 
@@ -134,6 +141,7 @@ pub(crate) fn load(app: &mut PhotocraftApp, mode: &'static str) {
         let data = photocraft_engine::paint::tile::b64_encode(&bytes);
         match app.run("tool.presets.load", json!({"data": data, "mode": mode})) {
             Ok(reply) => {
+                crate::preset_panels::tool_presets::reconcile_selection(app);
                 app.ui.status_error = false;
                 app.ui.status = crate::i18n::fmt(tl!("Loaded tool presets from {file}"), &[("file", &crate::file_open::display_name(&name))]);
                 Ok(reply)
