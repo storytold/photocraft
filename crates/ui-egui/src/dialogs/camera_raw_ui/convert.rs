@@ -62,13 +62,15 @@ pub(super) fn apply_raw_conversions(app: &mut PhotocraftApp, index: usize, d: &p
 }
 
 /// The active document's photo as a smart object named after the file, without its extension
-/// (#28614), in one step.
+/// (#28614), in one step. A layer that has a name already, as after File › Open as Smart Object,
+/// passes it on.
 fn open_as_smart_object(app: &mut PhotocraftApp) -> Result<(), String> {
+    let unnamed = app.session.active().is_some_and(|st| st.active_layer.is_some_and(|id| st.doc.is_background(id)));
     let step = photocraft_engine::extra_cmds::step_key(&app.session, "rawSmartObject");
     app.session.execute("layer.smartObjects.convertToSmartObject", json!({"coalesce": step})).map_err(|e| e.to_string())?;
     let file = app.session.active().map(|st| st.doc.name.clone()).unwrap_or_default();
     let name = std::path::Path::new(&file).file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
-    if !name.trim().is_empty() {
+    if unnamed && !name.trim().is_empty() {
         app.session.execute("layer.renameLayer", json!({"name": name, "coalesce": step})).map_err(|e| e.to_string())?;
     }
     Ok(())

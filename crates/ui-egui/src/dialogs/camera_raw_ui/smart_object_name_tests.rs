@@ -31,3 +31,16 @@ fn each_smart_object_is_named_after_its_file() {
         }
     }
 }
+
+/// File > Open as Smart Object names the layer itself and gives the document a title of its own.
+#[test]
+fn a_layer_with_a_name_keeps_it() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.session.execute("file.new", json!({"width": 8, "height": 6, "background": "transparent", "name": "Harbour-1"})).unwrap();
+    app.session.execute("edit.fill", json!({"color": "#336699"})).unwrap();
+    app.session.execute("layer.renameLayer", json!({"name": "Harbour"})).unwrap();
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let defaults = RawDefaults { color_space: RawColorSpace::ProPhoto, open_as_smart_object: true, ..Default::default() };
+    apply_raw_conversions(&mut app, 0, &defaults).unwrap();
+    assert_eq!(app.session.documents()[0].doc.layers[0].name, "Harbour");
+}
