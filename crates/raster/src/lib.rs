@@ -996,7 +996,9 @@ impl Surface {
     }
 
     /// Whether any pixel differs from the default pixel, as `!content_bounds().is_empty()` says too, but this stops
-    /// at the first one instead of looking for the edges.
+    /// at the first one instead of looking for the edges. The two differ only for a pixel in the last column or row
+    /// of the coordinate range (x or y equal to `i32::MAX`), which the half-open bounds cannot hold: there this
+    /// answers `true` and `content_bounds` may be empty.
     pub fn has_content(&self) -> bool {
         let blank = self.default_pixel.repeat(TILE_SIZE as usize);
         !blank.is_empty() && self.tiles.values().any(|t| t.bytes().chunks_exact(blank.len()).any(|row| row != blank))
