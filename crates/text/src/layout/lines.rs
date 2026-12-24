@@ -183,7 +183,7 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
 }
 
 /// Format characters that join or separate their neighbours and have no ink of their own.
-fn invisible_joiner(ch: char) -> bool {
+pub(crate) fn invisible_joiner(ch: char) -> bool {
     matches!(ch, '\u{200C}' | '\u{200D}' | '\u{2060}')
 }
 

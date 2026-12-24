@@ -28,6 +28,7 @@ pub mod outline;
 mod pattern_cache;
 pub mod presets;
 pub mod procedural;
+mod reduced_tip;
 pub mod render;
 pub mod replace;
 pub mod retouch;
@@ -203,6 +204,25 @@ pub struct Dab {
     pub pressure: f32,
     /// Laid by the airbrush's clock rather than by spacing ([`dynamics::StepInput::timed`]).
     pub timed: bool,
+    /// The shape of a light-pressure Eraser dab, instead of the round tip's own (#19086).
+    pub fine: Option<FineDab>,
+}
+
+/// A dab a few pixels across: full strength up to `core` from its centre, then a shoulder that
+/// ends `shoulder` further out. Overlapping ones do not build up: a pixel keeps the strongest.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FineDab {
+    pub core: f32,
+    pub shoulder: f32,
+}
+
+impl FineDab {
+    /// Coverage at distance `d` from the centre.
+    #[inline]
+    pub(crate) fn falloff(self, d: f32) -> f32 {
+        let x = ((d - self.core).max(0.0) / self.shoulder).min(1.0);
+        (1.0 - x * x).powi(2)
+    }
 }
 
 impl Dab {
@@ -226,6 +246,7 @@ impl Dab {
             mix: 1.0,
             pressure: 1.0,
             timed: false,
+            fine: None,
         }
     }
 }

@@ -312,7 +312,7 @@ pub(crate) fn equalize_pixels(px: &mut [[f32; 4]], cover: &[f32]) {
 // ---------- transform presets ----------
 
 /// The presets' params: like Free Transform, they follow the Channels and Layers panel target.
-const TRANSFORM_TARGET: &str = r#"{"layer":id? (selects a layer or its mask; unused for document-wide alpha channels and Quick Mask),"target":"pixels"|"mask"|"vectorMask"|"quickMask"|{"channel":i}=Channels panel target (an unlinked mask, a vector mask, an alpha channel or the Quick Mask turns alone)}"#;
+const TRANSFORM_TARGET: &str = r#"{"layer":id? (selects a layer or its mask; unused for document-wide alpha channels and Quick Mask),"target":"pixels"|"mask"|"vectorMask"|"quickMask"|{"channel":i}=Channels panel target (an unlinked mask, a vector mask, an alpha channel or the Quick Mask turns alone; a linked mask too with a selection or on an adjustment layer)}"#;
 
 /// The named or active layer's vector mask when targeted, with its path's control bounds.
 /// The path tools' Free Transform and `path.transform` reuse those bounds, so a flip mirrors
@@ -352,7 +352,7 @@ fn transform_preset(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let explicit = if crate::channel_cmds::is_channel_target(p) { None } else { crate::commands::explicit_layer(s, p)? };
     // A targeted alpha channel, the Quick Mask or an unlinked layer mask turns by itself (#2835).
-    let (b, mut params, centre) = match crate::transform_cmds::lone_target(&d.doc, explicit.or(d.active_layer), p)? {
+    let (b, mut params, centre) = match crate::transform_cmds::selection_lone_target(d, explicit, p)? {
         Some(surf) => {
             let mut params = json!({"target": p.get("target")});
             if let Some(id) = explicit {
@@ -467,6 +467,9 @@ fn paste_into(s: &mut Session, p: &Value, outside: bool) -> Result<Value> {
     if let Some(g) = group {
         crate::commands::check_all_unlocked(&d.doc, g)?;
     }
+    // Whole copied layers (#29650) are pasted by `paste_layers`, which names its step "Paste"; that name stays.
+    let whole_layers =
+        s.clipboard.as_ref().is_some_and(|clip| clip.layers.is_some()) && s.active().is_some_and(|d| crate::layer_copy_cmds::layered(d.doc.mode));
     let key = step_key(s, "pasteInto");
     params["coalesce"] = json!(key);
     params["target"] = json!("pixels");
@@ -483,6 +486,11 @@ fn paste_into(s: &mut Session, p: &Value, outside: bool) -> Result<Value> {
     // Three revisions: `Session::dispatch` reports what the whole command changed, so only where
     // the masked paste draws is recomposited (#2901).
     r2?;
+    // The one step keeps the name of its first edit, the paste's: name it after the command (#29685),
+    // unless whole layers were pasted.
+    if !whole_layers && let Some(st) = s.active_mut() {
+        st.history.set_current_label(label);
+    }
     Ok(r)
 }
 
