@@ -201,10 +201,19 @@ fn filter_index(cmd: &str, p: &Value, sm: &SmartObject) -> Result<usize> {
 
 pub(super) fn set_filter_visible(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.smartFilter.setVisible";
-    edit_filters(s, p, "Smart Filter Visibility", |sm| {
-        let i = filter_index(CMD, p, sm)?;
-        let f = &mut sm.smart_filters[i];
-        f.visible = p.get("visible").and_then(Value::as_bool).unwrap_or(!f.visible);
+    let sm = super::filter_target(s, p)?;
+    let i = filter_index(CMD, p, sm)?;
+    let f = &sm.smart_filters[i];
+    let visible = p.get("visible").and_then(Value::as_bool).unwrap_or(!f.visible);
+    let verb = if visible { "Enable" } else { "Disable" };
+    let name = match f.command.as_str() {
+        _ if f.params["__mockupSurface"] == true => "Mockup Settings",
+        "image.adjustments.vibrance" => "Color and vibrance",
+        command => crate::commands::find(command).map(|spec| spec.label).unwrap_or_else(|| f.params["name"].as_str().unwrap_or(command)),
+    };
+    let label = format!("{verb} Filter Effect ( {} )", name.trim_end_matches('…').trim_end_matches("..."));
+    edit_filters(s, p, &label, |sm| {
+        sm.smart_filters[i].visible = visible;
         Ok(())
     })
 }

@@ -428,6 +428,11 @@ fn has_smart_filters(s: &Session) -> std::result::Result<(), String> {
 pub(crate) fn smart_layer_active(s: &Session) -> std::result::Result<(), String> {
     active_smart(s).map(|_| ())
 }
+fn filter_target<'a>(s: &'a Session, p: &Value) -> Result<&'a SmartObject> {
+    let id = layer_param(s, p)?;
+    smart(&s.active().ok_or(EngineError::NoDocument)?.doc, id)
+}
+
 fn has_filter_mask(s: &Session) -> std::result::Result<(), String> {
     active_smart(s)?.filter_mask.as_ref().map(|_| ()).ok_or_else(|| "the smart object has no filter mask".into())
 }
@@ -725,8 +730,11 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"layer":id?,"enabled":bool? (default: toggle)}"##,
             has_smart_filters,
             |s, p| {
-                edit_filters(s, p, "Disable Smart Filters", |sm| {
-                    sm.filters_enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(!sm.filters_enabled);
+                let current = filter_target(s, p)?.filters_enabled;
+                let enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(!current);
+                let label = if enabled { "Enable All Smart Filters" } else { "Disable All Smart Filters" };
+                edit_filters(s, p, label, |sm| {
+                    sm.filters_enabled = enabled;
                     Ok(())
                 })
             }
@@ -757,9 +765,12 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"layer":id?,"enabled":bool? (default: toggle)}"##,
             has_filter_mask,
             |s, p| {
-                edit_filters(s, p, "Disable Filter Mask", |sm| {
+                let current = filter_target(s, p)?.filter_mask.as_ref().is_some_and(|mask| mask.enabled);
+                let enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(!current);
+                let label = if enabled { "Enable Filter Mask" } else { "Disable Filter Mask" };
+                edit_filters(s, p, label, |sm| {
                     if let Some(m) = &mut sm.filter_mask {
-                        m.enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(!m.enabled);
+                        m.enabled = enabled;
                     }
                     Ok(())
                 })
@@ -774,7 +785,7 @@ pub fn specs() -> Vec<CommandSpec> {
             blending_options
         ),
         spec!("layer.smartFilter.clearSmartFilters", "Clear Smart Filters", SF, r##"{"layer":id?}"##, has_smart_filters, |s, p| {
-            edit_filters(s, p, "Clear Smart Filters", |sm| {
+            edit_filters(s, p, "Delete All Smart Filters", |sm| {
                 sm.smart_filters.clear();
                 sm.filter_mask = None;
                 Ok(())
@@ -834,6 +845,8 @@ mod psd_embedded_kind_tests;
 mod psd_library_link_tests;
 #[cfg(test)]
 mod reset_transform_enabled_tests;
+#[cfg(test)]
+mod smart_filter_history_names_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
