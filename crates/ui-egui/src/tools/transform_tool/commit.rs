@@ -305,24 +305,42 @@ pub(crate) fn points_preset(app: &mut PhotocraftApp, id: &str) -> Option<Result<
         return None;
     }
     let (mut p, path) = crate::vector_ui::free_transform_path(app)?;
-    let (x0, y0, x1, y1) = crate::vector_ui::free_transform_point_bounds(&p, &path)?;
-    let (sx, sy) = (x0 + x1, y0 + y1);
-    let (cx, cy) = (sx / 2.0, sy / 2.0);
-    // The engine's Rotate and Flip maps (`transform_preset`), about the anchors' frame.
-    let m: [f64; 6] = match id {
-        "edit.transform.rotate180" => [-1.0, 0.0, 0.0, -1.0, sx, sy],
-        "edit.transform.rotate90Cw" => [0.0, 1.0, -1.0, 0.0, cx + cy, cy - cx],
-        "edit.transform.rotate90Ccw" => [0.0, -1.0, 1.0, 0.0, cx - cy, cx + cy],
-        "edit.transform.flipHorizontal" => [-1.0, 0.0, 0.0, 1.0, sx, 0.0],
-        _ => [1.0, 0.0, 0.0, -1.0, 0.0, sy],
-    };
-    p["matrix"] = json!(m);
+    p["matrix"] = json!(preset_matrix(id, crate::vector_ui::free_transform_point_bounds(&p, &path)?));
     if let Some(layer) = layer_path_target(&p)
         && let Some(asked) = crate::dialogs::live_shape_prompt::ask_edit_dialog(app, crate::direct_select::PathRef::Layer(layer), "path.transform", &p)
     {
         // The question's id, as the other menu items that open a question reply; another open
         // question means this one was not asked, and nothing moved.
         return Some(asked.map(crate::menus::dialog_reply).map_err(|_| tl!("Answer the open question first.").to_owned()));
+    }
+    Some(app.run("path.transform", p))
+}
+
+/// The engine's Rotate and Flip maps (`transform_preset`), about the centre of the frame.
+fn preset_matrix(id: &str, (x0, y0, x1, y1): (f64, f64, f64, f64)) -> [f64; 6] {
+    let (sx, sy) = (x0 + x1, y0 + y1);
+    let (cx, cy) = (sx / 2.0, sy / 2.0);
+    match id {
+        "edit.transform.rotate180" => [-1.0, 0.0, 0.0, -1.0, sx, sy],
+        "edit.transform.rotate90Cw" => [0.0, 1.0, -1.0, 0.0, cx + cy, cy - cx],
+        "edit.transform.rotate90Ccw" => [0.0, -1.0, 1.0, 0.0, cx - cy, cx + cy],
+        "edit.transform.flipHorizontal" => [-1.0, 0.0, 0.0, 1.0, sx, 0.0],
+        _ => [1.0, 0.0, 0.0, -1.0, 0.0, sy],
+    }
+}
+
+/// Edit › Transform › Rotate or Flip with no box open and the work path selected in the Paths panel
+/// (#29734): they turn the path about its centre, with any tool, and leave the layer. A rotation's
+/// step is named Rotate; the name of a flip's was not measured.
+pub(crate) fn work_path_preset(app: &mut PhotocraftApp, id: &str) -> Option<Result<serde_json::Value, String>> {
+    preset_for_command(id)?;
+    if app.ui.transform.is_some() {
+        return None;
+    }
+    let frame = crate::vector_ui::selected_work_path(app)?.control_bounds()?;
+    let mut p = json!({"name": "work", "matrix": preset_matrix(id, frame)});
+    if id.starts_with("edit.transform.rotate") {
+        p["stepName"] = json!(photocraft_engine::transform_cmds::ROTATE);
     }
     Some(app.run("path.transform", p))
 }

@@ -510,7 +510,13 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
         PathMap::Projective(h) => json!({ "name": name, "homography": h.0 }),
         PathMap::Warp(_) => json!({ "name": name, "warp": true }),
     };
-    let label = if anchors.is_some() { "Transform Points" } else { "Transform Path" };
+    let label = match p.get("stepName") {
+        None | Some(Value::Null) if anchors.is_some() => "Transform Points",
+        None | Some(Value::Null) => "Transform Path",
+        // Edit › Transform's rotations of a whole path (#29734).
+        Some(name) if name.as_str() == Some(crate::transform_cmds::ROTATE) && anchors.is_none() => crate::transform_cmds::ROTATE,
+        Some(_) => return Err(bad(CMD, "`stepName` must be \"Rotate\", and not with `anchors`")),
+    };
     if !vector_mask
         && let Some(id) = layer_id
         && s.active().and_then(|d| d.doc.layer(id)).is_some_and(|layer| matches!(layer.content, LayerContent::Shape(_)))
