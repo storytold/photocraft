@@ -16,6 +16,7 @@ use crate::state::Tool;
 type Bar = Harness<'static, Box<PhotocraftApp>>;
 
 /// The Line tool's options bar over an 800 x 600 document of `ppi`; `drawn` drags a line 200 px long and 10 px thick.
+/// The line is drawn before the bar shows: `tool_event` runs frames of its own in an 800 x 600 window, which cuts the bar.
 fn bar(ppi: u32, drawn: bool) -> Bar {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.use_en_us_number_region_in_raw_ui();
@@ -139,12 +140,10 @@ fn w_and_h_stay_at_0_px_with_no_line() {
 /// The kept unit belongs to a line: with another layer active W reads 0 px, and the line brings its unit back.
 #[test]
 fn w_reads_0_px_again_once_the_line_is_not_active() {
-    let mut h = bar(72, false);
-    let active = |h: &Bar| h.state().session.active().unwrap().active_layer.unwrap().0;
-    let background = active(&h);
-    draw_line(h.state_mut());
-    h.run_steps(4);
-    let line = active(&h);
+    let mut h = bar(72, true);
+    let st = h.state().session.active().unwrap();
+    let (background, line) = (st.doc.layers.iter().next().unwrap().id.0, st.active_layer.unwrap().0);
+    assert_ne!(background, line, "the line is a layer of its own");
     type_into(&mut h, "W", "1 in");
     h.state_mut().run("layer.select", json!({"layer": background})).unwrap();
     h.run_steps(4);
