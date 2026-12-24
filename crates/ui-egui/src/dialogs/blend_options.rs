@@ -131,7 +131,7 @@ pub(crate) fn forced_preserve_transparency(app: &PhotocraftApp, target: &Value) 
 /// before is kept for the next open.
 pub(crate) fn remember_blending(ctx: &egui::Context, result: &ParamResult) {
     let key = SaveKey::named(super::params::memory_scope(&result.key));
-    let before = saved_value::<Option<DialogFields>>(ctx, &key).and_then(|saved| saved.get(PRESERVE).cloned());
+    let before = remembered_preserve(ctx, &key);
     result.remember(ctx);
     if let Some(before) = before
         && let Some(mut saved) = saved_value::<Option<DialogFields>>(ctx, &key)
@@ -140,6 +140,11 @@ pub(crate) fn remember_blending(ctx: &egui::Context, result: &ParamResult) {
         saved.set(PRESERVE, before);
         set_saved_value(ctx, &key, Some(saved));
     }
+}
+
+/// The Preserve Transparency remembered under `key`.
+pub(crate) fn remembered_preserve(ctx: &egui::Context, key: &SaveKey) -> Option<FieldValue> {
+    saved_value::<Option<DialogFields>>(ctx, key).and_then(|saved| saved.get(PRESERVE).cloned())
 }
 
 /// The opening fields of the dialog `key` (Fill or Stroke) over [`blending_rows`]: Opacity 1 when the remembered
