@@ -1,0 +1,121 @@
+//! #29756: the Emboss dialog's Angle takes whole degrees from -360 to 360 and keeps what was typed, while a click on
+//! its dial gives an angle within half a turn.
+
+use craft::ui::dialog::DialogId;
+use craft::ui::patterns::form_dialogs::HostedParamDialog;
+use egui::accesskit::Role;
+use egui::{Event, Key, Modifiers, PointerButton, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::json;
+
+use crate::PhotocraftApp;
+
+const CMD: &str = "filter.stylize.emboss";
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+/// The dialog over a layer that is black on the left and white on the right.
+fn open(cmd: &str) -> (H, DialogId) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.use_en_us_number_region_in_raw_ui();
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 32, "height": 64})).unwrap();
+    app.run("edit.fill", json!({"contents": "black"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    let id = super::open(&mut app, cmd).unwrap();
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(vec2(1000.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h.run_steps(4);
+    (h, id)
+}
+
+fn angle(h: &H, id: DialogId) -> f64 {
+    h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("open dialog").fields().number("angle").unwrap()
+}
+
+fn alerts(h: &H) -> Vec<String> {
+    h.state().framework.dialogs.open_dialogs().iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_string)).collect()
+}
+
+/// Types `input` over the Angle field and leaves it with Tab.
+fn type_angle(h: &mut H, input: &str) {
+    h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Angle"))).expect("the Angle field").click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(Event::Text(input.into()));
+    h.run_steps(2);
+    h.key_press(Key::Tab);
+    h.run_steps(4);
+}
+
+fn pixels(app: &PhotocraftApp) -> Vec<f32> {
+    let st = app.session.active().unwrap();
+    st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().read_region(photocraft_geom::Rect::new(0, 0, 64, 64))
+}
+
+#[test]
+fn a_typed_angle_past_half_a_turn_stays_and_ok_applies_it() {
+    let (mut h, id) = open(CMD);
+    type_angle(&mut h, "200");
+    assert_eq!(alerts(&h), Vec::<String>::new());
+    assert_eq!(angle(&h, id), 200.0);
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+
+    let (mut scripted, _) = open(CMD);
+    scripted.state_mut().run(CMD, json!({"angle": 200})).unwrap();
+    assert!(pixels(h.state()) == pixels(scripted.state()), "OK runs with 200");
+}
+
+#[test]
+fn a_typed_angle_past_a_whole_turn_inserts_the_closest_limit_with_an_alert() {
+    for (typed, limit) in [("400", 360.0), ("-400", -360.0)] {
+        let (mut h, id) = open(CMD);
+        type_angle(&mut h, typed);
+        assert_eq!(angle(&h, id), limit, "{typed}");
+        let alerts = alerts(&h);
+        assert!(alerts.len() == 1 && alerts[0].contains("-360") && alerts[0].contains("360") && alerts[0].contains("integer"), "{typed}: {alerts:?}");
+    }
+}
+
+#[test]
+fn a_click_on_the_dial_gives_an_angle_within_half_a_turn() {
+    // From the opening 135, and from a typed angle past half a turn.
+    for typed in [None, Some("200"), Some("-359")] {
+        dial_gives_half_a_turn(typed);
+    }
+}
+
+fn dial_gives_half_a_turn(typed: Option<&str>) {
+    let (mut h, id) = open(CMD);
+    if let Some(typed) = typed {
+        type_angle(&mut h, typed);
+    }
+    let dial = h.query_all_by_role(Role::Slider).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Angle"))).expect("the Angle dial").rect();
+    let reach = dial.width().min(dial.height()) * 0.35;
+    // Screen offsets, y down: right of the centre, above it, and its lower left.
+    for (offset, want) in [(vec2(1.0, 0.0), 0.0), (vec2(0.0, -1.0), 90.0), (vec2(-1.0, 1.0), -135.0)] {
+        let pos = dial.center() + offset.normalized() * reach;
+        h.event(Event::PointerMoved(pos));
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.run_steps(2);
+        }
+        assert!((angle(&h, id) - want).abs() <= 2.0, "{typed:?} {offset:?}: {}", angle(&h, id));
+    }
+}
+
+#[test]
+fn motion_blurs_dial_keeps_its_range() {
+    let (mut h, id) = open("filter.blur.motionBlur");
+    let before = angle(&h, id);
+    type_angle(&mut h, "200");
+    assert_ne!(angle(&h, id), 200.0, "still one turn (it was {before})");
+}

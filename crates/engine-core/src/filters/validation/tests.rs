@@ -96,7 +96,7 @@ fn core_filter_numbers_reject_wrong_types_and_documented_range_violations() {
         ("noise.dustAndScratches", "radius", 1.0, 500.0),
         ("noise.dustAndScratches", "threshold", 0.0, 255.0),
         ("pixelate.mosaic", "cellSize", 2.0, 200.0),
-        ("stylize.emboss", "angle", -180.0, 180.0),
+        ("stylize.emboss", "angle", -360.0, 360.0),
         ("stylize.emboss", "height", 1.0, 100.0),
         ("stylize.emboss", "amount", 1.0, 500.0),
         ("distort.twirl", "angle", -999.0, 999.0),
