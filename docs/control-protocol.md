@@ -942,7 +942,9 @@ by ID or label, and `onto` is accepted for `anchor`.
 - `window.panel.minimize {panel, minimized?}` minimizes the panel's group to its tab strip, or restores it.
 - `window.panel.iconic {panel, iconic?}` collapses the column holding the panel, docked or floating, to icons,
   or expands it; without `iconic` it toggles. The Toolbar never collapses. `window.panel.<id>` on a panel in a
-  collapsed column opens or closes its flyout and leaves the layout as it is.
+  collapsed column opens or closes its flyout and leaves the layout as it is. Brush Settings, Paragraph Styles and
+  Character Styles are the exception: without `show`, the command hides the one that is in front, as choosing its
+  Window menu entry does. `{show:false}` closes only its flyout.
 - `window.panel.window {panel, native?}` floats a docked panel's group and gives its floating
   window its own OS window. On the desktop every floating window has one, except the Studio
   themes' Properties card, which stays over the canvas, and on Wayland, where floating windows
