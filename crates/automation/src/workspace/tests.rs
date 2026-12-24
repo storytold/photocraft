@@ -1344,6 +1344,8 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
     assert!(authorize_engine_command("prefs.set", &serde_json::json!({"path": "interface.language", "value": "fr"})).is_ok());
     assert!(authorize_engine_command("prefs.set", &serde_json::json!({"path": "fileHandling.autosave", "value": false})).is_ok());
     assert!(authorize_engine_command("prefs.set", &serde_json::json!({"path": "historyLog.contentCredentials.document", "value": "all"})).is_ok());
+    // The per-document switch of the same setting (#27779) names an open document, no file.
+    assert!(authorize_engine_command("file.setContentCredentials", &serde_json::json!({"document": 0, "enabled": true})).is_ok());
     assert!(
         authorize_engine_command("prefs.set", &serde_json::json!({"values": {"integrations.controlPort": 7878, "integrations.writeRoot": "/outside"}}))
             .is_err(),

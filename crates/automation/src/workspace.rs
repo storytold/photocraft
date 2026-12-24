@@ -777,6 +777,7 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
             | "file.closeAll"
             | "file.closeOthers"
             | "file.fileInfo"
+            | "file.setContentCredentials"
             | "file.automate.fitImage"
             | "file.automate.conditionalModeChange"
             | "file.automate.cropAndStraightenPhotos"
