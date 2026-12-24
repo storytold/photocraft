@@ -931,7 +931,7 @@ fn page_tooltips(rules: &mut BTreeMap<String, SettingRule>) {
 
 /// The English hover text of the Interface rows the window draws, by key (#25954).
 const INTERFACE_HELP: [(&str, &str); 18] = [
-    ("highlightColor", "The colour of the selected rows in lists and panels."),
+    ("highlightColor", "The colour of the selected rows in lists and panels; Blue changes only the Pro (Medium Gray) theme."),
     ("canvasColor", "The colour around the document in the standard screen mode."),
     ("canvasCustomColor", "The colour Custom uses for the area around the document."),
     ("canvasBorder", "How the edge of the document is marked against the area around it."),
