@@ -24,6 +24,8 @@ use crate::tone::{self, HistSource};
 pub(crate) struct PropertiesAdjust {
     /// The layer the record belongs to.
     pub layer: LayerId,
+    /// History after the last Channel Mixer frame, including any edit committed by that frame.
+    mixer_history: Option<u64>,
     /// The shown entry of the Channel select (an index into `values::tone_channels`).
     pub channel: usize,
     /// The Levels clipping display.
@@ -53,7 +55,7 @@ pub(crate) struct ColorPick {
 
 impl PropertiesAdjust {
     fn new(layer: LayerId) -> Self {
-        Self { layer, channel: 0, clipping: None, tone: None, pick: None, proposed: None }
+        Self { layer, mixer_history: None, channel: 0, clipping: None, tone: None, pick: None, proposed: None }
     }
 }
 
@@ -230,6 +232,10 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
             PropertiesAdjust::new(id)
         }
     };
+    // Undo and redo can restore the same coefficients between two paints.
+    if kind == "channelMixer" && record.mixer_history != app.session.active().map(|s| s.history.generation()) {
+        super::channel_mixer_presets::clear_properties_status(ui);
+    }
     follow_color_pick(app, ui, id, kind, &mut record, &committed, &vcx);
     let mut value = match &app.live_adjust {
         Some((layer, params)) if *layer == id => match &record.proposed {
@@ -324,6 +330,9 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
             record.pick = Some(ColorPick { dialog, key, opened, before: value });
         }
         _ => {}
+    }
+    if kind == "channelMixer" {
+        record.mixer_history = app.session.active().map(|s| s.history.generation());
     }
     app.adjust_session = Some(record);
 }

@@ -479,6 +479,16 @@ fn channel_mixer_preset_properties_commits_one_edit_and_default_is_undoable() {
     h.run_steps(4);
     assert_eq!(layer(&h).1, mixed);
     assert_eq!(shown(&h).as_deref(), Some("Blue Mix"));
+
+    // Both history commands can run before Properties paints again.
+    choose(&mut h, "Custom");
+    assert_eq!(shown(&h).as_deref(), Some("Custom"));
+    h.state_mut().run("edit.redo", json!({})).unwrap();
+    assert_eq!(layer(&h).1, identity);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(layer(&h).1, mixed);
+    assert_eq!(shown(&h).as_deref(), Some("Blue Mix"));
 }
 
 /// #3264: wheel browsing previews without recording one edit per selected LUT.
