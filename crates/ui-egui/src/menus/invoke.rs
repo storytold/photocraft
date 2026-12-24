@@ -672,7 +672,13 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
         }
         "file.saveAs" => {
             let choices = crate::FormatChoices::from_params(params, id)?;
-            app.save_as_with(params.get("path").and_then(Value::as_str).map(str::to_string), choices)
+            let path = params.get("path").and_then(Value::as_str).map(str::to_string);
+            // A path whose type can't keep the whole document is refused: Save a Copy writes
+            // those (#26060). A recorded Save As replays as before (`replay_save`).
+            if let Some(refusal) = path.as_deref().and_then(|path| app.session.active().and_then(|st| crate::file_dialog::save_as_refusal(&st.doc, path))) {
+                return Err(refusal);
+            }
+            app.save_as_with(path, choices)
         }
         crate::dialogs::save_all::COMMAND => crate::dialogs::save_all::start(app, ctx),
         _ => return Ok(None),
