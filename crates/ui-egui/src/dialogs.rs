@@ -484,6 +484,12 @@ pub(crate) mod params {
                     range = Some(craft::ui::dialog::Alert::new(tl!("Contact Sheet II"), message));
                 }
             }
+            // Displace's scales have no unit: their range alert goes under the filter's name, with plain ends.
+            if key.as_deref() == Some("filter.distort.displace") && range.is_some() {
+                let env = craft::ui::runtime::env::Env::of_root(ctx);
+                let message = contact_sheet_ui::value_message(&env, &(-999.0..=999.0));
+                range = Some(craft::ui::dialog::Alert::new(tl!("Displace"), message));
+            }
             if let Some(alert) = range {
                 let _ = alerts::show(app, alert);
             }

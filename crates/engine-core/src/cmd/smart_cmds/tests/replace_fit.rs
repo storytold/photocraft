@@ -887,10 +887,10 @@ fn reset_transform_rebases_both_sold_and_sole_blocks_and_exports_consistently() 
     let plld = Arc::new(photocraft_io::smart_map::plld_bytes(&spec, &mut Vec::new()));
 
     let mut s = session(8);
-    let mut sm = SmartObject::new(SmartSource::Linked { path: "dual-placed-uuid".into() }, Affine::translate(10.0, 20.0), None);
-    // Warp edited without moving the object: Reset Transforms clears the warp while keeping
-    // `Affine::translate(10.0, 20.0)`, so `placed_unchanged` holds on PSD export.
-    sm.warp = Some(Warp::preset(WarpStyle::Arc, 50.0, [0.0, 0.0, 20.0, 10.0]));
+    let mut sm = SmartObject::new(SmartSource::Linked { path: "dual-placed-uuid".into() }, spec.transform, None);
+    // The placement and warp in the units of the stored size, as an import gives them. Reset Transforms
+    // clears the warp and lands on `Affine::translate(10.0, 20.0)`, so `placed_unchanged` holds on PSD export.
+    sm.warp = Some(Warp::preset(WarpStyle::Arc, 50.0, [0.0, 0.0, 10.0, 5.0]));
     sm.psd_raw = Some(sold.clone());
     let mut layer = Layer::new("DualPlaced", LayerContent::Smart(sm));
     layer.psd_blocks = vec![(*b"PlLd", plld.clone()), (*b"SoLd", sold.clone()), (*b"SoLE", sole.clone())];
@@ -935,4 +935,191 @@ fn reset_transform_rebases_both_sold_and_sole_blocks_and_exports_consistently() 
     assert_eq!(photocraft_io::smart_map::stored_size(&out_sole.descriptor), Some((20.0, 10.0)), "exported SoLE must carry rebased Sz");
     assert_eq!(out_sold.descriptor.get("PgNm"), Some(&craft_psd::descriptor::Value::Integer(2)));
     assert_eq!(out_sole.descriptor.get("PgNm"), Some(&craft_psd::descriptor::Value::Integer(3)));
+}
+
+/// `sm` with a preset warp over `stored`, fitted onto contents of `pixels`: as a units restatement
+/// when `units_only`, else as a replacement. Returns the warp after.
+fn fitted_preset(stored: [f64; 4], pixels: [f64; 4], units_only: bool) -> Warp {
+    let mut sm = SmartObject::new(SmartSource::Linked { path: "x.png".into() }, Affine::IDENTITY, None);
+    sm.warp = Some(Warp::preset(WarpStyle::Arc, 50.0, stored));
+    // The fit from the contents' pixels onto the stored frame.
+    let m = Affine { m: [stored[2] / (pixels[2] - pixels[0]), 0.0, 0.0, stored[3] / (pixels[3] - pixels[1]), 0.0, 0.0] };
+    contents::compose_fit(&mut sm, &m, None, pixels, units_only);
+    sm.warp.unwrap()
+}
+
+/// A fit that only restates units differs per axis by the rounding of either size to whole units: a
+/// preset warp stays a preset (on the contents' bounds), whether the stored size or the pixels were
+/// rounded. A real stretch still stores a mesh.
+#[test]
+fn a_preset_warp_survives_a_fit_that_only_rounds_to_whole_pixels() {
+    let rounded = fitted_preset([0.0, 0.0, 60.4, 45.2], [0.0, 0.0, 60.0, 45.0], true);
+    assert_eq!(rounded.style, WarpStyle::Arc);
+    assert_eq!(rounded.bounds, [0.0, 0.0, 60.0, 45.0]);
+    assert_eq!(rounded.bend, 50.0);
+    // 1003 × 751 px at 300 dpi are 240.72 × 180.24 pt, stored as 241 × 180: the stored size is the smaller.
+    let points = fitted_preset([0.0, 0.0, 241.0, 180.0], [0.0, 0.0, 1003.0, 751.0], true);
+    assert_eq!(points.style, WarpStyle::Arc, "stored size rounded in points");
+    assert_eq!(fitted_preset([0.0, 0.0, 60.0, 45.0], [0.0, 0.0, 60.0, 20.0], true).style, WarpStyle::Custom, "a real stretch");
+    // Within the cap, but no shape rounds to both sizes.
+    assert_eq!(fitted_preset([0.0, 0.0, 20.0, 21.0], [0.0, 0.0, 428.0, 473.0], true).style, WarpStyle::Custom, "a small stretch");
+}
+
+/// Replacing contents by others of another shape is a stretch however small the difference: the
+/// tolerance for rounding is for a restatement of units only.
+#[test]
+fn a_preset_warp_follows_a_replacement_of_another_shape_as_a_mesh() {
+    assert_eq!(fitted_preset([0.0, 0.0, 20.0, 20.0], [0.0, 0.0, 20.0, 21.0], false).style, WarpStyle::Custom);
+    assert_eq!(fitted_preset([0.0, 0.0, 20.0, 10.0], [0.0, 0.0, 1.0, 1.0], false).style, WarpStyle::Custom);
+}
+
+/// An ordinary redraw of a PSD layer linked to a file on disk puts its placement in the file's
+/// pixels for good: when the file is resized afterwards, a later redraw does not restate it again.
+#[test]
+fn a_redraw_of_a_linked_psd_layer_records_the_size_it_restated_for() {
+    let dir = temp_dir("linked-restate");
+    let path = png(&dir, "linked.png", 40, 20);
+    let spec = photocraft_io::smart_map::PlacedSpec {
+        idnt: "linked-uuid",
+        placed: "linked-placed",
+        transform: Affine { m: [1.0, 0.0, 0.0, 1.0, 10.0, 20.0] },
+        perspective: None,
+        size: (80.0, 40.0),
+        dpi: 72.0,
+        warp: None,
+        filter_fx: None,
+    };
+    let sold = photocraft_io::smart_map::sold_bytes(None, &spec, &mut Vec::new());
+    let parsed = photocraft_io::smart_map::parse_sold(&sold).expect("valid SoLd");
+    let mut sm = SmartObject::new(SmartSource::Linked { path: path.clone() }, parsed.transform, None);
+    sm.psd_raw = Some(Arc::new(sold));
+    let mut doc = (*session(8).active().unwrap().doc).clone();
+    let layer = Layer::new("Linked", LayerContent::Smart(sm));
+    let id = layer.id;
+    doc.layers.push(layer);
+
+    assert!(refresh(&mut doc, id).unwrap());
+    let first = smart_of(&doc, id);
+    assert_eq!(first.source_size, Some(Size::new(40, 20)), "the redraw records the file's size");
+    assert_eq!(first.transform.m[..4], [2.0, 0.0, 0.0, 2.0], "restated for the file's pixels: the 80 × 40 frame it showed");
+
+    // The file is replaced by one of another size: its pixels are placed as they are.
+    std::fs::copy(png(&dir, "bigger.png", 60, 30), &path).unwrap();
+    assert!(refresh(&mut doc, id).unwrap());
+    assert_eq!(smart_of(&doc, id).transform, first.transform, "not restated again");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A document with a PSD layer linked to `path` on disk, a 40 × 20 file its record stores as 80 × 40.
+fn linked_psd_session(path: &str) -> (Session, LayerId) {
+    let spec = photocraft_io::smart_map::PlacedSpec {
+        idnt: "linked-uuid",
+        placed: "linked-placed",
+        transform: Affine { m: [1.0, 0.0, 0.0, 1.0, 10.0, 20.0] },
+        perspective: None,
+        size: (80.0, 40.0),
+        dpi: 72.0,
+        warp: None,
+        filter_fx: None,
+    };
+    let sold = photocraft_io::smart_map::sold_bytes(None, &spec, &mut Vec::new());
+    let mut sm = SmartObject::new(SmartSource::Linked { path: path.into() }, spec.transform, None);
+    sm.psd_raw = Some(Arc::new(sold));
+    let mut s = session(8);
+    let layer = Layer::new("Linked", LayerContent::Smart(sm));
+    let id = layer.id;
+    s.edit("linked", |doc, active| {
+        doc.layers.push(layer);
+        *active = Some(id);
+        Ok(())
+    })
+    .unwrap();
+    (s, id)
+}
+
+thread_local! {
+    /// The linked file, the one that replaces it, and how many reads of it come first.
+    static REPLACED: std::cell::RefCell<Option<(String, String, u32)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A gate asked before every read of a linked file: it puts another file there once the reads
+/// [`REPLACED`] allows are done, as another program saving it in the middle of a command would.
+fn replace_file_between_reads(id: &str, _: &Value) -> Result<()> {
+    if id == "layer.smartObjects.updateModifiedContent" {
+        REPLACED.with_borrow_mut(|r| match r {
+            Some((path, new, 0)) => {
+                std::fs::copy(new, path).unwrap();
+                *r = None;
+            }
+            Some((_, _, reads)) => *reads -= 1,
+            None => {}
+        });
+    }
+    Ok(())
+}
+
+/// New Smart Object via Copy scales the copy for the contents it embeds, also when the linked file is
+/// replaced by one of another size right after it was read.
+#[test]
+fn a_copy_of_a_linked_psd_layer_is_scaled_for_the_contents_it_embeds() {
+    let dir = temp_dir("copy-race");
+    let path = png(&dir, "linked.png", 40, 20);
+    let (mut s, id) = linked_psd_session(&path);
+    REPLACED.set(Some((path, png(&dir, "bigger.png", 60, 30), 1)));
+    s.authorize = Some(replace_file_between_reads);
+    placing::via_copy(&mut s, &json!({"layer": id.0})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let copy = s.active().unwrap().active_layer.unwrap();
+    let (_, quad) = placed_box(&doc, doc.layer(copy).unwrap()).unwrap();
+    assert_eq!(quad, [[10.0, 20.0], [90.0, 20.0], [90.0, 60.0], [10.0, 60.0]], "the copy fills the frame of the original");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Reset Transforms measures a linked file, then draws it: replaced by one of another size in between,
+/// the reset is refused rather than recording the old size for the new pixels.
+#[test]
+fn reset_transforms_refuses_a_linked_file_replaced_while_it_runs() {
+    let dir = temp_dir("reset-race");
+    // Never replaced; replaced after the measurement.
+    for reads in [None, Some(1)] {
+        let path = png(&dir, "linked.png", 40, 20);
+        let (mut s, id) = linked_psd_session(&path);
+        let before = smart_of(&s.active().unwrap().doc, id);
+        REPLACED.set(reads.map(|n| (path, png(&dir, "bigger.png", 60, 30), n)));
+        s.authorize = Some(replace_file_between_reads);
+        let reset = placing::reset_transform(&mut s, &json!({"layer": id.0}));
+        assert!(REPLACED.take().is_none(), "the file was replaced, {reads:?}");
+        let after = smart_of(&s.active().unwrap().doc, id);
+        if reads.is_some() {
+            assert!(reset.is_err(), "replaced after {reads:?} reads");
+            assert_eq!((after.transform, after.psd_raw), (before.transform, before.psd_raw), "the layer is as it was");
+        } else {
+            reset.unwrap();
+            // The 80 × 40 frame at (10, 20) is centred on (50, 40), and so is the 40 × 20 file.
+            assert_eq!(after.transform, Affine::translate(30.0, 30.0));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A redraw that rebases the record rebases the `SoLE` block beside it too: a PSD save writes both.
+#[test]
+fn a_redraw_rebases_every_placed_block() {
+    let dir = temp_dir("placed-blocks");
+    let path = png(&dir, "linked.png", 40, 20);
+    type Redraw = fn(&mut Document, LayerId) -> Result<bool>;
+    for redraw in [refresh as Redraw, refresh_modified] {
+        let (s, id) = linked_psd_session(&path);
+        let mut doc = (*s.active().unwrap().doc).clone();
+        let raw = smart_of(&doc, id).psd_raw.unwrap();
+        doc.layer_mut(id).unwrap().psd_blocks = vec![(*b"SoLd", raw.clone()), (*b"SoLE", Arc::new(raw.to_vec()))];
+        assert!(redraw(&mut doc, id).unwrap());
+        let blocks = &doc.layer(id).unwrap().psd_blocks;
+        assert!(Arc::ptr_eq(&blocks[0].1, smart_of(&doc, id).psd_raw.as_ref().unwrap()), "the record and its block stay one");
+        for (_, data) in blocks {
+            let parsed = photocraft_io::smart_map::parse_sold(data).unwrap();
+            assert_eq!(photocraft_io::smart_map::stored_size(&parsed.descriptor), Some((40.0, 20.0)));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

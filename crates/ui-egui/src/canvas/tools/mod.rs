@@ -17,13 +17,17 @@ mod scrollbar_hover;
 pub(crate) mod selection;
 
 #[cfg(test)]
+mod momentary_zoom_other_tile_tests;
+#[cfg(test)]
 mod momentary_zoom_scrubby_tests;
+#[cfg(test)]
+mod space_pan_floating_document_tests;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use craft::behavior::geometry::SnapLine;
-use craft::behavior::kurbo::Size;
+use craft::behavior::kurbo::{Size, Vec2};
 use craft::behavior::{CancelReason, Cursor, GesturePhase, PointerButton};
 use craft::draw::ui::{CropShown, CropToolPass};
 use craft::keymap::{Key, Mods};
@@ -492,6 +496,9 @@ struct Preflight<'a, 'x> {
     /// The selected tool's own family tool takes the press: no dialog pick, open Free Transform or symmetry session
     /// stands in for it, so a press is a stroke attempt of the selected tool.
     own_tool: bool,
+    /// Set while Warp mode is open: an arrow no control of the grid took moves the warp (#27831), never the layer or
+    /// selection behind it. The pass holds the session, so the move (document units) is left here and applied after it.
+    warp_nudge: Option<&'a Cell<Option<Vec2>>>,
 }
 
 impl CanvasTool for Preflight<'_, '_> {
@@ -581,6 +588,10 @@ impl CanvasTool for Preflight<'_, '_> {
             return true;
         }
         let ToolKey::Nudge { direction, mods, .. } = key else { return false };
+        if let Some(warp_nudge) = self.warp_nudge {
+            warp_nudge.set(cx.space().and_then(|space| crate::transform_tool::nudge_step(space.view.unmap_vec(*direction), mods.shift)));
+            return true;
+        }
         if cx.gesture_id().is_some() {
             return false;
         }
@@ -724,6 +735,13 @@ fn dynamic<'x>(tool: &'x mut FamilyTool<'_>) -> DynTool<'x> {
     &mut **tool
 }
 
+/// The Slice tool edits the active document's slices: only that document's own canvas runs it
+/// (#23875 review), like Crop (#18368); a gesture keeps it to its cancel. Any other canvas gets no tool.
+fn slice_or_none<'a>(scope: &'a ToolScope<'a>, state: &'a mut craft::draw::ui::slice::SliceTool, host: CanvasHost, in_gesture: bool) -> FamilyTool<'a> {
+    let own = scope.with_app(|app| app.session.active_index() == Some(host.idx) && host.is_primary(app));
+    if own || in_gesture { crate::slice_ui::tool(scope, state, host) } else { Box::new(NoTool) }
+}
+
 /// Builds the pass's tool and the stand-ins, wraps the tool in the preflight and calls `f` with it and the tool host
 /// over the momentary set and the stand-ins, so the pass (`run`) and the cancel (`tool_changed`) pick from the same
 /// tools. The tool is, in order: the top dialog's armed pick, the open Free Transform's tool, the painting tool with a
@@ -748,9 +766,6 @@ fn with_rig<R>(
     // Tools that own state the app lends nobody are built before the scope takes the app. The Crop tool edits the active
     // document's frame, so only that document's canvas runs it (#18368); a gesture keeps it to its cancel.
     let crops_here = app.session.active_index() == Some(host.idx) || in_gesture;
-    // The Slice tool edits the active document's slices: only that document's own canvas runs it
-    // (#23875 review), like Crop (#18368); a gesture keeps it to its cancel.
-    let slices_here = (app.session.active_index() == Some(host.idx) && primary) || in_gesture;
     let crop_run = (fam == Family::Crop && crops_here).then(|| crate::crop_ui::CropRun::of(app)).flatten();
     let mut crop_tool = crop_run.as_ref().map(|_| std::mem::take(&mut tools.crop.tool));
     if in_gesture && tools.gesture_pick == GesturePick::Dialog {
@@ -761,6 +776,8 @@ fn with_rig<R>(
     // gesture another pick began leaves it in the app, where that tool edits it: the Frame tool's press on an image
     // handle opens the session and its drag moves the box.
     let transform_open = app.ui.transform.is_some();
+    let warping = app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_some());
+    let warp_nudge = Cell::new(None);
     let lends_transform = stand_ins && !scale_ruler && (!in_gesture || tools.gesture_pick == GesturePick::Transform);
     let free_transform = if lends_transform { app.ui.transform.take() } else { None };
     let BodyShown { crop: crop_shown, move_snap, transform_snapped, type_snap, .. } = shown;
@@ -871,13 +888,7 @@ fn with_rig<R>(
                 Family::Analysis => dynamic(boxed.insert(crate::analysis::canvas::tool(&scope, analysis, host))),
                 Family::Artboard => dynamic(boxed.insert(crate::artboard_tool::tool(&scope, artboard, host))),
                 Family::Frame => dynamic(boxed.insert(crate::frame_tool::tool(&scope, frame, host))),
-                Family::Slice => {
-                    if !slices_here {
-                        dynamic(boxed.insert(Box::new(NoTool)))
-                    } else {
-                        dynamic(boxed.insert(crate::slice_ui::tool(&scope, slice, host)))
-                    }
-                }
+                Family::Slice => dynamic(boxed.insert(slice_or_none(&scope, slice, host, in_gesture))),
                 Family::Retouch => match retouch.take() {
                     Some(state) => dynamic(boxed.insert(retouch::tool(&scope, state, host))),
                     None => dynamic(boxed.insert(Box::new(NoTool))),
@@ -926,6 +937,7 @@ fn with_rig<R>(
             perspective_stand_in,
             analysis_stand_in,
             own_tool: !dialog_picked && !transform_picked && !symmetry_picked,
+            warp_nudge: warping.then_some(&warp_nudge),
         };
         let mut tool_host = ToolHost::new().momentary(momentary);
         if let Some(mover) = command_t.as_mut() {
@@ -941,6 +953,10 @@ fn with_rig<R>(
     // A session a tool opened in the pass (no session was lent) stays.
     if free_transform.is_some() {
         app.ui.transform = free_transform;
+    }
+    // Before Enter and Escape: an arrow pressed in the same pass belongs to the warp Enter applies.
+    if let Some(by) = warp_nudge.take() {
+        crate::transform_tool::nudge_warp(app, by, ctx.input(|i| i.time));
     }
     if let Some(keys) = transform_keys {
         crate::transform_tool::tool_keys(app, keys);
@@ -1054,6 +1070,10 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         let response = tool_host.smart_guide_color(smart).temporary_tool(temporary).run(ui, out, selected);
         (response, selected.autoscrolls_on_hover())
     });
+    // `out.space` is the view this pass started from, before the drag's turn.
+    if let (Some(angle), Some(space)) = (response.rotation, out.space.as_ref()) {
+        crate::haptics::on_rotation(app, pointer::mods(&ctx).shift, space.view.rotation, angle);
+    }
     // A secondary press in the pass of the primary press that began the drag comes after the host started it.
     if primary && !dragging && !consumed_secondary && tools.gradient.from.is_some() {
         consumed_secondary = crate::gradient_ui::tool::secondary_press(app, &mut tools.gradient, &ctx, out, true, reposition);

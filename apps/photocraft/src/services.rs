@@ -1405,6 +1405,8 @@ pub fn native(
     }));
     let clip_unreadable: Rc<Cell<bool>> = Rc::default();
     let automation = self::automation(automation);
+    // Off in the preferences, the launch leaves the haptic mouse alone.
+    let haptic_feedback = settings.0.get().prefs.enhanced_controls.haptic_feedback;
     Services {
         import: Some(Box::new(|name, bytes, opts| import_native(name, bytes, opts).map_err(|error| error.to_string()))),
         export: Some(Box::new(|doc: &Document, path: &str, settings: &photocraft_ui_egui::ExportSettings| {
@@ -1437,6 +1439,7 @@ pub fn native(
         inbox: None,
         open_url: Some(Box::new(|url: &str| open::that(url).map_err(|e| e.to_string()))),
         beep: Some(platform_beep),
+        haptics: Some(craft_haptics::Haptics::start_enabled(haptic_feedback)),
         clipboard_set_image: Some({
             let clip = clip.clone();
             guarded_clipboard_set(move |w: u32, h: u32, px: &[u8]| {

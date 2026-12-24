@@ -1,6 +1,6 @@
 use craft::behavior::EditEvent;
 use craft::behavior::geometry::quad::BoxState;
-use craft::behavior::kurbo::Point;
+use craft::behavior::kurbo::{Point, Vec2};
 use craft::draw::ui::transform::{TransformEdit, TransformPreset, TransformRequest};
 
 use super::begin::{fold_made, moves_group, moving_layers, rect_to_quad_affine, take_back_made};
@@ -34,6 +34,17 @@ pub fn apply_box(app: &mut PhotocraftApp) {
         return;
     }
     commit(app);
+}
+
+/// Applies the open warp the options bar was asked to apply in this pass (`warp_apply_waits`). The bar takes Enter before
+/// the canvas reads its keys: applied there, an arrow of the same pass would move the layer after the warp instead of
+/// the warp (#27831). A session that ended meanwhile (Escape) is left alone.
+pub(crate) fn apply_waiting_warp(app: &mut PhotocraftApp) {
+    if let Some(session) = app.warp_apply_waits.take()
+        && app.ui.transform.as_ref().is_some_and(|t| t.id == session)
+    {
+        apply_box(app);
+    }
 }
 
 /// How far, in pixels, the corners may be off a parallelogram and still count as one for the live shape question.
@@ -137,7 +148,7 @@ pub fn commit(app: &mut PhotocraftApp) {
     let result = held.or(result);
     // Type without a Warp Text opens at Arc 0 (#12499): left so, Enter adds no step and stores
     // no Warp Text. Type with one still goes to the engine, so it can be warped back to None.
-    let result = result.filter(|r| !r.3.as_ref().is_some_and(|w| w.on_type && w.warp.is_identity() && unwarped_type(app, t.layer)));
+    let result = result.filter(|r| !r.3.as_ref().is_some_and(|w| w.on_type && w.moved == Vec2::ZERO && w.warp.is_identity() && unwarped_type(app, t.layer)));
     if crate::frame_tool::frame_transform(&t) {
         app.frame_preview = None;
         if result.is_some() {
@@ -158,9 +169,15 @@ pub fn commit(app: &mut PhotocraftApp) {
     let rect = [result_rect.x0, result_rect.y0, result_rect.x1, result_rect.y1];
     let quad = state.quad.map(|p| [whole_if_noise(p.x), whole_if_noise(p.y)]);
     let interpolation = interpolation.id();
+    // Type keeps its Warp Text and moves; the move of any other warp is in the warp it commits.
+    let type_moved = warp.as_ref().filter(|w| w.on_type && w.moved != Vec2::ZERO).map(|w| w.moved);
     // A stored warp made flat goes as no warp: its flat grid is upright in the document, which under a rotated placement
-    // is not flat over the source and would be stored as a warp (#27783).
-    let warp = warp.map(|w| if w.replaces_stored && w.warp.is_identity() { Warp::none(w.warp.bounds) } else { w.warp });
+    // is not flat over the source and would be stored as a warp (#27783). One the arrow keys moved is not flat.
+    let warp = warp.map(|w| match (w.on_type, w.applied()) {
+        (true, _) => w.warp,
+        (false, applied) if w.replaces_stored && applied.is_identity() => Warp::none(applied.bounds),
+        (false, applied) => applied,
+    });
     // A smart object's box is over its source: what the commit applies is the change in document
     // space since the box opened, the preview rect's corners through it.
     let (rect, quad) = match (t.placed, map) {
@@ -237,7 +254,15 @@ pub fn commit(app: &mut PhotocraftApp) {
         if t.free_transform_warp && pixels {
             p["stepName"] = json!("Free Transform");
         }
-        app.run("edit.transform.warp", p)
+        // In the warp's own edit, so one Undo takes both back however full the history is.
+        if let Some(by) = type_moved {
+            p["move"] = json!([by.x.round() as i32, by.y.round() as i32]);
+        }
+        // The layer may have been hidden after the box opened on it: the open box still commits (#28115).
+        app.session.committing_warp_box = true;
+        let warped = app.run("edit.transform.warp", p);
+        app.session.committing_warp_box = false;
+        warped
     } else {
         let mut p = json!({"rect": rect, "quad": quad, "interpolation": interpolation});
         if t.layers.is_empty() {
@@ -1038,7 +1063,7 @@ fn step(app: &mut PhotocraftApp, redo: bool) -> serde_json::Value {
     let had_warp = t.session.warp().is_some();
     // The warp a step out of Warp mode leaves: a Redo's may be a hold (a box mode picked in Warp mode, #12493), an
     // Undo's the warp a held one went on as.
-    let leaving = t.session.warp().map(|w| (w.warp.clone(), w.flat_grid()));
+    let leaving = t.session.warp().map(|w| (w.applied(), w.flat_grid()));
     let was_held = app.transform_preview.as_ref().is_some_and(|pv| pv.held.is_some());
     let moved = if redo { t.session.redo() } else { t.session.undo() };
     if !moved {

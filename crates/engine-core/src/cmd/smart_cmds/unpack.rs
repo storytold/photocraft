@@ -78,11 +78,8 @@ fn embed_nested(doc: &Document, meta: &Metadata, l: &mut Layer) {
         if let LayerContent::Smart(sm) = &mut l.content {
             sm.source = SmartSource::Embedded { file_name: f.file_name, bytes: Arc::new(f.bytes) };
             sm.source_size = None;
-            if let Some((m, pixels)) = super::contents::psd_units_fit(doc, sm) {
-                super::contents::compose_fit(sm, &m, None, pixels);
-            }
         }
-        detach_psd(l);
+        super::contents::detach_psd_in_pixels(doc, l);
     }
     for c in l.children_mut().into_iter().flatten() {
         embed_nested(doc, meta, c);
@@ -95,7 +92,7 @@ fn restated_for<'a>(sm: &'a SmartObject, canvas: Rect) -> std::borrow::Cow<'a, S
     match super::contents::psd_units_fit_for(sm, pixels) {
         Some((m, pixels)) => {
             let mut sm = sm.clone();
-            super::contents::compose_fit(&mut sm, &m, None, pixels);
+            super::contents::restate_units(&mut sm, &m, pixels);
             std::borrow::Cow::Owned(sm)
         }
         None => std::borrow::Cow::Borrowed(sm),
