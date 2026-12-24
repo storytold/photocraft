@@ -44,6 +44,10 @@ mod eyedropper_32bit_tests;
 mod other_precise_cursor_tests;
 
 #[cfg(test)]
+#[path = "eyedropper_caps_lock_precise_tests.rs"]
+mod eyedropper_caps_lock_precise_tests;
+
+#[cfg(test)]
 #[path = "eyedropper_drag_autoscroll_tests.rs"]
 mod eyedropper_drag_autoscroll_tests;
 
@@ -142,9 +146,11 @@ pub(crate) struct PcEyedropper<'a> {
     stand_in: bool,
     /// Runs as a shape tool's Alt stand-in: a pick also sets the tool's Fill.
     shape_fill: bool,
-    /// The named Eyedropper uses a target under the canvas's precise cursor (Precise Other Cursors, swapped by Caps
-    /// Lock); the Alt stand-in keeps the crosshair.
+    /// The named Eyedropper uses a target under the canvas's precise cursor; the Alt stand-in keeps the crosshair.
     precise_target: bool,
+    /// Other Cursors is Precise. The canvas's precise cursor is this preference inverted by Caps Lock, but the named
+    /// Eyedropper keeps its target under Precise with Caps Lock on (#28262).
+    precise_preference: bool,
     /// The canvas the tool runs on, which keeps the sampling ring.
     canvas: egui::Id,
     /// Whether the sample being taken may read the pasteboard off the image ([`Self::arm_pasteboard`]).
@@ -174,9 +180,10 @@ pub(crate) fn drain(_app: &mut PhotocraftApp, _state: &mut EyedropperState, _res
 
 impl<'a> PcEyedropper<'a> {
     fn new(scope: &'a ToolScope<'a>, state: &'a mut EyedropperState, host: CanvasHost, stand_in: bool) -> Self {
-        let (options, foreground, shape_fill) = scope.with_app(|app| {
+        let (options, foreground, shape_fill, precise_preference) = scope.with_app(|app| {
             let [r, g, b, _] = app.session.tools.foreground;
-            (app.ui.tool_options.eyedropper, Srgba::rgb(r, g, b), shape_alt_sets_fill(app.ui.tool))
+            let precise = app.session.prefs().cursors.other == photocraft_engine::prefs::OtherCursor::Precise;
+            (app.ui.tool_options.eyedropper, Srgba::rgb(r, g, b), shape_alt_sets_fill(app.ui.tool), precise)
         });
         // The document window's scroll bars show in Standard Screen Mode (`document_display`); they lie outside the
         // image area, so a drag over them scrolls.
@@ -228,6 +235,7 @@ impl<'a> PcEyedropper<'a> {
             stand_in,
             shape_fill: stand_in && shape_fill,
             precise_target: !stand_in,
+            precise_preference,
             canvas,
             on_pasteboard,
             window_color,
@@ -577,7 +585,7 @@ impl CanvasTool for PcEyedropper<'_> {
         {
             return samplers.cursor(cx);
         }
-        if self.precise_target && cx.precise() {
+        if self.precise_target && (cx.precise() || self.precise_preference) {
             return super::cursor_policy::sample_target();
         }
         // With Shift held a click places a colour sampler, so the cursor is the Color Sampler
