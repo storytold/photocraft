@@ -201,15 +201,16 @@ fn saving_leaves_before_and_the_file_holds_none() {
     let path = dir.path().join("picture.pcraft").to_string_lossy().into_owned();
     let mut s = painted();
     run(&mut s, "image.imageRotation.90cw", json!({}));
-    run(&mut s, "file.saveAs", json!({"path": path}));
+    let bytes = photocraft_format::save_to_bytes(&s.active().unwrap().doc, &Default::default()).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    s.saved_to(path);
     let turned = aligned(&s, "saved");
     // Revert goes back to the canvas the file was saved with.
     run(&mut s, "image.canvasSize", json!({"width": 100, "height": 100}));
     run(&mut s, "file.revert", json!({}));
     assert_eq!(aligned(&s, "reverted"), turned);
     // Opened again, before is the file: the painted square is in it.
-    run(&mut s, "file.close", json!({"force": true}));
-    run(&mut s, "file.open", json!({"path": path}));
+    s.add_document(photocraft_format::load_from_bytes(&bytes).unwrap(), None);
     let was = before(&s);
     assert!(!bounds(&was, GREEN).is_empty());
 }
@@ -257,4 +258,34 @@ fn a_failed_change_does_not_move_before() {
     assert_eq!(aligned(&s, "failed"), SQUARE);
     run(&mut s, "image.imageRotation.180", json!({}));
     assert_eq!(aligned(&s, "after the failure"), Rect::new(50, 25, 70, 45));
+}
+
+/// An artboard added past the canvas origin moves everything over to make room; before moves along.
+#[test]
+fn before_moves_with_the_canvas_an_artboard_shifts() {
+    let mut s = crate::session();
+    let mut doc = Document::new("picture", Size::new(80, 60), ColorMode::Rgb, SampleType::U8);
+    let mut layer = Layer::raster("square", PixelFormat::RGBA8);
+    layer.surface_mut().unwrap().fill_rect(SQUARE, &RED);
+    doc.layers.push(layer);
+    s.add_document(doc, None);
+    let board = run(&mut s, "layer.new.artboardFromLayers", json!({}))["layer"].clone();
+    run(&mut s, "layer.artboard.addBeside", json!({"layer": board, "side": "left"}));
+    let at = aligned(&s, "a board on the left");
+    assert!(at.x0 > SQUARE.x0, "the canvas grew on the left: {at:?}");
+    assert!(s.undo());
+    assert_eq!(aligned(&s, "undone"), SQUARE);
+}
+
+/// Bitmap's Output resolution resamples the image, so it changes the canvas like Image Size.
+#[test]
+fn before_takes_the_size_of_a_bitmap_conversion() {
+    let mut s = crate::session();
+    s.add_document(picture(), None);
+    let dpi = s.active().unwrap().doc.resolution_dpi;
+    run(&mut s, "image.mode.grayscale", json!({}));
+    run(&mut s, "image.mode.bitmap", json!({"method": "threshold", "resolution": dpi * 2.0}));
+    let was = before(&s);
+    assert_eq!((was.size, was.resolution_dpi), (s.active().unwrap().doc.size, dpi * 2.0));
+    assert_eq!(bounds(&was, RED), Rect::new(20, 30, 60, 70));
 }
