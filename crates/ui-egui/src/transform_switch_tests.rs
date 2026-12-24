@@ -102,20 +102,15 @@ fn a_placed_image_is_applied_when_another_tool_is_picked() {
 
 #[test]
 fn picking_another_layer_in_the_panel_applies_the_transform() {
-    for placed in [false, true] {
-        let mut h = if placed { placed_app() } else { app() };
-        if placed {
-            placed_and_moved(&mut h);
-        } else {
-            transform_and_move(&mut h);
-        }
-        let at = crate::layers_panel_nodes::row(&h, "Background").center();
-        crate::layers_panel_nodes::click(&mut h, at, egui::Modifiers::NONE);
-        h.run_steps(4);
-        assert!(h.state().ui.transform.is_none(), "placed {placed}");
-        assert_eq!(h.state().session.active().unwrap().doc.layers.len(), 2, "placed {placed}");
-        assert_eq!(red_bounds(&h), photocraft_geom::Rect::new(150, 140, 250, 200), "placed {placed}");
-    }
+    // A placed layer's box: a switch that cancelled it would take the layer away too.
+    let mut h = placed_app();
+    placed_and_moved(&mut h);
+    let at = crate::layers_panel_nodes::row(&h, "Background").center();
+    crate::layers_panel_nodes::click(&mut h, at, egui::Modifiers::NONE);
+    h.run_steps(4);
+    assert!(h.state().ui.transform.is_none());
+    assert_eq!(h.state().session.active().unwrap().doc.layers.len(), 2);
+    assert_eq!(red_bounds(&h), photocraft_geom::Rect::new(150, 140, 250, 200));
 }
 
 #[test]

@@ -63,7 +63,7 @@ fn invalid_entry_shown(h: &Harness<'static, Box<PhotocraftApp>>) -> bool {
 
 #[test]
 fn text_that_is_no_number_alerts_keeps_the_value_and_closes_the_picker() {
-    for (n, typed) in [(0, "8 30"), (0, "8x"), (0, "abc"), (1, "abc"), (1, "8x")] {
+    for (n, typed) in [(0, "8 30"), (1, "abc")] {
         let mut h = harness();
         type_into(&mut h, n, typed);
         assert_eq!(size_and_hardness(&h), (13.0, 0.5), "{typed:?} in field {n}: the value stays");

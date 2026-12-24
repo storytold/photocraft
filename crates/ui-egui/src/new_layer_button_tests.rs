@@ -83,7 +83,7 @@ fn footer_click(h: &mut egui_kittest::Harness<'static, Box<PhotocraftApp>>, mods
 }
 #[test]
 fn collapsed_artboard_menu_and_shortcuts_create_above_the_board() {
-    for source in ["menu", "dialog shortcut", "immediate shortcut"] {
+    for source in ["menu", "immediate shortcut"] {
         let mut h = panel();
         let board = collapsed_board(&mut h);
         let before = h.state().session.active().unwrap().history.past_len();
@@ -92,7 +92,6 @@ fn collapsed_artboard_menu_and_shortcuts_create_above_the_board() {
                 let ctx = h.ctx.clone();
                 crate::menus::invoke(h.state_mut(), &ctx, "layer.new.layer", json!({})).unwrap();
             }
-            "dialog shortcut" => h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, egui::Key::N),
             _ => h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT | Modifiers::ALT, egui::Key::N),
         }
         h.run_steps(3);

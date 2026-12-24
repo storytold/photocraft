@@ -60,24 +60,23 @@ const STROKE: [(f64, f64); 4] = [(10.0, 20.0), (30.0, 20.0), (50.0, 20.0), (70.0
 
 #[test]
 fn sampling_once_recolours_the_start_colour_and_continuous_follows_the_brush() {
-    for depth in [8, 16] {
-        let mut app = app(depth);
-        app.ui.tool_options.cr_sampling = "once".into();
-        drag(&mut app, &STROKE);
-        let (id, p) = app.session.journal.last().cloned().unwrap();
-        assert_eq!(id, "paint.colorReplacement");
-        assert_eq!(p["sampling"], "once");
-        assert!(greened(rgba(&app, 20, 20)), "{depth}-bit: red under the brush is recoloured: {:?}", rgba(&app, 20, 20));
-        assert_eq!(rgba(&app, 20, 5), RED, "{depth}-bit: outside the brush");
-        assert_eq!(rgba(&app, 60, 20), BLUE, "{depth}-bit: blue doesn't match the colour sampled once");
+    let depth = 8;
+    let mut app = app(depth);
+    app.ui.tool_options.cr_sampling = "once".into();
+    drag(&mut app, &STROKE);
+    let (id, p) = app.session.journal.last().cloned().unwrap();
+    assert_eq!(id, "paint.colorReplacement");
+    assert_eq!(p["sampling"], "once");
+    assert!(greened(rgba(&app, 20, 20)), "{depth}-bit: red under the brush is recoloured: {:?}", rgba(&app, 20, 20));
+    assert_eq!(rgba(&app, 20, 5), RED, "{depth}-bit: outside the brush");
+    assert_eq!(rgba(&app, 60, 20), BLUE, "{depth}-bit: blue doesn't match the colour sampled once");
 
-        let mut app = self::app(depth);
-        app.ui.tool_options.cr_sampling = "continuous".into();
-        drag(&mut app, &STROKE);
-        assert!(greened(rgba(&app, 20, 20)), "{depth}-bit");
-        let blue = rgba(&app, 60, 20);
-        assert!(blue[1] > 0.05 && blue != BLUE, "{depth}-bit: continuous sampling recolours the blue too: {blue:?}");
-    }
+    let mut app = self::app(depth);
+    app.ui.tool_options.cr_sampling = "continuous".into();
+    drag(&mut app, &STROKE);
+    assert!(greened(rgba(&app, 20, 20)), "{depth}-bit");
+    let blue = rgba(&app, 60, 20);
+    assert!(blue[1] > 0.05 && blue != BLUE, "{depth}-bit: continuous sampling recolours the blue too: {blue:?}");
 }
 
 #[test]

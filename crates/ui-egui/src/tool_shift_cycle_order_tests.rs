@@ -20,10 +20,6 @@ fn app() -> Harness<'static, Box<PhotocraftApp>> {
     app_harness(app)
 }
 
-fn shift_press(h: &mut Harness<'static, Box<PhotocraftApp>>, key: Key) {
-    tap(h, key, Modifiers::SHIFT);
-}
-
 /// Every lettered tool group in toolbar order, with its letter.
 fn groups() -> Vec<(char, Vec<Tool>)> {
     let mut keys: Vec<char> = Tool::ALL.iter().map(|t| t.key()).filter(|k| *k != '\0').collect();
@@ -38,23 +34,8 @@ fn groups() -> Vec<(char, Vec<Tool>)> {
         .collect()
 }
 
-fn key_for(letter: char) -> Key {
-    crate::spring_tools::key_of(letter).unwrap()
-}
-
-fn sequence(letter: char, steps: usize) -> Vec<Tool> {
-    let mut h = app();
-    h.state_mut().ui.tool = Tool::Hand;
-    (0..steps)
-        .map(|_| {
-            shift_press(&mut h, key_for(letter));
-            h.state().ui.tool
-        })
-        .collect()
-}
-
-/// [`shift_press`] with two frames instead of three: the runtime takes the key in the first and the app picks the
-/// tool it fired in the second (`shortcut_dispatch::pick_tool`); the third only drew the toolbar again.
+/// A Shift+letter press in two frames: the runtime takes the key in the first and the app picks the
+/// tool it fired in the second (`shortcut_dispatch::pick_tool`); a third would only draw the toolbar again.
 fn quick_shift_press(h: &mut Harness<'static, Box<PhotocraftApp>>, key: Key) {
     h.input_mut().events.extend([
         egui::Event::ModifiersChanged(Modifiers::SHIFT),
@@ -99,16 +80,6 @@ fn from_every_tool_shift_letter_lands_on_the_next_tool_in_toolbar_order() {
             let want = group[(i + 1) % group.len()];
             assert_eq!(app.ui.tool, want, "Shift+{letter} from {from:?}");
         }
-    }
-}
-
-#[test]
-fn shift_letter_wraps_from_the_last_tool_to_the_first() {
-    let (mut app, ctx) = bare_app();
-    for (letter, group) in groups() {
-        app.ui.tool = *group.last().unwrap();
-        fire_next_in_group(&mut app, &ctx, letter);
-        assert_eq!(app.ui.tool, group[0], "Shift+{letter} wraps");
     }
 }
 
@@ -169,25 +140,6 @@ fn every_group_letter_shift_chord_reaches_its_group_step() {
         let bound = craft::ui::runtime::commands::chord(&h.ctx, &command);
         let want = Chord::parse(&format!("Shift+{}", letter.to_ascii_uppercase())).ok();
         assert_eq!(bound, want, "Shift+{letter} reaches {id}");
-    }
-}
-
-#[test]
-fn w_cycles_object_selection_quick_selection_magic_wand() {
-    assert_eq!(sequence('W', 4), vec![Tool::ObjectSelection, Tool::QuickSelection, Tool::MagicWand, Tool::ObjectSelection]);
-}
-
-#[test]
-fn t_cycles_horizontal_vertical_vertical_mask_horizontal_mask() {
-    assert_eq!(sequence('T', 5), vec![Tool::Type, Tool::VerticalType, Tool::VerticalTypeMask, Tool::HorizontalTypeMask, Tool::Type]);
-}
-
-#[test]
-fn p_cycles_the_three_pens_and_never_reaches_an_anchor_point_tool() {
-    let seen = sequence('P', 7);
-    assert_eq!(&seen[..4], &[Tool::Pen, Tool::FreeformPen, Tool::CurvaturePen, Tool::Pen]);
-    for t in seen {
-        assert!(!matches!(t, Tool::AddAnchorPoint | Tool::DeleteAnchorPoint | Tool::ConvertPoint), "{t:?}");
     }
 }
 

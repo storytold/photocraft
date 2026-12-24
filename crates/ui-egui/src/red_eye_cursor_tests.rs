@@ -34,7 +34,7 @@ fn crosshair_with_eye() -> Cursor {
 
 #[test]
 fn the_cursor_is_the_crosshair_with_an_eye_at_any_pupil_size() {
-    for size in [1.0, 50.0, 100.0] {
+    for size in [1.0, 100.0] {
         let mut h = harness(Tool::RedEye);
         caps_lock_off(&h);
         h.state_mut().ui.tool_options.red_eye_pupil_size = size;

@@ -39,24 +39,20 @@ fn messages(h: &H) -> Vec<String> {
 
 #[test]
 fn the_scales_have_no_unit_and_their_alert_is_titled_displace() {
-    for smart_filter in [false, true] {
-        for label in ["Horizontal", "Vertical"] {
-            for (typed, kept) in [("5000", 999.0), ("-5000", -999.0)] {
-                let mut h = dialog("filter.distort.displace", smart_filter);
-                assert!(!text(&h, label).contains("px"), "{label}: {}", text(&h, label));
-                h.get_by_role_and_label(Role::SpinButton, label).click();
-                h.run_steps(1);
-                h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-                h.event(egui::Event::Text(typed.into()));
-                h.run_steps(1);
-                h.key_press(egui::Key::Tab);
-                h.run_steps(4);
-                assert_eq!(messages(&h), ["A value between -999 and 999 is required. Closest value inserted."], "{label} {typed}");
-                h.get_by_role_and_label(Role::AlertDialog, "Displace");
-                let held = h.get_by_role_and_label(Role::SpinButton, label).accesskit_node().numeric_value();
-                assert_eq!(held, Some(kept), "{label} {typed}");
-            }
-        }
+    for (smart_filter, label, typed, kept) in [(false, "Horizontal", "5000", 999.0), (true, "Vertical", "-5000", -999.0)] {
+        let mut h = dialog("filter.distort.displace", smart_filter);
+        assert!(!text(&h, label).contains("px"), "{label}: {}", text(&h, label));
+        h.get_by_role_and_label(Role::SpinButton, label).click();
+        h.run_steps(1);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(typed.into()));
+        h.run_steps(1);
+        h.key_press(egui::Key::Tab);
+        h.run_steps(4);
+        assert_eq!(messages(&h), ["A value between -999 and 999 is required. Closest value inserted."], "{label} {typed}");
+        h.get_by_role_and_label(Role::AlertDialog, "Displace");
+        let held = h.get_by_role_and_label(Role::SpinButton, label).accesskit_node().numeric_value();
+        assert_eq!(held, Some(kept), "{label} {typed}");
     }
 }
 

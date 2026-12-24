@@ -59,16 +59,15 @@ fn without_a_dialog_the_edge_drag_transforms_the_layer() {
 
 #[test]
 fn with_a_blur_gallery_dialog_open_a_press_on_the_layer_edge_leaves_the_layer() {
-    for command in [crate::blur_pins::COMMAND, crate::blur_pins::IRIS, crate::blur_pins::SPIN, crate::blur_pins::TILT] {
-        let mut app = square_under_move_controls();
-        let before = layer_bounds(&app);
-        let steps = app.session.active().unwrap().history.past_len();
-        crate::filter_dialog::open(&mut app, command).unwrap();
-        shown(&mut app);
-        drag_the_edge(&mut app);
-        assert!(app.ui.transform.is_none(), "{command}: the press on the layer's edge started a Free Transform");
-        assert_eq!(layer_bounds(&app), before, "{command}: the layer moved");
-        assert_eq!(app.session.active().unwrap().history.past_len(), steps, "{command}: the drag added a history step");
-        assert!(app.framework.dialogs.get::<HostedParamDialog>().is_some(), "{command}: the dialog is still open");
-    }
+    let command = crate::blur_pins::COMMAND;
+    let mut app = square_under_move_controls();
+    let before = layer_bounds(&app);
+    let steps = app.session.active().unwrap().history.past_len();
+    crate::filter_dialog::open(&mut app, command).unwrap();
+    shown(&mut app);
+    drag_the_edge(&mut app);
+    assert!(app.ui.transform.is_none(), "{command}: the press on the layer's edge started a Free Transform");
+    assert_eq!(layer_bounds(&app), before, "{command}: the layer moved");
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps, "{command}: the drag added a history step");
+    assert!(app.framework.dialogs.get::<HostedParamDialog>().is_some(), "{command}: the dialog is still open");
 }

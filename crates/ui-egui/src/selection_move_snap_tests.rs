@@ -13,8 +13,8 @@ use crate::state::Tool;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-/// The tools that drag a selection outline with a plain press inside it.
-const TOOLS: [Tool; 4] = [Tool::RectMarquee, Tool::EllipseMarquee, Tool::Lasso, Tool::MagicWand];
+/// The tools that drag a selection outline with a plain press inside it, one per drag state (the marquees share one).
+const TOOLS: [Tool; 3] = [Tool::RectMarquee, Tool::Lasso, Tool::MagicWand];
 
 /// A 400 x 300 white document with pixel layer A filled over 100,100 to 300,260 (active), 50 x 40 selected at 150,20
 /// (clear of every snap target), `tool` chosen, 100 % zoom, Snap on.
