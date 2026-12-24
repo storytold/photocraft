@@ -32,11 +32,15 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
     if s.active_job().is_some() {
         return Err(EngineError::Other("the history can't move while a command is still running on this document".into()));
     }
-    let keep_visibility = !s.visibility_undoable();
-    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     if target == past {
         return Ok(json!({ "state": target, "changed": false }));
     }
+    // Like Undo / Redo stepping to another state, a jump inside a playing action belongs to the
+    // action: capture its boundary before the jump, so the action's one history state undoes to
+    // where the play started, not to the state it jumped to.
+    crate::actions_cmds::before_action_edit(s);
+    let keep_visibility = !s.visibility_undoable();
+    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     st.coalesce = None;
     // Step the history itself (pointer moves, no pixels touched), then make the reached state
     // current once: one revision, one damage rect for the canvas.
@@ -102,4 +106,39 @@ pub fn specs() -> Vec<CommandSpec> {
         run: select_state,
         journal: true,
     }]
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+    use serde_json::json;
+
+    fn pixel(s: &crate::Session) -> [f32; 4] {
+        s.active().unwrap().doc.layers[0].surface().unwrap().rgba(0, 0)
+    }
+
+    /// With Create a Single History State, an action that first jumps back in the History list
+    /// and then edits is one state from where the play started (as it is when the jump is made
+    /// with Undo): undoing it returns to the document before the play, not to the state the
+    /// action jumped to.
+    #[test]
+    fn a_jump_then_edit_in_one_action_undoes_to_before_the_play() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({ "width": 4, "height": 4 })).unwrap();
+        s.execute("actions.setHistory", json!({ "singleState": true })).unwrap();
+        s.execute("edit.fill", json!({ "color": "#ff0000" })).unwrap();
+        s.execute("edit.fill", json!({ "color": "#00ff00" })).unwrap();
+        let before = s.active().unwrap().doc.clone();
+        // Jump back to the red state (row 1), then fill blue.
+        let steps = vec![ActionStep::new("history.selectState", json!({ "state": 1 })), ActionStep::new("edit.fill", json!({ "color": "#0000ff" }))];
+        s.actions_mut().list.push(Action::new("Jump and fill", steps)).unwrap();
+        let played = s.execute("actions.play", json!({ "action": "Jump and fill" })).unwrap();
+        assert!(played.get("failed").is_none(), "{played}");
+        assert_eq!(pixel(&s), [0.0, 0.0, 1.0, 1.0], "the play filled blue");
+        assert_eq!(s.active().unwrap().history.undo_label(), Some("Action: Jump and fill"));
+        assert!(s.undo());
+        assert_eq!(s.active().unwrap().doc.as_ref(), before.as_ref(), "one Undo returns to before the play (green), not the jumped-to red state");
+        assert!(s.redo());
+        assert_eq!(pixel(&s), [0.0, 0.0, 1.0, 1.0], "Redo replays the whole action");
+    }
 }
