@@ -133,6 +133,8 @@ struct WindowRun {
     since: f64,
     /// The start of the frame before, for the time between frames.
     last_start: Option<f64>,
+    /// The user pressed Esc.
+    stop: bool,
     /// Why this step stopped early.
     error: Option<String>,
     kept: Vec<(FrameStages, Option<f64>)>,
@@ -379,6 +381,8 @@ fn describe(app: &PhotocraftApp) -> Value {
     json!({
         "graphics": app.perf.gpu_info,
         "drawnBy": if app.gpu_active() { "gpu" } else { "cpu" },
+        // Why the open document is drawn without the graphics card, as a fixed id.
+        "cpuReason": app.session.active().and_then(|st| app.render_path.current(st.doc.id.0)).map(crate::render_path::CpuReason::kind),
         "gpuBudgetMb": app.perf.gpu_budget_mb,
         "pixelsPerPoint": app.ppp,
         "windowPoints": app.ctx.input(|i| i.viewport().inner_rect).map(|r| [r.width(), r.height()]),
@@ -428,6 +432,28 @@ fn cancel(app: &mut PhotocraftApp) {
     app.ui.status = tl!("Performance report cancelled").to_owned();
 }
 
+/// Keeps the user's hand out of the window test, from the raw input hook: a move or a click would
+/// change what is timed. Esc stops the run; it is read here since a tool that paints takes it
+/// first. The steps' own input comes in after this hook.
+pub(crate) fn hold_input(app: &mut PhotocraftApp, input: &mut egui::RawInput) {
+    use egui::Event;
+    let Phase::Window(run) = &mut app.perf_report.phase else { return };
+    input.events.retain(|event| {
+        run.stop |= matches!(event, Event::Key { key: egui::Key::Escape, pressed: true, .. });
+        !matches!(
+            event,
+            Event::PointerMoved(_)
+                | Event::MouseMoved(_)
+                | Event::PointerButton { .. }
+                | Event::MouseWheel { .. }
+                | Event::Zoom(_)
+                | Event::Touch { .. }
+                | Event::Text(_)
+                | Event::Key { pressed: true, .. }
+        )
+    });
+}
+
 /// Each frame, before the UI: takes the worker's result and drives the window's steps.
 pub(crate) fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     match &mut app.perf_report.phase {
@@ -448,8 +474,7 @@ pub(crate) fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
         Phase::Window(run) => {
             let document = run.target.document;
-            let escape = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-            if escape || app.session.active().map(|st| st.doc.id) != Some(document) {
+            if run.stop || app.session.active().map(|st| st.doc.id) != Some(document) {
                 cancel(app);
                 return;
             }
@@ -490,6 +515,7 @@ fn open_window_test(app: &mut PhotocraftApp, run: EngineRun, measured: Measured)
         frame: 0,
         since: now_ms(),
         last_start: None,
+        stop: false,
         error: None,
         kept: Vec::new(),
         rows: Vec::new(),
@@ -718,8 +744,14 @@ mod tests {
     fn stopping_in_the_window_gives_the_users_work_back_without_a_report() {
         let mut h = harness();
         start(h.state_mut(), Plan::quick()).unwrap();
-        // In the middle of a stroke.
+        // In the middle of a stroke, which a click of the user's would not end.
         run_until(&mut h, |app| matches!(&app.perf_report.phase, Phase::Window(run) if STEPS[run.step].id == "window.brushLarge" && run.frame > SETTLE + 2));
+        for pressed in [true, false] {
+            let modifiers = egui::Modifiers::NONE;
+            h.event(egui::Event::PointerButton { pos: egui::pos2(600.0, 400.0), button: egui::PointerButton::Primary, pressed, modifiers });
+            h.step();
+        }
+        assert!(h.state().live_stroke.is_some(), "the stroke goes on");
         h.key_press(egui::Key::Escape);
         run_until(&mut h, |app| !busy(app));
         h.run_steps(3);

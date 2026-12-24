@@ -228,7 +228,7 @@ const WORKLOADS: &[Workload] = &[
 fn picture(w: u32, h: u32) -> Result<Vec<u8>> {
     let mut pixels = vec![0u8; w as usize * h as usize * 3];
     pixels.par_chunks_mut(w as usize * 3).enumerate().for_each(|(y, row)| {
-        for (x, pixel) in row.chunks_exact_mut(3).enumerate() {
+        for (x, pixel) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
             let (fx, fy) = (x as f32 / w as f32, y as f32 / h as f32);
             let noise = ((x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663)) % 997) as f32 / 997.0 - 0.5;
             let light = (-(((fx - 0.4) * 3.0).powi(2) + ((fy - 0.55) * 4.0).powi(2))).exp();

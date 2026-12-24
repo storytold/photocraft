@@ -361,7 +361,10 @@ impl eframe::App for PhotocraftApp {
         let brush_repeats = crate::shortcut_dispatch::brush_shortcut_repeats(self, raw_input);
         self.framework_before_input_with_repeat(ctx, brush_repeats);
         #[cfg(not(target_arch = "wasm32"))]
-        crate::text::installed_fonts::on_input(raw_input);
+        {
+            crate::perf_report::hold_input(self, raw_input);
+            crate::text::installed_fonts::on_input(raw_input);
+        }
         if let Some(tablet_poll) = self.services.tablet_poll.as_mut() {
             tablet_poll(ctx, raw_input);
         }
