@@ -8,6 +8,16 @@ use crate::prefs::Unit;
 use crate::{EngineError, Result, Session};
 
 const COMMAND: &str = "view.newGuideLayout";
+
+/// The commands that clear guides are greyed in a document without any (#31240). Run directly, by a script or a recorded
+/// action, they change nothing there, as before (`Session::precondition`).
+pub(crate) const CLEARING: [&str; 3] = ["view.clearGuides", "view.clearCanvasGuides", "view.clearSelectedArtboardGuides"];
+
+/// Whether the document has a guide to clear.
+pub(crate) fn has_guide(s: &Session) -> std::result::Result<(), String> {
+    let guides = &s.active().ok_or("no document open")?.doc.guides;
+    if guides.horizontal.is_empty() && guides.vertical.is_empty() { Err("the document has no guides".into()) } else { Ok(()) }
+}
 const MAX_COUNT: u64 = 1000;
 const MAX_EDGES: u64 = 16_000;
 

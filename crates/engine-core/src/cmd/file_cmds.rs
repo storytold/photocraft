@@ -511,7 +511,7 @@ pub fn specs() -> Vec<CommandSpec> {
             new_guide_layout
         ),
         spec!("view.newGuidesFromShape", "New Guides From Shape", &["View"], None, r##"{"layer":id?}"##, has_shape, guides_from_shape),
-        spec!("view.clearCanvasGuides", "Clear Canvas Guides", &["View"], None, "{}", has_doc, |s, _| clear_canvas_guides(s)),
+        spec!("view.clearCanvasGuides", "Clear Canvas Guides", &["View"], None, "{}", crate::guide_layout::has_guide, |s, _| clear_canvas_guides(s)),
     ]
 }
 

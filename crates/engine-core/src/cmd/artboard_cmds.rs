@@ -1978,7 +1978,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Clear Selected Artboard Guides",
             &["View"],
             "{} (guides inside the active artboard)",
-            has_active_artboard,
+            |s| has_active_artboard(s).and_then(|()| crate::guide_layout::has_guide(s)),
             |s, _| clear_artboard_guides(s)
         ),
         spec!(
