@@ -971,7 +971,10 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
             app.ui.status_error = false;
             crate::shortcut_dispatch::warn_weak_channel_load(app, &e.command, result);
         }
-        JobOutcome::Done(_) if cancelled_batch => {
+        JobOutcome::Done(ref result) if cancelled_batch => {
+            if e.command == "file.automate.batch" {
+                crate::dialogs::batch_result(app, result);
+            }
             app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", &e.label)]);
             app.ui.status_error = false;
         }

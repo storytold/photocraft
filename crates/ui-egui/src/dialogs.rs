@@ -30,10 +30,11 @@ pub(crate) fn batch_result(app: &mut PhotocraftApp, result: &Value) {
     use craft::theme::variant::Tone;
     use craft::ui::dialog::Alert;
     use craft::ui::runtime::env::Label;
-    if result.get("pending").and_then(Value::as_bool) == Some(true) || result.get("cancelled").and_then(Value::as_bool) == Some(true) {
+    if result.get("pending").and_then(Value::as_bool) == Some(true) {
         return;
     }
-    // What the written files could not hold; the notices about opening the inputs stay in the reply.
+    // What the written files could not hold, also of a canceled run; the notices about opening the
+    // inputs stay in the reply.
     let files = result["files"].as_array();
     let written = |notice: &&Value| files.is_some_and(|files| files.contains(&notice["file"]));
     let lost: Vec<String> = result["notices"]
@@ -47,6 +48,9 @@ pub(crate) fn batch_result(app: &mut PhotocraftApp, result: &Value) {
         })
         .collect();
     crate::notices::io_warnings(app, tl!("Batch"), &lost);
+    if result.get("cancelled").and_then(Value::as_bool) == Some(true) {
+        return;
+    }
     if let Some(error) = result.get("errorLogError").and_then(Value::as_str) {
         crate::notices::error(app, error.to_owned());
         alerts::show(

@@ -1552,6 +1552,10 @@ fn exports_of_several_files_name_the_spot_channels_a_pdf_x_leaves_out() {
     let x4 = json!({"format": "pdf", "pdfStandard": "x4-2008", "pdfOutputProfile": "coated-cmyk"});
     let report = export_layers_report_with(&s, &x4, |_, _| Ok(())).unwrap();
     assert!(report.files.iter().all(|file| report.warnings.iter().any(|w| w.starts_with(file) && w.contains("Varnish"))), "{report:?}");
+    let mut layers = x4.clone();
+    layers["dir"] = json!(dir);
+    let r = s.execute("file.export.layersToFiles", layers).unwrap();
+    assert_eq!(r["warnings"].as_array().map(Vec::len), Some(report.warnings.len()), "the command says the same: {r}");
     let mut batch = x4;
     batch["source"] = json!("open");
     batch["steps"] = json!([["image.imageRotation.90cw", {}]]);
