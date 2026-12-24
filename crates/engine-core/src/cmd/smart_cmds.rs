@@ -470,7 +470,9 @@ mod source;
 pub(crate) use contents::on_close;
 pub(crate) use contents::replace_placed_contents;
 pub(crate) use contents::unreadable_warp_note;
-pub use contents::{Fit, commit_child, contents_of, replace_contents_bytes, replace_contents_fit, replace_contents_from_bytes};
+pub use contents::{
+    Fit, commit_child, contents_of, detach_psd_in_frame, detach_psd_in_pixels, replace_contents_bytes, replace_contents_fit, replace_contents_from_bytes,
+};
 use contents::{
     convert_to_embedded, convert_to_embedded_layers, edit_contents, export_contents, is_smart_child, path_param, replace_contents, set_source, update_all,
 };
@@ -480,9 +482,9 @@ use filters::smart_mut;
 pub(crate) use filters::{add_smart_filter, add_smart_filter_in, filter_mask_paintable, filter_mask_surface, refresh_after_filter_mask_edit_in};
 use filters::{blending_options, delete_filter, edit_filters, move_filter, set_filter_params, set_filter_visible, smart, transfer_filters};
 pub use placing::detach_psd;
-pub(crate) use placing::{affine_homography, empty_layer_to_smart, set_placement, shift_smart, transform_placement};
+pub(crate) use placing::{affine_homography, empty_layer_to_smart, pixel_transform_and_box, placement_box, set_placement, shift_smart, transform_placement};
 use placing::{convert, reset_transform, shift_layer, via_copy};
-pub use placing::{layer_has_smart_content, layer_to_smart, layers_to_smart, placed_box, placement};
+pub use placing::{layer_has_smart_content, layer_to_smart, layers_to_smart, pixel_placement, placed_box, placed_box_with_placement, placement};
 pub use rendering::WarningRenderSources;
 pub(crate) use rendering::refresh_modified;
 pub use rendering::render_with_warnings_using;

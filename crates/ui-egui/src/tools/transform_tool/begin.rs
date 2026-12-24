@@ -78,9 +78,8 @@ pub(super) fn frame_empty_box(app: &mut PhotocraftApp, frame: Rect) {
 /// pixels) and what the box needs to map document points ([`Placed`]), when `layer` has one
 /// (`smart_cmds::placed_box`). `b` is the document-space rect the preview texture covers.
 fn placed_of(doc: &Document, layer: &photocraft_doc::Layer, b: photocraft_geom::Rect) -> Option<([f64; 4], [[f64; 2]; 4], Placed)> {
-    let (source, quad) = photocraft_engine::smart_cmds::placed_box(doc, layer)?;
-    let LayerContent::Smart(sm) = &layer.content else { return None };
-    let inverse = photocraft_engine::smart_cmds::placement(sm).inverse()?;
+    let (source, quad, placement) = photocraft_engine::smart_cmds::placed_box_with_placement(doc, layer)?;
+    let inverse = placement.inverse()?;
     let frame = Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1));
     Some((source, quad, Placed { inverse, quad: placed_state(quad).quad, frame }))
 }

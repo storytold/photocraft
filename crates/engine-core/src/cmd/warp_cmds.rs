@@ -398,14 +398,14 @@ fn warp_layer_inner(
     Ok(())
 }
 
-/// Source boxes of the smart objects under a warped layer, by layer id.
+/// Contents boxes of the smart objects under a warped layer, in their placements' units, by layer id.
 type Frames = std::collections::HashMap<LayerId, [f64; 4]>;
 
 fn source_frames(doc: &Document, l: &Layer, out: &mut Frames) {
     match &l.content {
         LayerContent::Group(g) => g.children.iter().for_each(|c| source_frames(doc, c, out)),
         LayerContent::Smart(sm) => {
-            if let Some(b) = crate::smart_cmds::source_box(doc, sm) {
+            if let Some(b) = crate::smart_cmds::placement_box(doc, sm) {
                 out.insert(l.id, b);
             }
         }
