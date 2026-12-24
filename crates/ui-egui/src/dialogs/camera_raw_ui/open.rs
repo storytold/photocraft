@@ -332,8 +332,8 @@ pub(super) fn return_on_failure(app: &mut PhotocraftApp, reply: &Value, original
     }
 }
 
-/// Swap the default-developed document `doc_id` for the re-developed one, at the same tab
-/// position and with the same path. Returns `{document, docId, previous, warnings, wb}`:
+/// Swap the default-developed document `doc_id` for the re-developed one, at the same place
+/// in the tabs and the opening order and with the same path. Returns `{document, docId, previous, warnings, wb}`:
 /// `document` is the tab index at apply time, `docId` is the replacement's stable identity.
 pub(super) fn replace_raw_document(
     s: &mut photocraft_engine::CoreSession,
@@ -348,6 +348,7 @@ pub(super) fn replace_raw_document(
     if let Some(st) = s.documents().get(index) {
         r.document.resolution_dpi = st.doc.resolution_dpi;
     }
+    let opening = s.document_opening_order().iter().position(|id| *id == doc_id);
     let old_instance = s.instance_of(doc_id);
     s.close(index);
     let (opened, _) = s.open_document(r.document, path);
@@ -355,6 +356,10 @@ pub(super) fn replace_raw_document(
     // An order of use taken before, by a re-develop job that visited the raw, gives the replacement the old one's place.
     if let Some(old) = old_instance {
         s.note_replaced(old, replacement);
+    }
+    // It stands in for the document it replaces, in the opening order as in the tabs.
+    if let Some(opening) = opening {
+        s.move_in_opening_order(replacement, opening);
     }
     let index = match s.execute("document.move", json!({"document": opened, "to": index})) {
         Ok(moved) => moved.get("document").and_then(Value::as_u64).map_or(opened, |i| i as usize),
@@ -380,6 +385,7 @@ pub(super) fn finish_redevelop(
     for id in app.view_docs.iter_mut().filter(|id| **id == raw.document) {
         *id = replacement;
     }
+    crate::jobs_ui::replaced_in_batch(app, raw.document, replacement);
     let warnings: Vec<String> =
         v.get("warnings").and_then(Value::as_array).map(|a| a.iter().filter_map(|w| w.as_str().map(str::to_string)).collect()).unwrap_or_default();
     crate::notices::io_warnings(app, &format!("Opened {}", raw.name), &without_develop_note(&warnings));

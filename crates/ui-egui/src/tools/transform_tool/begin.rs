@@ -78,9 +78,8 @@ pub(super) fn frame_empty_box(app: &mut PhotocraftApp, frame: Rect) {
 /// pixels) and what the box needs to map document points ([`Placed`]), when `layer` has one
 /// (`smart_cmds::placed_box`). `b` is the document-space rect the preview texture covers.
 fn placed_of(doc: &Document, layer: &photocraft_doc::Layer, b: photocraft_geom::Rect) -> Option<([f64; 4], [[f64; 2]; 4], Placed)> {
-    let (source, quad) = photocraft_engine::smart_cmds::placed_box(doc, layer)?;
-    let LayerContent::Smart(sm) = &layer.content else { return None };
-    let inverse = photocraft_engine::smart_cmds::placement(sm).inverse()?;
+    let (source, quad, placement) = photocraft_engine::smart_cmds::placed_box_with_placement(doc, layer)?;
+    let inverse = placement.inverse()?;
     let frame = Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1));
     Some((source, quad, Placed { inverse, quad: placed_state(quad).quad, frame }))
 }
@@ -1428,7 +1427,7 @@ pub fn hold_warp(app: &mut PhotocraftApp) -> bool {
     let edits_stored = app.transform_preview.as_ref().is_none_or(|pv| pv.other_texels.as_ref().is_some_and(|o| o.stored_warp));
     let texture_frame = app.transform_preview.as_ref().and_then(|pv| pv.texture_frame);
     let Some(t) = app.ui.transform.as_mut() else { return false };
-    let Some((warp, flat_grid)) = t.session.warp().filter(|w| !w.on_type && !edits_stored).map(|w| (w.warp.clone(), w.flat_grid())) else { return false };
+    let Some((warp, flat_grid)) = t.session.warp().filter(|w| !w.on_type && !edits_stored).map(|w| (w.applied(), w.flat_grid())) else { return false };
     t.session.apply(TransformEdit::LeaveWarp, now);
     let start = t.quad_array();
     let flat = match t.placed.map(|p| p.frame).or(texture_frame) {
@@ -1557,3 +1556,7 @@ fn cancelled_frame_preparation_does_not_suppress_the_next_move_notice() {
     show_held_notice(&mut app, &ctx);
     assert!(prompt_tagged::<AlertOnce>(&app).is_some(), "the Move warning opens on release");
 }
+
+#[cfg(test)]
+#[path = "warp_hidden_layer_commit_tests.rs"]
+mod warp_hidden_layer_commit_tests;
