@@ -143,22 +143,46 @@ fn alt_pressed_and_released_between_the_clicks_starts_a_separate_block() {
     assert_marks(&app, Erased, Erased, "Alt tapped");
 }
 
+fn alt_tap() -> [egui::Event; 2] {
+    [egui::Event::ModifiersChanged(Modifiers::ALT), egui::Event::ModifiersChanged(Modifiers::NONE)]
+}
+
+fn button(app: &PhotocraftApp, at: [f64; 2], pressed: bool, modifiers: Modifiers) -> egui::Event {
+    egui::Event::PointerButton { pos: testing::to_screen(app, at), button: egui::PointerButton::Primary, pressed, modifiers }
+}
+
 /// Alt goes down and up in one frame's batch of events: the frame's sampled Alt is as it was, the events are not.
 #[test]
 fn alt_tapped_inside_one_frame_starts_a_separate_block() {
-    use eframe::App as _;
     for option in [false, true] {
         let mut app = document("block", option);
         testing::click(&mut app, START, Modifiers::NONE);
-        let ctx = app.ctx().clone();
-        let mut input = egui::RawInput {
-            events: vec![egui::Event::ModifiersChanged(Modifiers::ALT), egui::Event::ModifiersChanged(Modifiers::NONE)],
-            ..Default::default()
-        };
-        app.raw_input_hook(&ctx, &mut input);
+        testing::raw_frame(&mut app, alt_tap().into());
         testing::click(&mut app, END, Modifiers::SHIFT);
         assert_marks(&app, kind(option), kind(option), &format!("checkbox {option}, Alt tapped inside one frame"));
     }
+}
+
+/// A slow frame's batch holds a press, an Alt tap and the release: the tap comes after the press, so it does not undo
+/// that press's own line, but no later line starts from the stroke.
+#[test]
+fn alt_tapped_after_a_press_in_the_same_batch_counts_after_that_press() {
+    let batch = |app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers| {
+        testing::raw_frame(app, vec![egui::Event::PointerMoved(testing::to_screen(app, at))]);
+        let [down, up] = alt_tap();
+        let events = vec![egui::Event::ModifiersChanged(mods), button(app, at, true, mods), down, up, button(app, at, false, Modifiers::NONE)];
+        testing::raw_frame(app, events);
+        testing::shown(app);
+    };
+    let mut app = document("block", false);
+    batch(&mut app, START, Modifiers::NONE);
+    testing::click(&mut app, END, Modifiers::SHIFT);
+    assert_marks(&app, Erased, Erased, "Alt tapped after the first press");
+
+    let mut app = document("block", false);
+    testing::click(&mut app, START, Modifiers::NONE);
+    batch(&mut app, END, Modifiers::SHIFT);
+    assert_line(&app, Erased, "Alt tapped after the Shift press");
 }
 
 #[test]

@@ -916,6 +916,10 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             // A second run of the body in one pass continues from the first run's view; the wrap rule
             // compares with the view the window started the pass with, so both runs file the same ask.
             let ctx = ui.ctx().clone();
+            // The keys of a native window reach only its own input; the main window's is read in `each_pass`.
+            if ctx.viewport_id() != egui::ViewportId::ROOT {
+                crate::eraser_ui::track_history_input(app, &ctx);
+            }
             let (mut after, canvas, sampled) =
                 crate::shortcuts::around_document_window(app, &ctx, key, |app| document_window_canvas(app, ui, host, key, view.clone(), focused));
             sampling_press |= sampled;

@@ -103,6 +103,7 @@ impl PhotocraftApp {
             last_stroke_end: None,
             block_eraser_history: None,
             block_eraser_history_changed: false,
+            block_eraser_alt: false,
             pencil_auto_erase_chain: None,
             brush_resize: Default::default(),
             move_pick: None,
@@ -384,8 +385,6 @@ impl eframe::App for PhotocraftApp {
             crate::menus::clipboard_text_may_be_newer(self);
         }
         ctx.data_mut(|d| d.insert_temp(focus_id, raw_input.focused));
-        // An ⌥ tap inside this batch changes the Block Eraser's Erase to History though the pass samples the same ⌥ (#28494).
-        crate::eraser_ui::track_history_events(self, ctx.input(|i| i.modifiers.alt), &raw_input.events);
         let typing = ctx.text_edit_focused() || self.ui.text_edit.is_some();
         shortcuts::clipboard_keys(ctx, typing, raw_input, &mut shortcuts::services_text_reader(&mut self.services));
         // The numeric keypad's Enter commits a type edit; the main Enter key types a line break (#15084).

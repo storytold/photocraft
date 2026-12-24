@@ -461,3 +461,46 @@ fn enter_opens_the_gradient_picker_in_the_window() {
         assert_eq!(d.main_nodes(), main, "the main window does not show it");
     });
 }
+
+/// #28494: an Alt tap inside one frame of the extra window forgets the Block Eraser's last point there too, while Alt
+/// held through both clicks, which the main window's input never sees, keeps the line.
+#[test]
+fn an_alt_tap_in_the_window_separates_block_eraser_marks_and_a_held_alt_does_not() {
+    const ALT_SHIFT: Modifiers = Modifiers { alt: true, ..Modifiers::SHIFT };
+    let click = |d: &mut Desktop, at: Pos2, modifiers: Modifiers| {
+        d.send(vec![Event::ModifiersChanged(modifiers), Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            d.send(vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers }]);
+        }
+        d.steps(2);
+    };
+    // A held Alt restores from the history source, which is empty here: both kinds of mark clear the red.
+    for (case, first, tap, second, line) in [
+        ("nothing between", Modifiers::NONE, false, Modifiers::SHIFT, true),
+        ("Alt tapped between", Modifiers::NONE, true, Modifiers::SHIFT, false),
+        ("Alt held", Modifiers::ALT, false, ALT_SHIFT, true),
+    ] {
+        in_each_window(Tool::Eraser, |d| {
+            let app = d.h.state_mut();
+            app.run("select.all", json!({})).unwrap();
+            app.run("edit.clear", json!({})).unwrap();
+            app.run("select.deselect", json!({})).unwrap();
+            let snapshot = app.run("history.newSnapshot", json!({"name": "Empty"})).unwrap()["snapshot"].clone();
+            app.run("history.setSource", json!({"snapshot": snapshot})).unwrap();
+            app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+            app.ui.tool_options.eraser_mode = "block".into();
+            crate::paint_mouse::sync_tool_brush(app);
+            d.steps(2);
+            let (from, to) = (d.at(40.5, 70.5), d.at(160.5, 70.5));
+            click(d, from, first);
+            if tap {
+                d.send(vec![Event::ModifiersChanged(Modifiers::ALT), Event::ModifiersChanged(Modifiers::NONE)]);
+            }
+            click(d, to, second);
+            let st = d.app().session.active().unwrap();
+            let alpha = |x: i32| st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, 70)[3];
+            assert!(alpha(40) < 0.5 && alpha(160) < 0.5, "{case}: both clicks mark");
+            assert_eq!(alpha(100) < 0.5, line, "{case}: a line between the marks");
+        });
+    }
+}
