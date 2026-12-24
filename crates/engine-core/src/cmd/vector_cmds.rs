@@ -456,3 +456,6 @@ mod round_corners_tests;
 
 #[cfg(test)]
 mod make_selection_script_values_tests;
+
+#[cfg(test)]
+mod stroke_path_pencil_hard_tests;
