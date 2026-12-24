@@ -131,8 +131,14 @@ fn take_in(app: &mut PhotocraftApp, source: &Source, mode: &str) {
             Source::Saved(path) => refusal(&saved_set_name(path), &error),
             Source::Defaults | Source::Bundled(_) => reason(&error),
         };
-        alerts::alert(app, message);
+        refuse(app, message);
     }
+}
+
+/// Shows `message` in an alert and in the status bar, where the refused command left its own error.
+fn refuse(app: &mut PhotocraftApp, message: String) {
+    alerts::report_error(app, message.replace('\n', " "));
+    alerts::alert(app, message);
 }
 
 /// Whether loading the saved set at `path` failed because no file is there any more.
@@ -173,7 +179,7 @@ pub(crate) fn load(app: &mut PhotocraftApp, mode: &'static str) {
                 Ok(reply)
             }
             Err(error) => {
-                alerts::alert(app, refusal(&crate::file_open::display_name(&name), &error));
+                refuse(app, refusal(&crate::file_open::display_name(&name), &error));
                 Ok(Value::Null)
             }
         }

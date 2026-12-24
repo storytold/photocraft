@@ -26,14 +26,18 @@ fn answer<T: std::any::Any>(app: &mut PhotocraftApp, choice: &str) {
     crate::dialogs::confirm(app, &ctx, id).unwrap();
 }
 
-/// The open alert's text.
+/// The open alert's text; it and the status bar name no command.
 fn message(app: &PhotocraftApp) -> String {
     assert_eq!(alerts::alerts(app).len(), 1, "one alert is open");
-    app.framework.dialogs.open_dialogs().iter().find_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_owned)).unwrap()
+    let message = app.framework.dialogs.open_dialogs().iter().find_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_owned)).unwrap();
+    for text in [&message, &app.ui.status] {
+        assert!(!text.is_empty() && !text.contains("tool.presets") && !text.contains("parameters"), "{text}");
+    }
+    message
 }
 
-/// Picks the saved set at `path`, with Append or with Replace and no saving, checks that the list stays as it was and
-/// that the alert names no command, and gives the alert's text.
+/// Picks the saved set at `path`, with Append or with Replace and no saving, checks that the list stays as it was
+/// and gives the alert's text.
 fn refused(path: &std::path::Path, append: bool) -> String {
     let mut app = app(&Arc::new(ScriptedFiles::held()));
     let before = app.session.presets().tool_presets.clone();
@@ -45,9 +49,7 @@ fn refused(path: &std::path::Path, append: bool) -> String {
         answer::<SaveQuestion>(&mut app, "alternate");
     }
     assert_eq!(app.session.presets().tool_presets, before, "the list is unchanged");
-    let message = message(&app);
-    assert!(!message.contains("tool.presets") && !message.contains("parameters"), "{message}");
-    message
+    message(&app)
 }
 
 #[test]
@@ -94,7 +96,6 @@ fn load_and_replace_name_a_damaged_file_without_the_command() {
         app.poll_file_dialog();
         let message = message(&app);
         assert!(message.contains("Broken.pcpresets") && message.contains("not a tool preset file"), "{message}");
-        assert!(!message.contains("tool.presets") && !message.contains("parameters"), "{message}");
         assert_eq!(app.session.presets().tool_presets, before, "the list is unchanged");
     }
 }
