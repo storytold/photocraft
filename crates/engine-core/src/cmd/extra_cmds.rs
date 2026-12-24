@@ -38,7 +38,7 @@ fn has_pixels(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-fn has_mask(s: &Session) -> std::result::Result<(), String> {
+pub(super) fn has_mask(s: &Session) -> std::result::Result<(), String> {
     active_layer(s)?.mask.as_ref().map(|_| ()).ok_or_else(|| "the active layer has no layer mask".into())
 }
 

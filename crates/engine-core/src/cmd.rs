@@ -117,6 +117,8 @@ mod layer_from_background_name_tests;
 pub mod layer_label_cmds;
 pub mod layer_list_cmds;
 #[cfg(test)]
+mod layer_mask_delete_no_mask_tests;
+#[cfg(test)]
 mod layer_mask_overlay_per_document_tests;
 pub mod layer_mask_props_cmds;
 pub mod layer_menu_cmds;

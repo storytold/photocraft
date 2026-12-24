@@ -338,7 +338,7 @@ fn masks() -> Vec<CommandSpec> {
                 set_mask_and_deselect(s, p, "Add Layer Mask", mask)
             }
         ),
-        cmd!("layer.layerMask.delete", "Delete", ["Layer", "Layer Mask"], None, r##"{"layer":id?}"##, has_layer, |s, p| set_mask(
+        cmd!("layer.layerMask.delete", "Delete", ["Layer", "Layer Mask"], None, r##"{"layer":id?}"##, crate::extra_cmds::has_mask, |s, p| set_mask(
             s,
             p,
             "Delete Layer Mask",
