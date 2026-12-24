@@ -514,7 +514,7 @@ impl PhotocraftApp {
             self.session.edit_prefs(|prefs| prefs.script_events.enabled = false);
         }
         // Long commands become background jobs when enabled (`jobs_ui`); the rest run inline.
-        // A shown mask the colour handoff ends (#28363) leaves the panel's own target on that mask; see `end_mask_target_with_view`.
+        // The colour handoff (#28363) and History moves can end a shown mask and leave the panel's own target on it; see `end_mask_target_with_view`.
         let viewed_mask = self.mask_viewed_before(id, &params);
         let params = self.with_mask_target(id, params);
         let params = vector_ui::with_active_path(self, id, params);

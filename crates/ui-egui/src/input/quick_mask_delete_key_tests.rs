@@ -357,3 +357,36 @@ fn a_history_jump_back_over_the_exit_restores_the_saved_view() {
     h.state_mut().run("history.selectState", json!({"state": deleted})).unwrap();
     assert_eq!((row(&h, Row::QuickMask), row(&h, Row::Composite).0, row(&h, Row::Color(0)).0), ((false, false), true, true));
 }
+
+/// The handoff targets the composite as `channel.target` does: a mask the panel targets without showing it ends too.
+#[test]
+fn the_colour_handoff_ends_a_panel_target_on_an_unshown_mask() {
+    let mut h = in_quick_mask();
+    let first = doc(&h).layers.iter().find(|l| l.name == "Layer 1").unwrap().id.0;
+    let background = doc(&h).background().unwrap().id.0;
+    h.state_mut().run("layer.new.layer", json!({"name": "Layer 2"})).unwrap();
+    h.state_mut().run("layer.layerMask.revealAll", json!({})).unwrap();
+    h.state_mut().run("layer.delete", json!({"layer": first, "targetColors": true})).unwrap();
+    h.state_mut().run("channel.target", json!({"channel": "mask"})).unwrap();
+    assert!(h.state().ui.mask_target && h.state().layer_mask_targeted());
+    h.state_mut().run("layer.delete", json!({"layer": background, "targetColors": true})).unwrap();
+    assert_eq!(layers(&h), ["Layer 2"]);
+    assert!(!h.state().ui.mask_target && !h.state().layer_mask_targeted(), "fills edit the layer's pixels");
+}
+
+/// Undo of the end of an inactive Quick Mask brings back a view without the shown mask: the panel's target on it ends.
+#[test]
+fn undoing_the_exit_ends_the_panels_target_on_a_mask_shown_since() {
+    let mut h = in_quick_mask();
+    let first = doc(&h).layers.iter().find(|l| l.name == "Layer 1").unwrap().id.0;
+    h.state_mut().run("layer.new.layer", json!({"name": "Layer 2"})).unwrap();
+    h.state_mut().run("layer.layerMask.revealAll", json!({})).unwrap();
+    h.state_mut().run("layer.delete", json!({"layer": first, "targetColors": true})).unwrap();
+    tap(&mut h, Key::Q, Modifiers::NONE);
+    h.state_mut().run("view.layerMask", json!({"mode": "gray"})).unwrap();
+    h.state_mut().sync_mask_targets();
+    assert!(h.state().ui.mask_target);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert!(doc(&h).quick_mask.is_some());
+    assert!(!h.state().ui.mask_target && !h.state().layer_mask_targeted());
+}

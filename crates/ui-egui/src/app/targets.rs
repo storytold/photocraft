@@ -231,30 +231,40 @@ impl PhotocraftApp {
         }
     }
 
-    /// The mask shown now, when command `id` with `params` can end the view by handing the edits to the colour channels:
-    /// `layer.delete` with `targetColors`, or a redo or History jump over it.
-    pub(crate) fn mask_viewed_before(&self, id: &str, params: &Value) -> Option<photocraft_engine::mask_view_cmds::LayerMaskView> {
+    /// What `id` with `params` can change about the mask target through the colour handoff of `layer.delete`
+    /// (`targetColors`, #28363) or through a History move that takes it back or makes it again: the mask shown now.
+    pub(crate) fn mask_viewed_before(&self, id: &str, params: &Value) -> Option<MaskViewCapture> {
         let handoff = id == "layer.delete" && params.get("targetColors").and_then(Value::as_bool) == Some(true);
-        if !handoff && !matches!(id, "edit.redo" | "history.stepForward" | "history.selectState") {
+        let history = matches!(id, "edit.undo" | "edit.redo" | "edit.toggleLastState" | "history.stepBackward" | "history.stepForward" | "history.selectState");
+        if !handoff && !history {
             return None;
         }
-        self.session.active().and_then(photocraft_engine::mask_view_cmds::current)
+        Some(MaskViewCapture { viewed: self.session.active().and_then(photocraft_engine::mask_view_cmds::current), handoff })
     }
 
-    /// A command ran with the mask `viewed` shown (the colour handoff of `layer.delete`, a redo or a History jump over it,
-    /// #28363). When it ended that view with the colour channels active and the Quick Mask row inactive, the panel's own
-    /// target on that mask ends too: [`Self::sync_mask_targets`] set it from the view, and nothing else would clear it, so
-    /// fills would keep editing the mask. A mask the panel targets with no view shown is left alone.
-    pub(crate) fn end_mask_target_with_view(&mut self, viewed: Option<photocraft_engine::mask_view_cmds::LayerMaskView>, ran: bool) {
-        let Some(viewed) = viewed.filter(|_| ran) else { return };
-        let ended = self.session.active().is_some_and(|st| st.channel_view.quick_mask_inactive && photocraft_engine::mask_view_cmds::current(st).is_none());
-        if !ended {
+    /// A command ran after [`Self::mask_viewed_before`]. Once the colour channels are active with the Quick Mask row
+    /// inactive, the panel's own target on a mask ends with them: a handoff targets the composite, as an explicit
+    /// `channel.target` does, and a command that ended a shown mask view takes the target [`Self::sync_mask_targets`] set
+    /// from it away, or fills would keep editing the mask. A mask the panel targets with no view shown, and no handoff,
+    /// is left alone.
+    pub(crate) fn end_mask_target_with_view(&mut self, capture: Option<MaskViewCapture>, ran: bool) {
+        let Some(capture) = capture.filter(|_| ran) else { return };
+        let Some((inactive, viewed_now)) =
+            self.session.active().map(|st| (st.channel_view.quick_mask_inactive, photocraft_engine::mask_view_cmds::current(st).is_some()))
+        else {
+            return;
+        };
+        let ended = capture.viewed.is_some() && !viewed_now;
+        if !inactive || !(capture.handoff || ended) {
             return;
         }
-        if viewed.filter {
+        if capture.viewed.is_some_and(|v| v.filter) {
             self.ui.filter_mask_target = None;
         } else {
             self.ui.mask_target = false;
+        }
+        if capture.handoff {
+            self.ui.vector_mask_target = false;
         }
         self.sync_mask_targets();
     }
@@ -334,4 +344,11 @@ impl PhotocraftApp {
         self.session.set_tools_mask_target(mask);
         self.session.sync_tools_quick_mask();
     }
+}
+
+/// The mask view shown before a command that can end it, and whether the command is the colour handoff of `layer.delete`.
+#[derive(Clone, Copy)]
+pub(crate) struct MaskViewCapture {
+    viewed: Option<photocraft_engine::mask_view_cmds::LayerMaskView>,
+    handoff: bool,
 }
