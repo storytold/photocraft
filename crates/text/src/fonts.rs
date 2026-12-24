@@ -994,7 +994,7 @@ impl FontDb {
         let info = self.fcx.collection.family_by_name(family)?;
         let fonts = info.fonts();
         let chosen = fonts.get(chosen)?;
-        let reaches = |f: &FontInfo, tag: &str, value: f32| f.axes().iter().any(|a| a.tag.to_string() == tag && (a.min..=a.max).contains(&value));
+        let reaches = |f: &FontInfo, tag: &str, value: f32| f.axes().iter().any(|a| a.tag == tag && (a.min..=a.max).contains(&value));
         // A face the style names has its own width; a width left on the style does not replace it.
         let width = if named.is_none() { axis_value("wdth") } else { None };
         let at_width = |f: &FontInfo| width.is_none_or(|w| reaches(f, "wdth", w) || (f.width().percentage() - w).abs() < 0.5);
