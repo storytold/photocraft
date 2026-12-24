@@ -235,6 +235,32 @@ fn linked_refusal(app: &PhotocraftApp, entry: Entry) -> Option<&'static str> {
     matches!(lone_surface(st, &target), Ok(None)).then_some(message)
 }
 
+/// The alert that refuses `entry` because of a lock: on the lone mask it would move, on a linked layer
+/// ([`linked_refusal`]) or on a layer in the box. The Background among several refuses the same way, rather than being
+/// left out (#11101).
+fn lock_refusal(app: &PhotocraftApp, entry: Entry) -> Option<&'static str> {
+    use photocraft_engine::transform_cmds as tc;
+    let st = app.session.active()?;
+    let target = json!({ "target": crate::canvas::paint_target(app) });
+    if lone_surface(st, &target).ok()?.is_some() {
+        return tc::linked_mask_locked(&st.doc, st.active_layer, &target).then_some(LOCKED);
+    }
+    if let Some(message) = linked_refusal(app, entry) {
+        return Some(message);
+    }
+    let ids = tc::box_targets(&st.doc, &tc::selection_targets(st));
+    let background = tc::background_among(&st.doc, &ids).is_some();
+    if !background && !ids.iter().any(|id| tc::locked_for_transform(&st.doc, *id)) {
+        return None;
+    }
+    let several = st.active_layer.is_some_and(|id| ids != [id]);
+    Some(match entry {
+        Entry::Distorting if several => crate::canvas::CONTROLS_LOCKED,
+        Entry::Scaling | Entry::Rotating if background => crate::canvas::CONTROLS_LOCKED,
+        _ => LOCKED,
+    })
+}
+
 /// Whether Edit > Free Transform or Transform > Scale (`command`) would refuse the selected layers for a linked one:
 /// asked before the video layer prompt, whose answer converts the layer.
 pub(crate) fn refuses_linked(app: &PhotocraftApp, command: &str) -> bool {
@@ -256,8 +282,9 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     if crate::canvas::multiple_color_target(app) {
         return Err("Move and transforms on several colour channels are not implemented yet".into());
     }
-    // Before a floating selection drops, which would add a History step.
-    if let Some(message) = linked_refusal(app, entry) {
+    // Refused before the box opens rather than when it is committed (#2585), and before a floating selection drops,
+    // which would add a History step.
+    if let Some(message) = lock_refusal(app, entry) {
         return Err(refuse_locked(app, message));
     }
     if app.session.active().is_some_and(|st| photocraft_engine::float_cmds::floating(st).is_some()) {
@@ -268,10 +295,6 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     let (mut doc, document_path) = (st.doc.clone(), st.path.clone());
     let target_params = json!({ "target": target });
     let lone = lone_surface(st, &target_params)?.cloned();
-    if lone.is_some() && photocraft_engine::transform_cmds::linked_mask_locked(&doc, st.active_layer, &target_params) {
-        // As on the layer path below: refuse before the box opens.
-        return Err(refuse_locked(app, LOCKED));
-    }
     if let Some(surf) = lone {
         return begin_lone(app, ctx, doc, surf, target, entry);
     }
@@ -288,10 +311,6 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     let mut layer = doc.layer(id).ok_or("no layer")?;
     let frame_only =
         app.ui.tool == crate::state::Tool::Frame && layer.frame.is_some() && crate::frame_tool::target(app, layer) == crate::frame_tool::Target::Frame;
-    if photocraft_engine::transform_cmds::locked_for_transform(&doc, id) {
-        // Photoshop refuses before the box opens rather than when it is committed (#2585).
-        return Err(refuse_locked(app, LOCKED));
-    }
     if matches!(layer.content, LayerContent::Adjustment(_)) && layer.mask.is_none() {
         return Err("Adjustment layers have nothing to transform".into());
     }
@@ -601,16 +620,6 @@ fn mark_made(app: &mut PhotocraftApp, made: MadeLayer) {
 /// layer move when there is a selection; type, shapes, smart objects and groups move whole.
 fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document>, active: LayerId, ids: Vec<LayerId>, entry: Entry) -> Result<(), String> {
     use photocraft_engine::transform_cmds as tc;
-    // The Background among them refuses the same way, rather than being left out (#11101).
-    let background = tc::background_among(&doc, &ids).is_some();
-    if background || ids.iter().any(|id| tc::locked_for_transform(&doc, *id)) {
-        let message = match entry {
-            Entry::Distorting => crate::canvas::CONTROLS_LOCKED,
-            Entry::Scaling | Entry::Rotating if background => crate::canvas::CONTROLS_LOCKED,
-            _ => LOCKED,
-        };
-        return Err(refuse_locked(app, message));
-    }
     let b = tc::transform_frame_of(&doc, &ids);
     let path = app.session.active().and_then(|state| state.path.clone());
     let authorize = super::preview_authorization(app);

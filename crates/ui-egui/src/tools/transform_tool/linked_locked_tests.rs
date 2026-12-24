@@ -116,6 +116,27 @@ fn a_locked_selected_layer_keeps_its_own_text() {
     f.assert_refused("edit.freeTransform", own);
 }
 
+/// The refusals for a selected layer's own lock leave a floating selection floating as well.
+#[test]
+fn a_locked_selected_layer_keeps_selected_pixels_floating() {
+    let transform = "Could not transform because the layer is locked.";
+    let free_transform = "Could not complete the Free Transform command because the layer is locked.";
+    let float = |f: &mut Fixture| {
+        f.app.run("select.rect", json!({"x": 30, "y": 40, "width": 20, "height": 20})).unwrap();
+        f.app.run("select.float", json!({"dx": 5})).unwrap();
+    };
+    // The Background selected too.
+    for (id, message) in [("edit.freeTransform", free_transform), ("edit.transform.scale", transform), ("edit.transform.skew", transform)] {
+        let mut f = linked_to(2);
+        let (a, background) = (f.layers[1].0, f.layers[0].0);
+        f.app.run("layer.select", json!({"layer": background})).unwrap();
+        f.app.run("layer.select", json!({"layer": a, "mode": "add"})).unwrap();
+        float(&mut f);
+        f.assert_refused(id, message);
+        assert!(photocraft_engine::float_cmds::floating(f.app.session.active().unwrap()).is_some(), "{id}: still floating");
+    }
+}
+
 #[test]
 fn unlocked_linked_layers_still_transform_together() {
     for id in ["edit.freeTransform", "edit.transform.scale"] {
