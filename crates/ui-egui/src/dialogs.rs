@@ -724,6 +724,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     vp_ui::take,
     camera_raw_ui::take,
     new_doc_ui::take,
+    legacy_new_dialog::take,
     sizing::take,
     shape_dialog::take,
     guide_layout_ui::take,
@@ -1161,6 +1162,9 @@ pub mod jpeg_options_ui;
 pub mod layer_from_background_ui;
 pub mod layer_picker;
 pub mod layer_style;
+pub(crate) mod legacy_new_dialog;
+#[cfg(test)]
+mod legacy_new_dialog_tests;
 pub(crate) mod lens_batch_sources;
 pub(crate) mod lens_batch_ui;
 #[cfg(test)]
