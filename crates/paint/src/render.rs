@@ -1814,6 +1814,12 @@ impl StrokeRenderer {
         {
             src[..4].copy_from_slice(&inks);
         }
+        // Likewise a colour picked as Lab in a Lab target, which sRGB would clip (#28551).
+        if fmt.mode == ColorMode::Lab
+            && let Some(lab) = b.picked_lab_samples([b.color[0], b.color[1], b.color[2]])
+        {
+            src[..3].copy_from_slice(&lab);
+        }
         if let Some(a) = a_idx {
             src[a] = b.color[3];
         }

@@ -417,6 +417,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     let brush_clear = clear_mode(p);
     let raw_bg = s.tools.background;
     let bg_inks = s.tools.picked_role_cmyk(1);
+    let bg_lab = if auto_erase { pencil_picked_lab(s, p, 1)? } else { None };
     let bg = crate::color_cmds::swatch_in_doc(s, raw_bg);
     let fg = brush.color;
     let symmetry = s.active().and_then(|st| st.symmetry.clone());
@@ -488,8 +489,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
                     surf,
                     pts.first(),
                     fg,
-                    bitmap_raw_bg.unwrap_or(raw_bg),
-                    bg_inks,
+                    AutoEraseBackground { color: bitmap_raw_bg.unwrap_or(raw_bg), inks: bg_inks, lab: bg_lab },
                     p.get("autoEraseBackground").and_then(Value::as_bool),
                 ));
             }
@@ -625,24 +625,33 @@ fn erase_inks(
     dmg
 }
 
+/// The background colour Pencil Auto Erase paints, with the inks and the Lab values it was picked as.
+struct AutoEraseBackground {
+    color: [f32; 4],
+    inks: Option<[f32; 4]>,
+    lab: Option<[f32; 3]>,
+}
+
 /// Pencil Auto Erase: a stroke that starts on a pixel of the foreground colour paints the
 /// background colour instead (Photoshop). The match is exact (#11966): the foreground as the
 /// layer would store it (its mode and depth) against the pixel, its alpha aside, so one level
 /// off paints the foreground. In a CMYK layer a foreground picked as CMYK is probed as the inks
-/// the stroke paints (#13060), not as its RGB stand-in converted back.
+/// the stroke paints (#13060), not as its RGB stand-in converted back; in a Lab layer one picked
+/// as Lab likewise (#28551).
 fn apply_auto_erase(
     brush: &mut BrushSettings,
     surf: &Surface,
     start: Option<&StrokePoint>,
     fg: [f32; 4],
-    bg: [f32; 4],
-    bg_inks: Option<[f32; 4]>,
+    bg: AutoEraseBackground,
     background: Option<bool>,
 ) -> bool {
     let background = background.unwrap_or_else(|| start.is_some_and(|point| matches_auto_erase_foreground(brush, surf, point, fg)));
     if background {
-        brush.color = bg;
-        brush.color_cmyk = bg_inks.map(|inks| ([bg[0], bg[1], bg[2]], inks));
+        let rgb = [bg.color[0], bg.color[1], bg.color[2]];
+        brush.color = bg.color;
+        brush.color_cmyk = bg.inks.map(|inks| (rgb, inks));
+        brush.color_lab = bg.lab.map(|lab| (rgb, lab));
     }
     background
 }
@@ -651,6 +660,10 @@ fn matches_auto_erase_foreground(brush: &BrushSettings, surf: &Surface, p0: &Str
     let c = surf.rgba(p0.x.floor() as i32, p0.y.floor() as i32);
     let format = surf.format();
     let mut px = photocraft_raster::from_rgba(&format, [fg[0], fg[1], fg[2], 1.0]);
+    let picked_lab = brush.picked_lab_samples([fg[0], fg[1], fg[2]]).filter(|_| format.mode == photocraft_color::ColorMode::Lab);
+    if let (Some(lab), Some(channels)) = (picked_lab, px.get_mut(..3)) {
+        channels.copy_from_slice(&lab);
+    }
     // The renderer's condition for painting the picked inks (`StrokeRenderer::composite`), keyed
     // on the foreground being probed.
     if let (photocraft_color::ColorMode::Cmyk, Some((rgb, inks))) = (format.mode, brush.color_cmyk)
@@ -661,9 +674,32 @@ fn matches_auto_erase_foreground(brush: &BrushSettings, surf: &Surface, p0: &Str
     }
     let mut probe = Surface::new(format);
     probe.write_pixel(0, 0, &px);
+    if picked_lab.is_some() {
+        // Compared as stored: outside sRGB different Lab pixels read as the same RGB.
+        let pixel = surf.pixel(p0.x.floor() as i32, p0.y.floor() as i32);
+        return c[3] > 0.0 && pixel.iter().zip(probe.pixel(0, 0)).take(3).all(|(v, stored)| (v - stored).abs() < 1e-5);
+    }
     let stored = probe.rgba(0, 0);
     // Far below one 8-bit level: only the float noise of the conversion.
     c[3] > 0.0 && (0..3).all(|i| (c[i] - stored[i]).abs() < 1e-5)
+}
+
+/// The L, a and b the foreground (`role` 0) or background (1) was picked as, when the Pencil stroke `p` paints them
+/// as they are (#28551): into the pixels of an 8- or 16-bit Lab document. Lab 32-bit documents, single colour channels
+/// and the Eraser's Pencil and Block modes were not measured and keep the RGB colour.
+fn pencil_picked_lab(s: &Session, p: &Value, role: usize) -> Result<Option<[f32; 3]>> {
+    use photocraft_color::{ColorMode, SampleType};
+    let lab_doc = s.active().is_some_and(|st| st.doc.mode == ColorMode::Lab && st.doc.depth != SampleType::F32);
+    if !lab_doc
+        || flag(p, "erase", false)
+        || flag(p, "block", false)
+        || is_mask_target(p)
+        || crate::channel_cmds::is_channel_target(p)
+        || crate::color_channels::stroke_target(s, p)?.is_some()
+    {
+        return Ok(None);
+    }
+    Ok(s.tools.picked_role_model(role).and_then(|(model, values)| (model == photocraft_engine_core::RoleModel::Lab).then_some(values)))
 }
 
 /// The Pencil's brush: the session brush made aliased (every pixel fully painted or untouched,
@@ -685,6 +721,11 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     // A mask, an alpha channel or a single colour channel takes the colour as before.
     if is_mask_target(p) || crate::channel_cmds::is_channel_target(p) {
         return Ok(brush);
+    }
+    // A colour given with the command is RGB; only the foreground itself has a picked Lab value.
+    if p.get("color").is_none_or(Value::is_null) {
+        let rgb = [brush.color[0], brush.color[1], brush.color[2]];
+        brush.color_lab = pencil_picked_lab(s, p, 0)?.map(|lab| (rgb, lab));
     }
     let colors = crate::color_channels::stroke_target(s, p)?;
     if colors.is_none() {
@@ -1214,6 +1255,7 @@ impl LiveStroke {
         }
         let bg = if bitmap_erase { bitmap_erase_bg(s, s.tools.background) } else { crate::color_cmds::swatch_in_doc(s, s.tools.background) };
         let bg_inks = s.tools.picked_role_cmyk(1);
+        let bg_lab = if pencil { pencil_picked_lab(s, p, 1)? } else { None };
         if !pencil && threshold_mode(s, p).is_some() {
             threshold_indexed_bitmap(&mut brush);
         }
@@ -1236,8 +1278,7 @@ impl LiveStroke {
                 surf,
                 pts.first(),
                 fg,
-                bitmap_raw_bg.unwrap_or(s.tools.background),
-                bg_inks,
+                AutoEraseBackground { color: bitmap_raw_bg.unwrap_or(s.tools.background), inks: bg_inks, lab: bg_lab },
                 p.get("autoEraseBackground").and_then(Value::as_bool),
             ))
         } else {
@@ -3098,3 +3139,7 @@ mod preset_tool_options_tests {
 #[cfg(test)]
 #[path = "../eraser_bitmap_fallback_tests.rs"]
 mod eraser_bitmap_fallback_tests;
+
+#[cfg(test)]
+#[path = "../pencil_lab_out_of_srgb_tests.rs"]
+mod pencil_lab_out_of_srgb_tests;

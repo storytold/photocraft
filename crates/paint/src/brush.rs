@@ -619,6 +619,10 @@ pub struct BrushSettings {
     /// Only valid while `color` is that sRGB colour; ignored with Color Dynamics.
     #[serde(skip)]
     pub color_cmyk: Option<([f32; 3], [f32; 4])>,
+    /// The L (0..100), a and b (-128..127) `color` was picked as, with its sRGB colour, for a Lab target: like
+    /// `color_cmyk`, painted as they are, since sRGB clips them (#28551). Set for the Pencil only.
+    #[serde(skip)]
+    pub color_lab: Option<([f32; 3], [f32; 3])>,
     /// Background colour for Color Dynamics' foreground/background jitter.
     pub background: [f32; 4],
     /// Erase instead of paint.
@@ -698,6 +702,7 @@ impl Default for BrushSettings {
             pressure_opacity: false,
             color: [0.0, 0.0, 0.0, 1.0],
             color_cmyk: None,
+            color_lab: None,
             background: [1.0, 1.0, 1.0, 1.0],
             erase: false,
             behind: false,
@@ -733,6 +738,13 @@ impl Default for BrushSettings {
 }
 
 impl BrushSettings {
+    /// The Lab samples (0..1) a Lab target takes for the straight RGB colour `rgb`, when that is the colour
+    /// `color_lab` was picked as.
+    pub fn picked_lab_samples(&self, rgb: [f32; 3]) -> Option<[f32; 3]> {
+        let (_, [l, a, b]) = self.color_lab.filter(|(picked, _)| *picked == rgb)?;
+        Some([l / 100.0, (a + 128.0) / 255.0, (b + 128.0) / 255.0])
+    }
+
     /// The brush tip's own name, apart from any preset name (#20184).
     ///
     /// Computed tips are Hard (hardness >= 50 %) or Soft, and Round or, below full roundness,
