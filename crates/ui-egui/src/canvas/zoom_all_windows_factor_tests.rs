@@ -99,11 +99,8 @@ fn a_view_that_would_pass_its_limit_stops_there() {
     assert_eq!(zooms(&zoomed_out)[0], least);
 }
 
-#[test]
-fn a_click_in_a_new_window_zooms_the_docked_view_by_that_windows_factor() {
-    use craft::behavior::CanvasView;
-    use craft::behavior::dock::DocumentGroup;
-    // One document docked at 66.67 %, and a New Window (3) of it, clicked, at 25 %.
+/// One document docked at 66.67 %, and a New Window (3) of it, the pressed one, at 25 %.
+fn docked_and_window() -> (Box<PhotocraftApp>, ViewKey) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 2000, "height": 1500})).unwrap();
     app.sync_views();
@@ -111,7 +108,7 @@ fn a_click_in_a_new_window_zooms_the_docked_view_by_that_windows_factor() {
     let doc = app.session.documents()[0].doc.id;
     let (docked, own) = (ViewKey::first(doc), ViewKey { doc, view: 3 });
     let group = |id: u64, key: ViewKey| {
-        let mut group = DocumentGroup::new(id, vec![key]);
+        let mut group = craft::behavior::dock::DocumentGroup::new(id, vec![key]);
         group.shown = Some(key);
         group
     };
@@ -124,9 +121,46 @@ fn a_click_in_a_new_window_zooms_the_docked_view_by_that_windows_factor() {
     clicked.zoom = 0.25;
     app.ui.extra_views.insert(own, clicked);
     app.last_canvas_rect = area;
+    (app, docked)
+}
+
+#[test]
+fn a_click_in_a_new_window_zooms_the_docked_view_by_that_windows_factor() {
+    use craft::behavior::CanvasView;
+    let (mut app, _) = docked_and_window();
+    let area = app.last_canvas_rect;
     let next = CanvasView::new(area, craft::behavior::kurbo::Point::new(1000.0, 750.0), CanvasView::points_per_unit(1.0 / 3.0, app.ctx().pixels_per_point()));
     let mut response = craft::ui::canvas::ToolHostResponse::default();
     (response.view, response.zoom) = (Some(next), Some(craft::ui::canvas::ViewZoom::Step));
     super::follow(&mut app, &mut None, super::Source::Window(3), &response);
     assert!((app.ui.views[0].zoom - 8.0 / 9.0).abs() < 1e-3, "x 4/3: {}", app.ui.views[0].zoom);
+}
+
+#[test]
+fn a_zoom_rectangle_in_a_window_on_another_display_keeps_the_docked_views_scale() {
+    use craft::behavior::kurbo::{Point, Size};
+    use egui::{Pos2, Rect};
+    let (mut app, docked) = docked_and_window();
+    let ctx = app.ctx().clone();
+    let view = app.ui.views[0].clone();
+    let frame = |app: &mut PhotocraftApp, ppp: f32, shows: bool| {
+        let mut input = egui::RawInput::default();
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+        let mut out = ctx.run_ui(input, |ui| {
+            if shows {
+                let rect = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
+                crate::canvas::canvas_view(app, ui, CanvasHost::main(0), rect, view.clone(), true);
+            }
+        });
+        out.textures_delta.clear();
+    };
+    // The docked canvas is on a display with 2 device pixels per point, the window with the press on one with 1.
+    frame(&mut app, 2.0, true);
+    frame(&mut app, 1.0, false);
+    assert_eq!(ctx.pixels_per_point(), 1.0);
+    let canvas = super::super::document_windows::host_of(&app, docked).expect("the docked view is shown").canvas_id();
+    let room = ToolHost::shown_space(&ctx, canvas).expect("its canvas ran").view.rect.size();
+    super::frame(&mut app, super::Source::Window(3), Point::new(1000.0, 750.0), Size::new(200.0, 100.0), true);
+    let want = (room.x / 200.0).max(room.y / 100.0) * 2.0;
+    assert!((app.ui.views[0].zoom / want - 1.0).abs() < 1e-3, "{} is not {want}", app.ui.views[0].zoom);
 }

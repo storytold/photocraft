@@ -133,13 +133,12 @@ fn scale(app: &mut PhotocraftApp, before: &Before, next: f64, animated: bool) {
 /// `center` in the document of `source`, framed there: it `fill`s the view or fits in it.
 fn frame(app: &mut PhotocraftApp, source: Source, center: Point, size: Size, fill: bool) {
     let Some(source_view) = source_key(app, source) else { return };
-    let (Some(from), Some(pressed)) = (document_size(app, source_view), unit_view(app, source_view)) else { return };
+    let (Some(from), Some(pressed)) = (document_size(app, source_view), unit_view(app, source_view).map(|(view, _)| view)) else { return };
     let sides = [pressed.unmap_vec(vec2(size.width as f32, 0.0)), pressed.unmap_vec(vec2(0.0, size.height as f32))];
-    let ppp = f64::from(app.ctx().pixels_per_point());
     for key in other_views(app, source) {
-        let (Some(document), Some(view)) = (document_size(app, key), unit_view(app, key)) else { continue };
+        let (Some(document), Some((view, ppp))) = (document_size(app, key), unit_view(app, key)) else { continue };
         let (wide, high) = (document.width / from.width, document.height / from.height);
-        let zoom = framing(&view, sides.map(|side| Vec2::new(side.x * wide, side.y * high)), fill) * ppp;
+        let zoom = framing(&view, sides.map(|side| Vec2::new(side.x * wide, side.y * high)), fill) * f64::from(ppp);
         let center = [(center.x * wide) as f32, (center.y * high) as f32];
         if !(zoom.is_finite() && center[0].is_finite() && center[1].is_finite()) {
             continue;
@@ -151,12 +150,14 @@ fn frame(app: &mut PhotocraftApp, source: Source, center: Point, size: Size, fil
     }
 }
 
-/// The view `key` at one point per document unit, turned, mirrored and stretched as it is shown.
-fn unit_view(app: &PhotocraftApp, key: ViewKey) -> Option<CanvasView> {
+/// The view `key` at one point per document unit, turned, mirrored and stretched as it is shown, and the device pixels
+/// per point of its canvas.
+fn unit_view(app: &PhotocraftApp, key: ViewKey) -> Option<(CanvasView, f32)> {
+    let (rect, ppp) = canvas_rect(app, key);
     let options = &app.ui.view;
-    let mut view = view_of(app, key)?.canvas_view(canvas_rect(app, key), 1.0, options.flip_horizontal, options.display_aspect());
+    let mut view = view_of(app, key)?.canvas_view(rect, 1.0, options.flip_horizontal, options.display_aspect());
     view.zoom = 1.0;
-    Some(view)
+    Some((view, ppp))
 }
 
 /// How far `view`, at one point per document unit, zooms to show the part of its document with these `sides` about its
@@ -198,13 +199,14 @@ fn document_size(app: &PhotocraftApp, key: ViewKey) -> Option<Size> {
     Some(Size::new(f64::from(state.doc.size.width), f64::from(state.doc.size.height)))
 }
 
-/// The canvas the view `key` has, or gets once its tab is chosen: the canvas of the view its tab group shows.
-fn canvas_rect(app: &PhotocraftApp, key: ViewKey) -> Rect {
+/// The canvas the view `key` has, or gets once its tab is chosen: the canvas of the view its tab group shows. With its
+/// device pixels per point, as a document window can be on a display with another scale.
+fn canvas_rect(app: &PhotocraftApp, key: ViewKey) -> (Rect, f32) {
     let windows = &app.ui.document_windows;
     let group = windows.docked.iter().chain(windows.floating.iter().map(|(group, _)| group)).find(|group| group.documents.contains(&key));
     [Some(key), group.and_then(|group| group.shown), super::tabs::main_canvas_key(app)]
         .into_iter()
         .flatten()
         .find_map(|key| ToolHost::shown_space(app.ctx(), host_of(app, key)?.canvas_id()))
-        .map_or(app.last_canvas_rect, |space| space.view.rect)
+        .map_or((app.last_canvas_rect, app.ppp), |space| (space.view.rect, space.pixels_per_point))
 }

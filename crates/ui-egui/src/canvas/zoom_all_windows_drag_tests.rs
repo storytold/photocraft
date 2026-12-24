@@ -71,7 +71,7 @@ pub(super) fn command() -> Modifiers {
 
 /// Presses off the centre of the active view with `mods` held and drags by `by` in 20 moves; `each` looks at the window
 /// after every move. The button is still down.
-fn hold(window: &mut Window, mods: Modifiers, by: Vec2, mut each: impl FnMut(&Window)) {
+pub(super) fn hold(window: &mut Window, mods: Modifiers, by: Vec2, mut each: impl FnMut(&Window)) {
     let from = shown(window, 0).rect.center() + vec2(-77.0, -53.0);
     window.event(Event::PointerMoved(from));
     window.step();

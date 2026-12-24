@@ -132,6 +132,9 @@ pub(crate) struct CanvasTools {
     rotation_before: HashMap<photocraft_doc::DocId, f32>,
     /// The zooms from before the scrub the other views follow (Zoom All Windows).
     zoom_before: Option<zoom_all_windows::Before>,
+    /// Whether a zoom rectangle of the Zoom that the selected Hand's keys lend fills the view. Set at each pass with no
+    /// gesture: a key that goes up or down during the drag changes nothing.
+    lent_rectangle_fills: bool,
     /// The app context's frame loop for the canvas test driver (`canvas::testing`).
     #[cfg(test)]
     pub(crate) frames: Option<craft::ui::testing::Frames>,
@@ -170,6 +173,7 @@ impl Default for CanvasTools {
             inactive_eyedropper_from: None,
             rotation_before: HashMap::new(),
             zoom_before: None,
+            lent_rectangle_fills: false,
             #[cfg(test)]
             frames: None,
             #[cfg(test)]
@@ -1051,7 +1055,11 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     }
     // With Zoom All Windows a zoom rectangle fills the view, as with Shift. A Zoom held by its own keys keeps fitting.
     let zoom_all = app.ui.tool_options.zoom_all_windows;
-    momentary_navigation.zoom_rectangle_fills = zoom_all && hand_zooms && tools.momentary.held().is_none() && !keys::held(&ctx).contains(&Key::Space);
+    // Another tile's pass shares the set, so the gesture can be on any canvas.
+    if !tools.gesture_on.is_some_and(|(_, on)| ToolHost::in_gesture(&ctx, on.canvas_id())) {
+        tools.lent_rectangle_fills = zoom_all && hand_zooms && tools.momentary.held().is_none() && !keys::held(&ctx).contains(&Key::Space);
+    }
+    momentary_navigation.zoom_rectangle_fills = tools.lent_rectangle_fills;
     tools.momentary.set_options(momentary_navigation);
     tools.hand.options = navigation;
     // The selected Zoom tool has its own direction and uses the option even without a held Space.
