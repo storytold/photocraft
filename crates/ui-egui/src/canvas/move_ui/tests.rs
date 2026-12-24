@@ -1551,7 +1551,7 @@ fn in_group(app: &mut PhotocraftApp, f: fn(&mut photocraft_doc::Layer)) {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_large_layer_drags_as_a_snapshot_only_where_that_looks_like_the_live_drag() {
-    let live: [(&str, Setup); 7] = [
+    let live: [(&str, Setup); 8] = [
         ("under a layer that stays put", |app| {
             add_above(app, |l| l.surface_mut().unwrap().fill_rect(Rect::new(9, 9, 99, 99), &[0.0, 0.0, 1.0, 1.0]));
         }),
@@ -1567,6 +1567,14 @@ fn a_large_layer_drags_as_a_snapshot_only_where_that_looks_like_the_live_drag() 
         ("in a group with a mask", |app| in_group(app, |g| g.mask = Some(photocraft_doc::LayerMask::reveal_all()))),
         ("in a faded group", |app| in_group(app, |g| g.opacity = 0.5)),
         ("in Pixel Art Preview", |app| app.ui.view.pixel_art_preview = true),
+        ("holding pixels in two far corners only", |app| {
+            edit_active(app, |l| {
+                let s = l.surface_mut().unwrap();
+                *s = photocraft_raster::Surface::new(s.format());
+                s.fill_rect(Rect::new(0, 0, 99, 99), &[1.0, 0.0, 0.0, 1.0]);
+                s.fill_rect(Rect::new(2973, 1949, 3072, 2048), &[1.0, 0.0, 0.0, 1.0]);
+            });
+        }),
     ];
     for (case, setup) in live {
         let mut app = large_layer_app();
@@ -1595,12 +1603,49 @@ fn a_large_layer_drags_as_a_snapshot_only_where_that_looks_like_the_live_drag() 
     start_costly_drag(&mut app);
     assert!(super::snapshot_drag(&app), "a linked mask and the opacity move along, the group is plain, the layer above empty");
 
-    // Zoomed in, the snapshot would be soft.
+    // Zoomed in, the snapshot would be soft: also in another view of the document, and where the
+    // pixel aspect ratio widens the pixels.
     let doc = app.session.active().unwrap().doc.clone();
-    let moving = [app.session.active().unwrap().active_layer.unwrap()];
-    let mut as_snapshot = |zoom| {
-        app.ui.views[0].zoom = zoom;
-        super::smoother_as_snapshot(&app, 0, &doc, Some(doc.bounds()), &moving)
-    };
-    assert!(as_snapshot(0.25) && !as_snapshot(4.0));
+    let suits = |app: &PhotocraftApp| super::views_suit_snapshot(app, 0, &doc, doc.bounds());
+    let zoom_front = |app: &mut PhotocraftApp, zoom| app.ui.views[0].zoom = zoom;
+    zoom_front(&mut app, 4.0);
+    assert!(!suits(&app), "zoomed in");
+    zoom_front(&mut app, 0.75);
+    assert!(suits(&app));
+    app.ui.view.pixel_aspect = "custom:2:wide".into();
+    app.ui.view.pixel_aspect_correction = true;
+    assert!(app.ui.view.display_aspect() > 1.5 && !suits(&app), "pixels shown twice as wide");
+    app.ui.view.pixel_aspect_correction = false;
+    let first = super::super::document_windows::front_key(&app, 0).unwrap();
+    crate::menus::invoke(&mut app, &egui::Context::default(), "window.arrange.newWindowForDocument", json!({})).unwrap();
+    zoom_front(&mut app, 0.25);
+    super::super::document_windows::view_mut(&mut app, first).unwrap().zoom = 0.25;
+    assert!(suits(&app), "two views zoomed out");
+    super::super::document_windows::view_mut(&mut app, first).unwrap().zoom = 4.0;
+    assert!(!suits(&app), "the other view zoomed in");
+}
+
+/// A view that stops suiting the snapshot mid-drag (zoomed in, Pixel Art Preview) sends the drag
+/// on live, under a key that tells the canvas to redraw where the layer was hidden and where it is.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_snapshot_drag_goes_on_live_once_the_view_no_longer_suits_it() {
+    let changes: [(&str, Setup); 2] = [("zoomed in", |app| app.ui.views[0].zoom = 4.0), ("in Pixel Art Preview", |app| app.ui.view.pixel_art_preview = true)];
+    for (case, change) in changes {
+        let mut app = large_layer_app();
+        app.ui.views[0].zoom = 0.25;
+        start_costly_drag(&mut app);
+        // Its render has arrived: the canvas hides the layer under the picture.
+        let arrived = photocraft_compose::Buffer { rect: Rect::new(0, 0, 1, 1), px: vec![[1.0, 0.0, 0.0, 1.0]] };
+        app.move_preview.as_mut().unwrap().snapshot.as_mut().unwrap().picture = Some(arrived);
+        let moving = app.session.active().unwrap().active_layer.unwrap();
+        let (hidden, before) = super::display_doc(&mut app, 0).unwrap();
+        assert!(!hidden.layer(moving).unwrap().visible, "{case}: hidden under the picture");
+        change(&mut app);
+        let (shown, now) = super::display_doc(&mut app, 0).unwrap();
+        assert!(!super::snapshot_drag(&app) && shown.layer(moving).unwrap().visible, "{case}: live");
+        let st = app.session.active().unwrap();
+        let (doc, revision, canvas) = (st.doc.id, st.revision, st.doc.bounds());
+        assert_eq!(super::damage(&app, doc, revision, before, now), Some(canvas), "{case}: the canvas redraws the layer");
+    }
 }
