@@ -710,7 +710,7 @@ pub struct ImportOptions {
     /// The demosaic method camera raws are developed with.
     pub demosaic: raw::Demosaic,
     /// Keep a developed raw's sensor data for its open-time Camera Raw dialog
-    /// ([`raw::take_kept_decode`]) instead of decoding the file again there.
+    /// ([`raw::preview_decode`]) instead of decoding the file again there.
     pub keep_raw: bool,
     /// PSD layer/mask/merged pixel allowance, including conversion workspace, and the
     /// equivalent allowance for a layered TIFF's composite and retained decoded image. May
