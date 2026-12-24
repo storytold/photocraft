@@ -83,6 +83,10 @@ fn legacy_layer_contrast_100_cuts_cleanly_at_level_127() {
             assert_eq!(g, want, "{b}/100 at x={x}: got {g}, expected {want}");
         }
     }
+
+    // Half a level of Brightness leaves no level on the edge.
+    let half = render_ramp_u8(0.5, 100.0, true);
+    assert!(half.iter().all(|&g| g == 0 || g == 255), "0.5/100 leaves a grey");
 }
 
 #[test]

@@ -39,7 +39,7 @@
 //!   White, Photo Filter, Channel Mixer, Gradient Map, Selective Color, colorized Hue/Saturation):
 //!   the command folds each pixel back to gray, the composite would carry the colour through;
 //! - legacy Brightness/Contrast with a contrast in 8 and 16 bit: the command scales contrast around
-//!   another level than an adjustment layer does;
+//!   another level than an adjustment layer does (see [`with_settings`]);
 //! - on the GPU canvas, documents the wgpu compositor doesn't cover (it would fall back to a
 //!   full CPU composite per change); on the CPU canvas, documents above the proxy size.
 
@@ -333,8 +333,15 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
         });
     }
     let now = now_s(app);
+    let base = app.adjust_preview.as_ref()?.base.clone();
+    let built = base.as_ref().and_then(|b| with_settings(b, &kind, &params).ok());
+    // The target can preview through the layer, but not with every setting: the reason follows them.
+    match (&base, &built) {
+        (Some(_), None) => crate::render_path::adjust_preview_cpu(app, doc_id.0, "a layer can't reproduce these settings"),
+        (Some(_), Some(_)) => crate::render_path::adjust_preview_ok(app),
+        (None, _) => {}
+    }
     let p = app.adjust_preview.as_mut()?;
-    let built = p.base.as_ref().and_then(|b| with_settings(b, &kind, &params).ok());
     let key = p.live.key(h, now);
     p.keyed = key;
     p.layer_path = built.is_some();

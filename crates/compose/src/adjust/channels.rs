@@ -29,8 +29,10 @@ fn legacy_layer_params(brightness: f32, contrast: f32, depth: SampleType) -> [f3
         SampleType::U8 => Some(LEGACY_LAYER_PIVOT - 0.5 / 255.0),
         SampleType::U16 => Some(LEGACY_LAYER_PIVOT - 1e-6),
     };
+    // A fraction of a level (only a command call can give one) could put an 8-bit level on the edge.
+    let shift = if depth == SampleType::U8 { brightness.round() } else { brightness };
     match edge.filter(|_| contrast >= 100.0) {
-        Some(edge) => [brightness / 255.0, LEGACY_CUT_SLOPE, edge, 0.0],
+        Some(edge) => [shift / 255.0, LEGACY_CUT_SLOPE, edge, 0.0],
         None => legacy_linear_params(brightness, contrast, LEGACY_LAYER_PIVOT),
     }
 }
