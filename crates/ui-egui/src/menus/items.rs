@@ -501,7 +501,7 @@ fn legacy_undo_block(app: &PhotocraftApp, rows: &mut Vec<Row>) {
     }
 }
 
-/// [`base_rows`] as the menus show them: Layer › New's two Background entries narrowed to the one that applies, then
+/// [`base_rows`] as the menus show them: of the Background and the filter mask entries only the one that applies, then
 /// Edit › Menus applied (hidden rows and the rows of hidden submenus dropped, and the chosen colours set).
 pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
     let mut rows = base_rows(app);
@@ -509,6 +509,9 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
     // from Layer while it has none, in the same slot (#16761). The Keyboard Shortcuts dialog keeps both.
     let background = app.session.active().is_none_or(|st| st.doc.background().is_some());
     let other = if background { "layer.new.backgroundFromLayer" } else { "layer.new.layerFromBackground" };
+    rows.retain(|r| r.command.id != other);
+    // Layer › Smart Filter lists Add Filter Mask in Delete Filter Mask's slot while there is no mask to delete (#30607).
+    let other = if adds_filter_mask(app) { "layer.smartFilter.deleteFilterMask" } else { "layer.smartFilter.addFilterMask" };
     rows.retain(|r| r.command.id != other);
     // Each menu that lost an item ends with Show All Menu Items, but the one shown whole (#14333).
     let show_all = |path: &[String]| {
@@ -528,6 +531,13 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
         }
     }
     rows
+}
+
+/// Whether the active layer is a smart object with smart filters and no filter mask.
+fn adds_filter_mask(app: &PhotocraftApp) -> bool {
+    app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(
+        |layer| matches!(&layer.content, photocraft_doc::LayerContent::Smart(smart) if !smart.smart_filters.is_empty() && smart.filter_mask.is_none()),
+    )
 }
 
 /// Edit › Menus as the menus apply it: the hidden items and submenus (submenu ids, "Edit > Paste Special", #14338)
@@ -694,6 +704,8 @@ pub(crate) fn holdings(app: &PhotocraftApp) -> u64 {
     // Layer › New's Background entry and Layer › Create / Release Clipping Mask.
     app.session.active().is_none_or(|st| st.doc.background().is_some()).hash(&mut hasher);
     crate::shortcut_dispatch::clip_key_releases(app).hash(&mut hasher);
+    // Layer › Smart Filter's filter mask entry.
+    adds_filter_mask(app).hash(&mut hasher);
     // Window › Agent.
     crate::agent_panel::offered(app).hash(&mut hasher);
     hasher.finish()
@@ -817,3 +829,7 @@ pub(crate) fn quick_export_format_name(browser: bool, format: photocraft_engine:
         QuickExportFormat::Exr => "EXR",
     }
 }
+
+#[cfg(test)]
+#[path = "filter_mask_entry_tests.rs"]
+mod filter_mask_entry_tests;

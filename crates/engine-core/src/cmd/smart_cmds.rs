@@ -431,6 +431,10 @@ pub(crate) fn smart_layer_active(s: &Session) -> std::result::Result<(), String>
 fn has_filter_mask(s: &Session) -> std::result::Result<(), String> {
     active_smart(s)?.filter_mask.as_ref().map(|_| ()).ok_or_else(|| "the smart object has no filter mask".into())
 }
+fn lacks_filter_mask(s: &Session) -> std::result::Result<(), String> {
+    has_smart_filters(s)?;
+    if has_filter_mask(s).is_ok() { Err("the smart object already has a filter mask".into()) } else { Ok(()) }
+}
 fn convertible(s: &Session) -> std::result::Result<(), String> {
     let mode = s.active().ok_or("no document open")?.doc.mode;
     match mode {
@@ -731,6 +735,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 })
             }
         ),
+        spec!("layer.smartFilter.addFilterMask", "Add Filter Mask", SF, r##"{"layer":id?}"##, lacks_filter_mask, filters::add_filter_mask),
         spec!(
             "layer.smartFilter.deleteFilterMask",
             "Delete Filter Mask",
@@ -836,3 +841,7 @@ mod reset_transform_enabled_tests;
 mod tests;
 #[cfg(test)]
 mod update_modified_size_tests;
+
+#[cfg(test)]
+#[path = "smart_cmds/add_filter_mask_tests.rs"]
+mod add_filter_mask_tests;

@@ -924,6 +924,11 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
         }
         app.reply_job(e.id, &reply);
     }
+    if let JobOutcome::Done(reply) = &e.outcome
+        && e.document == app.session.active().map(|st| st.doc.id)
+    {
+        app.target_added_filter_mask(&e.command, reply);
+    }
     // A Free Transform commit's session ends with its job (then reported like any job).
     crate::transform_tool::on_job_event(app, &e);
     // A Vanishing Point commit's session comes back when its job fails or is cancelled.

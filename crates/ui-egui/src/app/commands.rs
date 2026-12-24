@@ -560,6 +560,9 @@ impl PhotocraftApp {
         }
         let creates_adjustment_or_fill = id.starts_with("layer.newAdjustmentLayer.") || id.starts_with("layer.newFillLayer.");
         self.sync_command_side_effects(id, &r, creates_active_mask, creates_active_vector_mask, creates_adjustment_or_fill, path_mask);
+        if let Ok(reply) = &r {
+            self.target_added_filter_mask(id, reply);
+        }
         self.perf.last_command = id.to_string();
         self.perf.command_ms = gpu_canvas::now_ms() - t0;
         if self.run_depth == 1 {

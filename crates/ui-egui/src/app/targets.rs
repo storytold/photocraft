@@ -50,6 +50,15 @@ impl PhotocraftApp {
         }
     }
 
+    /// A filter mask just added to the active layer becomes the edit target (#30607). A background job gets here when
+    /// its edit lands: until then the reply names no layer.
+    pub(crate) fn target_added_filter_mask(&mut self, command: &str, reply: &Value) {
+        let Some(active) = self.session.active().and_then(|st| st.active_layer) else { return };
+        if command == "layer.smartFilter.addFilterMask" && reply.get("layer").and_then(Value::as_u64) == Some(active.0) {
+            self.select_filter_mask_target(Some(active.0));
+        }
+    }
+
     /// The visible Quick Mask's document-space frame, using the live channel rather than the
     /// selection that was transferred into it on entry. Entered without a selection, the channel
     /// reads empty in Selected Areas mode until it is painted, and the frame is then the canvas;

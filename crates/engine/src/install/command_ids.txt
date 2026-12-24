@@ -659,6 +659,7 @@ layer.smartObjects.convertToEmbedded
 layer.smartObjects.embedAllLinked
 layer.smartObjects.convertToLinked
 layer.smartFilter.disableSmartFilters
+layer.smartFilter.addFilterMask
 layer.smartFilter.deleteFilterMask
 layer.smartFilter.disableFilterMask
 layer.smartFilter.blendingOptions

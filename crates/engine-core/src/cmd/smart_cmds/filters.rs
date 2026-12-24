@@ -149,6 +149,29 @@ fn edit_filters_excluding(s: &mut Session, p: &Value, label: &str, f: impl FnOnc
     )
 }
 
+/// Add Filter Mask: the selection becomes the mask and is dropped; without one the mask is white.
+pub(super) fn add_filter_mask(s: &mut Session, p: &Value) -> Result<Value> {
+    let id = layer_param(s, p)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    filter_mask_paintable(doc.layer(id).ok_or(EngineError::NoLayer(id))?).map_err(EngineError::Other)?;
+    let smart_object = smart(doc, id)?;
+    if smart_object.filter_mask.is_some() {
+        return Err(other("the smart object already has a filter mask"));
+    }
+    refuse_kept_filter(smart_object, None)?;
+    let mask = doc.selection.as_ref().map_or_else(LayerMask::reveal_all, mask_from_selection);
+    crate::jobs::edit_job(
+        s,
+        "Add Filter Mask",
+        move |doc, _, ctx| {
+            smart_mut(doc, id)?.filter_mask = Some(mask);
+            doc.selection = None;
+            refresh_filter_edit(doc, id, ctx)
+        },
+        move |()| json!({"layer": id.0}),
+    )
+}
+
 fn refresh_filter_edit(doc: &mut Document, id: LayerId, ctx: &crate::jobs::JobCtx) -> Result<()> {
     refresh_or_fail_in(doc, id, ctx)?;
     refresh_mockup_consumers(doc, id, ctx)
