@@ -208,6 +208,15 @@ pub fn paints_active(s: &Session, kind: &str) -> bool {
     active_kind(s) == Some(kind) && s.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(|l| l.mask.is_some())
 }
 
+/// Why a press with `kind` must not paint: it would change the mask of the active layer, and that layer is hidden
+/// (#31672). The Brush's own rule for a layer mask. A press that makes a new layer has no such reason.
+pub fn hidden_refusal(s: &Session, kind: &str) -> Option<&'static str> {
+    if !paints_active(s, kind) {
+        return None;
+    }
+    photocraft_engine_core::hidden_target::refusal(s, "paint.stroke", &json!({"target": "mask"}))
+}
+
 fn kind_param(p: &Value) -> Result<&str> {
     match p.get("kind") {
         None | Some(Value::Null) => Ok(DEFAULT_KIND),
@@ -380,6 +389,9 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Other(INDEXED_ALERT.into()));
     }
     let kind = kind_param(p)?;
+    if let Some(why) = hidden_refusal(s, kind) {
+        return Err(EngineError::Other(why.into()));
+    }
     let offered = offered_now(s, kind);
     if !offered && not_available_yet(kind, mode, depth) {
         return Err(bad(format!("`{kind}` is not available yet")));
