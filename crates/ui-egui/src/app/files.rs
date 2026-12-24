@@ -1,34 +1,64 @@
+use craft::behavior::PixelSize;
+use craft::ui::patterns::form_dialogs::DocumentOptions;
+use photocraft_engine::color_cmds::ColorExt;
+
 use super::{
-    DocId, ExportSettings, FormatChoices, PhotocraftApp, SAVE_OPTIONS_OPEN, SaveKind, Value, camera_raw_ui, dds_options_ui, file_open, jobs_ui,
-    jpeg_options_ui, json, notices, open_prompt, plain_raster, preset_files_ui, saved_revision_after_write, targa_options_ui, tiff_options_ui,
+    DocId, ExportSettings, FormatChoices, PhotocraftApp, SAVE_OPTIONS_OPEN, SaveKind, Value, file_open, jobs_ui, json, notices, open_prompt, plain_raster,
+    preset_files_ui, saved_revision_after_write,
 };
+use crate::{camera_raw_ui, dds_options_ui, jpeg_options_ui, targa_options_ui, tiff_options_ui};
 
 impl PhotocraftApp {
     /// Record `path` as the most-recently-opened file (File › Open Recent): de-duplicated, newest
     /// first, capped at Preferences › File Handling › Recent File List Contains. The list lives in
     /// the preferences (`fileHandling.recentFiles`), so it survives a restart; `ui.recent_files`
-    /// mirrors it for the menus and the Home screen.
+    /// mirrors it for the menus and the Home screen. The time goes with it
+    /// (`fileHandling.recentOpened`), for the Home screen's Recent column. Save calls this too
+    /// (#4400), so the time is that of the last open or save, which keeps the column in the
+    /// list's order.
     pub fn push_recent(&mut self, path: &str) {
         let cap = self.recent_cap();
+        let opened = chrono::Utc::now().timestamp();
         let mut r = self.session.prefs().file_handling.recent_files.clone();
         r.retain(|p| p != path);
         r.insert(0, path.to_string());
+        let evicted: Vec<String> = if r.len() > cap { r[cap..].to_vec() } else { Vec::new() };
         r.truncate(cap);
-        self.ui.recent_files = r.clone();
-        self.session.prefs.edit(|p| p.file_handling.recent_files = r);
+        *self.ui.recent_files = r.clone();
+        self.session.prefs.edit(|p| {
+            let times = &mut p.file_handling.recent_opened;
+            times.retain(|listed, _| r.contains(listed));
+            if r.iter().any(|p| p == path) {
+                times.insert(path.to_string(), opened);
+            }
+            p.file_handling.recent_files = r;
+        });
+        let mut cache = self.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.invalidate(path);
+        for evicted_path in evicted {
+            cache.invalidate(&evicted_path);
+        }
     }
 
     /// File › Open Recent › Clear Recent File List.
     pub fn clear_recent(&mut self) {
         self.ui.recent_files.clear();
-        self.session.prefs.edit(|p| p.file_handling.recent_files.clear());
+        self.session.prefs.edit(|p| {
+            p.file_handling.recent_files.clear();
+            p.file_handling.recent_opened.clear();
+        });
+        self.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
     }
 
     /// Take one file off the recent list (the Home screen's × or Remove from Recent, #2691). The
     /// file stays on disk, and opening it again lists it again.
     pub fn remove_recent(&mut self, path: &str) {
         self.ui.recent_files.retain(|p| p != path);
-        self.session.prefs.edit(|p| p.file_handling.recent_files.retain(|r| r != path));
+        self.session.prefs.edit(|p| {
+            p.file_handling.recent_files.retain(|r| r != path);
+            p.file_handling.recent_opened.remove(path);
+        });
+        self.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).invalidate(path);
     }
 
     /// How many recent files to remember ("Recent File List Contains", 0–100).
@@ -37,14 +67,23 @@ impl PhotocraftApp {
     }
 
     /// Mirror the stored recent-file list into the UI state (after loading the preferences, or
-    /// when the Preferences dialog or an agent changes the list or its length). Cheap enough to
-    /// run every frame: a slice comparison of at most 100 paths, no allocation unless it changed.
+    /// when the Preferences dialog or an agent changes the list or its length), and forget the
+    /// times of paths no longer on it, so clearing the list there clears them too. Cheap enough to
+    /// run every frame: comparisons of at most 100 paths, no allocation unless something changed.
     pub fn sync_recent(&mut self) {
         let cap = self.recent_cap();
-        let stored = &self.session.prefs().file_handling.recent_files;
+        let handling = &self.session.prefs().file_handling;
+        let stored = &handling.recent_files;
         let want = stored.get(..cap.min(stored.len())).unwrap_or_default();
         if self.ui.recent_files.as_slice() != want {
-            self.ui.recent_files = want.to_vec();
+            *self.ui.recent_files = want.to_vec();
+        }
+        if handling.recent_opened.keys().any(|path| !stored.contains(path)) {
+            self.session.prefs.remember(|p| {
+                let handling = &mut p.file_handling;
+                let listed = &handling.recent_files;
+                handling.recent_opened.retain(|path, _| listed.contains(path));
+            });
         }
     }
 
@@ -58,27 +97,62 @@ impl PhotocraftApp {
     /// [`Self::open_bytes`] for a file read from `path` (File › Save writes back there; it goes
     /// to Open Recent), when known.
     pub(crate) fn open_bytes_from(&mut self, name: &str, bytes: &[u8], path: Option<&str>) -> Result<Vec<String>, String> {
+        self.open_bytes_placed(name, bytes, path, None, None)
+    }
+
+    /// [`Self::open_bytes_from`] for a file dropped on a tab slot (`slot`) or opened as one of a
+    /// set (`order`): both survive the inline decode, a memory prompt and the final placement.
+    pub(crate) fn open_bytes_placed(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        path: Option<&str>,
+        slot: Option<usize>,
+        order: Option<crate::jobs_ui::OpenOrder>,
+    ) -> Result<Vec<String>, String> {
         if let Some(r) = preset_files_ui::open(self, name, bytes) {
             return r.map(|()| Vec::new());
         }
-        let name = &self.open_name(name);
         // Decoded on a worker: a tab with progress appears now, the document when it's ready
         // (warnings are shown then).
         if self.background_jobs {
-            jobs_ui::start_open(self, name, path.map(str::to_string), jobs_ui::bytes(bytes))?;
+            jobs_ui::start_open(self, name, path.map(str::to_string), jobs_ui::bytes(bytes), slot, order)?;
             return Ok(Vec::new());
         }
         let import = self.services.import.as_ref().ok_or("no importer configured")?;
-        let opts = photocraft_engine::jobs::import_options(self.session.prefs());
-        let (mut doc, warnings, damaged) = if photocraft_io::is_psd(bytes) {
+        let opts = photocraft_io::ImportOptions {
+            keep_raw: self.session.prefs().raw_defaults.open_in_camera_raw,
+            ..photocraft_engine::jobs::import_options(self.session.prefs())
+        };
+        // A PSD and a magic-detected TIFF both go through the typed IO path: only it carries
+        // `PsdApprovalRequired` (and, for a PSD, the structured damaged flag), so a layered
+        // TIFF's high-memory decision can raise its prompt instead of becoming a terminal
+        // string. Every other format keeps the shell's import service. `detect` gets no name:
+        // given one it falls back to the extension, and a `.tif` name alone is no TIFF.
+        let typed_open = photocraft_io::is_psd(bytes) || photocraft_formats::detect("", bytes) == Some(photocraft_formats::Format::Tiff);
+        let (mut doc, warnings, damaged) = if typed_open {
             // Read PSD damage as structured information in the same decode, not by
-            // retrying an error or matching the text of a compatibility warning.
-            let (r, damaged) = photocraft_io::import_for_open(name, bytes, &opts).map_err(|e| e.to_string())?;
+            // retrying an error or matching the text of a compatibility warning. A TIFF never
+            // sets it: its layered import has no damaged-content confirmation.
+            let (r, damaged) = match photocraft_io::import_for_open(name, bytes, &opts) {
+                Ok(result) => result,
+                Err(photocraft_io::IoError::PsdApprovalRequired { .. }) => {
+                    jobs_ui::start_open(self, name, path.map(str::to_string), jobs_ui::bytes(bytes), slot, order)?;
+                    return Ok(Vec::new());
+                }
+                Err(error) => return Err(error.to_string()),
+            };
             (r.document, r.warnings, damaged)
         } else {
             let (doc, warnings) = import(name, bytes, &opts)?;
             (doc, warnings, false)
         };
+        // Decode under the source name; only a successfully opened template becomes untitled.
+        let opened_name = self.open_name(name);
+        if opened_name != name {
+            doc.name = opened_name.clone();
+        }
+        let name = &opened_name;
         // Preferences › Raw Defaults › Resolution, as the engine's open applies it.
         photocraft_engine::file_cmds::raw_defaults(&self.session, &warnings, &mut doc);
         // Edit › Color Settings policies apply on open; Ask When Opening holds the file back
@@ -87,21 +161,23 @@ impl PhotocraftApp {
         let warnings = file_open::with_missing_fonts_of(&doc, warnings);
         // A developed raw has no embedded profile to ask about.
         let developed = warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE));
-        let question = self.session.color.open_question(&doc).filter(|_| !developed);
+        let question = self.session.color().open_question(&doc).filter(|_| !developed);
         let wants_raw = camera_raw_ui::wants_open_dialog(self, &warnings);
         open_prompt::arrive(
             self,
             open_prompt::Held {
                 doc,
-                read_only: photocraft_io::affinity::is_affinity(bytes),
+                read_only: photocraft_io::affinity::is_affinity(bytes) || photocraft_io::is_tx_texture(name, bytes),
                 damage_pending: damaged,
                 name: name.to_string(),
                 path: path.map(str::to_string),
                 warnings: warnings.clone(),
                 bytes: (wants_raw && path.is_none()).then(|| std::sync::Arc::new(bytes.to_vec())),
-                slot: None,
+                slot,
+                order,
                 question,
                 policy_applied: false,
+                smart_object: false,
             },
         );
         Ok(warnings)
@@ -112,13 +188,22 @@ impl PhotocraftApp {
     /// Returns the import warnings (also shown to the user). Brush and gradient
     /// files go to the preset libraries, as for interactive opens.
     pub fn open_automation_bytes(&mut self, name: &str, bytes: &[u8]) -> Result<Vec<String>, String> {
+        self.open_automation_bytes_with_approval(name, bytes, false)
+    }
+
+    /// [`Self::open_automation_bytes`] with the caller's high-memory approval for the imported bytes.
+    pub fn open_automation_bytes_with_approval(&mut self, name: &str, bytes: &[u8], approved: bool) -> Result<Vec<String>, String> {
+        self.open_automation_bytes_typed(name, bytes, approved).map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn open_automation_bytes_typed(&mut self, name: &str, bytes: &[u8], approved: bool) -> photocraft_engine::Result<Vec<String>> {
         let events_enabled = self.session.prefs().script_events.enabled;
         if events_enabled {
             self.session.edit_prefs(|prefs| prefs.script_events.enabled = false);
         }
         let result = match preset_files_ui::open(self, name, bytes) {
-            Some(r) => r.map(|()| Vec::new()),
-            None => self.import_automation_document(name, bytes),
+            Some(r) => r.map(|()| Vec::new()).map_err(photocraft_engine::EngineError::Other),
+            None => self.import_automation_document(name, bytes, approved),
         };
         if events_enabled {
             self.session.edit_prefs(|prefs| prefs.script_events.enabled = true);
@@ -128,15 +213,24 @@ impl PhotocraftApp {
 
     /// The document half of [`open_automation_bytes`](Self::open_automation_bytes): no script
     /// events and no Color Settings policy (which may read user-configured profile paths).
-    fn import_automation_document(&mut self, name: &str, bytes: &[u8]) -> Result<Vec<String>, String> {
-        let import = self.services.import.as_ref().ok_or("no importer configured")?;
-        let opts = photocraft_engine::jobs::import_options(self.session.prefs());
-        let (mut doc, warnings) = import(name, bytes, &opts)?;
+    fn import_automation_document(&mut self, name: &str, bytes: &[u8], approved: bool) -> photocraft_engine::Result<Vec<String>> {
+        use photocraft_engine::EngineError;
+
+        self.sync_document_snap();
+        self.sync_document_show();
+        let mut opts = photocraft_engine::jobs::import_options(self.session.prefs());
+        opts.psd_high_memory_approved = approved;
+        let (mut doc, warnings) = if let Some(import) = self.services.automation_import {
+            import(name, bytes, &opts)?
+        } else {
+            let import = self.services.import.as_ref().ok_or_else(|| EngineError::Other("no importer configured".into()))?;
+            import(name, bytes, &opts).map_err(EngineError::Other)?
+        };
         photocraft_engine::file_cmds::raw_defaults(&self.session, &warnings, &mut doc);
         // The caller records the path it read from.
         self.session.add_document(doc, None);
         if let Some(st) = self.session.active_mut() {
-            st.source_read_only = photocraft_io::affinity::is_affinity(bytes);
+            st.source_read_only = photocraft_io::affinity::is_affinity(bytes) || photocraft_io::is_tx_texture(name, bytes);
         }
         self.sync_views();
         self.ui.status = crate::i18n::fmt(tl!("Opened {name}"), &[("name", name)]);
@@ -156,20 +250,27 @@ impl PhotocraftApp {
     /// `file.save` and `file.saveAs` with `tgaBits` (no Targa Options), `ddsCompression` or
     /// `ddsMipmaps` (no DDS Options), or `quality` or `jpegFormat` (no JPEG Options).
     pub fn save_as_with(&mut self, path: Option<String>, choices: FormatChoices) -> Result<Value, String> {
-        self.save_dialog_flow(path, choices, false)
+        self.save_dialog_flow(path, choices, false, false)
     }
 
     /// [`Self::save_as_with`]. `plain_save` marks File › Save that had to ask for a file name
     /// (a flat file): confirming the document's own file is recorded as a `file.save` step,
     /// which writes whichever file the action is played on, not as a Save As to a fixed path.
-    pub(crate) fn save_dialog_flow(&mut self, path: Option<String>, choices: FormatChoices, plain_save: bool) -> Result<Value, String> {
+    /// `from_save` marks any dialog File › Save opened, including a layered file that can't hold
+    /// the document (`plain_save` false there): it keeps every type, not Edit › Customize Save
+    /// Dialog File Formats' list.
+    pub(crate) fn save_dialog_flow(&mut self, path: Option<String>, choices: FormatChoices, plain_save: bool, from_save: bool) -> Result<Value, String> {
+        if self.smart_svg.modal_open() {
+            return Err("Answer Edit SVG Contents before starting a save".into());
+        }
         if self.save_options_open() {
             return Err(SAVE_OPTIONS_OPEN.into());
         }
         // Edit Contents documents save back into their smart object.
         if path.is_none() && self.session.is_enabled("layer.smartObjects.saveContents") {
-            self.run("layer.smartObjects.saveContents", serde_json::json!({}))?;
-            return Ok(serde_json::json!({"path": "smart object", "warnings": []}));
+            let reply = self.run("layer.smartObjects.saveContents", serde_json::json!({}))?;
+            let warnings = reply.get("warnings").cloned().unwrap_or_else(|| serde_json::json!([]));
+            return Ok(serde_json::json!({"path": "smart object", "warnings": warnings}));
         }
         if let Some(path) = path {
             return self.save_to(path, choices);
@@ -181,20 +282,34 @@ impl PhotocraftApp {
         // (including an unlocked transparent PNG) can keep its flat format; editable contents,
         // masks and layer appearance settings need a layered format even with just one layer.
         let flat = plain_raster(&st.doc).is_some();
-        let ext = st.path.as_deref().and_then(|p| std::path::Path::new(p).extension()).map(|e| e.to_string_lossy().to_ascii_lowercase());
+        let source_name = st.path.as_deref().or(st.source_filename.as_deref());
+        let ext = source_name.and_then(|p| std::path::Path::new(p).extension()).map(|e| e.to_string_lossy().to_ascii_lowercase());
         // An OpenRaster file only when it holds the whole document (#3806): else PSD is offered.
-        let holds_ora = st.path.as_deref().is_some_and(|p| photocraft_engine::file_cmds::holds_at(&st.doc, p));
+        let holds_ora = source_name.is_some_and(|p| photocraft_engine::file_cmds::holds_at(&st.doc, p));
+        // PSD, PSB and layered TIFF have no block for some layers: .pcraft is offered then.
+        let holds_psd = photocraft_engine::file_cmds::holds(&st.doc, "psd");
+        // A JPEG whose lone layer has transparency it can't keep is offered as a PNG, as
+        // Photoshop's Save does once pixels are deleted (#2223).
+        let transparent_jpeg = ext.as_deref().and_then(photocraft_formats::from_extension) == Some(photocraft_formats::Format::Jpeg)
+            && plain_raster(&st.doc).is_some_and(|l| !crate::opaque_layer(&st.doc, l));
         let writable = ext.is_some_and(|e| {
-            matches!(e.as_str(), photocraft_format::EXTENSION | "psd" | "psb" | "tif" | "tiff")
+            e == photocraft_format::EXTENSION
+                || (matches!(e.as_str(), "psd" | "psb") && holds_psd)
+                || (matches!(e.as_str(), "tif" | "tiff") && holds_psd && photocraft_io::tiff_layers::keeps_layers(&st.doc))
                 || (e == "ora" && holds_ora)
-                || (flat && photocraft_codecs::from_extension(&e).is_some_and(|f| f.caps().write))
+                || (flat && photocraft_formats::from_extension(&e).is_some_and(|f| f.capabilities().write == photocraft_formats::Availability::Available))
         });
-        let suggested = match &st.path {
-            Some(p) if writable => p.clone(),
+        let suggested = match source_name {
+            Some(p) if st.path.is_some() && mockup_export_loses_editability(&st.doc, p) => {
+                std::path::Path::new(p).with_extension("pcraft").to_string_lossy().into_owned()
+            }
+            Some(p) if transparent_jpeg => std::path::Path::new(p).with_extension("png").to_string_lossy().into_owned(),
+            Some(p) if writable => p.to_string(),
             p => {
-                let source = p.as_deref().unwrap_or(&st.doc.name);
+                let source = p.unwrap_or(&st.doc.name);
                 let ext = match photocraft_engine::file_cmds::extension(source).as_deref() {
                     Some("pdn") => "pcraft",
+                    _ if !holds_psd => "pcraft",
                     Some("kra" | "krz") => "ora",
                     _ => "psd",
                 };
@@ -202,7 +317,8 @@ impl PhotocraftApp {
             }
         };
         let doc = st.doc.id;
-        self.pick_save(&suggested, move |app, path| {
+        let title = (!plain_save).then(|| tl!("Save As").to_string());
+        self.pick_save_as(&suggested, !(plain_save || from_save), title, move |app, path| {
             app.with_document(doc, |app| {
                 let own = app.session.active().and_then(|st| st.path.clone());
                 // Confirming the document's own file: ask first if another app changed it (#6596).
@@ -212,9 +328,10 @@ impl PhotocraftApp {
                 {
                     return r;
                 }
+                let from = app.session.journal.len();
                 let r = app.save_to(path.clone(), choices)?;
                 if plain_save && own.as_deref() == Some(path.as_str()) {
-                    app.journal_as_plain_save(&path);
+                    app.journal_as_plain_save(&path, from);
                 }
                 Ok(r)
             })
@@ -223,6 +340,9 @@ impl PhotocraftApp {
 
     /// [`Self::save_as_with`] once the path is known.
     pub(crate) fn save_to(&mut self, path: String, choices: FormatChoices) -> Result<Value, String> {
+        if self.smart_svg.modal_open() {
+            return Err("Answer Edit SVG Contents before starting a save".into());
+        }
         // An RGB Targa asks for its bits per pixel, a DDS texture for its compression, and a JPEG
         // for its quality and format, unless the caller chose them; the save continues from the
         // prompt (still a copy when it would be one without the prompt), which records the step
@@ -242,13 +362,15 @@ impl PhotocraftApp {
             jpeg_options_ui::park(self, path.clone(), copy, "file.saveAs")?;
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
-        // A layered TIFF asks about its layers first (Preferences › File Handling); the save
+        // A TIFF asks for TIFF Options (compression, pyramid, transparency, layers); the save
         // continues from the prompt, which records the step once answered.
-        if tiff_options_ui::wants_prompt(self, &path) {
-            tiff_options_ui::park(self, path.clone())?;
+        if choices.tiff.is_none() && tiff_options_ui::wants_prompt(self, &path) {
+            let copy = self.saves_copy(&path, None)?;
+            tiff_options_ui::park(self, path.clone(), copy, "file.saveAs")?;
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
-        self.save_as_step(path, None, choices)
+        let tiff_layers = choices.tiff.and_then(|t| t.layers);
+        self.save_as_step(path, tiff_layers, choices)
     }
 
     /// File › Save back to the document's own file, recorded as a `file.save` step with the
@@ -263,47 +385,153 @@ impl PhotocraftApp {
         // ([`jpeg_options_ui::plain_save_step`]); the Targa and DDS answers as given.
         let mut step = jpeg_options_ui::plain_save_step(choices.jpeg);
         FormatChoices { jpeg: None, ..choices }.record(&mut step);
+        photocraft_engine::actions_cmds::note_automation_step(&mut self.session, "file.save", &step);
         self.session.journal.push(("file.save".into(), step));
         Ok(r)
+    }
+
+    /// File › Save over the flat file the document came from, which still holds it
+    /// ([`crate::saves_flat_in_place`]): a JPEG asks JPEG Options first, as Photoshop does
+    /// (#2223), a TIFF its TIFF Options, and an RGB Targa or a DDS texture its Targa or DDS
+    /// Options, unless `choices` answer them; the answer writes the file and is recorded as a
+    /// plain `file.save` (#3531). Anything else is written straight back.
+    pub(crate) fn save_flat_in_place(&mut self, path: String, choices: FormatChoices) -> Result<Value, String> {
+        if self.save_options_open() {
+            return Err(SAVE_OPTIONS_OPEN.into());
+        }
+        if choices.tga_bits.is_none() && targa_options_ui::wants_prompt(self, &path) {
+            let copy = self.saves_copy(&path, None)?;
+            targa_options_ui::park(self, path.clone(), copy, "file.save")?;
+            return Ok(serde_json::json!({"path": path, "warnings": []}));
+        }
+        if choices.dds.is_none() && dds_options_ui::wants_prompt(&path) {
+            let copy = self.saves_copy(&path, None)?;
+            dds_options_ui::park(self, path.clone(), copy, "file.save")?;
+            return Ok(serde_json::json!({"path": path, "warnings": []}));
+        }
+        if choices.jpeg.is_none() && jpeg_options_ui::wants_prompt(self, &path) {
+            let copy = self.saves_copy(&path, None)?;
+            jpeg_options_ui::park(self, path.clone(), copy, "file.save")?;
+            return Ok(serde_json::json!({"path": path, "warnings": []}));
+        }
+        // A TIFF asks TIFF Options over its own file too, as Save As does.
+        if choices.tiff.is_none() && tiff_options_ui::wants_prompt(self, &path) {
+            let copy = self.saves_copy(&path, None)?;
+            tiff_options_ui::park(self, path.clone(), copy, "file.save")?;
+            return Ok(serde_json::json!({"path": path, "warnings": []}));
+        }
+        self.save_in_place(path, choices)
     }
 
     /// Writes the Save As and journals it as a `file.saveAs` step with its path (and TIFF,
     /// Targa, DDS or JPEG answer), so an action being recorded keeps it (#2032).
     fn save_as_step(&mut self, path: String, tiff_layers: Option<bool>, choices: FormatChoices) -> Result<Value, String> {
-        let r = self.write_save(path.clone(), tiff_layers, choices)?;
-        let mut step = serde_json::json!({"path": path});
+        let mut step = self.save_as_record(&path);
+        let r = self.write_save(path, tiff_layers, choices)?;
         if let Some(layers) = tiff_layers {
             step["tiffLayers"] = layers.into();
         }
         choices.record(&mut step);
+        photocraft_engine::actions_cmds::note_automation_step(&mut self.session, "file.saveAs", &step);
         self.session.journal.push(("file.saveAs".into(), step));
         Ok(r)
     }
 
+    /// The `file.saveAs` step that records a Save As of the active document to `path`, taken
+    /// before the save renames the document. With the document's own name kept (the name Save
+    /// As suggests), only the folder and the extension are recorded, so the action saves each
+    /// document it is played on under that document's name, as in Photoshop (#5305); a name
+    /// typed in is recorded as it is.
+    pub(crate) fn save_as_record(&self, path: &str) -> Value {
+        let file = std::path::Path::new(path);
+        let kept = self.own_file_stem().is_some_and(|own| file.file_stem().is_some_and(|s| s.to_string_lossy() == own));
+        match (kept, file.extension()) {
+            (true, Some(ext)) => {
+                let folder = file.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+                serde_json::json!({"folder": folder, "extension": ext.to_string_lossy()})
+            }
+            _ => serde_json::json!({"path": path}),
+        }
+    }
+
+    /// `step` (a save answered in a format prompt, recorded with its `path`) as
+    /// [`Self::save_as_record`] records it when it is a Save As of the active document.
+    pub(crate) fn record_answered_save_as(&self, record: &str, step: &mut Value) {
+        if record != "file.saveAs" {
+            return;
+        }
+        let Some(path) = step.get("path").and_then(Value::as_str).map(str::to_owned) else { return };
+        if let (Some(s), Value::Object(r)) = (step.as_object_mut(), self.save_as_record(&path)) {
+            s.remove("path");
+            s.extend(r);
+        }
+    }
+
+    /// The name Save As suggests for the active document, without its extension: its file's,
+    /// or its own for a document never saved ("Untitled" for one with no name).
+    fn own_file_stem(&self) -> Option<String> {
+        let st = self.session.active()?;
+        let source = st.path.as_deref().or(st.source_filename.as_deref()).unwrap_or(&st.doc.name);
+        let stem = std::path::Path::new(source).file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|s| !s.is_empty());
+        Some(stem.unwrap_or_else(|| "Untitled".into()))
+    }
+
+    /// The file a recorded `file.saveAs` step writes: its `path`, or for a step recorded with
+    /// the document's own name, that folder and extension with the active document's name.
+    fn recorded_save_path(&self, params: &Value) -> Result<String, String> {
+        if let Some(path) = params.get("path").and_then(Value::as_str).filter(|p| !p.is_empty()) {
+            return Ok(path.to_string());
+        }
+        let (Some(folder), Some(ext)) =
+            (params.get("folder").and_then(Value::as_str), params.get("extension").and_then(Value::as_str).filter(|e| !e.is_empty()))
+        else {
+            return Err("Save As needs a `path`, or a `folder` and an `extension`".into());
+        };
+        let stem = self.own_file_stem().ok_or("no document")?;
+        let name = format!("{stem}.{ext}");
+        Ok(if folder.is_empty() { name } else { std::path::Path::new(folder).join(name).to_string_lossy().into_owned() })
+    }
+
     /// Re-label the Save As just journaled for `path` as File › Save (see [`Self::save_dialog_flow`]),
-    /// keeping its Targa, DDS or JPEG answer so playback writes the file the same way. A save
-    /// parked behind Targa, DDS or JPEG Options hasn't been journaled yet: it is recorded as
-    /// File › Save once answered.
-    pub(crate) fn journal_as_plain_save(&mut self, path: &str) {
-        let parked = [
-            self.targa_options.as_mut().map(|p| (&p.path, &mut p.record)),
-            self.dds_options.as_mut().map(|p| (&p.path, &mut p.record)),
-            self.jpeg_options.as_mut().map(|p| (&p.path, &mut p.record)),
-        ];
-        if let Some((_, record)) = parked.into_iter().flatten().find(|(p, record)| p.as_str() == path && **record == "file.saveAs") {
-            *record = "file.save";
+    /// keeping its Targa, DDS, JPEG or TIFF answer so playback writes the file the same way. A save
+    /// parked behind Targa, DDS, JPEG or TIFF Options hasn't been journaled yet: it is recorded as
+    /// File › Save once answered. Only a step journaled at index `from` or later (by this save)
+    /// is re-labeled.
+    pub(crate) fn journal_as_plain_save(&mut self, path: &str, from: usize) {
+        if let Some(parked) = self.parked_save.as_mut().filter(|p| p.path.as_str() == path && p.record == "file.saveAs") {
+            parked.record = "file.save";
             return;
         }
         // Only the path goes: a script's format answer stays, so a replay writes the file it is
         // played on the same way. Any other answer (TIFF layers) keeps the Save As.
-        if let Some(last) = self.session.journal.last_mut()
-            && last.0 == "file.saveAs"
-            && last.1.get("path").and_then(Value::as_str) == Some(path)
+        // A Save As that kept the document's own name was recorded as its folder (#5305); the
+        // document now has that file, so it resolves back to `path`.
+        let journal = &self.session.journal;
+        let recorded = journal.last().filter(|last| last.0 == "file.saveAs" && journal.len() > from).and_then(|last| self.recorded_save_path(&last.1).ok());
+        if recorded.is_some_and(|r| std::path::Path::new(&r) == std::path::Path::new(path))
+            && let Some(last) = self.session.journal.last_mut()
             && let Some(step) = last.1.as_object()
-            && step.keys().all(|k| matches!(k.as_str(), "path" | "tgaBits" | "ddsCompression" | "ddsMipmaps" | "quality" | "jpegFormat"))
+            && step.keys().all(|k| {
+                matches!(
+                    k.as_str(),
+                    "path"
+                        | "folder"
+                        | "extension"
+                        | "tgaBits"
+                        | "ddsCompression"
+                        | "ddsMipmaps"
+                        | "quality"
+                        | "jpegFormat"
+                        | "tiffCompression"
+                        | "tiffTransparency"
+                        | "tiffPyramid"
+                )
+            })
         {
             let mut step = step.clone();
-            step.remove("path");
+            for k in ["path", "folder", "extension"] {
+                step.remove(k);
+            }
             *last = ("file.save".into(), Value::Object(step));
         }
     }
@@ -318,17 +546,21 @@ impl PhotocraftApp {
         if id == "file.save" {
             // The file the action is played on: one that holds the whole document, or a flat
             // file a recorded Save confirmed in the dialog while the document is still a plain
-            // raster, so it is never flattened over (#3531, #3806). A flat file's recorded Targa,
-            // DDS or JPEG answer writes the same way, without asking.
+            // raster, so it is never flattened over (#3531, #3806), and only while that file held
+            // just this one image (#5733). A flat file's recorded Targa, DDS or JPEG answer writes
+            // the same way, without asking (#2223).
             let choices = FormatChoices::from_step(params, id)?;
             let st = self.session.active().ok_or("no document")?;
             let flat_own = |p: &str| {
                 !photocraft_engine::file_cmds::saves_in_place(p)
                     && plain_raster(&st.doc).is_some()
-                    && photocraft_engine::file_cmds::extension(p).is_some_and(|e| photocraft_codecs::from_extension(&e).is_some_and(|f| f.caps().write))
+                    && st.doc.file_encoding.source_images.is_none()
+                    && photocraft_engine::file_cmds::extension(p).is_some_and(|e| {
+                        photocraft_formats::from_extension(&e).is_some_and(|f| f.capabilities().write == photocraft_formats::Availability::Available)
+                    })
             };
             let path = st.path.clone().filter(|p| photocraft_engine::file_cmds::holds_at(&st.doc, p) || flat_own(p)).ok_or(
-                "Save writes back only to the document's own PSD, PSB, .pcraft or OpenRaster file (OpenRaster only when it holds everything), or to its own flat file while the document is a single plain layer",
+                "Save writes back only to the document's own PSD, PSB, .pcraft or OpenRaster file (OpenRaster only when it holds everything), or to its own flat file while the document is a single plain layer and the file held only that image",
             )?;
             return self.save_in_place(path, choices);
         }
@@ -336,34 +568,69 @@ impl PhotocraftApp {
             // Export As has its own settings, its TGA bits included (#7207).
             return crate::export_dialog::replay(self, params);
         }
-        let path = params.get("path").and_then(Value::as_str).filter(|p| !p.is_empty()).ok_or("Save As needs a `path`")?;
-        let choices = FormatChoices::from_step(params, id)?;
+        let mut choices = FormatChoices::from_step(params, id)?;
         if id == "file.saveACopy" {
+            // A folder step says when its TIFF keeps the layers, as for the command; without that it is flat.
+            if params.get("path").and_then(Value::as_str).is_none_or(str::is_empty) {
+                choices.tiff.get_or_insert_default().layers.get_or_insert(false);
+            }
+            // A step recorded with the document's own name has a `folder` and an `extension` (#17197).
+            let path = self.recorded_save_path(params).map_err(|_| "Save a Copy needs a `path`, or a `folder` and an `extension`")?;
             // A copy: the document keeps its own file and unsaved state, as when recorded (#4373).
-            let doc = self.session.active().ok_or("no document")?.doc.clone();
-            return crate::view_cmds::write_copy(self, &doc, path, choices);
+            crate::type_tool::commit_before_reading(self);
+            let st = self.session.active().ok_or("no document")?;
+            // As the command: a copy that would replace the document's own file needs an explicit `overwrite`.
+            if st.path.as_deref().is_some_and(|own| photocraft_engine::file_cmds::same_file(&path, own))
+                && params.get("overwrite").and_then(Value::as_bool) != Some(true)
+            {
+                return Err("Save a Copy: the path is the document's own file, so the copy would replace it; choose another folder, or set `overwrite`".into());
+            }
+            // The copy keeps the Layer Mask Display Options the document shows, also inherited ones, as the command's does.
+            if let Some(index) = self.session.active_index() {
+                self.session.own_mask_overlay(index);
+            }
+            let mut doc = self.session.active().ok_or("no document")?.doc.clone();
+            if params.get("layers").and_then(Value::as_bool) == Some(false) {
+                photocraft_engine::file_cmds::flatten_copy(std::sync::Arc::make_mut(&mut doc)).map_err(|e| e.to_string())?;
+            }
+            // A step with Alpha Channels off (`file.saveACopy`'s `alphaChannels: false`) leaves the alpha channels
+            // and the Quick Mask out of the copy, as the command does (#19865).
+            if params.get("alphaChannels").and_then(Value::as_bool) == Some(false) {
+                let mut copy = (*doc).clone();
+                let tiff_layers = choices.apply(self.save_settings()).tiff_layers;
+                photocraft_io::tiff_layers::drop_alpha_channels_for_copy(&mut copy, &path, tiff_layers);
+                return crate::view_cmds::write_copy(self, &copy, &path, choices);
+            }
+            return crate::view_cmds::write_copy(self, &doc, &path, choices);
         }
-        self.save_as_step(path.to_string(), params.get("tiffLayers").and_then(Value::as_bool), choices)
+        let path = self.recorded_save_path(params)?;
+        self.save_as_step(path, params.get("tiffLayers").and_then(Value::as_bool), choices)
     }
 
     /// What a save writes by default under the preferences: File Handling › Image Previews
     /// decides whether a PSD/PSB gets its thumbnail, and Maximize PSD and PSB File Compatibility
     /// whether it gets its real merged image. Ask When Saving has no dialog here yet, so it saves
-    /// both, as Photoshop's checkboxes start on. A JPEG or WebP is written the way the active
+    /// both, as Photoshop's checkboxes start on. Save Full-Size Composite in .pcraft Files decides
+    /// whether a `.pcraft` save also writes `composite/full.png`. A JPEG or WebP is written the way the active
     /// document's file was (its JPEG quality, a WebP lossy at its quality or lossless), as
     /// Photoshop's Save and Save As options start there.
     pub(crate) fn save_settings(&self) -> ExportSettings {
         let file_handling = &self.session.prefs().file_handling;
         let previews = file_handling.image_previews != photocraft_engine::prefs::Ask::Never;
         let maximize = file_handling.maximize_psd_compatibility != photocraft_engine::prefs::Ask::Never;
-        let mut settings = ExportSettings { image_previews: previews, psd_maximize_compatibility: maximize, ..ExportSettings::default() };
+        let mut settings = ExportSettings {
+            image_previews: previews,
+            psd_maximize_compatibility: maximize,
+            pcraft_full_composite: file_handling.pcraft_full_composite,
+            ..ExportSettings::default()
+        };
         if let Some(st) = self.session.active() {
             let e = &st.doc.file_encoding;
             settings.jpeg_quality = e.jpeg_quality.map(|q| q.clamp(1, 100));
             settings.webp_lossless = e.webp_lossless.unwrap_or(settings.webp_lossless);
             settings.webp_quality = e.webp_quality.map(|q| q.min(100));
             settings.document_path = st.path.as_deref().map(std::path::PathBuf::from);
-            settings.pcraft_cache = Some(st.pcraft_cache.clone());
+            settings.pcraft_cache = self.session.pcraft_cache(st.doc.id).cloned();
         }
         settings
     }
@@ -378,9 +645,12 @@ impl PhotocraftApp {
         // so the editable document isn't marked saved after losing them (#3806).
         let st = self.session.active().ok_or("no document")?;
         let tiff = |p: &str| matches!(photocraft_engine::file_cmds::extension(p).as_deref(), Some("tif" | "tiff"));
-        let holds = photocraft_engine::file_cmds::holds_at(&st.doc, path) || tiff(path);
+        // A TIFF holds the layers, except those of a Lab or Multichannel document, which it saves flat.
+        let holds = photocraft_engine::file_cmds::holds_at(&st.doc, path)
+            || (tiff(path) && photocraft_io::tiff_layers::keeps_layers(&st.doc) && photocraft_engine::file_cmds::losses_at(&st.doc, path).is_empty());
         let lives_layered = st.path.as_deref().is_some_and(|p| photocraft_engine::file_cmds::saves_in_place(p) || tiff(p));
-        Ok(tiff_layers == Some(false) || (!holds && (plain_raster(&st.doc).is_none() || lives_layered)))
+        let lossy_ora = photocraft_engine::file_cmds::extension(path).as_deref() == Some("ora") && !holds;
+        Ok(tiff_layers == Some(false) || lossy_ora || (!holds && (plain_raster(&st.doc).is_none() || lives_layered)))
     }
 
     /// Writes the active document to a known path. `tiff_layers` is the TIFF Options answer:
@@ -396,18 +666,53 @@ impl PhotocraftApp {
         }
     }
 
+    pub(crate) fn check_mockup_export(&self, doc: &photocraft_engine::doc::Document, path: &str, automation: bool) -> Result<(), String> {
+        if mockup_export_loses_editability(doc, path)
+            && let Some(source) = self.session.documents().iter().find(|state| state.doc.id == doc.id).and_then(|state| state.path.as_deref())
+        {
+            let replaces_source = source == path
+                || if automation {
+                    self.services.automation_replaces_file.as_ref().is_some_and(|replaces| replaces(path, source))
+                } else {
+                    photocraft_engine::file_cmds::same_destination(path, source)
+                };
+            if replaces_source {
+                return Err(tl!("Export the mockup to a different file to preserve the editable original.").to_string());
+            }
+        }
+        Ok(())
+    }
+
     /// Encodes the active document with `settings` and writes it to `path`, which becomes the
     /// document's path unless saving a copy. A copy leaves the original's path and unsaved
     /// changes intact. Returns the path and the export warnings (also shown to the user), or
     /// `None` when the save went to a background job (#2017), which finishes it in
     /// [`jobs_ui::tick`].
     pub(crate) fn write_document(&mut self, path: String, settings: &ExportSettings, copy: bool) -> Result<Option<(String, Vec<String>)>, String> {
+        // The file holds the committed text and its name, not the layer's provisional "Layer N"
+        // (#12047).
+        crate::type_tool::commit_before_reading(self);
+        let state = self.session.active().ok_or("no document")?;
+        let copy = copy || mockup_export_loses_editability(&state.doc, &path);
+        self.check_mockup_export(&state.doc, &path, false)?;
+        if copy && let Some(doc) = self.session.active().map(|st| st.doc.id) {
+            crate::dialogs::save_all::writes_copy(self, doc);
+        }
         if self.background_jobs
             && let Some(save) = self.services.save_file.clone()
         {
-            return jobs_ui::start_save(self, path, settings.clone(), copy, save, false);
+            // `start_save` checks the memory itself: other callers reach it directly.
+            return jobs_ui::start_save(self, path, None, settings.clone(), copy, save, false);
+        }
+        if let Some(message) = jobs_ui::save_running_to(self, &path, None, false) {
+            return Err(message);
+        }
+        // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
+        if let Some(index) = self.session.active_index() {
+            self.session.own_mask_overlay(index);
         }
         let st = self.session.active().ok_or("no document")?;
+        ensure_memory_to_save(&st.doc, &path, settings)?;
         let (doc, written, previous) = (st.doc.id, st.revision, st.saved_revision);
         let export = self.services.export.as_ref().ok_or("no exporter configured")?;
         let (bytes, warnings) = export(&st.doc, &path, settings)?;
@@ -459,7 +764,7 @@ impl PhotocraftApp {
                 crate::i18n::fmt(tl!(template), &[("doc", doc.as_str())])
             })
             .collect();
-        notices::post(self, title, lines, false, None);
+        notices::post(self, title, lines, craft::theme::variant::Tone::Neutral, None);
     }
 
     /// Record a written save of document `doc` as it was at `revision`: its name, path and saved
@@ -469,11 +774,45 @@ impl PhotocraftApp {
     }
 
     /// [`Self::saved`] for automation saves: no user-configured hooks (docs/control-protocol.md).
-    pub(crate) fn saved_automation(&mut self, doc: DocId, revision: u64, path: &str, warnings: &[String], copy: bool) {
-        self.saved_inner(doc, revision, path, warnings, copy, SaveKind::Automation);
+    /// `path` is the request path and `location` the file it wrote below the write root
+    /// ([`crate::Services::automation_write_location`]), which the document records (#21863). Without a
+    /// write-location service the request path is the file. With one that names no location (the
+    /// file's path isn't lossless text), the document records no file and keeps none it held: the
+    /// request path could name another file to a later File › Save, so that Save asks where to save.
+    /// The request path names no file then either, so the save is reported without matching it to
+    /// other tabs, stamps or thumbnails.
+    pub(crate) fn saved_automation(&mut self, doc: DocId, revision: u64, path: &str, location: Option<&str>, warnings: &[String], copy: bool) {
+        let file = match location {
+            Some(location) => location,
+            None if self.services.automation_write_location.is_none() => path,
+            None => {
+                self.ui.status = crate::i18n::fmt(tl!("Saved {name}"), &[("name", path)]);
+                self.ui.status_error = false;
+                let what = crate::i18n::fmt(tl!("Saved {name}"), &[("name", file_open::display_name(path).as_str())]);
+                notices::io_warnings(self, &what, warnings);
+                if !copy {
+                    let _ = self.with_document(doc, |app| {
+                        let st = app.session.active_mut().ok_or("no document")?;
+                        if photocraft_engine::file_cmds::holds_at(&st.doc, path) {
+                            st.path = None;
+                        }
+                        Ok(())
+                    });
+                    self.disk_stamps.remove(&doc);
+                }
+                self.sync_views();
+                return;
+            }
+        };
+        self.saved_inner(doc, revision, file, warnings, copy, SaveKind::Automation);
     }
 
     fn saved_inner(&mut self, doc: DocId, revision: u64, path: &str, warnings: &[String], copy: bool, kind: SaveKind) {
+        // Per-output Image Assets failures from the after-save hook, reported with this save (#11117).
+        let mut asset_errors: Vec<String> = Vec::new();
+        // The successful outputs and their folder, kept for the partial-failure status line.
+        let mut asset_ok = 0usize;
+        let mut asset_dir = String::new();
         // Automation: only a layered save becomes the document's file; a flat one is a
         // copy, as in the headless server (#2579).
         let (hooks, arm) = match kind {
@@ -490,24 +829,36 @@ impl PhotocraftApp {
             // A background save may finish while another document is active (or after its
             // document was closed, when there is nothing left to record).
             let _ = self.with_document(doc, |app| {
-                if let Some(st) = app.session.active_mut()
-                    && arm
-                {
-                    st.saved_to(path.to_string());
+                if arm && app.session.active().is_some() {
+                    app.session.saved_to(path.to_string());
                     // The job locked the document, but record the revision that was written.
-                    st.saved_revision = revision;
+                    if let Some(st) = app.session.active_mut() {
+                        st.saved_revision = revision;
+                    }
                     app.remember_stamp(doc, path);
+                    // History Options › Automatically Create New Snapshot When Saving (#2966).
+                    photocraft_engine::history_options_cmds::snapshot_on_save(&mut app.session);
                 }
                 // "Save Document" script events and File › Generate › Image Assets.
-                if hooks
-                    && let Some(i) = app.session.active_index()
-                    && let Some(r) = photocraft_engine::automate_cmds::document_saved(&mut app.session, i)
-                {
-                    let template = "Saved {path}; image assets: {n} in {dir}";
-                    app.ui.status = crate::i18n::fmt(
-                        tl!(template),
-                        &[("path", path), ("n", &r["files"].as_array().map_or(0, Vec::len).to_string()), ("dir", r["dir"].as_str().unwrap_or(""))],
-                    );
+                if hooks && let Some(r) = photocraft_engine::automate_cmds::document_saved(&mut app.session, doc) {
+                    let files = r["files"].as_array().map_or(0, Vec::len);
+                    asset_ok = files;
+                    asset_dir = r["dir"].as_str().unwrap_or("").to_string();
+                    let n = files.to_string();
+                    let dir = r["dir"].as_str().unwrap_or("");
+                    asset_errors = r["errors"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|e| format!("{}: {}", e["asset"].as_str().unwrap_or("an asset"), e["error"].as_str().unwrap_or("the export failed")))
+                        .collect();
+                    let template = if asset_errors.is_empty() {
+                        "Saved {path}; image assets: {n} in {dir}"
+                    } else {
+                        "Saved {path}; image assets: {n} in {dir} ({e} failed)"
+                    };
+                    let e = asset_errors.len().to_string();
+                    app.ui.status = crate::i18n::fmt(tl!(template), &[("path", path), ("n", &n), ("dir", dir), ("e", &e)]);
                 }
                 Ok(())
             });
@@ -516,14 +867,47 @@ impl PhotocraftApp {
             if hooks {
                 self.push_recent(path);
             }
-        } else if self.disk_stamps.get(&doc).is_some_and(|(own, _)| own == path) {
-            // A copy written over the document's own file is this app's change too.
-            self.remember_stamp(doc, path);
+        } else {
+            self.restamp_own_file(doc, path);
         }
+        self.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).invalidate(path);
         self.ui.status_error = false;
         let what = crate::i18n::fmt(tl!("Saved {name}"), &[("name", file_open::display_name(path).as_str())]);
         notices::io_warnings(self, &what, warnings);
+        // #11117: a successful save whose Image Assets partially failed must say which outputs
+        // did not land, and of which document: the status keeps the full saved path (same-named
+        // documents only differ by their folder) and what did go out, the notice lists every failure.
+        if !asset_errors.is_empty() {
+            let e = asset_errors.len();
+            let full = crate::i18n::fmt(tl!("Saved {name}"), &[("name", path)]);
+            let title = crate::i18n::fmt(
+                &crate::i18n::trn(crate::i18n::current(), e as u64, "{what}: {n} Image Assets output failed", "{what}: {n} Image Assets outputs failed"),
+                &[("what", &full), ("n", &e.to_string())],
+            );
+            let written = crate::i18n::fmt(tl!("{ok} written to {dir}"), &[("ok", &asset_ok.to_string()), ("dir", &asset_dir)]);
+            self.ui.status = format!("{title} ({written}): {}", asset_errors[0]);
+            self.ui.status_error = true;
+            notices::post(self, title, asset_errors, craft::theme::variant::Tone::Bad, None);
+        }
         self.sync_views();
+    }
+
+    /// A Save a Copy the user approved over `doc`'s own file records `overwrite`, which its replay asks for (#7437).
+    pub(crate) fn record_copy_overwrite(&self, doc: photocraft_doc::DocId, path: &str, step: &mut Value) {
+        let own = self.session.documents().iter().find(|st| st.doc.id == doc).and_then(|st| st.path.as_deref());
+        if own.is_some_and(|own| photocraft_engine::file_cmds::same_file(path, own))
+            && let Some(step) = step.as_object_mut()
+        {
+            step.insert("overwrite".into(), true.into());
+        }
+    }
+
+    /// A copy of `doc` was written to `path`: when that is the document's own file, the change on disk is this app's too.
+    pub(crate) fn restamp_own_file(&mut self, doc: photocraft_doc::DocId, path: &str) {
+        let own = self.disk_stamps.get(&doc).map(|(own, _)| own.clone()).filter(|own| photocraft_engine::file_cmds::same_file(own, path));
+        if let Some(own) = own {
+            self.remember_stamp(doc, &own);
+        }
     }
 
     /// Note how `doc`'s own file at `path` looks now that the document read or wrote it.
@@ -532,6 +916,12 @@ impl PhotocraftApp {
             Some(now) => self.disk_stamps.insert(doc, (path.to_string(), now)),
             None => self.disk_stamps.remove(&doc),
         };
+    }
+
+    /// The recorded size of the document's local file after its last open or save.
+    pub(crate) fn document_file_size(&self, document: &photocraft_engine::DocState) -> Option<u64> {
+        let (path, stamp) = self.disk_stamps.get(&document.doc.id)?;
+        (document.path.as_deref() == Some(path.as_str())).then_some(stamp.len)
     }
 
     /// Another app changed `doc`'s own file at `path` since the document was opened from it or
@@ -543,21 +933,32 @@ impl PhotocraftApp {
 
     /// TIFF, Targa, DDS or JPEG Options is waiting on an answer before a save is written.
     pub(crate) fn save_options_open(&self) -> bool {
-        self.tiff_options.is_some() || self.targa_options.is_some() || self.dds_options.is_some() || self.jpeg_options.is_some()
+        self.parked_save.is_some()
     }
 
-    /// Writes a save that waited on a format prompt (Targa, DDS or JPEG Options) once answered:
+    /// Writes a save that waited on a format prompt (Targa, DDS, JPEG or TIFF Options) once answered:
     /// journals `step` as its command (`file.saveAs` for Save As, `file.saveACopy` for Save a
     /// Copy, `file.save` for a plain Save), so an action being recorded keeps it with this answer
     /// (#2032, #4373), reports a failure in the status bar, and releases a close prompt waiting on
     /// the save.
     pub(crate) fn write_answered_save(&mut self, ctx: &egui::Context, doc: DocId, path: String, settings: &ExportSettings, copy: bool, step: (&str, Value)) {
-        let written = self.with_document(doc, |app| app.write_document(path, settings, copy));
+        let (record, mut step) = step;
+        let written = self.with_document(doc, |app| {
+            // Before the save renames the document: a Save As that keeps its own name records
+            // only the folder (#5305).
+            app.record_answered_save_as(record, &mut step);
+            if record == "file.saveACopy" {
+                app.record_copy_overwrite(doc, &path, &mut step);
+            }
+            app.write_document(path, settings, copy)
+        });
         if written.is_ok() {
-            self.session.journal.push((step.0.into(), step.1));
+            photocraft_engine::actions_cmds::note_automation_step(&mut self.session, record, &step);
+            self.session.journal.push((record.into(), step));
         }
         match written {
             Err(e) => {
+                crate::dialogs::save_all::failed(self, doc, &e);
                 self.ui.status = crate::i18n::fmt(tl!("Save failed: {error}"), &[("error", &e)]);
                 self.ui.status_error = true;
             }
@@ -588,94 +989,603 @@ impl PhotocraftApp {
     /// with an alpha channel or transparency, else 24; a DDS texture's: uncompressed without
     /// mipmaps; a JPEG's: the file's own quality, Baseline). Automation saves never prompt.
     pub fn save_automation_with(&mut self, path: Option<String>, choices: FormatChoices) -> Result<Value, String> {
+        self.save_automation_typed(path, choices, None).map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn save_automation_typed(
+        &mut self,
+        path: Option<String>,
+        choices: FormatChoices,
+        quality_percent: Option<u8>,
+    ) -> photocraft_engine::Result<Value> {
+        use photocraft_engine::EngineError;
+        use photocraft_engine::error::AutomationErrorCode;
+
+        let no_document = || EngineError::Automation { code: AutomationErrorCode::NoDocument, message: "no document".into() };
+        // A pending Free Transform is refused as for the menu's Save over automation (#24995): the file
+        // would hold the layer without it (#26171).
+        crate::transform_tool::commit_for_save(self, true)
+            .map_err(|message| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message })?;
+        // The file holds the committed text and its name, not the layer's provisional "Layer N" (#12047).
+        crate::type_tool::commit_before_reading(self);
         let target = {
-            let state = self.session.active().ok_or("no document")?;
+            let state = self.session.active().ok_or_else(no_document)?;
             // As File › Save: without `path` only a layered file is written back (#416).
-            path.or_else(|| state.path.clone().filter(|p| photocraft_engine::file_cmds::holds_at(&state.doc, p))).ok_or(
-                "pass `path`: a save without one writes back only to the document's own PSD, PSB, .pcraft or OpenRaster file, and to OpenRaster only when it holds everything (adjustment layers, styles and masks don't fit)",
-            )?
+            path.or_else(|| state.path.clone().filter(|p| photocraft_engine::file_cmds::holds_at(&state.doc, p))).ok_or_else(|| {
+                EngineError::Automation {
+                    code: AutomationErrorCode::InvalidParameters,
+                    message: "pass `path`: a save without one writes back only to the document's own PSD, PSB, .pcraft or OpenRaster file, and to OpenRaster only when it holds everything (adjustment layers, styles and masks don't fit)".into(),
+                }
+            })?
         };
+        let state = self.session.active().ok_or_else(no_document)?;
+        self.check_mockup_export(&state.doc, &target, true)
+            .map_err(|message| EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message })?;
+        let copy = mockup_export_loses_editability(&state.doc, &target);
         let reply = |path: &str, warnings: &[String]| json!({"path": path, "warnings": warnings});
+        // The document's file is where the write lands, not the request path: File › Save writes the
+        // recorded path itself, and a root-relative one names a file in the working directory (#21863).
+        // Read now, so a write root changed while a background save runs doesn't move it.
+        let location = self.services.automation_write_location.as_ref().and_then(|locate| locate(&target));
         // Only the target is granted: a linked smart object's stored path is document data, so
         // PSD export writes that layer as pixels instead of embedding the file.
-        let settings = ExportSettings { read_linked_files: false, ..choices.apply(self.save_settings()) };
+        let mut settings = ExportSettings { read_linked_files: false, ..choices.apply(self.save_settings()) };
+        if let Some(quality) = quality_percent {
+            settings.jpeg_quality = Some(quality);
+            settings.webp_quality = Some(quality);
+            settings.webp_lossless = false;
+        }
         // #2017: the File › Save worker path, so the encode doesn't block the frame loop.
         if self.background_jobs
             && let Some(save) = self.services.automation_save.clone()
         {
-            return match jobs_ui::start_save(self, target.clone(), settings, false, save, true)? {
+            return match jobs_ui::start_automation_save(self, target.clone(), location, settings, copy, save)? {
                 Some((path, warnings)) => Ok(reply(&path, &warnings)),
-                None => {
-                    let job = self.jobs.last_started;
-                    Ok(json!({"path": target, "job": job, "pending": true, "warnings": []}))
-                }
+                None => Ok(json!({"path": target, "job": self.jobs.last_started, "pending": true, "warnings": []})),
             };
         }
-        let state = self.session.active().ok_or("no document")?;
+        if let Some(message) = jobs_ui::save_running_to(self, &target, location.as_deref(), true) {
+            return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message });
+        }
+        let state = self.session.active().ok_or_else(no_document)?;
+        ensure_memory_to_save(&state.doc, &target, &settings)
+            .map_err(|message| EngineError::Automation { code: AutomationErrorCode::BudgetExceeded, message })?;
         let (doc, revision) = (state.doc.id, state.revision);
-        let export = self.services.export.as_ref().ok_or("no exporter configured")?;
-        let (bytes, warnings) = export(&state.doc, &target, &settings)?;
-        let write = self.services.automation_write.as_mut().ok_or("automation write authority is not configured")?;
+        let export = self.services.export.as_ref().ok_or_else(|| EngineError::Other("no exporter configured".into()))?;
+        let (bytes, warnings) = export(&state.doc, &target, &settings).map_err(EngineError::Other)?;
+        let write = self.services.automation_write.as_mut().ok_or_else(|| EngineError::Automation {
+            code: AutomationErrorCode::PathNotAuthorized,
+            message: "automation write authority is not configured".into(),
+        })?;
         write(&target, &bytes)?;
-        self.saved_automation(doc, revision, &target, &warnings, false);
+        self.saved_automation(doc, revision, &target, location.as_deref(), &warnings, copy);
         Ok(reply(&target, &warnings))
     }
-
-    /// The active document's identity at admission: a queued capture never applies to another
-    /// document. Includes the revision so a saved image is attributable to a known state.
-    pub(crate) fn document_identity(&self) -> Option<crate::screenshot::DocumentId> {
-        self.session.active().map(|st| crate::screenshot::DocumentId {
-            document: st.doc.id.0,
-            revision: st.revision,
-            generation: self.session.active_generation(),
-        })
-    }
 }
 
-/// The New Document dialog's key in the preferences' `dialogs` map.
-const NEW_DOCUMENT: &str = "file.new";
-
-/// New Document fields its OK remembers (#1810): the size, resolution, mode, depth, background and
-/// display units. Not the name, the preset or the clipboard size.
-const NEW_DOCUMENT_REMEMBERED: [&str; 8] = ["width", "height", "resolution", "mode", "depth", "background", "__unit", "__resUnit"];
-
-/// A remembered value the dialog can show (a corrupt preference is ignored).
-fn remembered_new_document_value(key: &str, v: &serde_json::Value) -> bool {
-    match key {
-        "width" | "height" => v.as_u64().is_some_and(|n| (1..=300_000).contains(&n)),
-        "resolution" => v.as_f64().is_some_and(|r| r.is_finite() && r > 0.0 && r <= 30_000.0),
-        "depth" => v.as_u64().is_some_and(|d| matches!(d, 1 | 8 | 16 | 32)),
-        _ => v.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 64),
-    }
-}
-
-/// Remember the New Document fields `f` its OK used, for the next New Document.
-pub(crate) fn remember_new_document(app: &mut PhotocraftApp, f: &serde_json::Map<String, serde_json::Value>) {
-    let kept: serde_json::Map<String, serde_json::Value> =
-        NEW_DOCUMENT_REMEMBERED.iter().filter_map(|k| f.get(*k).filter(|v| remembered_new_document_value(k, v)).map(|v| (k.to_string(), v.clone()))).collect();
-    app.session.prefs.edit(|p| p.dialogs.insert(NEW_DOCUMENT.into(), serde_json::Value::Object(kept)));
-}
+/// The name a new document starts with.
+const UNTITLED: &str = "Untitled-1";
 
 impl PhotocraftApp {
-    /// File › New's fields: the defaults, then the settings of the last document made with the
-    /// dialog (Photoshop starts from them, #1810), then the Clipboard preset (the clipboard image's
-    /// size, selected) when the clipboard holds an image. Opening the dialog is an explicit
-    /// request, so the OS clipboard is read here, as for a paste.
-    pub(crate) fn new_document_fields(&mut self) -> serde_json::Map<String, serde_json::Value> {
-        let mut f = crate::state::UiState::new_document_fields();
-        if let Some(serde_json::Value::Object(saved)) = self.session.prefs().dialogs.get(NEW_DOCUMENT) {
-            for k in NEW_DOCUMENT_REMEMBERED {
-                if let Some(v) = saved.get(k).filter(|v| remembered_new_document_value(k, v)) {
-                    f.insert(k.into(), v.clone());
+    /// File › New's settings: those of the last document made with the dialog (Photoshop starts from
+    /// them, #1810), else PhotoCraft's defaults. The name is always the default one. A stored value
+    /// the dialog cannot show is ignored.
+    #[allow(clippy::field_reassign_with_default)] // `DocumentOptions` is `#[non_exhaustive]`: it cannot be built with a struct expression here.
+    pub(crate) fn new_document_options(&mut self) -> DocumentOptions {
+        let last =
+            craft::ui::runtime::memory::saved_value::<Option<DocumentOptions>>(self.ctx(), &crate::new_doc_ui::LAST_CREATED).filter(DocumentOptions::fits);
+        let mut options = last.unwrap_or_else(|| {
+            let mut defaults = DocumentOptions::default();
+            defaults.size = PixelSize::new(1920, 1080);
+            defaults.pixels_per_inch = 72.0;
+            defaults
+        });
+        options.name = UNTITLED.to_owned();
+        options
+    }
+
+    /// The size of the image on the clipboard, which File › New offers as its Clipboard preset.
+    /// Opening the dialog is an explicit request, so the OS clipboard is read here, as for a paste.
+    pub(crate) fn new_document_clipboard(&mut self) -> Option<PixelSize> {
+        self.import_os_clipboard().ok()?;
+        self.session.clipboard.as_ref().filter(|c| !c.bounds.is_empty()).map(|c| PixelSize::new(c.bounds.width(), c.bounds.height()))
+    }
+}
+
+fn mockup_export_loses_editability(doc: &photocraft_engine::doc::Document, path: &str) -> bool {
+    photocraft_engine::file_cmds::mockup_export_loses_editability(doc, photocraft_engine::file_cmds::extension(path).as_deref())
+}
+
+/// Refuses a save that won't fit in memory, before any encoding starts (#10024): on the web a
+/// failed allocation aborts the module and the unsaved document is lost with it. The document
+/// stays open and unchanged, and the message says how to free memory. `settings` are the ones the
+/// save writes with: a TIFF saved without its layers is charged as the flat file it is (#17243).
+pub(crate) fn ensure_memory_to_save(doc: &photocraft_engine::doc::Document, path: &str, settings: &ExportSettings) -> Result<(), String> {
+    let name = file_open::display_name(path);
+    let need = photocraft_io::estimate_export_bytes_with(doc, path, settings.tiff_layers);
+    photocraft_engine::memory_gate::ensure_for_save(&format!("save \u{201c}{name}\u{201d}"), need).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #11117: when Image Assets partially failed after a successful user save, the failures
+    /// were dropped with the hook result and the status only counted the assets that worked.
+    #[test]
+    fn a_user_save_reports_image_assets_outputs_that_failed() {
+        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let root = std::env::temp_dir().join(format!("photocraft-11117-{}-{unique}", std::process::id()));
+        let assets = root.join("probe-assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        // `blocked` is a regular file, so the `blocked/fail.png` asset cannot create its folder;
+        // `good.png` stays writable. No permissions or artificial results are involved.
+        std::fs::write(assets.join("blocked"), "not a folder").unwrap();
+        let path = root.join("probe.psd").to_string_lossy().into_owned();
+
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        // A save script closes this earlier tab, shifting the saved document's index.
+        app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        let doc = app.session.active().unwrap().doc.id;
+        for name in ["good.png", "blocked/fail.png"] {
+            let id = app.session.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+            // A layer with no pixels is "the layer is empty" before its path is even looked at,
+            // so both layers carry a painted pixel and only the blocked folder can fail.
+            app.session.execute("edit.fill", json!({"contents": "color", "color": "#808080"})).unwrap();
+            app.session.execute("layer.renameLayer", json!({"layer": id, "name": name})).unwrap();
+        }
+        app.session.prefs.edit(|p| p.plug_ins.generator_enabled = true);
+        app.session.file_menu.image_assets.push(doc);
+        app.session
+            .execute("file.scripts.scriptEventsManager", json!({"enabled": true, "add": {"event": "saveDocument", "steps": [["file.close", {"document": 0}]]}}))
+            .unwrap();
+
+        let revision = app.session.active().unwrap().revision;
+        app.saved(doc, revision, &path, &[], false);
+
+        assert_eq!(app.session.documents().len(), 1);
+        assert_eq!(app.session.active().unwrap().doc.id, doc);
+
+        assert_eq!(app.session.active().unwrap().path.as_deref(), Some(path.as_str()), "the document save itself succeeded");
+        assert!(assets.join("good.png").is_file(), "the good asset was exported");
+        let notice =
+            app.ui.notices.iter().find(|notice| notice.tone == craft::theme::variant::Tone::Bad).expect("the failed asset is reported as an error notice");
+        assert_eq!(notice.title, format!("Saved {path}: 1 Image Assets output failed"), "the failure names the saved document by its full path");
+        assert_eq!(notice.lines.len(), 1, "{:?}", notice.lines);
+        assert!(notice.lines[0].starts_with("blocked/fail.png: asset path"), "{:?}", notice.lines[0]);
+        assert!(app.ui.status_error, "the status line carries the failure");
+        assert!(app.ui.status.starts_with(&notice.title), "{}", app.ui.status);
+        assert!(
+            app.ui.status.contains("1 written to") && app.ui.status.contains("blocked/fail.png"),
+            "the status keeps the success count, folder and first failure: {}",
+            app.ui.status
+        );
+        // A clean generation afterwards reports the success line with no error notice (#11079 control).
+        app.ui.notices.clear();
+        app.session.execute("file.scripts.scriptEventsManager", json!({"enabled": false})).unwrap();
+        std::fs::remove_file(assets.join("blocked")).unwrap();
+        let revision = app.session.active().unwrap().revision;
+        app.saved(doc, revision, &path, &[], false);
+        assert!(app.ui.notices.iter().all(|notice| notice.tone != craft::theme::variant::Tone::Bad), "no notice when every asset went out");
+        assert!(!app.ui.status_error);
+        assert!(app.ui.status.contains("image assets: 2 in"), "{}", app.ui.status);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #21863: after a layered automation save to a path relative to the write root, inline or on a
+    /// worker, File › Save wrote the document into the working directory, since the request path
+    /// was recorded as the document's file. It writes back to the file below the write root.
+    #[test]
+    fn file_save_after_a_root_relative_automation_save_writes_below_the_write_root() {
+        use std::sync::{Arc, Mutex};
+        for background in [false, true] {
+            let automation: Arc<Mutex<Vec<String>>> = Arc::default();
+            let user: Arc<Mutex<Vec<String>>> = Arc::default();
+            let (inline, worker, interactive) = (automation.clone(), automation.clone(), user.clone());
+            let services = crate::Services {
+                export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &ExportSettings| Ok((b"saved".to_vec(), Vec::new())))),
+                write: Some(Box::new(move |path: &str, _: &[u8]| {
+                    interactive.lock().unwrap().push(path.to_owned());
+                    Ok(())
+                })),
+                automation_write: Some(Box::new(move |path: &str, _: &[u8]| {
+                    inline.lock().unwrap().push(path.to_owned());
+                    Ok(())
+                })),
+                automation_save: Some(Arc::new(move |_: &photocraft_doc::Document, path: &str, _: &ExportSettings, _: &jobs_ui::SaveCtl| {
+                    worker.lock().unwrap().push(path.to_owned());
+                    Ok(Vec::new())
+                })),
+                automation_write_location: Some(Box::new(|path: &str| Some(format!("/write-root/{path}")))),
+                ..Default::default()
+            };
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+            app.background_jobs = background;
+            let ctx = app.ctx().clone();
+            app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            let reply = app.save_automation(Some("t.psd".into())).unwrap();
+            assert_eq!(reply["path"], "t.psd", "background={background}: the reply keeps the request's spelling");
+            for _ in 0..200 {
+                if !app.saving() {
+                    break;
                 }
+                jobs_ui::tick(&mut app, &ctx);
+                std::thread::sleep(std::time::Duration::from_millis(5));
             }
+            assert!(!app.saving(), "background={background}: the save finished");
+            assert_eq!(*automation.lock().unwrap(), ["t.psd"], "background={background}");
+            assert!(!app.session.active().unwrap().is_dirty(), "background={background}: the save was recorded");
+
+            app.session.execute("layer.new.layer", json!({})).unwrap();
+            crate::menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+            assert_eq!(*user.lock().unwrap(), ["/write-root/t.psd"], "background={background}: File › Save writes the file below the write root");
+            assert!(!app.session.active().unwrap().is_dirty(), "background={background}");
         }
-        if self.import_os_clipboard().is_err() {
-            return f;
+    }
+
+    /// A layered automation save that writes its file but whose location below the write root has no
+    /// lossless path leaves the document with no file, not with the root-relative request path (which
+    /// File › Save would resolve against the working directory) nor with the file it held before. File ›
+    /// Save then writes nowhere by itself, and a tab holding another file of the request's name keeps
+    /// it (#21863).
+    #[test]
+    fn file_save_after_an_automation_save_with_no_recordable_location_writes_no_file() {
+        use std::sync::{Arc, Mutex};
+        for background in [false, true] {
+            let automation: Arc<Mutex<Vec<String>>> = Arc::default();
+            let user: Arc<Mutex<Vec<String>>> = Arc::default();
+            let (inline, worker, interactive) = (automation.clone(), automation.clone(), user.clone());
+            let services = crate::Services {
+                export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &ExportSettings| Ok((b"saved".to_vec(), Vec::new())))),
+                write: Some(Box::new(move |path: &str, _: &[u8]| {
+                    interactive.lock().unwrap().push(path.to_owned());
+                    Ok(())
+                })),
+                automation_write: Some(Box::new(move |path: &str, _: &[u8]| {
+                    inline.lock().unwrap().push(path.to_owned());
+                    Ok(())
+                })),
+                automation_save: Some(Arc::new(move |_: &photocraft_doc::Document, path: &str, _: &ExportSettings, _: &jobs_ui::SaveCtl| {
+                    worker.lock().unwrap().push(path.to_owned());
+                    Ok(Vec::new())
+                })),
+                automation_write_location: Some(Box::new(|_: &str| None)),
+                ..Default::default()
+            };
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+            app.background_jobs = background;
+            let ctx = app.ctx().clone();
+            // Another tab holds a file with the request's name, which isn't the file written.
+            app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            app.session.saved_to("t.psd".to_string());
+            let local = app.session.active().unwrap().doc.id;
+            let local_saved = app.session.active().unwrap().saved_revision;
+            app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            app.session.saved_to("/write-root/old.psd".to_string());
+            app.session.execute("layer.new.layer", json!({})).unwrap();
+            app.save_automation(Some("t.psd".into())).unwrap();
+            for _ in 0..200 {
+                if !app.saving() {
+                    break;
+                }
+                jobs_ui::tick(&mut app, &ctx);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(!app.saving(), "background={background}: the save finished");
+            assert_eq!(*automation.lock().unwrap(), ["t.psd"], "background={background}: the file was written");
+            assert!(!app.ui.status_error, "background={background}: the save is reported as done: {}", app.ui.status);
+            assert_eq!(app.session.active().unwrap().path, None, "background={background}: the document records no file");
+            let other = app.session.documents().iter().find(|st| st.doc.id == local).unwrap();
+            assert_eq!(other.path.as_deref(), Some("t.psd"), "background={background}: the tab with a file of the request's name keeps it");
+            assert_eq!(other.saved_revision, local_saved, "background={background}: and still reads as saved");
+
+            let _ = crate::menus::invoke(&mut app, &ctx, "file.save", json!({}));
+            assert!(user.lock().unwrap().is_empty(), "background={background}: File › Save wrote {:?} by itself", user.lock().unwrap());
         }
-        if let Some(c) = self.session.clipboard.as_ref().filter(|c| !c.bounds.is_empty()) {
-            crate::new_doc_ui::set_clipboard(&mut f, c.bounds.width(), c.bounds.height());
+    }
+
+    /// An automation save over a file that another tab holds under its location below the write root
+    /// (as an automation open or save records it) unbinds that tab, whether the request names the file
+    /// by a root-relative path or by that location. A tab whose file merely has the request's name in
+    /// the working directory keeps its file (#21863).
+    #[test]
+    fn automation_save_unbinds_a_tab_bound_to_the_request_path() {
+        use std::sync::Arc;
+        for background in [false, true] {
+            let services = crate::Services {
+                export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &ExportSettings| Ok((b"saved".to_vec(), Vec::new())))),
+                automation_write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+                automation_save: Some(Arc::new(|_: &photocraft_doc::Document, _: &str, _: &ExportSettings, _: &jobs_ui::SaveCtl| Ok(Vec::new()))),
+                automation_write_location: Some(Box::new(|path: &str| {
+                    Some(if path.starts_with("/write-root/") { path.to_owned() } else { format!("/write-root/{path}") })
+                })),
+                ..Default::default()
+            };
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+            app.background_jobs = background;
+            let ctx = app.ctx().clone();
+            app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            app.session.saved_to("/write-root/t.psd".to_string());
+            let first = app.session.active().unwrap().doc.id;
+            app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            app.session.saved_to("t.psd".to_string());
+            let working_directory = app.session.active().unwrap().doc.id;
+            app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            app.save_automation(Some("t.psd".into())).unwrap();
+            for _ in 0..200 {
+                if !app.saving() {
+                    break;
+                }
+                jobs_ui::tick(&mut app, &ctx);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(!app.saving(), "background={background}: the save finished");
+            let tab = app.session.documents().iter().find(|st| st.doc.id == first).unwrap();
+            assert_eq!(tab.path, None, "background={background}: the tab bound to the location lost its file");
+            assert!(tab.is_dirty(), "background={background}: and reads as unsaved");
+            let other = app.session.documents().iter().find(|st| st.doc.id == working_directory).unwrap();
+            assert_eq!(other.path.as_deref(), Some("t.psd"), "background={background}: a file of the same name elsewhere is not the saved one");
+            // Saving again without a path names the file by its location: the same file as before.
+            let saver = app.session.active().unwrap().doc.id;
+            app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            app.session.saved_to("/write-root/t.psd".to_string());
+            let late = app.session.active().unwrap().doc.id;
+            let index = app.session.documents().iter().position(|st| st.doc.id == saver).unwrap();
+            app.session.set_active(index);
+            app.session.execute("layer.new.layer", json!({})).unwrap();
+            app.save_automation(None).unwrap();
+            for _ in 0..200 {
+                if !app.saving() {
+                    break;
+                }
+                jobs_ui::tick(&mut app, &ctx);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let late = app.session.documents().iter().find(|st| st.doc.id == late).unwrap();
+            assert_eq!(late.path, None, "background={background}: a save without a path unbinds a tab bound to the location");
         }
-        f
+    }
+
+    /// One writer per file, though a document an automation save recorded names the file by its
+    /// location below the write root while a running automation save names it by its request path:
+    /// neither a save without `path` nor File › Save on that document starts a second worker.
+    #[test]
+    fn a_save_to_a_recorded_location_waits_for_a_running_save_to_its_request_path() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let release = Arc::new(AtomicBool::new(false));
+        let writes = Arc::new(AtomicUsize::new(0));
+        let hold = |release: Arc<AtomicBool>| {
+            Arc::new(move |_: &photocraft_doc::Document, _: &str, _: &ExportSettings, _: &jobs_ui::SaveCtl| {
+                while !release.load(Ordering::Acquire) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Ok(Vec::new())
+            }) as crate::SaveFileFn
+        };
+        let services = crate::Services {
+            export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &ExportSettings| Ok((b"saved".to_vec(), Vec::new())))),
+            automation_write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+            write: Some({
+                let writes = writes.clone();
+                Box::new(move |_: &str, _: &[u8]| {
+                    writes.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
+                })
+            }),
+            automation_save: Some({
+                let save = hold(release.clone());
+                Arc::new(move |doc: &photocraft_doc::Document, path: &str, settings: &ExportSettings, ctl: &jobs_ui::SaveCtl| {
+                    save(doc, path, settings, ctl).map_err(photocraft_engine::EngineError::Other)
+                }) as crate::AutomationSaveFn
+            }),
+            save_file: Some(hold(release.clone())),
+            // As `AuthorizedWorkspace::write_location`: a path below the root keeps its spelling.
+            automation_write_location: Some(Box::new(|path: &str| {
+                Some(if path.starts_with("/write-root/") { path.to_owned() } else { format!("/write-root/{path}") })
+            })),
+            ..Default::default()
+        };
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+        let ctx = app.ctx().clone();
+        app.background_jobs = false;
+        app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        app.save_automation(Some("t.psd".into())).unwrap();
+        let recorded = app.session.active().unwrap().doc.id;
+        assert_eq!(app.session.active().unwrap().path.as_deref(), Some("/write-root/t.psd"));
+        app.background_jobs = true;
+        app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        app.save_automation(Some("t.psd".into())).unwrap();
+        assert_eq!(app.jobs.saves.len(), 1, "the second document's save is running");
+
+        let index = app.session.documents().iter().position(|st| st.doc.id == recorded).unwrap();
+        app.session.set_active(index);
+        app.session.execute("layer.new.layer", json!({})).unwrap();
+        assert!(app.save_automation(None).is_err(), "a save without `path` waits");
+        assert_eq!(app.jobs.saves.len(), 1, "no second worker writes the file");
+        let _ = crate::menus::invoke(&mut app, &ctx, "file.save", json!({}));
+        assert_eq!(app.jobs.saves.len(), 1, "File › Save starts no second worker either");
+        // A recorded File › Save writes inline, as the action runner plays it: it waits too.
+        app.background_jobs = false;
+        assert!(app.replay_save("file.save", &json!({})).is_err(), "a played File › Save waits");
+        assert_eq!(writes.load(Ordering::Relaxed), 0, "nothing is written under the running save");
+        // The same request path in the working directory is another file: that write goes ahead.
+        app.write_document("t.psd".into(), &ExportSettings::default(), true).expect("a working-directory t.psd isn't the running save's file");
+        assert_eq!(writes.load(Ordering::Relaxed), 1);
+        app.background_jobs = true;
+
+        release.store(true, Ordering::Release);
+        for _ in 0..200 {
+            if !app.saving() {
+                break;
+            }
+            jobs_ui::tick(&mut app, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!app.saving(), "the save finished");
+    }
+
+    /// A write root spelled another way than the folder a plain save names (through `..`, or a symlink to it) holds
+    /// the same files: a save there waits for a running automation save to the same file.
+    #[test]
+    fn a_save_through_another_name_for_the_write_root_waits_for_a_running_save() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(work.join("sub")).unwrap();
+        #[cfg(unix)]
+        let roots = {
+            std::os::unix::fs::symlink(&work, dir.path().join("alias")).unwrap();
+            [work.join("sub").join(".."), dir.path().join("alias")]
+        };
+        #[cfg(not(unix))]
+        let roots = [work.join("sub").join("..")];
+        for root in roots {
+            let release = Arc::new(AtomicBool::new(false));
+            let save = {
+                let release = release.clone();
+                Arc::new(move |_: &photocraft_doc::Document, _: &str, _: &ExportSettings, _: &jobs_ui::SaveCtl| {
+                    while !release.load(Ordering::Acquire) {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    Ok(Vec::new())
+                }) as crate::AutomationSaveFn
+            };
+            let root_text = root.to_string_lossy().into_owned();
+            let services = crate::Services {
+                export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &ExportSettings| Ok((b"saved".to_vec(), Vec::new())))),
+                write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+                automation_write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+                automation_save: Some(save),
+                automation_write_location: Some(Box::new(move |path: &str| Some(std::path::Path::new(&root_text).join(path).to_string_lossy().into_owned()))),
+                ..Default::default()
+            };
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+            let ctx = app.ctx().clone();
+            app.background_jobs = true;
+            app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            app.save_automation(Some("t.psd".into())).unwrap();
+            assert_eq!(app.jobs.saves.len(), 1, "the automation save is running");
+
+            app.background_jobs = false;
+            app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            let same = work.join("t.psd").to_string_lossy().into_owned();
+            assert!(app.write_document(same, &ExportSettings::default(), true).is_err(), "{} names the running save's file", root.display());
+            let other = work.join("u.psd").to_string_lossy().into_owned();
+            assert!(app.write_document(other, &ExportSettings::default(), true).is_ok(), "another file in the folder is written");
+
+            release.store(true, Ordering::Release);
+            for _ in 0..200 {
+                if !app.saving() {
+                    break;
+                }
+                jobs_ui::tick(&mut app, &ctx);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(!app.saving(), "the save finished");
+        }
+    }
+
+    /// An app whose automation saves record their file through `location` and run in the background until the
+    /// returned flag is set, with a new document open.
+    fn app_with_held_automation_saves(
+        location: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    ) -> (Box<PhotocraftApp>, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let release = Arc::new(AtomicBool::new(false));
+        let save = {
+            let release = release.clone();
+            Arc::new(move |_: &photocraft_doc::Document, _: &str, _: &ExportSettings, _: &jobs_ui::SaveCtl| {
+                while !release.load(Ordering::Acquire) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Ok(Vec::new())
+            }) as crate::AutomationSaveFn
+        };
+        let services = crate::Services {
+            export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &ExportSettings| Ok((b"saved".to_vec(), Vec::new())))),
+            write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+            automation_write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+            automation_save: Some(save),
+            automation_write_location: Some(Box::new(location)),
+            ..Default::default()
+        };
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+        app.background_jobs = true;
+        app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        (app, release)
+    }
+
+    fn finish_held_saves(app: &mut PhotocraftApp, release: &std::sync::atomic::AtomicBool) {
+        release.store(true, std::sync::atomic::Ordering::Release);
+        let ctx = app.ctx().clone();
+        for _ in 0..200 {
+            if !app.saving() {
+                break;
+            }
+            jobs_ui::tick(app, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!app.saving(), "the saves finished");
+    }
+
+    /// A running save is compared by the file it resolved when it started. Once the write root's link points at
+    /// another folder, a second save of the same name still writes through the held folder (its location now
+    /// spelled by the canonical root), so it waits; the link's spelling resolved again would name the other folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_running_save_keeps_its_file_after_the_write_root_link_is_retargeted() {
+        use std::sync::{Arc, Mutex};
+        let dir = tempfile::tempdir().unwrap();
+        let (held, other, alias) = (dir.path().join("held"), dir.path().join("other"), dir.path().join("alias"));
+        std::fs::create_dir_all(&held).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::os::unix::fs::symlink(&held, &alias).unwrap();
+        let root = Arc::new(Mutex::new(alias.clone()));
+        let (mut app, release) = {
+            let root = root.clone();
+            app_with_held_automation_saves(move |path| root.lock().ok().map(|root| root.join(path).to_string_lossy().into_owned()))
+        };
+        app.save_automation(Some("t.psd".into())).unwrap();
+        assert_eq!(app.jobs.saves.len(), 1, "the automation save is running");
+
+        std::fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(&other, &alias).unwrap();
+        *root.lock().unwrap() = std::fs::canonicalize(&held).unwrap();
+        app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        assert!(app.save_automation(Some("t.psd".into())).is_err(), "the second save writes the running save's file");
+        assert!(app.save_automation(Some("u.psd".into())).is_ok(), "another file in the folder is written");
+        finish_held_saves(&mut app, &release);
+    }
+
+    /// Two names that differ only in case are one file in a folder that ignores case, also before either save has
+    /// written it; in a folder that keeps case they are two files.
+    #[test]
+    fn a_save_to_a_case_variant_of_a_running_save_s_new_file_follows_the_folder_s_case_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let ignores_case = {
+            std::fs::write(work.join("Probe"), b"").unwrap();
+            let ignores = work.join("probe").exists();
+            std::fs::remove_file(work.join("Probe")).unwrap();
+            ignores
+        };
+        let root = work.to_string_lossy().into_owned();
+        let (mut app, release) = app_with_held_automation_saves(move |path| Some(std::path::Path::new(&root).join(path).to_string_lossy().into_owned()));
+        app.save_automation(Some("Draft.psd".into())).unwrap();
+        assert_eq!(app.jobs.saves.len(), 1, "the automation save is running");
+        assert!(!work.join("Draft.psd").exists(), "the running save has not written its file yet");
+
+        app.background_jobs = false;
+        app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        let variant = work.join("draft.psd").to_string_lossy().into_owned();
+        assert_eq!(app.write_document(variant, &ExportSettings::default(), true).is_err(), ignores_case, "draft.psd waits only where it names Draft.psd");
+        let other = work.join("other.psd").to_string_lossy().into_owned();
+        assert!(app.write_document(other, &ExportSettings::default(), true).is_ok(), "another file in the folder is written");
+        finish_held_saves(&mut app, &release);
     }
 }

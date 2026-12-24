@@ -118,7 +118,7 @@ fn hard_edge_is_sharp() {
 fn sampled_tip_is_scaled_and_oriented() {
     // Tip: left half painted.
     let tip = GrayTile::from_fn(16, 16, |x, _| if x < 8 { 1.0 } else { 0.0 });
-    let b = BrushSettings { tip: TipShape::Sampled(tip), ..brush() };
+    let b = BrushSettings { tip: TipShape::Sampled(tip).into(), ..brush() };
     let d = Dab::round(Point::new(50.0, 50.0), 20.0, 1.0);
     let r = raster(&b, &d);
     assert!(at(&r, 40, 50) > 0.99 && at(&r, 60, 50) < 0.01);
@@ -176,9 +176,11 @@ fn pencil_dabs_sit_on_the_pixel_grid() {
         assert_eq!(s.rgba(x, 9)[3], 1.0, "x {x}");
         assert_eq!(s.rgba(x, 8)[3] + s.rgba(x, 10)[3], 0.0, "x {x}");
     }
-    // A 4 px dab stays inside its cursor square.
+    // A 4 px dab stays inside its cursor square. In 8 bit: a 32-bit target paints a smaller
+    // aliased tip, nothing at 4 px (#17560).
     let b = BrushSettings { size: 4.0, ..b };
-    let s = paint(&b, &[StrokePoint::new(10.2, 5.7, 1.0)], 24, 16);
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    render_stroke(&mut s, &b, &[StrokePoint::new(10.2, 5.7, 1.0)], None, false, 1.0);
     let [x0, y0, x1, y1] = grid_square(10.2, 5.7, 4.0);
     for y in 0..16 {
         for x in 0..24 {
@@ -225,6 +227,7 @@ fn pencil_1px_line_is_the_same_whichever_way_and_however_smoothed() {
     let pixels = |a: (f64, f64), e: (f64, f64), amount: f32| {
         let mut b = BrushSettings { aliased: true, hardness: 1.0, size: 1.0, ..brush() };
         b.smoothing.amount = amount;
+        b.smoothing.catch_up_on_end = true;
         let s = paint(&b, &[StrokePoint::new(a.0, a.1, 1.0), StrokePoint::new(e.0, e.1, 1.0)], 24, 24);
         (0..24).flat_map(|y| (0..24).map(move |x| (x, y))).filter(|&(x, y)| s.rgba(x, y)[3] > 0.0).collect::<Vec<_>>()
     };
@@ -283,6 +286,43 @@ fn pencil_1px_freehand_line_never_breaks_where_it_turns() {
         assert_eq!(reached.len(), painted.len(), "the line breaks along {path:?}");
     }
 }
+
+#[test]
+fn pencil_1px_curve_has_no_holes() {
+    // #9003: a curve drawn with the 1 px Pencil broke where it bent. Each segment steps from its
+    // own column, so a pixel could be skipped between the end of one segment and the next.
+    let b = BrushSettings { aliased: true, hardness: 1.0, size: 1.0, ..brush() };
+    let curves: [Vec<StrokePoint>; 3] = [
+        (0..70).map(|i| StrokePoint::new(6.0 + 0.75 * f64::from(i), 24.0 + 13.0 * (f64::from(i) / 7.0).sin(), 1.0)).collect(),
+        (0..60).map(|i| StrokePoint::new(30.0 + 20.0 * (f64::from(i) / 9.5).cos(), 24.0 + 14.0 * (f64::from(i) / 9.5).sin(), 1.0)).collect(),
+        vec![
+            StrokePoint::new(4.3, 30.6, 1.0),
+            StrokePoint::new(9.8, 8.2, 1.0),
+            StrokePoint::new(15.1, 30.9, 1.0),
+            StrokePoint::new(27.6, 12.4, 1.0),
+            StrokePoint::new(33.2, 31.7, 1.0),
+        ],
+    ];
+    for (k, pts) in curves.iter().enumerate() {
+        let s = paint(&b, pts, 64, 48);
+        let painted: std::collections::BTreeSet<(i32, i32)> =
+            (0..48).flat_map(|y| (0..64).map(move |x| (x, y))).filter(|&(x, y)| s.rgba(x, y)[3] > 0.0).collect();
+        let Some(&start) = painted.iter().next() else { panic!("curve {k}: nothing painted") };
+        let mut seen = std::collections::BTreeSet::from([start]);
+        let mut todo = vec![start];
+        while let Some((x, y)) = todo.pop() {
+            for (dx, dy) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+                let q = (x + dx, y + dy);
+                if painted.contains(&q) && seen.insert(q) {
+                    todo.push(q);
+                }
+            }
+        }
+        let holes: Vec<_> = painted.difference(&seen).collect();
+        assert!(holes.is_empty(), "curve {k}: the stroke breaks before {holes:?}");
+    }
+}
+
 // ---------- spacing ----------
 
 #[test]
@@ -325,6 +365,7 @@ fn hard_round_presets_have_smooth_large_stroke_outlines() {
                 let mut b = preset.brush.clone();
                 b.size = 150.0;
                 b.smoothing.amount = smoothing;
+                b.smoothing.catch_up_on_end = true;
                 let mut s = Surface::new(fmt);
                 render_stroke(&mut s, &b, &line(100.0, 800.0, 120.0), None, false, 1.0);
                 let (mut min, mut max) = (f32::INFINITY, f32::NEG_INFINITY);
@@ -357,6 +398,10 @@ fn hard_round_presets_have_continuous_pressure_opacity_tapers() {
                 b.size = 150.0;
                 b.pressure_opacity = true;
                 b.smoothing.amount = smoothing;
+                // The measured lag (#11888) leaves a 49 % stroke ~150 px short of the pointer, so
+                // its end cap would fall inside the span checked below; catch-up on end paints it
+                // through to the last point.
+                b.smoothing.catch_up_on_end = true;
                 let mut s = Surface::new(fmt);
                 render_stroke(&mut s, &b, &points, None, false, 1.0);
                 assert!(s.rgba(200, 120)[3] > 0.7 && s.rgba(699, 120)[3] < 0.3, "{}: the stroke must still taper", preset.name);
@@ -443,7 +488,7 @@ fn tilt_direction_and_rotation_drive_angle() {
     p.tilt_y = -45.0; // pen leaning "up" the screen
     let pts = vec![p, StrokePoint { x: 50.0, ..p }];
     let d = dabs_of(&mk(Control::PenTilt), &pts);
-    assert!((d[0].angle.to_degrees() - 90.0).abs() < 1e-3, "{}", d[0].angle.to_degrees());
+    assert!((d[0].angle.to_degrees() - 180.0).abs() < 1e-3, "{}", d[0].angle.to_degrees());
     // Direction: travelling down the screen = -90° (counter-clockwise positive).
     let pts = vec![StrokePoint::new(0.0, 0.0, 1.0), StrokePoint::new(0.0, 50.0, 1.0)];
     let d = dabs_of(&mk(Control::Direction), &pts);
@@ -607,7 +652,8 @@ fn build_up_accumulates_over_time() {
     let (n0, a0) = hold(0.0);
     let (n1, a1) = hold(500.0);
     let (n2, a2) = hold(2000.0);
-    assert_eq!((n0, n1, n2), (1, 11, 41));
+    // A click lays two dabs with the airbrush on (#11886), then one per 50 ms at this rate.
+    assert_eq!((n0, n1, n2), (2, 12, 42));
     assert!(a0 < a1 && a1 < a2, "{a0} {a1} {a2}");
     // Without build-up, lingering adds nothing.
     let nb = BrushSettings { build_up: false, ..b };
@@ -622,15 +668,15 @@ fn huge_airbrush_time_gap_emits_bounded_catch_up() {
     let b = BrushSettings { build_up: true, build_up_rate: 1000.0, ..brush() };
     let a = StrokePoint { time: 0.0, ..StrokePoint::new(20.0, 20.0, 1.0) };
     let brief_pause = StrokePoint { time: 200.0, ..a };
-    assert_eq!(dabs_of(&b, &[a, brief_pause]).len(), 201, "a 200 ms pause should retain its airbrush build-up");
+    assert_eq!(dabs_of(&b, &[a, brief_pause]).len(), 202, "a 200 ms pause should retain its airbrush build-up (after the click's two dabs)");
 
     let z = StrokePoint { time: f64::MAX, ..a };
     let d = dabs_of(&b, &[a, z]);
-    assert!(d.len() <= 2, "a huge pause should resume with one dab, not replay its time backlog: {}", d.len());
+    assert!(d.len() <= 3, "a huge pause should resume with one dab, not replay its time backlog: {}", d.len());
     assert_eq!(d.last().map(|dab| dab.center), Some(Point::new(20.0, 20.0)));
 
     let infinite = StrokePoint { time: f64::INFINITY, ..a };
-    assert!(dabs_of(&b, &[a, infinite]).len() <= 1);
+    assert!(dabs_of(&b, &[a, infinite]).len() <= 2, "the click's two dabs, no backlog");
 }
 
 #[test]
@@ -830,8 +876,9 @@ fn wet_edges_shape_the_stroke_not_each_dab() {
     assert!(hi - lo < 0.02, "centre line is even: {lo}..{hi}");
     assert!(hi < 0.6, "wet interior is lighter: {hi}");
     for x in [80, 120, 160] {
-        let side = s.rgba(x, 50 + 16)[3];
-        assert!(side > hi + 0.15, "the side at x={x} is darker than the centre: {side} vs {hi}");
+        // The rim is where the tip's edge falls through half coverage, a pixel or two wide on a hard tip (#17439).
+        let side = (60..75).map(|y| s.rgba(x, y)[3]).fold(0.0, f32::max);
+        assert!(side > hi + 0.1, "the side at x={x} is darker than the centre: {side} vs {hi}");
     }
 }
 
@@ -844,24 +891,28 @@ fn wet_edges_and_noise() {
     // Overlap doesn't build up past a single dab.
     let single = paint(&b, &[StrokePoint::new(70.0, 50.0, 1.0)], 140, 100).rgba(70, 50)[3];
     assert!((centre - single).abs() < 0.05, "{centre} vs {single}");
-    // Rim is darker than the interior for a hard tip.
+    // Rim is darker than the interior for a hard tip, gently as measured (#17316).
     let hb = BrushSettings { hardness: 1.0, ..b };
     let d = paint(&hb, &[StrokePoint::new(50.0, 50.0, 1.0)], 100, 100);
-    assert!(d.rgba(50 + 18, 50)[3] > d.rgba(50, 50)[3] + 0.2);
-    // Noise: soft tip coverage becomes grainy (more pixels near 0/1).
+    let rim = (60..75).map(|x| d.rgba(x, 50)[3]).fold(0.0, f32::max);
+    assert!(rim > d.rgba(50, 50)[3] + 0.07, "{rim}");
+    // Noise: soft coverage gets a light grain, not the old near-binary dither.
     let soft = BrushSettings { size: 40.0, hardness: 0.0, ..brush() };
     let a = paint(&soft, &[StrokePoint::new(50.0, 50.0, 1.0)], 100, 100);
     let n = paint(&BrushSettings { noise: true, ..soft }, &[StrokePoint::new(50.0, 50.0, 1.0)], 100, 100);
-    let extreme = |s: &Surface| {
-        (30..70)
-            .flat_map(|y| (30..70).map(move |x| (x, y)))
-            .filter(|&(x, y)| {
-                let v = s.rgba(x, y)[3];
-                !(0.15..=0.85).contains(&v)
-            })
-            .count()
-    };
-    assert!(extreme(&n) > extreme(&a) + 100, "{} vs {}", extreme(&n), extreme(&a));
+    let (mut sum, mut squares, mut count) = (0.0, 0.0, 0usize);
+    for y in 30..70 {
+        for x in 30..70 {
+            let delta = 255.0 * f64::from(a.rgba(x, y)[3] - n.rgba(x, y)[3]);
+            sum += delta;
+            squares += delta * delta;
+            count += 1;
+        }
+    }
+    let mean = sum / count as f64;
+    let deviation = (squares / count as f64 - mean * mean).max(0.0).sqrt();
+    assert!(mean.abs() <= 2.0, "Noise mean {mean}");
+    assert!((10.0..=20.0).contains(&deviation), "Noise std {deviation}");
 }
 
 #[test]
@@ -869,7 +920,7 @@ fn smoothing_modes() {
     let zig: Vec<StrokePoint> = (0..40).map(|i| StrokePoint::new(i as f64 * 5.0, if i % 2 == 0 { 0.0 } else { 6.0 }, 1.0)).collect();
     let dev = |pts: &[StrokePoint]| pts.iter().map(|p| (p.y - 3.0).abs()).sum::<f64>() / pts.len() as f64;
     // Exponential smoothing reduces the zig-zag.
-    let cfg = Smoothing { amount: 0.8, ..Default::default() };
+    let cfg = Smoothing { amount: 0.8, catch_up_on_end: true, ..Default::default() };
     let sm = smooth_points(&cfg, 1.0, &zig);
     assert!(dev(&sm[5..sm.len() - 1]) < dev(&zig) * 0.5);
     // Catch-up on end finishes at the last input point; without it, the stroke ends short.
@@ -879,26 +930,29 @@ fn smoothing_modes() {
     // Pulled string: jitter smaller than the string moves nothing; the brush trails by the string.
     let ps = Smoothing { amount: 0.2, pulled_string: true, catch_up_on_end: false, ..Default::default() };
     let jitter: Vec<StrokePoint> = (0..20).map(|i| StrokePoint::new(if i % 2 == 0 { 0.0 } else { 5.0 }, 0.0, 1.0)).collect();
-    assert_eq!(smooth_points(&ps, 1.0, &jitter).len(), 1, "within the 20 px string: no motion");
+    assert_eq!(smooth_points(&ps, 1.0, &jitter).len(), 1, "within the 60 px string: no motion");
     let far = smooth_points(&ps, 1.0, &[StrokePoint::new(0.0, 0.0, 1.0), StrokePoint::new(100.0, 0.0, 1.0)]);
-    assert!((far.last().unwrap().x - 80.0).abs() < 1e-4);
+    assert!((far.last().unwrap().x - 40.0).abs() < 1e-4);
     // Adjust for zoom: at 200 % zoom the string is half as long in image pixels.
     let far = smooth_points(&ps, 2.0, &[StrokePoint::new(0.0, 0.0, 1.0), StrokePoint::new(100.0, 0.0, 1.0)]);
-    assert!((far.last().unwrap().x - 90.0).abs() < 1e-4);
+    assert!((far.last().unwrap().x - 70.0).abs() < 1e-4);
     // Stroke catch-up: a pause (timestamps) lets the brush converge on the pointer.
     let mut a = StrokePoint::new(0.0, 0.0, 1.0);
     a.time = 0.0;
     let b = StrokePoint { x: 100.0, time: 16.0, ..a };
-    let c = StrokePoint { time: 500.0, ..b };
+    let c = StrokePoint { time: 1000.0, ..b };
+    let d = StrokePoint { time: 2000.0, ..b };
     let mut s = Smoother::new(&Smoothing { amount: 0.8, catch_up: true, catch_up_on_end: false, ..Default::default() }, 1.0);
     let mut out = Vec::new();
-    for p in [a, b, c] {
+    for p in [a, b, c, d] {
         s.push(p, &mut out);
     }
-    assert!(out.last().unwrap().x > 99.0, "{}", out.last().unwrap().x);
+    // One catch-up step every 50 ms: after 2 s most of the way there, still easing in (measured
+    // at 50 %: 165 px behind at release, 16 px after 2 s, #17732).
+    assert!(out.last().unwrap().x > 80.0, "{}", out.last().unwrap().x);
     let mut s = Smoother::new(&Smoothing { amount: 0.8, catch_up: false, catch_up_on_end: false, ..Default::default() }, 1.0);
     let mut out = Vec::new();
-    for p in [a, b, c] {
+    for p in [a, b, c, d] {
         s.push(p, &mut out);
     }
     assert!(out.last().unwrap().x < 70.0, "{}", out.last().unwrap().x);
@@ -908,7 +962,7 @@ fn smoothing_modes() {
 fn disabled_smoothing_keeps_its_settings_and_paints_unsmoothed_at_every_depth() {
     let pts = vec![StrokePoint::new(10.0, 20.0, 1.0), StrokePoint::new(30.0, 8.0, 0.5), StrokePoint::new(50.0, 20.0, 0.8)];
     for pulled_string in [false, true] {
-        let smoothing = Smoothing { enabled: false, amount: 0.8, pulled_string, ..Default::default() };
+        let smoothing = Smoothing { enabled: false, amount: 0.8, pulled_string, catch_up_on_end: true, ..Default::default() };
         let got = smooth_points(&smoothing, 1.0, &pts);
         assert_eq!(got.len(), pts.len());
         for (a, b) in got.iter().zip(&pts) {
@@ -930,7 +984,10 @@ fn disabled_smoothing_keeps_its_settings_and_paints_unsmoothed_at_every_depth() 
         let mut back: Smoothing = serde_json::from_value(serde_json::to_value(&smoothing).unwrap()).unwrap();
         assert_eq!(back, smoothing);
         back.enabled = true;
-        assert!(smooth_points(&back, 1.0, &pts).iter().zip(&pts).any(|(a, b)| a.x != b.x || a.y != b.y));
+        // Re-enabled, it smooths again: different points, or fewer (a pulled string that hasn't
+        // been pulled taut leaves the brush where it started, #11888).
+        let again = smooth_points(&back, 1.0, &pts);
+        assert!(again.len() != pts.len() || again.iter().zip(&pts).any(|(a, b)| a.x != b.x || a.y != b.y));
     }
     // Existing brush JSON has no switch and must retain its old smoothing behavior.
     let legacy: Smoothing = serde_json::from_str(r#"{"amount":0.8,"pulledString":true}"#).unwrap();
@@ -940,7 +997,7 @@ fn disabled_smoothing_keeps_its_settings_and_paints_unsmoothed_at_every_depth() 
 #[test]
 fn smoothing_string_runs_from_the_lagging_brush_to_the_pointer() {
     // #3479: the canvas draws the line between the brush and the pointer.
-    let cfg = Smoothing { amount: 0.8, ..Default::default() };
+    let cfg = Smoothing { amount: 0.8, catch_up_on_end: true, ..Default::default() };
     let mut s = Smoother::new(&cfg, 1.0);
     let mut out = Vec::new();
     assert_eq!(s.string(), None, "no stroke yet");
@@ -957,31 +1014,56 @@ fn smoothing_string_runs_from_the_lagging_brush_to_the_pointer() {
 }
 
 #[test]
-fn smoothing_pulls_by_time_not_by_how_often_the_device_reports() {
-    // The pointer jumps 100 px and is held there for 32 ms, reported at 1000 Hz or about 60 Hz.
-    let cfg = Smoothing { amount: 0.8, catch_up: true, catch_up_on_end: false, ..Default::default() };
-    let run = |interval: f64| {
+fn smoothing_steps_once_per_pen_sample_and_merges_fast_mouse_samples() {
+    // Measured in the reference application: a pen sample moves the brush the same share of the
+    // way whether samples come 8, 16 or 32 ms apart, towards the sample before it. Mouse moves
+    // that come faster than it reads them are merged, about one per frame (#17732).
+    let cfg = Smoothing { amount: 0.5, catch_up: false, catch_up_on_end: false, ..Default::default() };
+    let a = crate::dynamics::smoothing_pull(0.5);
+    let run = |interval: f64, pen: bool| {
         let mut s = Smoother::new(&cfg, 1.0);
         let mut out = Vec::new();
-        s.push(StrokePoint::new(0.0, 0.0, 1.0), &mut out);
-        let mut t = 0.0;
-        while t < 32.0 {
-            t += interval;
-            s.push(StrokePoint { time: t, ..StrokePoint::new(100.0, 0.0, 1.0) }, &mut out);
+        for i in 0..=10 {
+            let p = StrokePoint { time: f64::from(i) * interval, ..StrokePoint::new(f64::from(i) * 10.0, 0.0, 1.0) };
+            s.push(if pen { p } else { StrokePoint { pressure_present: false, ..p } }, &mut out);
         }
         out.last().map_or(0.0, |p| p.x)
     };
-    let (fast, slow) = (run(1.0), run(16.0));
-    // Two 16 ms steps of a 0.2 pull: 1 - 0.8² = 36 % of the way.
-    assert!((slow - 36.0).abs() < 1e-4, "{slow}");
-    assert!((fast - slow).abs() < 1e-4, "1000 Hz {fast} vs 60 Hz {slow}");
+    // Steps towards 0, 10, …, 90 px: the newest sample's step waits for the next report.
+    let want: f64 = (1..10).fold(0.0, |x, i| x + (f64::from(i) * 10.0 - x) * a);
+    for interval in [8.0, 16.0, 32.0] {
+        let got = run(interval, true);
+        assert!((got - want).abs() < 1e-9, "pen samples {interval} ms apart: {got}, want {want}");
+    }
+    assert!((run(16.0, false) - want).abs() < 1e-9, "a mouse at 60 Hz steps once per sample");
+    assert!(run(4.0, false) < want - 1.0, "a mouse at 250 Hz is merged, so the brush lags further");
     // Without timestamps each point is one step, as before.
     let mut s = Smoother::new(&cfg, 1.0);
     let mut out = Vec::new();
     for x in [0.0, 100.0] {
         s.push(StrokePoint::new(x, 0.0, 1.0), &mut out);
     }
-    assert!((out.last().map_or(0.0, |p| p.x) - 20.0).abs() < 1e-4);
+    assert!((out.last().map_or(0.0, |p| p.x) - 50.0).abs() < 1e-4);
+}
+
+#[test]
+fn pen_samples_that_share_a_frames_time_each_take_their_step() {
+    // The canvas stamps the samples of one frame with the frame's time, and a tablet reports
+    // several per frame. The reference application steps per pen sample, so they lag no more
+    // than the same samples with times of their own.
+    let cfg = Smoothing { amount: 0.25, catch_up: true, catch_up_on_end: false, ..Default::default() };
+    let run = |time: &dyn Fn(u32) -> f64| {
+        let mut s = Smoother::new(&cfg, 1.0);
+        let mut out = Vec::new();
+        for i in 0..=12 {
+            s.push(StrokePoint { time: time(i), ..StrokePoint::new(f64::from(i) * 10.0, 0.0, 1.0) }, &mut out);
+        }
+        out.last().map_or(0.0, |p| p.x)
+    };
+    // After the press: samples in the press's own frame, all at time 0, read as a stroke without
+    // timestamps until time passes.
+    let (own, framed) = (run(&|i| f64::from(i) * 5.0), run(&|i| f64::from(i.div_ceil(3)) * 16.0));
+    assert!((own - framed).abs() < 1e-9, "own times {own}, three per frame {framed}");
 }
 
 #[test]
@@ -1005,7 +1087,7 @@ fn a_smoothed_brush_keeps_the_pressure_of_where_it_is_when_the_pen_lifts() {
     // a hairline from the trailing brush to the pointer.
     let pts: Vec<StrokePoint> =
         (0..=20).map(|i| StrokePoint { time: f64::from(i) * 4.0, ..StrokePoint::new(f64::from(i) * 10.0, 0.0, if i < 20 { 1.0 } else { 0.05 }) }).collect();
-    let out = smooth_points(&Smoothing { amount: 0.8, ..Default::default() }, 1.0, &pts);
+    let out = smooth_points(&Smoothing { amount: 0.8, catch_up_on_end: true, ..Default::default() }, 1.0, &pts);
     let (last, rest) = out.split_last().unwrap();
     assert_eq!((last.x, last.pressure), (200.0, 0.05), "the catch-up still ends at the pen's last sample");
     let lifted = rest.last().unwrap();
@@ -1021,20 +1103,20 @@ fn a_pulled_string_brush_takes_the_pose_along_the_string() {
     let a = StrokePoint { rotation: 350.0, ..StrokePoint::new(0.0, 0.0, 1.0) };
     let b = StrokePoint { rotation: 10.0, tilt_x: 40.0, ..StrokePoint::new(100.0, 0.0, 0.0) };
     let out = smooth_points(&ps, 1.0, &[a, b]);
-    // The 20 px string leaves the brush 80 % of the way to the pointer.
+    // The 60 px string leaves the brush 40 % of the way to the pointer.
     let p = out.last().unwrap();
-    assert!((p.x - 80.0).abs() < 1e-4, "{}", p.x);
-    assert!((p.pressure - 0.2).abs() < 1e-4, "{}", p.pressure);
-    assert!((p.tilt_x - 32.0).abs() < 1e-3, "{}", p.tilt_x);
-    // Rotation the short way round: 350° + 80 % of 20°.
-    assert!((p.rotation - 6.0).abs() < 1e-3, "{}", p.rotation);
+    assert!((p.x - 40.0).abs() < 1e-4, "{}", p.x);
+    assert!((p.pressure - 0.6).abs() < 1e-4, "{}", p.pressure);
+    assert!((p.tilt_x - 16.0).abs() < 1e-3, "{}", p.tilt_x);
+    // Rotation the short way round: 350° + 40 % of 20°.
+    assert!((p.rotation - 358.0).abs() < 1e-3, "{}", p.rotation);
 }
 
 #[test]
 fn a_smoothed_brush_catches_up_with_a_pen_lifted_in_place() {
     // #7747: only the pressure changes while the pointer stands still. The brush lags in pose,
     // so catch-up must keep running and the stroke end at the pen's last pressure.
-    let cfg = Smoothing { amount: 0.8, ..Default::default() };
+    let cfg = Smoothing { amount: 0.8, catch_up_on_end: true, ..Default::default() };
     let mut s = Smoother::new(&cfg, 1.0);
     let mut out = Vec::new();
     s.push(StrokePoint::new(50.0, 50.0, 1.0), &mut out);
@@ -1042,7 +1124,7 @@ fn a_smoothed_brush_catches_up_with_a_pen_lifted_in_place() {
     assert!(out.last().unwrap().pressure > 0.5, "the brush trails in pressure: {:?}", out.last());
     assert!(s.lagging(), "a pose behind the pointer is still catching up");
     // Held long enough, the brush arrives and stops asking for time.
-    for i in 1..=200 {
+    for i in 1..=1000 {
         s.push(StrokePoint { time: 32.0 + f64::from(i) * 16.0, ..StrokePoint::new(50.0, 50.0, 0.0) }, &mut out);
     }
     assert!(!s.lagging(), "{:?}", out.last());
@@ -1053,7 +1135,7 @@ fn a_smoothed_brush_catches_up_with_a_pen_lifted_in_place() {
 #[test]
 fn catch_up_on_stroke_end_finishes_the_pose_of_a_still_pen() {
     // #7747: tilt, rotation and wheel changed in place; the end catch-up lands on all of them.
-    let cfg = Smoothing { amount: 0.8, ..Default::default() };
+    let cfg = Smoothing { amount: 0.8, catch_up_on_end: true, ..Default::default() };
     let a = StrokePoint { rotation: 350.0, ..StrokePoint::new(50.0, 50.0, 1.0) };
     let b = StrokePoint { time: 16.0, tilt_x: 40.0, tilt_y: -20.0, rotation: 10.0, wheel: 0.5, ..StrokePoint::new(50.0, 50.0, 1.0) };
     let mut s = Smoother::new(&cfg, 1.0);
@@ -1072,7 +1154,18 @@ fn catch_up_on_stroke_end_finishes_the_pose_of_a_still_pen() {
 
 #[test]
 fn pose_axes_override_only_the_selected_stylus_components() {
-    let input = StrokePoint { x: 20.0, y: 30.0, pressure: 0.71, tilt_x: 13.0, tilt_y: -27.0, rotation: 67.0, wheel: 0.24, time: 73.0 };
+    let input = StrokePoint {
+        x: 20.0,
+        y: 30.0,
+        pressure: 0.71,
+        pressure_present: true,
+        tilt_x: 13.0,
+        tilt_y: -27.0,
+        rotation: 67.0,
+        rotation_present: Some(true),
+        wheel: 0.24,
+        time: 73.0,
+    };
     for enabled in [false, true] {
         for (x, y) in [(false, false), (true, false), (false, true), (true, true)] {
             let b: BrushSettings = serde_json::from_value(serde_json::json!({"pose": {
@@ -1147,6 +1240,7 @@ fn pose_axes_legacy_combined_override_and_existing_rotation_pressure_are_preserv
                 tilt_y: if enabled && legacy { -18.0 } else { input.tilt_y },
                 pressure: if enabled { 0.4 } else { input.pressure },
                 rotation: if enabled { 120.0 } else { input.rotation },
+                rotation_present: if enabled { Some(true) } else { input.rotation_present },
                 ..input
             };
             assert_eq!(crate::dynamics::apply_pose(&b, input), expected);
@@ -1314,7 +1408,7 @@ fn tail_preview_shows_the_stroke_as_finishing_it_would() {
     // Live previews draw the smoothing catch-up tail before the stroke ends: compositing the
     // tail preview over the incremental composite gives exactly the finished stroke.
     let fmt = PixelFormat::new(ColorMode::Rgb, SampleType::U16, true);
-    let b = BrushSettings { size: 9.0, smoothing: Smoothing { amount: 0.7, ..Default::default() }, ..brush() };
+    let b = BrushSettings { size: 9.0, smoothing: Smoothing { amount: 0.7, catch_up_on_end: true, ..Default::default() }, ..brush() };
     let pts: Vec<StrokePoint> = (0..12).map(|i| StrokePoint::new(5.0 + i as f64 * 9.0, 20.0 + (i % 3) as f64 * 7.0, 1.0)).collect();
     let pre = Surface::new(fmt);
     let mut live = pre.clone();
@@ -1327,9 +1421,71 @@ fn tail_preview_shows_the_stroke_as_finishing_it_would() {
     render_stroke(&mut done, &b, &pts, None, false, 1.0);
     assert!((0..60).all(|y| (0..120).all(|x| live.rgba(x, y) == done.rgba(x, y))));
     // Without smoothing (and past the first dab) finishing adds nothing.
-    let mut r = StrokeRenderer::new(&brush(), Some(fmt), 1.0);
+    let unsmoothed = BrushSettings { smoothing: Smoothing { enabled: false, ..Default::default() }, ..brush() };
+    let mut r = StrokeRenderer::new(&unsmoothed, Some(fmt), 1.0);
     r.push(&pts);
     assert!(r.tail_preview().is_none());
+}
+
+#[test]
+fn sampled_dabs_are_the_same_in_their_tight_box_with_rows_cut_to_the_tip() {
+    // A sampled dab is computed over the rotated tip's own box, and in each row only where the
+    // tip can land; at any angle (just off a right angle too), flip, roundness and projection,
+    // the pixels match scanning the whole square that fits any rotation, which is 0 elsewhere.
+    let tip = GrayTile::from_fn(37, 23, |x, y| 0.05 + ((x * 7 + y * 13) % 11) as f32 / 11.0);
+    let dual = DualBrush { enabled: true, tip: TipShape::Sampled(GrayTile::from_fn(15, 40, |x, _| 0.1 + (x % 3) as f32 / 3.0)), ..Default::default() };
+    let b = BrushSettings { tip: TipShape::Sampled(tip).into(), dual_brush: dual, ..brush() };
+    let ctx = BrushContext::new(&b);
+    let half_pi = std::f32::consts::FRAC_PI_2;
+    for angle in [0.0, 0.3, -1.1, half_pi, half_pi + 1e-6, half_pi - 3e-7, 3.0, std::f32::consts::PI] {
+        for (roundness, flip, proj) in [(1.0, false, 1.0), (0.35, true, 1.0), (0.8, false, 0.4)] {
+            let d = Dab { angle, roundness, flip_x: flip, proj_scale: proj, proj_angle: 0.7, ..Dab::round(Point::new(60.3, 41.7), 40.0, 0.9) };
+            for dual in [false, true] {
+                let what = format!("angle {angle}, roundness {roundness}, flip {flip}, projection {proj}, dual {dual}");
+                let r = ctx.dab_rect(&d, dual);
+                let square = crate::render::rect_around(&d, d.radius * std::f32::consts::SQRT_2);
+                let (mut cut, mut full) = (Vec::new(), Vec::new());
+                ctx.rasterize(&d, dual, r, &mut cut);
+                crate::render::FULL_SCAN.with(|f| f.set(true));
+                ctx.rasterize(&d, dual, square, &mut full);
+                crate::render::FULL_SCAN.with(|f| f.set(false));
+                assert!(full.iter().any(|&v| v > 0.0), "{what}");
+                let (sw, rw) = (square.width() as i32, r.width() as i32);
+                for y in square.y0..square.y1 {
+                    for x in square.x0..square.x1 {
+                        let v = full[((y - square.y0) * sw + (x - square.x0)) as usize];
+                        let got = if r.contains(x, y) { cut[((y - r.y0) * rw + (x - r.x0)) as usize] } else { 0.0 };
+                        assert!(v == got, "{what}: pixel ({x}, {y}) is {got}, scanning the square gives {v}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn composite_live_shows_the_finished_stroke_after_every_chunk() {
+    // A big smoothed Dual Brush stroke: its tail spans many coverage tiles and moves every step,
+    // so the tiles it redraws, the ones it leaves and the ones the stroke covers all occur. The
+    // zigzag's corners are cut by the smoothing, so earlier tails reach where the stroke never
+    // paints and must be taken back.
+    let dual = DualBrush { enabled: true, size: 90.0, spacing: 0.3, mode: MaskMode::Overlay, roundness: 0.7, ..Default::default() };
+    let b = BrushSettings { size: 70.0, hardness: 0.3, spacing: 0.05, dual_brush: dual, smoothing: Smoothing { amount: 0.9, ..Default::default() }, ..brush() };
+    let pts: Vec<StrokePoint> = (0..40).map(|i| StrokePoint::new(60.0 + i as f64 * 8.0, if i % 8 < 4 { 60.0 } else { 160.0 }, 1.0)).collect();
+    for fmt in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F] {
+        let pre = Surface::with_default(fmt, &[0.2, 0.5, 0.9, 1.0]);
+        let mut live = pre.clone();
+        let mut r = StrokeRenderer::new(&b, Some(fmt), 1.0);
+        let mut tail = Rect::EMPTY;
+        for (n, chunk) in pts.chunks(3).enumerate() {
+            r.push(chunk);
+            tail = r.composite_live(tail, &pre, &mut live, None, false).1;
+            let mut done = pre.clone();
+            render_stroke(&mut done, &b, &pts[..(n * 3 + chunk.len())], None, false, 1.0);
+            let same = (0..220).all(|y| (0..480).all(|x| live.rgba(x, y) == done.rgba(x, y)));
+            assert!(same, "{fmt:?}: after chunk {n} the live preview differs from the finished stroke");
+        }
+    }
 }
 
 #[test]
@@ -1339,7 +1495,7 @@ fn live_union_of_passes_matches_merging_the_finished_passes_after_every_chunk() 
     // every pass and merging them with `composite_union_many` gives (the commit takes these pixels).
     let base = BrushSettings { size: 14.0, hardness: 0.6, opacity: 0.6, ..brush() };
     let mut brushes = vec![base.clone()];
-    brushes.push(BrushSettings { smoothing: Smoothing { amount: 0.7, ..Default::default() }, ..base.clone() });
+    brushes.push(BrushSettings { smoothing: Smoothing { amount: 0.7, catch_up_on_end: true, ..Default::default() }, ..base.clone() });
     let mut b = base.clone();
     b.dual_brush.enabled = true;
     b.dual_brush.size = 6.0;
@@ -1785,6 +1941,63 @@ fn an_8bit_soft_stroke_is_dithered_instead_of_banded() {
     assert!(err < 0.15, "row averages are {err} levels off the float render");
 }
 
+/// `strokes` soft, low-opacity strokes along the same line on a white `fmt` surface, each with its
+/// own seed (as the commands derive one from each stroke's points).
+fn overlapping_soft_strokes(fmt: PixelFormat, strokes: u64) -> Surface {
+    let mut s = Surface::with_default(fmt, &[1.0, 1.0, 1.0, 1.0]);
+    for seed in 1..=strokes {
+        let b = BrushSettings { size: 120.0, hardness: 0.0, opacity: 0.1, color: [0.0, 0.0, 0.0, 1.0], pressure_size: false, seed, ..Default::default() };
+        render_stroke(&mut s, &b, &line(0.0, 300.0, 100.0), None, false, 1.0);
+    }
+    s
+}
+
+/// Largest root-mean-square difference, in 8-bit levels, of one of `got`'s rows from `want`'s
+/// (channel `ch`): the grain a row shows on top of the true value.
+fn worst_row_grain(got: &Surface, want: &Surface, ch: usize) -> f32 {
+    let mut worst = 0.0f32;
+    for y in 30..170 {
+        let mut sq = 0.0;
+        for x in 100..200 {
+            let d = (got.rgba(x, y)[ch] - want.rgba(x, y)[ch]) * 255.0;
+            sq += d * d;
+        }
+        worst = worst.max((sq / 100.0).sqrt());
+    }
+    worst
+}
+
+/// #9156: the dither's noise was the same for every stroke, so each overlapping stroke rounded
+/// the same pixels up and the same pixels down, and the strokes built up a fixed grain.
+#[test]
+fn overlapping_8bit_soft_strokes_do_not_build_up_grain() {
+    let reference = overlapping_soft_strokes(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true), 40);
+    let eight = overlapping_soft_strokes(PixelFormat::RGBA8, 40);
+    // Rounding each stroke independently leaves noise that levels off near 2 levels (RMS) and keeps
+    // every row's average true; one pattern for all strokes grew past 8 levels and drifted by 1.5.
+    let grain = worst_row_grain(&eight, &reference, 0);
+    assert!(grain < 3.0, "rows are {grain} levels (RMS) off the float render");
+    let err = worst_row_error(&eight, &reference);
+    assert!(err < 0.6, "row averages are {err} levels off the float render");
+}
+
+/// The Eraser's soft strokes are dithered too (#9156), in the alpha they leave.
+#[test]
+fn overlapping_8bit_soft_erases_do_not_build_up_grain() {
+    let erase = |fmt: PixelFormat| {
+        let mut s = Surface::with_default(fmt, &[0.0, 0.0, 0.0, 1.0]);
+        for seed in 1..=40 {
+            let b = BrushSettings { size: 120.0, hardness: 0.0, opacity: 0.1, erase: true, pressure_size: false, seed, ..Default::default() };
+            render_stroke(&mut s, &b, &line(0.0, 300.0, 100.0), None, false, 1.0);
+        }
+        s
+    };
+    let reference = erase(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    let eight = erase(PixelFormat::RGBA8);
+    let grain = worst_row_grain(&eight, &reference, 3);
+    assert!(grain < 3.0, "alpha rows are {grain} levels (RMS) off the float render");
+}
+
 #[test]
 fn dithering_never_moves_an_exact_colour_or_an_untouched_pixel() {
     let mut s = Surface::with_default(PixelFormat::RGBA8, &[1.0, 1.0, 1.0, 1.0]);
@@ -1874,16 +2087,55 @@ fn large_tips_render_the_same_in_parallel_and_serially() {
     }
 }
 
+/// The general loop (sampled tips, per-tip textures) paints the same pixels on the thread pool
+/// and serially, at 8-bit, 16-bit and float depth.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn general_loop_strokes_render_the_same_in_parallel_and_serially_at_every_depth() {
+    let tip = GrayTile::from_fn(16, 16, |x, y| if (x + y) % 3 == 0 { 1.0 } else { 0.4 });
+    let mut textured = BrushSettings { size: 120.0, hardness: 0.3, ..brush() };
+    textured.texture = Texture { enabled: true, pattern: Pattern::Tile(tip.clone()), each_tip: true, ..Default::default() };
+    let strokes = [BrushSettings { size: 120.0, tip: TipShape::Sampled(tip).into(), color: [0.9, 0.2, 0.1, 1.0], ..brush() }, textured];
+    let full = Rect::new(0, 0, 400, 200);
+    let formats = [PixelFormat::RGBA8, PixelFormat::RGBA8.with_sample(SampleType::U16), PixelFormat::RGBA32F];
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            crate::render::set_parallel_min_pixels(crate::render::DEFAULT_PARALLEL_MIN_PIXELS);
+        }
+    }
+    let _restore = Restore;
+    for fmt in formats {
+        for (i, b) in strokes.iter().enumerate() {
+            let render = |parallel_from: usize| -> Vec<f32> {
+                crate::render::set_parallel_min_pixels(parallel_from);
+                let mut s = Surface::new(fmt);
+                s.fill_rect(full, &[0.5, 0.5, 0.5, 1.0]);
+                render_stroke(&mut s, b, &line(80.0, 320.0, 100.0), None, false, 1.0);
+                s.read_region(full)
+            };
+            let parallel = render(0);
+            let serial = render(usize::MAX);
+            assert_eq!(parallel.len(), serial.len());
+            let diff = parallel.iter().zip(&serial).filter(|(a, b)| a.to_bits() != b.to_bits()).count();
+            assert_eq!(diff, 0, "stroke {i} at {fmt:?}: {diff} pixels differ between the parallel and the serial render");
+            // Colour channels only: the opaque background's alpha (1.0) is always 0.5 away from 0.5.
+            assert!(parallel.as_chunks::<4>().0.iter().any(|px| px[..3].iter().any(|v| (*v - 0.5).abs() > 0.1)), "stroke {i} at {fmt:?} painted something");
+        }
+    }
+}
+
 /// A CMYK document with its own profile: blend modes other than Normal convert each pixel through
 /// that profile, which is active per thread, so a stroke composited in parallel gives the pixels the
 /// serial path gives (the workers enter the caller's CMYK space too).
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_parallel_composite_converts_through_the_documents_cmyk_profile() {
-    use photocraft_cms::synth::{CmykParams, cmyk_profile};
+    use craft_cms::synth::{CmykParams, cmyk_profile};
     use photocraft_color::convert::{CmykSpace, with_cmyk_space};
     let profile =
-        cmyk_profile(&CmykParams { description: "Brush Test CMYK".into(), tvi: [0.26, 0.26, 0.26, 0.3], grid_a2b: 5, grid_b2a: 9, ..Default::default() });
+        cmyk_profile(&CmykParams { description: "Brush Test CMYK".into(), tvi: [0.26, 0.26, 0.26, 0.3], grid_a2b: 5, grid_b2a: 9, ..Default::default() })
+            .unwrap();
     let bytes = profile.to_bytes();
     let Some(space) = CmykSpace::for_profile(Some(&bytes)) else { panic!("the synthetic profile is a CMYK space") };
     let fmt = PixelFormat::new(ColorMode::Cmyk, SampleType::U16, true);
@@ -1994,4 +2246,265 @@ fn touches_covers_every_pixel_with_coverage() {
     assert!(!r.touches(Rect::new(400, 400, 400, 400)), "empty");
     assert!(r.touches(Rect::new(i32::MIN, i32::MIN, i32::MAX, i32::MAX)), "huge, without a huge scan");
     assert!(!r.touches(Rect::new(1_000_000, 1_000_000, i32::MAX, i32::MAX)));
+}
+
+/// The sharpest turn, in degrees, between consecutive dab-to-dab steps.
+fn sharpest_turn(dabs: &[Dab]) -> f64 {
+    let steps: Vec<(f64, f64)> =
+        dabs.windows(2).map(|w| (w[1].center.x - w[0].center.x, w[1].center.y - w[0].center.y)).filter(|(x, y)| x.hypot(*y) > 1e-6).collect();
+    steps.windows(2).map(|w| (w[0].0 * w[1].1 - w[0].1 * w[1].0).atan2(w[0].0 * w[1].0 + w[0].1 * w[1].1).abs().to_degrees()).fold(0.0, f64::max)
+}
+
+/// A fast circle the pointer reported only 12 times (8 ms apart, 30° per sample).
+fn fast_circle() -> Vec<StrokePoint> {
+    sparse_circle(8.0)
+}
+
+/// A circle the pointer reported only 12 times, `ms` apart (30°, 41 px per sample).
+fn sparse_circle(ms: f64) -> Vec<StrokePoint> {
+    (0..=12)
+        .map(|i| {
+            let a = f64::from(i) * std::f64::consts::TAU / 12.0;
+            StrokePoint { time: f64::from(i) * ms, ..StrokePoint::new(100.0 + 80.0 * a.cos(), 100.0 + 80.0 * a.sin(), 1.0) }
+        })
+        .collect()
+}
+
+/// `pts`, then the pointer held still at the last one for a second (the canvas repeats a held
+/// pointer's point every frame), so Stroke Catch-Up can bring the lagging brush in (#11888).
+fn held(mut pts: Vec<StrokePoint>) -> Vec<StrokePoint> {
+    let last = *pts.last().expect("a point");
+    pts.extend((1..=60).map(|i| StrokePoint { time: last.time + f64::from(i) * 16.0, ..last }));
+    pts
+}
+
+#[test]
+fn smoothing_rounds_the_corners_of_a_fast_stroke_where_it_keeps_turning() {
+    // #2138: with Smoothing ticked, a fast curve is drawn as a curve, not a polygon through the
+    // pointer samples. Unticked, the samples are still joined by straight lines. Above 0 % the
+    // smoothed path is rounded where it keeps turning one way, as in the reference application,
+    // and a zigzag, turning left and right in turn, keeps its corners.
+    let b = |enabled, amount, catch_up_on_end| BrushSettings {
+        size: 10.0,
+        spacing: 0.1,
+        smoothing: Smoothing { enabled, amount, catch_up_on_end, ..Default::default() },
+        ..brush()
+    };
+    let polygon = sharpest_turn(&dabs_of(&b(false, 0.0, true), &fast_circle()));
+    assert!(polygon > 25.0, "smoothing off keeps the corners ({polygon:.1}°)");
+    let zigzag: Vec<StrokePoint> =
+        (0..=8).map(|i| StrokePoint { time: f64::from(i) * 16.0, ..StrokePoint::new(f64::from(i) * 40.0, if i % 2 == 0 { 0.0 } else { 60.0 }, 1.0) }).collect();
+    for amount in [0.05, 0.2] {
+        let round = sharpest_turn(&dabs_of(&b(true, amount, false), &held(sparse_circle(50.0))));
+        assert!(round < 8.0, "Smoothing {amount}: the circle is rounded ({round:.1}°)");
+        let corners = sharpest_turn(&dabs_of(&b(true, amount, false), &zigzag));
+        assert!(corners > 20.0, "Smoothing {amount}: the zigzag keeps its corners ({corners:.1}°)");
+    }
+    {
+        let amount = 0.0;
+        // Without the end catch-up, which jumps straight to the last pointer position. Samples
+        // 41 px apart, 50 ms; then the pointer holds still.
+        let d = dabs_of(&b(true, amount, false), &held(sparse_circle(50.0)));
+        // Net angle about the circle centre (100, 100), unwrapped per step.
+        let swept: f64 = d
+            .windows(2)
+            .map(|w| {
+                let at = |c: &Dab| (c.center.y - 100.0).atan2(c.center.x - 100.0);
+                let step = at(&w[1]) - at(&w[0]);
+                if step > std::f64::consts::PI {
+                    step - std::f64::consts::TAU
+                } else if step < -std::f64::consts::PI {
+                    step + std::f64::consts::TAU
+                } else {
+                    step
+                }
+            })
+            .sum::<f64>()
+            .abs();
+        assert!(swept > std::f64::consts::PI, "Smoothing {amount}: the stroke sweeps only {:.0}° of the circle", swept.to_degrees());
+        let turn = sharpest_turn(&d);
+        assert!(turn < 6.0, "Smoothing {amount}: the sharpest turn between dabs is {turn:.1}°");
+        // With it, the stroke still ends at the last pointer position.
+        let (end, last) = (dabs_of(&b(true, amount, true), &fast_circle()).last().map(|d| d.center), fast_circle()[12]);
+        assert!(end.is_some_and(|c| (c.x - last.x).hypot(c.y - last.y) < 1.0), "Smoothing {amount}: ends at {end:?}");
+    }
+}
+
+#[test]
+fn rounded_corners_keep_a_straight_stroke_straight_and_evenly_spaced() {
+    let pts: Vec<_> = (0..=10).map(|i| StrokePoint { time: f64::from(i) * 8.0, ..StrokePoint::new(f64::from(i) * 20.0, 50.0, 1.0) }).collect();
+    let on = BrushSettings { size: 10.0, spacing: 0.25, smoothing: Smoothing { amount: 0.0, ..Default::default() }, ..brush() };
+    let d = dabs_of(&on, &pts);
+    assert!(d.iter().all(|d| (d.center.y - 50.0).abs() < 1e-4), "dabs stay on the line");
+    let gaps: Vec<f64> = d.windows(2).map(|w| w[1].center.x - w[0].center.x).collect();
+    assert!(gaps.iter().all(|g| (g - 2.5).abs() < 1e-6), "spacing is kept: {gaps:?}");
+    assert!((d.last().map_or(0.0, |d| d.center.x) - 200.0).abs() < 2.5, "reaches the end");
+}
+
+#[test]
+fn rounded_corners_run_one_sample_behind_a_moving_pointer_and_catch_up_when_it_holds_or_lifts() {
+    // The arc into the newest sample waits for the sample after it, which decides its heading
+    // (#2138). While the pointer moves, the stroke is drawn one sample behind it, on top of
+    // Smoothing's own lag (none here, at 0 %). The brush tools hide that by previewing the
+    // waiting arc as their tail; the tools that can't preview a tail (Dodge, Burn, Sponge, Blur,
+    // Sharpen, Smudge) show it. A held pointer (its point repeated) and lifting the pen (finish)
+    // each draw the waiting arc at once. The three are checked apart.
+    let b = BrushSettings { size: 10.0, spacing: 0.1, smoothing: Smoothing { amount: 0.0, ..Default::default() }, ..brush() };
+    let pts = fast_circle();
+    let reaches = |d: &[Dab], p: &StrokePoint| d.iter().any(|d| (d.center.x - p.x).hypot(d.center.y - p.y) < 1.5);
+    let new = || (crate::dynamics::DabGenerator::new(&b, 1.0), Vec::new(), Vec::new());
+
+    // Moving: each new sample draws up to the one before it, not to itself (the 12th closes the
+    // circle on the first, which is drawn already).
+    let (mut g, mut d, mut dual) = new();
+    for (k, p) in pts.iter().enumerate() {
+        g.push(std::slice::from_ref(p), &mut d, &mut dual);
+        if (2..12).contains(&k) {
+            assert!(reaches(&d, &pts[k - 1]), "moving: sample {} is drawn once sample {k} arrives", k - 1);
+            assert!(!reaches(&d, p), "moving: sample {k} waits for the next one");
+        }
+    }
+
+    // Held: the same point again, later, draws the waiting arc.
+    let (mut g, mut d, mut dual) = new();
+    g.push(&pts[..=6], &mut d, &mut dual);
+    assert!(!reaches(&d, &pts[6]), "held: not drawn before the pointer holds");
+    g.push(&[StrokePoint { time: pts[6].time + 16.0, ..pts[6] }], &mut d, &mut dual);
+    assert!(reaches(&d, &pts[6]), "held: a repeated point draws the arc into it");
+
+    // Lifted: finish draws the last arc, and the stroke is the one the commit paints. (Up to
+    // sample 11: the 12th lands on the first, which is drawn already.)
+    let part = &pts[..12];
+    let (mut g, mut d, mut dual) = new();
+    g.push(part, &mut d, &mut dual);
+    assert!(!reaches(&d, &part[11]), "lifted: the last arc waits until the pen lifts");
+    g.finish(&mut d, &mut dual);
+    assert!(reaches(&d, &part[11]), "lifted: finish draws the last arc");
+    assert_eq!(d, dabs_of(&b, part), "lifted: live and committed dabs are the same");
+}
+
+#[test]
+fn rounded_corners_are_the_same_however_the_points_arrive() {
+    // The live stroke feeds points in frame-sized batches; the commit feeds them all at once.
+    let b = BrushSettings { size: 10.0, spacing: 0.1, smoothing: Smoothing { amount: 0.0, ..Default::default() }, ..brush() };
+    let pts = fast_circle();
+    let whole = dabs_of(&b, &pts);
+    for chunk in [1, 2, 5] {
+        let mut g = crate::dynamics::DabGenerator::new(&b, 1.0);
+        let (mut d, mut dual) = (Vec::new(), Vec::new());
+        for c in pts.chunks(chunk) {
+            g.push(c, &mut d, &mut dual);
+        }
+        g.finish(&mut d, &mut dual);
+        assert_eq!(d.len(), whole.len(), "chunks of {chunk}");
+        assert!(d.iter().zip(&whole).all(|(a, b)| a.center == b.center), "chunks of {chunk}");
+    }
+}
+
+#[test]
+fn rounded_corners_do_not_replay_a_long_build_up_pause() {
+    // A long pause between two samples on a turn is one gap, which the airbrush's stalled-backlog
+    // guard drops, not many arc pieces that each replay their share of it as Build-up dabs.
+    let pts = [
+        StrokePoint { time: 0.0, ..StrokePoint::new(0.0, 0.0, 1.0) },
+        StrokePoint { time: 8.0, ..StrokePoint::new(60.0, 0.0, 1.0) },
+        StrokePoint { time: 60_000.0, ..StrokePoint::new(60.0, 60.0, 1.0) },
+    ];
+    let b = |smooth| BrushSettings {
+        size: 10.0,
+        spacing: 0.25,
+        build_up: true,
+        build_up_rate: 20.0,
+        smoothing: Smoothing { enabled: smooth, amount: 0.0, ..Default::default() },
+        ..brush()
+    };
+    let (off, on) = (dabs_of(&b(false), &pts).len(), dabs_of(&b(true), &pts).len());
+    assert!(on < off * 2, "smoothing on: {on} dabs, off: {off}");
+}
+
+#[test]
+fn build_up_accumulates_on_a_smoothed_hold() {
+    let b = |build_up| BrushSettings {
+        build_up,
+        build_up_rate: 20.0,
+        flow: 0.05,
+        size: 20.0,
+        hardness: 1.0,
+        smoothing: Smoothing { enabled: true, amount: 0.0, catch_up: true, ..Default::default() },
+        ..brush()
+    };
+    let mut a = StrokePoint::new(50.0, 50.0, 1.0);
+    a.time = 0.0;
+    let z = StrokePoint { time: 2000.0, ..a };
+    let (on, off) = (dabs_of(&b(true), &[a, z]).len(), dabs_of(&b(false), &[a, z]).len());
+    assert!(on > off, "smoothed hold: build-up on {on} dabs, off {off}");
+}
+
+#[test]
+fn rounded_corners_survive_hostile_points() {
+    let b = BrushSettings { size: 10.0, spacing: 0.1, smoothing: Smoothing { amount: 0.0, ..Default::default() }, ..brush() };
+    let pts = [
+        StrokePoint::new(0.0, 0.0, 1.0),
+        StrokePoint::new(f64::NAN, 5.0, 1.0),
+        StrokePoint::new(1e300, -1e300, 1.0),
+        StrokePoint::new(f64::INFINITY, 0.0, 1.0),
+        StrokePoint::new(3.0, 3.0, 1.0),
+        StrokePoint::new(3.0, 3.0, 1.0),
+    ];
+    let _ = dabs_of(&b, &pts);
+}
+
+#[test]
+fn rounded_corners_settle_back_onto_a_straight_line() {
+    // A sharp corner, then a long straight run sampled every 20 px: the arc's overshoot past the
+    // corner dies out instead of swinging the line from side to side. At 0 % the corners are
+    // still rounded but nothing lags, so this measures the curve alone: with any lag (#11888)
+    // the brush cuts the corner and needs its own time to come back onto the line.
+    let mut pts = vec![StrokePoint::new(0.0, 0.0, 1.0), StrokePoint::new(60.0, 0.0, 1.0)];
+    pts.extend((1..=10).map(|i| StrokePoint::new(60.0, f64::from(i) * 20.0, 1.0)));
+    let pts: Vec<_> = pts.into_iter().enumerate().map(|(i, p)| StrokePoint { time: i as f64 * 8.0, ..p }).collect();
+    let b = BrushSettings { size: 10.0, spacing: 0.1, smoothing: Smoothing { amount: 0.0, ..Default::default() }, ..brush() };
+    let d = dabs_of(&b, &pts);
+    assert!(d.iter().any(|d| d.center.y >= 120.0), "the stroke reaches the straight tail");
+    let off = |from: f64| d.iter().filter(|d| d.center.y >= from).map(|d| (d.center.x - 60.0).abs()).fold(0.0, f64::max);
+    assert!(off(120.0) < 0.5, "the line is straight again after a few samples ({:.2} px off)", off(120.0));
+}
+
+#[test]
+fn rounded_corners_bend_only_one_way_round_a_touchpad_circle() {
+    // A fast circle drawn on a laptop touchpad, as the canvas recorded it: samples 6 to 16 ms and
+    // 45 to 230 px apart, every one turning the same way. The stroke must too. Guessing the
+    // heading at the newest sample put S-bends into the arcs, and the circle came out lumpy.
+    let recorded = [
+        (0.0, 459.0, 919.7),
+        (6.2, 502.4, 792.2),
+        (12.5, 620.5, 634.8),
+        (28.9, 813.4, 467.6),
+        (45.6, 1026.7, 361.0),
+        (62.4, 1214.6, 319.6),
+        (79.1, 1345.2, 345.1),
+        (95.7, 1421.3, 418.5),
+        (112.4, 1464.9, 549.3),
+        (129.0, 1451.3, 722.8),
+        (145.8, 1360.8, 911.2),
+        (154.1, 1193.8, 1095.0),
+        (162.3, 972.4, 1253.1),
+        (178.9, 756.0, 1325.2),
+        (195.6, 612.1, 1331.9),
+        (212.3, 536.6, 1301.7),
+    ];
+    let pts: Vec<StrokePoint> = recorded.iter().map(|&(time, x, y)| StrokePoint { time, ..StrokePoint::new(x, y, 1.0) }).collect();
+    for amount in [0.0, 0.05, 0.1, 0.5] {
+        let b = BrushSettings { size: 10.0, spacing: 0.1, smoothing: Smoothing { amount, catch_up_on_end: false, ..Default::default() }, ..brush() };
+        let d = dabs_of(&b, &pts);
+        let steps: Vec<(f64, f64)> =
+            d.windows(2).map(|w| (w[1].center.x - w[0].center.x, w[1].center.y - w[0].center.y)).filter(|(x, y)| x.hypot(*y) > 1e-6).collect();
+        // The samples turn clockwise on screen (y down): a positive cross product.
+        let against =
+            steps.windows(2).map(|w| (w[0].0 * w[1].1 - w[0].1 * w[1].0).atan2(w[0].0 * w[1].0 + w[0].1 * w[1].1).to_degrees()).fold(0.0, |m: f64, t| m.min(t));
+        let turned: f64 = steps.windows(2).map(|w| (w[0].0 * w[1].1 - w[0].1 * w[1].0).atan2(w[0].0 * w[1].0 + w[0].1 * w[1].1).to_degrees()).sum();
+        assert!(steps.len() >= 3, "Smoothing {amount}: only {} dab steps drawn for the circle", steps.len());
+        assert!(turned > 180.0, "Smoothing {amount}: the stroke turns only {turned:.0}° round the circle");
+        assert!(against > -0.05, "Smoothing {amount}: a step turns {against:.2}° against the circle");
+    }
 }

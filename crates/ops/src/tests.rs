@@ -14,6 +14,31 @@ fn edit(h: &mut History, cur: &mut Arc<Document>, label: &str, f: impl FnOnce(&m
     h.record(label, before, LayerTarget::default());
 }
 
+/// A failed local transaction drops its visibility flags; a successful local purge keeps them.
+#[test]
+fn visibility_capture_follows_rollback_snapshot_and_purge() {
+    let mut doc = base();
+    doc.insert_above(None, Layer::raster("Second", doc.pixel_format()));
+    let ids = [doc.layers[0].id, doc.layers[1].id];
+    let mut cur = Arc::new(doc);
+    let mut history = History::default();
+    history.begin_visibility_capture(&[]);
+    edit(&mut history, &mut cur, "Prefix", |doc| doc.layer_mut(ids[0]).unwrap().visible = false);
+    history.add_current_visibility(&ids[..1]);
+    let prefix = cur.clone();
+    let checkpoint = history.clone();
+    edit(&mut history, &mut cur, "Failed part", |doc| doc.layer_mut(ids[1]).unwrap().visible = false);
+    history.add_current_visibility(&ids[1..]);
+    cur = history.rollback().unwrap().0;
+    assert_eq!(cur.as_ref(), prefix.as_ref());
+    assert_eq!(history.captured_visibility(), Some(ids[..1].as_ref()));
+    assert_eq!(checkpoint.captured_visibility(), Some(ids[..1].as_ref()), "a cloned snapshot is isolated");
+    edit(&mut history, &mut cur, "Successful part", |doc| doc.layer_mut(ids[1]).unwrap().visible = false);
+    history.add_current_visibility(&ids[1..]);
+    assert!(history.purge_last());
+    assert_eq!(history.captured_visibility(), Some(ids.as_ref()), "purging a local record keeps its actual change");
+}
+
 #[test]
 fn undo_redo_cycle() {
     let mut h = History::default();
@@ -77,7 +102,7 @@ fn state_accessor_matches_entries() {
 /// (no source) once a new step discards it.
 #[test]
 fn brush_source_follows_its_state() {
-    let mut h = History::new(3);
+    let mut h = History::new(4);
     let mut cur = Arc::new(base());
     assert_eq!(h.brush_source(), Some(0), "default: the oldest state");
     assert!(!h.set_brush_source(1), "no such row yet");
@@ -90,7 +115,7 @@ fn brush_source_follows_its_state() {
     assert_eq!((h.brush_source(), h.row_doc(1, &cur).unwrap().name.as_str()), (Some(1), "a"));
     assert_eq!(h.row_doc(2, &cur).unwrap().name, "b", "a redo row");
     cur = h.redo(cur).unwrap().0;
-    // Open falls off the 3-state limit: A's state moves up to row 0 and stays the source.
+    // Open falls off the 4-state limit: A's state moves up to row 0 and stays the source.
     edit(&mut h, &mut cur, "C", |d| d.name = "c".into());
     edit(&mut h, &mut cur, "D", |d| d.name = "d".into());
     assert_eq!(h.entries(), ["A", "B", "C", "D"]);
@@ -100,16 +125,20 @@ fn brush_source_follows_its_state() {
     edit(&mut h, &mut cur, "F", |d| d.name = "f".into());
     assert_eq!(h.entries(), ["A", "D", "E", "F"]);
     assert_eq!((h.brush_source(), h.row_doc(0, &cur).unwrap().name.as_str()), (Some(0), "a"));
-    // A redo state as the source, discarded by a new step: no source until one is set.
+    // A redo state as the source, and a new step that discards the later states: the source stays,
+    // as the last row, and stays the source, so the next click paints from it again (#12844).
     cur = h.undo(cur).unwrap().0;
     assert!(h.set_brush_source(3), "the greyed F row");
     assert_eq!((h.brush_source(), h.row_doc(3, &cur).unwrap().name.as_str()), (Some(3), "f"));
     assert!(h.row_doc(4, &cur).is_none() && h.row_id(4).is_none());
     edit(&mut h, &mut cur, "G", |d| d.name = "g".into());
-    assert_eq!(h.brush_source(), None);
+    assert_eq!(h.brush_source(), Some(4), "the source state is kept, as the last row");
+    assert_eq!(h.row_doc(4, &cur).unwrap().name, "f", "and is still the state it was");
+    assert!(!h.can_redo(), "the kept state is not a state the document can step forward to");
     // The current state as the source keeps it once it becomes a past state; once it is no
-    // longer the source, it falls off as usual.
+    // longer the source, it falls off as usual, and so does a state kept only as a source.
     assert!(h.set_brush_source(3));
+    assert_eq!(h.row_doc(4, &cur), None, "the state kept as the old source goes with that choice");
     edit(&mut h, &mut cur, "H", |d| d.name = "h".into());
     assert_eq!((h.brush_source(), h.row_doc(2, &cur).unwrap().name.as_str()), (Some(2), "g"));
     assert!(h.set_brush_source(1));
@@ -303,8 +332,8 @@ fn non_linear_steps_respect_the_state_limit_and_the_tile_counter() {
     cur = h.undo(cur).unwrap().0;
     cur = h.undo(cur).unwrap().0;
     edit(&mut h, &mut cur, "branch", |d| d.name = "branch".into());
-    assert_eq!(h.past_len(), 3, "the oldest states beyond the limit go");
-    assert_eq!(h.entries(), ["paint 1", "paint 2", "paint 3", "branch"]);
+    assert_eq!(h.past_len(), 2, "the oldest states beyond the limit go");
+    assert_eq!(h.entries(), ["paint 2", "paint 3", "branch"]);
     assert_counter(&h, &cur);
 }
 
@@ -429,6 +458,66 @@ fn step_visibility_follows_steps_and_spans_removed_ones() {
 }
 
 #[test]
+/// A linear step keeps the source state and drops the later steps before it, so the kept state now
+/// follows the current one directly: selecting it has to cover the dropped steps' visibility changes
+/// too, as removing a state does (#12844 review).
+fn a_step_keeping_a_later_source_spans_the_dropped_steps_visibility() {
+    let vis = |h: &History| {
+        let mut v: Vec<u64> = h.current_visibility().iter().map(|l| l.0).collect();
+        v.sort_unstable();
+        v
+    };
+    // Open, then steps A, B, C changing layers 1, 2, 3; back to A, so B and C are later states.
+    let mut h = History::new(50);
+    let mut cur = Arc::new(base());
+    for (i, label) in ["A", "B", "C"].into_iter().enumerate() {
+        edit(&mut h, &mut cur, label, |d| d.name = label.to_lowercase());
+        h.add_current_visibility(&[LayerId(i as u64 + 1)]);
+    }
+    cur = h.undo(cur).unwrap().0;
+    cur = h.undo(cur).unwrap().0;
+    assert_eq!(cur.name, "a", "A is current, B and C later");
+    let last = h.past_len() + h.redo_labels().count();
+    assert!(h.set_brush_source(last), "the farthest later state (C) is the source");
+    let kept = h.row_id(last).unwrap();
+    edit(&mut h, &mut cur, "D", |d| d.name = "d".into());
+    assert_eq!(h.row_of(kept), Some(h.past_len() + 1), "the step kept C and dropped B");
+    // The History panel selects the kept row: it now spans B, so B's change applies with it.
+    let (c, _) = h.redo(cur).unwrap();
+    assert_eq!(c.name, "c", "the kept state is the one selected");
+    assert_eq!(vis(&h), [2, 3], "selecting it covers the dropped step's visibility change");
+}
+
+#[test]
+/// The kept source need not be the farthest later state: a step also drops the states after it, and
+/// those stay beyond the kept one, so selecting the kept row does not apply their visibility changes.
+fn a_kept_source_with_later_dropped_states_does_not_span_them() {
+    let vis = |h: &History| {
+        let mut v: Vec<u64> = h.current_visibility().iter().map(|l| l.0).collect();
+        v.sort_unstable();
+        v
+    };
+    // Open, then steps A, B, C changing layers 1, 2, 3; back to A, so B is next and C farther.
+    let mut h = History::new(50);
+    let mut cur = Arc::new(base());
+    for (i, label) in ["A", "B", "C"].into_iter().enumerate() {
+        edit(&mut h, &mut cur, label, |d| d.name = label.to_lowercase());
+        h.add_current_visibility(&[LayerId(i as u64 + 1)]);
+    }
+    cur = h.undo(cur).unwrap().0;
+    cur = h.undo(cur).unwrap().0;
+    assert!(h.set_brush_source(h.past_len() + 1), "the next later state (B) is the source");
+    let kept = h.row_id(h.past_len() + 1).unwrap();
+    let beyond = h.row_id(h.past_len() + 2).unwrap();
+    edit(&mut h, &mut cur, "D", |d| d.name = "d".into());
+    assert_eq!(h.row_of(kept), Some(h.past_len() + 1), "the step kept B");
+    assert_eq!(h.row_of(beyond), None, "and dropped C, which came after it");
+    let (b, _) = h.redo(cur).unwrap();
+    assert_eq!(b.name, "b", "the kept state is the one selected");
+    assert_eq!(vis(&h), [2], "selecting B leaves C's visibility change where it was");
+}
+
+#[test]
 fn rollback_takes_the_last_record_back_exactly_in_both_modes() {
     // Non-linear, with redo states: the moved states go back to the redo side and the
     // document the step replaced (A) is current again, not the last former redo state (C).
@@ -504,7 +593,7 @@ fn rollback_brings_back_the_states_the_limit_dropped_for_the_step() {
     cur = h.undo(cur).unwrap().0;
     h.redo(cur).unwrap();
     assert!(h.rollback().is_none());
-    assert_eq!(h.entries(), ["B", "C", "D"]);
+    assert_eq!(h.entries(), ["C", "D"]);
     // The byte budget: the trim after the step keeps only its newest state; the rollback
     // brings back the rest and the tile counter follows.
     let mut h = History { non_linear: true, ..History::default() };
@@ -538,7 +627,7 @@ fn rollback_puts_states_back_behind_the_pinned_brush_source() {
     h.max_states = 2;
     let a = cur.clone();
     edit(&mut h, &mut cur, "D", |d| d.name = "d".into());
-    assert_eq!(h.entries(), ["Open", "C", "D"], "A and B go, the source (Open) stays");
+    assert_eq!(h.entries(), ["Open", "D"], "A, B and C go, the source (Open) stays");
     let (d, _) = h.rollback().unwrap();
     assert!(Arc::ptr_eq(&d, &a));
     assert_eq!(h.entries(), ["Open", "A"]);
@@ -571,6 +660,69 @@ fn rollback_puts_states_back_behind_the_pinned_brush_source() {
 }
 
 #[test]
+fn sampler_history_through_pinned_eviction_survives_rollback() {
+    for byte_budget in [false, true] {
+        let mut h = History::new(50);
+        let mut cur = Arc::new(base());
+        assert!(h.set_brush_source(0));
+        let samplers: [&[[f64; 2]]; 4] = [&[], &[[1.5, 1.5]], &[[1.5, 1.5], [2.5, 2.5]], &[[1.5, 1.5], [3.5, 3.5]]];
+        for (i, pair) in samplers.windows(2).enumerate() {
+            if i == 2 {
+                if byte_budget {
+                    h.max_bytes = 1;
+                } else {
+                    h.max_states = 3;
+                }
+            }
+            let before = cur.clone();
+            let mut doc = (*cur).clone();
+            doc.layers[0].surface_mut().unwrap().write_pixel(1, 1, &[i as f32 / 8.0, 0.0, 0.0, 1.0]);
+            cur = Arc::new(doc);
+            h.record_with_color_samplers(["Add A", "Add B", "Move B"][i], before, LayerTarget::default(), Some(ColorSamplerChange::new(pair[0], pair[1])));
+        }
+        if byte_budget {
+            assert_eq!(h.trim(&cur), 1);
+        }
+        assert_eq!(h.entries(), ["Open", "Add B", "Move B"]);
+        let mut undo = h.clone();
+        undo.undo(cur).unwrap();
+        assert_eq!(undo.current_color_sampler_change().unwrap().before(), samplers[0]);
+        assert_eq!(undo.current_color_sampler_change().unwrap().after(), samplers[2]);
+
+        let before_move = h.rollback().unwrap().0;
+        assert_eq!(h.entries(), ["Open", "Add A", "Add B"]);
+        assert_eq!(h.current_color_sampler_change().unwrap().before(), samplers[1]);
+        assert_eq!(h.current_color_sampler_change().unwrap().after(), samplers[2]);
+        if byte_budget {
+            assert_counter(&h, &before_move);
+        }
+    }
+}
+
+/// A new step keeps the History Brush's source among the later states (#12844): stepping forward to it brings back the
+/// sampler list it was made with, and stepping back the new step's own.
+#[test]
+fn a_kept_source_state_keeps_its_sampler_list() {
+    let doc = Arc::new(base());
+    let next = || Arc::new((*doc).clone());
+    let a: &[[f64; 2]] = &[[1.5, 1.5]];
+    let b: &[[f64; 2]] = &[[1.5, 1.5], [2.5, 2.5]];
+    let c: &[[f64; 2]] = &[[4.5, 4.5]];
+    let mut h = History::new(50);
+    h.record_with_color_samplers("Add A", next(), LayerTarget::default(), Some(ColorSamplerChange::new(&[], a)));
+    h.record_with_color_samplers("Add B", next(), LayerTarget::default(), Some(ColorSamplerChange::new(a, b)));
+    h.record("Paint", next(), LayerTarget::default());
+    h.undo(next()).unwrap();
+    h.undo(next()).unwrap();
+    h.undo(next()).unwrap();
+    assert!(h.set_brush_source(3));
+    h.record_with_color_samplers("Add C", next(), LayerTarget::default(), Some(ColorSamplerChange::new(&[], c)));
+    h.redo(next()).unwrap();
+    let change = h.current_color_sampler_change().unwrap();
+    assert_eq!((h.current_label(), change.before(), change.after()), ("Paint", c, b));
+}
+
+#[test]
 fn max_states_bound() {
     let mut h = History::new(3);
     let mut cur = Arc::new(base());
@@ -582,8 +734,8 @@ fn max_states_bound() {
         cur = d;
         n += 1;
     }
-    assert_eq!(n, 3);
-    assert_eq!(cur.name, "6");
+    assert_eq!(n, 2);
+    assert_eq!(cur.name, "7");
 }
 
 #[test]
@@ -1133,6 +1285,7 @@ fn transferred_tiles_cannot_make_the_budget_check_underestimate_current() {
 }
 
 #[test]
+/// Clear History changes the state list without changing pixels and remains undoable where the operation permits it.
 fn clear_states_keeps_the_document_and_undo_brings_the_list_back() {
     let mut h = History::new(10);
     let mut cur = Arc::new(base());
@@ -1154,6 +1307,170 @@ fn clear_states_keeps_the_document_and_undo_brings_the_list_back() {
     assert_eq!(h.entries(), entries);
     assert_eq!(h.redo_labels().collect::<Vec<_>>(), ["C"], "the redo state is back too");
     assert!(!h.is_cleared());
+}
+
+#[test]
+/// Finalizing a grouped action must not discard an accepted Clear merely because its captured history was empty.
+fn an_action_preserves_an_accepted_clear_over_an_empty_capture() {
+    let mut captured = History::new(50);
+    assert!(!captured.clear_states(), "ordinary empty Clear still refuses");
+    captured.preserve_action_clear(&History::new(50));
+    assert!(!captured.is_cleared(), "no boundary without an accepted Clear");
+    let mut later = captured.clone();
+    let original = Arc::new(base());
+    let mut current = original.clone();
+    edit(&mut later, &mut current, "Black source", |doc| doc.name = "black".into());
+    assert!(later.set_brush_source(1));
+    current = later.undo(current).unwrap().0;
+    assert!(Arc::ptr_eq(&current, &original));
+    assert!(later.clear_states(), "the live redo row makes Clear legitimate");
+    captured.preserve_action_clear(&later);
+    assert!(captured.is_cleared() && captured.can_undo());
+    assert_eq!(captured.undo_label(), Some(CLEAR_HISTORY_LABEL));
+    let Some(ActionBrushSource::Cleared(source)) = captured.preserve_action_brush_source(&later) else { panic!("the exact cleared source must survive") };
+    assert_eq!(source.doc.name, "black");
+    captured.set_cleared_brush_snapshot(7);
+    let restored = captured.undo(current.clone()).unwrap().0;
+    assert!(Arc::ptr_eq(&restored, &current), "Undo Clear restores the list, not pixels");
+    assert!(!captured.is_cleared());
+    assert_eq!(captured.brush_source_snapshot(), Some(7));
+    assert_eq!(captured.past_len(), 0);
+}
+
+#[test]
+/// Non-linear history moves every later state, the kept source too, to the earlier side: it is an
+/// ordinary state from then on, so an Undo that puts it back on the later side can step forward
+/// to it again, and the panel no longer marks it (#12844).
+fn a_non_linear_step_releases_the_kept_source_mark() {
+    let mut h = History::new(50);
+    let mut cur = Arc::new(base());
+    edit(&mut h, &mut cur, "A", |d| d.name = "a".into());
+    edit(&mut h, &mut cur, "B", |d| d.name = "b".into());
+    cur = h.undo(cur).unwrap().0;
+    assert!(h.set_brush_source(2), "the later B row as the source");
+    let kept = h.row_id(2).unwrap();
+    edit(&mut h, &mut cur, "C", |d| d.name = "c".into());
+    assert!(h.is_kept_source(kept), "the linear step kept B as the source");
+    h.non_linear = true;
+    edit(&mut h, &mut cur, "D", |d| d.name = "d".into());
+    assert!(!h.is_kept_source(kept), "B is an earlier state now, not a kept one");
+    // Back to C: B is the next later state and D the farthest; with D deleted, B is the only one.
+    cur = h.undo(cur).unwrap().0;
+    cur = h.undo(cur).unwrap().0;
+    assert_eq!(cur.name, "c");
+    assert!(h.remove_later(1), "delete D");
+    assert_eq!(h.redo_label(), Some("B"));
+    assert!(h.can_redo(), "Step Forward reaches B again");
+}
+
+#[test]
+/// A non-linear record that is rolled back (a cancelled compound step) puts the kept source back on
+/// the later side, and it is kept again: listed, not a state to step forward to (#12844 review).
+fn rolling_back_a_non_linear_record_keeps_the_source_again() {
+    let mut h = History::new(50);
+    let mut cur = Arc::new(base());
+    edit(&mut h, &mut cur, "A", |d| d.name = "a".into());
+    edit(&mut h, &mut cur, "B", |d| d.name = "b".into());
+    cur = h.undo(cur).unwrap().0;
+    assert!(h.set_brush_source(2), "the later B row as the source");
+    let kept = h.row_id(2).unwrap();
+    edit(&mut h, &mut cur, "C", |d| d.name = "c".into());
+    h.non_linear = true;
+    edit(&mut h, &mut cur, "D", |d| d.name = "d".into());
+    assert!(!h.is_kept_source(kept));
+    cur = h.rollback().unwrap().0;
+    assert_eq!(cur.name, "c", "the record is taken back");
+    assert!(h.is_kept_source(kept), "B is kept again");
+    assert!(!h.can_redo(), "and is not a state to step forward to");
+}
+
+#[test]
+/// A grouped action may move the source to another row; the fold then releases the state the
+/// previous step kept only as a source, as choosing another source does (#12844 review).
+fn consolidating_a_group_that_moved_the_source_releases_the_kept_state() {
+    let mut h = History::new(50);
+    let mut cur = Arc::new(base());
+    for i in 0..4 {
+        edit(&mut h, &mut cur, &format!("paint {i}"), |d| {
+            d.layers[0].surface_mut().unwrap().write_pixel(1, 1, &[i as f32 / 8.0, 0.0, 0.0, 1.0]);
+        });
+    }
+    cur = h.undo(cur).unwrap().0;
+    let last = h.past_len() + 1;
+    assert!(h.set_brush_source(last), "the later state as the source");
+    let kept = h.row_id(last).unwrap();
+    edit(&mut h, &mut cur, "branch", |d| d.name = "b".into());
+    assert_eq!(h.row_of(kept), Some(h.past_len() + 1), "the step kept the source state");
+    // The group's live history chooses another source; the fold works on the history captured
+    // before the group, which still lists the kept state.
+    let mut later = h.clone();
+    assert!(later.set_brush_source(0));
+    assert_eq!(later.row_of(kept), None, "the live list released the kept state");
+    let mut fold = h.clone();
+    edit(&mut fold, &mut cur, "Action: x", |d| d.name = "action".into());
+    fold.preserve_action_brush_source(&later);
+    assert_eq!(fold.brush_source(), Some(0), "the consolidated source is the group's choice");
+    assert_eq!(fold.row_of(kept), None, "the fold releases the state the moved source left behind");
+    assert_eq!(fold.redo_labels().count(), 0, "no dimmed row is left out of redo");
+    assert!(!fold.can_redo());
+}
+
+#[test]
+/// While a Clear History is undoable the tile counter counts the cleared states; a folded
+/// snapshot source takes its kept row out of that list, and out of the counter too (#12844 review).
+fn a_folded_cleared_source_releases_the_kept_state_from_the_counter() {
+    let mut h = History::new(50);
+    let mut cur = Arc::new(base());
+    for i in 0..4 {
+        edit(&mut h, &mut cur, &format!("paint {i}"), |d| {
+            d.layers[0].surface_mut().unwrap().write_pixel(1, 1, &[i as f32 / 8.0, 0.0, 0.0, 1.0]);
+        });
+    }
+    cur = h.undo(cur).unwrap().0;
+    assert!(h.set_brush_source(h.past_len() + 1), "the later state as the source");
+    edit(&mut h, &mut cur, "branch", |d| d.name = "b".into());
+    assert!(h.clear_states());
+    h.max_bytes = usize::MAX;
+    assert_eq!(h.trim(&cur), 0, "the budget check builds the counter over the cleared states");
+    assert_counter(&h, &cur);
+    h.set_cleared_brush_snapshot(7);
+    assert!(h.is_cleared() && h.past_len() == 0, "the Clear stays");
+    assert_counter(&h, &cur);
+    assert_eq!(h.pixel_bytes(&cur), h.unique_bytes(&cur) + tile_bytes(&cur, &mut HashSet::new()), "the released row counts no longer");
+}
+
+#[test]
+/// A grouped action that lets a pending Clear's source row go must take that row out of the
+/// cleared list while the fold runs: Undo Clear History puts the list back, and the released row
+/// must not return as a state to step forward to, nor keep counting pixels (#12844 review).
+fn consolidating_a_group_releases_the_kept_row_of_a_cleared_list() {
+    let mut h = History::new(50);
+    let mut cur = Arc::new(base());
+    for i in 0..4 {
+        edit(&mut h, &mut cur, &format!("paint {i}"), |d| {
+            d.layers[0].surface_mut().unwrap().write_pixel(1, 1, &[i as f32 / 8.0, 0.0, 0.0, 1.0]);
+        });
+    }
+    cur = h.undo(cur).unwrap().0;
+    assert!(h.set_brush_source(h.past_len() + 1), "the farthest later state as the source");
+    let kept = h.row_id(h.past_len() + 1).unwrap();
+    edit(&mut h, &mut cur, "branch", |d| d.name = "b".into());
+    assert!(h.clear_states(), "the kept row travels with the cleared states");
+    h.max_bytes = usize::MAX;
+    assert_eq!(h.trim(&cur), 0, "the budget check builds the counter over the cleared states");
+    assert_counter(&h, &cur);
+    let held = h.pixel_bytes(&cur);
+    // The group's live history lets the cleared source go; the captured history still holds its row.
+    let mut later = h.clone();
+    later.set_cleared_brush_snapshot(7);
+    let mut fold = h.clone();
+    fold.preserve_action_brush_source(&later);
+    assert!(fold.pixel_bytes(&cur) < held, "the released row stops counting against the budget");
+    assert_counter(&fold, &cur);
+    let (restored, _) = fold.undo(cur.clone()).unwrap();
+    assert!(Arc::ptr_eq(&restored, &cur), "Undo Clear restores the list, not pixels");
+    assert_eq!(fold.row_of(kept), None, "the released row is gone from the restored list");
+    assert!(!fold.can_redo(), "nothing the source change released is redoable");
 }
 
 #[test]

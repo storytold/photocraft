@@ -1,4 +1,4 @@
-//! Large-file fixtures (#216, #5107), generated at test time by `photocraft_psd::fixtures`: a 20 MP
+//! Large-file fixtures (#216, #5107), generated at test time by `craft_psd::fixtures`: a 20 MP
 //! layered PSD, a 150-layer layout, a PSD just under Photoshop's 2 GB cap and a 4.4 GB PSB. Each
 //! is opened through `photocraft_io`, checked (size, layers, masks, effects, merged pixels), saved
 //! again and re-opened.
@@ -9,10 +9,10 @@
 
 use std::path::PathBuf;
 
+use craft_psd::Version;
+use craft_psd::fixtures::{Grid, LAYERED_20MP, LAYOUT_150, PSB_4GB, PSD_2GB, Streamed};
 use photocraft_doc::{Document, LayerContent};
 use photocraft_geom::Rect;
-use photocraft_psd::Version;
-use photocraft_psd::fixtures::{Grid, LAYERED_20MP, LAYOUT_150, PSB_4GB, PSD_2GB, Streamed};
 
 /// Raster layers, groups, masked layers, layers with effects and hidden layers in `doc`.
 fn census(doc: &Document) -> [usize; 5] {
@@ -42,7 +42,7 @@ fn check_grid(g: &Grid, doc: &Document, what: &str) {
     ];
     assert_eq!(census(doc), want, "{what}: [raster, groups, masked, with effects, hidden]");
     for (x, y) in g.sample_points() {
-        let px = photocraft_compose::render(doc, Rect::from_xywh(x as i32, y as i32, 1, 1)).px;
+        let px = photocraft_compose::render(doc, Rect::from_xywh(x as i32, y as i32, 1, 1)).into_px();
         let got = px.first().copied().unwrap_or_default();
         let want = g.expected(x, y);
         for c in 0..3 {
@@ -58,25 +58,27 @@ fn grid_roundtrip(g: Grid, what: &str) {
     let t = std::time::Instant::now();
     let bytes = g.build(Version::Psd).and_then(|f| f.to_bytes()).unwrap();
     let gen_s = t.elapsed().as_secs_f64();
+    let input_mb = bytes.len() as f64 / 1e6;
     let t = std::time::Instant::now();
     let res = photocraft_io::import("fixture.psd", &bytes).unwrap();
     let open_s = t.elapsed().as_secs_f64();
+    drop(bytes);
     check_grid(&g, &res.document, what);
+
     let out = photocraft_io::export(&res.document, "fixture.psd", &Default::default()).unwrap();
+    drop(res);
+    let output_mb = out.bytes.len() as f64 / 1e6;
     let again = photocraft_io::import("fixture.psd", &out.bytes).unwrap();
+    drop(out);
     check_grid(&g, &again.document, &format!("{what}, saved and re-opened"));
-    eprintln!(
-        "{what}: {:.1} MB, generated in {gen_s:.2} s, opened in {open_s:.2} s, saved as {:.1} MB",
-        bytes.len() as f64 / 1e6,
-        out.bytes.len() as f64 / 1e6
-    );
+    eprintln!("{what}: {input_mb:.1} MB, generated in {gen_s:.2} s, opened in {open_s:.2} s, saved as {output_mb:.1} MB");
 }
 
-/// 150 layers in 15 groups on A4 at 300 ppi, with masks, hidden layers, closed groups and drop
-/// shadows.
+/// 150 layers in 15 groups, with masks, hidden layers, closed groups and drop shadows.
 #[test]
 fn layout_with_150_layers_opens_and_saves() {
-    grid_roundtrip(LAYOUT_150, "150-layer layout");
+    // The 80-pixel cells leave room for the shadows between layers.
+    grid_roundtrip(Grid { width: 800, height: 1200, ..LAYOUT_150 }, "150-layer layout");
 }
 
 /// A 20 MP layered photo: background, five layers in two groups, a mask and a drop shadow.
@@ -137,7 +139,7 @@ fn streamed_roundtrip(case: &Streamed) {
     drop(res);
     // Version 2 = PSB: a re-save past 2 GB must switch to PSB; a smaller one stays PSD.
     let psb = out.bytes.get(4..6) == Some(&[0, 2]);
-    assert!(psb || (case.version == Version::Psd && (out.bytes.len() as u64) < photocraft_psd::fixtures::PSD_MAX_FILE_BYTES), "{}", case.name);
+    assert!(psb || (case.version == Version::Psd && (out.bytes.len() as u64) < craft_psd::fixtures::PSD_MAX_FILE_BYTES), "{}", case.name);
     eprintln!(
         "{}: saved {:.2} GB ({}) in {:.1} s, warnings {:?}",
         case.name,

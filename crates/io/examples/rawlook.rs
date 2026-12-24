@@ -11,7 +11,7 @@
 
 use std::time::Instant;
 
-use photocraft_cms::{Builtin, Intent, Transform};
+use craft_cms::{Builtin, Intent, Transform};
 use photocraft_codecs::{self as codecs, ChannelLayout, EncodeOptions, Format, Image};
 use photocraft_raw::{DevelopOptions, develop_sensor};
 
@@ -91,7 +91,7 @@ fn mean_de(a: &[f32], b: &[f32]) -> f64 {
 fn to_srgb(rgb: &[u16]) -> Vec<f32> {
     let t = Transform::new(Builtin::ProPhotoCompat.profile(), Builtin::Srgb.profile(), Intent::RelativeColorimetric, false).expect("transform");
     let mut out = vec![0u16; rgb.len()];
-    t.convert_u16(rgb, 3, &mut out, 3, false);
+    t.convert_u16(rgb, 3, &mut out, 3, false).unwrap();
     out.iter().map(|v| f32::from(*v) / 65535.0).collect()
 }
 
@@ -161,7 +161,7 @@ fn synthetic() {
     times.sort_by(f64::total_cmp);
     let p = photocraft_raw::embedded_preview(&bytes).expect("preview");
     let t = Instant::now();
-    let img = codecs::decode_as(Format::Jpeg, p.jpeg).expect("jpeg");
+    let img = codecs::decode_as(Format::Jpeg, &p).expect("jpeg");
     let dec = t.elapsed().as_secs_f64() * 1e3;
     let r = photocraft_raw::Reference { width: img.width(), height: img.height(), rgb: img.data() };
     let t = Instant::now();
@@ -184,7 +184,7 @@ fn main() {
             _ => files.push(a),
         }
     }
-    println!("| file | fit | ΔE grid fallback → fit | ΔE full fallback → fit | fit ms | develop ms |");
+    println!("| file | fit | grid neutral fallback → fit (ΔE; L* for a black-and-white fit) | ΔE full default develop → fit | fit ms | develop ms |");
     println!("|---|---|---|---|---|---|");
     for f in files {
         let bytes = std::fs::read(&f).expect("read");
@@ -205,21 +205,24 @@ fn main() {
         let dev_ms = t.elapsed().as_secs_f64() * 1e3;
         // Independent check against the largest preview.
         let p = photocraft_raw::embedded_preview(&bytes).expect("preview");
-        let raw_jpeg = codecs::decode_as_with(Format::Jpeg, p.jpeg, &codecs::DecodeOptions { keep_orientation: true, ..Default::default() }).expect("jpeg");
+        let raw_jpeg = codecs::decode_as_with(Format::Jpeg, &p, &codecs::DecodeOptions { keep_orientation: true, ..Default::default() }).expect("jpeg");
         let own = raw_jpeg.meta.exif.as_deref().map_or(1, codecs::exif_orientation);
         let o = if own != 1 { own } else { codecs::exif_orientation(&bytes) };
         let jpeg = raw_jpeg.oriented(o).expect("orient").converted(ChannelLayout::Rgb, photocraft_codecs::SampleType::U8).into_owned();
         let (jw, jh) = (jpeg.width() as usize, jpeg.height() as usize);
         let jpx: Vec<f32> = jpeg.data().iter().map(|v| f32::from(*v) / 255.0).collect();
         let (dw, dh) = (before.width as usize, before.height as usize);
-        let (gw, gh) = (300, (300 * dh).div_ceil(dw));
+        // At most 300 px on the long side, never upscaled: a narrow image can't ask for a huge grid.
+        let f = dw.max(dh).div_ceil(300).max(1);
+        let (gw, gh) = ((dw / f).max(1), (dh / f).max(1));
         let jref = resample(&jpx, jw, jh, gw, gh);
         let b = to_srgb(&before.rgb);
         let de_before = mean_de(&resample(&b, dw, dh, gw, gh), &jref);
         let a = after.as_ref().map(|d| to_srgb(&d.rgb));
         let de_after = a.as_ref().map(|a| mean_de(&resample(a, dw, dh, gw, gh), &jref));
         let (verdict, grid) = match &fit {
-            Ok(l) => ("used".to_string(), format!("{:.1} → {:.1}", l.delta_e_fallback, l.delta_e)),
+            // A black-and-white camera JPEG fits only the tone curve: its errors are mean |ΔL*|.
+            Ok(l) => ("used".to_string(), format!("{} {:.1} → {:.1}", if l.tone_only { "L*" } else { "ΔE" }, l.delta_e_fallback, l.delta_e)),
             Err(e) => (format!("rejected: {e}"), "-".into()),
         };
         println!("| {name} | {verdict} | {grid} | {de_before:.1} → {} | {fit_ms:.0} | {dev_ms:.0} |", de_after.map_or("-".into(), |v| format!("{v:.1}")));

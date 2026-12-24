@@ -1,38 +1,60 @@
 //! Shell-side View, Window and Type menu items: screen modes, Extras and the Show / Snap To
-//! toggles, zoom presets, view flipping, document arrangement (tiles, n-up, floating windows,
-//! Match Zoom/Location), panel shortcuts that pick the right dock tab, type UI preferences, and
-//! the picker/dialog front ends of the engine's File commands.
+//! toggles, view flipping, document arrangement (tiles, n-up, floating windows,
+//! Match Zoom/Location), type UI preferences, and the picker/dialog front ends of the engine's
+//! File commands.
 //!
 //! Everything here is view or window state ([`ViewOptions`], serde, part of `UiState`, so the
 //! control channel reads and drives it). Anything that changes a document is an engine command;
 //! this module only opens its dialog or file picker first.
 
+use std::collections::HashMap;
+
+use craft::ui::shell::ScreenMode;
+use photocraft_doc::DocId;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
-use crate::state::DialogKind;
 
+mod actual_size;
 mod arrange;
-mod dialogs;
+pub(crate) mod dialogs;
 mod dispatch;
 mod options;
 
-pub use arrange::cells;
-pub(crate) use arrange::{document_is_floating, float_window};
-pub(crate) use dialogs::write_copy;
-#[cfg(test)]
-use dialogs::{form, front, label_of};
-pub use dialogs::{form_body, form_keys, reset_form};
+pub(crate) use arrange::{document_area_laid_out, document_is_floating};
+pub(crate) use dialogs::{DATA_SETS, nest_artboard_export_options, nest_data_sets_compatibility, strip_artboard_name_options, write_copy};
 #[cfg(test)]
 use dispatch::is_enabled_with_engine;
-pub use dispatch::{checked, handles, invoke, is_enabled, leave_full_screen_without_document};
-#[cfg(test)]
-use options::screen_mode_commands;
+pub(crate) use dispatch::opentype_deferral;
+pub use dispatch::{active_path_targeted, handles, leave_full_screen_without_document, needs_document, show_dashed};
+pub(crate) use options::{DocumentShow, PerDocShow};
 pub use options::{persist, pixel_aspect_ratio, restore};
 
+/// Overlay commands still available to Properties, custom shortcuts and automation.
+pub(crate) const OVERLAY_COMMANDS_WITHOUT_MENU_ROWS: &[(&str, &str)] = &[("view.show.pixelGrid", "Pixel Grid"), ("view.show.brushPreview", "Brush Preview")];
+
+/// Whether the active document has any guide. Every guide of a document is drawn by Canvas Guides alone; Artboard
+/// Guides draws nothing of its own.
+pub(super) fn document_has_guides(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|active| !active.doc.guides.vertical.is_empty() || !active.doc.guides.horizontal.is_empty())
+}
+
+pub(super) fn canvas_guides_only(app: &PhotocraftApp) -> bool {
+    let Some(active) = app.session.active() else { return false };
+    let guides = &active.doc.guides;
+    // Guides share one document list. As in Clear Selected Artboard Guides, a guide is
+    // associated with an artboard when its position falls strictly inside that board.
+    (!guides.vertical.is_empty() || !guides.horizontal.is_empty())
+        && !active.doc.layers.iter().filter_map(photocraft_doc::Layer::artboard).any(|board| {
+            let rect = board.rect;
+            guides.vertical.iter().any(|&x| f64::from(rect.x0) < x && x < f64::from(rect.x1))
+                || guides.horizontal.iter().any(|&y| f64::from(rect.y0) < y && y < f64::from(rect.y1))
+        })
+}
+
 /// View › Show flags (Photoshop defaults).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, craft::ui::contract::MemoProps)]
 #[serde(default)]
 pub struct Show {
     pub layer_edges: bool,
@@ -59,9 +81,9 @@ impl Default for Show {
             pixel_grid: true,
             smart_guides: true,
             brush_preview: true,
-            slices: true,
+            slices: false,
             notes: true,
-            mesh: false,
+            mesh: true,
             edit_pins: true,
             count: true,
             canvas_guides: true,
@@ -71,7 +93,7 @@ impl Default for Show {
 }
 
 /// View › Snap To targets (snapping itself is the `view.snap` master switch).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, craft::ui::contract::MemoProps)]
 #[serde(default)]
 pub struct SnapTo {
     pub guides: bool,
@@ -87,32 +109,62 @@ impl Default for SnapTo {
     }
 }
 
+/// View › Show › Pattern Preview Tile Bounds: a check item per document, live only while Pattern Preview is on, and not
+/// one of the Show flags Show Extras Options lists.
+pub(crate) const TILE_BOUNDS: &str = "view.show.patternPreviewTileBounds";
+
+/// An open document as Pattern Preview Tile Bounds keeps its choice: its id and its tracked source. A document opened
+/// under a closed one's persisted id is another source, so it doesn't inherit that document's choice.
+pub(crate) type DocInstance = (photocraft_doc::DocId, u64);
+
+/// Document `doc` as Pattern Preview Tile Bounds keeps it; `None` when it isn't open.
+pub(crate) fn doc_instance(app: &PhotocraftApp, doc: photocraft_doc::DocId) -> Option<DocInstance> {
+    Some((doc, app.session.tracked(doc)?.source()))
+}
+
 /// View-, window- and type-preference state of the shell.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft::ui::contract::MemoProps)]
 #[serde(default)]
 pub struct ViewOptions {
-    /// "standard" | "fullScreenWithMenuBar" | "fullScreen" (View › Screen Mode, F cycles).
-    pub screen_mode: String,
+    /// View › Screen Mode (F cycles). Saved as "standard" | "fullScreenWithMenuBar" | "fullScreen".
+    #[serde(with = "screen_mode_names")]
+    #[memo_props(hash = "craft-shell's screen mode: a fieldless enum")]
+    pub screen_mode: ScreenMode,
     /// View › Extras (⌘H): master switch for guides, grid, edges and other overlays.
     pub extras: bool,
     pub show: Show,
+    /// The active document's View › Snap To targets; the remembered ones when no document is open.
     pub snap_to: SnapTo,
+    /// The document [`Self::snap_to`] belongs to (#19610): the last active one, kept after it closes
+    /// so the next new document starts with its targets.
+    #[serde(skip)]
+    #[memo_props(covered_by = "snap_to", reason = "only names whose targets `snap_to` holds")]
+    pub snap_to_doc: Option<DocId>,
+    /// Snap To targets of the other open documents, by document (#19610).
+    #[serde(skip)]
+    #[memo_props(covered_by = "snap_to", reason = "the active document's targets are `snap_to`; the others are drawn only once active")]
+    pub snap_to_docs: HashMap<DocId, SnapTo>,
     /// View › Flip Horizontal: mirror the view only (the document is untouched).
     pub flip_horizontal: bool,
     /// View › Pixel Aspect Ratio preset id ("square", "d1DvNtsc", …) and its correction toggle.
     pub pixel_aspect: String,
     pub pixel_aspect_correction: bool,
     pub pattern_preview: bool,
+    /// The documents whose View › Show › Pattern Preview Tile Bounds is unchecked; every other document shows it
+    /// while Pattern Preview is on. Turning Pattern Preview on checks it for every document again (#18315). A closed
+    /// document's entry goes in `sync_views`.
+    #[memo_props(hash = "plain model ids")]
+    pub tile_bounds_hidden: Vec<DocInstance>,
+    /// View › Pixel Art Preview: the canvas shows one document pixel per screen pixel at any zoom, sampled instead of
+    /// filtered, so zoomed out a black and white picture (a Threshold preview) stays black and white (#9831). View only:
+    /// document, export and sampled pixels are unchanged; the Navigator stays filtered.
     pub pixel_art_preview: bool,
-    /// Window › Arrange layout of the document area: "tabs" or a tile/n-up layout id.
-    pub arrange: String,
-    /// Type › Font Preview Size: "small" | "medium" | "large" | "extraLarge" | "huge".
-    pub font_preview_size: String,
     /// Type › Language Options: "defaultFeatures" | "eastAsianFeatures" | "middleEasternFeatures",
     /// and the Middle Eastern & South Asian composer.
     pub language_features: String,
     pub middle_eastern_composer: bool,
-    /// Parameters from the last successfully applied New Guide Layout dialog.
+    /// Parameters from the last successfully applied New Guide Layout dialog, restored at launch
+    /// from `Preferences::dialogs` (`guide_layout_ui::restore`).
     pub guide_layout: Value,
     /// Developer overlay of the active layer's storage tiles (tile_overlay.rs), set with the
     /// control channel's `ui.set {"tileGrid": true}`.
@@ -127,18 +179,20 @@ pub(crate) fn default_guide_layout() -> Value {
 impl Default for ViewOptions {
     fn default() -> Self {
         Self {
-            screen_mode: "standard".into(),
+            screen_mode: ScreenMode::Standard,
             extras: true,
             show: Show::default(),
             snap_to: SnapTo::default(),
+            snap_to_doc: None,
+            snap_to_docs: HashMap::new(),
             flip_horizontal: false,
             pixel_aspect: "square".into(),
             // Photoshop shows non-square pixels corrected until the user turns it off.
             pixel_aspect_correction: true,
             pattern_preview: false,
+            tile_bounds_hidden: Vec::new(),
             pixel_art_preview: false,
-            arrange: "tabs".into(),
-            font_preview_size: "medium".into(),
+
             language_features: "defaultFeatures".into(),
             middle_eastern_composer: false,
             guide_layout: default_guide_layout(),
@@ -148,15 +202,30 @@ impl Default for ViewOptions {
 }
 
 impl ViewOptions {
+    /// The View › Snap To targets of `doc` (#19610): its own once it has been active, else those of
+    /// the last active document, which a new document starts with.
+    pub(crate) fn snap_to_of(&self, doc: Option<DocId>) -> SnapTo {
+        match doc {
+            Some(doc) if self.snap_to_doc != Some(doc) => self.snap_to_docs.get(&doc).copied().unwrap_or(self.snap_to),
+            _ => self.snap_to,
+        }
+    }
     /// Is an overlay with this Show flag visible (Extras on and the flag on)?
     pub fn shows(&self, flag: bool) -> bool {
         self.extras && flag
     }
-    pub fn hides_chrome(&self) -> bool {
-        self.screen_mode == "fullScreen"
+    /// Whether document `doc` outlines its original tile among the Pattern Preview copies: Pattern Preview on, View ›
+    /// Show › Pattern Preview Tile Bounds checked for it, and Extras on.
+    pub(crate) fn shows_tile_bounds(&self, doc: DocInstance) -> bool {
+        self.pattern_preview && self.shows(!self.tile_bounds_hidden.contains(&doc))
     }
+    /// Whether the screen mode shows the body only.
+    pub fn hides_chrome(&self) -> bool {
+        self.screen_mode.body_only()
+    }
+    /// Whether the screen mode hides the document tabs.
     pub fn hides_tabs(&self) -> bool {
-        self.screen_mode != "standard"
+        !self.screen_mode.tabs_visible()
     }
     /// Horizontal display scale of a document pixel: the pixel aspect ratio while View › Pixel
     /// Aspect Ratio Correction is on, else 1 (square). The document's pixels never change.
@@ -167,61 +236,210 @@ impl ViewOptions {
     }
     /// Photoshop's full screen modes show no scroll bars.
     pub fn shows_scrollbars(&self) -> bool {
-        self.screen_mode == "standard"
+        self.screen_mode.tabs_visible()
     }
 }
 
+/// The active document's id.
+fn active_doc(app: &PhotocraftApp) -> Option<DocId> {
+    app.session.active().map(|st| st.doc.id)
+}
+
+/// Make [`ViewOptions::snap_to`] the active document's Snap To targets (#19610): the targets of the
+/// document it held go back to that document, if it is still open. A document open but not yet
+/// active is given the targets held now. With no document open it keeps the last ones.
+pub(crate) fn sync_snap_to(app: &mut PhotocraftApp) {
+    let Some(doc) = active_doc(app) else { return };
+    let open: Vec<DocId> = app.session.documents().iter().map(|st| st.doc.id).collect();
+    let v = &mut app.ui.view;
+    // A document opened but not yet active (several files opened together) takes the targets held
+    // now, so a later change to the active document's targets does not reach it.
+    for d in &open {
+        if v.snap_to_doc != Some(*d) {
+            v.snap_to_docs.entry(*d).or_insert(v.snap_to);
+        }
+    }
+    if v.snap_to_doc != Some(doc) {
+        let now = v.snap_to_of(Some(doc));
+        if let Some(prev) = v.snap_to_doc {
+            v.snap_to_docs.insert(prev, v.snap_to);
+        }
+        v.snap_to = now;
+        v.snap_to_doc = Some(doc);
+    }
+    v.snap_to_docs.retain(|d, _| *d != doc && open.contains(d));
+}
+
+/// Run a View, Window or Type item ([`dispatch::invoke`]) on the active document's Snap To targets.
+pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    if handles(id) {
+        sync_snap_to(app);
+    }
+    dispatch::invoke(app, ctx, id, params)
+}
+
+/// Whether a View item is available ([`dispatch::is_enabled`]). Snap To › None reads the active
+/// document's targets, also before [`sync_snap_to`] has run for it.
+pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    if id == "view.snapTo.none" {
+        let s = app.ui.view.snap_to_of(active_doc(app));
+        return Some(s.guides || s.grid || s.layers || s.slices || s.document_bounds);
+    }
+    dispatch::is_enabled(app, id)
+}
+
+/// Whether a View item is checked ([`dispatch::checked`]), a Snap To target by the active document's targets.
+pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    if let Some(k) = id.strip_prefix("view.snapTo.") {
+        let mut s = app.ui.view.snap_to_of(active_doc(app));
+        return options::snap_slot(&mut s, k).map(|b| *b);
+    }
+    dispatch::checked(app, id)
+}
+
+/// Whether the contextual task bars, which the canvas body draws, hide with the shell: the user hid the editor's
+/// chrome with Tab in Standard Screen Mode (#16841) or only the dock with Shift+Tab (#19903). The shell keeps that
+/// state, hides its own bars by it, and hides the panel dock and its toolbar through `ShellCx`.
+pub(crate) fn chrome_hiding(app: &crate::PhotocraftApp) -> bool {
+    let chrome = craft::ui::shell::chrome_state(app.ctx(), egui::ViewportId::ROOT);
+    chrome.chrome_hidden || chrome.panels_hidden
+}
+
+/// [`chrome_hiding`] while drawing in `ui`: the shell publishes its stored state after the body, so a bar drawn in
+/// the body reads the same pass as the dock.
+pub(crate) fn chrome_hiding_in(app: &crate::PhotocraftApp, ui: &egui::Ui) -> bool {
+    use craft::ui::runtime::env::{Env, ShellEntry};
+    let shell = Env::of(ui).get::<ShellEntry>().0;
+    shell.map_or_else(|| chrome_hiding(app), |shell| shell.chrome_hidden() || shell.panels_hidden())
+}
+
+/// The saved and command names of the screen modes, in [`ScreenMode`]'s cycle order.
 const SCREEN_MODES: [&str; 3] = ["standard", "fullScreenWithMenuBar", "fullScreen"];
-const PIXEL_ASPECTS: [&str; 8] = ["square", "d1DvNtsc", "d1DvPal", "d1DvNtscWidescreen", "hdv1080", "d1DvPalWidescreen", "dvcproHd1080", "anamorphic2To1"];
-const FONT_PREVIEW: [&str; 5] = ["small", "medium", "large", "extraLarge", "huge"];
-const LANGUAGE: [&str; 3] = ["defaultFeatures", "eastAsianFeatures", "middleEasternFeatures"];
-/// Window › Arrange layouts drawn by [`cells`].
-const LAYOUTS: [&str; 10] = [
-    "tileAllVertically",
-    "tileAllHorizontally",
-    "twoUpVertical",
-    "twoUpHorizontal",
-    "threeUpVertical",
-    "threeUpHorizontal",
-    "threeUpStacked",
-    "fourUp",
-    "sixUp",
-    "tile",
+
+/// The one mapping between [`ScreenMode`] and its names (the saved form and the `view.screenMode.<name>` ids).
+mod screen_mode_names {
+    use craft::ui::shell::ScreenMode;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use super::SCREEN_MODES;
+
+    /// The name of `mode`.
+    pub(in super::super) fn name(mode: ScreenMode) -> &'static str {
+        match mode {
+            ScreenMode::Standard => SCREEN_MODES[0],
+            ScreenMode::FullScreenWithMenuBar => SCREEN_MODES[1],
+            ScreenMode::FullScreen => SCREEN_MODES[2],
+            // `ScreenMode` is non-exhaustive; a mode added later has no saved name yet and saves as Standard.
+            _ => SCREEN_MODES[0],
+        }
+    }
+
+    /// The mode named `name`, if it is one.
+    pub(in super::super) fn parse(name: &str) -> Option<ScreenMode> {
+        [ScreenMode::Standard, ScreenMode::FullScreenWithMenuBar, ScreenMode::FullScreen].into_iter().find(|mode| self::name(*mode) == name)
+    }
+
+    pub(super) fn serialize<S: Serializer>(mode: &ScreenMode, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(name(*mode))
+    }
+
+    /// An unknown name is Standard.
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ScreenMode, D::Error> {
+        let saved = String::deserialize(deserializer)?;
+        Ok(parse(&saved).unwrap_or_default())
+    }
+}
+/// View › Pixel Aspect Ratio's factory entries as (id, factor), in submenu order. Square comes first and is never
+/// deleted; the user can delete the others (`workspace_ui`), but each id keeps its factor, so a view that uses a
+/// deleted entry keeps its look.
+pub(crate) const FACTORY_PIXEL_ASPECTS: [(&str, f32); 8] = [
+    ("square", 1.0),
+    ("d1DvNtsc", 0.91),
+    ("d1DvPal", 1.09),
+    ("d1DvNtscWidescreen", 1.21),
+    ("hdv1080", 1.33),
+    ("d1DvPalWidescreen", 1.46),
+    ("dvcproHd1080", 1.5),
+    ("anamorphic2To1", 2.0),
 ];
 
-#[cfg(test)]
-mod label_tests {
-    use super::label_of;
-
-    #[test]
-    fn untranslated_form_labels_stay_sentence_case() {
-        crate::i18n::with_language(crate::i18n::Lang::EN, || {
-            assert_eq!(label_of("useAntialias"), "Use antialias");
-            assert_eq!(label_of("radius"), "Radius");
-            assert_eq!(label_of("iPhone 14 Pro Max"), "iPhone 14 Pro Max");
-        });
-    }
+/// Whether `id` is a factory pixel aspect ratio's id.
+pub(crate) fn is_factory_pixel_aspect(id: &str) -> bool {
+    FACTORY_PIXEL_ASPECTS.iter().any(|(factory, _)| *factory == id)
 }
 
-#[cfg(test)]
-mod form_reset_tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn alt_reset_restores_form_orig() {
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        let id = form(&mut app, "test.form", "Test", json!({"radius": 5.0, "on": true}), json!({}));
-        let f = &mut app.ui.dialog_mut(id).unwrap().fields;
-        f.insert("radius".into(), json!(99.0));
-        f.insert("on".into(), json!(false));
-        reset_form(f);
-        assert_eq!(f["radius"], json!(5.0));
-        assert_eq!(f["on"], json!(true));
-        assert!(f.contains_key("__formOrig"));
-    }
-}
-
+const LANGUAGE: [&str; 3] = ["defaultFeatures", "eastAsianFeatures", "middleEasternFeatures"];
 #[cfg(test)]
 #[path = "view_cmds/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "view_cmds/calculations_remember_tests.rs"]
+mod calculations_remember_tests;
+
+#[cfg(test)]
+#[path = "view_cmds/fit_image_sticky_tests.rs"]
+mod fit_image_sticky_tests;
+
+#[cfg(test)]
+#[path = "view_cmds/clut_grid_field_tests.rs"]
+mod clut_grid_field_tests;
+#[cfg(test)]
+#[path = "view_cmds/fit_image_layout_tests.rs"]
+mod fit_image_layout_tests;
+
+#[cfg(test)]
+#[path = "view_cmds/save_a_copy_name_tests.rs"]
+mod save_a_copy_name_tests;
+
+#[cfg(test)]
+#[path = "view_cmds/arrange_enabled_tests.rs"]
+mod arrange_enabled_tests;
+
+#[cfg(test)]
+#[path = "view_cmds/arrange_match_rotation_enabled_tests.rs"]
+mod arrange_match_rotation_enabled_tests;
+
+#[cfg(test)]
+#[path = "view_cmds/arrange_n_up_placement_tests.rs"]
+mod arrange_n_up_placement_tests;
+
+#[cfg(test)]
+#[path = "view_cmds/arrange_tile_order_tests.rs"]
+mod arrange_tile_order_tests;
+
+#[cfg(test)]
+#[path = "view_cmds/batch_source_options_tests.rs"]
+mod batch_source_options_tests;
+
+#[cfg(test)]
+#[path = "view_cmds/file_info_title_labels_tests.rs"]
+mod file_info_title_labels_tests;
+
+#[cfg(test)]
+#[path = "view_show_slices_default_tests.rs"]
+mod view_show_slices_default_tests;
+
+#[cfg(test)]
+#[path = "view_cmds/actual_size_tests.rs"]
+mod actual_size_tests;
+
+#[cfg(test)]
+#[path = "view_show_artboard_names_tests.rs"]
+mod view_show_artboard_names_tests;
+
+#[cfg(test)]
+#[path = "view_show_submenu_entries_tests.rs"]
+mod view_show_submenu_entries_tests;
+
+#[cfg(test)]
+#[path = "view_snap_to_per_document_tests.rs"]
+mod view_snap_to_per_document_tests;
+
+#[cfg(test)]
+#[path = "view_cmds/arrange_n_up_window_count_tests.rs"]
+mod arrange_n_up_window_count_tests;
+
+#[cfg(test)]
+#[path = "view_show_none_tests.rs"]
+mod view_show_none_tests;

@@ -1,5 +1,6 @@
 //! Where the desktop app keeps its per-user data: preferences, brush presets, crash-recovery
-//! autosaves and the GPU startup marker all live under the one directory [`config_dir`] returns.
+//! autosaves, imported ICC profiles and the GPU startup marker all live under the one directory
+//! [`config_dir`] returns.
 //!
 //! In order:
 //! 1. `PHOTOCRAFT_CONFIG_DIR`, when set (tests, agents, custom setups).
@@ -10,6 +11,9 @@
 //! 3. The platform convention: macOS `~/Library/Application Support/Photocraft`, Windows
 //!    `%APPDATA%\Photocraft`, Linux `$XDG_CONFIG_HOME/photocraft` or `~/.config/photocraft`.
 //!
+//! The rules live in [`photocraft_automation::app_dirs`], so `photocraft-cli` resolves the same
+//! folder; this module resolves it once for the app and logs the outcome.
+//!
 //! One exception: the platform convention keeps crash-recovery autosaves out of what is synced
 //! with the settings: the Windows roaming profile and the Linux config folder ([`recovery_dir`]).
 
@@ -17,38 +21,21 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// Files beside the executable that switch on portable mode (either one; contents are ignored).
-pub const PORTABLE_MARKERS: [&str; 2] = ["portable.txt", "PhotoCraft.portable"];
-/// The data folder created beside the executable in portable mode.
-pub const PORTABLE_DATA_DIR: &str = "PhotoCraftData";
-
-/// How [`DataDir::dir`] was chosen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    /// `PHOTOCRAFT_CONFIG_DIR`.
-    Override,
-    /// `<exe dir>/PhotoCraftData`.
-    Portable,
-    /// The platform's per-user config directory.
-    Platform,
-}
-
-/// The resolved data directory.
-#[derive(Clone, Debug)]
-pub struct DataDir {
-    /// `None` only when no platform directory is known either (no `HOME`/`APPDATA`).
-    pub dir: Option<PathBuf>,
-    pub mode: Mode,
-    /// Set when a portable marker was found but its data folder isn't writable.
-    pub warning: Option<String>,
-}
+pub use photocraft_automation::app_dirs::{DataDir, Mode, resolve};
+// The tests below exercise the shared resolver too; some of them run on Unix only.
+#[cfg(test)]
+#[allow(unused_imports)]
+use photocraft_automation::app_dirs::{PORTABLE_DATA_DIR, PORTABLE_MARKERS, WRITE_PROBE_ATTEMPTS, ensure_writable, platform_dir, portable_marker};
 
 /// The data directory for this process, resolved once (the portable check probes the disk).
 pub fn current() -> &'static DataDir {
     static DIR: OnceLock<DataDir> = OnceLock::new();
     DIR.get_or_init(|| {
         let exe = std::env::current_exe().ok();
-        let d = resolve(|k| std::env::var_os(k), exe.as_deref().and_then(Path::parent));
+        let d = match crate::launch_profile::current().root() {
+            Some(root) => DataDir { dir: Some(root.to_path_buf()), mode: Mode::Override, warning: None },
+            None => resolve(|k| std::env::var_os(k), exe.as_deref().and_then(Path::parent)),
+        };
         if let Some(w) = &d.warning {
             log::warn!("{w}");
             eprintln!("photocraft: {w}");
@@ -108,6 +95,19 @@ pub fn resolve_recovery(data: &DataDir, env: impl Fn(&str) -> Option<OsString>) 
         }
     }
     data.dir.as_ref().map(|d| d.join(RECOVERY))
+}
+
+/// The theme store's folder inside an override or portable data folder.
+const THEMES: &str = "themes";
+
+/// Where the theme store lives when it isn't the one every Craft app shares: an override or
+/// portable folder keeps it inside itself, so a portable copy leaves nothing in
+/// `%LOCALAPPDATA%\ArtCraft` (#23376). `None` with the platform convention: the shared store.
+pub fn suite_themes_dir(data: &DataDir) -> Option<PathBuf> {
+    if data.mode == Mode::Platform {
+        return None;
+    }
+    data.dir.as_ref().map(|d| d.join(THEMES))
 }
 
 /// The lock file, beside the recovery folder, that keeps two PhotoCraft processes starting at
@@ -232,7 +232,9 @@ fn adopt_locked(legacy: &Path, dir: &Path) -> PathBuf {
     }
     move_entries(legacy, dir);
     // Only an emptied folder goes; anything that couldn't move stays for a later launch.
-    let _ = std::fs::remove_dir(legacy);
+    if let Err(e) = std::fs::remove_dir(legacy) {
+        log::debug!("legacy folder {} stays: {e}", legacy.display());
+    }
     dir.to_path_buf()
 }
 
@@ -240,7 +242,15 @@ fn adopt_locked(legacy: &Path, dir: &Path) -> PathBuf {
 /// `to` has either part. Temp files of an interrupted write (`photocraft_format::atomic`) go
 /// along too, for the recovery store's startup sweep there.
 fn move_entries(from: &Path, to: &Path) {
-    let Ok(entries) = std::fs::read_dir(from) else { return };
+    let entries = match std::fs::read_dir(from) {
+        Ok(entries) => entries,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                log::warn!("could not list {}: {e}", from.display());
+            }
+            return;
+        }
+    };
     let names: Vec<String> = entries.flatten().filter_map(|e| e.file_name().to_str().map(str::to_owned)).collect();
     let keys: std::collections::BTreeSet<&str> = names.iter().filter_map(|n| n.strip_suffix(".pcraft").or_else(|| n.strip_suffix(".json"))).collect();
     for key in keys {
@@ -261,7 +271,9 @@ fn move_entries(from: &Path, to: &Path) {
         }
     }
     for name in names.iter().filter(|n| n.ends_with(".pcsave.tmp")) {
-        let _ = move_path(&from.join(name), &to.join(name));
+        if let Err(e) = move_path(&from.join(name), &to.join(name)) {
+            log::warn!("could not move {name} to {}: {e}", to.display());
+        }
     }
 }
 
@@ -388,7 +400,15 @@ fn stage_copy(from: &Path, to: &Path) -> std::io::Result<PathBuf> {
 /// original is still in place or held aside. Called only under the migration lock, which every
 /// staging happens under. Links are never followed.
 fn remove_stale_staging(folder: &Path) {
-    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                log::warn!("could not list {}: {e}", folder.display());
+            }
+            return;
+        }
+    };
     for entry in entries.flatten() {
         if entry.file_name().to_str().is_none_or(|n| side_of(n, STAGED).is_none()) {
             continue;
@@ -428,7 +448,7 @@ fn copy_tree(from: &Path, to: &Path, depth: u32) -> std::io::Result<()> {
     if depth > MAX_COPY_DEPTH {
         return Err(std::io::Error::other(format!("{} is nested too deep", from.display())));
     }
-    std::fs::create_dir(to)?;
+    create_dir_like(from, to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
         let target = to.join(entry.file_name());
@@ -448,57 +468,68 @@ fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
         return Err(std::io::Error::other(format!("{} is not a plain file", from.display())));
     }
     let mut src = std::fs::File::open(from)?;
-    let mut dst = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    let (mode, gid) = {
+        use std::os::unix::fs::MetadataExt;
+        let meta = src.metadata()?;
+        let mut mode = meta.mode() & 0o777;
+        // A file was only as open as the folders above it: group and other reached it only if
+        // every one of them let that class search it (x), so a class any folder shut out is shut
+        // out of the copy too.
+        for dir in std::path::absolute(from)?.ancestors().skip(1) {
+            let dir_mode = std::fs::metadata(dir)?.mode();
+            for class in [0o070, 0o007] {
+                if dir_mode & class & 0o111 == 0 {
+                    mode &= !class;
+                }
+            }
+        }
+        // The new owner can always read and write its own copy (a 0044 source, say).
+        mode |= 0o600;
+        // The copy takes the destination's group, which may not be the source's: it is created
+        // without group access, given back below only when the groups match.
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode & !0o070);
+        (mode, meta.gid())
+    };
+    let mut dst = options.open(to)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if mode & 0o070 != 0 && dst.metadata()?.gid() == gid {
+            // Only the group bits the umask lets a new file have: std can't read the umask (and
+            // unsafe is forbidden), so a throwaway file created with every bit shows them. If the
+            // probe fails, the group stays out.
+            let allowed = tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o777))
+                .tempfile()
+                .and_then(|probe| probe.as_file().metadata())
+                .map_or(0, |m| m.mode());
+            // The rest as `open` left it, under the umask.
+            dst.set_permissions(std::fs::Permissions::from_mode((dst.metadata()?.mode() & 0o777) | (mode & allowed & 0o070)))?;
+        }
+    }
     std::io::copy(&mut src, &mut dst)?;
     dst.sync_all()
 }
 
-/// Resolve the data directory from the environment (`env`) and the executable's folder.
-pub fn resolve(env: impl Fn(&str) -> Option<OsString>, exe_dir: Option<&Path>) -> DataDir {
-    if let Some(d) = env("PHOTOCRAFT_CONFIG_DIR").filter(|d| !d.is_empty()) {
-        return DataDir { dir: Some(PathBuf::from(d)), mode: Mode::Override, warning: None };
-    }
-    let platform = platform_dir(&env);
-    let Some((exe_dir, marker)) = exe_dir.and_then(|d| portable_marker(d).map(|m| (d, m))) else {
-        return DataDir { dir: platform, mode: Mode::Platform, warning: None };
+/// Create the new folder `to` with the permissions of `from` (a private recovery folder stays
+/// private under a permissive umask), always keeping the owner able to fill it.
+fn create_dir_like(from: &Path, to: &Path) -> std::io::Result<()> {
+    let builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    let builder = {
+        let mut builder = builder;
+        std::os::unix::fs::DirBuilderExt::mode(
+            &mut builder,
+            (std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(from)?.permissions()) & 0o777) | 0o700,
+        );
+        builder
     };
-    let data = exe_dir.join(PORTABLE_DATA_DIR);
-    match ensure_writable(&data) {
-        Ok(()) => DataDir { dir: Some(data), mode: Mode::Portable, warning: None },
-        Err(e) => {
-            let fallback = platform.as_ref().map_or_else(|| "nowhere (no user folder found)".to_string(), |p| p.display().to_string());
-            let warning =
-                format!("portable mode ({} found) but {} isn't writable ({e}); settings are kept in {fallback} instead", marker.display(), data.display());
-            DataDir { dir: platform, mode: Mode::Platform, warning: Some(warning) }
-        }
-    }
-}
-
-/// The platform convention, from `env` (so tests can fake `HOME`/`APPDATA`/`XDG_CONFIG_HOME`).
-pub fn platform_dir(env: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    let home = env("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
-    if cfg!(target_os = "macos") {
-        return home.map(|h| h.join("Library/Application Support/Photocraft"));
-    }
-    if cfg!(windows) {
-        return env("APPDATA").filter(|a| !a.is_empty()).map(|a| PathBuf::from(a).join("Photocraft"));
-    }
-    env("XDG_CONFIG_HOME").filter(|x| !x.is_empty()).map(PathBuf::from).or_else(|| home.map(|h| h.join(".config"))).map(|c| c.join("photocraft"))
-}
-
-/// The first portable marker file in `exe_dir`, if any.
-pub fn portable_marker(exe_dir: &Path) -> Option<PathBuf> {
-    PORTABLE_MARKERS.iter().map(|m| exe_dir.join(m)).find(|p| p.is_file())
-}
-
-/// Create `dir` and prove a file can be written in it (a folder can exist yet be read-only).
-fn ensure_writable(dir: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let probe = dir.join(format!(".write-test-{}", std::process::id()));
-    std::fs::write(&probe, b"")?;
-    // A leftover probe is harmless; don't fail portable mode over it.
-    let _ = std::fs::remove_file(&probe);
-    Ok(())
+    #[cfg(not(unix))]
+    let _ = from;
+    builder.create(to)
 }
 
 #[cfg(test)]

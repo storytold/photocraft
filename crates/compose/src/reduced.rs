@@ -2,6 +2,7 @@ use super::content::RENDER_TILE;
 use super::ctx::Ctx;
 use super::render::{band_rows_for, render, render_bands, render_tiled_with};
 use super::{Buffer, Document, Rect, Rgba8Image, pattern, proxy, uniform};
+use photocraft_raster::Interrupt;
 
 /// Documents above this many pixels get thumbnails from a proxy (see [`proxy`]) when that is
 /// faithful; smaller ones are reduced from the exact composite.
@@ -25,15 +26,20 @@ pub fn thumbnail_size(doc: &Document, max_side: u32) -> (u32, u32) {
 
 /// [`thumbnail`] as straight-alpha floats (for callers that colour-convert it first).
 pub fn thumbnail_buffer(doc: &Document, max_side: u32) -> Buffer {
+    let (w, h) = thumbnail_size(doc, max_side);
+    match thumbnail_proxy(doc, max_side) {
+        Some(proxy) => render_reduced(&proxy, w, h),
+        None => render_reduced(doc, w, h),
+    }
+}
+
+/// The downsampled proxy [`thumbnail`] reduces `doc` from (about twice the thumbnail's size), or
+/// `None` when it reduces the document itself.
+pub fn thumbnail_proxy(doc: &Document, max_side: u32) -> Option<Document> {
     let b = doc.bounds();
     let longest = b.width().max(b.height()).max(1);
-    let (w, h) = thumbnail_size(doc, max_side);
     let k = longest / max_side.max(1).saturating_mul(2);
-    if k >= 2 && doc.size.area() > PROXY_THUMBNAIL_PIXELS && proxy::proxy_faithful(doc) {
-        render_reduced(&proxy::proxy_document(doc, k), w, h)
-    } else {
-        render_reduced(doc, w, h)
-    }
+    (k >= 2 && doc.size.area() > PROXY_THUMBNAIL_PIXELS && proxy::proxy_faithful(doc)).then(|| proxy::proxy_document(doc, k))
 }
 
 /// The document's composite area-averaged (premultiplied) down to `w`×`h` (clamped to the
@@ -57,6 +63,160 @@ pub fn render_reduced_damage(doc: &Document, w: u32, h: u32, damage: Rect) -> Bu
     render_reduced_in_bands(doc, doc.bounds(), w, h, Some(damage), 0)
 }
 
+/// The composite of area `rect` reduced by the whole `factor`: output pixel `t` is the premultiplied average of the
+/// area's pixels `[t·factor, (t+1)·factor)` counted from the area's own origin, clipped to the area, so the result is
+/// `rect`'s size divided by `factor`, rounded up. A canvas display reads its texture regions this way; the cells follow
+/// the region, not multiples of `factor` in the document (a detail region need not start on one).
+pub fn render_reduced_by(doc: &Document, rect: Rect, factor: u32) -> Buffer {
+    match render_reduced_cells(doc, rect, Cells::Factor(factor), None, 0, true, &mut ReducedStats::default(), Interrupt::NONE) {
+        Ok(buf) => buf,
+        // Only an interrupt fails a reduction, and this one has none.
+        Err(_) => Buffer::transparent(Rect::EMPTY),
+    }
+}
+
+/// The composite of area `rect` sampled every whole `factor` pixels, on the cells of [`render_reduced_by`]: output pixel
+/// `t` is the area's pixel `t·factor` counted from the area's own origin, unblended, so a picture of only black and
+/// white pixels stays black and white (#9831). The canvas reads its reduced textures this way while View › Pixel Art
+/// Preview is on.
+///
+/// A document whose composite is one colour over some areas (see [`uniform::UniformAreas`]) costs what the averaged
+/// read does: those areas are composited once per colour, and the rest only over the document tiles that hold sampled
+/// pixels. Any other document is composited in bands of whole rows, one band after another with one context, as
+/// [`render_bands`] does: a spatial filter's halo and the layer effects' maps are built once per band (not once per
+/// sampled row), and no two renders share the context's effect clip at the same time. Rows past the last sampled one
+/// are not composited.
+pub fn render_sampled_by(doc: &Document, rect: Rect, factor: u32) -> Buffer {
+    render_sampled_with(doc, rect, factor, true, &mut ReducedStats::default())
+}
+
+/// [`render_sampled_by`]; `uniform` off composites the area in bands without looking for one-colour areas (the
+/// reference in tests).
+pub(crate) fn render_sampled_with(doc: &Document, rect: Rect, factor: u32, uniform: bool, stats: &mut ReducedStats) -> Buffer {
+    let k = factor.max(1);
+    let (w, h) = (rect.width().div_ceil(k), rect.height().div_ceil(k));
+    let out = Rect::from_xywh(0, 0, w, h);
+    if rect.is_empty() {
+        return Buffer::transparent(out);
+    }
+    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
+    let cx = Ctx::for_doc(doc, &patterns);
+    if let Some(areas) = uniform.then(|| uniform::UniformAreas::new(doc)).flatten() {
+        stats.uniform = true;
+        return Buffer { rect: out, px: sampled_tiles(doc, rect, k, &cx, &areas, stats) };
+    }
+    let (step, k64) = (k as usize, i64::from(k));
+    // The last sampled row ends the composited area.
+    let last = i64::from(rect.y0) + i64::from(h - 1) * k64;
+    let bottom = i32::try_from(last + 1).unwrap_or(rect.y1).min(rect.y1);
+    let rows = band_rows_for(rect.width(), 0);
+    let mut px: Vec<[f32; 4]> = Vec::with_capacity(w as usize * h as usize);
+    let mut y = rect.y0;
+    while y < bottom {
+        let y1 = y.saturating_add(rows).min(bottom);
+        let band = render_tiled_with(doc, Rect::new(rect.x0, y, rect.x1, y1), RENDER_TILE, &cx);
+        stats.composited += band.px.len() as u64;
+        let bw = rect.width() as usize;
+        for by in y..y1 {
+            if (i64::from(by) - i64::from(rect.y0)) % k64 != 0 {
+                continue;
+            }
+            let at = (by - y) as usize * bw;
+            match band.px.get(at..at + bw) {
+                Some(line) => px.extend(line.iter().step_by(step).copied()),
+                // A band too large to render comes back empty: its rows stay transparent.
+                None => px.extend(std::iter::repeat_n([0.0; 4], w as usize)),
+            }
+        }
+        y = y1;
+    }
+    px.resize(w as usize * h as usize, [0.0; 4]);
+    Buffer { rect: out, px }
+}
+
+/// A document tile of a sampled read: its part of the area (whose values decide whether it is one colour), the
+/// output columns and rows it holds, and the area it is composited over when it is not one colour (from its first
+/// sampled pixel to its last).
+struct SampledTile {
+    whole: Rect,
+    part: Rect,
+    cols: (usize, usize),
+    rows: (usize, usize),
+}
+
+/// The texels of [`render_sampled_with`] for a document whose composite at each pixel depends only on the surfaces'
+/// values there (`areas`): a one-colour tile is composited once per colour, any other only over its sampled pixels, a
+/// tile holding none is skipped. Tiles lie on the document's tile grid, in bands of tile rows.
+fn sampled_tiles(doc: &Document, rect: Rect, k: u32, cx: &Ctx<'_>, areas: &uniform::UniformAreas<'_>, stats: &mut ReducedStats) -> Vec<[f32; 4]> {
+    let (w, h) = (rect.width().div_ceil(k) as usize, rect.height().div_ceil(k) as usize);
+    let (k, t) = (i64::from(k), i64::from(RENDER_TILE));
+    // The texels sampled from document coordinates [a, b) of an axis whose area starts at `o`.
+    let texels = |a: i64, b: i64, o: i64| {
+        let first = (a - o + k - 1).div_euclid(k);
+        (first as usize, (b - o + k - 1).div_euclid(k).max(first) as usize)
+    };
+    // The tile spans of an axis from `a` to `b`, on the document's tile grid, clipped to it.
+    let spans = |a: i32, b: i32| {
+        let (a, b) = (i64::from(a), i64::from(b));
+        (a.div_euclid(t) * t..b).step_by(t as usize).map(move |g| (g.max(a), (g + t).min(b))).collect::<Vec<_>>()
+    };
+    let columns: Vec<((i64, i64), (usize, usize))> =
+        spans(rect.x0, rect.x1).into_iter().map(|(x0, x1)| ((x0, x1), texels(x0, x1, i64::from(rect.x0)))).filter(|(_, (c0, c1))| c0 < c1).collect();
+    let band_tiles = (band_rows_for(rect.width(), 0) / RENDER_TILE).max(1) as usize;
+    let mut px = vec![[0.0f32; 4]; w * h];
+    for band in spans(rect.y0, rect.y1).chunks(band_tiles) {
+        let tiles: Vec<SampledTile> = band
+            .iter()
+            .map(|&(y0, y1)| ((y0, y1), texels(y0, y1, i64::from(rect.y0))))
+            .filter(|(_, (r0, r1))| r0 < r1)
+            .flat_map(|((y0, y1), rows)| {
+                columns.iter().map(move |&((x0, x1), cols)| {
+                    let at = |v: usize, o: i32| o + (v as i64 * k) as i32;
+                    SampledTile {
+                        whole: Rect::new(x0 as i32, y0 as i32, x1 as i32, y1 as i32),
+                        part: Rect::new(at(cols.0, rect.x0), at(rows.0, rect.y0), at(cols.1 - 1, rect.x0) + 1, at(rows.1 - 1, rect.y0) + 1),
+                        cols,
+                        rows,
+                    }
+                })
+            })
+            .collect();
+        let one = |tile: &SampledTile| -> Part {
+            let render = |r: Rect| render_tiled_with(doc, r, RENDER_TILE, cx);
+            match areas.color(tile.whole, |r| render(r).px.first().copied()) {
+                Some(p) => Part::Solid(p),
+                None => Part::Px(render(tile.part)),
+            }
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let parts: Vec<Part> = {
+            use rayon::prelude::*;
+            tiles.par_iter().map(one).collect()
+        };
+        #[cfg(target_arch = "wasm32")]
+        let parts: Vec<Part> = tiles.iter().map(one).collect();
+        for (tile, part) in tiles.iter().zip(&parts) {
+            let (c0, c1) = tile.cols;
+            for ty in tile.rows.0..tile.rows.1 {
+                let row = &mut px[ty * w + c0..ty * w + c1];
+                match part {
+                    Part::Solid(p) => row.fill(*p),
+                    Part::Px(buf) => {
+                        let pw = tile.part.width() as usize;
+                        let at = (ty - tile.rows.0) * k as usize * pw;
+                        // A part too large to render comes back empty: its texels stay transparent.
+                        for (i, texel) in row.iter_mut().enumerate() {
+                            *texel = buf.px.get(at + i * k as usize).copied().unwrap_or([0.0; 4]);
+                        }
+                    }
+                }
+            }
+        }
+        stats.composited += parts.iter().map(|p| if let Part::Px(b) = p { b.px.len() as u64 } else { 0 }).sum::<u64>();
+    }
+    px
+}
+
 /// [`render_reduced_rect`] (or, with `damage`, [`render_reduced_damage`]) of area `b` with an
 /// explicit band height (see [`render_bands`]).
 pub(crate) fn render_reduced_in_bands(doc: &Document, b: Rect, w: u32, h: u32, damage: Option<Rect>, band_rows: i32) -> Buffer {
@@ -72,7 +232,7 @@ pub(crate) struct ReducedStats {
     pub(crate) composited: u64,
 }
 
-/// A tile of a reduced render: one colour (premultiplied), or its composited pixels.
+/// A tile of a reduced render: one colour (premultiplied; straight in a sampled read), or its composited pixels.
 enum Part {
     Solid([f32; 4]),
     Px(Buffer),
@@ -101,23 +261,66 @@ pub(crate) fn render_reduced_with(
     uniform: bool,
     stats: &mut ReducedStats,
 ) -> Buffer {
+    match render_reduced_cells(doc, b, Cells::Fit(w, h), damage, band_rows, uniform, stats, Interrupt::NONE) {
+        Ok(buf) => buf,
+        // Only an interrupt fails a reduction, and this one has none.
+        Err(_) => Buffer::transparent(Rect::EMPTY),
+    }
+}
+
+/// How a reduced render maps document pixels of its area to output pixels.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Cells {
+    /// `w`×`h` output pixels spread evenly over the area ([`render_reduced`]).
+    Fit(u32, u32),
+    /// Output pixel `t` covers the area's pixels `[t·k, (t+1)·k)`, clipped to the area: a
+    /// globally aligned reduction by `k` when the area starts on a multiple of `k`
+    /// ([`crate::viewport::render_page`]).
+    Factor(u32),
+}
+
+/// [`render_reduced_with`] on a cell grid, checking `interrupt` between bands.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_reduced_cells(
+    doc: &Document,
+    b: Rect,
+    cells: Cells,
+    damage: Option<Rect>,
+    band_rows: i32,
+    uniform: bool,
+    stats: &mut ReducedStats,
+    interrupt: Interrupt<'_>,
+) -> Result<Buffer, String> {
     let (fw, fh) = (b.width() as usize, b.height() as usize);
-    let (w, h) = (w.clamp(1, b.width().max(1)) as usize, h.clamp(1, b.height().max(1)) as usize);
+    let (w, h, k) = match cells {
+        Cells::Fit(w, h) => (w.clamp(1, b.width().max(1)) as usize, h.clamp(1, b.height().max(1)) as usize, None),
+        Cells::Factor(k) => {
+            let k = k.max(1);
+            (b.width().div_ceil(k).max(1) as usize, b.height().div_ceil(k).max(1) as usize, Some(k as usize))
+        }
+    };
     let full = Rect::from_xywh(0, 0, w as u32, h as u32);
     if fw == 0 || fh == 0 {
-        return Buffer::transparent(if damage.is_some() { Rect::EMPTY } else { full });
+        return Ok(Buffer::transparent(if damage.is_some() { Rect::EMPTY } else { full }));
     }
-    // Output column / row of each document column / row: output pixel t covers [t·f/n, (t+1)·f/n).
-    let span = |t: usize, f: usize, n: usize| (t * f / n, ((t + 1) * f / n).max(t * f / n + 1).min(f));
+    // Output column / row of each document column / row: output pixel t covers [t·f/n, (t+1)·f/n)
+    // (or [t·k, (t+1)·k) on a factor grid).
+    let span = |t: usize, f: usize, n: usize| match k {
+        Some(k) => ((t * k).min(f), ((t + 1) * k).min(f)),
+        None => (t * f / n, ((t + 1) * f / n).max(t * f / n + 1).min(f)),
+    };
     // The output pixel whose span holds document column / row `x` (spans are contiguous: n <= f).
-    let cell = |x: usize, f: usize, n: usize| ((x + 1) * n).saturating_sub(1) / f;
+    let cell = |x: usize, f: usize, n: usize| match k {
+        Some(k) => x / k,
+        None => ((x + 1) * n).saturating_sub(1) / f,
+    };
     // Output pixels to produce and the document area they cover.
     let out = match damage {
         None => full,
         Some(d) => {
             let d = d.intersect(&b);
             if d.is_empty() {
-                return Buffer::transparent(Rect::EMPTY);
+                return Ok(Buffer::transparent(Rect::EMPTY));
             }
             let (x0, x1) = ((d.x0 - b.x0) as usize, (d.x1 - b.x0) as usize);
             let (y0, y1) = ((d.y0 - b.y0) as usize, (d.y1 - b.y0) as usize);
@@ -131,7 +334,7 @@ pub(crate) fn render_reduced_with(
     if (w, h) == (fw, fh) {
         let mut px = render(doc, src);
         px.rect = out;
-        return px;
+        return Ok(px);
     }
     let map = |f: usize, n: usize| {
         let mut m = vec![0u32; f];
@@ -177,7 +380,7 @@ pub(crate) fn render_reduced_with(
         // composited once per colour and summed per run of source columns, not per pixel
         // (#4017). Tiles lie on the document's tile grid whatever `damage` is, so a damage
         // render sums exactly what the whole reduction does.
-        let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_mode(doc.pixel_format().mode);
+        let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
         let cx = Ctx::for_doc(doc, &patterns);
         let t = RENDER_TILE as usize;
         // The document tile grid (the surfaces' own), in `b`-relative coordinates: the start of
@@ -200,6 +403,7 @@ pub(crate) fn render_reduced_with(
         let band_h = band_rows_for(src.width(), band_rows).max(RENDER_TILE) as usize;
         let mut y = grid(sy0, b.y0);
         while y < sy1 as i64 {
+            interrupt.check().map_err(|e| e.to_string())?;
             let y1 = (y + band_h as i64).min(sy1 as i64);
             let tiles: Vec<(Rect, Rect)> = (y..y1)
                 .step_by(t)
@@ -255,7 +459,8 @@ pub(crate) fn render_reduced_with(
             y = y1;
         }
     } else {
-        let ok: Result<(), ()> = render_bands(doc, src, band_rows, |band| {
+        render_bands(doc, src, band_rows, |band| -> Result<(), String> {
+            interrupt.check().map_err(|e| e.to_string())?;
             stats.composited += band.px.len() as u64;
             let (by0, by1) = ((band.rect.y0 - b.y0) as usize, (band.rect.y1 - b.y0) as usize);
             let sw = sx1 - sx0;
@@ -265,8 +470,7 @@ pub(crate) fn render_reduced_with(
                 }
             });
             Ok(())
-        });
-        debug_assert!(ok.is_ok());
+        })?;
     }
     let col_w: Vec<usize> = (0..ow)
         .map(|x| {
@@ -296,5 +500,6 @@ pub(crate) fn render_reduced_with(
     for (row, out) in acc.chunks_mut(ow).enumerate() {
         norm_row(row, out);
     }
-    Buffer { rect: out, px: acc }
+    interrupt.check().map_err(|e| e.to_string())?;
+    Ok(Buffer { rect: out, px: acc })
 }

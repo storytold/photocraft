@@ -21,21 +21,47 @@ pub fn downsample(s: &Surface, k: u32) -> Surface {
     let (x0, x1) = (b.x0.div_euclid(k), b.x1.div_euclid(k) + i32::from(b.x1.rem_euclid(k) != 0));
     let (y0, y1) = (b.y0.div_euclid(k), b.y1.div_euclid(k) + i32::from(b.y1.rem_euclid(k) != 0));
     let w = x1.saturating_sub(x0).max(0) as usize;
-    let mut row = vec![0u8; w * bpp];
-    for oy in y0..y1 {
-        let src = s.to_interleaved(Rect::new(x0.saturating_mul(k), oy.saturating_mul(k), x1.saturating_mul(k), oy.saturating_mul(k).saturating_add(1)));
-        for (i, px) in row.chunks_exact_mut(bpp).enumerate() {
-            // Saturated edges (a surface at the i32 limits) can make `src` shorter than expected.
-            if let Some(from) = (i * k as usize * bpp).checked_add(bpp).and_then(|end| src.get(i * k as usize * bpp..end)) {
-                px.copy_from_slice(from);
+    // Rows are read in parallel, a chunk at a time, so the scratch stays small.
+    const CHUNK_ROWS: i32 = 64;
+    let mut chunk = Vec::new();
+    let mut y = y0;
+    while y < y1 {
+        let end = y.saturating_add(CHUNK_ROWS).min(y1);
+        chunk.clear();
+        chunk.resize(w * (end - y) as usize * bpp, 0u8);
+        let fill = |(row, oy): (&mut [u8], i32)| {
+            let src = s.to_interleaved(Rect::new(x0.saturating_mul(k), oy.saturating_mul(k), x1.saturating_mul(k), oy.saturating_mul(k).saturating_add(1)));
+            for (i, px) in row.chunks_exact_mut(bpp).enumerate() {
+                // Saturated edges (a surface at the i32 limits) can make `src` shorter than expected.
+                if let Some(from) = (i * k as usize * bpp).checked_add(bpp).and_then(|end| src.get(i * k as usize * bpp..end)) {
+                    px.copy_from_slice(from);
+                }
             }
+        };
+        let rows = (w * bpp).max(1);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use rayon::prelude::*;
+            chunk.par_chunks_mut(rows).zip(y..end).for_each(fill);
         }
-        out.write_interleaved(Rect::new(x0, oy, x1, oy + 1), &row);
+        #[cfg(target_arch = "wasm32")]
+        chunk.chunks_mut(rows).zip(y..end).for_each(fill);
+        out.write_interleaved(Rect::new(x0, y, x1, end), &chunk);
+        y = end;
     }
     out
 }
 
 fn shrink_layer(l: &mut Layer, k: u32) {
+    if let Some(f) = &mut l.frame {
+        f.transform = Affine::scale(1.0 / f64::from(k)).mul(&f.transform);
+        if let Some(s) = &mut f.stroke {
+            s.width /= k as f32;
+        }
+        if let Some(mask) = &mut l.vector_mask {
+            mask.path = f.outline();
+        }
+    }
     if let Some(m) = &mut l.mask {
         m.surface = downsample(&m.surface, k);
     }
@@ -61,7 +87,7 @@ fn shrink_layer(l: &mut Layer, k: u32) {
         LayerContent::Text(t) => t.cache = t.cache.as_ref().map(|s| downsample(s, k)),
         LayerContent::Shape(sh) => sh.cache = sh.cache.as_ref().map(|s| downsample(s, k)),
         LayerContent::Smart(so) => shrink_smart(so, k),
-        LayerContent::Adjustment(_) | LayerContent::Fill(_) => {}
+        LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Filter(_) => {}
     }
 }
 
@@ -107,13 +133,37 @@ pub fn proxy_document(doc: &Document, k: u32) -> Document {
     p
 }
 
+// Grain samples document coordinates and resolves its noise scale against the original canvas.
+fn needs_grain_grid(layer: &Layer, editing: Option<photocraft_doc::LayerId>) -> bool {
+    matches!(&layer.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Grain { amount, .. })
+        if editing == Some(layer.id) || (amount.is_finite() && *amount > 0.0))
+}
+
+/// Whether `doc` shows a Grain layer that adds grain: a reduced copy would draw it coarser and stronger.
+pub fn has_active_grain(doc: &Document) -> bool {
+    crate::visible_layers(&doc.layers).iter().any(|l| needs_grain_grid(l, None))
+}
+
+/// A live edit can turn on Grain even if its committed amount is still zero.
+pub fn grain_needs_full_preview(doc: &Document, editing: photocraft_doc::LayerId) -> bool {
+    crate::visible_layers(&doc.layers).iter().any(|l| needs_grain_grid(l, Some(editing)))
+}
+
 /// Whether a proxy composite is a faithful reduction of `doc`: layer effects (whose sizes are in
-/// document pixels) and nonempty vector masks (paths in document coordinates) would not scale
-/// with it. Empty vector masks have constant coverage, including inversion and density.
-/// Nonempty paths can still anchor fill layouts even when their mask density is zero.
+/// document pixels), filter layers (whose filters' sizes are too) and nonempty vector masks (paths
+/// in document coordinates) would not scale with it. Empty vector masks have constant coverage,
+/// including inversion and density. Nonempty paths can still anchor fill layouts even when their
+/// mask density is zero. Neither would a spatial adjustment layer's reach (Clarity and Dehaze, in
+/// document pixels).
 pub fn proxy_faithful(doc: &Document) -> bool {
     // Hidden layers (and what they hold) are not composited, so they don't count.
-    crate::visible_layers(&doc.layers).iter().all(|l| !crate::effects::has_effects(l) && l.vector_mask.as_ref().is_none_or(|v| !v.enabled || v.path.is_empty()))
+    crate::visible_layers(&doc.layers).iter().all(|l| {
+        !needs_grain_grid(l, None)
+            && !crate::effects::has_effects(l)
+            && !crate::filter_layer::is_filter(l)
+            && l.vector_mask.as_ref().is_none_or(|v| !v.enabled || v.path.is_empty())
+            && !matches!(&l.content, LayerContent::Adjustment(a) if crate::adjust::spatial_reach(a) > 0)
+    })
 }
 
 #[cfg(test)]
@@ -244,6 +294,25 @@ mod tests {
             }
             assert_eq!(doc.quick_mask.as_ref().unwrap().surface.pixel(7, 0), vec![1.0], "source stays intact");
         }
+    }
+
+    #[test]
+    fn visible_grain_uses_the_original_pixel_grid_even_during_the_first_drag() {
+        let mut doc = two_colors(Size::new(32, 16), SampleType::U8);
+        let grain = |amount| LayerContent::Adjustment(photocraft_doc::Adjustment::Grain { amount, size: 50.0, roughness: 50.0, seed: Some(3) });
+        let layer = Layer::new("Grain", grain(0.0));
+        let id = layer.id;
+        let other = doc.layers[0].id;
+        doc.layers.push(layer);
+        assert!(proxy_faithful(&doc));
+        assert!(!grain_needs_full_preview(&doc, other));
+        assert!(grain_needs_full_preview(&doc, id));
+        doc.layer_mut(id).unwrap().content = grain(40.0);
+        assert!(!proxy_faithful(&doc));
+        assert!(grain_needs_full_preview(&doc, other));
+        doc.layer_mut(id).unwrap().visible = false;
+        assert!(proxy_faithful(&doc));
+        assert!(!grain_needs_full_preview(&doc, other));
     }
 
     #[test]

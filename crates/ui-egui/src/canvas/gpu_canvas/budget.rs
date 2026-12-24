@@ -8,6 +8,9 @@ pub const MIN_GPU_BUDGET: u64 = 512 << 20;
 /// CPU compositor.
 pub const OVER_BUDGET: &str = photocraft_gpu::OVER_BUDGET;
 
+/// Why a full refresh goes to the CPU compositor while the GPU one is still being built.
+pub const COMPOSITOR_BUILDING: &str = "GPU compositor is building";
+
 /// GPU memory the wgpu compositor may hold for layer pages and effect maps.
 ///
 /// `fixed` (Preferences › Performance › GPU Memory, bytes) sets it when it isn't 0, within
@@ -78,46 +81,9 @@ pub fn canvas_texture_bytes(size: [u32; 2], tile: u32, bpp: u64) -> u64 {
     total
 }
 
-/// Physical memory of this machine in bytes, if known. `PHOTOCRAFT_RAM_MB` overrides it (to
-/// simulate a smaller machine).
-pub fn physical_memory() -> Option<u64> {
-    static RAM: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
-    *RAM.get_or_init(|| {
-        if let Some(mb) = std::env::var("PHOTOCRAFT_RAM_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()) {
-            return mb.checked_mul(1 << 20);
-        }
-        detect_physical_memory()
-    })
-}
-
-#[cfg(target_os = "macos")]
-fn detect_physical_memory() -> Option<u64> {
-    let out = std::process::Command::new("/usr/sbin/sysctl").args(["-n", "hw.memsize"]).output().ok()?;
-    String::from_utf8(out.stdout).ok()?.trim().parse().ok()
-}
-
-#[cfg(target_os = "linux")]
-fn detect_physical_memory() -> Option<u64> {
-    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let kb: u64 = info.lines().find_map(|l| l.strip_prefix("MemTotal:"))?.trim().trim_end_matches("kB").trim().parse().ok()?;
-    kb.checked_mul(1024)
-}
-
-#[cfg(target_os = "freebsd")]
-fn detect_physical_memory() -> Option<u64> {
-    let out = std::process::Command::new("/sbin/sysctl").args(["-n", "hw.physmem"]).output().ok()?;
-    String::from_utf8(out.stdout).ok()?.trim().parse().ok()
-}
-
-#[cfg(windows)]
-pub(super) fn detect_physical_memory() -> Option<u64> {
-    winsafe::GlobalMemoryStatusEx().map(|m| m.ullTotalPhys).ok().filter(|b| *b > 0)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "freebsd", windows)))]
-fn detect_physical_memory() -> Option<u64> {
-    None
-}
+/// Physical memory of this machine in bytes, if known (the engine's, shared with its own
+/// budgets). `PHOTOCRAFT_RAM_MB` overrides it (to simulate a smaller machine).
+pub use photocraft_engine::memory::physical_memory;
 
 /// The memory of `adapter` itself, in bytes, when it is a discrete GPU and the platform reports
 /// it: DXGI's dedicated video memory on Windows, amdgpu's VRAM size or `nvidia-smi`'s report on
@@ -192,41 +158,71 @@ pub(super) fn nvidia_video_memory(vendor: u32, device: u32) -> Option<u64> {
     parse_nvidia_smi(&String::from_utf8_lossy(&out), vendor, device)
 }
 
-/// The first 64 KiB of `cmd`'s stdout when it exits successfully within `deadline`; `None` when
-/// it can't start, fails or is still running by then. A late one is killed and reaped on a thread
-/// of its own (a process stuck in the driver may not die at once), so the caller waits about
-/// `deadline` at most.
+/// The first 64 KiB of a successful command's stdout. Launch, output and cleanup all
+/// happen off the caller thread so a stuck process operation cannot extend the caller's wait.
 #[cfg(any(target_os = "linux", test))]
-pub(super) fn bounded_output(mut cmd: std::process::Command, deadline: std::time::Duration) -> Option<Vec<u8>> {
+pub(super) fn bounded_output(cmd: std::process::Command, deadline: std::time::Duration) -> Option<Vec<u8>> {
+    let end = std::time::Instant::now().checked_add(deadline)?;
+    output_before(end, move || collect_output(cmd, end))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn output_before(end: std::time::Instant, work: impl FnOnce() -> Option<Vec<u8>> + Send + 'static) -> Option<Vec<u8>> {
+    use std::time::Instant;
+
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("gpu-probe".into())
+        .spawn(move || {
+            let _ = tx.send(work());
+        })
+        .ok()?;
+    let output = rx.recv_timeout(end.saturating_duration_since(Instant::now())).ok()?;
+    if Instant::now() < end { output } else { None }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn collect_output(mut cmd: std::process::Command, end: std::time::Instant) -> Option<Vec<u8>> {
     use std::io::Read;
     use std::process::{Child, Stdio};
     use std::time::{Duration, Instant};
-    fn abandon(mut child: Child) {
+
+    // Reap on this worker even if the receiver has already returned.
+    fn stop(mut child: Child) {
         let _ = child.kill();
-        let _ = std::thread::Builder::new().name("reap".into()).spawn(move || child.wait());
+        let _ = child.wait();
     }
-    let end = Instant::now().checked_add(deadline)?;
+
+    if Instant::now() >= end {
+        return None;
+    }
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let Some(stdout) = child.stdout.take() else {
-        abandon(child);
+        stop(child);
         return None;
     };
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let reader = std::thread::Builder::new().name("child-stdout".into()).spawn(move || {
         let mut buf = Vec::new();
         let _ = stdout.take(64 << 10).read_to_end(&mut buf);
         let _ = tx.send(buf);
     });
     if reader.is_err() {
-        abandon(child);
+        stop(child);
         return None;
     }
+
     let status = loop {
+        let remaining = end.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            stop(child);
+            return None;
+        }
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(10)),
-            _ => {
-                abandon(child);
+            Ok(None) => std::thread::sleep(remaining.min(Duration::from_millis(10))),
+            Err(_) => {
+                stop(child);
                 return None;
             }
         }
@@ -234,9 +230,27 @@ pub(super) fn bounded_output(mut cmd: std::process::Command, deadline: std::time
     if !status.success() {
         return None;
     }
-    // The child has exited, so its stdout is at EOF unless it handed the pipe on to a process of
-    // its own: bounded too, rather than joining the reader.
-    rx.recv_timeout(end.saturating_duration_since(Instant::now()).max(Duration::from_millis(50))).ok()
+    // A descendant could still hold stdout open after the child exits.
+    rx.recv_timeout(end.saturating_duration_since(Instant::now())).ok()
+}
+
+#[cfg(all(test, any(unix, windows)))]
+#[test]
+fn probe_deadline_does_not_wait_for_a_stalled_worker() {
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let (release, held) = mpsc::channel();
+    let (finished, done) = mpsc::channel();
+    let output = output_before(Instant::now() + Duration::from_millis(50), move || {
+        held.recv_timeout(Duration::from_secs(5)).ok()?;
+        let _ = finished.send(());
+        Some(vec![42])
+    });
+
+    assert_eq!(output, None, "a late answer is unavailable at startup");
+    release.send(()).expect("the worker stayed alive while startup continued");
+    done.recv_timeout(Duration::from_secs(5)).expect("the released worker finished");
 }
 
 /// `nvidia-smi --query-gpu=pci.device_id,memory.total --format=csv,noheader,nounits`'s own

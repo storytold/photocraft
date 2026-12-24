@@ -7,32 +7,40 @@ use photocraft_color::convert::{D50, SRGB_TO_XYZ_D50, XYZ_D50_TO_SRGB, lab_to_sr
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::Adjustment;
 use photocraft_doc::adjust::{CurvePoint, HueRange, LevelsChannel, ToneSpace, lut3d_len};
+use photocraft_geom::Rect;
 
 use crate::Buffer;
 
 mod channels;
+pub mod clarity;
 mod color;
+mod grain;
+pub mod raw_develop;
+pub mod temperature_tint;
 mod tone;
+pub mod vibrance_modern;
 
 #[cfg(test)]
 use channels::lab_denorm;
 pub use channels::{
-    LAB_NEUTRAL, LabOp, apply_cmy, cmy_adjustment, cmyk_channel_adjustment, ink_brightness_contrast_lut, ink_luma, ink_through, lab_channel_adjustment,
-    lab_stored_op, stored_channel_adjustment, stored_channels, threshold_white,
+    LAB_NEUTRAL, LabOp, apply_cmy, cmy_adjustment, cmyk_channel_adjustment, cmyk_mixer, ink_brightness_contrast_lut, ink_luma, ink_through,
+    lab_channel_adjustment, lab_hue_saturation, lab_stored_op, mix_inks, stored_channel_adjustment, stored_channels, threshold_white,
 };
-use channels::{apply_lab, legacy_brightness_contrast, legacy_brightness_contrast_hdr};
+use channels::{apply_lab, gray_from_srgb_lightness, legacy_brightness_contrast, legacy_brightness_contrast_hdr};
 use color::gradient;
 pub use color::{
     BalanceCurve, VIBRANCE_BOOST, VIBRANCE_GREY, bayer4, black_white_gray, color_balance_channel, colorize_saturation, hdr_saturation_factor, hsl_to_rgb,
     hue_range_tables, hue_saturation, hue_saturation_in, lut3d_sample, photo_filter_matrix, range_lightness, rgb_to_hsl, selective_color,
     selective_color_weights, vibrance_lin, vibrance_px,
 };
+pub use grain::{GrainParams, grain_px};
 #[cfg(test)]
 use tone::LUT_SIZE;
 pub(crate) use tone::apply_tone;
 pub use tone::{
     TONE_SLOPE_SPAN, contour_curve_lut, curve_lut, curve_lut_mode, curve_map_lut, curve_samples, float_tone_extrapolates, float_tone_identity, levels,
-    levels_float, levels_gamma, levels_q, modern_brightness, modern_contrast, modern_lut, posterize, posterize_in, tone_luts, tone_luts_depth, tone_luts_q,
+    levels_float, levels_gamma, levels_q, modern_brightness, modern_contrast, modern_lut, posterize, posterize_in, tone_luts, tone_luts_depth,
+    tone_luts_depth_in, tone_luts_q,
 };
 use tone::{lut, map_rgb};
 
@@ -62,6 +70,10 @@ impl Transfer {
             _ => Transfer::Srgb,
         }
     }
+    /// Whether the samples are linear light already (a 32-bit document's).
+    pub(crate) fn is_linear(self) -> bool {
+        self == Transfer::Gamma(1.0)
+    }
     /// The tone curve Exposure linearises through: RGB documents use a pure 2.2 power, not the
     /// sRGB curve (psd-tools adjustment_nested_composition_4: an offset of 0.1738 lifts 76 to 134,
     /// not 136; ag-psd masks), grey documents their dot-gain gamma.
@@ -89,6 +101,18 @@ impl Transfer {
     }
 }
 
+/// Where Exposure's encode in RGB documents turns from the 2.2 power into a straight line, and
+/// that line's slope, which meets the power at the turn. Fitted on Photoshop's 8-bit Exposure
+/// ramps (#14635), not derived: a pure power is up to 2 levels off in the darkest results.
+const EXPOSURE_TOE: f32 = 2.44e-4;
+const EXPOSURE_TOE_SLOPE: f32 = 93.4;
+
+/// Linear light → an RGB document's tone, for Exposure only: `x ^ (1/2.2)` with a linear toe
+/// below [`EXPOSURE_TOE`]. compose.wgsl's `exposure_encode` does the same.
+fn exposure_encode(v: f32) -> f32 {
+    if v < EXPOSURE_TOE { v.max(0.0) * EXPOSURE_TOE_SLOPE } else { v.powf(1.0 / 2.2) }
+}
+
 /// Applies an adjustment assuming an sRGB document.
 pub fn apply(adj: &Adjustment, buf: &mut Buffer) {
     apply_with(adj, buf, Transfer::Srgb);
@@ -103,12 +127,13 @@ pub fn apply_with(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer) {
 /// unrounded). Integer depths work on whole levels like Photoshop's (see [`levels_q`] and
 /// `adjustment_quantum`), 32-bit documents get its float Levels (see [`levels_float`]).
 pub fn apply_depth(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, depth: Option<SampleType>) {
-    apply_depth_mode(adj, buf, transfer, depth, ColorMode::Rgb);
+    let canvas = buf.rect;
+    apply_depth_mode(adj, buf, transfer, depth, ColorMode::Rgb, canvas);
 }
 
 /// [`apply_depth`] in a document of colour `mode` (which decides whether float curves extend,
 /// see [`float_tone_extrapolates`]).
-fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, depth: Option<SampleType>, mode: ColorMode) {
+fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, depth: Option<SampleType>, mode: ColorMode, canvas: Rect) {
     match adj {
         Adjustment::Invert => map_rgb(buf, |c| [1.0 - c[0], 1.0 - c[1], 1.0 - c[2]]),
         Adjustment::Threshold { level } => map_rgb(buf, |c| [if threshold_white(c, *level, depth) { 1.0 } else { 0.0 }; 3]),
@@ -140,8 +165,13 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
             // through the document tone curve (fitted on the corpus).
             let m = 2f32.powf(*exposure);
             let g = gamma.max(0.01);
-            let transfer = transfer.for_exposure();
             let hdr = depth == Some(SampleType::F32);
+            // The toe would darken inputs 1..4 of an identity Exposure, which Photoshop leaves as they are.
+            if !hdr && m == 1.0 && *offset == 0.0 && g == 1.0 {
+                return;
+            }
+            let transfer = transfer.for_exposure();
+            let toe = transfer == Transfer::Gamma(2.2);
             map_rgb(buf, |c| {
                 c.map(|v| {
                     if hdr {
@@ -152,7 +182,7 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                     }
                     let lin = (transfer.decode(v) * m + offset).max(0.0);
                     let lin = if g == 1.0 { lin } else { lin.powf(1.0 / g) };
-                    transfer.encode(lin).clamp(0.0, 1.0)
+                    if toe { exposure_encode(lin) } else { transfer.encode(lin) }.clamp(0.0, 1.0)
                 })
             })
         }
@@ -177,8 +207,8 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
             let luts = tone_luts_depth(adj, depth);
             apply_tone(buf, *space, &luts, identity, float_tone_extrapolates(adj, depth, mode));
         }
-        Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges } => {
-            let table = (!*colorize && ranges.iter().any(|r| !r.is_neutral())).then(|| hue_range_tables(ranges));
+        Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, .. } => {
+            let table = (!*colorize && ranges.iter().any(|r| !r.is_neutral())).then(|| hue_range_tables(ranges, depth == Some(SampleType::F32)));
             map_rgb(buf, |c| {
                 let (dh, ds, dl) = match &table {
                     Some(t) => {
@@ -190,17 +220,44 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                     }
                     None => (0.0, 0.0, 0.0),
                 };
-                let sat = colorize_saturation((*saturation / 100.0 + ds).clamp(-1.0, 1.0), *lightness / 100.0, *colorize, depth);
-                let out = hue_saturation_in(c, *hue + dh, sat, (*lightness / 100.0).clamp(-1.0, 1.0), *colorize, depth);
-                range_lightness(out, dl)
+                let sat = colorize_saturation((*saturation / 100.0).clamp(-1.0, 1.0), *lightness / 100.0, *colorize, depth);
+                hue_saturation_in(c, *hue + dh, sat, [ds.clamp(-1.0, 1.0), dl], (*lightness / 100.0).clamp(-1.0, 1.0), *colorize, depth)
             })
         }
-        Adjustment::Vibrance { vibrance, saturation } => {
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy }
+            if vibrance_modern::applies(*vibrance, *saturation, *use_legacy, depth, mode)
+                && let Some(table) = vibrance_modern::rows(*temperature, *tint, *vibrance, *saturation) =>
+        {
+            // The current method (#18837): Temperature, Tint and the one slider in a measured table.
+            map_rgb(buf, |c| temperature_tint::sample(&table, c));
+        }
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, .. } => {
             let (v, s) = (*vibrance / 100.0, *saturation / 100.0);
             let hi = if depth == Some(SampleType::F32) { f32::INFINITY } else { 1.0 };
-            map_rgb(buf, |c| vibrance_px(c, v, s, transfer, hi))
+            // Temperature and Tint (#18836) first, on the encoded samples; at 0 (and where they
+            // weren't measured) they leave the colour alone, so such a Vibrance renders as before.
+            let tt = if temperature_tint::applies(*temperature, *tint, depth, mode) { temperature_tint::rows(*temperature, *tint) } else { None };
+            map_rgb(buf, |c| vibrance_px(tt.as_ref().map_or(c, |t| temperature_tint::sample(t, c)), v, s, transfer, hi))
         }
-        Adjustment::ChannelMixer { matrix, monochrome } if depth == Some(SampleType::F32) => {
+        Adjustment::ChannelMixer { cmyk: Some(rows), monochrome, .. } => {
+            // A CMYK mixer outside a CMYK document: on the screen colour's separation.
+            use photocraft_color::convert::{cmyk_to_rgb, rgb_to_cmyk};
+            // In a 32-bit document the change is added as a difference of two round trips, as
+            // [`tone::tone_in_space`] does, so samples past 0..1 the separation clips keep their
+            // magnitude (an identity mixer leaves an HDR highlight as it is).
+            let float = depth == Some(SampleType::F32);
+            map_rgb(buf, |c| {
+                let ink = rgb_to_cmyk(c);
+                let mut mixed = ink;
+                mix_inks(rows, *monochrome, &mut mixed);
+                if !float {
+                    return cmyk_to_rgb(mixed);
+                }
+                let (before, after) = (cmyk_to_rgb(ink), cmyk_to_rgb(mixed));
+                std::array::from_fn(|i| c[i] + after[i] - before[i])
+            })
+        }
+        Adjustment::ChannelMixer { matrix, monochrome, .. } if depth == Some(SampleType::F32) => {
             // 32-bit: each source percentage is cut to 1/1024 (toward zero), the constant counts
             // 255/512 of its value, and nothing clips (photoshop corpus rgb32 channel-mixer.psd:
             // pure red, green, blue, black and white all exact).
@@ -211,7 +268,7 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                 if *monochrome { [mix(&m[0]); 3] } else { [mix(&m[0]), mix(&m[1]), mix(&m[2])] }
             })
         }
-        Adjustment::ChannelMixer { matrix, monochrome } => map_rgb(buf, |c| {
+        Adjustment::ChannelMixer { matrix, monochrome, .. } => map_rgb(buf, |c| {
             let mix = |row: &[f32; 4]| (row[0] * c[0] + row[1] * c[1] + row[2] * c[2] + row[3]).clamp(0.0, 1.0);
             if *monochrome { [mix(&matrix[0]); 3] } else { [mix(&matrix[0]), mix(&matrix[1]), mix(&matrix[2])] }
         }),
@@ -246,8 +303,9 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                 }
             })
         }
-        Adjustment::GradientMap { stops, reverse, dither } => {
+        Adjustment::GradientMap { stops, reverse, dither, .. } => {
             let (w, x0, y0) = (buf.rect.width().max(1) as usize, buf.rect.x0, buf.rect.y0);
+            let gray_lightness = mode == ColorMode::Grayscale && depth != Some(SampleType::F32);
             for (i, p) in buf.px.iter_mut().enumerate() {
                 if p[3] <= 0.0 {
                     continue;
@@ -260,6 +318,9 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                     t = 1.0 - t;
                 }
                 let mut o = gradient(stops, t);
+                if gray_lightness {
+                    o = gray_from_srgb_lightness(o);
+                }
                 if *dither {
                     let d = bayer4(x0 + (i % w) as i32, y0 + (i / w) as i32) / 255.0;
                     o = o.map(|v| (v + d).clamp(0.0, 1.0));
@@ -272,6 +333,9 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
             map_rgb(buf, |c| std::array::from_fn(|ch| curves[ch].eval(c[ch])))
         }
         Adjustment::SelectiveColor { relative, adjustments } => map_rgb(buf, |c| selective_color(c, *relative, adjustments)),
+        Adjustment::Grain { amount, size, roughness, seed, .. } => {
+            grain::apply(&GrainParams::new(*amount, *size, *roughness, seed.unwrap_or(0) as u32, canvas), buf, depth);
+        }
         Adjustment::ColorLookup { lut: Some(table), size, tetrahedral, dither, .. } if lut3d_len(*size).is_some_and(|len| table.len() >= len) => {
             let (n, w, x0, y0) = (*size as usize, buf.rect.width().max(1) as usize, buf.rect.x0, buf.rect.y0);
             for (i, p) in buf.px.iter_mut().enumerate() {
@@ -286,15 +350,78 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                 p[..3].copy_from_slice(&o);
             }
         }
+        Adjustment::ClarityDehaze { clarity: amount, dehaze } => clarity::apply(buf, *amount, *dehaze, depth, transfer.is_linear()),
+        // Without the document's canvas (a lone buffer, a colour preview) the buffer is the frame;
+        // the compositor passes the canvas (`Ctx::apply_adjustment`).
+        Adjustment::RawDevelop { settings } => {
+            let frame = buf.rect;
+            raw_develop::apply(settings, buf, frame, depth, mode);
+        }
         // Not evaluated: identity (still round-trips through PSD).
         Adjustment::ColorLookup { .. } | Adjustment::Unsupported { .. } => {}
     }
 }
 
+/// What [`spatial_reach`] gives an adjustment whose result reads the whole image (Dehaze's haze
+/// colour is the image's brightest): farther than any canvas, so an edit anywhere beneath it
+/// damages the whole canvas.
+pub const WHOLE_IMAGE_REACH: i32 = 1 << 24;
+
+/// How far (in pixels) `adj`'s result at a pixel reaches for its input: 0 for the adjustments
+/// that change each pixel on its own, [`WHOLE_IMAGE_REACH`] for those that read the whole image
+/// ([`whole_image`]).
+pub fn spatial_reach(adj: &Adjustment) -> i32 {
+    if whole_image(adj) { WHOLE_IMAGE_REACH } else { tile_reach(adj) }
+}
+
+/// How far around a tile `adj` reads pixels: renders of a document holding layers with a nonzero
+/// reach give every tile a margin of the summed reaches of those layers (capped, see
+/// `render::spatial_margin`), so tiles don't seam (`render::render_tile`). What an adjustment
+/// reads from the whole image is found once for a render instead (`render::prepare_haze`).
+pub fn tile_reach(adj: &Adjustment) -> i32 {
+    match adj {
+        Adjustment::ClarityDehaze { clarity: amount, .. } => clarity::reach(*amount),
+        _ => 0,
+    }
+}
+
+/// Whether `adj`'s result at a pixel depends on the whole image (Dehaze: the haze colour).
+pub fn whole_image(adj: &Adjustment) -> bool {
+    matches!(adj, Adjustment::ClarityDehaze { dehaze, .. } if clarity::whole_image(*dehaze))
+}
+
+/// What one straight-alpha sRGB colour becomes under `adj` in an 8-bit RGB document: [`apply_in`] over a 1 x 1 buffer,
+/// so a UI preview of a colour runs the code a layer's pixels run.
+pub fn adjust_color(adj: &Adjustment, color: [f32; 4]) -> [f32; 4] {
+    let mut buf = Buffer { rect: photocraft_geom::Rect { x0: 0, y0: 0, x1: 1, y1: 1 }, px: vec![color] };
+    apply_in(adj, &mut buf, Transfer::Srgb, None, ColorMode::Rgb);
+    buf.px[0]
+}
+
+/// Whether a Color Lookup's 3D LUT changes nothing: it is an RGB table, and the reference application leaves the
+/// pixels of an 8-bit CMYK or Lab document as they are while the layer keeps the LUT (#25617). 16-bit and 32-bit
+/// CMYK and Lab documents are not measured and keep applying it. The GPU plan and the Properties panel read the same
+/// rule.
+pub fn color_lookup_unapplied(adj: &Adjustment, depth: Option<SampleType>, mode: ColorMode) -> bool {
+    matches!(adj, Adjustment::ColorLookup { .. }) && matches!(mode, ColorMode::Cmyk | ColorMode::Lab) && depth == Some(SampleType::U8)
+}
+
 /// Applies an adjustment in a document of colour `mode`: [`apply_depth`], except that in Lab
 /// and CMYK documents the adjustments Photoshop evaluates on the document's own channels do so
-/// (see [`lab_channel_adjustment`] and [`cmyk_channel_adjustment`]).
+/// (see [`lab_channel_adjustment`] and [`cmyk_channel_adjustment`]), and an 8-bit document's Color Lookup 3D LUT
+/// changes nothing there ([`color_lookup_unapplied`]).
 pub fn apply_in(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, depth: Option<SampleType>, mode: ColorMode) {
+    let canvas = buf.rect;
+    apply_in_canvas(adj, buf, transfer, depth, mode, canvas);
+}
+
+/// Applies to a region of the full canvas. Spatial scales stay independent of the buffer's bounds.
+pub(crate) fn apply_in_canvas(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, depth: Option<SampleType>, mode: ColorMode, canvas: Rect) {
+    // A Color Lookup layer's 3D LUT is an RGB table: an 8-bit CMYK or Lab document keeps the layer and
+    // its LUT but leaves the pixels as they are, as the reference application does (#25617).
+    if color_lookup_unapplied(adj, depth, mode) {
+        return;
+    }
     if mode == ColorMode::Lab && lab_channel_adjustment(adj) {
         apply_lab(adj, buf, depth);
     } else if mode == ColorMode::Cmyk && cmyk_channel_adjustment(adj) {
@@ -319,7 +446,7 @@ pub fn apply_in(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, depth: O
             });
         }
     } else {
-        apply_depth_mode(adj, buf, transfer, depth, mode);
+        apply_depth_mode(adj, buf, transfer, depth, mode, canvas);
     }
 }
 
@@ -369,6 +496,31 @@ mod lookup_tests {
         }
     }
 
+    /// Photoshop 22.4.3, measured (#13448): amounts other than ±50 %, an ink combined with Black,
+    /// and relative changes beyond 100 %. Absolute changes are clamped to the ink's room, Black
+    /// compounds with the ink (a + k + a·k), and relative changes are clamped per range.
+    #[test]
+    fn selective_color_matches_photoshop_away_from_half() {
+        // (relative, range index, [cyan, magenta, yellow, black] %, input, Photoshop's output)
+        let measured = [
+            (false, 7, [100.0f32, 0.0, 0.0, 0.0], [128u8, 143, 16], [64u8, 143, 16]),
+            (false, 7, [-100.0, 0.0, 0.0, 0.0], [128, 0, 0], [191, 0, 0]),
+            (false, 7, [25.0, 0.0, 0.0, 0.0], [64, 128, 64], [16, 128, 64]),
+            (false, 7, [50.0, 0.0, 0.0, 50.0], [128, 143, 16], [64, 79, 8]),
+            (false, 0, [100.0, 0.0, 0.0, 0.0], [128, 0, 0], [64, 0, 0]),
+            (true, 7, [100.0, 0.0, 0.0, 0.0], [80, 112, 0], [45, 112, 0]),
+            (true, 0, [0.0, -100.0, 0.0, -100.0], [128, 0, 0], [192, 128, 128]),
+        ];
+        for (relative, range, inks, input, want) in measured {
+            let mut adj = [[0.0f32; 4]; 9];
+            adj[range] = inks;
+            let got = selective_color(input.map(|v| v as f32 / 255.0), relative, &adj).map(|v| v * 255.0);
+            for i in 0..3 {
+                assert!((got[i] - want[i] as f32).abs() <= 1.5, "relative {relative} range {range} {inks:?} on {input:?}: {got:?} vs {want:?}");
+            }
+        }
+    }
+
     #[test]
     fn selective_color_zero_is_identity_and_ranges_are_local() {
         let zero = [[0.0f32; 4]; 9];
@@ -397,7 +549,18 @@ mod lookup_tests {
 }
 
 #[cfg(test)]
+mod curves_channel_composite_tests;
+#[cfg(test)]
+mod gradient_map_grayscale_tests;
+#[cfg(test)]
+mod levels_degenerate_input_tests;
+#[cfg(test)]
+mod threshold_luminance_ties_tests;
+#[cfg(test)]
 mod tone_tests;
+
+#[cfg(test)]
+mod hue_saturation_range_multiply_tests;
 
 /// Legacy Brightness/Contrast scales contrast around 128 of 255 (contrast 80 keeps 128 at 128,
 /// measured on Photoshop 27.11; a 0.5 pivot moved it to 130).

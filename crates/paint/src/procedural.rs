@@ -37,7 +37,8 @@ fn fbm(x: f32, y: f32, size: f32, cells: i32, octaves: u32, salt: u64) -> f32 {
 pub fn pattern(style: PatternStyle, size: u32, seed: u32) -> PatternImage {
     let n = size.clamp(8, 1024) as usize;
     let s = n as f32;
-    let salt = u64::from(seed) * 0x0100_0000_01B3 + 17;
+    // Seed hashing wraps so every u32 seed also works in checked builds.
+    let salt = u64::from(seed).wrapping_mul(0x0100_0000_01B3).wrapping_add(17);
     let mut data = vec![0.0f32; n * n];
     for y in 0..n {
         for x in 0..n {
@@ -64,6 +65,23 @@ pub fn pattern(style: PatternStyle, size: u32, seed: u32) -> PatternImage {
                     let (u, v) = ((fx / period).fract() - 0.5, (fy / period).fract() - 0.5);
                     let d = (u * u + v * v).sqrt();
                     1.0 - smooth(((0.35 - d) / 0.1 + 0.5).clamp(0.0, 1.0))
+                }
+                PatternStyle::Wash => {
+                    // Pools: gentle darker and lighter areas a few stroke widths apart.
+                    let pool = fbm(fx, fy, s, 6, 3, salt) - 0.5;
+                    // Blooms: softly lighter patches where water pushed the pigment back, a few
+                    // big ones and many small, each with a faint darker rim where it dried.
+                    let g1 = fbm(fx + 0.37 * s, fy + 0.61 * s, s, 8, 4, salt ^ 0x5A);
+                    let big = smooth(((g1 - 0.5) / 0.16).clamp(0.0, 1.0));
+                    let big_rim = (1.0 - ((g1 - 0.5) / 0.03).abs()).clamp(0.0, 1.0);
+                    let g2 = fbm(fx + 0.71 * s, fy + 0.23 * s, s, 20, 3, salt ^ 0xA5);
+                    let small = smooth(((g2 - 0.55) / 0.12).clamp(0.0, 1.0));
+                    let small_rim = (1.0 - ((g2 - 0.55) / 0.03).abs()).clamp(0.0, 1.0);
+                    // Cold-press tooth and per-pixel grain, and sparse darker granulation specks.
+                    let tooth = fbm(fx, fy, s, 48, 2, salt ^ 0x33) - 0.5;
+                    let grain = hash2(x as i32, y as i32, salt ^ 0x55) - 0.5;
+                    let speck = if hash2(x as i32, y as i32, salt ^ 0x77) < 0.05 { 0.15 } else { 0.0 };
+                    (0.74 + pool * 0.16 - big * 0.18 + big_rim * 0.06 - small * 0.12 + small_rim * 0.05 + tooth * 0.12 + grain * 0.1 + speck).clamp(0.0, 1.0)
                 }
             };
             data[y * n + x] = v;
@@ -116,6 +134,80 @@ pub fn spatter_tip(n: u32, seed: u32, drops: u32) -> GrayTile {
         blobs.iter().fold(0.0f32, |acc, &(bx, by, r)| {
             let d = ((px - bx).powi(2) + (py - by).powi(2)).sqrt();
             acc.max((r + 0.5 - d).clamp(0.0, 1.0))
+        })
+    })
+}
+
+/// A wet blot for a watercolour stroke's main tip: a crisp disc with a finely irregular outline,
+/// a flat interior at `0.6`, and a band `band` radii wide just inside the outline at `0.2`. With
+/// Wet Edges the stroke's depth is the deepest tip value at a pixel, so the band (dense dabs
+/// still fill it) is where the wet factor rises above the interior's: a thin pigment line dries
+/// along the stroke's silhouette, the way a real wash dries darker at its edge.
+pub fn wet_blot_tip(n: u32, seed: u32, band: f32) -> GrayTile {
+    let salt = u64::from(seed) + 1111;
+    let c = n as f32 / 2.0;
+    let band = band.clamp(0.0, 0.5);
+    GrayTile::from_fn(n, n, |x, y| {
+        let (dx, dy) = (x as f32 + 0.5 - c, y as f32 + 0.5 - c);
+        let r = (dx * dx + dy * dy).sqrt() / c;
+        let a = (dy.atan2(dx) + std::f32::consts::PI) / std::f32::consts::TAU;
+        let lobes = value_noise(a * 4.0, 0.5, 4, salt);
+        let jag = value_noise(a * 53.0, 0.5, 53, salt ^ 0x3C);
+        let edge = 0.9 + 0.03 * lobes + 0.03 * jag;
+        let inside = (edge - r) * c;
+        if inside <= -0.5 {
+            return 0.0;
+        }
+        let cover = (inside + 0.5).clamp(0.0, 1.0);
+        cover * if inside < band * c { 0.2 } else { 0.6 }
+    })
+}
+
+/// A solid disc with a ragged outline, for the Dual Brush of a watercolour stroke: multiplied
+/// over dense dabs of a round tip it bites a fine, irregular edge into the stroke's silhouette.
+pub fn ragged_disc_tip(n: u32, seed: u32) -> GrayTile {
+    let salt = u64::from(seed) + 1313;
+    let c = n as f32 / 2.0;
+    GrayTile::from_fn(n, n, |x, y| {
+        let (dx, dy) = (x as f32 + 0.5 - c, y as f32 + 0.5 - c);
+        let r = (dx * dx + dy * dy).sqrt() / c;
+        let a = (dy.atan2(dx) + std::f32::consts::PI) / std::f32::consts::TAU;
+        let lobes = value_noise(a * 3.0, 0.5, 3, salt);
+        let jag = value_noise(a * 41.0, 0.5, 41, salt ^ 0x3C);
+        let edge = 0.76 + 0.16 * lobes + 0.06 * jag;
+        ((edge - r) * c + 0.5).clamp(0.0, 1.0)
+    })
+}
+
+/// Salt on a wash: sparse tiny crystals of different sizes, angles and strengths, each with a
+/// faint halo where the pigment gathers around it.
+pub fn salt_tip(n: u32, seed: u32, grains: u32) -> GrayTile {
+    let grains = clamp_primitives(n, grains);
+    let salt = u64::from(seed) + 909;
+    let s = n as f32;
+    let crystals: Vec<(f32, f32, f32, f32, f32, f32)> = (0..grains)
+        .map(|i| {
+            let a = hash2(i as i32, 0, salt) * std::f32::consts::TAU;
+            let d = hash2(i as i32, 1, salt).sqrt() * 0.42 * s;
+            let r = (0.012 + 0.05 * hash2(i as i32, 2, salt).powi(3)) * s;
+            let rot = hash2(i as i32, 3, salt) * std::f32::consts::PI;
+            let strength = 0.4 + 0.6 * hash2(i as i32, 4, salt);
+            let elong = 1.0 + 0.5 * hash2(i as i32, 5, salt);
+            (s / 2.0 + a.cos() * d, s / 2.0 + a.sin() * d, r, rot, strength, elong)
+        })
+        .collect();
+    GrayTile::from_fn(n, n, |x, y| {
+        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+        crystals.iter().fold(0.0f32, |acc, &(gx, gy, r, rot, strength, elong)| {
+            let (dx, dy) = (px - gx, py - gy);
+            let (sn, cs) = rot.sin_cos();
+            let (u, v) = ((dx * cs + dy * sn) / elong, -dx * sn + dy * cs);
+            let round = (u * u + v * v).sqrt();
+            // A crystal is between a disc and a rotated square.
+            let d = u.abs().max(v.abs()) * 0.5 + round * 0.5;
+            let crystal = strength * (r + 0.5 - d).clamp(0.0, 1.0);
+            let halo = 0.08 * strength * (1.0 - round / (r * 2.0 + 1.5)).clamp(0.0, 1.0);
+            acc.max(crystal).max(halo)
         })
     })
 }
@@ -259,6 +351,7 @@ mod tests {
         assert_eq!(spatter_tip(1024, 1, u32::MAX).width, 1024);
         assert_eq!(grass_tip(1024, 1, u32::MAX).height, 1024);
         assert_eq!(rake_tip(1024, 1, u32::MAX).width, 1024);
+        assert_eq!(salt_tip(1024, 1, u32::MAX).width, 1024);
         assert!(t.elapsed().as_secs() < 60, "{:?}", t.elapsed());
         assert!(clamp_primitives(1024, u32::MAX) <= MAX_PRIMITIVES);
         assert!(clamp_primitives(60_000, 100) < 100, "a huge tip gets fewer primitives");
@@ -267,7 +360,7 @@ mod tests {
 
     #[test]
     fn patterns_are_seamless_and_in_range() {
-        for st in [PatternStyle::Noise, PatternStyle::Paper, PatternStyle::Canvas, PatternStyle::Dots] {
+        for st in [PatternStyle::Noise, PatternStyle::Paper, PatternStyle::Canvas, PatternStyle::Dots, PatternStyle::Wash] {
             let p = pattern(st, 64, 3);
             assert!(p.data.iter().all(|v| (0.0..=1.0).contains(v)), "{st:?}");
             let var = p.data.iter().map(|v| (v - 0.5).abs()).sum::<f32>() / p.data.len() as f32;
@@ -282,10 +375,25 @@ mod tests {
     }
 
     #[test]
+    fn patterns_accept_full_seed_range() {
+        for seed in [0, 1, (1 << 24) - 1, 1 << 24, u32::MAX] {
+            for style in [PatternStyle::Noise, PatternStyle::Paper, PatternStyle::Canvas, PatternStyle::Dots, PatternStyle::Wash] {
+                let p = pattern(style, 8, seed);
+                assert_eq!((p.width, p.height, p.data.len()), (8, 8, 64));
+                assert!(p.data.iter().all(|v| (0.0..=1.0).contains(v)), "{style:?} seed {seed}");
+                assert_eq!(p.data, pattern(style, 8, seed).data);
+            }
+        }
+    }
+
+    #[test]
     fn tips_have_paint() {
         for t in [
             chalk_tip(48, 1),
             spatter_tip(48, 1, 12),
+            wet_blot_tip(48, 1, 0.1),
+            ragged_disc_tip(48, 1),
+            salt_tip(48, 1, 20),
             bristle_tip(48, 1),
             charcoal_tip(48, 1),
             leaf_tip(48),

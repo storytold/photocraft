@@ -216,6 +216,21 @@ fn segments(points: &[(f32, f32)], r: f32, clip: Rect) -> impl Iterator<Item = (
 }
 
 impl EdgeBrush {
+    /// Coordinates actually painted by these strokes, including restore coverage.
+    /// Iterating these avoids visiting the empty space between distant strokes.
+    pub fn tile_coords(&self) -> impl Iterator<Item = TileCoord> + '_ {
+        self.tiles.keys().copied()
+    }
+
+    /// Whether any painted tile overlaps the window, including tiles with restore coverage.
+    pub(super) fn has_tile_in(&self, window: Rect) -> bool {
+        if window.tile_count() <= self.tiles.len() as u64 {
+            window.tiles().any(|tc| self.tiles.contains_key(&tc))
+        } else {
+            self.tile_coords().any(|tc| !tc.rect().intersect(&window).is_empty())
+        }
+    }
+
     /// Rasterises `strokes` (clipped to `canvas`), tile by tile. `None` when they paint nothing,
     /// sweep more than [`MAX_SWEPT_AREA`] or paint more than [`MAX_PAINTED_TILES`] tiles.
     pub fn new(strokes: &[EdgeStroke], canvas: Rect) -> Option<EdgeBrush> {
@@ -382,6 +397,29 @@ mod tests {
 
     fn at(s: &Surface, x: i32, y: i32) -> f32 {
         s.pixel(x, y).first().copied().unwrap_or(0.0)
+    }
+
+    #[test]
+    fn brush_tile_overlap_matches_the_painted_tile_scan() {
+        let canvas = Rect::new(-512, -512, 512, 512);
+        let strokes = [EdgeStroke { points: vec![(-128.0, -128.0)], size: 1.0, add: true }, EdgeStroke { points: vec![(320.0, 320.0)], size: 1.0, add: false }];
+        let brush = EdgeBrush::new(&strokes, canvas).expect("painted");
+        // The narrow windows span at most these two tiles, whereas the last two are wider.
+        assert_eq!(brush.tiles.len(), 2);
+        let windows = [
+            (Rect::new(-17, -180, -1, -170), true), // Inside the add tile, away from the dab.
+            (Rect::new(0, -200, 1, -1), false),     // Touches only its right edge.
+            (Rect::new(-18, -3, 2, -1), true),      // Crosses the tile boundary.
+            (Rect::new(260, 270, 280, 290), true),  // Inside the restore tile.
+            (Rect::new(-50, -40, -50, -20), false), // Empty inside a painted tile.
+            (Rect::new(-2048, -2048, 2048, 2048), true),
+            (Rect::new(-2048, 1024, 2048, 2048), false),
+        ];
+        for (window, expected) in windows {
+            let scanned = brush.tile_coords().any(|tc| !tc.rect().intersect(&window).is_empty());
+            assert_eq!(scanned, expected, "fixture {window:?}");
+            assert_eq!(brush.has_tile_in(window), expected, "{window:?}");
+        }
     }
 
     /// Strands of the subject's colour (every 4th column from x = 60) beyond the selection's

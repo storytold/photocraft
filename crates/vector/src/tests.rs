@@ -12,6 +12,22 @@ fn cov(path: &Path, rect: Rect) -> Vec<f32> {
     path_coverage(path, rect)
 }
 
+/// Shape Burst only means something in a stroke: a shape fill carrying it is laid out and sampled
+/// as Linear, snapping included.
+#[test]
+fn a_shape_burst_fill_samples_like_a_linear_one() {
+    let fill = |style| Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], 30.0, 1.0, style, false);
+    let frame = (0.0, 0.0, 4.0, 4.0);
+    let burst = Paint::from_fill(&fill(photocraft_doc::GradientStyle::ShapeBurst), frame, frame);
+    let linear = Paint::from_fill(&fill(photocraft_doc::GradientStyle::Linear), frame, frame);
+    for y in 0..4 {
+        for x in 0..4 {
+            let (x, y) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+            assert_eq!(burst.at(x, y), linear.at(x, y), "({x},{y})");
+        }
+    }
+}
+
 #[test]
 fn circle_area_matches_analytic() {
     for r in [3.3, 10.0, 47.5, 200.25] {
@@ -238,6 +254,26 @@ fn render_shape_formats_and_paint() {
 }
 
 #[test]
+fn native_cmyk_shape_drops_invisible_ink_in_alpha_free_output() {
+    let ink = [1.0, 0.0, 0.0, 0.0];
+    let canvas = Rect::new(0, 0, 20, 20);
+    let format = PixelFormat::new(ColorMode::Cmyk, SampleType::U8, false);
+    let mut shape = ShapeLayer {
+        path: shapes::rect(2.0, 2.0, 10.0, 10.0),
+        fill: Some(Fill::Solid(Color { mode: ColorMode::Cmyk, c: ink, alpha: 0.0 })),
+        ..Default::default()
+    };
+
+    let transparent = render_shape(&shape, format, canvas);
+    assert_eq!(transparent.pixel(7, 7), vec![0.0; 4]);
+    assert!(transparent.content_bounds().is_empty());
+
+    shape.fill = Some(Fill::Solid(Color { mode: ColorMode::Cmyk, c: ink, alpha: 1.0 }));
+    let opaque = render_shape(&shape, format, canvas);
+    assert_eq!(opaque.pixel(7, 7), ink);
+}
+
+#[test]
 fn gradient_fill_spans_bounds() {
     let sh = ShapeLayer {
         path: shapes::rect(0.0, 0.0, 100.0, 10.0),
@@ -262,6 +298,7 @@ fn gradient_midpoints_opacity_stops_offset_and_sorted_stops() {
     // Linear 0° over the path's 100 × 10 bounds: t is the pixel's left corner / 100, so pixel
     // x sits at t = x / 100.
     let g = |midpoints: Vec<f32>, opacity_stops: Vec<(f32, f32)>, offset: (f32, f32), stops: Vec<(f32, Color)>| Fill::Gradient {
+        aspect_ratio: 1.0,
         stops,
         angle: 0.0,
         scale: 1.0,
@@ -272,6 +309,7 @@ fn gradient_midpoints_opacity_stops_offset_and_sorted_stops() {
         offset,
         dither: false,
         align: true,
+        interpolation: None,
     };
     // Midpoint 0.25: the colour is half-way at t = 0.25 (pixel 25).
     let px = grad(g(vec![0.25], vec![], (0.0, 0.0), vec![(0.0, Color::BLACK), (1.0, Color::WHITE)]), Rect::new(0, 0, 100, 10));
@@ -291,6 +329,7 @@ fn gradient_midpoints_opacity_stops_offset_and_sorted_stops() {
 fn gradient_without_align_with_layer_uses_the_canvas_frame() {
     let canvas = Rect::new(0, 0, 200, 10);
     let g = |align: bool| Fill::Gradient {
+        aspect_ratio: 1.0,
         stops: vec![(0.0, Color::BLACK), (1.0, Color::WHITE)],
         angle: 0.0,
         scale: 1.0,
@@ -301,6 +340,7 @@ fn gradient_without_align_with_layer_uses_the_canvas_frame() {
         offset: (0.0, 0.0),
         dither: false,
         align,
+        interpolation: None,
     };
     // Aligned: the 100-px path bounds are the frame, pixel 55 sits at t = 0.55.
     let px = grad(g(true), canvas);
@@ -313,6 +353,7 @@ fn gradient_without_align_with_layer_uses_the_canvas_frame() {
 #[test]
 fn gradient_dither_is_deterministic_and_one_level() {
     let g = |dither: bool| Fill::Gradient {
+        aspect_ratio: 1.0,
         stops: vec![(0.0, Color::BLACK), (1.0, Color::WHITE)],
         angle: 30.0,
         scale: 1.3,
@@ -323,6 +364,7 @@ fn gradient_dither_is_deterministic_and_one_level() {
         offset: (0.1, -0.1),
         dither,
         align: true,
+        interpolation: None,
     };
     let a = grad(g(true), Rect::new(0, 0, 100, 10));
     let b = grad(g(true), Rect::new(0, 0, 100, 10));
@@ -613,4 +655,102 @@ fn gradient_stops_are_found_by_bisection_and_agree_with_a_scan() {
         sample_color(&many, &[], 0.9 + i as f32 * 1e-7);
     }
     assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+}
+
+#[test]
+fn feathered_fill_plane_is_bounded_by_the_mask_budget() {
+    // 512 MiB / 12 bytes a pixel: about 44.7 Mpx.
+    assert!(fits_feather_budget(6000, 7000));
+    assert!(!fits_feather_budget(7000, 7000));
+    // Two contours at opposite corners of a 300000 px canvas.
+    assert!(!fits_feather_budget(300_000, 300_000));
+    assert!(!fits_feather_budget(usize::MAX, usize::MAX));
+}
+
+/// Cancellable coverage preserves curved boolean geometry, and discards partial scanlines.
+#[test]
+fn coverage_interrupt_preserves_geometry_and_stops_during_render() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut path = shapes::ellipse(2.3, 3.7, 41.5, 39.2);
+    let mut hole = shapes::rect(12.2, 13.1, 8.4, 9.6);
+    hole.subpaths[0].op = PathOp::Subtract;
+    path.subpaths.extend(hole.subpaths);
+    let rect = Rect::new(0, 0, 64, 64);
+    for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+        path.fill_rule = rule;
+        let expected = path_coverage(&path, rect);
+        let analytic = std::f64::consts::PI * 20.75 * 19.6 - 8.4 * 9.6;
+        assert!((area(&expected) - analytic).abs() / analytic < 0.002);
+        assert_eq!(expected[16 * 64 + 16], 0.0, "the subtracted hole remains empty");
+        assert_eq!(path_coverage_with(&path, rect, &Interrupt::NONE), Some(expected));
+    }
+    let cancelled = AtomicBool::new(false);
+    let cancel = || cancelled.load(Ordering::Relaxed);
+    let progress = |p: f32| {
+        if p >= 0.25 {
+            cancelled.store(true, Ordering::Relaxed);
+        }
+    };
+    assert!(path_coverage_with(&path, rect, &Interrupt::new(&cancel, &progress)).is_none());
+    assert!(cancelled.load(Ordering::Relaxed), "cancellation happened during scanline rendering");
+    assert!(path_coverage_with(&path, rect, &Interrupt::cancel_only(&|| true)).is_none());
+}
+
+/// Native targets render a large rect in parallel strips; cancellation inside one strip stops
+/// them all and discards the partial coverage.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn coverage_interrupt_stops_parallel_strips() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let path = shapes::ellipse(10.0, 10.0, 280.0, 280.0);
+    // 300 x 300 is past the parallel threshold (more than 32 rows and 64k pixels).
+    let rect = Rect::new(0, 0, 300, 300);
+    assert!(path_coverage_with(&path, rect, &Interrupt::NONE).is_some());
+    let cancelled = AtomicBool::new(false);
+    let cancel = || cancelled.load(Ordering::Relaxed);
+    let progress = |p: f32| {
+        if p >= 0.25 {
+            cancelled.store(true, Ordering::Relaxed);
+        }
+    };
+    assert!(path_coverage_with(&path, rect, &Interrupt::new(&cancel, &progress)).is_none());
+    assert!(cancelled.load(Ordering::Relaxed), "cancellation happened during parallel rendering");
+}
+
+/// Curve budgeting and tessellation also honor cancellation before rasterization starts.
+#[test]
+fn flatten_interrupt_stops_during_preparation() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let path = shapes::ellipse(0.0, 0.0, 500.0, 500.0);
+    let polls = AtomicUsize::new(0);
+    // Budgeting polls once for the subpath and once per segment (5 for an ellipse's 4 curves);
+    // the 6th poll is tessellation's first, so this cancels inside `flatten_scaled`.
+    let cancel = || polls.fetch_add(1, Ordering::Relaxed) >= 5;
+    assert!(flatten::flatten_path_with(&path, DEFAULT_TOLERANCE, &Interrupt::cancel_only(&cancel)).is_none());
+    assert_eq!(polls.load(Ordering::Relaxed), 6);
+    assert_eq!(flatten::flatten_path_with(&path, DEFAULT_TOLERANCE, &Interrupt::NONE), Some(flatten_path(&path, DEFAULT_TOLERANCE)));
+}
+
+/// Review of #23758: a shape skips its render only where every pixel's stored alpha is zero, so the
+/// skip matches the render: the fill and stroke add up, and a deeper document keeps fainter alpha.
+#[test]
+fn a_shape_may_draw_only_with_alpha_the_document_stores() {
+    let faint = |alpha: f32| Fill::Solid(Color { alpha, ..Color::rgb(1.0, 0.0, 0.0) });
+    let fill = ShapeLayer { fill: Some(faint(0.0015)), ..Default::default() };
+    assert!(!shape_may_draw(&fill, SampleType::U8), "8-bit rounds the faint fill to zero");
+    assert!(shape_may_draw(&fill, SampleType::U16), "16-bit stores it");
+    let both = ShapeLayer { stroke: Some(ShapeStroke { width: 2.0, paint: faint(0.0015), ..Default::default() }), ..fill.clone() };
+    assert!(shape_may_draw(&both, SampleType::U8), "fill and stroke together reach a stored level");
+    // At the 8-bit half step the render's rounding decides: a fill there under a feather, or a fill and a
+    // faint stroke composited, can store 1, so neither skips.
+    let edge = ShapeLayer { fill: Some(faint(f32::from_bits(0x3b00_807f))), feather: 2.97, ..Default::default() };
+    assert!(shape_may_draw(&edge, SampleType::U8), "a feathered fill at the half step");
+    let stroked = ShapeLayer {
+        fill: Some(faint(f32::from_bits(0x3aea_1fd8))),
+        stroke: Some(ShapeStroke { width: 2.0, paint: faint(f32::from_bits(0x3937_5d10)), ..Default::default() }),
+        ..Default::default()
+    };
+    assert!(shape_may_draw(&stroked, SampleType::U8), "a fill and stroke at the half step");
+    let clear = ShapeLayer { fill: Some(faint(0.0)), stroke: Some(ShapeStroke { width: 0.0, ..Default::default() }), ..Default::default() };
+    assert!(!shape_may_draw(&clear, SampleType::F32), "a clear fill and no stroke");
 }

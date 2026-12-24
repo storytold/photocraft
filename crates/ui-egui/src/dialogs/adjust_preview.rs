@@ -16,12 +16,18 @@
 //! document (with the preview layer) and the region are built once per dialog session; a change
 //! only swaps the layer's adjustment in a shallow copy.
 //!
+//! An already-clipped, unstyled target becomes a group in the preview document only: its raw
+//! raster and the temporary adjustment are children, while its external compositing properties
+//! stay on the group. This applies the adjustment before the target blends into its clipping
+//! group, as the destructive command does.
+//!
 //! Cases where an adjustment-layer composite differs from the destructive result, or where it
 //! would not be cheap, keep the CPU proxy preview (`canvas::ensure_filter_preview`), see
 //! [`unsupported`]:
 //! - the target is not a plain pixel layer (smart object, type, shape, group: the command edits
-//!   a smart object's filters or refuses), or is itself clipped (a clipped adjustment would act on
-//!   the whole clipping group, not just the target);
+//!   a smart object's filters or refuses);
+//! - a clipped target has enabled effects on itself or an enclosing group (their effect shape
+//!   maps would rebuild on the UI thread for every settings change);
 //! - the target uses Blend If (its "Current Layer" ranges test the layer's adjusted colour);
 //! - the target's untouched area is visible (a surface without alpha whose content doesn't cover
 //!   the canvas: the command only edits content);
@@ -30,15 +36,17 @@
 //!   RGB, adjusts and converts back (CMYK even changes when the settings are neutral), which a
 //!   composite in display RGB can't reproduce;
 //! - in Grayscale documents, kinds that make colour from gray (Vibrance, Color Balance, Black &
-//!   White, Photo Filter, Channel Mixer, Gradient Map, colorized Hue/Saturation): the command
-//!   folds each pixel back to gray, the composite would carry the colour through;
+//!   White, Photo Filter, Channel Mixer, Gradient Map, Selective Color, colorized Hue/Saturation):
+//!   the command folds each pixel back to gray, the composite would carry the colour through;
 //! - on the GPU canvas, documents the wgpu compositor doesn't cover (it would fall back to a
 //!   full CPU composite per change); on the CPU canvas, documents above the proxy size.
 
 use std::sync::Arc;
 
+use craft::imaging::ui::live_preview::{LivePreview, PreviewKey, PreviewLane, PreviewSession, ProxyPlan, settings_hash};
+use craft::ui::canvas::PixelRect;
 use photocraft_color::ColorMode;
-use photocraft_doc::{Adjustment, DocId, Document, Layer, LayerContent, LayerId, LayerMask};
+use photocraft_doc::{Adjustment, DocId, Document, Group, Layer, LayerContent, LayerId, LayerMask};
 use photocraft_geom::Rect;
 use serde_json::Value;
 
@@ -47,22 +55,39 @@ use crate::PhotocraftApp;
 /// Id of the temporary preview layer. Fixed so the GPU compositor keeps its mask (the selection)
 /// resident from one change to the next. Never reaches a committed document.
 pub const PREVIEW_LAYER: LayerId = LayerId(u64::MAX - 77);
+/// Id of the raw-raster carrier inside a clipped target's preview group (see [`base_document`]).
+/// Fixed like [`PREVIEW_LAYER`] so its GPU textures stay resident across settings changes.
+const CARRIER_LAYER: LayerId = LayerId(u64::MAX - 76);
 
-/// Tag of the preview keys handed to the canvas (`canvas::display_doc`).
-const TAG: u64 = 1 << 59;
-/// Bits of a preview key that identify the session (document state + target); below them the
-/// settings hash.
-const SESSION_SHIFT: u32 = 40;
+/// The framework's pixel rectangle of a document rectangle; an empty one is the default empty rectangle.
+fn pixel_rect(r: &Rect) -> PixelRect {
+    if r.is_empty() { PixelRect::default() } else { PixelRect::new(r.x0, r.y0, r.x1, r.y1) }
+}
 
-/// Why `target` in `doc` can't preview as a clipped adjustment layer, or None when it can.
+/// The document rectangle of a framework pixel rectangle.
+fn doc_rect(r: PixelRect) -> Rect {
+    Rect::new(r.x0, r.y0, r.x1, r.y1)
+}
+
+/// The time of the pass the app runs in, in seconds: the unit the live preview's settle time is in. It is the frame
+/// time, not the wall clock, so a driver that steps the frame clock steps the settle too.
+fn now_s(app: &PhotocraftApp) -> f64 {
+    app.ctx().input(|i| i.time)
+}
+
+/// Why `target` in `doc` can't preview through the temporary layer path, or None when it can.
 pub fn unsupported(doc: &Document, target: LayerId) -> Option<&'static str> {
     if !matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale) {
         return Some("colour mode composites through display RGB");
     }
     let Some(l) = doc.layer(target) else { return Some("no target layer") };
     let LayerContent::Raster(s) = &l.content else { return Some("not a pixel layer") };
-    if l.clipped {
-        return Some("the target is clipped");
+    // A clipped target is previewed inside a new group. If the target or a group around it is
+    // styled, every slider change invalidates that group's effect shape maps, and rebuilding
+    // them is CPU work on the UI thread. The CPU proxy has its own worker, so styled clips keep
+    // it; an unrelated styled sibling doesn't affect this target's clip.
+    if l.clipped && (photocraft_compose::effects::has_effects(l) || styled_ancestor(doc, target)) {
+        return Some("clipped target or enclosing group has layer effects");
     }
     if photocraft_compose::blend_if_active(l, doc.mode) {
         return Some(tl!("Blend If"));
@@ -72,6 +97,12 @@ pub fn unsupported(doc: &Document, target: LayerId) -> Option<&'static str> {
         return Some("untouched area is visible");
     }
     None
+}
+
+/// Whether a group enclosing `target` has enabled layer effects.
+fn styled_ancestor(doc: &Document, target: LayerId) -> bool {
+    let Some(path) = doc.path_of(target) else { return false };
+    (1..path.len()).any(|n| path.get(..n).and_then(|p| doc.layer_at(p)).is_some_and(photocraft_compose::effects::has_effects))
 }
 
 /// Whether `adj` maps gray to gray. Others make colour in a grayscale document, which the command
@@ -84,7 +115,8 @@ fn keeps_gray(adj: &Adjustment) -> bool {
         | Adjustment::Exposure { .. }
         | Adjustment::Posterize { .. }
         | Adjustment::Threshold { .. }
-        | Adjustment::Invert => true,
+        | Adjustment::Invert
+        | Adjustment::ClarityDehaze { .. } => true,
         Adjustment::HueSaturation { colorize, .. } => !colorize,
         _ => false,
     }
@@ -93,18 +125,32 @@ fn keeps_gray(adj: &Adjustment) -> bool {
 /// `doc` with a placeholder temporary adjustment layer clipped to `target` (the selection as its
 /// mask): built once per dialog session, then [`with_settings`] per change. Errors when the target
 /// isn't eligible ([`unsupported`]).
+///
+/// An already-clipped target becomes a group containing its raw raster and the adjustment, so
+/// only its own pixels are adjusted. Its id and external compositing properties stay on the group.
 pub fn base_document(doc: &Document, target: LayerId) -> Result<Document, String> {
     if let Some(why) = unsupported(doc, target) {
         return Err(why.into());
     }
-    let mut l = Layer::new(tl!("Adjustment Preview"), LayerContent::Adjustment(Adjustment::Invert));
-    l.id = PREVIEW_LAYER;
-    l.clipped = true;
+    let mut preview = Layer::new(tl!("Adjustment Preview"), LayerContent::Adjustment(Adjustment::Invert));
+    preview.id = PREVIEW_LAYER;
+    preview.clipped = true;
     if let Some(sel) = &doc.selection {
-        l.mask = Some(LayerMask { surface: sel.clone(), enabled: true, linked: false, density: 1.0, feather: 0.0 });
+        preview.mask = Some(LayerMask { surface: sel.clone(), enabled: true, linked: false, density: 1.0, feather: 0.0 });
     }
     let mut out = doc.clone();
-    out.insert_above(Some(target), l);
+    if !out.layer(target).is_some_and(|l| l.clipped) {
+        out.insert_above(Some(target), preview);
+        return Ok(out);
+    }
+    let l = out.layer_mut(target).ok_or("no target layer")?;
+    let content = std::mem::replace(&mut l.content, LayerContent::Group(Group { children: Vec::new(), expanded: true, artboard: None, frame_stroke: None }));
+    let LayerContent::Raster(surface) = content else { return Err("not a pixel layer".into()) };
+    let mut carrier = Layer::new(l.name.clone(), LayerContent::Raster(surface));
+    carrier.id = CARRIER_LAYER;
+    if let LayerContent::Group(g) = &mut l.content {
+        g.children = vec![carrier, preview];
+    }
     Ok(out)
 }
 
@@ -147,28 +193,27 @@ pub fn region(doc: &Document, target: LayerId) -> Rect {
 
 /// Per-dialog preview state on the app.
 pub struct AdjustPreview {
+    /// The document the session belongs to, for [`retain_documents`].
     doc: DocId,
+    /// The document revision the session began at: a switch asked for another revision is not this session's.
+    // PLAN: decisions.md drops `revision` from this struct, but `switch_region` and its trial ("another revision" gives None) take the revision as an argument, which only a stored one can be compared with.
     revision: u64,
-    /// Session part of the keys (document, revision, target, channel target).
-    session: u64,
+    /// The dialog lane's keys, session (document, revision, target, channel target), region, covered area and settle time.
+    live: LivePreview,
     /// The session's [`base_document`], or None when it previews on the CPU proxy.
     base: Option<Arc<Document>>,
-    region: Rect,
+    /// The last key `live` gave: the key of the settings shown, [`PreviewKey::NONE`] before the first.
+    keyed: PreviewKey,
     /// Hash of the kind, settings and Preview checkbox (0: no dialog).
     hash: u64,
     /// Whether the layer path handles these settings (false: CPU proxy preview).
     layer_path: bool,
     /// The preview document and its key, or None (proxy path, or the Preview checkbox is off).
-    shown: Option<(Arc<Document>, u64)>,
-    /// When the settings last changed (ms), for throttling secondary views.
-    changed_ms: f64,
+    shown: Option<(Arc<Document>, PreviewKey)>,
     /// The dialog's kind and parameters.
     settings: (String, Value),
     /// Reduced-resolution copy for zoomed-out views (see [`gpu_proxy`]).
     proxy: Option<GpuProxy>,
-    /// The main canvas texture shows preview `key` only within this rect (the view when it was
-    /// composited, see [`switch_damage`]); elsewhere in the region it is older.
-    covered: Option<(u64, Rect)>,
 }
 
 /// A [`base_document`] scaled down by `k` for zoomed-out GPU previews, with its own document and
@@ -177,33 +222,45 @@ pub struct AdjustPreview {
 struct GpuProxy {
     k: u32,
     base: Arc<Document>,
-    /// (settings hash, preview).
-    shown: Option<(u64, Arc<Document>)>,
-    /// Settings hash last composited into the proxy's texture.
-    drawn: Option<u64>,
+    /// (the shown key, preview).
+    shown: Option<(PreviewKey, Arc<Document>)>,
+    /// The key last composited into the proxy's texture.
+    drawn: Option<PreviewKey>,
 }
 
-/// The open adjustment dialog: (kind, params, Preview on).
+/// The open adjustment dialog: (kind, params, Preview on and not held to compare). None for a Smart Filter edit, which
+/// previews through the filter machinery.
 fn dialog(app: &PhotocraftApp) -> Option<(String, Value, bool)> {
-    let d = app.ui.dialogs.iter().find(|d| crate::adjust_dialog::owns(&d.fields))?;
-    if d.fields.contains_key("__smartFilter") {
+    let open = crate::adjust_dialog::open_value(app).filter(|open| open.smart_filter.is_none())?;
+    let hosted = crate::adjust_dialog::hosted(app, open.id)?;
+    let params = hosted.value().params(hosted.edited());
+    crate::actions::authorize_panel_preview(app, open.id, &open.command, &params).ok()?;
+    // Building the preview reads what the params name (a Color Lookup `file`): a dialog
+    // automation drove has no layer preview the policy would refuse to confirm.
+    if crate::automation_preview::refusal(app, open.id, &open.command, &params).is_some() {
         return None;
     }
-    let kind = d.fields.get("__adjust")?.as_str()?.to_string();
-    let preview = d.fields.get("__preview").and_then(Value::as_bool).unwrap_or(true);
-    Some((kind, crate::filter_dialog::params_of(&d.fields), preview))
+    Some((open.kind.clone(), params, hosted.is_previewing() && !hosted.is_comparing()))
 }
 
-/// FNV-1a over `parts`, never 0.
-fn hash(parts: &[&[u8]]) -> u64 {
-    parts.iter().flat_map(|p| p.iter()).fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)) | 1
+/// Whether Image › Adjustments `kind` on document `idx` would edit a channel (the Channels panel's
+/// target or the Quick Mask) or the active layer's mask instead of the layer's pixels.
+pub(crate) fn targets_channel(app: &PhotocraftApp, idx: usize, kind: &str, params: &Value) -> bool {
+    // The dialog's own target choice, when it has one, decides.
+    if let Some(target) = params.get("target") {
+        return target.as_str() != Some("pixels");
+    }
+    let Some(st) = app.session.documents().get(idx) else { return false };
+    st.channel_view.target != photocraft_engine::channel_cmds::ChannelTarget::Composite
+        || st.doc.quick_mask.is_some()
+        || !app.with_mask_target(&format!("image.adjustments.{kind}"), Value::Null).is_null()
 }
 
 /// Whether the layer path can draw `doc` cheaply on this app's canvas.
 fn cheap(app: &PhotocraftApp, doc: &Document) -> bool {
     match &app.gpu {
         Some(g) => g.supports(doc),
-        None => crate::proxy::preview_factor(doc, crate::proxy::reduced_previews(app)) <= 1,
+        None => crate::proxy::app_factor(app, doc) <= 1,
     }
 }
 
@@ -225,17 +282,17 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
     let (doc_id, revision, target) = (st.doc.id, st.revision, st.active_layer?);
     // Commands that target a channel (Channels panel / Quick Mask) or a layer mask keep the proxy
     // preview.
-    let channel_target = st.channel_view.target != photocraft_engine::channel_cmds::ChannelTarget::Composite
-        || st.doc.quick_mask.is_some()
-        || !app.with_mask_target(&format!("image.adjustments.{kind}"), Value::Null).is_null();
-    let session = hash(&[&doc_id.0.to_le_bytes(), &revision.to_le_bytes(), &target.0.to_le_bytes(), &[u8::from(channel_target)]]);
-    let h = hash(&[kind.as_bytes(), params.to_string().as_bytes(), &[u8::from(preview)]]);
+    let channel_target = targets_channel(app, idx, &kind, &params);
+    let session = PreviewSession::new(doc_id.0, revision, target.0).and(u64::from(channel_target));
+    let h = settings_hash(&[kind.as_bytes(), params.to_string().as_bytes(), &[u8::from(preview)]]);
     if let Some(p) = &app.adjust_preview
-        && (p.doc, p.session, p.hash) == (doc_id, session, h)
+        && p.doc == doc_id
+        && p.live.session() == Some(session)
+        && p.hash == h
     {
         return app.adjust_preview.as_ref();
     }
-    if app.adjust_preview.as_ref().is_none_or(|p| (p.doc, p.session) != (doc_id, session)) {
+    if app.adjust_preview.as_ref().is_none_or(|p| p.doc != doc_id || p.live.session() != Some(session)) {
         let doc = st.doc.clone();
         let base = if channel_target { None } else { base_document(&doc, target).ok() };
         // A target the layer path can't preview (or the GPU can't draw) falls to the CPU proxy: say
@@ -248,28 +305,29 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
         }
         let base = base.filter(|b| cheap(app, b)).map(Arc::new);
         let region = if base.is_some() { region(&doc, target) } else { Rect::EMPTY };
+        let mut live = LivePreview::new(PreviewLane::Dialog);
+        live.begin(session, pixel_rect(&region));
         app.adjust_preview = Some(AdjustPreview {
             doc: doc_id,
             revision,
-            session,
+            live,
             base,
-            region,
+            keyed: PreviewKey::NONE,
             hash: 0,
             layer_path: false,
             shown: None,
-            changed_ms: crate::gpu_canvas::now_ms(),
             settings: (String::new(), Value::Null),
             proxy: None,
-            covered: None,
         });
     }
+    let now = now_s(app);
     let p = app.adjust_preview.as_mut()?;
     let built = p.base.as_ref().and_then(|b| with_settings(b, &kind, &params).ok());
-    let key = TAG | ((session & 0x7_ffff) << SESSION_SHIFT) | (h & ((1 << SESSION_SHIFT) - 1));
+    let key = p.live.key(h, now);
+    p.keyed = key;
     p.layer_path = built.is_some();
     p.shown = built.filter(|_| preview).map(|d| (Arc::new(d), key));
     p.hash = h;
-    p.changed_ms = crate::gpu_canvas::now_ms();
     p.settings = (kind, params);
     app.adjust_preview.as_ref()
 }
@@ -277,7 +335,7 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
 /// The document the canvas shows for document `idx` while an adjustment dialog previews through
 /// the layer path: (document, preview key).
 pub fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u64)> {
-    update(app, idx)?.shown.clone()
+    update(app, idx)?.shown.as_ref().map(|(doc, key)| (doc.clone(), key.raw()))
 }
 
 /// Whether the open adjustment dialog previews through the layer path (so the CPU proxy preview
@@ -290,18 +348,14 @@ pub fn on_layer(app: &mut PhotocraftApp, idx: usize) -> bool {
 /// key `from` to `to` (raw keys, display transform removed): both must be this dialog's previews
 /// or the committed document (0). None means "everything".
 pub fn switch_region(app: &PhotocraftApp, doc: DocId, revision: u64, from: u64, to: u64) -> Option<Rect> {
-    let p = app.adjust_preview.as_ref()?;
-    if p.doc != doc || p.revision != revision {
-        return None;
-    }
-    let prefix = TAG | ((p.session & 0x7_ffff) << SESSION_SHIFT);
-    let ours = |k: u64| k == 0 || k >> SESSION_SHIFT == prefix >> SESSION_SHIFT;
-    (ours(from) && ours(to) && (from != 0 || to != 0)).then_some(p.region)
+    let p = app.adjust_preview.as_ref().filter(|p| p.doc == doc && p.revision == revision)?;
+    let (from, to) = (PreviewKey::from_raw(from), PreviewKey::from_raw(to));
+    (p.live.owns(from) && p.live.owns(to) && (!from.is_none() || !to.is_none())).then(|| doc_rect(p.live.region()))
 }
 
 /// The key of the preview currently shown, if any.
 pub fn shown_key(app: &PhotocraftApp) -> Option<u64> {
-    app.adjust_preview.as_ref()?.shown.as_ref().map(|s| s.1)
+    app.adjust_preview.as_ref()?.shown.as_ref().map(|s| s.1.raw())
 }
 
 /// The part of a switch's region (from [`switch_region`]) to composite now: to a preview, only
@@ -309,39 +363,26 @@ pub fn shown_key(app: &PhotocraftApp) -> Option<u64> {
 /// as the view moves; back to the committed document (key 0), the whole region.
 pub fn switch_damage(app: &mut PhotocraftApp, to: u64, region: Rect, visible: Rect) -> Rect {
     let Some(p) = app.adjust_preview.as_mut() else { return region };
-    if to == 0 {
-        p.covered = None;
-        return region;
-    }
-    let shown = region.intersect(&visible);
-    p.covered = Some((to, shown));
-    shown
+    let to = PreviewKey::from_raw(to);
+    // The switch's own `from` is not known here and no key is recorded with an area, so the damage is the region
+    // either way; going back to the committed document (no key of its own) switches from the key last given.
+    let from = if to.is_none() { p.keyed } else { to };
+    p.live.switch(from, to, pixel_rect(&visible)).map_or(region, doc_rect)
 }
 
 /// Where the main canvas texture (showing preview `key`) is out of date within `visible`: the
 /// region's visible part when the view moved past what was composited. Marks it covered.
 pub fn uncovered(app: &mut PhotocraftApp, doc: DocId, key: u64, visible: Rect) -> Option<Rect> {
     let p = app.adjust_preview.as_mut().filter(|p| p.doc == doc)?;
-    let (k, cov) = p.covered?;
-    if k != key {
-        return None;
-    }
-    let want = p.region.intersect(&visible);
-    if want.is_empty() || cov.contains_rect(&want) {
-        return None;
-    }
-    p.covered = Some((k, want));
-    Some(want)
+    p.live.uncovered(PreviewKey::from_raw(key), pixel_rect(&visible)).map(doc_rect)
 }
 
 /// True while the preview's settings changed within the last `ms` milliseconds (secondary views
 /// such as the Navigator wait for the settings to settle instead of recompositing every change).
 pub fn settling(app: &PhotocraftApp, ms: f64) -> bool {
-    app.adjust_preview.as_ref().is_some_and(|p| p.shown.is_some() && crate::gpu_canvas::now_ms() - p.changed_ms < ms)
+    app.adjust_preview.as_ref().is_some_and(|p| p.shown.is_some() && p.live.settling(now_s(app), ms / 1000.0))
 }
 
-/// Documents above this size preview zoomed-out views on a reduced copy ([`gpu_proxy`]).
-const PROXY_MIN_PIXELS: u64 = 4_000_000;
 /// Proxy document ids: the document's id with this bit flipped.
 const PROXY_DOC_BIT: u64 = 1 << 60;
 /// Proxy layer ids: the layer's id with this bit flipped (document layer ids are small counters;
@@ -355,20 +396,6 @@ fn flip_ids(layers: &mut [Layer]) {
             flip_ids(ch);
         }
     }
-}
-
-/// Proxy factor for a view at `zoom` (physical screen pixels per document pixel): the largest
-/// power of two that keeps the proxy at least at the screen's resolution; 1 when the view is too
-/// close for a proxy.
-pub fn proxy_factor(zoom: f32) -> u32 {
-    if zoom.is_nan() || zoom <= 0.0 {
-        return 1;
-    }
-    let mut k = 1u32;
-    while k < 64 && (k * 2) as f32 * zoom <= 1.0 {
-        k *= 2;
-    }
-    k
 }
 
 /// A [`base_document`] scaled down by `k` with its own document and layer ids (so the GPU keeps
@@ -393,7 +420,7 @@ pub struct ProxyFrame {
     pub damage: Option<Rect>,
     /// False when the texture already shows this preview.
     pub stale: bool,
-    hash: u64,
+    key: PreviewKey,
 }
 
 /// The zoomed-out preview for document `idx` at `zoom`, when the dialog previews through the layer
@@ -405,13 +432,16 @@ pub fn gpu_proxy(app: &mut PhotocraftApp, idx: usize, zoom: f32) -> Option<Proxy
     }
     let gpu = app.gpu.clone()?;
     update(app, idx)?;
-    let p = app.adjust_preview.as_mut()?;
-    p.shown.as_ref()?;
+    let p = app.adjust_preview.as_ref()?;
+    let (_, key) = p.shown.as_ref()?;
+    let key = *key;
     let base = p.base.clone()?;
-    let k = proxy_factor(zoom);
-    if k < 2 || base.size.area() <= PROXY_MIN_PIXELS || !photocraft_compose::proxy::proxy_faithful(&base) {
+    // `ProxyPlan::factor` is 1 for a document too small for a proxy, which `k < 2` refuses with the near views.
+    let k = ProxyPlan::factor(zoom, crate::proxy::planning_area(app, &base), true);
+    if k < 2 || !photocraft_compose::proxy::proxy_faithful(&base) {
         return None;
     }
+    let p = app.adjust_preview.as_mut()?;
     if p.proxy.as_ref().is_none_or(|g| g.k != k) {
         let d = proxy_base(&base, k);
         if !gpu.supports(&d) {
@@ -420,18 +450,16 @@ pub fn gpu_proxy(app: &mut PhotocraftApp, idx: usize, zoom: f32) -> Option<Proxy
         p.proxy = Some(GpuProxy { k, base: Arc::new(d), shown: None, drawn: None });
     }
     let (kind, params) = &p.settings;
-    let h = p.hash;
+    let region = p.live.region();
     let g = p.proxy.as_mut()?;
-    if g.shown.as_ref().is_none_or(|(sh, _)| *sh != h) {
+    if g.shown.as_ref().is_none_or(|(shown, _)| *shown != key) {
         let d = proxy_with_settings(&g.base, kind, params).ok()?;
-        g.shown = Some((h, Arc::new(d)));
+        g.shown = Some((key, Arc::new(d)));
     }
     let doc = g.shown.as_ref()?.1.clone();
-    let r = p.region;
-    let kk = k as i32;
-    let scaled = Rect::new(r.x0.div_euclid(kk), r.y0.div_euclid(kk), r.x1.div_euclid(kk) + 1, r.y1.div_euclid(kk) + 1).intersect(&doc.bounds());
+    let scaled = doc_rect(ProxyPlan::scaled(region, k)).intersect(&doc.bounds());
     let damage = g.drawn.map(|_| scaled);
-    Some(ProxyFrame { k, doc, damage, stale: g.drawn != Some(h), hash: h })
+    Some(ProxyFrame { k, doc, damage, stale: g.drawn != Some(key), key })
 }
 
 /// Record that `frame` was composited into the proxy's texture.
@@ -439,7 +467,7 @@ pub fn proxy_drawn(app: &mut PhotocraftApp, frame: &ProxyFrame) {
     if let Some(g) = app.adjust_preview.as_mut().and_then(|p| p.proxy.as_mut())
         && g.k == frame.k
     {
-        g.drawn = Some(frame.hash);
+        g.drawn = Some(frame.key);
     }
 }
 
@@ -471,26 +499,74 @@ pub fn gpu_keys(app: &PhotocraftApp) -> Option<u64> {
 // gets: a session-tagged key, the layer's area as the damage, and of that only what the view
 // shows, catching up as the view moves.
 
-/// Tag of the Properties-panel live-adjust preview keys. Distinct from [`TAG`], so a key is
-/// never mistaken for the dialog's.
-pub const LIVE_TAG: u64 = 1 << 58;
-/// Bits of a live-adjust key that identify the session (document, revision, layer); below them
-/// the settings hash. The session occupies bits 40..58, under [`LIVE_TAG`].
-const LIVE_SESSION_SHIFT: u32 = 40;
-/// Mask of the session part of a live-adjust key (18 bits).
-const LIVE_SESSION_MASK: u64 = (1 << 18) - 1;
-
-/// One Properties-panel drag: which layer of which document revision, the area its adjustment
-/// can change, and what the canvas has composited of it so far.
+/// One Properties-panel drag: which layer of which document revision (the session of its own
+/// lane, so its keys are never mistaken for the dialog's), the area its adjustment can change, and
+/// what the canvas has composited of it so far.
 pub struct LiveAdjust {
+    /// The document the session belongs to, for [`retain_documents`].
     doc: DocId,
+    /// The document revision the session began at (see [`AdjustPreview`]).
     revision: u64,
-    session: u64,
-    region: Rect,
-    /// The main canvas texture shows preview `key` only within this rect; elsewhere in the
-    /// region it is older (see [`live_uncovered`]).
-    covered: Option<(u64, Rect)>,
+    live: LivePreview,
+    /// The last key `live` gave.
+    keyed: PreviewKey,
+    /// What the canvas draws for the drag ([`live_shown`]).
+    shown: Option<LiveShown>,
+    /// The newest value the panel proposed: its session, its settings hash and since when (s).
+    wanted: Option<(PreviewSession, u64, f64)>,
+    /// The last value drawn and timed ([`live_drawn`]): the frame it was drawn in, its session and settings hash, and
+    /// the canvas time that frame took (ms).
+    timed: Option<(u64, (PreviewSession, u64), f64)>,
+    /// Drawing the drag's last new value took longer than [`LIVE_SLOW_MS`].
+    slow: bool,
+    /// Whether the primary button was down when [`live_shown`] last looked.
+    held: bool,
+    /// The viewport that saw the press `held` stands for.
+    holder: Option<egui::ViewportId>,
+    /// Counts the primary presses [`live_shown`] saw, so a gesture is told from the next.
+    gesture: u64,
+    /// One-time work (ms) the canvas did for this frame's picture before drawing it ([`live_setup`]), which is no part
+    /// of what a step costs.
+    setup_ms: f64,
 }
+
+impl LiveAdjust {
+    fn new(doc: DocId, revision: u64) -> Self {
+        Self {
+            doc,
+            revision,
+            live: LivePreview::new(PreviewLane::Properties),
+            keyed: PreviewKey::NONE,
+            shown: None,
+            wanted: None,
+            timed: None,
+            slow: false,
+            held: false,
+            holder: None,
+            gesture: 0,
+            setup_ms: 0.0,
+        }
+    }
+}
+
+/// The value a slow drag's canvas keeps while the pointer moves ([`live_shown`]).
+struct LiveShown {
+    /// The document it was drawn on.
+    doc: DocId,
+    session: PreviewSession,
+    /// The primary press (`LiveAdjust::gesture`) of the drag that drew it; `None` when the button was up.
+    press: Option<u64>,
+    /// Its settings hash and parameters; `None` is the committed document.
+    settings: Option<(u64, Value)>,
+}
+
+/// A Properties-panel drag step whose canvas took longer than this to draw (ms) makes the drag's next steps wait for the
+/// pointer to rest (#6978). About three frames at 60 Hz: a machine that keeps up draws every step.
+const LIVE_SLOW_MS: f64 = 50.0;
+
+/// How long (s) the pointer rests during a slow drag before the canvas draws the newest value: longer than the gaps
+/// between the moves of one gesture, short enough to read as the image following a pause.
+pub const LIVE_SETTLE_S: f64 = 0.25;
 
 /// The area an adjustment layer can change: the whole document.
 ///
@@ -512,24 +588,131 @@ fn live_region(doc: &Document, layer: LayerId) -> Rect {
 /// The preview key for `params` on `layer` of `doc` at `revision`, starting a session (and
 /// measuring its region) when the document, revision or layer changes.
 pub fn live_key(app: &mut PhotocraftApp, doc: &Document, revision: u64, layer: LayerId, params: &Value) -> u64 {
-    let session = hash(&[&doc.id.0.to_le_bytes(), &revision.to_le_bytes(), &layer.0.to_le_bytes()]);
-    if app.live_adjust_preview.as_ref().is_none_or(|p| p.session != session) {
-        app.live_adjust_preview = Some(LiveAdjust { doc: doc.id, revision, session, region: live_region(doc, layer), covered: None });
+    let session = PreviewSession::new(doc.id.0, revision, layer.0);
+    let now = now_s(app);
+    let p = live_state(app, doc.id, revision);
+    // The region is measured once per session.
+    if p.live.session() != Some(session) {
+        p.live.begin(session, pixel_rect(&live_region(doc, layer)));
     }
-    let h = hash(&[params.to_string().as_bytes()]);
-    LIVE_TAG | ((session & LIVE_SESSION_MASK) << LIVE_SESSION_SHIFT) | (h & ((1 << LIVE_SESSION_SHIFT) - 1))
+    p.keyed = p.live.key(settings_hash(&[params.to_string().as_bytes()]), now);
+    p.keyed.raw()
+}
+
+/// The Properties-panel drag state, for `doc` at `revision`.
+fn live_state(app: &mut PhotocraftApp, doc: DocId, revision: u64) -> &mut LiveAdjust {
+    let p = app.live_adjust_preview.get_or_insert_with(|| LiveAdjust::new(doc, revision));
+    (p.doc, p.revision) = (doc, revision);
+    p
+}
+
+/// What the canvas shows of the Properties panel's live adjustment (`app.live_adjust`) on `doc` at `revision`: the
+/// layer and the parameters to draw, or `None` for the committed document.
+///
+/// A drag whose steps take longer than [`LIVE_SLOW_MS`] to draw (a large image on the CPU compositor of a slow
+/// machine) blocked the window on every pointer move: the curve or slider fell far behind the pointer, and a curve
+/// point seemed stuck to it after the release (#6978). While such a drag holds the button, the canvas keeps what it
+/// drew for this drag (the committed document at its start) and draws the newest value once the pointer has rested
+/// for [`LIVE_SETTLE_S`], or as soon as the button is up. A drag that draws in time shows every step. Each drag
+/// is timed afresh: its first value draws at once, and what the last drag learned ends with it.
+///
+/// Only the active document, which the panel edits, takes part: the other documents of a tiled or floating layout
+/// show the newest value as before, and drawing them leaves the drag's state alone.
+pub fn live_shown(app: &mut PhotocraftApp, doc: &Document, revision: u64) -> Option<(LayerId, Value)> {
+    let Some((layer, params)) = app.live_adjust.clone() else {
+        live_ended(app);
+        return None;
+    };
+    let edited =
+        app.session.active().is_some_and(|st| st.doc.id == doc.id) && matches!(doc.layer(layer).map(|l| &l.content), Some(LayerContent::Adjustment(_)));
+    if !edited {
+        return Some((layer, params));
+    }
+    let ctx = app.ctx().clone();
+    let viewport = ctx.viewport_id();
+    let (now, down) = ctx.input(|i| (i.time, i.pointer.primary_down()));
+    let session = PreviewSession::new(doc.id.0, revision, layer.0);
+    let hash = settings_hash(&[params.to_string().as_bytes()]);
+    let p = live_state(app, doc.id, revision);
+    // The primary button only: another button going down or up is not another gesture. Only the viewport that saw the
+    // press ends the hold: a pass in another viewport (a Navigator or Histogram in its own window, which reports the
+    // button as up) neither ends nor restarts it, and just reads what the drag shows.
+    let primary = down || (p.held && p.holder.is_some_and(|h| h != viewport));
+    if down && !p.held {
+        p.gesture += 1;
+        p.holder = Some(viewport);
+        // Each drag is timed afresh, also when the panel stays open between drags (the Color Picker): a slow earlier
+        // drag does not hold this one's first value back.
+        p.slow = false;
+    }
+    if !primary {
+        p.holder = None;
+    }
+    p.held = primary;
+    let press = primary.then_some(p.gesture);
+    if p.wanted.is_none_or(|(s, h, _)| s != session || h != hash) {
+        p.wanted = Some((session, hash, now));
+    }
+    let wait = p.wanted.map_or(0.0, |(_, _, since)| since + LIVE_SETTLE_S - now);
+    if p.slow && press.is_some() && wait > 0.0 {
+        // A frame when the pointer will have rested, though no input comes. Asked through the frame runtime, which runs
+        // the memoized canvas again at that time: egui's own request would only run the passes that are not replayed.
+        craft::ui::runtime::frame::request_repaint_after(&ctx, wait.min(LIVE_SETTLE_S));
+        // What this drag drew so far; a new press (a new gesture) starts from the committed document.
+        let kept = p.shown.take().filter(|s| s.session == session && s.press == press).unwrap_or(LiveShown { doc: doc.id, session, press, settings: None });
+        let out = kept.settings.as_ref().map(|(_, v)| (layer, v.clone()));
+        p.shown = Some(kept);
+        return out;
+    }
+    p.shown = Some(LiveShown { doc: doc.id, session, press, settings: Some((hash, params.clone())) });
+    Some((layer, params))
+}
+
+/// The drag ended (the panel's commit or Cancel): what was learned of it, and the value it waited on, is of no use to
+/// the next one.
+fn live_ended(app: &mut PhotocraftApp) {
+    if let Some(p) = app.live_adjust_preview.as_mut() {
+        (p.shown, p.wanted, p.timed, p.slow, p.held, p.holder, p.setup_ms) = (None, None, None, false, false, None, 0.0);
+    }
+}
+
+/// Records that the canvas needed `ms` to set up the picture it draws in this frame, once for the document (the proxy
+/// of a large one): [`live_drawn`] leaves it out of what a step costs.
+pub fn live_setup(app: &mut PhotocraftApp, ms: f64) {
+    if let Some(p) = app.live_adjust_preview.as_mut() {
+        p.setup_ms += ms;
+    }
+}
+
+/// Records that the canvas of `doc` took `ms` to bring its picture up to date in this frame, when it prepared one
+/// (`canvas::document_display`). The frames that draw a new value of a Properties-panel drag tell whether the drag
+/// keeps up ([`live_shown`]).
+pub fn live_drawn(app: &mut PhotocraftApp, doc: DocId, ms: f64) {
+    if app.live_adjust.is_none() {
+        live_ended(app);
+        return;
+    }
+    let frame = app.ctx().cumulative_frame_nr();
+    let Some(p) = app.live_adjust_preview.as_mut() else { return };
+    let ms = (ms - std::mem::take(&mut p.setup_ms)).max(0.0);
+    let Some(drawn) = p.shown.as_ref().filter(|s| s.doc == doc).and_then(|s| s.settings.as_ref().map(|(hash, _)| (s.session, *hash))) else { return };
+    let total = match p.timed {
+        // Another canvas of the document, or another pass, in the frame that drew it.
+        Some((at, timed, so_far)) if timed == drawn && at == frame => so_far + ms,
+        // Timed in an earlier frame: what follows only catches up as the view moves.
+        Some((_, timed, _)) if timed == drawn => return,
+        _ => ms,
+    };
+    p.timed = Some((frame, drawn, total));
+    p.slow = total > LIVE_SLOW_MS;
 }
 
 /// The canvas area to recomposite when document `doc` (at `revision`) switches between two of
 /// this drag's previews, or between one and the committed document (0).
 pub fn live_switch_region(app: &PhotocraftApp, doc: DocId, revision: u64, from: u64, to: u64) -> Option<Rect> {
-    let p = app.live_adjust_preview.as_ref()?;
-    if p.doc != doc || p.revision != revision {
-        return None;
-    }
-    let prefix = LIVE_TAG | ((p.session & LIVE_SESSION_MASK) << LIVE_SESSION_SHIFT);
-    let ours = |k: u64| k == 0 || k >> LIVE_SESSION_SHIFT == prefix >> LIVE_SESSION_SHIFT;
-    (ours(from) && ours(to) && (from != 0 || to != 0)).then_some(p.region)
+    let p = app.live_adjust_preview.as_ref().filter(|p| p.doc == doc && p.revision == revision)?;
+    let (from, to) = (PreviewKey::from_raw(from), PreviewKey::from_raw(to));
+    (p.live.owns(from) && p.live.owns(to) && (!from.is_none() || !to.is_none())).then(|| doc_rect(p.live.region()))
 }
 
 /// The part of a switch's region to composite now: to a preview, only what the view shows,
@@ -537,29 +720,17 @@ pub fn live_switch_region(app: &PhotocraftApp, doc: DocId, revision: u64, from: 
 /// document (key 0), the whole region.
 pub fn live_switch_damage(app: &mut PhotocraftApp, to: u64, region: Rect, visible: Rect) -> Rect {
     let Some(p) = app.live_adjust_preview.as_mut() else { return region };
-    if to == 0 {
-        p.covered = None;
-        return region;
-    }
-    let shown = region.intersect(&visible);
-    p.covered = Some((to, shown));
-    shown
+    let to = PreviewKey::from_raw(to);
+    // Going back to the committed document switches from the key last given (no key of it is shown).
+    let from = if to.is_none() { p.keyed } else { to };
+    p.live.switch(from, to, pixel_rect(&visible)).map_or(region, doc_rect)
 }
 
 /// Where the main canvas texture (showing preview `key`) is out of date within `visible`: the
 /// region's visible part when the view moved past what was composited. Marks it covered.
 pub fn live_uncovered(app: &mut PhotocraftApp, doc: DocId, key: u64, visible: Rect) -> Option<Rect> {
     let p = app.live_adjust_preview.as_mut().filter(|p| p.doc == doc)?;
-    let (k, cov) = p.covered?;
-    if k != key {
-        return None;
-    }
-    let want = p.region.intersect(&visible);
-    if want.is_empty() || cov.contains_rect(&want) {
-        return None;
-    }
-    p.covered = Some((k, want));
-    Some(want)
+    p.live.uncovered(PreviewKey::from_raw(key), pixel_rect(&visible)).map(doc_rect)
 }
 
 #[cfg(test)]

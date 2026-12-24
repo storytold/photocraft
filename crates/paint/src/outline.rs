@@ -15,6 +15,10 @@ const MIN_AREA: f32 = 0.9;
 /// "Full size" outlines everything above 1/255; the normal cursor outlines the 50 % contour.
 const FULL_THRESHOLD: f32 = 1.0 / 255.0;
 const HALF_THRESHOLD: f32 = 0.5;
+/// The sharpest corner a traced ring keeps. The cursor strokes its rings with mitred joins, whose
+/// spike grows as 1 / sin(angle / 2): a hair-thin strand of a tip, simplified to a needle, would
+/// shoot a line across the canvas (#23897). At 20° a corner's miter stays under 6 line widths.
+const MIN_CORNER_DEGREES: f32 = 20.0;
 
 /// The tip outline as closed rings, or `None` when the tip has no usable shape. `full` outlines
 /// the whole tip; otherwise the 50 % contour (the Photoshop normal brush tip cursor).
@@ -22,10 +26,10 @@ pub fn tip_outline(b: &BrushSettings, full: bool) -> Option<Vec<Vec<[f32; 2]>>> 
     if !b.size.is_finite() || b.size <= 0.0 || !b.angle.is_finite() || !b.roundness.is_finite() {
         return None;
     }
-    let ro = b.roundness.clamp(0.0, 1.0).max(0.5 / (b.size / 2.0)).min(1.0);
+    let ro = effective_roundness(b);
     let (sn, cs) = b.angle.to_radians().sin_cos();
     let (fx, fy) = (if b.flip_x { -1.0 } else { 1.0 }, if b.flip_y { -1.0 } else { 1.0 });
-    match &b.tip {
+    match &*b.tip {
         TipShape::Round => {
             // The normal cursor is the 50 % contour, matching the plain-circle path (#2744):
             // the soft tip falls off as (1 - t²)⁴, not the old smoothstep midpoint.
@@ -48,6 +52,79 @@ pub fn tip_outline(b: &BrushSettings, full: bool) -> Option<Vec<Vec<[f32; 2]>>> 
             trace(t, if full { FULL_THRESHOLD } else { HALF_THRESHOLD }, (sn, cs, fx, fy, ro))
         }
     }
+}
+
+/// The roundness a tip is drawn with: its short axis stays at least a pixel, so it grows as the
+/// brush shrinks. The cursor cache keys on this, not on the raw setting.
+pub fn effective_roundness(b: &BrushSettings) -> f32 {
+    b.roundness.clamp(0.0, 1.0).max(0.5 / (b.size / 2.0)).min(1.0)
+}
+
+/// The brush size when it is a fraction of a pixel off a whole one and below the bitmap's side:
+/// such a tip can be painted at another size than the setting ([`sampled_cursor_size`]). A 1x1
+/// bitmap has no reduced levels, so it is painted at the size as set.
+pub fn fractional_reduced_size(b: &BrushSettings) -> Option<f32> {
+    let t = b.tip.bitmap().filter(|t| t.is_valid())?;
+    let side = t.width.max(t.height);
+    (side > 1 && b.size.is_finite() && b.size > 0.0 && b.size.fract() != 0.0 && b.size < side as f32).then_some(b.size)
+}
+
+/// The bitmap whose cursor may need a correction: an even axis is already aligned, but each odd
+/// axis needs its own half-pixel shift (#19337), and a fractional reduced size its whole-pixel
+/// diameter (#19087). The cursor cache uses this same check before looking up the paint target.
+pub fn sampled_cursor_source(b: &BrushSettings) -> Option<&GrayTile> {
+    let odd = |t: &&GrayTile| !t.width.is_multiple_of(2) || !t.height.is_multiple_of(2);
+    b.tip.bitmap().filter(|t| t.is_valid() && (odd(t) || fractional_reduced_size(b).is_some()))
+}
+
+/// The cursor's bitmap when the stroke renderer paints it with the measured mapping: only static
+/// binary tips on U8/U16 paint paths, at any size. The caller caches what it derives from this; a
+/// cache miss can classify the source once, but never prepares a full mip pyramid merely to
+/// display a cursor.
+fn measured_cursor_source(b: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -> Option<&GrayTile> {
+    let t = sampled_cursor_source(b)?;
+    if !b.size.is_finite() || b.size <= 0.0 {
+        return None;
+    }
+    let pixel_hotspot = format.is_some_and(|f| matches!(f.sample, photocraft_color::SampleType::U8 | photocraft_color::SampleType::U16));
+    if !pixel_hotspot {
+        return None;
+    }
+    let bounded = b.bounded_for_render();
+    let mut d = crate::Dab::round(photocraft_geom::Point::new(0.0, 0.0), bounded.size / 2.0, 1.0);
+    d.angle = bounded.angle.to_radians();
+    d.roundness = bounded.roundness.clamp(0.01, 1.0);
+    d.flip_x = bounded.flip_x;
+    d.flip_y = bounded.flip_y;
+    // Check inexpensive eligibility before classifying source pixels. This preserves the other
+    // paths without a scan, and reuses an existing mip classification when one is already cached.
+    if !crate::render::sampled_dab_measured(&bounded, true, &d, false, pixel_hotspot) {
+        return None;
+    }
+    let binary = crate::mip_cache::cached_tip_binary(t).unwrap_or_else(|| t.data.iter().all(|value| *value == 0 || *value == u16::MAX));
+    binary.then_some(t)
+}
+
+/// The diameter the cursor shows: the brush size, or the whole-pixel size a reduced tip is painted
+/// at where the renderer rounds it (#19087).
+pub fn sampled_cursor_size(b: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -> f32 {
+    match fractional_reduced_size(b) {
+        Some(size) if measured_cursor_source(b, format).is_some() => crate::reduced_tip::whole_size(size),
+        _ => b.size,
+    }
+}
+
+/// Translation from the source-index contour to the renderer's hotspot in radius units, for the
+/// tips of [`measured_cursor_source`]. Tips below their defined size are painted on the same
+/// hotspot (#19087), so it does not depend on the size.
+pub fn sampled_cursor_offset(b: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -> Option<[f32; 2]> {
+    let t = measured_cursor_source(b, format)?;
+    let (w, h) = (t.width as f32, t.height as f32);
+    let (hx, hy) = crate::render::sampled_pixel_hotspot(w, h);
+    // trace() uses texel INDEX centres. Convert them to the sampler's EDGE-space before
+    // subtracting its exact hotspot; do not shift the already-correct even axis a second time.
+    let scale = 2.0 / w.max(h);
+    Some([(w * 0.5 + 0.5 - hx) * scale, (h * 0.5 + 0.5 - hy) * scale])
 }
 
 /// Trace the contour(s) above `thr` (resampled ~2x, capped at 160 px a side) and map them with
@@ -97,8 +174,79 @@ fn trace(t: &GrayTile, thr: f32, xf: (f32, f32, f32, f32, f32)) -> Option<Vec<Ve
         let (ux, uy) = (u * cs - v * sn, u * sn + v * cs);
         [ux, -uy]
     };
-    let rings: Vec<Vec<[f32; 2]>> = thin.into_iter().map(|r| r.into_iter().map(map).collect()).collect();
-    rings.iter().flatten().all(|p| p[0].is_finite() && p[1].is_finite()).then_some(rings)
+    // Blunted after the mapping: flattening the tip (roundness) sharpens its corners.
+    let rings: Vec<Vec<[f32; 2]>> = thin.into_iter().map(|r| blunt(r.into_iter().map(map).collect())).filter(|r| r.len() >= 3).collect();
+    (!rings.is_empty() && rings.iter().flatten().all(|p| p[0].is_finite() && p[1].is_finite())).then_some(rings)
+}
+
+/// Pullback fraction along each incident edge when chamfering a corner sharper than
+/// [`MIN_CORNER_DEGREES`]: keeps the tip's silhouette intact (~98 % extent) while replacing the
+/// needle with two obtuse (> 90°) bevel corners whose miter stays near √2.
+const CHAMFER_FRACTION: f32 = 0.02;
+/// Minimum bevel chord length (in radius units) aimed for when chamfering a sharp corner, capped
+/// at a quarter of the shorter incident edge so neighbouring chamfers never overlap.
+const MIN_BEVEL_CHORD: f32 = 2e-4;
+/// A corner whose widest safe chamfer (`0.25 * min(la, lb)`) still produces a chord no wider than
+/// this is a zero-width fold-back spike and is dropped rather than chamfered.
+const DEGENERATE_CHORD: f32 = 1e-5;
+
+/// `ring` without its needle corners: zero-length edges and zero-width fold-back spikes are
+/// dropped, and every remaining corner sharper than [`MIN_CORNER_DEGREES`] is chamfered into two
+/// obtuse (> 90°) corners so its stroke miter stays bounded without collapsing flattened tips
+/// (#23897, #26108).
+fn blunt(mut ring: Vec<[f32; 2]>) -> Vec<[f32; 2]> {
+    let max_cos = MIN_CORNER_DEGREES.to_radians().cos();
+    let mut changed = true;
+    while changed && ring.len() >= 3 {
+        changed = false;
+        let mut i = 0;
+        while i < ring.len() && ring.len() >= 3 {
+            let n = ring.len();
+            let (p, prev, next) = (ring[i], ring[(i + n - 1) % n], ring[(i + 1) % n]);
+            let (a, b) = ([prev[0] - p[0], prev[1] - p[1]], [next[0] - p[0], next[1] - p[1]]);
+            let (la, lb) = (a[0].hypot(a[1]), b[0].hypot(b[1]));
+            let degenerate = if la <= f32::EPSILON || lb <= f32::EPSILON {
+                true
+            } else if (a[0] * b[0] + a[1] * b[1]) / (la * lb) > max_cos {
+                // `|b/lb - a/la| = 2 sin(angle/2)` avoids catastrophic cancellation near 0°.
+                let chord_per_d = (b[0] / lb - a[0] / la).hypot(b[1] / lb - a[1] / la);
+                0.25 * la.min(lb) * chord_per_d <= DEGENERATE_CHORD
+            } else {
+                false
+            };
+            if degenerate {
+                ring.remove(i);
+                changed = true;
+            } else {
+                i += 1;
+            }
+        }
+    }
+    if ring.len() < 3 {
+        return ring;
+    }
+    // Single chamfer pass: each pullback is at most a quarter of the shorter incident edge, so
+    // neighbouring chamfers never cross, original edge directions stay unchanged, and both new
+    // corners are 90° + angle/2.
+    let n = ring.len();
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let (p, prev, next) = (ring[i], ring[(i + n - 1) % n], ring[(i + 1) % n]);
+        let (a, b) = ([prev[0] - p[0], prev[1] - p[1]], [next[0] - p[0], next[1] - p[1]]);
+        let (la, lb) = (a[0].hypot(a[1]), b[0].hypot(b[1]));
+        if la > f32::EPSILON && lb > f32::EPSILON && (a[0] * b[0] + a[1] * b[1]) / (la * lb) > max_cos {
+            let short = la.min(lb);
+            let chord_per_d = (b[0] / lb - a[0] / la).hypot(b[1] / lb - a[1] / la);
+            let max_d = 0.25 * short;
+            let d = if chord_per_d > 0.0 { (CHAMFER_FRACTION * short).max((MIN_BEVEL_CHORD / chord_per_d).min(max_d)) } else { max_d };
+            let (ta, tb) = (d / la, d / lb);
+            out.push([p[0] + a[0] * ta, p[1] + a[1] * ta]);
+            out.push([p[0] + b[0] * tb, p[1] + b[1] * tb]);
+        } else {
+            out.push(p);
+        }
+    }
+    out
 }
 
 /// Bilinear sample with zero outside (tips fade to nothing at their edges).
@@ -300,13 +448,129 @@ mod tests {
             let (dx, dy) = (x as f32 - 15.5, y as f32 - 15.5);
             (1.0 - (dx * dx + dy * dy).sqrt() / 16.0).clamp(0.0, 1.0)
         });
-        let b = BrushSettings { size: 20.0, tip: TipShape::Sampled(disc), ..Default::default() };
+        let b = BrushSettings { size: 20.0, tip: TipShape::Sampled(disc).into(), ..Default::default() };
         let rings = tip_outline(&b, false).expect("a sampled disc traces");
         assert!(rings.iter().all(|r| r.len() >= 3));
         assert!(rings.iter().flatten().all(|p| p[0].is_finite() && p[1].is_finite() && p[0].hypot(p[1]) <= 1.001));
         let blank = GrayTile::from_fn(8, 8, |_, _| 0.0);
-        let b = BrushSettings { size: 20.0, tip: TipShape::Sampled(blank), ..Default::default() };
+        let b = BrushSettings { size: 20.0, tip: TipShape::Sampled(blank).into(), ..Default::default() };
         assert!(tip_outline(&b, false).is_none());
+    }
+
+    /// The sharpest corner of `rings`, in degrees.
+    fn sharpest_corner(rings: &[Vec<[f32; 2]>]) -> f32 {
+        let mut sharpest = 180.0f32;
+        for r in rings {
+            for i in 0..r.len() {
+                let (p, prev, next) = (r[i], r[(i + r.len() - 1) % r.len()], r[(i + 1) % r.len()]);
+                let (a, b) = ([prev[0] - p[0], prev[1] - p[1]], [next[0] - p[0], next[1] - p[1]]);
+                let cos = (a[0] * b[0] + a[1] * b[1]) / (a[0].hypot(a[1]) * b[0].hypot(b[1]));
+                sharpest = sharpest.min(if cos.is_finite() { cos.clamp(-1.0, 1.0).acos().to_degrees() } else { 0.0 });
+            }
+        }
+        sharpest
+    }
+
+    /// A grainy tip with hair-thin strands traces no needle corners: the cursor's mitred joins
+    /// would stretch them into lines far outside the tip (#23897).
+    #[test]
+    fn hairy_sampled_tips_trace_no_needle_corners() {
+        // A blob with thin strands fanning out of it and specks around, as grunge brush tips have.
+        let tip = GrayTile::from_fn(300, 300, |x, y| {
+            let (dx, dy) = (x as f32 - 150.0, y as f32 - 150.0);
+            let blob = dx.hypot(dy) < 40.0;
+            let strand = (0..12).any(|k| {
+                let a = k as f32 * 0.53 + 0.2;
+                let (along, across) = (dx * a.cos() + dy * a.sin(), -dx * a.sin() + dy * a.cos());
+                along > 0.0 && along < 145.0 && across.abs() < 0.6 + along * 0.002
+            });
+            let h = x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663);
+            let speck = h % 97 == 0;
+            if blob || strand || speck { 1.0 } else { 0.0 }
+        });
+        for roundness in [1.0, 0.3] {
+            let b = BrushSettings { size: 300.0, roundness, angle: 17.0, tip: TipShape::Sampled(tip.clone()).into(), ..Default::default() };
+            for full in [false, true] {
+                let rings = tip_outline(&b, full).expect("a hairy tip traces");
+                // A miter reaches 1 / sin(corner / 2) half-widths past its corner.
+                let corner = sharpest_corner(&rings);
+                assert!(1.0 / (corner.to_radians() / 2.0).sin() < 8.0, "roundness {roundness}, full {full}: a {corner}° corner");
+            }
+        }
+    }
+
+    /// A diamond tip flattened to low roundness keeps a flattened outline with no needle corners
+    /// instead of losing its ring or collapsing and falling back to a full round cursor (#26108).
+    #[test]
+    fn flattened_diamond_tip_keeps_its_outline_at_low_roundness() {
+        let large_diamond = GrayTile::from_fn(256, 256, |x, y| {
+            let (dx, dy) = ((x as f32 - 127.5).abs(), (y as f32 - 127.5).abs());
+            if dx + dy <= 112.0 { 1.0 } else { 0.0 }
+        });
+        let small_diamond = GrayTile::from_fn(64, 64, |x, y| {
+            let (dx, dy) = ((x as f32 - 31.5).abs(), (y as f32 - 31.5).abs());
+            if dx + dy <= 28.0 { 1.0 } else { 0.0 }
+        });
+        for (label, diamond) in [("256", large_diamond), ("64", small_diamond)] {
+            for angle in [0.0f32, 35.0] {
+                let (sn, cs) = angle.to_radians().sin_cos();
+                for roundness in [0.15, 0.1, 0.05, 0.01] {
+                    let b = BrushSettings { size: 200.0, roundness, angle, tip: TipShape::Sampled(diamond.clone()).into(), ..Default::default() };
+                    for full in [false, true] {
+                        let rings = tip_outline(&b, full)
+                            .unwrap_or_else(|| panic!("{label} diamond lost outline at angle {angle}, roundness {roundness}, full {full}"));
+                        assert!(rings.iter().all(|r| r.len() >= 3));
+                        let corner = sharpest_corner(&rings);
+                        assert!(1.0 / (corner.to_radians() / 2.0).sin() < 8.0, "{label} angle {angle}, roundness {roundness}, full {full}: a {corner}° corner");
+                        // Measure extent along the tip's rotated major and minor axes.
+                        let (mut major, mut minor) = (0.0f32, 0.0f32);
+                        for p in rings.iter().flatten() {
+                            let (ux, uy) = (p[0], -p[1]);
+                            major = major.max((ux * cs + uy * sn).abs());
+                            minor = minor.max((-ux * sn + uy * cs).abs());
+                        }
+                        assert!(major > 0.8, "{label} angle {angle}, roundness {roundness}, full {full}: major extent {major} collapsed");
+                        assert!(minor <= roundness * 1.15, "{label} angle {angle}, roundness {roundness}, full {full}: minor extent {minor} not flat");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A pointed leaf tip flattened to low roundness keeps its full length without unzipping (#26108).
+    #[test]
+    fn flattened_leaf_tip_keeps_its_outline_at_low_roundness() {
+        let leaf = GrayTile::from_fn(65, 65, |x, y| {
+            let dx = (x as f32 - 32.0) / 28.0;
+            let dy = (y as f32 - 32.0).abs();
+            if dx.abs() <= 1.0 && dy <= 10.0 * (1.0 - dx * dx) { 1.0 } else { 0.0 }
+        });
+        for roundness in [0.1, 0.05, 0.02] {
+            let b = BrushSettings { size: 200.0, roundness, tip: TipShape::Sampled(leaf.clone()).into(), ..Default::default() };
+            for full in [false, true] {
+                let rings = tip_outline(&b, full).unwrap_or_else(|| panic!("leaf lost outline at roundness {roundness}, full {full}"));
+                let corner = sharpest_corner(&rings);
+                assert!(1.0 / (corner.to_radians() / 2.0).sin() < 8.0, "roundness {roundness}, full {full}: a {corner}° corner");
+                let max_x = rings.iter().flatten().fold(0.0f32, |m, p| m.max(p[0].abs()));
+                let max_y = rings.iter().flatten().fold(0.0f32, |m, p| m.max(p[1].abs()));
+                assert!(max_x > 0.75, "roundness {roundness}, full {full}: leaf unzipped to max_x {max_x}");
+                assert!(max_y <= roundness * 0.5, "roundness {roundness}, full {full}: max_y {max_y} not flat");
+            }
+        }
+    }
+
+    /// `blunt` chamfers thin slivers instead of collapsing them, while still dropping zero-width fold-backs.
+    #[test]
+    fn blunt_drops_degenerate_foldback_without_dropping_thin_sliver() {
+        let sliver = blunt(vec![[-1.0, 0.0], [0.0, 0.05], [1.0, 0.0], [0.0, -0.05]]);
+        assert!(sliver.len() >= 3);
+        let span_x = sliver.iter().fold(0.0f32, |m, p| m.max(p[0])) - sliver.iter().fold(0.0f32, |m, p| m.min(p[0]));
+        assert!(span_x > 1.9, "sliver width shrank to {span_x}");
+        assert!(sharpest_corner(&[sliver]) >= MIN_CORNER_DEGREES - 0.1);
+
+        let foldback = blunt(vec![[0.0, 0.0], [1.0, 0.0], [1.5, 0.0], [1.0, 0.0], [0.0, 1.0]]);
+        assert!(foldback.len() >= 3);
+        assert!(sharpest_corner(&[foldback]) >= MIN_CORNER_DEGREES - 0.1);
     }
 
     /// Hostile brush data yields no outline instead of NaNs or a panic.

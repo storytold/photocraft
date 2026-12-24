@@ -12,11 +12,11 @@
 
 use crate::common;
 
+use craft_psd::descriptor::{Descriptor, Id, UnicodeString, Value as D};
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::text::TextShape;
 use photocraft_doc::{Document, Layer, LayerContent, Size, TextLayer};
 use photocraft_geom::{Affine, Rect};
-use photocraft_psd::descriptor::{Descriptor, Id, UnicodeString, Value as D};
 use photocraft_raster::Surface;
 use photocraft_text::engine_data::Value as E;
 use photocraft_text::psd::{TySh, write_tysh};
@@ -112,8 +112,13 @@ fn tysh_with_font(text: &str, runs: &[Run], box_bounds: Option<[f64; 4]>, transf
         .with("boundingBox", rect("boundingBox"))
         .with("TextIndex", D::Integer(0))
         .with("EngineData", D::RawData(photocraft_text::engine_data::write(&engine_data(text, runs, box_bounds, font))));
-    // Unwarped type: Photoshop writes four zero f32s after the warp descriptor.
-    write_tysh(&TySh { transform, text: desc, warp: None, bounds: [0.0; 4] })
+    // Unwarped type: Photoshop writes four zero f32s after the warp descriptor. The writer refuses
+    // an unsafe transform, so hostile ones are put into the bytes as a file would carry them.
+    let mut data = write_tysh(&TySh { transform: Affine::IDENTITY, text: desc, warp: None, bounds: [0.0; 4] }).unwrap();
+    for (i, v) in transform.m.iter().enumerate() {
+        data[2 + i * 8..10 + i * 8].copy_from_slice(&v.to_be_bytes());
+    }
+    data
 }
 
 struct Case {
@@ -246,7 +251,7 @@ fn import_case(c: &Case) -> (Rect, TextLayer, Document, Vec<[f32; 4]>) {
     t.psd_raw = Some(std::sync::Arc::new(data));
     doc.layers.push(Layer::new(c.name, LayerContent::Text(t)));
     let bytes = photocraft_io::export(&doc, "t.psd", &Default::default()).unwrap().bytes;
-    let file = photocraft_psd::PsdFile::from_bytes(&bytes).unwrap();
+    let file = craft_psd::PsdFile::from_bytes(&bytes).unwrap();
     let merged = photocraft_io::merged_composite(&file).unwrap();
     let back = photocraft_io::import("t.psd", &bytes).unwrap().document;
     let LayerContent::Text(bt) = &back.layers[0].content else { panic!("{}: not a type layer", c.name) };
@@ -283,7 +288,7 @@ fn imported_type_layers_keep_their_full_bounds() {
         let o = iou(&ours.surface, cache);
         assert!(o > 0.97, "{}: re-render overlap {o}", c.name);
         // And the document composite is the file's merged composite.
-        let px = photocraft_compose::flatten(&doc).px;
+        let px = photocraft_compose::flatten(&doc).into_px();
         let worst = common::max_diff(&px, &merged);
         assert!(worst <= 2.0 / 255.0, "{}: composite differs from the merged image by {worst}", c.name);
     }
@@ -370,10 +375,10 @@ fn hostile_type_sizes_without_pixels_import_without_a_huge_render() {
         let Some(mut t) = photocraft_text::psd::text_layer_from_tysh(&data, 72.0) else {
             // Unsafe affine data is now rejected at the boundary (#4758). Exercise the
             // actual file import too: with no saved pixels it must remain empty and safe.
-            let mut file = photocraft_psd::testgen::small(photocraft_psd::Version::Psd, photocraft_psd::Compression::Raw);
-            file.layers_mut().push(photocraft_psd::LayerRecord {
+            let mut file = craft_psd::testgen::small(craft_psd::Version::Psd, craft_psd::Compression::Raw);
+            file.layers_mut().push(craft_psd::LayerRecord {
                 name: b"hostile".to_vec(),
-                blocks: vec![photocraft_psd::TaggedBlock::new(*b"TySh", data)],
+                blocks: vec![craft_psd::TaggedBlock::new(*b"TySh", data)],
                 ..Default::default()
             });
             let back = photocraft_io::import("t.psd", &file.to_bytes().unwrap()).unwrap();
@@ -409,4 +414,65 @@ fn blank_engine_text_is_not_rendered_on_import() {
     assert!(photocraft_text::psd::engine_text_is_blank(&data));
     assert!(!photocraft_text::psd::engine_text_is_blank(&tysh("M", &[Run { len: 1, size: 24.0, leading: None }], None, Affine::IDENTITY, [0.0; 4])));
     assert!(!photocraft_text::psd::engine_text_is_blank(b"not a TySh"));
+}
+
+/// A `Txt2` block whose one text object, `text`, is drawn in frame 0, anchored at `point` in the
+/// frame's space, with the frame-to-text-space `matrix` (recent Photoshop keeps a point text's
+/// position there, #1317).
+fn txt2_point_frame(text: &str, point: [f64; 2], matrix: [f64; 6]) -> Vec<u8> {
+    let [x, y] = point;
+    let m = matrix.map(|v| format!("{v:.5}")).join(" ");
+    let mut v =
+        format!("\n\n/98 << /0 14 >> /0 << /8 << /0 [ << /0 << /0 [ {x:.5} {y:.5} ] /2 << /2 [ {m} ] >> >> >> ] >> >> /1 << /1 [ << /0 << /0 (").into_bytes();
+    v.extend_from_slice(&[0xfe, 0xff]);
+    v.extend(format!("{text}\r").encode_utf16().flat_map(u16::to_be_bytes));
+    let len = text.encode_utf16().count() + 1;
+    v.extend_from_slice(
+        format!(") /6 << /0 [ << /0 << /0 << /0 (\u{fe}\u{ff}) /6 << /0 0 /11 1 >> >> >> /1 {len} >> ] >> >> /1 << /2 [ << /6 [ << /10 0 >> ] >> ] >> >> ] >>")
+            .as_bytes(),
+    );
+    v
+}
+
+/// #8314, #1431: point text whose `Txt2` frame matrix carries a scale (the frame's placement, not
+/// a scale of the type) opens at the file's size, and redrawing it, as the first click of an edit
+/// does, lands on the file's pixels instead of drawing the type larger or smaller.
+#[test]
+fn type_in_a_scaled_txt2_frame_redraws_on_its_pixels() {
+    let dpi = 72.0;
+    let runs = [Run { len: 2, size: 24.0, leading: None }];
+    let anchor = [100.0, 60.0];
+    // The text space is the canvas moved by (1000, 2000); the anchor's place there:
+    let transform = Affine::translate(-1000.0, -2000.0);
+    let at = [anchor[0] + 1000.0, anchor[1] + 2000.0];
+    let probe = photocraft_text::psd::text_layer_from_tysh(&tysh("Hi", &runs, None, transform, [0.0; 4]), dpi).unwrap();
+    let mut engine = photocraft_text::TextEngine::new();
+    let [x0, y0, x1, y1] = engine.layout(&probe, dpi).bounds().unwrap().map(f64::from);
+    let data = tysh("Hi", &runs, None, transform, [x0.min(0.0) + at[0], y0.min(0.0) + at[1], x1.max(0.0) + at[0], y1.max(0.0) + at[1]]);
+    let frame_anchor = [1000.0, 2100.0];
+    for s in [2.0, 0.5] {
+        let matrix = [s, 0.0, 0.0, s, at[0] - frame_anchor[0] * s, at[1] - frame_anchor[1] * s];
+        let mut doc = Document::new("t", Size::new(400, 200), ColorMode::Rgb, SampleType::U8);
+        doc.resolution_dpi = dpi;
+        // Photoshop's pixels: the type at the file's size, on its anchor.
+        let mut t = photocraft_text::psd::text_layer_from_tysh(&data, dpi).unwrap();
+        t.transform = Affine::translate(anchor[0], anchor[1]);
+        engine.render_layer(&mut t, dpi, doc.pixel_format());
+        let drawn = t.cache.as_ref().unwrap().content_bounds();
+        assert!(!drawn.is_empty(), "scale {s}: nothing drawn");
+        t.psd_raw = Some(std::sync::Arc::new(data.clone()));
+        doc.layers.push(Layer::new("framed", LayerContent::Text(t)));
+        doc.metadata.psd_global_blocks.push((*b"8BIM", *b"Txt2", std::sync::Arc::new(txt2_point_frame("Hi", frame_anchor, matrix))));
+        let bytes = photocraft_io::export(&doc, "t.psd", &Default::default()).unwrap().bytes;
+        let back = photocraft_io::import("t.psd", &bytes).unwrap().document;
+        let LayerContent::Text(bt) = &back.layers[0].content else { panic!("scale {s}: not a type layer") };
+        assert_eq!(bt.cache.as_ref().map(Surface::content_bounds), Some(drawn), "scale {s}: the file's pixels show until an edit");
+        let shown = bt.runs[0].style.size_pt * bt.shown_scale();
+        assert!((shown - 24.0).abs() < 0.01, "scale {s}: shown at {shown} pt, the file's type is 24 pt");
+        let (_, ours) = engine.render(bt, back.resolution_dpi, back.pixel_format());
+        let ours_rect = ours.surface.content_bounds();
+        assert!(close(ours_rect, drawn, 1), "scale {s}: redrawn at {ours_rect:?}, the file's pixels at {drawn:?}");
+        let o = iou(&ours.surface, bt.cache.as_ref().unwrap());
+        assert!(o > 0.97, "scale {s}: redraw overlap {o}");
+    }
 }

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use photocraft_cms::Builtin;
+use craft_cms::Builtin;
 use photocraft_codecs::ChannelLayout;
 use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Layer};
@@ -73,6 +73,38 @@ fn layered_cmyk_tiff_stays_cmyk_with_the_document_profile_and_exact_inks() {
         let back = import("a.tif", &r.bytes).unwrap_or_else(|e| panic!("{e}")).document;
         assert_eq!(back.mode, ColorMode::Cmyk, "{depth:?}");
     }
+}
+
+#[test]
+fn zero_fill_shape_keeps_its_native_stroke_and_the_rest_of_the_cmyk_tiff_inks() {
+    use photocraft_color::Color;
+    use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
+    use photocraft_doc::{Fill, LayerContent};
+
+    let mut d = layered(SampleType::U8);
+    let ink = Color { mode: ColorMode::Cmyk, c: [0.0, 1.0, 0.0, 0.0], alpha: 1.0 };
+    let fill = Color { mode: ColorMode::Cmyk, c: [1.0, 0.0, 0.0, 0.0], alpha: 1.0 };
+    let path = Path::new(vec![Subpath::polygon(&[(6.0, 4.0), (12.0, 4.0), (12.0, 8.0), (6.0, 8.0)])]);
+    let stroke = ShapeStroke { width: 1.0, paint: Fill::Solid(ink), align: StrokeAlign::Inside, ..ShapeStroke::default() };
+    let mut shape = ShapeLayer { path, fill: Some(Fill::Solid(fill)), stroke: Some(stroke), ..ShapeLayer::default() };
+    shape.cache = Some(photocraft_vector::render_shape(&shape, d.pixel_format(), d.bounds()));
+    let mut layer = Layer::new("shape", LayerContent::Shape(shape));
+    layer.fill_opacity = 0.0;
+    d.layers.push(layer);
+
+    let result = export(&d, "a.tif", &ExportOptions::default()).unwrap();
+    let img = decode(&result.bytes);
+    assert_eq!(img.layout(), ChannelLayout::Cmyk);
+    assert_eq!(img.icc.as_deref(), d.icc_profile.as_deref().map(|v| &v[..]));
+    let edge = pixel(&img, 6, 5);
+    let center = pixel(&img, 8, 6);
+    let black = pixel(&img, 2, 3);
+    let rich = pixel(&img, 8, 1);
+    assert_eq!(
+        [edge, center, black, rich],
+        [vec![0.0, 1.0, 0.0, 0.0], vec![0.0; 4], vec![0.0, 0.0, 0.0, 1.0], vec![q8(0.2), q8(0.4), q8(0.6), q8(0.1)]],
+        "stroke, clear interior, untouched K-only patch, untouched four-ink patch"
+    );
 }
 
 #[test]
@@ -222,7 +254,7 @@ fn psd_merged_image_keeps_exact_inks() {
     m.blend = BlendMode::Multiply;
     d.layers.push(m);
     let r = export(&d, "a.psd", &ExportOptions::default()).unwrap_or_else(|e| panic!("{e}"));
-    let f = photocraft_psd::PsdFile::from_bytes(&r.bytes).unwrap_or_else(|e| panic!("{e}"));
+    let f = craft_psd::PsdFile::from_bytes(&r.bytes).unwrap_or_else(|e| panic!("{e}"));
     let planes = f.decode_merged().unwrap_or_else(|e| panic!("{e}"));
     let n = 12 * 8;
     // Planar, inverted (255 = no ink).

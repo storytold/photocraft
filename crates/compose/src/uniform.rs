@@ -34,11 +34,11 @@ impl<'a> UniformAreas<'a> {
         let mut surfaces = Vec::new();
         // Hidden layers are not composited: one with an effect must not rule the shortcut out.
         for l in crate::visible_layers(&doc.layers) {
-            let effects = l.effects.enabled && !l.effects.items.is_empty();
-            if effects || l.vector_mask.is_some() || l.video.is_some() || l.blend == BlendMode::Dissolve {
+            let effects = crate::effects::has_effects(l);
+            if effects || l.vector_mask.as_ref().is_some_and(|mask| mask.enabled) || l.video.is_some() || l.blend == BlendMode::Dissolve {
                 return None;
             }
-            if let Some(m) = &l.mask {
+            if let Some(m) = l.mask.as_ref().filter(|mask| mask.enabled) {
                 if m.feather != 0.0 {
                     return None;
                 }
@@ -85,7 +85,8 @@ impl<'a> UniformAreas<'a> {
                         Some(v) => v,
                         None => {
                             let bpp = s.default_bytes().len().max(1);
-                            let mut px = t.bytes().chunks_exact(bpp);
+                            let bytes = t.bytes();
+                            let mut px = bytes.chunks_exact(bpp);
                             let v = px.next().filter(|p0| px.all(|p| p == *p0)).map(Box::from);
                             self.tile_values.lock().unwrap_or_else(PoisonError::into_inner).insert(id, v.clone());
                             v
@@ -102,7 +103,12 @@ impl<'a> UniformAreas<'a> {
     }
 }
 
-/// Whether adjustment `a` maps each pixel on its own (dithered ones vary with the position).
+/// Whether an adjusted pixel depends only on its input colour, including on a uniform backdrop. Dithered
+/// kinds, RAW Develop and Grain vary with the position; Clarity and Dehaze read other pixels.
 fn per_pixel(a: &Adjustment) -> bool {
-    !matches!(a, Adjustment::GradientMap { dither: true, .. } | Adjustment::ColorLookup { dither: true, .. })
+    match a {
+        Adjustment::RawDevelop { .. } | Adjustment::GradientMap { dither: true, .. } | Adjustment::ColorLookup { dither: true, .. } => false,
+        Adjustment::Grain { amount, .. } => !amount.is_finite() || *amount <= 0.0,
+        _ => crate::adjust::spatial_reach(a) == 0,
+    }
 }

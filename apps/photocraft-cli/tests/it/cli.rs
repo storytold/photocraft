@@ -8,14 +8,14 @@ use serde_json::{Value, json};
 
 /// The binary, without the variables `mcp` and `serve` fall back to: a test that wants one sets it.
 fn bin() -> Command {
-    let mut cmd = Command::new(crate::binary());
+    let mut cmd = crate::command();
     for var in ENV_VARS {
         cmd.env_remove(var);
     }
     cmd
 }
 
-const ENV_VARS: [&str; 3] = ["PHOTOCRAFT_CONTROL_PORT", "PHOTOCRAFT_CONTROL_TOKEN", "PHOTOCRAFT_CONTROL_TOKEN_FILE"];
+const ENV_VARS: [&str; 4] = ["PHOTOCRAFT_CONTROL_PORT", "PHOTOCRAFT_CONTROL_TOKEN", "PHOTOCRAFT_CONTROL_TOKEN_FILE", "PHOTOCRAFT_GPU"];
 
 fn tmp(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("pc-cli-{}-{name}", std::process::id()));
@@ -88,6 +88,45 @@ fn every_subcommand_answers_help() {
         assert!(String::from_utf8_lossy(&o.stdout).contains(&format!("photocraft-cli {}", args[0])), "{args:?}");
     }
     assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0, "help wrote nothing");
+}
+
+/// #27733: a script learns from `run --help` that `serve` keeps one session open.
+#[test]
+fn help_points_a_series_of_pictures_at_serve() {
+    for args in [&["run", "--help"][..], &["--help"]] {
+        let out = ok(bin().args(args)).stdout;
+        let last = out.trim_end().lines().last().unwrap();
+        assert!(last.contains("serve") && last.contains("keeps one session open"), "{args:?}: {out}");
+    }
+}
+
+#[test]
+fn scratch_directory_is_a_local_headless_startup_option() {
+    for name in ["info", "convert", "run", "batch", "serve", "mcp"] {
+        let help = ok(bin().args([name, "--help"])).stdout;
+        assert!(help.contains("--scratch-dir <DIR>"), "{name} offers the local scratch option");
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let bad = root.path().join("ordinary-file");
+    std::fs::write(&bad, b"unchanged").unwrap();
+    let live = bin().args(["mcp", "--scratch-dir"]).arg(&bad).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(live.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&live.stderr).contains("--headless"));
+
+    let headless = ["mcp", "--headless", "--automation-read-root", ".", "--automation-write-root", "."];
+    for args in [&["serve"][..], &headless[..]] {
+        let failed = bin().args(args).arg("--scratch-dir").arg(&bad).env_remove("PHOTOCRAFT_TILE_BUDGET_MB").stdin(Stdio::null()).output().unwrap();
+        assert_eq!(failed.status.code(), Some(1), "{args:?}: {}", String::from_utf8_lossy(&failed.stderr));
+        assert!(String::from_utf8_lossy(&failed.stderr).contains("--scratch-dir"));
+        assert!(failed.stdout.is_empty(), "startup failed before joining the protocol");
+    }
+    assert_eq!(std::fs::read(bad).unwrap(), b"unchanged");
+
+    let disabled = bin().args(["serve", "--scratch-dir"]).arg(root.path()).env("PHOTOCRAFT_TILE_BUDGET_MB", "0").stdin(Stdio::null()).output().unwrap();
+    assert_eq!(disabled.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&disabled.stderr).contains("PHOTOCRAFT_TILE_BUDGET_MB=0 disables scratch storage"));
+    assert!(disabled.stdout.is_empty(), "a disabled scratch configuration must fail before serving");
 }
 
 /// #423: a flag the subcommand doesn't take is a usage error naming it, before any work.
@@ -167,9 +206,9 @@ fn server_modes_reject_ignored_or_conflicting_options() {
         for flag in ["--control-token", "--control-token-file"] {
             server_usage_error(&[sub, flag, "unused"], if sub == "mcp" { "requires --bridge" } else { "requires --port" });
         }
+        server_usage_error(&[sub, "--automation-write-root", ".", "--automation-write-root", "."], "cannot be used multiple times");
         for flag in ["--automation-read-root", "--automation-write-root"] {
-            server_usage_error(&[sub, flag, ".", flag, "."], "cannot be used multiple times");
-            server_usage_error(&[sub, &format!("{flag}=")], &format!("a value is required for '{flag} "));
+            server_usage_error(&[sub, &format!("{flag}=")], "root needs a non-empty directory");
             server_usage_error(&[sub, flag, "--automation-write-root", "."], &format!("a value is required for '{flag} "));
         }
         let transport = if sub == "mcp" { "--bridge" } else { "--port" };
@@ -193,7 +232,7 @@ fn server_validation_does_not_consume_stdio_or_create_files() {
     let other = d.join("other.token");
     let token_flag = format!("--control-token-file={}", token.display());
     let other_flag = format!("--control-token-file={}", other.display());
-    for tail in [&["stray"][..], &["--automation-read-root", ".", "--automation-read-root", "."], &["--port", "0"], &[&other_flag]] {
+    for tail in [&["stray"][..], &["--automation-write-root", ".", "--automation-write-root", "."], &["--port", "0"], &[&other_flag]] {
         let mut child = bin()
             .current_dir(&d)
             .args(["serve", "--port", "0", &token_flag])
@@ -269,6 +308,16 @@ fn info_prints_layer_tree_json() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// A generated 1×1 GIF with three frames.
+fn three_frame_gif() -> Vec<u8> {
+    let mut gif = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xFF\xFF\xFF".to_vec();
+    for _ in 0..3 {
+        gif.extend_from_slice(b"\x2C\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0");
+    }
+    gif.push(0x3B);
+    gif
+}
+
 /// #518, #523: a truncated JPEG and an animated GIF open, but `info` lists why the image is
 /// incomplete and `convert` prints it on stderr (and still succeeds); complete files stay quiet.
 #[test]
@@ -277,12 +326,7 @@ fn info_and_convert_report_decode_warnings() {
     let noise: Vec<u8> = (0..64 * 48 * 3).map(|i: u32| (i.wrapping_mul(7919) % 251) as u8).collect();
     let img = photocraft_codecs::Image::from_u8(64, 48, photocraft_codecs::ChannelLayout::Rgb, noise).unwrap();
     let jpeg = photocraft_codecs::encode(&img, photocraft_codecs::Format::Jpeg, &Default::default()).unwrap();
-    // Three 1x1 frames.
-    let mut gif = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xFF\xFF\xFF".to_vec();
-    for _ in 0..3 {
-        gif.extend_from_slice(b"\x2C\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0");
-    }
-    gif.push(0x3B);
+    let gif = three_frame_gif();
     // A GIF opens in Indexed Color (#7886), so `convert` to PNG also notes the palette PNG it
     // writes, after the decode warning.
     let cases = [
@@ -363,6 +407,73 @@ fn run_stops_after_failed_action_without_exporting() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// A direct Batch keeps its partial result without preventing later commands or export.
+#[test]
+fn run_continues_after_batch_file_errors_and_keeps_partial_results() {
+    let d = tmp("run-partial-batch");
+    let good = d.join("good.png");
+    let bad = d.join("bad.png");
+    let batch_out = d.join("batch");
+    let caller_out = d.join("caller.pcraft");
+    write_png(&good, 6, 4, 3);
+    std::fs::write(&bad, b"not a PNG").unwrap();
+    let params = json!({"input":[good,bad],"output":batch_out,"format":"pcraft","steps":[
+        ["layer.renameLayer",{"name":"Batch output"}]
+    ]})
+    .to_string();
+    let stdout = ok(bin()
+        .args(["run", "--new", r#"{"width":8,"height":8}"#])
+        .args(["--cmd", "file.automate.batch", "--params", &params])
+        .args(["--cmd", "layer.new.layer", "--params", r#"{"name":"After batch"}"#])
+        .args(["--cmd", "document.inspect", "--out"])
+        .arg(&caller_out))
+    .stdout;
+    let rows: Vec<Value> = stdout.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["command"], "file.automate.batch");
+    let result = &rows[0]["result"];
+    let files = result["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(Path::new(files[0].as_str().unwrap()).canonicalize().unwrap(), batch_out.join("good.pcraft").canonicalize().unwrap());
+    assert_eq!(result["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(result["errors"][0]["file"], json!(bad));
+    assert!(result["errors"][0]["error"].as_str().is_some_and(|message| !message.is_empty()));
+    assert!(batch_out.join("good.pcraft").is_file());
+    assert!(!batch_out.join("bad.pcraft").exists());
+    assert_eq!(rows[2]["command"], "document.inspect");
+    assert!(rows[2]["result"]["layers"].as_array().unwrap().iter().any(|layer| layer["name"] == "After batch"));
+    assert!(caller_out.is_file());
+    let saved: Value = serde_json::from_str(&ok(bin().arg("info").arg(&caller_out)).stdout).unwrap();
+    assert!(saved["layers"].as_array().unwrap().iter().any(|layer| layer["name"] == "After batch"));
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// A direct Batch whose error log can't be written stops the command list before export, also
+/// when a file failed as well (per-file errors alone would let it go on).
+#[test]
+fn run_stops_when_a_direct_batch_cannot_write_its_error_log() {
+    let d = tmp("run-batch-log-fails");
+    let bad = d.join("bad.png");
+    let out = d.join("result.png");
+    std::fs::write(&bad, b"not a PNG").unwrap();
+    // The folder itself as the log path: the log write fails.
+    let params = json!({"input":[bad],"output":d.join("batch"),"format":"png","steps":[],"errorLog":d}).to_string();
+    let result = bin()
+        .args(["run", "--new", r#"{"width":8,"height":8}"#])
+        .args(["--cmd", "file.automate.batch", "--params", &params])
+        .args(["--cmd", "document.inspect", "--out"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert_eq!(result.status.code(), Some(1), "stdout: {}\nstderr: {error}", String::from_utf8_lossy(&result.stdout));
+    assert!(error.contains("error log"), "{error}");
+    let rows: Vec<Value> = String::from_utf8_lossy(&result.stdout).lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert!(rows.iter().all(|row| row["command"] != "document.inspect"), "later commands must not run");
+    assert!(!out.exists(), "a stopped command list must not export");
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 #[test]
 fn run_continues_after_successful_action_and_exports() {
     let d = tmp("run-successful-action");
@@ -382,6 +493,104 @@ fn run_continues_after_successful_action_and_exports() {
     assert!(rows.iter().any(|row| row["command"] == "document.inspect"));
     assert!(out.is_file());
     std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn run_can_use_photo_automation_paths_without_an_initial_document() {
+    use photocraft_codecs::{ChannelLayout, EncodeOptions, Format, Image};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (width, height) = (400_u32, 320_u32);
+    let write_tile = |name, offset: u32| {
+        let mut pixels = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                // The same uneven texture appears in both crops of the panorama.
+                let x = u64::from((x + offset) / 6);
+                let y = u64::from(y / 6);
+                let seed = ((x * 73_856_093u64) ^ (y * 19_349_663u64)).wrapping_mul(83_492_791u64);
+                let gray = 32 + ((seed >> 24) % 180) as u8;
+                pixels.extend_from_slice(&[gray, gray, gray]);
+            }
+        }
+        let path = dir.path().join(name);
+        let image = Image::from_u8(width, height, ChannelLayout::Rgb, pixels).unwrap();
+        std::fs::write(&path, photocraft_codecs::encode(&image, Format::Png, &EncodeOptions::default()).unwrap()).unwrap();
+        path
+    };
+    let first = write_tile("first.png", 0);
+    let second = write_tile("second.png", 120);
+    let run = |id: &str, params: Value, name: &str| {
+        let output = dir.path().join(name);
+        let result = ok(bin().args(["run", "--cmd", id, "--params", &params.to_string(), "--cmd", "document.inspect", "--out"]).arg(&output));
+        let rows: Vec<Value> = result.stdout.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(rows.len(), 2, "{}", result.stdout);
+        assert_eq!(rows[1]["command"], "document.inspect");
+        assert!(output.is_file());
+        rows
+    };
+    let merged = run("file.automate.photomerge", json!({"paths": [&first, &second], "layout": "reposition", "blend": false}), "panorama.png");
+    assert_eq!(merged[0]["result"]["placed"].as_array().unwrap().len(), 2, "{merged:?}");
+    let hdr = run("file.automate.mergeToHdrPro", json!({"paths": [&first, &first], "exposures": [0, 1], "align": false, "mode": "8"}), "hdr.png");
+    assert_eq!(hdr[0]["result"]["exposureSource"], "params");
+    assert_eq!(hdr[1]["result"]["width"], width);
+
+    // An explicit overwrite still reaches the encoder.
+    ok(bin()
+        .args(["run", "--cmd", "file.automate.mergeToHdrPro", "--params"])
+        .arg(json!({"paths": [&first, &first], "exposures": [0, 1], "align": false, "mode": "8"}).to_string())
+        .args(["--in-place", "--out"])
+        .arg(&first));
+}
+
+#[test]
+fn run_does_not_overwrite_photos_named_by_an_automation_step() {
+    let d = tempfile::tempdir().unwrap();
+    let first = d.path().join("first.png");
+    let second = d.path().join("second.png");
+    write_png(&first, 16, 16, 1);
+    write_png(&second, 16, 16, 2);
+    let original = std::fs::read(&second).unwrap();
+    for (id, paths) in [("file.automate.photomerge", json!(d.path())), ("file.automate.mergeToHdrPro", json!([&first, &second]))] {
+        let output = bin()
+            .args(["run", "--cmd", id, "--params"])
+            .arg(json!({"paths": paths}).to_string())
+            .arg("--out")
+            .arg(d.path().join(".").join("second.png"))
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("pass --in-place to overwrite it"), "{id}: {stderr}");
+        assert_eq!(std::fs::read(&second).unwrap(), original);
+    }
+}
+
+#[test]
+fn run_does_not_overwrite_an_open_photo_used_by_a_merge() {
+    let d = tempfile::tempdir().unwrap();
+    let first = d.path().join("first.png");
+    let second = d.path().join("second.png");
+    write_png(&first, 16, 16, 1);
+    write_png(&second, 16, 16, 2);
+    let original = std::fs::read(&second).unwrap();
+    let open = json!({"path": &second, "as": "png"}).to_string();
+
+    for id in ["file.automate.photomerge", "file.automate.mergeToHdrPro"] {
+        let output = bin()
+            .arg("run")
+            .arg(&first)
+            .args(["--cmd", "file.openAs", "--params", &open, "--cmd", id, "--params", r#"{"useOpenDocuments":true}"#, "--out"])
+            .arg(d.path().join(".").join("second.png"))
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains(r#""command":"file.openAs""#), "{id}: {stdout}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("pass --in-place to overwrite it"), "{id}: {stderr}");
+        assert_eq!(std::fs::read(&second).unwrap(), original);
+    }
 }
 
 #[test]
@@ -407,6 +616,35 @@ fn run_errors() {
     assert!(e.contains("layer.new.layer") && e.contains("must be a JSON object"), "{e}");
 }
 
+/// Parameters written inside `--cmd` point to `--params` instead of reporting an unknown command,
+/// and nothing runs or is exported (#8673).
+#[test]
+fn run_points_inline_params_to_the_params_flag() {
+    let d = tmp("inline-params");
+    let out = d.join("result.png");
+    for cmd in [r#"layer.new.layer {"name":"x"}"#, r#"layer.new.layer{"name":"x"}"#, "  layer.new.layer   {}  "] {
+        let o = bin().args(["run", "--new", "{}", "--cmd", cmd, "--out"]).arg(&out).output().unwrap();
+        assert_eq!(o.status.code(), Some(1), "{cmd}");
+        assert!(o.stdout.is_empty(), "{cmd}");
+        let e = String::from_utf8_lossy(&o.stderr);
+        assert!(!e.contains("unknown command"), "{e}");
+        assert!(e.contains("--cmd layer.new.layer --params '{"), "{e}");
+        assert!(!out.exists());
+    }
+    // The hint names the value once, and a long one is cut short.
+    let long = format!(r#"layer.new.layer {{"name":"{}"}}"#, "x".repeat(5000));
+    let o = bin().args(["run", "--new", "{}", "--cmd", &long]).output().unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(e.matches("--params '").count(), 1, "{e}");
+    assert!(e.len() < 400, "{} bytes: {e}", e.len());
+    // A plain id with surrounding text that is not JSON stays an unknown command.
+    let o = bin().args(["run", "--new", "{}", "--cmd", "layer.new.layer extra"]).output().unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("unknown command"));
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 #[test]
 fn run_rejects_invalid_filter_parameters_without_exporting() {
     let d = tmp("invalid-filter-params");
@@ -426,6 +664,30 @@ fn run_rejects_invalid_filter_parameters_without_exporting() {
 }
 
 #[test]
+fn run_omits_only_the_generic_notice_for_deliberate_jpeg_output() {
+    let d = tmp("run-jpeg-notice");
+    let source = d.join("source.png");
+    write_png(&source, 8, 8, 1);
+
+    for (name, format) in [("chosen.JPEG", None), ("chosen.bin", Some(".jpg"))] {
+        let path = d.join(name);
+        let mut cmd = bin();
+        cmd.arg("run").arg(&source).arg("--out").arg(&path);
+        if let Some(format) = format {
+            cmd.args(["--format", format]);
+        }
+        let output = ok(&mut cmd);
+        assert!(output.stderr.contains("transparency composited over white"), "{}", output.stderr);
+        assert!(!output.stderr.lines().any(|line| line == "warning: lossy compression"), "{}", output.stderr);
+        assert!(std::fs::read(path).unwrap().starts_with(&[0xff, 0xd8]));
+    }
+
+    let output = ok(bin().arg("run").arg(&source).arg("--out").arg(d.join("actually-webp.jpg")).args(["--format", "webp", "--quality", "80"]));
+    assert!(output.stderr.lines().any(|line| line == "warning: lossy compression"), "{}", output.stderr);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
 fn batch_applies_actions_to_directory() {
     let d = tmp("batch");
     let (inp, outp) = (d.join("in"), d.join("out"));
@@ -434,9 +696,25 @@ fn batch_applies_actions_to_directory() {
     write_png(&inp.join("two.png"), 9, 9, 2);
     std::fs::write(inp.join("notes.txt"), "ignored").unwrap();
     let actions = d.join("actions.json");
+    let log = d.join("errors.txt");
     std::fs::write(&actions, json!([{"command": "layer.new.layer", "params": {"name": "Batch"}}]).to_string()).unwrap();
-    let out = ok(bin().args(["batch", "--actions"]).arg(&actions).arg("--in").arg(&inp).arg("--out").arg(&outp).args(["--format", "pcraft"])).stdout;
+    let out = ok(bin()
+        .args(["batch", "--actions"])
+        .arg(&actions)
+        .arg("--in")
+        .arg(&inp)
+        .arg("--out")
+        .arg(&outp)
+        .args(["--format", "pcraft", "--error-log"])
+        .arg(&log))
+    .stdout;
     assert!(out.contains("2 succeeded, 0 failed"), "{out}");
+    let clean_log = std::fs::read(&log).unwrap();
+    assert!(clean_log.starts_with(&[0xfe, 0xff]));
+    let (pairs, remainder) = clean_log[2..].as_chunks::<2>();
+    assert!(remainder.is_empty());
+    let body = String::from_utf16(&pairs.iter().map(|pair| u16::from_be_bytes(*pair)).collect::<Vec<_>>()).unwrap();
+    assert_eq!(body, "Start Batch\r\n\r\nEnd Batch\r\n");
     for n in ["one", "two"] {
         let info = ok(bin().arg("info").arg(outp.join(format!("{n}.pcraft")))).stdout;
         let v: Value = serde_json::from_str(&info).unwrap();
@@ -448,6 +726,163 @@ fn batch_applies_actions_to_directory() {
     assert_eq!(o.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&o.stderr).contains("FAIL"));
     std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn batch_recursive_naming_stop_and_error_log() {
+    let root = tmp("batch-recursive-options");
+    let input = root.join("in");
+    std::fs::create_dir_all(input.join("sub")).unwrap();
+    for file in ["a.png", "sub/a.png", "sub/c.png"] {
+        write_png(&input.join(file), 8, 6, 3);
+    }
+    std::fs::write(input.join("sub/b.png"), b"not a png").unwrap();
+    let actions = root.join("actions.json");
+    std::fs::write(&actions, r#"[["image.imageRotation.90cw", {}]]"#).unwrap();
+    let output = root.join("out");
+    let log = root.join("errors.txt");
+    let run = |out: &Path, extra: &[&str]| {
+        bin().args(["batch", "--actions"]).arg(&actions).arg("--in").arg(&input).arg("--out").arg(out).args(extra).output().unwrap()
+    };
+    let result = run(&output, &["--recursive", "--naming", "{name}-{serial:2}.{ext}", "--start-serial", "5", "--error-log", &log.to_string_lossy()]);
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(!result.status.success(), "{stdout}");
+    assert!(stdout.contains("3 succeeded, 1 failed"), "{stdout}");
+    for file in ["a-05.png", "a-06.png", "c-08.png"] {
+        assert!(output.join(file).is_file(), "{file}: {stdout}");
+    }
+    let bytes = std::fs::read(log).unwrap();
+    assert!(bytes.starts_with(&[0xfe, 0xff]));
+    let (pairs, remainder) = bytes[2..].as_chunks::<2>();
+    assert!(remainder.is_empty());
+    let errors = String::from_utf16(&pairs.iter().map(|pair| u16::from_be_bytes(*pair)).collect::<Vec<_>>()).unwrap();
+    assert!(errors.contains("Start Batch\r\n") && errors.contains("b.png") && errors.ends_with("End Batch\r\n"), "{errors}");
+
+    let stopped = root.join("stopped");
+    let result = run(&stopped, &["--recursive", "--stop-on-error"]);
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{stdout}");
+    assert!(stdout.contains("2 succeeded, 1 failed, 1 skipped"), "{stdout}");
+    assert!(stderr.contains("--stop-on-error"), "{stderr}");
+    assert!(!stopped.join("c.png").exists());
+
+    let collision = root.join("collision");
+    let alias = collision.join("../collision/a.png");
+    let result = run(&collision, &["--recursive", "--error-log", &alias.to_string_lossy()]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("--error-log"));
+    assert!(!collision.join("a.png").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn batch_recursive_rejects_non_utf8_input_before_processing_its_alias() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let actions = root.path().join("actions.json");
+    std::fs::write(&actions, "[]").unwrap();
+    for (case, native, alias) in
+        [("filename", &b"sub/photo-\xff.png"[..], "sub/photo-\u{fffd}.png"), ("folder", &b"sub-\xff/photo.png"[..], "sub-\u{fffd}/photo.png")]
+    {
+        let input = root.path().join(case);
+        let output = root.path().join(format!("{case}-out"));
+        let original = input.join(std::ffi::OsStr::from_bytes(native));
+        let alias = input.join(alias);
+        std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(alias.parent().unwrap()).unwrap();
+        write_png(&original, 8, 6, 1);
+        write_png(&alias, 12, 6, 2);
+
+        let run = || bin().args(["batch", "--recursive", "--actions"]).arg(&actions).arg("--in").arg(&input).arg("--out").arg(&output).output().unwrap();
+        let result = run();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(1), "{case}: {stderr}");
+        assert!(stderr.contains("batch input path must be valid UTF-8") && stderr.contains(&format!("{original:?}")), "{case}: {stderr}");
+        assert!(result.stdout.is_empty(), "{case}: processing began before discovery failed");
+        assert!(!output.exists(), "{case}: discovery failure created the output directory");
+
+        std::fs::remove_file(original).unwrap();
+        let result = run();
+        assert!(result.status.success(), "{case}: {}", String::from_utf8_lossy(&result.stderr));
+        assert!(String::from_utf8_lossy(&result.stdout).contains("1 succeeded, 0 failed"), "{case}: {:?}", result.stdout);
+        assert!(output.join(alias.file_name().unwrap()).is_file(), "{case}: valid Unicode input should be exported");
+    }
+}
+
+/// `{serial}` numbers a recursive batch in the engine's order (a folder's files before its
+/// subfolders), `--format` encodes the bytes whatever extension `--naming` writes, and an
+/// `--error-log` that can't be written still leaves the summary printed.
+#[test]
+fn batch_naming_keeps_the_tree_order_and_the_selected_encoder() {
+    let root = tmp("batch-naming-order");
+    let input = root.join("in");
+    std::fs::create_dir_all(input.join("sub")).unwrap();
+    write_png(&input.join("z.png"), 8, 6, 3);
+    write_png(&input.join("sub/a.png"), 5, 4, 3);
+    let actions = root.join("actions.json");
+    std::fs::write(&actions, "[]").unwrap();
+    let run = |out: &Path, extra: &[&str]| {
+        bin().args(["batch", "--actions"]).arg(&actions).arg("--in").arg(&input).arg("--out").arg(out).args(extra).output().unwrap()
+    };
+    let png_width = |path: &Path| {
+        let bytes = std::fs::read(path).unwrap();
+        u32::from_be_bytes(bytes[16..20].try_into().unwrap())
+    };
+    let ordered = root.join("ordered");
+    let result = run(&ordered, &["--recursive", "--naming", "{serial:2}.{ext}"]);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert_eq!(png_width(&ordered.join("01.png")), 8, "the root file comes first");
+    assert_eq!(png_width(&ordered.join("02.png")), 5);
+
+    let jpeg = root.join("jpeg");
+    let result = run(&jpeg, &["--format", "jpg", "--naming", "{name}_{serial}"]);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert!(std::fs::read(jpeg.join("z_001")).unwrap().starts_with(&[0xff, 0xd8]), "JPEG bytes without an extension");
+    let png = root.join("png");
+    let result = run(&png, &["--format", "png", "--naming", "{name}.jpg"]);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert!(std::fs::read(png.join("z.jpg")).unwrap().starts_with(b"\x89PNG"), "PNG bytes under a .jpg name");
+
+    let log = root.join("log-is-a-folder");
+    std::fs::create_dir_all(&log).unwrap();
+    let result = run(&root.join("logged"), &["--error-log", &log.to_string_lossy()]);
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(!result.status.success(), "{stdout}");
+    assert!(stdout.contains("1 succeeded, 0 failed"), "{stdout}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Without --format, a file PhotoCraft only opens is saved as PSD, with or without --naming:
+/// the encoder gets the format the planned name uses, not the input's import-only extension.
+#[test]
+fn batch_saves_import_only_inputs_as_psd() {
+    let root = tmp("batch-import-only");
+    let input = root.join("in");
+    std::fs::create_dir_all(&input).unwrap();
+    std::fs::write(
+        input.join("logo.xpm"),
+        "/* XPM */
+static char *logo[] = {
+\"2 2 1 1\",
+\"a c #FF0000\",
+\"aa\",
+\"aa\"
+};
+",
+    )
+    .unwrap();
+    let actions = root.join("actions.json");
+    std::fs::write(&actions, "[]").unwrap();
+    for (name, extra) in [("plain", &[][..]), ("named", &["--naming", "{name}.{ext}"][..])] {
+        let out = root.join(name);
+        let result = bin().args(["batch", "--actions"]).arg(&actions).arg("--in").arg(&input).arg("--out").arg(&out).args(extra).output().unwrap();
+        assert!(result.status.success(), "{name}: {}{}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+        assert!(std::fs::read(out.join("logo.psd")).unwrap().starts_with(b"8BPS"), "{name}: PSD bytes");
+        assert!(!out.join("logo.xpm").exists(), "{name}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -509,6 +944,46 @@ fn batch_with(d: &Path, input: &Path, name: &str, actions: &str, extra: &[&str])
     let file = d.join(format!("{name}.json"));
     std::fs::write(&file, actions).unwrap();
     bin().args(["batch", "--actions"]).arg(&file).arg("--in").arg(input).arg("--out").arg(d.join(name)).args(extra).output().unwrap()
+}
+
+#[test]
+fn batch_reports_each_inputs_decode_warning_on_successful_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let in_dir = dir.path().join("in");
+    std::fs::create_dir(&in_dir).unwrap();
+    let sources = [in_dir.join("a.gif"), in_dir.join("b.gif")];
+    let gif = three_frame_gif();
+    for source in &sources {
+        std::fs::write(source, &gif).unwrap();
+    }
+
+    let result = batch_with(dir.path(), &in_dir, "out", "[]", &["--format", "png"]);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(result.status.success(), "{stderr}");
+    assert!(String::from_utf8_lossy(&result.stdout).contains("2 succeeded, 0 failed"));
+    for name in ["a.png", "b.png"] {
+        let exported = std::fs::read(dir.path().join("out").join(name)).unwrap();
+        assert_eq!(photocraft_codecs::decode(&exported).unwrap().dimensions(), (1, 1));
+    }
+    let expected = sources.map(|source| format!("warning: {}: only the first of 3 frames was imported", source.display()));
+    let warnings: Vec<_> = stderr.lines().filter(|line| line.contains("only the first of 3 frames was imported")).collect();
+    assert_eq!(warnings, expected.each_ref().map(String::as_str));
+}
+
+#[test]
+fn batch_error_log_cannot_replace_its_actions_file() {
+    let d = tmp("batch-log-actions-collision");
+    let input = d.join("in");
+    std::fs::create_dir_all(&input).unwrap();
+    let actions = r#"[{"command":"image.adjustments.invert"}]"#;
+    let log = input.join("../actions.json");
+
+    let result = batch_with(&d, &input, "actions", actions, &["--error-log", &log.to_string_lossy()]);
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{error}");
+    assert!(error.contains("--error-log") && error.contains("--actions"), "{error}");
+    assert_eq!(std::fs::read(d.join("actions.json")).unwrap(), actions.as_bytes());
+    assert!(!d.join("actions").exists(), "the output folder must not be created");
 }
 
 /// #489: `batch --actions` takes `[id, params]` steps and a droplet's steps, with the same results
@@ -654,13 +1129,31 @@ fn dds_converts_both_ways_with_the_compression_asked_for() {
         ok(bin().arg("convert").arg(&out).arg(&back));
         assert!(back.exists(), "{args:?}");
     }
-    for bad in ["bc7", "dxt2", ""] {
+    for bad in ["bc7", "dxt2", "bc4", "ati2", ""] {
         let out = d.join("bad.dds");
         let o = bin().arg("convert").arg(&a).arg(&out).args(["--dds-compression", bad]).output().unwrap();
         assert_eq!(o.status.code(), Some(2), "--dds-compression {bad}");
         assert!(String::from_utf8_lossy(&o.stderr).contains("--dds-compression"), "--dds-compression {bad}");
         assert!(!out.exists(), "--dds-compression {bad} wrote a file");
     }
+}
+
+/// #8064: `--no-maximize-compatibility` writes a layered PSD/PSB with Photoshop's placeholder
+/// instead of the merged image, flagged in resource 1057; without it, the real image.
+#[test]
+fn no_maximize_compatibility_writes_the_psd_placeholder() {
+    let d = tmp("maximize-compat");
+    let a = d.join("a.png");
+    write_png(&a, 32, 16, 3);
+    for (args, ext, real) in
+        [(&[][..], "psd", true), (&["--no-maximize-compatibility"][..], "psd", false), (&["--no-maximize-compatibility"][..], "psb", false)]
+    {
+        let out = d.join(format!("a.{ext}"));
+        ok(bin().arg("run").arg(&a).args(["--cmd", "layer.new.layer"]).arg("--out").arg(&out).args(args));
+        let psd = craft_psd::PsdFile::from_bytes(&std::fs::read(&out).unwrap()).unwrap();
+        assert_eq!(psd.has_real_merged_data(), Some(real), "{args:?} {ext}");
+    }
+    std::fs::remove_dir_all(d).unwrap();
 }
 
 /// `--tga-bits` picks a TGA's bits per pixel (byte 16 of its header); anything but 24 or 32 is a
@@ -758,6 +1251,118 @@ fn jpeg_format_chooses_the_scans() {
     }
 }
 
+/// #9466 and #19192: the metadata modes apply to convert, run and batch. None leaves EXIF
+/// and resolution alone, while scrub removes EXIF even when the codec would generate it.
+#[test]
+fn metadata_modes_control_flat_exports() {
+    const XMP: &str = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
+<rdf:Description rdf:about=\"\" xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\">\
+<photoshop:DocumentAncestors><rdf:Bag><rdf:li>xmp.did:11111111-2222-3333-4444-555555555555</rdf:li></rdf:Bag></photoshop:DocumentAncestors>\
+</rdf:Description></rdf:RDF></x:xmpmeta>";
+    let d = tmp("metadata");
+    let input = d.join("in");
+    std::fs::create_dir_all(&input).unwrap();
+    let a = input.join("a.png");
+    let data: Vec<u8> = (0..8 * 6 * 4).map(|i| (i as u8).wrapping_mul(7).wrapping_add(3)).collect();
+    let mut img = photocraft_codecs::Image::from_u8(8, 6, photocraft_codecs::ChannelLayout::Rgba, data).unwrap();
+    // Little-endian TIFF with IFD0 pointing to an Exif IFD with a DateTimeOriginal.
+    let mut exif = b"II*\0\x08\0\0\0\x01\0\x69\x87\x04\0\x01\0\0\0\x1a\0\0\0\0\0\0\0".to_vec();
+    exif.extend_from_slice(b"\x01\0\x03\x90\x02\0\x14\0\0\0\x2c\0\0\0\0\0\0\0");
+    exif.extend_from_slice(b"2042:01:02 03:04:05\0");
+    img.meta.exif = Some(exif);
+    img.meta.xmp = Some(XMP.into());
+    img.meta.dpi = Some((300.0, 300.0));
+    img.meta.text = vec![("Comment".into(), "free-form-note".into())];
+    // Display P3 rather than sRGB, so no export can pass for keeping it by writing its default.
+    let p3 = craft_cms::Builtin::DisplayP3.profile().to_bytes().to_vec();
+    img.icc = Some(p3.clone());
+    std::fs::write(&a, photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &Default::default()).unwrap()).unwrap();
+    let ancestors = |p: &Path| String::from_utf8_lossy(&std::fs::read(p).unwrap()).contains("DocumentAncestors");
+    let decoded = |p: &Path| photocraft_codecs::decode(&std::fs::read(p).unwrap()).unwrap();
+    let note = |p: &Path| decoded(p).meta.text.iter().any(|(_, v)| v == "free-form-note");
+    let original_date = |p: &Path| {
+        const DATE: &[u8] = b"2042:01:02 03:04:05";
+        decoded(p).meta.exif.is_some_and(|exif| exif.windows(DATE.len()).any(|field| field == DATE))
+    };
+    assert!(ancestors(&a) && note(&a), "the input carries the packet and the text");
+    assert!(original_date(&a), "the input carries the original EXIF date");
+    let invert = r#"[{"command":"image.adjustments.invert"}]"#;
+    for ext in ["png", "webp", "jpg", "tif"] {
+        let mut converted_files = Vec::new();
+        for flag in [None, Some("all"), Some("none"), Some("scrub")] {
+            let extra: Vec<&str> = flag.map(|f| vec!["--metadata", f]).unwrap_or_default();
+            let name = format!("{ext}-{}", flag.unwrap_or("default"));
+            let converted = d.join(format!("convert-{name}.{ext}"));
+            ok(bin().arg("convert").arg(&a).arg(&converted).args(&extra));
+            let ran = d.join(format!("run-{name}.{ext}"));
+            ok(bin().arg("run").arg(&a).arg("--out").arg(&ran).args(&extra));
+            let o = batch_with(&d, &input, &format!("batch-{name}"), invert, &[&["--format", ext][..], &extra[..]].concat());
+            assert!(o.status.success(), "batch {name}: {}", String::from_utf8_lossy(&o.stderr));
+            let batched = d.join(format!("batch-{name}")).join(format!("a.{ext}"));
+            let keep_descriptions = matches!(flag, None | Some("all"));
+            for out in [&converted, &ran, &batched] {
+                assert_eq!(ancestors(out), keep_descriptions, "{name}: {}", out.display());
+                // PNG holds free-form text; JPEG, WebP and TIFF (but for its named tags) don't.
+                assert_eq!(note(out), ext == "png" && keep_descriptions, "{name} text: {}", out.display());
+                if flag == Some("scrub") {
+                    assert!(decoded(out).meta.exif.is_none(), "{name} EXIF: {}", out.display());
+                } else {
+                    assert!(original_date(out), "{name} original EXIF date: {}", out.display());
+                }
+            }
+            converted_files.push(converted);
+        }
+        let default = decoded(&converted_files[0]);
+        let none = decoded(&converted_files[2]);
+        let scrub = decoded(&converted_files[3]);
+        assert_flat_export_image(ext, &default, &none, &scrub, &p3);
+    }
+    // A layered save keeps the document's XMP whatever the option.
+    for ext in ["psd", "pcraft"] {
+        let out = d.join(format!("layered.{ext}"));
+        ok(bin().arg("convert").arg(&a).arg(&out).args(["--metadata", "none"]));
+        let back = d.join(format!("layered-{ext}.png"));
+        ok(bin().arg("convert").arg(&out).arg(&back));
+        assert!(ancestors(&back), "{ext} kept the packet");
+        let scrubbed = d.join(format!("scrubbed.{ext}"));
+        let o = bin().arg("convert").arg(&a).arg(&scrubbed).args(["--metadata", "scrub"]).output().unwrap();
+        assert!(!o.status.success(), "{ext}: scrub went through");
+        assert!(String::from_utf8_lossy(&o.stderr).contains("EXIF removal requires a flat raster output format"));
+        assert!(!scrubbed.exists(), "{ext}: scrub unexpectedly wrote a file");
+    }
+    for bad in ["None", "exif", "0", ""] {
+        let out = d.join("bad.png");
+        let (mut convert, mut run) = (bin(), bin());
+        convert.arg("convert").arg(&a).arg(&out).args(["--metadata", bad]);
+        run.arg("run").arg(&a).arg("--out").arg(&out).args(["--metadata", bad]);
+        for cmd in [&mut convert, &mut run] {
+            let o = cmd.output().unwrap();
+            let err = String::from_utf8_lossy(&o.stderr);
+            assert_eq!(o.status.code(), Some(2), "--metadata {bad}: {err}");
+            assert!(err.contains("--metadata") && err.contains("expected all, none or scrub"), "--metadata {bad}: {err}");
+            assert!(!out.exists(), "--metadata {bad} wrote a file");
+        }
+        let o = batch_with(&d, &input, "bad-batch", invert, &["--metadata", bad]);
+        assert_eq!(o.status.code(), Some(2), "batch --metadata {bad}");
+        assert!(!d.join("bad-batch").exists(), "batch --metadata {bad} wrote a folder");
+    }
+}
+
+fn assert_flat_export_image(ext: &str, default: &photocraft_codecs::Image, none: &photocraft_codecs::Image, scrub: &photocraft_codecs::Image, p3: &[u8]) {
+    assert_eq!(default.icc.as_deref(), Some(p3), "{ext}: the default export keeps the input's Display P3 profile");
+    for img in [none, scrub] {
+        assert_eq!(img.data(), default.data(), "{ext}: pixels");
+        assert_eq!(img.icc, default.icc, "{ext}: ICC profile");
+    }
+    assert_eq!(none.meta.dpi, default.meta.dpi, "{ext}: resolution");
+    assert!(none.meta.dpi.is_some_and(|(x, y)| (x - 300.0).abs() < 0.5 && (y - 300.0).abs() < 0.5), "{ext}: {:?}", none.meta.dpi);
+    if ext == "webp" {
+        assert!(scrub.meta.dpi.is_none_or(|dpi| dpi == (72.0, 72.0)), "{ext}: {:?}", scrub.meta.dpi);
+    } else {
+        assert_eq!(scrub.meta.dpi, default.meta.dpi, "{ext}: scrubbed resolution");
+    }
+}
+
 /// #492: an `--out` folder that is the `--in` folder, however it is spelt, is refused before
 /// anything is written, unless `--in-place` asks for it.
 #[test]
@@ -802,6 +1407,33 @@ fn batch_refuses_to_write_over_its_inputs() {
     let after = snapshot();
     assert_eq!(after.len(), 2);
     assert!(after.iter().zip(&before).all(|(a, b)| a.0 == b.0 && a.1 != b.1), "both inputs replaced");
+}
+
+#[test]
+fn batch_naming_rejects_unread_input_alias_through_a_missing_directory() {
+    let d = tmp("batch-missing-directory-alias");
+    let input = d.join("in");
+    std::fs::create_dir_all(&input).unwrap();
+    write_png(&input.join("a.png"), 8, 4, 3);
+    write_png(&input.join("b.png"), 8, 4, 7);
+    let original = std::fs::read(input.join("b.png")).unwrap();
+    let actions = d.join("actions.json");
+    std::fs::write(&actions, r#"[{"command":"image.adjustments.invert"}]"#).unwrap();
+    let output = bin()
+        .arg("batch")
+        .arg("--actions")
+        .arg(&actions)
+        .arg("--in")
+        .arg(&input)
+        .arg("--out")
+        .arg(input.join("missing/.."))
+        .args(["--in-place", "--naming", "b.{ext}"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("replace an input"));
+    assert_eq!(std::fs::read(input.join("b.png")).unwrap(), original);
+    assert!(!input.join("missing").exists());
 }
 
 /// #7437: `convert` to its own input file, however the output is spelt, is refused before
@@ -854,6 +1486,79 @@ fn commands_listing() {
     );
 }
 
+/// #27730: without arguments, an overview short enough to read whole; `--all` lists every command.
+#[test]
+fn commands_start_short_and_explain_ids_and_groups() {
+    let overview = ok(bin().arg("commands")).stdout;
+    assert!(overview.chars().count() < 8000, "{} characters:\n{overview}", overview.chars().count());
+    let list: Vec<Value> = serde_json::from_str(&ok(bin().args(["commands", "--json"])).stdout).unwrap();
+    for c in &list {
+        let group = c["id"].as_str().unwrap().split('.').next().unwrap();
+        assert!(overview.lines().any(|l| l.starts_with(&format!("{group} ("))), "no line for {group}:\n{overview}");
+    }
+    // Every id the overview names exists.
+    for line in overview.lines().filter(|l| l.contains("): ")) {
+        for id in line.split_once("): ").unwrap().1.split(", ").filter(|id| *id != "…") {
+            assert!(list.iter().any(|c| c["id"] == id), "{id} is not a command");
+        }
+    }
+    for id in ["file.new", "layer.new.layer", "type.create", "select.rect"] {
+        assert!(overview.contains(id), "{id} missing:\n{overview}");
+    }
+
+    let all = ok(bin().args(["commands", "--all"])).stdout;
+    assert_eq!(all.lines().count(), list.len());
+
+    let group = ok(bin().args(["commands", "select"])).stdout;
+    assert_eq!(group.lines().count(), list.iter().filter(|c| c["id"].as_str().unwrap().starts_with("select.")).count(), "{group}");
+    assert!(group.lines().all(|l| l.starts_with("select.")), "{group}");
+
+    let both = ok(bin().args(["commands", "type.create", "type.info"])).stdout;
+    assert!(both.starts_with("type.create  ") && both.contains("\ntype.info  "), "{both}");
+    let entries: Vec<Value> = serde_json::from_str(&ok(bin().args(["commands", "type.create", "type.info", "--json"])).stdout).unwrap();
+    assert_eq!(entries.iter().map(|c| c["id"].as_str().unwrap()).collect::<Vec<_>>(), ["type.create", "type.info"]);
+
+    for (args, needle) in [
+        (&["commands", "select.ellipse"][..], "`select.rect`"),
+        (&["commands", "type.create", "type.nope"][..], "unknown command `type.nope`"),
+        (&["commands", "nope"][..], "unknown command or group `nope`; `photocraft-cli commands`"),
+        (&["commands", "editundo"][..], "did you mean `edit.undo`?"),
+        (&["commands", "selct"][..], "did you mean `select`?"),
+    ] {
+        let Invoke { code, stdout, stderr } = invoke(args);
+        assert_eq!(code, 1, "{args:?}: {stderr}");
+        assert!(stdout.is_empty(), "{args:?}: {stdout}");
+        assert!(stderr.contains(needle), "{args:?}: {stderr}");
+    }
+    assert_eq!(invoke(&["commands", "select", "--all"]).code, 2);
+}
+
+#[test]
+fn commands_describes_one_exact_command_id() {
+    let id = "file.automate.mergeToHdrPro";
+    let text = ok(bin().args(["commands", id])).stdout;
+    assert!(text.starts_with(id), "{text}");
+    assert!(text.contains("Parameters") && text.contains(r#""exposures":[ev]?"#), "{text}");
+    assert!(!text.contains("file.automate.photomerge"), "{text}");
+
+    let json = ok(bin().args(["commands", id, "--json"])).stdout;
+    let entry: Value = serde_json::from_str(&json).unwrap();
+    let filtered = ok(bin().args(["commands", "--filter", id, "--json"])).stdout;
+    let list: Value = serde_json::from_str(&filtered).unwrap();
+    let same_entry = list.as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap();
+    assert_eq!(&entry, same_entry);
+
+    let Invoke { code, stdout, stderr } = invoke(&["commands", "file.automate.mergeToHdr"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.contains("unknown command `file.automate.mergeToHdr`"), "{stderr}");
+
+    let Invoke { code, stdout, stderr } = invoke(&["commands", id, "--filter", "hdr"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.contains("--filter"), "{stderr}");
+}
+
 #[test]
 fn in_process_run_matches_binary() {
     let mut out = Vec::new();
@@ -865,7 +1570,18 @@ fn in_process_run_matches_binary() {
 
 #[test]
 fn mcp_stdio_handshake_and_tool_call() {
-    let mut child = bin().arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let d = tmp("mcp-handshake");
+    let mut child = bin()
+        .arg("mcp")
+        .arg("--automation-read-root")
+        .arg(&d)
+        .arg("--automation-write-root")
+        .arg(&d)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
     let mut send = |v: Value| mcp_send(&mut stdin, v);
@@ -878,7 +1594,7 @@ fn mcp_stdio_handshake_and_tool_call() {
     send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}));
     let tools = recv(2);
     let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-    assert!(names.contains(&"command_run") && names.contains(&"doc_render_preview"), "{names:?}");
+    assert!(names.contains(&"command_run") && names.contains(&"render_preview") && !names.contains(&"doc_render_preview"), "{names:?}");
     send(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"doc_new","arguments":{"width":8,"height":8}}}));
     let r = recv(3);
     assert_ne!(r["result"]["isError"], true, "{r}");
@@ -944,9 +1660,9 @@ fn mcp_bridge_takes_a_port_or_an_address() {
     let _ = child.wait();
 }
 
-/// `--format` mapping two inputs to one name fails the second instead of overwriting the first (#420).
+/// Photoshop Batch processes every input in order, replacing earlier flat results with the same name.
 #[test]
-fn batch_fails_inputs_that_share_an_output_name() {
+fn batch_later_input_replaces_a_same_named_output() {
     let d = tmp("batch-collide");
     let input = d.join("in");
     std::fs::create_dir_all(&input).unwrap();
@@ -961,19 +1677,118 @@ fn batch_fails_inputs_that_share_an_output_name() {
     let out_dir = d.join("out");
     let o = bin().args(["batch", "--actions"]).arg(&actions).arg("--in").arg(&input).arg("--out").arg(&out_dir).args(["--format", "png"]).output().unwrap();
     let (out, err) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
-    assert!(
-        !o.status.success(),
-        "a lost result must fail the run
-{out}
-{err}"
-    );
-    assert!(out.contains("1 succeeded, 2 failed"), "{out}");
-    assert_eq!(err.matches("not written").count(), 2, "{err}");
-    assert_eq!(std::fs::read_dir(&out_dir).unwrap().count(), 1);
+    assert!(o.status.success(), "{out}{err}");
+    assert!(out.contains("3 succeeded, 0 failed"), "{out}");
+    assert!(out_dir.join("a.png").is_file());
+    assert!(std::fs::read_dir(&out_dir).unwrap().count() <= 2);
     // Keeping each file's format, every input gets its own output.
     let out_dir = d.join("same");
     let out = ok(bin().args(["batch", "--actions"]).arg(&actions).arg("--in").arg(&input).arg("--out").arg(&out_dir)).stdout;
     assert!(out.contains("3 succeeded, 0 failed"), "{out}");
+}
+
+#[test]
+fn droplet_reports_a_refused_error_log_even_when_the_image_succeeded() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("source.png");
+    write_png(&input, 8, 4, 3);
+    let original = std::fs::read(&input).unwrap();
+    let droplet = dir.path().join("copy.pcdroplet");
+    let output = dir.path().join("copies");
+    let options = json!({"destination": "folder", "errorLog": input});
+    std::fs::write(&droplet, json!({"photocraftDroplet": 1, "action": {"steps": []}, "options": options}).to_string()).unwrap();
+    let run = || bin().arg("droplet").arg(&droplet).arg(&input).arg("--out").arg(&output).output().unwrap();
+    let result = run();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(output.join("source.png").is_file(), "{stderr}");
+    assert_eq!(std::fs::read(&input).unwrap(), original);
+    assert!(!result.status.success(), "{stderr}");
+    assert!(stderr.contains("errorLog") && stderr.contains("must not replace"), "{stderr}");
+
+    // A file failure and a log refusal must both reach stderr.
+    std::fs::write(&input, b"broken image").unwrap();
+    let result = run();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{stderr}");
+    assert!(stderr.contains("FAIL") && stderr.contains("source.png") && stderr.contains("must not replace"), "{stderr}");
+}
+
+#[test]
+fn droplet_reports_per_file_export_warnings_without_failing() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("alpha.png");
+    write_png(&input, 8, 4, 3);
+    let droplet = dir.path().join("rotate.pcdroplet");
+    let output = dir.path().join("copies");
+    std::fs::write(
+        &droplet,
+        json!({"photocraftDroplet": 1, "action": {"steps": [["image.imageRotation.90cw", {}]]}, "options": {"destination": "folder", "format": "jpg"}})
+            .to_string(),
+    )
+    .unwrap();
+    let result = ok(bin().arg("droplet").arg(droplet).arg(input).arg("--out").arg(&output));
+    let jpeg = output.join("alpha.jpg");
+    assert!(result.stdout.lines().any(|line| line.starts_with("ok")), "{}", result.stdout);
+    assert_eq!(photocraft_codecs::decode(&std::fs::read(&jpeg).unwrap()).unwrap().dimensions(), (4, 8));
+    let warned_output = result.stderr.lines().find_map(|line| {
+        let (path, _) = line.strip_prefix("warning: ")?.split_once(": transparency composited over white")?;
+        Some(Path::new(path))
+    });
+    assert_eq!(warned_output, Some(jpeg.as_path()), "{}", result.stderr);
+}
+
+#[test]
+fn droplet_reports_export_warnings_for_each_same_named_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let opaque = dir.path().join("opaque/frame.png");
+    std::fs::create_dir(opaque.parent().unwrap()).unwrap();
+    let opaque_pixels = photocraft_codecs::Image::from_u8(4, 4, photocraft_codecs::ChannelLayout::Rgb, vec![0; 4 * 4 * 3]).unwrap();
+    std::fs::write(&opaque, photocraft_codecs::encode(&opaque_pixels, photocraft_codecs::Format::Png, &Default::default()).unwrap()).unwrap();
+    let sources = [dir.path().join("a/frame.png"), dir.path().join("b/frame.png")];
+    for (source, width) in sources.iter().zip([8, 6]) {
+        std::fs::create_dir(source.parent().unwrap()).unwrap();
+        write_png(source, width, 4, 3);
+    }
+    let droplet = dir.path().join("flatten.pcdroplet");
+    let output = dir.path().join("copies");
+    std::fs::write(&droplet, json!({"photocraftDroplet": 1, "action": {"steps": []}, "options": {"destination": "folder", "format": "jpg"}}).to_string())
+        .unwrap();
+    let result = ok(bin().arg("droplet").arg(droplet).arg(&opaque).args(&sources).arg("--out").arg(&output));
+    let jpeg = output.join("frame.jpg");
+    let warned: Vec<_> = result
+        .stderr
+        .lines()
+        .filter_map(|line| {
+            let (file, source) = line.strip_prefix("warning: ")?.split_once(": transparency composited over white for Jpeg (source: ")?;
+            Some((Path::new(file), Path::new(source.strip_suffix(')')?)))
+        })
+        .collect();
+    assert_eq!(warned, sources.each_ref().map(|source| (jpeg.as_path(), source.as_path())), "{}", result.stderr);
+    assert_eq!(result.stdout.lines().filter(|line| line.starts_with("ok")).count(), 3, "{}", result.stdout);
+    assert_eq!(photocraft_codecs::decode(&std::fs::read(&jpeg).unwrap()).unwrap().dimensions(), (6, 4));
+}
+
+#[test]
+fn droplet_reports_import_warnings_for_same_named_files_by_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let sources = [dir.path().join("a/frame.gif"), dir.path().join("b/frame.gif")];
+    let gif = three_frame_gif();
+    for source in &sources {
+        std::fs::create_dir(source.parent().unwrap()).unwrap();
+        std::fs::write(source, &gif).unwrap();
+    }
+    let droplet = dir.path().join("quiet.pcdroplet");
+    std::fs::write(
+        &droplet,
+        json!({"photocraftDroplet": 1, "action": {"steps": []}, "options": {"destination": "folder", "format": "png", "suppressWarnings": true}}).to_string(),
+    )
+    .unwrap();
+    let result = ok(bin().arg("droplet").arg(droplet).args(&sources).arg("--out").arg(dir.path().join("copies")));
+    let warning = "only the first of 3 frames was imported";
+    let actual: Vec<_> = result.stderr.lines().filter(|line| line.contains(warning)).collect();
+    let expected = sources.map(|source| format!("warning: {}: {warning}", source.display()));
+    assert_eq!(actual, expected.each_ref().map(String::as_str));
+    assert_eq!(result.stdout.lines().filter(|line| line.starts_with("ok")).count(), 2, "{}", result.stdout);
 }
 
 #[test]
@@ -994,6 +1809,32 @@ fn droplet_runs_an_action_on_files() {
     assert_eq!(img.dimensions(), (4, 8));
     let o = bin().arg("droplet").arg(d.join("a.png")).arg(d.join("b.png")).output().unwrap();
     assert!(!o.status.success(), "not a droplet");
+}
+
+#[test]
+fn droplet_refuses_output_override_for_save_and_close_without_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let inputs = [dir.path().join("a.png"), dir.path().join("b.png")];
+    for (index, path) in inputs.iter().enumerate() {
+        write_png(path, 8, 4, (index + 1) as u8);
+    }
+    let before = inputs.each_ref().map(|path| std::fs::read(path).unwrap());
+    let droplet = dir.path().join("rotate.pcdroplet");
+    std::fs::write(
+        &droplet,
+        json!({"photocraftDroplet": 1, "action": {"steps": [["image.imageRotation.90cw", {}]]}, "options": {"destination": "saveAndClose"}}).to_string(),
+    )
+    .unwrap();
+    let output = dir.path().join("copies");
+
+    let result = bin().arg("droplet").arg(droplet).args(&inputs).arg("--out").arg(&output).output().unwrap();
+
+    let after = inputs.each_ref().map(|path| std::fs::read(path).unwrap());
+    assert_eq!(after, before, "a refused run preserves every input byte");
+    assert!(!output.exists(), "a refused run creates no output directory");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{stderr}");
+    assert!(stderr.contains("Save and Close") && stderr.contains("--out"), "{stderr}");
 }
 
 #[test]
@@ -1022,6 +1863,26 @@ fn tiff_output_is_flat_unless_tiff_layers_is_given() {
     let kept = d.join("kept.tif");
     ok(bin().arg("convert").arg(&src).arg(&kept).arg("--tiff-layers"));
     assert_eq!(layer_count(&kept), 2);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn pcraft_output_has_no_full_composite_unless_asked() {
+    let d = tmp("pcraft-full-composite");
+    let full = |path: &std::path::Path| photocraft_format::read_full_composite(&std::fs::read(path).unwrap()).unwrap().is_some();
+    for (name, flag, expect) in [("plain.pcraft", None, false), ("full.pcraft", Some("--pcraft-full-composite"), true)] {
+        let out = d.join(name);
+        let mut cmd = bin();
+        cmd.args(["run", "--new", r#"{"width":16,"height":16}"#]);
+        if let Some(flag) = flag {
+            cmd.arg(flag);
+        }
+        ok(cmd.arg("--out").arg(&out));
+        assert_eq!(full(&out), expect, "{name}");
+    }
+    let converted = d.join("converted.pcraft");
+    ok(bin().arg("convert").arg(d.join("plain.pcraft")).arg(&converted).arg("--pcraft-full-composite"));
+    assert!(full(&converted));
     std::fs::remove_dir_all(d).unwrap();
 }
 
@@ -1060,17 +1921,44 @@ fn a_non_unicode_path_is_taken_and_non_unicode_text_is_a_usage_error() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// RFC-0018 rule 1.5: `droplet` takes its file, inputs and `--out` as native paths, so a name that
+/// isn't valid Unicode is parsed rather than refused as a usage error (exit 2). The engine command
+/// that runs the droplet takes JSON text, so the run stops there, exit 1 and naming the path, like
+/// `info`'s.
+#[cfg(unix)]
+#[test]
+fn droplet_takes_a_non_unicode_path_and_stops_at_the_engine_boundary() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let d = tmp("droplet-non-unicode");
+    let name = OsStr::from_bytes(b"caf\xe9");
+    let utf8 = d.join("rot.pcdroplet");
+    for args in [
+        vec![OsStr::new("droplet").to_owned(), name.to_owned(), OsStr::new("in.png").to_owned()],
+        vec![OsStr::new("droplet").to_owned(), utf8.clone().into_os_string(), name.to_owned()],
+        vec![OsStr::new("droplet").to_owned(), utf8.clone().into_os_string(), OsStr::new("in.png").to_owned(), OsStr::new("--out").to_owned(), name.to_owned()],
+    ] {
+        let o = bin().current_dir(&d).args(&args).output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!((o.status.code(), o.stdout.is_empty()), (Some(1), true), "{args:?}: {err}");
+        assert!(err.contains("must be valid UTF-8") && !err.contains("panicked"), "{err}");
+    }
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 /// `batch --actions set.atn`: a Photoshop Actions file plays like an Actions set, and its steps
 /// PhotoCraft can't play are warned about up front.
 #[test]
 fn batch_plays_a_photoshop_actions_file() {
-    use photocraft_engine::actions_cmds::Action;
+    use photocraft_engine::actions_cmds::{Action, ActionStep};
+    photocraft_engine::install().unwrap();
     let d = tmp("atn");
     let input = d.join("in");
     std::fs::create_dir_all(&input).unwrap();
     write_png(&input.join("a.png"), 8, 4, 3);
-    let invert = Action::new("Negative", vec![("image.adjustments.invert".into(), json!({})), ("select.all".into(), json!({}))]);
-    let odd = Action::new("Odd", vec![(photocraft_engine::atn_cmds::PHOTOSHOP_STEP.into(), json!({"event": "syntheticFill", "name": "Generative Fill"}))]);
+    let invert = Action::new("Negative", vec![ActionStep::new("image.adjustments.invert", json!({})), ActionStep::new("select.all", json!({}))]);
+    let odd =
+        Action::new("Odd", vec![ActionStep::new(photocraft_engine::atn_cmds::PHOTOSHOP_STEP, json!({"event": "syntheticFill", "name": "Generative Fill"}))]);
     let (bytes, skipped) = photocraft_engine::atn_cmds::export("Set", &[&invert, &odd], &[], false).unwrap();
     assert!(skipped.is_empty());
     let atn = d.join("Set.atn");
@@ -1088,6 +1976,20 @@ fn batch_plays_a_photoshop_actions_file() {
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.contains("Generative Fill"), "{err}");
     assert!(!o.status.success());
+}
+
+/// A version 12 Actions file (Photoshop 5, often saved on classic Mac OS without an extension) is
+/// recognised by its version word like version 16, not read as a JSON actions list.
+#[test]
+fn extensionless_version_12_actions_file_is_read_as_atn() {
+    let d = tmp("atn-v12");
+    let path = d.join("Legacy Actions");
+    std::fs::write(&path, include_bytes!("../../../../crates/engine/tests/fixtures/atn/v12-commands.atn")).unwrap();
+    let (steps, set, warnings) = photocraft_cli::load_actions_file(&path, None).unwrap();
+    assert_eq!(set.len(), 1);
+    assert_eq!(steps, vec![("actions.play".to_string(), json!({"action": set[0].name}))]);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    std::fs::remove_dir_all(d).unwrap();
 }
 
 /// What `photocraft_cli::run` returned and wrote, in-process.
@@ -1138,6 +2040,23 @@ fn every_subcommand_help_returns_on_stdout() {
             assert_eq!((code, out.is_empty(), err.is_empty()), (0, false, true), "{sub} {help}: {err}");
             // `commands` would also exit 0 with output if it ran; its list names `file.new`, help doesn't.
             assert!(!out.contains("file.new"), "{sub} {help} ran instead of printing help: {out}");
+        }
+    }
+}
+
+/// RFC-0018 rule 1.1: `--version` and `-V` work on every subcommand, print one line on stdout and
+/// return without running it (`mcp` and `serve` would otherwise block on stdin).
+#[test]
+fn every_subcommand_prints_the_version() {
+    for sub in SUBCOMMANDS {
+        for version in ["--version", "-V"] {
+            let Invoke { code, stdout: out, stderr: err } = invoke(&[sub, version]);
+            assert_eq!((code, err.as_str()), (0, ""), "{sub} {version}");
+            assert!(out.starts_with("photocraft-cli") && out.ends_with('\n') && out.lines().count() == 1, "{sub} {version}: {out}");
+            // The same release as the top level's, so a script can read it from any command.
+            let top = invoke(&[version]).stdout;
+            let release = top.trim_end().strip_prefix("photocraft-cli ").unwrap();
+            assert!(out.contains(release), "{sub} {version}: {out} lacks {release}");
         }
     }
 }
@@ -1193,8 +2112,7 @@ fn flag_value_forms_and_repeats() {
     assert!(err.contains("--filter"), "{err}");
 }
 
-/// Each `--params` applies to the `--cmd` before it; a `--cmd` without one gets `{}`; a
-/// `--params` ahead of every `--cmd` fails naming `--params`.
+/// Each `--params` applies to the `--cmd` before it; a `--cmd` without one gets `{}`.
 #[test]
 fn run_pairs_params_with_the_preceding_cmd() {
     let Invoke { code, stdout: out, stderr: err } = invoke(&[
@@ -1225,20 +2143,77 @@ fn run_pairs_params_with_the_preceding_cmd() {
     // Layers list top first: Third, the unnamed middle one, First, Background. Pairing --params
     // with --cmd by position (params[i] -> cmd[i]) would name the middle one Third instead.
     assert_eq!((names[0], names[2]), ("Third", "First"), "{names:?}");
-    let Invoke { code, stderr: err, .. } = invoke(&["run", "--new", "{}", "--params", "{}", "--cmd", "layer.new.layer"]);
-    assert_ne!(code, 0);
-    assert!(err.contains("--params"), "{err}");
+}
+
+#[test]
+fn run_rejects_repeated_or_unpaired_params_before_opening_the_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("missing.png");
+    let output = dir.path().join("result.png");
+    for (flags, expected) in [
+        (
+            &["--cmd", "layer.new.layer", "--params", "null", "--params", r#"{"name":"Second"}"#, "--cmd", "document.inspect"][..],
+            "--params can be used only once per --cmd",
+        ),
+        (&["--params", "{}", "--cmd", "layer.new.layer"][..], "--params must follow a --cmd"),
+        (&["--params", "{}"][..], "--params must follow a --cmd"),
+    ] {
+        let result = bin().arg("run").arg(&input).arg("--out").arg(&output).args(flags).output().unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(2), "{flags:?}: {stderr}");
+        assert!(stderr.contains(expected), "{flags:?}: {stderr}");
+        assert!(result.stdout.is_empty(), "{flags:?}");
+        assert!(!output.exists(), "{flags:?}");
+    }
+}
+
+#[test]
+fn run_rejects_repeated_params_before_creating_the_document() {
+    let Invoke { code, stdout, stderr } = invoke(&["run", "--new", "null", "--cmd", "layer.new.layer", "--params", "{}", "--params", "{}"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("--params can be used only once per --cmd"), "{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+}
+
+fn tiny_dng() -> Vec<u8> {
+    use photocraft_raw::testgen::{DngSpec, mosaic, scene};
+    let (w, h) = (24, 16);
+    DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535)).build()
+}
+
+#[test]
+fn batch_discovers_supported_raw_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let input = root.join("in");
+    let nested = input.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    let dng = tiny_dng();
+    std::fs::write(input.join("root.dng"), &dng).unwrap();
+    std::fs::write(nested.join("child.dng"), &dng).unwrap();
+    std::fs::write(input.join("unsupported.CR3"), b"").unwrap();
+    std::fs::write(root.join("actions.json"), b"[]").unwrap();
+
+    for (out, extra, expected) in [("flat", &[][..], &["root.png"][..]), ("recursive", &["--recursive"][..], &["child.png", "root.png"][..])] {
+        let result = ok(bin().current_dir(root).args(["batch", "--actions", "actions.json", "--in", "in", "--out", out, "--format", "png"]).args(extra));
+        let stdout = result.stdout;
+        let summary = format!("{} succeeded, 0 failed", expected.len());
+        assert!(stdout.lines().any(|line| line == summary), "{stdout}");
+        let output = root.join(out);
+        assert_eq!(std::fs::read_dir(&output).unwrap().count(), expected.len());
+        for name in expected {
+            assert!(std::fs::read(output.join(name)).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"), "{out}/{name}");
+        }
+    }
 }
 
 /// #7789: `convert` opens a developed raw at Raw Defaults › Resolution (default 300 ppi), as
 /// `run`, `info` and the app do; it wrote 72.
 #[test]
 fn convert_opens_a_raw_at_the_raw_defaults_resolution() {
-    use photocraft_raw::testgen::{DngSpec, mosaic, scene};
     let d = tmp("convert-raw");
-    let (w, h) = (24, 16);
     let (raw, psd) = (d.join("IMG_0001.dng"), d.join("IMG_0001.psd"));
-    std::fs::write(&raw, DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535)).build()).unwrap();
+    std::fs::write(&raw, tiny_dng()).unwrap();
     ok(bin().args(["convert"]).arg(&raw).arg(&psd));
     let doc = photocraft_io::import("IMG_0001.psd", &std::fs::read(&psd).unwrap()).unwrap().document;
     assert_eq!(doc.resolution_dpi, 300.0);
@@ -1257,8 +2232,8 @@ fn a_value_starting_with_a_dash_is_written_with_equals() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
-/// `run` takes exactly one of `<FILE>` or `--new`, and `mcp`/`serve` one of `--control-token` or
-/// `--control-token-file`: anything else is a usage error naming the flags, before any work.
+/// `run` takes at most one of `<FILE>` or `--new`. Ordinary document commands need one.
+/// `mcp`/`serve` take one of `--control-token` or `--control-token-file`.
 #[test]
 fn either_or_flags_are_usage_errors() {
     let Invoke { code, stderr: err, .. } = invoke(&["run", "a.png", "--new", "{}", "--cmd", "layer.new.layer"]);
@@ -1267,6 +2242,11 @@ fn either_or_flags_are_usage_errors() {
     let Invoke { code, stderr: err, .. } = invoke(&["run", "--cmd", "layer.new.layer"]);
     assert_eq!(code, 2);
     assert!(err.contains("--new"), "{err}");
+    for args in [&["run", "--out", "out.png"][..], &["run", "--cmd", "layer.new.layer", "--cmd", "file.automate.photomerge"][..]] {
+        let Invoke { code, stdout, stderr } = invoke(args);
+        assert_eq!(code, 2, "{stderr}");
+        assert!(stdout.is_empty() && stderr.contains("--new"), "{stdout}{stderr}");
+    }
     let Invoke { code, stderr: err, .. } = invoke(&["run", "--new", "{}", "--cmd", "layer.new.layer", "--params", "{"]);
     assert_eq!(code, 2);
     assert!(err.contains("--params"), "{err}");
@@ -1364,8 +2344,8 @@ fn control_port_env_switches_modes_with_a_notice_and_flags_win() {
     for empty in ["", "  "] {
         let Exited { code, stderr: err } = with_var(&["serve"], "PHOTOCRAFT_CONTROL_PORT", empty);
         assert!(code == Some(0) && !err.contains("PHOTOCRAFT_CONTROL_PORT"), "{empty:?}: {err}");
-        let err = with_var(&["mcp"], "PHOTOCRAFT_CONTROL_PORT", empty).stderr;
-        assert!(!err.contains("bridging"), "{empty:?}: {err}");
+        let Exited { code, stderr: err } = with_var(&["mcp", "--automation-read-root", ".", "--automation-write-root", "."], "PHOTOCRAFT_CONTROL_PORT", empty);
+        assert!(code != Some(2) && !err.contains("bridging"), "{empty:?}: {err}");
     }
 
     for (sub, bad) in [
@@ -1400,7 +2380,14 @@ fn control_token_env_vars_are_the_flags_fallbacks() {
         assert!(err.contains("PHOTOCRAFT_CONTROL_TOKEN") && err.contains("cannot be used with") && !err.contains(&token), "{mode:?}: {err}");
     }
     for sub in ["mcp", "serve"] {
-        let o = bin().arg(sub).env("PHOTOCRAFT_CONTROL_TOKEN", &token).env("PHOTOCRAFT_CONTROL_TOKEN_FILE", "token").stdin(Stdio::null()).output().unwrap();
+        let o = bin()
+            .arg(sub)
+            .args(["--automation-read-root", ".", "--automation-write-root", "."])
+            .env("PHOTOCRAFT_CONTROL_TOKEN", &token)
+            .env("PHOTOCRAFT_CONTROL_TOKEN_FILE", "token")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
         let err = String::from_utf8_lossy(&o.stderr);
         assert!(!err.contains("cannot be used with"), "{sub}: {err}");
         // stdio `serve` exits 0 at the end of its input; how headless `mcp` ends there isn't
@@ -1494,5 +2481,360 @@ fn batch_skips_deselect_with_nothing_selected() {
     assert_eq!(code, 0, "{stderr}");
     let info: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!((info["width"].as_u64(), info["height"].as_u64()), (Some(6), Some(8)), "the step after Deselect ran: {info}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn every_configured_read_root_must_be_a_valid_directory() {
+    let d = tmp("invalid-read-roots");
+    let good = d.join("good");
+    std::fs::create_dir_all(&good).unwrap();
+    let file = d.join("file");
+    std::fs::write(&file, b"not a directory").unwrap();
+    for sub in ["mcp", "serve"] {
+        for invalid in [d.join("missing"), file.clone()] {
+            for roots in [[&good, &invalid], [&invalid, &good]] {
+                let o = bin()
+                    .arg(sub)
+                    .arg("--automation-read-root")
+                    .arg(roots[0])
+                    .arg(format!("--automation-read-root={}", roots[1].display()))
+                    .arg("--automation-write-root")
+                    .arg(&good)
+                    .stdin(Stdio::null())
+                    .output()
+                    .unwrap();
+                assert_eq!(o.status.code(), Some(1), "{sub}: {}", String::from_utf8_lossy(&o.stderr));
+                assert!(String::from_utf8_lossy(&o.stderr).contains("automation read root"));
+                assert!(o.stdout.is_empty(), "invalid roots must fail before the server starts");
+            }
+        }
+    }
+}
+
+#[test]
+fn serve_reads_roots_in_order_and_supports_absolute_paths_in_each_root() {
+    let d = tmp("serve-read-roots");
+    let first = d.join("first");
+    let second = d.join("second");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    write_png(&first.join("shared.png"), 3, 2, 3);
+    write_png(&second.join("shared.png"), 7, 4, 5);
+    write_png(&second.join("fallback.png"), 6, 5, 7);
+    let mut child = bin()
+        .args(["serve", "--automation-read-root"])
+        .arg(&first)
+        .arg(format!("--automation-read-root={}", second.display()))
+        .arg("--automation-read-root")
+        .arg(&first)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for (id, path) in [(1, "shared.png".into()), (2, "fallback.png".into()), (3, second.join("shared.png").to_string_lossy().into_owned())] {
+        writeln!(stdin, "{}", json!({"id": id, "method": "doc.open", "params": {"path": path}})).unwrap();
+    }
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let replies: Vec<Value> = String::from_utf8(output.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(replies.len(), 3);
+    for (reply, (width, height)) in replies.iter().zip([(3, 2), (6, 5), (7, 4)]) {
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["result"]["width"], width, "{reply}");
+        assert_eq!(reply["result"]["height"], height, "{reply}");
+    }
+}
+
+#[test]
+fn mcp_reads_roots_in_order_with_fallback() {
+    let d = tmp("mcp-read-roots");
+    let first = d.join("first");
+    let second = d.join("second");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    write_png(&first.join("shared.png"), 3, 2, 3);
+    write_png(&second.join("shared.png"), 7, 4, 5);
+    write_png(&second.join("fallback.png"), 6, 5, 7);
+    let mut child = bin()
+        .arg("mcp")
+        .arg(format!("--automation-read-root={}", first.display()))
+        .arg("--automation-read-root")
+        .arg(&second)
+        .arg("--automation-write-root")
+        .arg(&d)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut send = |value: Value| {
+        writeln!(stdin, "{value}").unwrap();
+        stdin.flush().unwrap();
+    };
+    let mut recv = |id: u64| -> Value {
+        loop {
+            let mut line = String::new();
+            assert!(stdout.read_line(&mut line).unwrap() > 0, "server closed");
+            let value: Value = serde_json::from_str(&line).unwrap();
+            if value["id"] == id {
+                return value;
+            }
+        }
+    };
+    send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}));
+    assert_eq!(recv(1)["result"]["serverInfo"]["name"], "photocraft");
+    send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    for (id, path, width) in [(2, "shared.png", 3), (3, "fallback.png", 6)] {
+        send(json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"doc_open","arguments":{"path":path}}}));
+        let reply = recv(id);
+        assert_ne!(reply["result"]["isError"], true, "{reply}");
+        let opened: Value = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(opened["width"], width, "{reply}");
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// TIFF Options from the command line (#8827): `--tiff-compression`, `--tiff-transparency on|off`
+/// and `--tiff-pyramid`; a bad value is a usage error that writes nothing.
+#[test]
+fn tiff_options_choose_compression_transparency_and_pyramid() {
+    let d = tmp("tiff-options");
+    let a = d.join("a.png");
+    write_png(&a, 200, 100, 3);
+    // (flags, compression tag, alpha, directories)
+    for (flags, compression, alpha, dirs) in [
+        (&[][..], 1, true, 1),
+        (&["--tiff-compression", "lzw"][..], 5, true, 1),
+        (&["--tiff-transparency", "off", "--tiff-compression", "zip"][..], 8, false, 1),
+        (&["--tiff-transparency", "on", "--tiff-pyramid"][..], 1, true, 3),
+    ] {
+        let out = d.join("a.tif");
+        ok(bin().arg("convert").arg(&a).arg(&out).args(flags));
+        let bytes = std::fs::read(&out).unwrap();
+        let info = photocraft_codecs::tiff_info(&bytes).unwrap();
+        assert_eq!(info.pages.len(), dirs, "{flags:?}");
+        assert!(info.pages.iter().all(|p| p.compression == compression), "{flags:?}: {:?}", info.pages);
+        assert_eq!(photocraft_codecs::decode(&bytes).unwrap().layout().has_alpha(), alpha, "{flags:?}");
+    }
+    for (flag, bad, expected) in [("--tiff-transparency", "maybe", "expected on or off"), ("--tiff-compression", "jpeg", "expected none, lzw or zip")] {
+        let out = d.join("bad.tif");
+        let o = bin().arg("convert").arg(&a).arg(&out).args([flag, bad]).output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{flag} {bad}");
+        assert!(err.contains(flag) && err.contains(expected), "{flag} {bad}: {err}");
+        assert!(!out.exists(), "{flag} {bad} wrote a file");
+    }
+}
+
+#[test]
+fn info_detail_adds_text_runs_and_antialiasing() {
+    fn type_layer(doc: &Value) -> Option<&Value> {
+        let mut stack: Vec<&Value> = doc["layers"].as_array()?.iter().collect();
+        while let Some(l) = stack.pop() {
+            if l["kind"] == "Type" {
+                return Some(l);
+            }
+            stack.extend(l["children"].as_array().into_iter().flatten());
+        }
+        None
+    }
+    let dir = tmp("info-detail");
+    let file = dir.join("t.psd");
+    ok(bin()
+        .args(["run", "--new", r#"{"width":64,"height":64}"#, "--cmd", "type.create", "--params", r#"{"text":"Hi","x":4,"y":30,"name":"T"}"#, "--out"])
+        .arg(&file));
+    let plain: Value = serde_json::from_str(&ok(bin().arg("info").arg(&file).arg("--compact")).stdout).unwrap();
+    let text = &type_layer(&plain).expect("type layer")["text"];
+    assert!(text.get("runs").is_none() && text.get("antialias").is_none(), "{text}");
+    let detail: Value = serde_json::from_str(&ok(bin().arg("info").arg(&file).args(["--compact", "--detail"])).stdout).unwrap();
+    let text = &type_layer(&detail).expect("type layer")["text"];
+    assert!(text.get("antialias").is_some(), "{text}");
+    assert!(text["runs"].as_array().is_some_and(|r| !r.is_empty()), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Flags that don't go together are usage errors before anything starts. Adding PhotoCraft to an
+/// MCP client is the ArtCraft Launcher's job, so there is no `mcp install`, and plain `mcp` does
+/// what `--live` did, so there is no `--live` either.
+#[test]
+fn mcp_rejects_mismatched_flags() {
+    for (args, needle) in [
+        (&["mcp", "install"][..], "install"),
+        (&["mcp", "--live"], "--live"),
+        (&["mcp", "--client", "json"], "--client"),
+        (&["mcp", "--headless", "--bridge", "127.0.0.1:1"], "--bridge"),
+        (&["mcp", "--headless", "--control-token-file", "t"], "--control-token-file"),
+        (&["mcp", "--headless", "--when-closed", "launch"], "--when-closed"),
+        (&["mcp", "--when-closed", "sometimes"], "sometimes"),
+        (&["mcp", "--bridge", "127.0.0.1:1", "--when-closed", "error"], "--when-closed"),
+    ] {
+        let o = bin().args(args).stdin(Stdio::null()).output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {err}");
+        assert!(err.contains(needle), "{args:?}: {err}");
+    }
+}
+
+/// #26173, AGENTS.md rule 18: `mcp` (plain or `--headless`) refuses to start without both
+/// automation roots, whatever the open window's agent settings are: a usage error that names both
+/// flags, before the server answers anything. `--bridge` needs none, since the app it reaches keeps
+/// agents to its own folders (`mcp_bridge_takes_a_port_or_an_address` starts one without roots).
+#[test]
+fn mcp_refuses_to_start_without_both_roots() {
+    let dir = tmp("mcp-no-roots");
+    let root = dir.to_str().unwrap();
+    // Agents allowed in every way the CLI reads: the AI-MCP flag, the launcher's switch, the
+    // app's own consent.
+    std::fs::write(dir.join("preferences.json"), r#"{"integrations": {"connectAgents": true, "whenAppClosed": "headless"}}"#).unwrap();
+    std::fs::write(dir.join("flags.toml"), "[flags]\nAI-MCP = true\n").unwrap();
+    for args in [
+        &["mcp"][..],
+        &["mcp", "--headless"],
+        &["mcp", "--when-closed", "headless"],
+        &["mcp", "--automation-read-root", root],
+        &["mcp", "--automation-write-root", root],
+        &["mcp", "--headless", "--automation-read-root", root],
+        &["mcp", "--headless", "--automation-write-root", root],
+    ] {
+        let o = bin().args(args).env("PHOTOCRAFT_CONFIG_DIR", &dir).env("CRAFT_FLAGS_FILE", dir.join("flags.toml")).stdin(Stdio::null()).output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {err}");
+        assert!(o.stdout.is_empty(), "{args:?}: nothing is served");
+        assert!(err.contains("give both --automation-read-root DIR and --automation-write-root DIR"), "{args:?}: {err}");
+        // Plain `mcp` names the bridge too; a headless session can't use one.
+        assert_eq!(err.contains("--bridge PORT"), !args.contains(&"--headless"), "{args:?}: {err}");
+    }
+    // With both roots each starts and serves.
+    for args in [&["mcp"][..], &["mcp", "--headless"]] {
+        let args = [args, &["--automation-read-root", root, "--automation-write-root", root][..]].concat();
+        let r = mcp_session(&args, &[("PHOTOCRAFT_CONFIG_DIR", dir.as_os_str())], &[("command_list", json!({}))]);
+        assert_ne!(r[0]["isError"], true, "{args:?}: {}", r[0]);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// One MCP exchange with `photocraft-cli mcp <args>`: initialize, then each tool call; returns the
+/// tool results.
+fn mcp_session(args: &[&str], env: &[(&str, &std::ffi::OsStr)], calls: &[(&str, Value)]) -> Vec<Value> {
+    let mut cmd = bin();
+    cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut send = |v: Value| {
+        writeln!(stdin, "{v}").unwrap();
+        stdin.flush().unwrap();
+    };
+    let mut recv = |id: u64| -> Value {
+        loop {
+            let mut line = String::new();
+            assert!(stdout.read_line(&mut line).unwrap() > 0, "server closed");
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if v["id"] == id {
+                return v;
+            }
+        }
+    };
+    send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}));
+    recv(1);
+    send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let mut out = Vec::new();
+    for (i, (name, arguments)) in calls.iter().enumerate() {
+        let id = 2 + i as u64;
+        send(json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":arguments}}));
+        out.push(recv(id)["result"].clone());
+    }
+    drop(stdin);
+    let _ = child.kill();
+    let _ = child.wait();
+    out
+}
+
+/// Plain `mcp` without the person's consent works headless, as it always did: commands run, UI
+/// tools are not offered. `--headless` too, and it doesn't read a PHOTOCRAFT_CONTROL_PORT
+/// exported for another tool (here not even a port).
+#[test]
+fn mcp_without_consent_works_headless() {
+    let dir = tmp("mcp-plain");
+    let empty = tmp("mcp-plain-launcher");
+    // `crate::command()` keeps the machine's launcher and flags out already; this test names its
+    // own settings and an empty launcher folder as well, to say what it relies on.
+    let env = [("PHOTOCRAFT_CONFIG_DIR", dir.as_os_str()), ("CRAFT_MCP_DIR", empty.as_os_str())];
+    let calls = [("command_list", json!({})), ("ui_inspect", json!({}))];
+    let root = dir.to_str().unwrap();
+    let roots = ["--automation-read-root", root, "--automation-write-root", root];
+    let plain = [&["mcp", "--when-closed", "error"][..], &roots[..]].concat();
+    let r = mcp_session(&plain, &env, &calls);
+    assert_ne!(r[0]["isError"], true, "headless commands run: {}", r[0]);
+    // An unknown tool is a protocol error, so the reply has no `result`.
+    assert!(r[1].is_null(), "headless mcp offers no ui_* tools: {}", r[1]);
+    let mut env = env.to_vec();
+    env.push(("PHOTOCRAFT_CONTROL_PORT", std::ffi::OsStr::new("not-a-port")));
+    let r = mcp_session(&[&["mcp", "--headless"][..], &roots[..]].concat(), &env, &calls[..1]);
+    assert_ne!(r[0]["isError"], true, "{}", r[0]);
+    // Without the `AI-MCP` flag a Control Port saved before the agents switch (which the app
+    // reads as "agents may connect") still leaves plain `mcp` headless: it neither looks for
+    // the app nor applies When PhotoCraft Is Closed ("error" would fail this call).
+    std::fs::write(dir.join("preferences.json"), r#"{"integrations": {"controlPort": 7878}}"#).unwrap();
+    let r = mcp_session(&plain, &env[..2], &calls[..1]);
+    assert_ne!(r[0]["isError"], true, "without the flag plain mcp stays headless: {}", r[0]);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&empty);
+}
+
+#[test]
+fn run_photomerge_warns_which_input_could_not_be_aligned() {
+    use photocraft_codecs::{ChannelLayout, Format, Image, encode};
+
+    let dir = tmp("photomerge-unmatched");
+    let left = dir.join("left.png");
+    let right = dir.join("right.png");
+    let blank = dir.join("blank.png");
+    let output = dir.join("panorama.png");
+    let (width, tile) = (500usize, 300usize);
+    // Two overlapping crops of a generated textured scene and one tile with no features.
+    let mut scene = vec![89u8; width * tile];
+    let mut seed = 7u64;
+    let mut next = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 32) as usize
+    };
+    for _ in 0..300 {
+        let (x, y) = (next() % (width - 16), next() % (tile - 16));
+        let (side, value) = (3 + next() % 13, next() as u8);
+        for row in y..y + side {
+            scene[row * width + x..row * width + x + side].fill(value);
+        }
+    }
+    let write = |path: &Path, gray: Vec<u8>| {
+        let rgb = gray.into_iter().flat_map(|v| [v; 3]).collect();
+        let image = Image::from_u8(tile as u32, tile as u32, ChannelLayout::Rgb, rgb).unwrap();
+        std::fs::write(path, encode(&image, Format::Png, &Default::default()).unwrap()).unwrap();
+    };
+    for (path, start) in [(&left, 0), (&right, width - tile)] {
+        write(path, scene.chunks_exact(width).flat_map(|row| row[start..start + tile].iter().copied()).collect());
+    }
+    write(&blank, vec![89; tile * tile]);
+
+    let params = json!({"paths": [left, right, blank], "layout": "reposition", "blend": false}).to_string();
+    let Printed { stdout, stderr } = ok(bin().args(["run", "--new", "{}", "--cmd", "file.automate.photomerge", "--params", &params, "--out"]).arg(&output));
+    let result: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(result["result"]["failed"], json!(["blank.png"]), "{stdout}");
+    assert_eq!(result["result"]["placed"], json!(["left.png", "right.png"]), "{stdout}");
+    assert!(stderr.lines().any(|line| line == "warning: Photomerge could not align \"blank.png\""), "{stderr}");
+    assert_eq!(stderr.matches("Photomerge could not align").count(), 1, "{stderr}");
+    assert!(output.is_file());
     let _ = std::fs::remove_dir_all(&dir);
 }

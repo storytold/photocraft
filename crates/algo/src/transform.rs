@@ -8,11 +8,11 @@
 //! so shrinking a layer doesn't alias.
 
 use photocraft_color::PixelFormat;
+pub use photocraft_geom::Interpolation as Interp;
 use photocraft_geom::Rect;
 use photocraft_raster::{Interrupt, Surface};
-use serde::{Deserialize, Serialize};
 
-use crate::resample::{Resample, resize_surface};
+use crate::resample::{CropKeys, Resample};
 
 /// 3×3 projective matrix, row-major: `[x', y', w'] = H · [x, y, 1]`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -134,22 +134,75 @@ impl Homography {
     }
 }
 
-/// Resampling used by transforms (Photoshop's interpolation menu).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub enum Interp {
-    Nearest,
-    Bilinear,
-    #[default]
-    Bicubic,
+/// The Image Size filter a method reduces with, or `None` for Nearest and Bilinear, which sample
+/// the source directly.
+fn reducer(interp: Interp) -> Option<Resample> {
+    match interp {
+        Interp::Nearest | Interp::Bilinear => None,
+        Interp::Bicubic => Some(Resample::Bicubic),
+        Interp::BicubicSmoother => Some(Resample::BicubicSmoother),
+        Interp::BicubicSharper => Some(Resample::BicubicSharper),
+        Interp::BicubicAutomatic => Some(Resample::BicubicAutomatic),
+    }
 }
 
-impl Interp {
-    pub fn parse(s: &str) -> Self {
-        match s {
-            "nearest" | "nearestNeighbor" => Interp::Nearest,
-            "bilinear" => Interp::Bilinear,
-            _ => Interp::Bicubic,
+/// The scale per axis of an affine `h` that keeps the axes of `r` (no rotation or skew, maybe a
+/// flip), or `None` for any other, including one with any projective term.
+fn axis_scales(h: &Homography, r: Rect) -> Option<(f64, f64)> {
+    let m = &normalized(h)?.0;
+    // Rounding leaves a trace of skew in a half turn. It counts by how far it moves the pixels of
+    // `r`, which may lie far from the origin.
+    let still = |v: f64, a: i32, b: i32| v.abs() * f64::from(a).abs().max(f64::from(b).abs()) < 1e-4;
+    // A box moved as a rectangle and a quad has a scale a rounding error off 1: it keeps its size.
+    let whole = |k: f64| if (k - 1.0).abs() < 1e-9 { 1.0 } else { k };
+    // No projective term at all: a tiny one dropped here would move pixels far from the origin by many pixels.
+    (still(m[1], r.y0, r.y1) && still(m[3], r.x0, r.x1) && m[6] == 0.0 && m[7] == 0.0).then(|| (whole(m[0].abs()), whole(m[4].abs())))
+}
+
+/// `h` scaled so its last entry is 1 (the same map), or `None` when that entry is zero or not finite.
+fn normalized(h: &Homography) -> Option<Homography> {
+    let w = h.0[8];
+    (w.is_finite() && w.abs() > 1e-12).then(|| Homography(h.0.map(|v| v / w)))
+}
+
+/// The Keys kernel (`a`, stretch) one axis samples with after any reduction: Bicubic's own, or
+/// Smoother's or Sharper's at full scale.
+fn sampling_kernel(method: Resample) -> (f64, f64) {
+    match method {
+        Resample::BicubicSmoother => (-0.625, 1.15),
+        Resample::BicubicSharper => (-1.0, 1.05),
+        _ => (-0.75, 1.0),
+    }
+}
+
+/// The normalised weights of the Keys kernel `(a, stretch)` for a sample at `t` (0..1) past
+/// source pixel `i`: the taps from `i + 1 − n` to `i + n`, `n` = ⌈2·stretch⌉ (at most 3).
+fn keys_taps(t: f64, (a, stretch): (f64, f64)) -> ([f64; 6], i32) {
+    let n = ((2.0 * stretch).ceil() as i32).clamp(2, 3);
+    let mut w = [0.0; 6];
+    let mut total = 0.0;
+    for (k, wk) in w.iter_mut().enumerate().take((2 * n) as usize) {
+        let x = (t - (k as i32 + 1 - n) as f64) / stretch;
+        *wk = crate::resample::keys_weight(x, a);
+        total += *wk;
+    }
+    if total.abs() > 1e-12 {
+        w.iter_mut().for_each(|v| *v /= total);
+    }
+    (w, n)
+}
+
+/// Adds the source around `(u, v)` to `acc`, each axis weighed by its Keys kernel `(a, stretch)`;
+/// `at` reads channel `c` of a source pixel.
+fn sample_keys([u, v]: [f64; 2], [kernel_x, kernel_y]: [(f64, f64); 2], at: &impl Fn(i32, i32, usize) -> f64, acc: &mut [f64]) {
+    let (ix, iy) = (u.floor() as i32, v.floor() as i32);
+    let ((wx, nx), (wy, ny)) = (keys_taps(u - ix as f64, kernel_x), keys_taps(v - iy as f64, kernel_y));
+    for (j, wyj) in wy.iter().enumerate().take((2 * ny) as usize) {
+        for (i, wxi) in wx.iter().enumerate().take((2 * nx) as usize) {
+            let k = wxi * wyj;
+            for (c, s) in acc.iter_mut().enumerate() {
+                *s += at(ix + 1 - nx + i as i32, iy + 1 - ny + j as i32, c) * k;
+            }
         }
     }
 }
@@ -168,7 +221,46 @@ pub(crate) fn bicubic(t: f64) -> [f64; 4] {
 /// The result has the same format as `src`, with alpha added if `src` had none; pixels outside
 /// the warped quad are transparent.
 pub fn warp_surface(src: &Surface, src_rect: Rect, h: &Homography, interp: Interp) -> Result<Surface, photocraft_raster::AllocationError> {
-    warp(src, src_rect, h, interp, None, &Interrupt::NONE)
+    warp(src, src_rect, h, interp, None, &Interrupt::NONE, WarpMode::Transform { canvas: None })
+}
+
+/// [`warp_surface`] for content whose canvas is `canvas` (a smart object's source): a bicubic
+/// downscale's pre-reduction repeats the canvas edge instead of fading into transparency, so an
+/// opaque edge stays opaque where the placed edge falls on a pixel boundary (#16932).
+pub fn warp_surface_in_canvas(
+    src: &Surface,
+    src_rect: Rect,
+    h: &Homography,
+    interp: Interp,
+    canvas: Rect,
+) -> Result<Surface, photocraft_raster::AllocationError> {
+    warp(src, src_rect, h, interp, None, &Interrupt::NONE, WarpMode::Transform { canvas: Some(canvas) })
+}
+
+/// [`warp_surface_in_canvas`] keeping only the destination pixels inside `clip`.
+pub fn warp_surface_in_canvas_clipped(
+    src: &Surface,
+    src_rect: Rect,
+    h: &Homography,
+    interp: Interp,
+    canvas: Rect,
+    clip: Rect,
+) -> Result<Surface, photocraft_raster::AllocationError> {
+    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, WarpMode::Transform { canvas: Some(canvas) })
+}
+
+/// [`warp_surface_in_canvas`] reporting progress per destination tile; `Ok(None)` once `ctl` is
+/// cancelled.
+pub fn warp_surface_in_canvas_with(
+    src: &Surface,
+    src_rect: Rect,
+    h: &Homography,
+    interp: Interp,
+    canvas: Rect,
+    ctl: &Interrupt,
+) -> Result<Option<Surface>, photocraft_raster::AllocationError> {
+    let out = warp(src, src_rect, h, interp, None, ctl, WarpMode::Transform { canvas: Some(canvas) })?;
+    Ok((!ctl.cancelled()).then_some(out))
 }
 
 /// [`warp_surface`] reporting progress per destination tile; `Ok(None)` once `ctl` is cancelled.
@@ -179,7 +271,7 @@ pub fn warp_surface_with(
     interp: Interp,
     ctl: &Interrupt,
 ) -> Result<Option<Surface>, photocraft_raster::AllocationError> {
-    let out = warp(src, src_rect, h, interp, None, ctl)?;
+    let out = warp(src, src_rect, h, interp, None, ctl, WarpMode::Transform { canvas: None })?;
     Ok((!ctl.cancelled()).then_some(out))
 }
 
@@ -187,7 +279,81 @@ pub fn warp_surface_with(
 /// `clip` even when part of the source lies at or beyond the map's horizon (a Perspective Crop of a
 /// layer that reaches far past the crop quad), which would make the full warped extent unbounded.
 pub fn warp_surface_clipped(src: &Surface, src_rect: Rect, h: &Homography, interp: Interp, clip: Rect) -> Result<Surface, photocraft_raster::AllocationError> {
-    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE)
+    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, WarpMode::Transform { canvas: None })
+}
+
+/// Perspective Crop's clipped warp. Bilinear reductions average the source pixels covered by each
+/// output pixel, as Image Size does. The ordinary transform entry points keep direct Bilinear sampling.
+pub fn warp_surface_clipped_for_crop(
+    src: &Surface,
+    src_rect: Rect,
+    h: &Homography,
+    interp: Interp,
+    clip: Rect,
+) -> Result<Surface, photocraft_raster::AllocationError> {
+    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, WarpMode::Crop { method: Resample::Bilinear, canvas: None })
+}
+
+/// Crop-only Image Size methods. Existing direct samplers (including crop Bilinear reduction)
+/// stay unchanged. Higher depths and non-axis-aligned maps retain their existing Bicubic path.
+pub fn warp_surface_clipped_for_crop_method(
+    src: &Surface,
+    src_rect: Rect,
+    h: &Homography,
+    method: Resample,
+    clip: Rect,
+) -> Result<Surface, photocraft_raster::AllocationError> {
+    crop_method_warp(src, src_rect, h, method, clip, None)
+}
+
+/// Crop method with document-canvas edge sampling for legacy Bicubic and U8 Keys.
+pub fn warp_surface_clipped_for_crop_method_in_canvas(
+    src: &Surface,
+    src_rect: Rect,
+    h: &Homography,
+    method: Resample,
+    clip: Rect,
+    canvas: Rect,
+) -> Result<Surface, photocraft_raster::AllocationError> {
+    crop_method_warp(src, src_rect, h, method, clip, Some(canvas))
+}
+
+fn crop_method_warp(
+    src: &Surface,
+    src_rect: Rect,
+    h: &Homography,
+    method: Resample,
+    clip: Rect,
+    canvas: Option<Rect>,
+) -> Result<Surface, photocraft_raster::AllocationError> {
+    let interp = match method {
+        Resample::Nearest => Interp::Nearest,
+        Resample::Bilinear => Interp::Bilinear,
+        _ => Interp::Bicubic,
+    };
+    let m = h.0;
+    let measured_map = m.iter().all(|v| v.is_finite()) && m[8] != 0.0 && m[1] == 0.0 && m[3] == 0.0 && m[6] == 0.0 && m[7] == 0.0;
+    let method = if src.format().sample == photocraft_color::SampleType::U8 && measured_map {
+        method
+    } else {
+        match method {
+            Resample::BicubicSmoother | Resample::BicubicSharper => Resample::Bicubic,
+            _ => method,
+        }
+    };
+    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, WarpMode::Crop { method, canvas })
+}
+
+/// Crop warp retaining the legacy canvas-edge Bicubic pre-reduction.
+pub fn warp_surface_clipped_for_crop_in_canvas(
+    src: &Surface,
+    src_rect: Rect,
+    h: &Homography,
+    interp: Interp,
+    clip: Rect,
+    canvas: Rect,
+) -> Result<Surface, photocraft_raster::AllocationError> {
+    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, WarpMode::Crop { method: Resample::Bilinear, canvas: Some(canvas) })
 }
 
 /// Is `q` (TL, TR, BR, BL) a usable Perspective Crop quad: finite, strictly convex with every
@@ -210,6 +376,15 @@ pub fn convex_quad(q: &[[f64; 2]; 4]) -> bool {
     area2.is_finite() && area2 >= 2.0
 }
 
+/// Is `q` (TL, TR, BR, BL) a usable Perspective Crop quad in either winding: a [`convex_quad`],
+/// or one wound counter-clockwise on screen (a box flipped on one axis, which crops mirrored,
+/// #12489) with the same corner angle and area limits? Self-crossing, degenerate and non-finite
+/// quads are not. The Perspective Warp steps keep the clockwise-only [`convex_quad`].
+pub fn convex_quad_any_winding(q: &[[f64; 2]; 4]) -> bool {
+    let [tl, tr, br, bl] = *q;
+    convex_quad(q) || convex_quad(&[tl, bl, br, tr])
+}
+
 /// The output size a Perspective Crop of `q` (TL, TR, BR, BL) takes when none is given: the mean
 /// length of the top and bottom edges by the mean length of the left and right edges.
 pub fn quad_size(q: &[[f64; 2]; 4]) -> (f64, f64) {
@@ -218,12 +393,69 @@ pub fn quad_size(q: &[[f64; 2]; 4]) -> (f64, f64) {
     ((len(tl, tr) + len(bl, br)) / 2.0, (len(tl, bl) + len(tr, br)) / 2.0)
 }
 
+/// Treat a depth change below two parts per thousand along either axis as effectively parallel.
+/// This covers click error around almost rectangular quads and keeps the measured perspective cases.
+const MIN_FORESHORTENING: f64 = 0.002;
+/// How many times larger or smaller than the quad's longest edge an estimated side may be.
+const MAX_ESTIMATE_RATIO: f64 = 4.0;
+
+/// The free output size of a Perspective Crop of `q` (TL, TR, BR, BL) in an image centred on
+/// `center`: the rectangle the quad shows in perspective, or its longest edges when the sides
+/// are effectively parallel or the estimate has no real, plausible solution. Plausibility is
+/// judged on the horizontal-only scale; a both-axis size past [`MAX_ESTIMATE_RATIO`] times the
+/// longest edges is scaled down to that limit with its proportions kept, so a strongly
+/// foreshortened quad still grows instead of dropping back to its edges.
+pub fn quad_free_size(q: &[[f64; 2]; 4], center: [f64; 2]) -> (f64, f64) {
+    let len = |a: [f64; 2], b: [f64; 2]| (b[0] - a[0]).hypot(b[1] - a[1]);
+    let [tl, tr, br, bl] = *q;
+    let (edge_w, edge_h) = (len(tl, tr).max(len(bl, br)), len(tl, bl).max(len(tr, br)));
+    let near = |v: f64, edge: f64| v.is_finite() && v >= edge / MAX_ESTIMATE_RATIO && v <= edge * MAX_ESTIMATE_RATIO;
+    match perspective_estimate(q, center) {
+        Some((width, horizontal, aspect)) if near(horizontal, edge_w) && near(horizontal / aspect, edge_h) => {
+            let width = width.min(edge_w * MAX_ESTIMATE_RATIO).min(edge_h * MAX_ESTIMATE_RATIO * aspect);
+            (width, width / aspect)
+        }
+        _ => (edge_w, edge_h),
+    }
+}
+
+/// The width, the horizontal-only width and the aspect ratio of the rectangle `q` shows. At each
+/// corner the width keeps enough samples for both axes of the unit-square-to-quad map; the
+/// horizontal-only width looks at the horizontal axis alone. The aspect ratio is recovered
+/// with the principal point at `center` (Zhang and He,
+/// "Whiteboard scanning and image enhancement", 2007). `None` when two sides are nearly parallel,
+/// which leaves the focal length undefined.
+fn perspective_estimate(q: &[[f64; 2]; 4], [cx, cy]: [f64; 2]) -> Option<(f64, f64, f64)> {
+    let Homography([a, b, _, d, e, _, g, h, _]) = Homography::rect_to_quad([0.0, 0.0, 1.0, 1.0], *q)?;
+    if g.abs().min(h.abs()) < MIN_FORESHORTENING {
+        return None;
+    }
+    let (ux, uy, vx, vy) = (a - g * cx, d - g * cy, b - h * cx, e - h * cy);
+    let focal2 = -(ux * vx + uy * vy) / (g * h);
+    if !focal2.is_finite() || focal2 <= 0.0 {
+        return None;
+    }
+    let focal = focal2.sqrt();
+    let aspect = ux.hypot(uy).hypot(g * focal) / vx.hypot(vy).hypot(h * focal);
+    let widths_at = |[s, t]: [f64; 2], [x, y]: [f64; 2]| {
+        let depth = 1.0 + g * s + h * t;
+        let horizontal = (a - x * g).hypot(d - y * g) / depth;
+        let vertical = (b - x * h).hypot(e - y * h) / depth;
+        (horizontal.max(vertical * aspect), horizontal)
+    };
+    let [tl, tr, br, bl] = *q;
+    let corners = [widths_at([0.0, 0.0], tl), widths_at([1.0, 0.0], tr), widths_at([1.0, 1.0], br), widths_at([0.0, 1.0], bl)];
+    let (width, horizontal) = corners.into_iter().fold((0.0, 0.0), |(w, hw), (cw, chw)| (f64::max(w, cw), f64::max(hw, chw)));
+    Some((width, horizontal, aspect))
+}
+
 /// The homography taking the quad `q` (TL, TR, BR, BL) onto the rectangle (0, 0)–(`w`, `h`), corner
 /// to corner: the inverse of the unit-square-to-quad map (Heckbert, "Fundamentals of Texture
 /// Mapping and Image Warping", 1989, §2.2.3) scaled to the rectangle. `None` when `q` isn't a
-/// [`convex_quad`] or the size isn't positive.
+/// [`convex_quad_any_winding`] or the size isn't positive. A quad wound counter-clockwise maps
+/// mirrored, each corner onto its own rectangle corner.
 pub fn quad_to_rect(q: &[[f64; 2]; 4], w: f64, h: f64) -> Option<Homography> {
-    if !(convex_quad(q) && w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+    if !(convex_quad_any_winding(q) && w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
         return None;
     }
     Homography::rect_to_quad([0.0, 0.0, w, h], *q)?.inverse()
@@ -234,7 +466,7 @@ pub fn quad_to_rect(q: &[[f64; 2]; 4], w: f64, h: f64) -> Option<Homography> {
 /// infinity (the result is then empty). Use [`warp_output_size`] to price the full result before
 /// admitting a transform: clipping these bounds must not hide an excessive scale.
 pub fn warp_output_bounds(src_rect: Rect, h: &Homography) -> Option<Rect> {
-    corner_bounds(&warp_corners(src_rect, h)?)
+    corner_bounds(&warp_corners(src_rect, h)?, 1)
 }
 
 /// Unclipped output dimensions, including the same filter support as [`warp_output_bounds`].
@@ -279,18 +511,381 @@ fn warp_corners(src_rect: Rect, h: &Homography) -> Option<[(f64, f64); 4]> {
     )
 }
 
-/// The pixel rectangle over the warped `corners` plus a pixel for filter support, each side
+/// The pixel rectangle over the warped corners, with the requested filter support, each side
 /// clamped to [`WARP_REACH`]; `None` when a corner is not finite.
-fn corner_bounds(corners: &[(f64, f64); 4]) -> Option<Rect> {
+fn corner_bounds(corners: &[(f64, f64); 4], support: i32) -> Option<Rect> {
     if !corners.iter().all(|c| c.0.is_finite() && c.1.is_finite()) {
         return None;
     }
     let lim = f64::from(WARP_REACH);
-    let bx0 = corners.iter().map(|c| c.0).fold(f64::MAX, f64::min).floor().max(-lim) as i32 - 1;
-    let by0 = corners.iter().map(|c| c.1).fold(f64::MAX, f64::min).floor().max(-lim) as i32 - 1;
-    let bx1 = corners.iter().map(|c| c.0).fold(f64::MIN, f64::max).ceil().min(lim) as i32 + 1;
-    let by1 = corners.iter().map(|c| c.1).fold(f64::MIN, f64::max).ceil().min(lim) as i32 + 1;
+    let bx0 = corners.iter().map(|c| c.0).fold(f64::MAX, f64::min).floor().max(-lim) as i32 - support;
+    let by0 = corners.iter().map(|c| c.1).fold(f64::MAX, f64::min).floor().max(-lim) as i32 - support;
+    let bx1 = corners.iter().map(|c| c.0).fold(f64::MIN, f64::max).ceil().min(lim) as i32 + support;
+    let by1 = corners.iter().map(|c| c.1).fold(f64::MIN, f64::max).ceil().min(lim) as i32 + support;
     Some(Rect::new(bx0, by0, bx1, by1))
+}
+
+/// The destination rectangle of a smooth rotation, skew, distort or perspective: columns from the
+/// rounded leftmost to the rounded rightmost corner, rows from the row holding the top corner to
+/// the row holding the bottom one. A sliver past the rounded column edge is dropped and the
+/// coverage of a corner never spills into the next column or row: the reference application's
+/// bounds for these transforms (measured for rotations, skews, a distort and a perspective, #17885).
+/// A result too narrow to round to a column keeps the columns it touches.
+fn rotated_bounds(corners: &[(f64, f64); 4]) -> Option<Rect> {
+    if !corners.iter().all(|c| c.0.is_finite() && c.1.is_finite()) {
+        return None;
+    }
+    // A quarter turn's sine and cosine leave its corners a hair off whole pixels: that adds no row.
+    const HAIR: f64 = 1e-6;
+    let lim = f64::from(WARP_REACH);
+    let side = |v: f64| v.clamp(-lim, lim) as i32;
+    let span = |axis: fn(&(f64, f64)) -> f64| {
+        let lo = corners.iter().map(axis).fold(f64::MAX, f64::min);
+        let hi = corners.iter().map(axis).fold(f64::MIN, f64::max);
+        (lo, hi, side((lo + HAIR).floor()), side((hi - HAIR).ceil()))
+    };
+    let (x_lo, x_hi, touched_x0, touched_x1) = span(|c| c.0);
+    let (_, _, y0, y1) = span(|c| c.1);
+    let (x0, x1) = (side(x_lo.round()), side(x_hi.round()));
+    Some(if x0 < x1 { Rect::new(x0, y0, x1, y1) } else { Rect::new(touched_x0, y0, touched_x1, y1) })
+}
+
+/// The pixel rectangle between the rounded corner extents, each side clamped to [`WARP_REACH`];
+/// `None` when a corner is not finite. An ordinary axis-aligned Free Transform scale uses these
+/// bounds with hard, opaque edge pixels (#25183). Halves round up, also below zero, as measured:
+/// an edge at -5.5 is drawn at -5.
+fn rounded_bounds(corners: &[(f64, f64); 4]) -> Option<Rect> {
+    if !corners.iter().all(|c| c.0.is_finite() && c.1.is_finite()) {
+        return None;
+    }
+    let lim = f64::from(WARP_REACH);
+    let bx0 = (corners.iter().map(|c| c.0).fold(f64::MAX, f64::min) + 0.5).floor().clamp(-lim, lim) as i32;
+    let by0 = (corners.iter().map(|c| c.1).fold(f64::MAX, f64::min) + 0.5).floor().clamp(-lim, lim) as i32;
+    let bx1 = (corners.iter().map(|c| c.0).fold(f64::MIN, f64::max) + 0.5).floor().clamp(-lim, lim) as i32;
+    let by1 = (corners.iter().map(|c| c.1).fold(f64::MIN, f64::max) + 0.5).floor().clamp(-lim, lim) as i32;
+    Some(Rect::new(bx0, by0, bx1, by1))
+}
+
+/// A convex quad clipped against four pixel edges needs at most twelve stored vertices,
+/// including coincident boundary intersections. Keep this scratch on the stack, not per-pixel heap allocations.
+#[derive(Clone, Copy)]
+struct CropPolygon {
+    points: [(f64, f64); 12],
+    len: usize,
+}
+
+impl CropPolygon {
+    fn quad(points: [(f64, f64); 4]) -> Self {
+        let mut polygon = Self { points: [(0.0, 0.0); 12], len: 4 };
+        polygon.points[..4].copy_from_slice(&points);
+        polygon
+    }
+
+    fn push(&mut self, point: (f64, f64)) -> Result<(), photocraft_raster::AllocationError> {
+        let slot = self.points.get_mut(self.len).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
+        *slot = point;
+        self.len += 1;
+        Ok(())
+    }
+
+    fn clip(&mut self, distance: impl Fn((f64, f64)) -> f64) -> Result<(), photocraft_raster::AllocationError> {
+        let points = self.points.get(..self.len).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
+        let Some(mut previous) = points.last().copied() else { return Ok(()) };
+        let mut previous_distance = distance(previous);
+        let mut out = Self { points: [(0.0, 0.0); 12], len: 0 };
+        for &current in points {
+            let current_distance = distance(current);
+            if (previous_distance >= 0.0) != (current_distance >= 0.0) {
+                let t = previous_distance / (previous_distance - current_distance);
+                out.push(((current.0 - previous.0).mul_add(t, previous.0), (current.1 - previous.1).mul_add(t, previous.1)))?;
+            }
+            if current_distance >= 0.0 {
+                out.push(current)?;
+            }
+            previous = current;
+            previous_distance = current_distance;
+        }
+        *self = out;
+        Ok(())
+    }
+
+    fn area(&self) -> Result<f64, photocraft_raster::AllocationError> {
+        let points = self.points.get(..self.len).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
+        let Some(&(x, y)) = points.first() else { return Ok(0.0) };
+        // Translate before the cross products: a small footprint may sit far from the origin.
+        let twice: f64 = points.windows(2).map(|p| (p[0].0 - x) * (p[1].1 - y) - (p[0].1 - y) * (p[1].0 - x)).sum();
+        let area = twice.abs() * 0.5;
+        if area.is_finite() { Ok(area) } else { Err(photocraft_raster::AllocationError::SizeOverflow) }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CropBilinearPlan {
+    points: [(f64, f64); 4],
+    /// Inward edge half-planes relative to points[0]: (normal x, normal y, offset).
+    planes: [(f64, f64, f64); 4],
+    bounds: Rect,
+    lo: [f64; 2],
+    hi: [f64; 2],
+    inverse_area: f64,
+    axis_aligned: bool,
+    samples: usize,
+}
+
+impl CropBilinearPlan {
+    fn weight(&self, x: i32, y: i32) -> Result<f64, photocraft_raster::AllocationError> {
+        let (x, y) = (f64::from(x), f64::from(y));
+        if self.axis_aligned {
+            // Fully covered source pixels retain uniform box weights. Fractional boundary pixels
+            // contribute only their actual area; outside-source area is never clamped onto an edge.
+            let width = (self.hi[0].min(x + 1.0) - self.lo[0].max(x)).max(0.0);
+            let height = (self.hi[1].min(y + 1.0) - self.lo[1].max(y)).max(0.0);
+            return Ok(width * height * self.inverse_area);
+        }
+        // Classify the unit cell against the quad first. Only an edge that crosses the cell
+        // can change its coverage, so clip the cell against those edges alone.
+        let (dx, dy) = (x - self.points[0].0, y - self.points[0].1);
+        let mut distances = [0.0; 4];
+        let mut boundary = 0u8;
+        for (i, &(nx, ny, offset)) in self.planes.iter().enumerate() {
+            let distance = nx.mul_add(dx, ny.mul_add(dy, offset));
+            if distance + nx.max(0.0) + ny.max(0.0) <= 0.0 {
+                return Ok(0.0);
+            }
+            if distance + nx.min(0.0) + ny.min(0.0) < 0.0 {
+                distances[i] = distance;
+                boundary |= 1 << i;
+            }
+        }
+        if boundary == 0 {
+            return Ok(self.inverse_area);
+        }
+        let mut cell = CropPolygon::quad([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]);
+        for (i, (&(nx, ny, _), distance)) in self.planes.iter().zip(distances).enumerate() {
+            if boundary & (1 << i) != 0 {
+                cell.clip(|(u, v)| nx.mul_add(u, ny.mul_add(v, distance)))?;
+                if cell.len < 3 {
+                    return Ok(0.0);
+                }
+            }
+        }
+        Ok(cell.area()?.min(1.0) * self.inverse_area)
+    }
+}
+
+fn crop_bilinear_plan(inv: &Homography, x: i32, y: i32, src: Rect) -> Result<Option<CropBilinearPlan>, photocraft_raster::AllocationError> {
+    let (x, y) = (f64::from(x), f64::from(y));
+    let corners = [(x, y), (x + 1.0, y), (x + 1.0, y + 1.0), (x, y + 1.0)];
+    let points = corners.map(|(x, y)| inv.apply(x, y));
+    // Leave room for endpoint arithmetic before converting a hostile projective coordinate to an integer.
+    const LIMIT: f64 = (i64::MAX / 4) as f64;
+    if src.is_empty() || points.iter().any(|(u, v)| !u.is_finite() || !v.is_finite() || u.abs() > LIMIT || v.abs() > LIMIT) {
+        return Err(photocraft_raster::AllocationError::SizeOverflow);
+    }
+    let lo = [points.iter().map(|p| p.0).fold(f64::INFINITY, f64::min), points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min)];
+    let hi = [points.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max), points.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max)];
+    if hi[0] - lo[0] <= 2.0 + 1e-9 && hi[1] - lo[1] <= 2.0 + 1e-9 {
+        return Ok(None);
+    }
+    // A projective horizon inside this pixel has no bounded convex source footprint.
+    let w = corners.map(|(x, y)| inv.w(x, y));
+    if !w.iter().all(|v| v.is_finite() && *v > 0.0) && !w.iter().all(|v| v.is_finite() && *v < 0.0) {
+        return Err(photocraft_raster::AllocationError::SizeOverflow);
+    }
+    let area = CropPolygon::quad(points).area()?;
+    if area <= 0.0 || !area.recip().is_finite() {
+        return Err(photocraft_raster::AllocationError::SizeOverflow);
+    }
+    let bounds = Rect::new(
+        lo[0].floor().clamp(f64::from(src.x0), f64::from(src.x1)) as i32,
+        lo[1].floor().clamp(f64::from(src.y0), f64::from(src.y1)) as i32,
+        hi[0].ceil().clamp(f64::from(src.x0), f64::from(src.x1)) as i32,
+        hi[1].ceil().clamp(f64::from(src.y0), f64::from(src.y1)) as i32,
+    );
+    let width = usize::try_from(i64::from(bounds.x1) - i64::from(bounds.x0)).map_err(|_| photocraft_raster::AllocationError::SizeOverflow)?;
+    let height = usize::try_from(i64::from(bounds.y1) - i64::from(bounds.y0)).map_err(|_| photocraft_raster::AllocationError::SizeOverflow)?;
+    let samples = width.checked_mul(height).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
+    let axis_aligned = points.iter().zip(points.iter().cycle().skip(1)).all(|(a, b)| a.0 == b.0 || a.1 == b.1);
+    let mut planes = [(0.0, 0.0, 0.0); 4];
+    if !axis_aligned {
+        let [a, b, c, d] = points;
+        let signed = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0) + (c.0 - a.0) * (d.1 - a.1) - (c.1 - a.1) * (d.0 - a.0);
+        let winding = if signed >= 0.0 { 1.0 } else { -1.0 };
+        for ((a, b), plane) in points.iter().zip(points.iter().cycle().skip(1)).zip(&mut planes) {
+            let (nx, ny) = ((a.1 - b.1) * winding, (b.0 - a.0) * winding);
+            *plane = (nx, ny, nx.mul_add(points[0].0 - a.0, ny * (points[0].1 - a.1)));
+        }
+    }
+    Ok(Some(CropBilinearPlan { points, planes, bounds, lo, hi, inverse_area: area.recip(), axis_aligned, samples }))
+}
+
+/// Weights already include source coverage, normalized by the whole mapped footprint (transparent outside).
+fn sample_crop_bilinear(plan: CropBilinearPlan, at: &impl Fn(i32, i32, usize) -> f64, acc: &mut [f64]) -> Result<(), photocraft_raster::AllocationError> {
+    for y in plan.bounds.y0..plan.bounds.y1 {
+        for x in plan.bounds.x0..plan.bounds.x1 {
+            let weight = plan.weight(x, y)?;
+            if weight <= 0.0 {
+                continue;
+            }
+            for (channel, value) in acc.iter_mut().enumerate() {
+                *value += at(x, y, channel) * weight;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Which entry point [`warp`] serves.
+#[derive(Clone, Copy)]
+enum WarpMode {
+    /// Free Transform and the other ordinary warps: Bilinear samples directly and the Bicubic
+    /// pre-reduction fades into transparency outside the layer. With the content's `canvas`
+    /// (a smart object's source), the pre-reduction repeats the canvas edge instead (#16932).
+    Transform { canvas: Option<Rect> },
+    /// Perspective Crop with its Image Size `method`. With the document's `canvas`, the Bicubic
+    /// pre-reduction repeats the canvas edge (#18072).
+    Crop { method: Resample, canvas: Option<Rect> },
+}
+
+/// Price a crop Keys footprint before visiting source pixels. The caller shares this
+/// source-visit budget across its destination tile, including deeply reduced sparse inputs.
+fn sample_crop_keys(
+    keys: CropKeys,
+    position: [f64; 2],
+    scale: [f64; 2],
+    src_rect: Rect,
+    at: &impl Fn(i32, i32, usize) -> f64,
+    acc: &mut [f64],
+    samples: &mut usize,
+) -> Result<(), photocraft_raster::AllocationError> {
+    let [u, v] = position;
+    let [sx, sy] = scale;
+    let n = acc.len();
+    let xs = keys.spans(u, sx, (src_rect.x0, src_rect.x1 - 1))?;
+    let ys = keys.spans(v, sy, (src_rect.y0, src_rect.y1 - 1))?;
+    let count = |spans: &[crate::resample::CropKeySpan]| -> usize {
+        spans.iter().filter(|s| s.weight != 0.0).fold(0usize, |n, s| n.saturating_add((i64::from(s.end) - i64::from(s.start)).max(0) as usize))
+    };
+    *samples = (*samples).saturating_add(count(&xs).saturating_mul(count(&ys)));
+    if *samples > 1 << 26 {
+        return Err(photocraft_raster::AllocationError::SizeOverflow);
+    }
+    for ys in ys.iter().filter(|s| s.weight != 0.0) {
+        for xs in xs.iter().filter(|s| s.weight != 0.0) {
+            for yy in ys.start..ys.end {
+                for xx in xs.start..xs.end {
+                    for (c, value) in acc.iter_mut().enumerate().take(n) {
+                        *value += at(xx, yy, c) * xs.weight * ys.weight;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Reuse Image Size's initial box averages for deep reductions. Retain at most
+/// the current 24 kernel rows, each bounded by 24 taps per destination tile column.
+#[derive(Default)]
+struct CropBoxCache {
+    rows: Vec<CropBoxRow>,
+    samples: usize,
+}
+
+struct CropBoxRow {
+    bounds: (i32, i32),
+    boxes: std::collections::HashMap<(i32, i32), [f64; 8]>,
+}
+
+impl CropBoxCache {
+    fn sum(
+        &mut self,
+        x: crate::resample::CropKeySpan,
+        y: crate::resample::CropKeySpan,
+        at: &impl Fn(i32, i32, usize) -> f64,
+        channels: usize,
+    ) -> Result<[f64; 8], photocraft_raster::AllocationError> {
+        use photocraft_raster::AllocationError;
+        let bounds = (y.start, y.end);
+        let row = match self.rows.iter().position(|row| row.bounds == bounds) {
+            Some(i) => i,
+            None => {
+                if self.rows.len() >= 24 {
+                    return Err(AllocationError::SizeOverflow);
+                }
+                self.rows.try_reserve(1).map_err(|_| AllocationError::NotEnoughMemory { bytes: 24 * std::mem::size_of::<CropBoxRow>() })?;
+                self.rows.push(CropBoxRow { bounds, boxes: std::collections::HashMap::new() });
+                self.rows.len() - 1
+            }
+        };
+        let row = self.rows.get_mut(row).ok_or(AllocationError::SizeOverflow)?;
+        let key = (x.start, x.end);
+        if let Some(sum) = row.boxes.get(&key) {
+            return Ok(*sum);
+        }
+        // Capacity limits memoization, not valid input. Today's axis-aligned maps
+        // repeat X across destination rows; a future map may shift it while retaining Y.
+        const BOXES: usize = 24 * photocraft_geom::TILE_SIZE as usize;
+        let memoize = row.boxes.len() < BOXES;
+        if channels > 8 {
+            return Err(AllocationError::SizeOverflow);
+        }
+        let width = usize::try_from(i64::from(x.end) - i64::from(x.start)).map_err(|_| AllocationError::SizeOverflow)?;
+        let height = usize::try_from(i64::from(y.end) - i64::from(y.start)).map_err(|_| AllocationError::SizeOverflow)?;
+        self.samples = width.checked_mul(height).and_then(|n| self.samples.checked_add(n)).ok_or(AllocationError::SizeOverflow)?;
+        if self.samples > 1 << 26 {
+            return Err(AllocationError::SizeOverflow);
+        }
+        if memoize {
+            row.boxes.try_reserve(1).map_err(|_| AllocationError::NotEnoughMemory { bytes: BOXES * std::mem::size_of::<((i32, i32), [f64; 8])>() })?;
+        }
+        let mut sum = [0.0; 8];
+        for yy in y.start..y.end {
+            for xx in x.start..x.end {
+                for (c, value) in sum.iter_mut().take(channels).enumerate() {
+                    *value += at(xx, yy, c);
+                }
+            }
+        }
+        if memoize {
+            row.boxes.insert(key, sum);
+        }
+        Ok(sum)
+    }
+}
+
+fn sample_cached_crop_keys(
+    keys: CropKeys,
+    position: [f64; 2],
+    scale: [f64; 2],
+    src_rect: Rect,
+    at: &impl Fn(i32, i32, usize) -> f64,
+    acc: &mut [f64],
+    cache: &mut CropBoxCache,
+) -> Result<(), photocraft_raster::AllocationError> {
+    if scale[0] >= 0.25 && scale[1] >= 0.25 {
+        return sample_crop_keys(keys, position, scale, src_rect, at, acc, &mut cache.samples);
+    }
+    let xs = keys.spans(position[0], scale[0], (src_rect.x0, src_rect.x1 - 1))?;
+    let ys = keys.spans(position[1], scale[1], (src_rect.y0, src_rect.y1 - 1))?;
+    cache.rows.retain(|row| ys.iter().any(|y| y.weight != 0.0 && row.bounds == (y.start, y.end)));
+    for y in ys.iter().filter(|s| s.weight != 0.0) {
+        for x in xs.iter().filter(|s| s.weight != 0.0) {
+            let sum = cache.sum(*x, *y, at, acc.len())?;
+            for (value, sum) in acc.iter_mut().zip(sum) {
+                *value += sum * x.weight * y.weight;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A Keys kernel can reach content even when its centre misses the direct sampler's one-pixel margin.
+/// This is a conservative support check: span generation and the selected edge policy still decide each weight.
+fn crop_keys_overlap(keys: CropKeys, position: [f64; 2], scale: [f64; 2], content: Rect) -> bool {
+    let [u, v] = position;
+    let [rx, ry] = [keys.reach(scale[0]), keys.reach(scale[1])];
+    u + rx >= f64::from(content.x0) && v + ry >= f64::from(content.y0) && u - rx < f64::from(content.x1) && v - ry < f64::from(content.y1)
 }
 
 /// A cancelled `ctl` skips the remaining tiles; the caller discards the result.
@@ -301,7 +896,19 @@ fn warp(
     interp: Interp,
     clip: Option<Rect>,
     ctl: &Interrupt,
+    mode: WarpMode,
 ) -> Result<Surface, photocraft_raster::AllocationError> {
+    let (crop_method, canvas) = match mode {
+        WarpMode::Transform { canvas } => (None, canvas),
+        WarpMode::Crop { method, canvas } => (Some(method), canvas),
+    };
+    let crop_bilinear = crop_method == Some(Resample::Bilinear) && interp == Interp::Bilinear;
+    let sx = (h.0[0] / h.0[8]).abs();
+    let sy = (h.0[4] / h.0[8]).abs();
+    let crop_keys = crop_method
+        .filter(|m| matches!(m, Resample::BicubicSmoother | Resample::BicubicSharper))
+        .filter(|_| sx.is_finite() && sy.is_finite() && sx > 0.0 && sy > 0.0)
+        .map(|m| CropKeys::new(m, if sy != 1.0 { sy } else { sx }));
     let mut fmt = src.format();
     let converted;
     let mut src = if fmt.alpha {
@@ -315,6 +922,61 @@ fn warp(
     if src_rect.is_empty() || clip.is_some_and(|c| c.is_empty()) {
         return Ok(out);
     }
+    // A plain move has no scale for the variants to filter by: it keeps Bicubic's sampling.
+    let interp = if axis_scales(h, src_rect) == Some((1.0, 1.0)) { interp.without_variants() } else { interp };
+    // A transform that keeps the axes (a scale and a move) with Smoother, Sharper or Automatic is
+    // drawn as the reference application draws it: Image Size's passes into the snapped box.
+    if clip.is_none() && canvas.is_none() && crop_method.is_none() {
+        let filter = match interp {
+            Interp::BicubicSmoother => Some(crate::scale_axes::Filter::Smoother),
+            Interp::BicubicSharper => Some(crate::scale_axes::Filter::Sharper),
+            Interp::BicubicAutomatic => Some(crate::scale_axes::Filter::Automatic),
+            _ => None,
+        };
+        if let (Some(filter), Some((sx, sy)), Some(n)) = (filter, axis_scales(h, src_rect), normalized(h))
+            && n.0[0] > 0.0
+            && n.0[4] > 0.0
+        {
+            let m = &n.0;
+            let place = [sx, sy, m[0] * f64::from(src_rect.x0) + m[2], m[4] * f64::from(src_rect.y0) + m[5]];
+            if let Some(done) = crate::scale_axes::scale(src, src_rect, place, filter, ctl) {
+                return Ok(done);
+            }
+            // It also declines once cancelled: don't start the general path's reductions then.
+            if ctl.cancelled() {
+                return Ok(out);
+            }
+        }
+    }
+    // An ordinary 8-bit axis-aligned scale has hard, opaque edges at its rounded corner extents
+    // rather than soft fractional edge coverage (#25183), measured for reductions. Keep other depths,
+    // enlargements (not measured), pure
+    // translations, Nearest, canvas-aware warps (Smart Objects / Convert to Layers) and
+    // Perspective Crop's own samplers on their existing paths.
+    let hard_scale_edges = fmt.sample == photocraft_color::SampleType::U8
+        && canvas.is_none()
+        && crop_method.is_none()
+        && !crop_bilinear
+        && crop_keys.is_none()
+        && interp != Interp::Nearest
+        && h.0[8] != 0.0
+        && h.0[1] == 0.0
+        && h.0[3] == 0.0
+        && h.0[6] == 0.0
+        && h.0[7] == 0.0
+        && h.0[0].is_finite()
+        && h.0[4].is_finite()
+        && h.0[8].is_finite()
+        && sx > 0.0
+        && sy > 0.0
+        && sx <= 1.0
+        && sy <= 1.0
+        && (sx != 1.0 || sy != 1.0);
+    // The given box's corners: a turned or distorted result keeps the columns between them, rounded
+    // (#17885), and a hard-edged scale its rounded extents (#25183), wherever a pre-reduction below
+    // moves its own rectangle's edges.
+    let given = [(src_rect.x0, src_rect.y0), (src_rect.x1, src_rect.y0), (src_rect.x1, src_rect.y1), (src_rect.x0, src_rect.y1)]
+        .map(|(x, y)| h.apply(x as f64, y as f64));
     let mut h = *h;
     let mut src_rect = src_rect;
     // Pre-reduce for large downscales (bicubic alone aliases below ~50%). With a clip, the scale
@@ -328,14 +990,62 @@ fn warp(
     // Photoshop reduces with its Bicubic widened by 1 / scale (as Image Size does), so the source is
     // brought down by the whole local scale first and the warp samples it at about 1:1; a plain
     // 4×4 kernel at 50 % aliased (Photoshop 27.11 Free Transform, 50 % of an impulse image).
-    // Bilinear samples the source directly, as Photoshop's does (exact at 50 % without a prefilter).
-    if interp == Interp::Bicubic && scale < 0.999 && scale > 0.0 {
+    // Free Transform's Bilinear samples directly (exact at 50 % without a prefilter).
+    // Perspective Crop's Bilinear reduction is averaged per output pixel below.
+    // Bicubic Automatic picks Sharper or Smoother per axis on a transform that keeps the axes,
+    // and is Bicubic on any other. The other bicubics keep their filter on both axes.
+    let axes = axis_scales(&h, src_rect);
+    let per_axis = |k: f64, m: Interp| match m {
+        Interp::BicubicAutomatic if k < 1.0 => Resample::BicubicSharper,
+        Interp::BicubicAutomatic if k > 1.0 => Resample::BicubicSmoother,
+        Interp::BicubicAutomatic => Resample::Bicubic,
+        m => reducer(m).unwrap_or(Resample::Bicubic),
+    };
+    let (kx, ky) = axes.unwrap_or((scale, scale));
+    let interp = if interp == Interp::BicubicAutomatic && axes.is_none() { Interp::Bicubic } else { interp };
+    let (method_x, method_y) = (per_axis(kx, interp), per_axis(ky, interp));
+    if crop_keys.is_none() && interp == Interp::Bicubic && scale < 0.999 && scale > 0.0 {
         let f = scale.max(1.0 / 64.0);
-        reduced = resize_surface(src, f, f, Resample::Bicubic);
+        // With the document's canvas, or an axis-aligned scale with hard edges (#25183), the
+        // pre-reduction repeats the edge instead of mixing in the default pixel, so an opaque edge
+        // keeps its colour and opacity (#18072); other warps keep transparent outside as before.
+        reduced = crate::resample::resize_until(src, f, f, Resample::Bicubic, canvas.or_else(|| hard_scale_edges.then_some(src_rect)), ctl);
         src = &reduced;
         h = h.mul(&Homography([1.0 / f, 0.0, 0.0, 0.0, 1.0 / f, 0.0, 0.0, 0.0, 1.0]));
         src_rect = crate::resample::scaled_rect(src_rect, f, f);
+    } else if reducer(interp).is_some() && interp != Interp::Bicubic {
+        // Each shrinking axis is first reduced with its filter, as Image Size reduces it; the
+        // sampling below then reads the reduced image at about 1:1.
+        let (fx, fy) = ((kx < 0.999 && kx > 0.0).then(|| kx.max(1.0 / 64.0)), (ky < 0.999 && ky > 0.0).then(|| ky.max(1.0 / 64.0)));
+        if fx.is_some() || fy.is_some() {
+            let (fx, fy) = (fx.unwrap_or(1.0), fy.unwrap_or(1.0));
+            // A flipped 8-bit reduction has hard edges too, so its colour must reach them (#25183).
+            let resized = |s: &Surface, r: Rect, fx: f64, fy: f64, method: Resample| {
+                crate::resample::resize_until(s, fx, fy, method, canvas.or_else(|| hard_scale_edges.then_some(r)), ctl)
+            };
+            let mut r = src.clone();
+            if fx < 1.0 {
+                r = resized(&r, src_rect, fx, 1.0, method_x);
+            }
+            if fy < 1.0 {
+                r = resized(&r, crate::resample::scaled_rect(src_rect, fx, 1.0), 1.0, fy, method_y);
+            }
+            reduced = r;
+            src = &reduced;
+            h = h.mul(&Homography([1.0 / fx, 0.0, 0.0, 0.0, 1.0 / fy, 0.0, 0.0, 0.0, 1.0]));
+            src_rect = crate::resample::scaled_rect(src_rect, fx, fy);
+        }
     }
+    if ctl.cancelled() {
+        return Ok(out);
+    }
+    // An axis reduced above is read at about 1:1 with plain Bicubic, as Bicubic reads its reduced
+    // image, and so is one that keeps its size; one that grows samples with its filter's own kernel.
+    let plain = |k: f64| k < 0.999 || (axes.is_some() && k <= 1.0);
+    let (kernel_x, kernel_y) = (
+        if plain(kx) { sampling_kernel(Resample::Bicubic) } else { sampling_kernel(method_x) },
+        if plain(ky) { sampling_kernel(Resample::Bicubic) } else { sampling_kernel(method_y) },
+    );
     let Some(inv) = h.inverse() else { return Ok(out) };
     // Destination bounds: the warped corners (plus a pixel for filter support).
     let corners = [(src_rect.x0, src_rect.y0), (src_rect.x1, src_rect.y0), (src_rect.x1, src_rect.y1), (src_rect.x0, src_rect.y1)]
@@ -356,7 +1066,28 @@ fn warp(
     let clip_side = clip_w.and_then(|cw| [1.0, -1.0].into_iter().find(|&s| cw.iter().all(|&w| s * w > 0.0)));
     let front =
         side.is_none().then(|| clip_side.unwrap_or_else(|| h.front_side([src_rect.x0 as f64, src_rect.y0 as f64, src_rect.x1 as f64, src_rect.y1 as f64])));
-    let bounds = corner_bounds(&corners);
+    // An ordinary axis-aligned enlargement antialiases only destination cells that intersect
+    // the scaled rectangle. Evaluating the zero-coverage boundary in inverse coordinates can
+    // round it slightly above zero, leaving colour after the stored alpha rounds back to zero.
+    let exact_scale_support = !hard_scale_edges
+        && clip.is_none()
+        && canvas.is_none()
+        && crop_method.is_none()
+        && interp != Interp::Nearest
+        && h.0[1] == 0.0
+        && h.0[3] == 0.0
+        && h.0[6] == 0.0
+        && h.0[7] == 0.0
+        && h.0[0] / h.0[8] >= 1.0
+        && h.0[4] / h.0[8] >= 1.0
+        && (sx > 1.0 || sy > 1.0);
+    let axis_aligned = h.0[1] == 0.0 && h.0[3] == 0.0 && h.0[6] == 0.0 && h.0[7] == 0.0;
+    let bounds = if hard_scale_edges { rounded_bounds(&given) } else { corner_bounds(&corners, i32::from(!exact_scale_support)) };
+    // The pixels a smooth turn, skew, distort or perspective keeps. The tiles still cover `bounds`:
+    // the filter footprint is estimated per tile, so the kept pixels have the values they had.
+    // Like `bounds`, the corners only bound the result while the whole source is in front of the horizon.
+    let keep =
+        (side.is_some() && canvas.is_none() && crop_method.is_none() && interp != Interp::Nearest && !axis_aligned).then(|| rotated_bounds(&given)).flatten();
     let dst = match (clip, bounds) {
         // The warped corners only bound the result while the whole source is in front of the horizon.
         (Some(c), Some(b)) if side.is_some() => b.intersect(&c),
@@ -378,6 +1109,10 @@ fn warp(
     // Tiles finished so far, for progress reported per tile (from any worker thread).
     let finished = std::sync::atomic::AtomicUsize::new(0);
     let total = tiles.len().max(1);
+    let keys_rect = canvas.map_or(src_rect, |c| c.union(&src_rect));
+    let edge = if crop_keys.is_some() { keys_rect } else { src_rect };
+    // Pixels behind the horizon, and those a smooth turn or distort drops past its bounds, stay empty.
+    let skipped = |x: i32, y: i32| keep.is_some_and(|k| !k.contains(x, y)) || front.is_some_and(|s| s * inv.w(x as f64 + 0.5, y as f64 + 0.5) <= 0.0);
     let work = |t: &Rect| -> Result<Option<(Rect, Vec<f32>)>, photocraft_raster::AllocationError> {
         if ctl.cancelled() {
             return Ok(None);
@@ -411,10 +1146,11 @@ fn warp(
             return Ok(None);
         }
         let fp: Vec<(f64, f64)> = poly.iter().map(|&(x, y)| inv.apply(x, y)).collect();
-        let fx0 = (fp.iter().map(|c| c.0).fold(f64::MAX, f64::min).floor() as i32).saturating_sub(3);
-        let fy0 = (fp.iter().map(|c| c.1).fold(f64::MAX, f64::min).floor() as i32).saturating_sub(3);
-        let fx1 = (fp.iter().map(|c| c.0).fold(f64::MIN, f64::max).ceil() as i32).saturating_add(3);
-        let fy1 = (fp.iter().map(|c| c.1).fold(f64::MIN, f64::max).ceil() as i32).saturating_add(3);
+        let halo = crop_keys.map_or(3, |k| k.reach(sx).max(k.reach(sy)).ceil().min(f64::from(i32::MAX)) as i32);
+        let fx0 = (fp.iter().map(|c| c.0).fold(f64::MAX, f64::min).floor() as i32).saturating_sub(halo);
+        let fy0 = (fp.iter().map(|c| c.1).fold(f64::MAX, f64::min).floor() as i32).saturating_sub(halo);
+        let fx1 = (fp.iter().map(|c| c.0).fold(f64::MIN, f64::max).ceil() as i32).saturating_add(halo);
+        let fy1 = (fp.iter().map(|c| c.1).fold(f64::MIN, f64::max).ceil() as i32).saturating_add(halo);
         // Without a one-signed forward w, a tile straddling the inverse horizon has no bounded footprint.
         let straddles = side.is_none() && wc.iter().any(|w| *w <= 0.0) && wc.iter().any(|w| *w >= 0.0);
         let foot = if straddles { src_rect } else { Rect::new(fx0, fy0, fx1, fy1).intersect(&src_rect) };
@@ -422,7 +1158,11 @@ fn warp(
             return Ok(None);
         }
         // Premultiplied source window.
-        let mut px = src_ref.try_read_region(foot)?;
+        // The crop sampler can visit the sparse surface directly when a highly reduced tile would
+        // need more than 64 MB of dense source samples. Other interpolation paths keep their reads.
+        let dense =
+            crop_keys.is_none() && (!crop_bilinear || u64::from(foot.width()).saturating_mul(u64::from(foot.height())).saturating_mul(n as u64) <= (1 << 24));
+        let mut px = if dense { src_ref.try_read_region(foot)? } else { Vec::new() };
         for p in px.chunks_exact_mut(n) {
             let al = p[a];
             for v in &mut p[..a] {
@@ -430,8 +1170,20 @@ fn warp(
             }
         }
         let fw = foot.width() as usize;
+        let cached = std::cell::Cell::new((None, [0.0f32; 8]));
         let at = |x: i32, y: i32, c: usize| -> f64 {
-            if x < foot.x0 || y < foot.y0 || x >= foot.x1 || y >= foot.y1 {
+            if !dense {
+                if cached.get().0 != Some((x, y)) {
+                    let mut sample = [0.0f32; 8];
+                    src_ref.read_pixel(x, y, &mut sample[..n]);
+                    let alpha = sample[a];
+                    for channel in sample.iter_mut().take(a) {
+                        *channel *= alpha;
+                    }
+                    cached.set((Some((x, y)), sample));
+                }
+                f64::from(cached.get().1[c])
+            } else if x < foot.x0 || y < foot.y0 || x >= foot.x1 || y >= foot.y1 {
                 0.0
             } else {
                 px[((y - foot.y0) as usize * fw + (x - foot.x0) as usize) * n + c] as f64
@@ -441,6 +1193,9 @@ fn warp(
         // colour and opacity (the "pixel stretch", #3773); the outline is antialiased by coverage
         // instead. `foot_u`/`foot_v` are a destination pixel's extent in source pixels.
         let clamped = |x: i32, y: i32, c: usize| at(x.clamp(src_rect.x0, src_rect.x1 - 1), y.clamp(src_rect.y0, src_rect.y1 - 1), c);
+        // Like Image Size, canvas-aware Keys sampling repeats only the outer canvas/content edge.
+        // Interior taps read the surface's default pixel instead of stretching a small layer's ink.
+        let keys_at = |x: i32, y: i32, c: usize| at(x.clamp(keys_rect.x0, keys_rect.x1 - 1), y.clamp(keys_rect.y0, keys_rect.y1 - 1), c);
         let (mx, my) = ((t.x0 + t.x1) as f64 / 2.0, (t.y0 + t.y1) as f64 / 2.0);
         let (o, dx, dy) = (inv.apply(mx, my), inv.apply(mx + 1.0, my), inv.apply(mx, my + 1.0));
         let extent = |e: f64| if e.is_finite() && e > 1e-12 { e } else { 1.0 };
@@ -453,16 +1208,31 @@ fn warp(
         outp.try_reserve_exact(len).map_err(|_| photocraft_raster::AllocationError::NotEnoughMemory { bytes })?;
         outp.resize(len, 0.0f32);
         let mut any = false;
+        let mut crop_samples = 0usize;
+        let mut crop_boxes = CropBoxCache::default();
         let mut acc = [0.0f64; 8];
         for y in t.y0..t.y1 {
             for x in t.x0..t.x1 {
-                if front.is_some_and(|s| s * inv.w(x as f64 + 0.5, y as f64 + 0.5) <= 0.0) {
+                if skipped(x, y) {
                     continue;
                 }
                 let (u, v) = inv.apply(x as f64 + 0.5, y as f64 + 0.5);
                 let (u, v) = (u - 0.5, v - 0.5);
-                if u < src_rect.x0 as f64 - 1.0 || v < src_rect.y0 as f64 - 1.0 || u > src_rect.x1 as f64 || v > src_rect.y1 as f64 {
+                let crop = if crop_bilinear { crop_bilinear_plan(&inv, x, y, src_rect)? } else { None };
+                let overlaps = match crop_keys {
+                    Some(keys) => crop_keys_overlap(keys, [u, v], [sx, sy], src_rect),
+                    None => !(u < src_rect.x0 as f64 - 1.0 || v < src_rect.y0 as f64 - 1.0 || u > src_rect.x1 as f64 || v > src_rect.y1 as f64),
+                };
+                if crop.is_none() && !overlaps {
                     continue;
+                }
+                if let Some(plan) = crop {
+                    // Bound hostile near-horizon footprints before any source-pixel iteration. The bound
+                    // is per destination tile, independent of the source rectangle's size or sparsity.
+                    crop_samples = crop_samples.checked_add(plan.samples).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
+                    if crop_samples > 1 << 26 {
+                        return Err(photocraft_raster::AllocationError::SizeOverflow);
+                    }
                 }
                 acc[..n].fill(0.0);
                 match interp {
@@ -473,34 +1243,48 @@ fn warp(
                         }
                     }
                     Interp::Bilinear => {
-                        let (ix, iy) = (u.floor() as i32, v.floor() as i32);
-                        let (fx, fy) = (u - ix as f64, v - iy as f64);
-                        for (dy, wy) in [(0, 1.0 - fy), (1, fy)] {
-                            for (dx, wx) in [(0, 1.0 - fx), (1, fx)] {
-                                for (c, s) in acc.iter_mut().enumerate().take(n) {
-                                    *s += clamped(ix + dx, iy + dy, c) * wx * wy;
+                        if let Some(plan) = crop {
+                            sample_crop_bilinear(plan, &at, &mut acc[..n])?;
+                        } else {
+                            let (ix, iy) = (u.floor() as i32, v.floor() as i32);
+                            let (fx, fy) = (u - ix as f64, v - iy as f64);
+                            for (dy, wy) in [(0, 1.0 - fy), (1, fy)] {
+                                for (dx, wx) in [(0, 1.0 - fx), (1, fx)] {
+                                    for (c, s) in acc.iter_mut().enumerate().take(n) {
+                                        *s += clamped(ix + dx, iy + dy, c) * wx * wy;
+                                    }
                                 }
                             }
                         }
                     }
+                    Interp::BicubicSmoother | Interp::BicubicSharper | Interp::BicubicAutomatic => {
+                        sample_keys([u, v], [kernel_x, kernel_y], &clamped, &mut acc[..n]);
+                    }
                     Interp::Bicubic => {
-                        let (ix, iy) = (u.floor() as i32, v.floor() as i32);
-                        let (wx, wy) = (bicubic(u - ix as f64), bicubic(v - iy as f64));
-                        for (j, wyj) in wy.iter().enumerate() {
-                            for (i, wxi) in wx.iter().enumerate() {
-                                let k = wxi * wyj;
-                                for (c, s) in acc.iter_mut().enumerate().take(n) {
-                                    *s += clamped(ix - 1 + i as i32, iy - 1 + j as i32, c) * k;
+                        if let Some(keys) = crop_keys {
+                            sample_cached_crop_keys(keys, [u, v], [sx, sy], keys_rect, &keys_at, &mut acc[..n], &mut crop_boxes)?;
+                        } else {
+                            let (ix, iy) = (u.floor() as i32, v.floor() as i32);
+                            let (wx, wy) = (bicubic(u - ix as f64), bicubic(v - iy as f64));
+                            for (j, wyj) in wy.iter().enumerate() {
+                                for (i, wxi) in wx.iter().enumerate() {
+                                    let k = wxi * wyj;
+                                    for (c, s) in acc.iter_mut().enumerate().take(n) {
+                                        *s += clamped(ix - 1 + i as i32, iy - 1 + j as i32, c) * k;
+                                    }
                                 }
                             }
                         }
                     }
                 }
-                if interp != Interp::Nearest {
-                    // How much of this pixel the warped source rect covers, per axis.
+                if interp != Interp::Nearest && crop.is_none() && !hard_scale_edges {
+                    // Planned crop reductions already include coverage in their intersection weights.
+                    // Axis-aligned scales use hard edges at their rounded destination bounds (#25183).
+                    // Canvas-aware Keys weights include interior transparency, so their coverage uses
+                    // only the outer edge. Other direct samplers retain their content-edge coverage.
                     let (uc, vc) = (u + 0.5, v + 0.5);
-                    let cu = ((uc - src_rect.x0 as f64).min(src_rect.x1 as f64 - uc) / foot_u + 0.5).clamp(0.0, 1.0);
-                    let cv = ((vc - src_rect.y0 as f64).min(src_rect.y1 as f64 - vc) / foot_v + 0.5).clamp(0.0, 1.0);
+                    let cu = ((uc - edge.x0 as f64).min(edge.x1 as f64 - uc) / foot_u + 0.5).clamp(0.0, 1.0);
+                    let cv = ((vc - edge.y0 as f64).min(edge.y1 as f64 - vc) / foot_v + 0.5).clamp(0.0, 1.0);
                     for s in acc.iter_mut().take(n) {
                         *s *= cu * cv;
                     }
@@ -521,6 +1305,7 @@ fn warp(
                 outp[o + a] = al as f32;
             }
         }
+        photocraft_raster::scratch::give(px);
         Ok(any.then_some((*t, outp)))
     };
     // Each tile is written as soon as it is warped, so only the tiles in flight hold their `f32`
@@ -551,4 +1336,20 @@ fn warp(
 }
 
 #[cfg(test)]
+mod perspective_free_size_fallback_tests;
+
+#[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod perspective_bilinear_reduction_tests;
+
+#[cfg(test)]
+mod perspective_crop_deep_keys_tests;
+
+#[cfg(test)]
+mod perspective_free_size_scale_tests;
+
+#[cfg(test)]
+#[path = "transform_bounds_tests.rs"]
+mod transform_bounds_tests;

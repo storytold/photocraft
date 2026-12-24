@@ -16,12 +16,13 @@
 //!
 //! [`apply_liquify`] upsamples the field with Catmull-Rom (bicubic) per pixel and samples the
 //! source (premultiplied, bicubic), tile by tile in parallel; tiles where the field is zero are
-//! copied untouched. [`ProxyImage::render`] is the cheap preview path: bilinear field and
-//! bilinear source on a downsampled RGBA copy, re-rendered only where a dab changed things.
+//! copied untouched. [`apply_liquify_with`] can be cancelled between tiles.
+//! [`ProxyImage::render`] is the cheap preview path: bilinear field and bilinear source on a
+//! downsampled RGBA copy, re-rendered only where a dab changed things.
 
 use crate::par;
 use photocraft_geom::Rect;
-use photocraft_raster::Surface;
+use photocraft_raster::{Interrupt, Surface};
 use serde::{Deserialize, Serialize};
 
 /// The Liquify tools (Photoshop's left tool strip, minus Hand/Zoom/Face).
@@ -33,6 +34,9 @@ pub enum LiquifyTool {
     Reconstruct,
     Smooth,
     TwirlCw,
+    /// Twirl Clockwise with Alt (Option) held: a stroke's direction, not a tool of its own. The
+    /// reference application's Liquify has Twirl Clockwise only; strokes may still name
+    /// `twirlCcw` (Alt-strokes record it, and older scripts and saved strokes use it).
     TwirlCcw,
     Pucker,
     Bloat,
@@ -49,12 +53,13 @@ pub enum LiquifyTool {
 }
 
 impl LiquifyTool {
-    pub const ALL: [LiquifyTool; 11] = [
+    /// The tool strip, in order. Twirl Counterclockwise is not on it: it is Twirl Clockwise with
+    /// Alt (Option) held.
+    pub const ALL: [LiquifyTool; 10] = [
         LiquifyTool::ForwardWarp,
         LiquifyTool::Reconstruct,
         LiquifyTool::Smooth,
         LiquifyTool::TwirlCw,
-        LiquifyTool::TwirlCcw,
         LiquifyTool::Pucker,
         LiquifyTool::Bloat,
         LiquifyTool::PushLeft,
@@ -108,7 +113,15 @@ fn d_rate() -> f64 {
 }
 
 /// One brush stroke: the tool, its brush options and the points it passed through
-/// (`[x, y]` or `[x, y, pressure 0..1]`, document pixels).
+/// (`[x, y]`, `[x, y, pressure 0..1]` or `[x, y, pressure 0..1, ms]`, document pixels).
+///
+/// A fourth number makes the point *live*: the milliseconds since the previous point, as the
+/// interactive dialog records them. A segment ending on a live point follows the pointer exactly
+/// (Forward Warp and Push Left also show the motion since their last dab, as a provisional dab
+/// taken back before the next point, instead of waiting for the next dab spacing) and the
+/// stationary tools work by elapsed time as well as distance, so the brush keeps working at the
+/// same speed when it moves slowly or the frame rate changes. Points without it (older strokes,
+/// scripts) replay exactly as they always have.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiquifyStroke {
@@ -140,19 +153,27 @@ impl LiquifyStroke {
         LiquifyStroke { tool, size, density: d_density(), pressure: d_pressure(), rate: d_rate(), points: Vec::new(), amount: None }
     }
 
-    /// Validates the stroke (finite numbers, 2 or 3 per point).
+    /// Validates the stroke (finite numbers, 2 to 4 per point).
     pub fn validate(&self) -> Result<(), String> {
         if !(self.size.is_finite() && self.size >= 1.0 && self.size <= 15000.0) {
             return Err(format!("brush size {} out of range 1..15000", self.size));
         }
         for p in &self.points {
-            if !(2..=3).contains(&p.len()) || p.iter().any(|v| !v.is_finite()) {
-                return Err("stroke points are [x, y] or [x, y, pressure]".into());
+            if !(2..=4).contains(&p.len()) || p.iter().any(|v| !v.is_finite()) {
+                return Err("stroke points are [x, y], [x, y, pressure] or [x, y, pressure, ms]".into());
             }
         }
         Ok(())
     }
 }
+
+/// Milliseconds of holding a stationary tool still that one full-strength dab stands for (the
+/// 30 dabs a second the dialog has always used).
+const HELD_DAB_MS: f64 = 1000.0 / 30.0;
+
+/// Most elapsed time one live point counts for: after a stall (a slow frame, the app in the
+/// background) the brush catches up by this much at most instead of lurching.
+pub const MAX_LIVE_MS: f64 = 250.0;
 
 /// The displacement field plus the freeze mask, over `bounds` (document pixels).
 #[derive(Clone, Debug)]
@@ -168,6 +189,21 @@ pub struct LiquifyField {
     pub freeze: Vec<f32>,
     /// Where the brush stroke in progress stands, so dab spacing runs on across its segments.
     cursor: Option<StrokeCursor>,
+    /// The provisional dab a live Forward Warp / Push Left segment ended with, to take back
+    /// before the stroke goes on (see [`Self::stroke_segment_live`]).
+    tail: Option<LiveTail>,
+}
+
+/// What a live segment's closing dab overwrote: the displacements `saved` of the nodes in columns
+/// `i0..=i1`, one row after another from row `j0`, as they were, and the document rectangle the
+/// dab touched.
+#[derive(Clone, Debug)]
+struct LiveTail {
+    i0: usize,
+    j0: usize,
+    i1: usize,
+    saved: Vec<[f32; 2]>,
+    dirty: Rect,
 }
 
 /// Two fields are equal when their displacement and freeze mask are: the stroke cursor is
@@ -193,6 +229,10 @@ const PARALLEL_DAB_NODES: usize = 16_384;
 
 /// Bound completed output buffers independently of the document's size.
 const RENDER_BATCH_TILES: usize = 64;
+
+/// A replayed stroke checks for cancellation once per this many segments (between its points):
+/// cheap next to the dabs they lay, and a stroke shorter than this adds no check of its own.
+pub const STROKE_CHECK_SEGMENTS: usize = 256;
 
 /// Distance between dabs along a stroke for brush radius `r`: a twentieth of the radius, so a
 /// drag is many small pushes and its edge stays smooth.
@@ -226,7 +266,7 @@ impl LiquifyField {
             cell *= 2.0;
             (w, h) = nodes(cell);
         }
-        LiquifyField { bounds, cell, w, h, d: vec![[0.0; 2]; w * h], freeze: vec![0.0; w * h], cursor: None }
+        LiquifyField { bounds, cell, w, h, d: vec![[0.0; 2]; w * h], freeze: vec![0.0; w * h], cursor: None, tail: None }
     }
 
     /// Document position of node (i, j) (node 0 sits on the first pixel centre).
@@ -239,6 +279,27 @@ impl LiquifyField {
     #[inline]
     fn to_grid(&self, x: f64, y: f64) -> (f64, f64) {
         ((x - f64::from(self.bounds.x0) - 0.5) / self.cell, (y - f64::from(self.bounds.y0) - 0.5) / self.cell)
+    }
+
+    /// The field nodes a dab of radius `r` at `c` can touch, as `(i0, j0, i1, j1)` inclusive;
+    /// `None` when it touches none (off the grid, or a NaN centre).
+    fn node_span(&self, c: [f64; 2], r: f64) -> Option<(usize, usize, usize, usize)> {
+        let (gx0, gy0) = self.to_grid(c[0] - r, c[1] - r);
+        let (gx1, gy1) = self.to_grid(c[0] + r, c[1] + r);
+        // Decide the overlap in f64, before any conversion to an index: a far-off centre saturated
+        // `as usize` to `usize::MAX`, which read back as `-1` passed the overlap check. Written so
+        // that NaN, which fails every comparison, touches nothing (`max`/`min` would hide it).
+        let (wmax, hmax) = (self.w as f64 - 1.0, self.h as f64 - 1.0);
+        if !(gx1.ceil() >= 0.0 && gy1.ceil() >= 0.0 && gx0.floor() <= wmax && gy0.floor() <= hmax) {
+            return None;
+        }
+        let (x0, y0) = (gx0.floor().max(0.0), gy0.floor().max(0.0));
+        let (x1, y1) = (gx1.ceil().min(wmax), gy1.ceil().min(hmax));
+        if !(x0 <= x1 && y0 <= y1) {
+            return None;
+        }
+        // Now 0 <= x0 <= x1 <= w - 1 (and likewise in y): whole numbers that convert exactly.
+        Some((x0 as usize, y0 as usize, x1 as usize, y1 as usize))
     }
 
     pub fn is_identity(&self) -> bool {
@@ -269,9 +330,17 @@ impl LiquifyField {
 
     /// Applies one stroke. Returns the document rectangle whose output changed.
     pub fn apply_stroke(&mut self, s: &LiquifyStroke) -> Rect {
+        // Nothing cancels `Interrupt::NONE`, so the stroke always completes.
+        self.apply_stroke_with(s, &Interrupt::NONE).unwrap_or(Rect::EMPTY)
+    }
+
+    /// [`Self::apply_stroke`], checking `ctl` every [`STROKE_CHECK_SEGMENTS`] segments of a long
+    /// stroke; `None` once it is cancelled (the field then holds part of the stroke).
+    fn apply_stroke_with(&mut self, s: &LiquifyStroke, ctl: &Interrupt) -> Option<Rect> {
         self.cursor = None;
+        self.tail = None;
         match s.tool {
-            LiquifyTool::LassoMask => return self.apply_lasso(s),
+            LiquifyTool::LassoMask => return Some(self.apply_lasso(s)),
             LiquifyTool::ReconstructAll => {
                 let k = (s.amount.unwrap_or(100.0) / 100.0).clamp(0.0, 1.0) as f32;
                 for (v, f) in self.d.iter_mut().zip(&self.freeze) {
@@ -279,7 +348,7 @@ impl LiquifyField {
                     v[0] *= m;
                     v[1] *= m;
                 }
-                return self.bounds;
+                return Some(self.bounds);
             }
             LiquifyTool::FreezeAll => self.freeze.fill(1.0),
             LiquifyTool::ThawAll => self.freeze.fill(0.0),
@@ -287,15 +356,25 @@ impl LiquifyField {
             _ => {}
         }
         if s.tool.is_global() {
-            return self.bounds;
+            return Some(self.bounds);
         }
-        let pts: Vec<[f64; 3]> = s.points.iter().filter(|p| p.len() >= 2).map(|p| [p[0], p[1], p.get(2).copied().unwrap_or(1.0)]).collect();
-        let Some(&first) = pts.first() else { return Rect::EMPTY };
+        // Each point with its live time (the fourth number), if it has one.
+        let pts: Vec<([f64; 3], Option<f64>)> =
+            s.points.iter().filter(|p| p.len() >= 2).map(|p| ([p[0], p[1], p.get(2).copied().unwrap_or(1.0)], p.get(3).copied())).collect();
+        let Some(&(first, _)) = pts.first() else { return Some(Rect::EMPTY) };
         let mut dirty = self.stroke_begin(s, first);
-        for w in pts.windows(2) {
-            dirty = dirty.union(&self.stroke_segment(s, w[0], w[1]));
+        for (i, w) in pts.windows(2).enumerate() {
+            if i > 0 && i % STROKE_CHECK_SEGMENTS == 0 && ctl.cancelled() {
+                return None;
+            }
+            let ((a, _), (b, ms)) = (w[0], w[1]);
+            let d = match ms {
+                Some(ms) => self.stroke_segment_live(s, a, b, ms),
+                None => self.stroke_segment(s, a, b),
+            };
+            dirty = dirty.union(&d);
         }
-        dirty
+        Some(dirty)
     }
 
     /// Lasso: sets the freeze mask to `amount` (1.0 when none; 0.0 thaws) at every field node
@@ -356,6 +435,7 @@ impl LiquifyField {
     /// callers use this plus [`Self::stroke_segment`] per new point, which is exactly what
     /// [`Self::apply_stroke`] does with the whole point list.
     pub fn stroke_begin(&mut self, s: &LiquifyStroke, p: [f64; 3]) -> Rect {
+        self.tail = None;
         self.cursor = Some(StrokeCursor { end: [p[0], p[1]], last_dab: [p[0], p[1]], carry: 0.0 });
         if s.tool.is_stationary() && !s.tool.is_global() { self.dab(s, [p[0], p[1]], [0.0, 0.0], p[2].clamp(0.0, 1.0), 1.0) } else { Rect::EMPTY }
     }
@@ -366,7 +446,118 @@ impl LiquifyField {
     /// stationary tool held still dabs once at `b`. When `a` is not where the previous segment
     /// ended, the stroke starts afresh at `a`.
     pub fn stroke_segment(&mut self, s: &LiquifyStroke, a: [f64; 3], b: [f64; 3]) -> Rect {
-        self.walk_segment(s, a, b, true)
+        let undone = self.undo_tail();
+        undone.union(&self.walk_segment(s, a, b, true))
+    }
+
+    /// Continues a stroke from `a` to a live point `b` reached `ms` milliseconds after `a` (see
+    /// [`LiquifyStroke`]), which is what the interactive dialog records for every pointer event.
+    ///
+    /// Forward Warp and Push Left walk the segment as [`Self::stroke_segment`] does, so the dabs
+    /// fall every dab spacing of distance travelled however finely the pointer was sampled. Then
+    /// what is left of the motion since the last dab is applied as one shorter, *provisional* dab,
+    /// so the image follows the pointer on every event. That dab is taken back (see
+    /// [`Self::undo_tail`]) before the next segment, so only the regular dabs stay and a slow and
+    /// a fast pointer give the same warp, apart from the final partial dab.
+    ///
+    /// The stationary tools (Twirl, Pucker, Bloat, Reconstruct, Smooth, Freeze, Thaw) apply the
+    /// larger of what the elapsed time is worth ([`HELD_DAB_MS`] per full dab, at most
+    /// [`MAX_LIVE_MS`] per point) and what the distance travelled is worth (as a moving stroke
+    /// always has), spread evenly along the segment in dabs of at most full strength. Held still,
+    /// slow or fast, at any frame rate, the brush works continuously at one speed.
+    pub fn stroke_segment_live(&mut self, s: &LiquifyStroke, a: [f64; 3], b: [f64; 3], ms: f64) -> Rect {
+        self.walk_segment_live(s, a, b, ms, true)
+    }
+
+    /// Takes back the provisional closing dab of the last live segment, if any. Returns the
+    /// document rectangle that changed.
+    fn undo_tail(&mut self) -> Rect {
+        let Some(t) = self.tail.take() else { return Rect::EMPTY };
+        let n = t.i1 - t.i0 + 1;
+        for (row, saved) in t.saved.chunks_exact(n).enumerate() {
+            let at = (t.j0 + row) * self.w + t.i0;
+            self.d[at..at + n].copy_from_slice(saved);
+        }
+        t.dirty
+    }
+
+    /// [`Self::stroke_segment_live`]; `skip` as in [`Self::walk_segment`].
+    fn walk_segment_live(&mut self, s: &LiquifyStroke, a: [f64; 3], b: [f64; 3], ms: f64, skip: bool) -> Rect {
+        let mut dirty = self.undo_tail();
+        if !s.tool.is_stationary() {
+            dirty = dirty.union(&self.walk_segment(s, a, b, skip));
+            // What the dab spacing left over: show it now, and take it back on the next event.
+            if let Some(cur) = self.cursor
+                && cur.end == [b[0], b[1]]
+            {
+                let delta = [b[0] - cur.last_dab[0], b[1] - cur.last_dab[1]];
+                let pressure = b[2].clamp(0.0, 1.0);
+                // A dab with no strength changes nothing, so there is nothing to take back.
+                if (delta[0] != 0.0 || delta[1] != 0.0) && pressure > 0.0 && s.pressure > 0.0 {
+                    let r = (s.size / 2.0).max(0.5);
+                    let span = self.node_span(cur.last_dab, r);
+                    let saved = span.map(|(i0, j0, i1, j1)| {
+                        let mut v = Vec::with_capacity((i1 - i0 + 1) * (j1 - j0 + 1));
+                        for j in j0..=j1 {
+                            v.extend_from_slice(&self.d[j * self.w + i0..=j * self.w + i1]);
+                        }
+                        v
+                    });
+                    let tail = self.dab(s, cur.last_dab, delta, pressure, 1.0);
+                    if let (Some((i0, j0, i1, _)), Some(saved)) = (span, saved) {
+                        self.tail = Some(LiveTail { i0, j0, i1, saved, dirty: tail });
+                    }
+                    dirty = dirty.union(&tail);
+                }
+            }
+            return dirty;
+        }
+        // A live stroke keeps no spacing state for these tools; the cursor only marks continuity.
+        self.cursor = Some(StrokeCursor { end: [b[0], b[1]], last_dab: [b[0], b[1]], carry: 0.0 });
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len = dx.hypot(dy);
+        if !len.is_finite() || !b[0].is_finite() || !b[1].is_finite() {
+            self.cursor = None;
+            return dirty;
+        }
+        let (pa, pb) = (a[2].clamp(0.0, 1.0), b[2].clamp(0.0, 1.0));
+        let r = (s.size / 2.0).max(0.5);
+        let spacing = dab_spacing(r);
+        let ms = if ms.is_finite() { ms.clamp(0.0, MAX_LIVE_MS) } else { 0.0 };
+        // The same strength per distance a moving stationary tool has always had: `moving_weight`
+        // per dab spacing.
+        let by_time = ms / HELD_DAB_MS;
+        let by_distance = len / spacing * moving_weight(r);
+        let total = by_time.max(by_distance);
+        if total <= 0.0 {
+            return dirty;
+        }
+        // Enough dabs that none is stronger than a full one or further apart than the spacing.
+        let n = total.ceil().max((len / spacing).ceil()).max(1.0);
+        let weight = total / n;
+        let at = |k: f64| {
+            let t = (k + 1.0) / n;
+            ([a[0] + dx * t, a[1] + dy * t], pa + (pb - pa) * t)
+        };
+        let (mut k0, mut k1) = (0.0f64, n - 1.0);
+        if skip && len > 0.0 {
+            // Only dabs near the part of the segment that can reach a node (#937).
+            match self.reachable_span(a, [dx, dy], len, r) {
+                Some((d0, d1)) => {
+                    k0 = k0.max((d0 / len * n).floor() - 2.0);
+                    k1 = k1.min((d1 / len * n).ceil() + 1.0);
+                }
+                None => return dirty,
+            }
+        }
+        if k0 > k1 {
+            return dirty;
+        }
+        for k in (k0 as u64)..=(k1 as u64) {
+            let (c, p) = at(k as f64);
+            dirty = dirty.union(&self.dab(s, c, [0.0, 0.0], p, weight));
+        }
+        dirty
     }
 
     /// [`Self::stroke_segment`]; `skip` leaves out the dabs that cannot reach a field node (they
@@ -475,20 +666,11 @@ impl LiquifyField {
         if strength <= 0.0 {
             return Rect::EMPTY;
         }
-        let (gx0, gy0) = self.to_grid(c[0] - r, c[1] - r);
-        let (gx1, gy1) = self.to_grid(c[0] + r, c[1] + r);
-        let i0 = gx0.floor().max(0.0) as usize;
-        let j0 = gy0.floor().max(0.0) as usize;
-        let i1 = (gx1.ceil().max(-1.0) as isize).min(self.w as isize - 1);
-        let j1 = (gy1.ceil().max(-1.0) as isize).min(self.h as isize - 1);
-        if i1 < i0 as isize || j1 < j0 as isize {
-            return Rect::EMPTY;
-        }
-        let (i1, j1) = (i1 as usize, j1 as usize);
+        let Some((i0, j0, i1, j1)) = self.node_span(c, r) else { return Rect::EMPTY };
         // Snapshot of the affected nodes plus a margin (sampling reads around them).
-        let m = ((delta[0].abs().max(delta[1].abs()) + r * 0.2) / self.cell).ceil() as usize + 2;
+        let m = (((delta[0].abs().max(delta[1].abs()) + r * 0.2) / self.cell).ceil() as usize).saturating_add(2);
         let (si0, sj0) = (i0.saturating_sub(m), j0.saturating_sub(m));
-        let (si1, sj1) = ((i1 + m).min(self.w - 1), (j1 + m).min(self.h - 1));
+        let (si1, sj1) = (i1.saturating_add(m).min(self.w - 1), j1.saturating_add(m).min(self.h - 1));
         let sw = si1 - si0 + 1;
         let sh = sj1 - sj0 + 1;
         let mut snap = Vec::with_capacity(sw * sh);
@@ -513,7 +695,9 @@ impl LiquifyField {
                 let p = self.node_pos(i, j);
                 let (dx, dy) = (p[0] - c[0], p[1] - c[1]);
                 let t2 = (dx * dx + dy * dy) / (r * r);
-                if t2 >= 1.0 {
+                // NaN is skipped too: it is what a far-off centre with a huge radius gives
+                // (infinity over infinity): a NaN weight would spread NaN displacements.
+                if t2.is_nan() || t2 >= 1.0 {
                     continue;
                 }
                 let fall = falloff(t2, density);
@@ -582,17 +766,34 @@ impl LiquifyField {
             self.d[idx] = d;
             self.freeze[idx] = f;
         }
-        let pad = r.ceil() as i32 + 2;
-        Rect::new(c[0].floor() as i32 - pad, c[1].floor() as i32 - pad, c[0].ceil() as i32 + pad, c[1].ceil() as i32 + pad).intersect(&self.bounds)
+        // Each edge is worked out in f64 and only then converted (saturating), so a far-off centre
+        // with a huge radius still covers the nodes it changed.
+        let pad = r.ceil() + 2.0;
+        Rect::new((c[0].floor() - pad) as i32, (c[1].floor() - pad) as i32, (c[0].ceil() + pad) as i32, (c[1].ceil() + pad) as i32).intersect(&self.bounds)
     }
 
     /// Replays strokes on a fresh field.
     pub fn from_strokes(bounds: Rect, cell: f64, strokes: &[LiquifyStroke]) -> Self {
-        let mut f = LiquifyField::new(bounds, cell);
-        for s in strokes {
-            f.apply_stroke(s);
+        // Nothing cancels `Interrupt::NONE`, so the replay always completes.
+        Self::from_strokes_with(bounds, cell, strokes, &Interrupt::NONE).unwrap_or_else(|| LiquifyField::new(bounds, cell))
+    }
+
+    /// [`Self::from_strokes`], checking `ctl` before the field is allocated, between strokes and
+    /// every [`STROKE_CHECK_SEGMENTS`] segments of a long stroke; `None` once it is cancelled, so
+    /// a Cancel during the replay stops it instead of replaying the rest of the strokes (#210).
+    /// `strokes.len()` checks when every stroke is shorter than that.
+    pub fn from_strokes_with(bounds: Rect, cell: f64, strokes: &[LiquifyStroke], ctl: &Interrupt) -> Option<Self> {
+        if ctl.cancelled() {
+            return None;
         }
-        f
+        let mut f = LiquifyField::new(bounds, cell);
+        for (i, s) in strokes.iter().enumerate() {
+            if i > 0 && ctl.cancelled() {
+                return None;
+            }
+            f.apply_stroke_with(s, ctl)?;
+        }
+        Some(f)
     }
 
     /// Catmull-Rom (bicubic) displacement at grid coordinates.
@@ -671,13 +872,19 @@ fn cubic_taps(g: f64, len: usize) -> [(usize, f64); 4] {
 /// `p + d(p)` (bicubic field, bicubic premultiplied source, edge pixels repeat past the field
 /// bounds); everything outside the bounds is kept. Same format as `src`.
 pub fn apply_liquify(src: &Surface, field: &LiquifyField) -> Surface {
+    apply_liquify_with(src, field, &Interrupt::NONE).unwrap_or_else(|| src.clone())
+}
+
+/// [`apply_liquify`], checking `ctl` per tile and reporting progress per batch of tiles; `None`
+/// once it is cancelled (#210).
+pub fn apply_liquify_with(src: &Surface, field: &LiquifyField, ctl: &Interrupt) -> Option<Surface> {
     let fmt = src.format();
     let n = fmt.channels();
     let alpha = fmt.alpha;
     let b = field.bounds;
     let mut out = src.clone();
     if field.is_identity() || b.is_empty() {
-        return out;
+        return Some(out);
     }
     // A 1D Catmull-Rom stencil's absolute weights sum to at most 5/4, so the 2D
     // interpolated displacement can reach 25/16 of the largest nodal displacement.
@@ -685,6 +892,9 @@ pub fn apply_liquify(src: &Surface, field: &LiquifyField) -> Surface {
     let has_freeze = field.freeze.iter().any(|&f| f > 0.0);
     let tiles: Vec<Rect> = b.tiles().map(|t| t.rect().intersect(&b)).filter(|r| !r.is_empty() && field.touches(*r)).collect();
     let work = |t: &Rect| -> Option<(Rect, Vec<f32>)> {
+        if ctl.cancelled() {
+            return None;
+        }
         let w = t.width() as usize;
         let h = t.height() as usize;
         // Field per pixel (bicubic), with axis taps shared across rows and columns.
@@ -786,15 +996,22 @@ pub fn apply_liquify(src: &Surface, field: &LiquifyField) -> Surface {
         }
         Some((*t, outp))
     };
-    for batch in tiles.chunks(RENDER_BATCH_TILES) {
-        for (r, v) in par::map(batch.len(), true, |i| batch.get(i).and_then(work)).into_iter().flatten() {
+    let total = tiles.len().max(1);
+    for (k, batch) in tiles.chunks(RENDER_BATCH_TILES).enumerate() {
+        let rendered = par::map(batch.len(), true, |i| batch.get(i).and_then(work));
+        // A cancelled batch is missing tiles: the result is incomplete.
+        if ctl.cancelled() {
+            return None;
+        }
+        for (r, v) in rendered.into_iter().flatten() {
             out.write_region(r, &v);
         }
+        ctl.progress(((k + 1) * RENDER_BATCH_TILES).min(total) as f32 / total as f32);
     }
     if alpha {
         out.prune();
     }
-    out
+    Some(out)
 }
 
 /// A downsampled, premultiplied RGBA copy of a layer for the interactive preview.
@@ -811,6 +1028,8 @@ pub struct ProxyImage {
 }
 
 const MAX_FULL_RES_SOURCE_PIXELS: usize = 8 * 1024 * 1024;
+// Bound temporary float samples per worker while amortising display-encoder dispatch.
+const RENDER_BATCH_PIXELS: usize = 256;
 
 impl ProxyImage {
     /// Box-downsamples `src` over `bounds` so the longer side is at most `max_side`.
@@ -859,26 +1078,39 @@ impl ProxyImage {
     /// Renders proxy pixels `r` (proxy coordinates) through the field into `out` (premultiplied
     /// RGBA8, `w × h`): bilinear field, bilinear source.
     pub fn render(&self, field: &LiquifyField, r: [usize; 4], out: &mut [[u8; 4]]) {
+        self.render_mapped(field, r, out, |samples, dest| {
+            for (rgba, pixel) in samples.iter().zip(dest) {
+                *pixel = rgba.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+            }
+        });
+    }
+
+    /// Samples interpolated premultiplied working-space floats in bounded batches. `encode`
+    /// receives those floats and the matching destination slice, only inside dirty rectangle `r`.
+    /// The destination format is chosen by the caller; sampling never clips or quantises it.
+    pub fn render_mapped<T: Send>(&self, field: &LiquifyField, r: [usize; 4], out: &mut [T], encode: impl Fn(&[[f32; 4]], &mut [T]) + Sync) {
         let [x0, y0, x1, y1] = [r[0].min(self.w), r[1].min(self.h), r[2].min(self.w), r[3].min(self.h)];
         if x0 >= x1 || y0 >= y1 {
             return;
         }
         let s = self.scale;
         let (bx, by) = (f64::from(self.bounds.x0), f64::from(self.bounds.y0));
-        let row = |y: usize, line: &mut [[u8; 4]]| {
+        let row = |y: usize, line: &mut [T]| {
             let py = by + (y as f64 + 0.5) * s;
-            for (x, slot) in line.iter_mut().enumerate().take(x1).skip(x0) {
-                let px = bx + (x as f64 + 0.5) * s;
-                let d = field.sample(px, py);
-                let (u, v) = ((px + d[0] - bx) / s - 0.5, (py + d[1] - by) / s - 0.5);
-                let (iu, iv) = (u.floor(), v.floor());
-                let (fu, fv) = ((u - iu) as f32, (v - iv) as f32);
-                let at = |x: f64, y: f64| self.px[(y.clamp(0.0, (self.h - 1) as f64) as usize) * self.w + x.clamp(0.0, (self.w - 1) as f64) as usize];
-                let (a, b, c, e) = (at(iu, iv), at(iu + 1.0, iv), at(iu, iv + 1.0), at(iu + 1.0, iv + 1.0));
-                *slot = std::array::from_fn(|k| {
-                    let v = (a[k] * (1.0 - fu) + b[k] * fu) * (1.0 - fv) + (c[k] * (1.0 - fu) + e[k] * fu) * fv;
-                    (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
-                });
+            let mut samples = [[0.0; 4]; RENDER_BATCH_PIXELS];
+            for (batch, dest) in line[x0..x1].chunks_mut(RENDER_BATCH_PIXELS).enumerate() {
+                for (offset, sample) in samples.iter_mut().take(dest.len()).enumerate() {
+                    let x = x0 + batch * RENDER_BATCH_PIXELS + offset;
+                    let px = bx + (x as f64 + 0.5) * s;
+                    let d = field.sample(px, py);
+                    let (u, v) = ((px + d[0] - bx) / s - 0.5, (py + d[1] - by) / s - 0.5);
+                    let (iu, iv) = (u.floor(), v.floor());
+                    let (fu, fv) = ((u - iu) as f32, (v - iv) as f32);
+                    let at = |x: f64, y: f64| self.px[(y.clamp(0.0, (self.h - 1) as f64) as usize) * self.w + x.clamp(0.0, (self.w - 1) as f64) as usize];
+                    let (a, b, c, e) = (at(iu, iv), at(iu + 1.0, iv), at(iu, iv + 1.0), at(iu + 1.0, iv + 1.0));
+                    *sample = std::array::from_fn(|k| (a[k] * (1.0 - fu) + b[k] * fu) * (1.0 - fv) + (c[k] * (1.0 - fu) + e[k] * fu) * fv);
+                }
+                encode(&samples[..dest.len()], dest);
             }
         };
         let rows = &mut out[y0 * self.w..y1 * self.w];
@@ -903,6 +1135,25 @@ impl ProxyImage {
         region: Rect,
         out: &mut [[u8; 4]],
         source_scratch: &mut Vec<[f32; 4]>,
+    ) -> bool {
+        Self::render_full_resolution_mapped(src, field, bounds, region, out, source_scratch, |samples, dest| {
+            for (rgba, pixel) in samples.iter().zip(dest) {
+                *pixel = rgba.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+            }
+        })
+    }
+
+    /// Like [`Self::render_full_resolution`], with the same bounded source scratch and dirty
+    /// region. `encode` consumes batches of premultiplied working-space floats and writes the
+    /// matching destination slice in the caller's format, without intermediate quantisation.
+    pub fn render_full_resolution_mapped<T: Send>(
+        src: &Surface,
+        field: &LiquifyField,
+        bounds: Rect,
+        region: Rect,
+        out: &mut [T],
+        source_scratch: &mut Vec<[f32; 4]>,
+        encode: impl Fn(&[[f32; 4]], &mut [T]) + Sync,
     ) -> bool {
         let bounds = bounds.intersect(&field.bounds);
         let region = region.intersect(&bounds);
@@ -997,16 +1248,19 @@ impl ProxyImage {
             let (a, b, c, d) = (at(sx0, sy0), at(sx1, sy0), at(sx0, sy1), at(sx1, sy1));
             std::array::from_fn(|channel| (a[channel] * (1.0 - tx) + b[channel] * tx) * (1.0 - ty) + (c[channel] * (1.0 - tx) + d[channel] * tx) * ty)
         };
-        let render_rows = |first_y: usize, rows: &mut [[u8; 4]]| {
+        let render_rows = |first_y: usize, rows: &mut [T]| {
+            let mut samples = [[0.0; 4]; RENDER_BATCH_PIXELS];
             for (offset, row) in rows.chunks_mut(width).enumerate() {
                 let y = bounds.y0 + (first_y + offset) as i32;
                 let Some(dest) = row.get_mut(x0..x1) else { continue };
-                for (offset_x, pixel) in dest.iter_mut().enumerate() {
-                    let x = bounds.x0 + (x0 + offset_x) as i32;
-                    let p = [f64::from(x) + 0.5, f64::from(y) + 0.5];
-                    let d = field.sample(p[0], p[1]);
-                    let rgba = source_at(p[0] + d[0], p[1] + d[1]);
-                    *pixel = rgba.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+                for (batch, dest) in dest.chunks_mut(RENDER_BATCH_PIXELS).enumerate() {
+                    for (offset_x, sample) in samples.iter_mut().take(dest.len()).enumerate() {
+                        let x = bounds.x0 + (x0 + batch * RENDER_BATCH_PIXELS + offset_x) as i32;
+                        let p = [f64::from(x) + 0.5, f64::from(y) + 0.5];
+                        let d = field.sample(p[0], p[1]);
+                        *sample = source_at(p[0] + d[0], p[1] + d[1]);
+                    }
+                    encode(&samples[..dest.len()], dest);
                 }
             }
         };

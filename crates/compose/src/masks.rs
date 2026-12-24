@@ -81,6 +81,12 @@ fn cache() -> &'static Mutex<Cache> {
     C.get_or_init(|| Mutex::new(Cache::default()))
 }
 
+pub(crate) fn purge() {
+    let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
+    c.clear();
+    c.in_flight.clear();
+}
+
 /// Entries kept (least recently used dropped first).
 const CAPACITY: usize = 64;
 
@@ -116,7 +122,11 @@ fn lookup(c: &Mutex<Cache>, k: u64) -> CachedMask {
 fn finish_mask(c: &Mutex<Cache>, k: u64, slot: &Arc<OnceLock<Surface>>, generation: u64, build: impl FnOnce() -> (Surface, Option<Surface>)) -> Surface {
     slot.get_or_init(|| {
         // Never hold the global cache mutex while rasterizing or feathering.
+        let read_generation = photocraft_raster::spill::read_error_generation();
         let (surface, pixel_input) = build();
+        if photocraft_raster::spill::check_since(read_generation).is_err() || pixel_input.as_ref().is_some_and(|p| p.scratch_health().is_err()) {
+            return surface;
+        }
         let bytes = entry_bytes(&surface, pixel_input.as_ref());
         let mut c = c.lock().unwrap_or_else(|e| e.into_inner());
         if c.in_flight.get(&k).and_then(Weak::upgrade).is_some_and(|active| Arc::ptr_eq(&active, slot)) {
@@ -135,7 +145,7 @@ fn cached_mask(c: &Mutex<Cache>, k: u64, build: impl FnOnce() -> (Surface, Optio
 }
 
 fn surface_bytes(surface: &Surface) -> usize {
-    surface.tiles().fold(surface.default_bytes().len(), |bytes, (_, tile)| bytes.saturating_add(tile.bytes().len()))
+    surface.tiles().fold(surface.default_bytes().len(), |bytes, (_, tile)| bytes.saturating_add(tile.len()))
 }
 
 fn entry_bytes(surface: &Surface, pixel_input: Option<&Surface>) -> usize {
@@ -180,6 +190,16 @@ pub fn has_feather(layer: &Layer) -> bool {
         || layer.vector_mask.as_ref().is_some_and(|v| v.enabled && feather_sigma(v.feather) > 0.0)
 }
 
+/// How far past a change to `layer`'s pixel mask the composite can change: its feather blurs the
+/// change outwards by this many pixels (`photocraft_vector::feather::grow`). 0 without an enabled,
+/// feathered pixel mask. A brush dab's own rect misses this halo, so redraws must add it (#11351).
+pub fn pixel_feather_reach(layer: &Layer) -> i32 {
+    match &layer.mask {
+        Some(m) if m.enabled && feather_sigma(m.feather) > 0.0 => photocraft_vector::feather::grow_margin(feather_sigma(m.feather)),
+        _ => 0,
+    }
+}
+
 /// The layer's mask values (pixel mask with density × vector mask, each blurred by its feather,
 /// exactly as the CPU compositor applies them) as a single-channel f32 surface over `canvas`, or
 /// `None` when the layer has no enabled vector mask and no feathered pixel mask (use the pixel
@@ -191,7 +211,22 @@ pub fn combined_mask(layer: &Layer, canvas: Rect) -> Option<Surface> {
     Some(cached_mask(cache(), key(layer, canvas), || (build_mask(layer, canvas), layer.mask.as_ref().map(|m| m.surface.clone()))))
 }
 
+/// The dense working set a mask build may allocate: coverage, pixel-mask values and blur scratch,
+/// one `f32` plane each over the block being built.
+const MAX_MASK_WORKING_BYTES: u64 = 512 << 20;
+
+/// Whether a mask over `area` fits the working-set budget in one dense build, exposed for sparse
+/// metadata controls. Larger areas are still built, in blocks. This does not allocate mask planes.
+pub fn can_build_mask(area: Rect) -> bool {
+    let working = u64::from(area.width()).saturating_mul(u64::from(area.height())).saturating_mul(12);
+    !area.is_empty() && working <= MAX_MASK_WORKING_BYTES
+}
+
 fn build_mask(layer: &Layer, canvas: Rect) -> Surface {
+    build_mask_within(layer, canvas, MAX_MASK_WORKING_BYTES)
+}
+
+fn build_mask_within(layer: &Layer, canvas: Rect, budget: u64) -> Surface {
     let vm = layer.vector_mask.as_ref().filter(|v| v.enabled);
     let pixel = layer.mask.as_ref().filter(|m| m.enabled);
     let (sv, sp) = (vm.map_or(0.0, |v| feather_sigma(v.feather)), pixel.map_or(0.0, |m| feather_sigma(m.feather)));
@@ -221,33 +256,80 @@ fn build_mask(layer: &Layer, canvas: Rect) -> Surface {
     }
     let area = area.intersect(&canvas);
     let mut s = Surface::with_default(FORMAT, &[p_def * v_out]);
-    // Bound the transient dense working set: `area` is derived from sparse mask geometry grown
-    // by feather, so two distant changed pixels could span a canvas-sized rectangle. Building
-    // f32 planes over it (coverage, pixel-mask values, blur scratch) could be gigabytes during
-    // a one-pixel render. Above the budget, fall back to the constant default mask rather than
-    // allocating; feather detail is lost only for pathological geometry.
-    const MAX_MASK_WORKING_BYTES: u64 = 512 << 20;
-    let working = (area.width() as u64).saturating_mul(area.height() as u64).saturating_mul(std::mem::size_of::<f32>() as u64).saturating_mul(3);
-    if !area.is_empty() && working <= MAX_MASK_WORKING_BYTES {
-        let (w, h) = (area.width() as usize, area.height() as usize);
-        // A slot initializer must not enter Rayon: another tile requesting the
-        // same mask could be stolen onto its stack and wait for its own build.
-        let mut v = match &compiled {
-            Some(vm) => vm.render_sequential(area),
-            None => vec![1.0; w * h],
-        };
-        gaussian(&mut v, w, h, sv);
-        if let Some(m) = pixel {
-            let mut pm = Vec::new();
-            m.values_into(area, &mut pm);
-            gaussian(&mut pm, w, h, sp);
-            for (a, b) in v.iter_mut().zip(pm) {
-                *a *= b;
-            }
+    if area.is_empty() {
+        return s;
+    }
+    // Bound the transient dense working set: building f32 planes over a whole 50 MP mask would
+    // take gigabytes. Over the budget, build square blocks, each blurred with the feather's
+    // reach of mask around it, so every block gets the values one dense build would (#17060).
+    let samples = budget / (std::mem::size_of::<f32>() as u64 * 3);
+    let (w, h) = (u64::from(area.width()), u64::from(area.height()));
+    let (step_x, step_y, reach) = if w.saturating_mul(h) <= samples {
+        (w, h, 0)
+    } else {
+        let reach = photocraft_vector::feather::reach(sv).max(photocraft_vector::feather::reach(sp)) as u64;
+        // Never below 64 px, so a tiny budget still makes progress; the real budget leaves
+        // square blocks of about 690 px even at the 1000 px feather limit.
+        let square = samples.isqrt().saturating_sub(reach.saturating_mul(2)).max(64);
+        // Bands spanning the smaller side need no halo along it, and cost far less than squares.
+        let band = |span: u64| (span.saturating_mul(64 + 2 * reach) <= samples).then(|| (samples / span).saturating_sub(2 * reach).max(64));
+        match if w <= h { band(w) } else { band(h) } {
+            Some(len) if w <= h => (w, len, reach),
+            Some(len) => (len, h, reach),
+            None => (square, square, reach),
         }
-        s.write_region(area, &v);
+    };
+    let (step_x, step_y) = (i32::try_from(step_x).unwrap_or(i32::MAX), i32::try_from(step_y).unwrap_or(i32::MAX));
+    let reach = i32::try_from(reach).unwrap_or(i32::MAX);
+    let mut y0 = area.y0;
+    while y0 < area.y1 {
+        let y1 = y0.saturating_add(step_y).min(area.y1);
+        let mut x0 = area.x0;
+        while x0 < area.x1 {
+            let x1 = x0.saturating_add(step_x).min(area.x1);
+            let block = Rect::new(x0, y0, x1, y1);
+            let context = Rect::new(x0.saturating_sub(reach), y0.saturating_sub(reach), x1.saturating_add(reach), y1.saturating_add(reach)).intersect(&area);
+            let v = mask_values(compiled.as_ref(), pixel, context, sv, sp);
+            if context == block {
+                s.write_region(block, &v);
+            } else {
+                let (cw, bw) = (context.width() as usize, block.width() as usize);
+                let left = (block.x0 - context.x0) as usize;
+                let inner: Vec<f32> = (block.y0..block.y1)
+                    .flat_map(|y| {
+                        let start = (y - context.y0) as usize * cw + left;
+                        v.get(start..start + bw).unwrap_or_default().iter().copied()
+                    })
+                    .collect();
+                s.write_region(block, &inner);
+            }
+            x0 = x1;
+        }
+        y0 = y1;
     }
     s
+}
+
+/// The combined mask values over `r`: vector-mask coverage and pixel-mask values, each blurred by
+/// its feather (continued past `r`'s edges with its edge values), multiplied.
+fn mask_values(compiled: Option<&photocraft_vector::CompiledVectorMask>, pixel: Option<&photocraft_doc::LayerMask>, r: Rect, sv: f32, sp: f32) -> Vec<f32> {
+    let (w, h) = (r.width() as usize, r.height() as usize);
+    // A slot initializer must not enter Rayon: another tile requesting the
+    // same mask could be stolen onto its stack and wait for its own build.
+    let mut v = match compiled {
+        Some(vm) => vm.render_sequential(r),
+        None => vec![1.0; w * h],
+    };
+    gaussian(&mut v, w, h, sv);
+    if let Some(m) = pixel {
+        let mut pm = Vec::new();
+        m.values_into(r, &mut pm);
+        gaussian(&mut pm, w, h, sp);
+        for (a, b) in v.iter_mut().zip(pm) {
+            *a *= b;
+        }
+    }
+    v
 }
 
 #[cfg(test)]

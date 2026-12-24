@@ -1752,9 +1752,9 @@ fn placed_blocks_parse_back() {
         assert!((a - b).abs() < 1e-9);
     }
     assert_eq!(p.stack, Some(stack));
-    let tb = photocraft_psd::TaggedBlock::new(*b"SoLd", sold.clone());
+    let tb = craft_psd::TaggedBlock::new(*b"SoLd", sold.clone());
     tb.check_structure().unwrap();
-    let pl = photocraft_psd::TaggedBlock::new(*b"PlLd", plld_bytes(&spec, &mut w));
+    let pl = craft_psd::TaggedBlock::new(*b"PlLd", plld_bytes(&spec, &mut w));
     pl.check_structure().unwrap();
     // A template keeps its other keys; an unmoved transform keeps its exact quad.
     let mut tmpl = sold_descriptor(&sold).unwrap();
@@ -1812,6 +1812,19 @@ fn quad_moved_detects_corner_changes() {
         photocraft_algo::transform::Homography::rect_to_quad([0.0, 0.0, 20.0, 10.0], [[3.0, 4.0], [23.0, 4.0], [20.0, 12.0], [3.0, 14.0]]).map(|h| h.0);
     assert!(quad_moved(&template, &spec, spec.warp), "one corner moved (Distort)");
     assert!(quad_moved(&Descriptor::new("null"), &spec, spec.warp), "no stored quad");
+}
+
+#[test]
+fn resaving_a_distant_placed_layer_preserves_a_small_rotation() {
+    let at = Affine::translate(200_000.0, -200_000.0);
+    let mut spec = PlacedSpec { idnt: "id", placed: "pl", transform: at, perspective: None, size: (20.0, 10.0), dpi: 72.0, warp: None, filter_fx: None };
+    let mut warnings = Vec::new();
+    let original = parse_sold(&sold_bytes(None, &spec, &mut warnings)).unwrap();
+    spec.transform = original.transform.mul(&Affine::rotate(0.25_f64.to_radians()));
+    let saved = parse_sold(&sold_bytes(Some(&original.descriptor), &spec, &mut warnings)).unwrap();
+    for (actual, expected) in saved.transform.m.iter().zip(spec.transform.m) {
+        assert!((actual - expected).abs() < 1e-9, "{:?} vs {:?}", saved.transform, spec.transform);
+    }
 }
 
 /// Corrupted placed-layer data and filter descriptors never panic: they parse to something
@@ -1967,8 +1980,11 @@ fn quilt_of(d: &Descriptor) -> Option<&Descriptor> {
 #[test]
 fn a_split_warp_past_the_quilt_limit_keeps_its_placement() {
     use photocraft_geom::warp::BezierMesh;
-    let mut mesh = BezierMesh::identity([0.0, 0.0, 50.0, 25.0], crate::blocks::QUILT_MAX_PATCHES, 1);
-    assert!(mesh.split_u(0.005));
+    // The mesh type itself stops at 64 patches a side, as a quilt does, so past-the-limit meshes are
+    // fitted knot by knot.
+    let patches = crate::blocks::QUILT_MAX_PATCHES + 1;
+    let us: Vec<f64> = (0..=patches).map(|i| i as f64 / patches as f64).collect();
+    let mut mesh = BezierMesh::fit(&|s, t| [50.0 * s, 25.0 * t], us, vec![0.0, 1.0]);
     mesh.points[0] = [-10.0, -5.0];
     let warp = Warp::custom(mesh, [0.0, 0.0, 50.0, 25.0]);
     let transform = Affine { m: [2.0, 0.0, 0.0, 2.0, 120.0, 210.0] };
