@@ -192,20 +192,26 @@ fn percent(x: f32, lo: f32, hi: f32) -> Value {
     Value::Integer(i32::from(clamp_i16(x.clamp(lo, hi))))
 }
 
-/// Vibrance payload. Photoshop omits a key whose value is 0, so the `temperature` and `tint`
-/// keys (#18836) are written only when non-zero: a layer without them keeps its old block bytes.
-/// A layer on the current method carries `useLegacy` false (#18837); a legacy layer has no
-/// `useLegacy` key at all, the layout older files have, so its bytes stay as before.
+/// Vibrance payload, as Photoshop writes it (#28978): a key whose stored value is 0 is left out (also one that becomes
+/// 0 once rounded), and the keys come in the order `temperature`, `tint`, `useLegacy`, `vibrance`, `Strt`. A layer on
+/// the current method carries `useLegacy` false (#18837); a legacy layer has no `useLegacy` key at all, the layout
+/// older files have, so an all-zero legacy layer is an empty descriptor.
 pub(super) fn vibrance(vibrance: f32, saturation: f32, temperature: f32, tint: f32, use_legacy: bool) -> Vec<u8> {
-    let mut d = Descriptor::new("null").with("vibrance", percent(vibrance, -100.0, 100.0)).with("Strt", percent(saturation, -100.0, 100.0));
-    if temperature != 0.0 {
-        d = d.with("temperature", percent(temperature, -100.0, 100.0));
-    }
-    if tint != 0.0 {
-        d = d.with("tint", percent(tint, -100.0, 100.0));
+    // A NaN is no stored value: it is left out like a 0.
+    let nonzero = |x: f32| (!x.is_nan() && x.clamp(-100.0, 100.0).round() != 0.0).then(|| percent(x, -100.0, 100.0));
+    let mut d = Descriptor::new("null");
+    for (key, value) in [("temperature", nonzero(temperature)), ("tint", nonzero(tint))] {
+        if let Some(value) = value {
+            d = d.with(key, value);
+        }
     }
     if !use_legacy {
         d = d.with("useLegacy", Value::Boolean(false));
+    }
+    for (key, value) in [("vibrance", nonzero(vibrance)), ("Strt", nonzero(saturation))] {
+        if let Some(value) = value {
+            d = d.with(key, value);
+        }
     }
     VersionedDescriptor::new(d).to_bytes()
 }
