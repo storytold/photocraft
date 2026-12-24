@@ -97,7 +97,7 @@ fn enabled(h: &H, id: &str) -> bool {
 fn the_entry_stands_before_screen_mode_and_needs_a_document_without_artboards() {
     let mut h = harness();
     let rows = crate::menus::menu_rows(h.state());
-    let at = rows.iter().position(|row| row.command.id.to_string() == COMMAND).expect("the View menu's row");
+    let at = rows.iter().position(|row| row.command.id == COMMAND).expect("the View menu's row");
     assert_eq!(rows[at].path, ["View"]);
     assert_eq!(rows[at + 1].path, ["View", "Screen Mode"]);
     assert!(enabled(&h, COMMAND));
