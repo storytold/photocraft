@@ -1184,13 +1184,23 @@ pub(crate) fn journal_artboard(s: &Session, id: &str, params: &mut Value) {
     if id != CMD && id != "layer.duplicate" {
         return;
     }
-    let Some(board) = params.as_object_mut().and_then(|p| p.remove("artboardId")).and_then(|v| v.as_u64()).map(LayerId) else { return };
+    let Some(board) = params.get("artboardId").map(|v| v.as_u64().map(LayerId)) else { return };
     // Duplicate Layer takes an artboard only within the active document (#27140).
     let dest = if id == CMD { doc_index(s, params, "document") } else { Ok(s.active_index()) };
-    let Ok(Some(dest)) = dest else { return };
-    let name = s.documents().get(dest).and_then(|d| d.doc.layer(board)).map(|l| l.name.clone());
-    if let (Some(name), Some(p)) = (name, params.as_object_mut()) {
-        p.insert("artboard".into(), json!(name));
+    let doc = dest.ok().flatten().and_then(|dest| s.documents().get(dest)).map(|d| &d.doc);
+    let layer = board.and_then(|board| doc.and_then(|d| d.layer(board)));
+    // A name alone means the topmost artboard of that name. Duplicate Layer's step keeps the id of another one, so a
+    // replay in the same document puts the copy on that artboard or fails, and never on a different one (#27140).
+    let topmost = |name: &str| doc.and_then(|d| d.artboards().into_iter().rfind(|(_, n, _)| *n == name)).map(|(top, ..)| top);
+    let keep_id = id != CMD && layer.is_some_and(|l| topmost(&l.name).is_some_and(|top| Some(top) != board));
+    let Some(p) = params.as_object_mut() else { return };
+    if keep_id {
+        p.remove("artboard");
+        return;
+    }
+    p.remove("artboardId");
+    if let Some(layer) = layer {
+        p.insert("artboard".into(), json!(layer.name.clone()));
     }
 }
 
