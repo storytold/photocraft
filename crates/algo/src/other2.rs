@@ -19,9 +19,9 @@ pub(crate) fn custom(src: &Image, out: Rect, ctx: &Ctx, kernel: &[f32], scale: f
     let off = offset / 255.0;
     let sub = crate::fxutil::subtractive(ctx);
     let mut res = src.crop(out);
-    if k.is_empty() {
-        return res;
-    }
+    // An all-zero kernel is not the identity: the sum is 0, so every colour
+    // channel becomes the offset alone (black at offset 0), as in the native
+    // convolution. Only the alpha is kept.
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
         for (c, v) in px.iter_mut().enumerate().take(cc) {
@@ -268,6 +268,31 @@ mod tests {
                             if alpha {
                                 assert_eq!(actual[4], original[4]);
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn custom_zero_kernel_leaves_only_the_offset() {
+        // Σ kernel·pixel is 0, so the result is offset/255 on every colour
+        // channel (black at offset 0; in CMYK, ink 1 − offset/255), not the
+        // unchanged image. Alpha is kept.
+        for depth in DEPTHS {
+            for mode in [ColorMode::Rgb, ColorMode::Cmyk] {
+                let (src, b) = custom_fixture(depth, mode, true);
+                for offset in [0.0, 51.0, -51.0] {
+                    let out = run_custom(&src, b, vec![0.0; 25], 1.0, offset);
+                    let want = if mode == ColorMode::Cmyk { 1.0 - offset / 255.0 } else { offset / 255.0 };
+                    for y in b.y0..b.y1 {
+                        for x in b.x0..b.x1 {
+                            let actual = out.pixel(x, y);
+                            for c in 0..actual.len() - 1 {
+                                assert_sample(actual[c], want, depth);
+                            }
+                            assert_eq!(actual[actual.len() - 1], src.pixel(x, y)[actual.len() - 1], "{depth:?} {mode:?} alpha kept");
                         }
                     }
                 }
