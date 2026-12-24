@@ -8,6 +8,8 @@ on:
       - CLAUDE.md
       - .github/workflows/house-rules.yml
   pull_request:
+    # Runs on the `full-ci` label or in a merge batch only (see ci.yml).
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - AGENTS.md
       - CLAUDE.md
@@ -18,11 +20,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: house-rules-${{ github.ref }}
+  # Adding any label but `full-ci` runs nothing and gets a group of its own, so it cancels no run.
+  group: house-rules-${{ (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   house-rules:
+    if: (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || (startsWith(github.head_ref, 'integration-') && github.event.pull_request.head.repo.full_name == github.repository))
     uses: storytold/craft-common-actions/.github/workflows/house-rules.yml@main
     with:
       rust: true

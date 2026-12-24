@@ -10,6 +10,8 @@ on:
   push:
     branches: [release]
   pull_request:
+    # Runs on the `full-ci` label or in a merge batch only (see ci.yml).
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - .github/workflows/windows-arm64.yml
       - packaging/windows/**
@@ -18,7 +20,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: windows-arm64-${{ github.ref }}
+  # Adding any label but `full-ci` runs nothing and gets a group of its own, so it cancels no run.
+  group: windows-arm64-${{ (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && github.ref || github.run_id }}
   cancel-in-progress: true
 
 permissions:
@@ -26,6 +29,7 @@ permissions:
 
 jobs:
   windows-arm64:
+    if: (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || (startsWith(github.head_ref, 'integration-') && github.event.pull_request.head.repo.full_name == github.repository))
     # Intentionally tracked at @main (not SHA-pinned) so org-wide CI improvements, security fixes, and build optimizations propagate without PR churn across all craftapp repos.
     uses: storytold/craft-common-actions/.github/workflows/windows-arm64.yml@main
     with:

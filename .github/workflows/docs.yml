@@ -10,6 +10,8 @@ on:
       - "SECURITY.md"
       - ".github/workflows/docs.yml"
   pull_request:
+    # Runs on the `full-ci` label or in a merge batch only (see ci.yml).
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - "book/**"
       - "docs/**"
@@ -22,11 +24,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: docs-${{ github.ref }}
+  # Adding any label but `full-ci` runs nothing and gets a group of its own, so it cancels no run.
+  group: docs-${{ (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   build:
+    if: (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || (startsWith(github.head_ref, 'integration-') && github.event.pull_request.head.repo.full_name == github.repository))
     name: mdBook build
     # Tracks @main so suite-wide CI fixes reach every app without a PR in each repository.
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
