@@ -1,11 +1,14 @@
 //! Layer › Rasterize › Layer Style (#2245): bake a layer's effects into its pixels.
 //!
-//! The layer is rendered alone by the compositor (the same path as the canvas) in Normal mode, so
-//! its effects, opacity, fill opacity, masks and the This Layer ranges of Blend If end up in the
-//! pixels. What is left is a plain Normal layer at 100 % (#30587): the blend mode, knockout,
-//! excluded channels and the Underlying Layer ranges need the layers beneath and are dropped, so
-//! an outside stroke on a Multiply layer keeps its colour. Dissolve is baked as its dither. For a
-//! Normal layer whose effects blend Normal the document looks the same before and after. An
+//! The layer is rendered alone by the compositor (the same path as the canvas) in Normal mode (in
+//! Dissolve for a Dissolve layer), so its effects, opacity, fill opacity, masks and the This Layer
+//! ranges of Blend If end up in the pixels. What is left is a plain Normal layer at 100 %
+//! (#30587): the blend mode, knockout, excluded channels and the Underlying Layer ranges need the
+//! layers beneath and are dropped, so an outside stroke on a Multiply layer keeps its colour.
+//! Dissolve is baked as its dither. Blend If and excluded channels are dropped only in the modes
+//! that apply them (RGB, Grayscale, Duotone); in other modes they never reached the pixels and
+//! stay on the layer. For a Normal layer without knockout, excluded channels or Underlying Layer
+//! ranges, whose effects blend Normal, the document looks the same before and after. An
 //! effect in another mode (a Multiply shadow, a Screen glow) is evaluated against the
 //! transparent backdrop of the isolated layer, so it can look different afterwards; no single
 //! layer of pixels can blend one part Multiply and another Screen.
@@ -51,6 +54,10 @@ fn bake_one(s: &mut Session, id: LayerId, key: &str) -> Result<bool> {
         }
         let canvas = doc.bounds();
         let fmt = doc.pixel_format();
+        // Only some modes apply Blend If and excluded channels (the compositor leaves them out in
+        // CMYK, Lab and Multichannel). Where they never reached the pixels, they stay on the layer.
+        let blend_if_applied = photocraft_compose::blend_if_active(&l, doc.mode);
+        let channels_applied = photocraft_compose::channel_weights(&l, doc.mode).is_some();
         // The pixels (also those past the canvas) and everything the effects reach from them.
         let area = photocraft_compose::layer_bounds(&l, canvas).inflate(photocraft_compose::effects::margin(&l).max(0));
         let mut alone = l.clone();
@@ -94,8 +101,12 @@ fn bake_one(s: &mut Session, id: LayerId, key: &str) -> Result<bool> {
         l.blend = BlendMode::Normal;
         l.opacity = 1.0;
         l.fill_opacity = 1.0;
-        l.blend_if = Default::default();
-        l.excluded_channels = 0;
+        if blend_if_applied {
+            l.blend_if = Default::default();
+        }
+        if channels_applied {
+            l.excluded_channels = 0;
+        }
         l.advanced.knockout = Knockout::None;
         l.mask = None;
         l.vector_mask = None;

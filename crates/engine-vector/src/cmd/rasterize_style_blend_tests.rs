@@ -122,3 +122,33 @@ fn advanced_blending_does_not_stay_on_the_baked_layer() {
         assert!((px.rgba(x, 24)[3] - 0.6).abs() <= 1.0 / 255.0, "stroke at {x}");
     }
 }
+
+/// CMYK documents don't apply Blend If or excluded channels, so they never reached the pixels:
+/// the layer keeps both.
+#[test]
+fn blend_if_and_excluded_channels_stay_where_the_mode_does_not_apply_them() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 48, "mode": "cmyk"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("Paint square and set advanced blending", |doc, _| {
+        let fmt = doc.pixel_format();
+        let green = photocraft_raster::from_rgba(&fmt, [0.0, 1.0, 0.0, 1.0]);
+        let l = doc.layer_mut(id).unwrap();
+        l.surface_mut().unwrap().fill_rect(Rect::new(20, 12, 44, 36), &green);
+        l.blend_if.set(0, [BlendRange { white: [120, 120], ..BlendRange::FULL }, BlendRange::FULL]);
+        l.excluded_channels = 1;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.layerStyle.stroke", json!({"size": 3, "position": "outside", "color": "#ff0000", "blend": "normal"})).unwrap();
+    let (blend_if, excluded) = {
+        let l = s.active().unwrap().doc.layer(id).unwrap();
+        (l.blend_if.clone(), l.excluded_channels)
+    };
+    s.execute("layer.rasterize.layerStyle", json!({})).unwrap();
+    let l = s.active().unwrap().doc.layer(id).unwrap();
+    assert!(l.effects.items.is_empty());
+    assert!(!l.blend_if.is_default());
+    assert_eq!((l.blend_if.clone(), l.excluded_channels), (blend_if, excluded));
+}
