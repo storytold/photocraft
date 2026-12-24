@@ -130,6 +130,31 @@ fn alt_click_in_a_text_edit_still_clears_the_overrides() {
 }
 
 #[test]
+fn another_kind_of_active_layer_keeps_the_clicks_as_they_were() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mixed = || {
+        let (mut h, layer) = harness("characterStyles");
+        let background = h.state().session.active().unwrap().doc.background().expect("a Background").id;
+        h.state_mut().run("layer.select", json!({"layer": background.0, "mode": "add"})).unwrap();
+        h.run_steps(4);
+        let st = h.state().session.active().unwrap();
+        assert!(st.selected_layers().contains(&LayerId(layer)), "the type layer stays selected");
+        assert_eq!(st.active_layer(), Some(background), "the other kind of layer is active");
+        (h, layer)
+    };
+    let (mut h, layer) = mixed();
+    let (before, states) = (text(&h, layer), history(&h));
+    click_row(&mut h, "Quiet", Modifiers::SHIFT);
+    assert!(text(&h, layer) == before && history(&h) == states, "Shift+click only selects the row");
+
+    let (mut h, layer) = mixed();
+    let before = text(&h, layer).char_runs()[0].style.size_pt;
+    click_row(&mut h, "Quiet", Modifiers::ALT);
+    let after = text(&h, layer).char_runs()[0].style.size_pt;
+    assert!(after < before, "Alt+click still applies the style and clears the overrides: {before} to {after}");
+}
+
+#[test]
 fn only_the_paragraph_rows_describe_alt_click_and_alt_click_still_applies_there() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     for (name, says) in [("characterStyles", false), ("paragraphStyles", true)] {
