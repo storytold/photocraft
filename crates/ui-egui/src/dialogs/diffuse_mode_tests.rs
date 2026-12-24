@@ -47,12 +47,10 @@ fn click(h: &mut H, role: Role, label: &str) {
     h.run_steps(3);
 }
 
-/// The mode the live preview of the open dialog is asked for.
-fn previewed_mode(h: &mut H) -> Option<String> {
-    let ctx = h.ctx.clone();
-    let app = h.state_mut();
-    crate::canvas::ensure_filter_preview(app, 0, &ctx);
-    app.filter_preview.as_ref().and_then(|preview| preview.key.params["mode"].as_str().map(str::to_owned))
+/// The mode the live preview of the open dialog was asked for by the frames run so far. It only reads: asking here
+/// for a preview would hide a dialog that never asks for one.
+fn previewed_mode(h: &H) -> Option<String> {
+    h.state().filter_preview.as_ref().and_then(|preview| preview.key.params["mode"].as_str().map(str::to_owned))
 }
 
 #[test]
@@ -66,7 +64,7 @@ fn mode_is_a_radio_group_remembered_after_ok_only() {
 
     click(&mut h, Role::RadioButton, "Anisotropic");
     assert_eq!(mode(&h, id).as_deref(), Some("anisotropic"));
-    assert_eq!(previewed_mode(&mut h).as_deref(), Some("anisotropic"), "a click updates the preview");
+    assert_eq!(previewed_mode(&h).as_deref(), Some("anisotropic"), "a click updates the preview");
     click(&mut h, Role::Button, "OK");
 
     let id = open(&mut h);
@@ -86,7 +84,7 @@ fn mode_is_a_radio_group_remembered_after_ok_only() {
     h.run_steps(3);
     assert_eq!(selected(&h), ["Darken Only"], "arrow and Space choose a mode");
     assert_eq!(mode(&h, id).as_deref(), Some("darkenOnly"));
-    assert_eq!(previewed_mode(&mut h).as_deref(), Some("darkenOnly"), "a key choice updates the preview");
+    assert_eq!(previewed_mode(&h).as_deref(), Some("darkenOnly"), "a key choice updates the preview");
     click(&mut h, Role::Button, "Cancel");
 
     open(&mut h);
