@@ -750,7 +750,7 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     fade_opacity::show_alert(app, ctx);
 }
 
-/// One pass of the dialogs: the guide edit follows its dialog, the palette shows, the filter preview and the Preferences window are fed, the
+/// One pass of the dialogs: the guide edit follows its dialog, the filter preview and the Preferences window are fed, the
 /// framework's host runs every open dialog, and the results are taken. A frame that runs a second pass runs this again;
 /// the host applies only a pass's own input and a result is taken once, so nothing acts twice.
 pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
@@ -758,7 +758,6 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         ui.ctx().request_repaint();
     }
     crate::type_panels_ui::color_picker::check(app, ui.ctx());
-    palette::show(app, ui);
     crate::filter_dialog::reconcile_match_color(app);
     adjust_dialog::feed_gradient_map_reset(app);
     filter_preview_ui::feed(app, ui.ctx());

@@ -128,22 +128,19 @@ fn a_dialog_or_menu_escape_does_not_also_leave_home() {
 fn a_focused_text_editor_keeps_its_escape_instead_of_leaving_home() {
     let mut h = app(None);
     let ctx = h.ctx.clone();
-    // Use the real Home-reachable editor and frame routing. A raw egui TextEdit's default
-    // filter relinquishes focus on Escape before ui_body, unlike the framework's editor.
-    crate::menus::invoke(h.state_mut(), &ctx, "edit.search", json!({})).unwrap();
+    // Use a real Home-reachable editor and frame routing: a field of the floating options bar, which stays over Home.
+    // A raw egui TextEdit's default filter relinquishes focus on Escape before ui_body, unlike the framework's editor.
+    h.state_mut().ui.tool = crate::state::Tool::RectMarquee;
+    crate::menus::invoke(h.state_mut(), &ctx, "window.optionsBar.float", json!({"x": 200, "y": 150})).unwrap();
     h.run_steps(4);
-    assert!(h.state().ui.palette.open);
-    assert!(h.get_by_label("Search commands").is_focused(), "the named editor owns focus");
+    h.get_by_label("Feather").click();
+    h.run_steps(4);
+    assert!(home(&mut h), "the bar floats over Home");
+    assert!(h.get_by_label("Feather").is_focused(), "the named editor owns focus");
     assert!(h.ctx.text_edit_focused(), "text focus is present before the Escape pass");
     assert!(crate::canvas::start_screen::home_escape_blocked(h.state(), &ctx), "the before-UI guard sees the editor");
     escape(&mut h);
     assert!(home(&mut h), "the editor's Escape does not also dismiss Home");
-    // Closing the palette is its own command, so this test does not prescribe its Escape stages.
-    if h.state().ui.palette.open {
-        crate::menus::invoke(h.state_mut(), &ctx, "edit.search", json!({})).unwrap();
-        h.run_steps(4);
-    }
-    assert!(!h.state().ui.palette.open);
     escape(&mut h);
     assert_empty_workspace(&mut h);
 }

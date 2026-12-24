@@ -1,4 +1,4 @@
-//! Edit › Search keeps the query when the palette closes (#26538).
+//! Edit › Search keeps the query when its panel closes (#26538).
 
 use egui::{Event, Key, Modifiers, accesskit::Role};
 use egui_kittest::Harness;
@@ -22,6 +22,8 @@ fn search(query: &str) -> App {
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "edit.search", json!({})).unwrap();
     h.run_steps(4);
+    h.get_by_label("Search commands").click();
+    h.run_steps(2);
     h.event(Event::Text(query.into()));
     h.run_steps(4);
     h
@@ -32,7 +34,7 @@ fn reopen(h: &mut App, query: &str) {
     h.key_press_modifiers(Modifiers::COMMAND, Key::F);
     h.run_steps(5);
     let field = h.get_by_label("Search commands");
-    assert!(field.is_focused());
+    assert!(!field.is_focused(), "opening leaves the keyboard with the app (#26535)");
     assert_eq!(field.value().as_deref(), Some(query));
 }
 
@@ -59,17 +61,19 @@ fn levels_by_keyboard_or_click_keeps_the_query_and_matches_after_cancel() {
 }
 
 #[test]
-fn a_tool_pick_keeps_the_query_and_clearing_it_shows_the_recent_tool() {
+fn a_tool_pick_keeps_the_query_and_clearing_it_shows_the_start_view() {
     let query = Tool::CloneStamp.label();
     let mut h = search(query);
     h.key_press(Key::Enter);
     h.run_steps(6);
     assert_eq!(h.state().ui.tool, Tool::CloneStamp);
     reopen(&mut h, query);
+    h.get_by_label("Search commands").click();
+    h.run_steps(2);
     h.key_press(Key::Escape);
     h.run_steps(4);
     assert_eq!(h.get_by_label("Search commands").value().as_deref(), Some(""));
-    assert!(h.query_all_by_role(Role::ListBoxOption).any(|n| n.accesskit_node().label().is_some_and(|s| s.starts_with(query))));
+    assert!(h.query_all_by_role(Role::ListBoxOption).next().is_none(), "the start view lists nothing (#26535)");
 }
 
 fn dismiss(h: &mut App) {

@@ -1,4 +1,4 @@
-//! Full Screen Mode picked in Edit › Search (the command palette) goes full screen (#24298).
+//! Full Screen Mode picked in Edit › Search (the docked panel) goes full screen (#24298).
 
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::shell::{ScreenMode, ScreenModeCommands};
@@ -17,7 +17,7 @@ fn app(doc: bool) -> (Box<PhotocraftApp>, egui::Context) {
 }
 
 /// One frame of the whole app, as the platform runs it: the runtime's output of the last pass first, then `events`.
-fn frame(app: &mut PhotocraftApp, ctx: &egui::Context, events: Vec<egui::Event>) {
+fn frame(app: &mut PhotocraftApp, ctx: &egui::Context, events: Vec<egui::Event>) -> Option<egui::accesskit::TreeUpdate> {
     app.framework_before_input(ctx);
     let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0)));
     let mut output = ctx.run_ui(egui::RawInput { events, screen_rect, ..Default::default() }, |ui| {
@@ -26,6 +26,17 @@ fn frame(app: &mut PhotocraftApp, ctx: &egui::Context, events: Vec<egui::Event>)
         app.ui_frame(ui, &mut frame);
     });
     output.textures_delta.clear();
+    output.platform_output.accesskit_update.take()
+}
+
+/// The middle of the Search panel's field, from the accessibility tree.
+fn search_field(app: &mut PhotocraftApp, ctx: &egui::Context) -> egui::Pos2 {
+    ctx.enable_accesskit();
+    let _ = frame(app, ctx, vec![]);
+    let tree = frame(app, ctx, vec![]).expect("the accessibility tree");
+    let (_, node) = tree.nodes.iter().find(|(_, n)| n.label() == Some("Search commands")).expect("the search field");
+    let at = node.bounds().expect("the field's bounds");
+    egui::pos2(((at.x0 + at.x1) / 2.0) as f32, ((at.y0 + at.y1) / 2.0) as f32)
 }
 
 fn enter(pressed: bool) -> egui::Event {
@@ -41,7 +52,13 @@ fn search_and_enter(app: &mut PhotocraftApp, ctx: &egui::Context, query: &str) {
     frame(app, ctx, vec![]);
     frame(app, ctx, vec![]);
     assert!(app.ui.palette.open, "Edit › Search opens the palette");
+    // The panel leaves the keyboard with the app until its field is clicked (#26535).
+    let field = search_field(app, ctx);
+    let press = |pressed| egui::Event::PointerButton { pos: field, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    frame(app, ctx, vec![egui::Event::PointerMoved(field), press(true)]);
+    frame(app, ctx, vec![press(false)]);
     frame(app, ctx, vec![egui::Event::Text(query.into())]);
+    frame(app, ctx, vec![]);
     frame(app, ctx, vec![]);
     frame(app, ctx, vec![enter(true), enter(false)]);
     for _ in 0..3 {

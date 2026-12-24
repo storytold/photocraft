@@ -800,7 +800,7 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
     }
     match id {
         "edit.search" => {
-            app.ui.palette.open = !app.ui.palette.open;
+            crate::palette::toggle(app);
             Ok(Value::Null)
         }
         "help.about" => Ok(dialog_reply(crate::credits::open_about(app, Default::default()))),

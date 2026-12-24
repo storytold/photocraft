@@ -303,7 +303,9 @@ impl PhotocraftApp {
                 } else {
                     // Shift+Tab hides the panels and keeps the tools: the toolbar is a panel of the dock.
                     let panels_hidden = cx.shell().is_some_and(|shell| shell.panels_hidden());
-                    crate::panel_docking::show(app, ui, panels_hidden);
+                    // Edit › Search takes the end edge at full height, and the dock lays out in what it leaves (#26535).
+                    let room = crate::palette::dock(app, ui);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| crate::panel_docking::show(app, ui, panels_hidden));
                 }
                 transform_tool::apply_waiting_warp(app);
                 notices::show(app, ui);

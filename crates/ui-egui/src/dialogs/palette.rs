@@ -1,28 +1,46 @@
-//! ⌘F command palette: the framework's `CommandPalette` over every menu command and tool.
+//! Edit › Search (⌘F): the framework's `CommandPalette` over every menu command and tool, docked in a side panel at the
+//! window's end edge (#26535).
 
-use craft::ui::contract::Bind;
+use craft::behavior::IconId;
+use craft::ui::buttons::IconButton;
+use craft::ui::contract::{Bind, MemoProps, MemoView, Pad, PaneEdge, Props as _, RowAlign, ShellPane, Show as _, ShowContainer as _};
+use craft::ui::display::Text;
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::{HelpEntry, SearchIndex, SearchWords, Synonyms};
-use craft::ui::patterns::panels::{CommandPalette, PaletteState as SearchState};
+use craft::ui::patterns::panels::{CommandPalette, PaletteFace, PaletteState as SearchState};
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::runtime::env::Env;
+use craft::ui::shell::ShellRegion;
+use craft::ui::style::TypeRole;
+use egui::Rect;
+use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
-/// The palette starts closed each session, without a query or recent commands.
+/// The panel's width in points, as the reference application's; a window too narrow for it gives it half its room.
+const WIDTH: f32 = 312.0;
+
+/// The panel starts closed each session, without a query or recent commands.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PaletteState {
-    /// The palette is open.
+    /// The panel is open. Home covers it.
     #[serde(skip)]
     pub open: bool,
+    /// The key focus is in the panel, which keeps Escape from the canvas.
+    #[serde(skip)]
+    pub(crate) focused: bool,
     /// The commands last run, newest first (per session).
     #[serde(skip)]
     pub recents: Vec<CommandRef>,
-    /// Reopening Search keeps the query until the active document changes (#26538).
+    /// Reopening Search keeps the query, unless the active document changed while it was closed (#26538).
     #[serde(skip)]
     search: SearchState,
     #[serde(skip)]
     active_generation: u64,
+    /// The panel was open in the last frame.
+    #[serde(skip)]
+    was_open: bool,
 }
 
 /// Every command the palette lists: the menu commands with their paths and English names, and one entry per tool's
@@ -57,24 +75,122 @@ fn palette_command(id: &str) -> CommandRef {
     if crate::shortcut_dispatch::is_screen_mode(id) { crate::shortcut_dispatch::keymap_command(id) } else { CommandRef::new(id) }
 }
 
-/// Shows the palette while `app.ui.palette.open` is set. A pick fires through the runtime as a palette command and
-/// runs where a menu's fired command runs, so nothing is invoked here.
-pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    if !app.ui.palette.open {
-        return;
+/// Edit › Search: opens or closes the panel. On Home it leaves Home and shows the panel in the workspace.
+pub(crate) fn toggle(app: &mut PhotocraftApp) {
+    if app.home_screen_up() {
+        app.ui.chrome.dismiss_home(app.session.documents().len());
+        app.ui.palette.open = true;
+    } else {
+        app.ui.palette.open = !app.ui.palette.open;
+    }
+}
+
+/// What the panel shows of the app besides the document, for its replay (`region_versions::search_panel`).
+pub(crate) fn shown(app: &PhotocraftApp) -> impl std::hash::Hash + '_ {
+    let state = &app.ui.palette;
+    (state.search.query.as_str(), state.search.selected, &state.recents)
+}
+
+/// Shows the panel at the end edge of `ui`'s room, at its full height, while it is open; returns the room it leaves. It
+/// is no layer, so the canvas and the panels stay in use beside it.
+pub(crate) fn dock(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> Rect {
+    let mut room = ui.max_rect();
+    let state = &mut app.ui.palette;
+    let was_open = std::mem::replace(&mut state.was_open, state.open);
+    state.focused = false;
+    if !state.open {
+        return room;
+    }
+    let generation = app.session.active_generation();
+    if std::mem::replace(&mut state.active_generation, generation) != generation && !was_open {
+        state.search = SearchState::default();
+    }
+    let width = WIDTH.min(room.width() / 2.0);
+    let mut at = room;
+    if crate::direction::is_rtl() {
+        at.max.x = room.min.x + width;
+        room.min.x = at.max.x;
+    } else {
+        at.min.x = room.max.x - width;
+        room.max.x = at.min.x;
     }
     let ctx = ui.ctx().clone();
-    let listed = entries(app, &ctx);
-    let env = Env::of(ui);
-    let view = env.view();
-    let index = SearchIndex::new(&view, &listed, &Synonyms::of(&view.words::<SearchWords>()));
-    let generation = app.session.active_generation();
-    let PaletteState { open, recents, search, active_generation } = &mut app.ui.palette;
-    if *active_generation != generation {
-        *active_generation = generation;
-        *search = SearchState::default();
+    let ((), focus) = craft::ui::runtime::focus::focus_in_run(&ctx, || {
+        ShellRegion::chrome(ShellPane::new("search").edge(PaneEdge::End).at(at)).label(tl!("Search")).show(ui, |ui, _| {
+            let version = crate::panels::region_versions::search_panel(app);
+            let _ =
+                MemoView::new("photocraft.search", Panel { version, app: &mut *app }, |panel: &mut Panel<'_>, ui: &mut egui::Ui| body(panel.app, ui)).show(ui);
+        });
+    });
+    app.ui.palette.focused = focus.is_some();
+    room
+}
+
+/// The panel's content: the app it reads, which its version stands for.
+#[derive(MemoProps)]
+struct Panel<'a> {
+    version: u64,
+    #[memo_props(covered_by = "version", reason = "the version holds everything the panel shows of the app")]
+    app: &'a mut PhotocraftApp,
+}
+
+/// The title and the close button, the search field with its results, and the settings button at the bottom. A pick
+/// fires through the runtime as a palette command and runs where a menu's fired command runs, so nothing is invoked
+/// here for it.
+fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
+    let (mut close, mut settings) = (false, false);
+    Stack::new()
+        .fill()
+        .pad(Pad::Regular)
+        .header(|ui, _| {
+            Stack::new()
+                .fill_width()
+                .footer(|ui, _| {
+                    let label = tl!("Close Search");
+                    close |= IconButton::new(IconId::new("close")).label(label).tooltip(label).show(ui).clicked();
+                })
+                .footer_beside()
+                .show(ui, |ui, _| {
+                    Text::new(tl!("Search")).role(TypeRole::Title).show(ui);
+                });
+        })
+        .footer(|ui, _| {
+            Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| {
+                let label = tl!("Search settings");
+                settings |= IconButton::new(IconId::new("settings")).label(label).tooltip(label).show(ui).clicked();
+            });
+        })
+        .footer_rule()
+        .show(ui, |ui, _| {
+            Text::new(tl!("Find tools, help, and more")).role(TypeRole::BodyStrong).show(ui);
+            // An empty query lists nothing, so the menus are read only for a search.
+            let listed = if app.ui.palette.search.query.trim().is_empty() { Vec::new() } else { entries(app, &ctx) };
+            let env = Env::of(ui);
+            let view = env.view();
+            let index = SearchIndex::new(&view, &listed, &Synonyms::of(&view.words::<SearchWords>()));
+            let PaletteState { open, recents, search, .. } = &mut app.ui.palette;
+            let before = search.query.clone();
+            CommandPalette::new(tl!("Search"), &listed, &index, Bind::bound(open))
+                .face(PaletteFace::Docked)
+                .placeholder(tl!("Search PhotoCraft"))
+                .state(Bind::bound(search))
+                .recents(Bind::bound(recents))
+                .show(ui);
+            // The first letters list their matches in the next frame, which reads the menus.
+            if before.trim().is_empty() && !search.query.trim().is_empty() {
+                ctx.request_repaint();
+            }
+        });
+    if close && let Err(e) = crate::menus::invoke(app, &ctx, crate::shortcuts::SEARCH_COMMAND, json!({})) {
+        app.ui.status = e;
+        app.ui.status_error = true;
     }
-    CommandPalette::new(tl!("Command Palette"), &listed, &index, Bind::bound(open)).state(Bind::bound(search)).recents(Bind::bound(recents)).show(ui);
+    if settings {
+        // The settings page is an item of its own (#26540, #26896).
+        app.ui.status = tl!("Search settings are not available yet").to_owned();
+        app.ui.status_error = true;
+    }
 }
 
 /// Records `id` as the most recently run command. The palette records its own picks; this covers commands run from
@@ -132,3 +248,7 @@ mod palette_screen_mode_tests;
 #[cfg(test)]
 #[path = "search_query_kept_tests.rs"]
 mod search_query_kept_tests;
+
+#[cfg(test)]
+#[path = "search_panel_dock_tests.rs"]
+mod search_panel_dock_tests;
