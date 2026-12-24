@@ -152,6 +152,19 @@ pub(crate) fn import_flat_with_options(
     import_flat_impl_with_options(name, bytes, opts, ctl, Some(STREAM_MIN_BYTES))
 }
 
+/// Whether the flat decode of `bytes` leaves the image turned as stored (Ignore Rotation Metadata): only a JPEG, a PNG
+/// (an animated one included) and a still WebP. An animated WebP opened as a document is still turned upright, and so is
+/// every other format: for HEIF and AVIF the codec's `keep_orientation` also skips the clean-aperture crop (the image would open at
+/// its full coded size, padding included), and for DPX and Cineon the scan direction in the file's own header.
+pub(crate) fn keeps_stored_orientation(format: Option<Format>, bytes: &[u8], opts: &crate::ImportOptions) -> bool {
+    opts.ignore_rotation
+        && match format {
+            Some(Format::Jpeg | Format::Png) => true,
+            Some(Format::WebP) => !codecs::webp_is_animated(bytes),
+            _ => false,
+        }
+}
+
 fn import_flat_impl_with_options(
     name: &str,
     bytes: &[u8],
@@ -161,6 +174,8 @@ fn import_flat_impl_with_options(
 ) -> Result<ImportResult, IoError> {
     // Detected once; every step below branches on it.
     let format = codecs::detect(bytes);
+    let one_plane = if format == Some(Format::Bmp) { bmp_with_one_plane(bytes) } else { None };
+    let bytes = one_plane.as_deref().unwrap_or(bytes);
     if format == Some(Format::Tiff) {
         // The banded decoder checks the cancellation between groups; a decode error is reported
         // as itself, not as the cancel that follows it.
@@ -181,7 +196,8 @@ fn import_flat_impl_with_options(
         Some(r) => (r, None),
         None => {
             let limits = if format == Some(Format::Jpeg) { jpeg_limits(bytes, opts, crate::memory::available)? } else { decode_limits(opts) };
-            let img = codecs::decode_as_with(format.ok_or(codecs::CodecError::UnknownFormat)?, bytes, &codecs::DecodeOptions { limits, ..Default::default() })
+            let decode = codecs::DecodeOptions { limits, keep_orientation: keeps_stored_orientation(format, bytes, opts) };
+            let img = codecs::decode_as_with(format.ok_or(codecs::CodecError::UnknownFormat)?, bytes, &decode)
                 .map_err(|e| if format == Some(Format::Png) { crate::png_size::refusal(bytes, &limits, e.into()) } else { e.into() })?;
             ctl.check().map_err(|_| IoError::Cancelled)?;
             ctl.progress(0.6);
@@ -193,6 +209,29 @@ fn import_flat_impl_with_options(
         read_png_indices(&mut r, bytes, ctl)?;
     }
     Ok(r)
+}
+
+/// A BMP whose header says it has 0 colour planes, with the count read as 1: the decoder refuses
+/// any count but 1, while other readers take 0 as the one plane a BMP always has (#26850). Only
+/// that field changes; `None` when the header already says 1 (or another count, still refused).
+fn bmp_with_one_plane(bytes: &[u8]) -> Option<Vec<u8>> {
+    // The DIB header follows the 14-byte file header; its size says where the plane count is: 8
+    // bytes in for the old `BITMAPCOREHEADER` (12 bytes), 12 in for `BITMAPINFOHEADER` and later.
+    let header = u32::from_le_bytes(bytes.get(14..18)?.try_into().ok()?);
+    let at = match header {
+        12 => 22,
+        40.. => 26,
+        _ => return None,
+    };
+    if bytes.get(at..at + 2)? != [0, 0] {
+        return None;
+    }
+    // Reserved fallibly, as the import's other buffers are: a copy that doesn't fit is the decoder's error, not an abort.
+    let mut fixed = Vec::new();
+    fixed.try_reserve_exact(bytes.len()).ok()?;
+    fixed.extend_from_slice(bytes);
+    fixed[at] = 1;
+    Some(fixed)
 }
 
 /// An image becoming a document's surface a bounded band of rows and a bounded batch of empty
@@ -4007,5 +4046,25 @@ mod jpeg_limits_tests {
         }
         assert!(default(&jpeg_header(0xC0, 8, 48_000, 34_200, 2)), "two components");
         assert!(default(b"not a jpeg"));
+    }
+}
+
+#[cfg(test)]
+mod keeps_stored_orientation_tests {
+    use super::*;
+
+    /// #25913: no fixture can carry a clean-aperture box or a turned film scan through the encoders, so the rule is
+    /// checked directly.
+    #[test]
+    fn ignore_rotation_keeps_only_jpeg_png_and_webp_as_stored() {
+        let on = crate::ImportOptions { ignore_rotation: true, ..Default::default() };
+        let off = crate::ImportOptions::default();
+        for format in [Format::Jpeg, Format::Png, Format::WebP] {
+            assert!(keeps_stored_orientation(Some(format), &[], &on), "{format:?} opens as stored");
+            assert!(!keeps_stored_orientation(Some(format), &[], &off), "{format:?}, setting off");
+        }
+        for format in [Format::Heif, Format::Avif, Format::Dpx, Format::Cineon] {
+            assert!(!keeps_stored_orientation(Some(format), &[], &on), "{format:?} stays upright");
+        }
     }
 }

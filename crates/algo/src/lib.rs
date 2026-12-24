@@ -36,6 +36,8 @@ pub mod dff;
 pub mod direct;
 mod distort;
 mod distort2;
+#[cfg(test)]
+mod dust_and_scratches_window_tests;
 pub mod erase;
 pub mod exif;
 pub mod faces;
@@ -77,6 +79,7 @@ mod render;
 pub mod render2;
 pub mod resample;
 pub mod retouch;
+pub mod scale_axes;
 pub mod scancrop;
 pub mod seam;
 pub mod segment;
@@ -1939,6 +1942,8 @@ mod selected_alpha_tests {
     }
 }
 
+#[cfg(test)]
+mod filter_gallery_graphic_pen_tests;
 #[cfg(test)]
 mod paint_bucket_alpha_edge_tests;
 #[cfg(test)]

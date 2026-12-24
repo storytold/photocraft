@@ -803,7 +803,13 @@ fn main() -> eframe::Result {
             };
             let settings = settings.and_then(|thread| thread.join().ok()).unwrap_or_else(services::settings_store);
             let interface = settings.0.get().prefs.interface.clone();
-            let mut services = services::native(automation, wake, settings);
+            let mut services = services::native(
+                automation,
+                wake,
+                settings,
+                #[cfg(target_os = "linux")]
+                cc.winit_window().cloned(),
+            );
             services.preset_store = presets;
             #[cfg(target_os = "linux")]
             {

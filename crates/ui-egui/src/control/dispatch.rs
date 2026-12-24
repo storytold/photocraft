@@ -202,6 +202,11 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
             "ok": false, "error": "command is unavailable while a modal dialog is open", "errorCode": "command_disabled", "reason": reason,
         }));
     }
+    // Under an open transform box the Layer menu is greyed whatever the params say: its commands would act on the
+    // layers from before the box (#27896).
+    if req.method == "ui.menu.invoke" && crate::transform_tool::greys_layer_menu(app, id) {
+        return control_error(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: crate::transform_tool::COMMIT_FIRST.into() });
+    }
     // A bare click on a row `ui.menu.list` reports greyed does nothing in the menu, so it refuses here with the reason
     // instead of opening a dialog whose OK can only fail (#26187). A request with params is a call for that command and
     // goes on to its own checks, and with no document open the command's own no-document reply stands. `engine.execute`
@@ -1229,7 +1234,9 @@ impl ViewSet {
         }
         if self.fit {
             app.ui.views[i].clear_pending();
-            app.ui.views[i].place(craft::ui::canvas::ViewCommands::FitOnScreen);
+            // The menu's command, so both give the same zoom, but without its ease.
+            app.ui.views[i].request_zoom_jump();
+            app.ui.views[i].request(craft::ui::canvas::ViewCommands::FitOnScreen);
         }
         if let Some(r) = self.rotation {
             app.ui.views[i].rotation = crate::canvas::document_display::kept_angle(r) as f32;
@@ -1896,10 +1903,30 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
         if !crate::preset_files_ui::is_preset_file(&name) {
             let recent = automation_location(app, path);
             app.opened_from_listed(path, recent.as_deref());
+            // The file the tab writes back to, by where it is: a root-relative request path names a
+            // file in the working directory to File › Save and to the comparison of files (#21863).
+            // With a write-location service that names no location (the file's path isn't lossless
+            // text), the tab records no file, as an automation save does: File › Save asks where to
+            // save. The request path is the file only when no such service is configured.
+            let save_path = match (save_path, app.services.automation_write_location.as_ref()) {
+                (Some(request), Some(locate)) => locate(&request),
+                (save_path, _) => save_path,
+            };
+            let mut recorded = None;
             if let Some(state) = app.session.active_mut()
                 && state.path.is_some()
             {
                 state.path = save_path;
+                recorded = Some((state.doc.id, state.path.clone()));
+            }
+            // `opened_from_listed` stamped the request path; File › Save checks the recorded one for
+            // another app's changes, so stamp the file it names, or drop the stamp when it names none.
+            match recorded {
+                Some((doc, Some(own))) => app.remember_stamp(doc, &own),
+                Some((doc, None)) => {
+                    app.disk_stamps.remove(&doc);
+                }
+                None => {}
             }
         }
         Ok(json!({"path": path, "name": name, "warnings": warnings}))

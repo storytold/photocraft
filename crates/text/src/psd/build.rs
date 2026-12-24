@@ -8,7 +8,7 @@ use super::import::{
 };
 use super::{
     AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, Orientation, ParagraphStyle, TextAlign, TextLayer, TextShape,
-    TySh, UnicodeString, ed, engine_data, enum_value, enumv, parse_tysh, write_tysh,
+    TySh, UnicodeString, dnum, ed, engine_data, enum_value, enumv, parse_tysh, write_tysh,
 };
 use photocraft_doc::text::{DynamicLayout, DynamicText};
 
@@ -1537,7 +1537,11 @@ fn dynamic_items(old: &Descriptor, d: DynamicText, same_layout: bool) -> Vec<(Id
             key("textDynamicPathEndOffset", offset("textDynamicPathEndOffset").unwrap_or(D::Double(end))),
         ]);
     } else {
-        items.push(key("textDynamicLineGap", number(d.line_spacing)));
+        // A line gap below zero was read as zero: when the line spacing is untouched, keep what the file stores.
+        let kept = old
+            .get("textDynamicLineGap")
+            .filter(|v| same_layout && dnum(Some(*v)).is_some_and(|g| g.is_finite() && (g as f32).max(DynamicText::LINE_SPACING_MIN) == d.line_spacing));
+        items.push(key("textDynamicLineGap", kept.cloned().unwrap_or_else(|| number(d.line_spacing))));
         items.push(key("textDynamicWordGapV2", number(d.word_spacing)));
     }
     items.push(key("textDynamicMagicPath", D::Boolean(true)));
