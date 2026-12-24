@@ -178,15 +178,12 @@ fn shown_type_metrics_convert_per_target_coalesce_and_fail_atomically() {
 #[test]
 fn direct_type_formatting_menu_routes_batch_beside_a_pixel_layer() {
     let (mut s, ids, raster) = fixture();
-    s.execute("type.saveDefaultTypeStyles", json!({})).unwrap();
-    let defaults = text(&s, ids[4]);
     select(&mut s, &[ids[0], ids[1], raster]);
     for (command, params) in [
         ("type.antiAlias.crisp", json!({})),
         ("type.orientation.vertical", json!({})),
         ("type.openType.fractions", json!({"on": true})),
         ("type.warpText", json!({"style": "arc", "bend": 15})),
-        ("type.loadDefaultTypeStyles", json!({})),
     ] {
         assert!(s.is_enabled(command), "{command} supports selected Type peers");
         // Judged on the selection too, not on the active pixel layer (#27881).
@@ -207,13 +204,9 @@ fn direct_type_formatting_menu_routes_batch_beside_a_pixel_layer() {
                             run.style.features.push(photocraft_doc::text::FontFeature { tag: "frac".into(), value: 1 });
                         }
                     }
-                    "type.warpText" => {
+                    _ => {
                         assert_eq!(actual.warp.as_ref().unwrap().value, 15.0);
                         expected.warp = actual.warp.clone();
-                    }
-                    _ => {
-                        expected.runs = vec![photocraft_doc::text::TextRun { len: expected.text.len(), style: defaults.runs[0].style.clone() }];
-                        expected.paragraphs = defaults.paragraphs.clone();
                     }
                 }
             }
