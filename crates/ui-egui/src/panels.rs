@@ -171,6 +171,8 @@ mod unsupported_marker_tests;
 mod adjustment_row_glyph_tests;
 #[cfg(test)]
 mod layers_footer_new_layer_tests;
+#[cfg(test)]
+mod layers_footer_refused_tests;
 
 #[cfg(test)]
 mod swatch_type_tests {
