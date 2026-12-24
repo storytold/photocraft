@@ -113,6 +113,21 @@ fn a_transform_the_journal_dropped_is_not_repeated() {
 }
 
 #[test]
+fn a_dropped_scale_is_not_repeated_for_the_transform_after_it() {
+    for params in [json!({"rotate": 90}), json!({"dx": 10}), json!({"scaleX": 100, "scaleY": 100})] {
+        let (mut s, _, _) = two_layers();
+        let checkpoint = crate::analysis_cmds::Checkpoint::of(&s).unwrap();
+        s.execute("edit.transform", half()).unwrap();
+        checkpoint.restore(&mut s).unwrap();
+        s.execute("edit.transform", params.clone()).unwrap();
+        let before = s.active().unwrap().doc.clone();
+        let error = s.execute(AGAIN, json!({})).unwrap_err().to_string();
+        assert!(error.contains("can't be repeated"), "{params}: {error}");
+        assert!(s.active().unwrap().doc == before, "{params}");
+    }
+}
+
+#[test]
 fn a_rotation_or_move_given_as_numbers_is_refused_as_before() {
     for params in [json!({"rotate": 90}), json!({"dx": 10}), json!({"scaleX": 50, "scaleY": 50, "dy": 10})] {
         let (mut s, _, _) = two_layers();

@@ -1576,9 +1576,7 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
         step_name,
         move |doc, _, ctx| ctx.stage(0.0, 1.0, "Transforming", |ctl| transform_doc(doc, id, &ids, &p, lone, &h, affine, (interp, default), background, ctl)),
         move |s, ()| {
-            if let Some(matrix) = percent_scale {
-                crate::edit_cmds::remember_percent_scale(s, matrix);
-            }
+            crate::edit_cmds::remember_percent_scale(s, percent_scale);
             Ok(json!({"rect": rect, "layers": layers}))
         },
     )

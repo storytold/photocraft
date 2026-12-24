@@ -1233,13 +1233,14 @@ fn journaled_transforms(s: &Session) -> usize {
     s.journal.iter().filter(|(id, _)| id == "edit.transform").count()
 }
 
-/// Keeps the matrix of a scale given in percent, whose `edit.transform` is journaled next, for
-/// Transform Again (#28319).
-pub(crate) fn remember_percent_scale(s: &mut Session, matrix: [f64; 6]) {
+/// Every `edit.transform` calls this just before it is journaled, with its matrix when it is a scale
+/// given in percent, for Transform Again (#28319).
+pub(crate) fn remember_percent_scale(s: &mut Session, matrix: Option<[f64; 6]>) {
     let at = journaled_transforms(s);
-    // Entries from here on belong to transforms the journal has dropped since.
+    // Entries from here on belong to transforms the journal has dropped since. Any transform clears
+    // them, or a rotation journaled in such a place would repeat the dropped scale.
     s.edit_state.percent_scales.retain(|(i, _)| *i < at);
-    s.edit_state.percent_scales.push((at, matrix));
+    s.edit_state.percent_scales.extend(matrix.map(|matrix| (at, matrix)));
 }
 
 /// The matrix of the last transform when that was a scale given in percent.
