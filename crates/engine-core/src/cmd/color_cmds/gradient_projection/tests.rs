@@ -29,6 +29,11 @@ fn transform(from: ColorMode) -> Transform {
     Transform::new(source.profile(), Builtin::GrayGamma22.profile(), Intent::RelativeColorimetric, true).unwrap()
 }
 
+/// To Grayscale, out of a document without a profile of its own.
+fn conversion(from: ColorMode, transform: &Transform) -> Conversion<'_> {
+    Conversion { from, to: ColorMode::Grayscale, transform, separation: (from == ColorMode::Cmyk).then_some(Separation(None)) }
+}
+
 #[test]
 fn bounded_projection_preserves_modes_conversion_order_and_complete_cache_equality() {
     for from in [ColorMode::Cmyk, ColorMode::Lab] {
@@ -42,8 +47,11 @@ fn bounded_projection_preserves_modes_conversion_order_and_complete_cache_equali
                     let original = fill.clone();
                     let transform = transform(from);
                     let mut mode = fill.clone();
-                    super::super::convert_fill(&mut mode, from, &mut |color| convert_color(color, from, ColorMode::Grayscale, &transform));
-                    let projected = try_project(&fill, Some(&fill), from, ColorMode::Grayscale, &transform, 8 * 1024 * 1024).unwrap().unwrap();
+                    let conversion = conversion(from, &transform);
+                    super::super::convert_fill(&mut mode, from, conversion.separation.as_ref(), &mut |color| {
+                        convert_color(color, from, ColorMode::Grayscale, &transform)
+                    });
+                    let projected = try_project(&fill, Some(&fill), &conversion, 8 * 1024 * 1024).unwrap().unwrap();
                     let metadata = match &mode {
                         Fill::Gradient { interpolation, .. } => interpolation.as_deref(),
                         _ => None,
@@ -76,8 +84,8 @@ fn a_budget_or_allocation_refusal_leaves_the_source_gradient_unchanged() {
     let from = ColorMode::Lab;
     let source = gradient(from, true, true);
     let original = source.clone();
-    assert!(try_project(&source, None, from, ColorMode::Grayscale, &transform(from), 0).is_err());
+    assert!(try_project(&source, None, &conversion(from, &transform(from)), 0).is_err());
     crate::allocation::fail_next_for_test();
-    assert!(try_project(&source, None, from, ColorMode::Grayscale, &transform(from), usize::MAX).is_err());
+    assert!(try_project(&source, None, &conversion(from, &transform(from)), usize::MAX).is_err());
     assert_eq!(source, original);
 }

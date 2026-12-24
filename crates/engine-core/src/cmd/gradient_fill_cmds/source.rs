@@ -134,12 +134,19 @@ fn through_document_inks(mut f: Fill, before: Option<&Fill>, space: &Arc<CmykSpa
         && gradient_bake::interpolation_matches(src, stops, opacity_stops)
     {
         let held = before.map(source_view);
-        let held: Vec<[f32; 3]> = match &held {
-            Some(Fill::Gradient { stops, .. }) => stops.iter().map(|(_, c)| c.to_rgb()).collect(),
+        let held: Vec<(f32, [f32; 3])> = match &held {
+            Some(Fill::Gradient { stops, .. }) => stops.iter().map(|(t, c)| (*t, c.to_rgb())).collect(),
             _ => Vec::new(),
         };
-        for (_, c) in &mut src.stops {
-            let [r, g, b] = held.iter().copied().find(|h| same_level(*h, c.to_rgb())).unwrap_or_else(|| printed(c.to_rgb(), space));
+        for (t, c) in &mut src.stops {
+            let rgb = c.to_rgb();
+            // The stop at the same location, else the closest colour: two stops can differ by less than a level.
+            let kept = held.iter().filter(|h| same_level(h.1, rgb)).min_by(|a, b| {
+                let rank = |h: &(f32, [f32; 3])| (h.0 != *t, h.1.iter().zip(rgb).map(|(a, b)| (a - b).abs()).sum::<f32>());
+                let (a, b) = (rank(a), rank(b));
+                a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+            });
+            let [r, g, b] = kept.map_or_else(|| printed(rgb, space), |h| h.1);
             *c = Color::rgba(r, g, b, c.alpha);
         }
         *stops = gradient_bake::bake_interpolation(src);

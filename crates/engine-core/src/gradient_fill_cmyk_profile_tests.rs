@@ -26,9 +26,9 @@ fn session(mode: &str, depth: u32, profile: Option<Arc<Vec<u8>>>) -> Session {
     s
 }
 
-/// A fill layer from `x` 0 to 800 with `colors` and `method`.
-fn fill_layer(s: &mut Session, colors: [&str; 2], method: &str) -> LayerId {
-    let stops = json!([[0, colors[0]], [1, colors[1]]]);
+/// A fill layer from `x` 0 to 800 with `colors`, evenly spaced, and `method`.
+fn fill_layer(s: &mut Session, colors: &[&str], method: &str) -> LayerId {
+    let stops: Vec<_> = colors.iter().enumerate().map(|(i, c)| json!([i as f64 / (colors.len() - 1) as f64, c])).collect();
     let id = s.execute(CREATE, json!({"from": [0, 2], "to": [800, 2], "stops": stops, "dither": false})).unwrap()["layer"].as_u64().unwrap();
     s.execute(SET, json!({"layer": id, "method": method, "smoothness": 100})).unwrap();
     LayerId(id)
@@ -66,12 +66,12 @@ fn every_pixel_is_the_ramp_of_the_printable_colours_through_the_profile() {
         format!("#{r:02x}{g:02x}{b:02x}")
     };
     for depth in [8, 16] {
-        for (colors, method) in [PAIRS[1], PAIRS[2]].into_iter().flat_map(|c| METHODS.map(|m| (c, m))) {
+        for (colors, method) in [&PAIRS[1][..], &PAIRS[2], &["#ff0000", "#00c800", "#0000ff"]].into_iter().flat_map(|c| METHODS.map(|m| (c, m))) {
             let mut cmyk = session("cmyk", depth, icc.clone());
             fill_layer(&mut cmyk, colors, method);
             let mut rgb = session("rgb", 16, None);
-            let [from, to] = colors.map(printable);
-            fill_layer(&mut rgb, [&from, &to], method);
+            let stops: Vec<_> = colors.iter().map(|c| printable(c)).collect();
+            fill_layer(&mut rgb, &stops.iter().map(String::as_str).collect::<Vec<_>>(), method);
             for (x, (inks, c)) in row(doc(&cmyk)).iter().zip(row(doc(&rgb))).enumerate() {
                 let want = with_cmyk_space(space.as_ref(), || rgb_to_cmyk([c[0], c[1], c[2]]));
                 assert!(far(inks, &want) < 0.015, "{depth} bit {colors:?} {method} x {x}: {inks:?}, want {want:?}");
@@ -87,7 +87,7 @@ fn a_black_stop_has_the_inks_of_painted_black() {
     let want = with_cmyk_space(space.as_ref(), || rgb_to_cmyk([0.0; 3]));
     for method in METHODS {
         let mut s = session("cmyk", 16, fogra39());
-        fill_layer(&mut s, PAIRS[0], method);
+        fill_layer(&mut s, &PAIRS[0], method);
         let got = row(doc(&s))[0].clone();
         assert!(far(&got, &want) < 0.015, "{method}: {got:?}, painted {want:?}");
     }
@@ -99,7 +99,7 @@ fn a_black_stop_has_the_inks_of_painted_black() {
 fn the_inks_are_the_measured_ones() {
     let want = [42.0, 73.3, 32.2, 18.0];
     let mut s = session("cmyk", 8, fogra39());
-    fill_layer(&mut s, PAIRS[2], "smooth");
+    fill_layer(&mut s, &PAIRS[2], "smooth");
     let got = row(doc(&s))[400].iter().map(|v| v * 100.0).collect::<Vec<_>>();
     assert!(far(&got, &want) < 15.0, "{got:?}, measured {want:?}");
 }
@@ -109,7 +109,7 @@ fn the_inks_are_the_measured_ones() {
 fn confirming_the_gradient_keeps_its_stops() {
     for (colors, method) in PAIRS.into_iter().flat_map(|c| METHODS.map(|m| (c, m))) {
         let mut s = session("cmyk", 16, fogra39());
-        let id = fill_layer(&mut s, colors, method);
+        let id = fill_layer(&mut s, &colors, method);
         let first = fill(doc(&s), id).clone();
         for _ in 0..2 {
             let g = s.execute(GET, json!({"layer": id.0})).unwrap();
@@ -127,7 +127,7 @@ fn confirming_the_gradient_keeps_its_stops() {
 fn a_save_keeps_the_method_and_the_inks() {
     for method in METHODS {
         let mut s = session("cmyk", 8, fogra39());
-        fill_layer(&mut s, PAIRS[2], method);
+        fill_layer(&mut s, &PAIRS[2], method);
         let out = photocraft_io::export(doc(&s), "x.psd", &photocraft_io::ExportOptions::default()).unwrap();
         let back = photocraft_io::import("x.psd", &out.bytes).unwrap().document;
         let kept = back.layers.iter().find_map(|l| match &l.content {
@@ -146,7 +146,7 @@ fn a_save_keeps_the_method_and_the_inks() {
 fn a_mode_change_converts_the_kept_gradient() {
     for (target, mode) in [(Builtin::SGray, ColorMode::Grayscale), (Builtin::Srgb, ColorMode::Rgb)] {
         let mut s = session("cmyk", 16, fogra39());
-        let id = fill_layer(&mut s, PAIRS[2], "smooth");
+        let id = fill_layer(&mut s, &PAIRS[2], "smooth");
         let mut d = doc(&s).clone();
         crate::color_cmds::convert_document(&mut d, target.profile(), craft_cms::Intent::RelativeColorimetric, true).unwrap();
         let Fill::Gradient { stops, opacity_stops, interpolation: Some(src), .. } = fill(&d, id) else { panic!("the kept gradient is gone") };
@@ -162,7 +162,7 @@ fn a_mode_change_keeps_a_gradient_stored_with_the_built_in_conversion() {
     for method in ["classic", "smooth", "perceptual", "linear"] {
         for command in [false, true] {
             let mut s = session("cmyk", 8, None);
-            let id = fill_layer(&mut s, PAIRS[2], method);
+            let id = fill_layer(&mut s, &PAIRS[2], method);
             Arc::make_mut(s.active_mut().unwrap().doc_mut()).icc_profile = fogra39();
             let d = if command {
                 s.execute("edit.convertToProfile", json!({"profile": "sgray", "flatten": false, "dither": true})).unwrap();
@@ -183,13 +183,67 @@ fn a_mode_change_keeps_a_gradient_stored_with_the_built_in_conversion() {
     }
 }
 
+/// The RGB stops are separated also when the document lost its own profile, or got the built-in one.
+#[test]
+fn a_mode_change_converts_the_kept_gradient_after_the_profile_changed() {
+    for profile in ["none", "coated-cmyk"] {
+        let mut s = session("cmyk", 16, fogra39());
+        let id = fill_layer(&mut s, &PAIRS[2], "smooth");
+        s.execute("edit.assignProfile", json!({"profile": profile})).unwrap();
+        s.execute("image.mode.grayscale", json!({})).unwrap();
+        let Fill::Gradient { stops, interpolation: Some(src), .. } = fill(doc(&s), id) else { panic!("the kept gradient is gone") };
+        assert!(src.stops.iter().all(|(_, c)| c.mode == ColorMode::Grayscale), "{profile}: {:?}", src.stops);
+        assert!(stops.iter().all(|(_, c)| far(&c.to_rgb(), &[c.to_rgb()[1]; 3]) < 0.01), "{profile}: {:?}", stops[0]);
+    }
+}
+
+/// Dither, Smoothness, transparency and a further stop follow the same measured rule, so changing
+/// them leaves the stops the profile prints.
+#[test]
+fn other_settings_keep_the_printable_stops() {
+    let mut s = session("cmyk", 16, fogra39());
+    let id = fill_layer(&mut s, &PAIRS[2], "perceptual");
+    let kept = |s: &Session| {
+        let Fill::Gradient { interpolation: Some(src), .. } = fill(doc(s), id) else { panic!("not a kept gradient") };
+        src.stops.clone()
+    };
+    let first = kept(&s);
+    for change in [json!({"dither": true}), json!({"smoothness": 40}), json!({"transparency": [[0, 100], [1, 0]]})] {
+        let mut p = change.clone();
+        p["layer"] = json!(id.0);
+        s.execute(SET, p).unwrap();
+        assert_eq!(kept(&s), first, "{change}");
+    }
+    s.execute(STOP, json!({"layer": id.0, "action": "add", "location": 0.5, "color": "#00c800"})).unwrap();
+    let three = kept(&s);
+    assert_eq!([three[0], three[2]], [first[0], first[1]]);
+    assert!(far(&three[1].1.to_rgb(), &[0.0, 200.0 / 255.0, 0.0]) > 0.05, "the new stop is printable: {three:?}");
+}
+
+/// Two stops less than a level apart stay two colours.
+#[test]
+fn nearly_equal_stops_are_not_merged() {
+    let mut s = session("cmyk", 16, None);
+    let near = json!([[0, [0.4, 0.4, 0.4, 1]], [1, [0.401, 0.401, 0.401, 1]]]);
+    let id = LayerId(s.execute(CREATE, json!({"from": [0, 2], "to": [800, 2], "stops": near})).unwrap()["layer"].as_u64().unwrap());
+    let kept = |s: &Session| {
+        let Fill::Gradient { interpolation: Some(src), .. } = fill(doc(s), id) else { panic!("not a kept gradient") };
+        src.stops.clone()
+    };
+    let first = kept(&s);
+    assert_ne!(first[0].1, first[1].1);
+    Arc::make_mut(s.active_mut().unwrap().doc_mut()).icc_profile = fogra39();
+    s.execute(SET, json!({"layer": id.0, "angle": 30})).unwrap();
+    assert_eq!(kept(&s), first);
+}
+
 /// Confirming a gradient, or a stop's colour, as it is records no History state; an edit records one.
 #[test]
 fn confirming_an_unchanged_gradient_records_no_state() {
     let states = |s: &Session| s.active().unwrap().history.past_len();
     for (colors, method) in PAIRS.into_iter().flat_map(|c| METHODS.map(|m| (c, m))) {
         let mut s = session("cmyk", 16, fogra39());
-        let id = fill_layer(&mut s, colors, method);
+        let id = fill_layer(&mut s, &colors, method);
         let before = states(&s);
         let g = s.execute(GET, json!({"layer": id.0})).unwrap();
         s.execute(SET, json!({"layer": id.0, "stops": g["stops"], "method": method, "smoothness": 100})).unwrap();
@@ -204,12 +258,12 @@ fn confirming_an_unchanged_gradient_records_no_state() {
 #[test]
 fn no_profile_keeps_the_built_in_conversion() {
     let mut s = session("cmyk", 8, None);
-    let id = fill_layer(&mut s, PAIRS[2], "smooth");
+    let id = fill_layer(&mut s, &PAIRS[2], "smooth");
     let Fill::Gradient { interpolation: Some(src), .. } = fill(doc(&s), id) else { panic!("not a kept gradient") };
     assert_eq!(src.stops[0].1.to_rgb(), [1.0, 0.0, 0.0]);
     let want = with_cmyk_space(None, || rgb_to_cmyk([1.0, 0.0, 0.0]));
     assert!(far(&row(doc(&s))[0], &want) < 0.015);
     let mut own = session("cmyk", 8, fogra39());
-    fill_layer(&mut own, PAIRS[2], "smooth");
+    fill_layer(&mut own, &PAIRS[2], "smooth");
     assert!(far(&row(doc(&own))[400], &row(doc(&s))[400]) > 0.05, "another profile, other inks");
 }
