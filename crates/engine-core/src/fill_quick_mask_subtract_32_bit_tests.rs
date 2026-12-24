@@ -12,6 +12,11 @@ const SOURCE: f32 = 0.75;
 
 /// A colour of `SOURCE` subtracted from a one-channel surface of `value`, at `opacity` through a selection of `coverage`.
 fn subtracted(sample: SampleType, value: f32, opacity: f32, coverage: Option<f32>, quick_mask: bool) -> f32 {
+    subtracted_color([SOURCE, SOURCE, SOURCE, 1.0], sample, value, opacity, coverage, quick_mask)
+}
+
+/// [`subtracted`] with the colour `color`.
+fn subtracted_color(color: [f32; 4], sample: SampleType, value: f32, opacity: f32, coverage: Option<f32>, quick_mask: bool) -> f32 {
     let gray = |v: f32| {
         let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, sample, false));
         s.fill_rect(AREA, &[v]);
@@ -21,7 +26,7 @@ fn subtracted(sample: SampleType, value: f32, opacity: f32, coverage: Option<f32
     let sel = coverage.map(gray);
     let b = Blend { mode: BlendMode::Subtract, opacity, keep_alpha: false, restore: false, threshold: false, mask_target: true };
     let fill = if quick_mask { blend_into_float_quick_mask } else { blend_into };
-    fill(&mut surf, AREA, &Source::Color([SOURCE, SOURCE, SOURCE, 1.0]), sel.as_ref(), b).unwrap();
+    fill(&mut surf, AREA, &Source::Color(color), sel.as_ref(), b).unwrap();
     surf.sample_channel(4, 4, 0)
 }
 
@@ -45,6 +50,14 @@ fn partial_opacity_or_coverage_blends_as_before() {
 }
 
 #[test]
+fn a_source_alpha_above_one_does_not_make_up_for_partial_opacity() {
+    let color = [SOURCE, SOURCE, SOURCE, 2.0];
+    let [got, before] = [true, false].map(|quick_mask| subtracted_color(color, SampleType::F32, 0.5, 0.5, None, quick_mask));
+    assert_eq!(got, before);
+}
+
+#[test]
 fn a_float_difference_stays_finite() {
-    assert!(subtracted(SampleType::F32, -f32::MAX, 1.0, None, true).is_finite());
+    let got = subtracted_color([f32::MAX, f32::MAX, f32::MAX, 1.0], SampleType::F32, -f32::MAX, 1.0, None, true);
+    assert!(got.is_finite() && got < 0.0, "{got}");
 }

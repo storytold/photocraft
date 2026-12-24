@@ -51,6 +51,31 @@ fn leaving_quick_mask_with_values_below_zero_gives_a_valid_selection() {
 }
 
 #[test]
+fn leaving_a_mask_wholly_below_zero_says_no_pixels_are_selected() {
+    let mut s = session("rgb", 32);
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    s.execute("edit.fill", color(0.5, "normal")).unwrap();
+    s.execute("edit.fill", color(SOURCE, "subtract")).unwrap();
+    let reply = s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    assert_eq!(reply["noPixels"], json!(true), "{reply}");
+    assert!(s.active().unwrap().doc.selection.is_none());
+}
+
+#[test]
+fn switching_an_empty_mask_below_zero_to_masked_areas_makes_it_colourless() {
+    let mut s = session("rgb", 32);
+    let options = |s: &mut Session, indicates: &str| s.execute("channel.options", json!({"channel": "quickMask", "indicates": indicates})).unwrap();
+    let value = |s: &Session| s.active().unwrap().doc.quick_mask.as_ref().unwrap().surface.sample_channel(8, 8, 0);
+    options(&mut s, "selected");
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    s.execute("edit.fill", color(1.0, "subtract")).unwrap();
+    assert!(value(&s) < 0.0, "{}", value(&s));
+    options(&mut s, "masked");
+    assert_eq!(value(&s), 1.0);
+}
+
+#[test]
 fn integer_depths_and_grayscale_stop_at_zero() {
     for (mode, depth) in [("rgb", 8), ("rgb", 16), ("grayscale", 32)] {
         assert_eq!(quick_mask(mode, depth, 0.5).1, 0.0, "{mode}/{depth}");

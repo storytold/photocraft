@@ -705,9 +705,14 @@ fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin: Rec
     let n = fmt.channels();
     let bpp = fmt.bytes_per_pixel();
     let blend = if mode == BlendMode::Dissolve { BlendMode::Normal } else { mode };
-    // A 32-bit target fades the finished blend in these modes too, as measured (#27894).
-    let inside_blend = psblend::fill_is_special(blend) && fmt.sample != SampleType::F32;
-    let below_zero = float_quick_mask && blend == BlendMode::Subtract && fmt.sample == SampleType::F32;
+    let mix = RgbMix {
+        blend,
+        // A 32-bit target fades the finished blend in these modes too, as measured (#27894).
+        inside_blend: psblend::fill_is_special(blend) && fmt.sample != SampleType::F32,
+        below_zero: float_quick_mask && blend == BlendMode::Subtract && fmt.sample == SampleType::F32,
+        keep: keep_alpha || !fmt.alpha,
+        restore,
+    };
     let mut px = [0.0f32; 8];
     let mut enc = [0.0f32; 8];
     // An opaque colour at full coverage in Normal mode just replaces the colour (and the alpha
@@ -786,29 +791,7 @@ fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin: Rec
                     continue;
                 }
             }
-            let keep = keep_alpha || !fmt.alpha;
-            let mut o = if below_zero && c[3] * k >= 1.0 {
-                // The plain difference, bounded so that repeated fills cannot reach infinity.
-                let sub = |i: usize| (d[i] - c[i]).clamp(-f32::MAX, f32::MAX);
-                [sub(0), sub(1), sub(2), d[3]]
-            } else if k < 1.0 && inside_blend {
-                // These modes take coverage and opacity inside the blend, as a layer's Fill, instead
-                // of fading the finished blend (#27894). Alpha kept is source atop: the colour an
-                // opaque pixel gets.
-                let backdrop = if keep { [d[0], d[1], d[2], 1.0] } else { d };
-                psblend::composite_fill(blend, backdrop, c, 1.0, k, 1.0)
-            } else if restore && blend == BlendMode::Normal {
-                lerp(d, c, k)
-            } else if keep {
-                // Alpha kept: source atop, so a half-transparent pixel takes the new colour by the
-                // source alpha alone (#5783).
-                photocraft_color::blend::composite_atop(blend, d, c, k)
-            } else {
-                photocraft_color::blend::composite(blend, d, c, k)
-            };
-            if keep {
-                o[3] = d[3];
-            }
+            let o = mix.mix(d, c, k);
             let m = from_rgba_into(fmt, o, &mut enc);
             // An 8-bit mask or channel target (Quick Mask, alpha channel, mask) filled at 50 %
             // opacity and mixed at 50 % coverage takes an exact half between two levels down, as the reference application
@@ -820,6 +803,47 @@ fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin: Rec
             }
             photocraft_raster::encode_pixel(fmt, enc.get(..m.min(n)).unwrap_or(&[]), pb);
         }
+    }
+}
+
+/// How a tile's pixels blend in RGB.
+struct RgbMix {
+    blend: BlendMode,
+    /// The mode takes coverage and opacity inside the blend.
+    inside_blend: bool,
+    /// Subtract keeps results below zero (#28221).
+    below_zero: bool,
+    /// The pixel's alpha stays.
+    keep: bool,
+    restore: bool,
+}
+
+impl RgbMix {
+    /// The source `c` over the pixel `d` at coverage `k`.
+    fn mix(&self, d: [f32; 4], c: [f32; 4], k: f32) -> [f32; 4] {
+        let mut o = if self.below_zero && k >= 1.0 && c[3] >= 1.0 {
+            // The plain difference, bounded so that repeated fills cannot reach infinity.
+            let sub = |i: usize| (d[i] - c[i]).clamp(-f32::MAX, f32::MAX);
+            [sub(0), sub(1), sub(2), d[3]]
+        } else if k < 1.0 && self.inside_blend {
+            // These modes take coverage and opacity inside the blend, as a layer's Fill, instead
+            // of fading the finished blend (#27894). Alpha kept is source atop: the colour an
+            // opaque pixel gets.
+            let backdrop = if self.keep { [d[0], d[1], d[2], 1.0] } else { d };
+            psblend::composite_fill(self.blend, backdrop, c, 1.0, k, 1.0)
+        } else if self.restore && self.blend == BlendMode::Normal {
+            lerp(d, c, k)
+        } else if self.keep {
+            // Alpha kept: source atop, so a half-transparent pixel takes the new colour by the
+            // source alpha alone (#5783).
+            photocraft_color::blend::composite_atop(self.blend, d, c, k)
+        } else {
+            photocraft_color::blend::composite(self.blend, d, c, k)
+        };
+        if self.keep {
+            o[3] = d[3];
+        }
+        o
     }
 }
 
