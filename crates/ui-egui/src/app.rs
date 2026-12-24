@@ -265,6 +265,7 @@ impl PhotocraftApp {
             updates_rt: Default::default(),
             discard: None,
             close_request_active: None,
+            close_from_tab_menu: false,
             save_all: None,
             parked_save: None,
             save_dirs: HashMap::new(),

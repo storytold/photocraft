@@ -839,6 +839,9 @@ pub struct PhotocraftApp {
     pub(crate) discard: Option<discard_ui::Prompt>,
     /// Original active document while an answered close resumes; outer None means no override.
     pub(crate) close_request_active: Option<Option<photocraft_doc::DocId>>,
+    /// Set while the document tab's menu runs Close All or Close Others, which go through the documents in another
+    /// order than the File menu's (see `discard_ui`).
+    pub(crate) close_from_tab_menu: bool,
     /// File › Save All saving the open documents one by one (see `save_all`).
     pub(crate) save_all: Option<dialogs::save_all::Run>,
     /// A save parked behind a format's options prompt (TIFF, Targa, JPEG, DDS), run when the

@@ -16,6 +16,8 @@ fn tiff_prompt_answering(command: &str, paths: &[&str]) -> (Prompted, Writes, Do
     let mut app = app_with_docs_over(2, Some(Arc::new(ScriptedFiles::answering(paths.iter().map(|p| Picked::Paths(vec![(*p).into()]))))));
     make_dirty(&mut app, 0);
     let (saved, other) = (doc_id(&app, 0), doc_id(&app, 1));
+    // The unchanged document counts as opened first, so Close All and quitting have not closed it yet when they ask.
+    app.session.move_in_opening_order(other, 0);
     app.session.active_mut().unwrap().path = Some("original.tif".into());
     let writes: Writes = Rc::default();
     let written = writes.clone();
@@ -139,8 +141,7 @@ fn close_all_waits_for_each_layered_tiff_write() {
     // Rebuild the prompt after making the second document dirty.
     h.state_mut().discard = None;
     assert!(intercept(h.state_mut(), "file.closeAll", &Value::Null));
-    // The second document is active, so Close All asks about it first.
-    for (i, doc) in [second, first].into_iter().enumerate() {
+    for (i, doc) in [first, second].into_iter().enumerate() {
         h.key_press(Key::S);
         h.run_steps(3);
         assert_eq!(h.state().session.documents().len(), 2 - i, "each saved document closes once written");
