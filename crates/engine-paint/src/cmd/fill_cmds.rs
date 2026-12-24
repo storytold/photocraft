@@ -403,7 +403,15 @@ fn apply(s: &mut Session, id: Option<photocraft_doc::LayerId>, p: &Value, area: 
         s.edit("Fill", |doc, _| {
             let sel = doc.selection.clone();
             if how.inks {
-                let blend = Blend { mode: how.mode, opacity: how.opacity, keep_alpha: false, restore: how.restore, threshold: false, mask_target: false };
+                let blend = Blend {
+                    mode: how.mode,
+                    opacity: how.opacity,
+                    keep_alpha: false,
+                    restore: how.restore,
+                    threshold: false,
+                    mask_target: false,
+                    opacity_steps: false,
+                };
                 // A pattern reaches the first ink only; the others come out white, as the reference fills them.
                 let white = Source::Color([1.0; 4]);
                 for (k, surf) in photocraft_engine_core::multichannel_cmds::inks_mut(doc).enumerate() {
@@ -412,8 +420,13 @@ fn apply(s: &mut Session, id: Option<photocraft_doc::LayerId>, p: &Value, area: 
                 }
                 return Ok(());
             }
+            let target = crate::channel_cmds::target_of(p);
+            let mask_target = target != crate::channel_cmds::Target::Pixels;
+            // The Quick Mask of a 16- or 32-bit RGB document takes a Normal fill's opacity in steps of 1/255, as
+            // measured: Black at 50 % leaves 127/255 (#28218). Other modes and targets keep the fraction.
+            let opacity_steps =
+                target == crate::channel_cmds::Target::QuickMask && doc.mode == ColorMode::Rgb && doc.depth != SampleType::U8 && how.mode == BlendMode::Normal;
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
-            let mask_target = crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels;
             let pre = how.table.as_ref().map(|_| surf.clone());
             if let Some(paint) = how.alpha_paint {
                 return alpha_paint_into(surf, area, source, sel.as_ref(), paint, how.opacity);
@@ -423,7 +436,15 @@ fn apply(s: &mut Session, id: Option<photocraft_doc::LayerId>, p: &Value, area: 
                 area,
                 source,
                 sel.as_ref(),
-                Blend { mode: how.mode, opacity: how.opacity, keep_alpha: how.preserve || lock, restore: how.restore, threshold: how.threshold, mask_target },
+                Blend {
+                    mode: how.mode,
+                    opacity: how.opacity,
+                    keep_alpha: how.preserve || lock,
+                    restore: how.restore,
+                    threshold: how.threshold,
+                    mask_target,
+                    opacity_steps,
+                },
             )?;
             if how.bitmap {
                 snap_black_white(surf, area, sel.as_ref())?;
@@ -764,6 +785,10 @@ mod fill_multichannel_16_bit_tests;
 #[cfg(test)]
 #[path = "../fill_quick_mask_gray_weights_tests.rs"]
 mod fill_quick_mask_gray_weights_tests;
+
+#[cfg(test)]
+#[path = "../fill_quick_mask_opacity_steps_command_tests.rs"]
+mod fill_quick_mask_opacity_steps_command_tests;
 
 #[cfg(test)]
 #[path = "../fill_history_missing_layer_tests.rs"]
