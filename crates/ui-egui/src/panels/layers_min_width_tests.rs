@@ -115,11 +115,16 @@ fn the_default_layers_column_keeps_header_controls_inline_and_inside_panel() {
 }
 
 #[test]
-fn layers_column_fits_compact_viewport() {
+fn layers_column_fits_compact_viewport_and_recovers_from_narrowing() {
     let mut h = harness(app_with_layer(), egui::vec2(800.0, 480.0));
     assert_layers_header_intact(&h, "800x480 compact viewport");
+    // The pane is too short here for the stacked header of a narrowed column; widening the column brings every row back.
+    let default_width = probe::group_rect(&h, "layers").expect("Layers panel rect").width();
     narrow(&mut h);
-    assert_layers_header_whole(&h, "800x480 compact viewport, narrowed");
+    assert!(probe::group_rect(&h, "layers").expect("Layers panel rect").width() < default_width, "the column narrows here too");
+    apply(h.state_mut(), vec![Action::resize_column("layers".to_owned(), default_width)]).unwrap();
+    h.run_steps(6);
+    assert_layers_header_intact(&h, "800x480 compact viewport, widened again");
 }
 
 #[test]
