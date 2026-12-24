@@ -1488,6 +1488,59 @@ pub(crate) fn merged_to_keep(
     }))
 }
 
+/// The clipping path name that resource 2999's `data` stands for, looked up among the full names
+/// the opened file's paths block lists, so edits to the document don't change the answer. The same
+/// name wins. Otherwise it is the one name whose characters fit the bytes: `?` stands for any
+/// character outside ASCII, and so does a byte outside ASCII, whose meaning depends on the writer's
+/// code page; read as Latin-1 it only tells several such names apart. Such a byte may also be half
+/// of a two-byte character, so it does not stand for a character when the bytes may spell another
+/// name that way. With no such name, or several, the bytes are read as UTF-8.
+pub(crate) fn clipping_path_name(data: &[u8], doc: &Document) -> String {
+    let raw = craft_psd::path::clipping_path_name(data).unwrap_or_default();
+    let read = String::from_utf8_lossy(raw).into_owned();
+    let opened = crate::path_symmetry_map::opened_names(&doc.metadata.psd_global_blocks);
+    if opened.contains(&read) {
+        return read;
+    }
+    let find = |any_byte: bool| {
+        let fits = |c: char, b: u8| c == char::from(b) || (!c.is_ascii() && (b == b'?' || (any_byte && !b.is_ascii())));
+        let mut found = opened.iter().filter(|name| {
+            // A short name holds at most 255 characters.
+            let chars = name.chars().take(255);
+            chars.clone().count() == raw.len() && chars.zip(raw).all(|(c, &b)| fits(c, b))
+        });
+        found.next().filter(|_| found.next().is_none()).cloned()
+    };
+    find(false).or_else(|| find(true).filter(|found| !opened.iter().any(|other| other != found && may_spell(other, raw)))).unwrap_or(read)
+}
+
+/// Whether `raw` may be `name` in a code page that gives a character one or two bytes.
+fn may_spell(name: &str, raw: &[u8]) -> bool {
+    // A writer cuts a longer name at 255 bytes, or at 254 so as not to split a character.
+    let cut = raw.len() >= 254;
+    // The byte positions at which the characters so far can end.
+    let mut ends = vec![0];
+    for c in name.chars() {
+        if cut && ends.contains(&raw.len()) {
+            return true;
+        }
+        let mut next = Vec::new();
+        for &at in &ends {
+            let (first, second) = (raw.get(at).copied(), raw.get(at + 1).copied());
+            if first.is_some_and(|b| c == char::from(b) || (!c.is_ascii() && (b == b'?' || !b.is_ascii()))) {
+                next.push(at + 1);
+            }
+            if !c.is_ascii() && matches!((first, second), (Some(0x81..=0xfe), Some(0x40..=0xfe))) {
+                next.push(at + 2);
+            }
+        }
+        next.sort_unstable();
+        next.dedup();
+        ends = next;
+    }
+    ends.contains(&raw.len())
+}
+
 /// Reads the document-level metadata; the second value is the allocation failure that stopped a
 /// pattern from being read, which fails the open.
 fn read_initial_metadata(
@@ -1573,6 +1626,12 @@ fn read_initial_metadata(
         crate::path_symmetry_map::apply(global, &path_ordinals, opened);
     }
     doc.metadata.psd_global_blocks.extend(global.iter().cloned());
+    // The clipping path is stored as a short name only: find the saved path it stands for, now
+    // that the paths have their full names. As in the loop above, the last resource wins.
+    let clipping_name = file.resources.iter().rfind(|r| r.id == crate::vector_map::CLIPPING_PATH).map(|r| clipping_path_name(&r.data, doc));
+    if let (Some(name), Some(clipping)) = (clipping_name, doc.clipping_path.as_mut()) {
+        clipping.name = name;
+    }
     // A 16/32-bit file whose layer block can't be parsed would otherwise open as a flattened
     // file without a word (#2700). The raw block is kept, but a PSD save writes the document's
     // own layers in its place (see `psd_export`).
@@ -2083,6 +2142,10 @@ fn import_extra_channels(import: DecodedImport<'_>, doc: &mut Document, cx: &mut
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "psd_clipping_path_name_tests.rs"]
+mod clipping_path_name_tests;
 
 #[cfg(test)]
 #[path = "psd_import_embedded_smart_source_tests.rs"]
