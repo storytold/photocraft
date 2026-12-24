@@ -78,6 +78,7 @@ const TABLES: &[Table] = &[
     ("photo_cmds", crate::photo_cmds::specs),
     ("lens_cmds", crate::lens_cmds::specs),
     ("vp_cmds", crate::vp_cmds::specs),
+    ("haze_cmds", crate::haze_cmds::specs),
     ("channel_cmds", crate::channel_cmds::specs),
     ("adjust_cmds", crate::adjust_cmds::specs),
     ("layer_menu_cmds", crate::layer_menu_cmds::specs),

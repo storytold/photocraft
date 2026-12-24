@@ -81,3 +81,15 @@ Check of 2026-12-22 (standards/naming.md rule 4): the names list marks "AI Fill"
 2026-11-16 (the owner's trademark list and a US register search). The WIPO Global Brand Database
 search the list still asks for was not run: its result page could not be read without a browser. This
 is a naming record, not a legal determination.
+
+## Clear Haze (filter.clearHaze)
+
+Filter › Clear Haze… runs RAW Develop's Dehaze on its own. The name describes in ordinary words what
+it does. RAW Develop and the Clarity and dehaze layer keep the label Dehaze.
+
+Check of 2026-12-23 (standards/naming.md rule 4): no mark containing "Haze" on the reference
+application owner's published trademark list (as of 2026-05-21). TMview, which includes the USPTO and
+EUIPO registers, finds one mark named "Clear Haze", an ended one for cigarette papers, and none for
+software or photographs. A web search on 2026-12-15 found the words only as descriptive text, not as
+another product's feature name. The WIPO Global Brand Database was not searched. This is a naming
+record, not a legal determination.

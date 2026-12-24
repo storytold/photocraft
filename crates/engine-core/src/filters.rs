@@ -237,6 +237,13 @@ pub(crate) fn apply_filter_to_surface_in(
     if let Some(out) = crate::lens_cmds::apply_to_surface(id, params, surf, canvas) {
         return Ok(Some(out));
     }
+    // Clear Haze smart filters (haze_cmds).
+    if let Some(out) = crate::haze_cmds::apply_to_surface(id, params, surf, canvas) {
+        return Ok(Some(match selection {
+            Some(sel) => crate::lens_cmds::mix_by_selection(surf, &out, sel),
+            None => out,
+        }));
+    }
     // Image › Adjustments recorded as smart filters (Levels, Curves, Shadows/Highlights… from PSD).
     if let Some(kind) = id.strip_prefix("image.adjustments.") {
         return crate::adjust_cmds::adjust_as_filter(kind, params, surf, None);
