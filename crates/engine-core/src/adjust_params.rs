@@ -9,7 +9,11 @@
 //! Units: Levels and Curves in 0–255 levels; percentages for the rest (as in Photoshop's dialogs);
 //! colours as `"#rrggbb"` or `[r, g, b]` in 0–1.
 
-use std::{collections::hash_map::RandomState, hash::BuildHasher, sync::OnceLock};
+use std::{
+    collections::{HashMap, hash_map::RandomState},
+    hash::BuildHasher,
+    sync::{LazyLock, Mutex, MutexGuard, PoisonError},
+};
 
 use photocraft_color::ColorMode;
 use photocraft_doc::adjust::{
@@ -20,7 +24,7 @@ use photocraft_doc::{Adjustment, LayerId};
 use photocraft_io::gradient_bake::Method;
 use serde_json::{Map, Value, json};
 
-use crate::{EngineError, Result, ToolState};
+use crate::{EngineError, Result, ToolState, doc_state::Opening};
 
 /// Hue/Saturation and Black & White colour-range keys (storage order).
 pub const HUE_RANGES: [&str; 6] = ["reds", "yellows", "greens", "cyans", "blues", "magentas"];
@@ -106,28 +110,64 @@ pub(crate) fn defaults_for_layer(kind: &str, base: &Adjustment, mode: ColorMode)
     Ok(defaults)
 }
 
-pub(crate) fn assign_grain_seed(adjustment: &mut Adjustment, layer: LayerId) {
-    if let Adjustment::Grain { amount, seed, .. } = adjustment
-        && *amount > 0.0
-        && seed.is_none()
-    {
-        // The process-wide layer counter separates newly created layers. A single random offset
-        // varies the pattern across runs while keeping the first preview and its commit in sync.
-        static SEED_OFFSET: OnceLock<u64> = OnceLock::new();
-        let count = i32::MAX as u64;
-        let offset = SEED_OFFSET.get_or_init(|| RandomState::new().hash_one(0u8) % count);
-        let counter = (layer.0.saturating_sub(1) % count + offset) % count;
-        *seed = Some(counter as i32 + 1);
+/// The Grain seeds handed out since the app started: each is the previous one plus one, from a start
+/// that differs per run (#25442).
+struct GrainSeeds {
+    last: i32,
+    /// The seed a layer's first edit got, so its previews and the commit agree. A file keeps its layer ids, so the
+    /// key has the opening: the same layer in a copy, or opened again, takes its own seed.
+    first_edits: HashMap<(Opening, LayerId), i32>,
+}
+
+impl GrainSeeds {
+    fn lock() -> MutexGuard<'static, Self> {
+        static SEEDS: LazyLock<Mutex<GrainSeeds>> = LazyLock::new(|| {
+            let last = (RandomState::new().hash_one(0u8) % i32::MAX as u64) as i32;
+            Mutex::new(GrainSeeds { last, first_edits: HashMap::new() })
+        });
+        SEEDS.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The next seed, 1 after the largest one; 0 is left to the layers that never got one.
+    fn next(&mut self) -> i32 {
+        self.last = self.last.checked_add(1).unwrap_or(1);
+        self.last
+    }
+
+    fn for_first_edit(&mut self, layer: (Opening, LayerId)) -> i32 {
+        if let Some(seed) = self.first_edits.get(&layer) {
+            return *seed;
+        }
+        let seed = self.next();
+        self.first_edits.insert(layer, seed);
+        seed
+    }
+}
+
+/// The seed a visible Grain adjustment still needs.
+fn missing_grain_seed(adjustment: &mut Adjustment) -> Option<&mut Option<i32>> {
+    match adjustment {
+        Adjustment::Grain { amount, seed, .. } if *amount > 0.0 && seed.is_none() => Some(seed),
+        _ => None,
+    }
+}
+
+/// Gives the Grain adjustment of a new layer the next seed, unless it has one or adds no grain.
+pub fn assign_grain_seed(adjustment: &mut Adjustment) {
+    if let Some(seed) = missing_grain_seed(adjustment) {
+        *seed = Some(GrainSeeds::lock().next());
     }
 }
 
 /// Apply serialized Properties values, preserving imported Curves points in live previews.
 /// Grain also uses this for command edits so the preview and commit share the layer seed.
-pub fn layer_from_params(kind: &str, p: &Value, base: &Adjustment, mode: ColorMode, layer: LayerId) -> Result<Adjustment> {
+pub fn layer_from_params(kind: &str, p: &Value, base: &Adjustment, mode: ColorMode, layer: (Opening, LayerId)) -> Result<Adjustment> {
     let mut next = from_params(kind, p, Some(base), mode)?;
     // The first edit that turns the grain on picks the layer's seed.
-    if matches!(base, Adjustment::Grain { amount, .. } if *amount <= 0.0) {
-        assign_grain_seed(&mut next, layer);
+    if matches!(base, Adjustment::Grain { amount, .. } if *amount <= 0.0)
+        && let Some(seed) = missing_grain_seed(&mut next)
+    {
+        *seed = Some(GrainSeeds::lock().for_first_edit(layer));
     }
     Ok(next)
 }
