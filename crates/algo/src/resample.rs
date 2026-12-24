@@ -277,8 +277,10 @@ fn spread(w: &mut [f64], lo: i64, a: i64, b: i64, v: f64) {
 fn weights(o: i32, scale: f64, kernel: Kernel, edge: Option<(i32, i32)>, content: (i32, i32)) -> (i32, Vec<f64>) {
     match kernel {
         Kernel::Nearest => {
-            let u = (o as f64 + 0.5) / scale - 0.5;
-            ((u + 0.5).floor() as i32, vec![1.0])
+            // The source pixel under the centre, `floor((o + 0.5) / scale)`; the nudge keeps a
+            // centre exactly on a pixel boundary (which a rounded `scale` puts a hair below it)
+            // on the later pixel, as `cover` does.
+            (((o as f64 + 0.5) / scale + 1e-9).floor() as i32, vec![1.0])
         }
         Kernel::Bilinear if scale < 0.5 => {
             let (a, b) = cover(o, scale);
