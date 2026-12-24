@@ -157,6 +157,7 @@ impl BeforeImage {
     fn at(&self, at: CanvasState) -> Result<Arc<Document>> {
         if self.node(at).is_none() {
             self.release();
+            self.opened.scratch_health().map_err(EngineError::Other)?;
             return Ok(self.opened.clone());
         }
         // One with unreadable tiles is made again from the opened document.

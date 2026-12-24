@@ -268,6 +268,8 @@ fn start(app: &mut PhotocraftApp) -> Result<(), String> {
     let Remembered { view, zoom } = Remembered::of(app);
     crate::tool_memory::select(app, if zoom { Tool::Zoom } else { Tool::Hand });
     let position = centre_share(app, view);
+    // An adjustment still being chosen: the mode holds its edit back, so its preview goes too.
+    app.live_adjust = None;
     app.ui.compare_split = Some(CompareSplit { document, tool_before, view, position });
     changed(app, tl!("Comparing with the original image."));
     Ok(())

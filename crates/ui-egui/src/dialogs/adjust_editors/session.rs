@@ -330,7 +330,7 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
 
 /// Shows `params` on the layer while they are chosen. The comparison with the original holds the edit back, so it shows
 /// none either.
-fn show_live(app: &mut PhotocraftApp, id: LayerId, params: Value) {
+pub(crate) fn show_live(app: &mut PhotocraftApp, id: LayerId, params: Value) {
     app.live_adjust = (!crate::canvas::compare_split::blocks(app, "layer.setAdjustment")).then_some((id, params));
 }
 

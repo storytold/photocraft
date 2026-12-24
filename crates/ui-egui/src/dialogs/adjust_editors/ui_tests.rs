@@ -403,6 +403,29 @@ fn a_slider_previews_nothing_while_comparing_with_the_original() {
     assert!(crate::canvas::compare_split::on(h.state()));
 }
 
+/// The Color Lookup list previews nothing while comparing either, and a preview from before the comparison goes.
+#[test]
+fn the_lookup_list_previews_nothing_while_comparing_with_the_original() {
+    let mut h = app_harness("colorLookup", "rgb", 8);
+    let label = label_rect(&h, "3D LUT File").expect("Color Lookup file label");
+    h.query_all_by_role(egui::accesskit::Role::ComboBox)
+        .min_by(|a, b| a.rect().center().distance(label.center()).total_cmp(&b.rect().center().distance(label.center())))
+        .expect("Color Lookup picker")
+        .click();
+    h.run_steps(1);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(1);
+    assert!(h.state().live_adjust.is_some(), "a step in the list previews");
+
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, crate::canvas::compare_split::COMMAND, json!({})).unwrap();
+    assert!(h.state().live_adjust.is_none(), "the comparison drops the preview");
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(1);
+    assert!(crate::canvas::compare_split::on(h.state()));
+    assert!(h.state().live_adjust.is_none(), "a step in the list while comparing");
+}
+
 /// #8047: the framework Channel Mixer editor has red, green and blue outputs only, so a CMYK
 /// document's mixer (cyan, magenta, yellow and black outputs) is not opened in it. The Properties
 /// panel says why and edits nothing, the Image › Adjustments dialog refuses with the same reason,

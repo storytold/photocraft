@@ -232,7 +232,7 @@ pub fn color_lookup_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: Layer
             match event {
                 EditEvent::Update { value, .. } => {
                     if let Some(look) = preview_id(value) {
-                        app.live_adjust = Some((id, json!({"lut": look})));
+                        crate::adjust_editors::show_live(app, id, json!({"lut": look}));
                     }
                 }
                 EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
