@@ -232,11 +232,12 @@ fn a_layer_packet_that_cannot_be_read_is_left_out_with_a_warning() {
     let mut doc = Document::with_background("photo", Size::new(4, 4), ColorMode::Rgb, SampleType::U8, Color::rgba(0.2, 0.4, 0.6, 1.0));
     let blocks = [
         write_shmd(&[MetadataItem::new(*b"cust", b"damaged exif:GPSLatitude=45,26N".to_vec())]),
+        write_shmd(&[MetadataItem::new(*b"cust", "exif:GPSLatitude=45,26N".encode_utf16().flat_map(u16::to_be_bytes).collect())]),
         b"damaged".to_vec(),
         write_shmd(&[MetadataItem::new(*b"mlst", vec![0; 8])]),
     ];
     doc.layers[0].psd_blocks = blocks.iter().map(|block| (*LAYER_METADATA, Arc::new(block.clone()))).collect();
     let (copy, warnings) = without_location(&doc, true);
-    assert_eq!(copy.layers[0].psd_blocks, [(*LAYER_METADATA, Arc::new(blocks[2].clone()))]);
+    assert_eq!(copy.layers[0].psd_blocks, [(*LAYER_METADATA, Arc::new(blocks[3].clone()))]);
     assert_eq!(warnings, ["layer XMP metadata left out: its location could not be removed"]);
 }

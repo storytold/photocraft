@@ -73,7 +73,7 @@ camera and the rest stay. It works with every output format and with either
 `--metadata` value. A block whose location can't be removed safely is left out
 whole, with a warning. Files embedded in smart objects are not changed, so a
 layered output warns when it has any. The camera maker's own notes in EXIF are
-kept as they are. The same option is `"removeLocation": true` in `file.saveACopy`
+kept as they are and may still hold a location. The same option is `"removeLocation": true` in `file.saveACopy`
 and in `app.save` with a `path`.
 
 ```sh

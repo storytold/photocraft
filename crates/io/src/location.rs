@@ -100,8 +100,12 @@ fn remove_from_layers(layers: &mut [Layer], left_out: &mut Vec<&'static str>) {
 /// Whether a layer's metadata block is damaged, or has an item that names a GPS position or an XMP packet.
 fn may_hold_xmp(block: &[u8]) -> bool {
     let Ok(items) = craft_psd::metadata::parse_shmd(block) else { return true };
-    let names = |data: &[u8], word: &[u8]| data.windows(word.len()).any(|bytes| bytes.eq_ignore_ascii_case(word));
-    items.iter().any(|item| names(&item.data, b"gps") || names(&item.data, b"layerXMP"))
+    let names = |text: &[u8], word: &[u8]| text.windows(word.len()).any(|bytes| bytes.eq_ignore_ascii_case(word));
+    items.iter().any(|item| {
+        // Without its zeros, UTF-16 reads like UTF-8.
+        let text: Vec<u8> = item.data.iter().copied().filter(|byte| *byte != 0).collect();
+        names(&text, b"gps") || names(&text, b"layerXMP")
+    })
 }
 
 /// Whether the document holds whole files: in its smart objects, or left from ones it had before.
