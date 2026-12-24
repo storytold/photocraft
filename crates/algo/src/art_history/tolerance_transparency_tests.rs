@@ -76,7 +76,7 @@ fn a_start_beside_fully_transparent_source_pixels_leaves_the_near_white_rule_out
     let (source, light) = (grey(200.0, 100.0), grey(240.0, 100.0));
     assert!(starts(source, light, 0.70));
     let mut src = source.repeat(16 * 16);
-    for (i, px) in src.chunks_exact_mut(4).enumerate() {
+    for (i, px) in src.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         if i % 16 < 7 {
             px.fill(0.0);
         }
