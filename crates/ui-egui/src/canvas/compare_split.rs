@@ -279,7 +279,7 @@ pub(crate) fn escape_key(app: &mut PhotocraftApp, ctx: &egui::Context) -> bool {
 
 /// Whether a control other than the canvas and the comparison's line has the keyboard: Enter is its key.
 fn control_focused(ctx: &egui::Context) -> bool {
-    let line = ctx.data(|data| data.get_temp::<egui::Id>(egui::Id::new(LINE_ID)));
+    let line = ctx.data(|data| data.get_temp::<egui::Id>(egui::Id::unique(LINE_ID)));
     ctx.memory(|memory| memory.focused()).is_some() && !focus::document_focused(ctx) && !line.is_some_and(|line| focus::has(ctx, line))
 }
 
@@ -389,7 +389,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareC
     });
     let mut next = position;
     let line = CompareLine::new(tl!("Comparison Line").to_owned(), Bind::bound(&mut next)).show_at(ui, canvas.rect);
-    ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new(LINE_ID), line.response.id));
+    ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique(LINE_ID), line.response.id));
     if compare.position != Some(next)
         && let Some(compare) = app.ui.compare_split.as_mut()
     {
