@@ -57,13 +57,21 @@ fn same_tip(a: &BrushSettings, b: &BrushSettings) -> bool {
 }
 
 /// The name the dialog suggests, as the reference does (#19843, #20184): the tip's own name, the
-/// brush's size in px and the first free number ("Hard Round 40 1"), so OK never overwrites a
-/// preset. It comes from the brush's tip and size, whether or not the brush was picked from a
-/// preset, so saving again suggests "Hard Round 40 2" (#20457).
+/// brush's size in px and one above the highest number in use for them ("Hard Round 40 1"), so OK
+/// never overwrites a preset. Gaps are not filled: with only "... 2" left it is "... 3" (#28228).
+/// It comes from the brush's tip and size, whether or not the brush was picked from a preset, so
+/// saving again suggests "Hard Round 40 2" (#20457).
 pub fn suggested_name(presets: &[BrushPreset], brush: &BrushSettings) -> String {
     let tip = tip_name(presets, brush);
     let size = brush.size.round() as i64;
-    first_available_name(presets, (1..=presets.len().saturating_add(1)).map(|n| fit_brush_name(tip, &format!(" {size} {n}"))))
+    let numbered = |n: u64| fit_brush_name(tip, &format!(" {size} {n}"));
+    // A preset counts when it has the very name suggested for its number, so a tip name cut to the limit counts too.
+    let number = |name: &str| name.rsplit(' ').next()?.parse().ok().filter(|&n| taken([name], &numbered(n)));
+    match presets.iter().filter_map(|p| number(&p.name)).max().unwrap_or(0).checked_add(1) {
+        Some(next) => numbered(next),
+        // The highest number there is was typed by hand: any free one.
+        None => first_available_name(presets, (1..).map(numbered)),
+    }
 }
 
 /// An overlong Define Brush Preset default can come from the document's name. Keep the dialog's
