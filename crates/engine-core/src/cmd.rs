@@ -72,6 +72,8 @@ mod exposure_mode_refusal_tests;
 pub mod exr_cmds;
 pub mod extra_cmds;
 pub mod file_cmds;
+#[cfg(test)]
+mod fill_path_empty_tests;
 pub mod float_cmds;
 pub mod font_library_cmds;
 pub mod frame_cmds;
