@@ -686,17 +686,25 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, labe
         }
         JobOutcome::Failed(err) => {
             // Don't close the window over the error.
-            app.jobs.close_after_saves = false;
+            abandon_close(app);
             crate::dialogs::save_all::failed(app, save.doc, &err);
             notices::error(app, crate::i18n::fmt(tl!("Save failed: {error}"), &[("error", &err)]));
         }
         JobOutcome::Cancelled => {
-            app.jobs.close_after_saves = false;
+            abandon_close(app);
             app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", label)]);
             app.ui.status_error = false;
         }
     }
     close_after_saves(app, ctx);
+}
+
+/// Give up a window close held for a save or print that failed or was canceled. The answers given for it end with it:
+/// the next close asks about unsaved changes and running exports again.
+fn abandon_close(app: &mut PhotocraftApp) {
+    if std::mem::take(&mut app.jobs.close_after_saves) && !app.window_lost {
+        app.allow_close = false;
+    }
 }
 
 /// Forget saves whose job ended and whose worker has returned; repeat a held window close once
@@ -992,7 +1000,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
         }
         JobOutcome::Failed(err) => {
             if matches!(e.command.as_str(), "file.print" | "file.printOneCopy") {
-                app.jobs.close_after_saves = false;
+                abandon_close(app);
             }
             app.sync_views();
             notices::error(app, format!("{}: {err}", e.label));
