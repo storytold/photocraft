@@ -233,15 +233,18 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
 }
 
 /// A Custom step runs on the command's default for each setting it leaves out, so its editor shows that
-/// default rather than the last-used value (#27890).
+/// default rather than the last-used value (#27890). The grid holds whole numbers only, so a matrix stored as `1.0`
+/// (an imported step) is written back as integers, and one it cannot hold shows the default.
 fn add_custom_defaults(values: &mut Value) {
     if values.is_null() {
         *values = json!({});
     }
     let Some(object) = values.as_object_mut() else { return };
-    let mut identity = [0; 25];
-    identity[12] = 1;
-    for (key, value) in [("kernel", json!(identity)), ("scale", json!(1)), ("offset", json!(0))] {
+    let cell = |c: &Value| c.as_i64().or_else(|| c.as_f64().filter(|n| n.fract() == 0.0).map(|n| n as i64));
+    let kernel = object.get("kernel").and_then(Value::as_array).filter(|a| a.len() == 25).and_then(|a| a.iter().map(cell).collect::<Option<Vec<_>>>());
+    let kernel = kernel.unwrap_or_else(|| (0..25).map(|i| i64::from(i == 12)).collect());
+    object.insert("kernel".into(), json!(kernel));
+    for (key, value) in [("scale", json!(1)), ("offset", json!(0))] {
         object.entry(key).or_insert(value);
     }
 }

@@ -110,4 +110,16 @@ fn a_recorded_step_opens_on_the_defaults_for_what_it_leaves_out() {
     for key in [CUSTOM_KERNEL, "scale", "offset"] {
         assert_eq!(opened[key], fresh[key], "{key}");
     }
+    cancel(&mut h, id);
+
+    let step = json!({"kernel": vec![2.0; 25]});
+    let id = crate::panels::actions::open_recorded_editor(h.state_mut(), CUSTOM_FILTER, &step).unwrap();
+    h.run_steps(4);
+    assert_eq!(sent(&h, id)[CUSTOM_KERNEL], json!(vec![2; 25]));
+    cancel(&mut h, id);
+
+    let step = json!({"kernel": vec![0.5; 25]});
+    let id = crate::panels::actions::open_recorded_editor(h.state_mut(), CUSTOM_FILTER, &step).unwrap();
+    h.run_steps(4);
+    assert_eq!(sent(&h, id)[CUSTOM_KERNEL], fresh[CUSTOM_KERNEL]);
 }
