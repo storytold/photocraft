@@ -34,6 +34,87 @@ pub(crate) fn custom(src: &Image, out: Rect, ctx: &Ctx, kernel: &[f32], scale: f
     res
 }
 
+/// Fixed 3×3 Blur kernel: `[0 1 0; 1 4 1; 0 1 0] / 8`, weighting colour by
+/// alpha when the surface has transparency.
+pub(crate) fn blur_kernel(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
+    let n = src.ch;
+    let cc = ncol(ctx, n);
+    let mut res = src.crop(out);
+    for (i, px) in res.chunks_exact_mut(n).enumerate() {
+        let (x, y) = xy(out, i);
+        if ctx.alpha {
+            let a0 = src.get(x, y, cc);
+            let al = src.get(x - 1, y, cc);
+            let ar = src.get(x + 1, y, cc);
+            let au = src.get(x, y - 1, cc);
+            let ad = src.get(x, y + 1, cc);
+            let sum_a = 4.0 * a0 + al + ar + au + ad;
+            px[cc] = sum_a * 0.125;
+            if sum_a > 0.0 {
+                for (c, v) in px.iter_mut().enumerate().take(cc) {
+                    let sum_c = 4.0 * src.get(x, y, c) * a0
+                        + src.get(x - 1, y, c) * al
+                        + src.get(x + 1, y, c) * ar
+                        + src.get(x, y - 1, c) * au
+                        + src.get(x, y + 1, c) * ad;
+                    *v = sum_c / sum_a;
+                }
+            } else {
+                for v in px.iter_mut().take(cc) {
+                    *v = 0.0;
+                }
+            }
+        } else {
+            for (c, v) in px.iter_mut().enumerate().take(n) {
+                let sum = 4.0 * src.get(x, y, c) + src.get(x - 1, y, c) + src.get(x + 1, y, c) + src.get(x, y - 1, c) + src.get(x, y + 1, c);
+                *v = sum * 0.125;
+            }
+        }
+    }
+    res
+}
+
+/// 8-bit exact Blur kernel matching `(sum + 4) / 8` half-up rounding and
+/// 8-bit alpha-weighted colour convolution.
+pub(crate) fn blur_kernel_u8(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
+    let n = src.ch;
+    let cc = ncol(ctx, n);
+    let mut res = src.crop(out);
+    let q8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    for (i, px) in res.chunks_exact_mut(n).enumerate() {
+        let (x, y) = xy(out, i);
+        if ctx.alpha {
+            let a0 = q8(src.get(x, y, cc));
+            let al = q8(src.get(x - 1, y, cc));
+            let ar = q8(src.get(x + 1, y, cc));
+            let au = q8(src.get(x, y - 1, cc));
+            let ad = q8(src.get(x, y + 1, cc));
+            let a_out = (4 * a0 + al + ar + au + ad + 4) / 8;
+            px[cc] = a_out as f32 / 255.0;
+            for (c, v) in px.iter_mut().enumerate().take(cc) {
+                let c_out = if let Some(div) = std::num::NonZeroU32::new(a_out) {
+                    let p0 = (q8(src.get(x, y, c)) * a0 + 127) / 255;
+                    let pl = (q8(src.get(x - 1, y, c)) * al + 127) / 255;
+                    let pr = (q8(src.get(x + 1, y, c)) * ar + 127) / 255;
+                    let pu = (q8(src.get(x, y - 1, c)) * au + 127) / 255;
+                    let pd = (q8(src.get(x, y + 1, c)) * ad + 127) / 255;
+                    let p_out = (4 * p0 + pl + pr + pu + pd + 4) / 8;
+                    ((p_out * 255 + a_out / 2) / div).min(255)
+                } else {
+                    0
+                };
+                *v = c_out as f32 / 255.0;
+            }
+        } else {
+            for (c, v) in px.iter_mut().enumerate().take(n) {
+                let sum = 4 * q8(src.get(x, y, c)) + q8(src.get(x - 1, y, c)) + q8(src.get(x + 1, y, c)) + q8(src.get(x, y - 1, c)) + q8(src.get(x, y + 1, c));
+                *v = ((sum + 4) / 8) as f32 / 255.0;
+            }
+        }
+    }
+    res
+}
+
 /// RGB → HSB (hue, saturation, brightness), all 0–1.
 pub(crate) fn rgb_to_hsb(c: [f32; 3]) -> [f32; 3] {
     let (mx, mn) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
