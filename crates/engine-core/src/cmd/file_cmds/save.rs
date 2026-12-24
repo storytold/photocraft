@@ -398,8 +398,9 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
         photocraft_io::tiff_layers::drop_alpha_channels_for_copy(&mut doc, &path, opts.tiff_layers);
     }
     let warnings = save_doc(&doc, &path, opts)?;
+    let written = doc.canvas_state;
     if let Some(st) = s.active_mut() {
-        st.copied_to(&path);
+        st.copied_to(&path, written);
     }
     Ok(json!({"path": path, "warnings": warnings}))
 }
