@@ -122,6 +122,19 @@ fn a_step_after_the_undo_in_non_linear_history_keeps_the_line_off() {
 }
 
 #[test]
+fn a_click_dropped_for_the_state_limit_keeps_the_line() {
+    let mut app = document("block");
+    app.run("history.setSource", json!({"state": 0})).unwrap();
+    assert!(
+        joins_in(app, |app| {
+            app.session.active_mut().unwrap().history.max_states = 2;
+            app.run("edit.fill", json!({"color": "#dc1e1e"})).unwrap();
+        }),
+        "the click's state dropped behind a pinned source"
+    );
+}
+
+#[test]
 fn the_shift_click_after_the_lone_mark_draws_a_line_from_it() {
     let mut app = document("block");
     testing::click(&mut app, FIRST, Modifiers::NONE);

@@ -864,8 +864,9 @@ impl StrokeHistory {
         }
         match history.row_of(self.state) {
             Some(row) => row > history.past_len(),
-            // Off the list: undone and then replaced by a new step, unless the state limit dropped it as an old one.
-            None => history.row_id(0).is_some_and(|oldest| oldest < self.state),
+            // Off the list: a step back from it has latched above, so it was dropped as an old state (the state limit
+            // keeps an older pinned source in front of it) or deleted, and its mark is still in the document.
+            None => false,
         }
     }
 }
