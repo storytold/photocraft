@@ -39,7 +39,8 @@ fn redrawn(app: &mut PhotocraftApp) -> Option<Arc<ColorImage>> {
         let input =
             egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 820.0))), focused: true, ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| brush_settings(app, ui));
-        for (id, delta) in out.textures_delta.set.iter() {
+        let uploads = out.textures_delta.set.iter().flat_map(|(id, deltas)| deltas.iter().map(move |delta| (id, delta)));
+        for (id, delta) in uploads {
             // The strip is the panel's one long picture; the font atlas is texture 0.
             let [w, h] = delta.image.size();
             if *id != egui::TextureId::default() && delta.pos.is_none() && w > 4 * h {
