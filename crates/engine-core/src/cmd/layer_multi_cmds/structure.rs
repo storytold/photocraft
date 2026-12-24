@@ -533,7 +533,8 @@ pub fn delete_selected(s: &mut Session) -> Result<Value> {
     let sel = selected(s);
     s.edit("Delete Layers", |doc, active| {
         let ids = top_level(doc, &sel);
-        let neighbours = active.map(|id| deletion_neighbours(doc, id)).unwrap_or_default();
+        // The roots are in bottom-to-top stack order, independent of the last click.
+        let neighbours = ids.last().map(|&id| deletion_neighbours(doc, id)).unwrap_or_default();
         let before = crate::clip_group::Before::read(doc, &ids);
         let bound = crate::variables_cmds::bound_layers(doc);
         for id in &ids {
@@ -708,3 +709,7 @@ mod group_from_layers_lock_carry_tests;
 #[cfg(test)]
 #[path = "group_from_layers_artboard_tests.rs"]
 mod group_from_layers_artboard_tests;
+
+#[cfg(test)]
+#[path = "../../layer_delete_several_active_tests.rs"]
+mod layer_delete_several_active_tests;
