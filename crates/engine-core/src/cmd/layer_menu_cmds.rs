@@ -197,7 +197,7 @@ fn apply_mask(s: &mut Session, p: &Value) -> Result<Value> {
 /// Layer › Layer Mask › From Transparency: the alpha becomes a layer mask and the pixels opaque.
 fn mask_from_transparency(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
-    s.edit("From Transparency", |doc, _| {
+    s.edit("Add Layer Mask", |doc, _| {
         let depth = doc.depth;
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
         // Masks are attached to layer coordinates, including pixels temporarily off-canvas.
@@ -1462,6 +1462,10 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 pub mod blend_into_scene;
+
+#[cfg(test)]
+#[path = "layer_mask_from_transparency_history_tests.rs"]
+mod layer_mask_from_transparency_history_tests;
 
 #[cfg(test)]
 #[path = "layer_menu_cmds/export_clipping_tests.rs"]
