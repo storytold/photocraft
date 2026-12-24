@@ -10,6 +10,7 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::state::{Tool, ToolOptions};
+use craft::ui::bars::AlignAction;
 
 const BAR: [&str; 8] = [
     "Align left edges",
@@ -33,14 +34,15 @@ const DISTRIBUTE: [&str; 6] = [
 
 type App = Harness<'static, Box<PhotocraftApp>>;
 
-/// The whole app with the Move tool and three painted layers, `selected` of them selected.
+/// The whole app with the Move tool and three painted layers, `selected` of them selected. Their heights differ, so
+/// distributing the tops, the centres and the bottoms moves the middle layer to different places.
 fn app(selected: usize) -> (App, Vec<LayerId>) {
     let mut layers = Vec::new();
     let mut h = Harness::builder().with_size(vec2(1600.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
         app.run("file.new", json!({"width": 120, "height": 120})).unwrap();
-        for rect in [Rect::new(0, 0, 10, 10), Rect::new(12, 50, 32, 60), Rect::new(70, 60, 100, 70)] {
+        for rect in [Rect::new(0, 0, 10, 10), Rect::new(12, 40, 32, 60), Rect::new(70, 60, 100, 100)] {
             app.run("layer.new.layer", json!({})).unwrap();
             app.session
                 .edit("paint", |doc, a| {
@@ -67,6 +69,18 @@ fn rects(h: &App, label: &str) -> Vec<egui::Rect> {
     let mut found: Vec<egui::Rect> = h.query_all_by_label(label).map(|node| node.rect()).filter(|rect| rect.right() < 1200.0).collect();
     found.sort_by(|a, b| a.top().total_cmp(&b.top()));
     found
+}
+
+/// The one icon named `label` in the open panel, below the bar: its rect and whether it is greyed.
+fn panel_icon(h: &App, label: &str) -> (egui::Rect, bool) {
+    let bar = rects(h, BAR[0])[0];
+    let icons: Vec<_> = h
+        .query_all_by_label(label)
+        .map(|node| (node.rect(), node.accesskit_node().is_disabled()))
+        .filter(|(rect, _)| rect.right() < 1200.0 && rect.top() > bar.bottom())
+        .collect();
+    assert_eq!(icons.len(), 1, "{label} is in the panel once");
+    icons[0]
 }
 
 /// Presses and releases the pointer on the options bar's "...": the one just after its last align button.
@@ -106,29 +120,33 @@ fn more_opens_a_panel_of_icons_in_the_align_and_distribute_groups() {
     assert!(bar.is_sorted_by(|a, b| a < b), "the bar runs in order: {bar:?}");
     assert!(!open(&h));
     click_more(&mut h);
-    let row = |labels: [&str; 6]| labels.map(|label| *rects(&h, label).last().unwrap_or_else(|| panic!("no {label}")));
+    let row = |labels: [&str; 6]| labels.map(|label| panel_icon(&h, label).0);
     let (align, distribute) = (row(ALIGN), row(DISTRIBUTE));
     for icons in [align, distribute] {
         assert!(icons.windows(2).all(|pair| pair[0].right() <= pair[1].left() && pair[0].top() == pair[1].top()), "one row in order: {icons:?}");
     }
     assert!(align[0].bottom() < distribute[0].top(), "Align is above Distribute");
-    // Two layers can be aligned but not distributed, as the Layer menu has it.
-    let disabled = |label: &str| h.query_all_by_label(label).all(|node| node.accesskit_node().is_disabled());
-    assert!(ALIGN.iter().all(|label| !disabled(label)));
-    assert!(DISTRIBUTE.iter().all(|label| disabled(label)));
+    // Each icon is greyed as its command is in the Layer menu: two layers can be aligned but not distributed.
+    let groups = [(ALIGN, AlignAction::ALIGN.as_slice()), (DISTRIBUTE, &AlignAction::DISTRIBUTE[..6])];
+    for (label, action) in groups.into_iter().flat_map(|(labels, actions)| labels.into_iter().zip(actions)) {
+        let id = super::align_bar::command_id(*action).unwrap();
+        assert_eq!(!panel_icon(&h, label).1, crate::menus::is_enabled(h.state(), id), "{label}");
+    }
+    assert!(!panel_icon(&h, ALIGN[0]).1 && panel_icon(&h, DISTRIBUTE[0]).1);
 }
 
 #[test]
 fn a_panel_icon_runs_its_command_and_only_a_second_click_on_more_closes_the_panel() {
     let (mut h, layers) = app(3);
-    let before = top(&h, layers[1]);
+    let tops = |h: &App| [0, 1, 2].map(|at| top(h, layers[at]));
+    assert_eq!(tops(&h), [0, 40, 60]);
     click_more(&mut h);
     h.key_press(Key::Escape);
     h.run_steps(4);
     assert!(open(&h), "Escape leaves the panel open");
-    let icon = rects(&h, DISTRIBUTE[0])[0].center();
+    let icon = panel_icon(&h, DISTRIBUTE[0]).0.center();
     click_at(&mut h, icon);
-    assert_ne!(top(&h, layers[1]), before, "the middle layer moved between the others");
+    assert_eq!(tops(&h), [0, 30, 60], "the middle layer's top is halfway between the others");
     assert!(open(&h), "the panel stays for the next command");
     h.key_press(Key::Escape);
     h.run_steps(4);
