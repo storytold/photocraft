@@ -763,7 +763,7 @@ fn custom_par(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
 const SQUARE: &str = "square";
 
 /// The preferences section the list's changes are kept in across restarts.
-const PAR_SECTION: &str = "photocraft.pixel-aspect-ratios";
+const PAR_SECTION: &str = photocraft_engine::prefs::PIXEL_ASPECT_RATIOS_SECTION;
 
 /// One entry of View › Pixel Aspect Ratio's list.
 #[derive(Clone, Debug, PartialEq)]
