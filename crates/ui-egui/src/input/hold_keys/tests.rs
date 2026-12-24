@@ -729,6 +729,25 @@ fn cmd_after_committing_type_moves_and_duplicates_the_text_layer() {
     }
 }
 
+/// ⌘-arrows nudge the layer once per press with a tool that lends the Move stand-in its keys while ⌘ is held (#28294).
+#[test]
+fn cmd_arrows_nudge_with_the_tools_that_lend_the_pointer_to_move() {
+    for tool in [Tool::Type, Tool::Brush, Tool::Count] {
+        let mut h = harness(tool);
+        let id = photocraft_doc::LayerId(
+            h.state_mut().run("type.create", json!({"text": "HO", "size": 60, "x": 100, "y": 150})).unwrap()["layer"].as_u64().unwrap(),
+        );
+        h.run_steps(2);
+        // A press gives the canvas the keys; with ⌘ it is the Move tool's, so it starts no text, stroke or count.
+        click(&mut h, 115.0, 130.0, Modifiers::COMMAND);
+        let (x0, y0) = text_offset(&h, id);
+        hold_mods(&mut h, Modifiers::COMMAND);
+        key(&mut h, Key::ArrowRight, true, Modifiers::COMMAND);
+        key(&mut h, Key::ArrowRight, false, Modifiers::COMMAND);
+        assert_eq!(text_offset(&h, id), (x0 + 1.0, y0), "{tool:?}");
+    }
+}
+
 /// An open type box counts as editing whatever is in it, as in the reference app: ⌘ held is not the Move
 /// tool, ⌘-arrows and ⌘⌥-arrows leave the text layer where it is (no nudge, no copy), a ⌘ press
 /// on a guide does not take it, and the box stays open on `layer`.

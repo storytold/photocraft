@@ -313,7 +313,7 @@ fn special_fill(l: &Layer) -> bool {
 /// group's layers and the canvas under them (`over` is associative), and a Pass Through group's
 /// layers composite straight onto the canvas (`photocraft_compose::composite` renders one with any
 /// of those apart, or mixes it back with the layers under it).
-fn joins_plainly(doc: &Document, g: &Layer) -> bool {
+pub(crate) fn joins_plainly(doc: &Document, g: &Layer) -> bool {
     matches!(g.blend, BlendMode::Normal | BlendMode::PassThrough)
         && g.visible
         && !g.clipped

@@ -21,6 +21,7 @@ use craft::ui::runtime::memory::{MemoryStage, SaveKey};
 use craft::ui::runtime::requests::PathKind;
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::text::NumberField;
+use craft::ui::value_drag::SliderScale;
 use photocraft_doc::Document;
 use photocraft_engine::color_cmds::ColorSettings;
 
@@ -65,6 +66,23 @@ fn round_corners_default(command: &str, p: &mut Param) {
     }
 }
 
+/// Dust & Scratches' slider tracks as `(value, position)` pairs: small values get most of the track, linear up to
+/// radius 100 and threshold 128, and larger values are compressed into the rest. The knots are hand-picked round numbers.
+const DUST_RADIUS_TRACK: &[(f64, f64)] = &[(1.0, 0.0), (100.0, 0.55), (200.0, 0.8), (500.0, 1.0)];
+const DUST_THRESHOLD_TRACK: &[(f64, f64)] = &[(0.0, 0.0), (128.0, 0.7), (160.0, 0.85), (255.0, 1.0)];
+
+fn dust_and_scratches_scale(command: &str, p: &mut Param) {
+    if command == "filter.noise.dustAndScratches"
+        && let ParamKind::Range { scale, .. } = &mut p.kind
+    {
+        match p.key.as_str() {
+            "radius" => *scale = SliderScale::Table(DUST_RADIUS_TRACK),
+            "threshold" => *scale = SliderScale::Table(DUST_THRESHOLD_TRACK),
+            _ => {}
+        }
+    }
+}
+
 /// The decimals of the Rotate Canvas angle: it keeps hundredths of a degree, so the ruler's
 /// straightening angle reaches the dialog as 33.69 and not 33.7 (#12035).
 const ARBITRARY_ANGLE_DECIMALS: u32 = 2;
@@ -74,6 +92,9 @@ const GAUSSIAN_BLUR_RADIUS_DECIMALS: u32 = 1;
 
 const HDR_TONING: &str = "image.adjustments.hdrToning";
 const SHADOWS_HIGHLIGHTS: &str = "image.adjustments.shadowsHighlights";
+/// The decimals and arrow step of Shadows/Highlights' Black Clip and White Clip, in percent.
+const SHADOWS_HIGHLIGHTS_CLIP_DECIMALS: u32 = 3;
+const SHADOWS_HIGHLIGHTS_CLIP_STEP: f64 = 0.001;
 
 /// Parameter keys measured in pixels (scaled for proxy previews).
 fn is_pixel_param(key: &str) -> bool {
@@ -98,13 +119,20 @@ fn is_pixel_param(key: &str) -> bool {
     )
 }
 
-/// A range field's unit. Unsharp Mask uses tenths of a pixel, including the 0.1 px minimum. A plain "px" label instead
-/// of the pixel unit kind keeps the field at the default precision, so it shows what the preview and Apply use: the
-/// pixel kind would show whole pixels.
+/// A range field's unit, with the precision and step of the rows that set them with it. Unsharp Mask uses tenths of a
+/// pixel, including the 0.1 px minimum. A plain "px" label instead of the pixel unit kind keeps the field at the default
+/// precision, so it shows what the preview and Apply use: the pixel kind would show whole pixels.
 fn range_unit(command: &str, p: Param) -> Param {
     let ParamKind::Range { max, .. } = p.kind else { return p };
     if command == "filter.sharpen.unsharpMask" && p.key == "radius" {
         p.decimals(1).unit_label(Label::from(tl!("px")))
+    } else if command == SHADOWS_HIGHLIGHTS && matches!(p.key.as_str(), "blackClip" | "whiteClip") {
+        // Black Clip and White Clip keep thousandths of a percent; Up and Down step 0.001, Shift ten times that (#26556).
+        p.decimals(SHADOWS_HIGHLIGHTS_CLIP_DECIMALS).arrow_step(SHADOWS_HIGHLIGHTS_CLIP_STEP).unit(UnitKind::Percent)
+    } else if command == "filter.distort.displace" && matches!(p.key.as_str(), "horizontal" | "vertical") {
+        // Percentages of the map's shift, shown bare and whole. They stay in the pixel list: the shift is a fixed number of
+        // document pixels, so a proxy preview still divides them.
+        p.decimals(0)
     } else if is_pixel_param_of(command, &p.key) {
         p.unit(UnitKind::Pixels)
     } else if p.key == "angle" {
@@ -561,6 +589,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             p = range_unit(command, p);
             round_corners_default(command, &mut p);
+            dust_and_scratches_scale(command, &mut p);
             if let ParamKind::Choice { options, .. } = &mut p.kind {
                 // The profile menus also list the profiles installed in the system, by description.
                 options.extend(rows::installed_choices(command, &p.key, &installed).into_iter().map(|(path, description)| (path, Label::from(description))));
@@ -1977,7 +2006,9 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
     let dialog = result.id;
     if crate::actions::record_again::owns_dialog(app, dialog) {
         let key = &result.key;
-        let params = with_exr_parts_source(app, key, command_params(key, &result.fields));
+        let mut params = command_params(key, &result.fields);
+        crate::menus::drop_unchanged_frame_size(key, &crate::dialogs::params::captured(app, key), &mut params);
+        let params = with_exr_parts_source(app, key, params);
         return crate::actions::record_again::confirm(app, dialog, key, crate::actions::playback_params(app, key, &result.fields, params));
     }
     // PLAN: `token_of`, `abandoned`, `resume`, `run_step_dialog` and `authorize_panel_preview` are assumed re-exported at `crate::actions` (panels-w32).
@@ -1988,9 +2019,11 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
         result.fields.set(MATCH_COLOR_SELECTIONS, FieldValue::Json(selections));
         result.fields.set(MATCH_COLOR_TARGET_SELECTED, target_selected);
     }
-    let params = without_unchanged_frame_size(app, command, with_exr_parts_source(app, command, command_params(command, &result.fields)));
-    let params = crate::actions::playback_params(app, command, &result.fields, params);
+    let mut params = without_unchanged_frame_size(app, command, command_params(command, &result.fields));
     let captured = crate::dialogs::params::captured(app, command);
+    crate::menus::drop_unchanged_frame_size(command, &captured, &mut params);
+    let params = with_exr_parts_source(app, command, params);
+    let params = crate::actions::playback_params(app, command, &result.fields, params);
     if let Err(error) = crate::actions::authorize_panel_preview(app, dialog, command, &params) {
         app.filter_preview = None;
         abandon(app, token);
@@ -2704,6 +2737,9 @@ mod hdr_toning_reopen_tests;
 mod shadows_highlights_reopen_tests;
 
 #[cfg(test)]
+mod shadows_highlights_clip_fields_tests;
+
+#[cfg(test)]
 mod multi_channel_dialog_tests {
     use craft::ui::patterns::form_dialogs::HostedParamDialog;
 
@@ -2831,6 +2867,10 @@ mod define_custom_shape_thumbnail_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../define_custom_shape_dialog_tests.rs"]
 mod define_custom_shape_dialog_tests;
+
+#[cfg(test)]
+#[path = "../define_custom_shape_path_tests.rs"]
+mod define_custom_shape_path_tests;
 
 #[cfg(test)]
 #[path = "../define_brush_empty_area_before_name_tests.rs"]
