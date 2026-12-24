@@ -857,7 +857,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     // Greyed while the box is open, including while its commit is still being applied: the
     // command does nothing either way, and showing it enabled invites a click that does
     // nothing (#12876, #27059).
-    if reads_the_pixels(id) {
+    if super::reads_the_pixels(id) {
         return Some(false);
     }
     if committing(app).is_some() {
