@@ -28,6 +28,7 @@ use craft::ui::primitives::{PaintShape, Revision, StrokeWidth};
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::focus::{self, KeyUse};
+use craft::ui::runtime::keys::{Intent, with_canvas_window_intents};
 use craft::ui::style::{ComponentStyle, StyleColor, StyleCx};
 use egui::{Color32, ColorImage, Pos2, Rect, UiBuilder, Vec2};
 use photocraft_engine::display_color::CanvasDisplay;
@@ -385,7 +386,14 @@ pub(crate) fn holds_panel(app: &mut PhotocraftApp, ui: &egui::Ui) -> bool {
 
 /// Enter ends the mode, unless a popup, a dialog or a focused control other than the line has the key.
 pub(crate) fn enter_key(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    if on(app) && idle(app, ctx) && !control_focused(ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
+    if !on(app) || !idle(app, ctx) || control_focused(ctx) {
+        return;
+    }
+    let key = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    // While the canvas or the line has the focus, the key is theirs and comes as what they leave of it. The direction
+    // is for arrows only.
+    let left = with_canvas_window_intents(ctx, false, |intents| intents.take(Intent::Submit));
+    if key || left {
         end(app);
     }
 }
