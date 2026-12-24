@@ -290,6 +290,9 @@ mod document_window_input_tests;
 mod document_window_title_tests;
 
 #[cfg(test)]
+mod document_window_title_menu_tests;
+
+#[cfg(test)]
 mod document_window_level_tests;
 
 #[cfg(test)]

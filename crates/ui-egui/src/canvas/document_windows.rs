@@ -6,9 +6,11 @@ use craft::behavior::canvas::zoom::wrapped_canvas;
 use craft::behavior::kurbo::Size;
 use craft::host::target::WindowState;
 use craft::ui::canvas::{ToolHost, ViewCommands, ViewRequest};
-use craft::ui::contract::{Props as _, Show as _, ShowContainer as _, SizeLimits};
+use craft::ui::contract::overlay::{Anchor, Opener, offer_context_menu};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, SizeLimits, Trigger};
+use craft::ui::menu::Menu;
 use craft::ui::runtime::env::Env;
-use craft::ui::runtime::windows::{WindowAction, WindowHost, WindowLevel};
+use craft::ui::runtime::windows::{WindowAction, WindowHit, WindowHost, WindowLevel};
 use craft::ui::shell::{DocumentWindow, ScreenMode, ShellWords, Title, TitleBar, Wrapped};
 use craft::ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
 use craft::window::policy::Frame;
@@ -878,6 +880,8 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let mut pressed_window = None;
     let mut minimized_active = None;
     let mut tab_rows = Vec::new();
+    // The entry chosen in a window's title bar menu this pass, and the view that window shows.
+    let mut title_menu_pick = None;
     // The floating window whose focus gain activated a view this pass, if any ([`close_views`]).
     let mut activated_by = None;
     let main_focused = WindowHost::of(ui.ctx()).facts(egui::ViewportId::ROOT).is_some_and(|facts| facts.focused && facts.state != WindowState::Minimized);
@@ -963,12 +967,14 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             if let Some(pressed) = pressed {
                 ui.ctx().data_mut(|d| d.insert_temp(invert_key, pressed));
             }
+            let mut shown_bar = None;
             if let Some(bar) = window_title_bar(ui, bar_title.clone()) {
                 if bar.close {
                     cx.request_close();
                 }
                 dock |= dropped_on_main(ui, id, bar.rect, dock_target);
                 bar_rect = Some(bar.rect);
+                shown_bar = Some(bar);
             }
             // A press in this window ends a Properties › Transform field's hold on Enter (#18645).
             crate::panels::layer_props_ui::sync_transform_panel_focus(app, ui.ctx());
@@ -1014,8 +1020,14 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             // A second run of the body in one pass continues from the first run's view; the wrap rule
             // compares with the view the window started the pass with, so both runs file the same ask.
             let ctx = ui.ctx().clone();
-            let (mut after, canvas, sampled) =
-                crate::shortcuts::around_document_window(app, &ctx, key, |app| document_window_canvas(app, ui, host, key, view.clone(), focused));
+            let (mut after, canvas, sampled) = crate::shortcuts::around_document_window(app, &ctx, key, |app| {
+                let out = document_window_canvas(app, ui, host, key, view.clone(), focused);
+                // After the canvas and its task bar: Esc goes to the layer shown last.
+                if let Some(bar) = &shown_bar {
+                    title_menu_pick = title_bar_menu(app, ui, id, key, bar).map(|command| (key, command)).or(title_menu_pick);
+                }
+                out
+            });
             sampling_press |= sampled;
             if sampled {
                 sampling_viewport = ui.ctx().viewport_id();
@@ -1209,6 +1221,14 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // What was done on the windows' tab rows, once every window drew: a close there may shift document indices.
     for (_, row) in tab_rows {
         let _ = super::tabs::apply(app, ui.ctx(), row);
+    }
+    // A title bar menu's command runs as the menu bar's does, once every window drew: it may open a dialog or a document.
+    // Not for a document whose window closed it in this pass: the command would reach the document active after it.
+    if let Some((key, command)) = title_menu_pick
+        && super::tabs::document_index(app, key.doc).is_some()
+    {
+        activate_view(app, key);
+        crate::shortcut_dispatch::dispatch(app, ui.ctx(), command);
     }
     // Second views closed this pass go first, so none of them is picked as the minimised window's successor.
     close_views(app, ui.ctx(), closed, activated_by);
@@ -1688,21 +1708,22 @@ pub(crate) fn is_minimized(ctx: &egui::Context, window: u64) -> bool {
 /// and Linux): the app mark, document title, move band and caption buttons. `DocumentWindow` leaves that bar to its
 /// body there (#16415); without it the window could not be moved, minimized, maximized or closed. With the system's
 /// frame the OS draws the bar, and where OS windows are unavailable the fallback layer has its own title row, so
-/// nothing is drawn then. Returns the bar's rect and whether its Close was clicked, or `None` with no bar.
+/// nothing is drawn then. Returns the bar as shown, or `None` with no bar.
 fn window_title_bar(ui: &mut egui::Ui, title: Title) -> Option<ShownBar> {
     let host = WindowHost::of(ui.ctx());
     if !host.viewports_available() || matches!(host.frame(), Frame::Native) {
         return None;
     }
+    let mut mark = Rect::NOTHING;
     let out = TitleBar::new().show_titled(
         ui,
         title,
         |ui, _| {
-            crate::panels::brand::mark().show(ui);
+            mark = crate::panels::brand::mark().show(ui).rect;
         },
         |_, _| {},
     );
-    Some(ShownBar { rect: out.response.rect, close: out.close_requested })
+    Some(ShownBar { rect: out.response.rect, close: out.close_requested, mark, response: out.response })
 }
 
 #[cfg(test)]
@@ -1715,6 +1736,100 @@ struct ShownBar {
     rect: Rect,
     /// Its Close was clicked.
     close: bool,
+    /// The app mark's rect, in the window's points.
+    mark: Rect,
+    /// The bar's response, which its menu hangs from.
+    response: egui::Response,
+}
+
+/// The entries of a floating document window's title bar menu, with the menu bar's labels and command ids; `None` is
+/// a separator. The order is the reference application's (#27778).
+const TITLE_BAR_MENU: [Option<(&str, &str)>; 7] = [
+    Some(("Duplicate…", "image.duplicate")),
+    Some(("Image Size…", "image.imageSize")),
+    Some(("Canvas Size…", "image.canvasSize")),
+    None,
+    Some(("File Info…", "file.fileInfo")),
+    None,
+    Some(("Print…", "file.print")),
+];
+
+/// A floating window's title bar menu between passes.
+#[derive(Clone, Copy, Default)]
+struct TitleBarMenu {
+    /// The view the open menu acts on and the point it hangs from.
+    open: Option<(ViewKey, egui::Pos2)>,
+    /// The last press of the secondary button in the window went down on the bar's move band.
+    pressed_here: bool,
+    /// The app's frame that last showed the bar.
+    frame: u64,
+}
+
+/// The menu a right click on the title bar `bar` of the floating window `window` opens at the pointer (#27778), and
+/// assistive technology's context menu action on the bar opens under it, unless a dialog is open. The request makes the view `key`, which the window shows, the active one, so the entries are enabled as in the menu bar.
+/// The app mark, the caption buttons and the resize edges open nothing. Returns the command picked in this pass.
+fn title_bar_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, window: u64, key: ViewKey, bar: &ShownBar) -> Option<&'static str> {
+    let ctx = ui.ctx().clone();
+    let id = egui::Id::unique(("floating document title bar menu", window));
+    let mut menu = ctx.data(|d| d.get_temp::<TitleBarMenu>(id)).unwrap_or_default();
+    // A frame without the bar took its menu away: it stays closed when the bar shows again.
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    if menu.frame.saturating_add(1) < frame {
+        menu = TitleBarMenu::default();
+    }
+    menu.frame = frame;
+    let regions = WindowHost::of(&ctx).caption_regions(ctx.viewport_id());
+    let on_band =
+        |at: egui::Pos2| bar.rect.contains(at) && !bar.mark.contains(at) && regions.as_ref().is_some_and(|regions| regions.hit(at) == Some(WindowHit::Move));
+    // A drag with the secondary button that began elsewhere (a brush resize on the canvas) and ends here is no click.
+    let (pressed, ends_released) = ctx.input(|i| {
+        let secondary = |event: &egui::Event| match event {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, .. } => Some((*pos, *pressed)),
+            _ => None,
+        };
+        let pressed = i.events.iter().rev().filter_map(secondary).find(|(_, pressed)| *pressed).map(|(at, _)| at);
+        (pressed, i.events.iter().rev().find_map(secondary).is_some_and(|(_, pressed)| !pressed))
+    });
+    if let Some(at) = pressed {
+        menu.pressed_here = on_band(at);
+    }
+    let clicked = Opener::context_release_at(&bar.response).filter(|&at| menu.pressed_here && on_band(at));
+    // A release ends its press: one whose own press never came, as under a modal dialog, opens nothing.
+    menu.pressed_here &= !ends_released;
+    offer_context_menu(&ctx, bar.response.id);
+    let requested = Opener::context_key_at(&bar.response).filter(|_| !app.dialog_open()).map(|rect| rect.left_bottom());
+    if let Some(at) = clicked.or(requested) {
+        if active_key(app) != Some(key) {
+            activate_view(app, key);
+            ctx.data_mut(|d| d.remove::<DeferredActivation>(deferred_activation_key()));
+        }
+        menu.open = Some((key, at));
+    }
+    // The menu goes when the window turns to another view.
+    menu.open = menu.open.filter(|(view, _)| *view == key);
+    let mut picked = None;
+    if let Some((_, at)) = menu.open {
+        let lang = crate::i18n::current();
+        let entries: Vec<Entry<&'static str>> = TITLE_BAR_MENU
+            .iter()
+            .map(|entry| match *entry {
+                Some((label, command)) => Entry::new(command, crate::i18n::tr_id(lang, command, label)).enabled(crate::menus::is_enabled(app, command)),
+                None => Entry::separator(),
+            })
+            .collect();
+        let mut open = true;
+        picked = Menu::new(tl!("Document Window"))
+            .opened_by(&bar.response, Trigger::Manual)
+            .anchor(Anchor::Point(at))
+            .open(Bind::bound(&mut open))
+            .pick(ui, &entries)
+            .picked;
+        if !open || picked.is_some() {
+            menu.open = None;
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(id, menu));
+    picked
 }
 
 /// The floating window and actual viewport whose Eyedropper sample deferred session activation.
