@@ -386,8 +386,14 @@ fn a_print_standard_is_not_dropped_for_the_documents_own_file() {
 /// another trim than the one approved, so the save asks again. A copy holds the document as asked.
 #[test]
 fn a_page_changed_under_the_dialog_is_not_saved_unseen() {
-    for (command, written) in [("file.saveAs", 0), ("file.saveACopy", 1)] {
+    for (command, exported) in [("file.saveAs", None), ("file.saveACopy", Some(1.0))] {
         let (mut h, writes) = pdf_app("page.pdf");
+        let dpi = Rc::new(std::cell::Cell::new(None));
+        let seen = dpi.clone();
+        h.state_mut().services.export = Some(Box::new(move |doc, _, _| {
+            seen.set(Some(doc.resolution_dpi));
+            Ok((b"null".to_vec(), Vec::new()))
+        }));
         let ctx = h.ctx.clone();
         crate::menus::invoke(h.state_mut(), &ctx, command, json!({})).unwrap();
         h.run_steps(3);
@@ -395,7 +401,8 @@ fn a_page_changed_under_the_dialog_is_not_saved_unseen() {
         set(&mut h, "pdfStandard", json!("x4-2008"));
         resolution(h.state_mut(), 2.0);
         press(&mut h, Key::Enter);
-        assert_eq!((writes.borrow().len(), h.state().ui.status_error), (written, written == 0), "{command}: {}", h.state().ui.status);
+        assert_eq!((dpi.get(), writes.borrow().len()), (exported, usize::from(exported.is_some())), "{command}");
+        assert_eq!(h.state().ui.status_error, exported.is_none(), "{command}: {}", h.state().ui.status);
     }
 }
 
