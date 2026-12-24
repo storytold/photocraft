@@ -694,6 +694,8 @@ pub struct PhotocraftApp {
     /// The open-time re-develops (or their Camera Raw steps) running in the background, one per
     /// raw being opened.
     pub(crate) raw_redevelop: Vec<camera_raw_ui::Redevelop>,
+    /// The sidecar saves an earlier run left cut off have been gone through, as is done once at the start.
+    pub(crate) raw_saves_checked: bool,
     /// RAW Develop's Save Images while its job runs.
     pub(crate) raw_save: Option<camera_raw_ui::RawSave>,
     /// Filter › Adaptive Wide Angle dialog (wide_angle_ui).

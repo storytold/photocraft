@@ -239,6 +239,15 @@ fn apply_text(params: &mut CameraRaw, report: &mut LoadReport, name: &str, value
     }
 }
 
+/// [`load`], or `None` for XMP that holds no Camera Raw setting, rating or label, as another
+/// program's sidecar may: that is not an error where a sidecar is looked for, not chosen.
+pub fn load_if_any(params: &mut CameraRaw, bytes: &[u8]) -> Result<Option<LoadReport>, String> {
+    match Settings::parse(bytes) {
+        Err(craft_crs::Error::NoSettings) => Ok(None),
+        _ => load(params, bytes).map(Some),
+    }
+}
+
 /// Apply a Camera Raw settings file over `params`. Fails on input that isn't XMP or holds no
 /// Camera Raw settings; never panics on malformed input.
 pub fn load(params: &mut CameraRaw, bytes: &[u8]) -> Result<LoadReport, String> {
@@ -715,6 +724,20 @@ mod tests {
         assert_eq!((back, r.crop), (p.clone(), Some(crop)));
         assert!(r.ignored.is_empty(), "{:?}", r.ignored);
         assert_eq!(load(&mut CameraRaw::default(), save(&p).as_bytes()).unwrap().crop, None);
+    }
+
+    #[test]
+    fn a_sidecar_without_camera_raw_settings_is_none_not_an_error() {
+        let darktable = br#"<?xml version="1.0" encoding="UTF-8"?><x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="XMP Core 4.4.0-Exiv2"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:darktable="http://darktable.sf.net/" darktable:xmp_version="5" darktable:raw_params="0" darktable:auto_presets_applied="1"><darktable:history><rdf:Seq><rdf:li darktable:num="0" darktable:operation="exposure" darktable:enabled="1"/></rdf:Seq></darktable:history></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+        let mut params = cr!(contrast: 5.0);
+        assert!(load(&mut params.clone(), darktable).is_err(), "a chosen settings file must hold settings");
+        assert_eq!(load_if_any(&mut params, darktable).map(|report| report.is_none()), Ok(true));
+        assert_eq!(params, cr!(contrast: 5.0), "nothing applied");
+        // One that holds settings loads as before, and what is not XMP is still an error.
+        let ours = save(&cr!(exposure: 1.0));
+        assert_eq!(load_if_any(&mut params, ours.as_bytes()).unwrap().map(|report| report.applied > 0), Some(true));
+        assert_eq!(params.exposure, 1.0);
+        assert!(load_if_any(&mut params, b"not xml <").is_err());
     }
 
     #[test]

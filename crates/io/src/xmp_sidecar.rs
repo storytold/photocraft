@@ -445,6 +445,19 @@ pub fn recover_raw(raw: &str, backups: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether [`update`] left a record for a sidecar of `raw` (the one it has, or its usual names) that nothing has
+/// settled yet, under this path or the one the file had before its folder was renamed or moved. Changes nothing.
+pub fn pending_raw(raw: &str, backups: &Path) -> io::Result<bool> {
+    let (dir, names) = names(raw);
+    for path in find(raw)?.into_iter().chain(names.map(|name| format!("{dir}{name}"))) {
+        let own = Destination::new(Path::new(&path), backups).backup;
+        if own.try_exists()? || identity_at(Path::new(&path)).is_ok_and(|id| strays(id, backups, &own).map_or(true, |moved| !moved.is_empty())) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Leaves the record of a write of `intended` over `original` that has not touched the sidecar yet, as [`update`]
 /// does before it writes: for tests of what is done with a write that was cut off.
 #[cfg(any(test, feature = "testgen"))]

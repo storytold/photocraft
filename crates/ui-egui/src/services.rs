@@ -633,6 +633,9 @@ pub struct Services {
     pub write: Option<WriteFn>,
     /// Publish a new file on the desktop, leaving any occupied destination intact.
     pub write_new: Option<WriteFn>,
+    /// A private folder for the backups made while an existing XMP sidecar is rewritten in place;
+    /// `None` leaves existing sidecars unwritten.
+    pub sidecar_backups: Option<std::path::PathBuf>,
     /// Move a file to the system's trash (RAW Develop's Done, for raws marked for deletion; a deleted
     /// menu set's `.mnu` file); `None` on the web and in tests that install none.
     pub trash: Option<TrashFn>,

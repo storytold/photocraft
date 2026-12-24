@@ -65,7 +65,7 @@ fn ignore_sidecar_choice_skips_open_routes_but_keeps_explicit_file_import() {
     app.run("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     assert_eq!(shown(&app).exposure, 0.0, "the ignored sidecar does not fill RAW Develop");
-    let opened = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 15, "selectAll": true}, "commit": true}})).unwrap().unwrap();
+    let opened = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().unwrap();
     assert_eq!(opened["opened"].as_array().map(Vec::len), Some(2));
     let sizes: Vec<_> = app.session.documents().iter().map(|st| (st.doc.size.width, st.doc.size.height)).collect();
     assert_eq!(sizes, [(48, 32); 2], "the shown and never-shown raws both ignore cached sidecar crops");
@@ -83,7 +83,7 @@ fn ignore_sidecar_choice_skips_open_routes_but_keeps_explicit_file_import() {
     assert_eq!((st.doc.size.width, st.doc.size.height), (48, 32), "the no-dialog path ignores the crop too");
     assert_eq!(st.saved_revision, st.revision);
 
-    // Done cannot save in Ignore mode. Keep both edited raws in the filmstrip so Open can still apply the edits.
+    // Neither Done nor Open can save in Ignore mode. Both keep the edited raws in the dialog.
     app.run("prefs.set", json!({"path": "rawDefaults.openInCameraRaw", "value": true})).unwrap();
     let fourth_path = dir.join("IMG_0103.cr2").to_string_lossy().into_owned();
     std::fs::write(&fourth_path, &dng).unwrap();
@@ -97,7 +97,7 @@ fn ignore_sidecar_choice_skips_open_routes_but_keeps_explicit_file_import() {
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 35}}})).unwrap().unwrap();
     let docs = app.session.documents().len();
     let refused = done(&mut app, &ctx).unwrap_err();
-    assert_eq!(refused, tl!("RAW Defaults is set to ignore sidecars. Choose Open to apply your edits."));
+    assert_eq!(refused, tl!("RAW Defaults is set to ignore sidecars, so these edits can't be saved. Undo them or choose Cancel."));
     assert_eq!(app.ui.status, refused);
     assert!(app.ui.status_error);
     assert_eq!(app.session.documents().len(), docs);
@@ -121,10 +121,10 @@ fn ignore_sidecar_choice_skips_open_routes_but_keeps_explicit_file_import() {
     frame(&mut app);
     assert!(matches!(files.requests().as_slice(), [request] if request.kind == PickKind::Open), "Load Settings asks for one file");
     assert_eq!(shown(&app).exposure, 0.75, "explicit file import remains available");
-    let opened = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().unwrap();
-    assert_eq!(opened["opened"].as_array().map(Vec::len), Some(2), "Open still opens both retained raws");
-    assert!(app.raw.is_none() && app.raw_shelf.is_empty());
-    assert!(written.lock().unwrap().is_empty(), "Open still cannot write in Ignore mode");
+    assert!(menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().is_err());
+    assert_eq!(app.session.documents().len(), docs, "Open opens and closes nothing");
+    assert!(app.raw.is_some() && app.raw_shelf.len() == 2);
+    assert!(written.lock().unwrap().is_empty(), "Open cannot write in Ignore mode");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -295,7 +295,8 @@ fn ignore_sidecar_done_keeps_mixed_edited_and_default_raws_open() {
 
         let refused = done(&mut app, &ctx).unwrap_err();
 
-        assert_eq!(refused, tl!("RAW Defaults is set to ignore sidecars. Choose Open to apply your edits."));
+        // Open would refuse these edits too, so it is not advised.
+        assert_eq!(refused, tl!("RAW Defaults is set to ignore sidecars, so these edits can't be saved. Undo them or choose Cancel."));
         assert_eq!(app.ui.status, refused);
         assert!(app.ui.status_error);
         assert_eq!(app.session.documents().len(), docs);
@@ -354,11 +355,9 @@ fn enabling_sidecars_after_queueing_applies_and_preserves_the_unshown_crop() {
             }
             let reply = done(&mut app, &ctx).unwrap();
             assert_eq!(reply["saved"], json!(["IMG_0101.xmp"]));
-            let writes = written.lock().unwrap();
-            let [(path, bytes)] = writes.as_slice() else { panic!("expected one sidecar write") };
-            assert_eq!(path, &second_sidecar);
+            assert!(written.lock().unwrap().is_empty(), "the sidecar there is is edited, not replaced");
             let mut saved = CameraRaw::default();
-            assert_eq!(load(&mut saved, bytes).unwrap().crop, Some(crop));
+            assert_eq!(load(&mut saved, &std::fs::read(&second_sidecar).unwrap()).unwrap().crop, Some(crop));
             assert_eq!(saved.exposure, settings.exposure);
             assert_eq!(saved.contrast, 17.0);
         } else {

@@ -43,7 +43,7 @@ fn done_writes_the_rating_and_label_and_the_next_open_shows_them() {
 }
 
 #[test]
-fn done_moves_a_raw_marked_for_deletion_to_the_trash_and_keeps_no_sidecar_for_it() {
+fn done_saves_the_edit_of_a_raw_marked_for_deletion_before_moving_it() {
     let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("trash", None);
     let ctx = app.ctx().clone();
     let moved = recording_trash(&mut app);
@@ -53,7 +53,7 @@ fn done_moves_a_raw_marked_for_deletion_to_the_trash_and_keeps_no_sidecar_for_it
     let r = done(&mut app, &ctx).unwrap();
     assert_eq!(r["trashed"], json!(["IMG_0100.cr2"]), "{r}");
     assert_eq!(moved.lock().unwrap().clone(), vec![raw_path.clone()], "the raw file goes to the trash");
-    assert!(written.lock().unwrap().is_empty(), "no sidecar for a file that goes to the trash");
+    assert_eq!(written.lock().unwrap().len(), 1, "the edit is saved beside the file that goes to the trash");
     assert!(app.raw.is_none() && app.session.documents().len() < docs, "Done closes it");
     assert!(app.ui.status.contains("trash"), "the status says where it went: {}", app.ui.status);
     let _ = std::fs::remove_dir_all(&dir);
@@ -129,7 +129,8 @@ fn open_without_changes_keeps_a_label_the_dialog_has_no_colour_for() {
     let ctx = app.ctx().clone();
     open_dialog_at(&mut app, &ctx, &dng, &raw_path);
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
-    assert!(written.lock().unwrap().is_empty(), "nothing changed: the sidecar and its label stay as they are");
+    assert!(written.lock().unwrap().is_empty(), "nothing changed: no new sidecar is made");
+    assert_eq!(std::fs::read_to_string(sidecar_path(&raw_path)).unwrap(), text, "the sidecar and its label stay as they are");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -141,7 +142,8 @@ fn open_without_changes_keeps_a_sidecar_saved_meanwhile() {
     // Another PhotoCraft saves newer settings and marks while this dialog shows.
     std::fs::write(sidecar_path(&raw_path), own_sidecar(20.0, 4, None)).unwrap();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
-    assert!(written.lock().unwrap().is_empty(), "nothing changed in this dialog: the newer sidecar is not overwritten");
+    assert!(written.lock().unwrap().is_empty(), "nothing changed in this dialog: no new sidecar is made");
+    assert_eq!(std::fs::read_to_string(sidecar_path(&raw_path)).unwrap(), own_sidecar(20.0, 4, None), "the newer sidecar is not overwritten");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -157,7 +159,8 @@ fn open_without_changes_keeps_a_sidecar_saved_before_a_queued_raw_is_shown() {
     std::fs::write(sidecar_path(&raw_path), own_sidecar(10.0, 4, None)).unwrap();
     super::super::filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
-    assert!(written.lock().unwrap().is_empty(), "nothing changed in this dialog: the newer sidecar is not overwritten");
+    assert!(written.lock().unwrap().is_empty(), "nothing changed in this dialog: no new sidecar is made");
+    assert_eq!(std::fs::read_to_string(sidecar_path(&raw_path)).unwrap(), own_sidecar(10.0, 4, None), "the newer sidecar is not overwritten");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -168,7 +171,8 @@ fn a_new_rating_keeps_a_label_the_dialog_has_no_colour_for() {
     open_dialog_at(&mut app, &ctx, &dng, &raw_path);
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 3}}})).unwrap().unwrap();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
-    let marks = marks_of(&written.lock().unwrap().last().expect("Open writes the new rating").1);
+    assert!(written.lock().unwrap().is_empty(), "the sidecar there is is edited, not replaced");
+    let marks = marks_of(&std::fs::read(sidecar_path(&raw_path)).unwrap());
     assert_eq!((marks.rating, marks.label.as_deref()), (3, Some("custom")));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -180,6 +184,7 @@ fn a_new_rating_keeps_a_label_the_dialog_has_no_colour_for() {
 fn a_failed_trash_beside_a_foreign_sidecar_keeps_edits_and_marks_open() {
     for (tag, edit) in [("rating", json!({"rating": 2})), ("label", json!({"label": "approved"})), ("develop", json!({"contrast": 20}))] {
         let (mut app, dng, dir, raw_path, written) = raw_with_sidecar(&format!("refused-{tag}"), Some(LIGHTROOM_SIDECAR));
+        let writable = read_only(&sidecar_path(&raw_path));
         let ctx = app.ctx().clone();
         app.services.trash = Some(Box::new(|_: &str| Err("synthetic refusal".to_string())));
         open_dialog_at(&mut app, &ctx, &dng, &raw_path);
@@ -197,6 +202,7 @@ fn a_failed_trash_beside_a_foreign_sidecar_keeps_edits_and_marks_open() {
         assert!(written.lock().unwrap().is_empty());
         assert_eq!(std::fs::read_to_string(sidecar_path(&raw_path)).unwrap(), LIGHTROOM_SIDECAR);
         assert_eq!(std::fs::read(&raw_path).unwrap(), dng);
+        std::fs::set_permissions(sidecar_path(&raw_path), writable).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -206,7 +212,7 @@ fn a_failed_trash_and_a_failed_sidecar_write_keep_the_raw_open() {
     let (mut app, dng, dir, raw_path, _) = raw_with_sidecar("refused-write", None);
     let ctx = app.ctx().clone();
     app.services.trash = Some(Box::new(|_: &str| Err("synthetic refusal".to_string())));
-    app.services.write = Some(Box::new(|_: &str, _: &[u8]| Err("synthetic full disk".to_string())));
+    app.services.write_new = Some(Box::new(|_: &str, _: &[u8]| Err("synthetic full disk".to_string())));
     open_dialog_at(&mut app, &ctx, &dng, &raw_path);
     let docs = app.session.documents().len();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 3, "markedForDeletion": true}}})).unwrap().unwrap();
@@ -224,13 +230,20 @@ fn a_failed_trash_and_a_failed_sidecar_write_keep_the_raw_open() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_raw_already_trashed_is_not_retried_when_another_stays_open() {
-    for ignore in [false, true] {
-        let (mut app, dng, dir, first, written) = raw_with_sidecar(&format!("part-trash-{ignore}"), None);
+    {
+        let (mut app, dng, dir, first, written) = raw_with_sidecar("part-trash", None);
         let ctx = app.ctx().clone();
-        app.run("prefs.set", json!({"values": {"rawDefaults.ignoreXmpSidecars": ignore, "rawDefaults.applyAutoTone": false}})).unwrap();
+        app.run("prefs.set", json!({"values": {"rawDefaults.applyAutoTone": true}})).unwrap();
         let second = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
         std::fs::write(&second, &dng).unwrap();
-        std::fs::write(sidecar_path(&second), LIGHTROOM_SIDECAR).unwrap();
+        let (sink, full) = (written.clone(), sidecar_path(&second));
+        app.services.write_new = Some(Box::new(move |p: &str, b: &[u8]| {
+            if p == full {
+                return Err("synthetic full disk".to_string());
+            }
+            sink.lock().unwrap().push((p.to_string(), b.to_vec()));
+            std::fs::write(p, b).map_err(|e| e.to_string())
+        }));
         let calls: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
         let (sink, refused) = (calls.clone(), second.clone());
         app.services.trash = Some(Box::new(move |path: &str| {
@@ -244,7 +257,7 @@ fn a_raw_already_trashed_is_not_retried_when_another_stays_open() {
         app.open_file(&third, &dng).unwrap();
         filmstrip::open_held(&mut app, &ctx, 1).unwrap();
         let docs = app.session.documents().len();
-        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 2, "markedForDeletion": true}}})).unwrap().unwrap();
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": true}}})).unwrap().unwrap();
         menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"show": 0}}})).unwrap().unwrap();
         for _ in 0..3 {
             frame(&mut app);
@@ -253,23 +266,21 @@ fn a_raw_already_trashed_is_not_retried_when_another_stays_open() {
 
         let result = done(&mut app, &ctx);
         let moved = "Moved IMG_0100.cr2 to the trash";
-        assert!(matches!(&result, Err(e) if e.contains(moved)), "{ignore}: {result:?}");
+        assert!(matches!(&result, Err(e) if e.contains(moved)), "{result:?}");
         for _ in 0..3 {
             frame(&mut app);
         }
-        assert!(app.ui.status_error && app.ui.status.contains(moved), "{ignore}: {}", app.ui.status);
-        assert!(app.raw.is_some(), "{ignore}: the review comes back");
+        assert!(app.ui.status_error && app.ui.status.contains(moved), "{}", app.ui.status);
+        assert!(app.raw.is_some(), "the review comes back");
         let photos = describe(&app)["photos"].clone();
-        assert_eq!(photos.as_array().map(Vec::len), Some(2), "{ignore}: {photos}");
-        assert_eq!(photos[0]["rating"], json!(2), "{ignore}: {photos}");
-        assert_eq!(app.session.documents().len(), docs - 1, "{ignore}");
-        assert!(app.raw_shelf.iter().any(|held| held.raw.name == "IMG_0102.cr2" && held.kept.is_none()), "{ignore}: never shown");
+        assert_eq!(photos.as_array().map(Vec::len), Some(2), "{photos}");
+        assert_eq!(app.session.documents().len(), docs - 1);
+        assert!(app.raw_shelf.iter().any(|held| held.raw.name == "IMG_0102.cr2" && held.kept.is_none()), "never shown");
 
         let again = done(&mut app, &ctx);
-        assert!(again.is_err(), "{ignore}: {again:?}");
-        assert_eq!(*calls.lock().unwrap(), vec![first.clone(), second.clone(), second.clone()], "{ignore}");
-        assert!(written.lock().unwrap().is_empty());
-        assert_eq!(std::fs::read_to_string(sidecar_path(&second)).unwrap(), LIGHTROOM_SIDECAR);
+        assert!(again.is_err(), "{again:?}");
+        assert_eq!(*calls.lock().unwrap(), vec![first.clone(), second.clone(), second.clone()]);
+        assert!(!std::path::Path::new(&sidecar_path(&second)).exists());
         assert_eq!(std::fs::read(&second).unwrap(), dng);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -313,10 +324,12 @@ fn the_shown_raw_that_stays_keeps_its_latest_settings_when_another_is_trashed() 
         app.run("prefs.set", json!({"values": {"rawDefaults.applyAutoTone": false}})).unwrap();
         let second = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
         std::fs::write(&second, &dng).unwrap();
+        let mut writable = None;
         if foreign {
             std::fs::write(sidecar_path(&second), LIGHTROOM_SIDECAR).unwrap();
+            writable = Some(read_only(&sidecar_path(&second)));
         } else {
-            app.services.write = Some(Box::new(|_: &str, _: &[u8]| Err("synthetic full disk".to_string())));
+            app.services.write_new = Some(Box::new(|_: &str, _: &[u8]| Err("synthetic full disk".to_string())));
         }
         let calls: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
         let (sink, refused) = (calls.clone(), second.clone());
@@ -344,28 +357,31 @@ fn the_shown_raw_that_stays_keeps_its_latest_settings_when_another_is_trashed() 
         let latest = shown(&app);
         assert_eq!((latest.exposure, latest.contrast), (-0.5, 25.0), "{foreign}");
 
+        // The edit of a marked raw can't be saved: nothing moves, and both stay as they are.
         let result = done(&mut app, &ctx);
         assert!(result.is_err() && app.ui.status_error, "{foreign}: {result:?}: {}", app.ui.status);
         for _ in 0..3 {
             frame(&mut app);
         }
-        assert_eq!(app.session.documents().len(), docs - 1, "{foreign}");
+        assert!(calls.lock().unwrap().is_empty(), "{foreign}");
+        assert_eq!(app.session.documents().len(), docs, "{foreign}");
         assert_eq!(app.raw.as_ref().and_then(|s| s.raw_open.as_ref()).map(|r| r.name.as_str()), Some("IMG_0101.cr2"), "{foreign}");
         assert_eq!(shown(&app), latest, "{foreign}");
         let photos = describe(&app)["photos"].clone();
-        assert_eq!(photos.as_array().map(Vec::len), Some(1), "{foreign}: {photos}");
-        assert_eq!((photos[0]["rating"].clone(), photos[0]["label"].clone()), (json!(2), json!("approved")), "{foreign}: {photos}");
+        assert_eq!(photos.as_array().map(Vec::len), Some(2), "{foreign}: {photos}");
+        assert_eq!((photos[1]["rating"].clone(), photos[1]["label"].clone()), (json!(2), json!("approved")), "{foreign}: {photos}");
         assert!(app.raw_shelf.iter().all(|held| held.raw.trash), "{foreign}: still marked for deletion");
 
         // The next Done works from the same settings.
         let written: Written = Default::default();
         let sink = written.clone();
-        app.services.write = Some(Box::new(move |p: &str, b: &[u8]| {
+        app.services.write_new = Some(Box::new(move |p: &str, b: &[u8]| {
             sink.lock().unwrap().push((p.to_string(), b.to_vec()));
-            Ok(())
+            std::fs::write(p, b).map_err(|e| e.to_string())
         }));
         let again = done(&mut app, &ctx);
-        assert_eq!(*calls.lock().unwrap(), vec![second.clone(), first.clone(), second.clone()], "{foreign}");
+        let asked = if foreign { Vec::new() } else { vec![second.clone(), first.clone()] };
+        assert_eq!(*calls.lock().unwrap(), asked, "{foreign}");
         if foreign {
             assert!(again.is_err(), "{again:?}");
             assert_eq!(shown(&app), latest);
@@ -380,6 +396,9 @@ fn the_shown_raw_that_stays_keeps_its_latest_settings_when_another_is_trashed() 
             assert_eq!((marks.rating, marks.label.as_deref()), (2, Some("Approved")));
         }
         assert_eq!(std::fs::read(&second).unwrap(), dng);
+        if let Some(writable) = writable {
+            std::fs::set_permissions(sidecar_path(&second), writable).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -63,6 +63,10 @@ fn identity_app() -> (Box<PhotocraftApp>, RawOpen, Control) {
         initial_auto: None,
         marks: Default::default(),
         read_marks: Default::default(),
+        sidecar_saved: None,
+        sidecar_seen: None,
+        sidecar_unread: None,
+        unconfirmed: None,
         file: None,
         trash: false,
         original_from_sidecar: false,
@@ -77,7 +81,7 @@ fn identity_app() -> (Box<PhotocraftApp>, RawOpen, Control) {
 fn completed_redevelop(app: &mut PhotocraftApp, raw: &RawOpen) -> (CameraRaw, Value, photocraft_doc::DocId) {
     app.background_jobs = true;
     let params = cr!(exposure: 1.0, contrast: 20.0);
-    let started = commit_open_raw(app, &params, raw, None).unwrap();
+    let started = commit_open_raw(app, &params, raw).unwrap();
     let job = photocraft_engine::jobs::JobId(started["job"].as_u64().expect("the sensor re-develop runs as a real job"));
     let mut result = app.session.wait_job(job).unwrap();
     let replacement = app.session.documents()[result["document"].as_u64().unwrap() as usize].doc.id;

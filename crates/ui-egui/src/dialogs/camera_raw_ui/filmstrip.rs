@@ -6,7 +6,7 @@
 //! holds the raws and their thumbnails.
 
 use super::open::{Target, commit_open_raw, open_raw_with, return_on_failure};
-use super::sidecar::read_configured_sidecar;
+use super::sidecar::seen_sidecar;
 use super::{
     CameraRaw, FrameworkDemosaic, PhotocraftApp, ProxyBase, ProxyJob, RawOpen, Rect, Value, from_framework, hosted, image, json, to_framework,
     workspace_demosaic,
@@ -359,7 +359,7 @@ pub(super) fn with_settings(app: &PhotocraftApp, held: &HeldRaw, item: RawFilmIt
 /// The settings Open develops a never-shown filmstrip raw with, and what they started from:
 /// its sidecar's, else the Camera Raw Defaults' Auto when that is on, else the defaults.
 pub(super) fn first_settings(app: &PhotocraftApp, raw: &mut RawOpen) -> (CameraRaw, Option<CameraRaw>) {
-    if let Some((loaded, report, _)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, path)) {
+    if let Some((loaded, report, _)) = seen_sidecar(app, raw) {
         raw.crop = report.crop;
         raw.original_from_sidecar = true;
         return (loaded.clone(), Some(loaded));
@@ -396,85 +396,178 @@ pub(super) fn dialog_raws(app: &PhotocraftApp) -> Vec<photocraft_doc::DocId> {
     app.raw_shelf.iter().take(session.tiles).map(|h| &h.raw).chain(session.raw_open.as_ref()).map(|r| r.document).collect()
 }
 
-/// Open with raws in the filmstrip: the shown one as the dialog has it, then every other selected
-/// raw with its own settings. `selected` holds the selected filmstrip places and how many tiles the
-/// filmstrip has; a raw queued after the dialog opened has no tile and waits for the next dialog. The raws not
-/// selected close, as Cancel closes them, once every selected open is accepted; when none opens, every raw stays at
-/// its place in the filmstrip, so the dialog's tiles still name them. One reply for one raw, `{"opened": [...]}` for several. A
-/// raw leaves the filmstrip once it has opened or its background develop has started: one that
-/// fails stays or comes back there with its settings, so the dialog returns for it (or Cancel still
-/// closes it).
+/// A raw as Open saves and develops it.
+struct Entry {
+    raw: RawOpen,
+    params: CameraRaw,
+    /// What the settings started from; `None` for a raw never shown that has no sidecar.
+    original: Option<CameraRaw>,
+}
+
+impl Entry {
+    /// `raw` with the settings it was left with, else its first ones.
+    fn new(app: &PhotocraftApp, mut raw: RawOpen, kept: Option<(CameraRaw, CameraRaw)>) -> Result<Self, String> {
+        let (params, original) = match kept {
+            Some(kept) => {
+                let (params, original) = resume_settings(app, &mut raw, kept)?;
+                (params, Some(original))
+            }
+            None => first_settings(app, &mut raw),
+        };
+        Ok(Entry { raw, params, original })
+    }
+}
+
+/// Saves every changed raw of the session, before Open opens or closes anything. A failed write of a change refuses the
+/// Open, as does an unresolved earlier write of a raw that opens, or a change that no sidecar can keep: an edit, rating
+/// or label of a raw with a file (Ignore XMP Sidecars, an edited DNG), or of a raw not selected. An automation request
+/// writes no sidecar, so its edits of selected raws only go to their documents.
+fn save_session(app: &mut PhotocraftApp, selected: &[Entry], unselected: &[photocraft_doc::DocId]) -> Result<(), String> {
+    use super::sidecar::{Stored, may_develop, store_sidecar, write_sidecar};
+    let (mut refused, mut undeveloped): (Vec<String>, Vec<String>) = Default::default();
+    let automation = app.automation_input || app.session.authorize.is_some();
+    let mut store = |app: &mut PhotocraftApp, entry: &Entry, opens: bool| {
+        let Entry { raw, params, original } = entry;
+        if opens && may_develop(app, raw).is_err() {
+            refused.push(raw.name.clone());
+            return;
+        }
+        let edited = has_done_edits(raw, original.as_ref().map(|original| (params, original)));
+        let marked = marks_changed(raw);
+        // Put back to what it opened with after an earlier attempt wrote another value.
+        let reverted = raw.unconfirmed.is_some() || raw.sidecar_saved.as_deref().is_some_and(|saved| saved != params);
+        if !(marked || edited || reverted) {
+            // Nothing of the user's to write, but it isn't opened while an earlier write is unresolved.
+            if opens && write_sidecar(app, raw, params, Some(params)).is_err() {
+                refused.push(raw.name.clone());
+            } else if opens && original.as_ref() != Some(params) && app.session.prefs().raw_defaults.write_xmp_sidecars {
+                // The settings it starts with (Auto's) are kept in a new sidecar when sidecars are written on open.
+                // Nothing of the user's is lost when that fails, which a notice reports.
+                let _ = store_sidecar(app, raw, params, original.as_ref());
+            }
+            return;
+        }
+        let result = store_sidecar(app, raw, params, original.as_ref());
+        // An automation request moves nothing: a marked raw stays in the dialog with what it has.
+        let stays = raw.trash && automation;
+        let lost = !stays && ((marked && (raw.path.is_some() || !opens)) || ((edited || reverted) && (!opens || (!automation && raw.path.is_some()))));
+        // A demosaic choice can't be kept in a sidecar: only the document an Open develops has it.
+        let demosaic_lost = !automation && !opens && raw.demosaic != raw.developed_with;
+        if result == Stored::Failed || (result == Stored::Skipped && lost) {
+            refused.push(raw.name.clone());
+        } else if demosaic_lost {
+            undeveloped.push(raw.name.clone());
+        }
+    };
+    for entry in selected {
+        store(app, entry, true);
+    }
+    for id in unselected {
+        let Some(held) = app.raw_shelf.iter().find(|h| h.raw.document == *id) else { continue };
+        // A raw no edit reached has only its rating and label to save.
+        if held.kept.is_none() && held.raw.sidecar_saved.is_none() && held.raw.unconfirmed.is_none() && !marks_changed(&held.raw) {
+            continue;
+        }
+        let entry = Entry::new(app, held.raw.clone(), held.kept.clone())?;
+        store(app, &entry, false);
+    }
+    if !(refused.is_empty() && undeveloped.is_empty()) {
+        app.ui.status = unsaved_message(&refused, &undeveloped);
+        app.ui.status_error = true;
+        return Err(app.ui.status.clone());
+    }
+    Ok(())
+}
+
+/// The refusal of a Done or Open, naming the raws (the first few of each) and the reason: `unsaved` are those whose
+/// changes could not be saved, `undeveloped` those whose demosaic choice would be lost.
+fn unsaved_message(unsaved: &[String], undeveloped: &[String]) -> String {
+    let listed = |names: &[String]| {
+        let mut listed = names.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        if names.len() > 3 {
+            listed.push_str(", …");
+        }
+        listed
+    };
+    let mut reasons = Vec::new();
+    if !unsaved.is_empty() {
+        reasons.push(format!("{}: {}", tl!("Some settings could not be saved; the raws stay open"), listed(unsaved)));
+    }
+    if !undeveloped.is_empty() {
+        // Why a Done or Open is refused over a demosaic choice.
+        let message = tl!(
+            "The demosaic method chosen for {names} can't be saved: only Open applies it, to the photos it opens. Select them and choose Open, or set the method back"
+        );
+        reasons.push(crate::i18n::fmt(message, &[("names", &listed(undeveloped))]));
+    }
+    reasons.join("; ")
+}
+
+/// Open with raws in the filmstrip: every changed raw is saved, selected or not, then the shown one as the dialog has
+/// it and every other selected raw with its own settings are opened. `selected` holds the selected filmstrip places and
+/// how many tiles the filmstrip has; a raw queued after the dialog opened has no tile and waits for the next dialog.
+/// The raws not selected close once every selected open is accepted. When none opens, every raw stays at its place in
+/// the filmstrip, so the dialog's tiles still name them. One reply for one raw, `{"opened": [...]}` for several. A raw
+/// leaves the filmstrip once it has opened or its background develop has started: one that fails stays or comes back
+/// there with its settings, so the dialog returns for it (or Cancel still closes it).
 pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpen, original: &CameraRaw, selected: (&[usize], usize)) -> Result<Value, String> {
     // A raw keeps its place in the shelf while the dialog shows; raws queued since come after the tiles.
     let (places, tiles) = selected;
-    let dropped: Vec<photocraft_doc::DocId> = app
-        .raw_shelf
-        .iter()
-        .enumerate()
-        .filter(|(at, h)| *at < tiles && !places.contains(at) && h.raw.document != raw.document)
-        .map(|(_, h)| h.raw.document)
-        .collect();
-    let others: Vec<photocraft_doc::DocId> =
-        app.raw_shelf.iter().take(tiles).map(|h| h.raw.document).filter(|id| *id != raw.document && !dropped.contains(id)).collect();
-    let first = open_entry(app, raw.clone(), Some((params.clone(), original.clone()))).map(|(v, params)| {
-        // Only a shown raw that opened gives Apply Previous Settings its settings.
-        super::open::remember_on_success(app, &params, &v);
-        v
-    });
-    if first.is_ok() {
-        app.raw_shelf.retain(|h| h.raw.document != raw.document);
-    }
-    if others.is_empty() {
-        let first = first.map(|v| tag_document(app, v));
-        if first.is_ok() {
-            close_raws(app, &dropped);
+    let (mut chosen, mut dropped) = (vec![Entry::new(app, raw.clone(), Some((params.clone(), original.clone())))?], Vec::new());
+    let tiled: Vec<(usize, photocraft_doc::DocId)> =
+        app.raw_shelf.iter().take(tiles).enumerate().filter(|(_, h)| h.raw.document != raw.document).map(|(at, h)| (at, h.raw.document)).collect();
+    for (at, id) in tiled {
+        if !places.contains(&at) {
+            dropped.push(id);
+        } else if let Some(held) = app.raw_shelf.iter().find(|h| h.raw.document == id) {
+            chosen.push(Entry::new(app, held.raw.clone(), held.kept.clone())?);
         }
-        return first.map(|tagged| untag_document(app, tagged));
     }
+    save_session(app, &chosen, &dropped)?;
+    let single = chosen.len() == 1;
     let mut opened = Vec::new();
     let mut failed = Vec::new();
-    match first {
-        Ok(v) => opened.push(tag_document(app, v)),
-        Err(e) => failed.push(format!("{}: {e}", raw.name)),
-    }
-    for id in others {
-        let Some(held) = app.raw_shelf.iter().find(|h| h.raw.document == id) else { continue };
-        let name = held.raw.name.clone();
-        match open_entry(app, held.raw.clone(), held.kept.clone()) {
-            Ok((v, _)) => {
+    for entry in chosen {
+        let (id, name) = (entry.raw.document, entry.raw.name.clone());
+        match open_entry(app, &entry) {
+            Ok(v) => {
+                // Only a shown raw that opened gives Apply Previous Settings its settings.
+                if id == raw.document {
+                    super::open::remember_on_success(app, &entry.params, &v);
+                }
                 opened.push(tag_document(app, v));
                 app.raw_shelf.retain(|h| h.raw.document != id);
             }
-            Err(e) => failed.push(format!("{name}: {e}")),
+            Err(e) => failed.push(if single { e } else { format!("{name}: {e}") }),
         }
     }
-    if !failed.is_empty() {
-        let e = failed.join("; ");
+    if opened.is_empty() {
         // Nothing opened: the dialog stays with every raw, its tiles still at their places in the shelf.
-        if opened.is_empty() {
-            return Err(e);
-        }
-        crate::notices::error(app, e);
-    } else {
-        close_raws(app, &dropped);
+        return Err(failed.join("; "));
     }
-    let opened: Vec<Value> = opened.into_iter().map(|tagged| untag_document(app, tagged)).collect();
-    Ok(json!({"opened": opened}))
+    if failed.is_empty() {
+        close_raws(app, &dropped);
+    } else {
+        crate::notices::error(app, failed.join("; "));
+    }
+    let mut opened: Vec<Value> = opened.into_iter().map(|tagged| untag_document(app, tagged)).collect();
+    match opened.pop() {
+        Some(reply) if single => Ok(reply),
+        last => {
+            opened.extend(last);
+            Ok(json!({"opened": opened}))
+        }
+    }
 }
 
-/// Opens one filmstrip raw with the settings it was left with, else its first ones. Returns the reply and the
-/// settings it opened with.
-fn open_entry(app: &mut PhotocraftApp, mut raw: RawOpen, kept: Option<(CameraRaw, CameraRaw)>) -> Result<(Value, CameraRaw), String> {
-    let (params, original) = match kept {
-        Some(kept) => {
-            let (params, original) = resume_settings(app, &mut raw, kept)?;
-            (params, Some(original))
-        }
-        None => first_settings(app, &mut raw),
-    };
-    let reply = commit_open_raw(app, &params, &raw, original.as_ref())?;
-    return_on_failure(app, &reply, original.as_ref().unwrap_or(&CameraRaw::default()));
-    Ok((reply, params))
+/// Opens one raw. [`save_session`] has saved it, so the open writes no sidecar.
+fn open_entry(app: &mut PhotocraftApp, entry: &Entry) -> Result<Value, String> {
+    // A background re-develop that fails hands this copy back to the filmstrip.
+    let mut raw = entry.raw.clone();
+    super::sidecar::refresh_saved(app, &mut raw);
+    let reply = commit_open_raw(app, &entry.params, &raw)?;
+    return_on_failure(app, &reply, entry.original.as_ref().unwrap_or(&CameraRaw::default()));
+    Ok(reply)
 }
 
 /// Under Ignore, move edits from a sidecar baseline onto the defaults for this raw.
@@ -547,7 +640,7 @@ fn close_raws(app: &mut PhotocraftApp, ids: &[photocraft_doc::DocId]) {
 /// Done: saves settings and marks to sidecars and moves explicitly marked raws to the trash. A raw
 /// whose edits, rating or label can't be saved stays in RAW Develop. One that joined the shelf after the dialog opened
 /// has no tile: it is left for the next dialog.
-pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen, original: &CameraRaw) -> Value {
+pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen, original: &CameraRaw, selected: &[usize]) -> Value {
     use super::sidecar::{Stored, store_sidecar};
     let tiles = hosted(app).map_or(usize::MAX, |shown| shown.workspace().filmstrip().len());
     let others = app.raw_shelf.iter().take(tiles).filter(|held| held.raw.document != raw.document);
@@ -555,58 +648,81 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
     let held_edited = |held: &HeldRaw| has_done_edits(&held.raw, held.kept.as_ref().map(|(current, original)| (current, original)));
     let ignore = app.session.prefs().raw_defaults.ignore_xmp_sidecars;
     if ignore && (shown_edited || others.clone().any(held_edited)) {
-        app.ui.status = tl!("RAW Defaults is set to ignore sidecars. Choose Open to apply your edits.").to_string();
+        // Open is only advised when it can accept these edits: none of a raw file (its change could not be saved) or of a
+        // raw not selected, no changed rating or label, and nothing it would move.
+        let automation = app.automation_input || app.session.authorize.is_some();
+        let blocks = |raw: &RawOpen, edited: bool| raw.trash || marks_changed(raw) || (edited && !automation && raw.path.is_some());
+        let left_out = app.raw_shelf.iter().take(tiles).enumerate().any(|(at, h)| h.raw.document != raw.document && !selected.contains(&at) && held_edited(h));
+        let refused = blocks(raw, shown_edited) || others.clone().any(|h| blocks(&h.raw, held_edited(h)));
+        app.ui.status = if refused {
+            tl!("RAW Defaults is set to ignore sidecars, so these edits can't be saved. Undo them or choose Cancel.")
+        } else if left_out {
+            tl!("RAW Defaults is set to ignore sidecars. Select every edited raw, then choose Open to apply your edits.")
+        } else {
+            tl!("RAW Defaults is set to ignore sidecars. Choose Open to apply your edits.")
+        }
+        .to_string();
         app.ui.status_error = true;
         return json!({"done": false, "saved": []});
     }
-    // A mark can't be saved or applied by Open here either. One on a raw marked for deletion only
-    // matters if the move to the trash fails, which is checked below.
-    let mark_to_keep = |raw: &RawOpen| !raw.trash && marks_changed(raw);
-    if ignore && (mark_to_keep(raw) || others.clone().any(|held| mark_to_keep(&held.raw))) {
+    // A mark can't be saved or applied by Open here either, on a raw marked for deletion or not.
+    if ignore && (marks_changed(raw) || others.clone().any(|held| marks_changed(&held.raw))) {
         app.ui.status = tl!("RAW Defaults is set to ignore sidecars, so rating and label changes can't be saved. Undo them or choose Cancel.").to_string();
         app.ui.status_error = true;
         return json!({"done": false, "saved": []});
     }
-    let mut raws = vec![(raw.clone(), settings.clone(), shown_edited)];
+    // Each raw with its settings, whether it was edited, and the settings the edit started from.
+    let mut raws = vec![(raw.clone(), settings.clone(), shown_edited, original.clone())];
     for held in others {
         let mut held_raw = held.raw.clone();
         let p = match &held.kept {
             Some((p, _)) => p.clone(),
             None => first_settings(app, &mut held_raw).0,
         };
-        raws.push((held_raw, p, held_edited(held)));
+        let opened = held.kept.as_ref().map_or_else(|| p.clone(), |(_, original)| original.clone());
+        raws.push((held_raw, p, held_edited(held), opened));
     }
-    // A raw marked for deletion keeps no sidecar unless the trash operation fails.
-    let mut skipped_edits = false;
+    let automation = app.automation_input || app.session.authorize.is_some();
+    // A changed raw marked for deletion, rating and label included, is saved before it is moved, as the others are.
+    let changed =
+        |raw: &RawOpen, p: &CameraRaw, edited: bool| edited || raw.unconfirmed.is_some() || raw.sidecar_saved.as_deref().is_some_and(|saved| saved != p);
+    let to_store = |raw: &RawOpen, p: &CameraRaw, edited: bool| !raw.trash || changed(raw, p, edited) || marks_changed(raw);
+    let (mut unkept, mut undeveloped): (Vec<String>, Vec<String>) = Default::default();
     let stored: Vec<Stored> = if ignore {
         Vec::new()
     } else {
         raws.iter()
-            .filter(|(raw, _, _)| !raw.trash)
-            .map(|(raw, p, edited)| {
-                let result = store_sidecar(app, raw, p);
-                skipped_edits |= (*edited || marks_changed(raw)) && result == Stored::Skipped;
+            .filter(|(raw, p, edited, _)| to_store(raw, p, *edited))
+            .map(|(raw, p, edited, opened)| {
+                let result = store_sidecar(app, raw, p, Some(opened));
+                let lost = changed(raw, p, *edited) || marks_changed(raw);
+                let demosaic_lost = !automation && raw.demosaic != raw.developed_with;
+                if result == Stored::Failed || (result == Stored::Skipped && lost) {
+                    unkept.push(raw.name.clone());
+                } else if demosaic_lost {
+                    undeveloped.push(raw.name.clone());
+                }
                 result
             })
             .collect()
     };
     let saved: Vec<&String> = stored.iter().filter_map(|s| if let Stored::Written(name) = s { Some(name) } else { None }).collect();
     // Keep the whole filmstrip if a write failed or an edited raw could not write a sidecar.
-    if skipped_edits || stored.contains(&Stored::Failed) {
-        app.ui.status = tl!("Some settings could not be saved; the raws stay open").to_string();
+    if !(unkept.is_empty() && undeveloped.is_empty()) {
+        app.ui.status = unsaved_message(&unkept, &undeveloped);
         app.ui.status_error = true;
         return json!({"done": false, "saved": saved});
     }
     let saved_before_trash: Vec<String> = saved.into_iter().cloned().collect();
     let mut saved = saved_before_trash.clone();
-    let marked: Vec<RawOpen> = raws.iter().filter(|(raw, _, _)| raw.trash).map(|(raw, _, _)| raw.clone()).collect();
+    let marked: Vec<RawOpen> = raws.iter().filter(|(raw, ..)| raw.trash).map(|(raw, ..)| raw.clone()).collect();
     let (trashed, kept) = trash_marked(app, &marked);
     let moved = (!trashed.is_empty()).then(|| crate::i18n::fmt(tl!("Moved {files} to the trash"), &[("files", &trashed.join(", "))]));
     // A raw that stays where it is keeps its settings and marks in its sidecar, so its edits outlive the dialog.
     let mut unsaved = false;
-    for (raw, p, edited) in raws.iter().filter(|(raw, _, _)| kept.iter().any(|k| k.document == raw.document)) {
+    for (raw, p, edited, opened) in raws.iter().filter(|(raw, p, edited, _)| !to_store(raw, p, *edited) && kept.iter().any(|k| k.document == raw.document)) {
         let raw = RawOpen { trash: false, ..raw.clone() };
-        match store_sidecar(app, &raw, p) {
+        match store_sidecar(app, &raw, p, Some(opened)) {
             Stored::Written(name) => saved.push(name),
             Stored::Failed => unsaved = true,
             Stored::Skipped => unsaved |= *edited || marks_changed(&raw),
@@ -636,8 +752,8 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
         tl!("No settings saved: these raws can't keep a sidecar here").to_string()
     };
     app.ui.status_error = saved_before_trash.is_empty() && !stored.contains(&Stored::Unchanged) && stored.contains(&Stored::Skipped);
-    app.raw_shelf.retain(|held| !raws.iter().any(|(raw, _, _)| raw.document == held.raw.document));
-    for (raw, _, _) in &raws {
+    app.raw_shelf.retain(|held| !raws.iter().any(|(raw, ..)| raw.document == held.raw.document));
+    for (raw, ..) in &raws {
         if let Some(index) = super::open::document_index(app, raw.document) {
             app.session.close(index);
         }
@@ -675,13 +791,15 @@ fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<
             kept.push(raw.clone());
             continue;
         }
-        let result = match (raw.path.as_deref(), app.services.trash.as_mut()) {
+        // Not while an interrupted sidecar write is unresolved.
+        let settled = raw.path.as_deref().map_or(Ok(()), |path| super::sidecar::settle(app, path));
+        let result = settled.and_then(|()| match (raw.path.as_deref(), app.services.trash.as_mut()) {
             (Some(_), _) if raw.file.is_none() => Err(tl!("it could not be identified when it was opened").to_string()),
             (Some(path), _) if super::sidecar::file_mark(path) != raw.file => Err(tl!("the file has changed since it was opened").to_string()),
             (Some(path), Some(trash)) => trash(path),
             (None, _) => Err(tl!("it was not opened from a file").to_string()),
             (_, None) => Err(tl!("this system has no trash").to_string()),
-        };
+        });
         match result {
             Ok(()) => moved.push(raw.name.clone()),
             Err(error) => {
