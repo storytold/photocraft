@@ -499,6 +499,14 @@ pub(crate) fn activate_view(app: &mut PhotocraftApp, key: ViewKey) {
     app.session.set_active(idx);
 }
 
+/// Activates the view `key` from its tab: as [`activate_view`], and a docked view past the normal scroll range comes
+/// back to its edge ([`crate::view_cmds::limit_activated_tab`]).
+pub(crate) fn activate_tab(app: &mut PhotocraftApp, key: ViewKey) {
+    let before = crate::view_cmds::BeforeActivation::capture(app);
+    activate_view(app, key);
+    crate::view_cmds::limit_activated_tab(app, &before);
+}
+
 /// The canvas that shows the view `key` now: the floating window that shows it, its pane while the document area is
 /// arranged, or the main window's single canvas. `None` for a view in a hidden tab, a window put away by a full-screen
 /// mode, or a closed document.
