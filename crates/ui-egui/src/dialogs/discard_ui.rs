@@ -1,5 +1,6 @@
 //! Save / Don't Save / Cancel prompt for actions that would throw away unsaved changes: closing
-//! documents, Revert, and leaving the app (File › Exit or the window's close button).
+//! documents and leaving the app (File › Exit or the window's close button). Revert can be undone, so it asks only when
+//! it would drop an open Free Transform.
 //!
 //! egui is immediate-mode, so the action is parked in [`Prompt`] while the modal is up and re-run
 //! once every affected document has been answered. Cancel at any point drops it. Documents are
@@ -72,7 +73,12 @@ fn discarded(app: &PhotocraftApp, id: &str, params: &Value) -> (Option<DocId>, V
     let mut dirty: Vec<_> =
         affected(app, id, target).into_iter().filter_map(|i| docs.get(i)).filter(|d| d.is_dirty() || Some(d.doc.id) == transform).map(|d| d.doc.id).collect();
     dirty.sort_by_key(|id| Some(*id) != transform);
-    (target.and_then(|i| docs.get(i)).map(|d| d.doc.id), dirty)
+    let target = target.and_then(|i| docs.get(i)).map(|d| d.doc.id);
+    // Revert is a step in the history that Undo takes back (#29992). A Free Transform is not in it yet.
+    if id == "file.revert" && transform != target {
+        dirty.clear();
+    }
+    (target, dirty)
 }
 
 /// The tab indices the command closes, relative to its target tab.

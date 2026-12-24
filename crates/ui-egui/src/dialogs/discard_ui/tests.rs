@@ -317,8 +317,22 @@ fn apply_to_all_is_only_offered_while_several_documents_are_left() {
     let mut app = app_with_docs(2);
     make_dirty(&mut app, 0);
     make_dirty(&mut app, 1);
+    assert!(!intercept(&mut app, "file.revert", &Value::Null), "a revert asks nothing (#29992)");
+    // Only an open Free Transform makes it ask.
+    open_transform(&mut app);
     let h = prompt_for(app, "file.revert", craft::host::target::Os::Windows);
     assert!(question_fields(&h).get("applyToAll").is_none(), "a revert never offers it");
+}
+
+/// Free Transform over new pixels on the active layer of the active document, moved, so that it holds an unsaved change.
+fn open_transform(app: &mut PhotocraftApp) {
+    let ctx = app.ctx().clone();
+    app.run("select.rect", json!({"x": 1, "y": 1, "width": 4, "height": 4})).unwrap();
+    app.run("edit.fill", json!({"color": "#000000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    crate::transform_tool::begin(app, &ctx).expect("Free Transform opens");
+    app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.moved(craft::behavior::kurbo::Vec2::new(2.0, 0.0)));
+    assert_eq!(crate::transform_tool::unsaved_transform(app), app.active_doc_id().ok());
 }
 
 #[test]
@@ -335,6 +349,8 @@ fn confirming_revert_reloads_the_tab_the_prompt_was_opened_for() {
     let target = doc_id(&app, 0);
     let other = app.session.documents()[1].doc.clone();
     let dirty_layers = app.session.documents()[0].doc.layers.len();
+    // Without an open Free Transform a revert asks nothing (#29992).
+    open_transform(&mut app);
 
     let mut h = prompt_for(app, "file.revert", craft::host::target::Os::Windows);
     h.state_mut().session.set_active(1);
@@ -694,6 +710,9 @@ fn a_synthetic_save_press_on_the_hosted_prompt_is_refused_and_reported() {
     assert!(h.state().ui.status.contains("file.save"), "status: {:?}", h.state().ui.status);
     assert!(h.state().ui.status_error, "the refusal is shown as an error");
 }
+
+#[path = "../revert_without_question_tests.rs"]
+mod revert_without_question_tests;
 
 #[path = "tests/tiff_tests.rs"]
 mod tiff_tests;
