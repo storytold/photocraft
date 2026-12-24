@@ -88,8 +88,8 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         }
         Some(TextStyleAction::Options(id)) => app.ui.type_panels.options = Some((paragraph, id as u32)),
         Some(TextStyleAction::DuplicateHighlighted) => {
-            // "No character style" (id 0) is never duplicated; the base paragraph style is.
-            for id in highlighted.iter().filter(|id| **id != 0 || paragraph) {
+            // "None" (character style 0) is duplicated too, as a style that sets nothing.
+            for id in &highlighted {
                 super::run(app, &format!("{prefix}.duplicate"), json!({ "id": id }));
             }
         }
