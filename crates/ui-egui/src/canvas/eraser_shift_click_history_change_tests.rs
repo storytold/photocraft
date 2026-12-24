@@ -94,7 +94,7 @@ fn toggled_between_clicks(mode: &str, before: bool, toggles: usize) -> Harness<'
     let mut h = options_bar(document(mode, before));
     testing::click(h.state_mut(), START, Modifiers::NONE);
     for _ in 0..toggles {
-        h.get_by_role_and_label(Role::CheckBox, "Erase to History").click();
+        h.get_by_role_and_label(Role::CheckBox, "Erase to History").click_accesskit();
         h.run_steps(3);
     }
     assert_eq!(h.state().ui.tool_options.erase_to_history, before ^ (toggles % 2 == 1));
