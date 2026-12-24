@@ -90,6 +90,14 @@ fn diffuse_opens_where_ok_cancel_or_escape_left_it() {
 }
 
 #[test]
+fn an_unmoved_diffuse_opens_again_in_the_same_place() {
+    let mut h = harness();
+    let first = open(&mut h);
+    close(&mut h, "Cancel");
+    assert!(open(&mut h).min.distance(first.min) < 1.0, "it shows again, where it was");
+}
+
+#[test]
 fn a_remembered_diffuse_place_is_pulled_back_inside_a_smaller_window() {
     let mut h = harness();
     open(&mut h);
