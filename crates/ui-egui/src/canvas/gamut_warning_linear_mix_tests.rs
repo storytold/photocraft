@@ -13,31 +13,32 @@ const GREEN: [u8; 3] = [0, 255, 0];
 const GREY: [u8; 3] = [128; 3];
 
 /// The app on a real device showing a document of a blue, a green (both outside the default CMYK gamut) and a mid grey
-/// band, or `None` without a GPU adapter.
+/// band, or `None` without a GPU adapter. Only creating the renderer may be skipped: a panic in the app's own setup
+/// fails the test.
 fn bands() -> Option<App> {
-    let built = std::panic::catch_unwind(|| {
-        Harness::builder()
+    let device = std::panic::catch_unwind(|| {
+        Harness::<Box<PhotocraftApp>>::builder()
             .with_size(egui::vec2(1000.0, 700.0))
             .with_pixels_per_point(1.0)
             .with_max_steps(64)
             .wgpu_setup(crate::gpu_canvas::wgpu_setup())
-            .build_eframe(|cc| {
-                PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-                let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
-                if let Some(rs) = cc.wgpu_render_state.as_ref() {
-                    app.set_wgpu(rs.clone());
-                }
-                app
-            })
     });
-    let mut h = match built {
-        Ok(h) => h,
+    let builder = match device {
+        Ok(builder) => builder,
         Err(error) if std::env::var_os("PHOTOCRAFT_REQUIRE_GPU_TESTS").is_some() => std::panic::resume_unwind(error),
         Err(_) => {
             eprintln!("skipping: no GPU adapter");
             return None;
         }
     };
+    let mut h = builder.build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
+        if let Some(rs) = cc.wgpu_render_state.as_ref() {
+            app.set_wgpu(rs.clone());
+        }
+        app
+    });
     run(&mut h, "file.new", json!({"width": 240, "height": 240, "background": "#808080"}));
     for (y, color) in [(0, "#0000ff"), (80, "#00ff00")] {
         run(&mut h, "select.rect", json!({"x": 0, "y": y, "width": 240, "height": 80}));

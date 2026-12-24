@@ -539,7 +539,7 @@ impl ColorState {
         };
         let srgb = Builtin::Srgb.profile();
         let monitor_is_srgb =
-            srgb.content_hash() == monitor.content_hash() || Transform::new(&srgb, &monitor, DISPLAY_INTENT, DISPLAY_BPC).is_ok_and(|t| is_identity(&t, false));
+            srgb.content_hash() == monitor.content_hash() || Transform::new(srgb, &monitor, DISPLAY_INTENT, DISPLAY_BPC).is_ok_and(|t| is_identity(&t, false));
         let d = Arc::new(CanvasDisplay {
             encode_srgb,
             monitor_is_srgb,
