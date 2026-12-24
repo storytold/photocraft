@@ -5,7 +5,7 @@ use crate::PhotocraftApp;
 use crate::canvas::testing;
 use crate::state::Tool;
 
-type AppHarness = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
+pub(super) type AppHarness = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
 
 /// The real canvas on a `size` document at 100 %, rulers on, snapping off, with `tool`.
 fn canvas_harness(size: [u32; 2], tool: Tool) -> AppHarness {
@@ -13,7 +13,7 @@ fn canvas_harness(size: [u32; 2], tool: Tool) -> AppHarness {
 }
 
 /// [`canvas_harness`]; with `second_pass`, every frame runs a second pass after the one that took the input.
-fn harness_with_passes(size: [u32; 2], tool: Tool, second_pass: bool) -> AppHarness {
+pub(super) fn harness_with_passes(size: [u32; 2], tool: Tool, second_pass: bool) -> AppHarness {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": size[0], "height": size[1], "background": "transparent"})).unwrap();
     app.sync_views();
@@ -42,12 +42,12 @@ fn harness_with_passes(size: [u32; 2], tool: Tool, second_pass: bool) -> AppHarn
 }
 
 /// Screen point of document point `(x, y)` on the harness's canvas, through the view its last pass showed.
-fn canvas_at(h: &AppHarness, x: f64, y: f64) -> Pos2 {
+pub(super) fn canvas_at(h: &AppHarness, x: f64, y: f64) -> Pos2 {
     testing::to_screen(h.state(), [x, y])
 }
 
 /// A point on the top ruler (`top`) or the left one, level with document point `(x, y)`.
-fn ruler_at(h: &AppHarness, top: bool, x: f64, y: f64) -> Pos2 {
+pub(super) fn ruler_at(h: &AppHarness, top: bool, x: f64, y: f64) -> Pos2 {
     let rect = testing::view(h.state()).expect("the canvas showed").rect;
     let at = canvas_at(h, x, y);
     if top { pos2(at.x, rect.top() - 4.0) } else { pos2(rect.left() - 4.0, at.y) }
@@ -55,7 +55,7 @@ fn ruler_at(h: &AppHarness, top: bool, x: f64, y: f64) -> Pos2 {
 
 /// Presses at `from`, moves through `path` and lets go at its last point, `modifiers` held throughout. With `release`
 /// false the button stays down.
-fn drag(h: &mut AppHarness, from: Pos2, path: &[Pos2], modifiers: Modifiers, release: bool) {
+pub(super) fn drag(h: &mut AppHarness, from: Pos2, path: &[Pos2], modifiers: Modifiers, release: bool) {
     h.event_modifiers(egui::Event::PointerMoved(from), modifiers);
     h.run_steps(1);
     h.event_modifiers(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers }, modifiers);
@@ -73,11 +73,11 @@ fn drag(h: &mut AppHarness, from: Pos2, path: &[Pos2], modifiers: Modifiers, rel
 }
 
 /// The steps between `a` and `b`, past the drag threshold from the first one.
-fn steps(a: Pos2, b: Pos2) -> Vec<Pos2> {
+pub(super) fn steps(a: Pos2, b: Pos2) -> Vec<Pos2> {
     (1..=4).map(|i| a + (b - a) * (i as f32 / 4.0)).collect()
 }
 
-fn guides(app: &PhotocraftApp) -> (Vec<f64>, Vec<f64>) {
+pub(super) fn guides(app: &PhotocraftApp) -> (Vec<f64>, Vec<f64>) {
     let g = &app.session.active().unwrap().doc.guides;
     (g.vertical.clone(), g.horizontal.clone())
 }
@@ -338,6 +338,7 @@ fn a_unit_picked_in_the_rulers_menu_is_the_one_they_measure_in() {
 
 /// A guide placed by double-pressing a ruler commits in the pass of its second press, with no drag pass before it to
 /// tell the canvas's snap a guide is placed: with a box marquee active the selection is still a target for it (#28094).
+/// A double press places a guide only while a modal edit holds the canvas (#26002): here Perspective Warp.
 #[test]
 fn a_guide_placed_by_a_double_press_snaps_to_the_selection_under_a_box_marquee() {
     use crate::menus::view_cmds::SnapTo;
@@ -345,6 +346,9 @@ fn a_guide_placed_by_a_double_press_snaps_to_the_selection_under_a_box_marquee()
     app.run("file.new", json!({"width": 1000, "height": 800})).unwrap();
     app.run("select.rect", json!({"x": 200, "y": 100, "width": 200, "height": 100})).unwrap();
     app.sync_views();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.perspectiveWarp", json!({})).unwrap();
+    assert!(app.distort.active(), "the warp is open");
     app.ui.extras.rulers = true;
     app.ui.extras.snap = true;
     app.ui.view.snap_to = SnapTo { guides: true, grid: true, layers: true, slices: true, document_bounds: true };
