@@ -524,13 +524,23 @@ fn same_shape(translated: &str, english: &str) -> bool {
     translated.ends_with('…') == english.ends_with('…') && placeholders(translated).is_some_and(|names| Some(names) == placeholders(english))
 }
 
-/// Fill `{name}` placeholders. Unknown placeholders are left as written.
+/// Fill `{name}` placeholders. Unknown placeholders are left as written, and so is a value that looks like one: a file
+/// may be called `{error}.png` (#30093).
 pub fn fmt(template: &str, args: &[(&str, &str)]) -> String {
-    let mut out = template.to_string();
-    for (k, v) in args {
-        out = out.replace(&format!("{{{k}}}"), v);
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some((before, from)) = rest.split_once('{') {
+        out.push_str(before);
+        let filled = args.iter().find_map(|(name, value)| Some((value, from.strip_prefix(name)?.strip_prefix('}')?)));
+        if let Some((value, after)) = filled {
+            out.push_str(value);
+            rest = after;
+        } else {
+            out.push('{');
+            rest = from;
+        }
     }
-    out
+    out + rest
 }
 
 /// A plural-aware message: `one`/`other` are the English forms (with `{n}` where the count goes).
