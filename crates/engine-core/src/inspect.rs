@@ -232,13 +232,18 @@ fn layer_sel(
     }
     // Video layer (Layer › Video Layers): the frame stack behind the displayed content.
     if let Some(vid) = &l.video {
-        let source = match &vid.source {
-            photocraft_doc::VideoSource::Blank => Value::String("blank".into()),
-            photocraft_doc::VideoSource::File { path } => json!({ "file": path }),
-        };
-        v["video"] = json!({"frames": vid.frames.len(), "fps": vid.fps, "showAltered": vid.show_altered, "source": source});
+        v["video"] = video(vid);
     }
     v
+}
+
+/// A video layer's footage, as `document.inspect` and `layer.list` both report it.
+pub(crate) fn video(vid: &photocraft_doc::VideoData) -> Value {
+    let source = match &vid.source {
+        photocraft_doc::VideoSource::Blank => Value::String("blank".into()),
+        photocraft_doc::VideoSource::File { path } => json!({ "file": path }),
+    };
+    json!({"frames": vid.frames.len(), "fps": vid.fps, "showAltered": vid.show_altered, "source": source})
 }
 
 #[cfg(test)]
