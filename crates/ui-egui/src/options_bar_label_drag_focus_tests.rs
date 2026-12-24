@@ -157,12 +157,14 @@ fn a_tool_letter_or_an_operator_after_a_feather_drag_works_from_the_dragged_valu
         assert!((feather - from).abs() > 1.0, "the drag moved Feather well past its first step");
         (h, feather)
     };
-    let (mut h, feather) = dragged(2.0, 30);
-    h.key_press(Key::A);
-    h.event(Event::Text("a".into()));
-    h.run_steps(6);
-    assert_eq!(h.state().ui.tool, Tool::PathSelection, "the letter is its tool's key");
-    assert_eq!(h.state().ui.tool_options.feather, feather, "and keeps the dragged value");
+    for (key, letter, tool, from, by) in [(Key::A, "a", Tool::PathSelection, 2.0, 30), (Key::V, "v", Tool::Move, 0.0, 50)] {
+        let (mut h, feather) = dragged(from, by);
+        h.key_press(key);
+        h.event(Event::Text(letter.into()));
+        h.run_steps(6);
+        assert_eq!(h.state().ui.tool, tool, "the letter is its tool's key");
+        assert_eq!(h.state().ui.tool_options.feather, feather, "and keeps the dragged value");
+    }
 
     // `*2` is read by the field's codec, `*1,000` (a grouped thousand) by Feather's own reading of the other mark.
     for (typed, factor, from, by) in [("*2", 2.0, 2.0, 30), ("*1,000", 1000.0, 3.2, -30)] {
