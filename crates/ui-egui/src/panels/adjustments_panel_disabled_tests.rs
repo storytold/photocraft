@@ -1,0 +1,98 @@
+//! The Adjustments panel greys each button whose command can't run now, and follows the document (#26481, #27419).
+
+use craft::imaging::ui::adjust::AdjustmentKind;
+use egui::accesskit::Role;
+use egui::vec2;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::{Value, json};
+
+use crate::PhotocraftApp;
+
+type Panel = Harness<'static, Box<PhotocraftApp>>;
+
+/// The Adjustments panel over `session`.
+fn panel(session: photocraft_engine::Session) -> Panel {
+    let app = PhotocraftApp::new(session, Default::default());
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(320.0, 400.0)).build_ui_state(
+        |ui, app: &mut Box<PhotocraftApp>| {
+            if !ui.ctx().fonts(|fonts| fonts.families().contains(&egui::FontFamily::Name("medium".into()))) {
+                return;
+            }
+            app.frame += 1;
+            crate::i18n::with_language(crate::i18n::Lang::EN, || super::properties::adjustments::panel(app, ui));
+        },
+        app,
+    );
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h.run_steps(4);
+    h
+}
+
+/// Runs `commands` and shows the frames after them.
+fn run(h: &mut Panel, commands: &[(&str, Value)]) {
+    for (id, params) in commands {
+        h.state_mut().session.execute(id, params.clone()).unwrap_or_else(|e| panic!("{id}: {e}"));
+    }
+    h.run_steps(4);
+}
+
+/// Each kind whose button is greyed.
+fn greyed(h: &Panel) -> Vec<AdjustmentKind> {
+    let buttons: Vec<_> = h.get_all_by_role(Role::Button).map(|b| b.accesskit_node().is_disabled()).collect();
+    assert_eq!(buttons.len(), AdjustmentKind::ALL.len(), "one button per kind");
+    AdjustmentKind::ALL.into_iter().zip(buttons).filter_map(|(kind, off)| off.then_some(kind)).collect()
+}
+
+fn layers(h: &Panel) -> usize {
+    h.state().session.active().unwrap().doc.layers.len()
+}
+
+const NEW: &str = "file.new";
+
+/// One panel through documents of each mode: a button is greyed exactly when its command is refused, without
+/// reopening the panel.
+#[test]
+fn the_buttons_follow_their_commands_through_document_and_mode_changes() {
+    let mut h = panel(photocraft_engine::Session::new());
+    assert_eq!(greyed(&h).len(), AdjustmentKind::ALL.len(), "no document: every button is greyed");
+
+    let size = |mode: &str| json!({"width": 16, "height": 16, "mode": mode});
+    let indexed = ("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none"}));
+    let bitmap = ("image.mode.bitmap", json!({"method": "threshold"}));
+    // The document, and whether it takes a Color Balance layer.
+    let documents = [
+        ("RGB", vec![(NEW, size("rgb"))], true),
+        ("CMYK", vec![(NEW, size("cmyk"))], true),
+        ("Lab", vec![(NEW, size("lab"))], true),
+        ("Grayscale", vec![(NEW, size("grayscale"))], false),
+        ("Bitmap, from the Grayscale document", vec![bitmap], false),
+        ("Indexed", vec![(NEW, size("rgb")), indexed], false),
+        ("Multichannel", vec![(NEW, size("cmyk")), ("image.mode.multichannel", json!({}))], false),
+    ];
+    for (name, commands, balance) in documents {
+        run(&mut h, &commands);
+        let greyed = greyed(&h);
+        let refused: Vec<_> =
+            AdjustmentKind::ALL.into_iter().filter(|k| !crate::menus::is_enabled(h.state(), &format!("layer.newAdjustmentLayer.{}", k.key()))).collect();
+        assert_eq!(greyed, refused, "{name}");
+        assert_eq!(greyed.contains(&AdjustmentKind::ColorBalance), !balance, "{name}: Color Balance");
+    }
+}
+
+/// A greyed button tells why, and a click on it adds nothing; an enabled one still adds its layer.
+#[test]
+fn a_greyed_button_says_why_and_adds_no_layer() {
+    let mut h = panel(photocraft_engine::Session::new());
+    run(&mut h, &[(NEW, json!({"width": 16, "height": 16, "mode": "grayscale"}))]);
+    let before = layers(&h);
+    let why = h.state().session.disabled_reason("layer.newAdjustmentLayer.colorBalance").expect("Grayscale refuses Color Balance");
+    let balance = h.get_by_role_and_label(Role::Button, "Color Balance");
+    assert_eq!(balance.accesskit_node().description(), Some(why), "the command's reason");
+    balance.click();
+    h.run_steps(4);
+    assert_eq!(layers(&h), before, "the greyed button adds nothing");
+    h.get_by_role_and_label(Role::Button, "Levels").click();
+    h.run_steps(4);
+    assert_eq!(layers(&h), before + 1, "Levels is live in Grayscale");
+}
