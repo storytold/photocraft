@@ -628,7 +628,9 @@ fn warp_doc(
     content_knots: bool,
     ctl: &Interrupt,
 ) -> Result<()> {
-    let sel = doc.selection.clone();
+    // As Free Transform: an Indexed Color document keeps to the colours of its table (#27070).
+    let look = if doc.mode == photocraft_color::ColorMode::Indexed { (Interp::Nearest, Outline::Hard) } else { look };
+    let sel = crate::transform_cmds::lifting_selection(doc, doc.selection.clone())?;
     let frames = content_knots.then(|| {
         let mut f = Frames::new();
         if let Some(l) = doc.layer(id) {
