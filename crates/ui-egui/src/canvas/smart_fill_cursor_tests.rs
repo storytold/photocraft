@@ -69,7 +69,8 @@ fn the_blocked_cursor_does_not_depend_on_the_mode_or_depth() {
 }
 
 /// With Create new layer when brushing on, a Brush press on a smart object paints a new layer above it, so the Brush
-/// keeps its cursor there. The other tools, a fill layer and a locked smart object stay refused.
+/// keeps its cursor there, also when the smart object is locked (#31702). The other tools and a fill layer stay refused,
+/// and so does the locked smart object with the setting off.
 #[test]
 fn the_brush_keeps_its_cursor_where_its_press_paints_a_new_layer() {
     for command in [None, Some("image.mode.bits16")] {
@@ -84,7 +85,11 @@ fn the_brush_keeps_its_cursor_where_its_press_paints_a_new_layer() {
         assert_eq!(cursor(&mut h, Tool::Brush), brush, "after {command:?}");
         assert_eq!(cursor(&mut h, Tool::Pencil), BLOCKED, "the Pencil asks to rasterize, after {command:?}");
         h.state_mut().run("layer.setProps", json!({"locks": {"all": true}})).unwrap();
-        assert_eq!(cursor(&mut h, Tool::Brush), BLOCKED, "a locked smart object gets no new layer, after {command:?}");
+        assert_eq!(cursor(&mut h, Tool::Brush), brush, "a locked smart object gets a new layer too, after {command:?}");
+        assert_eq!(cursor(&mut h, Tool::Pencil), BLOCKED, "the Pencil is refused on the locked layer, after {command:?}");
+        h.state_mut().run("prefs.set", json!({"values": {"general.createNewLayerWhenBrushing": false}})).unwrap();
+        assert_eq!(cursor(&mut h, Tool::Brush), BLOCKED, "locked with the setting off, after {command:?}");
+        h.state_mut().run("prefs.set", json!({"values": {"general.createNewLayerWhenBrushing": true}})).unwrap();
         content_layer(&mut h, false);
         assert_eq!(cursor(&mut h, Tool::Brush), BLOCKED, "a fill layer, after {command:?}");
     }
