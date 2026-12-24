@@ -277,9 +277,12 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
         };
         // The stored path passed back, as the filter's dialog does with every setting, names no
         // new map: the file may be gone, and a path that came from the document, not from the
-        // user, is only opened where `doc_path` allows it, on the re-render.
+        // user, is only opened where `doc_path` allows it, on the re-render. `embedMap` says that
+        // the user picked that file again.
         let mut request = new.clone();
-        if crate::filters_ext::map_path(&new).is_some_and(|path| crate::filters_ext::map_path(&f.params) == Some(path))
+        let picked = p.get("embedMap").and_then(Value::as_bool).unwrap_or(false);
+        if !picked
+            && crate::filters_ext::map_path(&new).is_some_and(|path| crate::filters_ext::map_path(&f.params) == Some(path))
             && let Some(map) = request.as_object_mut()
         {
             map.remove("mapPath");
@@ -291,18 +294,12 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
     let map_layer_given = new.get("mapLayer").is_some();
     let new_map = if let Some(request) = map_request {
         // The old embedded map, if the edit passed it back, gives way to the one named.
-        let mut request = crate::filters_ext::displace_request(&request);
+        let request = crate::filters_ext::displace_request(&request);
         if let Some(gate) = authorize {
             gate(DISPLACE, &request)?;
         }
-        // The path is followed as a stored one is: a relative one from the document's folder, and
-        // none a document may not name. It can be another document's stored path, in an edit
-        // recorded there as an action step.
         let path = crate::filters_ext::map_path(&request).map(str::to_owned);
-        if let Some(path) = &path {
-            let file = crate::doc_path::resolve_in(path, document.as_deref()).map_err(|why| crate::doc_path::refusal("the displacement map", path, why))?;
-            request["mapPath"] = json!(file.to_string_lossy());
-        }
+        let request = crate::filters_ext::follow_map_path(request, document.as_deref())?;
         let mut fp = crate::filters::params_for(DISPLACE, &request).ok_or_else(|| bad(CMD, "unreadable Displace settings"))?;
         crate::filters_ext::resolve(s, &mut fp, &request)?;
         match fp {
