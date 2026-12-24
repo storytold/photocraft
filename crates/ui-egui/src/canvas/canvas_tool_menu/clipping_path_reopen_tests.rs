@@ -100,6 +100,15 @@ fn a_flatness_read_back_from_a_psd_is_kept() {
     }
 }
 
+/// A value exactly one 16.16 step below or above its decimal is still within the step.
+#[test]
+fn a_flatness_one_psd_step_from_its_decimal_is_kept() {
+    for value in [0.5 - 1.0 / 65536.0, 0.5 + 1.0 / 65536.0] {
+        let h = confirm(app(value));
+        assert_eq!(flatness(h.state()), Some(0.5), "{value}");
+    }
+}
+
 /// Values the one-decimal field does not take from the document still open at 0.
 #[test]
 fn a_flatness_the_field_cannot_show_opens_at_zero() {

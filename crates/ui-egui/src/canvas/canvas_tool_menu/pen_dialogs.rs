@@ -131,7 +131,7 @@ fn clipping_params(app: &PhotocraftApp) -> Vec<Param> {
     let stored = app.session.active().and_then(|st| st.doc.clipping_path.as_ref()).map(|c| f64::from(c.flatness));
     let flatness = stored
         .map(|f| (f, (f * 10.0).round() / 10.0))
-        .filter(|&(f, shown)| (shown - f).abs() < PSD_STEP && (0.2..=100.0).contains(&shown))
+        .filter(|&(f, shown)| (shown - f).abs() <= PSD_STEP && (0.2..=100.0).contains(&shown))
         .map_or(0.0, |(_, shown)| shown);
     vec![number("flatness", "Flatness:", (0.0, 100.0), flatness, 1)]
 }
