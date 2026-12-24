@@ -491,7 +491,8 @@ fn held_lines(app: &PhotocraftApp, moved: kurbo::Rect, start: [f64; 4], mods: Mo
 
 /// With Smart Guides on, View › Snap on or off, the smart guides of `moved` (the box at the offset the drag commits) on
 /// the box `start` the drag started from. The start position only marks an exact match and never pulls (#28344), so it holds the
-/// layer against no other target (#27204). Where another target lines up at the same place, its line stands alone.
+/// layer against no other target (#27204). Where another smart guide lines up at the same place, its line stands alone; a
+/// canvas edge or grid line there is not painted, so the start's line stays.
 fn start_lines(app: &PhotocraftApp, moved: kurbo::Rect, start: [f64; 4], mods: Mods) -> Vec<SnapLine> {
     let Some(idx) = app.session.active_index() else { return Vec::new() };
     let options = snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
@@ -503,7 +504,7 @@ fn start_lines(app: &PhotocraftApp, moved: kurbo::Rect, start: [f64; 4], mods: M
     let mut lines = marks.snap_rect_of(moved, EXACT, SnapKinds::ALL).1;
     if !lines.is_empty() {
         let others = snap_ui::move_snap_targets(app, idx, options, false).snap_rect_of(moved, EXACT, SnapKinds::ALL).1;
-        lines.retain(|line| !others.iter().any(|o| o.along == line.along && (o.position - line.position).abs() < EXACT));
+        lines.retain(|line| !others.iter().any(|o| o.kind.is_smart() && o.along == line.along && (o.position - line.position).abs() < EXACT));
     }
     let start = kurbo::Rect::new(start[0], start[1], start[2], start[3]);
     lines.into_iter().map(|line| between_boxes(line, moved, start)).collect()

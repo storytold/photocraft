@@ -14,13 +14,18 @@ const START: [i32; 4] = [150, 100, 550, 420];
 /// Its layer's box, whose edges and centre are on none of the board's lines.
 const LAYER: [i32; 4] = [200, 160, 320, 230];
 
-/// A 1000 x 800 document at 100 % with the selected board at [`START`] holding a layer at [`LAYER`], the Move tool
-/// without Auto-Select, Smart Guides on.
+/// [`document_at`] with the board at [`START`].
 fn document(snap: bool) -> Box<PhotocraftApp> {
+    document_at(START, snap)
+}
+
+/// A 1000 x 800 document at 100 % with the selected board at `start` holding a layer at [`LAYER`], the Move tool
+/// without Auto-Select, Smart Guides on.
+fn document_at(start: [i32; 4], snap: bool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 1000, "height": 800, "background": "transparent"})).unwrap();
     let size = |[x0, y0, x1, y1]: [i32; 4]| [x0, y0, x1 - x0, y1 - y0];
-    let board = app.run("layer.new.artboard", json!({"rect": size(START)})).unwrap()["layer"].clone();
+    let board = app.run("layer.new.artboard", json!({"rect": size(start)})).unwrap()["layer"].clone();
     let layer = app.run("layer.new.layer", json!({"name": "P"})).unwrap()["layer"].clone();
     app.run("layer.moveTo", json!({"layer": layer, "target": board, "position": "into"})).unwrap();
     let [x, y, width, height] = size(LAYER);
@@ -39,10 +44,15 @@ fn document(snap: bool) -> Box<PhotocraftApp> {
     app
 }
 
-/// Drags the selection by the board's empty area: the last move's lines.
+/// [`drag_from`] of a board at [`START`].
 fn drag_only(app: &mut PhotocraftApp, by: [i32; 2]) -> Vec<SnapLine> {
+    drag_from(app, START, by)
+}
+
+/// Drags the selection by the empty area of the board at `start`: the last move's lines.
+fn drag_from(app: &mut PhotocraftApp, start: [i32; 4], by: [i32; 2]) -> Vec<SnapLine> {
     let none = egui::Modifiers::NONE;
-    let [x, y] = [f64::from(START[2]) - 60.0, f64::from(START[3]) - 40.0];
+    let [x, y] = [f64::from(start[2]) - 60.0, f64::from(start[3]) - 40.0];
     let [dx, dy] = by.map(f64::from);
     tool_event(app, ToolEvent::Down { x, y, pressure: 1.0 }, none);
     tool_event(app, ToolEvent::Move { x: x + dx / 2.0, y: y + dy / 2.0 + 30.0, pressure: 1.0 }, none);
@@ -75,6 +85,19 @@ fn a_straight_drag_draws_both_edges_and_the_centre_to_the_start() {
         assert_eq!(span(&lines, Axis::Y, 350), Some((260.0, 297.0)), "snap {snap}: {lines:?}");
         let lines = drag(&mut document(snap), [43, 0]);
         assert_eq!(span(&lines, Axis::X, 260), Some((350.0, 393.0)), "snap {snap}: {lines:?}");
+    }
+}
+
+/// With Snap on the canvas edge is a target at the board's left too, but its line is not painted: the start's must be there.
+#[test]
+fn a_board_on_the_canvas_edge_draws_both_edges() {
+    let start = [0, 0, 400, 400];
+    for snap in [true, false] {
+        let lines = drag_from(&mut document_at(start, snap), start, [0, 37]);
+        for x in [0.0, 400.0] {
+            let painted = lines.iter().any(|l| l.kind.is_smart() && l.along == Axis::Y && (l.position - x).abs() < 1e-6);
+            assert!(painted, "x {x}, snap {snap}: {lines:?}");
+        }
     }
 }
 
