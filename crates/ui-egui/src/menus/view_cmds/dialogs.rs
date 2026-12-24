@@ -1598,8 +1598,8 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             choice("operation", tl!("Operation"), operation(true), "new"),
         ],
         "select.loadSelection" => {
-            // A group's transparency loads nothing as a selection (#17050), so Load Selection doesn't offer it; Apply
-            // Image and Calculations keep it as a source.
+            // A group's transparency (not an artboard's) loads nothing as a selection (#17050), so Load Selection
+            // doesn't offer it; Apply Image and Calculations keep it as a source.
             let group = layer.is_some_and(|l| l.is_group() && l.artboard().is_none());
             let load: Vec<String> = load.into_iter().filter(|c| !(group && c.eq_ignore_ascii_case("transparency"))).collect();
             let first = d.channels.iter().map(|c| &c.name).find(|name| load.contains(name)).cloned().unwrap_or_else(|| chans[0].clone());
