@@ -534,6 +534,10 @@ pub(crate) fn run_custom_grid(app: &mut PhotocraftApp, _ctx: &egui::Context, res
 }
 
 #[cfg(test)]
+#[path = "warp_bend_decimal_tests.rs"]
+mod warp_bend_decimal_tests;
+
+#[cfg(test)]
 #[path = "warp_custom_grid_dialog_tests.rs"]
 mod warp_custom_grid_dialog_tests;
 
