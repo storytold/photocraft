@@ -109,7 +109,9 @@ pub fn rebake(mut edited: Fill, before: &Fill, original: &Fill) -> Fill {
 /// would drop it; [`gradient_bake::interpolation_matches`] compares each baked colour in the stored
 /// stop's mode.
 ///
-/// A CMYK document with its own profile follows [`through_document_inks`]. `before` is the layer's
+/// A CMYK document with its own profile follows [`through_document_inks`] for the Smooth, Perceptual,
+/// Linear and Classic methods, whose stops it keeps in RGB. Stripes, a fill without a method and Classic
+/// stops given in inks are converted as above. `before` is the layer's
 /// fill that `f` is an edit of.
 pub fn fill_in_mode(f: Fill, before: Option<&Fill>, doc: &Document) -> Fill {
     match photocraft_compose::cmyk_space(doc) {

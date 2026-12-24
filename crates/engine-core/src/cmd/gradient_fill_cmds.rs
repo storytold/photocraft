@@ -724,7 +724,7 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     // A midpoint's drag records a state even where it leaves the gradient as it was (#17495), and so does a colour
     // stop's drag that ends back where it was, off the line short of its tear-off (#17498), and an elliptical ratio
     // drag outward past the radius (#18676).
-    if new != fill || matches!(gesture, Some(Gesture::ChangeColorSpread | Gesture::MoveColorStop | Gesture::ChangeEllipticalRatio)) {
+    if changes(s, &fill, &new) || matches!(gesture, Some(Gesture::ChangeColorSpread | Gesture::MoveColorStop | Gesture::ChangeEllipticalRatio)) {
         let label = if let Some(gesture) = gesture {
             gesture.label()
         } else {
@@ -810,6 +810,12 @@ impl Gesture {
             Some(_) => Err(bad(cmd, "`gesture` is a string")),
         }
     }
+}
+
+/// Whether [`replace_fill`] with `new` changes `fill`. A CMYK document keeps colours that differ from
+/// the 8-bit ones the editors send back, so an edit can end as the fill it started from.
+fn changes(s: &Session, fill: &Fill, new: &Fill) -> bool {
+    new != fill && s.active().is_none_or(|st| fill_in_mode(new.clone(), Some(fill), &st.doc) != *fill)
 }
 
 fn replace_fill(s: &mut Session, id: LayerId, label: &str, new: Fill) -> Result<()> {
@@ -993,7 +999,7 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     let gesture = Gesture::of(STOP, p, &[Gesture::ChangeStopColor, Gesture::ChangeOpacityStopOpacity])?;
     let (fill, _) = gradient_of(s, id, STOP)?;
     let new = apply_stop(&fill, p, s.tools.foreground, s.tools.background)?;
-    if new != fill {
+    if changes(s, &fill, &new) {
         let label = gesture.map_or_else(|| edit_history_label(&fill, &new, None), Gesture::label);
         replace_fill(s, id, label, new)?;
     }
