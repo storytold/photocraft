@@ -133,55 +133,74 @@ pub fn traits_of(family: &str, font: &FontRef) -> FamilyTraits {
 /// past the letter's advance, into the next letter.
 const JOINING: &str = "acemnrsuvwxz";
 
-/// Outline pen keeping the on-curve points and how far the outline reaches to each side, the
-/// curves between those points included.
-struct Points {
-    on_curve: Vec<(f32, f32)>,
+/// Outline pen keeping the outline as straight sides (a curve as a few short ones) and how far it
+/// reaches to each side, the curves' bulges included.
+struct Sides {
+    sides: Vec<[(f32, f32); 2]>,
+    start: (f32, f32),
+    at: (f32, f32),
     left: f32,
     right: f32,
 }
 
-impl Points {
+impl Sides {
+    fn new() -> Self {
+        Self { sides: Vec::new(), start: (0.0, 0.0), at: (0.0, 0.0), left: f32::MAX, right: f32::MIN }
+    }
+
     fn reach(&mut self, x: f32) {
         self.left = self.left.min(x);
         self.right = self.right.max(x);
     }
 
-    fn point(&mut self, x: f32, y: f32) {
-        self.reach(x);
-        self.on_curve.push((x, y));
+    fn side(&mut self, x: f32, y: f32) {
+        self.sides.push([self.at, (x, y)]);
+        self.at = (x, y);
     }
 }
 
-impl skrifa::outline::OutlinePen for Points {
+impl skrifa::outline::OutlinePen for Sides {
     fn move_to(&mut self, x: f32, y: f32) {
-        self.point(x, y);
+        self.reach(x);
+        self.start = (x, y);
+        self.at = (x, y);
     }
     fn line_to(&mut self, x: f32, y: f32) {
-        self.point(x, y);
+        self.reach(x);
+        self.side(x, y);
     }
     fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
         // The same curve as a cubic.
         let third = |end: f32, control: f32| end + (control - end) * 2.0 / 3.0;
-        let (x0, y0) = self.on_curve.last().copied().unwrap_or_default();
+        let (x0, y0) = self.at;
         self.curve_to(third(x0, cx), third(y0, cy), third(x, cx), third(y, cy), x, y);
     }
-    fn curve_to(&mut self, cx0: f32, _cy0: f32, cx1: f32, _cy1: f32, x: f32, y: f32) {
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        let (x0, y0) = self.at;
+        let on = |t: f32, p: [f32; 4]| {
+            let u = 1.0 - t;
+            u * u * u * p[0] + 3.0 * u * u * t * p[1] + 3.0 * u * t * t * p[2] + t * t * t * p[3]
+        };
         // The curve turns back in x where its derivative a·t² + b·t + c is 0.
-        let x0 = self.on_curve.last().map_or(0.0, |p| p.0);
         let (d0, d1, d2) = (cx0 - x0, cx1 - cx0, x - cx1);
         let (a, b, c) = (d0 - 2.0 * d1 + d2, 2.0 * (d1 - d0), d0);
         // The roots in the form that stays exact as `a` goes to 0 (a curve raised from a quadratic).
         let q = -0.5 * (b + (b * b - 4.0 * a * c).sqrt().copysign(b));
         for t in [q / a, c / q] {
             if t > 0.0 && t < 1.0 {
-                let u = 1.0 - t;
-                self.reach(u * u * u * x0 + 3.0 * u * u * t * cx0 + 3.0 * u * t * t * cx1 + t * t * t * x);
+                self.reach(on(t, [x0, cx0, cx1, x]));
             }
         }
-        self.point(x, y);
+        for i in 1..8 {
+            let t = i as f32 / 8.0;
+            self.side(on(t, [x0, cx0, cx1, x]), on(t, [y0, cy0, cy1, y]));
+        }
+        self.reach(x);
+        self.side(x, y);
     }
-    fn close(&mut self) {}
+    fn close(&mut self) {
+        self.side(self.start.0, self.start.1);
+    }
 }
 
 /// Whether the face is drawn as a joined script, for fonts whose tables don't say (many script
@@ -201,14 +220,14 @@ fn script_measures(font: &FontRef) -> Option<(f32, f32)> {
     let charmap = font.charmap();
     let outlines = font.outline_glyphs();
     let metrics = font.glyph_metrics(Size::unscaled(), LocationRef::default());
-    let points = |c: char| {
+    let outline = |c: char| {
         let g = charmap.map(c)?;
-        let mut pen = Points { on_curve: Vec::new(), left: f32::MAX, right: f32::MIN };
+        let mut pen = Sides::new();
         outlines.get(g)?.draw(skrifa::outline::DrawSettings::unhinted(Size::unscaled(), LocationRef::default()), &mut pen).ok()?;
-        (!pen.on_curve.is_empty()).then_some((pen, metrics.advance_width(g)?))
+        (!pen.sides.is_empty()).then_some((pen, metrics.advance_width(g)?))
     };
     let (mut overhang, mut letters) = (0.0f32, 0);
-    for (p, advance) in JOINING.chars().filter_map(points) {
+    for (p, advance) in JOINING.chars().filter_map(outline) {
         overhang += ((p.right - advance).max(0.0) + (-p.left).max(0.0)) / upm;
         letters += 1;
     }
@@ -217,25 +236,35 @@ fn script_measures(font: &FontRef) -> Option<(f32, f32)> {
         return None;
     }
     let overhang = overhang / letters as f32;
-    let lean = points('l').map_or(0.0, |(p, _)| lean(&p.on_curve));
+    let lean = outline('l').map_or(0.0, |(p, _)| lean(&p.sides));
     Some((overhang, lean))
 }
 
-/// The lean in degrees of the stroke outlined by `points`: how its middle moves from its bottom
-/// fifth to its top fifth. The points of a fifth can sit anywhere in it, so the rise between the
-/// two middles is measured too.
-fn lean(points: &[(f32, f32)]) -> f32 {
-    let (y0, y1) = points.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.1), hi.max(p.1)));
+/// The lean in degrees of the stroke outlined by `sides`: how its middle moves from its bottom
+/// fifth to its top fifth. The middle is measured across the stroke at even heights, so it doesn't
+/// depend on where the outline's points sit.
+fn lean(sides: &[[(f32, f32); 2]]) -> f32 {
+    let (y0, y1) = sides.iter().flatten().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.1), hi.max(p.1)));
     let h = y1 - y0;
     if h <= 0.0 {
         return 0.0;
     }
-    let middle = |lo: f32, hi: f32| {
-        let (x, y, n) = points.iter().filter(|p| p.1 >= lo && p.1 <= hi).fold((0.0, 0.0, 0.0f32), |(x, y, n), p| (x + p.0, y + p.1, n + 1.0));
-        (x / n.max(1.0), y / n.max(1.0))
+    // Halfway between the outermost sides at height `y`.
+    let across = |y: f32| {
+        let crossings = sides.iter().filter(|[a, b]| (a.1 <= y) != (b.1 <= y)).map(|[a, b]| a.0 + (b.0 - a.0) * (y - a.1) / (b.1 - a.1));
+        let (l, r) = crossings.fold((f32::MAX, f32::MIN), |(l, r), x| (l.min(x), r.max(x)));
+        (l <= r).then_some(((l + r) / 2.0, y))
     };
-    let (bottom, top) = (middle(y0, y0 + 0.2 * h), middle(y1 - 0.2 * h, y1));
-    ((top.0 - bottom.0) / (top.1 - bottom.1)).atan().to_degrees()
+    // The mean of those over the fifth that starts at `from`; `None` where the outline has a gap.
+    let middle = |from: f32| {
+        let (x, y, n) =
+            (0..8).filter_map(|i| across(from + 0.2 * h * (i as f32 + 0.5) / 8.0)).fold((0.0, 0.0, 0.0f32), |(x, y, n), p| (x + p.0, y + p.1, n + 1.0));
+        (n > 0.0).then(|| (x / n, y / n))
+    };
+    match (middle(y0), middle(y1 - 0.2 * h)) {
+        (Some(bottom), Some(top)) => ((top.0 - bottom.0) / (top.1 - bottom.1)).atan().to_degrees(),
+        _ => 0.0,
+    }
 }
 
 /// Name fragments (lowercase) that mark a blackletter face; the tables have no class for it.
@@ -492,8 +521,8 @@ mod tests {
     #[test]
     fn a_curve_reaches_as_far_as_its_bulge() {
         use skrifa::outline::OutlinePen;
-        let reach = |draw: &dyn Fn(&mut Points)| {
-            let mut pen = Points { on_curve: Vec::new(), left: f32::MAX, right: f32::MIN };
+        let reach = |draw: &dyn Fn(&mut Sides)| {
+            let mut pen = Sides::new();
             pen.move_to(480.0, 0.0);
             draw(&mut pen);
             (pen.left, pen.right)
@@ -511,14 +540,25 @@ mod tests {
         }
     }
 
-    /// A straight stroke leans the same with or without more points along its sides.
+    /// A straight stroke leans the same with or without more points along its sides, on one side
+    /// as well as on both.
     #[test]
     fn a_strokes_lean_does_not_depend_on_its_points() {
-        let stroke = |heights: &[f32]| -> Vec<(f32, f32)> { heights.iter().flat_map(|&y| [(0.36 * y, y), (0.36 * y + 80.0, y)]).collect() };
+        use skrifa::outline::OutlinePen;
         let want = 0.36f32.atan().to_degrees();
-        for heights in [&[0.0, 1000.0][..], &[0.0, 200.0, 800.0, 1000.0]] {
-            let got = lean(&stroke(heights));
-            assert!((got - want).abs() < 0.1, "{got}, not {want}, with points at {heights:?}");
+        // Heights of the points between the corners, up the right side and down the left one.
+        for (up, down) in [(&[][..], &[][..]), (&[200.0, 800.0], &[800.0, 200.0]), (&[800.0], &[200.0]), (&[850.0, 900.0, 950.0], &[])] {
+            let mut pen = Sides::new();
+            pen.move_to(0.0, 0.0);
+            for &y in [0.0].iter().chain(up).chain(&[1000.0]) {
+                pen.line_to(0.36 * y + 160.0, y);
+            }
+            for &y in [1000.0].iter().chain(down) {
+                pen.line_to(0.36 * y, y);
+            }
+            pen.close();
+            let got = lean(&pen.sides);
+            assert!((got - want).abs() < 0.1, "{got}, not {want}, with points at {up:?} and {down:?}");
         }
     }
 }
