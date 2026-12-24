@@ -652,6 +652,10 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedSave, answer
     }
     if let Some(doc) = copy_of {
         let written = app.with_document(id, |app| {
+            // A save still writing this file could land after the copy and replace it.
+            if let Some(message) = crate::jobs_ui::save_running_to(app, &path, None, false) {
+                return Err(message);
+            }
             app.record_copy_overwrite(id, &path, &mut step);
             crate::view_cmds::write_copy_with(app, &doc, &path, &settings)
         });

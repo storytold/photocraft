@@ -323,6 +323,40 @@ fn save_a_copy_to_a_pdf_writes_the_document_as_it_was_when_asked() {
     assert_eq!(h.state().session.journal.last().unwrap().0, "file.saveACopy");
 }
 
+/// A copy waits for a save still writing the same file, which could land after it and replace it.
+#[test]
+fn a_copy_is_refused_while_a_save_writes_the_same_file() {
+    let (mut h, writes) = pdf_app("busy.pdf");
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(held);
+    h.state_mut().services.save_file = Some(Arc::new(move |_: &photocraft_doc::Document, _: &str, _: &crate::ExportSettings, _: &crate::jobs_ui::SaveCtl| {
+        let _ = held.lock().unwrap().recv();
+        Ok(Vec::new())
+    }));
+    h.state_mut().background_jobs = true;
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "file.saveAs", json!({"path": "busy.pdf", "pdfStandard": "none"})).unwrap();
+    assert!(h.state().saving());
+    crate::menus::invoke(h.state_mut(), &ctx, "file.saveACopy", json!({})).unwrap();
+    h.run_steps(3);
+    assert!(open(&h));
+    press(&mut h, Key::Enter);
+    let refused = h.state().ui.status_error;
+    drop(release);
+    assert!(writes.borrow().is_empty() && refused, "nothing written, and the status says why");
+}
+
+/// The control API opens the dialog only for a path that is written as PDF: a PNG would drop the
+/// standard and still record it.
+#[test]
+fn the_control_dialog_opens_only_for_a_pdf() {
+    let (mut h, _writes) = pdf_app("unused.pdf");
+    let ctx = h.ctx.clone();
+    let mut asked = |path: &str| crate::format_prompts::open(h.state_mut(), &ctx, &json!({"format": "pdf", "path": path})).is_ok();
+    assert!(!asked("a.png"));
+    assert!(asked("a.pdf"));
+}
+
 /// A spot plate choice given with Save As outlives the dialog, in the file and in the step.
 #[test]
 fn the_spot_plate_choice_waits_with_the_save() {
