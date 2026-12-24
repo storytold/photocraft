@@ -59,12 +59,13 @@ fn the_channels_share_the_neighbour() {
     for (x, colour) in (0..AREA.x1).map(|x| (x, [ORANGE, GREY, BLUE][x as usize % 3])) {
         s.fill_rect(Rect::new(x, AREA.y0, x + 1, AREA.y1), &unit(colour));
     }
-    for ((mode, _), torn) in BOTH.into_iter().zip([[0, 128, 0, 255], [255, 128, 255, 255]]) {
+    for ((mode, extreme), torn) in BOTH.into_iter().zip([[0, 128, 0, 255], [255, 128, 255, 255]]) {
         let out = diffuse(&s, mode);
-        for (x, y) in pixels(AREA).filter(|(x, _)| x % 3 == 1) {
-            assert_ne!(at(&out, x, y), torn, "{mode:?} at {x},{y}");
+        let grey: Vec<[u8; 4]> = pixels(AREA).filter(|(x, _)| x % 3 == 1).map(|(x, y)| at(&out, x, y)).collect();
+        assert!(!grey.contains(&torn), "{mode:?}");
+        for side in [ORANGE, BLUE] {
+            assert!(grey.contains(&std::array::from_fn(|c| extreme(GREY[c], side[c]))), "{mode:?} mixes in {side:?} too");
         }
-        assert!(pixels(AREA).filter(|(x, _)| x % 3 == 1).any(|(x, y)| at(&out, x, y) != GREY), "{mode:?} mixes in both sides");
     }
 }
 
@@ -88,6 +89,21 @@ fn an_opaque_shape_shrinks_or_grows_and_keeps_its_colour() {
         }
         assert_eq!(opaque(&out) < opaque(&s), mode == DiffuseMode::DarkenOnly, "{mode:?}");
         assert_ne!(opaque(&out), opaque(&s), "{mode:?}");
+    }
+}
+
+/// Not measured: a partly transparent pixel, or one beside it, still takes the whole neighbour or stays.
+#[test]
+fn partly_transparent_pixels_still_take_a_whole_neighbour() {
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    let colours = [[255, 0, 0, 128], BLUE, [0, 0, 255, 100]];
+    for x in 0..AREA.x1 {
+        s.fill_rect(Rect::new(x, AREA.y0, x + 1, AREA.y1), &unit(colours[x as usize % 3]));
+    }
+    for (mode, _) in BOTH {
+        let out = diffuse(&s, mode);
+        assert!(pixels(AREA).all(|(x, y)| colours.contains(&at(&out, x, y))), "{mode:?}: no mixed colours");
+        assert!(pixels(AREA).any(|(x, y)| at(&out, x, y) != at(&s, x, y)), "{mode:?}: pixels moved");
     }
 }
 

@@ -41,14 +41,16 @@ fn darken_or_lighten(px: &mut [f32], nb: &[f32], alpha: bool, darken: bool) {
 
 /// Diffuse: every pixel is swapped for a random neighbour (within 1 px);
 /// Darken/Lighten Only take the smaller/larger value of each channel of the
-/// two instead ([`darken_or_lighten`]), or outside RGB and Grayscale, where
-/// the reference application was not measured, the whole neighbour when it is
-/// darker/lighter; Anisotropic picks the most similar neighbour, softening
-/// noise.
+/// two instead ([`darken_or_lighten`]), or where the reference application was
+/// not measured (outside RGB and Grayscale, and where one of the two is partly
+/// transparent) the whole neighbour when it is darker/lighter; Anisotropic
+/// picks the most similar neighbour, softening noise.
 pub(crate) fn diffuse(src: &Image, out: Rect, ctx: &Ctx, mode: DiffuseMode, seed: u32) -> Vec<f32> {
     let n = src.ch;
     let mut res = src.crop(out);
     let mut nb = [0.0f32; MAXC];
+    let by_channel = mode != DiffuseMode::Normal && matches!(ctx.mode, ColorMode::Rgb | ColorMode::Grayscale);
+    let partly = |p: &[f32]| ctx.alpha && p.last().is_some_and(|a| *a > 0.0 && *a < 1.0);
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
         match mode {
@@ -77,7 +79,7 @@ pub(crate) fn diffuse(src: &Image, out: Rect, ctx: &Ctx, mode: DiffuseMode, seed
                 let dx = (hash01(x, y, 1, seed) * 3.0) as i32 - 1;
                 let dy = (hash01(x, y, 2, seed) * 3.0) as i32 - 1;
                 read_px(src, x + dx, y + dy, &mut nb[..n]);
-                if mode != DiffuseMode::Normal && matches!(ctx.mode, ColorMode::Rgb | ColorMode::Grayscale) {
+                if by_channel && !partly(px) && !partly(&nb[..n]) {
                     darken_or_lighten(px, &nb[..n], ctx.alpha, mode == DiffuseMode::DarkenOnly);
                     continue;
                 }
