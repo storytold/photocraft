@@ -14,7 +14,7 @@ use photocraft_color::{Color, ColorMode};
 use photocraft_doc::{DocId, Document, Fill, LayerContent, LayerId};
 use serde_json::{Value, json};
 
-use crate::color_picker_ui::{PickTarget, hex, inks_model, inks_of, rgb_hex, same_inks};
+use crate::color_picker_ui::{PickTarget, PickerDomain, inks_model, inks_of, same_inks};
 use crate::{PhotocraftApp, color_picker_ui};
 
 const COMMAND: &str = "shape.edit";
@@ -54,6 +54,7 @@ pub(crate) struct ShapeTarget {
     pub(crate) layer: Option<LayerId>,
     /// The document of `layer`.
     pub(crate) document: Option<DocId>,
+    pub(crate) domain: PickerDomain,
     /// Also set the next shape's colour (the options bar's popover).
     pub(crate) tool: bool,
     /// Opened from a layer thumbnail: edits a solid fill only.
@@ -107,7 +108,7 @@ pub(crate) fn confirm_gradient_stop(app: &mut PhotocraftApp, target: &GradientSt
     // The system picker hands the opening colour back rounded to 8 bits: OK on it is no edit either. A finer
     // pick (the built-in picker) that rounds to the same hex still is one.
     let eight_bit = rgb.iter().all(|c| (c * 255.0 - (c * 255.0).round()).abs() < 1e-3);
-    let unchanged = rgb == target.rgb || (eight_bit && hex(rgb) == hex(target.rgb));
+    let unchanged = rgb == target.rgb || (eight_bit && color_picker_ui::hex(rgb) == color_picker_ui::hex(target.rgb));
     if unchanged || paint_of(&st.doc, target.layer, target.which).flatten().as_ref() != Some(&target.paint) {
         return Ok(Value::Null);
     }
@@ -137,8 +138,16 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
     let st = app.session.active()?;
     let layer = st.active_layer?;
     let color = solid_fill(&st.doc, layer)?;
-    let target =
-        ShapeTarget { which: Paint::Fill, layer: Some(layer), document: Some(st.doc.id), tool: false, thumbnail: true, alpha: color.alpha, solid: true };
+    let target = ShapeTarget {
+        which: Paint::Fill,
+        layer: Some(layer),
+        document: Some(st.doc.id),
+        domain: PickerDomain::for_document(&st.doc),
+        tool: false,
+        thumbnail: true,
+        alpha: color.alpha,
+        solid: true,
+    };
     let start = Srgba::from_rgb_array(color.to_rgb());
     let kept = (color.mode == ColorMode::Cmyk).then(|| inks_model(color.c));
     Some(color_picker_ui::open_for(app, "Color Picker (Solid Color)", start, kept, PickTarget::Shape(target)))
@@ -163,7 +172,8 @@ pub(crate) fn open_paint(app: &mut PhotocraftApp, which: Paint, layer: Option<La
         }
         document = Some(st.doc.id);
     }
-    let target = ShapeTarget { which, layer, document, tool, thumbnail: false, alpha: clamp_alpha(start.alpha), solid: solid || layer.is_none() };
+    let domain = app.session.active().map_or(PickerDomain::Legacy, |st| PickerDomain::for_document(&st.doc));
+    let target = ShapeTarget { which, layer, document, domain, tool, thumbnail: false, alpha: clamp_alpha(start.alpha), solid: solid || layer.is_none() };
     let label = match which {
         Paint::Fill => "Color Picker (Fill Color)",
         Paint::Stroke => "Color Picker (Stroke Color)",
@@ -248,7 +258,7 @@ fn edit_paint(app: &mut PhotocraftApp, t: &ShapeTarget, layer: LayerId, color: C
         if color.mode == ColorMode::Cmyk {
             original.mode == ColorMode::Cmyk && same_inks(original.c, color.c)
         } else {
-            hex(original.to_rgb()) == hex(color.to_rgb())
+            t.domain.same_rgb(Srgba::from_rgb_array(original.to_rgb()), Srgba::from_rgb_array(color.to_rgb()))
         }
     });
     if t.solid && same {
@@ -294,7 +304,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     };
     // OK on the opening colour changes a paint that isn't solid yet (No Color, a gradient), so
     // that one previews too.
-    if t.solid && opening.is_some_and(|o| rgb_hex(o.color) == rgb_hex(current.color) && inks_of(&o) == inks_of(&current)) {
+    if t.solid && opening.is_some_and(|o| t.domain.same_rgb(o.color, current.color) && inks_of(&o) == inks_of(&current)) {
         return None;
     }
     let layer = target(app, &t, Some(idx)).ok()??;

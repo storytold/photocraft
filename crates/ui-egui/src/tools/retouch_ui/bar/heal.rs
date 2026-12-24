@@ -4,7 +4,7 @@
 use craft::behavior::{IconId, Value};
 use craft::ui::buttons::{Button, IconButton, PopupMark, ToggleButton};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Segmented, Swatch};
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, bind_tracked, clicked};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, bind_tracked, clicked};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
@@ -14,7 +14,7 @@ use craft::ui::runtime::access::PopupKind;
 use craft::ui::style::TypeRole;
 use craft::ui::text::RangeAlert;
 use photocraft_engine::presets::PresetsExt;
-use serde_json::Value as Json;
+use serde_json::{Value as Json, json};
 
 use crate::PhotocraftApp;
 use crate::option_cells::{hint, number};
@@ -357,10 +357,50 @@ fn healing_brush_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<
     alert
 }
 
+/// The Healing Brush's options: its Source pair and pattern swatch (#12104), then the cells it
+/// shares with the Clone Stamp.
+pub(super) fn healing(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
+    healing_source_cells(ui, app);
+    clone(ui, app)
+}
+
+/// The Healing Brush's Source pair: the Sampled · Pattern segmented control and the pattern
+/// swatch after it (#12104). The swatch is greyed and empty while Source reads Sampled, as
+/// measured. The pattern is the tool's own option, which Reset Tool keeps while it puts Source
+/// back to Sampled; a pick also makes it the library's current pattern, as the Patch's picker
+/// does, without touching a selected Pattern Fill layer.
+fn healing_source_cells(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
+    let sources = string_entries(&[("sampled", tl!("Sampled")), ("pattern", tl!("Pattern"))]);
+    Field::new(tl!("Source")).side(SideLabel::new().tooltip(tl!("Choose where the healing texture comes from"))).sizing(Sizing::Content).show(ui, |ui, _| {
+        Segmented::new(tl!("Source"), bind_tracked!(app.ui.tool_options => healing_source), &sources).show(ui);
+    });
+    let on_pattern = app.ui.tool_options.healing_source == "pattern";
+    let held = photocraft_engine::presets::patterns::current(&app.session).or(app.session.patterns.items.first()).map(|p| p.id.clone()).unwrap_or_default();
+    // The tool's last pick while the library still has it; else the library's current pattern.
+    let own = &app.ui.tool_options.healing_pattern;
+    let shown = if app.session.patterns.items.iter().any(|p| &p.id == own) { own.clone() } else { held.clone() };
+    let face = if on_pattern { shown.clone() } else { String::new() };
+    let tip = on_pattern.then(|| tl!("Choose the pattern to heal with").to_owned());
+    let picked = ui.add_enabled_ui(on_pattern, |ui| crate::panels::preset_browser::pattern_picker_with_tip(app, ui, &face, tip)).inner;
+    if !on_pattern {
+        return;
+    }
+    let chosen = picked.unwrap_or(shown);
+    if chosen.is_empty() || app.ui.tool_options.healing_pattern == chosen {
+        return;
+    }
+    app.ui.tool_options.healing_pattern = chosen.clone();
+    if chosen != held {
+        let _ = app.run("pattern.presets.select", json!({"pattern": chosen, "applyToLayer": false}));
+    }
+}
+
 /// The options of Clone Stamp and Healing Brush. In an Indexed Color document the Clone Stamp's
 /// Sample greys at Current Layer and keeps the stored choice for other documents (#12613).
 pub(super) fn clone(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
-    let source_unset = app.session.presets().clone.active().source.is_none();
+    // A Healing stroke from a pattern needs no source point, so it gets no hint (#12104).
+    let pattern_source = app.ui.tool == Tool::Healing && app.ui.tool_options.healing_source == "pattern";
+    let source_unset = app.session.presets().clone.active().source.is_none() && !pattern_source;
     let clone_stamp = app.ui.tool == Tool::CloneStamp;
     let indexed = crate::retouch_ui::clone_stamp_indexed(app);
     {
@@ -375,7 +415,19 @@ pub(super) fn clone(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeA
         let sample = if indexed { Bind::bound(&mut greyed) } else { clone_sample };
         choose(ui, tl!("Sample"), sample, &samples, !indexed, clone_stamp.then(|| tl!("Choose which layers to sample")));
     }
-    let alert = if app.ui.tool == Tool::Healing { healing_brush_controls(ui, app) } else { None };
+    let alert = if app.ui.tool == Tool::Healing {
+        let enabled = matches!(app.ui.tool_options.clone_sample.as_str(), "currentAndBelow" | "all");
+        let ignore_adjustments = bind_tracked!(app.ui.tool_options => healing_ignore_adjustments);
+        ToggleButton::new(tl!("Ignore adjustment layers"), ignore_adjustments)
+            .icon(IconId::new("ban"))
+            .icon_only()
+            .enabled(enabled)
+            .tooltip(tl!("Turn on to ignore adjustment layers when healing").to_owned())
+            .show(ui);
+        healing_brush_controls(ui, app)
+    } else {
+        None
+    };
     if source_unset {
         Divider::vertical().show(ui);
         hint(ui, crate::i18n::fmt(tl!("{key}-click to set the source"), &[("key", &crate::shortcuts::pretty("Alt"))]));

@@ -17,7 +17,7 @@ use photocraft_doc::{Document, LayerContent, LayerId, TextLayer, TextStyles};
 use serde_json::{Map, Value, json};
 
 use crate::commands::CommandSpec;
-use crate::type_cmds::{apply_char_props, apply_para_props, check_list, check_list_marker, refresh_at};
+use crate::type_cmds::{apply_char_props, apply_para_props, check_list, check_list_marker, check_size_tracking, refresh_at, type_size_in_range};
 use crate::{EngineError, Result, Session};
 
 const FAMILY: &str = photocraft_text::fonts::DEFAULT_FAMILY;
@@ -162,6 +162,15 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
     let char_keys: HashSet<String> = ts::char_attrs(&CharStyle::default()).keys().cloned().collect();
     let para_keys: HashSet<String> = ts::para_attrs(&ParagraphStyle::default()).keys().cloned().collect();
     let (mut c, mut pa, mut friendly) = (Map::new(), Map::new(), Map::new());
+    // `type.setStyle` refuses a size outside the type size range; a style does the same instead of clamping it.
+    if let Some(x) = obj.get("size") {
+        check_size_tracking(&serde_json::json!({ "size": x })).map_err(|m| bad(cmd, m))?;
+    }
+    if let Some(x) = obj.get("size_pt")
+        && !x.as_f64().is_some_and(type_size_in_range)
+    {
+        return Err(bad(cmd, "size_pt must be between 0.01 and 1296 pt"));
+    }
     for (k, x) in obj {
         // Names shared by the model and the panels (`color`, `align`, `caps`, …) are read as
         // model values when they parse as such, else as panel values ("#ff0000", "center").

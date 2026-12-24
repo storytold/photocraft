@@ -363,6 +363,7 @@ fn cmd_gives_the_move_tool_only_where_the_tool_does_not_take_cmd() {
     // the whole app dominates the cost of a case.
     let moves = [
         Tool::Brush,
+        Tool::Remove,
         Tool::Gradient,
         Tool::CloneStamp,
         Tool::Eyedropper,
@@ -502,6 +503,29 @@ fn cmd_drag_with_the_zoom_tool_moves_the_layer_and_does_not_zoom() {
     key(&mut h, Key::Space, false, Modifiers::COMMAND);
     hold_mods(&mut h, Modifiers::NONE);
     assert!(zoom(&h) > z0, "⌘Space-click zooms in");
+}
+
+#[test]
+fn remove_keeps_cmd_alt_drag_for_subtracting_from_the_pending_area() {
+    let mut h = harness(Tool::Remove);
+    h.state_mut().ui.tool_options.remove_after_each_stroke = false;
+    let id = with_layer(&mut h);
+    let st = h.state().session.active().unwrap();
+    let (layers, steps) = (st.doc.layers.len(), st.history.past_len());
+    let original = bounds(&h, id);
+    drag_with(&mut h, Modifiers::NONE, 110.0, 130.0, 150.0, 130.0);
+    assert_eq!(h.state().remove_pending.len(), 1);
+    for mods in [CTRL_ALT, MAC_CMD_ALT] {
+        let before = h.state().remove_pending.len();
+        drag_raw(&mut h, mods, 120.0, 120.0, 135.0, 140.0);
+        assert_eq!(h.state().session.active().unwrap().doc.layers.len(), layers, "no copy");
+        assert_eq!(bounds(&h, id), original, "no move");
+        assert_eq!(h.state().remove_pending.len(), before + 1);
+        assert_eq!(h.state().remove_pending[before]["subtract"], true);
+    }
+    tap(&mut h, Key::Escape, Modifiers::NONE);
+    assert!(h.state().remove_pending.is_empty());
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps);
 }
 
 /// ⌘⌥-drag duplicates the layer first and moves the copy, as the Move tool's ⌥-drag does. Off
@@ -702,6 +726,25 @@ fn cmd_after_committing_type_moves_and_duplicates_the_text_layer() {
         assert_eq!(text_offset(&h, copy2), (cx + 40.0, cy + 20.0), "{tool:?}: the new copy moved");
         assert!(h.state().ui.text_edit.is_none(), "{tool:?}");
         assert_eq!(h.state().ui.tool, tool, "{tool:?}: the tool stays");
+    }
+}
+
+/// ⌘-arrows nudge the layer once per press with a tool that lends the Move stand-in its keys while ⌘ is held (#28294).
+#[test]
+fn cmd_arrows_nudge_with_the_tools_that_lend_the_pointer_to_move() {
+    for tool in [Tool::Type, Tool::Brush, Tool::Count] {
+        let mut h = harness(tool);
+        let id = photocraft_doc::LayerId(
+            h.state_mut().run("type.create", json!({"text": "HO", "size": 60, "x": 100, "y": 150})).unwrap()["layer"].as_u64().unwrap(),
+        );
+        h.run_steps(2);
+        // A press gives the canvas the keys; with ⌘ it is the Move tool's, so it starts no text, stroke or count.
+        click(&mut h, 115.0, 130.0, Modifiers::COMMAND);
+        let (x0, y0) = text_offset(&h, id);
+        hold_mods(&mut h, Modifiers::COMMAND);
+        key(&mut h, Key::ArrowRight, true, Modifiers::COMMAND);
+        key(&mut h, Key::ArrowRight, false, Modifiers::COMMAND);
+        assert_eq!(text_offset(&h, id), (x0 + 1.0, y0), "{tool:?}");
     }
 }
 

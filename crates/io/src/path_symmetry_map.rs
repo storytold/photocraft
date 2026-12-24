@@ -109,7 +109,11 @@ fn symmetry_of(sym: &Descriptor, path: &Path, active: bool) -> PathSymmetry {
         Some(m) if m == MANDALA.as_bytes() => Some("mandala"),
         _ => straight_preset(path),
     };
-    PathSymmetry { preset: preset.map(str::to_owned), active }
+    let stored_count = match (preset, sym.get(COUNT)) {
+        (Some("radial" | "mandala"), Some(Value::Integer(n))) => Some(*n),
+        _ => None,
+    };
+    PathSymmetry { preset: preset.map(str::to_owned), stored_count, active }
 }
 
 /// Applies the opened file's `pths` block to the saved paths: their Unicode names and which of
@@ -157,13 +161,14 @@ fn entry(named: &NamedPath, base: Option<&Descriptor>) -> Descriptor {
         None => remove(&mut e, SYMMETRY),
         Some(sym) => {
             let mut s = e.get(SYMMETRY).and_then(object).cloned().unwrap_or_else(|| fresh(SYMMETRY));
+            let count = sym.stored_count.or_else(|| i32::try_from(named.path.subpaths.len()).ok());
             let (mode, count) = match sym.preset.as_deref() {
-                Some("radial") => (RADIAL, Some(named.path.subpaths.len())),
-                Some("mandala") => (MANDALA, Some(named.path.subpaths.len())),
+                Some("radial") => (RADIAL, count),
+                Some("mandala") => (MANDALA, count),
                 _ => (BASIC, None),
             };
             set(&mut s, MODE, Value::Enumerated { type_id: Id::new(MODE_ENUM), value: Id::new(mode) });
-            match count.and_then(|n| i32::try_from(n).ok()) {
+            match count {
                 Some(n) => set(&mut s, COUNT, Value::Integer(n)),
                 None => remove(&mut s, COUNT),
             }
@@ -228,3 +233,7 @@ pub(crate) fn with_block(doc: &Document, blocks: Vec<PsdGlobalBlock>, add_plain:
 #[cfg(test)]
 #[path = "psd_paths_block_plain_paths_tests.rs"]
 mod psd_paths_block_plain_paths_tests;
+
+#[cfg(test)]
+#[path = "psd_symmetry_stored_count_tests.rs"]
+mod psd_symmetry_stored_count_tests;

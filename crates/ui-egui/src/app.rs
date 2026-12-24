@@ -22,7 +22,7 @@ mod targets;
 pub(crate) mod thumbs;
 mod view;
 
-pub(crate) use targets::{adjustment_layer_active, mixer_refuses_adjustment_content};
+pub(crate) use targets::{adjustment_layer_active, mixer_refuses_adjustment_content, mixer_refuses_layer};
 pub(crate) use thumbs::{layer_thumb_area, layer_thumb_frame, thumb_aspect_of};
 
 impl PhotocraftApp {
@@ -44,6 +44,9 @@ impl PhotocraftApp {
         // Actions automation wrote keep this gate when the user plays them. Batch and droplets
         // copy steps instead of the action, so they do not keep the gate yet.
         session.automation_gate = session.automation_gate.or(services.automation_authorize);
+        // Package names its folder in the interface language (#13098). `run` replaces this with a
+        // name that keeps the language for a Batch run's worker thread.
+        session.package_folder_name.get_or_insert_with(|| std::sync::Arc::new(crate::dialogs::file_ui::package_folder_name_now));
         // PLAN: dialogs-w59 adds `Services::files` (assumed `Option<Arc<dyn craft::host::Files>>`).
         let framework = framework::Framework::new(services.files.clone());
         let pen_feed = stylus::StylusFeed::of(&ctx);
@@ -105,6 +108,9 @@ impl PhotocraftApp {
             opacity_keys: craft::behavior::DigitKeys::default(),
             #[cfg(not(target_arch = "wasm32"))]
             control: None,
+            agent: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            full_screen_wait_reply: None,
             live_adjust: None,
             #[cfg(test)]
             preview_test_area_multiplier: 1,
@@ -134,6 +140,8 @@ impl PhotocraftApp {
             adjust_open: None,
             adjust_session: None,
             properties_hidden: 0,
+            properties_transform_rect: None,
+            properties_transform_holds_enter: false,
             dialog_dropper: None,
             dialog_dropper_tool: None,
             layer_style_child: None,
@@ -151,6 +159,7 @@ impl PhotocraftApp {
             vanishing_committing: Vec::new(),
             layer_style_target: None,
             layer_style_loaded: Vec::new(),
+            layer_style_opened_name: String::new(),
             select_mask_target: None,
             guide_layout_doc: None,
             export_open: None,
@@ -168,6 +177,8 @@ impl PhotocraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             input_queued_for: None,
             automation_input: false,
+            automation_dialogs: Vec::new(),
+            automation_pass_dialogs: None,
             programmatic_playback: false,
             control_invoked: false,
             run_depth: 0,
@@ -195,6 +206,7 @@ impl PhotocraftApp {
             canvas_hover_layer: None,
             clone_preview: None,
             info_sample: None,
+            alt_hover_sample: None,
             info_cmyk_sample: None,
             os_clip_sig: None,
             os_clip_svg: None,
@@ -209,6 +221,7 @@ impl PhotocraftApp {
             transform_preparing: None,
             held_notice: None,
             placed_box_memo: None,
+            point_box_memo: Default::default(),
             move_mods: Default::default(),
             nudge_bundle: Default::default(),
             style_preview: None,
@@ -318,6 +331,12 @@ impl eframe::App for PhotocraftApp {
         craft::ui::runtime::windows::finish_placement_writes(&self.ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.close_control();
+        let reset = photocraft_engine::prefs::finish_preferences_on_quit(&mut self.session)
+            .map_err(|error| error.to_string())
+            .and_then(|reset| if reset { crate::prefs_ui::save_preferences(self) } else { Ok(()) });
+        if let Err(error) = reset {
+            log::warn!("Preferences: could not reset on quit: {error}");
+        }
         if let Some(at_exit) = self.services.at_exit.take() {
             at_exit();
         }
@@ -355,10 +374,12 @@ impl eframe::App for PhotocraftApp {
         crate::panels::layers_arrows_to_tool(self, ctx, raw_input);
         // The open tool preset picker's keys, before its list's key focus takes them (#19790).
         crate::panels::options_bar::tool_preset_picker_keys(self, ctx, raw_input);
+        // The press that may close a list of the Warp bar, before the list takes it (#27757).
+        crate::transform_tool::note_press(ctx, raw_input);
         // Another application can change the OS clipboard only while this window is away: probe it again on return.
         let focus_id = egui::Id::unique("photocraft-window-was-focused");
         if raw_input.focused && !ctx.data(|d| d.get_temp::<bool>(focus_id)).unwrap_or(true) {
-            crate::menus::forget_clipboard_kinds(ctx);
+            crate::menus::clipboard_text_may_be_newer(self);
         }
         ctx.data_mut(|d| d.insert_temp(focus_id, raw_input.focused));
         let typing = ctx.text_edit_focused() || self.ui.text_edit.is_some();
@@ -401,7 +422,7 @@ impl eframe::App for PhotocraftApp {
         let last_error = photocraft_raster::spill::last_error();
         show_scratch_status(&mut self.ui, &mut self.shown_scratch_error, &mut self.blocked_scratch_status, integrity, last_error);
         self.ui_frame(ui, frame);
-        crate::menus::forget_clipboard_kinds_after_copy(ui.ctx());
+        crate::menus::forget_clipboard_kinds_after_copy(self);
     }
 }
 
@@ -471,6 +492,9 @@ impl eframe::App for Box<PhotocraftApp> {
 
 #[cfg(test)]
 mod clipboard_tests;
+
+#[cfg(test)]
+mod control_stroke_tests;
 
 #[cfg(test)]
 mod apply_data_set_alert_tests;

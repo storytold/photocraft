@@ -178,12 +178,16 @@ pub struct NamedPath {
 }
 
 /// What makes a saved path a painting symmetry path: a symmetry type chose it, or Make Symmetry Path did.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct PathSymmetry {
     /// The straight symmetry the path was made for (`"vertical"`, `"horizontal"`, `"dual"`, `"diagonal"`), which
     /// mirrors across whole lines through the path's axes; `None` for a path Make Symmetry Path made the symmetry,
     /// which mirrors across the path itself.
     pub preset: Option<String>,
+    /// Radial or Mandala segment count as stored, even outside the painting range.
+    /// With no stored count the outline supplies it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_count: Option<i32>,
     /// The path is the document's active painting symmetry. At most one path is.
     pub active: bool,
 }

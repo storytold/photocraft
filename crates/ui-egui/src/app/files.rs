@@ -286,13 +286,16 @@ impl PhotocraftApp {
         let ext = source_name.and_then(|p| std::path::Path::new(p).extension()).map(|e| e.to_string_lossy().to_ascii_lowercase());
         // An OpenRaster file only when it holds the whole document (#3806): else PSD is offered.
         let holds_ora = source_name.is_some_and(|p| photocraft_engine::file_cmds::holds_at(&st.doc, p));
+        // PSD, PSB and layered TIFF have no block for some layers: .pcraft is offered then.
+        let holds_psd = photocraft_engine::file_cmds::holds(&st.doc, "psd");
         // A JPEG whose lone layer has transparency it can't keep is offered as a PNG, as
         // Photoshop's Save does once pixels are deleted (#2223).
         let transparent_jpeg = ext.as_deref().and_then(photocraft_formats::from_extension) == Some(photocraft_formats::Format::Jpeg)
             && plain_raster(&st.doc).is_some_and(|l| !crate::opaque_layer(&st.doc, l));
         let writable = ext.is_some_and(|e| {
-            matches!(e.as_str(), photocraft_format::EXTENSION | "psd" | "psb")
-                || (matches!(e.as_str(), "tif" | "tiff") && photocraft_io::tiff_layers::keeps_layers(&st.doc))
+            e == photocraft_format::EXTENSION
+                || (matches!(e.as_str(), "psd" | "psb") && holds_psd)
+                || (matches!(e.as_str(), "tif" | "tiff") && holds_psd && photocraft_io::tiff_layers::keeps_layers(&st.doc))
                 || (e == "ora" && holds_ora)
                 || (flat && photocraft_formats::from_extension(&e).is_some_and(|f| f.capabilities().write == photocraft_formats::Availability::Available))
         });
@@ -306,6 +309,7 @@ impl PhotocraftApp {
                 let source = p.unwrap_or(&st.doc.name);
                 let ext = match photocraft_engine::file_cmds::extension(source).as_deref() {
                     Some("pdn") => "pcraft",
+                    _ if !holds_psd => "pcraft",
                     Some("kra" | "krz") => "ora",
                     _ => "psd",
                 };
@@ -564,21 +568,40 @@ impl PhotocraftApp {
             // Export As has its own settings, its TGA bits included (#7207).
             return crate::export_dialog::replay(self, params);
         }
-        let choices = FormatChoices::from_step(params, id)?;
+        let mut choices = FormatChoices::from_step(params, id)?;
         if id == "file.saveACopy" {
-            let path = params.get("path").and_then(Value::as_str).filter(|p| !p.is_empty()).ok_or("Save a Copy needs a `path`")?;
+            // A folder step says when its TIFF keeps the layers, as for the command; without that it is flat.
+            if params.get("path").and_then(Value::as_str).is_none_or(str::is_empty) {
+                choices.tiff.get_or_insert_default().layers.get_or_insert(false);
+            }
+            // A step recorded with the document's own name has a `folder` and an `extension` (#17197).
+            let path = self.recorded_save_path(params).map_err(|_| "Save a Copy needs a `path`, or a `folder` and an `extension`")?;
             // A copy: the document keeps its own file and unsaved state, as when recorded (#4373).
             crate::type_tool::commit_before_reading(self);
-            let doc = self.session.active().ok_or("no document")?.doc.clone();
+            let st = self.session.active().ok_or("no document")?;
+            // As the command: a copy that would replace the document's own file needs an explicit `overwrite`.
+            if st.path.as_deref().is_some_and(|own| photocraft_engine::file_cmds::same_file(&path, own))
+                && params.get("overwrite").and_then(Value::as_bool) != Some(true)
+            {
+                return Err("Save a Copy: the path is the document's own file, so the copy would replace it; choose another folder, or set `overwrite`".into());
+            }
+            // The copy keeps the Layer Mask Display Options the document shows, also inherited ones, as the command's does.
+            if let Some(index) = self.session.active_index() {
+                self.session.own_mask_overlay(index);
+            }
+            let mut doc = self.session.active().ok_or("no document")?.doc.clone();
+            if params.get("layers").and_then(Value::as_bool) == Some(false) {
+                photocraft_engine::file_cmds::flatten_copy(std::sync::Arc::make_mut(&mut doc)).map_err(|e| e.to_string())?;
+            }
             // A step with Alpha Channels off (`file.saveACopy`'s `alphaChannels: false`) leaves the alpha channels
             // and the Quick Mask out of the copy, as the command does (#19865).
             if params.get("alphaChannels").and_then(Value::as_bool) == Some(false) {
                 let mut copy = (*doc).clone();
                 let tiff_layers = choices.apply(self.save_settings()).tiff_layers;
-                photocraft_io::tiff_layers::drop_alpha_channels_for_copy(&mut copy, path, tiff_layers);
-                return crate::view_cmds::write_copy(self, &copy, path, choices);
+                photocraft_io::tiff_layers::drop_alpha_channels_for_copy(&mut copy, &path, tiff_layers);
+                return crate::view_cmds::write_copy(self, &copy, &path, choices);
             }
-            return crate::view_cmds::write_copy(self, &doc, path, choices);
+            return crate::view_cmds::write_copy(self, &doc, &path, choices);
         }
         let path = self.recorded_save_path(params)?;
         self.save_as_step(path, params.get("tiffLayers").and_then(Value::as_bool), choices)
@@ -679,7 +702,10 @@ impl PhotocraftApp {
             && let Some(save) = self.services.save_file.clone()
         {
             // `start_save` checks the memory itself: other callers reach it directly.
-            return jobs_ui::start_save(self, path, settings.clone(), copy, save, false);
+            return jobs_ui::start_save(self, path, None, settings.clone(), copy, save, false);
+        }
+        if let Some(message) = jobs_ui::save_running_to(self, &path, None, false) {
+            return Err(message);
         }
         // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
         if let Some(index) = self.session.active_index() {
@@ -748,8 +774,37 @@ impl PhotocraftApp {
     }
 
     /// [`Self::saved`] for automation saves: no user-configured hooks (docs/control-protocol.md).
-    pub(crate) fn saved_automation(&mut self, doc: DocId, revision: u64, path: &str, warnings: &[String], copy: bool) {
-        self.saved_inner(doc, revision, path, warnings, copy, SaveKind::Automation);
+    /// `path` is the request path and `location` the file it wrote below the write root
+    /// ([`crate::Services::automation_write_location`]), which the document records (#21863). Without a
+    /// write-location service the request path is the file. With one that names no location (the
+    /// file's path isn't lossless text), the document records no file and keeps none it held: the
+    /// request path could name another file to a later File › Save, so that Save asks where to save.
+    /// The request path names no file then either, so the save is reported without matching it to
+    /// other tabs, stamps or thumbnails.
+    pub(crate) fn saved_automation(&mut self, doc: DocId, revision: u64, path: &str, location: Option<&str>, warnings: &[String], copy: bool) {
+        let file = match location {
+            Some(location) => location,
+            None if self.services.automation_write_location.is_none() => path,
+            None => {
+                self.ui.status = crate::i18n::fmt(tl!("Saved {name}"), &[("name", path)]);
+                self.ui.status_error = false;
+                let what = crate::i18n::fmt(tl!("Saved {name}"), &[("name", file_open::display_name(path).as_str())]);
+                notices::io_warnings(self, &what, warnings);
+                if !copy {
+                    let _ = self.with_document(doc, |app| {
+                        let st = app.session.active_mut().ok_or("no document")?;
+                        if photocraft_engine::file_cmds::holds_at(&st.doc, path) {
+                            st.path = None;
+                        }
+                        Ok(())
+                    });
+                    self.disk_stamps.remove(&doc);
+                }
+                self.sync_views();
+                return;
+            }
+        };
+        self.saved_inner(doc, revision, file, warnings, copy, SaveKind::Automation);
     }
 
     fn saved_inner(&mut self, doc: DocId, revision: u64, path: &str, warnings: &[String], copy: bool, kind: SaveKind) {
@@ -812,9 +867,8 @@ impl PhotocraftApp {
             if hooks {
                 self.push_recent(path);
             }
-        } else if self.disk_stamps.get(&doc).is_some_and(|(own, _)| own == path) {
-            // A copy written over the document's own file is this app's change too.
-            self.remember_stamp(doc, path);
+        } else {
+            self.restamp_own_file(doc, path);
         }
         self.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).invalidate(path);
         self.ui.status_error = false;
@@ -836,6 +890,24 @@ impl PhotocraftApp {
             notices::post(self, title, asset_errors, craft::theme::variant::Tone::Bad, None);
         }
         self.sync_views();
+    }
+
+    /// A Save a Copy the user approved over `doc`'s own file records `overwrite`, which its replay asks for (#7437).
+    pub(crate) fn record_copy_overwrite(&self, doc: photocraft_doc::DocId, path: &str, step: &mut Value) {
+        let own = self.session.documents().iter().find(|st| st.doc.id == doc).and_then(|st| st.path.as_deref());
+        if own.is_some_and(|own| photocraft_engine::file_cmds::same_file(path, own))
+            && let Some(step) = step.as_object_mut()
+        {
+            step.insert("overwrite".into(), true.into());
+        }
+    }
+
+    /// A copy of `doc` was written to `path`: when that is the document's own file, the change on disk is this app's too.
+    pub(crate) fn restamp_own_file(&mut self, doc: photocraft_doc::DocId, path: &str) {
+        let own = self.disk_stamps.get(&doc).map(|(own, _)| own.clone()).filter(|own| photocraft_engine::file_cmds::same_file(own, path));
+        if let Some(own) = own {
+            self.remember_stamp(doc, &own);
+        }
     }
 
     /// Note how `doc`'s own file at `path` looks now that the document read or wrote it.
@@ -875,6 +947,9 @@ impl PhotocraftApp {
             // Before the save renames the document: a Save As that keeps its own name records
             // only the folder (#5305).
             app.record_answered_save_as(record, &mut step);
+            if record == "file.saveACopy" {
+                app.record_copy_overwrite(doc, &path, &mut step);
+            }
             app.write_document(path, settings, copy)
         });
         if written.is_ok() {
@@ -927,6 +1002,10 @@ impl PhotocraftApp {
         use photocraft_engine::error::AutomationErrorCode;
 
         let no_document = || EngineError::Automation { code: AutomationErrorCode::NoDocument, message: "no document".into() };
+        // A pending Free Transform is refused as for the menu's Save over automation (#24995): the file
+        // would hold the layer without it (#26171).
+        crate::transform_tool::commit_for_save(self, true)
+            .map_err(|message| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message })?;
         // The file holds the committed text and its name, not the layer's provisional "Layer N" (#12047).
         crate::type_tool::commit_before_reading(self);
         let target = {
@@ -944,6 +1023,10 @@ impl PhotocraftApp {
             .map_err(|message| EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message })?;
         let copy = mockup_export_loses_editability(&state.doc, &target);
         let reply = |path: &str, warnings: &[String]| json!({"path": path, "warnings": warnings});
+        // The document's file is where the write lands, not the request path: File › Save writes the
+        // recorded path itself, and a root-relative one names a file in the working directory (#21863).
+        // Read now, so a write root changed while a background save runs doesn't move it.
+        let location = self.services.automation_write_location.as_ref().and_then(|locate| locate(&target));
         // Only the target is granted: a linked smart object's stored path is document data, so
         // PSD export writes that layer as pixels instead of embedding the file.
         let mut settings = ExportSettings { read_linked_files: false, ..choices.apply(self.save_settings()) };
@@ -956,13 +1039,13 @@ impl PhotocraftApp {
         if self.background_jobs
             && let Some(save) = self.services.automation_save.clone()
         {
-            return match jobs_ui::start_automation_save(self, target.clone(), settings, copy, save)? {
+            return match jobs_ui::start_automation_save(self, target.clone(), location, settings, copy, save)? {
                 Some((path, warnings)) => Ok(reply(&path, &warnings)),
-                None => {
-                    let job = self.jobs.last_started;
-                    Ok(json!({"path": target, "job": job, "pending": true, "warnings": []}))
-                }
+                None => Ok(json!({"path": target, "job": self.jobs.last_started, "pending": true, "warnings": []})),
             };
+        }
+        if let Some(message) = jobs_ui::save_running_to(self, &target, location.as_deref(), true) {
+            return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message });
         }
         let state = self.session.active().ok_or_else(no_document)?;
         ensure_memory_to_save(&state.doc, &target, &settings)
@@ -975,7 +1058,7 @@ impl PhotocraftApp {
             message: "automation write authority is not configured".into(),
         })?;
         write(&target, &bytes)?;
-        self.saved_automation(doc, revision, &target, &warnings, copy);
+        self.saved_automation(doc, revision, &target, location.as_deref(), &warnings, copy);
         Ok(reply(&target, &warnings))
     }
 }
@@ -1088,5 +1171,421 @@ mod tests {
         assert!(!app.ui.status_error);
         assert!(app.ui.status.contains("image assets: 2 in"), "{}", app.ui.status);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #21863: after a layered automation save to a path relative to the write root, inline or on a
+    /// worker, File › Save wrote the document into the working directory, since the request path
+    /// was recorded as the document's file. It writes back to the file below the write root.
+    #[test]
+    fn file_save_after_a_root_relative_automation_save_writes_below_the_write_root() {
+        use std::sync::{Arc, Mutex};
+        for background in [false, true] {
+            let automation: Arc<Mutex<Vec<String>>> = Arc::default();
+            let user: Arc<Mutex<Vec<String>>> = Arc::default();
+            let (inline, worker, interactive) = (automation.clone(), automation.clone(), user.clone());
+            let services = crate::Services {
+                export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &ExportSettings| Ok((b"saved".to_vec(), Vec::new())))),
+                write: Some(Box::new(move |path: &str, _: &[u8]| {
+                    interactive.lock().unwrap().push(path.to_owned());
+                    Ok(())
+                })),
+                automation_write: Some(Box::new(move |path: &str, _: &[u8]| {
+                    inline.lock().unwrap().push(path.to_owned());
+                    Ok(())
+                })),
+                automation_save: Some(Arc::new(move |_: &photocraft_doc::Document, path: &str, _: &ExportSettings, _: &jobs_ui::SaveCtl| {
+                    worker.lock().unwrap().push(path.to_owned());
+                    Ok(Vec::new())
+                })),
+                automation_write_location: Some(Box::new(|path: &str| Some(format!("/write-root/{path}")))),
+                ..Default::default()
+            };
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+            app.background_jobs = background;
+            let ctx = app.ctx().clone();
+            app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            let reply = app.save_automation(Some("t.psd".into())).unwrap();
+            assert_eq!(reply["path"], "t.psd", "background={background}: the reply keeps the request's spelling");
+            for _ in 0..200 {
+                if !app.saving() {
+                    break;
+                }
+                jobs_ui::tick(&mut app, &ctx);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(!app.saving(), "background={background}: the save finished");
+            assert_eq!(*automation.lock().unwrap(), ["t.psd"], "background={background}");
+            assert!(!app.session.active().unwrap().is_dirty(), "background={background}: the save was recorded");
+
+            app.session.execute("layer.new.layer", json!({})).unwrap();
+            crate::menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+            assert_eq!(*user.lock().unwrap(), ["/write-root/t.psd"], "background={background}: File › Save writes the file below the write root");
+            assert!(!app.session.active().unwrap().is_dirty(), "background={background}");
+        }
+    }
+
+    /// A layered automation save that writes its file but whose location below the write root has no
+    /// lossless path leaves the document with no file, not with the root-relative request path (which
+    /// File › Save would resolve against the working directory) nor with the file it held before. File ›
+    /// Save then writes nowhere by itself, and a tab holding another file of the request's name keeps
+    /// it (#21863).
+    #[test]
+    fn file_save_after_an_automation_save_with_no_recordable_location_writes_no_file() {
+        use std::sync::{Arc, Mutex};
+        for background in [false, true] {
+            let automation: Arc<Mutex<Vec<String>>> = Arc::default();
+            let user: Arc<Mutex<Vec<String>>> = Arc::default();
+            let (inline, worker, interactive) = (automation.clone(), automation.clone(), user.clone());
+            let services = crate::Services {
+                export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &ExportSettings| Ok((b"saved".to_vec(), Vec::new())))),
+                write: Some(Box::new(move |path: &str, _: &[u8]| {
+                    interactive.lock().unwrap().push(path.to_owned());
+                    Ok(())
+                })),
+                automation_write: Some(Box::new(move |path: &str, _: &[u8]| {
+                    inline.lock().unwrap().push(path.to_owned());
+                    Ok(())
+                })),
+                automation_save: Some(Arc::new(move |_: &photocraft_doc::Document, path: &str, _: &ExportSettings, _: &jobs_ui::SaveCtl| {
+                    worker.lock().unwrap().push(path.to_owned());
+                    Ok(Vec::new())
+                })),
+                automation_write_location: Some(Box::new(|_: &str| None)),
+                ..Default::default()
+            };
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+            app.background_jobs = background;
+            let ctx = app.ctx().clone();
+            // Another tab holds a file with the request's name, which isn't the file written.
+            app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            app.session.saved_to("t.psd".to_string());
+            let local = app.session.active().unwrap().doc.id;
+            let local_saved = app.session.active().unwrap().saved_revision;
+            app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            app.session.saved_to("/write-root/old.psd".to_string());
+            app.session.execute("layer.new.layer", json!({})).unwrap();
+            app.save_automation(Some("t.psd".into())).unwrap();
+            for _ in 0..200 {
+                if !app.saving() {
+                    break;
+                }
+                jobs_ui::tick(&mut app, &ctx);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(!app.saving(), "background={background}: the save finished");
+            assert_eq!(*automation.lock().unwrap(), ["t.psd"], "background={background}: the file was written");
+            assert!(!app.ui.status_error, "background={background}: the save is reported as done: {}", app.ui.status);
+            assert_eq!(app.session.active().unwrap().path, None, "background={background}: the document records no file");
+            let other = app.session.documents().iter().find(|st| st.doc.id == local).unwrap();
+            assert_eq!(other.path.as_deref(), Some("t.psd"), "background={background}: the tab with a file of the request's name keeps it");
+            assert_eq!(other.saved_revision, local_saved, "background={background}: and still reads as saved");
+
+            let _ = crate::menus::invoke(&mut app, &ctx, "file.save", json!({}));
+            assert!(user.lock().unwrap().is_empty(), "background={background}: File › Save wrote {:?} by itself", user.lock().unwrap());
+        }
+    }
+
+    /// An automation save over a file that another tab holds under its location below the write root
+    /// (as an automation open or save records it) unbinds that tab, whether the request names the file
+    /// by a root-relative path or by that location. A tab whose file merely has the request's name in
+    /// the working directory keeps its file (#21863).
+    #[test]
+    fn automation_save_unbinds_a_tab_bound_to_the_request_path() {
+        use std::sync::Arc;
+        for background in [false, true] {
+            let services = crate::Services {
+                export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &ExportSettings| Ok((b"saved".to_vec(), Vec::new())))),
+                automation_write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+                automation_save: Some(Arc::new(|_: &photocraft_doc::Document, _: &str, _: &ExportSettings, _: &jobs_ui::SaveCtl| Ok(Vec::new()))),
+                automation_write_location: Some(Box::new(|path: &str| {
+                    Some(if path.starts_with("/write-root/") { path.to_owned() } else { format!("/write-root/{path}") })
+                })),
+                ..Default::default()
+            };
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+            app.background_jobs = background;
+            let ctx = app.ctx().clone();
+            app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            app.session.saved_to("/write-root/t.psd".to_string());
+            let first = app.session.active().unwrap().doc.id;
+            app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            app.session.saved_to("t.psd".to_string());
+            let working_directory = app.session.active().unwrap().doc.id;
+            app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            app.save_automation(Some("t.psd".into())).unwrap();
+            for _ in 0..200 {
+                if !app.saving() {
+                    break;
+                }
+                jobs_ui::tick(&mut app, &ctx);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(!app.saving(), "background={background}: the save finished");
+            let tab = app.session.documents().iter().find(|st| st.doc.id == first).unwrap();
+            assert_eq!(tab.path, None, "background={background}: the tab bound to the location lost its file");
+            assert!(tab.is_dirty(), "background={background}: and reads as unsaved");
+            let other = app.session.documents().iter().find(|st| st.doc.id == working_directory).unwrap();
+            assert_eq!(other.path.as_deref(), Some("t.psd"), "background={background}: a file of the same name elsewhere is not the saved one");
+            // Saving again without a path names the file by its location: the same file as before.
+            let saver = app.session.active().unwrap().doc.id;
+            app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            app.session.saved_to("/write-root/t.psd".to_string());
+            let late = app.session.active().unwrap().doc.id;
+            let index = app.session.documents().iter().position(|st| st.doc.id == saver).unwrap();
+            app.session.set_active(index);
+            app.session.execute("layer.new.layer", json!({})).unwrap();
+            app.save_automation(None).unwrap();
+            for _ in 0..200 {
+                if !app.saving() {
+                    break;
+                }
+                jobs_ui::tick(&mut app, &ctx);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let late = app.session.documents().iter().find(|st| st.doc.id == late).unwrap();
+            assert_eq!(late.path, None, "background={background}: a save without a path unbinds a tab bound to the location");
+        }
+    }
+
+    /// One writer per file, though a document an automation save recorded names the file by its
+    /// location below the write root while a running automation save names it by its request path:
+    /// neither a save without `path` nor File › Save on that document starts a second worker.
+    #[test]
+    fn a_save_to_a_recorded_location_waits_for_a_running_save_to_its_request_path() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let release = Arc::new(AtomicBool::new(false));
+        let writes = Arc::new(AtomicUsize::new(0));
+        let hold = |release: Arc<AtomicBool>| {
+            Arc::new(move |_: &photocraft_doc::Document, _: &str, _: &ExportSettings, _: &jobs_ui::SaveCtl| {
+                while !release.load(Ordering::Acquire) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Ok(Vec::new())
+            }) as crate::SaveFileFn
+        };
+        let services = crate::Services {
+            export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &ExportSettings| Ok((b"saved".to_vec(), Vec::new())))),
+            automation_write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+            write: Some({
+                let writes = writes.clone();
+                Box::new(move |_: &str, _: &[u8]| {
+                    writes.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
+                })
+            }),
+            automation_save: Some({
+                let save = hold(release.clone());
+                Arc::new(move |doc: &photocraft_doc::Document, path: &str, settings: &ExportSettings, ctl: &jobs_ui::SaveCtl| {
+                    save(doc, path, settings, ctl).map_err(photocraft_engine::EngineError::Other)
+                }) as crate::AutomationSaveFn
+            }),
+            save_file: Some(hold(release.clone())),
+            // As `AuthorizedWorkspace::write_location`: a path below the root keeps its spelling.
+            automation_write_location: Some(Box::new(|path: &str| {
+                Some(if path.starts_with("/write-root/") { path.to_owned() } else { format!("/write-root/{path}") })
+            })),
+            ..Default::default()
+        };
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+        let ctx = app.ctx().clone();
+        app.background_jobs = false;
+        app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        app.save_automation(Some("t.psd".into())).unwrap();
+        let recorded = app.session.active().unwrap().doc.id;
+        assert_eq!(app.session.active().unwrap().path.as_deref(), Some("/write-root/t.psd"));
+        app.background_jobs = true;
+        app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        app.save_automation(Some("t.psd".into())).unwrap();
+        assert_eq!(app.jobs.saves.len(), 1, "the second document's save is running");
+
+        let index = app.session.documents().iter().position(|st| st.doc.id == recorded).unwrap();
+        app.session.set_active(index);
+        app.session.execute("layer.new.layer", json!({})).unwrap();
+        assert!(app.save_automation(None).is_err(), "a save without `path` waits");
+        assert_eq!(app.jobs.saves.len(), 1, "no second worker writes the file");
+        let _ = crate::menus::invoke(&mut app, &ctx, "file.save", json!({}));
+        assert_eq!(app.jobs.saves.len(), 1, "File › Save starts no second worker either");
+        // A recorded File › Save writes inline, as the action runner plays it: it waits too.
+        app.background_jobs = false;
+        assert!(app.replay_save("file.save", &json!({})).is_err(), "a played File › Save waits");
+        assert_eq!(writes.load(Ordering::Relaxed), 0, "nothing is written under the running save");
+        // The same request path in the working directory is another file: that write goes ahead.
+        app.write_document("t.psd".into(), &ExportSettings::default(), true).expect("a working-directory t.psd isn't the running save's file");
+        assert_eq!(writes.load(Ordering::Relaxed), 1);
+        app.background_jobs = true;
+
+        release.store(true, Ordering::Release);
+        for _ in 0..200 {
+            if !app.saving() {
+                break;
+            }
+            jobs_ui::tick(&mut app, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!app.saving(), "the save finished");
+    }
+
+    /// A write root spelled another way than the folder a plain save names (through `..`, or a symlink to it) holds
+    /// the same files: a save there waits for a running automation save to the same file.
+    #[test]
+    fn a_save_through_another_name_for_the_write_root_waits_for_a_running_save() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(work.join("sub")).unwrap();
+        #[cfg(unix)]
+        let roots = {
+            std::os::unix::fs::symlink(&work, dir.path().join("alias")).unwrap();
+            [work.join("sub").join(".."), dir.path().join("alias")]
+        };
+        #[cfg(not(unix))]
+        let roots = [work.join("sub").join("..")];
+        for root in roots {
+            let release = Arc::new(AtomicBool::new(false));
+            let save = {
+                let release = release.clone();
+                Arc::new(move |_: &photocraft_doc::Document, _: &str, _: &ExportSettings, _: &jobs_ui::SaveCtl| {
+                    while !release.load(Ordering::Acquire) {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    Ok(Vec::new())
+                }) as crate::AutomationSaveFn
+            };
+            let root_text = root.to_string_lossy().into_owned();
+            let services = crate::Services {
+                export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &ExportSettings| Ok((b"saved".to_vec(), Vec::new())))),
+                write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+                automation_write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+                automation_save: Some(save),
+                automation_write_location: Some(Box::new(move |path: &str| Some(std::path::Path::new(&root_text).join(path).to_string_lossy().into_owned()))),
+                ..Default::default()
+            };
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+            let ctx = app.ctx().clone();
+            app.background_jobs = true;
+            app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            app.save_automation(Some("t.psd".into())).unwrap();
+            assert_eq!(app.jobs.saves.len(), 1, "the automation save is running");
+
+            app.background_jobs = false;
+            app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            let same = work.join("t.psd").to_string_lossy().into_owned();
+            assert!(app.write_document(same, &ExportSettings::default(), true).is_err(), "{} names the running save's file", root.display());
+            let other = work.join("u.psd").to_string_lossy().into_owned();
+            assert!(app.write_document(other, &ExportSettings::default(), true).is_ok(), "another file in the folder is written");
+
+            release.store(true, Ordering::Release);
+            for _ in 0..200 {
+                if !app.saving() {
+                    break;
+                }
+                jobs_ui::tick(&mut app, &ctx);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(!app.saving(), "the save finished");
+        }
+    }
+
+    /// An app whose automation saves record their file through `location` and run in the background until the
+    /// returned flag is set, with a new document open.
+    fn app_with_held_automation_saves(
+        location: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    ) -> (Box<PhotocraftApp>, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let release = Arc::new(AtomicBool::new(false));
+        let save = {
+            let release = release.clone();
+            Arc::new(move |_: &photocraft_doc::Document, _: &str, _: &ExportSettings, _: &jobs_ui::SaveCtl| {
+                while !release.load(Ordering::Acquire) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Ok(Vec::new())
+            }) as crate::AutomationSaveFn
+        };
+        let services = crate::Services {
+            export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &ExportSettings| Ok((b"saved".to_vec(), Vec::new())))),
+            write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+            automation_write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+            automation_save: Some(save),
+            automation_write_location: Some(Box::new(location)),
+            ..Default::default()
+        };
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+        app.background_jobs = true;
+        app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        (app, release)
+    }
+
+    fn finish_held_saves(app: &mut PhotocraftApp, release: &std::sync::atomic::AtomicBool) {
+        release.store(true, std::sync::atomic::Ordering::Release);
+        let ctx = app.ctx().clone();
+        for _ in 0..200 {
+            if !app.saving() {
+                break;
+            }
+            jobs_ui::tick(app, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!app.saving(), "the saves finished");
+    }
+
+    /// A running save is compared by the file it resolved when it started. Once the write root's link points at
+    /// another folder, a second save of the same name still writes through the held folder (its location now
+    /// spelled by the canonical root), so it waits; the link's spelling resolved again would name the other folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_running_save_keeps_its_file_after_the_write_root_link_is_retargeted() {
+        use std::sync::{Arc, Mutex};
+        let dir = tempfile::tempdir().unwrap();
+        let (held, other, alias) = (dir.path().join("held"), dir.path().join("other"), dir.path().join("alias"));
+        std::fs::create_dir_all(&held).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::os::unix::fs::symlink(&held, &alias).unwrap();
+        let root = Arc::new(Mutex::new(alias.clone()));
+        let (mut app, release) = {
+            let root = root.clone();
+            app_with_held_automation_saves(move |path| root.lock().ok().map(|root| root.join(path).to_string_lossy().into_owned()))
+        };
+        app.save_automation(Some("t.psd".into())).unwrap();
+        assert_eq!(app.jobs.saves.len(), 1, "the automation save is running");
+
+        std::fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(&other, &alias).unwrap();
+        *root.lock().unwrap() = std::fs::canonicalize(&held).unwrap();
+        app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        assert!(app.save_automation(Some("t.psd".into())).is_err(), "the second save writes the running save's file");
+        assert!(app.save_automation(Some("u.psd".into())).is_ok(), "another file in the folder is written");
+        finish_held_saves(&mut app, &release);
+    }
+
+    /// Two names that differ only in case are one file in a folder that ignores case, also before either save has
+    /// written it; in a folder that keeps case they are two files.
+    #[test]
+    fn a_save_to_a_case_variant_of_a_running_save_s_new_file_follows_the_folder_s_case_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let ignores_case = {
+            std::fs::write(work.join("Probe"), b"").unwrap();
+            let ignores = work.join("probe").exists();
+            std::fs::remove_file(work.join("Probe")).unwrap();
+            ignores
+        };
+        let root = work.to_string_lossy().into_owned();
+        let (mut app, release) = app_with_held_automation_saves(move |path| Some(std::path::Path::new(&root).join(path).to_string_lossy().into_owned()));
+        app.save_automation(Some("Draft.psd".into())).unwrap();
+        assert_eq!(app.jobs.saves.len(), 1, "the automation save is running");
+        assert!(!work.join("Draft.psd").exists(), "the running save has not written its file yet");
+
+        app.background_jobs = false;
+        app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        let variant = work.join("draft.psd").to_string_lossy().into_owned();
+        assert_eq!(app.write_document(variant, &ExportSettings::default(), true).is_err(), ignores_case, "draft.psd waits only where it names Draft.psd");
+        let other = work.join("other.psd").to_string_lossy().into_owned();
+        assert!(app.write_document(other, &ExportSettings::default(), true).is_ok(), "another file in the folder is written");
+        finish_held_saves(&mut app, &release);
     }
 }

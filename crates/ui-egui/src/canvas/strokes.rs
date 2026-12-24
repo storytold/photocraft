@@ -155,6 +155,7 @@ pub(crate) fn clone_source(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Clon
     }
     // Both tools repeat source reads in Pattern Preview; this also refreshes a stationary hover.
     let wrap = app.ui.view.pattern_preview;
+    let ignore_adjustments = tool == Tool::Healing && app.ui.tool_options.healing_ignore_adjustments;
     let st = app.session.active()?;
     let target = paint_target(app);
     if slot.document.is_some_and(|id| id != st.doc.id) && photocraft_engine::channel_cmds::gray_target(&json!({"target": target})).is_some() {
@@ -168,7 +169,7 @@ pub(crate) fn clone_source(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Clon
     // The overlay shows the source at full strength whatever the brush Opacity and Flow; only the
     // panel's overlay Opacity applies (measured in #13177).
     let key = format!(
-        "{tool:?}:{source_revision:?}:{:?}:{}:{:?}:{:?}:{map:?}:{:?}:{}:{}:{}:{}:{wrap}:{}:{}:{}",
+        "{tool:?}:{source_revision:?}:{:?}:{}:{:?}:{:?}:{map:?}:{:?}:{}:{ignore_adjustments}:{}:{}:{}:{wrap}:{}:{}:{}",
         st.doc.id,
         st.revision,
         st.active_layer,
@@ -204,7 +205,7 @@ pub(crate) fn clone_source(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Clon
             ),
         };
         let mut buf = if tool == Tool::Healing {
-            photocraft_engine::retouch_cmds::healing_preview_periodic(&app.session, rect, &map, &app.ui.tool_options.clone_sample, wrap)
+            photocraft_engine::retouch_cmds::healing_preview_with_options(&app.session, rect, &map, &app.ui.tool_options.clone_sample, wrap, ignore_adjustments)
         } else {
             photocraft_engine::retouch_cmds::clone_preview_periodic(&app.session, rect, &map, &app.ui.tool_options.clone_sample, wrap)
         }
@@ -264,8 +265,8 @@ impl EngineStroke {
 
     /// The brush engine's strokes can change while the pointer is held still (see
     /// `LiveStroke::wants_time`); of the retouch strokes only the History Brush's Airbrush does (and
-    /// the Eraser's Erase to History with Airbrush, #18659), and a Dodge stroke with the brush's
-    /// Airbrush build-up on keeps laying dabs while the pointer is held (#12682).
+    /// the Eraser's Erase to History with Airbrush, #18659), and a Dodge or Burn stroke with the
+    /// brush's Airbrush build-up on keeps laying dabs while the pointer is held (#12682, #12665).
     pub(super) fn wants_time(&self) -> bool {
         match self {
             EngineStroke::Brush(l) => l.wants_time(),
@@ -481,6 +482,7 @@ pub(super) fn stroke_params(app: &PhotocraftApp, d: &PaintStroke, points: &[Vec<
     // Block mode: the engine sizes the square from the stroke's zoom (16 / zoom px, #2770).
     if crate::eraser_ui::block_mode(app, tool) {
         p["block"] = json!(true);
+        p["displayScale"] = json!(app.canvas_ppp());
     }
     p
 }
@@ -577,6 +579,7 @@ fn begin_live_stroke_seeded(app: &PhotocraftApp, d: &PaintStroke, seed: Option<u
     } else if let Some((cmd, mut p)) = crate::retouch_ui::dab_params(app, d.tool) {
         // The params `retouch_ui::finish_stroke` commits; Sample All Layers isn't previewed.
         crate::retouch_ui::alt_finger_painting(d.tool, d.modifiers.alt, &mut p);
+        crate::retouch_ui::alt_swap(d.tool, d.modifiers.alt, &mut p);
         p["points"] = crate::retouch_ui::dab_points(app, d.tool, pressed);
         p["target"] = paint_target(app);
         unsmoothed_line(&mut p, d.line);
@@ -890,7 +893,9 @@ pub(crate) fn finish(app: &mut PhotocraftApp, stroke: PaintStroke) {
         return;
     }
     if matches!(d.tool, Tool::Brush | Tool::Pencil | Tool::Eraser) {
-        let (background, from_live) = commit_brush_stroke(app, &d);
+        let new_layer = crate::rasterize_prompt::brush_new_layer_step(app, d.tool);
+        let (background, from_live) = commit_brush_stroke(app, &d, new_layer.as_ref().map(|(key, _)| key.as_str()));
+        crate::rasterize_prompt::name_brush_new_layer_step(app, new_layer);
         // A commit that rendered the stroke again used the session's Smoothing, which changed during the drag: the
         // paint ends where that leaves it.
         if !from_live && crate::stroke_constraint::connects(d.tool) && live_smoothing.is_some_and(|smoothing| smoothing != app.session.tools.brush.smoothing) {
@@ -981,9 +986,13 @@ fn finish_mixer(app: &mut PhotocraftApp, d: &PaintStroke) {
 /// offered to the commit (`Session::offer_live_stroke`), so release costs no second render, and
 /// the canvas then refreshes only what it hadn't shown yet (`CommittedStroke`). The Pencil's
 /// auto-erase background decision, and whether the commit took the live stroke's pixels.
-pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke) -> (Option<bool>, bool) {
+pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke, coalesce: Option<&str>) -> (Option<bool>, bool) {
     let live = app.live_stroke.take();
     let mut p = stroke_params(app, d, &app.stylus.stroke_points(&d.points));
+    // The step a Create new layer when brushing press opened, which the stroke joins (#25924).
+    if let Some(key) = coalesce {
+        p["coalesce"] = json!(key);
+    }
     // Without a live stroke (its preview failed or never started), the seed it would have had.
     if let Some(seed) = live.as_ref().and_then(|l| l.seed).or_else(|| brush_seed(app, d)) {
         p["seed"] = json!(seed);
@@ -1067,21 +1076,49 @@ pub(crate) fn mixer_alt_load_target(app: &PhotocraftApp) -> serde_json::Value {
     app.session.active().map_or_else(|| json!("pixels"), |st| paint_target_for_document_with_mixer_load(app, st, true))
 }
 
+/// `paint_target` once a request sets the Layers panel's mask target to `mask_target`: `ui.set` checks the Gradient
+/// mode it carries against the target the same request leaves (#26504). As `apply_mask_targets` does, that ends a
+/// filter mask's target and view, and a mask target moves off selected colour rows. `layer`: the layer the request
+/// makes active first (a frame selection), else `None` for the active one.
+pub(crate) fn paint_target_with_mask_target(app: &PhotocraftApp, mask_target: bool, layer: Option<photocraft_doc::LayerId>) -> serde_json::Value {
+    app.session.active().map_or_else(|| json!("pixels"), |st| paint_target_of(app, st, false, Some(mask_target), layer.or(st.active_layer)))
+}
+
 fn paint_target_for_document_with_mixer_load(app: &PhotocraftApp, st: &photocraft_engine::DocState, mixer_alt_load: bool) -> serde_json::Value {
+    paint_target_of(app, st, mixer_alt_load, None, st.active_layer)
+}
+
+/// `mask_target`: the Layers panel's mask target a request is about to set, else `None` for the current one. `active`:
+/// the layer that is (or the request makes) active; a layer other than the active one has no mask view.
+fn paint_target_of(
+    app: &PhotocraftApp,
+    st: &photocraft_engine::DocState,
+    mixer_alt_load: bool,
+    mask_target: Option<bool>,
+    active: Option<photocraft_doc::LayerId>,
+) -> serde_json::Value {
     use photocraft_engine::channel_cmds::ChannelTarget;
+    let view = photocraft_engine::mask_view_cmds::current(st).filter(|_| active == st.active_layer);
+    let layer = active.and_then(|id| st.doc.layer(id));
+    // Setting the mask target ends a filter mask's view.
+    let view = view.filter(|v| !(v.filter && mask_target.is_some()));
     // A targeted alpha channel (Channels panel) or Quick Mask mode wins over the layer.
     match st.channel_view.target {
         ChannelTarget::Alpha(i) if i < st.doc.channels.len() => return json!({ "channel": i }),
         ChannelTarget::Composite if st.doc.quick_mask.is_some() => return json!("quickMask"),
         ChannelTarget::LayerMask => return json!("mask"),
         ChannelTarget::Color(_) => {
-            if let Some(view) = photocraft_engine::mask_view_cmds::current(st) {
+            if let Some(view) = view {
                 return json!(if view.filter { "filterMask" } else { "mask" });
             }
             // A colour set edits a raster layer's own pixels. The rows stay selected across layer
             // switches, so an adjustment layer's mask and a layer that needs rasterizing first
             // keep the layer's own target below.
-            let raster = st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_)));
+            let raster = layer.is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_)));
+            // Targeting the mask of a raster layer moves the target off the rows (`target_mask_over_colour_rows`).
+            if raster && mask_target == Some(true) && layer.is_some_and(|l| l.mask.is_some()) {
+                return json!("mask");
+            }
             if raster && let Some(colors) = st.channel_view.color_selection(photocraft_engine::channel_cmds::color_count(&st.doc)) {
                 return colors.params();
             }
@@ -1089,23 +1126,23 @@ fn paint_target_for_document_with_mixer_load(app: &PhotocraftApp, st: &photocraf
         _ => {}
     }
     // A smart object's targeted (or shown) filter mask takes the paint (FILE-215-3).
-    if app.filter_mask_targeted_for_document(st) {
+    if mask_target.is_none() && app.filter_mask_targeted_for_document(st) {
         return json!("filterMask");
     }
-    let has_mask = st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| l.mask.is_some());
+    let has_mask = layer.is_some_and(|l| l.mask.is_some());
     // Viewing the mask (⌥-click its thumbnail, #196) paints the mask.
-    let viewing = photocraft_engine::mask_view_cmds::current(st).is_some_and(|v| !v.filter);
+    let viewing = view.is_some_and(|v| !v.filter);
     // An adjustment layer usually has no pixels, so paint falls back to its mask (#4298). The Mixer
     // Brush with the content targeted does not: it refuses instead of painting the mask (#17750).
-    let adjustment_mask = crate::adjustment_layer_active(st)
+    let adjustment_mask = layer.is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Adjustment(_)))
         && (mixer_alt_load
             || !(app.ui.tool == crate::state::Tool::MixerBrush
-                && crate::app::mixer_refuses_adjustment_content(st)
-                && !app.ui.mask_target
+                && layer.is_some_and(crate::app::mixer_refuses_layer)
+                && !mask_target.unwrap_or(app.ui.mask_target)
                 && !app.vector_mask_targeted()
                 && st.channel_view.target != ChannelTarget::LayerMask
-                && photocraft_engine::mask_view_cmds::current(st).is_none()));
-    let mask = app.ui.mask_target || viewing || adjustment_mask;
+                && view.is_none()));
+    let mask = mask_target.unwrap_or(app.ui.mask_target) || viewing || adjustment_mask;
     json!(if mask && has_mask { "mask" } else { "pixels" })
 }
 

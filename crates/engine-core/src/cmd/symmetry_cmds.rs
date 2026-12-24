@@ -168,7 +168,8 @@ fn set_preset(s: &mut Session, p: &Value) -> Result<Value> {
         let result = symmetry.inspect();
         symmetry_step(s, NEW_SYMMETRY_PATH, before, Some(symmetry), |doc| {
             deactivate(doc);
-            doc.paths.push(NamedPath { name, path, psd_raw: None, symmetry: Some(PathSymmetry { preset: Some(mode.id().to_owned()), active: true }) });
+            let symmetry = PathSymmetry { preset: Some(mode.id().to_owned()), stored_count: None, active: true };
+            doc.paths.push(NamedPath { name, path, psd_raw: None, symmetry: Some(symmetry) });
             Ok(())
         })?;
         Ok(result)
@@ -229,9 +230,12 @@ pub fn preset_path(preset: &PresetSymmetry, canvas: [u32; 2]) -> Option<Path> {
 }
 
 /// The symmetry a path drawn by [`preset_path`] stands for: its first axis gives the centre (the
-/// axis' middle; a Radial ray's start) and the turn, and Radial's and Mandala's segment count is
-/// the path's axis count. `None` for a path with no nonzero first axis or a count out of range.
-fn preset_of_path(mode: SymmetryMode, path: &Path) -> Option<PresetSymmetry> {
+/// axis' middle; a Radial ray's start) and the turn. The outline supplies the segment count
+/// when the file has none, or for an out-of-range Mandala count.
+fn preset_of_path(named: &NamedPath) -> Option<PresetSymmetry> {
+    let sym = named.symmetry.as_ref()?;
+    let mode = SymmetryMode::from_id(sym.preset.as_deref()?)?;
+    let path = &named.path;
     let knots = &path.subpaths.first()?.knots;
     let (a, b) = (knots.first()?.anchor, knots.last()?.anchor);
     if a == b {
@@ -245,17 +249,20 @@ fn preset_of_path(mode: SymmetryMode, path: &Path) -> Option<PresetSymmetry> {
     };
     let center = if mode == SymmetryMode::Radial { [a.x, a.y] } else { [(a.x + b.x) / 2.0, (a.y + b.y) / 2.0] };
     let preset = PresetSymmetry::new(mode, center, (b.y - a.y).atan2(b.x - a.x).to_degrees() - initial)?;
-    match preset.has_axes() {
-        true => preset.with_axes(u8::try_from(path.subpaths.len()).ok()?),
-        false => Some(preset),
-    }
+    let Some(range) = mode.axes_range() else { return Some(preset) };
+    let (min, max) = (i32::from(*range.start()), i32::from(*range.end()));
+    let axes = match sym.stored_count {
+        Some(n) if mode == SymmetryMode::Radial => n.clamp(min, max),
+        Some(n) if (min..=max).contains(&n) => n,
+        _ => i32::try_from(path.subpaths.len()).ok()?,
+    };
+    preset.with_axes(u8::try_from(axes).ok()?)
 }
 
 /// The painting symmetry the saved path `named` gives: a type's path mirrors across its whole axes,
 /// any other path across itself.
 fn symmetry_of_path(named: &NamedPath) -> Result<PaintingSymmetry> {
-    let mode = named.symmetry.as_ref().and_then(|sym| sym.preset.as_deref()).and_then(SymmetryMode::from_id);
-    match mode.and_then(|mode| preset_of_path(mode, &named.path)) {
+    match preset_of_path(named) {
         Some(preset) => Ok(PaintingSymmetry::Preset(preset, Some(named.name.clone()))),
         None => Ok(PaintingSymmetry::Path(SymmetryAxis::from_path(named.name.clone(), &named.path)?)),
     }
@@ -791,8 +798,7 @@ fn enable(s: &mut Session, p: &Value) -> Result<Value> {
     symmetry_step(s, SYMMETRY_PATH, before, Some(symmetry), |doc| {
         deactivate(doc);
         if let Some(named) = doc.paths.iter_mut().find(|path| saved && path.name == name) {
-            let preset = named.symmetry.take().and_then(|sym| sym.preset);
-            named.symmetry = Some(PathSymmetry { preset, active: true });
+            named.symmetry.get_or_insert_default().active = true;
         }
         Ok(())
     })?;
@@ -850,8 +856,7 @@ fn restore_last_used(s: &mut Session) -> Result<Value> {
     symmetry_step(s, SYMMETRY_PATH, None, Some(symmetry), |doc| {
         deactivate(doc);
         if let Some(named) = doc.paths.iter_mut().find(|named| path.as_deref() == Some(named.name.as_str())) {
-            let preset = named.symmetry.take().and_then(|sym| sym.preset);
-            named.symmetry = Some(PathSymmetry { preset, active: true });
+            named.symmetry.get_or_insert_default().active = true;
         }
         Ok(())
     })?;

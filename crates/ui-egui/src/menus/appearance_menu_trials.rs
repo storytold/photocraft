@@ -99,6 +99,8 @@ fn a_theme_clicked_in_the_window_menu_shows_it() {
         let before = shown(&h);
         click_top(&mut h, "Window");
         hover_top(&mut h, "Appearance");
+        // The light themes are in the Appearance menu's Light Theme submenu.
+        hover_top(&mut h, "Light Theme");
         let name = h.state().framework.theme_name(theme.id(), false);
         click_top(&mut h, &name);
         assert_classic(&h, &before, document);

@@ -586,3 +586,15 @@ fn gallery_paints_fixed_thumbnails_on_empty_and_painted_layers() {
         assert!(empty.pixels == painted.pixels, "Artistic tile {slot} changed pixels on reopening");
     }
 }
+
+#[test]
+fn a_new_gallery_picture_never_repeats_an_earlier_ones_revision() {
+    // The workspace's display keeps its textures between sessions: a new session's first preview of a same-size
+    // document read as already shown (photocraft#26181).
+    let size = PixelSize::new(4, 4);
+    let a = SharedPicture::new(size);
+    a.replace(egui::ColorImage::filled([4, 4], Color32::BLACK), 1, [0, 0]);
+    let b = SharedPicture::new(size);
+    b.replace(egui::ColorImage::filled([4, 4], Color32::RED), 1, [0, 0]);
+    assert_ne!(a.revision(), b.revision());
+}

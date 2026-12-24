@@ -18,6 +18,9 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     ("image.adjustments.selectiveColor", "magenta"),
     ("image.adjustments.selectiveColor", "yellow"),
     ("image.adjustments.selectiveColor", "black"),
+    // Script Levels input points past the dialog's range clamp, or cross into a threshold (#25750).
+    ("image.adjustments.levels", "inBlack"),
+    ("image.adjustments.levels", "inWhite"),
 ];
 
 /// The commands whose values are checked against their schema: the pixel filters (the gallery

@@ -1,0 +1,134 @@
+//! A hidden active smart object greys Free Transform, the Transform submenu, Puppet Warp and
+//! Perspective Warp, and invoking them anyway opens nothing (#25398). A visible smart object and a
+//! hidden pixel layer keep today's states.
+
+use serde_json::{Value, json};
+
+use crate::PhotocraftApp;
+use crate::control::{ControlRequest, Reply};
+
+const IDS: [&str; 8] = [
+    "edit.freeTransform",
+    "edit.transform.scale",
+    "edit.transform.skew",
+    "edit.transform.distort",
+    "edit.transform.perspective",
+    "edit.transform.rotate180",
+    "edit.puppetWarp",
+    "edit.perspectiveWarp",
+];
+
+fn app_with_smart_object() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
+    app.sync_views();
+    app.run("layer.new.layer", json!({"name": "A"})).unwrap();
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 30, "height": 30})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app
+}
+
+fn in_menu(app: &PhotocraftApp, id: &str) -> bool {
+    let rows = crate::menus::menu_rows(app);
+    crate::menus::items::row(&rows, id).unwrap_or_else(|| panic!("{id} is in the menu")).enabled
+}
+
+fn control(app: &mut PhotocraftApp, method: &str, params: Value) -> Result<Value, String> {
+    let ctx = app.ctx().clone();
+    let (request, _reply) = ControlRequest::new(method, params);
+    match crate::control::handle(app, &ctx, &request) {
+        Reply::Done(reply) if reply["ok"] == true => Ok(reply),
+        Reply::Done(reply) => Err(reply["error"].as_str().unwrap_or_default().to_owned()),
+        _ => panic!("expected an immediate reply to {method}"),
+    }
+}
+
+fn listed(app: &mut PhotocraftApp, id: &str) -> bool {
+    let list = control(app, "ui.menu.list", json!({})).unwrap();
+    let row = list["result"].as_array().unwrap().iter().find(|row| row["id"] == id).cloned();
+    row.unwrap_or_else(|| panic!("{id} is listed"))["enabled"].as_bool().unwrap()
+}
+
+fn history_len(app: &PhotocraftApp) -> usize {
+    app.session.active().unwrap().history.entries().len()
+}
+
+#[test]
+fn a_hidden_smart_object_greys_the_transforms_and_warps() {
+    let mut app = app_with_smart_object();
+    for id in IDS {
+        assert!(in_menu(&app, id), "{id} is enabled while the smart object is shown");
+    }
+    app.run("layer.hideLayers", json!({})).unwrap();
+    for id in IDS {
+        assert!(!in_menu(&app, id), "{id} is greyed in the Edit menu");
+        assert!(!listed(&mut app, id), "{id} is disabled in ui.menu.list");
+    }
+    let steps = history_len(&app);
+    for id in IDS {
+        assert!(control(&mut app, "ui.menu.invoke", json!({ "id": id })).is_err(), "{id} is refused");
+        assert!(app.distort.puppet.is_none() && app.distort.perspective.is_none() && app.ui.transform.is_none(), "{id} opened a session");
+    }
+    assert_eq!(history_len(&app), steps, "no History step");
+}
+
+#[test]
+fn a_hidden_smart_object_greys_and_refuses_transform_again() {
+    let mut app = app_with_smart_object();
+    app.run("edit.transform", json!({"matrix": [1, 0, 0, 1, 10, 0]})).unwrap();
+    assert!(in_menu(&app, "edit.transform.again"), "Again is enabled after a transform");
+    app.run("layer.hideLayers", json!({})).unwrap();
+    assert!(!in_menu(&app, "edit.transform.again"), "Again is greyed");
+    let steps = history_len(&app);
+    assert!(control(&mut app, "ui.menu.invoke", json!({"id": "edit.transform.again"})).is_err(), "Again is refused");
+    assert_eq!(history_len(&app), steps, "no History step");
+}
+
+#[test]
+fn showing_the_smart_object_again_enables_them() {
+    let mut app = app_with_smart_object();
+    app.run("layer.hideLayers", json!({})).unwrap();
+    app.run("layer.showLayers", json!({})).unwrap();
+    for id in IDS {
+        assert!(in_menu(&app, id), "{id} is enabled again");
+    }
+}
+
+#[test]
+fn a_hidden_pixel_layer_keeps_todays_state() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
+    app.sync_views();
+    app.run("layer.new.layer", json!({"name": "A"})).unwrap();
+    let before: Vec<bool> = IDS.iter().map(|id| in_menu(&app, id)).collect();
+    app.run("layer.hideLayers", json!({})).unwrap();
+    let after: Vec<bool> = IDS.iter().map(|id| in_menu(&app, id)).collect();
+    assert_eq!(before, after);
+}
+
+#[test]
+fn a_path_or_the_quick_mask_over_a_hidden_smart_object_keeps_transforming_them() {
+    let mut app = app_with_smart_object();
+    app.run("edit.transform", json!({"matrix": [1, 0, 0, 1, 10, 0]})).unwrap();
+    app.run("layer.hideLayers", json!({})).unwrap();
+    assert!(!in_menu(&app, "edit.freeTransform"), "the hidden layer is the target");
+    let square = json!({"subpaths": [{"closed": true, "knots": [[40.0, 40.0], [120.0, 40.0], [120.0, 120.0], [40.0, 120.0]]}]});
+    app.run("path.set", json!({"name": "Path 1", "path": square})).unwrap();
+    app.ui.selected_path = Some("Path 1".into());
+    app.ui.tool = crate::state::Tool::PathSelection;
+    assert!(in_menu(&app, "edit.freeTransform"), "Free Transform Path is not blocked");
+    assert!(in_menu(&app, "edit.transform.scale"), "the Transform items that open a box are not blocked");
+    for id in ["edit.puppetWarp", "edit.perspectiveWarp", "edit.transform.again", "edit.transform.rotate180"] {
+        assert!(!in_menu(&app, id), "{id} still acts on the hidden layer");
+    }
+    app.ui.tool = crate::state::Tool::Move;
+    app.ui.selected_path = None;
+    app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    assert!(in_menu(&app, "edit.freeTransform"), "Quick Mask is transformed instead of the layer");
+    assert!(in_menu(&app, "edit.transform.again"), "Again repeats on the Quick Mask");
+    for id in ["edit.puppetWarp", "edit.perspectiveWarp"] {
+        assert!(!in_menu(&app, id), "{id} still acts on the hidden layer");
+    }
+}

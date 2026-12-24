@@ -59,7 +59,7 @@ fn number(key: &str, label: &str, range: (f64, f64), default: f64, decimals: u32
 }
 
 fn define_custom_shape(_: &PhotocraftApp) -> Vec<Param> {
-    vec![plain("name", "Name:", ParamKind::text(""))]
+    vec![plain("name", "Name:", ParamKind::text("Shape 1")).select_on_focus()]
 }
 
 /// Photoshop's Make Selection dialog: Rendering (Feather Radius, Anti-aliased) and Operation.
@@ -171,14 +171,14 @@ fn open_with(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: Optio
     let key = command.to_owned();
     let title = title(command);
     crate::dialogs::params::open_param(app, command, fields, Value::Null, move |fields: &mut DialogFields| {
-        ParamDialog::command(key.clone(), tl!(title).to_string(), rows.clone()).values(Bind::bound(fields))
+        ParamDialog::command(key.clone(), tl!(title).to_string(), rows.clone()).values(Bind::bound(fields)).opens_on_field(key == "edit.defineCustomShape")
     });
 }
 
-/// The title of the dialog of `command`: the name of its menu row.
+/// The dialog title, including the dedicated naming form used by Define Custom Shape.
 fn title(command: &str) -> &'static str {
     match command {
-        "edit.defineCustomShape" => "Define Custom Shape",
+        "edit.defineCustomShape" => "Shape Name",
         "path.toSelection" => "Make Selection",
         "path.fill" => "Fill Path",
         "path.stroke" => "Stroke Path",
