@@ -509,6 +509,20 @@ fn jobs_list_puts_running_jobs_before_ended_ones() {
 }
 
 #[test]
+fn a_job_applied_behind_the_active_document_does_not_count_as_use() {
+    let mut s = session(64, 64);
+    // The job applies when polled, so both documents below are opened while it is still running.
+    let id = job(s.start_job("filter.blur.gaussianBlur", json!({"radius": 2}), "Deferred Blur", true, |_| Ok(()), |_, ()| Ok(json!(null))).unwrap());
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let used_before = s.active().unwrap().doc.id;
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let event = wait_event(&mut s, id);
+    assert!(matches!(event.outcome, JobOutcome::Done(_)), "{event:?}");
+    s.execute("file.close", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc.id, used_before);
+}
+
+#[test]
 fn background_job_finishes_bookkeeping_on_edited_document_after_tab_switch() {
     let mut s = session(64, 64);
     let edited_doc = s.active().unwrap().doc.id;

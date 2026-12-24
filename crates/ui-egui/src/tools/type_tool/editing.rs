@@ -483,11 +483,13 @@ fn commit_ending(app: &mut PhotocraftApp, by_user: bool) {
             // An edit left in a background document commits there, in its own history (#6483).
             // Another document is active, so a document switch ended the edit: an unchanged
             // session records nothing there, even though its own document is active now.
+            let used = app.session.use_order();
             app.session.set_active(home);
             commit_here(app, false);
             if let Some(i) = current {
                 app.session.set_active(i);
             }
+            app.session.restore_use_order(used);
         }
         Some(_) => commit_here(app, by_user),
         // Its document closed: there is nothing to commit into, and the layer id may name a
@@ -942,6 +944,7 @@ pub fn cancel(app: &mut PhotocraftApp) {
 fn cancel_mask(app: &mut PhotocraftApp, ed: &TextEdit) {
     let current = app.session.active_index();
     let Some(home) = edit_home(app, ed) else { return };
+    let used = app.session.use_order();
     if Some(home) != current {
         app.session.set_active(home);
     }
@@ -959,6 +962,7 @@ fn cancel_mask(app: &mut PhotocraftApp, ed: &TextEdit) {
     }
     if let Some(current) = current.filter(|current| *current != home) {
         app.session.set_active(current);
+        app.session.restore_use_order(used);
     }
 }
 
