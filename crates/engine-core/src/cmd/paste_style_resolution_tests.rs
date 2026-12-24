@@ -1,5 +1,7 @@
 //! Paste Layer Style keeps the printed size of the effects in a document at another resolution (#30534).
 
+use std::sync::Arc;
+
 use photocraft_doc::Effect;
 use serde_json::json;
 
@@ -73,6 +75,32 @@ fn every_paste_scales_from_the_copied_sizes() {
     assert_eq!([pasted(&mut s), pasted(&mut s)], [(6.0, 10.0); 2]);
     open(&mut s, 216.0);
     assert_eq!(pasted(&mut s), (9.0, 15.0));
+}
+
+#[test]
+fn only_the_rounding_of_a_file_counts_as_the_same_resolution() {
+    let percent = |from, to| (super::size_percent(from, to) * 100.0).round() / 100.0;
+    assert_eq!([percent(72.0, 72.009), percent(72.0, 71.9956), percent(300.0, 299.9994)], [100.0; 3]);
+    assert_eq!([percent(1.0, 1.009), percent(72.0, 72.1)], [100.9, 100.14]);
+}
+
+#[test]
+fn a_style_without_sizes_keeps_its_psd_block() {
+    for (style, kept) in [("layer.layerStyle.colorOverlay", true), ("layer.layerStyle.stroke", false)] {
+        let mut s = crate::session();
+        open(&mut s, 72.0);
+        s.execute(style, json!({})).unwrap();
+        s.edit("PSD block", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().effects.psd_raw = Some(Arc::new(b"from a file".to_vec()));
+            Ok(())
+        })
+        .unwrap();
+        s.execute("layer.layerStyle.copyLayerStyle", json!({})).unwrap();
+        open(&mut s, 144.0);
+        s.execute("layer.layerStyle.pasteLayerStyle", json!({})).unwrap();
+        let st = s.active().unwrap();
+        assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().effects.psd_raw.is_some(), kept, "{style}");
+    }
 }
 
 /// A client can write the clipboard and the document directly.

@@ -1245,12 +1245,19 @@ pub(crate) fn rasterize_all(s: &mut Session) -> Result<Value> {
 
 /// The scale, in percent, that keeps the printed size of something copied at `from` ppi in a document at `to` ppi.
 fn size_percent(from: f32, to: f32) -> f64 {
-    // Files store the resolution rounded: such a difference is no other resolution.
-    if (from - to).abs() < 0.01 {
-        return 100.0;
-    }
     let percent = f64::from(to) / f64::from(from) * 100.0;
-    if percent.is_finite() && percent > 0.0 { percent } else { 100.0 }
+    // Files store the resolution rounded (72 ppi can come back as 72.009): that is no other resolution.
+    let same = (percent - 100.0).abs() < 0.02;
+    if percent.is_finite() && percent > 0.0 && !same { percent } else { 100.0 }
+}
+
+/// Scale the sizes. A style without any, such as a Color Overlay, keeps its original PSD block.
+fn scale_pasted(fx: &mut photocraft_doc::Effects, percent: f64) {
+    let copied = fx.clone();
+    crate::image_cmds::scale_effects_rounded(fx, percent);
+    if fx.items == copied.items {
+        *fx = copied;
+    }
 }
 
 // ---------- registry ----------
@@ -1450,7 +1457,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     // Pasted in Photoshop's canonical kind order whatever order the clipboard held
                     // (drop shadow last); same-kind instances keep their relative order.
                     photocraft_doc::sort_effects_canonical(&mut fx.items);
-                    crate::image_cmds::scale_effects_rounded(&mut fx, size_percent(style.resolution_dpi, doc.resolution_dpi));
+                    scale_pasted(&mut fx, size_percent(style.resolution_dpi, doc.resolution_dpi));
                     // Blend If's Gray range carries over to any mode; its channel ranges and the
                     // channel restrictions only to the mode they were set in.
                     let same_mode = style.mode == mode;
