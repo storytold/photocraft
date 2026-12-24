@@ -344,6 +344,41 @@ fn an_unlinked_vector_mask_on_a_huge_layer_picks_the_artboard() {
     assert_eq!(siblings(&scene.s, id).0, Some(scene.two));
 }
 
+/// A layer its mask hides wholly is on no artboard, linked mask or not, though its hidden pixels overlap one.
+#[test]
+fn a_wholly_hidden_layer_picks_no_artboard() {
+    for linked in [true, false] {
+        let mut scene = scene();
+        scene.s.set_active(0);
+        let layer = add(&mut scene.s, "Copy", Rect::from_xywh(350, 150, 20, 20));
+        scene
+            .s
+            .edit("mask", |doc, _| {
+                let mut mask = photocraft_doc::LayerMask::hide_all();
+                mask.linked = linked;
+                doc.layer_mut(layer).unwrap().mask = Some(mask);
+                Ok(())
+            })
+            .unwrap();
+        let id = duplicate(&mut scene.s, scene.outside, &[layer], json!({}))[0];
+        assert_eq!(siblings(&scene.s, id).0, None, "linked {linked}");
+    }
+}
+
+/// A caller that centres the copy, on the canvas or a point, has given it its place: no artboard takes it.
+#[test]
+fn a_copy_centred_by_the_caller_stays_out_of_the_artboards() {
+    for more in [json!({"center": true}), json!({"at": [360, 160]})] {
+        let mut scene = scene();
+        scene.s.set_active(0);
+        // Large enough to reach artboard Two from the middle of the canvas.
+        let layer = add(&mut scene.s, "Copy", Rect::from_xywh(0, 0, 100, 100));
+        let id = duplicate(&mut scene.s, scene.outside, &[layer], more.clone())[0];
+        assert!(!bounds(&scene.s, id).intersect(&Rect::from_xywh(300, 100, 200, 150)).is_empty(), "{more}: over the board");
+        assert_eq!(siblings(&scene.s, id).0, None, "{more}");
+    }
+}
+
 #[test]
 fn undo_takes_the_copy_back_in_one_step() {
     let mut scene = scene();
