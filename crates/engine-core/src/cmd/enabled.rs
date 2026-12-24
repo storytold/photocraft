@@ -33,13 +33,13 @@ pub fn has_pixel_or_channel(s: &Session) -> std::result::Result<(), String> {
     has_pixel_layer(s)
 }
 
-/// Why Edit › Fill or Stroke Path (`id`) with `p` (its target filled in) can't run while several
-/// layers are selected (#29335): each paints the pixels of one layer, so the others would silently
-/// stay as they are. A call that names its `"layer"` paints that one whatever else is selected, and
-/// a targeted mask, alpha channel or Quick Mask is one surface; those stay available.
+/// Why Edit › Fill, Fill Path or Stroke Path (`id`) with `p` (its target filled in) can't run while
+/// several layers are selected (#29335): each paints the pixels of one layer, so the others would
+/// silently stay as they are. A call that names its `"layer"` paints that one whatever else is
+/// selected, and a targeted mask, alpha channel or Quick Mask is one surface; those stay available.
 pub(crate) fn fill_several_layers_refusal(s: &Session, id: &str, p: &Value) -> Option<&'static str> {
     let why = match id {
-        "edit.fill" => "several layers selected; select one layer to fill it",
+        "edit.fill" | "path.fill" => "several layers selected; select one layer to fill it",
         "path.stroke" => "several layers selected; select one layer to stroke the path",
         _ => return None,
     };

@@ -2639,7 +2639,9 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         // #13289: Path Selection lists both enabled with or without a targeted path (what they do then was not measured
         // and is unchanged).
         "view.newGuidesFromShape" => (shape || menu.tool == Tool::PathSelection || pen_rows) && !pending,
-        "path.fill" | "path.stroke" => has_path && can_paint && !pending_layer,
+        // The engine also refuses Fill Path with several layers selected.
+        "path.fill" => has_path && can_paint && !pending_layer && app.session.is_enabled("path.fill"),
+        "path.stroke" => has_path && can_paint && !pending_layer,
         "path.clippingPath.set" => (saved || menu.tool == Tool::PathSelection || (pen_rows && !st.doc.paths.is_empty())) && !pending,
         "layer.combineShapes.unite"
         | "layer.combineShapes.subtractFrontShape"
