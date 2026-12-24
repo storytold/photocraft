@@ -540,12 +540,13 @@ pub(crate) fn resolve_shape_path(s: &Session, id: &str, p: &mut Value) -> Result
     Ok(())
 }
 
-/// A flattened document (or one of its layers) laid over white, as an opaque RGBA map image, and
-/// whether it is 8-bit. On an 8-bit document, partly transparent pixels are rounded to whole
-/// levels, as a map embedded in a smart filter stores them.
+/// A flattened document (or one of its layers, alone) over the canvas, laid over white, as an opaque
+/// RGBA map image, and whether it is 8-bit. On an 8-bit document, partly transparent pixels are
+/// rounded to whole levels, as a map embedded in a smart filter stores them.
 fn map_from_document(doc: &Document, layer: Option<u64>) -> Option<(algo::Image, bool)> {
     let buf = match layer.and_then(|l| doc.layer(photocraft_doc::LayerId(l))) {
-        Some(l) => crate::adjust_cmds::layer_alone(doc, l, l.surface().map(|s| s.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds())),
+        // Over the canvas, not the layer's painted area: its unpainted surround counts as white too.
+        Some(l) => crate::adjust_cmds::layer_alone(doc, l, doc.bounds()),
         None => photocraft_compose::flatten(doc),
     };
     if buf.rect.is_empty() {

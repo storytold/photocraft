@@ -4,8 +4,9 @@ use photocraft_geom::Rect;
 use serde_json::json;
 
 /// Displaces a patterned layer (or smart object) by an 8x8 map: red 64, green 192 on the left,
-/// `right` on the right. The map is an open document, or the same document saved as a file.
-fn displaced(right: [f32; 4], smart: bool, file: bool, scale: i32) -> Vec<f32> {
+/// `right` on the right. The map is an open document (or with `single_layer` its one layer), or the
+/// same document saved as a file.
+fn displaced(right: [f32; 4], smart: bool, file: bool, single_layer: bool, scale: i32) -> Vec<f32> {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 48, "height": 32})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
@@ -41,6 +42,9 @@ fn displaced(right: [f32; 4], smart: bool, file: bool, scale: i32) -> Vec<f32> {
     } else {
         params["mapDocument"] = json!(1);
     }
+    if single_layer {
+        params["mapLayer"] = json!(s.active().unwrap().doc.layers[0].id.0);
+    }
     s.set_active(0);
     s.execute("filter.distort.displace", params).unwrap();
     let doc = &s.active().unwrap().doc;
@@ -51,9 +55,9 @@ fn displaced(right: [f32; 4], smart: bool, file: bool, scale: i32) -> Vec<f32> {
 /// the map read from an open document and from a file.
 fn assert_displaces_like(right: [f32; 4], same: [f32; 4], scale: i32) {
     for smart in [false, true] {
-        let expected = displaced(same, smart, false, scale);
+        let expected = displaced(same, smart, false, false, scale);
         for file in [false, true] {
-            assert_eq!(displaced(right, smart, file, scale), expected, "smart object: {smart}, map file: {file}");
+            assert_eq!(displaced(right, smart, file, false, scale), expected, "smart object: {smart}, map file: {file}");
         }
     }
 }
@@ -77,4 +81,13 @@ fn a_partly_transparent_map_is_the_same_from_a_file_and_embedded() {
     let level = 64.0 / 255.0;
     let grey = 129.0 / 255.0;
     assert_displaces_like([level, level, level, 168.0 / 255.0], [grey, grey, grey, 1.0], 999);
+}
+
+#[test]
+fn a_single_layer_map_counts_its_unpainted_area_as_white() {
+    // Nothing is painted on the right, so the layer's painted area is only the left half.
+    for smart in [false, true] {
+        let expected = displaced([1.0; 4], smart, false, false, 10);
+        assert_eq!(displaced([0.0; 4], smart, false, true, 10), expected, "smart object: {smart}");
+    }
 }
