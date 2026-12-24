@@ -483,6 +483,8 @@ pub struct General {
     pub animated_zoom: bool,
     pub zoom_resizes_windows: bool,
     pub use_legacy_free_transform: bool,
+    /// File › New opens the classic New dialog instead of the New Document dialog (#25926).
+    pub use_legacy_new_document_interface: bool,
     pub auto_show_home_screen: bool,
     /// Desktop: check published stable releases once in the background at launch.
     pub automatically_check_updates: bool,
@@ -503,6 +505,7 @@ impl Default for General {
             animated_zoom: true,
             zoom_resizes_windows: false,
             use_legacy_free_transform: false,
+            use_legacy_new_document_interface: false,
             auto_show_home_screen: true,
             automatically_check_updates: true,
         }
