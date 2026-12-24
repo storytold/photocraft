@@ -17,16 +17,22 @@ fn session() -> (Session, LayerId, LayerId) {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 100, "height": 70, "background": "white"})).unwrap();
     let background = s.active().unwrap().doc.layers[0].id;
-    let a = LayerId(s.execute("layer.new.layer", json!({"name": "A"})).unwrap()["layer"].as_u64().unwrap());
+    let a = layer(&mut s, A_RECT);
+    assert!(s.active().unwrap().doc.is_background(background));
+    (s, background, a)
+}
+
+/// A new pixel layer with a red block at `rect`.
+fn layer(s: &mut Session, rect: Rect) -> LayerId {
+    let id = LayerId(s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap());
     s.edit("fill", |doc, _| {
-        let surface = doc.layer_mut(a).unwrap().surface_mut().unwrap();
+        let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
         let px = photocraft_raster::from_rgba(&surface.format(), [1.0, 0.0, 0.0, 1.0]);
-        surface.fill_rect(A_RECT, &px);
+        surface.fill_rect(rect, &px);
         Ok(())
     })
     .unwrap();
-    assert!(s.active().unwrap().doc.is_background(background));
-    (s, background, a)
+    id
 }
 
 fn select(s: &mut Session, layers: [LayerId; 2]) {
@@ -96,8 +102,7 @@ fn a_named_layer_still_turns_with_the_background_selected() {
 fn several_layers_without_the_background_still_turn_together() {
     for id in PRESETS {
         let (mut s, background, a) = session();
-        let b = LayerId(s.execute("layer.duplicateLayer", json!({})).unwrap()["layer"].as_u64().unwrap());
-        s.execute("edit.transform", json!({"layer": b.0, "matrix": [1, 0, 0, 1, 40, 25]})).unwrap();
+        let b = layer(&mut s, Rect::new(50, 40, 60, 45));
         let before = [bounds(&s, a), bounds(&s, b)];
         select(&mut s, [a, b]);
         s.execute(id, json!({})).unwrap_or_else(|e| panic!("{id}: {e}"));
