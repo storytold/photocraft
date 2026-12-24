@@ -428,3 +428,16 @@ fn via_copy_takes_a_psd_placed_layer_whose_file_is_embedded_in_the_psd() {
     select(&mut s, &[linked]);
     refused(&mut s, VIA_COPY, "linked");
 }
+
+#[test]
+fn replace_contents_needs_one_selected_or_explicit_smart_object() {
+    const REPLACE: &str = "layer.smartObjects.replaceContents";
+    let mut s = session();
+    let a = smart_object(&mut s);
+    let b = smart_object(&mut s);
+    select(&mut s, &[a, b]);
+    refused(&mut s, REPLACE, "one smart object");
+    assert!(s.is_enabled_with(REPLACE, &json!({"layer":a})));
+    select(&mut s, &[b]);
+    enabled(&s, REPLACE);
+}
