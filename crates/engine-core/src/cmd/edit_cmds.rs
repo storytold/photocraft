@@ -829,7 +829,13 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
     // A copied smart object may name a PSD-embedded linked file; land its `lnk` block too (#3584).
     let linked = linked_to_land(&d.doc, &copies, "paste")?;
     let styles = std::mem::take(&mut copies.text_styles);
-    let (id, pasted) = s.edit("Paste", |doc, active| {
+    // One whole pixel or type layer (the Background too) lands as "Duplicate Layer", as in the reference, with Paste
+    // and Paste in Place alike (#29650). A group, several layers and the kinds not measured keep "Paste".
+    let label = match copies.layers.as_slice() {
+        [only] if matches!(only.content, LayerContent::Raster(_) | LayerContent::Text(_)) => "Duplicate Layer",
+        _ => "Paste",
+    };
+    let (id, pasted) = s.edit(label, |doc, active| {
         doc.patterns.extend(patterns);
         crate::layer_copy_cmds::land_text_styles(doc, styles);
         doc.metadata.psd_global_blocks.extend(linked);
@@ -1674,6 +1680,10 @@ pub fn specs() -> Vec<CommandSpec> {
         )),
     ]
 }
+
+#[cfg(test)]
+#[path = "edit_paste_history_name_tests.rs"]
+mod edit_paste_history_name_tests;
 
 #[cfg(test)]
 mod tests;
