@@ -35,9 +35,14 @@ fn enabled(s: &Session) -> std::result::Result<(), String> {
 /// history step). Returns false when the layer has nothing to bake.
 fn bake_one(s: &mut Session, id: LayerId, key: &str) -> Result<bool> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    if !d.doc.layer(id).is_some_and(can_bake) {
+    let Some(source) = d.doc.layer(id).filter(|l| can_bake(l)) else {
         return Ok(false);
-    }
+    };
+    // Check the source before rasterization replaces the type layer. A locked group
+    // and a partial lock keep their existing behavior (#30589).
+    let unlock = source.locks.all
+        && matches!(source.content, LayerContent::Text(_))
+        && d.doc.layers.index().parent(id).is_none_or(|parent| !d.doc.effective_locks(parent).any());
     if let Some(kind) = crate::extra_cmds::kind_of(s, id) {
         crate::extra_cmds::rasterize_one(s, id, Some(kind), key)?;
     }
@@ -83,6 +88,9 @@ fn bake_one(s: &mut Session, id: LayerId, key: &str) -> Result<bool> {
         px.prune();
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         l.content = LayerContent::Raster(px);
+        if unlock {
+            l.locks = Default::default();
+        }
         l.fill_cache = None;
         // Fill opacity, the masks and the effects are in the pixels now.
         l.fill_opacity = 1.0;

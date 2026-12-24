@@ -10,6 +10,8 @@ pub mod notes_cmds;
 mod notes_stored_values_tests;
 pub mod path_edit_cmds;
 pub mod rasterize_style_cmds;
+#[cfg(test)]
+mod rasterize_style_locks_tests;
 pub mod shape_attributes_cmds;
 pub mod smart_svg_cmds;
 pub mod trap_cmds;
