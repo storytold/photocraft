@@ -1,6 +1,7 @@
 //! Edit › Fill with a colour into the Quick Mask of an RGB 8- or 16-bit document writes the grey
-//! round(0.30 R + 0.59 G + 0.11 B), as the reference application measures: pure red gives 77, not the
-//! 76 of the channel's Rec.601 conversion (#17485). Fills on pixel layers keep their colour.
+//! round(0.30 R + 0.59 G + 0.11 B), as the reference application measures: at 8 bit pure red gives 77, not the
+//! 76 of the channel's Rec.601 conversion (#17485); at 16 bit it is weighed on the 0..=32768 grid and gives 76
+//! (#28220). Fills on pixel layers keep their colour.
 
 use crate::Session;
 use serde_json::json;
