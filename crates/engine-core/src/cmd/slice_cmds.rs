@@ -356,8 +356,12 @@ fn set_slice(s: &mut Session, p: &Value) -> Result<Value> {
         && sl.rect != after
     {
         if sl.rect.size() == after.size() { "Drag Slice" } else { "Resize Slices" }
-    } else {
+    } else if geometry_only {
         "Slice Options"
+    } else {
+        // OK in Slice Options sends option fields: one step named as in the reference, for a user slice and for an
+        // auto slice it promotes (#29410).
+        "Edit Slice Options"
     };
     // Promoting an auto slice and its options are one user action (one history step), and
     // nothing is committed unless every option is valid and the slice stays on the canvas.
@@ -697,3 +701,7 @@ mod history_name_tests;
 #[cfg(test)]
 #[path = "slice_cmds/select_history_names_tests.rs"]
 mod select_history_names_tests;
+
+#[cfg(test)]
+#[path = "slice_cmds/options_history_name_tests.rs"]
+mod options_history_name_tests;
