@@ -98,9 +98,9 @@ pub fn handles(id: &str) -> bool {
     IDS.contains(&id) || saved_par_name(id).is_some() || WorkspaceCommands::from_ref(&CommandRef::new(id)).is_some()
 }
 
-/// The name a saved pixel aspect ratio's menu id carries.
+/// The name a saved pixel aspect ratio's menu id carries, which may be empty.
 fn saved_par_name(id: &str) -> Option<&str> {
-    id.strip_prefix(SAVED_PAR).filter(|name| !name.is_empty())
+    id.strip_prefix(SAVED_PAR)
 }
 
 /// The check mark of a menu id of this module.
@@ -561,9 +561,7 @@ pub(crate) fn run_param(app: &mut PhotocraftApp, ctx: &egui::Context, result: Pa
 
 /// Opens the parameter dialog `key` over `fields`; the reply names its id.
 fn open_form(app: &mut PhotocraftApp, key: &'static str, title: &'static str, fields: DialogFields, params: Vec<Param>) -> Result<Value, String> {
-    // PLAN: assumed dialogs-w2 `params::open_param(app, key, fields, captured: Value, build) -> DialogId`. A held OK
-    // with a name check for Save Pixel Aspect Ratio needs a `ParamFamily::check` row (dialogs-w19); `custom_par`
-    // refuses an empty name and the status line shows it.
+    // PLAN: assumed dialogs-w2 `params::open_param(app, key, fields, captured: Value, build) -> DialogId`.
     let build = form_builder(key, title, params);
     // Show Extras Options opens on the active document's own Show flags (#18534): remembered values from
     // another document would load over them, and OK would apply them here.
@@ -589,10 +587,16 @@ fn form_builder(key: &'static str, title: &'static str, params: Vec<Param>) -> i
 }
 
 fn open_custom_par(app: &mut PhotocraftApp) -> Result<Value, String> {
-    let fields = DialogFields::from_pairs([("name", FieldValue::Text(String::new())), ("ratio", FieldValue::Number(1.0))]);
-    let params =
-        vec![Param::new("name", tl!("Name:"), ParamKind::text("")), Param::new("ratio", tl!("Factor:"), ParamKind::range(0.1, 10.0, 1.0, SliderScale::Linear))];
-    open_form(app, CUSTOM_PAR, "Save Pixel Aspect Ratio", fields, params)
+    let name = tl!("Untitled").to_string();
+    let fields = DialogFields::from_pairs([("name", FieldValue::Text(name)), ("ratio", FieldValue::Number(1.0))]);
+    let params = vec![
+        Param::new("name", tl!("Name:"), ParamKind::text("")).select_on_focus(),
+        Param::new("ratio", tl!("Factor:"), ParamKind::range(0.1, 10.0, 1.0, SliderScale::Linear)),
+    ];
+    let build = form_builder(CUSTOM_PAR, "Save Pixel Aspect Ratio", params);
+    // Unsaved, so every open starts from the defaults, with the name selected to be typed over.
+    let id = crate::dialogs::params::open_param_unsaved(app, CUSTOM_PAR, fields, Value::Null, move |fields| build(fields).opens_on_field(true));
+    Ok(json!({"dialog": id.value().to_string()}))
 }
 
 fn open_extras(app: &mut PhotocraftApp) -> Result<Value, String> {
@@ -706,7 +710,8 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
 
 /// The saved ratio a `{name, ratio}` request names, or why it names none.
 fn parse_custom_par(p: &Value) -> Result<CustomPar, String> {
-    let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).ok_or("pass `name`")?.to_string();
+    // An empty name is a name; one of only spaces is refused.
+    let name = p.get("name").and_then(Value::as_str).filter(|n| n.is_empty() || !n.trim().is_empty()).ok_or("pass `name`")?.trim().to_string();
     let ratio = p.get("ratio").and_then(Value::as_f64).ok_or("pass `ratio`")? as f32;
     if !(0.1..=10.0).contains(&ratio) {
         return Err("the ratio must be between 0.100 and 10.000".into());
@@ -714,7 +719,7 @@ fn parse_custom_par(p: &Value) -> Result<CustomPar, String> {
     Ok(CustomPar { name, ratio })
 }
 
-/// Judges a shell parameter dialog's OK before it closes: the Custom Pixel Aspect Ratio needs a name and a ratio in range.
+/// Judges a shell parameter dialog's OK before it closes: the Custom Pixel Aspect Ratio needs a ratio in range.
 pub(crate) fn check_param(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), craft::ui::runtime::env::Label> {
     let fields = serde_json::to_value(&result.fields).unwrap_or_default();
     if result.key == CUSTOM_PAR {
