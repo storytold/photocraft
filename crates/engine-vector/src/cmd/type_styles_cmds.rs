@@ -637,11 +637,50 @@ fn delete(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     Ok(json!({ "deleted": id, "layers": n }))
 }
 
+/// Why a character style can't take a name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StyleNameFault {
+    /// The name is empty or only spaces.
+    Empty,
+    /// Another character style has the name.
+    InUse,
+}
+
+impl StyleNameFault {
+    fn error(self, cmd: &str, name: &str) -> EngineError {
+        bad(
+            cmd,
+            match self {
+                StyleNameFault::Empty => "the style name is empty".to_owned(),
+                StyleNameFault::InUse => format!("another character style is already named \"{name}\""),
+            },
+        )
+    }
+}
+
+/// Whether character style `id` can be named `name`: not empty and no other character style's name. The name the style
+/// has already is fine, also when a file gave it to two styles. Names compare exactly, without the spaces around `name`.
+pub fn check_character_style_name(styles: &TextStyles, id: u32, name: &str) -> std::result::Result<(), StyleNameFault> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(StyleNameFault::Empty);
+    }
+    let kept = styles.char_style(id).is_some_and(|d| d.name.trim() == name);
+    if !kept && styles.character.iter().any(|d| d.id != id && d.name == name) {
+        return Err(StyleNameFault::InUse);
+    }
+    Ok(())
+}
+
 fn rename(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     let cmd = if paragraph { "type.paragraphStyle.rename" } else { "type.characterStyle.rename" };
     let mut st = styles(s)?;
     let id = lookup_id(cmd, &st, p, paragraph, false)?;
-    let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "missing `name`"))?.to_string();
+    let given = p.get("name").and_then(Value::as_str).map(str::trim);
+    if !paragraph && let Some(name) = given {
+        check_character_style_name(&st, id, name).map_err(|fault| fault.error(cmd, name))?;
+    }
+    let name = given.filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "missing `name`"))?.to_string();
     if paragraph {
         if let Some(d) = st.para_style_mut(id) {
             d.name = name.clone();
@@ -686,6 +725,9 @@ fn prepare_options(mut st: TextStyles, p: &Value, paragraph: bool) -> Result<(Te
     } else {
         if !pa.is_empty() {
             return Err(bad(cmd, "character styles have no paragraph attributes"));
+        }
+        if let Some(name) = p.get("name").and_then(Value::as_str).map(str::trim) {
+            check_character_style_name(&st, id, name).map_err(|fault| fault.error(cmd, name))?;
         }
         let d = st.char_style_mut(id).ok_or_else(|| bad(cmd, "no such style"))?;
         merge(&mut d.attrs, ca);
@@ -859,3 +901,7 @@ mod tests;
 #[cfg(test)]
 #[path = "../character_style_set_features_tests.rs"]
 mod character_style_set_features_tests;
+
+#[cfg(test)]
+#[path = "../character_style_name_check_tests.rs"]
+mod character_style_name_check_tests;
