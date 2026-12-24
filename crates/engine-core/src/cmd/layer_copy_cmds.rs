@@ -1139,7 +1139,18 @@ pub(crate) fn insert_on_board(doc: &mut Document, id: LayerId, mut copy: Layer, 
     let snapshot = doc.clone();
     let paints = photocraft_compose::shape_paint::ShapePaints::new(&snapshot);
     let mut moved = copy.mask.as_ref().map_or(Rect::EMPTY, |m| m.surface.content_bounds());
-    let placed = placing_bounds(std::slice::from_ref(&copy), &snapshot, rect, &paints, &mut moved).iter().fold(Rect::EMPTY, |a, b| a.union(b));
+    if matches!(copy.content, LayerContent::Adjustment(_) | LayerContent::Filter(_)) {
+        moved = moved.union(&moving_pixels(&copy, &snapshot, &paints));
+    }
+    // One layer with linked masks only, so nothing stays behind. A filter layer has no place of its own.
+    let placement = match copy.content {
+        LayerContent::Filter(_) => None,
+        _ => copy_placement(&copy, false, &snapshot, rect, &paints, &mut moved),
+    };
+    let placed = match placement {
+        Some(CopyPlacement::Bounds(r) | CopyPlacement::Unbounded(r)) => r,
+        _ => Rect::EMPTY,
+    };
     // In i64: a board can lie at either end of the coordinates (#931). Each axis: the layer, the board, the own origin.
     let axes = [(placed.x0, placed.x1, rect.x0, rect.x1, own.x0), (placed.y0, placed.y1, rect.y0, rect.y1, own.y0)]
         .map(|(p0, p1, b0, b1, o)| [p0, p1, b0, b1, o].map(i64::from));
