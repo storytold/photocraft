@@ -119,7 +119,15 @@ struct Borrowed {
     tool: Tool,
     brush_tool: Tool,
     tool_brushes: Vec<(Tool, BrushSettings)>,
+    group_tools: Vec<Tool>,
     brush: BrushSettings,
+    /// The presets the brush and the other tools' brushes were picked from.
+    current_preset: Option<String>,
+    current_preset_occurrence: usize,
+    pending_preset_entry: Option<(Option<String>, usize)>,
+    tool_presets: Vec<(String, String, usize)>,
+    /// What `last_brush` compares to see an unsaved brush, and a new Brush to see its first use.
+    brush_revs: (u64, u64),
 }
 
 struct WindowRun {
@@ -499,7 +507,13 @@ fn open_window_test(app: &mut PhotocraftApp, run: EngineRun, measured: Measured)
         tool: app.ui.tool,
         brush_tool: app.ui.brush_tool,
         tool_brushes: app.ui.tool_brushes.clone(),
+        group_tools: app.ui.group_tools.clone(),
         brush: brush.clone(),
+        current_preset: app.session.tools.current_preset.clone(),
+        current_preset_occurrence: app.session.tools.current_preset_occurrence,
+        pending_preset_entry: app.session.tools.pending_preset_entry.clone(),
+        tool_presets: app.session.tools.tool_presets.clone(),
+        brush_revs: (app.session.tools.brush_rev, app.session.tools.brush_saved_rev),
     };
     let size = measured.document.bounds();
     let index = app.session.add_document(measured.document, None);
@@ -638,7 +652,14 @@ fn give_back(app: &mut PhotocraftApp, run: WindowRun) {
     crate::tool_memory::select(app, run.borrowed.tool);
     app.ui.brush_tool = run.borrowed.brush_tool;
     app.ui.tool_brushes = run.borrowed.tool_brushes;
-    *app.session.tools.brush = run.borrowed.brush;
+    app.ui.group_tools = run.borrowed.group_tools;
+    let tools = &mut app.session.tools;
+    *tools.brush = run.borrowed.brush;
+    tools.current_preset = run.borrowed.current_preset;
+    tools.current_preset_occurrence = run.borrowed.current_preset_occurrence;
+    tools.pending_preset_entry = run.borrowed.pending_preset_entry;
+    tools.tool_presets = run.borrowed.tool_presets;
+    (tools.brush_rev, tools.brush_saved_rev) = run.borrowed.brush_revs;
     app.sync_views();
 }
 
@@ -709,6 +730,8 @@ mod tests {
             crate::tool_memory::select(&mut app, Tool::Eraser);
             crate::paint_mouse::sync_tool_brush(&mut app);
             app.session.tools.brush.size = 77.0;
+            app.session.tools.current_preset = Some("Chalk".into());
+            app.session.tools.brush_changed();
             app
         });
         h.run_steps(5);
@@ -729,14 +752,22 @@ mod tests {
         assert_eq!(app.session.active().unwrap().doc.name, "SECRET");
         assert!(!app.session.active().unwrap().is_dirty() || app.session.active().unwrap().revision <= 1, "the user's document is untouched");
         assert_eq!((app.ui.tool, app.session.tools.brush.size), (Tool::Eraser, 77.0));
+        assert_eq!(app.session.tools.current_preset.as_deref(), Some("Chalk"));
+    }
+
+    fn settings(h: &Harness<'static, Box<PhotocraftApp>>) -> Value {
+        serde_json::to_value(h.state().session.prefs()).unwrap()
     }
 
     #[test]
     fn a_run_reports_every_step_and_gives_the_users_work_back() {
         let mut h = harness();
+        let before = settings(&h);
         start(h.state_mut(), Plan::quick()).unwrap();
         assert!(invoke(h.state_mut(), &json!({"start": true})).is_err(), "one run at a time");
         run_until(&mut h, |app| !busy(app));
+        h.run_steps(3);
+        assert_eq!(settings(&h), before, "no tool or brush of the run is remembered");
         let app = h.state();
         assert_given_back(app);
         let report = app.perf_report.report.as_ref().expect("a report");
@@ -756,6 +787,7 @@ mod tests {
     #[test]
     fn stopping_in_the_window_gives_the_users_work_back_without_a_report() {
         let mut h = harness();
+        let before = settings(&h);
         start(h.state_mut(), Plan::quick()).unwrap();
         // In the middle of a stroke, which a click of the user's would not end.
         run_until(&mut h, |app| matches!(&app.perf_report.phase, Phase::Window(run) if STEPS[run.step].id == "window.brushLarge" && run.frame > SETTLE + 2));
@@ -768,6 +800,7 @@ mod tests {
         h.key_press(egui::Key::Escape);
         run_until(&mut h, |app| !busy(app));
         h.run_steps(3);
+        assert_eq!(settings(&h), before, "no tool or brush of the run is remembered");
         assert_given_back(h.state());
         assert!(h.state().perf_report.report.is_none());
     }

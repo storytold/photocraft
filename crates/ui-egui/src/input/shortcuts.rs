@@ -472,8 +472,9 @@ pub fn escape_keys(app: &mut PhotocraftApp, ctx: &egui::Context) {
     escape_keys_on(app, ctx, view);
 }
 
-/// Whether the performance report runs: Esc stops it (`perf_report::tick`) and does nothing else.
-fn measuring(app: &PhotocraftApp) -> bool {
+/// Whether the performance report runs: Esc stops it (`perf_report::tick`) and does nothing else,
+/// and the tools and brushes it takes up are not remembered as the user's.
+pub(crate) fn measuring(app: &PhotocraftApp) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     return crate::perf_report::busy(app);
     #[cfg(target_arch = "wasm32")]

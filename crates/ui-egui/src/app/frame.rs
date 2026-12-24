@@ -358,11 +358,16 @@ impl PhotocraftApp {
         // The tool's brush (settings and tip references) is remembered the same way. Like the
         // picker's view, in the frame loop, so the control channel can set it with the panels
         // closed; the engine's revision counter keeps an unchanged brush free.
-        last_brush::persist(self, &ctx);
+        let measuring = shortcuts::measuring(self);
+        if !measuring {
+            last_brush::persist(self, &ctx);
+        }
         // The page's Path Options and the path tools' gear are one setting (#18995).
         crate::state::ToolOptions::sync_path_options(self);
         // Tool options are remembered between launches the same way (#2814).
-        tool_memory::persist(self, &ctx);
+        if !measuring {
+            tool_memory::persist(self, &ctx);
+        }
         // So are View › Extras, Show and Snap To (#3762).
         view_cmds::persist(self, &ctx);
         // And the Color panel's options (#9592, #22756).
