@@ -479,29 +479,48 @@ fn bleed_into_hidden(c: &mut [Px], hidden: &[bool], w: usize, h: usize, rings: i
     for (p, _) in c.iter_mut().zip(&known).filter(|(_, k)| !**k) {
         *p = [0.0; 3];
     }
-    for _ in 0..rings {
-        let mut ring = Vec::new();
-        for (i, _) in known.iter().enumerate().filter(|(_, k)| !**k) {
-            let (x, y) = (i % w, i / w);
-            let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
-            for ny in y.saturating_sub(1)..(y + 2).min(h) {
-                for j in (x.saturating_sub(1)..(x + 2).min(w)).map(|nx| ny * w + nx) {
-                    if known[j] {
-                        sum = [sum[0] + c[j][0], sum[1] + c[j][1], sum[2] + c[j][2]];
-                        n += 1.0;
-                    }
-                }
-            }
-            if n > 0.0 {
-                ring.push((i, map(sum, |v| v / n)));
-            }
+    let neighbours = |i: usize| {
+        let (x, y) = (i % w, i / w);
+        (y.saturating_sub(1)..(y + 2).min(h)).flat_map(move |ny| (x.saturating_sub(1)..(x + 2).min(w)).map(move |nx| ny * w + nx))
+    };
+    // The pixels that may take a colour in the next ring: the hidden neighbours of the last
+    // ring's pixels (all visible pixels for the first), each once.
+    let mut queued = vec![false; known.len()];
+    let mut frontier = Vec::new();
+    for i in (0..known.len()).filter(|&i| !known[i]) {
+        if neighbours(i).any(|j| known[j]) {
+            queued[i] = true;
+            frontier.push(i);
         }
-        if ring.is_empty() {
+    }
+    for _ in 0..rings {
+        if frontier.is_empty() {
             break;
         }
-        for (i, v) in ring {
+        // Every pixel of a ring averages only colours known before the ring.
+        let ring: Vec<(usize, Px)> = frontier
+            .iter()
+            .map(|&i| {
+                let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
+                for j in neighbours(i).filter(|&j| known[j]) {
+                    sum = [sum[0] + c[j][0], sum[1] + c[j][1], sum[2] + c[j][2]];
+                    n += 1.0;
+                }
+                (i, map(sum, |v| v / n))
+            })
+            .collect();
+        for &(i, v) in &ring {
             c[i] = v;
             known[i] = true;
+        }
+        frontier.clear();
+        for &(i, _) in &ring {
+            for j in neighbours(i) {
+                if !known[j] && !queued[j] {
+                    queued[j] = true;
+                    frontier.push(j);
+                }
+            }
         }
     }
 }
