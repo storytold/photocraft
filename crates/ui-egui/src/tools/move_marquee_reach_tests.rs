@@ -23,14 +23,20 @@ fn app() -> (Box<PhotocraftApp>, photocraft_doc::LayerId) {
     (app, layer)
 }
 
-/// Drags a box and returns whether it selected the layer.
-fn selects(from: [f64; 2], to: [f64; 2]) -> bool {
+/// Drags a box at `zoom` and returns whether it selected the layer.
+fn selects_at(zoom: f32, from: [f64; 2], to: [f64; 2]) -> bool {
     let (mut app, layer) = app();
+    app.ui.views[0].zoom = zoom;
+    app.ui.views[0].clear_pending();
     let none = egui::Modifiers::NONE;
     tool_event(&mut app, ToolEvent::Down { x: from[0], y: from[1], pressure: 1.0 }, none);
     tool_event(&mut app, ToolEvent::Move { x: to[0], y: to[1], pressure: 1.0 }, none);
     tool_event(&mut app, ToolEvent::Up { x: to[0], y: to[1] }, none);
     app.session.active().unwrap().selected_layers() == [layer]
+}
+
+fn selects(from: [f64; 2], to: [f64; 2]) -> bool {
+    selects_at(1.0, from, to)
 }
 
 #[test]
@@ -46,13 +52,25 @@ fn a_box_takes_the_layer_one_pixel_past_the_pointer() {
     assert_eq!(hits["layers"], json!([]));
 }
 
+/// Only 100 % and 200 % were measured.
+#[test]
+fn other_zooms_keep_their_box() {
+    for (zoom, reaches) in [(1.0, true), (2.0, true), (0.5, false), (3.0, false)] {
+        assert_eq!(selects_at(zoom, [60.0, 60.0], [100.0, 100.0]), reaches, "at {zoom}");
+        assert!(selects_at(zoom, [60.0, 60.0], [101.0, 101.0]), "at {zoom}");
+    }
+}
+
 #[test]
 fn the_size_shown_is_the_travel_and_two_pixels() {
-    let size = |start: [f64; 2], end: [f64; 2]| {
-        let r = LayerBox { start, end, add: false, move_auto_select: true, clear_on_empty: false }.reach();
+    let size_at = |zoom: f32, start: [f64; 2], end: [f64; 2]| {
+        let r = LayerBox { start, end, add: false, move_auto_select: true, clear_on_empty: false }.reach(zoom);
         (r.width(), r.height())
     };
+    let size = |start, end| size_at(1.0, start, end);
     assert_eq!(size([10.0, 10.0], [100.0, 100.0]), (92.0, 92.0));
+    assert_eq!(size_at(2.0, [10.0, 10.0], [55.0, 55.0]), (47.0, 47.0));
+    assert_eq!(size_at(0.5, [10.0, 10.0], [100.0, 100.0]), (90.0, 90.0), "not measured");
     assert_eq!(size([700.0, 200.0], [120.0, 70.0]), (582.0, 132.0), "in any direction");
     assert_eq!(size([10.0, 10.0], [100.0, 10.0]), (90.0, 0.0), "one axis was not measured");
 }
