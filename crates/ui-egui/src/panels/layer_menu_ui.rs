@@ -156,7 +156,6 @@ pub(crate) fn simplified_entries(on: bool, doc: &photocraft_doc::Document, id: p
         Some(if l.visible { (tl!("Hide Layers"), "layer.hideLayers") } else { (tl!("Show Layers"), "layer.showLayers") }),
         None,
         Some((tl!("Blending Options…"), "layer.layerStyle.blendingOptions")),
-        Some((tl!("AI Blend into Scene"), photocraft_engine::layer_menu_cmds::blend_into_scene::ID)),
         None,
         Some((tl!("New Group from Layers…"), "layer.new.groupFromLayers")),
         Some((tl!("Frame from Layers…"), "layer.new.frameFromLayers")),

@@ -18,7 +18,7 @@ use crate::panels::registry;
 const KEY: &str = "interface.simplifiedLayerMenus";
 
 /// The measured block, `None` a separator, without the entries PhotoCraft has no command for.
-const SHORT: [Option<&str>; 31] = [
+const SHORT: [Option<&str>; 30] = [
     Some("New Layer…"),
     Some("New Group…"),
     Some("Duplicate Layer…"),
@@ -36,7 +36,6 @@ const SHORT: [Option<&str>; 31] = [
     Some("Hide Layers"),
     None,
     Some("Blending Options…"),
-    Some("AI Blend into Scene"),
     None,
     Some("New Group from Layers…"),
     Some("Frame from Layers…"),
@@ -187,12 +186,12 @@ fn the_short_menus_follow_the_layers_state() {
     assert!(runs(&app, "layer.showLayers") && !runs(&app, "layer.hideLayers"));
     assert!(row_labels(&app, false).contains(&Some("Show Layers".to_string())));
 
-    // AI Blend into Scene needs pixels, so an empty layer greys it as the Layer menu does.
-    app.run("layer.new.layer", json!({"name": "Empty"})).unwrap();
-    let blend = photocraft_engine::layer_menu_cmds::blend_into_scene::ID;
+    // A locked layer keeps the short menu and greys Convert to Smart Object as the Layer menu does.
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    let convert = "layer.smartObjects.convertToSmartObject";
     let states = crate::panels::layers_panel_ui::command_states(&app);
     let live = |id: &str| states.iter().find(|(c, _)| c.id == id).map(|(_, state)| state.is_enabled());
-    assert_eq!((live(blend), live("layer.delete")), (Some(false), Some(true)));
+    assert_eq!((live(convert), live("layer.delete")), (Some(false), Some(true)));
 }
 
 /// Keyboard Shortcuts lists every command the short panel menu shows, so each can take a key there.
