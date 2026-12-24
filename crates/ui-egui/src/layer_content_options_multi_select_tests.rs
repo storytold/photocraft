@@ -71,6 +71,11 @@ fn a_request_with_undocumented_parameters_is_refused_while_two_layers_are_select
     let error = crate::menus::invoke(&mut app, &ctx, CMD, json!({"junk": 1})).unwrap_err();
     assert!(error.contains("unknown parameter `junk`"), "{error}");
     assert!(!crate::panel_docking::is_front(&app, "properties"), "Properties stays closed");
+    for params in [json!([1]), json!("junk"), json!(1), json!(true)] {
+        let error = crate::menus::invoke(&mut app, &ctx, CMD, params.clone()).unwrap_err();
+        assert!(error.contains("params must be a JSON object"), "{params}: {error}");
+        assert!(!crate::panel_docking::is_front(&app, "properties"), "{params}: Properties stays closed");
+    }
 }
 
 #[test]
