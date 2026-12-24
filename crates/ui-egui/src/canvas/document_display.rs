@@ -710,7 +710,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             picture_cost(ctx, &mut picture_ms, "overlay display", started);
         }
         // The moving pixels over the document, which hides the layer they come from, and under the controls.
-        space.paint_picture(ctx, transform_picture);
+        if !crate::transform_tool::live_mask_drawn(app) {
+            space.paint_picture(ctx, transform_picture);
+        }
         space.paint_picture(ctx, clipping);
         // Layer Edges is above the picture and below the guides and selection controls.
         if let Some(edges) = super::transform_controls::layer_edges(app, idx) {

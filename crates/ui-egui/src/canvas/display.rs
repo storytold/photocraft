@@ -226,7 +226,12 @@ pub(crate) fn display_doc_live(app: &mut PhotocraftApp, idx: usize, live: LivePr
         && pv.doc.id == st.doc.id
         && st.doc.layer(photocraft_doc::LayerId(t.layer)).is_some()
     {
-        return (pv.doc.clone(), pv.key());
+        // The live mask frame first: it brings the preview's document up to an edit made while the box is open, which
+        // the fallback (the document under the grey values) must show too while a frame is on its way or can't be built.
+        let live = crate::transform_tool::live_mask_doc(app);
+        if let Some(shown) = live.or_else(|| app.transform_preview.as_ref().map(|pv| (pv.doc.clone(), pv.key()))) {
+            return shown;
+        }
     }
     // Layer Style dialog: show its effects live (Cancel just drops the preview). Before the steps below, which build
     // from the committed document and would hide it.
