@@ -299,9 +299,12 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
     };
     // A press inside the selection keeps the active layer and drags its selected pixels. One outside it is an ordinary
     // press: it picks as without a selection, and its drag moves whole layers and takes the selection along (#27053).
-    let inside = inside_selection(app, p);
-    let outside = !inside && app.session.active().is_some_and(|st| st.doc.selection.is_some());
-    let pixels_now = inside && crate::move_ui::moves_selected_pixels_with(app, Tool::Move);
+    // With no active layer (after Deselect Layers) a press inside the selection has none to keep: it picks like one outside,
+    // and the picked layer's selected pixels float.
+    let in_selection = inside_selection(app, p);
+    let inside = crate::move_ui::press_inside_selection(app, p);
+    let outside = !in_selection && app.session.active().is_some_and(|st| st.doc.selection.is_some());
+    let mut pixels_now = inside && crate::move_ui::moves_selected_pixels_with(app, Tool::Move);
     let mut picked = false;
     // A press that doesn't drag the floating piece drops it first.
     if !pixels_now && app.session.active().is_some_and(|st| photocraft_engine::float_cmds::floating(st).is_some()) {
@@ -368,6 +371,10 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
                 return marquee(app, mods.shift, false, false);
             }
         }
+    }
+    // A press inside the selection that picked a layer floats the picked layer's selected pixels.
+    if picked && in_selection {
+        pixels_now = crate::move_ui::moves_selected_pixels_with(app, Tool::Move);
     }
     // A locked layer: no drag, and the message once the pointer moves, or on release for the drag of one locked layer,
     // which still snaps and reads its offset where Smart Guides would show it (#19855).

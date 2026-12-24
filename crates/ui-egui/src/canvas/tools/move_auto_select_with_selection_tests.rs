@@ -124,6 +124,21 @@ fn a_click_on_nothing_outside_the_selection_deselects_the_layers_only() {
     assert_eq!((f.targets(), f.selection()), (vec![], RED));
 }
 
+/// With no layer active (after Deselect Layers) a press inside the selection has no layer to keep: it picks the one under
+/// the pointer, and that layer's selected pixels move.
+#[test]
+fn a_drag_inside_the_selection_with_no_layer_selected_picks_and_moves_its_selected_pixels() {
+    for (auto, mods) in PICKING {
+        let mut f = fixture(auto, RED);
+        f.app.run("select.deselectLayers", json!({})).unwrap();
+        assert!(f.targets().is_empty() && f.app.session.active().unwrap().active_layer.is_none());
+        f.drag(ON_GREEN, mods);
+        // The selection shrinks to the pixels the picked layer had inside it, which all moved.
+        assert_eq!((f.targets(), f.selection()), (vec![f.green], moved(GREEN)), "Auto-Select {auto}");
+        assert_eq!((f.bounds(f.green), f.bounds(f.red)), (moved(GREEN), RED), "Auto-Select {auto}: only the picked layer's pixels moved");
+    }
+}
+
 #[test]
 fn a_drag_inside_the_selection_moves_the_selected_pixels() {
     let half = Rect { x1: 60, ..RED };

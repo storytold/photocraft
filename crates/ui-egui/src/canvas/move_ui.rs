@@ -50,6 +50,13 @@ pub(crate) fn inside_selection(app: &PhotocraftApp, p: [f64; 2]) -> bool {
     v[0] > 0.0
 }
 
+/// Does a press at document point `p` count as inside the selection for Auto-Select's pick? Only with an active layer
+/// to keep: with none (after Deselect Layers) the press picks the layer under the pointer as outside a selection, and its
+/// selected pixels then float.
+pub(crate) fn press_inside_selection(app: &PhotocraftApp, p: [f64; 2]) -> bool {
+    app.session.active().is_some_and(|st| st.active_layer.is_some()) && inside_selection(app, p)
+}
+
 /// Floats the selected pixels and moves them by (dx, dy) (`select.float`): cuts them the first
 /// time, or with `copy` (⌥) floats a duplicate and leaves them; `copy` on a piece already floating
 /// drops it where it is and floats a copy of it. False when it failed (reported in the status bar).
