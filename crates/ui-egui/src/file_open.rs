@@ -694,11 +694,15 @@ impl PhotocraftApp {
         self.session.active().is_some_and(|st| photocraft_engine::file_cmds::place_refusal(&st.doc).is_some())
     }
 
-    /// When the active document takes no placed files (#19764), says why in an OK alert and
+    /// When the active document takes no placed files (#19764, #30967), says why in an OK alert and
     /// returns that message.
     pub(crate) fn refuse_place(&mut self) -> Option<String> {
-        self.session.active().and_then(|st| photocraft_engine::file_cmds::place_refusal(&st.doc))?;
-        let why = tl!("Placing is not available for Indexed Color documents.");
+        let (mode, reason) = self.session.active().and_then(|st| photocraft_engine::file_cmds::place_refusal(&st.doc).map(|r| (st.doc.mode, r)))?;
+        let why = match mode {
+            photocraft_color::ColorMode::Indexed => tl!("Placing is not available for Indexed Color documents."),
+            photocraft_color::ColorMode::Bitmap => tl!("Placing is not available for Bitmap documents."),
+            _ => crate::i18n::t(reason),
+        };
         crate::dialogs::alerts::alert(self, why);
         Some(why.to_owned())
     }
