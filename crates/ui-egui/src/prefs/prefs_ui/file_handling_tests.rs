@@ -4,10 +4,12 @@
 use super::notifications_page_tests::{app_on, app_with_json, config_path, draft, prefs_harness};
 use crate::PhotocraftApp;
 use craft::settings::SettingsFiles as _;
+use craft::settings::testing::MemoryFiles;
 use egui::accesskit::{Role, Toggled};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
+use std::sync::Arc;
 
 const BACKGROUND: &str = "Save in Background";
 const RECOVERY: &str = "Automatically Save Recovery Information Every";
@@ -57,18 +59,29 @@ fn background_saving_off_unticks_and_greys_recovery_and_keeps_the_interval() {
     assert_eq!((saved.save_in_background, saved.autosave, saved.autosave_minutes), (true, false, 30));
 }
 
+/// Launches on `files` and runs the upkeep that writes a pending change; the settings file afterwards.
+fn launch(files: &Arc<MemoryFiles>) -> toml::Table {
+    let mut app = app_on(files);
+    let ctx = app.ctx().clone();
+    for _ in 0..3 {
+        crate::prefs_ui::tick(&mut app, &ctx, web_time::Instant::now());
+    }
+    toml::from_str(&files.read(&config_path()).unwrap().expect("the settings file")).unwrap()
+}
+
 /// A settings file from before the rule can hold recovery on with background saving off: the launch writes the value
-/// it uses, without waiting for another change.
+/// it uses, without waiting for another change. The file is one PhotoCraft wrote, so nothing else makes it write.
 #[test]
 fn a_launch_stores_recovery_off_over_an_older_file() {
-    let (app, files) = app_with_json(&json!({"fileHandling": {"saveInBackground": false, "autosave": true, "autosaveMinutes": 30}}));
+    let (app, files) = app_with_json(&json!({"fileHandling": {"autosaveMinutes": 30}}));
     drop(app);
-    let mut app = app_on(&files);
-    let ctx = app.ctx().clone();
-    crate::prefs_ui::tick(&mut app, &ctx, web_time::Instant::now());
-    crate::prefs_ui::tick(&mut app, &ctx, web_time::Instant::now());
-    let text = files.read(&config_path()).unwrap();
-    let stored: toml::Value = toml::from_str(&text).unwrap();
+    let mut saved = launch(&files);
+    let page = saved["fileHandling"].as_table_mut().unwrap();
+    page.insert("saveInBackground".into(), false.into());
+    page.insert("autosave".into(), true.into());
+    files.write(&config_path(), &toml::to_string(&saved).unwrap()).unwrap();
+
+    let stored = launch(&files);
     assert_eq!(stored["fileHandling"]["autosave"].as_bool(), Some(false));
     assert_eq!(stored["fileHandling"]["autosaveMinutes"].as_integer(), Some(30));
 }
