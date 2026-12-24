@@ -154,13 +154,14 @@ fn the_move_tool_greys_and_clears_every_row() {
     assert_eq!(ticked(&h), pages().collect::<Vec<_>>(), "the Brush shows the stored settings again");
 }
 
-/// Every page, with a Fade control, which adds the Fade steps field.
+/// Every page, with Fade controls, which add the Fade steps field and the response curve toggle, except on Angle Jitter.
 #[test]
 fn the_move_tool_shows_every_page_greyed_with_empty_value_fields() {
     let mut h = panel(Tool::Brush);
     let brush = &mut h.state_mut().session.tools.brush;
     brush.spacing_enabled = true;
     brush.shape_dynamics.size.control = Control::Fade;
+    brush.shape_dynamics.angle.control = Control::Fade;
     brush.transfer.opacity.control = Control::Fade;
     let stored = h.state().session.tools.brush.clone();
     let fields = |h: &Panel| -> Vec<(bool, Option<f64>)> {
@@ -171,13 +172,21 @@ fn the_move_tool_shows_every_page_greyed_with_empty_value_fields() {
             })
             .collect()
     };
+    let curve_toggles = |h: &Panel| -> Vec<bool> {
+        h.query_all_by_role(Role::Button)
+            .filter(|node| node.accesskit_node().label().as_deref() == Some("Response curve"))
+            .map(|node| node.accesskit_node().is_disabled())
+            .collect()
+    };
     for page in 0..crate::panels::brush_panel::CHECKBOX_ONLY_START {
         h.state_mut().ui.brush_section = page;
         pick(&mut h, Tool::Brush);
         let live = fields(&h);
         assert!(live.iter().any(|(greyed, value)| !greyed && value.is_some()), "page {page}: the Brush shows its values: {live:?}");
+        let toggles = curve_toggles(&h).len();
         pick(&mut h, Tool::Move);
         assert_eq!(fields(&h), vec![(true, None); live.len()], "page {page}: the Move tool's fields are greyed and empty");
+        assert_eq!(curve_toggles(&h), vec![true; toggles], "page {page}: the Move tool keeps the curve toggles, greyed");
     }
     assert_eq!(h.state().session.tools.brush, stored, "a greyed page keeps the stored settings");
 }

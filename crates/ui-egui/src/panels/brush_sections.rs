@@ -9,6 +9,7 @@ use craft::behavior::{EditEvents, IconId, Selection};
 use craft::draw::ui::brush_presets::{BrushCardPart, BrushCardParts};
 use craft::draw::ui::brush_settings::{BrushSizeField, DynamicControl, DynamicControlRow, TipAngle, TipEllipse};
 use craft::theme::variant::Tone;
+use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, EditResponse, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Divider, Icon, Shade, Text};
@@ -336,13 +337,19 @@ impl Pane<'_> {
                     });
                 });
             });
-        } else if self.blank && d.control == Control::Fade {
-            // The row's Fade steps field always shows a number, so the greyed page draws its own, empty.
+        } else if self.blank && !angle && d.control == Control::Fade {
+            // The row's Fade steps field always shows a number, so the greyed page draws its own, empty, with the row's
+            // response curve toggle after it. Angle Jitter's Fade has neither, so it takes the row below.
             Field::new(tl!("Control").to_owned()).show(ui, |ui, _| {
                 Row::new().show(ui, |ui, _| {
                     let entries = [Entry::new(Control::Fade, tl!("Fade").to_owned())];
                     Select::new(tl!("Control").to_owned(), Bind::given(Control::Fade), &entries).enabled(false).show(ui);
                     NumberField::new(tl!("Fade steps").to_owned(), Bind::given(None)).enabled(false).show(ui);
+                    ToggleButton::new(tl!("Response curve").to_owned(), Bind::given(open || shaped))
+                        .icon(IconSpec::svg(IconId::new("spline")))
+                        .icon_only()
+                        .enabled(false)
+                        .show(ui);
                 });
             });
         } else {
