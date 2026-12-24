@@ -67,10 +67,16 @@ fn the_document_asked_about_is_shown_and_stays_after_cancel() {
 
 #[test]
 fn dont_save_gives_the_previous_document_back() {
-    let (mut h, _, second) = close_background_tab(true);
+    // A third document in front: closing the first alone would make its neighbour, the second, active.
+    let mut previous = None;
+    let (mut h, _, _) = close_first(true, |app| {
+        app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+        app.sync_views();
+        previous = app.session.active().map(|d| d.doc.id);
+    });
     answer(&mut h, "dontSave");
-    assert_eq!(h.state().session.documents().len(), 1);
-    assert_eq!(active(&h), Some(second));
+    assert_eq!(h.state().session.documents().len(), 2);
+    assert_eq!(active(&h), previous);
 }
 
 #[test]
