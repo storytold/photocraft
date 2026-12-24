@@ -1410,8 +1410,10 @@ fn guide_cmd(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let label = match op {
         "new" => "New Guide",
         "move" => "Drag Guide",
+        // View › Guides › Clear Selected Guides deletes this way too, under its own name (#30843).
+        "delete" if p.get("selected").and_then(Value::as_bool) == Some(true) => "Clear Selected Guides",
         "delete" => "Delete Guide",
-        _ => "Clear Guides",
+        _ => "Clear All Guides",
     };
     s.edit(label, |doc, _| {
         let guides = &mut doc.guides;
@@ -1633,7 +1635,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             edit_guide
         ),
-        spec!("view.deleteGuide", "Delete Guide", &[], None, r##"{"orientation":"horizontal|vertical","index":n}"##, has_doc, |s, p| guide_cmd(s, p, "delete")),
+        spec!(
+            "view.deleteGuide",
+            "Delete Guide",
+            &[],
+            None,
+            r##"{"orientation":"horizontal|vertical","index":n,"selected":bool?=false} (selected: name the step Clear Selected Guides)"##,
+            has_doc,
+            |s, p| guide_cmd(s, p, "delete")
+        ),
         spec!("view.clearGuides", "Clear Guides", &["View"], None, "{}", has_doc, |s, p| guide_cmd(s, p, "clear")),
         spec!(
             "view.setRulerOrigin",
