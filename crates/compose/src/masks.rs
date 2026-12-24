@@ -373,11 +373,11 @@ fn mask_values(compiled: Option<&photocraft_vector::CompiledVectorMask>, pixel: 
         Some(vm) => vm.render_sequential(r),
         None => vec![1.0; w * h],
     };
-    gaussian(&mut v, w, h, sv);
+    super::par::nested(|| gaussian(&mut v, w, h, sv));
     if let Some(m) = pixel {
         let mut pm = Vec::new();
         m.values_into(r, &mut pm);
-        gaussian(&mut pm, w, h, sp);
+        super::par::nested(|| gaussian(&mut pm, w, h, sp));
         for (a, b) in v.iter_mut().zip(pm) {
             *a *= b;
         }

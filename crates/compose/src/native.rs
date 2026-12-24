@@ -318,18 +318,7 @@ pub(crate) fn render_cmyk_with<A: crate::BufferAlloc>(doc: &Document, rect: Rect
             }
         });
     };
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        use rayon::prelude::*;
-        let chunk_len = w.saturating_mul(rows).min(out.px.len()).max(1);
-        out.px.par_chunks_mut(chunk_len).enumerate().for_each(|(i, px)| band(i, px));
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let chunk_len = w.saturating_mul(rows).min(out.px.len()).max(1);
-        for (i, px) in out.px.chunks_mut(chunk_len).enumerate() {
-            band(i, px);
-        }
-    }
+    let chunk_len = w.saturating_mul(rows).min(out.px.len()).max(1);
+    crate::par::for_each_chunk(&mut out.px, chunk_len, band);
     Ok(Some(out))
 }

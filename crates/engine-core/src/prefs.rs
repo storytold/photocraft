@@ -1158,6 +1158,8 @@ pub struct Performance {
     /// Memory budget of the layer-effect cache, in MB.
     pub effect_cache_mb: u32,
     pub legacy_compositing: bool,
+    /// Composite on several threads. Off: the CPU compositor works on one (the pixels are the same).
+    pub multithreaded_compositing: bool,
     /// Cache the stack above a repeatedly edited layer in the GPU compositor.
     pub foreground_composite_caching: bool,
 }
@@ -1244,6 +1246,7 @@ impl Default for Performance {
             gpu_memory_mb: 0,
             effect_cache_mb: 768,
             legacy_compositing: false,
+            multithreaded_compositing: true,
             foreground_composite_caching: true,
         }
     }
@@ -2770,7 +2773,7 @@ impl Session {
     }
 
     /// Push engine-relevant preferences into live state: every document's history limit and
-    /// linearity, the transform and layer-effect cache budgets and the text engine's
+    /// linearity, the transform and layer-effect cache budgets, multithreaded compositing and the text engine's
     /// missing-glyph protection.
     pub fn apply_prefs(&mut self) {
         self.scratch_runtime.get_or_insert_with(crate::scratch::Runtime::default);
@@ -2792,6 +2795,7 @@ impl Session {
             }
         }
         photocraft_compose::set_effect_cache_budget(budget);
+        photocraft_compose::set_multithreaded(self.prefs().performance.multithreaded_compositing);
         // Without waiting for the system font scan: this runs on the UI thread at launch.
         photocraft_text::set_shared_missing_glyph_protection(self.prefs().type_.missing_glyph_protection());
         for applied in &crate::registry::hooks().prefs_applied {

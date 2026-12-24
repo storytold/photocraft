@@ -2622,13 +2622,26 @@ fn self_labelled_performance_rows_show_their_label_once() {
 }
 
 #[test]
-fn foreground_composite_caching_checkbox_persists_its_choice() {
+fn the_compositing_checkboxes_persist_their_choice() {
+    /// The setting switches the whole process: on again for the tests after this one.
+    struct SwitchOn;
+    impl Drop for SwitchOn {
+        fn drop(&mut self) {
+            photocraft_compose::set_multithreaded(true);
+        }
+    }
+    let _switch_on = SwitchOn;
+    checkbox_persists_its_choice("Foreground composite caching", |p| p.foreground_composite_caching);
+    checkbox_persists_its_choice("Multithreaded compositing", |p| p.multithreaded_compositing);
+}
+
+/// The Performance checkbox `label` is ticked on a new install, edits the draft only, and is saved by OK.
+fn checkbox_persists_its_choice(label: &str, read: fn(&photocraft_engine::prefs::Performance) -> bool) {
     use egui::accesskit::{Role, Toggled};
     use egui_kittest::kittest::{NodeT as _, Queryable};
 
     let (_, files) = app_with_store();
     let mut h = prefs_harness(&files, "performance", vec2(1400.0, 1000.0), |_| {});
-    let label = "Foreground composite caching";
     let checkbox = h.get_by_role_and_label(Role::CheckBox, label);
     assert_eq!(checkbox.accesskit_node().toggled(), Some(Toggled::True));
     checkbox.scroll_to_me();
@@ -2636,10 +2649,10 @@ fn foreground_composite_caching_checkbox_persists_its_choice() {
     h.get_by_role_and_label(Role::CheckBox, label).click();
     h.run_steps(3);
     assert_eq!(h.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled(), Some(Toggled::False));
-    assert!(h.state().session.prefs().performance.foreground_composite_caching, "the checkbox edits the draft");
+    assert!(read(&h.state().session.prefs().performance), "the checkbox edits the draft");
     crate::dialogs::testing::confirm(h.state_mut(), craft::ui::dialog::dialog_id("photocraft.preferences")).unwrap();
     save_preferences(h.state_mut()).unwrap();
-    assert!(!app_on(&files).session.prefs().performance.foreground_composite_caching);
+    assert!(!read(&app_on(&files).session.prefs().performance));
 }
 
 /// #18831: Performance shows the Graphics block, and its Advanced section the GPU Backend choice, on every system, not
