@@ -516,6 +516,10 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+#[path = "file_cmds/flatten_effects_clip_base_tests.rs"]
+mod flatten_effects_clip_base_tests;
+
+#[cfg(test)]
 #[path = "file_cmds/load_dicom_files_tests.rs"]
 mod load_dicom_files_tests;
 
