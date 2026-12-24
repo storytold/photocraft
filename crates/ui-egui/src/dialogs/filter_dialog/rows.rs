@@ -99,9 +99,25 @@ fn retype(params: &mut [Param], key: &str, kind: impl FnOnce(&ParamKind) -> Para
 
 // --- Indexed Color ---------------------------------------------------------------------------------------------
 
+/// `(id, label)` menu options from their listed pairs.
+fn menu<const N: usize>(entries: [(&str, Label); N]) -> Vec<(String, Label)> {
+    entries.into_iter().map(|(id, label)| (id.to_owned(), label)).collect()
+}
+
+/// Lists the menu row `key` as `options`, with a separator above each index of `separators`. The row's default stays.
+fn relist(params: &mut [Param], key: &str, options: Vec<(String, Label)>, separators: &[usize]) {
+    let Some(p) = row(params, key) else { return };
+    let default = match &p.kind {
+        ParamKind::Choice { default, .. } => default.clone(),
+        _ => None,
+    };
+    p.kind = ParamKind::choice(options, default);
+    *p = separators.iter().copied().fold(p.clone(), Param::separated_at);
+}
+
 /// The matte menu's entries: the named mattes, then `custom` for the colour row after it.
 fn matte_options() -> Vec<(String, Label)> {
-    [
+    menu([
         ("none", Label::from(tl!("None"))),
         ("foreground", Label::from(tl!("Foreground Color"))),
         ("background", Label::from(tl!("Background Color"))),
@@ -109,11 +125,8 @@ fn matte_options() -> Vec<(String, Label)> {
         ("black", Label::from(tl!("Black"))),
         ("gray", Label::from(tl!("50% Gray"))),
         ("netscapeGray", Label::from(tl!("Netscape Gray"))),
-        ("custom", Label::from(tl!("Other…"))),
-    ]
-    .into_iter()
-    .map(|(id, label)| (id.to_owned(), label))
-    .collect()
+        ("custom", Label::from(tl!("Custom…"))),
+    ])
 }
 
 fn indexed_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
@@ -124,14 +137,33 @@ fn indexed_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
         };
         ParamKind::int(Some(2), Some(256), default)
     });
+    let palette = menu([
+        ("exact", Label::from(tl!("Exact"))),
+        ("systemMac", Label::from(tl!("System (Mac OS)"))),
+        ("systemWindows", Label::from(tl!("System (Windows)"))),
+        ("web", Label::from(tl!("Web"))),
+        ("uniform", Label::from(tl!("Uniform"))),
+        ("perceptual", Label::from(tl!("Local (Perceptual)"))),
+        ("selective", Label::from(tl!("Local (Selective)"))),
+        ("adaptive", Label::from(tl!("Local (Adaptive)"))),
+    ]);
+    relist(params, "palette", palette, &[5]);
+    let forced = menu([
+        ("none", Label::from(tl!("None"))),
+        ("blackWhite", Label::from(tl!("Black and White"))),
+        ("primaries", Label::from(tl!("Primaries"))),
+        ("web", Label::from(tl!("Web"))),
+    ]);
+    relist(params, "forced", forced, &[1]);
+    let dither = menu([
+        ("none", Label::from(tl!("None"))),
+        ("diffusion", Label::from(tl!("Diffusion"))),
+        ("pattern", Label::from(tl!("Pattern"))),
+        ("noise", Label::from(tl!("Noise"))),
+    ]);
+    relist(params, "dither", dither, &[1]);
     let Some(at) = params.iter().position(|p| p.key == "matte") else { return };
-    retype(params, "matte", |old| {
-        let default = match old {
-            ParamKind::Choice { default, .. } => default.clone(),
-            _ => None,
-        };
-        ParamKind::choice(matte_options(), default)
-    });
+    relist(params, "matte", matte_options(), &[1, 7]);
     // The picker opens on the document-encoded foreground, as the named matte it replaces would.
     let seed = indexed_matte_seed(&indexed_matte_defaults(app), "foreground").unwrap_or([1.0; 3]);
     let matte_color = Param::new(MATTE_COLOR, Label::from(tl!("Matte Color")), ParamKind::color(Some(seed))).visible_when("matte", "custom");
