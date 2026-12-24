@@ -115,11 +115,11 @@ struct LayersFacts<'a> {
     out_of_date: craft::ui::contract::Revision,
     /// The shared text engine's fonts, `None` while the installed-font scan runs (the missing-font warnings).
     fonts: Option<u64>,
+    /// Preferences › Interface › Show Simplified Right Click And Flyout Menus.
+    simplified_menus: bool,
     foreign_drag: bool,
     picked: Option<crate::smart_ui::FilterDrag>,
     no_thumbnails: bool,
-    /// Preferences › Interface › Show Simplified Right Click And Flyout Menus.
-    simplified_menus: bool,
     /// The Layer Style dialog's live preview document, by address (it is replaced, never changed in place): the
     /// panel's Opacity, Fill and blending badge follow it (#14861).
     live: Option<usize>,
@@ -163,10 +163,10 @@ pub(crate) fn model(
         missing: app.session.missing_links_revision(),
         out_of_date: app.session.out_of_date_links_revision(),
         fonts,
+        simplified_menus: app.session.prefs().interface.simplified_layer_menus,
         foreign_drag,
         picked,
         no_thumbnails: no_thumbnails(app),
-        simplified_menus: app.session.prefs().interface.simplified_layer_menus,
         live: crate::layer_style::live_document(app, st.doc.id).map(|d| Arc::as_ptr(&d) as usize),
     };
     craft::ui::runtime::derived::derived(app.ctx(), model_id(), &facts, || Some(Tracked::new(PhotoLayers::new(app, st, filter, foreign_drag, picked))))
@@ -244,14 +244,14 @@ pub(crate) struct PhotoLayers {
     psd_library: HashSet<String>,
     /// The type layers that use a font that is not installed; none while the installed-font scan runs.
     missing_fonts: HashSet<LayerId>,
+    /// Preferences › Interface › Show Simplified Right Click And Flyout Menus.
+    simplified_menus: bool,
     /// A layer drag from another document (a transfer) is under way: rows take no drop.
     foreign_drag: bool,
     /// The Smart Filter row selected on its own, as stored ([`crate::smart_ui::selected`]).
     picked: Option<crate::smart_ui::FilterDrag>,
     /// The rows show no thumbnails: each layer's kind glyph stands in for its thumbnail (#23461).
     no_thumbnails: bool,
-    /// Preferences › Interface › Show Simplified Right Click And Flyout Menus.
-    simplified_menus: bool,
     /// The Layer Style dialog's live preview of the document while Preview is on: the panel's Opacity, Fill and
     /// blending badge follow it before OK (#14861).
     #[plain_data(assume = "the document is replaced, never changed in place, while an Arc to it is shared")]
@@ -300,10 +300,10 @@ impl PhotoLayers {
             psd_embedded,
             psd_library,
             missing_fonts,
+            simplified_menus: app.session.prefs().interface.simplified_layer_menus,
             foreign_drag,
             picked,
             no_thumbnails: no_thumbnails(app),
-            simplified_menus: app.session.prefs().interface.simplified_layer_menus,
             live: crate::layer_style::live_document(app, st.doc.id),
         }
     }
