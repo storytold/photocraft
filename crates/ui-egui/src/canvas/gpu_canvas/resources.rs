@@ -37,6 +37,7 @@ pub(super) struct Resources {
     /// (bytes): when they don't fit, full refreshes go to the CPU ([`OVER_BUDGET`]).
     pub(super) layer_fit: Option<LayerFit>,
     pub(super) compositor_cache_budget: Option<u64>,
+    pub(super) foreground_composite_caching: bool,
     pub(super) compositor_focus: Option<photocraft_geom::Rect>,
     /// GPU bytes the documents' display textures may take together (see [`canvas_budget`]).
     pub(super) canvas_budget: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -154,6 +155,22 @@ pub(super) struct ViewGpu {
     pub(super) buffer: wgpu::Buffer,
     pub(super) bind_group: wgpu::BindGroup,
     pub(super) frame_data: [f32; VIEW_FLOATS],
+    /// Passes since a canvas last drew with this view ([`age_views`]).
+    pub(super) idle: u32,
+}
+
+/// How many passes a canvas's view uniforms stay after it last drew: a closed tab, pane or window (each canvas has its
+/// own key, #16893) draws no more, and its entry goes.
+pub(super) const VIEW_IDLE_PASSES: u32 = 8;
+
+/// One pass older for every view in `views`; those no canvas drew in [`VIEW_IDLE_PASSES`] passes are dropped. A canvas
+/// that draws again later gets a new entry.
+pub(super) fn age_views<T>(views: &mut HashMap<u64, T>, idle: impl Fn(&mut T) -> &mut u32) {
+    views.retain(|_, view| {
+        let passes = idle(view);
+        *passes = passes.saturating_add(1);
+        *passes <= VIEW_IDLE_PASSES
+    });
 }
 
 pub(super) struct DocTextures {
@@ -374,6 +391,7 @@ impl Resources {
             compositor_budget: None,
             layer_fit: None,
             compositor_cache_budget: None,
+            foreground_composite_caching: true,
             compositor_focus: None,
             canvas_budget: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(canvas_budget(physical_memory(), None))),
             residency: Default::default(),

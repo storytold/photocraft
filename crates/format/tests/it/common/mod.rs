@@ -76,6 +76,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
     paint.psd_blocks.push((*b"vmsk", blob(4, 40)));
     paint.psd_blocks.push((*b"lnsr", blob(5, 4)));
     paint.psd_id = Some(42);
+    paint.psd_rect = Some(photocraft_doc::Rect::new(-3, 2, 40, 31));
 
     let mut inner = Layer::raster("Inner", pf);
     scribble(inner.surface_mut().unwrap(), 6, hdr);
@@ -105,6 +106,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
     let grad = Layer::new(
         "Gradient",
         LayerContent::Fill(Fill::Gradient {
+            aspect_ratio: 1.0,
             stops: vec![(0.0, Color::BLACK), (1.0, Color::WHITE)],
             angle: 45.0,
             scale: 1.5,
@@ -142,6 +144,8 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
             orientation: text::Orientation::Vertical,
             antialias: text::AntiAlias::Crisp,
             warp: Some(TextWarp { style: "warpArc".into(), value: 25.0, ..Default::default() }),
+            fractional_widths: false,
+            dynamic: Some(text::DynamicText { position: text::DynamicPosition::Centered, reverse: true, ..text::DynamicText::new(text::DynamicLayout::Arch) }),
         }),
     );
     let mut shape = Layer::new(
@@ -180,7 +184,9 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
         LayerContent::Smart(SmartObject {
             contents_id: SmartContentsId::fresh(),
             vector_preview: None,
+            svgz_as_vector: false,
             source: SmartSource::Embedded { file_name: "inner.png".into(), bytes: blob(11, 2000) },
+            source_size: None,
             transform: Affine::scale(0.5),
             smart_filters: vec![SmartFilter {
                 command: "filter.blur.gaussian".into(),
@@ -211,7 +217,9 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
         LayerContent::Smart(SmartObject {
             contents_id: SmartContentsId::fresh(),
             vector_preview: None,
+            svgz_as_vector: false,
             source: SmartSource::Linked { path: "/tmp/linked.psd".into() },
+            source_size: Some(Size::new(17, 23)),
             transform: Affine::IDENTITY,
             smart_filters: vec![],
             cache: None,

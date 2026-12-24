@@ -8,8 +8,9 @@ use photocraft_geom::Size;
 /// Every sample's bits equal (NaN included).
 fn same_bits(got: &Buffer, want: &Buffer, what: &str) {
     assert_eq!(got.rect, want.rect, "{what}: rect");
-    let bits = |b: &Buffer| b.px.iter().flat_map(|p| p.map(f32::to_bits)).collect::<Vec<_>>();
-    assert!(bits(got) == bits(want), "{what}: pixels differ");
+    let got_bits = got.px.iter().map(|pixel| pixel.map(f32::to_bits));
+    let want_bits = want.px.iter().map(|pixel| pixel.map(f32::to_bits));
+    assert!(got_bits.eq(want_bits), "{what}: pixels differ");
 }
 
 fn levels(gamma: f32) -> Adjustment {
@@ -175,6 +176,20 @@ fn hiding_the_top_adjustment_resumes_every_tile_from_the_cache() {
     d.layers[top].visible = true;
     same_bits(&render_cached(&d, bounds, &cache), &render(&d, bounds), "top shown");
     assert_eq!(cache.hits(), 45);
+}
+
+#[test]
+fn edits_the_compositor_never_reads_keep_the_cached_tiles() {
+    let mut d = stack(SampleType::U8);
+    let bounds = d.bounds();
+    let cache = PrefixCache::default();
+    let _ = render_cached(&d, bounds, &cache);
+    let mut sel = photocraft_raster::Surface::new(photocraft_color::PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+    sel.fill_rect(Rect::new(10, 10, 200, 200), &[1.0]);
+    d.selection = Some(sel);
+    d.name = "renamed".into();
+    same_bits(&render_cached(&d, bounds, &cache), &render(&d, bounds), "selection and name changed");
+    assert!(cache.hits() > 0, "a selection or name change resumed from the cache");
 }
 
 #[test]

@@ -247,3 +247,31 @@ fn an_absurd_sparse_reduction_is_refused_without_a_dense_source_read() {
     let result = warp_surface_clipped_for_crop(&src, Rect::new(0, 0, 10_000, 10_000), &h, Interp::Bilinear, Rect::new(0, 0, 1, 1));
     assert!(matches!(result, Err(photocraft_raster::AllocationError::SizeOverflow)));
 }
+
+#[test]
+fn clipping_the_cell_matches_clipping_the_footprint() {
+    let source = Rect::new(-16, -16, 16, 16);
+    for inverse in [
+        Homography([4.0, 2.0, 0.375, 0.0, 4.0, 0.625, 0.0, 0.0, 1.0]),
+        Homography([4.0, -2.5, 0.375, 0.75, 4.0, 0.625, 0.025, -0.04, 1.0]),
+        Homography([-4.0, 2.5, 0.375, -0.75, 4.0, 0.625, 0.025, -0.04, 1.0]),
+    ] {
+        for y in -2..4 {
+            for x in -2..4 {
+                let plan = crop_bilinear_plan(&inverse, x, y, source).unwrap().unwrap();
+                for sy in plan.bounds.y0..plan.bounds.y1 {
+                    for sx in plan.bounds.x0..plan.bounds.x1 {
+                        let mut quad = CropPolygon::quad(plan.points.map(|(u, v)| (u - f64::from(sx), v - f64::from(sy))));
+                        quad.clip(|(u, _)| u).unwrap();
+                        quad.clip(|(u, _)| 1.0 - u).unwrap();
+                        quad.clip(|(_, v)| v).unwrap();
+                        quad.clip(|(_, v)| 1.0 - v).unwrap();
+                        let expected = quad.area().unwrap() * plan.inverse_area;
+                        let actual = plan.weight(sx, sy).unwrap();
+                        assert!((expected - actual).abs() < 1e-12, "cell ({sx}, {sy}): {expected} vs {actual}");
+                    }
+                }
+            }
+        }
+    }
+}

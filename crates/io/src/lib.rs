@@ -50,8 +50,10 @@ pub mod export_estimate;
 mod exr_native;
 pub mod exr_parts;
 mod flat;
+mod generative_map;
 pub mod gradient_bake;
 pub mod guides_map;
+mod png_size;
 mod png_steps;
 pub use gradient_bake::{Method as GradientMethod, bake as bake_gradient, bake_smooth_opacity as bake_gradient_smooth_opacity};
 mod duotone_map;
@@ -61,6 +63,7 @@ pub mod memory;
 mod multichannel_map;
 mod ora;
 mod palette_map;
+mod path_symmetry_map;
 pub use ora::losses as ora_losses;
 mod eps_import;
 pub mod pattern_map;
@@ -88,12 +91,13 @@ pub mod svg;
 mod text_import;
 pub mod text_styles_map;
 pub mod tiff_layers;
+mod timeline_map;
 pub mod vector_map;
 pub mod vector_preview;
 mod xcf;
 
 use craft_psd::{PsdError, PsdFile};
-pub use export_estimate::estimate_export_bytes;
+pub use export_estimate::{estimate_export_bytes, estimate_export_bytes_with};
 use photocraft_codecs::{CodecError, EncodeOptions};
 pub use photocraft_codecs::{DdsCompression, DdsOptions, DpxBits};
 use photocraft_doc::{Adjustment, Document, Layer, LayerContent};
@@ -105,6 +109,8 @@ pub use flat::{
     import_tiff_page, import_tiff_page_with_options, import_webp_frames, opaque_surface, tga_alpha_channel_to_transparency, tga_default_bits,
 };
 pub use png_steps::PngImport;
+// How many pages a PDF has, without rendering them: a multi-page PDF dropped on the canvas is placed page by page.
+pub use pdf_import::page_count as pdf_page_count;
 // Re-exported for the `flat_open_bench` example, which times the tile-building phase of a flat open.
 #[doc(hidden)]
 pub use flat::image_to_document;
@@ -515,6 +521,13 @@ pub struct ExportOptions {
     /// omit it; check the manifest's `full_composite` member ([`photocraft_format::read_full_composite`]
     /// reads it). Off by default.
     pub pcraft_full_composite: bool,
+    /// A flat export of a single layer (Layer › Export As and Quick Export as PNG, #14816): keep
+    /// the alpha channel even when every pixel turns out opaque. The document such a caller passes
+    /// already stores the area its layer never painted as white with a zero alpha, decided where the
+    /// layer is known (#14990: `layer_document` in the engine), not by the exporter. Off by default:
+    /// a whole-document export drops the alpha of an opaque composite, which is what File › Export As
+    /// keeps doing, and formats without an alpha channel are unaffected.
+    pub layer_alpha: bool,
 }
 
 impl Default for ExportOptions {
@@ -536,6 +549,7 @@ impl Default for ExportOptions {
             read_linked_files: true,
             pdf_spot_plates: true,
             pcraft_full_composite: false,
+            layer_alpha: false,
         }
     }
 }
@@ -720,6 +734,12 @@ pub struct ImportOptions {
     /// Optional estimate limit for high-memory approval. When set, approval only applies if
     /// the fresh preflight estimate does not exceed this amount.
     pub psd_approved_estimate: Option<u64>,
+    /// Open a flat image as its pixels are stored, without turning it by its EXIF orientation
+    /// (Preferences › File Handling › Ignore Rotation Metadata). JPEG, PNG (an animated one
+    /// included) and still WebP open as stored; an animated WebP opened as a document, flat TIFF, JPEG XL,
+    /// HEIF, AVIF and camera raws are still turned upright, and a layered TIFF keeps its stored orientation,
+    /// as it always did.
+    pub ignore_rotation: bool,
 }
 
 impl Default for ImportOptions {
@@ -735,6 +755,7 @@ impl Default for ImportOptions {
             pdf_editable: false,
             psd_high_memory_approved: false,
             psd_approved_estimate: None,
+            ignore_rotation: false,
         }
     }
 }
@@ -802,6 +823,10 @@ fn import_psd(
 ) -> Result<ImportResult, IoError> {
     let preflight_error = std::cell::RefCell::new(None);
     let admission_guard: std::cell::RefCell<Option<psd_gate::AdmissionGuard>> = std::cell::RefCell::new(None);
+    // A file read while another import holds admission (a file embedded in the one being opened)
+    // keeps no merged image (#4089): the copy is optional, and the enclosing import's allowance
+    // is left for the pixels it has to read.
+    let nested = std::cell::Cell::new(false);
 
     let parsed = parse(
         &|file| {
@@ -811,13 +836,14 @@ fn import_psd(
                 depth?;
                 let est = psd_budget::estimate(file)?;
 
-                if psd_gate::is_holding_admission() {
+                if psd_gate::in_enclosing_attempt() {
                     // Nested import: it spends the enclosing attempt's remaining allowance and
                     // never resets or re-charges the parent. Cancellation is checked before the
                     // charge, and admission is reentrant here, so a cancelled or refused nested
                     // import leaves the parent's allowance untouched. The caller's explicit
                     // bounds (a lower allowance and a one-shot estimate) still apply before the
                     // parent is charged.
+                    nested.set(true);
                     ctl.check().map_err(|_| IoError::Cancelled)?;
                     memory::nested_import_local_bound(est.total_bytes, opts.psd_max_pixel_bytes, opts.psd_approved_estimate)?;
                     let guard = psd_gate::acquire_decode_admission(ctl)?;
@@ -884,6 +910,8 @@ fn import_psd(
 
     // Read before the conversion, which moves the global blocks into the document.
     let txt2 = file.global_blocks.iter().find(|b| &b.key == b"Txt2").and_then(|b| photocraft_text::psd::parse_txt2(&b.data));
+    // Charged to what this import's allowance has left, while its admission is still held.
+    let keep_merged = if nested.get() { None } else { psd_import::merged_to_keep(&file, ctl)? };
     let (mut document, warnings, psd_damaged, fatal_error) = psd_import::psd_to_document_owned(file, ctl, merged).ok_or(IoError::Cancelled)?;
     // Source reads and allocation failures fail the entire open; partial layers are discarded.
     if let Some(e) = fatal_error {
@@ -892,6 +920,11 @@ fn import_psd(
     *damaged = psd_damaged;
     document.name = name.to_string();
     text_import::prepare(&mut document, txt2.as_ref(), ctl).map_err(|_| IoError::Cancelled)?;
+    // The file's merged image shows its layers as they were read; a file whose layers were not
+    // all read shows something the document does not have.
+    if let Some(keep) = keep_merged.filter(|_| !psd_damaged) {
+        document.metadata.psd_merged = Some(std::sync::Arc::new(keep(&document)));
+    }
     Ok(ImportResult { document, warnings, source_read_only: false, preview_only: false })
 }
 
@@ -982,7 +1015,7 @@ fn import_verified_file(
         && !has_extension(name, photocraft_format::EXTENSION)
         && craft_psd::ReadAt::read_at(&source, 0, &mut magic).is_ok()
         && is_psd(&magic);
-    let result = if let Some(content_digest) = content_digest {
+    let mut result = if let Some(content_digest) = content_digest {
         let bytes = photocraft_format::read::read_all(&mut source.file(), craft_psd::ReadAt::len(&source)).map_err(read_failed)?;
         *content_digest = Some(blake3::hash(&bytes).to_hex().to_string());
         import_for_open_with_as(name, &bytes, Some(photocraft_format::EXTENSION), opts, ctl)
@@ -1029,8 +1062,14 @@ fn import_verified_file(
             return Err(IoError::SourceChanged);
         }
         *identity_out = Some(after);
-    } else if result.is_ok() {
+    } else if let Ok((imported, _)) = &mut result {
         *identity_out = FileIdentity::of_handle(&watch).ok().filter(|after| after == &identity);
+        // A file that changed while it was read may have given its merged image and its layers
+        // from different versions, so the kept merged image may not show the document's layers
+        // (#4089): keep none, and a save renders it from the layers.
+        if identity_out.is_none() {
+            imported.document.metadata.psd_merged = None;
+        }
     }
     result
 }
@@ -1166,7 +1205,8 @@ fn import_stages(
         }
         // PDF (craft-pdf, pure Rust), and EPS through it (craft-ps). AI documents that
         // start with `%PDF-` are PDFs; older PostScript-based ones are read as EPS. A recognized
-        // raster signature wins over a misleading `.pdf` suffix.
+        // raster signature wins over a misleading `.pdf` suffix. [`imports_as_pdf`] makes the same
+        // choice; keep the two in step.
         match photocraft_formats::detect(name, bytes) {
             Some(photocraft_formats::Format::Illustrator) if bytes.starts_with(b"%PDF-") => return pdf_import::import(name, bytes, opts, ctl),
             Some(photocraft_formats::Format::Pdf) => return pdf_import::import(name, bytes, opts, ctl),
@@ -1177,7 +1217,12 @@ fn import_stages(
     };
     match selected {
         Route::Pcraft => {
-            let document = photocraft_format::load_from_bytes(bytes)?;
+            let mut document = photocraft_format::load_from_bytes(bytes)?;
+            // The file's own name, as every other format gives it: a renamed or copied bundle
+            // still carries the name it was saved under (#13412).
+            if let Some(file) = opened_file_name(name) {
+                document.name = file.to_string();
+            }
             Ok(ImportResult { warnings: open_warnings(&document), document, source_read_only: false, preview_only: false })
         }
         Route::Psd | Route::NamedPsd => import_psd(name, ctl, damaged, opts, |want, recover| PsdFile::from_bytes_and_merged_preflight(bytes, want, recover)),
@@ -1249,6 +1294,18 @@ pub fn try_import_smart_object_svg(name: &str, bytes: &[u8], max_decoded_pixels:
     }
 }
 
+/// Whether importing `name` and `bytes` takes the PDF importer, as [`import_stages`] decides it
+/// for a file opened or placed by its name: PDF content, or a `.pdf` with no stronger signature
+/// (the PDF reader finds a header that is not at the very start), and an `.ai` that starts with
+/// `%PDF-`. A raster or SVG signature wins over a `.pdf` name.
+pub fn imports_as_pdf(name: &str, bytes: &[u8]) -> bool {
+    match photocraft_formats::detect(name, bytes) {
+        Some(photocraft_formats::Format::Pdf) => true,
+        Some(photocraft_formats::Format::Illustrator) => bytes.starts_with(b"%PDF-"),
+        _ => false,
+    }
+}
+
 /// Extension names can be wrong (for example, an image downloaded as WebP and renamed `.svg`).
 /// Valid plain SVG is recognized by its XML content; an otherwise unknown `.svg` is passed to the
 /// SVG parser for a useful malformed-file error, and `.svgz` disambiguates gzip streams.
@@ -1276,15 +1333,30 @@ fn has_extension(name: &str, expected: &str) -> bool {
 /// session adopts on the save that wrote it, and the name every other format gives the document
 /// when it is opened (#3312). A bare extension ("pcraft") names no file and changes nothing.
 pub fn named_for_file<'a>(doc: &'a Document, name: &str) -> std::borrow::Cow<'a, Document> {
-    let file = name.contains(['/', '\\', '.']).then(|| name.rsplit(['/', '\\']).next().unwrap_or(name));
-    match file {
-        Some(file) if !file.is_empty() && doc.name != file => {
+    match file_name_of(name) {
+        Some(file) if doc.name != file => {
             let mut owned = (*doc).clone();
             owned.name = file.to_string();
             std::borrow::Cow::Owned(owned)
         }
         _ => std::borrow::Cow::Borrowed(doc),
     }
+}
+
+/// The file name in `name` (a file name, path or bare extension); `None` for a bare extension.
+fn file_name_of(name: &str) -> Option<&str> {
+    let file = name.contains(['/', '\\', '.']).then(|| name.rsplit(['/', '\\']).next().unwrap_or(name))?;
+    (!file.is_empty()).then_some(file)
+}
+
+/// The file name of an opened bundle. Unlike `file_name_of`, a name without any '.' or separator
+/// is a file name too (a bundle renamed to `Y`), unless it is the bare extension `pcraft`.
+fn opened_file_name(name: &str) -> Option<&str> {
+    if name.eq_ignore_ascii_case("pcraft") {
+        return None;
+    }
+    // The platform's own separators: on Unix a backslash is part of a file name.
+    std::path::Path::new(name).file_name()?.to_str().filter(|file| !file.is_empty())
 }
 
 /// Exports `doc` to the format named by `name_or_ext` (a file name, path or
@@ -1381,6 +1453,8 @@ const PCRAFT_FULL_COMPOSITE_PIXELS: u64 = 1 << 26;
 /// before its bytes are assembled: about 2.7 s of 3.0 s for a 24 MP, 5-layer RGB/8 document.
 const PSD_MODEL_DONE: f32 = 0.9;
 
+/// Prepare the requested output; the caller checks scratch health before and after these stages.
+/// Native previews retain compositor RGB samples and embed the profile describing those samples.
 fn export_stages_with_renderer(
     doc: &Document,
     name_or_ext: &str,
@@ -1438,7 +1512,8 @@ fn export_stages_with_renderer(
             ctl.progress(PCRAFT_FULL_COMPOSITE_DONE);
         }
         let full_composite_icc = full_composite.as_ref().map(|_| pcraft_full_composite_icc(doc.as_ref()));
-        let previews = photocraft_format::SaveOptions { thumbnail, composite, full_composite, full_composite_icc };
+        let preview_icc = Some(std::sync::Arc::new(pcraft_full_composite_icc(doc.as_ref())));
+        let previews = photocraft_format::SaveOptions { thumbnail, composite, preview_icc, full_composite, full_composite_icc };
         let bytes = match &opts.pcraft_cache {
             Some(cache) => cache.encode(doc.as_ref(), &previews)?,
             None => photocraft_format::save_to_bytes(doc.as_ref(), &previews)?,
@@ -1507,17 +1582,41 @@ pub fn pcraft_full_composite(doc: &Document) -> Option<photocraft_raster::Rgba8I
     pcraft_full_composite_with(doc, &photocraft_raster::Interrupt::NONE).ok().flatten()
 }
 
-/// The ICC profile of [`pcraft_full_composite`]'s pixels: an RGB document's own profile as stored,
+/// The ICC profile of the compositor's RGB pixels, including [`pcraft_full_composite`] and
+/// native reduced previews: an RGB document's own profile as stored,
 /// a gray document's gray profile as RGB, and sRGB for CMYK, Lab and documents without a usable
 /// profile ([`psd_thumbnail::composite_profile`]).
+///
+/// A gray document's RGB view gets an invertible colorant matrix ([`neutral_rgb_matrix`]), so
+/// viewers that invert the matrix accept the profile; `(v, v, v)` keeps the color of gray `v`.
 pub fn pcraft_full_composite_icc(doc: &Document) -> Vec<u8> {
     let own = doc.icc_profile.as_ref().filter(|bytes| {
         doc.mode == photocraft_color::ColorMode::Rgb && craft_cms::Profile::parse(bytes).is_ok_and(|p| p.color_space == craft_cms::ColorSpace::Rgb)
     });
     match own {
         Some(bytes) => bytes.to_vec(),
-        None => psd_thumbnail::composite_profile(doc).to_bytes().to_vec(),
+        None => {
+            let mut profile = psd_thumbnail::composite_profile(doc);
+            if profile.matrix.is_some_and(|m| craft_cms::math::invert(&m).is_none()) {
+                profile.matrix = Some(neutral_rgb_matrix());
+            }
+            profile.to_bytes().to_vec()
+        }
     }
+}
+
+/// The built-in sRGB colorant matrix with each row scaled to sum to the PCS white (D50), so
+/// `(v, v, v)` maps to `v` times the white, as the gray-as-RGB matrix does.
+fn neutral_rgb_matrix() -> craft_cms::math::Mat3 {
+    let white = craft_cms::math::D50;
+    let mut m = craft_cms::Builtin::Srgb.profile().matrix.unwrap_or(craft_cms::math::IDENTITY);
+    for (row, w) in m.iter_mut().zip(white) {
+        let sum: f64 = row.iter().sum();
+        if sum.abs() > f64::EPSILON {
+            row.iter_mut().for_each(|v| *v *= w / sum);
+        }
+    }
+    m
 }
 
 /// [`pcraft_full_composite`] rendered in bands: `ctl` gets the fraction of rows done, and a
@@ -1597,7 +1696,9 @@ pub fn merged_composite(file: &PsdFile) -> Result<Vec<[f32; 4]>, IoError> {
     // CMYK goes through the colour-managed model conversion (the PSD crate's RGBA preview is a
     // naive, profile-free conversion).
     if let (Some(img), false) = (img, matches!(h.color_mode, craft_psd::ColorMode::Lab | craft_psd::ColorMode::Cmyk)) {
-        let unmatte = file.merged_has_alpha();
+        // The shared decoder already removes the white matte from 8- and 16-bit grayscale.
+        // RGB with alpha returned through the native-precision path above.
+        let unmatte = file.merged_has_alpha() && !(h.color_mode == craft_psd::ColorMode::Grayscale && matches!(h.depth, 8 | 16));
         return Ok(img
             .data
             .as_chunks::<4>()

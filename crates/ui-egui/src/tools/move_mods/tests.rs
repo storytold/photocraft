@@ -229,12 +229,13 @@ fn cmd_arrows_nudge_the_layer_from_the_zoom_tool() {
 }
 
 /// #2474: tools where ⌘ means something else in Photoshop (Pen and path tools, Hand,
-/// Crop, Type) keep ⌘-arrows away from the layer, as does an active Free Transform.
+/// Crop) keep ⌘-arrows away from the layer, as does an active Free Transform. (Type keeps them
+/// only while text is being edited, `hold_keys`.)
 #[test]
 fn cmd_arrows_leave_the_layer_alone_where_cmd_is_not_the_move_tool() {
     let mut app = app_with_layer();
     let id = app.session.active().unwrap().active_layer.unwrap();
-    for tool in [Tool::Pen, Tool::PathSelection, Tool::DirectSelection, Tool::Rectangle, Tool::Hand, Tool::Crop, Tool::Type] {
+    for tool in [Tool::Pen, Tool::PathSelection, Tool::DirectSelection, Tool::Rectangle, Tool::Hand, Tool::Crop] {
         app.ui.tool = tool;
         assert!(!press(&mut app, egui::Key::ArrowRight, CTRL), "{tool:?}");
         assert!(!press(&mut app, egui::Key::ArrowRight, MAC_CMD | egui::Modifiers::SHIFT), "{tool:?}");
@@ -473,7 +474,16 @@ fn arrow_keys_ignored_during_text_edit() {
     let mut app = app_with_layer();
     let id = app.session.active().unwrap().active_layer.unwrap();
     let b0 = bounds(&app, id);
-    app.ui.text_edit = Some(crate::state::TextEdit { layer: id.0, document: None, caret: 0, anchor: 0, session: "test".into(), created: false, mask: false });
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer: id.0,
+        document: None,
+        caret: 0,
+        anchor: 0,
+        session: "test".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    });
     assert!(!press(&mut app, egui::Key::ArrowRight, egui::Modifiers::NONE));
     assert!(!press(&mut app, egui::Key::ArrowDown, egui::Modifiers::SHIFT));
     assert!(!press(&mut app, egui::Key::ArrowLeft, egui::Modifiers::ALT));

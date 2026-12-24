@@ -25,6 +25,57 @@ pub struct Ramp<const N: usize = 4> {
 }
 
 impl Ramp {
+    /// Peak metadata scratch for fallible preparation, including temporary stable-sort indices.
+    pub fn preparation_bytes(f: &Fill) -> Result<usize, photocraft_raster::AllocationError> {
+        use photocraft_raster::AllocationError;
+        let Fill::Gradient { stops, opacity_stops, midpoints, .. } = f else { return Ok(0) };
+        let parts = [
+            stops.len().checked_mul(std::mem::size_of::<(f32, [f32; 4])>()),
+            opacity_stops.len().checked_mul(std::mem::size_of::<(f32, f32)>()),
+            midpoints.len().checked_mul(std::mem::size_of::<f32>()),
+            stops.len().max(opacity_stops.len()).checked_mul(std::mem::size_of::<usize>()),
+        ];
+        parts.into_iter().try_fold(0usize, |sum, bytes| sum.checked_add(bytes.ok_or(AllocationError::SizeOverflow)?).ok_or(AllocationError::SizeOverflow))
+    }
+
+    /// Prepare once with an explicit peak-byte ceiling. Equal-position stops retain their input
+    /// order, like [`Self::new`], without the stable sort's infallible temporary allocation.
+    pub fn try_new(f: &Fill, max_bytes: usize) -> Result<Option<Self>, photocraft_raster::AllocationError> {
+        use photocraft_raster::AllocationError;
+        let Fill::Gradient { stops, opacity_stops, midpoints, .. } = f else { return Ok(None) };
+        let bytes = Self::preparation_bytes(f)?;
+        if bytes > max_bytes {
+            return Err(AllocationError::NotEnoughMemory { bytes });
+        }
+        fn reserve<T>(len: usize) -> Result<Vec<T>, AllocationError> {
+            let bytes = len.checked_mul(std::mem::size_of::<T>()).ok_or(AllocationError::SizeOverflow)?;
+            let mut values = Vec::new();
+            values.try_reserve_exact(len).map_err(|_| AllocationError::NotEnoughMemory { bytes })?;
+            Ok(values)
+        }
+        let mut color = reserve(stops.len())?;
+        let mut opacity = reserve(opacity_stops.len())?;
+        let mut mids = reserve(midpoints.len())?;
+        let mut order = reserve(stops.len().max(opacity_stops.len()))?;
+        order.extend(0..stops.len());
+        order.sort_unstable_by(|a, b| stops.get(*a).zip(stops.get(*b)).map_or_else(|| a.cmp(b), |(left, right)| left.0.total_cmp(&right.0).then(a.cmp(b))));
+        for &index in &order {
+            let &(position, color_value) = stops.get(index).ok_or(AllocationError::SizeOverflow)?;
+            let rgb = color_value.to_rgb();
+            color.push((position, [rgb[0], rgb[1], rgb[2], color_value.alpha]));
+        }
+        order.clear();
+        order.extend(0..opacity_stops.len());
+        order.sort_unstable_by(|a, b| {
+            opacity_stops.get(*a).zip(opacity_stops.get(*b)).map_or_else(|| a.cmp(b), |(left, right)| left.0.total_cmp(&right.0).then(a.cmp(b)))
+        });
+        for index in order {
+            opacity.push(*opacity_stops.get(index).ok_or(AllocationError::SizeOverflow)?);
+        }
+        mids.extend_from_slice(midpoints);
+        Ok(Some(Self { color, mids, opacity }))
+    }
+
     /// The ramp of a gradient fill (`None` for other fills).
     pub fn new(f: &Fill) -> Option<Ramp> {
         Self::with_colors(f, |c| {
@@ -142,7 +193,13 @@ pub fn render_quantized(f: &Fill, rect: Rect, frame: Rect, quantum: Option<f32>)
 
 /// Render into caller-owned pixels so compositor paths can use fallible pooled storage.
 pub(crate) fn render_quantized_into(f: &Fill, rect: Rect, frame: Rect, quantum: Option<f32>, px: &mut [[f32; 4]]) {
-    render_ramp_into(f, rect, frame, Ramp::new(f), quantum, px);
+    let ramp = Ramp::new(f);
+    render_ramp_into(f, rect, frame, ramp.as_ref(), quantum, px);
+}
+
+/// Reuse prepared metadata while retaining the ordinary fill geometry, dither and depth rules.
+pub fn render_prepared_into(f: &Fill, ramp: &Ramp, rect: Rect, frame: Rect, quantum: Option<f32>, px: &mut [[f32; 4]]) {
+    render_ramp_into(f, rect, frame, Some(ramp), quantum, px);
 }
 
 /// Native CMYK solid/gradient pixels at document depth; patterns return `None`.
@@ -167,12 +224,12 @@ pub fn render_cmyk_fill(f: &Fill, rect: Rect, frame: Rect, depth: photocraft_col
 
 fn render_ramp<const N: usize>(f: &Fill, rect: Rect, frame: Rect, ramp: Option<Ramp<N>>, quantum: Option<f32>) -> Vec<[f32; N]> {
     let mut px = vec![[0.0f32; N]; rect.width() as usize * rect.height() as usize];
-    render_ramp_into(f, rect, frame, ramp, quantum, &mut px);
+    render_ramp_into(f, rect, frame, ramp.as_ref(), quantum, &mut px);
     px
 }
 
-fn render_ramp_into<const N: usize>(f: &Fill, rect: Rect, frame: Rect, ramp: Option<Ramp<N>>, quantum: Option<f32>, px: &mut [[f32; N]]) {
-    let (Some(ramp), Fill::Gradient { angle, scale, style, reverse, offset, dither: dith, .. }) = (ramp, f) else {
+fn render_ramp_into<const N: usize>(f: &Fill, rect: Rect, frame: Rect, ramp: Option<&Ramp<N>>, quantum: Option<f32>, px: &mut [[f32; N]]) {
+    let (Some(ramp), Fill::Gradient { angle, scale, aspect_ratio, style, reverse, offset, dither: dith, .. }) = (ramp, f) else {
         px.fill([0.0; N]);
         return;
     };
@@ -182,10 +239,29 @@ fn render_ramp_into<const N: usize>(f: &Fill, rect: Rect, frame: Rect, ramp: Opt
     }
     // Linear and Reflected end points on whole pixels, as Photoshop (crate::fill_layout).
     let (angle, scale, offset) = &crate::fill_layout::gradient_layout(*style, *angle, *scale, *offset, frame);
+    let ratio = if aspect_ratio.is_finite() { aspect_ratio.clamp(1.0, 20.0) } else { 1.0 };
+    let ellipse = (ratio != 1.0 && matches!(style, GradientStyle::Radial | GradientStyle::Diamond)).then(|| {
+        let (w, h) = frame_dims(frame);
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let (_, len) = gradient_units(*angle, w, h);
+        (w / 2.0 + offset.0 * w, h / 2.0 + offset.1 * h, sin, cos, len * scale.max(1e-3) / 2.0)
+    });
     let row = |y: i32, out: &mut [[f32; N]]| {
         for (i, p) in out.iter_mut().enumerate() {
             let x = rect.x0 + i as i32;
-            let t = crate::effects::gradient_t(*style, *angle, *scale, *reverse, *offset, frame, x as f32 + 0.5, y as f32 + 0.5);
+            let t = if let Some((cx, cy, sin, cos, radius)) = ellipse {
+                // Subtract the frame origin before converting to float: a fractional correction
+                // to a large absolute pixel position would round off before measuring the reach.
+                let dx = (i64::from(x) - i64::from(frame.x0)) as f32 + 0.5 - cx;
+                let dy = (i64::from(y) - i64::from(frame.y0)) as f32 + 0.5 - cy;
+                let along = dx * cos - dy * sin;
+                let across = (dx * sin + dy * cos) * ratio;
+                let reach = if *style == GradientStyle::Radial { (along * along + across * across).sqrt() } else { along.abs() + across.abs() };
+                let t = (reach / radius).clamp(0.0, 1.0);
+                if *reverse { 1.0 - t } else { t }
+            } else {
+                crate::effects::gradient_t(*style, *angle, *scale, *reverse, *offset, frame, x as f32 + 0.5, y as f32 + 0.5)
+            };
             *p = ramp.sample(t);
             if *dith {
                 dither_channels_to(p.get_mut(..N.saturating_sub(1)).unwrap_or_default(), x, y, quantum);
@@ -269,6 +345,46 @@ pub fn from_handles(style: GradientStyle, from: [f32; 2], to: [f32; 2], frame: R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_mask_aligned_ellipses_keep_their_ramp_far_from_the_canvas_origin() {
+        use photocraft_doc::{Color, Layer, LayerContent, LayerMask};
+
+        let canvas = Rect::new(0, 0, 300_000, 32);
+        let sample = |fill: &Fill, origin| {
+            let expected_frame = Rect::new(origin, 8, origin + 4, 12);
+            let mut layer = Layer::new("Masked gradient", LayerContent::Fill(fill.clone()));
+            let mut mask = LayerMask::hide_all();
+            mask.surface.fill_rect(expected_frame, &[1.0]);
+            layer.mask = Some(mask);
+            let frame = crate::content::fill_frame(&layer, canvas);
+            assert_eq!(frame, expected_frame);
+            render(fill, Rect::new(origin + 3, 9, origin + 4, 10), frame)[0]
+        };
+
+        let angle = 37.0_f64;
+        let scale = 2.0_f64;
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let (dx, dy) = (1.5_f64, -0.5_f64);
+        let along = dx * cos - dy * sin;
+        for style in [GradientStyle::Radial, GradientStyle::Diamond] {
+            for ratio in [1.0_f64, 3.0] {
+                let across = (dx * sin + dy * cos) * ratio;
+                let reach = if style == GradientStyle::Radial { along.hypot(across) } else { along.abs() + across.abs() };
+                let t = (reach / (2.0 * scale)) as f32;
+                let mut fill = Fill::gradient(vec![(t - 0.01, Color::BLACK), (t + 0.01, Color::WHITE)], angle as f32, scale as f32, style, false);
+                if let Fill::Gradient { aspect_ratio, align, dither, .. } = &mut fill {
+                    *aspect_ratio = ratio as f32;
+                    *align = true;
+                    *dither = false;
+                }
+                let near = sample(&fill, 0);
+                let far = sample(&fill, 190_000);
+                assert!((near[0] - 0.5).abs() < 1e-4, "{style:?} ratio {ratio}: independent midpoint {near:?}");
+                assert_eq!(near, far, "{style:?} ratio {ratio} changes when only the mask frame's origin moves");
+            }
+        }
+    }
 
     /// A NaN position (from a non-finite angle in a file) returns the last stop and does not panic.
     #[test]
@@ -367,6 +483,7 @@ mod tests {
     #[test]
     fn ramp_midpoints_and_opacity() {
         let f = Fill::Gradient {
+            aspect_ratio: 1.0,
             stops: vec![(1.0, Color::WHITE), (0.0, Color::BLACK)],
             angle: 0.0,
             scale: 1.0,

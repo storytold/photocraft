@@ -18,9 +18,11 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod area;
+mod bitmap_glyphs;
 pub mod cjk;
 mod color_glyphs;
 pub mod craft_fonts;
+mod cut_text;
 mod digits;
 #[cfg(test)]
 mod digits_tests;
@@ -34,12 +36,17 @@ pub mod layout;
 pub mod match_font;
 #[cfg(test)]
 mod match_font_recognition_tests;
+pub mod opentype_features;
+#[cfg(test)]
+mod opentype_features_per_language_tests;
+mod opentype_language_tags;
 pub mod optical;
 pub mod psd;
 mod psd_path;
 pub mod psd_styles;
 pub mod raster;
 pub mod render;
+mod script_ranges;
 pub mod scripts;
 pub mod served;
 pub mod spell;
@@ -49,10 +56,12 @@ use photocraft_color::PixelFormat;
 use photocraft_doc::TextLayer;
 
 pub use craft_fonts::{CRAFT_FONTS, CraftFont};
+pub use cut_text::CutText;
 pub use font_class::{FamilyTraits, FontClass, FontFormat};
 pub use fonts::{FaceInfo, FontDb, ResolvedFont};
 pub use layout::{
-    ClusterInfo, LineInfo, PlacedGlyph, TextLayout, byte_index, char_index, hit_char, line_edge, line_index, line_step, text_point_inside, word_boundary,
+    ClusterInfo, LineInfo, PlacedGlyph, TextLayout, byte_index, char_index, hit_char, hit_char_on_line, line_edge, line_index, line_step, text_point_inside,
+    text_point_on_line, word_boundary,
 };
 pub use render::Rendered;
 
@@ -84,6 +93,19 @@ impl TextEngine {
         self.layouter.layout(&mut self.fonts, layer, dpi)
     }
 
+    /// Whether `layer` is drawn in the Dynamic Text Block layout. Without a text box, on a path, or
+    /// with very long text a Block layer is drawn as ordinary type.
+    pub fn fits_block(layer: &TextLayer) -> bool {
+        layout::block::fits_block(layer)
+    }
+
+    /// How tall (vertical type: wide) a Dynamic Text Block layer's text is, in text-space pixels,
+    /// when it keeps its line breaks, spans its box and has the spacing `dynamic`. `None` for a
+    /// layer that is laid out as ordinary type.
+    pub fn block_extent(&mut self, layer: &TextLayer, dynamic: photocraft_doc::text::DynamicText, dpi: f32) -> Option<f32> {
+        self.layouter.block_extent(&mut self.fonts, layer, dynamic, dpi)
+    }
+
     /// Kerning (1/1000 em) between the character starting at byte `at` and the next one, as
     /// laid out: the manual kern, or the automatic (metrics / optical) kerning of the pair.
     /// `None` when there is no such pair on one line.
@@ -99,7 +121,18 @@ impl TextEngine {
             let b = l.clusters.iter().find(|c| c.range.start == next)?;
             (a.line == b.line && !a.rtl).then_some(b.x - a.x)
         };
-        let with = gap(&self.layout(layer, dpi))?;
+        let laid = gap(&self.layout(layer, dpi))?;
+        // Measured on unwrapped copies when the text wraps (box or area type): unkerning the
+        // character can widen it (a Japanese character in Metrics loses its proportional width)
+        // and push the pair onto two lines, although it sits on one as laid out.
+        let wraps = matches!(layer.shape, photocraft_doc::text::TextShape::Box { .. } | photocraft_doc::text::TextShape::Area { .. });
+        let unwrapped = |mut l: TextLayer| {
+            if wraps {
+                l.shape = photocraft_doc::text::TextShape::Point;
+            }
+            l
+        };
+        let with = if wraps { gap(&self.layout(&unwrapped(layer.clone()), dpi))? } else { laid };
         // Em of the pair's first character (px).
         let mut acc = 0;
         let style_run = runs.iter().find(|r| {
@@ -131,7 +164,7 @@ impl TextEngine {
             push(next.clamp(start, end), end, false);
             start = end;
         }
-        let without = gap(&self.layout(&plain, dpi))?;
+        let without = gap(&self.layout(&unwrapped(plain), dpi))?;
         let k = (with - without) / em * 1000.0;
         k.is_finite().then_some(k)
     }
@@ -224,6 +257,13 @@ fn new_shared() -> std::sync::Mutex<TextEngine> {
 /// code that runs every UI frame uses [`try_shared`] instead.
 pub fn shared() -> &'static std::sync::Mutex<TextEngine> {
     SHARED.get_or_init(new_shared)
+}
+
+/// A new engine with the fonts [`shared`] starts with (bundled, plus the installed fonts where it
+/// reads them), for work on a thread of its own that must not hold the shared engine's lock (Match
+/// Font's search, [`match_font::MatchFontJob`]).
+pub fn engine_like_shared() -> TextEngine {
+    if uses_system_fonts() { TextEngine::with_system_fonts() } else { TextEngine::new() }
 }
 
 /// [`shared`] without blocking: `None` while the system font scan is still running on its
@@ -373,8 +413,14 @@ mod warm {
 #[cfg(test)]
 mod baseline_shift_caret_tests;
 #[cfg(test)]
+mod block_tests;
+#[cfg(test)]
 mod color_tests;
 #[cfg(test)]
+mod list_marker_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod type_box_tests;
 #[cfg(test)]
 mod vertical_tests;

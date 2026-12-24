@@ -12,6 +12,9 @@ pub const APP_PAGE: &str = "https://getartcraft.com/apps/photocraft";
 pub const TUTORIALS: &str = "https://getartcraft.com/tutorials";
 pub const GITHUB: &str = "https://github.com/storytold/photocraft";
 pub const ISSUES: &str = "https://github.com/storytold/photocraft/issues";
+/// The user guide page about painting on a Smart Object (`docs/user/guides/paint-on-a-smart-object.md`), which the
+/// Classic gradient's Smart Object alert opens with Learn More (#12584).
+pub const SMART_OBJECT_HELP: &str = "https://getartcraft.com/docs/photocraft/guides/paint-on-a-smart-object";
 
 /// Help-menu link commands: (id, url). Labels live in `menus::UI_COMMANDS`.
 pub const COMMANDS: &[(&str, &str)] =

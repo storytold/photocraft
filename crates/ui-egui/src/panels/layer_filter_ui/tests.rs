@@ -107,7 +107,7 @@ fn patched_reads_the_protocol_and_refuses_bad_values() {
         (json!({"attribute": "hidden"}), "noAdvancedBlending"),
         (json!({"attribute": 3}), "attribute"),
         (json!({"attribute": null}), "attribute"),
-        (json!({"smart": ["library"]}), "library"),
+        (json!({"smart": ["cloud"]}), "cloud"),
         (json!({"smart": "linked"}), "list"),
         (json!({"by": "kind", "smart": [1]}), "smart"),
     ];

@@ -5,7 +5,7 @@
 //! commands after the host ran, once each, so a second pass in a frame (which gets no new pointer input) edits nothing.
 
 use craft::behavior::kurbo::Point;
-use craft::behavior::{CancelReason, CountMark, Cursor, CursorBadge, CursorIcon, EditEvent, Input, Metrics, Mixed, PaintedCursor, PointerButton};
+use craft::behavior::{CancelReason, CountMark, Cursor, CursorBadge, CursorIcon, EditEvent, Input, Metrics, PaintedCursor, PointerButton};
 use craft::color_ui::ui::{ColorSamplerMarks, ColorSamplerPass, ColorSamplerTool, ColorSamplers, SamplerEvent};
 use craft::draw::ui::{RulerLine, RulerPass, RulerTool};
 use craft::keymap::Mods;
@@ -27,8 +27,14 @@ use crate::state::Tool;
 /// The family's state between passes, kept in `CanvasTools::analysis`.
 pub(crate) struct AnalysisTools {
     ruler: RulerTool,
+    /// The live Ruler line while a drag is in progress (`RulerTool` does not store it between passes).
+    ruler_draft: Option<Option<RulerLine>>,
     scale: ScaleRuler,
     sampler: ColorSamplerTool,
+    /// The existing point a Color Sampler press landed on.
+    sampler_press: Option<usize>,
+    /// The Color Sampler tool's events of its finished gestures, before [`drain`] runs them.
+    sampler_events: Vec<SamplerEvent>,
     /// The document's points as the framework's collection, which the sampler pass borrows. It is rebuilt from the
     /// document at every pass (`tool`); it is storage for that borrow, not state.
     samplers: ColorSamplers,
@@ -42,8 +48,11 @@ impl Default for AnalysisTools {
     fn default() -> Self {
         Self {
             ruler: RulerTool::new(),
+            ruler_draft: None,
             scale: ScaleRuler::default(),
             sampler: ColorSamplerTool::new(),
+            sampler_press: None,
+            sampler_events: Vec::new(),
             samplers: ColorSamplers::new(),
             shift: SamplerShift::default(),
             count: CountTool::default(),
@@ -148,14 +157,24 @@ fn ruler_line(app: &PhotocraftApp) -> Option<RulerLine> {
     })
 }
 
+/// The active document's Ruler line, or the live draft while a Ruler drag is in progress.
+pub(crate) fn live_ruler(app: &PhotocraftApp) -> Option<photocraft_doc::Ruler> {
+    if app.ui.tool == Tool::Ruler
+        && let Some(draft) = app.canvas_tools.analysis.ruler_draft
+    {
+        return draft.map(|l| photocraft_doc::Ruler { start: [l.start.x, l.start.y], end: [l.end.x, l.end.y], protractor: l.protractor.map(|p| [p.x, p.y]) });
+    }
+    app.session.active()?.doc.measurement.ruler
+}
+
 /// The tool of `Tool::{Ruler, ColorSampler, Count, Note}` for one pass.
 pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut AnalysisTools, host: CanvasHost) -> FamilyTool<'a> {
     let tool = scope.with_app(|app| app.ui.tool);
-    let AnalysisTools { ruler, scale, sampler, samplers, shift, count, note } = state;
+    let AnalysisTools { ruler, ruler_draft, scale, sampler, samplers, sampler_press, sampler_events, shift, count, note } = state;
     match tool {
         Tool::Ruler if scope.with_app(|app| scale_ruler_on(app, host)) => Box::new(scale.tool.pass(scale.line)),
         Tool::Ruler => {
-            let line = scope.with_app(|app| ruler_line(app));
+            let line = ruler_draft.unwrap_or_else(|| scope.with_app(|app| ruler_line(app)));
             Box::new(CommandMoves(ruler.pass(line)))
         }
         // PLAN: with no document the old tool said "No document open" in the status line on a press; the host runs no
@@ -164,7 +183,7 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut AnalysisTools, h
             Some((built, size)) => {
                 *samplers = built;
                 let samplers: &'a ColorSamplers = samplers;
-                Box::new(SamplerTool { inner: sampler.pass(samplers, size), samplers, size, shift })
+                Box::new(SamplerTool { inner: sampler.pass(samplers, size), samplers, shift, pressed: sampler_press, events: sampler_events })
             }
             None => Box::new(NoTool),
         },
@@ -208,13 +227,19 @@ fn shift_target(press: [f64; 2], anchor: [f64; 2], p: [f64; 2]) -> [f64; 2] {
 /// measured and stays the Move tool's, as the Eyedropper's ⌘ press does (#11749).
 ///
 /// Shift (#11730): a drag with Shift reaches the pass at the point held to a horizontal or vertical line, for an
-/// existing point and for a new one. Whether the drag ends on or off the document is still decided by the pointer
-/// itself, so a Shift drag off the document removes the point and places none, as without Shift.
+/// existing point and for a new one. Whether the drag ends on or off the document is decided by that constrained
+/// point, the one the marker shows: a sideways Shift drag whose pointer drifts past the edge keeps the point on
+/// its row inside the document, and a Shift drag whose constrained point is off the document removes the point
+/// and places none, as without Shift (#23965).
+///
+/// A click on a point, or a drag that ends on the point's own pixel, is a Drag Color Sampler step too (#11728): the
+/// framework's pass reports no event for it, so this one does.
 struct SamplerTool<'a> {
     inner: ColorSamplerPass<'a>,
     samplers: &'a ColorSamplers,
-    size: [u32; 2],
     shift: &'a mut SamplerShift,
+    pressed: &'a mut Option<usize>,
+    events: &'a mut Vec<SamplerEvent>,
 }
 
 impl SamplerTool<'_> {
@@ -229,14 +254,12 @@ impl SamplerTool<'_> {
         self.inner.hit(cx, pointer.pos)
     }
 
-    /// `pointer` moved to the constrained point when Shift is held and a drag is running.
+    /// `pointer` moved to the constrained point when Shift is held and a drag is running. The constraint
+    /// applies off the document too: the release decides on or off by the constrained point, so what the
+    /// marker showed during the drag is what lands (#23965).
     fn constrained(&self, pointer: &ToolPointer, cx: &ToolContext<'_>) -> ToolPointer {
         let (Some(press), true) = (self.shift.press, pointer.mods.shift) else { return *pointer };
         let (Some(space), Some(raw)) = (cx.space(), doc_at(cx, pointer.pos)) else { return *pointer };
-        let inside = (0.0..f64::from(self.size[0])).contains(&raw[0]) && (0.0..f64::from(self.size[1])).contains(&raw[1]);
-        if !inside {
-            return *pointer;
-        }
         let to = shift_target(press, self.shift.anchor, raw);
         let mut moved = *pointer;
         // An equal-distance diagonal stays free, where the pointer is. A row or column goes to the centre of the pixel
@@ -252,6 +275,7 @@ impl SamplerTool<'_> {
 
 impl CanvasTool for SamplerTool<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        *self.pressed = None;
         let hit_index = self.inner.hit(cx, pointer.pos);
         // Off a point a ⌘ press is the Move stand-in's.
         if Self::command(pointer.mods) && hit_index.is_none() {
@@ -263,6 +287,7 @@ impl CanvasTool for SamplerTool<'_> {
         let action = self.inner.press(pointer, cx);
         self.shift.press = at.filter(|_| action == ToolAction::Claimed);
         self.shift.anchor = hit.or(at).unwrap_or_default();
+        *self.pressed = hit_index.filter(|_| action == ToolAction::Claimed);
         action
     }
 
@@ -274,11 +299,21 @@ impl CanvasTool for SamplerTool<'_> {
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let pointer = self.constrained(pointer, cx);
         self.shift.press = None;
+        self.events.extend(self.inner.take_events());
         self.inner.release(&pointer, cx);
+        let mut landed = self.inner.take_events();
+        if let Some(index) = self.pressed.take()
+            && landed.is_empty()
+            && let Some(&point) = self.samplers.points().get(index)
+        {
+            landed.push(SamplerEvent::moved(index, point));
+        }
+        self.events.extend(landed);
     }
 
     fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
         self.shift.press = None;
+        *self.pressed = None;
         self.inner.cancel(reason, cx);
     }
 
@@ -308,6 +343,26 @@ impl CanvasTool for SamplerTool<'_> {
     fn command_form(&self) -> ToolPath {
         self.inner.command_form()
     }
+}
+
+/// The active document's Color Sampler points as the canvas shows them: a point a drag carries is on the pixel under
+/// the pointer, before the release places it. Off the document a carried point stays where the document has it.
+pub(crate) fn live_samplers(app: &PhotocraftApp) -> Vec<[f64; 2]> {
+    let Some(st) = app.session.active() else { return Vec::new() };
+    let mut points = st.color_samplers.clone();
+    let Some(carried) = app.canvas_tools.analysis.sampler.carried() else { return points };
+    let [x, y] = pixel_centre(carried.at);
+    if (0.0..f64::from(st.doc.size.width)).contains(&x) && (0.0..f64::from(st.doc.size.height)).contains(&y) {
+        match carried.index {
+            Some(index) => {
+                if let Some(point) = points.get_mut(index) {
+                    *point = [x, y];
+                }
+            }
+            None => points.push([x, y]),
+        }
+    }
+    points
 }
 
 /// The point the Color Sampler tool is carrying, as the marks draw it.
@@ -403,19 +458,29 @@ impl CanvasTool for CommandMoves<'_> {
 
 /// Turns the events the tools reported into engine commands, in order.
 pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut AnalysisTools, _response: &ToolHostResponse) {
+    if app.ui.tool != Tool::Ruler {
+        state.ruler_draft = None;
+    }
     state.scale.drain(app);
     for event in state.ruler.take_events() {
         match event {
-            // A drag's updates are not applied: the pass shows the running line from the tool's own proposal, and the
-            // document takes the line once, at the commit.
-            EditEvent::Commit { after, .. } => set_ruler(app, after),
-            EditEvent::Set { after, .. } => set_ruler(app, after),
-            // Escape: the line from before the press comes back.
-            EditEvent::Cancel { before: Some(Mixed::Same(line)), .. } => set_ruler(app, line),
+            // `RulerTool` does not store the running line between passes; keep the drag's proposal
+            // here so subsequent frames can drag and paint it, and commit to the document once.
+            EditEvent::Update { value, .. } => state.ruler_draft = Some(value),
+            EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
+                state.ruler_draft = None;
+                set_ruler(app, after);
+            }
+            // Escape or a tool/document switch: the draft is never saved to the document during a drag, so
+            // dropping it is all a cancel needs.
+            EditEvent::Cancel { .. } => state.ruler_draft = None,
             _ => {}
         }
     }
-    for event in state.sampler.take_events() {
+    // The Eyedropper carries points through the framework's own pass (`sampler_pass`), whose events stay in the tool.
+    let mut sampler_events = std::mem::take(&mut state.sampler_events);
+    sampler_events.extend(state.sampler.take_events());
+    for event in sampler_events {
         let result = match event {
             SamplerEvent::Add { at, .. } => {
                 if app.session.active().is_some_and(|st| st.color_samplers.len() >= photocraft_engine::sampler_cmds::MAX_SAMPLERS) {
@@ -424,6 +489,9 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut AnalysisTools, _respons
                 }
                 let r = app.run("view.colorSamplers.add", json!({"x": at[0], "y": at[1]}));
                 if r.is_ok() {
+                    // As with Count below: a new point with no marker or Info row looks like the click did nothing, so
+                    // adding one shows Color Samplers again.
+                    app.ui.analysis.hide_color_samplers = false;
                     reveal_info_panel(app);
                 }
                 r
@@ -531,7 +599,8 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, host:
     let scale = scale_ruler_on(app, host);
     let view = &app.ui.view;
     let (show_count, show_notes, extras) = (view.shows(view.show.count), view.shows(view.show.notes), view.extras);
-    let line = ruler_line(app).filter(|_| extras);
+    let line =
+        if app.ui.tool == Tool::Ruler { app.canvas_tools.analysis.ruler_draft.unwrap_or_else(|| ruler_line(app)) } else { ruler_line(app) }.filter(|_| extras);
     let samplers = if extras && !app.ui.analysis.hide_color_samplers { samplers_of(app).map(|(samplers, _)| samplers) } else { None };
     let groups: Vec<CountGroupMarks> = if show_count {
         app.session.active().map_or_else(Vec::new, |d| {

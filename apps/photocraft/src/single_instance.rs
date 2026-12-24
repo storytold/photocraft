@@ -275,8 +275,11 @@ impl Primary {
         // Dropping the senders refuses every connection still waiting for the UI.
         self.shared.inbox.lock().unwrap_or_else(PoisonError::into_inner).pending.clear();
         #[cfg(unix)]
-        if let Some(path) = self.socket.lock().unwrap_or_else(PoisonError::into_inner).take() {
-            let _ = std::fs::remove_file(path);
+        if let Some(path) = self.socket.lock().unwrap_or_else(PoisonError::into_inner).take()
+            && let Err(e) = std::fs::remove_file(&path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("could not remove the control socket {}: {e}", path.display());
         }
         let mut lock = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(file) = lock.take() {
@@ -492,7 +495,11 @@ impl Listener {
                     std::fs::create_dir_all(parent).map_err(at)?;
                 }
                 // This process holds the lock, so a file already there is a crashed primary's.
-                let _ = std::fs::remove_file(path);
+                if let Err(e) = std::fs::remove_file(path)
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    log::warn!("could not remove the stale socket {}: {e}", path.display());
+                }
                 let listener = UnixListener::bind(path).map_err(at)?;
                 // The runtime directory is the user's alone already; keep the socket so too.
                 std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).map_err(at)?;
@@ -590,7 +597,9 @@ fn serve_client(mut stream: Stream, token: &str, shared: &Shared, timing: Timing
     }
     let taken = parse_request(&line, token).is_some_and(|(paths, wait)| shared.hand_over(paths, wait.min(timing.ack)));
     let reply = if taken { json!({"ok": true}) } else { json!({"ok": false, "error": "not taken"}) };
-    let _ = write_message(&mut stream, &reply, Instant::now() + timing.request);
+    if let Err(e) = write_message(&mut stream, &reply, Instant::now() + timing.request) {
+        log::debug!("could not send the reply: {e}");
+    }
 }
 
 /// A reader that fails once `until` passes, however slowly the bytes trickle in.
@@ -637,7 +646,11 @@ fn write_info(dir: &Path, endpoint: &Endpoint, token: &str) -> Result<(), String
     }
     let body = body.to_string();
     // A leftover from a crash could carry wider permissions; the mode applies only on create.
-    let _ = std::fs::remove_file(&tmp);
+    if let Err(e) = std::fs::remove_file(&tmp)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        log::warn!("could not remove the leftover {}: {e}", tmp.display());
+    }
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -653,8 +666,11 @@ fn write_info(dir: &Path, endpoint: &Endpoint, token: &str) -> Result<(), String
 fn remove_info(dir: &Path) {
     let path = dir.join(INFO_FILE);
     let pid = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v.get("pid")?.as_u64());
-    if pid == Some(u64::from(std::process::id())) {
-        let _ = std::fs::remove_file(&path);
+    if pid == Some(u64::from(std::process::id()))
+        && let Err(e) = std::fs::remove_file(&path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        log::warn!("could not remove {}: {e}", path.display());
     }
 }
 

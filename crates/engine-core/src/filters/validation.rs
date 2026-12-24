@@ -13,11 +13,20 @@ use crate::{EngineError, Result};
 const DIALOG_RANGES: &[(&str, &str)] = &[
     ("filter.render.lensFlare", "centerX"),
     ("filter.render.lensFlare", "centerY"),
+    // A scripted Extrude past the dialog's range runs with the closest allowed value (#29820).
+    ("filter.stylize.extrude", "size"),
+    ("filter.stylize.extrude", "depth"),
     ("filter.cameraRaw", "exposure"),
     ("image.adjustments.selectiveColor", "cyan"),
     ("image.adjustments.selectiveColor", "magenta"),
     ("image.adjustments.selectiveColor", "yellow"),
     ("image.adjustments.selectiveColor", "black"),
+    // Script Levels input points past the dialog's range clamp, or cross into a threshold (#25750).
+    ("image.adjustments.levels", "inBlack"),
+    ("image.adjustments.levels", "inWhite"),
+    // A scripted Dust & Scratches past the dialog's range runs with the closest allowed value (#29584).
+    ("filter.noise.dustAndScratches", "radius"),
+    ("filter.noise.dustAndScratches", "threshold"),
 ];
 
 /// The commands whose values are checked against their schema: the pixel filters (the gallery
@@ -63,8 +72,9 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
                         (o.len() == 1 && (o.get("name").and_then(Value::as_str).is_some() || o.get("background") == Some(&Value::Bool(true))))
                             || o.contains_key("index")
                             || o.contains_key("ordinal")
+                            || o.contains_key("psdId")
                     }),
-                r#"a layer id, name, {"name":string}, {"background":true}, or an index/ordinal selector"#.into(),
+                r#"a layer id, name, {"name":string}, {"background":true}, or an index/ordinal/psdId selector"#.into(),
             ),
             (None, "coalesce") => (value.is_string(), "a string".into()),
             (None, "target") if id.starts_with("filter.") => (

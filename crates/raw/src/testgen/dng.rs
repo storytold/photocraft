@@ -181,6 +181,11 @@ impl DngSpec {
     }
 
     pub fn build(&self) -> Vec<u8> {
+        self.build_with_gps_ifd(Vec::new())
+    }
+
+    /// Adds a GPS directory to IFD0 of the generated DNG.
+    pub fn build_with_gps_ifd(&self, gps: Vec<(u16, Val)>) -> Vec<u8> {
         let mut t = TiffBuilder { big_endian: self.big_endian, ..Default::default() };
         let mut raw = self.raw_base_tags();
         self.push_storage_tags(&mut t, &mut raw);
@@ -198,6 +203,10 @@ impl DngSpec {
         let mut ifd0 = self.ifd0_base_tags(thumb, raw_ifd);
         self.push_color_tags(&mut ifd0);
         ifd0.extend(self.ifd0_extra.iter().cloned());
+        if !gps.is_empty() {
+            let gps_ifd = t.ifd(gps);
+            ifd0.push((34853, Val::Ifds(vec![gps_ifd]))); // GPSInfoIFDPointer
+        }
         let i0 = t.ifd(ifd0);
         t.chain = vec![i0];
         t.build()
@@ -540,5 +549,20 @@ pub fn map_polynomial_opcode_list(area: [u32; 4], planes: &[(u32, Vec<f64>)]) ->
         }
         b.extend_from_slice(&p);
     }
+    b
+}
+
+/// An OpcodeList3 with one WarpRectilinear opcode (ID 1, DNG 1.7 chapter 7): `planes` coefficient
+/// sets `[kr0, kr1, kr2, kr3, kt0, kt1]` and the optical centre `[cx, cy]` relative to the image.
+pub fn warp_rectilinear_opcode_list(planes: &[[f64; 6]], center: [f64; 2]) -> Vec<u8> {
+    let mut p = (planes.len() as u32).to_be_bytes().to_vec();
+    for v in planes.iter().flatten().chain(&center) {
+        p.extend_from_slice(&v.to_be_bytes());
+    }
+    let mut b = 1u32.to_be_bytes().to_vec();
+    for v in [1u32, 0x0103_0000, 0, p.len() as u32] {
+        b.extend_from_slice(&v.to_be_bytes());
+    }
+    b.extend_from_slice(&p);
     b
 }

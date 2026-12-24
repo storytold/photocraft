@@ -7,8 +7,9 @@
 
 use super::open::import_result_for_open;
 use super::paths::{file_name, read_file, stem, untitled_name};
-use super::{Affine, Arc, Document, Layer, LayerContent, Result, Session, SmartObject, SmartSource, Value, flattened_checked, json, str_param};
+use super::{Affine, Arc, Document, EngineError, Layer, LayerContent, Result, Session, SmartObject, SmartSource, Value, flattened_checked, json, str_param};
 use crate::color_cmds::ColorExt;
+use crate::jobs::{JobCtx, OpenSource, PendingPsdPreflight, SourceFingerprint, Started};
 use crate::layer_place::Place;
 
 const CMD: &str = "file.openAsSmartObject";
@@ -20,47 +21,147 @@ const LABEL: &str = "Open As Smart Object";
 /// run on the job's worker (inline under `execute`); the document is built, given File › Open's
 /// colour policy and admitted, or held for its profile prompt, when the job is applied. The reply
 /// has the shape of File › Open's job: `{document, docId, name, layer, warnings, color}`, or
-/// `{held, name, warnings, color, smartObject}` while the profile prompt waits.
+/// `{held, name, warnings, color, smartObject}` while the profile prompt waits, or
+/// `{pendingPreflight, …}` while File › Open's memory prompt waits (#12262).
 pub(super) fn open_as_smart_object(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_param(p, "path", CMD)?.to_string();
     let name = file_name(&path);
-    let opts = crate::jobs::import_options(s.prefs());
-    // An interactive caller (the app) asks before opening a PSD that had damaged data, as File > Open does.
-    let confirm_damage = p.get("confirmDamage").and_then(Value::as_bool).unwrap_or(false);
+    let opts = import_options(s.prefs());
+    // An interactive caller (the app) asks before opening a PSD that had damaged data, and before
+    // opening a PSD or layered TIFF over the soft memory limit, as File › Open does.
+    let interactive = p.get("confirmDamage").and_then(Value::as_bool).unwrap_or(false);
+    let test_memory = photocraft_io::memory::TestMemoryScope::capture();
     crate::jobs::run(
         s,
         &format!("Opening {name}"),
         false,
         move |ctx| {
+            let _test_memory = test_memory.enter();
             ctx.progress(0.0, "Reading");
-            let bytes = read_file(&path)?;
+            let bytes = Arc::new(read_file(&path)?);
             ctx.check()?;
-            ctx.progress(0.05, "Decoding");
-            let (r, damaged) = import_result_for_open(&name, &bytes, &opts)?;
-            ctx.check()?;
-            ctx.progress(0.9, "Flattening");
-            // The file as one image: the smart object's rendered contents.
-            let pixels = flattened_checked(&r.document, r.document.pixel_format(), CMD)?;
-            Ok((path, name, Arc::new(bytes), r, pixels, confirm_damage && damaged))
+            let outcome = decode(ctx, &name, bytes, &opts, interactive)?;
+            Ok((name, outcome))
         },
-        |s, (path, name, bytes, r, pixels, damaged)| apply(s, &path, &name, bytes, r, pixels, damaged),
+        move |s, (name, outcome)| finish(s, &name, outcome, interactive),
     )
 }
 
-fn apply(
-    s: &mut Session,
-    path: &str,
-    file: &str,
-    bytes: Arc<Vec<u8>>,
+/// File › Open as Smart Object's memory prompt answered with Open (`file.approveMemory`): the
+/// command's job again, on the file the prompt held, with File › Open's one-shot approval of that
+/// file's estimate. The result is the command's, so the file still opens as a smart object.
+pub(super) fn start_approved(s: &mut Session, preflight: PendingPsdPreflight, background: bool) -> Result<Started> {
+    let PendingPsdPreflight { name, source, fingerprint, required, confirm_damage, .. } = preflight;
+    // The prompt holds the bytes that were read, the ones that become the embedded source.
+    let OpenSource::Bytes(bytes) = source else {
+        return Err(EngineError::Other(format!("{name}: the file to open as a smart object is no longer held")));
+    };
+    if !fingerprint.matches_source(&OpenSource::Bytes(Arc::clone(&bytes))) {
+        return Err(EngineError::SourceChanged { name });
+    }
+    let mut opts = import_options(s.prefs());
+    opts.psd_high_memory_approved = true;
+    opts.psd_approved_estimate = Some(required);
+    let label = format!("Opening {name}");
+    let params = json!({"name": name.as_str()});
+    let test_memory = photocraft_io::memory::TestMemoryScope::capture();
+    s.start_job_with_spawn(
+        CMD,
+        params,
+        &label,
+        false,
+        background,
+        move |ctx| {
+            let _test_memory = test_memory.enter();
+            let outcome = decode(ctx, &name, bytes, &opts, confirm_damage)?;
+            Ok((name, outcome))
+        },
+        move |s, (name, outcome)| finish(s, &name, outcome, confirm_damage),
+    )
+}
+
+/// File › Open's import options, upright even with Ignore Rotation Metadata on (#25913): the smart object re-decodes
+/// its embedded source upright, so its first contents must be upright too.
+fn import_options(prefs: &crate::prefs::Preferences) -> photocraft_io::ImportOptions {
+    photocraft_io::ImportOptions { ignore_rotation: false, ..crate::jobs::import_options(prefs) }
+}
+
+/// What the job's worker hands to its apply step.
+enum Outcome {
+    /// The file decoded and flattened.
+    Decoded(Box<Decoded>),
+    /// A PSD or layered TIFF over the soft memory limit, read for an interactive caller: the
+    /// apply step queues File › Open's memory prompt for it, holding the bytes read.
+    NeedsApproval { required: u64, soft_limit: u64, hard_limit: u64, available_ram: Option<u64>, bytes: Arc<Vec<u8>> },
+}
+
+/// A decoded file: the import, the file as one image (the smart object's rendered contents), the
+/// file's bytes (its embedded source) and whether an interactive caller is asked about damage.
+struct Decoded {
     r: photocraft_io::ImportResult,
     pixels: photocraft_raster::Surface,
+    bytes: Arc<Vec<u8>>,
     damaged: bool,
-) -> Result<Value> {
+}
+
+/// The worker's decode and flatten of `bytes`. A memory refusal an interactive caller can answer
+/// becomes [`Outcome::NeedsApproval`]; any other caller keeps the typed refusal.
+fn decode(ctx: &JobCtx, name: &str, bytes: Arc<Vec<u8>>, opts: &photocraft_io::ImportOptions, interactive: bool) -> Result<Outcome> {
+    ctx.progress(0.05, "Decoding");
+    let (r, damaged) = match import_result_for_open(name, &bytes, opts) {
+        Ok(imported) => imported,
+        Err(EngineError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram, .. }) if interactive => {
+            return Ok(Outcome::NeedsApproval { required, soft_limit, hard_limit, available_ram, bytes });
+        }
+        Err(e) => return Err(e),
+    };
+    ctx.check()?;
+    ctx.progress(0.9, "Flattening");
+    let pixels = flattened_checked(&r.document, r.document.pixel_format(), CMD)?;
+    Ok(Outcome::Decoded(Box::new(Decoded { r, pixels, bytes, damaged: interactive && damaged })))
+}
+
+/// The job's apply step: admit (or hold) the document, or queue the memory prompt.
+fn finish(s: &mut Session, file: &str, outcome: Outcome, confirm_damage: bool) -> Result<Value> {
+    match outcome {
+        Outcome::Decoded(decoded) => apply(s, file, *decoded),
+        Outcome::NeedsApproval { required, soft_limit, hard_limit, available_ram, bytes } => {
+            let source = OpenSource::Bytes(bytes);
+            let fingerprint = SourceFingerprint::of(&source)?;
+            let id = s.store_pending_preflight(PendingPsdPreflight {
+                id: 0,
+                name: file.to_string(),
+                source,
+                fingerprint,
+                required,
+                soft_limit,
+                hard_limit,
+                available_ram,
+                confirm_damage,
+                smart_object: true,
+            })?;
+            // File › Open's preflight reply, so the app shows the same prompt.
+            Ok(json!({
+                "pendingPreflight": id,
+                "name": file,
+                "estimated": required,
+                "softLimit": soft_limit,
+                "hardLimit": hard_limit,
+                "availableRam": available_ram,
+                "capacityUnknown": available_ram.is_none(),
+                "uncertainCapacityWarning": photocraft_io::memory::uncertain_capacity_warning(required, available_ram),
+                "smartObject": true,
+            }))
+        }
+    }
+}
+
+fn apply(s: &mut Session, file: &str, Decoded { r, pixels, bytes, damaged }: Decoded) -> Result<Value> {
     let warnings = r.warnings;
     let mut src = r.document;
     super::tag_exr_colorspace(s, file, &mut src);
     super::raw_defaults(s, &warnings, &mut src);
-    let layer_name = stem(path);
+    let layer_name = stem(file);
     // "<name>-1", the next free number while a document with that name is open.
     let name = untitled_name(&layer_name, |n| s.documents().iter().any(|d| d.doc.name == n) || s.held_open_named(n));
 

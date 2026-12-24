@@ -122,6 +122,16 @@ fn percent_rulers_open_at_zero_percent() {
     assert_eq!(guides(h.state()).0, vec![50.0], "25% of the 200 px height");
 }
 
+#[test]
+fn first_new_guide_starts_with_the_current_preference() {
+    let mut h = harness("pixels");
+    h.state_mut().run("prefs.set", json!({"path": "guidesGridAndSlices.guideColor", "value": "#123456"})).unwrap();
+    let id = open_new(&mut h);
+    assert_eq!(rgb8(&fields(&h, id)["color"]), [0x12, 0x34, 0x56]);
+    assert!(confirm(&mut h, id));
+    assert_eq!(color_of(h.state(), false, 0.0), Some([0x12, 0x34, 0x56]));
+}
+
 /// The guide stores the chosen colour; Cyan is the default and the last choice opens next time.
 #[test]
 fn guides_store_the_chosen_colour_cyan_by_default() {

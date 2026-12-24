@@ -14,12 +14,14 @@ workspace = true
 suite = ["craft/suite"]
 
 [dependencies]
-chrono = { workspace = true }
+chrono = { workspace = true, features = ["clock"] }
 craft-print = { workspace = true }
 craft-xml = { workspace = true }
-craft = { workspace = true, features = ["ui", "layers", "color-ui", "draw", "imaging", "window", "keymap", "automation", "theme-store", "print", "menu", "timeline", "text", "text-font-picker", "font-catalog", "font-manager", "quit", "cms", "tracked-serde"] }
+craft = { workspace = true, features = ["agent", "ui", "layers", "color-ui", "draw", "imaging", "window", "keymap", "automation", "theme-store", "print", "menu", "timeline", "text", "text-font-picker", "font-catalog", "font-manager", "quit", "cms", "tracked-serde"] }
 # Interface translations over the embedded craft-i18n catalogs (`build.rs`, `src/i18n.rs`).
 craft-i18n = { workspace = true }
+# Pulses on a haptic mouse (snapping, a selection closing, Content-Aware Move); played by the desktop app.
+craft-haptics = { workspace = true }
 photocraft-geom = { workspace = true }
 photocraft-color = { workspace = true }
 photocraft-raster = { workspace = true }
@@ -99,6 +101,8 @@ photocraft-testkit = { workspace = true }
 craft-psd = { workspace = true, features = ["testgen"] }
 # Isolated, self-cleaning folders for filesystem tests (the LUT folder, #6558).
 tempfile = "3"
+# WebAssembly text -> binary for plug-in test modules (Apache-2.0 WITH LLVM-exception).
+wat = "1.228"
 # The framework's test helpers, e.g. the thumbnail and fx badge rects of a Layers panel row
 # (`craft::layers::testing`), and the in-memory settings files (`craft::settings::testing`).
 craft = { workspace = true, features = ["screen-testing", "settings-testing"] }

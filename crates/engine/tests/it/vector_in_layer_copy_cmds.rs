@@ -1,4 +1,7 @@
-//! Tests that run vector commands, moved from the engine-core `layer_copy_cmds` tests: 5 test(s).
+//! Tests that run vector commands, moved from the engine-core `layer_copy_cmds` tests: 5 test(s), and the copy
+//! job's style ids, which needs the type commands too.
+
+use std::collections::BTreeSet;
 
 use photocraft_color::ColorMode;
 
@@ -189,4 +192,47 @@ fn type_duplicated_to_a_new_document_keeps_the_sources_basic_paragraph() {
     s.execute("type.paragraphStyle.clearOverride", json!({"layer": id.0})).unwrap();
     s.execute("type.characterStyle.clearOverride", json!({"layer": id.0})).unwrap();
     assert!(close(text(&s, i, id).runs[0].style.size_pt, 30.0), "{}", text(&s, i, id).runs[0].style.size_pt);
+}
+
+/// Starts `layer.copyToDocument` to document 1 as a job, runs `meanwhile` while it is running and
+/// returns once it has landed.
+fn copy_as_job_while(s: &mut Session, meanwhile: impl FnOnce(&mut Session)) -> photocraft_engine::jobs::JobEvent {
+    let id = match s.start("layer.copyToDocument", json!({"document": 1})).unwrap() {
+        photocraft_engine::jobs::Started::Job(id) => id,
+        photocraft_engine::jobs::Started::Done(v) => panic!("expected a background job, ran inline: {v}"),
+    };
+    meanwhile(s);
+    let t = std::time::Instant::now();
+    loop {
+        if let Some(e) = s.poll_jobs().into_iter().find(|e| e.id == id) {
+            return e;
+        }
+        assert!(t.elapsed() < std::time::Duration::from_secs(60), "the copy job did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+/// Styles the destination adds while a copy job runs take the ids the job's snapshot had free:
+/// the copy's styles are given ids as it lands, so every id stays unique and the copied type
+/// points at its own style.
+#[test]
+fn a_copy_job_gives_its_styles_ids_the_destination_has_free_as_it_lands() {
+    let (mut s, _) = styled_type_docs(|_| {});
+    let event = copy_as_job_while(&mut s, |s| {
+        s.set_active(1);
+        s.execute("type.characterStyle.new", json!({"name": "Added meanwhile", "fromSelection": false})).unwrap();
+        s.execute("type.paragraphStyle.new", json!({"name": "Added meanwhile", "fromSelection": false})).unwrap();
+    });
+    assert!(matches!(event.outcome, photocraft_engine::jobs::JobOutcome::Done(_)), "{:?}", event.outcome);
+    let d = doc(&s, 1);
+    let chars: Vec<_> = d.text_styles.character.iter().map(|c| c.id).collect();
+    let paras: Vec<_> = d.text_styles.paragraph.iter().map(|p| p.id).collect();
+    assert_eq!(chars.iter().collect::<BTreeSet<_>>().len(), chars.len(), "character style ids repeat: {chars:?}");
+    assert_eq!(paras.iter().collect::<BTreeSet<_>>().len(), paras.len(), "paragraph style ids repeat: {paras:?}");
+    let id = d.layers.last().unwrap().id;
+    let t = text(&s, 1, id);
+    let char_name = t.runs[0].style.style_sheet.and_then(|i| d.text_styles.char_style(i)).map(|c| c.name.clone());
+    let para_name = t.paragraphs[0].style.style_sheet.and_then(|i| d.text_styles.para_style(i)).map(|p| p.name.clone());
+    assert_eq!(char_name.as_deref(), Some("Character Style 1"));
+    assert_eq!(para_name.as_deref(), Some("Paragraph Style 1"));
 }

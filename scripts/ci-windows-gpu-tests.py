@@ -256,25 +256,34 @@ def linux_to_skip(changed, packages, root, reads=None):
         return []
     deps = workspace_deps(packages)
     keep = tree_readers(changed, reads, package_dirs(packages, root).values())
-    return sorted(n for n in deps if n != GPU and n not in keep and not (inputs_of(n, deps) & owners))
+    skipped = {n for n in deps if n != GPU and n not in keep and not (inputs_of(n, deps) & owners)}
+    # UI droplet tests launch the CLI even though the UI has no Cargo dependency on it.
+    if 'photocraft-ui-egui' in deps and 'photocraft-ui-egui' not in skipped:
+        skipped.discard('photocraft-cli')
+    return sorted(skipped)
 
 
-def changed_files(base, cwd=None):
-    """The files changed between `base` and HEAD. `--no-renames` lists both sides of a move: by
-    default git names only the destination, so moving a file out of photocraft-gpu would look like a
-    change in the package it moved to."""
+def commit_id(base, cwd=None):
+    """The commit ID `base` names. The revision goes to Git on standard input, never into the argument
+    list, so Git cannot read it as an option; `git cat-file --batch-check` prints the commit ID, or
+    `<revision> missing`."""
     if not base or any(c in base for c in '\r\n\0'):
         raise ValueError('expected one Git revision as the base')
-    # The revision goes to Git on standard input, never into the argument list, so Git cannot read it
-    # as an option; `git cat-file --batch-check` prints the commit ID, or `<revision> missing`.
     resolved = subprocess.run(
         ['git', 'cat-file', '--batch-check=%(objectname)'],
         input=os.fsencode(f'{base}^{{commit}}\n'), check=True, capture_output=True, cwd=cwd,
     ).stdout.strip()
     if not re.fullmatch(rb'(?:[0-9a-f]{40}|[0-9a-f]{64})', resolved):
         raise ValueError('Git did not resolve the base to a commit ID')
+    return resolved.decode('ascii')
+
+
+def changed_files(base, cwd=None):
+    """The files changed between `base` and HEAD. `--no-renames` lists both sides of a move: by
+    default git names only the destination, so moving a file out of photocraft-gpu would look like a
+    change in the package it moved to."""
     out = subprocess.run(
-        ['git', 'diff', '--name-only', '--no-renames', resolved.decode('ascii'), 'HEAD', '--'],
+        ['git', 'diff', '--name-only', '--no-renames', commit_id(base, cwd), 'HEAD', '--'],
         check=True, capture_output=True, text=True, cwd=cwd,
     )
     return out.stdout.split()

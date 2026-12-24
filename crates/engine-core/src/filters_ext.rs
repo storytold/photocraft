@@ -35,6 +35,34 @@ fn s<'a>(p: &'a Value, k: &str, d: &'a str) -> &'a str {
 fn seed(p: &Value) -> u32 {
     i(p, "seed", 0) as u32
 }
+/// Clouds and Difference Clouds with no `seed`, or seed 0, draw a new pattern on every run, as
+/// Photoshop's do (#11338): this puts a fresh seed into the run's params. The menu item, Last
+/// Filter and a played action step all run with seed 0 (the journal keeps the step as it was
+/// called, so a recorded step stays random and saves as Photoshop's empty `Clds`), while a smart
+/// filter keeps the drawn seed in its params and re-renders the same clouds. An explicit seed is
+/// kept, so it stays reproducible. Other seeded filters keep seed 0 as a seed.
+pub(crate) fn resolve_render_seed(id: &str, p: &mut Value) {
+    if matches!(id, "filter.render.clouds" | "filter.render.differenceClouds")
+        && seed(p) == 0
+        && let Value::Object(m) = p
+    {
+        m.insert("seed".into(), json!(fresh_seed()));
+    }
+}
+
+/// A new nonzero seed on each call, on native and on the web: the process's random hash keys,
+/// the wall clock and a call counter (so two calls in the same instant still differ).
+fn fresh_seed() -> u32 {
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static DRAWS: AtomicU64 = AtomicU64::new(0);
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u64(DRAWS.fetch_add(1, Ordering::Relaxed));
+    let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    h.write_u64(now);
+    let v = h.finish();
+    ((v >> 32) as u32 ^ v as u32).max(1)
+}
 /// Straight RGBA colour from `[r, g, b(, a)]` (0–1) or `#rrggbb`.
 fn colour(p: &Value, k: &str, d: [f32; 4]) -> [f32; 4] {
     match p.get(k) {
@@ -515,7 +543,7 @@ pub(crate) fn resolve_shape_path(s: &Session, id: &str, p: &mut Value) -> Result
 /// A flattened document (or one of its layers) as an RGBA map image, and whether it is 8-bit.
 fn map_from_document(doc: &Document, layer: Option<u64>) -> Option<(algo::Image, bool)> {
     let buf = match layer.and_then(|l| doc.layer(photocraft_doc::LayerId(l))) {
-        Some(l) => photocraft_compose::render_layer(l, l.surface().map(|s| s.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds())),
+        Some(l) => crate::adjust_cmds::layer_alone(doc, l, l.surface().map(|s| s.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds())),
         None => photocraft_compose::flatten(doc),
     };
     if buf.rect.is_empty() {
@@ -782,8 +810,18 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"amount":-100..100=10,"ridges":0..20=5,"style":"pondRipples|outFromCenter|aroundCenter"}"##
         ),
         // Render
-        cmd!("filter.render.clouds", "Clouds", ["Filter", "Render"], r##"{"seed":u32=0,"foreground":json,"background":json}"##),
-        cmd!("filter.render.differenceClouds", "Difference Clouds", ["Filter", "Render"], r##"{"seed":u32=0,"foreground":json,"background":json}"##),
+        cmd!(
+            "filter.render.clouds",
+            "Clouds",
+            ["Filter", "Render"],
+            r##"{"seed":u32=0 (0 draws new clouds on every run),"foreground":json,"background":json}"##
+        ),
+        cmd!(
+            "filter.render.differenceClouds",
+            "Difference Clouds",
+            ["Filter", "Render"],
+            r##"{"seed":u32=0 (0 draws new clouds on every run),"foreground":json,"background":json}"##
+        ),
         cmd!(
             "filter.render.fibers",
             "Fibers…",

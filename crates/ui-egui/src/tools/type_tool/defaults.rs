@@ -1,6 +1,7 @@
 use super::editing::edit_home;
 use super::insertion_style;
-use super::{LayerId, PhotocraftApp, TextLayer, hex, json, text_layer};
+use super::{LayerId, PhotocraftApp, TextLayer, json, text_layer};
+use crate::color_picker_ui::document_color;
 
 /// Representative for the displayed properties: the edit layer, else a selected type layer.
 pub(crate) fn target(app: &PhotocraftApp) -> Option<(u64, Option<[usize; 2]>)> {
@@ -47,6 +48,18 @@ pub(crate) fn formatting_params(app: &PhotocraftApp) -> Option<serde_json::Value
     (!layers.is_empty()).then(|| json!({"layers": layers}))
 }
 
+/// The type layers `formatting_params` formats, each with the character range it covers (`None`: all of it): the edit
+/// layer with its selected range, else every selected type layer (the representative [`target_text`] when none is
+/// selected). What a Type menu row can change, where [`target`] only shows what one run has.
+pub(crate) fn formatting_targets(app: &PhotocraftApp) -> Vec<(&TextLayer, Option<[usize; 2]>)> {
+    if app.ui.text_edit.is_some() {
+        return target(app).and_then(|(_, range)| target_text(app).map(|t| (t, range))).into_iter().collect();
+    }
+    let Some(st) = app.session.active() else { return Vec::new() };
+    let selected: Vec<_> = st.selected_layers().iter().filter_map(|id| text_layer(&st.doc, *id)).map(|t| (t, None)).collect();
+    if selected.is_empty() { target_text(app).map(|t| (t, None)).into_iter().collect() } else { selected }
+}
+
 /// Scale of the target layer's transform ([`TextLayer::shown_scale`]). Like Photoshop, sizes show
 /// and edit as the layer appears: a 12 pt layer scaled 200% (common in PSDs) reads 24 pt.
 pub(super) fn shown_scale(app: &PhotocraftApp) -> f32 {
@@ -81,12 +94,18 @@ pub(super) fn default_style_params(app: &PhotocraftApp, o: &crate::state::ToolOp
             p[key] = value.clone();
         }
     }
+    // New text is in the interface language's language unless the tool sets one (#20244). Only new layers and the panels' defaults read this: a layer that sets no language keeps none.
+    if p.get("language").is_none()
+        && let Some(tag) = super::values::locale_language(crate::i18n::current().code())
+    {
+        p["language"] = json!(tag);
+    }
     p["font"] = json!(o.type_font);
     p["fontStyle"] = json!(o.type_style);
     p["size"] = json!(o.type_size);
     p["align"] = json!(o.type_align);
     p["direction"] = json!(o.type_direction);
-    p["color"] = json!(hex(app.session.tools.foreground));
+    p["color"] = document_color(app.session.active().map(|st| &*st.doc), app.session.tools.foreground);
     p
 }
 
@@ -124,7 +143,7 @@ pub(super) fn mask_style_from_active_layer(app: &PhotocraftApp) -> Option<serde_
     }
     let size = c.size_pt * shown_scale(app);
     // Only inherit a size `type.create` would itself accept, asked through the engine's own
-    // `check_size_tracking` so the range stays single-sourced (0.1-1296 pt today). `json!` turns
+    // `check_size_tracking` so the range stays single-sourced (0.01–1296 pt). `json!` turns
     // a non-finite product into `null`, which the check refuses; a FINITE shown size can leave
     // the range too: an 800 pt layer under a 2x transform shows 1600 pt, and a corrupt document
     // can carry a 0 pt run. A refused parameter fails the whole create, and the click would make
@@ -163,7 +182,7 @@ fn finite_style_value(value: &serde_json::Value) -> bool {
 }
 
 pub(super) fn default_styles(app: &PhotocraftApp) -> (photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle) {
-    let (mut c, mut para) = app.session.type_defaults.clone().unwrap_or_default();
+    let (mut c, mut para) = <(photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle)>::default();
     let mut p = default_style_params(app, &app.ui.tool_options);
     // The saved panels can appear on the very first frame. Style parsing resolves the named
     // font through shared(), which waits for the font scan; display the saved names meanwhile,
@@ -184,8 +203,12 @@ pub(super) fn default_styles(app: &PhotocraftApp) -> (photocraft_doc::text::Char
 
 /// Change tool defaults without creating a document edit. The engine owns the style schema;
 /// keep its property names rather than maintaining another style parser in the shell.
-pub(super) fn apply_defaults(app: &mut PhotocraftApp, props: &serde_json::Value) {
+/// An explicit size also becomes the active document's choice for new horizontal type.
+pub(crate) fn apply_defaults(app: &mut PhotocraftApp, props: &serde_json::Value) {
     let Some(props) = props.as_object() else { return };
+    if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {
+        super::options_bar::remember_size_choice(app, size as f32);
+    }
     let o = &mut app.ui.tool_options;
     for (key, value) in props {
         match key.as_str() {
@@ -237,20 +260,97 @@ pub(super) fn apply_defaults(app: &mut PhotocraftApp, props: &serde_json::Value)
     }
 }
 
-/// Apply only the supplied properties to the text-edit scope or selected type layers; without
-/// a type target, prepare the defaults for the next layer instead. `coalesce` is the gesture's history key
-/// (`history_keys::coalesce`); a running type session's key wins.
+/// A toggle uses dedicated fields for ligatures and the feature map for the other tags.
+pub(super) fn opentype_props(tag: &str, on: bool) -> serde_json::Value {
+    match tag {
+        "liga" => json!({"ligatures": on}),
+        "dlig" => json!({"discretionaryLigatures": on}),
+        _ => json!({"features": {(tag): on}}),
+    }
+}
+
+/// Remember the effective choice from a successful OpenType menu command, including an
+/// implicit toggle whose direction the engine decided from the targeted text.
+pub(crate) fn remember_opentype_result(app: &mut PhotocraftApp, result: &serde_json::Value) {
+    use photocraft_engine::type_extra_cmds::{JAPANESE_FORM_TAGS, JapaneseForm, NUMERAL_FEATURE_TAGS, NumeralsStyle};
+
+    if let (Some(tag), Some(on)) = (result.get("feature").and_then(serde_json::Value::as_str), result.get("on").and_then(serde_json::Value::as_bool)) {
+        apply_defaults(app, &opentype_props(tag, on));
+    } else if let Some(style) = result.get("numerals").and_then(serde_json::Value::as_str).and_then(NumeralsStyle::from_id) {
+        let features: serde_json::Map<String, serde_json::Value> =
+            NUMERAL_FEATURE_TAGS.into_iter().map(|tag| (tag.into(), json!(style.tags().contains(&tag)))).collect();
+        apply_defaults(app, &json!({"features": features}));
+    } else if let Some(form) = result.get("japaneseForm").and_then(serde_json::Value::as_str) {
+        let active = JapaneseForm::from_id(form).and_then(JapaneseForm::tag);
+        let features: serde_json::Map<String, serde_json::Value> = JAPANESE_FORM_TAGS.into_iter().map(|tag| (tag.into(), json!(active == Some(tag)))).collect();
+        apply_defaults(app, &json!({"features": features}));
+    }
+}
+
+/// Whether `key` is a character setting new type keeps when the user gives it to a type target
+/// (#12463). The text colour is not one: new type takes the foreground colour. A relative step
+/// (`trackingBy`, ...) is no setting of its own, and paragraph keys stay with their paragraphs. A
+/// vertical scale of 0 % is none either: the engine ignores it, so the layer keeps its value.
+fn kept_for_new_type(key: &str, value: &serde_json::Value) -> bool {
+    !matches!(key, "color" | "metricsAsShown" | "leadingBy" | "baselineShiftBy" | "trackingBy")
+        && !(key == "verticalScale" && value.as_f64() == Some(0.0))
+        && !photocraft_engine::type_cmds::apply_para_props(&mut photocraft_doc::text::ParagraphStyle::default(), &json!({ (key): value }))
+}
+
+/// The character settings a change gave a type target also become the Type tool's, so the next
+/// new type starts in them (#12463): the weight axis, tracking, faux styles and the rest, as the
+/// font family, style and size already did.
+fn remember_character_settings(app: &mut PhotocraftApp, props: &serde_json::Value) {
+    let Some(props) = props.as_object() else { return };
+    let kept: serde_json::Map<String, serde_json::Value> =
+        props.iter().filter(|(key, value)| kept_for_new_type(key.as_str(), value)).map(|(key, value)| (key.clone(), value.clone())).collect();
+    if !kept.is_empty() {
+        apply_defaults(app, &serde_json::Value::Object(kept));
+    }
+}
+
+/// Apply only the supplied properties to the text-edit scope or selected type layers, and keep
+/// their character settings for new type; without a type target, prepare the defaults for the
+/// next layer instead. `coalesce` is the gesture's history key (`history_keys::coalesce`); a
+/// running type session's key wins.
 pub(super) fn apply(app: &mut PhotocraftApp, props: serde_json::Value, coalesce: Option<String>) {
+    apply_to_layers(app, props, coalesce, |_| true);
+}
+
+/// Apply `props` to the current type target (`formatting_params`) and keep their character
+/// settings for new type. Fails when there is no type target or `type.setStyle` rejects the edit.
+pub(crate) fn apply_to_target(app: &mut PhotocraftApp, props: serde_json::Value) -> Result<(), String> {
+    apply_to_layers_result(app, props, None, |_| true)
+}
+
+/// [`apply`], with a layer selection narrowed to the type layers `takes` accepts. A text edit keeps its own scope.
+pub(super) fn apply_to_layers(app: &mut PhotocraftApp, props: serde_json::Value, coalesce: Option<String>, takes: impl Fn(&TextLayer) -> bool) {
+    // A font chosen at a bare caret is for the letters typed next there, and for new type.
     if insertion_style::set_font(app, &props) {
+        remember_character_settings(app, &props);
         return;
     }
+    if formatting_params(app).is_none() {
+        app.ui.type_insertion_style = None;
+        apply_defaults(app, &props);
+        return;
+    }
+    let _ = apply_to_layers_result(app, props, coalesce, takes);
+}
+
+fn apply_to_layers_result(
+    app: &mut PhotocraftApp,
+    props: serde_json::Value,
+    coalesce: Option<String>,
+    takes: impl Fn(&TextLayer) -> bool,
+) -> Result<(), String> {
+    let mut p = formatting_params(app).ok_or("No type to format")?;
     // A font chosen at the caret and not yet typed outlives another character change there (#10996).
     let kept = insertion_style::pending(app).cloned();
     app.ui.type_insertion_style = None;
-    let Some(mut p) = formatting_params(app) else {
-        apply_defaults(app, &props);
-        return;
-    };
+    if let (Some(ids), Some(st)) = (p.get_mut("layers").and_then(serde_json::Value::as_array_mut), app.session.active()) {
+        ids.retain(|id| id.as_u64().and_then(|id| text_layer(&st.doc, LayerId(id))).is_some_and(&takes));
+    }
     if let Some(props) = props.as_object() {
         for (key, value) in props {
             p[key] = value.clone();
@@ -259,17 +359,25 @@ pub(super) fn apply(app: &mut PhotocraftApp, props: serde_json::Value, coalesce:
     if let Some(key) = app.ui.text_edit.as_ref().map(|ed| ed.session.clone()).or(coalesce) {
         p["coalesce"] = json!(key);
     }
-    if app.run("type.setStyle", p).is_ok()
-        && let Some(kept) = kept
-    {
+    app.run("type.setStyle", p)?;
+    if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {
+        super::options_bar::remember_size_choice(app, size as f32);
+    }
+    remember_character_settings(app, &props);
+    if let Some(kept) = kept {
         insertion_style::rebase(app, kept, &props);
     }
+    Ok(())
 }
 
 /// Open the shared Color Picker with a snapshot of the text target. Sampling or cancelling
 /// the dialog never changes the text selection, tool colours, or document history.
+/// While a Type Mask is edited a colour applies to nothing: the picker still opens, and its OK changes nothing (#12081).
 pub fn open_color_picker(app: &mut PhotocraftApp, rgb: [f32; 3]) -> craft::ui::dialog::DialogId {
-    if let Some(params) = formatting_params(app) {
+    if !super::options_bar::colour_applies(app) {
+        let target = crate::color_picker_ui::PickTarget::Inapplicable;
+        crate::color_picker_ui::open_for(app, "Color Picker (Text Color)", craft::theme::Srgba::from_rgb_array(rgb), None, target)
+    } else if let Some(params) = formatting_params(app) {
         crate::color_picker_ui::open_for_command(app, "Color Picker (Text Color)", rgb, "type.setStyle", params)
     } else {
         crate::color_picker_ui::open(app, "foreground")
@@ -277,10 +385,15 @@ pub fn open_color_picker(app: &mut PhotocraftApp, rgb: [f32; 3]) -> craft::ui::d
 }
 
 /// While characters are selected in a type layer, a new foreground colour (Color and Swatches
-/// panels, the Color Picker) recolours them, in the editing session's history step.
+/// panels, the Color Picker) recolours them, in the editing session's history step. A Type Mask
+/// edit has no colour: the foreground changes and its characters do not (#12081).
 pub fn foreground_changed(app: &mut PhotocraftApp) {
+    if !super::options_bar::colour_applies(app) {
+        return;
+    }
     let Some((layer, Some(range))) = target(app) else { return };
     let Some(ed) = app.ui.text_edit.as_ref() else { return };
-    let p = json!({"layer": layer, "range": range, "color": hex(app.session.tools.foreground), "coalesce": ed.session});
+    let color = document_color(target_doc(app).map(|st| &*st.doc), app.session.tools.foreground);
+    let p = json!({"layer": layer, "range": range, "color": color, "coalesce": ed.session});
     let _ = app.run("type.setStyle", p);
 }

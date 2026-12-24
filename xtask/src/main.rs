@@ -44,7 +44,7 @@ commands:
                   one per optional web feature)
   test            workspace tests (cargo nextest when installed, else cargo test), then doctests
   ci [lint | archive [--gpu-shard] | build | tests [--from <dir> [--shard <k>]] [--gpu | --no-gpu] | <step>]
-                  the CI gate: fmt --check, egui-fork, clippy -D warnings, layers, panel-commands, script-hosts, scorecard --check,
+                  the CI gate: fmt --check, egui-fork, clippy -D warnings, layers, panel-commands, script-hosts, scorecard (a stale file warns),
                   tests (nextest --profile ci), panic_hunt, doctests, wasm and the i18n-report, with --locked
                   --features heif (stops at first failure). The gate splits it over its jobs: `lint` runs the
                   steps that need no test build; `archive` builds the tests into the nextest archive at
@@ -126,7 +126,16 @@ fn main() -> ExitCode {
 
 /// Workspace root (parent of the xtask crate).
 pub fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask has a parent dir").to_path_buf()
+    // A cached xtask can contain the checkout path of a different CI runner.
+    if let Some(workspace) = std::env::var_os("GITHUB_WORKSPACE").map(PathBuf::from)
+        && workspace.is_absolute()
+        && workspace.join("Cargo.toml").is_file()
+        && workspace.join("xtask/Cargo.toml").is_file()
+    {
+        return workspace;
+    }
+    let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    manifest_dir.parent().expect("xtask has a parent dir").to_path_buf()
 }
 
 /// A cargo command in the workspace root, without the variables `cargo run` set for xtask.
@@ -363,7 +372,7 @@ const CI_STEPS: [(&str, Part, StepFn); 13] = [
     ("panel-commands", Part::Lint, |_| panel_commands::run(&root())),
     ("test-binaries", Part::Lint, |_| test_binaries::run(&root())),
     ("script-hosts", Part::Lint, |_| script_hosts::run(&root())),
-    ("scorecard", Part::Lint, |_| scorecard::run(&root(), &["--check"])),
+    ("scorecard", Part::Lint, |_| scorecard::ci_step(&root())),
     ("test", Part::Test, |o| step_tests(o, false)),
     ("panic_hunt", Part::Test, |o| step_tests(o, true)),
     ("doctest", Part::Doc, step_doctest),

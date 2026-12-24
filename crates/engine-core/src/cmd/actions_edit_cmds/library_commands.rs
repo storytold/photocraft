@@ -23,7 +23,7 @@ mod tests;
 type Shortcuts = BTreeMap<String, String>;
 type Alternates = BTreeMap<String, Vec<String>>;
 
-/// The set Reset Actions… restores.
+/// The first of the sets Reset Actions… restores.
 pub const BASICS_SET: &str = "PhotoCraft Basics";
 
 /// What the undo of the last Clear All, Reset or Replace restores beside the list.
@@ -135,13 +135,96 @@ pub(super) fn clear(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"cleared": count}))
 }
 
-/// The actions Reset Actions… restores, in `set`.
-fn basics(set: &str) -> ActionsFile {
-    let actions = [("Invert Colors", "image.adjustments.invert"), ("Desaturate", "image.adjustments.desaturate")]
-        .into_iter()
-        .map(|(name, command)| Action { set: Some(set.to_owned()), ..Action::new(name, vec![ActionStep::new(command, json!({}))]) })
-        .collect();
-    ActionsFile::new(actions, Vec::new())
+/// The default library Reset Actions… restores: our own six sets of six actions, each a few
+/// steps of engine commands. The first set is [`BASICS_SET`].
+/// An action's name and the engine commands of its steps.
+type DefaultAction = (&'static str, &'static [&'static str]);
+/// A set's name and its actions.
+type DefaultSet = (&'static str, [DefaultAction; 6]);
+
+const DEFAULT_LIBRARY: [DefaultSet; 6] = [
+    (
+        BASICS_SET,
+        [
+            ("Invert Colors", &["image.adjustments.invert"]),
+            ("Desaturate", &["image.adjustments.desaturate"]),
+            ("Equalize Histogram", &["image.adjustments.equalize"]),
+            ("Auto Tone", &["image.autoTone"]),
+            ("Auto Contrast", &["image.autoContrast"]),
+            ("Auto Color", &["image.autoColor"]),
+        ],
+    ),
+    (
+        "Flips and Canvas",
+        [
+            ("Mirror Canvas Left-Right", &["image.imageRotation.flipCanvasHorizontal"]),
+            ("Mirror Canvas Top-Bottom", &["image.imageRotation.flipCanvasVertical"]),
+            ("Mirror Canvas Both Ways", &["image.imageRotation.flipCanvasHorizontal", "image.imageRotation.flipCanvasVertical"]),
+            ("Mirror Layer Left-Right", &["edit.transform.flipHorizontal"]),
+            ("Mirror Layer Top-Bottom", &["edit.transform.flipVertical"]),
+            ("Reveal Hidden Canvas", &["image.revealAll"]),
+        ],
+    ),
+    (
+        "Color Modes",
+        [
+            ("To Grayscale", &["image.mode.grayscale"]),
+            ("To RGB", &["image.mode.rgb"]),
+            ("To CMYK", &["image.mode.cmyk"]),
+            ("To Lab", &["image.mode.lab"]),
+            ("Round Trip Through Lab", &["image.mode.lab", "image.mode.rgb"]),
+            ("Round Trip Through Grayscale", &["image.mode.grayscale", "image.mode.rgb"]),
+        ],
+    ),
+    (
+        "Quick Filters",
+        [
+            ("Soften", &["filter.blur.blur"]),
+            ("Soften More", &["filter.blur.blurMore"]),
+            ("Crisp", &["filter.sharpen.sharpen"]),
+            ("Crisper", &["filter.sharpen.sharpenMore"]),
+            ("Crisp Edges Only", &["filter.sharpen.sharpenEdges"]),
+            ("Clean Specks", &["filter.noise.despeckle"]),
+        ],
+    ),
+    (
+        "Looks",
+        [
+            ("Edge Trace", &["filter.stylize.findEdges"]),
+            ("Edge Trace Inverted", &["filter.stylize.findEdges", "image.adjustments.invert"]),
+            ("Relief", &["filter.stylize.emboss"]),
+            ("Solarize", &["filter.stylize.solarize"]),
+            ("Cloud Texture", &["filter.render.clouds"]),
+            ("Cloud Difference", &["filter.render.differenceClouds"]),
+        ],
+    ),
+    (
+        "Layer Housekeeping",
+        [
+            ("Duplicate Layer Copy", &["layer.duplicate"]),
+            ("New Empty Layer", &["layer.new.layer"]),
+            ("New Empty Group", &["layer.new.group"]),
+            ("Merge Visible", &["layer.mergeVisible"]),
+            ("Flatten Everything", &["layer.flattenImage"]),
+            ("Add Reveal Mask", &["layer.layerMask.revealAll"]),
+        ],
+    ),
+];
+
+/// The default library, its sets renamed where `taken` already holds one of the names. Also the
+/// names the sets got.
+fn defaults(taken: &mut crate::preset_import_cmds::UniqueNames) -> (ActionsFile, Vec<String>) {
+    let mut actions = Vec::new();
+    let mut sets = Vec::new();
+    for (set_name, members) in &DEFAULT_LIBRARY {
+        let set = taken.unique(set_name);
+        for (name, commands) in members {
+            let steps = commands.iter().map(|command| ActionStep::new(*command, json!({}))).collect();
+            actions.push(Action { set: Some(set.clone()), ..Action::new(*name, steps) });
+        }
+        sets.push(set);
+    }
+    (ActionsFile::new(actions, Vec::new()), sets)
 }
 
 pub(super) fn reset(s: &mut Session, p: &Value) -> Result<Value> {
@@ -152,12 +235,12 @@ pub(super) fn reset(s: &mut Session, p: &Value) -> Result<Value> {
         Some("replace") => false,
         _ => return Err(bad(CMD, "`mode` must be append or replace")),
     };
-    // Appended beside a set of that name, the defaults get a set of their own (`PhotoCraft Basics 2`).
-    let set = if append { crate::preset_import_cmds::UniqueNames::new_exact(s.actions().list.sets()).unique(BASICS_SET) } else { BASICS_SET.to_owned() };
-    let defaults = basics(&set);
-    let merged = publish_library(s, CMD, (!append).then(Shortcuts::new), |list| list.reset(defaults, append, |_, _| {}))?;
+    // Appended beside a set of the same name, a default set gets a numbered name (`Looks 2`).
+    let mut taken = crate::preset_import_cmds::UniqueNames::new_exact(if append { s.actions().list.sets() } else { Vec::new() });
+    let (library, sets) = defaults(&mut taken);
+    let merged = publish_library(s, CMD, (!append).then(Shortcuts::new), |list| list.reset(library, append, |_, _| {}))?;
     let names: Vec<&str> = merged.added.iter().map(|&index| s.actions().list.actions()[index].name.as_str()).collect();
-    Ok(json!({"set": set, "appended": append, "actions": names}))
+    Ok(json!({"set": sets[0], "sets": sets, "appended": append, "actions": names}))
 }
 
 fn label(edit: LibraryEdit) -> &'static str {

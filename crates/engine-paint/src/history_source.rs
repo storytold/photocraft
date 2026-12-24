@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use photocraft_color::ColorMode;
-use photocraft_doc::{ColorTable, Document, Layer};
+use photocraft_doc::{ColorTable, Document, Layer, LayerId};
 use photocraft_raster::Surface;
 use serde_json::Value;
 
@@ -58,6 +58,13 @@ pub fn canvas_size_mismatch(st: &DocState) -> bool {
     matches!(checked_source(st, &Value::Null, "paint.historyBrush"), Ok(Err(SourceRefusal::CanvasSize { .. })))
 }
 
+/// The Eraser's other availability rule (#17692): layer `id` did not exist in a source of this canvas size and colour
+/// mode that holds two or more layers, so Erase to History has nothing to restore it from. A source holding a single
+/// layer restores into any layer (#12620), and a source in another colour mode keeps its own refusal.
+pub fn eraser_source_lacks_layer(st: &DocState, id: LayerId) -> bool {
+    matches!(checked_source(st, &Value::Null, "paint.historyBrush"), Ok(Ok(source)) if source.mode == st.doc.mode && source.layers.len() >= 2 && source.layer(id).is_none())
+}
+
 /// Whether Fill › History has a source to paint from: the History panel's source, set, of this canvas size and of
 /// the document's colour mode and bit depth. The Fill dialog greys History in Contents when not (#17464); asking the
 /// checks `edit.fill` runs ([`checked_source`], [`same_mode_and_depth`]) keeps the dropdown and the command from
@@ -100,11 +107,18 @@ pub fn refuse_other_format(st: &DocState, source: &Document) -> Result<()> {
 /// after Image › Mode converted the document to Indexed Color again (#17840). Each source pixel
 /// keeps its palette index and takes that index's colour in `to`: the recorded index where it holds,
 /// else the nearest entry of the source's own table. An index past the end of `to` reads as black,
-/// and the flag says one was written. Pixels that were transparent stay as they are. `None` if
+/// and the flag says one was written. Pixels that were transparent stay as they are. The second
+/// surface holds each mapped pixel's index ([`ColorIndices`](photocraft_doc::ColorIndices)'s gray
+/// 8-bit form), so what is painted can keep it (#22247). `None` if
 /// either document has no colour table, or the layer's pixels are not RGB(A) (a damaged file can
 /// say so). With `within`, only the tiles that touch it are mapped: a stroke reads only its own
 /// region, so the work follows the brush, not the layer.
-pub fn indexed_with_current_table(source: &Document, layer: &Layer, to: &ColorTable, within: Option<photocraft_geom::Rect>) -> Option<(Surface, bool)> {
+pub fn indexed_with_current_table(
+    source: &Document,
+    layer: &Layer,
+    to: &ColorTable,
+    within: Option<photocraft_geom::Rect>,
+) -> Option<(Surface, bool, Surface)> {
     let from = source.color_table.as_ref()?;
     let surface = layer.surface()?;
     let fmt = surface.format();
@@ -117,6 +131,7 @@ pub fn indexed_with_current_table(source: &Document, layer: &Layer, to: &ColorTa
     let mut cache = std::collections::HashMap::<[u8; 3], usize>::new();
     let mut past_end = false;
     let mut out = surface.clone();
+    let mut map = Surface::new(photocraft_color::PixelFormat::GRAY8);
     for tc in source.bounds().tiles() {
         let r = tc.rect().intersect(&source.bounds());
         if r.is_empty() || !surface.has_tiles_in(r) || within.is_some_and(|w| w.intersect(&r).is_empty()) {
@@ -124,6 +139,7 @@ pub fn indexed_with_current_table(source: &Document, layer: &Layer, to: &ColorTa
         }
         let mut data = surface.read_region(r);
         let indices = known.map(|c| c.indices.to_interleaved(r));
+        let mut mapped = vec![0u8; data.len() / n];
         for (i, q) in data.chunks_exact_mut(n).enumerate() {
             if alpha.is_some_and(|a| q[a] < 0.5) {
                 continue;
@@ -134,11 +150,15 @@ pub fn indexed_with_current_table(source: &Document, layer: &Layer, to: &ColorTa
                 None => *cache.entry(key).or_insert_with(|| from.nearest(key.map(|v| f32::from(v) / 255.0))),
             };
             past_end |= index >= to.colors.len();
+            if let Some(m) = mapped.get_mut(i) {
+                *m = u8::try_from(index).unwrap_or(u8::MAX);
+            }
             q[..3].copy_from_slice(&to.rgb(index));
         }
         out.write_region(r, &data);
+        map.write_interleaved(r, &mapped);
     }
-    Some((out, past_end))
+    Some((out, past_end, map))
 }
 
 #[cfg(test)]

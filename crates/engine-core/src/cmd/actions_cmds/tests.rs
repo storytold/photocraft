@@ -174,7 +174,6 @@ fn rename_keeps_calls_and_function_key_and_rejects_bad_names() {
     for bad in [
         json!({"action": 0, "name": ""}),
         json!({"action": 0, "name": "  "}),
-        json!({"action": 0, "name": "Caller"}),
         json!({"action": 0, "name": 7}),
         json!({"action": 9, "name": "X"}),
         json!({"action": 0}),
@@ -540,6 +539,48 @@ fn recording_document_activation_uses_opening_order_offset() {
     s.execute("document.activate", json!({"document": 0})).unwrap();
     s.execute("actions.stop", json!({})).unwrap();
     assert_eq!(s.actions().list.actions()[0].steps, [ActionStep::new("document.activate", json!({"offset": -1}))]);
+}
+
+#[test]
+fn record_rejects_an_unknown_action_key_without_starting_a_new_recording() {
+    let mut s = crate::session();
+    let initial = s.execute("actions.record", json!({"name": "Retouch", "set": "Studio"})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let before = s.execute("actions.list", json!({})).unwrap();
+
+    let error = s.execute("actions.record", json!({"aciton": "Retouch"})).unwrap_err();
+    assert!(error.to_string().contains("unknown parameter `aciton`"));
+    assert!(s.recording.target.is_none());
+    assert_eq!(s.execute("actions.list", json!({})).unwrap(), before);
+
+    for selector in [json!("Retouch"), initial["index"].clone()] {
+        let recording = s.execute("actions.record", json!({"action": selector})).unwrap();
+        assert_eq!(recording, initial);
+        s.execute("actions.stop", json!({})).unwrap();
+    }
+    assert_eq!(s.execute("actions.list", json!({})).unwrap(), before);
+}
+
+#[test]
+fn record_rejects_creation_options_when_appending_to_an_action() {
+    let mut s = crate::session();
+    let initial = s.execute("actions.record", json!({"name": "Retouch", "set": "Studio"})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let before = s.execute("actions.list", json!({})).unwrap();
+    let take = s.recording.take;
+
+    for params in [json!({"action": "Retouch", "name": "Unexpected"}), json!({"action": initial["index"], "set": "Other"})] {
+        let error = s.execute("actions.record", params).unwrap_err();
+        assert!(error.to_string().contains("only allowed when creating a new action"), "{error}");
+        assert!(s.recording.target.is_none());
+        assert_eq!(s.recording.take, take);
+        assert_eq!(s.execute("actions.list", json!({})).unwrap(), before);
+    }
+
+    let recording = s.execute("actions.record", json!({"action": initial["index"], "name": null, "set": null})).unwrap();
+    assert_eq!(recording, initial);
+    s.execute("actions.stop", json!({})).unwrap();
+    assert_eq!(s.execute("actions.list", json!({})).unwrap(), before);
 }
 
 /// #10769 "Playing on another document": recording is not tied to an open document. It starts
@@ -1067,7 +1108,7 @@ fn actions_automation_wrote_keep_its_gate_when_the_user_plays_them() {
     // A set the user loads is theirs.
     s.execute("actions.load", json!({"data": data, "set": "Loaded by the user"})).unwrap();
     let loaded = s.actions().list.actions().last().unwrap();
-    assert_eq!(loaded.name, "Planted 2", "names are unique across the list, so the second load renames its action");
+    assert_eq!(loaded.name, "Planted", "a load keeps the file's names, also one the list has (#26172)");
     assert!(!loaded.automation);
 }
 
@@ -1121,6 +1162,56 @@ fn a_step_automation_runs_into_the_users_recording_keeps_its_gate() {
     let caller = &s.actions().list.actions()[2];
     assert_eq!(caller.steps.first().map(|st| st.command.as_str()), Some("actions.play"), "{:?}", caller.steps);
     assert!(caller.automation, "a call the client played marks the recorded action");
+}
+
+#[test]
+fn action_play_rejects_unknown_keys_before_running_steps() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let steps = ["First", "Second"].map(|name| ActionStep::new("layer.new.layer", json!({"name": name}))).to_vec();
+    s.actions_mut().list.push(Action::new("Add layers", steps)).unwrap();
+    let names = |s: &Session| s.active().unwrap().doc.layers.iter().map(|layer| layer.name.clone()).collect::<Vec<_>>();
+    let before = names(&s);
+    let history = s.active().unwrap().history.past_len();
+
+    let err = s.execute("actions.play", json!({"action": "Add layers", "form": 1})).unwrap_err();
+    assert!(err.to_string().contains("unknown parameter `form`"), "{err}");
+    assert_eq!(names(&s), before);
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+
+    let result = s.execute("actions.play", json!({"action": 0, "from": 1, "set": "Imported"})).unwrap();
+    assert_eq!(result, json!({"action": "Add layers", "ran": 1}));
+    let mut expected = before;
+    expected.push("Second".into());
+    assert_eq!(names(&s), expected);
+    assert_eq!(s.active().unwrap().history.past_len(), history + 1);
+}
+
+#[test]
+fn saved_action_play_step_ignores_note_but_not_parameter_typos() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let child = Action::new("Child", vec![ActionStep::new("layer.new.layer", json!({"name": "Added"}))]);
+    let saved = json!({"action": "Child", "note": "Keep this in the saved step"});
+    let caller = Action::new("Saved call", vec![ActionStep::new("actions.play", saved.clone())]);
+    let mut typo = saved.clone();
+    typo["form"] = json!(1);
+    let bad_caller = Action::new("Bad call", vec![ActionStep::new("actions.play", typo)]);
+    for action in [child, caller, bad_caller] {
+        s.actions_mut().list.push(action).unwrap();
+    }
+    let layer_count = s.active().unwrap().doc.layers.len();
+
+    let error = s.execute("actions.play", saved.clone()).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `note`"), "{error}");
+    let failed = s.execute("actions.play", json!({"action": "Bad call"})).unwrap();
+    assert!(failed["failed"]["error"].as_str().unwrap().contains("unknown parameter `form`"), "{failed}");
+    assert_eq!(s.active().unwrap().doc.layers.len(), layer_count);
+
+    let played = s.execute("actions.play", json!({"action": "Saved call"})).unwrap();
+    assert_eq!(played, json!({"action": "Saved call", "ran": 1}));
+    assert_eq!(s.active().unwrap().doc.layers.len(), layer_count + 1);
+    assert_eq!(s.actions().list.actions()[1].steps[0].params, saved);
 }
 
 #[test]
@@ -1299,14 +1390,16 @@ fn move_pending_steps_is_atomic_persists_and_changes_playback_order() {
     assert_eq!(s.active().unwrap().doc.layers.iter().skip(1).map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Three", "Two", "One", "Four"]);
 }
 
+/// A default name skips the names in use; a name given may repeat one, in any set (#26172).
 #[test]
 fn new_names_do_not_collide_with_named_calls() {
     let mut s = crate::session();
     s.actions_mut().list.push(Action { name: "Action 2".into(), steps: vec![], disabled: Default::default(), ..Default::default() }).unwrap();
     assert_eq!(s.execute("actions.record", json!({})).unwrap()["action"], "Action 3");
     s.execute("actions.stop", json!({})).unwrap();
-    assert!(s.execute("actions.record", json!({"name":"Action 2"})).is_err());
-    assert!(s.recording.target.is_none());
+    let r = s.execute("actions.record", json!({"name":"Action 2"})).unwrap();
+    assert_eq!((r["action"].as_str(), r["index"].as_u64()), (Some("Action 2"), Some(2)), "a second Action 2: {r}");
+    assert_eq!(s.recording.target.map(|(_, i)| i), Some(2));
 }
 
 #[test]
@@ -1587,16 +1680,15 @@ fn skipped_steps_count_against_the_script_limit() {
     assert!(s.action_history.is_none(), "a rejected call leaves no history scope open");
 }
 
-/// Action names are unique across the whole list: `push` refuses a second `Retouch` in another
-/// set, and a loaded file that repeats a name gets `Retouch 2`. A droplet capturing both keeps
-/// each call on the action it reached: an index or set-qualified call to the second still
-/// reaches it, a name-only call reaches the first, and a call to a uniquely named action stays a
-/// name.
+/// Two sets each hold a `Retouch` (#26172): `push` takes the second, and a loaded file keeps both
+/// names. A droplet capturing both keeps each call on the action it reached: an index or
+/// set-qualified call to the second still reaches it, a name-only call reaches the first, and a
+/// call to a uniquely named action stays a name.
 #[test]
-fn captured_calls_keep_their_target_among_actions_a_load_renamed() {
+fn captured_calls_keep_their_target_among_actions_of_one_name() {
     let mut loaded = ActionList::new();
     assert!(loaded.push(Action::new("Retouch", Vec::new())).is_ok());
-    assert!(loaded.push(Action { set: Some("B".into()), ..Action::new("Retouch", Vec::new()) }).is_err(), "a second Retouch is refused");
+    assert!(loaded.push(Action { set: Some("B".into()), ..Action::new("Retouch", Vec::new()) }).is_ok(), "a second Retouch is taken");
     let mut file = Vec::new();
     for (set, step) in [("A", "image.adjustments.invert"), ("B", "image.imageRotation.180")] {
         file.push(Action { set: Some(set.into()), ..Action::new("Retouch", vec![ActionStep::new(step, json!({}))]) });
@@ -1604,11 +1696,11 @@ fn captured_calls_keep_their_target_among_actions_a_load_renamed() {
     file.push(Action::new("Other", vec![ActionStep::new("image.imageRotation.90cw", json!({}))]));
     let list = ActionList::from_file(ActionsFile::new(file, Vec::new()));
     let names: Vec<&str> = list.actions().iter().map(|a| a.name.as_str()).collect();
-    assert_eq!(names, ["Retouch", "Retouch 2", "Other"], "a load renames the repeat");
+    assert_eq!(names, ["Retouch", "Retouch", "Other"], "a load keeps the repeat");
     let mut steps = vec![
         pair("actions.play", json!({"action": 1})),
         pair("actions.play", json!({"action": "Retouch"})),
-        pair("file.automate.batch", json!({"action": "Retouch 2", "set": "B", "input": [], "output": "/out"})),
+        pair("file.automate.batch", json!({"action": "Retouch", "set": "B", "input": [], "output": "/out"})),
         pair("actions.play", json!({"action": 2})),
     ];
     let called = crate::actions_cmds::called_actions(list.actions(), &mut steps);
@@ -1620,19 +1712,19 @@ fn captured_calls_keep_their_target_among_actions_a_load_renamed() {
     assert_eq!(steps[3].1["action"], "Other", "a unique name stays a name");
 }
 
-/// Two actions in different sets (a loaded library that repeated a name, so the second is
-/// `Target 2`): renaming the second by index leaves the calls that name the first, and a Batch
-/// with explicit steps, alone; only the Batch that names the second follows. Renaming the first
-/// moves the calls that name it.
+/// Two actions named `Target` in different sets (#26172): renaming the second by index leaves the
+/// calls that reach the first (by name alone, the first of the name), and a Batch with explicit
+/// steps, alone; only the Batch that names the second's set follows. Renaming the first moves the
+/// calls that reach it.
 #[test]
 fn rename_leaves_calls_that_reach_another_sets_action_alone() {
     let calls = || {
         vec![
             ActionStep::new("file.automate.batch", json!({"action": "Target", "input": [], "output": "/out"})),
-            ActionStep::new("file.automate.batch", json!({"action": "Target 2", "set": "B", "input": [], "output": "/out"})),
+            ActionStep::new("file.automate.batch", json!({"action": "Target", "set": "B", "input": [], "output": "/out"})),
             ActionStep::new(
                 "file.automate.batch",
-                json!({"action": "Target 2", "set": "B", "steps": [["image.adjustments.invert", {}]], "input": [], "output": "/out"}),
+                json!({"action": "Target", "set": "B", "steps": [["image.adjustments.invert", {}]], "input": [], "output": "/out"}),
             ),
             ActionStep::new("actions.play", json!({"action": "Target"})),
             ActionStep::new("actions.conditional", json!({"if": "documentIsOpen", "then": "Target", "else": "Target"})),
@@ -1646,7 +1738,7 @@ fn rename_leaves_calls_that_reach_another_sets_action_alone() {
             .chain([Action::new("Caller", calls())])
             .collect();
         s.actions_mut().list = ActionList::from_file(ActionsFile::new(file, Vec::new()));
-        assert_eq!(s.actions().list.actions()[1].name, "Target 2", "the load renamed the repeat");
+        assert_eq!(s.actions().list.actions()[1].name, "Target", "the load keeps the repeat");
         s
     };
     let mut s = session();
@@ -1654,7 +1746,7 @@ fn rename_leaves_calls_that_reach_another_sets_action_alone() {
     let caller = &s.actions().list.actions()[2].steps;
     assert_eq!(caller[0].params["action"], "Target", "a Batch naming set A's action stays");
     assert_eq!(caller[1].params["action"], "Renamed", "the Batch naming set B's action follows");
-    assert_eq!(caller[2].params["action"], "Target 2", "explicit steps are left alone");
+    assert_eq!(caller[2].params["action"], "Target", "explicit steps are left alone");
     assert_eq!(caller[3].params["action"], "Target", "a nested Play reaches set A's action");
     assert_eq!((&caller[4].params["then"], &caller[4].params["else"]), (&json!("Target"), &json!("Target")));
     assert_eq!(crate::file_cmds::batch_action(s.actions().list.actions(), &caller[0].params).unwrap(), 0);
@@ -1664,7 +1756,8 @@ fn rename_leaves_calls_that_reach_another_sets_action_alone() {
     s.execute("actions.rename", json!({"action": 0, "name": "Renamed"})).unwrap();
     let caller = &s.actions().list.actions()[2].steps;
     assert_eq!(caller[0].params["action"], "Renamed");
-    assert_eq!(caller[1].params["action"], "Target 2", "the Batch naming B's action stays");
+    assert_eq!(caller[1].params["action"], "Target", "the Batch naming B's action stays");
+    assert_eq!(crate::file_cmds::batch_action(s.actions().list.actions(), &caller[1].params).unwrap(), 1, "and still reaches it");
     assert_eq!(caller[3].params["action"], "Renamed");
     assert_eq!((&caller[4].params["then"], &caller[4].params["else"]), (&json!("Renamed"), &json!("Renamed")));
 }

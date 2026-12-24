@@ -730,9 +730,11 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// [`take`], with the reply of a finish that landed in this call: the command's result, an error, or `{"cancelled": true}`.
 pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<Result<Value, String>> {
     // A raw queued by an open (`queue_open_dialog`) shows its dialog on the next pass; the shelf keeps it as the
-    // filmstrip's tile while it is shown.
+    // filmstrip's tile while it is shown. The workspace can't add a tile once it is open, so it waits for raws
+    // still opening in the background: raws opened together share one filmstrip (#23540).
     if app.raw.is_none()
         && !app.raw_shelf.is_empty()
+        && !raw_still_opening(app)
         && let Err(e) = filmstrip::open_held(app, ctx, 0)
     {
         // The document stays open, developed with the defaults.
@@ -767,7 +769,7 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
         sidecar::report_file_error(app, outcome);
     }
     let mut reply = None;
-    // PLAN: raws queued with `queue_open_dialog` after the workspace opened are not in its filmstrip: the workspace has no call to add a tile
+    // PLAN: raws opened after the workspace opened are not in its filmstrip: the workspace has no call to add a tile
     // (owner: dialogs-w17).
     if app.raw.as_ref().is_some_and(|s| s.target == Target::OpenRaw) {
         filmstrip::sync_pictures(app, ctx);
@@ -790,6 +792,15 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
         None => {}
     }
     reply
+}
+
+/// Whether a background open that will queue a raw is still running: a raw path, or a pathless raw whose bytes
+/// `jobs_ui::start_open` kept.
+fn raw_still_opening(app: &PhotocraftApp) -> bool {
+    let raw_path = |path: &str| {
+        std::path::Path::new(path).extension().is_some_and(|ext| photocraft_io::raw::EXTENSIONS.contains(&ext.to_string_lossy().to_ascii_lowercase().as_str()))
+    };
+    app.jobs.opens.iter().any(|o| app.jobs.open_bytes.contains_key(&o.job) || o.path.as_deref().is_some_and(raw_path))
 }
 
 /// Closes RAW Develop without acting on it: a request that opened it and was then refused.

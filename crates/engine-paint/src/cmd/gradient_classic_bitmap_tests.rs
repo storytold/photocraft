@@ -46,9 +46,12 @@ fn other_colour_modes_keep_painting_gradients() {
 #[test]
 fn a_mask_target_in_a_bitmap_document_keeps_painting_the_gradient() {
     let mut s = crate::session();
-    s.add_document(Document::with_background("t", Size::new(64, 32), ColorMode::Bitmap, SampleType::U8, Color::WHITE), None);
-    s.execute("layer.new.layer", json!({})).unwrap();
-    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    let mut doc = Document::with_background("t", Size::new(64, 32), ColorMode::Bitmap, SampleType::U8, Color::WHITE);
+    // New Layer is refused in this mode, so the document is built with a masked layer, as a file can carry one.
+    let mut layer = photocraft_doc::Layer::new("masked", photocraft_doc::LayerContent::Raster(photocraft_doc::Surface::new(doc.pixel_format())));
+    layer.mask = Some(photocraft_doc::LayerMask::reveal_all());
+    doc.layers.push(layer);
+    s.add_document(doc, None);
     let steps = s.active().unwrap().history.past_len();
     let params = json!({"from": [0, 16], "to": [64, 16], "colors": ["#000000", "#ffffff"], "dither": false, "target": "mask"});
     let result = s.execute("paint.gradient", params);

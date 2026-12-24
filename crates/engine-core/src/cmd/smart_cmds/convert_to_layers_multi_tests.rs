@@ -65,7 +65,8 @@ fn converts_several_selected_smart_objects_in_one_history_step() {
     let layers = s.active().unwrap().doc.layers.as_slice();
     let single = layers.iter().find(|l| l.name == "SingleSO").expect("one-layer smart object unpacked");
     assert!(matches!(single.content, LayerContent::Raster(_)), "one-layer smart object becomes a pixel layer");
-    let group = layers.iter().find(|l| l.name == "MultiSO").expect("two-layer smart object unpacked");
+    // The group takes "<smart object name> - Smart Object Group" (#18467, measured).
+    let group = layers.iter().find(|l| l.name == "MultiSO - Smart Object Group").expect("two-layer smart object unpacked");
     assert!(matches!(group.content, LayerContent::Group(_)), "two-layer smart object becomes a group");
     assert_eq!(s.active().unwrap().active_layer, Some(group.id), "the last result becomes active");
     assert_eq!(r["layer"].as_u64(), Some(group.id.0));

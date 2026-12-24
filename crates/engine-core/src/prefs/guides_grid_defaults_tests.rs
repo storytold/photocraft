@@ -20,7 +20,13 @@ fn measured_defaults() -> Value {
         "gridUnit": "cm",
         "subdivisions": 4,
         "sliceColor": "#4a84ff",
-        "showSliceNumbers": true
+        "showSliceNumbers": true,
+        "pathOptionsColor": "default",
+        "pathOptionsWidth": 1.0,
+        "controlColor": "default",
+        "hoverLineColor": "#4a84ff",
+        "hoverLineWidth": 1.0,
+        "hoverPanelColor": "#4a84ff"
     })
 }
 

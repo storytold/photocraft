@@ -39,11 +39,13 @@ fn tiles_with_corner_gap() -> Session {
 }
 
 #[test]
-fn the_filled_layer_is_named_after_the_first_source() {
+fn a_fully_covered_filled_merge_names_the_top_layer_and_leaves_no_selection() {
     let s = merged(true);
-    let top = s.active().unwrap().doc.layers.last().unwrap();
+    let d = &s.active().unwrap().doc;
+    let top = d.layers.last().unwrap();
     assert_eq!(top.name, "t1.tif (merged)");
     assert!(top.mask.is_none(), "the merged layer has no mask");
+    assert!(d.selection.is_none(), "a fully covered canvas leaves no selection");
 }
 
 #[test]
@@ -58,15 +60,36 @@ fn the_selection_is_the_transparent_area_the_fill_filled() {
 }
 
 #[test]
-fn a_fully_covered_canvas_leaves_no_selection() {
-    let s = merged(true);
-    assert!(s.active().unwrap().doc.selection.is_none());
-}
-
-#[test]
 fn without_the_fill_there_is_no_merged_layer_and_no_selection() {
     let s = merged(false);
     let d = &s.active().unwrap().doc;
     assert!(d.layers.iter().all(|l| !l.name.ends_with("(merged)")));
     assert!(d.selection.is_none());
+}
+
+#[test]
+fn photomerge_edge_fill_observes_cancellation_during_the_solver() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let canvas = Rect::new(0, 0, 192, 144);
+    let mut composite = Surface::new(PixelFormat::RGBA8);
+    composite.fill_rect(canvas, &[0.25, 0.5, 0.75, 1.0]);
+    // A genuine corner hole wide enough for a coarser solver level, with donors beside and below it.
+    composite.fill_rect(Rect::new(132, 0, 192, 52), &[0.0; 4]);
+
+    let cancelled = AtomicBool::new(false);
+    let progressed_after_cancel = AtomicBool::new(false);
+    let cancel = || cancelled.load(Ordering::Relaxed);
+    let progress = |fraction: f32| {
+        if cancel() {
+            progressed_after_cancel.store(true, Ordering::Relaxed);
+        } else if fraction > 0.0 && fraction < 0.9 {
+            cancelled.store(true, Ordering::Relaxed);
+        }
+    };
+    let ctl = photocraft_raster::Interrupt::new(&cancel, &progress);
+    let result = fill_photomerge_edges(&composite, canvas, &ctl);
+    assert!(cancel(), "the fill reported intermediate solver progress");
+    assert!(matches!(result, Err(photocraft_raster::Cancelled)), "the solver stopped after the cancellation request");
+    assert!(!progressed_after_cancel.load(Ordering::Relaxed), "no later solver level completed");
 }

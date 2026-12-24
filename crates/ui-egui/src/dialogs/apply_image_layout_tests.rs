@@ -160,6 +160,22 @@ fn preserve_transparency_is_greyed_for_a_single_channel() {
 }
 
 #[test]
+fn a_greyed_preserve_transparency_does_not_bring_back_an_earlier_tick() {
+    let (mut h, d) = dialog(document("Top"));
+    set(&mut h, d, "preserveTransparency", json!(true));
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, d).unwrap();
+    h.run_steps(3);
+    h.state_mut().session.active_mut().unwrap().channel_view.target = ChannelTarget::Color(0);
+    let reply = crate::menus::invoke(h.state_mut(), &ctx, APPLY, json!({})).unwrap();
+    let want = reply["dialog"].as_str().expect("the reply names a dialog").to_owned();
+    let id = h.state().framework.dialogs.open_dialogs().into_iter().map(|o| o.id).find(|id| id.value().to_string() == want).expect("the dialog is open");
+    h.run_steps(4);
+    assert!(preserve_disabled(&h), "greyed with only Red targeted");
+    assert_eq!(sent(&h, id)["preserveTransparency"], false, "the greyed row sends no tick");
+}
+
+#[test]
 fn rows_keep_the_measured_order() {
     let (mut h, d) = dialog(document("Top"));
     set(&mut h, d, "blending", json!("add"));

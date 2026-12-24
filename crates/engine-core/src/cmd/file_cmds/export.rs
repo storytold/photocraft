@@ -157,7 +157,7 @@ pub fn export_layers_report_with(s: &Session, p: &Value, mut write: impl FnMut(&
                 Ok(())
             });
             if !bounds.is_empty() && bounds != one.bounds() {
-                crate::image_cmds::crop_doc(&mut one, cmd, bounds, true, [0.0; 4])?;
+                crate::image_cmds::trim_export_copy(&mut one, cmd, bounds)?;
             }
         }
 
@@ -327,6 +327,52 @@ fn lut_layers<'a>(doc: &'a Document, ids: Option<&[LayerId]>) -> Result<Vec<&'a 
         return Err(EngineError::BadParams { cmd: CMD.into(), msg: "no visible adjustment layers to export".into() });
     }
     Ok(layers)
+}
+
+/// Refuses `layers` that hold an adjustment reading other pixels (Clarity and dehaze): a colour
+/// table maps each colour alone, and the neighbours in the baked lattice are unrelated colours.
+fn refuse_spatial<'a>(layers: impl IntoIterator<Item = &'a Layer>) -> Result<()> {
+    if layers.into_iter().any(|l| photocraft_compose::spatial_reach_in(std::slice::from_ref(l)) > 0) {
+        return Err(EngineError::BadParams {
+            cmd: "file.export.colorLookupTables".into(),
+            msg: "a color lookup table can't hold a Clarity and dehaze layer: hide it and export again".into(),
+        });
+    }
+    Ok(())
+}
+
+/// Whether `l` is a Grain layer that adds grain. A lookup table maps colours alone, so noise that follows the pixel
+/// position would only speckle its entries.
+fn adds_grain(l: &Layer) -> bool {
+    matches!(&l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Grain { amount, .. }) if *amount > 0.0)
+}
+
+/// `doc` with the grain of its visible Grain layers turned off, and their names; the document itself when it shows none.
+/// The layers stay visible, in their blend mode: that mode is a colour change a table can hold, and the layers clipped
+/// to a Grain layer are blended with it.
+fn without_grain(doc: &Document) -> (std::borrow::Cow<'_, Document>, Vec<String>) {
+    fn find(layers: &[Layer], found: &mut Vec<(LayerId, String)>) {
+        for l in layers.iter().filter(|l| l.visible) {
+            if adds_grain(l) {
+                found.push((l.id, l.name.clone()));
+            }
+            if let Some(children) = l.children() {
+                find(children, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    find(&doc.layers, &mut found);
+    if found.is_empty() {
+        return (std::borrow::Cow::Borrowed(doc), Vec::new());
+    }
+    let mut plain = doc.clone();
+    for (id, _) in &found {
+        if let Some(LayerContent::Adjustment(photocraft_doc::Adjustment::Grain { amount, .. })) = plain.layer_mut(*id).map(|l| &mut l.content) {
+            *amount = 0.0;
+        }
+    }
+    (std::borrow::Cow::Owned(plain), found.into_iter().map(|(_, name)| name).collect())
 }
 
 /// Bake the chosen adjustment stack against an identity RGB lattice.
@@ -531,6 +577,9 @@ fn bake_cube_stack(size: usize, title: &str, doc: &Document) -> Result<String> {
 /// an allocation failure included, is returned rather than hidden behind that table.
 pub fn bake_cube(doc: &Document, size: usize, title: &str) -> Result<String> {
     let size = size.clamp(2, craft_cms::lutfile::MAX_SIZE);
+    refuse_spatial(&doc.layers)?;
+    let (plain, _) = without_grain(doc);
+    let doc = plain.as_ref();
     if doc.mode == ColorMode::Rgb {
         match bake_cube_stack(size, title, doc) {
             Ok(cube) => return Ok(cube),
@@ -544,19 +593,40 @@ pub fn bake_cube(doc: &Document, size: usize, title: &str) -> Result<String> {
     Ok(bake_cube_layers(size, title, &layers, doc.depth))
 }
 
+/// The grid points `file.export.colorLookupTables` writes, measured on the reference application
+/// (#13749): 32 by default, 7 to 256 accepted. These are the export's own bounds and deliberately
+/// not the reader's `craft_cms::lutfile::MAX_SIZE`: a CUBE written here may hold a grid that
+/// `image.adjustments.colorLookup` will not load.
+const GRID_POINTS_DEFAULT: u64 = 32;
+const GRID_POINTS_MIN: u64 = 7;
+const GRID_POINTS_MAX: u64 = 256;
+
+/// The `size` param as grid points: the default when the row is unset, decimals truncated rather
+/// than rounded (the reference exports 9.6 as 9 points), and the 7..=256 range above. A value that
+/// is not a number keeps today's message; one outside the range is a bad param, never a panic.
+/// The form's Grid Size row keeps a typed fraction as it is, so 9.6 typed there exports 9 as well.
+fn grid_points(size: Option<&Value>) -> Result<u64> {
+    const CMD: &str = "file.export.colorLookupTables";
+    let Some(size) = size.filter(|size| !size.is_null()) else { return Ok(GRID_POINTS_DEFAULT) };
+    let Some(typed) = size.as_f64() else {
+        return Err(EngineError::BadParams { cmd: CMD.into(), msg: "size must be an integer".into() });
+    };
+    let points = typed.trunc();
+    // The range is checked on the number itself, before any cast, so nothing that does not fit a
+    // `u64` grid ever reaches one.
+    if !(GRID_POINTS_MIN as f64..=GRID_POINTS_MAX as f64).contains(&points) {
+        return Err(EngineError::BadParams { cmd: CMD.into(), msg: format!("size must be {GRID_POINTS_MIN}..={GRID_POINTS_MAX}") });
+    }
+    Ok(points as u64)
+}
+
 /// Export either the whole visible stack (backward-compatible default), the Layers panel's
 /// current selection, or an explicit list supplied by scripts/CLI/automation.
 pub(super) fn color_lookup_tables(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "file.export.colorLookupTables";
     let d = s.active().ok_or(EngineError::NoDocument)?;
     super::color_lookup_check(&d.doc).map_err(EngineError::Other)?;
-    let size = match p.get("size") {
-        None | Some(Value::Null) => 33,
-        Some(v) => v.as_u64().ok_or_else(|| EngineError::BadParams { cmd: CMD.into(), msg: "size must be an integer".into() })?,
-    };
-    if !(2..=craft_cms::lutfile::MAX_SIZE as u64).contains(&size) {
-        return Err(EngineError::BadParams { cmd: CMD.into(), msg: format!("size must be 2..={}", craft_cms::lutfile::MAX_SIZE) });
-    }
+    let size = grid_points(p.get("size"))?;
     let scope = match p.get("scope") {
         None | Some(Value::Null) => "all",
         Some(Value::String(s)) => s.as_str(),
@@ -584,19 +654,33 @@ pub(super) fn color_lookup_tables(s: &mut Session, p: &Value) -> Result<Value> {
     let title = p.get("title").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| stem(&d.doc.name));
     // The default bakes the whole visible stack of an RGB document (#13742); an explicit list or
     // the selection, and other modes, keep the adjustment-only table.
-    let (cube, count) = if explicit.is_none() && d.doc.mode == ColorMode::Rgb {
-        (bake_cube_stack(size as usize, &title, &d.doc)?, stack_layers(&d.doc).len())
+    let (cube, count, left_out) = if explicit.is_none() && d.doc.mode == ColorMode::Rgb {
+        refuse_spatial(&d.doc.layers)?;
+        let (plain, left_out) = without_grain(&d.doc);
+        let count = stack_layers(&d.doc).into_iter().filter(|l| !adds_grain(l)).count();
+        (bake_cube_stack(size as usize, &title, &plain)?, count, left_out)
     } else {
-        let layers = lut_layers(&d.doc, explicit.as_deref())?;
-        (bake_cube_layers(size as usize, &title, &layers, d.doc.depth), layers.len())
+        let chosen = lut_layers(&d.doc, explicit.as_deref())?;
+        refuse_spatial(chosen.iter().copied())?;
+        let (grain, layers): (Vec<&Layer>, Vec<&Layer>) = chosen.into_iter().partition(|l| adds_grain(l));
+        if layers.is_empty() && explicit.is_some() {
+            return Err(EngineError::BadParams { cmd: CMD.into(), msg: "a lookup table cannot hold grain; select another adjustment layer".into() });
+        }
+        (bake_cube_layers(size as usize, &title, &layers, d.doc.depth), layers.len(), grain.iter().map(|l| l.name.clone()).collect())
     };
-    match p.get("path").and_then(Value::as_str) {
+    let mut result = match p.get("path").and_then(Value::as_str) {
         Some(path) => {
             write_file(path, cube.as_bytes())?;
-            Ok(json!({"path": path, "size": size, "layerCount": count}))
+            json!({"path": path, "size": size, "layerCount": count})
         }
-        None => Ok(json!({"cube": cube, "size": size, "layerCount": count})),
+        None => json!({"cube": cube, "size": size, "layerCount": count}),
+    };
+    if !left_out.is_empty() {
+        let warnings: Vec<String> =
+            left_out.iter().map(|name| format!("layer \"{name}\": a lookup table cannot hold grain, so the grain was left out")).collect();
+        result["warnings"] = json!(warnings);
     }
+    Ok(result)
 }
 
 // ---------- guides ----------
@@ -614,6 +698,10 @@ mod export_clut_stack_tests;
 #[cfg(test)]
 #[path = "export_clut_checks_tests.rs"]
 mod export_clut_checks_tests;
+
+#[cfg(test)]
+#[path = "export_clut_grid_tests.rs"]
+mod export_clut_grid_tests;
 
 #[cfg(test)]
 #[path = "layers_to_files_groups_tests.rs"]

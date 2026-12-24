@@ -48,11 +48,17 @@ fn drag(app: &mut PhotocraftApp, moves: &[f64]) {
     crate::canvas::tool_event(app, ToolEvent::Up { x, y: 300.0 }, none());
 }
 
-/// (layer count, History length, the Top layer's pixels as painted bounds).
+/// (Gradient Fill layer count, History length, the Top layer's pixels as painted bounds). A live
+/// gradient drawn on the empty "Top" layer turns that layer into the fill (#12015), so the fills are
+/// counted, not the layers.
 fn state(app: &PhotocraftApp) -> (usize, usize, photocraft_geom::Rect) {
     let st = app.session.active().unwrap();
     let top = st.doc.layers.iter().find(|l| l.name == "Top").and_then(|l| l.surface()).map_or(photocraft_geom::Rect::EMPTY, |s| s.content_bounds());
-    (st.doc.layers.len(), st.history.past_len(), top)
+    (fills(&st.doc), st.history.past_len(), top)
+}
+
+fn fills(doc: &photocraft_doc::Document) -> usize {
+    doc.layers.iter().filter(|l| matches!(l.content, photocraft_doc::LayerContent::Fill(photocraft_doc::Fill::Gradient { .. }))).count()
 }
 
 #[test]
@@ -153,7 +159,7 @@ fn the_gradient_appears_at_the_first_move_4_points_from_the_press() {
             let mut app = app(classic, zoom);
             on_display(&mut app, ppp);
             let layers = state(&app).0;
-            let shown = |app: &mut PhotocraftApp| crate::gradient_ui::display_doc(app, 0, None).map(|(doc, _)| doc.layers.len());
+            let shown = |app: &mut PhotocraftApp| crate::gradient_ui::display_doc(app, 0, None).map(|(doc, _)| fills(&doc));
             crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 100.0, y: 300.0, pressure: 1.0 }, none());
             crate::canvas::tool_event(&mut app, ToolEvent::Move { x: under, y: 300.0, pressure: 1.0 }, none());
             assert!(!app.canvas_tools.gradient.started, "{case}: {under} has not started the drag");

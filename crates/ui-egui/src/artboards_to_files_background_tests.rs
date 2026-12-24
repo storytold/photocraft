@@ -240,3 +240,39 @@ fn unticked_still_writes_flattened_jpeg_and_bmp_files() {
         }
     }
 }
+
+/// #14869: the form remembers Include Background in Export from the last run, and Cancel stores nothing.
+#[test]
+fn the_checkbox_is_remembered_from_the_last_run_and_cancel_stores_nothing() {
+    let mut h = harness();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().to_string_lossy().into_owned();
+    let reopen = |h: &mut H| {
+        let dialog = open_command(h, ARTBOARDS);
+        set(h, dialog, "dir", json!(out));
+        set(h, dialog, "prefix", json!("out"));
+        dialog
+    };
+    // Untick, run: the next opening is unticked.
+    let dialog = reopen(&mut h);
+    assert_eq!(checkbox(&h), (true, true), "ticked on first open");
+    click(&mut h);
+    run(&mut h, dialog, dir.path());
+    let dialog = reopen(&mut h);
+    assert_eq!(checkbox(&h), (true, false), "unticked run is remembered");
+    assert_eq!(params(&h, dialog)["includeBackground"], json!(false));
+    // Cancel after ticking stores nothing: still unticked.
+    click(&mut h);
+    assert_eq!(checkbox(&h), (true, true));
+    crate::dialogs::testing::cancel(h.state_mut(), dialog).unwrap();
+    h.run_steps(2);
+    let dialog = reopen(&mut h);
+    assert_eq!(checkbox(&h), (true, false), "Cancel stored nothing");
+    // Tick, run: the next opening is ticked.
+    click(&mut h);
+    run(&mut h, dialog, dir.path());
+    let dialog = reopen(&mut h);
+    assert_eq!(checkbox(&h), (true, true), "ticked run is remembered");
+    assert_eq!(params(&h, dialog)["includeBackground"], json!(true));
+    crate::dialogs::testing::cancel(h.state_mut(), dialog).unwrap();
+}

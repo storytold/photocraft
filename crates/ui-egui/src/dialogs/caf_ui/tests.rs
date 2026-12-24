@@ -160,19 +160,38 @@ fn the_lasso_edits_the_fill_area_and_the_window_follows() {
 /// problem, not as the black fill it would make; undoing the stroke brings the preview back.
 #[test]
 fn an_erased_sampling_area_previews_as_an_error() {
-    let mut app = app_with_selection();
+    // The error depends on the sampling area, so keep the 20 px selection on a smaller image.
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.session.execute("file.new", json!({"width": 80, "height": 64, "depth": 8})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint", |doc, active| {
+            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surface.fill_rect(Rect::new(0, 0, 80, 64), &[0.2, 0.3, 0.8, 1.0]);
+            surface.fill_rect(Rect::new(0, 32, 80, 64), &[0.5, 0.3, 0.5, 1.0]);
+            surface.fill_rect(Rect::new(32, 24, 48, 40), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("select.rect", json!({"x": 30, "y": 22, "width": 20, "height": 20})).unwrap();
+    app.sync_views();
+
     open(&mut app).unwrap();
     ui(&mut app, json!({"sampling": "rectangular"})).unwrap();
-    settle(&mut app, |d| d["previewReady"] == json!(true) && d["previewError"].is_null());
-    // Subtracting (the default) with a brush wider than the 200 × 160 window.
-    ui(&mut app, json!({"stroke": {"points": [[100.0, 80.0]], "size": 600}})).unwrap();
+    let ready = settle(&mut app, |d| d["previewReady"] == json!(true) && d["previewError"].is_null());
+    let samples = ready["sampledProxyPixels"].as_u64().unwrap();
+    assert!(samples > 0, "{ready}");
+    let revision = ready["previewRevision"].as_u64().unwrap();
+
+    // The radius covers all four corners of the 80 × 64 image.
+    ui(&mut app, json!({"stroke": {"points": [[40.0, 32.0]], "size": 128}})).unwrap();
     let d = settle(&mut app, |d| !d["previewError"].is_null());
     assert_eq!(d["sampledProxyPixels"].as_u64(), Some(0), "{d}");
     assert!(d["previewError"].as_str().is_some_and(|e| e.contains("nothing to sample from")), "{d}");
-    let runs = d["previewRuns"].as_u64().unwrap();
+
     ui(&mut app, json!({"undo": true})).unwrap();
-    let d = settle(&mut app, |d| d["previewError"].is_null() && d["previewRuns"].as_u64().unwrap() > runs);
-    assert!(d["previewError"].is_null(), "{d}");
+    let revived = settle(&mut app, |d| d["previewError"].is_null() && d["previewRevision"].as_u64().unwrap() > revision);
+    assert_eq!(revived["sampledProxyPixels"].as_u64(), Some(samples), "{revived}");
 }
 
 /// A fill the engine refuses reaches the workspace as the held OK's `Err`: the engine's reason shows, no history
@@ -483,6 +502,39 @@ fn strokes_are_painted_once_and_the_overlay_is_the_engines_sampling_area() {
     let differ = (0..source.len()).filter(|&i| (c.mask[i] && !c.hole_px[i]) != (source[i] && !hole[i])).count();
     assert_eq!(differ, 0, "proxy pixels that differ from the engine's sampling area");
     assert!(sampled(&app) > 1000);
+}
+
+/// Transparent samples are left out of the sampled area the workspace reports, so what the user sees
+/// as sampled matches the pixels the engine's fill can actually use (#15005).
+#[test]
+fn transparent_samples_are_excluded_from_the_sampled_area() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.session.execute("file.new", json!({"width": 200, "height": 160, "depth": 8})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint", |doc, active| {
+            // Opaque on the left, transparent on the right: half the sampling area is unusable.
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 100, 160), &[0.2, 0.6, 0.4, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("select.rect", json!({"x": 40, "y": 70, "width": 20, "height": 20})).unwrap();
+    app.sync_views();
+    open(&mut app).unwrap();
+    ui(&mut app, json!({"sampling": "rectangular"})).unwrap();
+
+    let (rect, source, hole) = engine_source(&app);
+    let c = app.caf.as_ref().unwrap();
+    assert_eq!(rect, c.canvas, "Rectangular's window is the whole 200 × 160 canvas");
+    assert_eq!(c.k, 1, "one proxy px per document px, so the planes line up with the engine's source");
+    // The eligible-aware sampled area is exactly the set of pixels the engine samples from.
+    let differ = (0..source.len()).filter(|&i| (c.mask[i] && !c.hole_px[i] && c.base.eligible_px[i]) != (source[i] && !hole[i])).count();
+    assert_eq!(differ, 0, "the reported sampled area drops the transparent pixels the engine drops");
+    // Without the transparency exclusion the count would also claim the transparent right half.
+    let naive = (0..source.len()).filter(|&i| c.mask[i] && !c.hole_px[i]).count();
+    let eligible = sampled(&app) as usize;
+    assert!(eligible > 0, "the opaque half is still sampled");
+    assert!(eligible < naive, "transparent samples are counted out ({eligible} eligible of {naive} selected)");
 }
 
 /// `edit.contentAwareFill {"ui": …}` addresses the workspace: with it closed that is an error, not a fill with the
@@ -797,7 +849,7 @@ fn custom_hint_follows_the_full_resolution_area_not_the_proxy() {
     assert!(source.iter().zip(&hole).any(|(s, h)| *s && !*h), "the fill samples column 1090");
     ui(&mut app, json!({"apply": true})).unwrap();
     assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1, "Apply fills");
-    // Past the canvas: the proxy's column 1100 (document column 2201) is marked, the fill samples nothing.
+    // Past the canvas: the stroke marks nothing and the fill samples nothing.
     ui(&mut app, json!({"cancel": true})).unwrap();
     close_all(&mut app);
     open(&mut app).unwrap();
@@ -805,7 +857,7 @@ fn custom_hint_follows_the_full_resolution_area_not_the_proxy() {
     let before = runs(&app);
     ui(&mut app, json!({"stroke": {"points": [[2202.0, 5.0], [2202.0, 35.0]], "size": 1}})).unwrap();
     let d = settle_after(&mut app, before, |_| true);
-    assert!(d["sampledProxyPixels"].as_u64().unwrap() > 0, "{d}");
+    assert_eq!(d["sampledProxyPixels"].as_u64(), Some(0), "a stroke past the canvas marks no pixel of the proxy: {d}");
     assert!(hint(&d), "{d}");
     assert_eq!(ui(&mut app, json!({"commit": true})).unwrap_err(), format!("`commit`: {CUSTOM_HINT}"), "OK answers with the hint");
 }

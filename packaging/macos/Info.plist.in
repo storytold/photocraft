@@ -219,6 +219,8 @@
       <array>
         <string>public.png</string>
         <string>public.jpeg</string>
+        <string>public.heic</string>
+        <string>public.heif</string>
         <string>public.tiff</string>
         <string>org.webmproject.webp</string>
         <string>com.compuserve.gif</string>

@@ -569,20 +569,23 @@ pub fn blend_rgb_within(mode: BlendMode, cb: [f32; 3], cs: [f32; 3], top: f32) -
     }
 }
 
-/// [`blend_rgb`] on 8-bit pixels: Darker Color and Lighter Color compare whole-level
-/// luminosities of the 8-bit pixels and keep the base when the two are equal (#17533). The other
-/// modes are [`blend_rgb`]. 16- and 32-bit documents were not measured and keep [`blend_rgb`].
+/// [`blend_rgb`] on 8-bit pixels: Darker Color and Lighter Color compare luminosities rounded to
+/// a whole level ([`level_lum`]) and keep the base when the two are equal (#17533). The source
+/// compares as the 8-bit pixel it would be stored as, so a gradient's fractional colour picks the
+/// same pixel from the Gradient tool, a fill layer or an overlay; only the backdrop keeps its
+/// fractions (#24420). The other modes are [`blend_rgb`]. 16- and 32-bit documents were not
+/// measured and keep [`blend_rgb`].
 pub fn blend_rgb_8bit(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
     match mode {
         BlendMode::DarkerColor => {
-            if level_lum(cs) < level_lum(cb) {
+            if level_lum(nearest_bytes(cs)) < level_lum(cb) {
                 cs
             } else {
                 cb
             }
         }
         BlendMode::LighterColor => {
-            if level_lum(cs) > level_lum(cb) {
+            if level_lum(nearest_bytes(cs)) > level_lum(cb) {
                 cs
             } else {
                 cb
@@ -592,11 +595,29 @@ pub fn blend_rgb_8bit(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
     }
 }
 
-/// [`lum`] of the 8-bit pixel nearest `c`, as a whole level 0..=255; a half level rounds down.
-/// Integer arithmetic, so a half is exact.
+/// The 8-bit pixel nearest `c`.
+fn nearest_bytes(c: [f32; 3]) -> [f32; 3] {
+    c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() / 255.0)
+}
+
+/// [`lum`] of `c` rounded to a whole 8-bit level 0..=255; a half level rounds down.
+///
+/// The luminosity is rounded once, not each channel first. On a whole-level pixel the two agree.
+/// Between layers the backdrop is a blend of partly transparent pixels with fractional channels.
+/// Rounding each channel first turned a backdrop of 75.3 into a tie at 76 on psd-tools
+/// `lighter-color.psd`, and kept the base where Photoshop takes the source (#24420). Truncating
+/// each channel instead misses both such pixels of `darker-color.psd`; rounding once matches both
+/// files.
+///
+/// The GPU's `color_lum` uses the same arithmetic. Half-float accumulation is too coarse for it
+/// (one step is up to 0.125 level), so the GPU leaves these two modes on 8-bit documents to the
+/// CPU there (`Compositor::check_accumulation`).
 fn level_lum(c: [f32; 3]) -> u32 {
-    let [r, g, b] = c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u32);
-    (30 * r + 59 * g + 11 * b + 49) / 100
+    let [r, g, b] = c.map(|v| f64::from(v.clamp(0.0, 1.0)) * 255.0);
+    // 100 × luminosity in levels, in sixteenths: whole-level pixels give an exact integer.
+    let sixteenths = ((30.0 * r + 59.0 * g + 11.0 * b) * 16.0 + 0.5).floor() as u32;
+    // Rounded to a whole level, a half rounding down.
+    (sixteenths + 50 * 16 - 1) / (100 * 16)
 }
 
 /// [`blend_rgb`] for 32-bit float documents: separable modes use [`blend_channel_hdr`], and the

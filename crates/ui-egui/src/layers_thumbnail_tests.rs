@@ -4,6 +4,7 @@
 use craft::layers::ui::tree::LayerPart;
 use egui::Modifiers;
 use egui_kittest::Harness;
+use photocraft_doc::Document;
 use photocraft_engine::Session;
 use serde_json::json;
 
@@ -42,7 +43,7 @@ fn selection(h: &H) -> Option<(u32, u32, u32, u32)> {
 
 /// 400 × 300: "Shape" (black pixels at 100, 50, 120 × 100), "Small" (black at 300, 200, 20 × 10),
 /// "Badge" (a shape layer at 40, 20, 60 × 40) and "Top", active.
-fn stack() -> Session {
+fn layered_document() -> Document {
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
     for (name, rect) in [("Shape", [100, 50, 120, 100]), ("Small", [300, 200, 20, 10])] {
@@ -53,7 +54,7 @@ fn stack() -> Session {
     }
     s.execute("shape.create", json!({"kind": "rect", "rect": [40, 20, 60, 40], "fill": "#cc3333", "name": "Badge"})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Top"})).unwrap();
-    s
+    s.active().unwrap().doc.as_ref().clone()
 }
 
 /// Cmd-click loads the thumbnail's layer as a selection without selecting the layer (a shape
@@ -124,8 +125,11 @@ fn modifier_clicks_on_a_layer_thumbnail() {
             assert!(dx > 0.0 && (dx - dy).abs() < 1e-3, "centred on the layer's content clear of the scroll bars: {dx}, {dy}");
         }),
     ];
+    let source = layered_document();
     for (case, before, name, mods, after) in cases {
-        let mut h = harness(stack());
+        let mut session = Session::new();
+        session.add_document(source.clone(), None);
+        let mut h = harness(session);
         before(&mut h);
         let zoom = h.state().ui.views[0].zoom;
         let at = thumb(&h, name, LayerPart::Pixels).center();

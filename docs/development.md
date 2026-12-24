@@ -38,6 +38,8 @@ building locally; the downloaded app is still subject to Windows application-con
 
 On Linux and FreeBSD, PhotoCraft keeps its integrated client-side decorated title bar by default (#4439), including desktop-matched buttons. Enabling **System Title Bar** in Preferences switches to the system frame at the next launch: on GNOME/Wayland, winit provides font-free Adwaita controls; on X11, the window manager supplies the frame. Explicit saved choices are respected and Windows/macOS defaults are unchanged.
 
+A clipboard read waits for the app that owns the clipboard: arboard's Wayland data-control read has no time limit, and its X11 read waits up to 4 s for each format. On Linux and the BSDs, a paste reads the system clipboard on a worker thread with an arboard handle of its own, which the worker opens at its first read (`apps/photocraft/src/services/clipboard_reads.rs`). The window waits at most 2 s for copied files or text and 10 s for a bitmap, including opening that handle and the Wayland read of other image types. A read with no answer in that time fails the paste with an error, and later pastes fail at once until that app answers or a copy in PhotoCraft replaces the clipboard's contents. PhotoCraft keeps at most four such unanswered reads; past that, a copy does not start a new reader, and pastes fail until one of them ends. On X11, and on every backend on the BSDs, quitting within 25 s of an unanswered read waits for that read to end, so the app's own handle is the last one and hands what PhotoCraft copied to the clipboard manager.
+
 ```sh
 cargo run --release -p photocraft -- path/to/image.psd      # desktop app
 cargo run --release -p photocraft -- --control 7878 --control-token-file .private/control.token \
@@ -89,6 +91,28 @@ cargo test --doc --workspace               # nextest does not run doctests
 ```
 
 [cargo-nextest](https://nexte.st) runs each test in its own process. `.config/nextest.toml` puts the GPU tests (`photocraft-gpu`, and every test in a module named `gpu_tests` or `<name>_gpu_tests`: the tests that build a wgpu device) in a group of at most 4 at a time, because each process opens its own wgpu device and the in-process `gpu_lock()` no longer serializes them. Every other test runs on the CPU canvas at full parallelism, so a new test that needs a device goes in such a module. On a 32-thread Windows machine the full workspace went from 297 s (`cargo test`) to about 120 s (#2204). Ignored tests run with `cargo nextest run --run-ignored only`. The longest sweeps (`photocraft-testkit`'s `Sweep`) run a quarter of their cases, a different quarter each UTC day; `PHOTOCRAFT_FULL_SWEEP=1` runs all of them, and `PHOTOCRAFT_SWEEP_PART=<n>` replays the part a failing run printed. CI runs it with `--profile ci` (fail-fast, a 10-minute hang timeout), plus `cargo test --doc` for the doctests (#6117); `PHOTOCRAFT_FULL_SWEEP=1 cargo test --workspace` stays the final check before a PR.
+
+**Installed fonts.** With plain `cargo test`, set `PHOTOCRAFT_NO_SYSTEM_FONTS=1`:
+
+```sh
+PHOTOCRAFT_NO_SYSTEM_FONTS=1 cargo test -p <crate>
+```
+
+In PowerShell or cmd the variable stays set for the rest of the session, until you remove it:
+
+```powershell
+$env:PHOTOCRAFT_NO_SYSTEM_FONTS = "1"
+cargo test -p <crate>
+Remove-Item Env:PHOTOCRAFT_NO_SYSTEM_FONTS
+```
+
+```bat
+set PHOTOCRAFT_NO_SYSTEM_FONTS=1
+cargo test -p <crate>
+set PHOTOCRAFT_NO_SYSTEM_FONTS=
+```
+
+Without the variable, tests that use the shared text engine scan every font installed on your machine (`photocraft-text`'s own unit tests never do), and Match Font tests compare the text with each one. With a large font library that takes minutes to hours: on a Mac with about 2,450 font faces, four Match Font tests took 40 to 78 minutes each, and about a second together with the variable set. nextest skips the scan by itself (#15377), so CI's nextest runs never scan; the nightly FreeBSD job uses plain `cargo test` and does. Tests that build their own engine with `TextEngine::with_system_fonts` still load installed fonts, with either runner. One `photocraft-engine-core` test, `an_installed_family_is_registered_and_its_type_layers_are_redrawn`, loads them into the shared engine even with the variable set, so in a plain `cargo test` run of that whole crate, tests that run after it see them, Match Font tests included. To avoid that, run only the module you are working on (`cargo test -p photocraft-engine-core <module>::`). Tests that check for an installed font in the shared engine, such as `converting_48_point_arial_uses_its_line_height` (Arial), take their fallback branch when the scan is skipped; to run their installed-font checks, use plain `cargo test` with the variable unset.
 
 ### Long matrix tests and CI timings
 
@@ -179,9 +203,11 @@ On Windows and Linux the first PhotoCraft holds an exclusive lock on `instance.l
 
 ## Graphics startup and device loss
 
-`--safe-gpu` starts with the CPU renderer for one launch (no GPU canvas; a software adapter for the window where the platform has one: WARP on Windows, llvmpipe over GL on Linux). Before creating the wgpu device the app writes and locks `gpu-starting.json` in the config directory; it clears it once the first frames have rendered. A launch that finds an unlocked marker knows the previous start died inside the graphics driver (#4) and uses the next safer backend (Windows: Vulkan → DX12 → CPU; Linux: Vulkan → GL → CPU; macOS: Metal → CPU), remembering a working hardware backend in `performance.gpuBackend` (Preferences › Performance › GPU Backend, with **Reset GPU Backend**). CPU recovery is temporary until **Keep Using CPU** is chosen in the recovery dialog; dismissing the dialog or quitting without a choice preserves the previous GPU preference (#3483). With `auto`, Intel and Qualcomm (Windows on ARM) adapters on Windows use DX12; when DXGI lists an Intel adapter, the app creates its wgpu instance with DX12 only, so the first start doesn't load the Intel Vulkan driver, and a discrete GPU beside the Intel one also runs on DX12. Under `auto` and without a `WGPU_BACKEND` override, whenever DXGI lists at least one Direct3D 12 adapter the instance leaves OpenGL out: wgpu's OpenGL backend keeps a hidden window on a thread that pumps no messages, and a keyboard-layout switch through its system hotkey then freezes the app (#9219, #15304). OpenGL stays only where DX12 lists no adapter at all, which on current Windows means no Direct3D 12 runtime at all (Windows 7, a DX12-less GPU; #5191, #1788) - Windows 10 and later list WARP even on old GPUs and in VMs, and WARP already ranks ahead of OpenGL there. Help › System Info shows the adapter, backend, driver and fallback state.
+`--safe-gpu` starts with the CPU renderer for one launch (no GPU canvas; a software adapter for the window where the platform has one: WARP on Windows, llvmpipe over GL on Linux). Before creating the wgpu device the app writes and locks `gpu-starting.json` in the config directory; it clears it once the first frames have rendered. A launch that finds an unlocked marker knows the previous start died inside the graphics driver (#4) and uses the next safer backend (Windows: Vulkan → DX12 → CPU; Linux: Vulkan → GL → CPU; macOS: Metal → CPU), remembering a working hardware backend in `performance.gpuBackend` (Preferences › Performance › GPU Backend, with **Reset GPU Backend**). CPU recovery is temporary until **Keep Using CPU** is chosen in the recovery dialog; dismissing the dialog or quitting without a choice preserves the previous GPU preference (#3483). With `auto`, Intel, AMD and Qualcomm (Windows on ARM) adapters on Windows use DX12 (AMD's Vulkan driver stalled the window for seconds on resize); when DXGI lists an Intel adapter, the app creates its wgpu instance with DX12 only, so the first start doesn't load the Intel Vulkan driver, and a discrete GPU beside the Intel one also runs on DX12. Under `auto` and without a `WGPU_BACKEND` override, whenever DXGI lists at least one Direct3D 12 adapter the instance leaves OpenGL out: wgpu's OpenGL backend keeps a hidden window on a thread that pumps no messages, and a keyboard-layout switch through its system hotkey then freezes the app (#9219, #15304). OpenGL stays only where DX12 lists no adapter at all, which on current Windows means no Direct3D 12 runtime at all (Windows 7, a DX12-less GPU; #5191, #1788) - Windows 10 and later list WARP even on old GPUs and in VMs, and WARP already ranks ahead of OpenGL there. Help › System Info shows the adapter, backend, driver and fallback state.
 
 On Linux, on a machine with several GPUs (say an eGPU, a discrete laptop GPU and an iGPU), `auto` takes the first discrete adapter the driver lists; choose another in Preferences › Performance › Advanced › GPU adapter (`performance.gpuAdapter`, Linux; a case-insensitive piece of the adapter's name, empty is automatic), or for one launch with `PHOTOCRAFT_GPU_ADAPTER=nvidia`. An adapter that is missing or can't present to the window falls back to the automatic choice, with a note in System Info.
+
+For automatic Linux launches, startup first checks Vulkan adapter metadata for the NVIDIA NVK/GM108 combination associated with UI corruption. Only when that exact adapter is present does PhotoCraft ensure OpenGL is included in the backend set and take over adapter selection. Other Linux systems keep wgpu's native automatic selection and backend set. If NVK/GM108 is the preferred adapter, the fallback must be surface-compatible and a different physical GPU; the same NVIDIA device exposed through another backend is not considered safe. The configured high-performance, low-power or no-preference ordering is preserved. Explicit backend, adapter and `WGPU_BACKEND` choices are not overridden.
 
 On DX12 the shader compiler is FXC (`d3dcompiler_47.dll`, part of Windows), or a `dxcompiler.dll` placed beside `photocraft.exe`, loaded by its full path. wgpu's default looks `dxcompiler.dll` up by name, which reaches the current directory and `PATH` and loaded other programs' incompatible builds (#712).
 
@@ -303,18 +329,20 @@ cargo run -p photocraft-cli -- run in.png --cmd layer.new.layer --params '{"name
                                           --cmd filter.blur.gaussianBlur --params '{"radius":3}' --out out.psd
 cargo run -p photocraft-cli -- run --new '{"width":800,"height":600}' --cmd document.inspect
 cargo run -p photocraft-cli -- batch --actions actions.json --in photos/ --out done/ --format jpg
-cargo run -p photocraft-cli -- commands --filter blur                    # the command registry
-cargo run -p photocraft-cli -- commands file.automate.photomerge           # parameters for one command ID
+cargo run -p photocraft-cli -- commands                                  # command groups and their most used ids
+cargo run -p photocraft-cli -- commands shape                            # the ids of one group
+cargo run -p photocraft-cli -- commands type.create type.info            # parameters of the commands named
+cargo run -p photocraft-cli -- commands --filter blur                    # search ids, labels and keywords
 cargo run -p photocraft-cli --example man-and-completions -- out/       # man pages + bash/zsh/fish/elvish/PowerShell completions
 ```
 
-`commands <ID> --json` returns one registry entry as an object. `commands --json` returns an array, with an optional `--filter` for discovery.
+`commands` alone prints a short overview; `--all` lists every command with its label and menu. `commands <ID> --json` returns one registry entry as an object. `commands --json`, and `--json` with a group or several IDs, return an array. `--filter` searches all commands, with or without `--json`, and cannot be combined with IDs or groups.
 
 The Linux AppImage includes the same CLI. Select it with a leading `--cli`:
 
 ```sh
 ./photocraft-<version>-linux-x86_64.AppImage --cli --help
-./photocraft-<version>-linux-x86_64.AppImage --cli mcp
+./photocraft-<version>-linux-x86_64.AppImage --cli mcp --automation-read-root <project> --automation-write-root <project>
 ln -s photocraft-<version>-linux-x86_64.AppImage photocraft-cli
 ./photocraft-cli commands --filter blur
 ```
@@ -354,10 +382,10 @@ At startup the desktop lists recovery metadata, then decodes one document at a t
 
 `photocraft-cli mcp` serves MCP on stdio using `crates/automation`, which is built on `rmcp`:
 
-- **Headless:** `photocraft-cli mcp --headless --automation-read-root <project> --automation-read-root <library> --automation-write-root <project>`. This is the setup for agents (client configuration: [MCP conventions](mcp.md#set-up)); use `--headless` in scripts, tests and agent sessions so the session never reaches a window. It drives an in-process engine session with ordered read directories and one write directory.
-- **Live app:** start `photocraft --control 7878 --control-token-file <private-path> --automation-read-root <project> --automation-read-root <library> --automation-write-root <project>`, then run `photocraft-cli mcp --bridge 127.0.0.1:7878 --control-token-file <private-path>`. The desktop process owns the roots; root flags on the bridging CLI are a usage error. See `docs/control-protocol.md#mcp-bridge`.
+- **Headless:** `photocraft-cli mcp --headless --automation-read-root <project> --automation-read-root <library> --automation-write-root <project>`. Without `--bridge`, `mcp` refuses to start unless both kinds of root are given. This is the setup for agents (client configuration: [MCP conventions](mcp.md#set-up)); use `--headless` in scripts, tests and agent sessions so the session never reaches a window. It drives an in-process engine session with ordered read directories and one write directory.
+- **Live app:** start `photocraft --control 7878 --control-token-file <private-path> --automation-read-root <project> --automation-read-root <library> --automation-write-root <project>`, then run `photocraft-cli mcp --bridge 127.0.0.1:7878 --control-token-file <private-path>`. The desktop process owns the roots and keeps the bridge's requests inside them, so the bridging CLI needs none; root flags on it are a usage error. See `docs/control-protocol.md#mcp-bridge`.
 
-For headless MCP clients, pass absolute paths to deliberately chosen trusted workspace directories in the launch arguments. Desktop `PHOTOCRAFT_AUTOMATION_READ_ROOT` and `PHOTOCRAFT_AUTOMATION_WRITE_ROOT` environment variables do **not** grant headless CLI access. Omitting a root flag deliberately denies that direction of access.
+For headless MCP clients, pass absolute paths to deliberately chosen trusted workspace directories in the launch arguments. Desktop `PHOTOCRAFT_AUTOMATION_READ_ROOT` and `PHOTOCRAFT_AUTOMATION_WRITE_ROOT` environment variables do **not** grant headless CLI access. Both kinds of root are required: without `--bridge`, `mcp` refuses to start (usage error) when either is missing, rather than starting with that direction of access denied.
 
 Read flags accumulate in order, including mixed `--automation-read-root <dir>` and
 `--automation-read-root=<dir>` syntax; duplicate read roots are allowed. A headless relative read
@@ -560,7 +588,7 @@ generated; never edit it by hand.
 
 ```sh
 cargo xtask scorecard            # regenerate docs/scorecard.md
-cargo xtask scorecard --check    # what CI runs: fails if the committed file is stale
+cargo xtask scorecard --check    # fails if the committed file is stale; the CI step only warns
 cargo xtask perf                 # full benchmark run (tens of minutes, release build)
 cargo xtask perf --quick         # small synthetic documents (about a minute once built)
 cargo xtask perf --update-baseline   # also write perf/baseline.json from this run (refused when contended)
@@ -667,7 +695,8 @@ nobody measured on that machine.
 bench `--json` support through `photocraft_testkit::perf::{row, report, write_report}`, then add a
 `[[scenario]]` to `perf/budgets.toml` and run `cargo xtask scorecard`.
 
-**CI.** `ci.yml` runs `cargo xtask scorecard --check`. `perf-nightly.yml` runs `cargo xtask perf`
+**CI.** The gate's `scorecard` step fails when the scorecard can't be generated, and warns when the committed
+file is stale: pull requests that are each current can be stale once merged together. `perf-nightly.yml` runs `cargo xtask perf`
 on a fixed macOS runner every night (and on demand), posts the table as the job summary, uploads
 `results.json`, and fails on a broken budget or regression. It never runs on pull requests: the
 release build of the benches alone takes longer than PR CI should. To give the nightly runner
@@ -694,6 +723,7 @@ Running out of memory in the browser: a failed allocation aborts the WebAssembly
 To build and serve the web app entirely in Docker, run from the repository root:
 
 ```sh
+docker login dhi.io   # the base images are Docker Hardened Images
 docker build --load -t photocraft-web:local .
 docker run --rm -p 8080:8080 photocraft-web:local
 ```
@@ -705,7 +735,7 @@ How the web shell (`apps/photocraft-web/src/web.rs`) differs from desktop:
 
 - **File dialogs** use `rfd::AsyncFileDialog`. Chosen file contents arrive asynchronously through `Services::file_dialog`; this includes File › Open and single-file commands such as Place Embedded.
 - **Save / Save As / Export** trigger a browser download of the encoded bytes. The shell does this with a Blob, an object URL and a temporary `<a download>`, all created from Rust. There is no save dialog, so the suggested name becomes the download name.
-- **Drag-and-drop:** `WebShell` takes the frame's `dropped_files` before the app sees them. It reads each file with `DroppedFile::bytes_async` and pushes the bytes into `Services::inbox`.
+- **Drag-and-drop:** `WebShell` takes the frame's `dropped_files` before the app sees them, except files dropped on the document tab strip, which the framework opens at the slot the strip marks. It reads each file with `DroppedFile::bytes_async` (files to open in name order) and pushes the bytes of files routed to open into `Services::inbox`; files dropped on the canvas for placing go to `Services::place_inbox` with the document id.
 - **Startup failures:** `index.html` shows "Loading PhotoCraft…" until the app removes it, or replaces it with the error when the web runner fails to start. If the `.wasm` never downloads or doesn't match the page's `.js` (a stale cached `index.html` after a deploy), no Rust runs at all, so the page itself (CSS only, no script) adds a hint with a Reload link after 20 seconds.
 - **No control server:** browsers can't listen on TCP. To automate the web build, drive headless Chrome with `--remote-debugging-port`. `Page.setInterceptFileChooserDialog` plus `DOM.setFileInputFiles` covers Open, `Input.dispatchDragEvent` with `files` covers drops, and `Browser.setDownloadBehavior` captures downloads.
 - Headless Chrome on macOS (`--headless=new --enable-unsafe-webgpu`) gets a real WebGPU adapter.
@@ -1018,6 +1048,17 @@ physical RAM (excluding swap) and, where measurable, system commit headroom:
   destroyed composite or a malformed layer tag does not bypass the obvious bound: the
   codecs' per-buffer limit (`Limits::max_alloc`) and the flat band check still apply to a page
   opened without Photoshop layers.
+- A thread of a rayon pool never waits for the decode gate. While another import holds the
+  gate, an import on a pool worker decodes alongside it, after the same admission checks. Work
+  stealing can start that import on a worker in the middle of a job of the holder's own parallel
+  decode, and the holder cannot release the gate before that job returns, so waiting there
+  would stop both for good (#24782). Other threads still wait their turn. An import admitted
+  this way is not kept apart from the holder's: each checks memory on its own, so the two can
+  count the same free memory. Another import that such a worker picks up while it decodes is
+  not nested in the worker's own import: it runs its own memory checks and gets its own
+  allowance, and the worker's import gets its state back when it ends. The worker cannot tell
+  such an import from one that a cancel or progress callback of its own import starts, so that
+  one is independent too.
 
 Headless RPC and MCP report approval-required memory errors with byte counts (`required`,
 `softLimit`, `hardLimit`, and `availableRam` when known); here `availableRam` means available

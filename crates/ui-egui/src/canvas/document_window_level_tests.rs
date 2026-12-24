@@ -1,7 +1,8 @@
 //! #10893: a floating document window, Float in Window's and New Window for Document's alike, stays in front of the
 //! main window while the app is in use, so a click on the toolbar, the options bar or a panel no longer sends it
-//! behind; under a dialog in the main window it gives way, so it cannot cover the dialog, and stays shown, as a filter
-//! dialog previews its result on the document.
+//! behind: on Windows the main window owns it, elsewhere it is topmost. Under a dialog in the main window it is not
+//! topmost and stays shown, as a filter dialog previews its result on the document; on Windows it stays owned, and
+//! craft-libs shows a dialog it covers in a window above it.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -11,8 +12,22 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 
-/// The level each document window's OS window was last built with, by title.
-type Levels = Rc<RefCell<Vec<(String, Option<WindowLevel>)>>>;
+/// The level a document window's OS window was last built with, and the OS window that owns it.
+type Stand = (Option<WindowLevel>, Option<ViewportId>);
+
+/// How each document window's OS window was last built, by OS window, with its title. Two views of one document share a
+/// title.
+type Levels = Rc<RefCell<Vec<(ViewportId, String, Stand)>>>;
+
+/// Asserts that the document window `title` stands in front of the main window. Windows keeps an owned window above its
+/// owner, so there the main window owns it at the ordinary level; elsewhere it is topmost.
+fn assert_in_front(title: &str, (level, owner): Stand, when: &str) {
+    if cfg!(windows) {
+        assert_eq!((level, owner), (Some(WindowLevel::Normal), Some(ViewportId::ROOT)), "{title} stays in front {when}");
+    } else {
+        assert_eq!(level, Some(WindowLevel::AlwaysOnTop), "{title} stays in front {when}");
+    }
+}
 
 /// The OS windows (other than the main one) the app sent a command to hide.
 type Hidden = Rc<RefCell<Vec<ViewportId>>>;
@@ -65,9 +80,10 @@ fn native_windows() -> (Levels, Hidden) {
         let id = viewport.ids.this;
         if let Some(title) = viewport.builder.title.clone().filter(|title| !title.is_empty()) {
             let mut seen = seen.borrow_mut();
-            match seen.iter_mut().find(|(known, _)| *known == title) {
-                Some(entry) => entry.1 = viewport.builder.window_level.or(entry.1),
-                None => seen.push((title, viewport.builder.window_level)),
+            let (level, owner) = (viewport.builder.window_level, viewport.builder.owner);
+            match seen.iter_mut().find(|(known, _, _)| *known == id) {
+                Some(entry) => entry.2 = (level.or(entry.2.0), owner.or(entry.2.1)),
+                None => seen.push((id, title, (level, owner))),
             }
         }
         let rect = Rect::from_min_size(viewport.builder.position.unwrap_or_default(), viewport.builder.inner_size.unwrap_or(egui::vec2(400.0, 300.0)));
@@ -88,11 +104,11 @@ fn native_windows() -> (Levels, Hidden) {
     (levels, hidden)
 }
 
-/// The app with one document floated in its own window and a second view of it from New Window for Document, both
-/// OS windows of their own as on the desktop; `dialog` opens a dialog in the main window first. Returns the level
-/// each document window last stood at (under the dialog, when one opened), and the OS windows the app hid, also
+/// The app with one document's two views (the second from New Window for Document) floated, each in an OS window of
+/// its own as on the desktop; `dialog` opens a dialog in the main window first. Returns how
+/// each document window last stood (under the dialog, when one opened), and the OS windows the app hid, also
 /// while the dialog closed.
-fn document_window_levels(dialog: bool) -> (Vec<(String, Option<WindowLevel>)>, Vec<ViewportId>) {
+fn document_window_levels(dialog: bool) -> (Vec<(String, Stand)>, Vec<ViewportId>) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.background_jobs = false;
     app.run("file.new", json!({ "width": 300, "height": 220, "name": "doc" })).unwrap();
@@ -104,8 +120,11 @@ fn document_window_levels(dialog: bool) -> (Vec<(String, Option<WindowLevel>)>, 
     for _ in 0..3 {
         pass(&mut app, &ctx, &hidden);
     }
-    crate::menus::invoke(&mut app, &ctx, "window.arrange.floatInWindow", json!({})).expect("the document floats");
     crate::menus::invoke(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).expect("a second view opens");
+    let document = app.session.documents()[0].doc.id;
+    for key in super::document_windows::views_of(&app, document) {
+        crate::menus::invoke(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": document.0, "view": key.view})).expect("the view floats");
+    }
     if dialog {
         let _dialog = crate::filter_dialog::open(&mut app, "image.rotation.arbitrary");
         assert!(app.dialog_open(), "the dialog is open in the main window");
@@ -114,7 +133,7 @@ fn document_window_levels(dialog: bool) -> (Vec<(String, Option<WindowLevel>)>, 
         pass(&mut app, &ctx, &hidden);
     }
     assert_eq!(app.ui.document_windows.floating.len(), 2, "two floating document windows");
-    let levels_then = levels.borrow().clone();
+    let levels_then: Vec<(String, Stand)> = levels.borrow().iter().map(|(_, title, stand)| (title.clone(), *stand)).collect();
     assert_eq!(levels_then.len(), 2, "both are OS windows of their own: {levels_then:?}");
     if dialog {
         let ids: Vec<_> = app.framework.dialogs.stack().ids().collect();
@@ -131,15 +150,15 @@ fn document_window_levels(dialog: bool) -> (Vec<(String, Option<WindowLevel>)>, 
 
 #[test]
 fn floating_document_windows_stay_in_front_of_the_focused_main_window() {
-    for (title, level) in document_window_levels(false).0 {
-        assert_eq!(level, Some(WindowLevel::AlwaysOnTop), "{title} stays above the main window the user clicked");
+    for (title, stand) in document_window_levels(false).0 {
+        assert_in_front(&title, stand, "of the main window the user clicked");
     }
 }
 
 #[test]
 fn floating_document_windows_give_way_to_a_dialog_in_the_main_window() {
     let (levels, hidden) = document_window_levels(true);
-    for (title, level) in levels {
+    for (title, (level, _)) in levels {
         assert_ne!(level, Some(WindowLevel::AlwaysOnTop), "{title} must not cover the main window's dialog");
     }
     assert!(hidden.is_empty(), "a filter dialog previews on the document, so its window stays shown, also as it closes: {hidden:?}");
@@ -164,7 +183,7 @@ fn floating_document_windows_stay_shown_under_a_menu_of_the_main_window() {
         app.sync_views();
         let document = app.session.documents()[0].doc.id;
         let rect = Rect::from_min_size(Pos2::new(300.0, 200.0), egui::vec2(500.0, 400.0));
-        assert!(app.ui.document_windows.float(&document, rect).is_some(), "the document floats");
+        assert!(app.ui.document_windows.float(&crate::state::ViewKey::first(document), rect).is_some(), "the document floats");
         app
     });
     h.run_steps(8);
@@ -175,7 +194,7 @@ fn floating_document_windows_stay_shown_under_a_menu_of_the_main_window() {
     assert!(!craft::ui::runtime::overlay::open_popups(&h.ctx).is_empty(), "the switcher's menu is open in the main window");
     let hidden = hidden.borrow().clone();
     assert!(hidden.is_empty(), "a menu of the main window does not hide the document window: {hidden:?}");
-    for (title, level) in levels.borrow().iter() {
-        assert_eq!(*level, Some(WindowLevel::AlwaysOnTop), "{title} stays in front of the main window while the menu is open");
+    for (_, title, stand) in levels.borrow().iter() {
+        assert_in_front(title, *stand, "of the main window while the menu is open");
     }
 }

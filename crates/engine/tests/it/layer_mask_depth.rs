@@ -29,6 +29,10 @@ fn newly_created_layer_masks_follow_document_depth() {
                 ("layer.layerMask.hideAll", false),
                 ("layer.layerMask.revealSelection", true),
             ] {
+                // Invert is refused in RGB 32-bit.
+                if command.ends_with("invert") && mode == "rgb" && depth == 32 {
+                    continue;
+                }
                 let mut s = session(depth, mode);
                 if selected {
                     s.execute("select.rect", json!({"x": 8, "y": 6, "width": 40, "height": 32, "antiAlias": false})).unwrap();
@@ -114,7 +118,9 @@ fn soft_mask_edits_match_after_native_and_psd_reopen() {
 #[test]
 fn mask_creation_preserves_selection_coverage_and_existing_masks() {
     for depth in [8, 16, 32] {
-        for command in ["layer.newAdjustmentLayer.invert", "layer.layerMask.revealSelection", "gradient.fill.create"] {
+        // Invert is refused in RGB 32-bit, so there the adjustment layer is a Posterize.
+        let adjustment = if depth == 32 { "layer.newAdjustmentLayer.posterize" } else { "layer.newAdjustmentLayer.invert" };
+        for command in [adjustment, "layer.layerMask.revealSelection", "gradient.fill.create"] {
             let mut s = session(depth, "rgb");
             s.execute("layer.new.layer", json!({})).unwrap();
             s.edit("synthetic coverage", |doc, _| {

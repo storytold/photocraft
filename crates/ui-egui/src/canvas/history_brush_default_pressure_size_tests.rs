@@ -75,12 +75,15 @@ fn another_tools_first_use_keeps_its_shape_dynamics_off() {
 /// from that snapshot along `ROW` at `pressure` (none: the mouse). The rows the stroke restores at
 /// its middle column and the pixel at the stroke's centre. A row counts when at least a quarter of
 /// its pixel is back: the dab's one-pixel anti-aliasing skirt (under 5 %) is not a row.
-fn stroke_rows(pressure: Option<f64>) -> (usize, [f32; 4]) {
+fn stroke_rows(pressure: Option<f64>, spacing: Option<f32>) -> (usize, [f32; 4]) {
     let mut app = app();
     app.run("select.all", json!({})).unwrap();
     app.run("edit.fill", json!({"contents": "color", "color": "#000000"})).unwrap();
     app.run("select.deselect", json!({})).unwrap();
     pick(&mut app, Tool::HistoryBrush);
+    if let Some(spacing) = spacing {
+        app.session.tools.brush.spacing = spacing;
+    }
     let point = |x: i32| match pressure {
         Some(p) => json!([x, ROW, p]),
         None => json!([x, ROW]),
@@ -96,12 +99,13 @@ fn stroke_rows(pressure: Option<f64>) -> (usize, [f32; 4]) {
 
 #[test]
 fn a_lighter_pen_restores_fewer_rows_with_a_history_brush_tip() {
+    // Keep the original 10% spacing for the fixed-column measurements.
     // The reference application's rows touched by a 41 px hard tip: 11 at 0.25, 23 at 0.5 and the
     // full size at 1.0; each here within two rows.
-    let (quarter, _) = stroke_rows(Some(0.25));
-    let (half, centre) = stroke_rows(Some(0.5));
-    let (full, _) = stroke_rows(Some(1.0));
-    let (mouse, _) = stroke_rows(None);
+    let (quarter, _) = stroke_rows(Some(0.25), Some(0.1));
+    let (half, centre) = stroke_rows(Some(0.5), Some(0.1));
+    let (full, _) = stroke_rows(Some(1.0), Some(0.1));
+    let (mouse, _) = stroke_rows(None, Some(0.1));
 
     assert!((9..=13).contains(&quarter), "rows at pressure 0.25: {quarter}");
     assert!((21..=25).contains(&half), "rows at pressure 0.5: {half}");
@@ -110,6 +114,19 @@ fn a_lighter_pen_restores_fewer_rows_with_a_history_brush_tip() {
     assert_eq!(mouse, full, "the mouse paints at full size");
     // Pressure changes the size only: the dab's centre is the source's pixel, not a blend with it.
     assert!(centre[3] > 0.99 && centre[0] > 0.99, "the stroke's centre: {centre:?}");
+}
+
+/// With the default 25% spacing the middle column can fall between dabs. Check
+/// pressure response there as well as the calibrated widths at 10% spacing.
+#[test]
+fn the_default_history_brush_spacing_keeps_pressure_control() {
+    let (quarter, _) = stroke_rows(Some(0.25), None);
+    let (half, centre) = stroke_rows(Some(0.5), None);
+    let (full, _) = stroke_rows(Some(1.0), None);
+    let (mouse, _) = stroke_rows(None, None);
+    assert!(quarter < half && half < full, "{quarter}, {half}, {full}");
+    assert_eq!(mouse, full);
+    assert!(centre[3] > 0.99 && centre[0] > 0.99, "{centre:?}");
 }
 
 /// The outgoing brush's switched-off Shape Dynamics keep their jitter. Turning the dynamics on for

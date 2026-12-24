@@ -115,6 +115,99 @@ impl AuthorizedWorkspace {
         })
     }
 
+    /// Registers the fonts in the `Document Fonts` folder beside the file `path` names and returns
+    /// their families, sorted, with warnings for the files left out (#5464). The folder and its
+    /// fonts are read through a capability for the file's own folder, opened through the root that
+    /// holds the file, never through a pathname: a root link retargeted after launch grants
+    /// nothing new, and the folder and its fonts resolve only inside the document's folder, as the
+    /// app's open does.
+    pub fn activate_document_fonts(&self, path: &str) -> photocraft_engine::document_fonts::Activation {
+        use photocraft_engine::document_fonts as fonts;
+        let mut skipped = fonts::Skipped::default();
+        let Some((root, relative)) = self.read.iter().find_map(|root| {
+            let relative = scoped_path(path, root).ok()??;
+            root.dir.metadata(&relative).ok()?;
+            Some((root, relative))
+        }) else {
+            return fonts::Activation::default();
+        };
+        let parent = relative.parent().unwrap_or(Path::new(""));
+        let base = if parent.as_os_str().is_empty() { root.dir.try_clone() } else { root.dir.open_dir(parent) };
+        let Ok(base) = base else {
+            return fonts::Activation::default();
+        };
+        let folder = Path::new(fonts::FOLDER);
+        let entries = match base.read_dir(folder) {
+            Ok(entries) => entries,
+            Err(error) => {
+                skipped.folder = error.kind() != std::io::ErrorKind::NotFound;
+                return fonts::Activation { families: Vec::new(), warnings: skipped.warnings() };
+            }
+        };
+        let mut names: Vec<_> = entries.filter_map(|e| Some(e.ok()?.file_name())).filter(|name| fonts::is_font_file(Path::new(name))).collect();
+        names.sort();
+        let mut files = Vec::new();
+        for name in names {
+            match base.metadata(folder.join(&name)) {
+                Ok(metadata) if metadata.is_file() => files.push((metadata, name)),
+                Ok(_) => {}
+                Err(_) => skipped.unreadable += 1,
+            }
+        }
+        // Links to one font, hard or symbolic, are read once and take one place in the caps, as
+        // the app's open counts them.
+        #[cfg(unix)]
+        {
+            use cap_std::fs::MetadataExt;
+            let mut seen = std::collections::HashSet::new();
+            files.retain(|(m, _)| seen.insert((m.dev(), m.ino())));
+        }
+        let files = fonts::select(files, |(metadata, _)| metadata.len(), &mut skipped);
+        let mut families = Vec::new();
+        for (metadata, name) in &files {
+            let key = root.path.join(parent).join(folder).join(name);
+            let stamp = font_stamp(metadata);
+            families.extend(skipped.take(fonts::register(key, stamp, || read_font_in(&base, &folder.join(name), stamp))));
+        }
+        fonts::Activation { families: fonts::sorted(families), warnings: skipped.warnings() }
+    }
+
+    /// Where a [`Self::write`] of `path` lands on disk, whether or not the file exists yet: below
+    /// the write root as configured at launch while that spelling still names the held directory,
+    /// else below the canonical root the handle was opened from, so a root given through a link
+    /// that was retargeted still names where writes go. A save records this as the document's
+    /// file, since the window's own Save resolves a root-relative request path against the working
+    /// directory (#21863). It grants no access. `None` without a write root or for a path the
+    /// write would refuse.
+    pub fn write_location(&self, path: &str) -> Option<PathBuf> {
+        let root = self.write.as_ref()?;
+        let relative = scoped_path(path, root).ok()??;
+        // The launch spelling reads as configured; a canonical Windows path is verbatim (`\\?\...`).
+        let held = std::fs::canonicalize(&root.configured_path).is_ok_and(|now| now == root.path);
+        let mut location = if held { root.configured_path.clone() } else { root.path.clone() };
+        // One component at a time, so a verbatim root keeps its form.
+        location.extend(relative.components());
+        Some(location)
+    }
+
+    /// Whether a scoped write would replace the tracked source.
+    pub fn replaces_file(&self, requested: &str, source: &Path) -> bool {
+        #[cfg(windows)]
+        if let Some(entry) = self.unc_replacement_location(requested) {
+            let source = std::fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf());
+            return entry == source || entry.to_string_lossy().eq_ignore_ascii_case(&source.to_string_lossy());
+        }
+        self.write_location(requested).is_some_and(|target| photocraft_engine::file_cmds::same_destination(target, source))
+    }
+
+    /// A UNC write replaces the named entry without following its final component.
+    #[cfg(windows)]
+    pub(crate) fn unc_replacement_location(&self, path: &str) -> Option<PathBuf> {
+        let root = self.write.as_ref().filter(|root| is_unc_root(root))?;
+        let relative = scoped_path(path, root).ok()??;
+        Some(below_root(root, &relative))
+    }
+
     fn open_read(&self, path: &str) -> Result<(cap_std::fs::File, &RootCapability), AutomationError> {
         if self.read.is_empty() {
             return Err(AutomationError::PathNotAuthorized(format!("{DENIED}: read authority is absent")));
@@ -366,6 +459,41 @@ const MAX_JPEG_SEGMENTS: usize = 4096;
 /// How many stray bytes and `0xFF` fill bytes together [`jpeg_frame_format`] accepts ahead of one
 /// marker.
 const MAX_JPEG_PADDING: usize = 64;
+
+/// The file a document font's metadata describes, so a font replaced under the same name is read
+/// again rather than taken from the session's registrations.
+fn font_stamp(metadata: &cap_std::fs::Metadata) -> photocraft_engine::document_fonts::Stamp {
+    #[cfg(unix)]
+    let id = {
+        use cap_std::fs::MetadataExt;
+        Some((metadata.dev(), metadata.ino()))
+    };
+    #[cfg(not(unix))]
+    let id = None;
+    photocraft_engine::document_fonts::Stamp::new(metadata.len(), metadata.modified().ok().map(|t| t.into_std()), id)
+}
+
+/// One regular font file at `path` below `dir`, if the file opened is still the one `stamp`
+/// describes (taken from the handle, so a file replaced after the scan is refused) and it is no
+/// larger than a document font may be. The open does not wait on a FIFO or device that has no
+/// writer; the regular-file check on the opened handle then refuses it.
+fn read_font_in(dir: &Dir, path: &Path, stamp: photocraft_engine::document_fonts::Stamp) -> Option<Vec<u8>> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
+    }
+    let mut file = dir.open_with(path, &options).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || font_stamp(&metadata) != stamp || metadata.len() > photocraft_engine::document_fonts::MAX_FILE_BYTES {
+        return None;
+    }
+    // A file that grew past the length checked is refused; one that shrank is short of it.
+    let bytes = read_to_observed_length(&mut file, metadata.len()).ok()?;
+    (bytes.len() as u64 == metadata.len()).then_some(bytes)
+}
 
 fn read_to_observed_length(reader: &mut impl Read, observed_length: u64) -> Result<Vec<u8>, AutomationError> {
     // Do not reserve from a potentially stale or attacker-controlled metadata length. Read in
@@ -702,11 +830,18 @@ struct DirHandle {
 impl photocraft_format::ByteSource for DirHandle {
     fn get(&self, path: &str, max: usize) -> photocraft_format::Result<Vec<u8>> {
         let missing = || photocraft_format::FormatError::Corrupt(format!("missing `{path}`"));
+        let not_regular = || photocraft_format::FormatError::Corrupt(format!("`{path}` is not a regular file"));
+        // A FIFO or device would block the open itself (a FIFO until a writer appears, and the
+        // UI thread and control channel with it), so the entry's kind is checked before it is
+        // opened (#25472), as `write_stream` does. Links inside the bundle are followed.
+        if !self.dir.metadata(path).map_err(|_| missing())?.is_file() {
+            return Err(not_regular());
+        }
         let mut file = self.dir.open(path).map_err(|_| missing())?;
         let metadata = file.metadata().map_err(|_| missing())?;
         if !metadata.is_file() {
-            // A FIFO or device would block the open and stream without end.
-            return Err(photocraft_format::FormatError::Corrupt(format!("`{path}` is not a regular file")));
+            // Replaced between the check and the open: still never streamed.
+            return Err(not_regular());
         }
         photocraft_format::read_entry(&mut file, metadata.len(), max, path)
     }
@@ -747,6 +882,8 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
     }
     // Contents commands re-check the resolved source in the engine before any disk read.
     // Photoshop's embedded linked-layer blocks count as in-memory sources too.
+    // Rasterize, Reset Transform, Interpolation, New Smart Object via Copy and the warps take no path and
+    // write no file; their re-renders of a linked source pass the session's gate (#18044).
     // Stack Mode renders from layers already in the smart object; it never opens a path (#18298).
     let in_memory_smart_command = matches!(
         id,
@@ -756,6 +893,13 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
             | "layer.smartObjects.saveContents"
             | "layer.smartObjects.exportSvg"
             | "layer.smartObjects.updateSvg"
+            | "layer.smartObjects.rasterize"
+            | "layer.smartObjects.resetTransform"
+            | "layer.smartObjects.setInterpolation"
+            | "layer.smartObjects.newSmartObjectViaCopy"
+            | "layer.smartObjects.warp"
+            | "layer.smartObjects.puppetWarp"
+            | "layer.smartObjects.perspectiveWarp"
     ) || id.starts_with("layer.smartObjects.stackMode.");
     if (id.starts_with("layer.smartObjects.") && !in_memory_smart_command)
         || matches!(
@@ -785,11 +929,33 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
 /// The path-free Measurement Log CSV reply is available only to headless automation.
 pub fn authorize_desktop_engine_command(id: &str, params: &Value) -> Result<(), AutomationError> {
     authorize_engine_command(id, params)?;
-    if id.starts_with("image.mode.") || id == "measurementLog.export" {
+    if (id.starts_with("image.mode.") && !DESKTOP_MODE_CHANGES.contains(&id)) || id == "measurementLog.export" {
         return Err(command_error(id));
     }
     Ok(())
 }
+
+/// Image › Mode commands judged safe in a desktop session, whose Color Settings may name `.icc`
+/// files. Bitmap, Indexed Color, Color Table, Duotone, Multichannel and the bit depths take no
+/// profile. RGB, Grayscale, CMYK and Lab convert from the document's embedded profile (an
+/// untagged RGB or Grayscale document from its working space) to their `profile`: a path there is
+/// refused above ([`params_contain_ambient_path`]), and when either side would fall back to a
+/// working space that is not built in, the engine refuses them under any automation gate before
+/// reading it (`ColorState::working_reads_file`, `ColorState::untagged_reads_file`). Any other `image.mode.*` stays denied until it is judged.
+const DESKTOP_MODE_CHANGES: &[&str] = &[
+    "image.mode.rgb",
+    "image.mode.grayscale",
+    "image.mode.cmyk",
+    "image.mode.lab",
+    "image.mode.bitmap",
+    "image.mode.indexedColor",
+    "image.mode.colorTable",
+    "image.mode.duotone",
+    "image.mode.multichannel",
+    "image.mode.bits8",
+    "image.mode.bits16",
+    "image.mode.bits32",
+];
 
 /// [`authorize_engine_command`] as the function pointer [`photocraft_engine::Session::authorize`]
 /// stores. `actions.play` calls it for every nested step.
@@ -880,25 +1046,28 @@ fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
         | "brush.presets.importImage"
         | "gradient.presets.importGrd"
         | "shape.presets.importCsh"
-        | "plugin.install"
         | "swatches.import"
         | "style.presets.importAsl"
         | "layer.layerStyle.contours.load"
-        | "curves.presets.load" => {
+        | "curves.presets.load"
+        | "tool.presets.load" => {
             // `data` wins over `path` in these commands; any `path` without it reads the filesystem.
             params.get("data").is_none() && params.get("path").is_some()
         }
         // With a `path` the file is written there; without one the bytes come back as `data`.
-        "actions.save" | "swatches.export" | "style.presets.exportAsl" | "layer.layerStyle.contours.save" | "curves.presets.save" => {
+        "actions.save" | "swatches.export" | "style.presets.exportAsl" | "layer.layerStyle.contours.save" | "curves.presets.save" | "tool.presets.save" => {
             params.get("path").is_some()
         }
+        // ABR and GRD treat a null path as a request for data, just like an omitted path.
+        "brush.presets.exportAbr" | "gradient.presets.exportGrd" => params.get("path").is_some_and(|path| !path.is_null()),
         // Shortcut sets: a .kys read or written by path, or a Summarize page written by path.
         "edit.keyboardShortcuts" => {
             params.get("path").is_some() || ["importKys", "exportKys", "summarize"].iter().any(|k| params.get(*k).and_then(|v| v.get("path")).is_some())
         }
         // Toolbar presets: a .tbr read or written by path.
         "edit.toolbar" => params.get("path").is_some() || ["loadPreset", "savePreset"].iter().any(|k| params.get(*k).and_then(|v| v.get("path")).is_some()),
-        "plugin.reload" => true,
+        // Installing and removing write or delete files in the user plug-in folder, with `data` too.
+        "plugin.install" | "plugin.remove" | "plugin.reload" => true,
         _ => false,
     }
 }

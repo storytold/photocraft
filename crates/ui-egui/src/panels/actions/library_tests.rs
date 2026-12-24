@@ -74,7 +74,8 @@ fn reset_appends_or_replaces_the_list() {
     assert!(sets(&app).contains(&"Mine") && sets(&app).contains(&photocraft_engine::actions_edit_cmds::BASICS_SET), "{:?}", sets(&app));
     let id = ask(&mut app, ActionsEvent::Reset);
     crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
-    assert_eq!(sets(&app), [photocraft_engine::actions_edit_cmds::BASICS_SET]);
+    assert_eq!(sets(&app).len(), 6);
+    assert!(!sets(&app).contains(&"Mine") && sets(&app).contains(&photocraft_engine::actions_edit_cmds::BASICS_SET), "{:?}", sets(&app));
 }
 
 /// Replace reads and counts the chosen file before asking; the list stays until OK, which

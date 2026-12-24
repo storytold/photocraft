@@ -1,5 +1,6 @@
 use craft::keymap::CommandRef;
 use craft::menu::{LANGUAGE_COMMAND, LanguageChoice, THEME_COMMAND, ThemeChoice};
+use craft::theme::ModeChoice;
 // PLAN: assumed facade paths `craft::keymap::CommandRef` and `craft::ui::dialog::DialogId`.
 use craft::ui::dialog::DialogId;
 use photocraft_engine::error::AutomationErrorCode;
@@ -8,7 +9,7 @@ use photocraft_engine::{EngineError, Result as EngineResult};
 use super::{DOCUMENT_ITEM, PhotocraftApp, Value, json};
 
 /// The reply of a command that opened a dialog: the id in the form `ui.dialog.open` and `ui.inspect` use.
-fn dialog_reply(id: DialogId) -> Value {
+pub(crate) fn dialog_reply(id: DialogId) -> Value {
     json!({"dialog": id.value().to_string()})
 }
 
@@ -68,6 +69,9 @@ fn keeps_box_drag(id: &str) -> bool {
         photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND,
         "view.darkenInterface",
         "view.lightenInterface",
+        // Only how the Warp grid is drawn, and a refused call must not apply the box either.
+        "edit.transform.toggleWarpGuides",
+        "updates.status",
     ];
     VIEW.contains(&id) || ["window.panel.", "window.toggle.", "type.panels."].iter().any(|prefix| id.starts_with(prefix))
 }
@@ -78,7 +82,7 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Va
 }
 
 pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> EngineResult<Value> {
-    if crate::perspective_crop_ui::blocks_menu(app, id) {
+    if crate::perspective_crop_ui::blocks_menu(app, id) || crate::discard_ui::kept_by_perspective_crop(app, id, &params) {
         return Err(EngineError::Automation {
             code: AutomationErrorCode::CommandDisabled,
             message: tl!("This command is unavailable while a Perspective Crop is pending.").into(),
@@ -94,6 +98,11 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
         && let Some(authorize) = app.services.automation_command.as_ref()
     {
         authorize(id, &params)?;
+    }
+    // The macOS bar shows a menu whole from Show All Menu Items until another command runs: the app does not see its
+    // menus open and close (#14333).
+    if app.services.native_menu.is_some() && !id.starts_with(super::SHOW_ALL_ITEM) {
+        app.menu_show_all = super::ShowAll::default();
     }
     // Ask before committing a pending Type box so cancelling the warning cannot add a history step.
     if matches!(id, "image.mode.grayscale" | "image.mode.bits32")
@@ -116,6 +125,9 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
     if crate::view_cmds::needs_document(id) && app.session.active().is_none() {
         return Err(EngineError::Automation { code: AutomationErrorCode::NoDocument, message: tl!("No document is open.").into() });
     }
+    if let Some(message) = crate::discard_ui::view_close_refusal(app, id, &params) {
+        return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message });
+    }
     if crate::discard_ui::intercept(app, id, &params) {
         return Ok(Value::Null);
     }
@@ -125,8 +137,11 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
     crate::layer_reveal::file(app, revealed);
     crate::panels::history::file(app, history);
     let r = result?;
+    if id.starts_with("type.openType.") {
+        crate::type_tool::remember_opentype_result(app, &r);
+    }
     // The palette's empty-query list (UI-217-7); opening the palette isn't a command to recall.
-    if id != "edit.search" {
+    if !matches!(id, "edit.search" | "updates.status") {
         crate::palette::note_recent(app, id);
     }
     Ok(r)
@@ -144,40 +159,156 @@ fn frame_convert_rows(units: &craft::ui::runtime::env::Units, extent: (f64, f64)
     use craft::ui::runtime::env::UnitKind;
     let size = |key: &'static str, label: &'static str, extent: f64| {
         let reader = units.document_reader(UnitKind::Pixels, extent, ppi, units.points_per_inch());
+        // Text that is no size (`abc`, or `10.6` where the decimal mark is a comma) is the smallest frame, with no
+        // alert, as in the reference (#18316).
+        let codec = NumberCodec::new(reader, 0).or_parse(|_| Some(*FRAME_SIZE.start()));
         Param::new(key, label, ParamKind::number(Some(*FRAME_SIZE.start()), Some(*FRAME_SIZE.end()), 100.0, 1.0, 0))
             .unit(UnitKind::Pixels)
-            .codec(NumberCodec::new(reader, 0))
+            .codec(codec)
+            .on_change(whole_frame_size)
     };
     vec![Param::new("name", tl!("Name"), ParamKind::text("")), size("width", tl!("Width"), extent.0), size("height", tl!("Height"), extent.1)]
 }
 
-/// Layer › New › Convert to Frame without params: asks for the frame's name and size first.
+/// The layer's frame size in pixels and the document's resolution, which the size rows read
+/// `%` and the length units against.
+fn frame_convert_basis(doc: &photocraft_doc::Document, layer: &photocraft_doc::Layer) -> ((f64, f64), f64) {
+    let (width, height) = frame_convert_size(doc, layer);
+    ((width as f64, height as f64), document_ppi(doc))
+}
+
+/// The document's resolution, or 72 ppi when it has none the length units can read.
+fn document_ppi(doc: &photocraft_doc::Document) -> f64 {
+    let ppi = f64::from(doc.resolution_dpi);
+    if ppi.is_finite() && ppi > 0.0 { ppi } else { 72.0 }
+}
+
+/// The Convert to Frame dialog's `key` row (`width` or `height`) for `layer`, else the active
+/// layer, so action playback and Record Again open the same 4 to 32000 px fields with units as
+/// the menu (#20578), `%` reading the layer the step converts. `None` for another key; without a
+/// layer `%` reads against a 1 px extent and the length units still at the document's resolution.
+pub(crate) fn frame_convert_row(app: &PhotocraftApp, layer: Option<photocraft_doc::LayerId>, key: &str) -> Option<craft::ui::patterns::form_dialogs::Param> {
+    use craft::ui::runtime::env::Env;
+    let (extent, ppi) = match app.session.active() {
+        Some(st) => match layer.or(st.active_layer).and_then(|id| st.doc.layer(id)) {
+            Some(layer) => frame_convert_basis(&st.doc, layer),
+            None => ((1.0, 1.0), document_ppi(&st.doc)),
+        },
+        None => ((1.0, 1.0), 72.0),
+    };
+    frame_convert_rows(&Env::of_root(app.ctx()).units(), extent, ppi).into_iter().find(|p| p.key == key && key != "name")
+}
+
+/// The frame is a whole number of pixels, as in the reference: a size typed in another unit (`3 cm` at 72 ppi is
+/// 85.04 px) or with a fraction (`10.6`) rounds to the nearest pixel (#18316).
+fn whole_frame_size(fields: &mut craft::ui::patterns::form_dialogs::DialogFields) {
+    use craft::ui::patterns::form_dialogs::FieldValue;
+    for key in ["width", "height"] {
+        if let Some(size) = fields.number(key).filter(|size| size.fract() != 0.0) {
+            fields.set(key, FieldValue::Number(size.round()));
+        }
+    }
+}
+
+/// The Width and Height Add Frame to Layer opens with: the whole pixels of the outline the engine
+/// sizes the frame from, not the layer's content bounds (#19453), which a selection or stroke widens.
+fn frame_convert_size(doc: &photocraft_doc::Document, layer: &photocraft_doc::Layer) -> (i64, i64) {
+    let (w, h) = photocraft_engine::frame_cmds::convert_size(doc, layer).unwrap_or_else(|| {
+        let b = photocraft_engine::transform_cmds::content_frame(doc, layer);
+        (f64::from(b.width()), f64::from(b.height()))
+    });
+    // The fields take whole pixels from 1 to 300000; a float would not seed them.
+    let whole = |v: f64| v.round().clamp(1.0, 300_000.0) as i64;
+    (whole(w), whole(h))
+}
+
+/// The key of the per-open state holding the Width and Height Add Frame to Layer filled in itself:
+/// from the menu without params, or on a recorded step that kept no size. A value the step recorded
+/// is not held (`null`).
+const FRAME_OPENED_SIZE: &str = "frameOpenedSize";
+
+/// Holds `opened`, the `[width, height]` the dialog filled in, with what opening it captured (the
+/// opening document).
+pub(crate) fn keep_frame_opened_size(app: &mut PhotocraftApp, command: &str, opened: Value) {
+    let captured = app.framework.captured.entry(command.to_owned()).or_insert_with(|| json!({}));
+    if let Some(map) = captured.as_object_mut() {
+        map.insert(FRAME_OPENED_SIZE.into(), opened);
+    }
+}
+
+/// OK in Add Frame to Layer sends a Width or Height the dialog filled in itself only when it differs
+/// from the one it opened with, so OK with the defaults converts exactly as no size would (#19453):
+/// the fields hold whole pixels, and the outline need not. Recorded values are sent as they are.
+pub(crate) fn drop_unchanged_frame_size(command: &str, captured: &Value, params: &mut Value) {
+    if command != "layer.frame.convert" {
+        return;
+    }
+    let Some(opened) = captured.get(FRAME_OPENED_SIZE) else { return };
+    let Some(map) = params.as_object_mut() else { return };
+    for (at, key) in ["width", "height"].into_iter().enumerate() {
+        let default = opened.get(at).and_then(Value::as_f64);
+        if default.is_some() && map.get(key).and_then(Value::as_f64) == default {
+            map.remove(key);
+        }
+    }
+}
+
+/// A recorded Convert to Frame step that kept no Width or Height (OK on the defaults drops them) is
+/// opened on the layer's own size, as the menu's dialog opens, not on the generic fields' 100 × 100.
+/// Returns what it filled in, for [`keep_frame_opened_size`] once the editor is open.
+pub(crate) fn seed_frame_size(app: &PhotocraftApp, command: &str, values: &mut Value) -> Option<Value> {
+    if command != "layer.frame.convert" {
+        return None;
+    }
+    // The layer the step converts, by id or name; one the document lacks seeds nothing, as the step will fail.
+    let named = photocraft_engine::cmd::explicit_layer(&app.session, values).ok()?;
+    let map = values.as_object_mut()?;
+    if map.contains_key("width") && map.contains_key("height") {
+        return None;
+    }
+    let st = app.session.active()?;
+    let layer = named.or(st.active_layer).and_then(|id| st.doc.layer(id))?;
+    let (width, height) = frame_convert_size(&st.doc, layer);
+    let seeded = [("width", width), ("height", height)].map(|(key, v)| {
+        if map.contains_key(key) {
+            return None;
+        }
+        // A whole number: the fields ignore a float seed.
+        let v = v.clamp(*FRAME_SIZE.start() as i64, *FRAME_SIZE.end() as i64);
+        map.insert(key.into(), json!(v));
+        Some(v)
+    });
+    Some(json!(seeded))
+}
+
+/// Convert to Frame without params, from either menu: asks for the frame's name and size first.
 fn frame_convert_dialog(app: &mut PhotocraftApp, id: &str) -> EngineResult<Value> {
     use craft::ui::contract::Bind;
     use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, ParamDialog, ParamLayout};
     use craft::ui::runtime::env::{Env, Label};
     let st = app.session.active().ok_or_else(|| no_document("no document"))?;
     let layer = st.active_layer.and_then(|id| st.doc.layer(id)).ok_or_else(|| EngineError::Other("select a shape or type layer".into()))?;
-    let b = photocraft_engine::transform_cmds::transform_frame(&st.doc, layer);
-    let (w, h) = (f64::from(b.width().max(1)), f64::from(b.height().max(1)));
-    let ppi = f64::from(st.doc.resolution_dpi);
-    let ppi = if ppi.is_finite() && ppi > 0.0 { ppi } else { 72.0 };
+    let ((w, h), ppi) = frame_convert_basis(&st.doc, layer);
+    // The size the fields take: what OK is compared with, so it must be what they show (#19453).
+    let (field_w, field_h) = (w.clamp(*FRAME_SIZE.start(), *FRAME_SIZE.end()), h.clamp(*FRAME_SIZE.start(), *FRAME_SIZE.end()));
     let mut fields = DialogFields::new();
     fields.set("layer", FieldValue::Json(json!(layer.id.0)));
     // The layer's own name (#17323); an empty name falls back to it on OK.
     fields.set("name", FieldValue::Text(layer.name.clone()));
     // The layer's own size, within the range the fields take.
-    fields.set("width", FieldValue::Number(w.clamp(*FRAME_SIZE.start(), *FRAME_SIZE.end())));
-    fields.set("height", FieldValue::Number(h.clamp(*FRAME_SIZE.start(), *FRAME_SIZE.end())));
+    fields.set("width", FieldValue::Number(field_w));
+    fields.set("height", FieldValue::Number(field_h));
     let rows = frame_convert_rows(&Env::of_root(app.ctx()).units(), (w, h), ppi);
     let (key, title) = (id.to_owned(), Label::from(tl!("Add Frame to Layer")));
     let dialog = crate::dialogs::params::open_param_unsaved(app, id, fields, Value::Null, move |fields| {
         ParamDialog::command(key.clone(), title.clone(), rows.clone()).values(Bind::bound(fields)).layout(ParamLayout::Stacked).alert_title(tl!("PhotoCraft"))
     });
+    keep_frame_opened_size(app, id, json!([field_w, field_h]));
     Ok(dialog_reply(dialog))
 }
 
 fn frame_from_layers_dialog(app: &mut PhotocraftApp, id: &str, params: &Value) -> Result<Value, String> {
+    app.session.precheck(id, params).map_err(|error| error.to_string())?;
     let (name, bounds) = photocraft_engine::frame_cmds::from_layers_defaults(&app.session, params).map_err(|e| e.to_string())?;
     let mut fixed = params.as_object().cloned().unwrap_or_default();
     fixed.insert("name".into(), json!(name));
@@ -201,10 +332,12 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
         crate::paint_mouse::sync_tool_brush(app);
         return Some(Ok(json!({"tool": tool})));
     }
-    // Artboard from Group from the menu makes the Artboard tool current, its bar showing the new board, as in Photoshop
-    // (#14563). Run through the engine, an action or the control channel's command, the tool stays.
-    if id == "layer.new.artboardFromGroup" {
-        return Some(app.run(id, params.clone()).inspect(|_| crate::tool_memory::select(app, crate::state::Tool::Artboard)));
+    // Type menu convert slot: run the matching engine convert (#18338).
+    if id == "type.convertTextShape" {
+        // Through the same dispatch as the engine id, so a guard on that id (the Point Text overflow warning, #18341)
+        // also covers the slot instead of being bypassed by a direct `app.run`.
+        let cmd = super::state::type_convert_command(app);
+        return Some(invoke_unguarded(app, ctx, cmd, params.clone()));
     }
     // Row menus may name a layer. Confirmed fields and explicit automation/replay continue to
     // the engine; only the UI's empty or layer-only request asks for the dialog first.
@@ -217,6 +350,9 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     if id == "help.checkForUpdates" {
         return Some(crate::updates_ui::check(app, ctx, params.clone()));
     }
+    if id == "updates.status" {
+        return Some(crate::updates_ui::status(app, params));
+    }
     // Layer › Copy CSS: the engine writes the CSS, the clipboard is the shell's (#9372).
     if id == photocraft_engine::layer_css_cmds::ID {
         return Some(app.run(id, params.clone()).inspect(|r| {
@@ -225,13 +361,20 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
             }
         }));
     }
-    // Layer › Copy SVG, likewise, as plain text (#18300).
+    // Layer › Copy SVG, likewise, as plain text (#18300). The filter layers SVG can't hold are
+    // left out, and a notice lists them.
     if id == photocraft_engine::layer_svg_cmds::ID {
-        return Some(app.run(id, params.clone()).inspect(|r| {
-            if let Some(svg) = r.get("svg").and_then(Value::as_str) {
+        let r = app.run(id, params.clone());
+        if let Ok(v) = &r {
+            if let Some(svg) = v.get("svg").and_then(Value::as_str) {
                 ctx.copy_text(svg.to_string());
             }
-        }));
+            crate::notices::io_result_warnings(app, v, crate::i18n::t("Copied SVG"));
+        }
+        return Some(r);
+    }
+    if id == crate::type_tool::insertion_style::PASTE_PLAIN && params.as_object().is_none_or(|object| object.is_empty()) {
+        return Some(crate::type_tool::insertion_style::plain_paste(app));
     }
     if id == "ui.symmetryTransform" {
         return Some(crate::symmetry_ui::begin(app).map(|_| Value::Null));
@@ -370,6 +513,10 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
             crate::vector_ui::path_to_selection(app, Value::Object(p))
         }
         "layer.duplicate" if params.as_object().is_none_or(|o| o.is_empty()) => crate::duplicate_layer_ui::open(app).map(dialog_reply),
+        // Type › Manage Missing Fonts asks in a dialog; with no missing font it does nothing (#18322).
+        "type.resolveMissingFonts" if params.as_object().is_none_or(|o| o.is_empty()) => {
+            Ok(crate::dialogs::manage_missing_fonts::open(app).map_or_else(|| json!({"missing": []}), dialog_reply))
+        }
         "file.new" if params.as_object().is_none_or(|o| o.is_empty()) => Ok(dialog_reply(crate::new_doc_ui::open(app))),
         "file.open" => {
             if let Some(path) = params.get("path").and_then(Value::as_str) {
@@ -400,7 +547,15 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
             let params = params.clone();
             app.pick_file_bytes_filtered(&["csv", "txt"], move |app, _name, bytes| {
                 app.refocus(doc)?;
-                let text = data_sets_text(bytes)?;
+                let text = data_sets_text(&bytes, &params)?;
+                // A file that does not fit the document's variables is refused with an alert
+                // that says why, and nothing changes (#13923).
+                if let Some(problem) = photocraft_engine::data_sets_problem(&app.session, &text, &params) {
+                    let reason = problem_text(&problem);
+                    let message = format!("{} {reason}", tl!("Could not parse the file contents as a data set."));
+                    crate::dialogs::alerts::alert(app, message.clone());
+                    return Err(message);
+                }
                 let r = photocraft_engine::import_data_sets_text(&mut app.session, &text, &params).map_err(|e| e.to_string());
                 app.sync_views();
                 r
@@ -414,7 +569,11 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
         "file.import.wiaSupport" => {
             let r = app.run("file.import.wiaSupport", params.clone())?;
             if let Some((message, hint)) = wia_no_device_text(&r) {
-                let alert = craft::ui::dialog::Alert::new(tl!("WIA Support"), message).tone(craft::theme::variant::Tone::Bad, hint);
+                // This notice requires an explicit OK; Escape and the title-bar close button do not answer it.
+                let alert = craft::ui::dialog::Alert::new(tl!("WIA Support"), message)
+                    .tone(craft::theme::variant::Tone::Bad, hint)
+                    .close_on_escape(false)
+                    .show_close_button(false);
                 crate::dialogs::alerts::show(app, alert);
             }
             Ok(r)
@@ -440,9 +599,9 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                             let name = crate::file_open::display_name(&path);
                             let title = crate::i18n::fmt(tl!("{name} can't keep everything in this document"), &[("name", name.as_str())]);
                             let mut lines = losses;
-                            lines.push(tl!("Choose a format that keeps it, such as Photoshop (PSD), or save a copy.").to_string());
+                            lines.push(tl!("Choose a format that keeps it, such as PhotoCraft (.pcraft), or save a copy.").to_string());
                             crate::notices::post(app, title, lines, craft::theme::variant::Tone::Neutral, None);
-                            app.save_as_with(None, choices)
+                            app.save_dialog_flow(None, choices, false, true)
                         }
                         // Its own flat file, while it still keeps the whole document (one plain
                         // layer it can store): written back, as Photoshop's Save does (#5733),
@@ -458,7 +617,7 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                         }
                         // Any other flat file asks for its name; confirming its own file records a
                         // plain Save that writes the file an action is played on (#3531).
-                        _ => app.save_dialog_flow(None, choices, true),
+                        _ => app.save_dialog_flow(None, choices, true, true),
                     }
                 }
             }
@@ -495,9 +654,16 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
             let choices = crate::FormatChoices::from_params(params, id)?;
             app.save_as_with(params.get("path").and_then(Value::as_str).map(str::to_string), choices)
         }
+        crate::dialogs::save_all::COMMAND => crate::dialogs::save_all::start(app, ctx),
         _ => return Ok(None),
     };
     result.map(Some)
+}
+
+// Ids that reached `invoke_unguarded`, in order, so a test can see a command re-enter the shared dispatch.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static DISPATCHED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The no-device alert's message and hint for a `file.import.wiaSupport` result, or `None` when
@@ -533,8 +699,7 @@ fn no_document(message: &str) -> EngineError {
 
 fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<EngineResult<Value>> {
     match id {
-        // Layer › Rename Layer from a menu starts in-place renaming in the Layers panel; with several
-        // layers selected it opens Rename Layers, which names them all (#11828).
+        // The menu opens Rename Layers for a multi-selection and renames a single layer in place (#11828).
         "layer.renameLayer" if params.get("name").is_none() => Some((|| {
             if params.get("layer").is_none()
                 && let Some(dialog) = crate::dialogs::rename_layers_ui::open(app)
@@ -548,6 +713,11 @@ fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) ->
             app.layers_rename = Some(id);
             Ok(Value::Null)
         })()),
+        // Layer › New Adjustment Layer › <kind>… asks with the New Layer dialog first (#25572); with params it runs as is.
+        // The Layers panel's adjustment button runs the command itself, so it makes the layer at once.
+        adjustment if crate::new_layer_ui::asks_adjustment_first(adjustment, params) => {
+            Some(crate::new_layer_ui::open_adjustment(app, adjustment).map(dialog_reply).map_err(EngineError::Other))
+        }
         "window.newWindowForDocument" => Some((|| {
             let doc = app.session.active_index().ok_or_else(|| no_document("no document"))?;
             let wid = app.ui.alloc_id();
@@ -559,11 +729,29 @@ fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) ->
     }
 }
 
+/// Layer Content Options on a filter layer: its filter's dialog on the layer's parameters, as a
+/// double-click on its thumbnail opens it (the keyboard's way there, #11408). `None` when the
+/// active layer is not a filter layer.
+fn filter_layer_options(app: &mut PhotocraftApp) -> Option<EngineResult<Value>> {
+    let st = app.session.active()?;
+    let layer = st.active_layer.filter(|id| st.doc.layer(*id).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Filter(_))))?;
+    Some(match crate::filter_layer_dialog::open(app, layer) {
+        Ok(Some(dialog)) => Ok(dialog_reply(dialog)),
+        Ok(None) => Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: tl!("This filter has no settings to change.").into() }),
+        Err(e) => Err(EngineError::Other(e)),
+    })
+}
+
 fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> EngineResult<Value> {
+    #[cfg(test)]
+    DISPATCHED.with(|log| log.borrow_mut().push(id.to_owned()));
     let disabled = |message| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message };
     // File › Save and the unsaved-changes prompt's Save write from here without `run`: they must
     // not write Apply Data Set's Preview either. The dialog shows it again on the next frame.
     crate::panels::apply_data_set_ui::end_preview(app);
+    if let Some(result) = crate::transform_tool::before_save(app, id, &params) {
+        return result.map_err(EngineError::Other);
+    }
     if let Some(result) = crate::smart_svg_ui::intercept(app, id, &params) {
         return result.map_err(EngineError::Other);
     }
@@ -572,6 +760,16 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
     }
     if id == "layer.frame.convert" && params.as_object().is_none_or(|o| o.is_empty()) {
         return frame_convert_dialog(app, id);
+    }
+    // Artboard from Group from the menu makes the Artboard tool current, its bar showing the new board, as in Photoshop
+    // (#14563). Run through the engine, an action or the control channel's command, the tool stays.
+    if id == "layer.new.artboardFromGroup" {
+        // A layer it doesn't convert changes nothing (an empty reply, #14560), so the tool stays.
+        return app.run_typed(id, params).inspect(|made| {
+            if !made.as_object().is_some_and(serde_json::Map::is_empty) {
+                crate::tool_memory::select(app, crate::state::Tool::Artboard);
+            }
+        });
     }
     if let Some(up) = crate::move_hover::boundary_command(id) {
         return boundary_step(app, ctx, &params, up).map_err(EngineError::Other);
@@ -631,18 +829,21 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             crate::smart_filter_dialog::open(app, layer, index).map(dialog_reply).map_err(EngineError::Other)
         }
         "layer.layerStyle.blendingOptions" if params.as_object().is_none_or(|o| o.is_empty()) => {
-            crate::layer_style::open(app, Some(crate::layer_style::BLENDING)).map(dialog_reply).ok_or_else(|| disabled("no active layer".into()))
+            crate::layer_style::open(app, Some(crate::layer_style::BLENDING)).map(dialog_reply).ok_or_else(|| disabled(crate::layer_style::refusal(app)))
         }
         // Only interactive creation opens the Color Picker; it creates the layer on OK,
-        // so Cancel leaves neither an orphan layer nor an undo/redo history entry.
-        // Explicit parameters continue straight to the engine.
-        "layer.newFillLayer.solidColor" if params.as_object().is_none_or(|o| o.is_empty()) => {
-            let dialog = crate::solid_fill_ui::open_new(app).ok_or_else(|| no_document("no document is open"))?;
+        // so Cancel leaves neither an orphan layer nor an undo/redo history entry. Fill Behind (the cut-out bar's
+        // bucket, #19674) works the same way. Explicit parameters continue straight to the engine.
+        "layer.newFillLayer.solidColor" | photocraft_engine::solid_fill_cmds::FILL_BEHIND if params.as_object().is_none_or(|o| o.is_empty()) => {
+            let dialog = crate::solid_fill_ui::open_interactive(app, id).ok_or_else(|| no_document("no document is open"))?;
             Ok(dialog_reply(dialog))
         }
         // Solid Color fills and solid-colour shapes use the Color Picker, Pattern fills the Pattern
         // Fill dialog; other adjustment / fill / shape controls use Properties.
         "layer.layerContentOptions" => {
+            if let Some(r) = filter_layer_options(app) {
+                return r;
+            }
             if let Some(dialog) = crate::solid_fill_ui::open(app).or_else(|| crate::shape_fill_ui::open(app)) {
                 return Ok(dialog_reply(dialog));
             }
@@ -748,16 +949,14 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             crate::transform_tool::begin_selection(app, ctx).map(|_| transform_reply(app)).map_err(EngineError::Other)
         }
         // With path components selected, Copy copies them, not the layer (#7321).
-        "edit.copy" if params.as_object().is_none_or(|o| o.is_empty()) && crate::path_components::copies(app) => {
-            crate::path_components::copy(app).map_err(EngineError::Other)
-        }
+        "edit.copy" if params.as_object().is_none_or(|o| o.is_empty()) && crate::path_components::copies(app) => crate::path_components::copy(app),
         "edit.paste" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
             // An image copied in another app since the path components is newer: it is read first.
             let read = app.import_os_clipboard();
             // While a Copy job still runs, the pixels it makes are the newer copy: Paste waits for
             // it (the busy error from the read) rather than pasting the older components.
             if app.session.clipboard_busy().is_none() && crate::path_components::pastes(app) {
-                return crate::path_components::paste(app).map_err(EngineError::Other);
+                return crate::path_components::paste(app);
             }
             read.map_err(EngineError::Other)?;
             // The engine centres on an active selection first. Without one, a visible in-app
@@ -784,7 +983,7 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
         "edit.pasteSpecial.pasteInPlace" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
             let read = app.import_os_clipboard();
             if app.session.clipboard_busy().is_none() && crate::path_components::pastes(app) {
-                return crate::path_components::paste(app).map_err(EngineError::Other);
+                return crate::path_components::paste(app);
             }
             read.map_err(EngineError::Other)?;
             app.clip_read_for_paste = true;
@@ -814,7 +1013,7 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             && ls.strip_prefix("layer.layerStyle.").is_some_and(|k| crate::layer_style::KINDS.iter().any(|(kind, _)| *kind == k)) =>
         {
             let kind = &ls["layer.layerStyle.".len()..];
-            crate::layer_style::open(app, Some(kind)).map(dialog_reply).ok_or_else(|| disabled("no active layer".into()))
+            crate::layer_style::open(app, Some(kind)).map(dialog_reply).ok_or_else(|| disabled(crate::layer_style::refusal(app)))
         }
         "layer.videoLayers.reloadFrame" => {
             let r = app.run_typed(id, params)?;
@@ -834,11 +1033,25 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
     }
 }
 
-/// The text of a picked Variable Data Sets file. Invalid UTF-8 is refused, as the engine's
-/// path-based import refuses it, so a failed read never replaces the document's data sets with
-/// U+FFFD-substituted values.
-pub(super) fn data_sets_text(bytes: Vec<u8>) -> Result<String, String> {
-    String::from_utf8(bytes).map_err(|e| format!("the data set file is not valid UTF-8: {e}"))
+/// `problem` in the UI language, its data set number or name filled in.
+fn problem_text(problem: &photocraft_engine::ImportProblem) -> String {
+    use photocraft_engine::ImportProblem as P;
+    match problem {
+        P::EmptyFile => tl!("The file is empty: it has no first line of variable names.").to_owned(),
+        P::TooManyNames => tl!("There were too many variable names in the first line of the text file.").to_owned(),
+        P::TooFewNames => tl!("There were not enough variable names in the first line of the text file.").to_owned(),
+        P::UnknownName(name) => crate::i18n::fmt(tl!("The name '{name}' is not a variable in the current document."), &[("name", name)]),
+        P::DuplicateName(name) => crate::i18n::fmt(tl!("'{name}' appears more than once in the first line."), &[("name", name)]),
+        P::MissingValue(set) => crate::i18n::fmt(tl!("Data set {set} was incomplete."), &[("set", &set.to_string())]),
+        P::ExtraValues(set) => crate::i18n::fmt(tl!("Too many values were listed for data set {set}."), &[("set", &set.to_string())]),
+    }
+}
+
+/// The text of a picked Variable Data Sets file, decoded with the params' `encoding` by the same
+/// function the engine's path-based import uses (#13935), so a file it refuses is refused here
+/// too and a failed read never replaces the document's data sets.
+pub(super) fn data_sets_text(bytes: &[u8], params: &Value) -> Result<String, String> {
+    photocraft_engine::decode_data_sets(bytes, params).map_err(|e| e.to_string())
 }
 
 fn open_path(app: &mut PhotocraftApp, path: &str) -> Result<Value, String> {
@@ -911,27 +1124,25 @@ pub(crate) struct PointOverflowAsk {
     revision: u64,
 }
 
-/// Whether the paragraph type layer the command targets (`params.layer`, else the active layer) has a box that hides
-/// any of its text.
-fn paragraph_overflows(app: &PhotocraftApp, params: &Value) -> bool {
+/// Whether a paragraph type layer that command `id` would turn into point text (`params.layer`, else every selected
+/// one) has a box that hides any of its text.
+fn paragraph_overflows(app: &PhotocraftApp, id: &str, params: &Value) -> bool {
     let Some(st) = app.session.active() else { return false };
-    let target = params.get("layer").and_then(Value::as_u64).map(photocraft_doc::LayerId).or(st.active_layer);
-    let Some(layer) = target.and_then(|id| st.doc.layer(id)) else { return false };
-    let photocraft_doc::LayerContent::Text(text) = &layer.content else { return false };
-    if !matches!(text.shape, photocraft_doc::text::TextShape::Box { .. }) {
-        return false;
-    }
-    let layout = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).layout(text, st.doc.resolution_dpi);
-    // Vertical type keeps its hidden text when converted, so there is nothing to warn about.
-    !layout.vertical && layout.overflows(&text.text)
+    photocraft_engine::type_extra_cmds::point_text_targets(&app.session, id, params).into_iter().any(|target| {
+        let Some(photocraft_doc::LayerContent::Text(text)) = st.doc.layer(target).map(|l| &l.content) else { return false };
+        let layout = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).layout(text, st.doc.resolution_dpi);
+        // Vertical type keeps its hidden text when converted, so there is nothing to warn about.
+        !layout.vertical && layout.overflows(&text.text)
+    })
 }
 
-/// Opens the overflow warning; returns true when the caller should stop (dialog open or already open).
-fn ask_point_overflow(app: &mut PhotocraftApp, params: &Value) -> bool {
-    if !paragraph_overflows(app, params) || crate::dialogs::alerts::dismissed(app, POINT_OVERFLOW_PREF) {
-        return false;
+/// Opens the overflow warning when converting would drop hidden text: `Some` stops the caller, with the warning's id
+/// or, when another question keeps it from opening, an error (#23854).
+fn ask_point_overflow(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<DialogId, String>> {
+    if !paragraph_overflows(app, id, params) || crate::dialogs::alerts::dismissed(app, POINT_OVERFLOW_PREF) {
+        return None;
     }
-    let Some((document, revision)) = app.session.active().map(|st| (st.doc.id, st.revision)) else { return false };
+    let (document, revision) = app.session.active().map(|st| (st.doc.id, st.revision))?;
     use craft::behavior::IconId;
     use craft::ui::dialog::{PromptChoice, StandardPrompt};
     let prompt = StandardPrompt::custom(tl!("Some of the text does not fit in its box and will be deleted if you convert to point text. Continue?").to_owned())
@@ -941,8 +1152,8 @@ fn ask_point_overflow(app: &mut PhotocraftApp, params: &Value) -> bool {
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
         .dont_show_again()
         .tag(PointOverflowAsk { params: params.clone(), document, revision });
-    let _ = crate::dialogs::alerts::open_prompt(app, prompt);
-    true
+    // Another open question keeps the warning closed and nothing converts: the call fails (#23854).
+    Some(crate::dialogs::alerts::open_prompt(app, prompt).map_err(|_| "another question is already open".to_owned()))
 }
 
 /// `PROMPTS` row for the Convert to Point Text overflow warning (#18341).
@@ -971,43 +1182,49 @@ pub(crate) fn answer_point_overflow(app: &mut PhotocraftApp, _ctx: &egui::Contex
 
 fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
     match id {
-        "type.convertToPointText" => Some((|| {
-            if ask_point_overflow(app, params) {
-                return Ok(Value::Null);
+        // The toggle's paragraph branch converts to point text too, so it asks the same overflow question first; on
+        // point text `ask_point_overflow` has nothing to ask.
+        "type.convertToPointText" | "type.togglePointParagraph" => Some((|| {
+            if let Some(asked) = ask_point_overflow(app, id, params) {
+                return asked.map(dialog_reply);
             }
             app.run(id, params.clone())
         })()),
+        // Create Work Path ends a running text edit first (#28145): the layer stays type, so nothing else would end the
+        // edit. An edit whose commit takes its layer away stays open, since the path is made from that layer.
+        "type.createWorkPath" if crate::type_tool::active_edit(app).is_some() && !crate::type_tool::commit_removes_layer(app) => {
+            let mut params = if params.is_null() { json!({}) } else { params.clone() };
+            // Ending the edit deletes a new layer left empty and selects a neighbour, and names a new layer after its
+            // text. So the layer is looked up first: the command then refuses instead of outlining the neighbour, and
+            // finds a layer given by its old name. A call the engine refuses leaves the edit open.
+            if app.session.precheck(id, &params).is_ok()
+                && let Ok(layer) = photocraft_engine::commands::layer_param(&app.session, &params)
+                && app.session.active().and_then(|st| st.doc.layer(layer)).is_some_and(|target| matches!(target.content, photocraft_doc::LayerContent::Text(_)))
+            {
+                params["layer"] = json!(layer.0);
+                crate::type_tool::commit(app);
+            }
+            Some(app.run(id, params))
+        }
         "type.pasteLoremIpsum" if app.ui.text_edit.is_none() && params.as_object().is_none_or(|object| object.is_empty()) => Some(Ok(Value::Null)),
-        "type.increaseSize" | "type.decreaseSize" | "type.increaseSizeMore" | "type.decreaseSizeMore"
-            if params.as_object().is_none_or(|object| object.is_empty()) =>
-        {
-            Some((|| {
-                if crate::type_tool::step_bare_caret_size(app, id) {
-                    return Ok(Value::Null);
+        // Type › Match Font… without params: its window (with params: the engine searches or applies).
+        crate::dialogs::match_font_ui::COMMAND if params.as_object().is_none_or(|object| object.is_empty()) => Some(crate::dialogs::match_font_ui::open(app)),
+        command if steps_type_size(command) && params.as_object().is_none_or(|object| object.is_empty()) => Some((|| {
+            if crate::type_tool::step_bare_caret_size(app, id) {
+                return Ok(Value::Null);
+            }
+            let target = type_command_target(app).ok_or("the active layer is not a type layer")?;
+            app.run(id, target)
+        })()),
+        command if formats_type(command) && ["layer", "layers", "range"].iter().all(|key| params.get(key).is_none()) => Some((|| {
+            let Some(mut target) = crate::type_tool::formatting_params(app) else { return app.run(id, params.clone()) };
+            if let Some(properties) = params.as_object() {
+                for (key, value) in properties {
+                    target[key] = value.clone();
                 }
-                let target = type_command_target(app).ok_or("the active layer is not a type layer")?;
-                app.run(id, target)
-            })())
-        }
-        command
-            if (command.starts_with("type.antiAlias.")
-                || command.starts_with("type.orientation.")
-                || command.starts_with("type.openType.")
-                || matches!(command, "type.warpText" | "type.loadDefaultTypeStyles"))
-                && params.get("layer").is_none()
-                && params.get("layers").is_none()
-                && params.get("range").is_none() =>
-        {
-            Some((|| {
-                let Some(mut target) = crate::type_tool::formatting_params(app) else { return app.run(id, params.clone()) };
-                if let Some(properties) = params.as_object() {
-                    for (key, value) in properties {
-                        target[key] = value.clone();
-                    }
-                }
-                app.run(id, target)
-            })())
-        }
+            }
+            app.run(id, target)
+        })()),
         "type.editText" => Some((|| {
             crate::type_tool::edit_active(app, ctx)?;
             if let Some(focus) = ctx.memory(|memory| memory.focused()) {
@@ -1031,14 +1248,29 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             fire(ctx, CommandRef::new(command.id()), FireSource::Menu);
             Some(Ok(Value::Null))
         }
-        // Only a bare Paste: one with parameters (such as `as`) stays on the engine path.
+        // Only a bare Paste: one with parameters (such as `as`) stays on the engine path. The clipboard text reaches the
+        // editor once the window answers its paste request, a frame later, so the reply says a text paste is under way
+        // rather than what was pasted (#18254).
         "edit.paste" if app.ui.text_edit.is_some() && type_editor_has_focus(ctx) && params.as_object().is_none_or(|object| object.is_empty()) => {
             use craft::ui::runtime::commands::{CommandSet, EditCommands, FireSource, fire};
             fire(ctx, CommandRef::new(EditCommands::Paste.id()), FireSource::Menu);
-            Some(Ok(Value::Null))
+            Some(Ok(json!({"text": true, "pending": true})))
         }
+        // While editing type without the editor's focus, Paste inserts clipboard text at the caret (#18254), not an
+        // image layer.
+        "edit.paste" if app.ui.text_edit.is_some() && params.as_object().is_none_or(|o| o.is_empty()) => Some(paste_into_type_edit(app, ctx)),
         _ => None,
     }
+}
+
+/// Commands already dispatched to the edited text or selected Type layers, rather than the
+/// active layer. The enabled check must use that same target while a mask keeps a pixel layer active.
+pub(super) fn formats_type(id: &str) -> bool {
+    id.starts_with("type.antiAlias.") || id.starts_with("type.orientation.") || id.starts_with("type.openType.") || id == "type.warpText"
+}
+
+pub(super) fn steps_type_size(id: &str) -> bool {
+    matches!(id, "type.increaseSize" | "type.decreaseSize" | "type.increaseSizeMore" | "type.decreaseSizeMore")
 }
 
 /// Whether keyboard focus is on a framework text editor (the type editor is the one open while `text_edit` is set).
@@ -1058,7 +1290,37 @@ fn type_command_target(app: &PhotocraftApp) -> Option<Value> {
     Some(params)
 }
 
+/// Insert clipboard text into the open type edit (#18254). Reads text now when the craft clipboard or the OS
+/// can, and replies `{"pasted": true}`. Otherwise it asks the window (as a real Ctrl+V does), whose text
+/// arrives as a Paste event on a later frame, and replies `{"pasted": false, "pending": true}`: nothing is
+/// pasted yet. Either way the image paste path is left alone, so no "clipboard holds no image" status.
+fn paste_into_type_edit(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<Value, String> {
+    paste_clipboard_text_into_type_edit(app, ctx).unwrap_or_else(|| {
+        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        Ok(json!({"pasted": false, "pending": true}))
+    })
+}
+
+/// Insert the clipboard's text at the open type edit's caret now: `None` when there is no text to read here (the
+/// caller then asks the window for it), else the paste's reply. Reads the clipboard, so call it only for a paste.
+pub(crate) fn paste_clipboard_text_into_type_edit(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<Result<Value, String>> {
+    use craft::text::ui::editor::TextEditorHost as _;
+
+    let text = crate::shortcuts::type_edit_clipboard_text(ctx, &mut crate::shortcuts::services_text_reader(&mut app.services))?;
+    let Some(ed) = app.ui.text_edit.as_ref() else { return Some(Err("no type is being edited".into())) };
+    let layer = photocraft_doc::LayerId(ed.layer);
+    let range = ed.caret.min(ed.anchor)..ed.caret.max(ed.anchor);
+    let taken = crate::type_tool::LayerHost::new(app, layer).replace(range, &text, craft::text::ui::editor::EditKind::Pasted).is_some();
+    Some(if taken { Ok(json!({"pasted": true})) } else { Err("the paste was not taken".into()) })
+}
+
 fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    // Edit › Transform Points' Rotate and Flip turn only Direct Selection's anchors (#16902).
+    if params.as_object().is_none_or(|object| object.is_empty())
+        && let Some(r) = crate::transform_tool::points_preset(app, id)
+    {
+        return Some(r);
+    }
     match id {
         // The canvas's view commands (zoom, fits, 100%, 200%, Print Size, the rotate rows): asked of the active
         // document's canvas, which runs them in its next pass as it runs their chords.
@@ -1076,11 +1338,15 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             app.set_snap(enabled);
             Some(Ok(json!(enabled)))
         }
-        "view.rulers" | "view.show.grid" | "view.lockGuides" => {
+        "view.show.grid" => {
+            let enabled = !app.active_show().grid;
+            app.set_show_grid(enabled);
+            Some(Ok(json!(enabled)))
+        }
+        "view.rulers" | "view.lockGuides" => {
             let extras = &mut app.ui.extras;
             let slot = match id {
                 "view.rulers" => &mut extras.rulers,
-                "view.show.grid" => &mut extras.grid,
                 _ => &mut extras.lock_guides,
             };
             *slot = !*slot;
@@ -1092,21 +1358,27 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         }
         // View › Show › Guides masters Canvas Guides and Artboard Guides (#18533).
         "view.show.guides" => {
-            let show = &mut app.ui.view.show;
+            app.sync_document_show();
+            let canvas_only = super::view_cmds::canvas_guides_only(app);
+            let show = app.ui.view.show;
             let (canvas, artboard) = (show.canvas_guides, show.artboard_guides);
-            let (next_canvas, next_artboard) = match (canvas, artboard) {
-                (true, true) => (false, false),
-                (false, false) => (true, false),
-                (true, false) => (true, true),
-                (false, true) => (true, false),
+            let (next_canvas, next_artboard) = if canvas_only {
+                (!canvas, artboard)
+            } else {
+                match (canvas, artboard) {
+                    (true, true) => (false, false),
+                    (false, false) => (true, false),
+                    (true, false) => (true, true),
+                    (false, true) => (true, false),
+                }
             };
-            show.canvas_guides = next_canvas;
-            show.artboard_guides = next_artboard;
-            app.ui.extras.guides = next_canvas || next_artboard;
-            if next_canvas || next_artboard {
+            app.set_show_guide_kinds(next_canvas, next_artboard);
+            let shown = next_canvas || (!canvas_only && next_artboard);
+            app.ui.extras.guides = shown;
+            if shown {
                 app.ui.view.extras = true;
             }
-            Some(Ok(json!(next_canvas || next_artboard)))
+            Some(Ok(json!(shown)))
         }
         "edit.freeTransform"
         | "edit.transform.scale"
@@ -1121,8 +1393,14 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                 if let Some(prompt) = crate::dialogs::video_transform_prompt::before_begin(app, id)? {
                     return Ok(dialog_reply(prompt));
                 }
-                crate::transform_tool::begin(app, ctx)?;
+                if matches!(id, "edit.transform.skew" | "edit.transform.distort" | "edit.transform.perspective") {
+                    crate::transform_tool::begin_distorting(app, ctx)?;
+                } else {
+                    crate::transform_tool::begin(app, ctx)?;
+                }
             }
+            // Picked in Warp mode, the box comes back with the warp held, as the reference does (#12493).
+            crate::transform_tool::hold_warp(app);
             let mode = crate::transform_tool::mode_for_command(id);
             crate::transform_tool::apply_menu_mode(app, ctx, mode);
             super::state::remember_transform_mode(app, ctx, id);
@@ -1138,6 +1416,12 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             crate::transform_tool::begin_warp(app, ctx)?;
             Ok(transform_reply(app))
         })()),
+        "edit.transform.toggleWarpGuides" => Some(if super::enable_rules::disabled(app, id) {
+            Err(tl!("Toggle Guides needs an open Warp grid: a Cylinder warp, Warp over type and a Warp being applied have none").into())
+        } else {
+            app.ui.tool_options.warp_guides.toggle();
+            Ok(json!({"showGuides": app.ui.tool_options.warp_guides.show}))
+        }),
         "edit.transform.splitWarpCrosswise"
         | "edit.transform.splitWarpHorizontally"
         | "edit.transform.splitWarpVertically"
@@ -1172,7 +1456,10 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                 })
             })
         }
-        fl if crate::filter_dialog::has_dialog(fl) && params.as_object().is_none_or(|object| object.is_empty()) => {
+        fl if crate::filter_dialog::has_dialog(fl)
+            && !crate::filter_dialog::menu_runs_at_once(fl)
+            && params.as_object().is_none_or(|object| object.is_empty()) =>
+        {
             Some(crate::filter_dialog::open(app, fl).map(dialog_reply))
         }
         a if crate::adjust_dialog::has_dialog(a) && params.as_object().is_none_or(|object| object.is_empty()) => {
@@ -1182,11 +1469,17 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
     }
 }
 
-/// Appearance › Sync with System, a theme in a mode, or the next mode.
+/// Appearance › Sync with System, Light or Dark, a theme in a mode, the next mode, Import Theme… or Appearance
+/// Settings….
 fn theme_command(app: &mut PhotocraftApp, ctx: &egui::Context, params: &Value) -> Result<Value, String> {
     match ThemeChoice::from_command(&CommandRef::with_params(THEME_COMMAND, params.clone())) {
-        Some(ThemeChoice::System) => {
-            app.run("prefs.set", json!({"path": "interface.appearanceMode", "value": "auto"}))?;
+        Some(ThemeChoice::Mode(mode)) => {
+            let value = match mode {
+                ModeChoice::System => "auto",
+                ModeChoice::Light => "light",
+                ModeChoice::Dark => "dark",
+            };
+            app.run("prefs.set", json!({"path": "interface.appearanceMode", "value": value}))?;
             crate::prefs_ui::sync_appearance(app, ctx);
             Ok(Value::Null)
         }
@@ -1197,6 +1490,11 @@ fn theme_command(app: &mut PhotocraftApp, ctx: &egui::Context, params: &Value) -
         Some(ThemeChoice::NextMode) => {
             crate::prefs_ui::cycle_appearance(app, ctx);
             Ok(Value::Null)
+        }
+        // The menu greys the row; a script that runs it hears why.
+        Some(ThemeChoice::Import) => Err("PhotoCraft can't import theme files yet".into()),
+        Some(ThemeChoice::Settings) => {
+            crate::prefs_ui::invoke(app, ctx, "edit.preferences.interface", &json!({})).unwrap_or_else(|| Err("no Interface preferences".into()))
         }
         _ => Err(format!("unknown theme parameters {params}")),
     }
@@ -1229,22 +1527,31 @@ fn invoke_window_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
             Some(Ok(Value::Null))
         }
         "window.nextDocument" | "window.previousDocument" => Some((|| {
-            let count = app.session.documents().len();
             let active = app.session.active_index().ok_or("no document open")?;
-            let next = if id == "window.nextDocument" { (active + 1) % count } else { (active + count - 1) % count };
+            let current = app.session.active().ok_or("no document open")?.doc.id;
+            // Step through the documents in the order they opened, which dragging a tab does not change (#27775).
+            let order = app.session.document_opening_order();
+            let count = order.len();
+            let opened = order.iter().position(|&open| open == current).ok_or("no document open")?;
+            let step = if id == "window.nextDocument" { 1 } else { count - 1 };
+            let target = *order.get((opened + step) % count).ok_or("no such document")?;
+            let next = app.session.documents().iter().position(|st| st.doc.id == target).ok_or("no such document")?;
             if next != active {
                 app.run("document.activate", json!({"document": next}))?;
+                crate::canvas::document_windows::request_raise(app, ctx, false);
             }
             app.jobs.focus = None;
             // Next and Previous Document show the document they choose, so they leave Home too (#16802).
             app.ui.chrome.home = None;
             Ok(json!({"document": next}))
         })()),
+        _ if id.starts_with(super::SHOW_ALL_ITEM) => Some(show_all_items(app, ctx, id)),
         _ if id.starts_with(DOCUMENT_ITEM) => Some((|| {
             let count = app.session.documents().len();
             let next =
                 id.strip_prefix(DOCUMENT_ITEM).ok_or("no such document")?.parse::<usize>().ok().filter(|index| *index < count).ok_or("no such document")?;
             app.session.set_active(next);
+            crate::canvas::document_windows::request_raise(app, ctx, true);
             app.jobs.focus = None;
             // Choosing a document shows it, so it leaves the Home screen opened over the documents (#16802).
             app.ui.chrome.home = None;
@@ -1252,6 +1559,23 @@ fn invoke_window_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
         })()),
         _ => None,
     }
+}
+
+/// Show All Menu Items (#14333): the top-level menu of the row's path shows every item, the hidden ones too, and the
+/// in-window bar opens it again (choosing the row closed it). The result lists the rows of the row's menu as they show
+/// now, so an agent sees what was hidden.
+fn show_all_items(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) -> Result<Value, String> {
+    let path = super::show_all_path(id).filter(|path| super::TOP_MENUS.contains(&path[0].as_str())).ok_or("no such menu")?;
+    app.menu_show_all = super::ShowAll { full: Some(path[0].clone()), reopen: Some(ctx.cumulative_pass_nr() + 4), shown_as_title: false };
+    ctx.request_repaint();
+    // The row's id keeps the catalogue's titles; the rows carry the shown ones.
+    let path = super::items::shown_path(app, path);
+    let items: Vec<Value> = super::menu_rows(app)
+        .into_iter()
+        .filter(|row| row.path.starts_with(&path))
+        .map(|row| json!({"id": row.command.id, "label": row.label, "path": row.path, "enabled": row.enabled}))
+        .collect();
+    Ok(json!({"menu": path, "items": items}))
 }
 
 /// Pointer-dependent shell command; pixel picking and selection remain engine commands. A gesture in progress needs
@@ -1298,9 +1622,16 @@ fn boundary_step(app: &mut PhotocraftApp, ctx: &egui::Context, params: &Value, u
 #[path = "select_sky_status_tests.rs"]
 mod select_sky_status_tests;
 #[cfg(test)]
+#[path = "view_extras_off_grid_tests.rs"]
+mod view_extras_off_grid_tests;
+#[cfg(test)]
 #[path = "view_show_grid_extras_off_tests.rs"]
 mod view_show_grid_extras_off_tests;
 
 #[cfg(test)]
 #[path = "invoke/frame_convert_dialog_tests.rs"]
 mod frame_convert_dialog_tests;
+
+#[cfg(test)]
+#[path = "type_edit_paste_automation_tests.rs"]
+mod type_edit_paste_automation_tests;

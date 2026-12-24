@@ -34,6 +34,29 @@ fn bands_switch_where_the_whole_levels_differ() {
 }
 
 #[test]
+fn a_fractional_backdrop_rounds_its_luminosity_not_its_channels() {
+    // The backdrop of psd-tools lighter-color.psd at (27, 44), between its half-transparent
+    // layers: luminosity 75.3 levels, below red's 76.5. Rounding each channel first (G 98.5 to 99)
+    // made it a tie at 76, and the base was kept where Photoshop takes the red (#24420).
+    let (base, red) = ([0.0, 0.386_368_42, 0.613_631_55], [1.0, 0.0, 0.0]);
+    assert_eq!(blend_rgb_8bit(BlendMode::LighterColor, base, red), red);
+    assert_eq!(blend_rgb_8bit(BlendMode::DarkerColor, base, red), base);
+}
+
+#[test]
+fn a_half_level_luminosity_rounds_down() {
+    // (153, 105, 15) is exactly 109.5 levels, so it rounds down to 109 and grey 110 is lighter.
+    let grey = rgb8([110, 110, 110]);
+    let base = rgb8([153, 105, 15]);
+    assert_eq!(blend_rgb_8bit(BlendMode::LighterColor, base, grey), grey);
+    assert_eq!(blend_rgb_8bit(BlendMode::DarkerColor, base, grey), base);
+    // (154, 104, 18) is 109.54 levels and rounds up to 110: a tie with grey 110 keeps the base.
+    let base = rgb8([154, 104, 18]);
+    assert_eq!(blend_rgb_8bit(BlendMode::LighterColor, base, grey), base);
+    assert_eq!(blend_rgb_8bit(BlendMode::DarkerColor, base, grey), base);
+}
+
+#[test]
 fn deeper_pixels_keep_the_unrounded_compare() {
     // Within one whole level of the base, but not equal to it.
     let (base, source) = (rgb8([128, 128, 128]), rgb8([79, 140, 201]));

@@ -46,7 +46,9 @@ fn type_layers_offer_free_transform_but_not_distort_or_perspective() {
         crate::canvas_tool_menu::open(&mut app, Tool::RectMarquee, crate::canvas_tool_menu::MenuKind::Tool, egui::pos2(10.0, 10.0), [10.0, 10.0], None);
     assert!(opened, "the marquee's menu opens");
     let menu = app.ui.canvas_tool_menu.as_ref().expect("the menu is open");
-    assert!(crate::canvas_tool_menu::available(&app, menu, "edit.freeTransform"));
+    // With a selection the marquee's menu greys Free Transform over a type layer (#19571, measured, later):
+    // canvas_selection_menu_layer_greying_tests.
+    assert!(!crate::canvas_tool_menu::available(&app, menu, "edit.freeTransform"));
     assert!(!crate::canvas_tool_menu::available(&app, menu, "edit.transform.distort"));
     assert!(!crate::canvas_tool_menu::available(&app, menu, "edit.transform.perspective"));
     // Rasterized, the type is pixels and can be distorted.
@@ -58,11 +60,18 @@ fn type_layers_offer_free_transform_but_not_distort_or_perspective() {
 fn free_transform_with_a_selection_frames_and_moves_the_whole_type_layer() {
     let mut app = app();
     let whole = type_bounds(&app);
+    // A point type layer's frame is its text box (#20036), which holds the whole ink.
+    let text_box = {
+        let st = app.session.active().unwrap();
+        photocraft_engine::transform_cmds::transform_frame(&st.doc, st.doc.layer(st.active_layer.unwrap()).unwrap())
+    };
+    assert!(text_box.contains_rect(&whole), "{text_box:?} holds {whole:?}");
     select_left_half(&mut app);
     let ctx = app.ctx().clone();
     crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
     let r = app.ui.transform.as_ref().unwrap().session.rect();
-    assert_eq!([r.x0, r.y0, r.x1, r.y1], [whole.x0 as f64, whole.y0 as f64, whole.x1 as f64, whole.y1 as f64], "the box frames the whole text");
+    let b = text_box;
+    assert_eq!([r.x0, r.y0, r.x1, r.y1], [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64], "the box frames the whole text");
     // The preview moves the whole layer (it is hidden under the box), not half of its pixels.
     let pv = app.transform_preview.as_ref().unwrap();
     let id = app.session.active().unwrap().active_layer.unwrap();
@@ -107,6 +116,31 @@ fn distort_and_perspective_corner_drags_scale_editable_type() {
         let st = app.session.active().unwrap();
         assert!(matches!(st.doc.layer(st.active_layer.unwrap()).unwrap().content, photocraft_doc::LayerContent::Text(_)), "still editable type");
     }
+}
+
+/// Point type is framed by its text box (#20036), but ink reaching past it (an accented capital) stays
+/// in the moving preview while the box is open instead of vanishing with the hidden layer.
+#[test]
+fn free_transform_previews_point_type_ink_past_its_text_box() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 240, "height": 160})).unwrap();
+    app.sync_views();
+    app.run("type.create", json!({"x": 20, "y": 110, "text": "ÅÅ", "size": 72})).unwrap();
+    let ink = type_bounds(&app);
+    let text_box = {
+        let st = app.session.active().unwrap();
+        photocraft_engine::transform_cmds::transform_frame(&st.doc, st.doc.layer(st.active_layer.unwrap()).unwrap())
+    };
+    assert!(ink.y0 < text_box.y0, "the accents reach above the text box: {ink:?} vs {text_box:?}");
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    let r = app.ui.transform.as_ref().unwrap().session.rect();
+    assert_eq!(r.y0, f64::from(text_box.y0), "the box frames the text box");
+    let above_box = (ink.y0..text_box.y0).flat_map(|y| (ink.x0..ink.x1).map(move |x| [x, y]));
+    let shown = above_box.filter(|p| crate::transform_tool::moving_texel(&app, *p).0.is_some_and(|c| c.a() > 0)).count();
+    assert!(shown > 0, "ink above the text box is in the moving preview");
+    let (_, quad) = crate::transform_tool::moving_texel(&app, [ink.x0, ink.y0]);
+    assert!(quad.iter().any(|p| p[1] < r.y0), "the preview's texture reaches past the box: {quad:?}");
 }
 
 /// #6069: a group holding type moves that type, so Distort and Perspective are greyed on it as on

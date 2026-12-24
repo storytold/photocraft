@@ -20,6 +20,9 @@ use crate::PhotocraftApp;
 use crate::state::Tool;
 
 const HISTORY_CANVAS_MISMATCH: &str = "Erase to History is unavailable because the canvas and history source have different sizes.";
+/// Alt with Erase to History on a layer its source state lacks (#17692): the same text as the missing mask layer's
+/// release alert (`canvas::strokes`).
+const HISTORY_MISSING_LAYER: &str = "Cannot erase to history because the source history state has no matching layer.";
 
 fn report(app: &mut PhotocraftApp, r: Result<Value, String>) {
     if let Err(e) = r {
@@ -65,6 +68,7 @@ fn alert_text(message: &str) -> &str {
             tl!("Could not use the magic eraser because it does not work with Bitmap images (convert image to Grayscale mode to edit).")
         }
         HISTORY_CANVAS_MISMATCH => tl!("Erase to History is unavailable because the canvas and history source have different sizes."),
+        HISTORY_MISSING_LAYER => tl!("Cannot erase to history because the source history state has no matching layer."),
         other => tl!(other),
     }
 }
@@ -104,11 +108,12 @@ pub fn click(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64) -> bool {
 }
 
 /// Finishes a Background Eraser stroke. Returns false for other tools.
-pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], line: bool, mouse_shift_click: bool) -> bool {
+/// `mouse`: the stroke came from a mouse ([`mouse_stroke`]).
+pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], line: bool, mouse_shift_click: bool, mouse: bool) -> bool {
     if tool != Tool::BackgroundEraser {
         return false;
     }
-    let mut p = background_eraser_params(app, points);
+    let mut p = background_eraser_params(app, points, line, mouse);
     crate::canvas::unsmoothed_line(&mut p, line);
     if mouse_shift_click {
         p["mouseShiftClick"] = json!(true);
@@ -119,11 +124,12 @@ pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], l
 }
 
 /// `paint.backgroundEraser` params for a stroke along `points`: shared by the live preview and
-/// the commit, with the jitter seed from the first point (`retouch_ui::stroke_seed`).
-pub(crate) fn background_eraser_params(app: &PhotocraftApp, points: &[[f64; 3]]) -> Value {
+/// the commit, with the jitter seed from the first point (`retouch_ui::stroke_seed`). `line`: the
+/// first point is a confirmed ⇧-click's anchor, inserted ahead of the drag's recorded samples.
+pub(crate) fn background_eraser_params(app: &PhotocraftApp, points: &[[f64; 3]], line: bool, mouse: bool) -> Value {
     let o = &app.ui.tool_options;
     json!({
-        "points": points,
+        "points": background_eraser_points(app, points, line, mouse),
         "sampling": o.bg_sampling,
         "limits": o.bg_limits,
         "tolerance": stored_tolerance(o.bg_tolerance),
@@ -133,16 +139,49 @@ pub(crate) fn background_eraser_params(app: &PhotocraftApp, points: &[[f64; 3]])
     })
 }
 
+/// The stroke's points, each with its pressure's source, so a mouse point (no pressure) stays
+/// distinct from a pen at full pressure: Brush Pose gives the mouse its pressure, and Tolerance:
+/// Pen Pressure follows it (#18057). A ⇧-click anchor keeps its recorded numeric pressure; the
+/// samples after it match the stylus records of this drag, which do not include the anchor.
+fn background_eraser_points(app: &PhotocraftApp, points: &[[f64; 3]], line: bool, mouse: bool) -> Value {
+    let (anchor, drawn) = match points.split_first() {
+        Some((anchor, drawn)) if line => (Some(anchor), drawn),
+        _ => (None, points),
+    };
+    let drawn = drawn.iter().enumerate().map(|(i, p)| json!(background_eraser_sample(&app.stylus, i, p, mouse)));
+    Value::Array(anchor.map(|a| json!(a)).into_iter().chain(drawn).collect())
+}
+
+/// Drag sample `i` at `p` as the Background Eraser's preview and commit both get it. The canvas
+/// gives a mouse pointer a full-pressure reading, so a mouse stroke drops the pressure's presence
+/// here: Brush Pose then supplies the mouse's pressure, as for a point without pen data.
+pub(crate) fn background_eraser_sample(stylus: &crate::stylus::Stylus, i: usize, p: &[f64; 3], mouse: bool) -> photocraft_engine::paint::StrokePoint {
+    let mut sp = stylus.stroke_point(i, p);
+    sp.pressure_present &= !mouse;
+    sp
+}
+
+/// Whether a Background Eraser stroke comes from a mouse: neither a pen pointer nor a pen
+/// reading from the tablet feed (which a pen gives where the pointer itself reads as a mouse).
+pub(crate) fn mouse_stroke(stylus: &crate::stylus::Stylus, pen: bool) -> bool {
+    !pen && stylus.feed.get().is_none()
+}
+
 /// The tool a drag with `tool` runs as: the History Brush for an Eraser that erases to history. ⌥
 /// at the press reverses the option for that stroke, as in Photoshop.
 pub fn drag_tool(app: &mut PhotocraftApp, tool: Tool, alt: bool, connecting_line: bool) -> Option<Tool> {
+    let planned = planned_drag_tool(app, tool, alt, connecting_line);
+    if planned.is_none() {
+        refuse(app, history_unavailable(app).unwrap_or(HISTORY_CANVAS_MISMATCH));
+    }
+    planned
+}
+
+/// [`drag_tool`] without the refusal: `None` is a stroke that is refused. The pointer's cursor reads it too.
+pub(crate) fn planned_drag_tool(app: &PhotocraftApp, tool: Tool, alt: bool, connecting_line: bool) -> Option<Tool> {
     // A first Shift press has no line to preserve. Only a connection to an earlier point keeps the old route.
     if tool == Tool::Eraser && !connecting_line && !history_available(app) {
-        if alt {
-            refuse(app, HISTORY_CANVAS_MISMATCH);
-            return None;
-        }
-        return Some(Tool::Eraser);
+        return if alt { None } else { Some(Tool::Eraser) };
     }
     Some(if tool == Tool::Eraser && app.ui.tool_options.erase_to_history != alt { Tool::HistoryBrush } else { tool })
 }
@@ -150,8 +189,28 @@ pub fn drag_tool(app: &mut PhotocraftApp, tool: Tool, alt: bool, connecting_line
 /// The measured Erase to History availability on layer pixels without a selection. This does
 /// not alter the saved flag, so Undo, a same-size rotation or a DPI-only change restores it.
 pub(crate) fn history_available(app: &PhotocraftApp) -> bool {
-    let Some(st) = app.session.active() else { return true };
-    st.doc.selection.is_some() || crate::canvas::paint_target(app).as_str() != Some("pixels") || !photocraft_engine::history_source::canvas_size_mismatch(st)
+    history_unavailable(app).is_none()
+}
+
+/// Whether the unavailable checkbox keeps its stored check mark: greyed on a layer its source lacks (#17692), hidden
+/// for a source of another canvas size (#17691), as measured.
+pub(crate) fn history_keeps_check(app: &PhotocraftApp) -> bool {
+    history_unavailable(app) == Some(HISTORY_MISSING_LAYER)
+}
+
+/// Why Erase to History is unavailable, as the alert ⌥ gets: the source has another canvas size, or it holds two or
+/// more layers but not the active one (#17692). A selection or a mask or channel target was not measured and keeps
+/// the command's own refusals.
+fn history_unavailable(app: &PhotocraftApp) -> Option<&'static str> {
+    use photocraft_engine::history_source::{canvas_size_mismatch, eraser_source_lacks_layer};
+    let st = app.session.active()?;
+    if st.doc.selection.is_some() || crate::canvas::paint_target(app).as_str() != Some("pixels") {
+        return None;
+    }
+    if canvas_size_mismatch(st) {
+        return Some(HISTORY_CANVAS_MISMATCH);
+    }
+    st.active_layer.is_some_and(|id| eraser_source_lacks_layer(st, id)).then_some(HISTORY_MISSING_LAYER)
 }
 
 /// Whether `tool` is the Eraser in Pencil mode: it erases hard, aliased pixels through
@@ -177,7 +236,7 @@ pub(crate) fn block_mode_ignores_key(app: &PhotocraftApp, id: &str) -> bool {
 
 /// The Block's edge in document pixels at the current zoom (what the engine erases).
 pub fn block_size(app: &PhotocraftApp) -> f32 {
-    photocraft_engine::brush_cmds::block_size(f64::from(app.point_zoom()))
+    photocraft_engine::brush_cmds::block_size(f64::from(app.point_zoom()), f64::from(app.canvas_ppp()))
 }
 
 /// A Tolerance as the field stores it: a whole number in 1..=100, the default 50 for a value
@@ -409,3 +468,7 @@ mod tests {
 #[cfg(test)]
 #[path = "eraser_block_mode_keys_tests.rs"]
 mod eraser_block_mode_keys_tests;
+
+#[cfg(test)]
+#[path = "bg_eraser_tolerance_pose_tests.rs"]
+mod bg_eraser_tolerance_pose_tests;

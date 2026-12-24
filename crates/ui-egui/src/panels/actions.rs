@@ -9,10 +9,14 @@
 use craft::automation::ui::actions::{
     ActionMove, ActionPlace, ActionSelection, ActionsEvent, ActionsPanel, ActionsPanelState, ActionsSettings, DIALOG_COLUMN, INCLUDE_COLUMN,
 };
-use craft::ui::contract::{SweepStep, ToggleEdit};
+use craft::ui::contract::{Bind, Entry, Outcome as _, Props as _, Show as _, SweepStep, ToggleEdit};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamKind};
+use craft::ui::pickers::Select;
+use craft::ui::runtime::env::Label;
 use photocraft_engine::actions_cmds::ActionsExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 use photocraft_engine::actions_cmds::{self, Action};
 
@@ -34,9 +38,11 @@ pub(crate) mod runner;
 pub(crate) use runner::play_targets;
 pub(crate) use runner::{
     Gate, PausedPlaybacks, abandoned, authorize_owned, authorize_panel_preview, check_editor, is_editor, journal_view, open_recorded_editor, play, report_play,
-    resume, resume_spelling, run_step_dialog, spelling_change, stopped, suspended_guard, token_of,
+    resume, resume_spelling, run_paused, run_step_dialog, spelling_change, stopped, suspended_guard, token_of,
 };
 
+#[cfg(test)]
+mod batch_set_action_tests;
 #[cfg(test)]
 mod drag_drop_tests;
 #[cfg(test)]
@@ -129,20 +135,180 @@ pub fn selected_action(app: &PhotocraftApp) -> Option<&Action> {
         .or_else(|| list.action(0))
 }
 
-/// The Set and Action dropdowns of the Batch and Create Droplet dialogs, as in the reference
-/// application: each action name once and each set once, in list order. A loaded library can hold
-/// one name in two sets, so the dialog sends the set too and the command picks that set's action.
-pub fn action_form_choices(app: &PhotocraftApp) -> (Vec<String>, Vec<String>) {
-    let (mut names, mut sets) = (Vec::new(), Vec::new());
-    for action in app.session.actions().list.actions() {
-        if !names.contains(&action.name) {
-            names.push(action.name.clone());
+/// One Action dropdown entry of the Batch and Create Droplet dialogs.
+pub struct ActionChoice {
+    /// The action's index in the action list.
+    pub index: usize,
+    /// The action's name: what the dropdown lists and what the form sends. The list keeps action names unique
+    /// across all its sets, so a name picks the same one action its position does, and a recorded step keeps
+    /// naming that action when the list is reordered or shortened.
+    pub name: String,
+}
+
+/// One Set dropdown entry of those dialogs: the set it shows and the actions it offers. The
+/// actions outside any set form one entry with the empty id, which the dialogs show as the
+/// reference application words it.
+pub struct ActionSetChoices {
+    /// The set the entry shows; `""` stands for the actions outside any set, which the form sends
+    /// without a set.
+    pub id: String,
+    /// The entry's actions in list order - actions without steps included - each by its index in
+    /// the action list and its name; empty for an empty set.
+    pub actions: Vec<ActionChoice>,
+}
+
+/// The Set dropdown of the Batch and Create Droplet dialogs, as in the reference application
+/// (#13672): the actions outside any set first when the list holds any, then every set in
+/// panel order, empty sets included - and each entry's actions in list order, actions without
+/// steps included. The list keeps action names unique across all its sets, so no entry repeats
+/// a name the reference application's would.
+pub fn action_form_choices(app: &PhotocraftApp) -> Vec<ActionSetChoices> {
+    let list = &app.session.actions().list;
+    let offered = |indices: Vec<usize>| -> Vec<ActionChoice> {
+        indices.into_iter().filter_map(|index| list.action(index).map(|action| ActionChoice { index, name: action.name.clone() })).collect()
+    };
+    let mut choices = Vec::new();
+    let loose: Vec<usize> = (0..list.actions().len()).filter(|index| list.set_of(*index).is_none()).collect();
+    if !loose.is_empty() {
+        choices.push(ActionSetChoices { id: String::new(), actions: offered(loose) });
+    }
+    for set in list.sets() {
+        choices.push(ActionSetChoices { id: set.to_owned(), actions: offered(set_actions(app, set)) });
+    }
+    choices
+}
+
+/// The action the two forms open on, as its index in the list: the same selection rule as
+/// [`selected_action`] (#10612).
+fn opened_action_index(app: &PhotocraftApp) -> Option<usize> {
+    let list = &app.session.actions().list;
+    selected_action_index(app)
+        .or_else(|| selected_set_actions(app).first().copied())
+        .or_else(|| if list.actions().is_empty() { None } else { Some(0) })
+        .filter(|index| list.action(*index).is_some())
+}
+
+/// The name of the action `value` names in the list's `names`: a name as it is, or an index into
+/// the list, as the two commands take both.
+fn action_name(names: &[String], value: &Value) -> Option<String> {
+    match value {
+        Value::String(name) => Some(name.clone()),
+        index => index.as_u64().and_then(|index| usize::try_from(index).ok()).and_then(|index| names.get(index)).cloned(),
+    }
+}
+
+/// The Set and Action rows of the Batch and Create Droplet forms (#13672). Set is always shown
+/// with every entry of [`action_form_choices`]; the rows open on the panel's selected action
+/// (#10612), or on the step's own set and action in a recorded step's editor (`recorded`), where a
+/// set or action that is not loaded stays selectable so confirming the editor keeps it. The Action
+/// dropdown lists only the chosen set's actions, in list order, and holds the chosen action's name
+/// (a script may write its list index; the row turns it into the name). It follows the Set row like
+/// Match Color's layer follows its document: an action the chosen set does not hold falls back to
+/// that set's first action, so changing the set selects it. An empty set offers no action and sends
+/// none, which the command refuses as its own.
+pub(crate) fn set_and_action_rows(app: &PhotocraftApp, recorded: Option<&Value>) -> Option<Vec<Param>> {
+    let list = &app.session.actions().list;
+    let names: Vec<String> = list.actions().iter().map(|action| action.name.clone()).collect();
+    let recorded_set = recorded.and_then(|values| values.get("set")).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let recorded_action = recorded.and_then(|values| values.get("action")).and_then(|action| action_name(&names, action)).filter(|name| !name.is_empty());
+    let (open_set, open_action) = match recorded {
+        Some(_) => (recorded_set.clone(), recorded_action.clone().unwrap_or_default()),
+        None => {
+            let open = opened_action_index(app)?;
+            (list.set_of(open).unwrap_or_default().to_owned(), names.get(open).cloned().unwrap_or_default())
         }
-        if let Some(set) = action.set.as_ref().filter(|set| !sets.contains(*set)) {
-            sets.push(set.clone());
+    };
+    let mut listing: Vec<(String, Vec<String>)> =
+        action_form_choices(app).into_iter().map(|entry| (entry.id, entry.actions.into_iter().map(|action| action.name).collect())).collect();
+    if recorded.is_some() {
+        if !listing.iter().any(|(id, _)| *id == recorded_set) {
+            listing.push((recorded_set.clone(), Vec::new()));
+        }
+        if let Some(name) = recorded_action
+            && let Some((_, offered)) = listing.iter_mut().find(|(id, _)| *id == recorded_set)
+            && !offered.contains(&name)
+        {
+            offered.push(name);
         }
     }
-    (names, sets)
+    let set_options: Vec<(String, Label)> = listing
+        .iter()
+        .map(|(id, _)| {
+            let shown = if id.is_empty() { Label::from(tl!("Ungrouped Actions")) } else { Label::from(id.clone()) };
+            (id.clone(), shown)
+        })
+        .collect();
+    let listing = Arc::new(listing);
+    let label = Label::from(tl!("Action"));
+    Some(vec![
+        Param::new("set", tl!("Set"), ParamKind::choice(set_options, Some(open_set))),
+        Param::custom("action", label.clone(), move |ui, fields, _cx| {
+            let set = fields.text("set").unwrap_or_default().to_owned();
+            let offered: &[String] = listing.iter().find(|(id, _)| *id == set).map(|(_, offered)| offered.as_slice()).unwrap_or_default();
+            let held = fields.text("action").map(str::to_owned).or_else(|| fields.int("action").and_then(|index| action_name(&names, &json!(index))));
+            let shown = held.filter(|name| offered.contains(name)).or_else(|| offered.first().cloned());
+            if fields.text("action") != shown.as_deref() {
+                match &shown {
+                    Some(name) => fields.set("action", FieldValue::Text(name.clone())),
+                    // An empty set offers nothing: the key goes, and the command reports.
+                    None => drop(fields.remove("action")),
+                }
+            }
+            let entries: Vec<Entry<String>> = offered.iter().map(|name| Entry::new(name.clone(), Label::from(name.clone()))).collect();
+            let out = Select::new(label.clone(), Bind::given(shown.unwrap_or_default()), &entries).enabled(!offered.is_empty()).show(ui);
+            if let Some(name) = out.value().cloned() {
+                fields.set("action", FieldValue::Text(name));
+            }
+            out.response().clone()
+        })
+        .opens_with(FieldValue::Text(open_action)),
+    ])
+}
+
+/// The action the Batch and Create Droplet forms send at OK (#13672). The Action row follows the
+/// Set row in its draw, but a value can lag the set between two writes no frame drew between them
+/// (a set picked and OK pressed at once, or a script writing a list index): a missing action, or
+/// one another set offers, becomes the chosen set's first action, the pick its dropdown shows. The
+/// action goes to the command by its name, with its set (`filter_dialog::command_params` drops the
+/// ungrouped entry's empty set): names are unique in the list, so the pair names exactly the action
+/// the row showed. A recorded step keeps naming it when the list changes later, and an action
+/// deleted while the dialog was open is refused by the command instead of being replaced by the one
+/// that took its place.
+pub(crate) fn playback_params(app: &PhotocraftApp, command: &str, fields: &DialogFields, params: Value) -> Value {
+    if !matches!(command, "file.automate.batch" | "file.automate.createDroplet") {
+        return params;
+    }
+    let mut params = params;
+    let Some(map) = params.as_object_mut() else { return params };
+    let Some(set) = fields.text("set") else { return params };
+    let names: Vec<String> = app.session.actions().list.actions().iter().map(|action| action.name.clone()).collect();
+    let raw = map.get("action").filter(|action| !action.is_null()).cloned();
+    let held = raw.as_ref().and_then(|action| action_name(&names, action));
+    let choices = action_form_choices(app);
+    let Some(entry) = choices.iter().find(|choice| choice.id == set) else {
+        // The chosen set is not loaded (gone since the dialog opened, or a recorded step's): the
+        // command judges the pair as chosen.
+        if let Some(name) = held {
+            drop(map.insert("action".into(), json!(name)));
+        }
+        return params;
+    };
+    let offered = |name: &str| entry.actions.iter().any(|action| action.name == name);
+    let chosen = match (held, raw) {
+        // An action no set holds (deleted while the dialog was open) is the command's to refuse.
+        (Some(name), _) if offered(&name) || !names.contains(&name) => Some(json!(name)),
+        // So is an index past the end of the list.
+        (None, Some(index)) if index.is_number() => Some(index),
+        _ => entry.actions.first().map(|action| json!(action.name)),
+    };
+    match chosen {
+        Some(action) => drop(map.insert("action".into(), action)),
+        None => drop(map.remove("action")),
+    }
+    if command == "file.automate.batch" {
+        crate::menus::view_cmds::dialogs::batch_playback_params(app, fields, map);
+    }
+    params
 }
 
 /// The selected set folder, if it still exists.
@@ -188,16 +354,19 @@ pub fn action_steps(action: &Action) -> Vec<Value> {
 }
 
 /// Named action bindings use the existing persisted shortcut overrides. Keeping the
-/// name in the key means selecting or deleting another row cannot retarget F6.
+/// name in the key means selecting or deleting another row cannot retarget F6; where names repeat,
+/// each action has its own id ([`actions_cmds::play_shortcut_id`]), which the engine moves when
+/// the list changes.
 pub(crate) const SHORTCUT_PREFIX: &str = actions_cmds::PLAY_SHORTCUT_PREFIX;
 
-pub(crate) fn shortcut_id(name: &str) -> String {
-    format!("{SHORTCUT_PREFIX}{name}")
+/// The function-key id of the action at `index` (`None` past the list).
+pub(crate) fn shortcut_id(list: &[Action], index: usize) -> Option<String> {
+    actions_cmds::play_shortcut_id(list, index)
 }
 
-pub(crate) fn assign_shortcut(app: &mut PhotocraftApp, name: &str, shortcut: &str) -> Result<Value, String> {
+pub(crate) fn assign_shortcut(app: &mut PhotocraftApp, action: usize, shortcut: &str) -> Result<Value, String> {
     use photocraft_engine::prefs::normalize_shortcut;
-    let id = shortcut_id(name);
+    let id = shortcut_id(app.session.actions().list.actions(), action).ok_or("no such action")?;
     let mut set = serde_json::Map::new();
     let mut alternates = serde_json::Map::new();
     // A function key belongs to only one action, as its main key or an alternate, however the
@@ -251,10 +420,10 @@ pub(crate) fn begin_recording(app: &mut PhotocraftApp, into: Option<usize>) {
     let Ok(v) = app.run("actions.record", params) else { return };
     let Some(i) = v.get("index").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()) else { return };
     let Some(action) = app.session.actions().list.action(i) else { return };
-    let (name, set) = (action.name.clone(), action.set.clone());
+    let set = action.set.clone();
     let panel = &mut app.ui.actions.panel;
     panel.selected = Some(ActionSelection::Action(i));
-    panel.expanded.insert(name);
+    panel.set_expanded(&app.session.actions().list, i, true);
     // Its set too, in case its folder is collapsed.
     if let Some(set) = set {
         panel.settings.collapsed_sets.retain(|c| *c != set);
@@ -264,20 +433,17 @@ pub(crate) fn begin_recording(app: &mut PhotocraftApp, into: Option<usize>) {
 /// Duplicate one action or step and select the copy. A copied action is open when its source is;
 /// the action of a copied step opens.
 fn duplicate_row(app: &mut PhotocraftApp, action: usize, step: Option<usize>) -> Result<Value, String> {
-    let source_open = app.session.actions().list.action(action).is_some_and(|a| app.ui.actions.panel.expanded.contains(&a.name));
+    let source_open = app.ui.actions.panel.is_expanded(&app.session.actions().list, action);
     let result = app.run("actions.duplicate", json!({"action": action, "step": step}))?;
     let index = result["index"].as_u64().and_then(|i| usize::try_from(i).ok()).ok_or("the copy has no action index")?;
     let copied_step = result.get("step").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok());
-    let name = app.session.actions().list.action(index).map(|a| a.name.clone());
     let panel = &mut app.ui.actions.panel;
     panel.selected = Some(match copied_step {
         Some(s) => ActionSelection::Step(index, s),
         None => ActionSelection::Action(index),
     });
-    if let Some(name) = name
-        && (step.is_some() || source_open)
-    {
-        panel.expanded.insert(name);
+    if step.is_some() || source_open {
+        panel.set_expanded(&app.session.actions().list, index, true);
     }
     Ok(result)
 }
@@ -288,14 +454,29 @@ fn delete_row(app: &mut PhotocraftApp, action: usize, step: Option<usize>) -> bo
     if let Some(step) = step {
         params["step"] = json!(step);
     }
-    app.run("actions.delete", params).is_ok()
+    // Expansion is keyed by name and count among namesakes, so a delete moves later namesakes' keys.
+    let before = step.is_none().then(|| app.session.actions().list.clone());
+    let deleted = app.run("actions.delete", params).is_ok();
+    if let Some(before) = before.filter(|before| app.session.actions().list.actions().len() < before.actions().len()) {
+        app.ui.actions.panel.remove_expanded(&before, action);
+    }
+    deleted
 }
 
 fn rename_action(app: &mut PhotocraftApp, index: usize, name: String) {
-    if let Err(e) = app.run("actions.rename", json!({"action": index, "name": name})) {
-        let template = "Could not rename the action: {error}";
-        app.ui.status = crate::i18n::fmt(tl!(template), &[("error", &e)]);
-        app.ui.status_error = true;
+    let before = app.session.actions().list.clone();
+    match app.run("actions.rename", json!({"action": index, "name": name})) {
+        Ok(_) => {
+            // Expansion is keyed by name and count among namesakes, so a rename moves namesakes' keys.
+            if let Some(renamed) = app.session.actions().list.action(index).map(|action| action.name.clone()) {
+                app.ui.actions.panel.rename_expanded(&before, index, &renamed);
+            }
+        }
+        Err(e) => {
+            let template = "Could not rename the action: {error}";
+            app.ui.status = crate::i18n::fmt(tl!(template), &[("error", &e)]);
+            app.ui.status_error = true;
+        }
     }
 }
 
@@ -397,9 +578,8 @@ fn apply_event(app: &mut PhotocraftApp, event: ActionsEvent) -> Result<(), Strin
             app.run("actions.setColor", json!({"action": action, "color": color.name()}))?;
         }
         ActionsEvent::AssignShortcut { action, choice, .. } => {
-            let name = app.session.actions().list.action(action).map(|a| a.name.clone()).ok_or("no such action")?;
             let key = choice.map_or_else(String::new, |c| photocraft_engine::atn_cmds::function_key_name(u16::from(c.key), c.shift, c.command));
-            assign_shortcut(app, &name, &key)?;
+            assign_shortcut(app, action, &key)?;
         }
         ActionsEvent::Reorder(ActionMove { row, place, .. }) => reorder(app, row, place)?,
         ActionsEvent::Toggle(SweepStep::Flip(edit) | SweepStep::Restore(edit)) => toggle_cell(app, &edit)?,

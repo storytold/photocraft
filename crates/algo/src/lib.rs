@@ -36,6 +36,8 @@ pub mod dff;
 pub mod direct;
 mod distort;
 mod distort2;
+#[cfg(test)]
+mod dust_and_scratches_window_tests;
 pub mod erase;
 pub mod exif;
 pub mod faces;
@@ -61,6 +63,7 @@ mod other2;
 pub mod paint;
 pub mod panorama;
 mod par;
+mod peel_frontier;
 pub mod perspective;
 mod photo_util;
 mod pixelate;
@@ -76,6 +79,7 @@ mod render;
 pub mod render2;
 pub mod resample;
 pub mod retouch;
+pub mod scale_axes;
 pub mod scancrop;
 pub mod seam;
 pub mod segment;
@@ -1263,6 +1267,13 @@ fn auto_tile(params: &FilterParams, bounds: Rect) -> i32 {
     }
 }
 
+/// [`working_bytes`] for a run through [`apply_in`] / [`apply_in_with`]: they clip `area` to
+/// `extent` before tiling, so admission counts only the tiles (and workers) the run really
+/// processes, not the halo-inflated [`output_area`] around the canvas (#11493).
+pub fn working_bytes_in(params: &FilterParams, area: Rect, bounds: Rect, channels: usize, extent: Rect) -> u64 {
+    working_bytes(params, area.intersect(&extent), bounds, channels)
+}
+
 /// Conservative transient allocation estimate for filter admission. Output tiles remain in
 /// the paged store; whole-image kernels must admit their float input before reading it.
 pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: usize) -> u64 {
@@ -1273,6 +1284,22 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
     let threads = rayon::current_num_threads().max(1) as u64;
     #[cfg(target_arch = "wasm32")]
     let threads = 1u64;
+    if matches!(params, FilterParams::HighPass { .. })
+        && let Some(boxes) = blur::box_widths(params)
+    {
+        // Wide High Pass streams bands. Charge the intermediate band, strip writeback and
+        // worker line buffers, including repeated edges, instead of halo-expanded square tiles.
+        let (w, h) = (u64::from(area.width()), u64::from(area.height()));
+        let margin = boxes.iter().map(|width| (width / 2 * 2) as u64).sum::<u64>();
+        let strip = blur::STRIP as u64;
+        let pixel = (channels as u64).saturating_mul(4);
+        let column = (2 * h + margin).saturating_mul(pixel);
+        let band = w.min((RESULT_BUDGET as u64 / h.saturating_mul(pixel).max(1)).max(strip));
+        let band_bytes = column.saturating_mul(w).min((RESULT_BUDGET as u64).max(column.saturating_mul(strip)));
+        let horizontal = (band + margin).saturating_mul(3 * threads.min(h + margin));
+        let vertical = (h + margin).saturating_mul(2 * band.min(strip * threads));
+        return band_bytes.saturating_mul(3).saturating_add(horizontal.max(vertical).saturating_mul(pixel));
+    }
     let tile = auto_tile(params, bounds).max(1) as u64;
     // Each worker holds one tile's windows at a time, so no more workers than tiles hold them
     // at once (a 24 MP image at a 1024 px tile has 24 tiles, fewer than 32 threads).
@@ -1284,23 +1311,39 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
     let windows = match params.halo_for(bounds) {
         Halo::Bounds => base.saturating_add(global_source_bytes(params, area, bounds, channels)),
         Halo::Radius(r) => {
-            let side = tile.saturating_add((r.max(0) as u64).saturating_mul(2));
-            base.saturating_add(
-                side.saturating_mul(side).saturating_add(tile.saturating_mul(tile).saturating_mul(3)).saturating_mul(floats).saturating_mul(threads),
-            )
+            // Field Blur runs in row bands of one window each (gallery::Bands).
+            let bands = match params {
+                FilterParams::FieldBlur { .. } => gallery::Bands::plan(area, r, channels, gallery::BAND_BUDGET),
+                _ => None,
+            };
+            if let Some(bands) = bands {
+                base.saturating_add(bands.bytes)
+            } else {
+                let side = tile.saturating_add((r.max(0) as u64).saturating_mul(2));
+                let scratch = tile.saturating_mul(tile).saturating_mul(tile_buffers(params));
+                base.saturating_add(side.saturating_mul(side).saturating_add(scratch).saturating_mul(floats).saturating_mul(threads))
+            }
         }
     };
-    windows.saturating_add(shape_blur_bytes(params, bounds, tile, channels as u64, threads))
+    windows.saturating_add(shape_blur_bytes(params, bounds, tile, channels as u64, threads)).max(relight::prepared_bytes(params, area, bounds, channels as u64))
+}
+
+/// Tile-sized float buffers a radius filter's worker holds beside its source window. Shape Blur
+/// holds one, its output tile (its other scratch is f64, counted by [`shape_blur_bytes`]); the
+/// other kernels are allowed three (output plus intermediate passes).
+fn tile_buffers(params: &FilterParams) -> u64 {
+    if matches!(params, FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) { 1 } else { 3 }
 }
 
 /// What Shape Blur holds beyond the float windows: each worker's f64 prefix sums over its
-/// halo-expanded tile, and for a custom shape the kernel mask kept for the whole run plus its
-/// prepared coverage runs (at most [`shape_blur::max_spans`], 20 bytes each).
+/// halo-expanded tile and its f64 row accumulator, and for a custom shape the kernel mask kept
+/// for the whole run plus its prepared coverage runs (at most [`shape_blur::max_spans`], 20 bytes
+/// each).
 fn shape_blur_bytes(params: &FilterParams, bounds: Rect, tile: u64, channels: u64, threads: u64) -> u64 {
     let (FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) = params else { return 0 };
     let Halo::Radius(r) = params.halo_for(bounds) else { return 0 };
     let side = tile.min(2048).saturating_add((r.max(0) as u64).saturating_mul(2)).saturating_add(1);
-    let prefix = side.saturating_mul(side).saturating_mul(channels).saturating_mul(8).saturating_mul(threads);
+    let prefix = side.saturating_mul(side).saturating_add(tile.min(2048)).saturating_mul(channels).saturating_mul(8).saturating_mul(threads);
     let FilterParams::CustomShapeBlur { kernel: Some(mask), .. } = params else { return prefix };
     let size = (mask.rect.width() as usize).max(mask.rect.height() as usize);
     let spans = (shape_blur::max_spans(size) as u64).saturating_mul(20);
@@ -1419,9 +1462,8 @@ fn apply_tiled_with_impl(
     if let Some(result) = checked_native_filter(surface, params, area, bounds, selection, extent, ctl) {
         return result.ok();
     }
-    let mut out = surface.clone();
     if area.is_empty() {
-        return Some(out);
+        return Some(surface.clone());
     }
     if matches!(params, FilterParams::Average) {
         return average::apply(surface, extent.map_or(area, |e| area.intersect(&e)), selection, ctl);
@@ -1430,10 +1472,17 @@ fn apply_tiled_with_impl(
     if prepare_fast_paths && let Some(result) = sharpen::fft::apply(surface, params, area, selection, extent, ctl) {
         return result;
     }
-    if let Some(boxes) = blur::box_widths(params) {
-        return apply_box_blur(out, surface, area, extent, selection, &boxes, ctl);
+    if prepare_fast_paths && let Some(result) = relight::prepared_apply(surface, params, area, bounds, selection, extent, ctl) {
+        return result;
     }
+    if let Some(boxes) = blur::box_widths(params) {
+        return apply_box_blur(surface, params, area, extent, selection, &boxes, ctl);
+    }
+    let mut out = surface.clone();
     if let Some(result) = blur::motion_apply::apply(surface, params, area, bounds, selection, extent, tile, ctl) {
+        return result;
+    }
+    if let Some(result) = gallery::apply_field_bands(gallery::Layer { surface, selection, extent }, params, area, bounds, ctl, gallery::BAND_BUDGET) {
         return result;
     }
     // The public tile override must not create a zero-step loop or an
@@ -1678,14 +1727,15 @@ fn output_tiles(area: Rect, step_x: i32, step_y: i32) -> Vec<Rect> {
 /// radius is read once rather than around every tile. Pixels beyond `extent` repeat its edge, as
 /// [`Image::read_clamped`] does for tiles; without one the surface is read (transparent where empty).
 fn apply_box_blur(
-    mut out: Surface,
     surface: &Surface,
+    params: &FilterParams,
     area: Rect,
     extent: Option<Rect>,
     selection: Option<&Surface>,
     boxes: &[usize],
     ctl: &photocraft_raster::Interrupt,
 ) -> Option<Surface> {
+    let mut out = surface.clone();
     let fmt = surface.format();
     let n = fmt.channels();
     let reach = i32::try_from(boxes.iter().map(|w| w / 2).sum::<usize>()).unwrap_or(i32::MAX);
@@ -1714,8 +1764,15 @@ fn apply_box_blur(
         }
         let write = |(s, v): &mut (Surface, Vec<blur::Strip>)| {
             for (t, data) in v.iter_mut() {
-                if let Some(sel) = selection {
-                    mix_selection(data, *t, sel, &Image::read(surface, *t), fmt.alpha);
+                let high_pass = matches!(params, FilterParams::HighPass { .. });
+                if high_pass || selection.is_some() {
+                    let original = Image::read(surface, *t);
+                    if high_pass {
+                        sharpen::high_pass_residual(data, &original.data, n, fmt.alpha);
+                    }
+                    if let Some(sel) = selection {
+                        mix_selection(data, *t, sel, &original, fmt.alpha);
+                    }
                 }
                 s.write_region(*t, data);
                 photocraft_raster::scratch::give(std::mem::take(data));
@@ -1734,6 +1791,9 @@ fn apply_box_blur(
         ctl.progress(0.98 * (i + 1) as f32 / bands.len() as f32);
     }
     out.prune();
+    if ctl.cancelled() {
+        return None;
+    }
     ctl.progress(1.0);
     Some(out)
 }
@@ -1882,6 +1942,8 @@ mod selected_alpha_tests {
     }
 }
 
+#[cfg(test)]
+mod filter_gallery_graphic_pen_tests;
 #[cfg(test)]
 mod paint_bucket_alpha_edge_tests;
 #[cfg(test)]

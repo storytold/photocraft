@@ -145,9 +145,12 @@ fn the_one_time_move_stores_owned_dialog_values_once_and_leaves_engine_read_keys
     dialogs.insert("ui.layersPanelOptions".into(), json!({"useDefaultMasksOnFillLayers": true}));
     dialogs.insert("file.export.saveForWebLegacy".into(), json!({"format": "jpeg"}));
     dialogs.insert(live_shape_prompt::PREF.into(), json!({"skip": true}));
+    dialogs.insert("layer.layerMask.doubleClick".into(), json!({"skip": true}));
 
     move_memories(&mut prefs, &host);
 
+    assert!(prefs.tools.layer_mask_double_click_answered, "a remembered layer mask answer moves to Tools");
+    assert!(Remembered::<toml::Table>::new("photocraft.layer.layerMask.doubleClick").recall(&host).is_none());
     let table = |scope: &str| Remembered::<toml::Table>::new(scope).recall(&host);
     assert_eq!(table("photocraft.filter.gaussianBlur").expect("moved").get("radius"), Some(&toml::Value::Float(4.0)));
     assert!(!table("photocraft.filter.gaussianBlur").unwrap().contains_key("preview"), "a null drops");

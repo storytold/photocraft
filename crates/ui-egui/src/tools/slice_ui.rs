@@ -38,9 +38,9 @@ pub struct SliceUi {
     /// the items it is given, so the gesture's value is fed back until it ends.
     #[serde(skip)]
     pub preview: Option<(usize, DocRect)>,
-    /// The open Slice Options dialog and the slice it is for.
+    /// The open Slice Options dialog, the slice it is for and the options it opened with.
     #[serde(skip)]
-    pub options: Option<(DialogId, SliceTarget)>,
+    pub options: Option<(DialogId, SliceTarget, SliceOptions)>,
     /// The open Divide Slice dialog and the slice it is for.
     #[serde(skip)]
     pub divide: Option<(DialogId, SliceTarget)>,
@@ -138,6 +138,11 @@ fn outline_color(color: &str) -> Srgba {
     hex(color, Srgba::rgb(f32::from(0x4a_u8) / 255.0, f32::from(0x84_u8) / 255.0, 1.0))
 }
 
+/// The inverse of a slice colour, (255-r, 255-g, 255-b); the selected user slice's frame is drawn in it.
+fn inverse(c: Srgba) -> Srgba {
+    Srgba::rgb(1.0 - c.r, 1.0 - c.g, 1.0 - c.b)
+}
+
 fn hex(s: &str, fallback: Srgba) -> Srgba {
     let s = s.trim_start_matches('#');
     let b = |i: usize| s.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()).map(|v| f32::from(v) / 255.0);
@@ -175,11 +180,13 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SliceTool, _response: &
 // ---------- the overlay ----------
 
 /// Slice outlines and numbered badges (View › Show › Slices; always while a slice tool is on) over
-/// document `idx`, shown at `at`. Its events, and in Select mode its picks, moves and resizes, go to
-/// [`apply`]; they act on the active document, so only its canvas takes them. Another document on
-/// screen (a tiled pane, a floating window) shows its own slices, passively.
+/// document `idx`, shown at `at`, with that document's own View › Show › Slices. Its events, and in
+/// Select mode its picks, moves and resizes, go to [`apply`]; they act on the active document, so only
+/// its canvas takes them. Another document on screen (a tiled pane, a floating window) shows its own
+/// slices, passively.
 pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect, idx: usize) {
-    if !(is_slice_tool(app.ui.tool) || app.ui.view.shows(app.ui.view.show.slices)) {
+    let Some(id) = app.session.documents().get(idx).map(|st| st.doc.id) else { return };
+    if !(is_slice_tool(app.ui.tool) || app.ui.view.shows(app.document_show(Some(id)).slices)) {
         return;
     }
     let Some(doc) = app.session.documents().get(idx).map(|st| st.doc.clone()) else { return };
@@ -190,12 +197,15 @@ pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: eg
     let items = items_of(&doc, app.ui.slices.preview.filter(|_| own));
     let preview = crate::prefs_ui::overlay_preview(app);
     let settings = preview.as_ref().unwrap_or(&app.session.prefs().guides_grid_and_slices);
+    let color = outline_color(&settings.slice_color);
     let mut overlay = SliceOverlay::new("Slices", &items)
         .pick(tool_on && tool == Tool::SliceSelect)
         // In the passive overlay, show the whole-canvas auto slice only when no stored slices exist.
         .hide_auto(if tool_on { app.ui.slices.hide_auto } else { has_slices })
         .numbers(settings.show_slice_numbers)
-        .color(outline_color(&settings.slice_color))
+        .color(color)
+        .dotted_user_lines(true)
+        .selected_user_color(inverse(color))
         .locked(app.session.file_menu.slices_locked)
         .rules(SliceRules::PHOTOSHOP);
     if let Some(n) = app.ui.slices.selected.filter(|_| tool_on) {
@@ -414,8 +424,8 @@ pub(crate) fn open_options(app: &mut PhotocraftApp) -> Result<DialogId, String> 
     if kind == SliceKind::HtmlText {
         kinds.push(SliceKind::HtmlText);
     }
-    let id = app.framework.dialogs.open(SliceOptionsDialog::new(options).kinds(&kinds));
-    app.ui.slices.options = Some((id, target));
+    let id = app.framework.dialogs.open(SliceOptionsDialog::new(options.clone()).kinds(&kinds));
+    app.ui.slices.options = Some((id, target, options));
     Ok(id)
 }
 
@@ -435,7 +445,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
 }
 
 fn take_options(app: &mut PhotocraftApp) {
-    let Some((id, target)) = app.ui.slices.options else { return };
+    let Some(&(id, target, _)) = app.ui.slices.options.as_ref() else { return };
     if let Some(request) = app.framework.dialogs.get_mut_by_id::<SliceOptionsDialog>(id).and_then(|dialog| dialog.take_color_request()) {
         crate::color_picker_ui::open_for_request(app, id, request);
     }
@@ -445,6 +455,10 @@ fn take_options(app: &mut PhotocraftApp) {
         dialog.answer_color(&key, color);
     }
     match app.framework.dialogs.take_by_id::<SliceOptionsDialog>(id) {
+        // OK with nothing changed is no edit: no history step, and an auto slice stays one.
+        Some(DialogResult::Ok(options)) if app.ui.slices.options.as_ref().is_some_and(|(_, _, opened)| *opened == options) => {
+            app.ui.slices.options = None;
+        }
         Some(DialogResult::Ok(options)) => {
             app.ui.slices.options = None;
             let mut params = target.params();
@@ -510,3 +524,6 @@ mod tests;
 #[cfg(test)]
 #[path = "slice_auto_slice_overlay_tests.rs"]
 mod slice_auto_slice_overlay_tests;
+
+#[cfg(test)]
+mod options_unchanged_tests;

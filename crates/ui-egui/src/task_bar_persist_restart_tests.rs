@@ -112,3 +112,26 @@ fn quitting_with_no_layout_remembered_and_an_untouched_bar_remembers_nothing() {
     let b = restart(a);
     assert!(!b.ui.panels.context_task_bar, "the hidden bar is remembered");
 }
+
+#[test]
+fn quitting_with_no_layout_remembered_and_a_changed_bar_remembers_only_the_bar() {
+    // #20163: the whole layout remembered here would keep today's default workspace and chrome flags on every later
+    // launch, so a later release's default would never reach the user.
+    let mut a = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    a.session.prefs.edit(|p| p.workspace.remember_workspace_changes = true);
+    assert!(a.session.prefs().panel_layout.get("panels").is_none(), "no layout is remembered yet");
+    a.ui.panels.task_bar = pinned_at([60.0, 40.0]);
+    hide_bar(&mut a);
+    crate::tool_memory::save_on_exit(&mut a).unwrap();
+    let saved = a.session.prefs().panel_layout.clone();
+    assert!(saved.get("docking").is_none(), "no workspace is remembered: {saved}");
+    let panels = saved["panels"].as_object().expect("the bar's state is remembered");
+    assert!(panels.keys().all(|key| key == "context_task_bar" || key == "task_bar"), "only the bar's fields: {saved}");
+
+    let b = restart(a);
+    assert!(!b.ui.panels.context_task_bar, "the hidden bar is remembered");
+    assert_eq!(b.ui.panels.task_bar, pinned_at([60.0, 40.0]), "the pinned place is remembered");
+    assert_eq!(b.ui.panels.options_bar, crate::state::Panels::default().options_bar, "the other chrome is the default");
+    assert_eq!(b.ui.panels.status_bar, crate::state::Panels::default().status_bar);
+    assert_eq!(*b.ui.docking, crate::panels::registry::default_workspace(), "the workspace is the built-in default");
+}

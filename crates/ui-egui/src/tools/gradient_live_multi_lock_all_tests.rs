@@ -69,6 +69,9 @@ fn refusing_live_gradient_does_not_drop_a_floating_selection() {
     app.session.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
     lock_all(&mut app, locked);
     select(&mut app, &[locked, editable]);
+    // The floating piece's contextual task bar sits over the drag's start in this small window: Window › Contextual
+    // Task Bar off, as the other canvas tests that drag near a selection turn it off.
+    app.ui.panels.context_task_bar = false;
     app.session.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
     app.session.execute("select.float", json!({"dx": 12, "dy": 0})).unwrap();
     let floating_offset = |app: &crate::PhotocraftApp| photocraft_engine::float_cmds::floating(app.session.active().unwrap()).map(|f| f.offset);

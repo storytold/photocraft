@@ -21,6 +21,8 @@ fn harness(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
         app.ui.tool = tool;
+        // No update check: a release found on the network opens a prompt over the canvas, which takes a click.
+        app.session.edit_prefs(|p| p.general.automatically_check_updates = false);
         app
     });
     h.run_steps(8);
@@ -348,9 +350,10 @@ const MAC_CMD_ALT: Modifiers = Modifiers { alt: true, ctrl: false, shift: false,
 const CTRL_ALT: Modifiers = Modifiers { alt: true, ctrl: true, shift: false, mac_cmd: false, command: true };
 
 /// A ⌘-drag moves the layer through the Move stand-in with the tools that do not take ⌘ (painting,
-/// retouching, eraser, gradient, eyedropper) and with the selection tools (⌘ outside the
-/// selection moves the layer, #896): one "Move" step, nothing painted, the tool still selected.
-/// The tools that keep ⌘ for themselves leave the layer alone.
+/// retouching, eraser, gradient, eyedropper, and the Type tools with no type box open, #9994) and
+/// with the selection tools (⌘ outside the selection moves the layer, #896): one "Move" step,
+/// nothing painted, no text started, the tool still selected. The tools that keep ⌘ for themselves
+/// leave the layer alone.
 #[test]
 fn cmd_gives_the_move_tool_only_where_the_tool_does_not_take_cmd() {
     // The Eraser is left out: it is in the Brush's family (`canvas::tools::family`), which refuses a ⌘ press the same
@@ -358,7 +361,19 @@ fn cmd_gives_the_move_tool_only_where_the_tool_does_not_take_cmd() {
     // another shape (`selection.rs`, `MarqueeKind`).
     // One app per group, with the tool switched between cases and a fresh layer for each: starting
     // the whole app dominates the cost of a case.
-    let moves = [Tool::Brush, Tool::Gradient, Tool::CloneStamp, Tool::Eyedropper, Tool::Zoom, Tool::Move, Tool::RectMarquee, Tool::Lasso];
+    let moves = [
+        Tool::Brush,
+        Tool::Remove,
+        Tool::Gradient,
+        Tool::CloneStamp,
+        Tool::Eyedropper,
+        Tool::Zoom,
+        Tool::Move,
+        Tool::RectMarquee,
+        Tool::Lasso,
+        Tool::Type,
+        Tool::VerticalType,
+    ];
     let mut h = harness(moves[0]);
     for tool in moves {
         h.state_mut().ui.tool = tool;
@@ -371,14 +386,15 @@ fn cmd_gives_the_move_tool_only_where_the_tool_does_not_take_cmd() {
         assert_eq!(st.history.undo_label(), Some("Move"), "{tool:?}");
         assert_eq!(st.history.past_len(), steps + 1, "{tool:?}: one step, nothing painted");
         assert_eq!(h.state().ui.tool, tool, "{tool:?}: the tool is back");
+        assert!(h.state().ui.text_edit.is_none(), "{tool:?}: no text was started");
     }
     // The Crop tool goes last in an app of its own because it leaves a pending crop behind.
-    // One tool per decision the refusal comes from: the Hand family, the vector family's shared line (the Pen stands
-    // for the shapes and both path tools), and the Type tools' `is_type` line (the vertical Type tool takes the same
-    // branch). The Zoom tool gives ⌘ to the Move tool (#9931). The held Rotate View drag has its own test because its
-    // click behavior differs from the other Move stand-ins. Every tool's own decision is asserted in
-    // `the_command_stand_in_rule_is_the_table`, without a drag.
-    let keeps = [vec![Tool::Hand, Tool::Pen, Tool::Type], vec![Tool::Crop]];
+    // One tool per decision the refusal comes from: the Hand family and the vector family's shared line (the Pen stands
+    // for the shapes and both path tools). The Zoom tool (#9931) and the Type tools once text is committed (#9994) give
+    // ⌘ to the Move tool (above). The held Rotate View drag has its own test because its click behavior differs from
+    // the other Move stand-ins. Every tool's own decision is asserted in `the_command_stand_in_rule_is_the_table`,
+    // without a drag.
+    let keeps = [vec![Tool::Hand, Tool::Pen], vec![Tool::Crop]];
     for group in keeps {
         let mut h = harness(group[0]);
         for tool in group {
@@ -422,6 +438,11 @@ fn the_command_stand_in_rule_is_the_table() {
         Tool::MagicEraser,
         Tool::Gradient,
         Tool::PaintBucket,
+        Tool::OutlineFill,
+        Tool::Type,
+        Tool::VerticalType,
+        Tool::HorizontalTypeMask,
+        Tool::VerticalTypeMask,
         Tool::Zoom,
         Tool::SpotHealing,
         Tool::Remove,
@@ -484,6 +505,29 @@ fn cmd_drag_with_the_zoom_tool_moves_the_layer_and_does_not_zoom() {
     assert!(zoom(&h) > z0, "⌘Space-click zooms in");
 }
 
+#[test]
+fn remove_keeps_cmd_alt_drag_for_subtracting_from_the_pending_area() {
+    let mut h = harness(Tool::Remove);
+    h.state_mut().ui.tool_options.remove_after_each_stroke = false;
+    let id = with_layer(&mut h);
+    let st = h.state().session.active().unwrap();
+    let (layers, steps) = (st.doc.layers.len(), st.history.past_len());
+    let original = bounds(&h, id);
+    drag_with(&mut h, Modifiers::NONE, 110.0, 130.0, 150.0, 130.0);
+    assert_eq!(h.state().remove_pending.len(), 1);
+    for mods in [CTRL_ALT, MAC_CMD_ALT] {
+        let before = h.state().remove_pending.len();
+        drag_raw(&mut h, mods, 120.0, 120.0, 135.0, 140.0);
+        assert_eq!(h.state().session.active().unwrap().doc.layers.len(), layers, "no copy");
+        assert_eq!(bounds(&h, id), original, "no move");
+        assert_eq!(h.state().remove_pending.len(), before + 1);
+        assert_eq!(h.state().remove_pending[before]["subtract"], true);
+    }
+    tap(&mut h, Key::Escape, Modifiers::NONE);
+    assert!(h.state().remove_pending.is_empty());
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps);
+}
+
 /// ⌘⌥-drag duplicates the layer first and moves the copy, as the Move tool's ⌥-drag does. Off
 /// the Mac the same keys are Ctrl+Alt, which the Brush keeps for its on-canvas resize
 /// (`brush_resize`, Alt+right-drag there too), so Ctrl+Alt duplicates with the tools that have no
@@ -492,6 +536,7 @@ fn cmd_drag_with_the_zoom_tool_moves_the_layer_and_does_not_zoom() {
 fn cmd_alt_drag_duplicates_the_layer_then_moves_the_copy() {
     // One app, one fresh layer per case (the `with_layer` each case already calls).
     let mut h = harness(Tool::Brush);
+    crate::canvas::testing::not_a_mac(&h.ctx);
     for (tool, mods) in [(Tool::Brush, MAC_CMD_ALT), (Tool::Gradient, MAC_CMD_ALT), (Tool::Gradient, CTRL_ALT)] {
         h.state_mut().ui.tool = tool;
         h.run_steps(1);
@@ -606,6 +651,186 @@ fn command_in_the_move_tool_flips_auto_select() {
         let (m, s) = (bounds(&h, moved), bounds(&h, stayed));
         assert_eq!((m.y0, m.y1), (120, 180), "Auto-Select {auto_select}: the {} layer moved", if auto_select { "selected" } else { "picked" });
         assert_eq!((s.y0, s.y1), (100, 160), "Auto-Select {auto_select}: the other layer stayed");
+    }
+}
+
+/// The text layer's translation.
+fn text_offset(h: &Harness<'static, Box<PhotocraftApp>>, id: photocraft_doc::LayerId) -> (f64, f64) {
+    match &h.state().session.active().unwrap().doc.layer(id).unwrap().content {
+        photocraft_doc::LayerContent::Text(t) => (t.transform.m[4], t.transform.m[5]),
+        _ => panic!("not a text layer"),
+    }
+}
+
+/// The layer count of the active document.
+fn layer_count(h: &Harness<'static, Box<PhotocraftApp>>) -> usize {
+    h.state().session.active().unwrap().doc.layers.len()
+}
+
+/// Whether ⌘ is the Move tool as the app stands: the Move stand-in takes a ⌘ press and a ⌘ press on a guide takes it.
+fn cmd_is_move(h: &Harness<'static, Box<PhotocraftApp>>) -> bool {
+    let app = h.state();
+    let stand_in = crate::canvas::tools::command_stand_in_now(app);
+    assert_eq!(crate::canvas::rulers::moves_with_command(app, app.ui.tool), stand_in, "the guides follow the stand-in");
+    stand_in
+}
+
+/// #9994: with a Type tool, ⌘ is the Move tool once the text is committed: ⌘↵ ends the edit and ⌘
+/// still held then nudges the text layer 1 px with the arrows, 10 px with ⇧, and ⌥ duplicates it
+/// first, from the arrows or a drag. While the text is edited ⌘ stays the type box's.
+#[test]
+fn cmd_after_committing_type_moves_and_duplicates_the_text_layer() {
+    for tool in [Tool::Type, Tool::VerticalType] {
+        let mut h = harness(tool);
+        h.state_mut().ui.tool_options.move_auto_select = false;
+        h.state_mut().ui.extras.snap = false;
+        h.state_mut().ui.view.show.smart_guides = false;
+        let id = photocraft_doc::LayerId(
+            h.state_mut().run("type.create", json!({"text": "HO", "size": 60, "x": 100, "y": 150})).unwrap()["layer"].as_u64().unwrap(),
+        );
+        h.run_steps(2);
+        click(&mut h, 115.0, 130.0, Modifiers::NONE);
+        assert!(h.state().ui.text_edit.is_some(), "{tool:?}: editing");
+        hold_mods(&mut h, Modifiers::COMMAND);
+        assert!(!cmd_is_move(&h), "{tool:?}: ⌘ is the type box's while editing");
+        key(&mut h, Key::Enter, true, Modifiers::COMMAND);
+        key(&mut h, Key::Enter, false, Modifiers::COMMAND);
+        assert!(h.state().ui.text_edit.is_none(), "{tool:?}: committed");
+        assert_eq!(h.state().ui.tool, tool);
+        assert!(cmd_is_move(&h), "{tool:?}: committed, ⌘ is the Move tool");
+        let (x0, y0) = text_offset(&h, id);
+        key(&mut h, Key::ArrowRight, true, Modifiers::COMMAND);
+        key(&mut h, Key::ArrowRight, false, Modifiers::COMMAND);
+        assert_eq!(text_offset(&h, id), (x0 + 1.0, y0), "{tool:?}: ⌘→ nudges 1 px");
+        key(&mut h, Key::ArrowDown, true, Modifiers::COMMAND | Modifiers::SHIFT);
+        key(&mut h, Key::ArrowDown, false, Modifiers::COMMAND | Modifiers::SHIFT);
+        assert_eq!(text_offset(&h, id), (x0 + 1.0, y0 + 10.0), "{tool:?}: ⌘⇧↓ nudges 10 px");
+        let n0 = layer_count(&h);
+        key(&mut h, Key::ArrowLeft, true, Modifiers::COMMAND | Modifiers::ALT);
+        key(&mut h, Key::ArrowLeft, false, Modifiers::COMMAND | Modifiers::ALT);
+        let st = h.state().session.active().unwrap();
+        assert_eq!(st.doc.layers.len(), n0 + 1, "{tool:?}: ⌘⌥← duplicates");
+        let copy = st.active_layer.unwrap();
+        assert_ne!(copy, id);
+        assert_eq!(text_offset(&h, id), (x0 + 1.0, y0 + 10.0), "{tool:?}: the original stays");
+        assert_eq!(text_offset(&h, copy), (x0, y0 + 10.0), "{tool:?}: the copy moved");
+        assert!(h.state().ui.text_edit.is_none(), "{tool:?}: no new text was started");
+        // ⌘⌥-drag on the copy: another copy, moved by the drag.
+        let (cx, cy) = text_offset(&h, copy);
+        let n1 = layer_count(&h);
+        drag_raw(&mut h, if cfg!(target_os = "macos") { MAC_CMD_ALT } else { CTRL_ALT }, cx as f32 + 10.0, cy as f32 - 20.0, cx as f32 + 50.0, cy as f32);
+        let st = h.state().session.active().unwrap();
+        assert_eq!(st.doc.layers.len(), n1 + 1, "{tool:?}: ⌘⌥-drag duplicates");
+        let copy2 = st.active_layer.unwrap();
+        assert_eq!(text_offset(&h, copy), (cx, cy), "{tool:?}: the dragged-from copy stays");
+        assert_eq!(text_offset(&h, copy2), (cx + 40.0, cy + 20.0), "{tool:?}: the new copy moved");
+        assert!(h.state().ui.text_edit.is_none(), "{tool:?}");
+        assert_eq!(h.state().ui.tool, tool, "{tool:?}: the tool stays");
+    }
+}
+
+/// ⌘-arrows nudge the layer once per press with a tool that lends the Move stand-in its keys while ⌘ is held (#28294).
+#[test]
+fn cmd_arrows_nudge_with_the_tools_that_lend_the_pointer_to_move() {
+    for tool in [Tool::Type, Tool::Brush, Tool::Count] {
+        let mut h = harness(tool);
+        let id = photocraft_doc::LayerId(
+            h.state_mut().run("type.create", json!({"text": "HO", "size": 60, "x": 100, "y": 150})).unwrap()["layer"].as_u64().unwrap(),
+        );
+        h.run_steps(2);
+        // A press gives the canvas the keys; with ⌘ it is the Move tool's, so it starts no text, stroke or count.
+        click(&mut h, 115.0, 130.0, Modifiers::COMMAND);
+        let (x0, y0) = text_offset(&h, id);
+        hold_mods(&mut h, Modifiers::COMMAND);
+        key(&mut h, Key::ArrowRight, true, Modifiers::COMMAND);
+        key(&mut h, Key::ArrowRight, false, Modifiers::COMMAND);
+        assert_eq!(text_offset(&h, id), (x0 + 1.0, y0), "{tool:?}");
+    }
+}
+
+/// An open type box counts as editing whatever is in it, as in the reference app: ⌘ held is not the Move
+/// tool, ⌘-arrows and ⌘⌥-arrows leave the text layer where it is (no nudge, no copy), a ⌘ press
+/// on a guide does not take it, and the box stays open on `layer`.
+fn assert_cmd_is_the_type_boxs(h: &mut Harness<'static, Box<PhotocraftApp>>, tool: Tool, layer: photocraft_doc::LayerId, why: &str) {
+    assert_eq!(h.state().ui.text_edit.as_ref().map(|e| e.layer), Some(layer.0), "{tool:?} {why}: the box is open");
+    let (x0, y0) = text_offset(h, layer);
+    let n0 = layer_count(h);
+    hold_mods(h, Modifiers::COMMAND);
+    assert!(!cmd_is_move(h), "{tool:?} {why}: ⌘ is not the Move tool, and takes no guide");
+    for m in [Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT, Modifiers::COMMAND | Modifiers::ALT] {
+        key(h, Key::ArrowRight, true, m);
+        key(h, Key::ArrowRight, false, m);
+        assert_eq!(text_offset(h, layer), (x0, y0), "{tool:?} {why}: {m:?}-→ does not nudge the layer");
+        assert_eq!(layer_count(h), n0, "{tool:?} {why}: {m:?}-→ does not duplicate");
+    }
+    assert_eq!(h.state().ui.text_edit.as_ref().map(|e| e.layer), Some(layer.0), "{tool:?} {why}: still editing");
+    hold_mods(h, Modifiers::NONE);
+}
+
+/// The two in-between cases for #9994's ⌘. (1) A new, empty type box (a click with the Type tool,
+/// no placeholder text) is being edited: ⌘ keeps its editing meaning. Committing it with ⌘↵
+/// removes the empty layer, and only then is ⌘ the Move tool.
+#[test]
+fn cmd_in_an_open_empty_type_box_stays_the_type_boxs() {
+    for tool in [Tool::Type, Tool::VerticalType] {
+        let mut h = harness(tool);
+        h.state_mut().session.edit_prefs(|p| p.type_.fill_new_type_layers_with_placeholder = false);
+        h.state_mut().run("view.newGuide", json!({"orientation": "vertical", "position": 300})).unwrap();
+        let n0 = layer_count(&h);
+        click(&mut h, 120.0, 150.0, Modifiers::NONE);
+        let edit = h.state().ui.text_edit.clone().expect("a click opens a type box");
+        assert!(edit.created, "{tool:?}: a new layer");
+        let id = photocraft_doc::LayerId(edit.layer);
+        match &h.state().session.active().unwrap().doc.layer(id).unwrap().content {
+            photocraft_doc::LayerContent::Text(t) => assert!(t.text.is_empty(), "{tool:?}: the box is empty"),
+            _ => panic!("not a text layer"),
+        }
+        assert_cmd_is_the_type_boxs(&mut h, tool, id, "empty box");
+        key(&mut h, Key::Enter, true, Modifiers::COMMAND);
+        key(&mut h, Key::Enter, false, Modifiers::COMMAND);
+        assert!(h.state().ui.text_edit.is_none(), "{tool:?}: committed");
+        assert_eq!(layer_count(&h), n0, "{tool:?}: the empty layer is gone");
+        assert!(cmd_is_move(&h), "{tool:?}: committed, ⌘ is the Move tool");
+        hold_mods(&mut h, Modifiers::NONE);
+    }
+}
+
+/// (2) Clicking into existing text, or a new box still showing its selected placeholder, without
+/// typing anything is editing too: ⌘ stays the type box's until the text is committed.
+#[test]
+fn cmd_after_clicking_into_type_without_typing_stays_the_type_boxs() {
+    for tool in [Tool::Type, Tool::VerticalType] {
+        // Existing text, clicked into.
+        let mut h = harness(tool);
+        h.state_mut().ui.tool_options.move_auto_select = false;
+        h.state_mut().run("view.newGuide", json!({"orientation": "vertical", "position": 300})).unwrap();
+        let id = photocraft_doc::LayerId(
+            h.state_mut().run("type.create", json!({"text": "HO", "size": 60, "x": 100, "y": 150})).unwrap()["layer"].as_u64().unwrap(),
+        );
+        h.run_steps(2);
+        let before = h.state().session.active().unwrap().doc.layer(id).unwrap().content.clone();
+        click(&mut h, 115.0, 130.0, Modifiers::NONE);
+        assert!(!h.state().ui.text_edit.as_ref().unwrap().created, "{tool:?}: editing the existing layer");
+        assert_cmd_is_the_type_boxs(&mut h, tool, id, "clicked into");
+        let after = &h.state().session.active().unwrap().doc.layer(id).unwrap().content;
+        let text = |c: &photocraft_doc::LayerContent| match c {
+            photocraft_doc::LayerContent::Text(t) => t.text.clone(),
+            _ => panic!("not a text layer"),
+        };
+        assert_eq!(text(after), text(&before), "{tool:?}: nothing typed");
+        key(&mut h, Key::Enter, true, Modifiers::COMMAND);
+        key(&mut h, Key::Enter, false, Modifiers::COMMAND);
+        assert!(h.state().ui.text_edit.is_none(), "{tool:?}: committed");
+        assert!(cmd_is_move(&h), "{tool:?}: committed, ⌘ is the Move tool");
+        hold_mods(&mut h, Modifiers::NONE);
+
+        // A new box with its placeholder selected, nothing typed over it.
+        let mut h = harness(tool);
+        h.state_mut().session.edit_prefs(|p| p.type_.fill_new_type_layers_with_placeholder = true);
+        h.state_mut().run("view.newGuide", json!({"orientation": "vertical", "position": 300})).unwrap();
+        click(&mut h, 120.0, 150.0, Modifiers::NONE);
+        let id = photocraft_doc::LayerId(h.state().ui.text_edit.as_ref().unwrap().layer);
+        assert_cmd_is_the_type_boxs(&mut h, tool, id, "placeholder");
     }
 }
 
@@ -778,12 +1003,12 @@ fn space_hand_view_menu_closes_when_the_tool_underneath_changes() {
     assert!(h.state().ui.canvas_tool_menu.is_none(), "another tool closes it");
 }
 
-/// ⌘Space and ⌥Space hold the Zoom, not the Hand: a right-click opens no view menu (#11271).
-/// With ⌥ it opens nothing, not even the held-over Move tool's layer list; with ⌘ it is still a
-/// ⌘/Ctrl+right-click, which lists the layers under the pointer for any tool (#307).
+/// ⌘Space and ⌥Space hold the Zoom, not the Hand: a right-click opens the Zoom's view menu
+/// (#11271, #20622). The shortcut's own modifier is consumed by the gesture, so it cannot also
+/// make the click a ⌘/Ctrl+right-click layer list (#307).
 #[test]
-fn command_or_alt_space_right_click_opens_no_view_menu() {
-    // One app for all four cases, as above; the menu a ⌘+right-click leaves open is closed before the next case.
+fn command_or_alt_space_right_click_opens_the_zoom_menu() {
+    // One app for all four cases, as above; the menu a right-click leaves open is closed before the next case.
     let mut h = harness(Tool::Move);
     for mods in [Modifiers::COMMAND, Modifiers::ALT] {
         for tool in [Tool::Move, Tool::Brush] {
@@ -800,10 +1025,10 @@ fn command_or_alt_space_right_click_opens_no_view_menu() {
             h.run_steps(1);
             key(&mut h, Key::Space, false, mods);
             h.run_steps(2);
-            let kind = h.state().ui.canvas_tool_menu.as_ref().map(|m| m.kind.clone());
-            assert_ne!(kind, Some(MenuKind::View), "{mods:?} {tool:?}: no view menu");
-            let layers = matches!(kind, Some(MenuKind::Layers { .. }));
-            assert_eq!(layers, mods.command, "{mods:?} {tool:?}: the layer list only for ⌘+right-click");
+            let menu = h.state().ui.canvas_tool_menu.as_ref().unwrap_or_else(|| panic!("{mods:?} {tool:?}: no menu"));
+            assert_eq!(menu.kind, MenuKind::View, "{mods:?} {tool:?}: the Zoom's view menu, not the layer list");
+            assert_eq!(menu.tool, Tool::Zoom, "{mods:?} {tool:?}: the menu is the held Zoom's");
+            assert_eq!(menu.under, Some(tool), "{mods:?} {tool:?}: held over the selected tool");
             assert_eq!(h.state().ui.tool, tool, "{mods:?} {tool:?}: the tool is kept");
         }
     }
@@ -904,6 +1129,7 @@ fn space_hand_pasteboard_menu_opens_outside_the_image_and_outlives_space() {
 fn space_after_an_alt_tap_or_f10_pans_and_opens_no_menu() {
     for (f10, clicked) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut h = harness(Tool::Brush);
+        crate::canvas::testing::not_a_mac(&h.ctx);
         let p = screen(&h, 200.0, 150.0);
         if clicked {
             // A dab first, so the canvas holds the keyboard when the bar takes it.
@@ -987,6 +1213,9 @@ fn split_cmd_alt_pointer_calls_with_the_zoom_tool_move_a_copy() {
 
 #[path = "../../rotate_view_ctrl_move_tests.rs"]
 mod rotate_view_ctrl_move_tests;
+
+#[path = "../../rotate_view_label_scrub_tests.rs"]
+mod rotate_view_label_scrub_tests;
 
 #[path = "../../space_hand_focus_tests.rs"]
 mod space_hand_focus_tests;

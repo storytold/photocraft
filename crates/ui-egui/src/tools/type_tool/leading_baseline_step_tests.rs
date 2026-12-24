@@ -63,8 +63,14 @@ fn close(actual: f32, expected: f32) {
 fn native_leading_chords_start_from_effective_auto_and_take_one_or_five_points() {
     // A non-default paragraph factor catches implementations that hard-code 120% or the initial 57.6 pt.
     for auto in [120.0, 150.0] {
-        for (key, far, delta) in [(Key::ArrowUp, false, -1.0), (Key::ArrowDown, false, 1.0), (Key::ArrowUp, true, -5.0), (Key::ArrowDown, true, 5.0)] {
-            let (mut h, id) = native_editing(auto);
+        let (mut h, id) = native_editing(auto);
+        let chords = [(Key::ArrowUp, false, -1.0), (Key::ArrowDown, false, 1.0), (Key::ArrowUp, true, -5.0), (Key::ArrowDown, true, 5.0)];
+        for (index, (key, far, delta)) in chords.into_iter().enumerate() {
+            if index != 0 {
+                // Each chord must start from automatic leading, not the previous chord's explicit value.
+                h.state_mut().run("type.setStyle", json!({"layer": id.0, "leading": "auto"})).unwrap();
+                h.run_steps(2);
+            }
             let t = text_layer(&h.state().session.active().unwrap().doc, id).unwrap();
             let effective = t.char_runs()[0].style.size_pt * t.paragraph_runs()[0].style.auto_leading;
             assert!(styles(h.state(), id).iter().all(|s| s.leading_pt.is_none()));

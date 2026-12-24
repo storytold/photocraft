@@ -19,6 +19,10 @@ pub fn resolve_tone_target(s: &Session, layers_panel_mask: bool, params: &Value)
     let layer = crate::commands::explicit_layer(s, params)?.or(st.active_layer);
     let channel = super::planes::isolated_curve_channel_at(st, layers_panel_mask, params, layer);
     let explicit = params.get("target");
+    // Levels and Curves with no target of their own edit the Channels target; every ink is not one channel (#19850).
+    if explicit.is_none() && !layers_panel_mask {
+        st.channel_view.refuse_all_inks("levels/curves")?;
+    }
     let needs_channel = match explicit {
         Some(Value::Null) => false,
         Some(Value::String(name)) => name != "pixels",

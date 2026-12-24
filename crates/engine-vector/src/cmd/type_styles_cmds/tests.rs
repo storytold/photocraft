@@ -68,8 +68,9 @@ fn character_style_lifecycle() {
     let l = s.execute("type.characterStyle.list", json!({})).unwrap();
     assert_eq!(l["styles"].as_array().unwrap().len(), 2);
 
-    // Each command is one undo step.
+    // Rename, duplicate and delete are no undo steps (#27593): Undo takes back Clear Override.
     s.execute("edit.undo", json!({})).unwrap();
+    assert!(run_at(&layer(&s, id), 6).italic);
     assert_eq!(run_at(&layer(&s, id), 7).style_sheet, Some(cs as u32));
 }
 
@@ -320,4 +321,17 @@ fn style_options_take_a_family_with_the_style_picked_under_it() {
     let attrs = s.execute("type.characterStyle.list", json!({})).unwrap()["styles"][1]["attrs"].clone();
     assert_eq!(attrs["font_family"], "Arial", "{attrs}");
     assert_eq!(attrs["font_style"], "Bold Italic", "{attrs}");
+}
+
+/// A style size outside the type size range is refused like `type.setStyle` does, not clamped (#26176).
+#[test]
+fn character_style_refuses_sizes_outside_the_type_range() {
+    let (mut s, _) = session("Hello");
+    let before = s.active().unwrap().history.entries().len();
+    for attrs in [json!({"size": 0.005}), json!({"size_pt": 0.005}), json!({"size": 2000}), json!({"size_pt": 2000})] {
+        let r = s.execute("type.characterStyle.new", json!({"attrs": attrs, "fromSelection": false}));
+        assert!(matches!(r, Err(EngineError::BadParams { ref cmd, .. }) if cmd == "type.characterStyle.new"), "{attrs}");
+    }
+    assert_eq!(s.active().unwrap().history.entries().len(), before);
+    assert!(s.execute("type.characterStyle.new", json!({"attrs": {"size": 0.01}, "fromSelection": false})).is_ok());
 }

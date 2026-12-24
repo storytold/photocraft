@@ -7,6 +7,8 @@ struct Marks {
     numbers: Vec<String>,
     dashes: usize,
     solid: usize,
+    /// Filled shapes in the slice colour: a stored slice's dotted border and badge.
+    dots: usize,
 }
 
 fn marks(app: &mut PhotocraftApp) -> Marks {
@@ -40,6 +42,8 @@ fn marks_of(app: &mut PhotocraftApp, idx: usize) -> Marks {
                     marks.dashes += 1;
                 }
             }
+            Shape::Rect(rect) if rect.fill.r() > 0 && rect.fill.r() == rect.fill.b() && rect.fill.g() == 0 => marks.dots += 1,
+            Shape::Mesh(mesh) if mesh.vertices.iter().any(|v| v.color.r() > 0 && v.color.r() == v.color.b() && v.color.g() == 0) => marks.dots += 4,
             _ => {}
         }
     }
@@ -79,8 +83,8 @@ fn show_slices_draws_the_whole_canvas_auto_slice_when_no_slices_exist() {
     app.run("slice.new", json!({"rect": [80, 80, 120, 80]})).unwrap();
     let stored = marks(&mut app);
     assert_eq!(stored.numbers.len(), 1, "only the stored slice has a badge with the Move tool");
-    assert_eq!(stored.solid, 1);
-    assert_eq!(stored.dashes, 0);
+    // A stored slice's border is dotted, and its selected frame is drawn in the inverse colour.
+    assert!(stored.dots > 4 && stored.solid == 0 && stored.dashes == 0, "the stored slice has a dotted border: {} dots", stored.dots);
 }
 
 /// Each canvas shows its own document's slices: a document tiled beside the active one keeps its
@@ -88,9 +92,19 @@ fn show_slices_draws_the_whole_canvas_auto_slice_when_no_slices_exist() {
 #[test]
 fn show_slices_draws_each_documents_own_slices() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    let ctx = app.ctx().clone();
+    // Show › Slices is kept per document and starts off in a new one (#18534, later): turn it on in each.
+    let show_slices = |app: &mut PhotocraftApp| {
+        app.sync_views();
+        if !crate::view_cmds::checked(app, "view.show.slices").unwrap_or(false) {
+            crate::menus::invoke(app, &ctx, "view.show.slices", json!({})).unwrap();
+        }
+    };
     app.run("file.new", json!({"width": 400, "height": 300, "background": "white", "name": "sliced"})).unwrap();
     app.run("slice.new", json!({"rect": [80, 80, 120, 80]})).unwrap();
+    show_slices(&mut app);
     app.run("file.new", json!({"width": 400, "height": 300, "background": "white", "name": "plain"})).unwrap();
+    show_slices(&mut app);
     app.session.prefs.edit(|prefs| prefs.guides_grid_and_slices.slice_color = "#ff00ff".into());
     app.ui.tool = Tool::Move;
     app.ui.extras.rulers = false;
@@ -110,6 +124,6 @@ fn show_slices_draws_each_documents_own_slices() {
 
     let other = marks_of(&mut app, 0);
     assert_eq!(other.numbers.len(), 1, "the other document shows only its stored slice's badge");
-    assert_eq!(other.solid, 1, "the other document shows its own stored slice");
+    assert!(other.dots > 4 && other.solid == 0, "the other document shows its own stored slice, dotted: {} dots", other.dots);
     assert_eq!(other.dashes, 0, "the other document shows no automatic slice");
 }

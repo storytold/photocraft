@@ -15,21 +15,27 @@ use craft::ui::runtime::commands::{FireSource, fire, holder};
 use craft::ui::runtime::windows::WindowHost;
 
 use crate::PhotocraftApp;
+use crate::i18n::{Lang, language_scope, tr};
 use crate::menus::items;
 
 /// The name the app menu, About, Hide and Quit show.
 pub const APP_NAME: &str = "PhotoCraft";
 
-/// [`items::model`]'s menus laid out as a Mac menu bar, in the UI language.
-///
-/// The one place that lays the model out for macOS: the first install, every re-sync and the tests
-/// use it. The model itself is the one menu definition both bars read.
+/// The Mac menu layout in the saved interface language.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn laid_out(app: &mut PhotocraftApp, ctx: &egui::Context) -> Layout {
-    let lang = crate::i18n::current();
-    let label = |english: &'static str| crate::i18n::tr(lang, english).to_string();
-    let keys = menu_keys(app, ctx);
+    let lang = Lang::from_pref(&app.session.prefs().interface.language);
+    let _language = language_scope(lang);
+    let user_cmd_h = cmd_hides_app(app).then(|| user_cmd_h(app.session.prefs()));
+    layout(items::model(app, ctx), ctx, lang, user_cmd_h)
+}
+
+fn layout(model: &items::MenuModel, ctx: &egui::Context, lang: Lang, user_cmd_h: Option<Option<craft::keymap::CommandRef>>) -> Layout {
+    let label = |english: &'static str| tr(lang, english).to_string();
+    // The system items give way to the command the keymap gives a key to, in a menu or not (tool keys, canvas keys).
+    let keys = keys_under(user_cmd_h, move |chord| holder(ctx, chord));
     let options = LayoutOptions::new(APP_NAME).label(&label).keys(&keys);
-    mac_layout(items::model(app, ctx).source(), &options)
+    mac_layout(model.source(), &options)
 }
 
 /// What a layout's system items give way to: the command the keymap gives a key to, in a menu or not (tool keys,
@@ -86,7 +92,11 @@ pub fn install(_ctx: &egui::Context, _app: &mut PhotocraftApp) -> Option<NativeM
 pub fn poll(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(native) = app.services.native_menu.as_mut() else { return };
     native.poll(ctx);
-    for command in native.take_clicks(ctx) {
+    let clicks = native.take_clicks(ctx);
+    for command in clicks {
+        if crate::dialogs::full_screen_notice::native_selection(app, &command) {
+            continue;
+        }
         fire(ctx, command, FireSource::Menu);
     }
 }
@@ -100,8 +110,14 @@ pub fn sync(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let (gate, rules) = crate::menus::menu_gate(app);
     native.set_gate(gate.text_editing(WindowHost::of(ctx).typing()));
     native.set_modal_rules(rules);
-    let shown = (items::model(app, ctx).bar.revision(), app.framework.keymap_inputs());
-    for c in native.sync_with(&shown, || laid_out(app, ctx)) {
+    // The revision and layout must both use the saved language, even before drawing catches up.
+    let lang = Lang::from_pref(&app.session.prefs().interface.language);
+    let _language = language_scope(lang);
+    let user_cmd_h = cmd_hides_app(app).then(|| user_cmd_h(app.session.prefs()));
+    let keymap = app.framework.keymap_inputs();
+    let model = items::model(app, ctx);
+    let shown = (model.bar.revision(), keymap, user_cmd_h.clone());
+    for c in native.sync_with(&shown, || layout(model, ctx, lang, user_cmd_h.clone())) {
         log::info!("menu: {} is {} on macOS and {} in PhotoCraft; {}", c.shortcut.portable(), c.system, c.command.id, c.resolution);
     }
     app.services.native_menu = Some(native);

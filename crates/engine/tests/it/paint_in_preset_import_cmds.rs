@@ -77,10 +77,10 @@ fn a_replaced_groups_presets_are_forgotten_by_other_tools() {
     let mut s = Session::new();
     let data = photocraft_paint::tile::b64_encode(&abr_v2());
     s.execute("brush.presets.importAbr", json!({"data": data, "group": "Legacy"})).unwrap();
-    s.tools.tool_presets = vec![("Eraser".into(), "9 px Round".into()), ("Pencil".into(), "Hard Round".into())];
+    s.tools.tool_presets = vec![("Eraser".into(), "9 px Round".into(), 0), ("Pencil".into(), "Hard Round".into(), 0)];
     s.execute("brush.presets.importAbr", json!({"data": data, "group": "Legacy", "replace": true})).unwrap();
     assert!(photocraft_paint::presets::find(&s.tools.presets, "9 px Round").is_some(), "re-imported under the same name");
-    let refs: Vec<_> = s.tools.tool_presets.iter().map(|(t, n)| format!("{t}:{n}")).collect();
+    let refs: Vec<_> = s.tools.tool_presets.iter().map(|(t, n, _)| format!("{t}:{n}")).collect();
     assert_eq!(refs, ["Pencil:Hard Round"], "the built-in Hard Round stays; the replaced 9 px Round is forgotten");
 }
 
@@ -127,4 +127,68 @@ fn repeated_brush_names_take_the_first_free_number() {
     // Names that differ only in letter case count as the same name. The file's "Speckle 2" comes
     // after "SPECKLE" took that name, and "hard round" clashes with the built-in Hard Round.
     assert_eq!(r["imported"], json!(["Speckle", "SPECKLE 2", "speckle 4", "Speckle 2 2", "Speckle 5", "hard round 2"]));
+}
+
+/// #7450: a brush sent to another artist as an `.abr` paints there as it does here, from a group, a
+/// folder of it or its own name, and an export changes no library.
+#[test]
+fn exported_brushes_import_into_another_library_unchanged() {
+    let mut s = Session::new();
+    let data = photocraft_paint::tile::b64_encode(&abr_v2());
+    s.execute("brush.presets.importAbr", json!({"data": data, "group": "Kit", "select": true})).unwrap();
+    s.execute("tools.setBrush", json!({"opacity": 0.5, "shapeDynamics": {"enabled": true, "size": {"control": "penPressure", "minimum": 0.25}}})).unwrap();
+    s.execute("brush.presets.save", json!({"name": "Mine"})).unwrap();
+    s.execute("brush.presets.move", json!({"name": "Mine", "group": "Kit", "folder": ["Wet", "Thin"]})).unwrap();
+    let library = (*s.tools.presets).clone();
+    let mut other = Session::new();
+    let mut send = |params: serde_json::Value, group: &str| {
+        let out = s.execute("brush.presets.exportAbr", params).unwrap();
+        assert_eq!(out["warnings"], json!([]));
+        other.execute("brush.presets.importAbr", json!({"data": out["data"], "group": group})).unwrap();
+        let mut got: Vec<_> = other.tools.presets.iter().filter(|p| p.group == group).map(|p| (p.brush.clone(), p.folder.clone())).collect();
+        got.sort_by_key(|(_, folder)| folder.len());
+        got
+    };
+    let mine = library.iter().find(|p| p.name == "Mine").unwrap();
+    let folder: Vec<String> = ["Kit", "Wet", "Thin"].map(String::from).to_vec();
+    assert_eq!(send(json!({"presets": ["Mine"]}), "a"), [(mine.brush.clone(), folder.clone())]);
+    assert_eq!(send(json!({"groups": [["Kit", "Wet"]]}), "b"), [(mine.brush.clone(), folder)]);
+    let all = send(json!({"groups": ["Kit"], "presets": ["Mine"]}), "c");
+    assert_eq!(all.len(), library.iter().filter(|p| p.group == "Kit").count(), "a brush chosen twice is written once");
+    assert_eq!(*s.tools.presets, library);
+}
+
+/// Without a choice the current preset is written, and it alone: two presets can share a name, as
+/// Define Brush Preset adds one under a name already in use.
+#[test]
+fn exporting_without_a_choice_writes_the_current_preset_among_namesakes() {
+    let mut s = Session::new();
+    for size in [11.0, 22.0] {
+        let mut preset = s.tools.presets[0].clone();
+        (preset.name, preset.builtin, preset.brush.size) = ("Leaf".into(), false, size);
+        std::sync::Arc::make_mut(&mut *s.tools.presets).push(preset);
+    }
+    for (occurrence, size) in [(0, 11.0), (1, 22.0)] {
+        (s.tools.current_preset, s.tools.current_preset_occurrence) = (Some("Leaf".into()), occurrence);
+        let out = s.execute("brush.presets.exportAbr", json!({})).unwrap();
+        let mut other = Session::new();
+        other.execute("brush.presets.importAbr", json!({"data": out["data"], "group": "g"})).unwrap();
+        let got: Vec<_> = other.tools.presets.iter().filter(|p| p.group == "g").map(|p| p.brush.size).collect();
+        assert_eq!(got, [size]);
+    }
+}
+
+/// An unknown or empty choice is an error, not a file that silently misses brushes.
+#[test]
+fn exporting_brushes_that_do_not_exist_is_refused() {
+    let mut s = Session::new();
+    for params in [
+        json!({}),
+        json!({"presets": []}),
+        json!({"presets": ["Hard Round", "No such brush"]}),
+        json!({"groups": ["No such group"]}),
+        json!({"presets": "Hard Round"}),
+    ] {
+        assert!(s.execute("brush.presets.exportAbr", params.clone()).is_err(), "{params}");
+    }
 }

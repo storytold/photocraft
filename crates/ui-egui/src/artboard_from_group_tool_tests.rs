@@ -1,6 +1,6 @@
 //! #14563: after Layer › New › Artboard from Group from the menu, the Artboard tool is current and
 //! its options bar shows the new board's size. Run as an engine command the tool stays, and a
-//! refused command leaves it too.
+//! command that makes no board leaves it too.
 //!
 //! The document is 800 × 600 with a group "Cards" holding two pixel layers that together span
 //! 100,100 to 600,450, and the Move tool current.
@@ -61,13 +61,14 @@ fn run_as_an_engine_command_the_tool_stays() {
 }
 
 #[test]
-fn a_refused_command_leaves_the_tool() {
+fn a_command_that_makes_no_board_leaves_the_tool() {
     let mut app = app();
-    // A pixel layer active, no group: the command is refused.
+    // A pixel layer active, no group: the command does nothing.
     let left = app.session.active().unwrap().doc.walk().into_iter().map(|(_, _, l)| l).find(|l| l.name == "Left").unwrap().id.0;
     app.run("layer.select", json!({"layer": left})).unwrap();
     app.sync_views();
-    assert!(from_menu(&mut app).is_err());
+    // The command does nothing on a layer that is not a group (#14560): no board, and the tool is left alone.
+    let _ = from_menu(&mut app);
     assert!(!has_board(&app));
     assert_eq!(app.ui.tool, Tool::Move);
 }

@@ -1,3 +1,5 @@
+use std::num::NonZeroIsize;
+
 use craft::behavior::EditEvent;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Outcome as _, Props as _, Show as _};
@@ -5,6 +7,7 @@ use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, NumberUnit, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::requests::PathKind;
+use craft::ui::runtime::windows::WindowHost;
 use craft_print::ui::{
     Destination, DriverControls, Duplex, HostedPrint, PrintAnswer, PrintFinish, PrintLayout, PrintMarks, PrintSection, PrintSheet, Printer, Settings, State,
 };
@@ -111,7 +114,11 @@ fn write_settings(fields: &mut DialogFields, settings: &Settings) {
 /// missing fields with defaults. The printer list is asked for by the dialog's first pass
 /// (`take`). Returns the dialog's id without submitting a print job.
 pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
-    let last = photocraft_engine::print_cmds::last_print(&app.session);
+    let cmyk = app.session.active().is_some_and(|state| state.doc.mode == photocraft_doc::ColorMode::Cmyk);
+    let mut last = photocraft_engine::print_cmds::last_print(&app.session);
+    if let Some(last) = &mut last {
+        photocraft_engine::print_cmds::fit_color_handling(last, cmyk);
+    }
     let mut fields = DialogFields::new();
     let mut state = State::default();
     let mut paper = Value::String("letter".into());
@@ -142,7 +149,7 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
     for (k, v) in [
         ("orientation", FieldValue::Text("portrait".into())),
         ("colorHandling", FieldValue::Text("printerManages".into())),
-        ("printerProfile", FieldValue::Text("coated-cmyk".into())),
+        ("printerProfile", FieldValue::Text(photocraft_engine::print_cmds::DEFAULT_PRINTER_PROFILE.into())),
         ("intent", FieldValue::Text("relative".into())),
         ("bpc", FieldValue::Bool(true)),
         ("center", FieldValue::Bool(true)),
@@ -163,19 +170,15 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
             fields.set(k, v);
         }
     }
-    let cmyk = app.session.active().is_some_and(|state| state.doc.mode == photocraft_doc::ColorMode::Cmyk);
-    if !cmyk && fields.text("colorHandling") == Some("separations") {
-        fields.set("colorHandling", FieldValue::Text("photocraftManages".into()));
-    }
     write_settings(&mut fields, &state.settings);
     let document_profile = app.session.active().map(|state| {
         let doc = &state.doc;
-        if doc.icc_profile.is_some() {
-            Label::from(crate::panels::chrome_ui::profile_name(doc))
-        } else if doc.mode == photocraft_doc::ColorMode::Lab {
+        if doc.icc_profile.is_none() && doc.mode == photocraft_doc::ColorMode::Lab {
             Label::from(tl!("Lab Color"))
         } else {
-            Label::from(tl!(crate::canvas::mode_label(doc)))
+            // A tagged document by its profile's name; an untagged one as "Untagged RGB", as the
+            // status bar names it.
+            Label::from(crate::panels::chrome_ui::profile_name(doc))
         }
     });
     let sections = sections(&fields, document_profile, cmyk);
@@ -200,11 +203,19 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
 }
 
 /// Properties…: the printer driver's own settings for this job (paper type, print quality, borderless), shown by
-/// `run` (the driver's dialog), opened on the settings chosen before. The settings it returns go into
-/// `printerSettings`, which `file.print` hands the driver; Cancel, or OK with nothing changed, keeps the earlier
-/// ones. A failure, or a spooler busy with another print, shows under the preview.
-pub(super) fn driver_properties(app: &mut PhotocraftApp, run: impl FnOnce(&mut craft_print::Job) -> Result<bool, craft_print::Error>) {
+/// `run` (the driver's dialog), owned by the Print window and opened on the settings chosen before.
+/// The settings it returns go into `printerSettings`, which `file.print` hands the driver. Cancel or OK with
+/// nothing changed keeps the earlier settings. A failure or busy spooler shows under the preview.
+pub(super) fn driver_properties(
+    app: &mut PhotocraftApp,
+    parent: Option<NonZeroIsize>,
+    run: impl FnOnce(&mut craft_print::Job, NonZeroIsize) -> Result<bool, craft_print::Error>,
+) {
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
+    let Some(parent) = parent else {
+        dialog.set_message(Some(Label::from(tl!("Printer Properties needs an open PhotoCraft window."))));
+        return;
+    };
     let settings = &dialog.state().settings;
     let chosen = match &settings.destination {
         Destination::Printer(name) if !name.is_empty() => Some(name.clone()),
@@ -218,12 +229,23 @@ pub(super) fn driver_properties(app: &mut PhotocraftApp, run: impl FnOnce(&mut c
         let printer = chosen.or_else(|| craft_print::rgb::default_printer().ok().flatten());
         let driver_settings = printer.clone().zip(earlier).map(|(name, dev_mode)| craft_print::DriverSettings::new(name, dev_mode));
         let mut job = craft_print::Job { printer, copies, collate, driver_settings, ..craft_print::Job::default() };
-        run(&mut job).map(|changed| changed.then_some(job.driver_settings).flatten())
+        let chosen = run(&mut job, parent).map(|changed| changed.then_some(job.driver_settings).flatten());
+        // The paper the driver will print on, while the spooler is held for asking the driver.
+        chosen.map(|chosen| {
+            chosen.map(|settings| {
+                let paper = driver_paper(settings.printer(), settings.dev_mode());
+                (settings, paper)
+            })
+        })
     });
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
     match outcome {
-        Some(Ok(Some(chosen))) => {
+        Some(Ok(Some((chosen, paper)))) => {
             dialog.fields_mut().set("printerSettings", FieldValue::Text(chosen.dev_mode().to_hex()));
+            // The paper chosen in the driver becomes the layout's, as `file.print` refuses a layout on another paper (#23929).
+            if let Some(paper) = paper {
+                set_paper(dialog.fields_mut(), paper);
+            }
             if let Some(owner) = owner {
                 dialog.fields_mut().set("printer", FieldValue::Text(owner));
             }
@@ -233,6 +255,36 @@ pub(super) fn driver_properties(app: &mut PhotocraftApp, run: impl FnOnce(&mut c
         Some(Err(e)) => dialog.set_message(Some(Label::from(e.to_string()))),
         None => dialog.set_message(Some(Label::from(photocraft_engine::print_cmds::SPOOLER_BUSY))),
     }
+}
+
+/// The portrait paper in points that driver settings print on: read from the settings themselves, or, for a driver's
+/// own form they name by its code alone, asked of the driver (Windows only; nothing where printing is turned off).
+fn driver_paper(printer: &str, settings: &craft_print::rgb::DevMode) -> Option<(f64, f64)> {
+    use photocraft_engine::print_cmds::{printing_disabled, settings_landscape, settings_paper};
+    settings_paper(settings).or_else(|| {
+        if printing_disabled() {
+            return None;
+        }
+        let (w, h) = craft_print::rgb::page(printer, Some(settings)).ok()?.paper;
+        // The driver's page is turned with the settings; the layout's paper is portrait, with its own orientation.
+        Some(if settings_landscape(settings) { (h, w) } else { (w, h) })
+    })
+}
+
+/// Sets the dialog's paper rows to `paper` (portrait points): the named paper of that size, or Custom at the exact
+/// size. A driver rounds its size to a tenth of a millimetre, so a named paper matches within 0.3 pt; a nearby other
+/// paper (10 × 15 cm beside 4 × 6 in, up to 6.8 pt apart) stays Custom at the driver's size.
+fn set_paper(fields: &mut DialogFields, (w, h): (f64, f64)) {
+    let near = |a: f64, b: f64| (a - b).abs() <= 0.3;
+    let named = photocraft_engine::print_cmds::PAPERS.iter().find(|p| near(p.1, w) && near(p.2, h));
+    let round = |v: f64| (v * 100.0).round() / 100.0;
+    let (name, w, h) = match named {
+        Some(p) => (p.0.to_string(), p.1, p.2),
+        None => ("custom".to_string(), round(w), round(h)),
+    };
+    fields.set("paper", FieldValue::Text(name));
+    fields.set("paperWidth", FieldValue::Number(w));
+    fields.set("paperHeight", FieldValue::Number(h));
 }
 
 /// The dialog's sections under the printer panel, as rows over today's `file.print` keys.
@@ -253,6 +305,8 @@ fn sections(fields: &DialogFields, document_profile: Option<Label>, cmyk: bool) 
         ("display-p3".into(), tl!("Display P3").into()),
         ("gray-gamma-2.2".into(), tl!("Gray Gamma 2.2").into()),
     ];
+    // A separator line before the first installed or remembered profile, after the built-ins (#9851).
+    let built_in = profiles.len();
     profiles.extend(
         photocraft_engine::installed_profiles::installed()
             .into_iter()
@@ -366,6 +420,7 @@ fn sections(fields: &DialogFields, document_profile: Option<Label>, cmyk: bool) 
                 .disabled_options((!cmyk).then_some(separations)),
                 managed(
                     Param::new("printerProfile", tl!("Printer Profile"), ParamKind::choice(profiles, Some("coated-cmyk".into())))
+                        .separated_at(built_in)
                         .enabled_when("colorHandling", photocraft_manages),
                 ),
                 managed(
@@ -417,8 +472,8 @@ fn sections(fields: &DialogFields, document_profile: Option<Label>, cmyk: bool) 
 }
 
 #[cfg(test)]
-#[path = "../../../tests/it/print_color_section_layout.rs"]
-mod print_color_section_layout;
+#[path = "print_color_section_layout_tests.rs"]
+mod print_color_section_layout_tests;
 
 /// The system's printers, as the engine lists them without waiting: the driver list where the
 /// driver API answers (Windows), else the spooler's.
@@ -641,7 +696,8 @@ pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         open_bleed(app);
     }
     if properties {
-        driver_properties(app, |job| craft_print::driver_settings_dialog(job, None));
+        let parent = WindowHost::of(ctx).main_window_handle();
+        driver_properties(app, parent, |job, parent| craft_print::driver_settings_dialog(job, Some(parent.get())));
     }
     let Some((doc, revision)) = app.session.active().map(|d| (d.doc.clone(), d.revision)) else { return };
     let mut moved = false;

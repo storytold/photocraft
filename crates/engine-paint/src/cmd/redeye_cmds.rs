@@ -19,6 +19,12 @@ const MISS: &str = "no red-eye pixels near the click";
 /// The reference's alert for a Red Eye click in a CMYK, Grayscale or Indexed Color document (#12575).
 pub const MODE_REFUSAL: &str = "Could not use the red eye removal tool because it only works in full color modes.";
 
+/// The targeted layer mask or an adjustment layer (#12574).
+pub const NOT_PIXEL_REFUSAL: &str = "Could not use the red eye removal tool because the target is not a pixel-based layer.";
+
+/// Several layers selected, no `layer` given (#12574).
+pub const MANY_LAYERS_REFUSAL: &str = "Could not use the red eye removal tool because more than one layer is selected.";
+
 fn bad(msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: CMD.into(), msg: msg.into() }
 }
@@ -177,7 +183,8 @@ fn count_changed(orig: &[[f32; 4]], px: &[[f32; 4]]) -> u32 {
 }
 
 fn apply_click(surf: &mut Surface, sel: Option<&Surface>, lock: bool, click: (i32, i32), pupil: f32, darken: f32, clip: Rect) -> Result<(Rect, u32)> {
-    let area = read_rect(click.0, click.1, redeye::search_radius(pupil))?.intersect(&clip);
+    let radius = redeye::search_radius(clip.width(), clip.height());
+    let area = read_rect(click.0, click.1, radius.max(redeye::SEARCH_RADIUS))?.intersect(&clip);
     if area.is_empty() {
         return Ok((Rect::EMPTY, 0));
     }
@@ -185,7 +192,7 @@ fn apply_click(surf: &mut Surface, sel: Option<&Surface>, lock: bool, click: (i3
     let h = area.height() as usize;
     let mut px = rgba_region(surf, area);
     let orig = px.clone();
-    let n = redeye::apply(&mut px, w, h, click, (area.x0, area.y0), pupil, darken);
+    let n = redeye::apply_in_window(&mut px, (w, h), click, (area.x0, area.y0), radius, pupil, darken);
     if n == 0 {
         return Ok((area, 0));
     }
@@ -238,8 +245,27 @@ fn mode_refusal(s: &Session) -> Result<()> {
     }
 }
 
+/// The targets and selections the tool refuses (#12574): a layer or filter mask, an alpha channel
+/// or the Quick Mask ("a mask or channel target"), an adjustment layer, and several selected layers
+/// when the call names no layer. A set of colour channels edits the layer's pixels and still works.
+pub(crate) fn target_refusal(s: &Session, p: &Value) -> Result<()> {
+    let Some(d) = s.active() else { return Ok(()) };
+    let named = p.get("layer").is_some_and(|v| !v.is_null());
+    let p = crate::channel_cmds::inject_target(s, "paint.redEye", p.clone());
+    let id = if named { crate::commands::layer_param(s, &p).ok() } else { d.active_layer };
+    let adjustment = id.and_then(|id| d.doc.layer(id)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Adjustment(_)));
+    if adjustment || !matches!(crate::channel_cmds::target_of(&p), crate::channel_cmds::Target::Pixels) {
+        return Err(EngineError::Other(NOT_PIXEL_REFUSAL.into()));
+    }
+    if !named && d.selected_layers().len() > 1 {
+        return Err(EngineError::Other(MANY_LAYERS_REFUSAL.into()));
+    }
+    Ok(())
+}
+
 fn red_eye(s: &mut Session, p: &Value) -> Result<Value> {
     mode_refusal(s)?;
+    target_refusal(s, p)?;
     let pts = clicks(p)?;
     let pupil_raw = num(p, "pupilSize", 50.0)?;
     let darken = num(p, "darken", 50.0)?;
@@ -493,3 +519,11 @@ mod redeye_color_mode_tests;
 #[cfg(test)]
 #[path = "redeye_outside_selection_tests.rs"]
 mod redeye_outside_selection_tests;
+
+#[cfg(test)]
+#[path = "redeye_neutral_result_tests.rs"]
+mod redeye_neutral_result_tests;
+
+#[cfg(test)]
+#[path = "redeye_target_refusal_tests.rs"]
+mod redeye_target_refusal_tests;

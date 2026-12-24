@@ -14,6 +14,7 @@ use craft::imaging::ui::adjust::{
 use craft::imaging::ui::curve::Curve;
 use craft::imaging::ui::histogram::ChannelColor;
 use craft::theme::Srgba;
+use craft::ui::style::DataChannel;
 use photocraft_doc::ColorMode;
 use photocraft_doc::adjust::{CURVE_MAP_LEN, CurvePoint, ToneSpace, curve_map, curve_map_outputs};
 use photocraft_engine::adjust_params::{self, HUE_RANGES};
@@ -139,12 +140,15 @@ fn tone_entries(space: ToneSpace, gray: bool, isolated: Option<&IsolatedCurveCha
     };
     if let Some(colors) = iso.components {
         let keys = adjust_params::channel_keys(space);
-        let mut entries = vec![(ToneChannel::named(iso.name.clone(), ChannelColor::Neutral), 0)];
+        let mut entries = vec![(ToneChannel::named(iso.name.clone(), ChannelColor::Channel(DataChannel::Luma)), 0)];
         entries.extend(colors.indices().filter_map(|k| keys.get(k).map(|key| (channel_of_key(key, space), k + 1))));
         return entries;
     }
-    let channel =
-        if iso.gray.is_none() && !iso.key.is_empty() { channel_of_key(iso.key, space) } else { ToneChannel::named(iso.name.clone(), ChannelColor::Neutral) };
+    let channel = if iso.gray.is_none() && !iso.key.is_empty() {
+        channel_of_key(iso.key, space)
+    } else {
+        ToneChannel::named(iso.name.clone(), ChannelColor::Channel(DataChannel::Luma))
+    };
     vec![(channel, iso.hist)]
 }
 
@@ -242,6 +246,9 @@ fn object(base: &Value) -> Map<String, Value> {
 // ---------------------------------------------------------------------------------------------
 // Params -> value
 
+/// Grain's slider keys (engine params), in row order.
+pub const GRAIN_KEYS: [&str; 3] = ["amount", "size", "roughness"];
+
 /// Why [`from_params`] refuses a CMYK document's Channel Mixer (cyan, magenta, yellow and black outputs, #8047).
 pub const CMYK_MIXER_UNAVAILABLE: &str =
     "Editing a CMYK Channel Mixer (cyan, magenta, yellow and black outputs) is not available in this editor yet; the mixer is kept as it is";
@@ -294,6 +301,10 @@ pub fn from_params(kind: &str, params: &Value, cx: &ValueCx) -> Result<AdjustVal
             use_legacy: flag(&v, "useLegacy", false),
         },
         "posterize" => AdjustValue::Posterize { values: vec![number(&v, "levels", 4.0)] },
+        "grain" => {
+            let (amount, size, roughness) = photocraft_doc::adjust::GRAIN_DEFAULTS;
+            AdjustValue::Grain { values: vec![number(&v, "amount", amount.into()), number(&v, "size", size.into()), number(&v, "roughness", roughness.into())] }
+        }
         "hueSaturation" => AdjustValue::HueSaturation { value: read_hue_saturation(&v) },
         "colorBalance" => AdjustValue::ColorBalance {
             value: ColorBalance::new(
@@ -328,6 +339,7 @@ pub fn from_params(kind: &str, params: &Value, cx: &ValueCx) -> Result<AdjustVal
             let method = if v.get("method").and_then(Value::as_str) == Some("absolute") { SelectiveMethod::Absolute } else { SelectiveMethod::Relative };
             AdjustValue::SelectiveColor { value: SelectiveColor::new(ranges, method) }
         }
+        "clarityDehaze" => AdjustValue::ClarityDehaze { values: vec![number(&v, "clarity", 0.0), number(&v, "dehaze", 0.0)] },
         other => return Err(format!("no editor for adjustment `{other}`")),
     })
 }
@@ -427,7 +439,7 @@ fn read_gradient_map(v: &Value) -> GradientMap {
 // Value -> params
 
 /// The engine's name of the kind `value` edits.
-fn kind_name(value: &AdjustValue) -> &'static str {
+pub(crate) fn kind_name(value: &AdjustValue) -> &'static str {
     match value {
         AdjustValue::BrightnessContrast { .. } => "brightnessContrast",
         AdjustValue::Levels { .. } => "levels",
@@ -435,6 +447,7 @@ fn kind_name(value: &AdjustValue) -> &'static str {
         AdjustValue::Exposure { .. } => "exposure",
         AdjustValue::Vibrance { .. } => "vibrance",
         AdjustValue::Posterize { .. } => "posterize",
+        AdjustValue::Grain { .. } => "grain",
         AdjustValue::HueSaturation { .. } => "hueSaturation",
         AdjustValue::ColorBalance { .. } => "colorBalance",
         AdjustValue::BlackWhite { .. } => "blackWhite",
@@ -443,6 +456,7 @@ fn kind_name(value: &AdjustValue) -> &'static str {
         AdjustValue::Threshold { .. } => "threshold",
         AdjustValue::GradientMap { .. } => "gradientMap",
         AdjustValue::SelectiveColor { .. } => "selectiveColor",
+        AdjustValue::ClarityDehaze { .. } => "clarityDehaze",
     }
 }
 
@@ -500,6 +514,11 @@ fn write_params(value: &AdjustValue, cx: &ValueCx) -> Value {
                 out.insert("levels".into(), json!(levels.round()));
             }
         }
+        AdjustValue::Grain { values } => {
+            for (key, x) in GRAIN_KEYS.into_iter().zip(values) {
+                out.insert(key.into(), json!(x));
+            }
+        }
         AdjustValue::HueSaturation { value } => {
             out.insert("hue".into(), json!(value.hue));
             out.insert("saturation".into(), json!(value.saturation));
@@ -552,6 +571,11 @@ fn write_params(value: &AdjustValue, cx: &ValueCx) -> Value {
             out.insert("method".into(), json!(if value.method == SelectiveMethod::Absolute { "absolute" } else { "relative" }));
             for (key, row) in photocraft_engine::adjust_cmds::RANGES.iter().zip(value.ranges) {
                 out.insert((*key).into(), json!(row));
+            }
+        }
+        AdjustValue::ClarityDehaze { values } => {
+            for (key, x) in ["clarity", "dehaze"].into_iter().zip(values) {
+                out.insert(key.into(), json!(x));
             }
         }
     }
@@ -691,7 +715,7 @@ mod tests {
             assert!(!isolated.tint);
             let channels = tone_channels(space, false, Some(&isolated));
             let [first, second] = parts;
-            assert_eq!(channels.as_slice(), &[ToneChannel::named(label, ChannelColor::Neutral), first, second], "{mode}");
+            assert_eq!(channels.as_slice(), &[ToneChannel::named(label, ChannelColor::Channel(DataChannel::Luma)), first, second], "{mode}");
         }
     }
 

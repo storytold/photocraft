@@ -129,8 +129,9 @@ fn choose(h: &mut H, font: &str, accept: &str) {
             h.run();
             h.key_press(Key::Enter);
         }
-        "click" => h.get_by_role_and_label(egui::accesskit::Role::TreeItem, font).click(),
-        "hover" => h.get_by_role_and_label(egui::accesskit::Role::TreeItem, font).hover(),
+        // The search lists the family's faces as "Family Style" rows (#17345); the bundled faces are Regular.
+        "click" => h.get_by_role_and_label(egui::accesskit::Role::ListBoxOption, &format!("{font} Regular")).click(),
+        "hover" => h.get_by_role_and_label(egui::accesskit::Role::ListBoxOption, &format!("{font} Regular")).hover(),
         _ => panic!("unknown acceptance"),
     }
     h.run();

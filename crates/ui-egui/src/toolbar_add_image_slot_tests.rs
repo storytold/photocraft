@@ -195,6 +195,12 @@ fn the_add_image_button_ends_the_footer_and_says_its_name() {
     let screen = screen_rect(&h);
     // One column: the new button is the footer's last item, drawn below the Screen Mode button.
     assert!(add.center().y > screen.center().y, "the button sits below Screen Mode: {add:?} vs {screen:?}");
+    assert!((add.center().x - screen.center().x).abs() <= 0.5, "both buttons share the docked rail center: {add:?} vs {screen:?}");
+    let rail = rail_rect(&h);
+    let mask = h.get_by_role_and_label(Role::Button, "Edit in Quick Mask Mode").rect();
+    for (name, button) in [("Quick Mask", mask), (SCREEN_MODE, screen), (LABEL, add)] {
+        assert!((button.center().x - rail.center().x).abs() <= 0.5, "{name} is centered in the docked rail: {button:?} in {rail:?}");
+    }
     assert!(icon_in(&h, add).is_some(), "the button paints its picture-and-plus icon");
     assert!(flyout_mark_in(&h, add), "the button carries the flyout triangle in its corner; near it: {:?}", shapes_near_corner(&h, add));
     // Hovering shows the tooltip text, drawn apart from the button.
@@ -225,6 +231,10 @@ fn the_button_is_the_footer_s_last_item_in_both_column_layouts() {
         assert!(add.center().y > mask.center().y, "{columns} columns: it is the footer's last item: add {add:?}, mask {mask:?}, screen {screen:?}");
         if columns > 1 {
             assert_eq!(mask.center().y, screen.center().y, "{columns} columns: the first two buttons share a row: mask {mask:?}, screen {screen:?}");
+        } else {
+            for neighbor in [mask, screen] {
+                assert!((add.center().x - neighbor.center().x).abs() <= 0.5, "the buttons share the single-column center: {add:?} vs {neighbor:?}");
+            }
         }
     }
 }

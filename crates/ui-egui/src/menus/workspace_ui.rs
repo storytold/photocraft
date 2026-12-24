@@ -1,18 +1,22 @@
 //! Window › Workspace over the framework's `WorkspaceSet`, Window › Modifier Keys, and the shell dialogs of View:
-//! Save Pixel Aspect Ratio, Show Extras Options and 32-bit Preview Options.
+//! Save Pixel Aspect Ratio, Delete Pixel Aspect Ratio, Reset Pixel Aspect Ratios, Show Extras Options and 32-bit Preview Options.
 //!
 //! The set lives at `app.workspaces` and is written to `Preferences::workspace_set` by [`store`] after every change
-//! of it; what a workspace captures beside its layout (shortcuts, menus, toolbar) is in
+//! of it; what a workspace captures beside its layout (shortcuts, menus, toolbar) and its options bar's place are in
 //! `Preferences::workspace_extras` by workspace id. [`ShellUi`] is the serialisable shell state of `UiState`.
 
+use craft::behavior::IconId;
 use craft::behavior::dock::{NamedWorkspace, WorkspaceChrome, WorkspaceError, WorkspaceKeeps, WorkspaceSet};
 use craft::keymap::{CommandRef, Mods};
+use craft::ui::contract::overlay::{OverlayFit, ViewportShare};
 use craft::ui::contract::{Bind, CommandSet as _, Entry};
-use craft::ui::dialog::DialogResult;
+use craft::ui::dialog::{ButtonPlace, DialogResult, PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::docking::{WorkspaceAsk, WorkspaceCommands, run_workspace, workspace_states};
 use craft::ui::patterns::dock::{HostedDeleteWorkspace, HostedNewWorkspace, NewWorkspace};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use craft::ui::runtime::commands::CommandState;
+use craft::ui::runtime::env::Label;
+use craft::ui::shell::OptionsBarPlace;
 use craft::ui::value_drag::SliderScale;
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::prefs::Preferences;
@@ -37,6 +41,8 @@ pub struct ShellUi {
     pub latched: Mods,
     /// Custom pixel aspect ratios (the active one is `ViewOptions::pixel_aspect` = `custom:<ratio>:<name>`).
     pub custom_pars: Vec<CustomPar>,
+    /// The factory pixel aspect ratios the user deleted from View › Pixel Aspect Ratio, by id (never Square).
+    pub deleted_pars: Vec<String>,
 }
 
 /// The workspaces of the app.
@@ -45,6 +51,10 @@ pub struct Workspaces {
     /// Built-in and saved workspaces, the current one, the lock.
     #[plain_data(assume = "craft-behavior workspace data: plain values and strings")]
     pub set: WorkspaceSet<String>,
+    /// Where the current workspace's options bar sits: docked under the menu bar or floating over the document area.
+    /// Each workspace keeps its own in `Preferences::workspace_extras` under [`OPTIONS_BAR`].
+    #[plain_data(assume = "craft-ui shell data: two flags and an optional point")]
+    pub options_place: OptionsBarPlace,
 }
 
 /// The built-in workspaces as (id, English name), in menu order (the catalog's Window › Workspace rows).
@@ -60,16 +70,37 @@ const BUILTIN: [(&str, &str); 6] = [
 /// The preference keys a workspace can capture beside its layout.
 const EXTRAS: [&str; 3] = ["shortcuts", "menus", "toolbar"];
 
+/// The key of a workspace's extras that holds its options bar's place. Every workspace keeps it, whatever it captures.
+const OPTIONS_BAR: &str = "optionsBar";
+
+/// The commands that float the options bar at a place and dock it under the menu bar again.
+const FLOAT_OPTIONS_BAR: &str = "window.optionsBar.float";
+const DOCK_OPTIONS_BAR: &str = "window.optionsBar.dock";
+
 /// The dialog keys of the shell's parameter dialogs: the ids of the commands they answer.
 const CUSTOM_PAR: &str = "view.pixelAspectRatio.custom";
+const DELETE_PAR: &str = "view.pixelAspectRatio.delete";
 const PREVIEW32: &str = "view.thirtyTwoBitPreviewOptions";
 const EXTRAS_OPTIONS: &str = "view.show.showExtrasOptions";
+/// View › Pixel Aspect Ratio › Reset Pixel Aspect Ratios…: a prompt, not a parameter dialog.
+const RESET_PAR: &str = "view.pixelAspectRatio.reset";
 
-const IDS: [&str; 5] = ["window.panel.modifierKeys", "window.workspace.select", CUSTOM_PAR, EXTRAS_OPTIONS, PREVIEW32];
+const IDS: [&str; 9] =
+    ["window.panel.modifierKeys", "window.workspace.select", CUSTOM_PAR, DELETE_PAR, RESET_PAR, EXTRAS_OPTIONS, PREVIEW32, FLOAT_OPTIONS_BAR, DOCK_OPTIONS_BAR];
+
+/// View › Pixel Aspect Ratio items of saved custom ratios: `view.pixelAspectRatio.saved.<name>`.
+/// Names are unique, and naming the item keeps its id (and any shortcut or colour given to it)
+/// with its ratio when another one is deleted.
+pub const SAVED_PAR: &str = "view.pixelAspectRatio.saved.";
 
 /// Menu ids handled here (live menu items).
 pub fn handles(id: &str) -> bool {
-    IDS.contains(&id) || WorkspaceCommands::from_ref(&CommandRef::new(id)).is_some()
+    IDS.contains(&id) || saved_par_name(id).is_some() || WorkspaceCommands::from_ref(&CommandRef::new(id)).is_some()
+}
+
+/// The name a saved pixel aspect ratio's menu id carries, which may be empty.
+fn saved_par_name(id: &str) -> Option<&str> {
+    id.strip_prefix(SAVED_PAR)
 }
 
 /// The check mark of a menu id of this module.
@@ -77,8 +108,16 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     match id {
         // Ticked as every panel's Window row is: while it is the front tab of its group (#19813).
         "window.panel.modifierKeys" => Some(panel_docking::window_menu_checked(app, "modifierKeys")),
-        CUSTOM_PAR => Some(app.ui.view.pixel_aspect.starts_with("custom:")),
-        _ => None,
+        // Custom… takes the check while the ratio in use is none of the listed entries: a ratio not saved, or one
+        // deleted while in use.
+        CUSTOM_PAR => {
+            let active = &app.ui.view.pixel_aspect;
+            Some(!pixel_aspect_entries(app).iter().any(|entry| entry.view_id == *active))
+        }
+        _ => saved_par_name(id).map(|name| {
+            let active = &app.ui.view.pixel_aspect;
+            app.ui.shell.custom_pars.iter().any(|c| c.name == name && custom_view_id(c) == *active)
+        }),
     }
 }
 
@@ -86,6 +125,11 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     Some(match id {
         PREVIEW32 => app.session.is_enabled(id),
+        // Square is never deleted, so Delete… has something to do while any other entry is listed.
+        DELETE_PAR => app.session.active().is_some() && pixel_aspect_entries(app).iter().any(|entry| entry.key != SQUARE),
+        i if saved_par_name(i).is_some() => saved_par_name(i).is_some_and(|name| app.ui.shell.custom_pars.iter().any(|c| c.name == name)),
+        // Lock Workspace keeps a docked options bar docked; a floating one still moves.
+        FLOAT_OPTIONS_BAR => !app.workspaces.set.locked || app.workspaces.options_place.floating,
         i if handles(i) => true,
         _ => return None,
     })
@@ -110,10 +154,12 @@ fn builtin_workspaces() -> Vec<NamedWorkspace<String>> {
 }
 
 pub fn load(app: &mut PhotocraftApp) {
+    restore_pars(app);
     let prefs = app.session.prefs();
     let mut set = WorkspaceSet::new(builtin_workspaces());
     if prefs.workspace_set.is_null() && prefs.workspaces.is_empty() && !prefs.workspace_locked && prefs.panel_layout.get("workspace").is_none() {
-        *app.workspaces = Workspaces { set };
+        let options_place = options_place_of(prefs, &set.current);
+        *app.workspaces = Workspaces { set, options_place };
         return;
     }
     let prefs = prefs.clone();
@@ -126,16 +172,89 @@ pub fn load(app: &mut PhotocraftApp) {
             if set.find(&stored.current).is_some() {
                 set.current = stored.current;
             }
-            *app.workspaces = Workspaces { set };
+            let options_place = options_place_of(&prefs, &set.current);
+            *app.workspaces = Workspaces { set, options_place };
         }
         None => {
             let moved = migrate(app, &prefs, &mut set);
-            *app.workspaces = Workspaces { set };
+            let options_place = options_place_of(app.session.prefs(), &set.current);
+            *app.workspaces = Workspaces { set, options_place };
             if moved {
                 store(app);
             }
         }
     }
+}
+
+/// The options bar's place workspace `id` keeps; docked at the top when it keeps none or one that does not read.
+fn options_place_of(prefs: &Preferences, id: &str) -> OptionsBarPlace {
+    let stored = prefs.workspace_extras.get(id).and_then(|extras| extras.get(OPTIONS_BAR)).cloned();
+    let place = stored.and_then(|value| serde_json::from_value::<OptionsBarPlace>(value).ok()).unwrap_or_default();
+    // Only the top edge docks the bar; a non-finite corner counts as none.
+    let at = place.at.filter(|at| at.iter().all(|coordinate| coordinate.is_finite()));
+    OptionsBarPlace::new(false, place.floating, at)
+}
+
+/// Writes `place` as the current workspace's options bar place, live and in its extras, and returns it. The one writer
+/// of the place: a grip drop, the two commands and Reset Workspace end here. Lock Workspace refuses pulling a docked
+/// bar out; a floating bar still moves and docks under the lock. Only the top edge docks the bar, and a non-finite
+/// corner is dropped.
+pub(crate) fn set_options_place(app: &mut PhotocraftApp, place: OptionsBarPlace) -> Result<OptionsBarPlace, String> {
+    let held = app.workspaces.options_place;
+    if app.workspaces.set.locked && place.floating && !held.floating {
+        return Err(tl!("The options bar cannot be undocked while the workspace is locked.").to_owned());
+    }
+    let at = place.at.filter(|at| at.iter().all(|coordinate| coordinate.is_finite()));
+    let place = OptionsBarPlace::new(false, place.floating, at);
+    if place != held {
+        app.workspaces.options_place = place;
+    }
+    let current = app.workspaces.set.current.clone();
+    let value = serde_json::to_value(place).unwrap_or_default();
+    let stored = app.session.prefs().workspace_extras.get(&current).and_then(|extras| extras.get(OPTIONS_BAR));
+    if stored != Some(&value) {
+        app.session.prefs.edit(|p| {
+            let extras = p.workspace_extras.entry(current).or_insert_with(|| Value::Object(Map::new()));
+            if !extras.is_object() {
+                *extras = Value::Object(Map::new());
+            }
+            if let Some(extras) = extras.as_object_mut() {
+                extras.insert(OPTIONS_BAR.to_owned(), value);
+            }
+        });
+    }
+    Ok(place)
+}
+
+/// The options bar's place as `ui.inspect` and the commands report it: docked or floating, and the floating bar's
+/// top-left corner relative to the document area (null while it was never moved).
+pub(crate) fn options_place_json(place: OptionsBarPlace) -> Value {
+    json!({"floating": place.floating, "at": place.at})
+}
+
+/// `window.optionsBar.float {x?, y?}`: floats the options bar with its top-left corner at `x`, `y` in the document area,
+/// or where it last floated when they are not given.
+fn float_options_bar(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
+    let coordinate = |key: &str| -> Result<Option<f32>, String> {
+        match params.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(value) => value.as_f64().map(|v| v as f32).filter(|v| v.is_finite()).map(Some).ok_or_else(|| format!("`{key}` must be a finite number")),
+        }
+    };
+    let at = match (coordinate("x")?, coordinate("y")?) {
+        (Some(x), Some(y)) => Some([x, y]),
+        (None, None) => app.workspaces.options_place.at,
+        _ => return Err("pass both `x` and `y`, or neither".to_owned()),
+    };
+    let place = set_options_place(app, OptionsBarPlace::new(false, true, at))?;
+    Ok(options_place_json(place))
+}
+
+/// `window.optionsBar.dock`: docks the options bar under the menu bar; the floating corner is kept for the next float.
+fn dock_options_bar(app: &mut PhotocraftApp) -> Result<Value, String> {
+    let held = app.workspaces.options_place;
+    let place = set_options_place(app, OptionsBarPlace::new(false, false, held.at))?;
+    Ok(options_place_json(place))
 }
 
 /// The one-time move of the earlier format into `set`; true when something moved.
@@ -225,6 +344,11 @@ pub fn select(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
         let _ = std::sync::Arc::make_mut(&mut app.ui.docking).apply(action, locked, |panel: &String| crate::panels::registry::permissions(panel));
     }
     restore_extras(app, id);
+    // Each workspace has its own options bar place, whatever it captures.
+    let options_place = options_place_of(app.session.prefs(), id);
+    if app.workspaces.options_place != options_place {
+        app.workspaces.options_place = options_place;
+    }
     crate::dock::persist(app);
     store(app);
     Ok(())
@@ -244,7 +368,12 @@ pub fn save(app: &mut PhotocraftApp, name: &str) -> Result<String, String> {
 fn save_keeping(app: &mut PhotocraftApp, name: &str, keeps: WorkspaceKeeps) -> Result<String, String> {
     let live = craft::behavior::dock::Workspace::clone(&app.ui.docking);
     let id = app.workspaces.set.save(name, live, WorkspaceChrome::default(), keeps).map_err(refused)?;
-    let extras = captured(app.session.prefs(), keeps);
+    let mut extras = captured(app.session.prefs(), keeps);
+    // The new workspace takes the live options bar place with the live layout.
+    let options_place = app.workspaces.options_place;
+    if options_place != OptionsBarPlace::default() {
+        extras.insert(OPTIONS_BAR.to_owned(), serde_json::to_value(options_place).unwrap_or_default());
+    }
     app.session.prefs.edit(|p| {
         if extras.is_empty() {
             p.workspace_extras.remove(&id);
@@ -279,7 +408,8 @@ fn delete_id(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Runs a workspace command. New and Delete without a name open their hosted dialog and return its id.
+/// Runs a workspace command. New and Delete without a name open their hosted dialog and return its id; Delete with
+/// nothing to delete opens a message instead.
 pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceCommands) -> Result<Value, String> {
     let ask = run_workspace(&mut app.workspaces.set, std::sync::Arc::make_mut(&mut app.ui.docking), command);
     match ask {
@@ -289,7 +419,13 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceComm
             return Ok(json!({"dialog": id.value().to_string()}));
         }
         Some(WorkspaceAsk::Which) => {
-            let id = app.framework.dialogs.open(HostedDeleteWorkspace::new(&app.workspaces.set));
+            let set = &app.workspaces.set;
+            let id = if set.saved.iter().any(|w| w.id != set.current) {
+                app.framework.dialogs.open(HostedDeleteWorkspace::new(set))
+            } else {
+                let message = tl!("There are no workspaces to delete. The current workspace and the built-in workspaces cannot be deleted.");
+                crate::dialogs::alerts::alert(app, message)
+            };
             return Ok(json!({"dialog": id.value().to_string()}));
         }
         Some(_) | None => {}
@@ -300,6 +436,11 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceComm
         // The options bar is host chrome rather than a dock panel, so the workspace reset does not
         // restore it with the saved docking layout.
         app.ui.panels.options_bar = true;
+        // Reset docks a floating options bar under the menu bar again.
+        let held = app.workspaces.options_place;
+        if held.floating {
+            set_options_place(app, OptionsBarPlace::new(false, false, held.at))?;
+        }
         crate::dock::persist(app);
     }
     store(app);
@@ -395,7 +536,14 @@ pub(crate) fn switcher_entries(set: &WorkspaceSet<String>) -> Vec<Entry<Switcher
 
 /// The state of each workspace command, for the command source.
 pub fn states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
-    workspace_states(&app.workspaces.set).into_iter().map(|(command, state)| (CommandRef::from(command), state)).collect()
+    workspace_states(&app.workspaces.set)
+        .into_iter()
+        .map(|(command, state)| {
+            // Delete stays enabled: with nothing to delete, running it says why.
+            let state = if command == WorkspaceCommands::Delete { CommandState::new() } else { state };
+            (CommandRef::from(command), state)
+        })
+        .collect()
 }
 
 /// [`states`], derived from the workspaces.
@@ -413,7 +561,7 @@ fn no_params(p: &Value) -> bool {
 
 /// Whether `key` is the key of one of the shell's parameter dialogs, for the `PARAM_FAMILIES` row.
 pub(crate) fn owns_param(key: &str) -> bool {
-    [CUSTOM_PAR, PREVIEW32, EXTRAS_OPTIONS].contains(&key)
+    [CUSTOM_PAR, DELETE_PAR, PREVIEW32, EXTRAS_OPTIONS].contains(&key)
 }
 
 /// A shell parameter dialog's OK: runs its command with the fields; an error goes to the status line.
@@ -427,23 +575,46 @@ pub(crate) fn run_param(app: &mut PhotocraftApp, ctx: &egui::Context, result: Pa
 
 /// Opens the parameter dialog `key` over `fields`; the reply names its id.
 fn open_form(app: &mut PhotocraftApp, key: &'static str, title: &'static str, fields: DialogFields, params: Vec<Param>) -> Result<Value, String> {
-    // PLAN: assumed dialogs-w2 `params::open_param(app, key, fields, captured: Value, build) -> DialogId`. A held OK
-    // with a name check for Save Pixel Aspect Ratio needs a `ParamFamily::check` row (dialogs-w19); `custom_par`
-    // refuses an empty name and the status line shows it.
-    let id = crate::dialogs::params::open_param(app, key, fields, Value::Null, move |fields| {
-        ParamDialog::new(key, tl!(title), params.clone()).values(Bind::bound(fields)).layout(ParamLayout::Stacked)
-    });
+    // PLAN: assumed dialogs-w2 `params::open_param(app, key, fields, captured: Value, build) -> DialogId`.
+    let build = form_builder(key, title, params);
+    // Show Extras Options opens on the active document's own Show flags (#18534): remembered values from
+    // another document would load over them, and OK would apply them here.
+    let id = if key == EXTRAS_OPTIONS {
+        crate::dialogs::params::open_param_unsaved(app, key, fields, Value::Null, build)
+    } else {
+        crate::dialogs::params::open_param(app, key, fields, Value::Null, build)
+    };
     Ok(json!({"dialog": id.value().to_string()}))
 }
 
+/// The stacked form [`open_form`] shows for `key`.
+fn form_builder(key: &'static str, title: &'static str, params: Vec<Param>) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
+    // A dialog is at least as wide as its content needs, but the layer is placed within 0.8 of the window's width: on a
+    // narrow window it was placed by that cap, not by its width, and ran past the window's edge, taking OK and Cancel
+    // along (#9950). Let it take the window's width, as it does its height.
+    move |fields| {
+        ParamDialog::new(key, tl!(title), params.clone())
+            .values(Bind::bound(fields))
+            .layout(ParamLayout::Stacked)
+            .shaped(|dialog| dialog.overlay(|overlay| overlay.fit(OverlayFit::ContentCapped(ViewportShare::new(1.0, 0.9)))))
+    }
+}
+
 fn open_custom_par(app: &mut PhotocraftApp) -> Result<Value, String> {
-    let fields = DialogFields::from_pairs([("name", FieldValue::Text(String::new())), ("ratio", FieldValue::Number(1.0))]);
-    let params =
-        vec![Param::new("name", tl!("Name:"), ParamKind::text("")), Param::new("ratio", tl!("Factor:"), ParamKind::range(0.1, 10.0, 1.0, SliderScale::Linear))];
-    open_form(app, CUSTOM_PAR, "Save Pixel Aspect Ratio", fields, params)
+    let name = tl!("Untitled").to_string();
+    let fields = DialogFields::from_pairs([("name", FieldValue::Text(name)), ("ratio", FieldValue::Number(1.0))]);
+    let params = vec![
+        Param::new("name", tl!("Name:"), ParamKind::text("")).select_on_focus(),
+        Param::new("ratio", tl!("Factor:"), ParamKind::range(0.1, 10.0, 1.0, SliderScale::Linear)),
+    ];
+    let build = form_builder(CUSTOM_PAR, "Save Pixel Aspect Ratio", params);
+    // Unsaved, so every open starts from the defaults, with the name selected to be typed over.
+    let id = crate::dialogs::params::open_param_unsaved(app, CUSTOM_PAR, fields, Value::Null, move |fields| build(fields).opens_on_field(true));
+    Ok(json!({"dialog": id.value().to_string()}))
 }
 
 fn open_extras(app: &mut PhotocraftApp) -> Result<Value, String> {
+    app.sync_document_show();
     let show = serde_json::to_value(app.ui.view.show).unwrap_or_default();
     let mut fields = DialogFields::new();
     let mut params = Vec::new();
@@ -503,10 +674,24 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
                 Ok(json!({"workspace": name}))
             })
         }
+        FLOAT_OPTIONS_BAR => float_options_bar(app, params),
+        DOCK_OPTIONS_BAR => dock_options_bar(app),
         CUSTOM_PAR if no_params(params) => open_custom_par(app),
         CUSTOM_PAR => custom_par(app, params),
+        // Greyed with no document, as the rest of the submenu; the list it edits is every document's.
+        DELETE_PAR if app.session.active().is_none() => Err(tl!("No document is open.").into()),
+        DELETE_PAR if no_params(params) => open_delete_par(app),
+        DELETE_PAR => delete_par(app, params),
+        id if saved_par_name(id).is_some() => {
+            let name = saved_par_name(id).unwrap_or_default().to_owned();
+            custom_par(app, &json!({"select": name}))
+        }
+        // Only no params at all asks; anything else must name a mode.
+        RESET_PAR if params.is_null() || params.as_object().is_some_and(Map::is_empty) => open_reset_par(app),
+        RESET_PAR => reset_par(app, params),
         EXTRAS_OPTIONS if no_params(params) => open_extras(app),
         EXTRAS_OPTIONS => {
+            app.sync_document_show();
             let mut show = serde_json::to_value(app.ui.view.show).unwrap_or_default();
             if let (Some(o), Some(p)) = (show.as_object_mut(), params.as_object()) {
                 for (k, v) in p {
@@ -517,6 +702,20 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
                 }
             }
             app.ui.view.show = serde_json::from_value(show.clone()).map_err(|e| e.to_string()).ok()?;
+            if let Some(p) = params.as_object() {
+                if p.contains_key("smart_guides") {
+                    app.ui.document_show.defaults.smart_guides = app.ui.view.show.smart_guides;
+                }
+                if p.contains_key("canvas_guides") {
+                    app.ui.document_show.defaults.canvas_guides = app.ui.view.show.canvas_guides;
+                }
+                if p.contains_key("artboard_guides") {
+                    app.ui.document_show.defaults.artboard_guides = app.ui.view.show.artboard_guides;
+                }
+                if p.contains_key("canvas_guides") || p.contains_key("artboard_guides") {
+                    app.ui.extras.guides = app.ui.view.show.canvas_guides || app.ui.view.show.artboard_guides;
+                }
+            }
             Ok(show)
         }
         _ => return None,
@@ -525,7 +724,8 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
 
 /// The saved ratio a `{name, ratio}` request names, or why it names none.
 fn parse_custom_par(p: &Value) -> Result<CustomPar, String> {
-    let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).ok_or("pass `name`")?.to_string();
+    // An empty name is a name; one of only spaces is refused.
+    let name = p.get("name").and_then(Value::as_str).filter(|n| n.is_empty() || !n.trim().is_empty()).ok_or("pass `name`")?.trim().to_string();
     let ratio = p.get("ratio").and_then(Value::as_f64).ok_or("pass `ratio`")? as f32;
     if !(0.1..=10.0).contains(&ratio) {
         return Err("the ratio must be between 0.100 and 10.000".into());
@@ -533,16 +733,21 @@ fn parse_custom_par(p: &Value) -> Result<CustomPar, String> {
     Ok(CustomPar { name, ratio })
 }
 
-/// Judges a shell parameter dialog's OK before it closes: the Custom Pixel Aspect Ratio needs a name and a ratio in range.
-pub(crate) fn check_param(_app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), craft::ui::runtime::env::Label> {
+/// Judges a shell parameter dialog's OK before it closes: the Custom Pixel Aspect Ratio needs a ratio in range.
+pub(crate) fn check_param(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), craft::ui::runtime::env::Label> {
+    let fields = serde_json::to_value(&result.fields).unwrap_or_default();
     if result.key == CUSTOM_PAR {
-        parse_custom_par(&serde_json::to_value(&result.fields).unwrap_or_default()).map_err(craft::ui::runtime::env::Label::from)?;
+        parse_custom_par(&fields).map_err(craft::ui::runtime::env::Label::from)?;
+    }
+    if result.key == DELETE_PAR {
+        deletable_par(app, &fields).map_err(craft::ui::runtime::env::Label::from)?;
     }
     Ok(())
 }
 
 /// Custom Pixel Aspect Ratio: `{name, ratio}` adds (or updates) and selects; `{delete: name}`
-/// removes; `{select: name}` selects a saved one.
+/// removes (a view that uses it keeps its ratio, as Delete Pixel Aspect Ratio does); `{select: name}` selects a saved
+/// one.
 fn custom_par(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
     let s = &mut app.ui.shell;
     if let Some(n) = p.get("delete").and_then(Value::as_str) {
@@ -551,9 +756,7 @@ fn custom_par(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
         if s.custom_pars.len() == before {
             return Err(format!("no custom pixel aspect ratio \"{n}\""));
         }
-        if app.ui.view.pixel_aspect.ends_with(&format!(":{n}")) {
-            app.ui.view.pixel_aspect = "square".into();
-        }
+        store_pars(app);
         return Ok(json!({"deleted": n}));
     }
     let c = if let Some(n) = p.get("select").and_then(Value::as_str) {
@@ -564,10 +767,255 @@ fn custom_par(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
             Some(x) => *x = c.clone(),
             None => s.custom_pars.push(c.clone()),
         }
+        store_pars(app);
         c
     };
-    app.ui.view.pixel_aspect = format!("custom:{}:{}", c.ratio, c.name);
+    app.ui.view.pixel_aspect = custom_view_id(&c);
     Ok(json!({"pixelAspectRatio": c.ratio, "name": c.name}))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The pixel aspect ratio list: View › Pixel Aspect Ratio's entries and Delete Pixel Aspect Ratio.
+// ---------------------------------------------------------------------------------------------------------------
+
+/// The factory entry that is never deleted.
+const SQUARE: &str = "square";
+
+/// The preferences section the list's changes are kept in across restarts.
+const PAR_SECTION: &str = photocraft_engine::prefs::PIXEL_ASPECT_RATIOS_SECTION;
+
+/// One entry of View › Pixel Aspect Ratio's list.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ParEntry {
+    /// What names it in `view.pixelAspectRatio.delete`'s `preset`: a factory id, or `saved.<name>`.
+    pub key: String,
+    /// Its menu id: `view.pixelAspectRatio.<key>`.
+    pub command: String,
+    /// Its English menu label: the catalog's for a factory entry, `Name (factor)` for a saved one.
+    pub label: String,
+    /// The `ViewOptions::pixel_aspect` that selects it.
+    pub view_id: String,
+    /// A saved ratio's name.
+    pub saved: Option<String>,
+}
+
+/// The `ViewOptions::pixel_aspect` of the saved ratio `c`.
+fn custom_view_id(c: &CustomPar) -> String {
+    format!("custom:{}:{}", c.ratio, c.name)
+}
+
+/// A factor as the submenu's labels show it: at most two decimals, without trailing zeros (`1.5`, `2`).
+fn short_factor(factor: f32) -> String {
+    let text = format!("{factor:.2}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// The catalog's label of the factory entry `id`.
+fn factory_label(id: &str) -> String {
+    let command = format!("view.pixelAspectRatio.{id}");
+    crate::menu_catalog::CATALOG.iter().find(|row| row.3 == command).map_or_else(|| id.to_owned(), |row| row.1.to_owned())
+}
+
+/// View › Pixel Aspect Ratio's entries in submenu order: Square, the factory entries not deleted, then the saved
+/// ratios.
+pub(crate) fn pixel_aspect_entries(app: &PhotocraftApp) -> Vec<ParEntry> {
+    let shell = &app.ui.shell;
+    let factory =
+        crate::view_cmds::FACTORY_PIXEL_ASPECTS.iter().filter(|(id, _)| *id == SQUARE || !shell.deleted_pars.iter().any(|d| d == id)).map(|&(id, _)| {
+            ParEntry { key: id.to_owned(), command: format!("view.pixelAspectRatio.{id}"), label: factory_label(id), view_id: id.to_owned(), saved: None }
+        });
+    let saved = shell.custom_pars.iter().map(|c| ParEntry {
+        key: format!("saved.{}", c.name),
+        command: format!("{SAVED_PAR}{}", c.name),
+        label: format!("{} ({})", c.name, short_factor(c.ratio)),
+        view_id: custom_view_id(c),
+        saved: Some(c.name.clone()),
+    });
+    factory.chain(saved).collect()
+}
+
+/// A fixed-size value that moves whenever the list changes, for the menu facts.
+pub(crate) fn pixel_aspect_list_key(app: &PhotocraftApp) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    app.ui.shell.deleted_pars.hash(&mut hasher);
+    for c in &app.ui.shell.custom_pars {
+        (&c.name, c.ratio.to_bits()).hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// Keeps the list's changes in the preferences: the deleted factory ids and the saved ratios. An unchanged list keeps
+/// no section.
+fn store_pars(app: &mut PhotocraftApp) {
+    let shell = &app.ui.shell;
+    let value = (!shell.deleted_pars.is_empty() || !shell.custom_pars.is_empty()).then(|| json!({"deleted": shell.deleted_pars, "saved": shell.custom_pars}));
+    if app.session.prefs().sections.get(PAR_SECTION) == value.as_ref() {
+        return;
+    }
+    app.session.prefs.edit(|p| match value {
+        Some(value) => {
+            p.sections.insert(PAR_SECTION.into(), value);
+        }
+        None => {
+            p.sections.remove(PAR_SECTION);
+        }
+    });
+}
+
+/// Reads the list back at launch. A hand-edited section can't break it: ids that are not deletable factory entries
+/// and saved ratios out of range are left out.
+fn restore_pars(app: &mut PhotocraftApp) {
+    let Some(section) = app.session.prefs().sections.get(PAR_SECTION).cloned() else { return };
+    let deleted = section.get("deleted").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+    let mut deleted_pars: Vec<String> = Vec::new();
+    for id in deleted {
+        if id != SQUARE && crate::view_cmds::is_factory_pixel_aspect(id) && !deleted_pars.iter().any(|d| d == id) {
+            deleted_pars.push(id.to_owned());
+        }
+    }
+    let mut custom_pars: Vec<CustomPar> = Vec::new();
+    for c in section.get("saved").and_then(Value::as_array).into_iter().flatten().filter_map(|c| parse_custom_par(c).ok()) {
+        if !custom_pars.iter().any(|x| x.name == c.name) {
+            custom_pars.push(c);
+        }
+    }
+    app.ui.shell.deleted_pars = deleted_pars;
+    app.ui.shell.custom_pars = custom_pars;
+}
+
+/// The entry `name` names: an entry key (`d1DvNtsc`, `saved.Cinema`), then a saved ratio's name, then an English
+/// menu label.
+fn find_par<'a>(entries: &'a [ParEntry], name: &str) -> Option<&'a ParEntry> {
+    entries
+        .iter()
+        .find(|e| e.key == name)
+        .or_else(|| entries.iter().find(|e| e.saved.as_deref() == Some(name)))
+        .or_else(|| entries.iter().find(|e| e.label == name || (e.key == SQUARE && name == "Square Pixels")))
+}
+
+/// The entry a `{preset}` request may delete, or why it may not.
+fn deletable_par(app: &PhotocraftApp, p: &Value) -> Result<ParEntry, String> {
+    let preset = p.get("preset").ok_or("pass `preset`: an entry of View › Pixel Aspect Ratio")?;
+    let name = preset.as_str().ok_or("`preset` must be a string")?;
+    let entries = pixel_aspect_entries(app);
+    let entry = find_par(&entries, name).ok_or_else(|| format!("no pixel aspect ratio \"{name}\""))?;
+    if entry.key == SQUARE {
+        return Err(tl!("Square Pixels cannot be deleted.").into());
+    }
+    Ok(entry.clone())
+}
+
+/// Delete Pixel Aspect Ratio with `{preset}`: removes the entry from the list at once. The documents and the view
+/// keep their ratio, so no history state is added; a view that used the entry shows Custom… checked.
+fn delete_par(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
+    let entry = deletable_par(app, p)?;
+    let shell = &mut app.ui.shell;
+    match &entry.saved {
+        Some(name) => shell.custom_pars.retain(|c| c.name != *name),
+        None => shell.deleted_pars.push(entry.key.clone()),
+    }
+    store_pars(app);
+    Ok(json!({"deleted": entry.key}))
+}
+
+/// Opens Delete Pixel Aspect Ratio: a Preset choice over the list with Square Pixels greyed, on the first entry that
+/// can be deleted whatever ratio the view uses, and Delete as the default button. It remembers no pick.
+fn open_delete_par(app: &mut PhotocraftApp) -> Result<Value, String> {
+    let entries = pixel_aspect_entries(app);
+    let first = entries.iter().find(|e| e.key != SQUARE).map(|e| e.key.clone()).ok_or_else(|| tl!("Only Square Pixels is left.").to_owned())?;
+    let lang = crate::i18n::current();
+    let options: Vec<(String, Label)> = entries
+        .iter()
+        .map(|e| {
+            let shown = match (e.key.as_str(), &e.saved) {
+                (SQUARE, _) => tl!("Square Pixels").to_owned(),
+                (_, Some(_)) => e.label.clone(),
+                (_, None) => crate::i18n::tr_id(lang, &e.command, &e.label).to_owned(),
+            };
+            (e.key.clone(), Label::from(shown))
+        })
+        .collect();
+    let fields = DialogFields::from_pairs([("preset", FieldValue::Text(first.clone()))]);
+    let params = vec![Param::new("preset", tl!("Preset:"), ParamKind::choice(options, Some(first))).disabled_options([SQUARE]).choice_submits_on_enter(true)];
+    let id = crate::dialogs::params::open_param_unsaved(app, DELETE_PAR, fields, Value::Null, move |fields| {
+        ParamDialog::new(DELETE_PAR, tl!("Delete Pixel Aspect Ratio"), params.clone())
+            .values(Bind::bound(fields))
+            .layout(ParamLayout::Stacked)
+            .ok_label(Label::from(tl!("Delete")))
+            .shaped(|dialog| dialog.button_place(ButtonPlace::Side))
+    });
+    Ok(json!({"dialog": id.value().to_string()}))
+}
+
+/// The tag of the Reset Pixel Aspect Ratios… prompt.
+struct ParReset;
+
+/// Two ratios closer than this are the same entry: the Custom dialog keeps three decimals.
+const SAME_RATIO: f32 = 0.0005;
+
+/// Reset Pixel Aspect Ratios…: asks whether the factory list replaces the saved ratios (OK) or the saved ones stay
+/// after it (Append). Another open question is answered first.
+fn open_reset_par(app: &mut PhotocraftApp) -> Result<Value, String> {
+    let prompt = StandardPrompt::custom(tl!("Replace current pixel aspect ratios with the default values?").to_owned())
+        .title(tl!("PhotoCraft").to_owned())
+        .icon(IconId::new("warning"))
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .button(PromptChoice::Alternate, tl!("Append").to_owned())
+        .tag(ParReset);
+    match crate::dialogs::alerts::open_prompt(app, prompt) {
+        Ok(id) => Ok(json!({"dialog": id.value()})),
+        Err(_) => Err(tl!("Answer the open question first.").into()),
+    }
+}
+
+/// Reset Pixel Aspect Ratios without the prompt: `{mode: "replace"}` (OK) or `{mode: "append"}` (Append).
+fn reset_par(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
+    let o = p.as_object().ok_or("pass `mode`: \"replace\" or \"append\"")?;
+    if let Some(key) = o.keys().find(|k| *k != "mode") {
+        return Err(format!("unknown parameter `{key}` (mode)"));
+    }
+    let append = match o.get("mode").and_then(Value::as_str) {
+        Some("replace") => false,
+        Some("append") => true,
+        _ => return Err("pass `mode`: \"replace\" or \"append\"".into()),
+    };
+    Ok(reset_pars(app, append))
+}
+
+/// Replace empties the saved ratios; Append keeps them in order but drops each one a factory entry already gives. Both
+/// bring back the factory entries Delete Pixel Aspect Ratio removed. Neither touches the active ratio, a document or its
+/// history.
+fn reset_pars(app: &mut PhotocraftApp, append: bool) -> Value {
+    let shell = &mut app.ui.shell;
+    shell.deleted_pars.clear();
+    if append {
+        shell.custom_pars.retain(|c| !crate::view_cmds::FACTORY_PIXEL_ASPECTS.iter().any(|&(_, f)| (f - c.ratio).abs() < SAME_RATIO));
+    } else {
+        shell.custom_pars.clear();
+    }
+    let custom: Vec<String> = shell.custom_pars.iter().map(|c| c.name.clone()).collect();
+    store_pars(app);
+    json!({"mode": if append { "append" } else { "replace" }, "custom": custom})
+}
+
+/// The `PROMPTS` row of Reset Pixel Aspect Ratios…: OK replaces, Append appends, Cancel changes nothing. `false` for
+/// another family's answer.
+pub(crate) fn answer_reset_par(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    if answer.take_tag::<ParReset>().is_none() {
+        return false;
+    }
+    match answer.choice {
+        PromptChoice::Proceed => {
+            reset_pars(app, false);
+        }
+        PromptChoice::Alternate => {
+            reset_pars(app, true);
+        }
+        _ => {}
+    }
+    true
 }
 
 /// The Show Extras Options… checkboxes as (field, label). The fields are the serialized
@@ -595,8 +1043,17 @@ fn extras_options() -> [(&'static str, &'static str); 13] {
 mod workspace_reset_captured_toolbar_tests;
 
 #[cfg(test)]
+#[path = "delete_workspace_nothing_left_tests.rs"]
+mod delete_workspace_nothing_left_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    /// View › Pixel Aspect Ratio › Reset Pixel Aspect Ratios… (the file sits beside this one).
+    mod pixel_aspect_reset_tests {
+        include!("pixel_aspect_reset_tests.rs");
+    }
 
     fn app() -> (Box<PhotocraftApp>, egui::Context) {
         let app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -674,14 +1131,17 @@ mod tests {
 
         ok(&mut app, CUSTOM_PAR, json!({"name": "Cinema", "ratio": 1.25}));
         assert_eq!(crate::view_cmds::pixel_aspect_ratio(&app.ui.view.pixel_aspect), 1.25);
-        assert_eq!(checked(&app, CUSTOM_PAR), Some(true));
+        // The saved ratio is listed, so its own item carries the check rather than Custom….
+        assert_eq!((checked(&app, "view.pixelAspectRatio.saved.Cinema"), checked(&app, CUSTOM_PAR)), (Some(true), Some(false)));
         err(&mut app, CUSTOM_PAR, json!({"name": "x", "ratio": 50}));
         err(&mut app, CUSTOM_PAR, json!({"name": "x", "ratio": 0.05}));
         app.ui.view.pixel_aspect = "square".into();
         ok(&mut app, CUSTOM_PAR, json!({"select": "Cinema"}));
         assert_eq!(crate::view_cmds::pixel_aspect_ratio(&app.ui.view.pixel_aspect), 1.25);
         ok(&mut app, CUSTOM_PAR, json!({"delete": "Cinema"}));
-        assert_eq!(app.ui.view.pixel_aspect, "square");
+        // The view keeps the deleted ratio, and Custom… takes the check.
+        assert_eq!(crate::view_cmds::pixel_aspect_ratio(&app.ui.view.pixel_aspect), 1.25);
+        assert_eq!(checked(&app, CUSTOM_PAR), Some(true));
 
         // Every Show key reaches its flag; an unknown key is refused.
         let before = serde_json::to_value(app.ui.view.show).unwrap();
@@ -713,5 +1173,91 @@ mod tests {
         app.framework.dialogs.set_json_field(&ctx, id, "method", json!("highlightCompression")).unwrap();
         assert!(app.framework.dialogs.set_json_field(&ctx, id, "exposure", json!(2.0)).is_err());
         assert!(app.framework.dialogs.set_json_field(&ctx, id, "gamma", json!(2.0)).is_err());
+    }
+
+    /// #9950: the Factor slider filled the auto-sized window, which then grew every frame until
+    /// it was wider than the screen, pushing OK and Cancel off it.
+    #[test]
+    fn custom_pixel_aspect_ratio_window_fits_and_stops_growing() {
+        use egui::accesskit::Role;
+        use egui::vec2;
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        for (size, scale) in [(vec2(760.0, 480.0), 1.0), (vec2(1600.0, 900.0), 1.0), (vec2(420.0, 360.0), 2.0)] {
+            for theme in crate::theme::AppTheme::all() {
+                let id = theme.id().as_str().to_owned();
+                let mut h = Harness::builder().with_size(size).with_pixels_per_point(scale).with_max_steps(64).build_eframe(move |cc| {
+                    PhotocraftApp::setup_context(&cc.egui_ctx, theme.clone());
+                    let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+                    app.background_jobs = false;
+                    app.run("file.new", json!({"width": 20, "height": 20})).unwrap();
+                    app
+                });
+                h.run_steps(3);
+                let ctx = h.ctx.clone();
+                crate::menus::invoke(h.state_mut(), &ctx, "view.pixelAspectRatio.custom", json!({})).unwrap();
+                h.run_steps(4);
+                let window = |h: &Harness<'static, Box<PhotocraftApp>>| {
+                    let ok = h.get_by_role_and_label(Role::Button, "OK").rect();
+                    h.ctx.layer_id_at(ok.center()).and_then(|layer| h.ctx.memory(|m| m.area_rect(layer.id))).expect("the dialog's window")
+                };
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+                let first = window(&h);
+                h.run_steps(20);
+                let last = window(&h);
+                assert!(screen.contains_rect(last), "{id} at {size:?}: dialog {last:?} must fit");
+                assert!((last.width() - first.width()).abs() < 1.0, "{id}: width grew from {first:?} to {last:?}");
+                for label in ["Name", "Factor", "OK", "Cancel"] {
+                    let node = h.query_all_by_label_contains(label).next().unwrap_or_else(|| panic!("{label} in the dialog"));
+                    let rect = node.rect();
+                    assert!(last.contains_rect(rect) && screen.contains_rect(rect), "{label} must remain visible: {rect:?}");
+                }
+            }
+        }
+    }
+
+    /// #9950: a saved custom ratio was never offered again. View › Pixel Aspect Ratio lists the
+    /// saved ratios after the presets, checks the one in use and selects one when chosen.
+    #[test]
+    fn saved_pixel_aspect_ratios_are_listed_checked_and_selectable() {
+        let (mut app, ctx) = app();
+        app.run("file.new", json!({"width": 20, "height": 20})).unwrap();
+        let par_items = |app: &PhotocraftApp| {
+            crate::menus::menu_rows(app)
+                .into_iter()
+                .filter(|i| i.path == ["View", "Pixel Aspect Ratio"] && i.command.id.starts_with("view.pixelAspectRatio."))
+                .collect::<Vec<_>>()
+        };
+        assert!(!par_items(&app).iter().any(|i| i.command.id.starts_with(SAVED_PAR)));
+        crate::menus::invoke(&mut app, &ctx, "view.pixelAspectRatio.custom", json!({"name": "Cinema", "ratio": 1.25})).unwrap();
+        crate::menus::invoke(&mut app, &ctx, "view.pixelAspectRatio.custom", json!({"name": "Scope", "ratio": 2.4})).unwrap();
+        let items = par_items(&app);
+        let last_preset = items.iter().position(|i| i.command.id == "view.pixelAspectRatio.anamorphic2To1").unwrap();
+        // The menu and Delete dialog use the same uninterrupted list of ratios.
+        let menu_keys: Vec<_> = crate::menus::menu_rows(&app)
+            .into_iter()
+            .filter(|r| r.path == ["View", "Pixel Aspect Ratio"])
+            .skip_while(|r| r.command.id != "view.pixelAspectRatio.square")
+            .map(|r| r.command.id)
+            .collect();
+        let dialog_keys: Vec<_> = pixel_aspect_entries(&app).into_iter().map(|e| e.command).collect();
+        assert_eq!(menu_keys, dialog_keys);
+        let saved: Vec<(&str, Option<bool>, bool)> = items[last_preset + 1..].iter().map(|i| (i.label.as_str(), i.kind.checked(), i.enabled)).collect();
+        assert_eq!(saved, [("Cinema (1.25)", Some(false), true), ("Scope (2.4)", Some(true), true)]);
+        assert!(crate::menus::is_live(&format!("{SAVED_PAR}Cinema")));
+        crate::menus::invoke(&mut app, &ctx, "view.pixelAspectRatio.square", json!({})).unwrap();
+        let cinema = par_items(&app).into_iter().find(|i| i.label == "Cinema (1.25)").unwrap();
+        crate::menus::invoke(&mut app, &ctx, &cinema.command.id, json!({})).unwrap();
+        assert_eq!(crate::view_cmds::pixel_aspect_ratio(&app.ui.view.pixel_aspect), 1.25);
+        assert_eq!(checked(&app, &cinema.command.id), Some(true));
+        assert_eq!(crate::menus::state::checked(&app, "view.pixelAspectRatio.square"), Some(false));
+        // Deleting a ratio leaves the others' items with their own ratios; a deleted one's item
+        // is an error, not another ratio.
+        let scope = par_items(&app).into_iter().find(|i| i.label == "Scope (2.4)").unwrap();
+        crate::menus::invoke(&mut app, &ctx, "view.pixelAspectRatio.custom", json!({"delete": "Cinema"})).unwrap();
+        assert!(crate::menus::invoke(&mut app, &ctx, &cinema.command.id, json!({})).is_err());
+        assert_eq!(par_items(&app).into_iter().find(|i| i.label == "Scope (2.4)").map(|i| i.command.id), Some(scope.command.id.clone()));
+        crate::menus::invoke(&mut app, &ctx, &scope.command.id, json!({})).unwrap();
+        assert_eq!(crate::view_cmds::pixel_aspect_ratio(&app.ui.view.pixel_aspect), 2.4);
     }
 }

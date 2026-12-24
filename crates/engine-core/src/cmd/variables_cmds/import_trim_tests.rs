@@ -57,7 +57,10 @@ fn spaces_around_header_names_and_values_are_ignored() {
 #[test]
 fn header_matching_stays_case_sensitive() {
     let mut s = session();
-    assert_eq!(import(&mut s, " title , badge \nSp,true\n"), [Vec::new()]);
+    // A name in another case matches no variable, so the header names something the document does not have.
+    let err = import_data_sets_text(&mut s, " title , badge , photo \nSp,true,x\n", &json!({})).unwrap_err().to_string();
+    assert!(err.contains("not a variable"), "{err}");
+    assert!(s.active().unwrap().doc.variables.data_sets.is_empty());
 }
 
 #[test]
