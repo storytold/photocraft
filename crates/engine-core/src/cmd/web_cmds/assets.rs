@@ -322,9 +322,13 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
                 let mut one = match built {
                     Ok(one) => one,
                     Err(e) => {
+                        // A pixel layer without pixels asks for nothing that could fail (#29972). With effects it was not
+                        // measured and is still reported.
+                        let nothing = doc.layer(*id).is_some_and(|l| {
+                            matches!(&l.content, LayerContent::Raster(s) if s.content_bounds().is_empty()) && !photocraft_compose::effects::has_effects(l)
+                        });
+                        // After the last read of the layer: unreadable tiles look empty too.
                         scratch.check()?;
-                        // A pixel layer without pixels asks for nothing that could fail (#29972).
-                        let nothing = matches!(doc.layer(*id).map(|l| &l.content), Some(LayerContent::Raster(s)) if s.content_bounds().is_empty());
                         return if nothing && crate::layer_menu_cmds::is_empty_layer(&e) { Ok(None) } else { Err(e) };
                     }
                 };

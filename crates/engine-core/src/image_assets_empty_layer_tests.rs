@@ -34,31 +34,36 @@ fn listed(dir: &std::path::Path) -> Vec<String> {
     found
 }
 
-/// Writes the assets of a document whose lowest layer has no pixels, or has them off the canvas.
-fn written(names: &[&str], off_canvas: bool) -> (Vec<String>, Vec<Value>) {
+/// Writes the assets of a document whose lowest layer has no pixels and is then changed by `change`.
+fn written(names: &[&str], change: fn(&mut Layer)) -> (Vec<String>, Vec<Value>) {
     let dir = tempfile::tempdir().unwrap();
     let mut doc = document(names);
     let lowest = doc.layers[0].id;
-    let surface = doc.layer_mut(lowest).unwrap().surface_mut().unwrap();
+    let layer = doc.layer_mut(lowest).unwrap();
+    let surface = layer.surface_mut().unwrap();
     *surface = photocraft_raster::Surface::new(surface.format());
-    if off_canvas {
-        surface.fill_rect(Rect::new(500, 500, 520, 540), &[1.0; 4]);
-    }
+    change(layer);
     let (_, errors) = generate_assets(&doc, &dir.path().to_string_lossy());
     (listed(dir.path()), errors)
 }
 
 #[test]
 fn an_empty_layer_writes_and_reports_nothing() {
-    assert_eq!(written(&["empty.png", "full.png"], false), (vec!["full.png".to_string()], vec![]));
-    let (files, errors) = written(&["empty.png", "full.png", "default 50% half/, 200% x2/ + @2x"], false);
+    assert_eq!(written(&["empty.png", "full.png"], |_| ()), (vec!["full.png".to_string()], vec![]));
+    let (files, errors) = written(&["empty.png", "full.png", "default 50% half/, 200% x2/ + @2x"], |_| ());
     assert_eq!((files, errors), (["full@2x.png", "half/full.png", "x2/full.png"].map(String::from).to_vec(), vec![]));
 }
 
-/// Not measured: a layer with pixels that all lie off the canvas is still reported.
+/// Not measured: a layer whose pixels all lie off the canvas and an empty layer with an effect are still reported.
 #[test]
-fn a_layer_off_the_canvas_is_reported() {
-    let (files, errors) = written(&["off.png", "full.png"], true);
-    assert_eq!(files, ["full.png"]);
-    assert_eq!((errors.len(), &errors[0]["asset"]), (1, &json!("off.png")));
+fn a_layer_off_the_canvas_and_an_empty_one_with_an_effect_are_reported() {
+    let changes: [fn(&mut Layer); 2] = [
+        |layer| layer.surface_mut().unwrap().fill_rect(Rect::new(500, 500, 520, 540), &[1.0; 4]),
+        |layer| layer.effects.items.push(photocraft_doc::Effect::default_drop_shadow()),
+    ];
+    for change in changes {
+        let (files, errors) = written(&["off.png", "full.png"], change);
+        assert_eq!(files, ["full.png"]);
+        assert_eq!((errors.len(), &errors[0]["asset"]), (1, &json!("off.png")));
+    }
 }
