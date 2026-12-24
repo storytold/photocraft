@@ -75,6 +75,14 @@ pub fn warp_interp(choice: Interp, fmt: PixelFormat) -> Interp {
     }
 }
 
+/// The kernel a smart object's placement samples with for an interpolation choice on a surface of format `fmt`. Bicubic
+/// Smoother, Sharper and Automatic were measured on RGB at 8 and 16 bits (#28339); other modes and 32 bits draw them as
+/// Bicubic.
+pub fn placement_interp(choice: Interp, fmt: PixelFormat) -> Interp {
+    let measured = fmt.mode == ColorMode::Rgb && matches!(fmt.sample, SampleType::U8 | SampleType::U16);
+    if measured { choice } else { choice.without_variants() }
+}
+
 /// Places a smart object's source image (`src`, its pixels in `src_rect`) in the document:
 /// through `warp` (source space) and then the affine `t` (source → document) in one resampling
 /// pass, an exact shift for whole-pixel translations (so conversions and re-renders are
@@ -98,6 +106,7 @@ pub fn place_source_sampled(
     warp: Option<&photocraft_geom::warp::Warp>,
     interpolation: Interp,
 ) -> Result<Surface, photocraft_raster::AllocationError> {
+    let interpolation = placement_interp(interpolation, src.format());
     let [a, b, c, d, e, f] = t.m;
     if let Some(w) = warp.filter(|w| !w.is_identity()) {
         let map = |x: f64, y: f64| {
@@ -113,15 +122,83 @@ pub fn place_source_sampled(
         return Ok(crate::resample::translate_surface(src, e.round() as i32, f.round() as i32));
     }
     let h = crate::transform::Homography([a, c, e, b, d, f, 0.0, 0.0, 1.0]);
+    if let Some(scaled) = scale_with_variant(src, src_rect, &h, interpolation)? {
+        return Ok(scaled);
+    }
+    // A scale those passes decline still fills the same whole-pixel box.
+    let h = snapped_placement(src_rect, &h, interpolation).unwrap_or(h);
     // Only scaled and moved: the reference application draws the placement in its box snapped
     // out to whole pixels and nothing past it (a kernel's overshoot beyond the edge is dropped).
-    if near(b, 0.0)
-        && near(c, 0.0)
-        && let Some(clip) = snapped_box(src_rect, t.m)
-    {
-        return crate::transform::warp_surface_in_canvas_clipped(src, src_rect, &h, interpolation, src_rect, clip);
+    if near(b, 0.0) && near(c, 0.0) {
+        return warp_in_box(src, src_rect, &h, interpolation, src_rect);
     }
     crate::transform::warp_surface_in_canvas(src, src_rect, &h, interpolation, src_rect)
+}
+
+/// [`crate::transform::warp_surface_in_canvas`] for a map that only scales and moves, keeping nothing past the box
+/// `src_rect` lands in, snapped out to whole pixels: the repeated canvas edge would fill the pixel next to it.
+pub fn warp_in_box(src: &Surface, src_rect: Rect, h: &crate::transform::Homography, interpolation: Interp, canvas: Rect) -> Result<Surface, AllocationError> {
+    match snapped_box(src_rect, [h.0[0], h.0[3], h.0[1], h.0[4], h.0[2], h.0[5]]) {
+        Some(clip) => crate::transform::warp_surface_in_canvas_clipped(src, src_rect, h, interpolation, canvas, clip),
+        None => crate::transform::warp_surface_in_canvas(src, src_rect, h, interpolation, canvas),
+    }
+}
+
+/// The map a bicubic variant draws a placement with that is only scaled and moved by `h`. A smart object's box has
+/// whole-pixel corners in the reference application: each edge is rounded where it falls and `src_rect` is scaled to fill
+/// that box exactly (#28339). `None` for the other methods, a flip, a plain move and a box thinner than a pixel.
+pub fn snapped_placement(src_rect: Rect, h: &crate::transform::Homography, interpolation: Interp) -> Option<crate::transform::Homography> {
+    if interpolation == interpolation.without_variants() {
+        return None;
+    }
+    let (sx, sy) = (h.0[0], h.0[4]);
+    let near = |v: f64, to: f64| (v - to).abs() < 1e-9;
+    let scales = near(h.0[1], 0.0) && near(h.0[3], 0.0) && h.0[6] == 0.0 && h.0[7] == 0.0 && near(h.0[8], 1.0);
+    if !scales || sx <= 0.0 || sy <= 0.0 || src_rect.is_empty() || (near(sx, 1.0) && near(sy, 1.0)) {
+        return None;
+    }
+    let round = |(x, y): (f64, f64)| ((x + 0.5 + 1e-6).floor(), (y + 0.5 + 1e-6).floor());
+    let (u0, v0) = (f64::from(src_rect.x0), f64::from(src_rect.y0));
+    let (x0, y0) = round(h.apply(u0, v0));
+    let (x1, y1) = round(h.apply(f64::from(src_rect.x1), f64::from(src_rect.y1)));
+    let (sx, sy) = ((x1 - x0) / f64::from(src_rect.width()), (y1 - y0) / f64::from(src_rect.height()));
+    (sx.is_finite() && sy.is_finite() && sx > 0.0 && sy > 0.0).then_some(crate::transform::Homography([
+        sx,
+        0.0,
+        x0 - sx * u0,
+        0.0,
+        sy,
+        y0 - sy * v0,
+        0.0,
+        0.0,
+        1.0,
+    ]))
+}
+
+/// A placement [`snapped_placement`] applies to, drawn with Bicubic Smoother, Sharper or Automatic by the passes a pixel
+/// layer is scaled with. `None` for any other, and for what those passes decline (very thin or very large): the caller
+/// draws these.
+pub fn scale_with_variant(src: &Surface, src_rect: Rect, h: &crate::transform::Homography, interpolation: Interp) -> Result<Option<Surface>, AllocationError> {
+    use crate::scale_axes::Filter;
+    let filter = match interpolation {
+        Interp::BicubicSmoother => Filter::Smoother,
+        Interp::BicubicSharper => Filter::Sharper,
+        Interp::BicubicAutomatic => Filter::Automatic,
+        Interp::Nearest | Interp::Bilinear | Interp::Bicubic => return Ok(None),
+    };
+    let Some(snapped) = snapped_placement(src_rect, h, interpolation) else { return Ok(None) };
+    // The corner is a whole pixel: rounding drops the noise of the map's own arithmetic.
+    let (x0, y0) = snapped.apply(f64::from(src_rect.x0), f64::from(src_rect.y0));
+    let place = [snapped.0[0], snapped.0[4], x0.round(), y0.round()];
+    let fmt = src.format();
+    let converted;
+    let src = if fmt.alpha {
+        src
+    } else {
+        converted = src.try_convert(PixelFormat::new(fmt.mode, fmt.sample, true))?;
+        &converted
+    };
+    Ok(crate::scale_axes::scale(src, src_rect, place, filter, &Interrupt::NONE))
 }
 
 /// The box `src_rect` lands in under the affine map `m` (`[a, b, c, d, e, f]`: `x' = a x + c y +
@@ -170,6 +247,7 @@ pub fn place_source_projective_sampled(
     warp: Option<&photocraft_geom::warp::Warp>,
     interpolation: Interp,
 ) -> Result<Surface, photocraft_raster::AllocationError> {
+    let interpolation = placement_interp(interpolation, src.format());
     if let Some(w) = warp.filter(|w| !w.is_identity()) {
         let map = |x: f64, y: f64| {
             let (u, v) = w.map(x, y);

@@ -24,7 +24,7 @@ use photocraft_doc::{DocId, LayerContent, LayerId};
 use photocraft_geom::warp::{Warp, WarpStyle};
 
 use super::in_place::InPlaceSource;
-use super::options_bar::hides_interpolation_menu;
+use super::options_bar::shows_smart_object_bar;
 use super::preview::StackSource;
 use super::{ClipSource, OpenPreview, begin, cancel, commit, warp};
 use crate::PhotocraftApp;
@@ -385,11 +385,11 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
     mark.take_after(ui.ctx())
 }
 
-/// Whether the preview shows the moving pixels with hard edges: Nearest Neighbor, except where a smart object's bar
-/// has no Interpolation menu (Free Transform, Skew, Distort, Perspective and the Warp phase), whose preview is the same
-/// for every method (#28340). Scale and Rotate show the menu, so their preview follows it.
+/// Whether the preview shows the moving pixels with hard edges: Nearest Neighbor, except for a lone smart object,
+/// whose bar has no Interpolation menu in any mode of the box, so its preview is the same for every method (#28340,
+/// #28339).
 pub(super) fn preview_nearest(app: &PhotocraftApp, t: &FreeTransform) -> bool {
-    t.session.interpolation() == Interpolation::NearestNeighbor && !hides_interpolation_menu(app, t)
+    t.session.interpolation() == Interpolation::NearestNeighbor && !shows_smart_object_bar(app, t)
 }
 
 /// The mesh and frame of the warp held under a box mode, which moves with the box (#12493).

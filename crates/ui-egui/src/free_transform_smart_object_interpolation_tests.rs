@@ -1,6 +1,6 @@
 //! #28338: the Interpolation entry last picked on a pixel layer does not reach a smart object, whose bar has no such menu:
-//! the commit draws it with Preferences › General › Image Interpolation. Its layer mask still follows the pick, and the
-//! Move tool's own moves keep its pixels.
+//! the commit draws it with Preferences › General › Image Interpolation. Its layer mask follows the preference too, as
+//! its pixels and filter mask do (#28339), and the Move tool's own moves keep its pixels.
 
 use craft::draw::ui::transform::Interpolation;
 use photocraft_doc::{LayerContent, SmartObject};
@@ -69,7 +69,7 @@ fn a_committed_box_draws_a_smart_object_with_the_preference_and_keeps_the_pick()
 
 #[test]
 fn the_mask_of_a_smart_object_still_follows_the_pick() {
-    for (pick, preference, is_smooth) in [(Interpolation::NearestNeighbor, Pref::Bilinear, false), (Interpolation::Bilinear, Pref::Nearest, true)] {
+    for (pick, preference, is_smooth) in [(Interpolation::NearestNeighbor, Pref::Bilinear, true), (Interpolation::Bilinear, Pref::Nearest, false)] {
         let mut app = app(pick);
         app.session
             .edit("Mask", |doc, active| {

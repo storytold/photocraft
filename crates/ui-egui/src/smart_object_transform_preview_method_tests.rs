@@ -1,7 +1,7 @@
 //! #28340: Free Transform previews a lone smart object the same way whatever Interpolation entry was last picked on a
 //! pixel layer and whatever Preferences › General › Image Interpolation says. Pixel layers, and a pixel layer moved
-//! together with a smart object, keep following the pick, as does a smart object in Scale, whose bar has the menu. The
-//! Warp phase's bar has no menu, so a smart object there ignores the pick too.
+//! together with a smart object, keep following the pick. A smart object's bar has no menu in any mode of the box nor
+//! in the Warp phase (#28339), so a smart object there ignores the pick too.
 
 use craft::draw::ui::transform::{Interpolation, TransformPhase};
 use egui::{Pos2, TextureFilter};
@@ -180,10 +180,13 @@ fn a_smart_object_in_skew_distort_and_perspective_ignores_the_pick_too() {
 
 #[test]
 fn a_smart_object_in_scale_follows_the_menu_its_bar_shows() {
-    for (pick, filter) in [(Interpolation::NearestNeighbor, TextureFilter::Nearest), (Interpolation::Bilinear, TextureFilter::Linear)] {
-        let h = turned_in("edit.transform.scale", Moving::Smart, Some(pick), Pref::BicubicAutomatic);
-        assert_eq!(on_canvas(&h).1, filter, "canvas, {pick:?}");
-        assert_eq!(in_navigator(&h).1, filter, "Navigator, {pick:?}");
+    for command in ["edit.transform.scale", "edit.transform.rotate"] {
+        let [nearest, bilinear] = [Interpolation::NearestNeighbor, Interpolation::Bilinear].map(|pick| {
+            let h = turned_in(command, Moving::Smart, Some(pick), Pref::BicubicAutomatic);
+            (on_canvas(&h), in_navigator(&h))
+        });
+        assert_eq!(nearest.0, bilinear.0, "canvas, {command}");
+        assert_eq!(nearest.1, bilinear.1, "Navigator, {command}");
     }
 }
 
