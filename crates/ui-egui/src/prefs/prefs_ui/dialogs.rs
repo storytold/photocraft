@@ -279,6 +279,9 @@ impl StackDialog for PrefsDialog {
         if let Some(general) = values.get_mut("general").and_then(Value::as_object_mut) {
             general.remove("resetWarningDialogs");
         }
+        if let Some(workspace) = values.get_mut("workspace").and_then(Value::as_object_mut) {
+            workspace.remove("restoreDefaultWorkspaces");
+        }
         // The Notifications page's two lines have no setting behind them (#17388); keep them out of what
         // a control client reads and might write back.
         if let Some(notifications) = values.get_mut("notifications").and_then(Value::as_object_mut) {
@@ -293,6 +296,9 @@ impl StackDialog for PrefsDialog {
             "values" => {
                 if let Some(general) = value.get_mut("general").and_then(Value::as_object_mut) {
                     general.insert("resetWarningDialogs".into(), json!(false));
+                }
+                if let Some(workspace) = value.get_mut("workspace").and_then(Value::as_object_mut) {
+                    workspace.insert("restoreDefaultWorkspaces".into(), json!(false));
                 }
                 self.doc.as_mut().ok_or("Preferences is not open")?.draft_mut().replace(&value).map_err(|e| format!("`values` is not valid: {e}"))?;
                 ctx.request_repaint();
@@ -538,6 +544,9 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     if ctx.data_mut(|data| data.remove_temp::<bool>(super::custom_rows::reset_preferences_on_quit_id())).unwrap_or(false) {
         crate::dialogs::alerts::ask_reset_preferences_on_quit(app);
+    }
+    if ctx.data_mut(|data| data.remove_temp::<bool>(super::custom_rows::restore_default_workspaces_id())).unwrap_or(false) {
+        crate::workspace_ui::restore_defaults_clicked(app, ctx);
     }
     if let Some((key, color)) = crate::color_picker_ui::answer_for_window(app, PickWindow::Preferences)
         && let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>()

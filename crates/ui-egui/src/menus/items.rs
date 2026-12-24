@@ -378,9 +378,17 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
             let id = format!("window.workspace.{}", w.id);
             Row::new(&wp, id.as_str(), w.name.clone()).kind(ItemKind::Check(set.current == w.id)).enabled(!perspective_crop)
         });
-        for (k, it) in std::iter::once(Row::separator(&wp)).chain(entries).enumerate() {
+        // The separator parts them from the built-in ones, while any of those is left.
+        let separator = app.workspaces.listed_builtin().next().map(|_| Row::separator(&wp));
+        for (k, it) in separator.into_iter().chain(entries).enumerate() {
             rows.insert(after + 1 + k, it);
         }
+    }
+    // Built-in workspaces the user deleted are not listed.
+    if !app.workspaces.deleted_builtin.is_empty() {
+        rows.retain(|row| {
+            !row.command.id.strip_prefix("window.workspace.").is_some_and(|id| app.workspaces.deleted_builtin.iter().any(|deleted| deleted == id))
+        });
     }
     pixel_aspect_rows(app, &mut rows);
     // Keep the update command with the links, ahead of System Info and About.
@@ -690,6 +698,7 @@ pub(crate) fn holdings(app: &PhotocraftApp) -> u64 {
     for workspace in &app.workspaces.set.saved {
         workspace.id.hash(&mut hasher);
     }
+    app.workspaces.deleted_builtin.hash(&mut hasher);
     photocraft_plugins::registry::revision().hash(&mut hasher);
     // Layer › New's Background entry and Layer › Create / Release Clipping Mask.
     app.session.active().is_none_or(|st| st.doc.background().is_some()).hash(&mut hasher);

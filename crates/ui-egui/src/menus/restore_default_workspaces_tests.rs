@@ -1,0 +1,170 @@
+//! #26020: Delete Workspace… also deletes built-in workspaces, after a question, and Preferences › Workspace › Restore
+//! Default Workspaces brings them back.
+
+use craft::ui::dialog::StackDialog as _;
+use craft::ui::patterns::dock::HostedDeleteWorkspace;
+use egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable as _;
+use serde_json::{Value, json};
+
+use super::{DeleteBuiltin, save, switcher_entries};
+use crate::dialogs::alerts;
+use crate::panels::panel_docking;
+use crate::{PhotocraftApp, Services, menus, prefs_ui};
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+fn harness() -> H {
+    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).with_max_steps(64).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Services::default());
+        app.background_jobs = false;
+        app
+    });
+    h.run_steps(5);
+    h
+}
+
+fn app() -> Box<PhotocraftApp> {
+    PhotocraftApp::new(photocraft_engine::Session::new(), Services::default())
+}
+
+fn invoke(app: &mut PhotocraftApp, id: &str, params: Value) -> Result<Value, String> {
+    let ctx = app.ctx().clone();
+    menus::invoke(app, &ctx, id, params)
+}
+
+/// The workspaces Window › Workspace lists, by id.
+fn listed(app: &PhotocraftApp) -> Vec<String> {
+    menus::base_rows(app).iter().filter_map(|row| row.command.id.strip_prefix("window.workspace.").map(str::to_owned)).collect()
+}
+
+fn lists(app: &PhotocraftApp, id: &str) -> bool {
+    let menu = listed(app).iter().any(|listed| listed == id);
+    let command = format!("window.workspace.{id}");
+    let switcher = switcher_entries(&app.workspaces).iter().any(|entry| entry.value().is_some_and(|pick| pick.command() == command));
+    assert_eq!(menu, switcher, "{id}: the menu and the switcher list the same workspaces");
+    menu
+}
+
+/// The app after a restart with the preferences of `app`.
+fn restarted(app: &PhotocraftApp) -> Box<PhotocraftApp> {
+    let mut session = photocraft_engine::Session::new();
+    session.load_prefs_json(&app.session.prefs_to_json()).unwrap();
+    PhotocraftApp::new(session, Services::default())
+}
+
+fn chosen(h: &H) -> Option<Value> {
+    h.state().framework.dialogs.get::<HostedDeleteWorkspace<String>>().and_then(|dialog| dialog.json_fields())
+}
+
+/// Opens Delete Workspace…, picks `name` and presses OK.
+fn delete_with_dialog(h: &mut H, name: &str) {
+    invoke(h.state_mut(), "workspace.delete", json!({})).unwrap();
+    let ctx = h.ctx.clone();
+    let dialog = h.state_mut().framework.dialogs.get_mut::<HostedDeleteWorkspace<String>>().expect("the dialog is open");
+    dialog.set_json_field(&ctx, "name", json!(name)).unwrap();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(4);
+}
+
+fn asked(h: &H) -> bool {
+    alerts::prompt_tagged::<DeleteBuiltin>(h.state()).is_some()
+}
+
+#[test]
+fn the_dialog_deletes_a_built_in_workspace_after_yes_and_it_stays_deleted() {
+    let mut h = harness();
+    delete_with_dialog(&mut h, "Motion");
+    assert!(asked(&h) && lists(h.state(), "motion"), "nothing is deleted before the answer");
+    h.key_press(egui::Key::Y);
+    h.run_steps(4);
+    assert!(!asked(&h) && chosen(&h).is_none(), "both windows closed");
+    assert!(!lists(h.state(), "motion") && lists(h.state(), "painting"));
+    assert_eq!(h.state().workspaces.set.current, "essentials");
+    assert!(invoke(h.state_mut(), "window.workspace.motion", json!({})).is_err(), "a deleted workspace cannot be chosen");
+    let again = restarted(h.state());
+    assert!(!lists(&again, "motion") && lists(&again, "painting"), "after a restart");
+}
+
+#[test]
+fn no_and_escape_return_to_the_dialog_with_the_same_workspace_chosen() {
+    for key in [egui::Key::N, egui::Key::Escape] {
+        let mut h = harness();
+        delete_with_dialog(&mut h, "Painting");
+        assert!(asked(&h));
+        h.key_press(key);
+        h.run_steps(4);
+        assert!(!asked(&h) && lists(h.state(), "painting"), "{key:?}");
+        assert_eq!(chosen(&h), Some(json!({"name": "Painting"})), "{key:?}");
+    }
+}
+
+#[test]
+fn the_current_built_in_workspace_is_not_deletable() {
+    let mut app = app();
+    assert!(invoke(&mut app, "window.workspace.deleteWorkspace", json!({"name": "Essentials"})).is_err());
+    assert!(lists(&app, "essentials"));
+}
+
+#[test]
+fn the_button_restores_at_once_and_cancel_does_not_undo_it() {
+    let mut h = harness();
+    let custom = save(h.state_mut(), "Retouch").unwrap();
+    for name in ["Essentials", "Pixel Art"] {
+        invoke(h.state_mut(), "window.workspace.deleteWorkspace", json!({"name": name})).unwrap();
+    }
+    assert!(!lists(h.state(), "essentials") && !lists(h.state(), "pixelArt"));
+    prefs_ui::open_preferences(h.state_mut(), "workspace");
+    h.run_steps(5);
+    h.get_by_role_and_label(Role::Button, "Restore Default Workspaces").click();
+    h.run_steps(4);
+    assert_eq!(alerts::alerts(h.state()).len(), 1, "a message says it is done");
+    assert!(lists(h.state(), "essentials") && lists(h.state(), "pixelArt"));
+    // Escape closes the message, then cancels Preferences.
+    for _ in 0..2 {
+        h.key_press(egui::Key::Escape);
+        h.run_steps(4);
+    }
+    assert!(!prefs_ui::window_open(h.state()));
+    assert!(lists(h.state(), "essentials") && lists(h.state(), "pixelArt") && lists(h.state(), &custom));
+    assert_eq!(h.state().workspaces.set.current, custom, "the custom workspace stays active");
+    assert!(lists(&restarted(h.state()), "essentials"), "after a restart");
+}
+
+#[test]
+fn restore_keeps_a_changed_layout_but_a_deleted_workspace_comes_back_as_it_was_built() {
+    let mut app = app();
+    // Painting and Motion are both left with Character open, which neither shows by itself.
+    for id in ["painting", "motion"] {
+        invoke(&mut app, &format!("window.workspace.{id}"), json!({})).unwrap();
+        assert!(!panel_docking::is_shown(&app, "character"), "{id}");
+        panel_docking::show_panel(&mut app, "character", Some(true)).unwrap();
+    }
+    invoke(&mut app, "window.workspace.essentials", json!({})).unwrap();
+    invoke(&mut app, "window.workspace.deleteWorkspace", json!({"name": "Motion"})).unwrap();
+    assert_eq!(invoke(&mut app, "workspace.restoreDefaults", json!({})), Ok(json!({"restored": ["motion"]})));
+    for (id, changed) in [("painting", true), ("motion", false)] {
+        invoke(&mut app, &format!("window.workspace.{id}"), json!({})).unwrap();
+        assert_eq!(panel_docking::is_shown(&app, "character"), changed, "{id}");
+    }
+}
+
+#[test]
+fn a_deleted_workspace_keeps_its_name_taken() {
+    let mut app = app();
+    invoke(&mut app, "window.workspace.deleteWorkspace", json!({"name": "Motion"})).unwrap();
+    assert!(save(&mut app, "Motion").is_err(), "the restore would list two of that name");
+}
+
+#[test]
+fn the_restore_command_refuses_any_params() {
+    let mut app = app();
+    invoke(&mut app, "window.workspace.deleteWorkspace", json!({"name": "Motion"})).unwrap();
+    for params in [json!({"name": "motion"}), json!(["motion"]), json!("motion"), json!(1), json!(false)] {
+        assert!(invoke(&mut app, "workspace.restoreDefaults", params.clone()).is_err(), "{params}");
+        assert!(!lists(&app, "motion"), "{params}");
+    }
+}

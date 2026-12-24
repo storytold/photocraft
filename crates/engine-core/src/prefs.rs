@@ -2391,6 +2391,9 @@ pub struct Preferences {
     /// The framework's workspace set (the saved workspaces, the one in use, the lock). JSON owned
     /// by the shell.
     pub workspace_set: Value,
+    /// The ids of the built-in workspaces the user deleted, until Restore Default Workspaces.
+    #[serde(default)]
+    pub deleted_workspaces: Vec<String>,
     /// PhotoCraft's own state kept with each saved workspace, by workspace name. JSON owned by the
     /// shell.
     pub workspace_extras: BTreeMap<String, Value>,
@@ -2613,6 +2616,7 @@ impl Preferences {
             *self = Self {
                 workspaces: std::mem::take(&mut self.workspaces),
                 workspace_set: std::mem::take(&mut self.workspace_set),
+                deleted_workspaces: std::mem::take(&mut self.deleted_workspaces),
                 workspace_extras: std::mem::take(&mut self.workspace_extras),
                 ..Self::default()
             };

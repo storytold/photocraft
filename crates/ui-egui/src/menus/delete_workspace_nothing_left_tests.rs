@@ -29,9 +29,14 @@ fn with_nothing_to_delete_a_message_opens_instead_of_the_list() {
     for saved in [false, true] {
         for id in ["workspace.delete", "window.workspace.deleteWorkspace"] {
             let mut app = app();
+            for builtin in ["photography", "painting", "pixelArt", "graphicAndWeb", "motion"] {
+                super::delete(&mut app, builtin).unwrap();
+            }
             if saved {
+                // Essentials can go once another workspace is current.
                 // The only saved workspace is the current one.
                 save(&mut app, "Only").unwrap();
+                super::delete(&mut app, "essentials").unwrap();
             }
             assert!(delete_enabled(&app), "saved: {saved}");
             assert_eq!(run(&mut app, id), (false, true), "{id}, saved: {saved}");

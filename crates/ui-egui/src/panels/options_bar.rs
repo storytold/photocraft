@@ -124,7 +124,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let ending = ending(app, tool);
     // The bar's right end stays for every tool. It reads only copies of the app's state: the body holds the app.
     let searching = app.ui.palette.open;
-    let workspaces = crate::workspace_ui::switcher_entries(&app.workspaces.set);
+    let workspaces = crate::workspace_ui::switcher_entries(&app.workspaces);
     let mut ends = Vec::new();
     let grip = grip_enabled(app);
     // The grip at the bar's left end, before Home: a drag on it floats the bar, moves a floating bar, and docks it in

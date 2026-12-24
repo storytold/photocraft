@@ -124,7 +124,8 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     // the workspace switcher's menu the workspaces and the current one (the New and Delete dialogs change them without
     // a command).
     let set = &app.workspaces.set;
-    let right_end = (app.ui.palette.open, &set.current, set.saved.iter().map(|w| (&w.id, &w.name)).collect::<Vec<_>>());
+    let saved = set.saved.iter().map(|w| (&w.id, &w.name)).collect::<Vec<_>>();
+    let right_end = (app.ui.palette.open, &set.current, saved, &app.workspaces.deleted_builtin);
     // The grip at its left end: Lock Workspace disables it on a docked bar, and floating the bar enables it again.
     let right_end = (right_end, super::options_bar::grip_enabled(app));
     // A Layer Style page that a drag on the image edits puts its hint in the bar: the Gradient Overlay and Drop Shadow
