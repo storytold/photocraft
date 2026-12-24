@@ -1223,7 +1223,12 @@ fn patch_relief(col: Px, (x, y): (i32, i32), size: f32, rel: f32) -> Px {
     // with the brightest channel, which keeps colors' hue.
     let peak = col[0].max(col[1]).max(col[2]);
     let lift = if lit { 0.5 * rel * hash01(x, y, 1, 231) * (1.0 - clamp01(peak)).powi(3) } else { 0.0 };
-    map(col, |ch| clamp01(ch * (1.0 + shading) + lift))
+    let scale = (1.0 + shading).max(0.0);
+    let lit_col = map(col, |ch| ch * scale + lift);
+    // A bright rim can push a channel over 1: scale all channels down together instead of
+    // clipping them one by one, which would shift the hue.
+    let top = lit_col[0].max(lit_col[1]).max(lit_col[2]);
+    if top > 1.0 { map(lit_col, |ch| ch / top) } else { lit_col }
 }
 
 /// Stylize and Texture filters.

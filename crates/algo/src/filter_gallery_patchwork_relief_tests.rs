@@ -68,3 +68,15 @@ fn black_shows_relief_and_colors_keep_their_hue() {
         assert_eq!(p[3], 0.5);
     }
 }
+
+#[test]
+fn bright_rims_keep_the_hue_of_three_distinct_channels() {
+    // The bright rim scales red past 1: all channels must be scaled back together.
+    for relief in [8.0, 25.0] {
+        let out = patchwork([1.0, 0.5, 0.0], relief);
+        for p in out.as_chunks::<4>().0 {
+            assert!(p[0] <= 1.0 && p[1] <= 1.0, "out of range: {p:?}");
+            assert!((p[1] - 0.5 * p[0]).abs() < 1e-5 && p[2] == 0.0, "hue changed at relief {relief}: {p:?}");
+        }
+    }
+}
