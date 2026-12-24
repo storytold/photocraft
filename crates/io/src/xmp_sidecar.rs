@@ -1,0 +1,780 @@
+//! A raw file's XMP sidecar on disk: finding the one there is, and rewriting it in place.
+//!
+//! [`update`] writes into the existing file, so its identity and creation time stay as they were.
+//! Because that isn't atomic, the old and new bytes and the file's identity are first stored, with
+//! a checksum, in a private backup folder. One claim per sidecar in that folder is held from there
+//! until the outcome is recorded and the backup is gone.
+//!
+//! A write that fails is undone at once, while the lock is still held: when the file is empty or
+//! holds only a start of the new bytes that is not complete XML, the earlier bytes are written back
+//! and the backup goes.
+//!
+//! [`recover`] settles a backup left behind. A verified or complete write is finished off, and
+//! beside an untouched file the unsaved version is kept in the folder. The earlier version is put
+//! back only where nothing but the cut-off write can have left the file as it is: it is the file
+//! the write was made to, and it is empty or holds a start of the new bytes that is not complete
+//! XML. Anything else is a conflict, as it may be another program's work: the file and the backup
+//! stay as they are, plain copies of both versions are put beside the backup, and nothing is
+//! written until the user moves it away.
+//!
+//! A record names the sidecar it was made for and the file it was made to. So a write that was cut
+//! off is also settled once the folder has been renamed or moved on its volume, or the drive has
+//! another letter: the file is known by its identity where it is opened next. [`recover_all`], for
+//! the start of the app, settles what is still where it was and names the rest.
+//!
+//! Limits: the lock is advisory outside Windows, and the claim only binds users of the same backup
+//! folder; a file is identified by its volume (Windows) or device (Unix), its file index or inode
+//! and its creation time, and can't be updated elsewhere. Other programs can read a partly written
+//! file while a write runs.
+
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use crate::camera_raw_xmp::MAX_XMP_BYTES;
+
+/// Starts a backup record; the digit is its version.
+const MAGIC: &[u8] = b"PCXMPBAK3";
+/// How long the start of a record is: the magic, the phase and the destination. A pending one goes on with the
+/// file's identity.
+const HEAD: usize = MAGIC.len() + 1 + 32;
+/// The record's phase: a write that may be unfinished, or one that was verified.
+const PENDING: u8 = 1;
+const COMMITTED: u8 = 2;
+
+/// The sidecar there is beside `raw`: `IMG.xmp` (as Camera Raw names it), else `IMG.CR2.xmp`, in
+/// any letter case. `None` when there is none; an error when that can't be told.
+///
+/// A DNG keeps its settings inside the file, so Camera Raw writes `IMG.xmp` for the raw file of
+/// another format beside it: `IMG.xmp` is not `IMG.DNG`'s while such a file (`IMG.NEF`) is there.
+pub fn find(raw: &str) -> io::Result<Option<String>> {
+    let (dir, names) = names(raw);
+    let dng = is_dng(raw);
+    if !dng {
+        let exact = format!("{dir}{}", names[0]);
+        match fs::symlink_metadata(&exact) {
+            Ok(_) => return Ok(Some(exact)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let Beside { stem_named, full_named, shared } = beside(raw)?;
+    let stem_named = stem_named.into_iter().next().filter(|_| !(dng && shared));
+    Ok(stem_named.or(full_named.into_iter().next()).map(|name| format!("{dir}{name}")))
+}
+
+/// The sidecars that are `raw`'s alone, so that they go where it goes: `IMG.CR2.xmp`, and `IMG.xmp`
+/// unless a raw file of another format with that name (`IMG.NEF`) is in the folder, whose it may
+/// be. In any letter case; an error when the folder can't be read.
+pub fn owned(raw: &str) -> io::Result<Vec<String>> {
+    let (dir, _) = names(raw);
+    let Beside { stem_named, full_named, shared } = beside(raw)?;
+    let stem_named = if shared { Vec::new() } else { stem_named };
+    Ok(full_named.into_iter().chain(stem_named).map(|name| format!("{dir}{name}")).collect())
+}
+
+/// What the folder of a raw file holds for it.
+struct Beside {
+    /// The files named `IMG.xmp`, the exact letter case first.
+    stem_named: Vec<String>,
+    /// Those named `IMG.CR2.xmp`.
+    full_named: Vec<String>,
+    /// A raw file of another format, not a DNG, has the same name: `IMG.xmp` may be its sidecar.
+    shared: bool,
+}
+
+fn beside(raw: &str) -> io::Result<Beside> {
+    let (dir, _) = names(raw);
+    let mut listed = Vec::new();
+    match fs::read_dir(if dir.is_empty() { "." } else { dir }) {
+        Ok(entries) => {
+            for entry in entries {
+                listed.extend(entry?.file_name().to_str().map(str::to_string));
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    Ok(sorted(raw, &listed))
+}
+
+/// [`beside`], for a folder that lists the names `listed`.
+fn sorted(raw: &str, listed: &[String]) -> Beside {
+    let (dir, names) = names(raw);
+    let mut found = Beside { stem_named: Vec::new(), full_named: Vec::new(), shared: false };
+    let file = raw.get(dir.len()..).unwrap_or_default();
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    // The raw file itself is listed, and so is a file whose name differs from its name in letter case only.
+    let (mut itself, mut twin) = (false, false);
+    for name in listed {
+        for (wanted, list) in names.iter().zip([&mut found.stem_named, &mut found.full_named]) {
+            if name == wanted {
+                list.insert(0, name.clone());
+            } else if name.eq_ignore_ascii_case(wanted) {
+                list.push(name.clone());
+            }
+        }
+        if name == file {
+            itself = true;
+        } else if name.eq_ignore_ascii_case(file) {
+            twin = true;
+        } else if let Some((other, extension)) = name.rsplit_once('.')
+            && other.eq_ignore_ascii_case(stem)
+            && SIDECAR_RAWS.iter().any(|known| extension.eq_ignore_ascii_case(known))
+        {
+            found.shared = true;
+        }
+    }
+    // Only a folder that tells letter case apart lists both, and then they are two photos (`IMG.NEF`, `IMG.nef`):
+    // `IMG.xmp` may be either's, and a sidecar under the full name is the raw's only in its own letter case.
+    if itself && twin {
+        found.shared = true;
+        found.full_named.retain(|name| *name == names[1]);
+    }
+    found
+}
+
+/// The raw formats Camera Raw keeps a sidecar for (a DNG holds its settings itself).
+const SIDECAR_RAWS: &[&str] = &[
+    "3fr", "arw", "cr2", "cr3", "crw", "dcr", "erf", "fff", "iiq", "kdc", "mef", "mos", "mrw", "nef", "nrw", "orf", "pef", "raf", "raw", "rw2", "rwl", "sr2",
+    "srf", "srw", "x3f",
+];
+
+fn is_dng(raw: &str) -> bool {
+    let (dir, _) = names(raw);
+    raw.get(dir.len()..).and_then(|file| file.rsplit_once('.')).is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("dng"))
+}
+
+/// The folder of `raw`, and the two names its sidecar can have, the usual one first.
+fn names(raw: &str) -> (&str, [String; 2]) {
+    let cut = raw.rfind(std::path::is_separator).map_or(0, |at| at + 1);
+    let (dir, file) = raw.split_at(cut);
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    (dir, [format!("{stem}.xmp"), format!("{file}.xmp")])
+}
+
+/// What an error of [`update`] says about the sidecar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteState {
+    /// The file holds what it held: nothing was written, a failed write was undone, or the file is no longer the one
+    /// that was opened.
+    Untouched,
+    /// A write was started on the opened file and could not be verified.
+    Unknown,
+    /// The new bytes were written to the opened file, synced and read back; what failed came after.
+    Verified,
+}
+
+/// An error raised once writing had started.
+#[derive(Debug)]
+struct AfterWrite {
+    state: WriteState,
+    message: String,
+}
+
+impl std::fmt::Display for AfterWrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for AfterWrite {}
+
+fn after_write(state: WriteState, kind: io::ErrorKind, message: String) -> io::Error {
+    io::Error::new(kind, AfterWrite { state, message })
+}
+
+/// The [`WriteState`] of an error returned by [`update`].
+pub fn write_state(error: &io::Error) -> WriteState {
+    error.get_ref().and_then(|inner| inner.downcast_ref::<AfterWrite>()).map_or(WriteState::Untouched, |after| after.state)
+}
+
+/// Writes `new` into the sidecar, which must still hold `expected`. Refuses a link, a read-only,
+/// locked or changed file, one another save is working on, and one with an unresolved earlier
+/// write. `Ok` only when the outcome is recorded and the backup is gone. A write that fails is
+/// undone before the lock is released, where the file holds only what that write left.
+pub fn update(sidecar: &Path, expected: &[u8], new: &[u8], backups: &Path) -> io::Result<()> {
+    update_at(sidecar, expected, new, backups, |_, _| Ok(()))
+}
+
+/// Where [`update_at`] has got to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    /// The file is about to be written. A test fails the write here: what it puts in the buffer is what the file is
+    /// left holding.
+    Write,
+    /// The new bytes are written; which file has the sidecar's name is not looked up yet.
+    Identify,
+    /// The file has been read back, into the buffer `reached` is given; it is not compared yet.
+    ReadBack,
+    /// The new bytes are verified; the outcome is not recorded yet.
+    Written,
+    /// The outcome is recorded; the backup is still there.
+    Recorded,
+}
+
+/// [`update`], telling `reached` how far it is: tests stop it there, or change what was read back.
+fn update_at(sidecar: &Path, expected: &[u8], new: &[u8], backups: &Path, mut reached: impl FnMut(Step, &mut Vec<u8>) -> io::Result<()>) -> io::Result<()> {
+    if new.len() > MAX_XMP_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "the sidecar would be too large"));
+    }
+    let destination = Destination::new(sidecar, backups);
+    create_private(backups)?;
+    // Declared first, so released last.
+    let _claim = destination.claim()?;
+    let mut file = open_locked(sidecar)?;
+    reconcile(&mut file, &destination)?;
+    // A write cut off before the folder was renamed or moved is recorded under the path the file had then.
+    for moved in strays(identity(&file)?, backups, &destination.backup)? {
+        let _claim = moved.claim()?;
+        reconcile(&mut file, &moved)?;
+    }
+    if read(&mut file)? != expected {
+        return Err(changed());
+    }
+    let id = identity(&file)?;
+    let record = destination.pending(id, expected, new);
+    photocraft_format::atomic_write(&destination.backup, &record)?;
+    // Nothing is written over before the copy of it has been read back.
+    if read_record(&destination.backup)?.as_ref() != Some(&record) {
+        return Err(io::Error::other("the backup did not read back as written"));
+    }
+    // A failed write is undone while the lock is held, when the file holds nothing but what the write left there.
+    let mut left = Vec::new();
+    let begun = reached(Step::Write, &mut left);
+    #[cfg(test)]
+    if begun.is_err() {
+        file.set_len(0)?;
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(&left)?;
+    }
+    let written = begun.and_then(|()| rewrite(&mut file, new));
+    if let Err(error) = written {
+        return Err(match put_back(&mut file, expected, new) {
+            Ok(()) => {
+                // Left behind, it is set aside the next time, beside a file that holds the earlier version.
+                let _ = fs::remove_file(&destination.backup);
+                io::Error::new(error.kind(), format!("the sidecar could not be written ({error}); the earlier version was put back"))
+            }
+            Err(kept) => {
+                let message = format!(
+                    "the sidecar may be partly written: {error}. The earlier version was not put back: {kept}. Both versions are in {}",
+                    destination.backup.display()
+                );
+                after_write(WriteState::Unknown, error.kind(), message)
+            }
+        });
+    }
+    // A program may have put another file there, or ignored the lock, meanwhile. A lookup or a read that fails, or the
+    // same file not holding what was written, leaves the write unverified, which is not the same as not made: the
+    // backup stays.
+    let unverified = |kind: io::ErrorKind, why: String| {
+        let message = format!("the sidecar was written, but {why}. Both versions are in {}", destination.backup.display());
+        after_write(WriteState::Unknown, kind, message)
+    };
+    let found = reached(Step::Identify, &mut Vec::new())
+        .and_then(|()| identity_at(sidecar))
+        .map_err(|error| unverified(error.kind(), format!("the file could not be identified afterwards: {error}")))?;
+    if found != id {
+        return Err(changed());
+    }
+    let mut back = Vec::new();
+    read(&mut file)
+        .and_then(|bytes| {
+            back = bytes;
+            reached(Step::ReadBack, &mut back)
+        })
+        .map_err(|error| unverified(error.kind(), format!("it could not be read back: {error}")))?;
+    if back != new {
+        return Err(unverified(io::ErrorKind::Other, "it does not read back as written".to_string()));
+    }
+    // The outcome is recorded before the copy goes, so a finished write is never undone.
+    let unrecorded =
+        |error: io::Error| after_write(WriteState::Verified, error.kind(), format!("the sidecar was written, but that could not be recorded: {error}"));
+    reached(Step::Written, &mut Vec::new()).map_err(unrecorded)?;
+    if read_record(&destination.backup).map_err(unrecorded)?.as_ref() != Some(&record) {
+        return Err(unrecorded(io::Error::other("its backup is no longer the one this save made")));
+    }
+    photocraft_format::atomic_write(&destination.backup, &destination.committed()).map_err(unrecorded)?;
+    reached(Step::Recorded, &mut Vec::new())
+        .and_then(|()| fs::remove_file(&destination.backup))
+        .map_err(|error| after_write(WriteState::Verified, error.kind(), format!("the sidecar was written, but its backup could not be removed: {error}")))
+}
+
+/// Settles a write [`update`] didn't finish. The sidecar is written only to put the earlier version
+/// back into a file that the cut-off write alone can have left as it is. An error when it can't be
+/// told what happened, which keeps the file and the backup as they are.
+pub fn recover(sidecar: &Path, backups: &Path) -> io::Result<()> {
+    let destination = Destination::new(sidecar, backups);
+    let own = destination.backup.try_exists()?;
+    // The same file, written to under the path it had before its folder was renamed or moved.
+    let moved = match identity_at(sidecar) {
+        Ok(id) => strays(id, backups, &destination.backup)?,
+        Err(_) => Vec::new(),
+    };
+    for destination in own.then_some(destination).into_iter().chain(moved) {
+        settle(sidecar, &destination)?;
+    }
+    Ok(())
+}
+
+/// [`recover`] for one record: `destination`'s, of a write made to `sidecar`.
+fn settle(sidecar: &Path, destination: &Destination) -> io::Result<()> {
+    // Everything is decided under the claim, so a write that is still running keeps its backup.
+    let _claim = destination.claim()?;
+    match open_locked(sidecar) {
+        Ok(mut file) => reconcile(&mut file, destination),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let Some(record) = read_record(&destination.backup)? else { return Ok(()) };
+            match destination.decode(&record) {
+                Some(Record::Committed) => fs::remove_file(&destination.backup)?,
+                Some(Record::Pending { original, intended, .. }) => {
+                    return Err(destination.conflict("the sidecar is no longer where it was", &record, Some((original, intended))));
+                }
+                None => return Err(destination.conflict(DAMAGED, &record, None)),
+            }
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// A write [`recover_all`] could not settle.
+#[derive(Debug)]
+pub struct Unsettled {
+    /// The sidecar the write was made to, as it was named then; `None` when the record doesn't say.
+    pub sidecar: Option<String>,
+    /// The record of the write, in the backup folder.
+    pub backup: PathBuf,
+    /// Why, and where the two versions are kept.
+    pub error: io::Error,
+}
+
+/// [`recover`] for every write [`update`] left unfinished, whichever photos are opened: for the start
+/// of the app. Returns the writes that can't be settled now, the file and both versions kept. Among
+/// them is a sidecar that is no longer where it was: one whose folder was renamed or moved on its
+/// volume is settled when it is next opened, as the same file. An error when the folder can't be listed.
+pub fn recover_all(backups: &Path) -> io::Result<Vec<Unsettled>> {
+    let mut left = Vec::new();
+    for backup in backups_in(backups)? {
+        let record = match read_record(&backup) {
+            Ok(Some(record)) => record,
+            Ok(None) => continue,
+            Err(error) => {
+                left.push(Unsettled { sidecar: None, backup, error });
+                continue;
+            }
+        };
+        let destination = Destination::of(&backup, &record);
+        // A write that is still running, here or in another window of the app, is not an interrupted one.
+        if destination.as_ref().is_some_and(|destination| destination.claim().is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)) {
+            continue;
+        }
+        let (sidecar, outcome) = match destination.as_ref().map(|destination| (destination, destination.decode(&record))) {
+            Some((destination, Some(Record::Committed))) => (None, destination.claim().and_then(|_claim| fs::remove_file(&backup))),
+            Some((destination, Some(Record::Pending { sidecar, .. }))) => (Some(sidecar.to_string()), settle(Path::new(sidecar), destination)),
+            _ => (None, Err(io::Error::new(io::ErrorKind::InvalidData, format!("{DAMAGED}: {}", backup.display())))),
+        };
+        if let Err(error) = outcome {
+            left.push(Unsettled { sidecar, backup, error });
+        }
+    }
+    Ok(left)
+}
+
+/// The records in the backup folder, in the order of their names; none when there is no folder.
+fn backups_in(backups: &Path) -> io::Result<Vec<PathBuf>> {
+    let entries = match fs::read_dir(backups) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension().is_some_and(|extension| extension == "xmpbak") {
+            found.push(path);
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// The pending writes recorded for the file with the identity `id` under another path than the one `own` is the
+/// record of: its folder was renamed or moved, or its drive has another letter, since the write. Only the start of
+/// each record is read; the whole of it is checked before anything is done on its word.
+fn strays(id: [u64; 3], backups: &Path, own: &Path) -> io::Result<Vec<Destination>> {
+    let mut found = Vec::new();
+    for backup in backups_in(backups)? {
+        if backup == own {
+            continue;
+        }
+        let mut start = Vec::new();
+        match File::open(&backup) {
+            Ok(file) => file.take(HEAD as u64 + 24).read_to_end(&mut start)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        let recorded = start.get(HEAD..).unwrap_or_default().as_chunks::<8>().0.iter().map(|number| u64::from_le_bytes(*number));
+        if start.get(MAGIC.len()) == Some(&PENDING)
+            && recorded.eq(id)
+            && let Some(destination) = Destination::of(&backup, &start)
+        {
+            found.push(destination);
+        }
+    }
+    Ok(found)
+}
+
+/// [`recover`] for whichever sidecar `raw` has, or had under its usual names.
+pub fn recover_raw(raw: &str, backups: &Path) -> io::Result<()> {
+    // Usually no write is pending at all: the filmstrip asks often, so look no further then.
+    let none = match fs::read_dir(backups) {
+        Ok(mut entries) => !entries.any(|entry| entry.map_or(true, |entry| entry.path().extension().is_some_and(|x| x == "xmpbak"))),
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+    };
+    if none {
+        return Ok(());
+    }
+    let (dir, names) = names(raw);
+    // A folder that can't be listed still has its usual names checked.
+    let found = find(raw).ok().flatten();
+    for path in found.into_iter().chain(names.map(|name| format!("{dir}{name}"))) {
+        recover(Path::new(&path), backups)?;
+    }
+    Ok(())
+}
+
+/// Leaves the record of a write of `intended` over `original` that has not touched the sidecar yet, as [`update`]
+/// does before it writes: for tests of what is done with a write that was cut off.
+#[cfg(any(test, feature = "testgen"))]
+pub fn leave_pending(sidecar: &Path, backups: &Path, original: &[u8], intended: &[u8]) -> io::Result<()> {
+    create_private(backups)?;
+    let destination = Destination::new(sidecar, backups);
+    fs::write(&destination.backup, destination.pending(identity_at(sidecar)?, original, intended))
+}
+
+/// Settles the pending write recorded for the locked sidecar, if any. The caller holds the claim.
+fn reconcile(file: &mut File, destination: &Destination) -> io::Result<()> {
+    let backup = &destination.backup;
+    let Some(record) = read_record(backup)? else { return Ok(()) };
+    // The whole record is checked before anything is done on its word.
+    let (id, original, intended) = match destination.decode(&record) {
+        Some(Record::Committed) => {
+            fs::remove_file(backup)?;
+            return Ok(());
+        }
+        Some(Record::Pending { id, original, intended, .. }) => (id, original, intended),
+        None => return Err(destination.conflict(DAMAGED, &record, None)),
+    };
+    let both = Some((original, intended));
+    // Before the content: a file put there with the same bytes is not the one that was written.
+    if identity(file)? != id {
+        return Err(destination.conflict("another file has taken the sidecar's place", &record, both));
+    }
+    let current = read(file)?;
+    if current == intended {
+        file.sync_all()?;
+        photocraft_format::atomic_write(backup, &destination.committed())?;
+        fs::remove_file(backup)?;
+        return Ok(());
+    }
+    if current != original {
+        // Neither version. Another program's work is never written over: both versions are kept for the user.
+        if !torn(&current, intended) {
+            return Err(destination.conflict("the sidecar holds neither the earlier nor the new version", &record, both));
+        }
+        // Only the cut-off write leaves that in the file it was made to: the earlier version goes back.
+        rewrite(file, original)?;
+    }
+    file.sync_all()?;
+    // The unsaved bytes are set aside with the old ones, not thrown away.
+    fs::rename(backup, destination.beside(&record, "kept"))?;
+    Ok(())
+}
+
+fn changed() -> io::Error {
+    io::Error::other("the sidecar was changed by another program")
+}
+
+/// Whether `current` is what a cut-off write of `intended` leaves, and nothing a program would write: nothing at all,
+/// or a start of `intended` that is not complete XML. A start that is complete XML may be another program's edit.
+fn torn(current: &[u8], intended: &[u8]) -> bool {
+    current.len() < intended.len() && intended.starts_with(current) && (current.is_empty() || !complete_xml(current))
+}
+
+/// Whether `bytes` hold a whole XML element: every tag closed by its own end tag.
+fn complete_xml(bytes: &[u8]) -> bool {
+    craft_xml::Options { strict_end_tags: true, ..craft_xml::Options::default() }.parse(bytes).is_ok()
+}
+
+/// Puts `original` back into the locked file after a write of `intended` failed, when the file holds only what that
+/// write left. An error when it holds anything else, or when it can't be done.
+fn put_back(file: &mut File, original: &[u8], intended: &[u8]) -> io::Result<()> {
+    let current = read(file)?;
+    if current == original {
+        return Ok(());
+    }
+    if !torn(&current, intended) {
+        return Err(io::Error::other("the file holds something else"));
+    }
+    rewrite(file, original)
+}
+
+/// What tells one file from another put in its place: its volume or device, its number there and
+/// its creation time (0 where there is none).
+fn identity(file: &File) -> io::Result<[u64; 3]> {
+    #[cfg(windows)]
+    {
+        let information = winapi_util::file::information(file)?;
+        Ok([information.volume_serial_number(), information.file_index(), created(&file.metadata()?)])
+    }
+    #[cfg(unix)]
+    {
+        Ok(identity_of(&file.metadata()?))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = file;
+        Err(io::Error::new(io::ErrorKind::Unsupported, "files can't be told apart on this system"))
+    }
+}
+
+#[cfg(unix)]
+fn identity_of(metadata: &fs::Metadata) -> [u64; 3] {
+    use std::os::unix::fs::MetadataExt;
+    [metadata.dev(), metadata.ino(), created(metadata)]
+}
+
+fn created(metadata: &fs::Metadata) -> u64 {
+    let created = metadata.created().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
+    created.map_or(0, |at| u64::try_from(at.as_nanos()).unwrap_or(u64::MAX))
+}
+
+/// [`identity`] of the regular file that has this name now; a link is not followed.
+fn identity_at(path: &Path) -> io::Result<[u64; 3]> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file (links are not written through)"));
+    }
+    // Not by opening it on Unix: on some network file systems closing that would drop the lock.
+    #[cfg(unix)]
+    {
+        Ok(identity_of(&metadata))
+    }
+    #[cfg(not(unix))]
+    {
+        identity(&File::open(path)?)
+    }
+}
+
+/// How many names (hard links) the file has.
+fn names_of(file: &File) -> io::Result<u64> {
+    #[cfg(unix)]
+    {
+        Ok(std::os::unix::fs::MetadataExt::nlink(&file.metadata()?))
+    }
+    #[cfg(windows)]
+    {
+        Ok(winapi_util::file::information(file)?.number_of_links())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = file;
+        Ok(1)
+    }
+}
+
+/// The existing regular, writable file, opened without truncating it and locked until dropped.
+fn open_locked(path: &Path) -> io::Result<File> {
+    let before = identity_at(path)?;
+    // Checked here too: a privileged user can open a read-only file for writing.
+    if fs::symlink_metadata(path)?.permissions().readonly() {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the file is read-only"));
+    }
+    let file = OpenOptions::new().read(true).write(true).open(path)?;
+    locked(file.try_lock())?;
+    if !file.metadata()?.is_file() || identity(&file)? != before {
+        return Err(changed());
+    }
+    if names_of(&file)? > 1 {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "the file has more than one name (a hard link)"));
+    }
+    Ok(file)
+}
+
+/// Without a lock nothing is written, also where the file system has none.
+fn locked(result: Result<(), TryLockError>) -> io::Result<()> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(TryLockError::WouldBlock) => Err(io::Error::new(io::ErrorKind::WouldBlock, "the file is locked by another program")),
+        Err(TryLockError::Error(error)) => Err(io::Error::new(error.kind(), format!("the file can't be locked: {error}"))),
+    }
+}
+
+fn read(file: &mut File) -> io::Result<Vec<u8>> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_XMP_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Empties the file, writes `bytes` into it, syncs and reads back. Emptied first, so that a cut-off
+/// write leaves only a start of `bytes`, never a mix with what was there.
+fn rewrite(file: &mut File, bytes: &[u8]) -> io::Result<()> {
+    file.set_len(0)?;
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    if read(file)? != bytes {
+        return Err(io::Error::other("the sidecar did not read back as written"));
+    }
+    Ok(())
+}
+
+fn create_private(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
+const DAMAGED: &str = "its backup is damaged";
+/// More than a path is long; a record that names a longer one does not read as a record.
+const MAX_PATH_BYTES: u64 = 128 * 1024;
+
+/// One sidecar's files in the backup folder.
+struct Destination {
+    /// Hash of the sidecar's full path, its name in any letter case, whether or not it is there.
+    key: blake3::Hash,
+    backup: PathBuf,
+    claim: PathBuf,
+    /// The sidecar's full path, for the record of a write to it; empty when made from a record ([`Destination::of`]).
+    path: String,
+}
+
+/// What a backup holds.
+enum Record<'a> {
+    /// A write that may be unfinished.
+    Pending { id: [u64; 3], sidecar: &'a str, original: &'a [u8], intended: &'a [u8] },
+    /// One that was verified.
+    Committed,
+}
+
+impl Destination {
+    fn new(sidecar: &Path, backups: &Path) -> Self {
+        let parent = sidecar.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let parent = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+        let name = sidecar.file_name().unwrap_or_default().as_encoded_bytes().to_ascii_lowercase();
+        let key = blake3::hash(&[parent.as_os_str().as_encoded_bytes(), b"/", &name].concat());
+        let hex = key.to_hex();
+        let path = std::path::absolute(sidecar).unwrap_or_else(|_| sidecar.to_path_buf()).to_string_lossy().into_owned();
+        Self { key, backup: backups.join(format!("{hex}.xmpbak")), claim: backups.join(format!("{hex}.claim")), path }
+    }
+
+    /// The destination the record `backup`, which starts with `start`, was made for, wherever its sidecar is now.
+    /// `None` when that is no record.
+    fn of(backup: &Path, start: &[u8]) -> Option<Self> {
+        let key: [u8; 32] = start.strip_prefix(MAGIC)?.get(1..33)?.try_into().ok()?;
+        Some(Self { key: blake3::Hash::from_bytes(key), backup: backup.to_path_buf(), claim: backup.with_extension("claim"), path: String::new() })
+    }
+
+    /// Held until dropped; who holds it alone touches the backup. The file stays: removing it
+    /// would let two writers each lock their own.
+    fn claim(&self) -> io::Result<File> {
+        let file = OpenOptions::new().write(true).create(true).truncate(false).open(&self.claim)?;
+        locked(file.try_lock())?;
+        Ok(file)
+    }
+
+    /// A record: the magic, the phase, the destination, the body and a checksum of all of it.
+    fn record(&self, phase: u8, body: &[u8]) -> Vec<u8> {
+        let mut record = [MAGIC, &[phase], self.key.as_bytes(), body].concat();
+        let sum = blake3::hash(&record);
+        record.extend_from_slice(sum.as_bytes());
+        record
+    }
+
+    fn pending(&self, id: [u64; 3], original: &[u8], intended: &[u8]) -> Vec<u8> {
+        let mut body = Vec::new();
+        for number in id {
+            body.extend_from_slice(&number.to_le_bytes());
+        }
+        for part in [self.path.as_bytes(), original, intended] {
+            body.extend_from_slice(&(part.len() as u64).to_le_bytes());
+            body.extend_from_slice(part);
+        }
+        self.record(PENDING, &body)
+    }
+
+    fn committed(&self) -> Vec<u8> {
+        self.record(COMMITTED, &[])
+    }
+
+    /// `None` for a record that isn't whole, or is another sidecar's.
+    fn decode<'a>(&self, record: &'a [u8]) -> Option<Record<'a>> {
+        fn number(body: &mut &[u8]) -> Option<u64> {
+            let whole = *body;
+            let (bytes, rest) = whole.split_at_checked(8)?;
+            *body = rest;
+            Some(u64::from_le_bytes(bytes.try_into().ok()?))
+        }
+        let (content, sum) = record.split_at_checked(record.len().checked_sub(32)?)?;
+        if blake3::hash(content).as_bytes() != sum {
+            return None;
+        }
+        let (phase, rest) = content.strip_prefix(MAGIC)?.split_first()?;
+        let mut body = rest.strip_prefix(&self.key.as_bytes()[..])?;
+        match *phase {
+            COMMITTED => body.is_empty().then_some(Record::Committed),
+            PENDING => {
+                let id = [number(&mut body)?, number(&mut body)?, number(&mut body)?];
+                let mut parts: [&[u8]; 3] = [&[]; 3];
+                for part in &mut parts {
+                    let length = usize::try_from(number(&mut body)?).ok()?;
+                    (*part, body) = body.split_at_checked(length)?;
+                }
+                let [sidecar, original, intended] = parts;
+                let sidecar = std::str::from_utf8(sidecar).ok()?;
+                body.is_empty().then_some(Record::Pending { id, sidecar, original, intended })
+            }
+            _ => None,
+        }
+    }
+
+    /// A name beside the backup that only this record gets.
+    fn beside(&self, record: &[u8], suffix: &str) -> PathBuf {
+        let sum = blake3::hash(record).to_hex();
+        self.backup.with_extension(format!("{}.{suffix}", sum.get(..16).unwrap_or_default()))
+    }
+
+    /// The error for a write that can't be settled, with plain copies of both versions made for the
+    /// user to choose from.
+    fn conflict(&self, why: &str, record: &[u8], both: Option<(&[u8], &[u8])>) -> io::Error {
+        let mut copies = String::new();
+        if let Some((original, intended)) = both {
+            let [old, new] = ["original.xmp", "unsaved.xmp"].map(|suffix| self.beside(record, suffix));
+            if photocraft_format::atomic_write(&old, original).and_then(|()| photocraft_format::atomic_write(&new, intended)).is_ok() {
+                copies = format!(" The earlier version is {} and the unsaved one is {}.", old.display(), new.display());
+            }
+        }
+        io::Error::other(format!(
+            "an earlier save was interrupted and {why}; nothing was written.{copies} Keep what you need, then move {} elsewhere to edit the sidecar as it is now",
+            self.backup.display()
+        ))
+    }
+}
+
+/// `None` when there is no record.
+fn read_record(backup: &Path) -> io::Result<Option<Vec<u8>>> {
+    match photocraft_format::read_file_limited(backup, 2 * (MAX_XMP_BYTES as u64 + 8) + MAX_PATH_BYTES + 136) {
+        Ok(record) => Ok(Some(record)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+#[path = "xmp_sidecar_tests.rs"]
+mod tests;
