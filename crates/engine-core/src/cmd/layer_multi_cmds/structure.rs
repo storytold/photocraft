@@ -703,13 +703,13 @@ pub fn set_visible_selected(s: &mut Session, visible: bool) -> Result<Value> {
 mod group_from_layers_keeps_layer_tags_tests;
 
 #[cfg(test)]
+#[path = "../../layer_delete_several_active_tests.rs"]
+mod layer_delete_several_active_tests;
+
+#[cfg(test)]
 #[path = "group_from_layers_lock_carry_tests.rs"]
 mod group_from_layers_lock_carry_tests;
 
 #[cfg(test)]
 #[path = "group_from_layers_artboard_tests.rs"]
 mod group_from_layers_artboard_tests;
-
-#[cfg(test)]
-#[path = "../../layer_delete_several_active_tests.rs"]
-mod layer_delete_several_active_tests;
