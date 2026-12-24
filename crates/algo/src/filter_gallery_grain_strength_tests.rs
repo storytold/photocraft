@@ -54,6 +54,8 @@ fn soft_noise_is_bell_shaped_and_grows_with_intensity() {
     let (soft, regular, weak) = (noise(SOFT, 40.0), noise(REGULAR, 40.0), noise(SOFT, 20.0));
     for ((soft, regular), weak) in soft.iter().zip(&regular).zip(&weak) {
         let sd = spread(soft);
+        // The reference application measures a spread of about 19 levels (of 255) at Intensity 40.
+        assert!((sd * 255.0 - 19.0).abs() < 1.5, "soft spread is {} levels, not about 19", sd * 255.0);
         assert!(sd > spread(regular) * 0.55, "soft is too faint: {sd}");
         assert!(peak(soft) > peak(regular), "soft has no far outliers");
         // A bell curve keeps about two thirds of its samples within one deviation, an even spread under 60%.
@@ -67,8 +69,10 @@ fn soft_noise_is_bell_shaped_and_grows_with_intensity() {
 fn noise_keeps_the_mean_and_is_independent_per_channel() {
     for ty in [REGULAR, SOFT] {
         let n = noise(ty, 40.0);
+        for (c, channel) in n.iter().enumerate() {
+            assert!(mean(channel).abs() < 0.005, "type {ty}: channel {c} mean moved");
+        }
         for (a, b) in [(0, 1), (0, 2), (1, 2)] {
-            assert!(mean(&n[a]).abs() < 0.005, "type {ty}: mean moved");
             let product: Vec<f32> = n[a].iter().zip(&n[b]).map(|(x, y)| x * y).collect();
             let correlation = mean(&product) / (spread(&n[a]) * spread(&n[b]));
             assert!(correlation.abs() < 0.05, "type {ty}: channels {a} and {b} correlate by {correlation}");
