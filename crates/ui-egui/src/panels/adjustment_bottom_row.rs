@@ -4,7 +4,8 @@
 //! are greyed until the layer changed while the panel showed it (Color Balance uses its current tone values);
 //! holding View previous state shows the composite with
 //! the layer's settings from when the panel started showing it, and records nothing. Vibrance's Reset is enabled
-//! while one of its four values is not 0; it first returns to the settings the panel found, then to the defaults.
+//! while one of its four values is not 0; it first returns to the settings the panel found, then to the defaults, and
+//! its tooltip says which of the two the click does.
 
 use std::sync::Arc;
 
@@ -116,11 +117,13 @@ pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: 
         let by_key = previous.response.has_focus() && ui.input(|i| i.key_down(egui::Key::Space));
         hold(app, enabled && (previous.held || by_key));
 
-        let reset = IconButton::new(IconId::new("reset"))
-            .label(tl!("Reset to defaults"))
-            .tooltip(tl!("Return this adjustment to its default settings."))
-            .enabled(reset_enabled)
-            .show(ui);
+        // The first click of a Vibrance layer edited since the panel opened it returns to the opened settings.
+        let reset_tip = if vibrance_found(app, id, adj).is_some() {
+            tl!("Return this adjustment to its settings from when the panel opened the layer. The next click returns it to its default settings.")
+        } else {
+            tl!("Return this adjustment to its default settings.")
+        };
+        let reset = IconButton::new(IconId::new("reset")).label(tl!("Reset to defaults")).tooltip(reset_tip).enabled(reset_enabled).show(ui);
 
         let eye = IconId::new(if visible { "eye" } else { "eye_off" });
         let visibility = IconButton::new(eye).label(tl!("Layer visibility")).tooltip(tl!("Show or hide this adjustment layer.")).selected(visible).show(ui);
