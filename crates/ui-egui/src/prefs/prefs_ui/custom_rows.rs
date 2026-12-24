@@ -947,11 +947,15 @@ fn column_size_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str) {
             let converted = shown_in(next, unit.to_points(value, per_inch)).clamp(lo, hi);
             draft.set(unit_key, &next);
             store(draft, next, converted);
-            // The number changes away from the focus.
-            let number = Env::of(ui).units().number(converted, 0..=next.unit().decimals());
-            craft::ui::runtime::access::announce(ui.ctx(), format!("{label}: {number}"), craft::ui::runtime::access::Politeness::Polite);
+            announce_number(ui, label, converted, next.unit().decimals());
         }
     });
+}
+
+/// Says a number that changed away from the focus.
+fn announce_number(ui: &egui::Ui, label: &str, value: f64, decimals: usize) {
+    let number = Env::of(ui).units().number(value, 0..=decimals);
+    craft::ui::runtime::access::announce(ui.ctx(), format!("{label}: {number}"), craft::ui::runtime::access::Politeness::Polite);
 }
 
 /// Units & Rulers › Point/Pica Size (#26003): one radio button for each size, under the labels the dropdown had.
@@ -970,6 +974,14 @@ fn point_size_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     });
     if size != before {
         draft.set(POINT_SIZE, &size);
+        // The same points are another length now, which can be more than Width's unit allows.
+        let unit: prefs::ColumnUnit = draft.get(COLUMN_WIDTH_UNIT).unwrap_or_default();
+        let highest = unit.width_range().1;
+        let highest_points = unit.to_points(highest, size.per_inch());
+        if draft.get::<f64>(COLUMN_WIDTH).is_some_and(|points| points > highest_points) {
+            draft.set(COLUMN_WIDTH, &highest_points);
+            announce_number(ui, tl!("Width"), highest, unit.unit().decimals());
+        }
     }
 }
 

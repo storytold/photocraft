@@ -137,6 +137,19 @@ fn width_keeps_to_the_limits_of_its_unit() {
     }
 }
 
+/// 8 inches at 72.27 points per inch are more than 8 inches at 72.
+#[test]
+fn a_new_point_size_keeps_width_within_its_unit() {
+    let mut h = window(json!({"unitsAndRulers.pointSize": "traditional", "unitsAndRulers.columnWidth": 600}));
+    pick(&mut h, "Width Unit", "Inches");
+    assert_eq!(number(&h, "Width"), "8");
+    h.get_by_role_and_label(Role::RadioButton, "PostScript (72 points/inch)").click();
+    h.run_steps(4);
+    assert_eq!(number(&h, "Width"), "8");
+    apply_window(h.state_mut()).unwrap();
+    assert!((stored(&h).column_width - 576.0).abs() < 0.001, "{}", stored(&h).column_width);
+}
+
 /// Every limit a field shows can be stored: the engine refuses points outside its own range.
 #[test]
 fn the_ends_of_every_unit_can_be_applied() {
