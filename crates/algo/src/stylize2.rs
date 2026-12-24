@@ -84,6 +84,17 @@ pub(crate) fn extrude_reach(depth: f32) -> f32 {
     depth.clamp(0.0, 255.0) * 0.25
 }
 
+/// Top-left corner of the first cell of Extrude's grid. The grid is centred in `b`: its first line
+/// is at half of what whole cells leave over, rounded down, and the first cell is the cut-off one
+/// before that line, if there is one.
+fn extrude_grid_origin(b: Rect, cs: i32) -> (i32, i32) {
+    let start = |lo: i32, len: u32| match (len % cs as u32 / 2) as i32 {
+        0 => lo,
+        first_line => lo + first_line - cs,
+    };
+    (start(b.x0, b.width()), start(b.y0, b.height()))
+}
+
 /// Extrude: the bounds are cut into square cells. Blocks are pushed toward
 /// the viewer (front faces shift away from the bounds' centre by their
 /// height, with shaded sides); Pyramids raise four shaded triangular faces.
@@ -100,7 +111,8 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
     let half_diag = ((b.width() as f32).hypot(b.height() as f32) / 2.0).max(1.0);
     let reach = extrude_reach(spec.depth);
     let mut res = src.crop(out);
-    let cell_rect = |gx: i32, gy: i32| Rect::new(b.x0 + gx * cs, b.y0 + gy * cs, b.x0 + (gx + 1) * cs, b.y0 + (gy + 1) * cs);
+    let (x0, y0) = extrude_grid_origin(b, cs);
+    let cell_rect = |gx: i32, gy: i32| Rect::new(x0 + gx * cs, y0 + gy * cs, x0 + (gx + 1) * cs, y0 + (gy + 1) * cs);
     let incomplete = |r: &Rect| r.intersect(&b) != *r;
     // Average colour and height of a cell (cached for the last cell queried per pixel row).
     let cell_info = |gx: i32, gy: i32| -> ([f32; MAXC], f32) {
@@ -165,7 +177,7 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
             v
         };
         let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-        let (gx, gy) = ((x - b.x0).div_euclid(cs), (y - b.y0).div_euclid(cs));
+        let (gx, gy) = ((x - x0).div_euclid(cs), (y - y0).div_euclid(cs));
         match spec.kind {
             ExtrudeType::Pyramids => {
                 let r = cell_rect(gx, gy);
