@@ -103,9 +103,12 @@ fn matting_commands_fix_dark_fringes() {
         let d = active(&s).surface().unwrap().rgba(ex, 17);
         assert!(d[0] > 0.8, "{depth}: defringed edge takes the core red: {d:?}");
         s.execute("edit.undo", json!({})).unwrap();
+        // Color Decontaminate needs an enabled layer mask (#27198).
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
         s.execute("layer.matting.colorDecontaminate", json!({"amount": 100})).unwrap();
         let c = active(&s).surface().unwrap().rgba(ex, 17);
         assert!(c[0] > before[0], "{depth}: {before:?} → {c:?}");
+        s.execute("edit.undo", json!({})).unwrap();
         s.execute("edit.undo", json!({})).unwrap();
         s.execute("layer.matting.removeWhiteMatte", json!({})).unwrap();
     }
