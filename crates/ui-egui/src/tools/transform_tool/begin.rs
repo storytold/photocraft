@@ -27,7 +27,7 @@ fn type_allow(typed: bool) -> BoxAllow {
 }
 
 /// The session over the source frame `rect`: the stored settings, the interpolation default and the nudge pause.
-/// `warp_ok` is false where the content cannot warp (a lone mask or channel, several layers, a group, Content-Aware Scale).
+/// `warp_ok` is false where the content cannot warp (a lone mask or channel, several layers, a layer linked to the Background, a group, Content-Aware Scale).
 fn open_session(app: &PhotocraftApp, rect: [f64; 4], allow: BoxAllow, warp_ok: bool) -> TransformSession<SessionWarp> {
     configured(app, TransformSession::new(frame_of(rect)), allow, warp_ok)
 }
@@ -86,8 +86,8 @@ fn placed_of(doc: &Document, layer: &photocraft_doc::Layer, b: photocraft_geom::
 }
 
 /// The session over a smart object's own bounds, starting on the box its placement gives them.
-fn placed_session(app: &PhotocraftApp, source: [f64; 4], quad: [[f64; 2]; 4], allow: BoxAllow) -> TransformSession<SessionWarp> {
-    configured(app, TransformSession::with_state(frame_of(source), placed_state(quad)), allow, true)
+fn placed_session(app: &PhotocraftApp, source: [f64; 4], quad: [[f64; 2]; 4], allow: BoxAllow, warp_ok: bool) -> TransformSession<SessionWarp> {
+    configured(app, TransformSession::with_state(frame_of(source), placed_state(quad)), allow, warp_ok)
 }
 
 /// The "Don't show again" preference of the smart-filter notice.
@@ -296,7 +296,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
         let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
         app.ui.transform = Some(FreeTransform {
             warp_opening: None,
-            session: open_session(app, rect, type_allow(true), true),
+            session: open_session(app, rect, type_allow(true), !photocraft_engine::warp_cmds::linked_to_others(&doc, &[id])),
             id: session,
             layer: id.0,
             layers: Vec::new(),
@@ -324,7 +324,8 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
         placed_of(&doc, layer, b)
     };
     let allow = type_allow(photocraft_engine::transform_cmds::holds_type(layer));
-    let warp_ok = !frame_only && !matches!(layer.content, LayerContent::Group(_));
+    // Linked layers get a box over several, so a link left here is one to the Background (#28320).
+    let warp_ok = !frame_only && !matches!(layer.content, LayerContent::Group(_)) && !photocraft_engine::warp_cmds::linked_to_others(&doc, &[id]);
     let mut moving_area = texture.size().area();
     // A filter can leave a tiny cached result over a large source. Use the placed source's
     // footprint when known. Otherwise let the worker discover it.
@@ -338,7 +339,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     }
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
     let session_box = match &placed {
-        Some((source, quad, _)) => placed_session(app, *source, *quad, allow),
+        Some((source, quad, _)) => placed_session(app, *source, *quad, allow, warp_ok),
         None => open_session(app, rect, allow, warp_ok),
     };
     // An embedded smart object's box has the placement menu, Place and Cancel on top (#16732). A
@@ -654,10 +655,19 @@ pub const WARP_ONE_LAYER: &str = "Warp works on one layer at a time: select a si
 /// Why Warp refuses on a group (#16731).
 pub const WARP_GROUP: &str = "Warp doesn't work on a group";
 
-/// Why the open box can't warp: several layers (#6501) or a group (#16731).
+/// Does the box move one layer that is linked to the Background? The box leaves the Background out, so it has no
+/// `layers`, but the layer doesn't warp (#28320).
+fn moves_linked_layer(app: &PhotocraftApp, t: &FreeTransform) -> bool {
+    !t.selection
+        && t.target.is_none()
+        && t.path.is_none()
+        && app.session.active().is_some_and(|st| photocraft_engine::warp_cmds::linked_to_others(&st.doc, &[LayerId(t.layer)]))
+}
+
+/// Why the open box can't warp: several layers (#6501), a link to the Background (#28320) or a group (#16731).
 pub(super) fn warp_refusal(app: &PhotocraftApp) -> Option<&'static str> {
     let t = app.ui.transform.as_ref()?;
-    if !t.layers.is_empty() { Some(WARP_ONE_LAYER) } else { moves_group(app, t).then_some(WARP_GROUP) }
+    if !t.layers.is_empty() || moves_linked_layer(app, t) { Some(WARP_ONE_LAYER) } else { moves_group(app, t).then_some(WARP_GROUP) }
 }
 
 /// Reject unsupported boxes before a deferred command can report success. Paths
@@ -672,8 +682,8 @@ fn opening_warp_refusal(app: &PhotocraftApp) -> Option<&'static str> {
     if lone_surface(st, &json!({ "target": target })).ok()?.is_some() {
         return None;
     }
-    let targets = photocraft_engine::transform_cmds::box_targets(&st.doc, &photocraft_engine::transform_cmds::selection_targets(st));
-    if targets != [id] {
+    let targets = photocraft_engine::transform_cmds::selection_targets(st);
+    if targets != [id] || photocraft_engine::warp_cmds::linked_to_others(&st.doc, &targets) {
         return Some(WARP_ONE_LAYER);
     }
     matches!(st.doc.layer(id)?.content, LayerContent::Group(_)).then_some(WARP_GROUP)
