@@ -103,6 +103,8 @@ mod freeform_shift_tests;
 #[cfg(test)]
 mod gradient_enter_picker_tests;
 #[cfg(test)]
+mod gradient_enter_second_press_tests;
+#[cfg(test)]
 mod gradient_options_bar_mode_tests;
 #[cfg(test)]
 mod gradient_picker_gear_menu_tests;
