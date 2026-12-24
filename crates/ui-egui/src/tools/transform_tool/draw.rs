@@ -621,6 +621,10 @@ pub(super) fn show_warp(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview
         grid = grid.split(split);
     }
     grid = grid.guides(guide_look(&app.ui.tool_options.warp_guides));
+    // A preset style shows its bend handle only (below); its corners are the keyboard's alone (#29157).
+    if w.warp.style.is_preset() {
+        grid = grid.points_by_keyboard();
+    }
     let shown = grid.show_at(ui, rect);
     out.busy |= gesture_open(&shown.mesh.events);
     out.picked = shown.picked;
