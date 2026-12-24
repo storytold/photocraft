@@ -131,6 +131,24 @@ fn a_tool_preset_move_is_refused_while_sort_by_tool_is_on() {
     assert_eq!(panel_presets(&mut s)[0], before[1], "moves again once Sort by Tool is off");
 }
 
+/// autocraft-bot: a loaded set can hold a name twice; a rename or delete changes the picked row, not the first of the name.
+#[test]
+fn an_edit_of_a_repeated_tool_preset_name_changes_the_picked_row() {
+    use crate::presets::tools::ToolPreset;
+    let mut s = crate::session();
+    s.presets_mut().tool_presets =
+        [("Twin", "brush"), ("Twin", "crop")].map(|(name, tool)| ToolPreset { name: name.into(), tool: tool.into(), options: json!({}) }).into();
+    let rows = |s: &Session| s.presets().tool_presets.iter().map(|p| (p.name.clone(), p.tool.clone())).collect::<Vec<_>>();
+    let row = |name: &str, tool: &str| (name.to_string(), tool.to_string());
+
+    s.execute(CMD, json!({"action": "rename", "kind": "tools", "index": 1, "newName": "Other"})).unwrap();
+    assert_eq!(rows(&s), [row("Twin", "brush"), row("Other", "crop")]);
+
+    s.presets_mut().tool_presets[1].name = "Twin".into();
+    s.execute(CMD, json!({"action": "delete", "kind": "tools", "index": 1})).unwrap();
+    assert_eq!(rows(&s), [row("Twin", "brush")]);
+}
+
 /// CodeRabbit: a suffixed user contour name stays within the 255 characters a reload keeps, so the suffix cannot move to
 /// the other contour.
 #[test]

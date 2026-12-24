@@ -2,6 +2,7 @@
 //! Tools while it is the top dialog, and each Tools row shows its tool's icon.
 
 use craft::ui::dialog::{StackDialog as _, StandardPrompt};
+use craft::ui::runtime::commands::CommandRef;
 use egui::{Rect, Shape, TextureId};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -10,6 +11,7 @@ use serde_json::json;
 
 use super::{Manager, open_manager};
 use crate::input::shortcut_dispatch::tests::{app_harness, tap};
+use crate::panels::preset_browser::ToolPresetsCommand;
 use crate::{PhotocraftApp, Services};
 
 type H = Harness<'static, Box<PhotocraftApp>>;
@@ -70,6 +72,27 @@ fn it_opens_on_contours_with_nothing_selected_also_after_tools() {
         assert!(row.is_none_or(|row| row.accesskit_node().is_selected() != Some(true)), "{name} is not selected");
     }
     assert!(h.query_by_label("Linear").is_some(), "the first contour is listed");
+}
+
+/// autocraft-bot (#17815): the Tool Presets menu's Preset Manager… opens on Tools, the Edit menu's on Contours.
+#[test]
+fn the_tool_presets_menu_opens_it_on_tools() {
+    let app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    let mut h = app_harness(app);
+    let ctx = h.ctx.clone();
+    let from_panel = CommandRef::from(ToolPresetsCommand::PresetManager);
+    assert!(crate::panels::registry::run_fired(h.state_mut(), &ctx, &from_panel), "the entry belongs to the panel");
+    assert_eq!(kind(&h), "tools");
+    h.run_steps(4);
+    let first = h.state().session.presets().tool_presets[0].name.clone();
+    assert!(h.query_by_label_contains(&first).is_some(), "{first} is listed");
+
+    let id = h.state().framework.dialogs.get::<Manager>().unwrap().id();
+    h.state_mut().framework.dialogs.close_by_id(id);
+    h.run_steps(4);
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.presets.presetManager", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(kind(&h), "contours");
 }
 
 /// The picture a shape paints inside `row`: its texture and the region of it (icons share atlas pages).

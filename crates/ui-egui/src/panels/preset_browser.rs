@@ -1885,8 +1885,10 @@ pub(crate) fn tool_presets_run(app: &mut PhotocraftApp, ctx: &egui::Context, cmd
         ToolPresetsCommand::LargeList => remember_tool_presets_list_style(app, ToolPresetsListStyle::LargeList),
         ToolPresetsCommand::ResetTool => menu_command(app, crate::tools::tool_reset::RESET),
         ToolPresetsCommand::ResetAllTools => menu_command(app, crate::tools::tool_reset::RESET_ALL),
-        // PLAN: the Preset Manager has no Tools type yet; it opens on its first type until one exists.
-        ToolPresetsCommand::PresetManager => menu_command(app, "edit.presets.presetManager"),
+        ToolPresetsCommand::PresetManager => match crate::menus::invoke(app, ctx, "edit.presets.presetManager", json!({})) {
+            Ok(_) => crate::prefs_ui::presets::show_tools(app, ctx),
+            Err(error) => crate::dialogs::alerts::report_error(app, error),
+        },
         ToolPresetsCommand::ResetPresets => tool_preset_sets::ask_replace(app, tool_preset_sets::Source::Defaults),
         ToolPresetsCommand::LoadPresets => tool_preset_sets::load(app, "append"),
         ToolPresetsCommand::SavePresets => tool_preset_sets::save(app, None),

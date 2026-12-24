@@ -42,10 +42,24 @@ fn take_kind_keys(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     let pressed = KIND_KEYS.iter().find(|(_, keys)| shortcuts::parse(keys).is_some_and(|keys| ctx.input_mut(|i| i.consume_shortcut(&keys))));
     if let Some((kind, _)) = pressed.filter(|(kind, _)| *kind != shown)
-        && app.framework.dialogs.set_json_field(ctx, id, "kind", json!(kind)).is_ok()
+        && pick_kind(app, ctx, id, kind)
     {
         // The focus stays where it is, so the change is said.
         announce(ctx, kind_label(kind), Politeness::Polite);
+    }
+}
+
+/// Picks `kind` in the manager `id`'s Preset Type list; [`take_manager`] then loads its rows.
+fn pick_kind(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, kind: &str) -> bool {
+    app.framework.dialogs.set_json_field(ctx, id, "kind", json!(kind)).is_ok()
+}
+
+/// Shows the tool presets in the Preset Manager that was just opened: the Tool Presets menu's Preset Manager… (#17815).
+pub(crate) fn show_tools(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    if let Some(id) = app.framework.dialogs.get::<Manager>().map(|manager| manager.id())
+        && pick_kind(app, ctx, id, "tools")
+    {
+        take_manager(app);
     }
 }
 
@@ -75,7 +89,7 @@ fn load_rows(app: &mut PhotocraftApp, kind: &str) -> Vec<PresetRow<usize>> {
     load_names(app, kind).into_iter().enumerate().map(|(index, name)| PresetRow::item(index, name, 0)).collect()
 }
 
-/// Opens the Preset Manager, on Contours every time.
+/// Opens the Preset Manager, on Contours every time ([`show_tools`] then turns it to Tools).
 pub(crate) fn open_manager(app: &mut PhotocraftApp) -> DialogId {
     let mut manager = Manager::new(tl!("Preset Manager"), kinds(), "contours".to_string());
     manager.rows(load_rows(app, "contours"));
@@ -184,15 +198,19 @@ fn tool_preset_names(app: &PhotocraftApp) -> Vec<String> {
 
 /// After the Preset Manager renamed or deleted the tool preset at `at` of `before`, the Tool Presets panel's selection
 /// follows it as after the panel's own rename or delete: a rename moves it to the stored name (the one name the list
-/// did not have), a delete clears it.
+/// did not have), a delete clears it. It stays when another preset still has the selected name.
 fn follow_tool_preset_selection(app: &mut PhotocraftApp, before: &[String], at: usize, deleted: bool) {
     let id = preset_browser::TOOL_PRESETS.id;
     if before.get(at).is_none_or(|name| app.ui.presets_ui.selected.get(id) != Some(name)) {
         return;
     }
+    let names = tool_preset_names(app);
+    if app.ui.presets_ui.selected.get(id).is_some_and(|name| names.contains(name)) {
+        return;
+    }
     if deleted {
         app.ui.presets_ui.selected.remove(id);
-    } else if let Some(renamed) = tool_preset_names(app).into_iter().find(|name| !before.contains(name)) {
+    } else if let Some(renamed) = names.into_iter().find(|name| !before.contains(name)) {
         app.ui.presets_ui.selected.insert(id.into(), renamed);
     }
 }
