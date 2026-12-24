@@ -17,10 +17,10 @@ use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use crate::color_cmds::swatch_in_doc;
-use crate::commands::{cmyk_param, color_param, layer_param, parse_blend};
+use crate::commands::{cmyk_param, color_param, layer_param};
 use crate::content_sampling::{content_aware, content_aware_options};
-pub use crate::pixel_fill::greyed_modes;
-use crate::pixel_fill::{AlphaPaint, Blend, Source, alpha_paint_into, blend_into, check_mode_available, keep_in_color_table, snap_black_white};
+use crate::pixel_fill::{AlphaPaint, Blend, Source, alpha_paint_into, blend_into, check_mode_available, fill_mode, keep_in_color_table, snap_black_white};
+pub use crate::pixel_fill::{greyed_modes, normal_is_threshold};
 use crate::{EngineError, Result, Session};
 
 const CMD: &str = "edit.fill";
@@ -59,11 +59,6 @@ pub fn greyed_contents(mode: ColorMode) -> &'static [&'static str] {
     }
 }
 
-/// Whether a document of `mode` lists Normal as Threshold: its pixels are snapped to its colours, not blended (#17476).
-pub fn normal_is_threshold(mode: ColorMode) -> bool {
-    matches!(mode, ColorMode::Indexed | ColorMode::Bitmap)
-}
-
 fn bad(msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: CMD.into(), msg: msg.into() }
 }
@@ -76,21 +71,6 @@ fn contents(p: &Value) -> Result<&str> {
             CONTENTS.iter().find(|k| k.eq_ignore_ascii_case(c)).copied().ok_or_else(|| bad(format!("unknown contents `{c}` ({})", CONTENTS.join("|"))))
         }
         Some(v) => Err(bad(format!("`contents` must be a string, not {v}"))),
-    }
-}
-
-/// The `mode` param: a blend mode, or one of the two painting modes that are not layer modes (as on the Brush,
-/// #3439). `threshold` names Normal in a document whose list shows it so ([`normal_is_threshold`]).
-fn mode(p: &Value, doc: Option<ColorMode>) -> Result<(BlendMode, Option<AlphaPaint>)> {
-    match p.get("mode") {
-        None | Some(Value::Null) => Ok((BlendMode::Normal, None)),
-        Some(Value::String(m)) if m.eq_ignore_ascii_case("behind") => Ok((BlendMode::Normal, Some(AlphaPaint::Behind))),
-        Some(Value::String(m)) if m.eq_ignore_ascii_case("clear") => Ok((BlendMode::Normal, Some(AlphaPaint::Clear))),
-        Some(Value::String(m)) if m.eq_ignore_ascii_case("threshold") && doc.is_some_and(normal_is_threshold) => Ok((BlendMode::Normal, None)),
-        Some(Value::String(m)) => {
-            parse_blend(m).filter(|m| *m != BlendMode::PassThrough).map(|m| (m, None)).ok_or_else(|| bad(format!("unknown blend mode `{m}`")))
-        }
-        Some(v) => Err(bad(format!("`mode` must be a blend mode name, not {v}"))),
     }
 }
 
@@ -137,7 +117,7 @@ pub fn enabled(s: &Session) -> std::result::Result<(), String> {
 /// Edit › Fill.
 pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     let contents = contents(p)?;
-    let (mode, alpha_paint) = mode(p, s.active().map(|st| st.doc.mode))?;
+    let (mode, alpha_paint) = fill_mode(CMD, p, s.active().map(|st| st.doc.mode))?;
     let opacity = opacity(p, mode)?;
     let preserve = flag(p, "preserveTransparency", false)?;
     let channel = crate::channel_cmds::is_channel_target(p);

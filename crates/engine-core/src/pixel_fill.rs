@@ -6,6 +6,7 @@ use photocraft_compose::psblend;
 use photocraft_doc::Document;
 use photocraft_geom::{Rect, TILE_SIZE};
 use photocraft_raster::{Surface, from_rgba_into, to_rgba};
+use serde_json::Value;
 
 use crate::{EngineError, Result};
 
@@ -198,6 +199,28 @@ fn unavailable(cmd: &str, doc: &Document, blend: BlendMode) -> EngineError {
         other => format!("{other:?}"),
     };
     EngineError::BadParams { cmd: cmd.into(), msg: format!("{} is not available in {model} {}-bit documents", blend.label(), doc.depth.bits()) }
+}
+
+/// Whether a document of `mode` lists Normal as Threshold: its pixels are snapped to its colours, not blended (#17476).
+pub fn normal_is_threshold(mode: ColorMode) -> bool {
+    matches!(mode, ColorMode::Indexed | ColorMode::Bitmap)
+}
+
+/// The `mode` param of the fill command `cmd` in a document of `doc`: a blend mode, or one of the two painting modes that
+/// are not layer modes (as on the Brush, #3439). `threshold` names Normal in a document whose list shows it so
+/// ([`normal_is_threshold`]).
+pub fn fill_mode(cmd: &str, p: &Value, doc: Option<ColorMode>) -> Result<(BlendMode, Option<AlphaPaint>)> {
+    let bad = |msg: String| EngineError::BadParams { cmd: cmd.into(), msg };
+    match p.get("mode") {
+        None | Some(Value::Null) => Ok((BlendMode::Normal, None)),
+        Some(Value::String(m)) if m.eq_ignore_ascii_case("behind") => Ok((BlendMode::Normal, Some(AlphaPaint::Behind))),
+        Some(Value::String(m)) if m.eq_ignore_ascii_case("clear") => Ok((BlendMode::Normal, Some(AlphaPaint::Clear))),
+        Some(Value::String(m)) if m.eq_ignore_ascii_case("threshold") && doc.is_some_and(normal_is_threshold) => Ok((BlendMode::Normal, None)),
+        Some(Value::String(m)) => {
+            crate::commands::parse_blend(m).filter(|m| *m != BlendMode::PassThrough).map(|m| (m, None)).ok_or_else(|| bad(format!("unknown blend mode `{m}`")))
+        }
+        Some(v) => Err(bad(format!("`mode` must be a blend mode name, not {v}"))),
+    }
 }
 
 /// What a pixel of the filled area gets before blending.

@@ -1,0 +1,139 @@
+//! #29232: Fill Path applies Behind, Clear and Dissolve, as Edit › Fill does, and refuses a mode that does not exist.
+
+use photocraft_doc::{Document, Layer};
+use photocraft_raster::from_rgba;
+use serde_json::{Value, json};
+
+use crate::Session;
+
+const INK: [f32; 4] = [200.0 / 255.0, 30.0 / 255.0, 30.0 / 255.0, 1.0];
+
+/// A 60 x 40 document whose layer has three columns: opaque red, half transparent blue and nothing. The path "Box" leaves
+/// 4 px free on every side.
+fn session(background: bool, setup: impl FnOnce(&mut Session)) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 60, "height": 40, "background": if background { "white" } else { "transparent" }})).unwrap();
+    setup(&mut s);
+    if !background {
+        s.edit("setup", |doc, active| {
+            let bounds = doc.bounds();
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            let fmt = surf.format();
+            let mut data = Vec::new();
+            for _ in bounds.y0..bounds.y1 {
+                for x in bounds.x0..bounds.x1 {
+                    data.extend(from_rgba(&fmt, [[1.0, 0.0, 0.0, 1.0], [0.0, 128.0 / 255.0, 1.0, 128.0 / 255.0], [0.0; 4]][x as usize / 20]));
+                }
+            }
+            surf.write_region(bounds, &data);
+            Ok(())
+        })
+        .unwrap();
+    }
+    let knots = json!([[4.0, 4.0], [56.0, 4.0], [56.0, 36.0], [4.0, 36.0]]);
+    s.execute("path.set", json!({"name": "Box", "path": {"subpaths": [{"closed": true, "knots": knots}]}})).unwrap();
+    s
+}
+
+fn fill(s: &mut Session, mode: Value, opacity: f64) -> crate::Result<Value> {
+    s.execute("path.fill", json!({"name": "Box", "color": "#c81e1e", "mode": mode, "opacity": opacity}))
+}
+
+fn layer(s: &Session) -> &Layer {
+    let st = s.active().unwrap();
+    st.doc.layer(st.active_layer.unwrap()).unwrap()
+}
+
+fn at(s: &Session, x: i32, y: i32) -> [f32; 4] {
+    layer(s).surface().unwrap().rgba(x, y)
+}
+
+fn near(got: [f32; 4], want: [f32; 4]) -> bool {
+    got[3] == 0.0 && want[3] == 0.0 || got.iter().zip(want).all(|(g, w)| (g - w).abs() <= 1.01 / 255.0)
+}
+
+fn doc(s: &Session) -> (Document, usize) {
+    let st = s.active().unwrap();
+    ((*st.doc).clone(), st.history.past_len())
+}
+
+#[test]
+fn behind_and_clear_give_the_measured_pixels() {
+    let mixed = [100.0 / 255.0, 79.0 / 255.0, 143.0 / 255.0, 1.0];
+    for (mode, want) in [("behind", [[1.0, 0.0, 0.0, 1.0], mixed, INK]), ("clear", [[0.0; 4]; 3])] {
+        let mut s = session(false, |_| {});
+        let outside = [10, 30, 50].map(|x| at(&s, x, 1));
+        fill(&mut s, json!(mode), 100.0).unwrap();
+        for (x, want) in [10, 30, 50].into_iter().zip(want) {
+            assert!(near(at(&s, x, 20), want), "{mode} at {x}: {:?}", at(&s, x, 20));
+        }
+        assert_eq!([10, 30, 50].map(|x| at(&s, x, 1)), outside, "{mode}: outside the path");
+    }
+}
+
+#[test]
+fn a_background_layer_takes_behind_as_normal_and_clear_takes_its_alpha() {
+    let [normal, behind, clear] = ["normal", "behind", "clear"].map(|mode| {
+        let mut s = session(true, |_| {});
+        fill(&mut s, json!(mode), 60.0).unwrap();
+        let once = at(&s, 30, 20);
+        fill(&mut s, json!(mode), 100.0).unwrap();
+        (once, at(&s, 30, 20), at(&s, 1, 1))
+    });
+    assert_eq!(behind, normal);
+    assert!(near(normal.1, INK));
+    assert_eq!((clear.1[3], clear.2), (0.0, [1.0; 4]));
+}
+
+#[test]
+fn dissolve_at_half_leaves_whole_pixels() {
+    let mut s = session(false, |_| {});
+    fill(&mut s, json!("dissolve"), 50.0).unwrap();
+    let alphas: Vec<f32> = (41..55).flat_map(|x| (5..35).map(move |y| (x, y))).map(|(x, y)| at(&s, x, y)[3]).collect();
+    let painted = alphas.iter().filter(|a| **a == 1.0).count();
+    assert!(alphas.iter().all(|a| *a == 0.0 || *a == 1.0));
+    assert!((alphas.len() * 2 / 5..alphas.len() * 3 / 5).contains(&painted), "{painted} of {}", alphas.len());
+}
+
+/// Indexed Color and Bitmap have no transparency to paint, and their Dissolve keeps to the colours of the document.
+#[test]
+fn documents_of_few_colours_take_what_edit_fill_gives_them() {
+    let indexed = |s: &mut Session| {
+        s.execute("image.mode.indexedColor", json!({"palette": "web", "forced": "none", "dither": "none", "transparency": false})).map(|_| ()).unwrap();
+    };
+    let bitmap = |s: &mut Session| {
+        s.execute("image.mode.grayscale", json!({})).unwrap();
+        s.execute("image.mode.bitmap", json!({"method": "threshold"})).map(|_| ()).unwrap();
+    };
+    for (name, setup) in [("indexed", &indexed as &dyn Fn(&mut Session)), ("bitmap", &bitmap)] {
+        let mut s = session(true, setup);
+        let before = doc(&s);
+        for mode in ["behind", "clear"] {
+            assert!(fill(&mut s, json!(mode), 100.0).is_err(), "{name}: {mode}");
+        }
+        assert!(doc(&s) == before, "{name}: nothing changed");
+        fill(&mut s, json!("dissolve"), 50.0).unwrap();
+        let mut seen: Vec<[f32; 4]> = (5..55).flat_map(|x| (5..35).map(move |y| (x, y))).map(|(x, y)| at(&s, x, y)).collect();
+        seen.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        seen.dedup();
+        assert_eq!(seen.len(), 2, "{name}: {seen:?}");
+    }
+}
+
+#[test]
+fn a_mode_that_does_not_exist_or_cannot_run_changes_nothing() {
+    let mut s = session(false, |_| {});
+    let before = doc(&s);
+    for mode in [json!("behnid"), json!("passThrough"), json!(3)] {
+        assert!(fill(&mut s, mode.clone(), 100.0).is_err(), "{mode}");
+    }
+    assert!(doc(&s) == before);
+    s.execute("layer.setProps", json!({"locks": {"transparency": true}})).unwrap();
+    let before = doc(&s);
+    for mode in ["behind", "clear"] {
+        assert!(fill(&mut s, json!(mode), 100.0).is_err(), "{mode} with Lock Transparent Pixels");
+    }
+    assert!(doc(&s) == before);
+    fill(&mut s, json!("multiply"), 100.0).unwrap();
+    assert_eq!(at(&s, 50, 20)[3], 0.0, "the other modes keep the lock as before");
+}
