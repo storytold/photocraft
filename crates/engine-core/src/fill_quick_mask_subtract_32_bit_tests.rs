@@ -24,7 +24,7 @@ fn subtracted_color(color: [f32; 4], sample: SampleType, value: f32, opacity: f3
     };
     let mut surf = gray(value);
     let sel = coverage.map(gray);
-    let b = Blend { mode: BlendMode::Subtract, opacity, keep_alpha: false, restore: false, threshold: false, mask_target: true };
+    let b = Blend { mode: BlendMode::Subtract, opacity, keep_alpha: false, restore: false, threshold: false, mask_target: true, opacity_steps: false };
     let fill = if quick_mask { blend_into_float_quick_mask } else { blend_into };
     fill(&mut surf, AREA, &Source::Color(color), sel.as_ref(), b).unwrap();
     surf.sample_channel(4, 4, 0)
