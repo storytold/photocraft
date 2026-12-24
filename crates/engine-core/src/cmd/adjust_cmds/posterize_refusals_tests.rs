@@ -25,6 +25,12 @@ fn session(depth: u32) -> Session {
     s
 }
 
+/// The active layer's pixel at 6,6, inside the grey square.
+fn active_pixel(s: &Session) -> Vec<f32> {
+    let st = s.active().unwrap();
+    st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().pixel(6, 6)
+}
+
 fn steps(s: &Session) -> usize {
     s.active().unwrap().history.past_len()
 }
@@ -61,6 +67,34 @@ fn an_empty_pixel_layer_stops_with_the_empty_layer_alert() {
     assert_eq!(steps(&s), before, "no history state");
 }
 
+/// "Empty" is what shows, not which bytes are stored: erased pixels keep their colour, and an opaque
+/// default pixel (as an imported layer can have) fills the canvas without a tile.
+#[test]
+fn an_erased_layer_is_empty_and_an_opaque_default_is_not() {
+    let whole = Rect::new(0, 0, 16, 16);
+    let half = Rect::new(0, 0, 8, 16);
+    for (default_alpha, erased, empty) in [(0.0, whole, true), (1.0, whole, true), (1.0, half, false), (1.0, Rect::EMPTY, false)] {
+        let what = format!("default alpha {default_alpha}, erased {erased:?}");
+        let mut s = session(8);
+        s.edit("erase", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            *surf = photocraft_raster::Surface::with_default(surf.format(), &[0.5, 0.5, 0.5, default_alpha]);
+            surf.fill_rect(erased, &[1.0, 0.0, 0.0, 0.0]);
+            Ok(())
+        })
+        .unwrap();
+        let before = steps(&s);
+        let result = s.execute(POSTERIZE, json!({"levels": 4}));
+        if empty {
+            assert_eq!(result.expect_err(&what).to_string(), POSTERIZE_EMPTY, "{what}");
+            assert_eq!(steps(&s), before, "{what}: no history state");
+        } else {
+            result.unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(steps(&s), before + 1, "{what}: one history state");
+        }
+    }
+}
+
 #[test]
 fn a_locked_empty_layer_keeps_the_lock_message() {
     let mut s = session(8);
@@ -68,7 +102,7 @@ fn a_locked_empty_layer_keeps_the_lock_message() {
     s.execute("layer.lockLayers", json!({"pixels": true})).unwrap();
     let before = steps(&s);
     let error = s.execute(POSTERIZE, json!({"levels": 4})).expect_err("Posterize is refused").to_string();
-    assert_ne!(error, POSTERIZE_EMPTY);
+    assert!(error.contains("\"Empty\" is locked"), "{error}");
     assert_eq!(steps(&s), before, "no history state");
 }
 
@@ -91,7 +125,9 @@ fn eight_and_sixteen_bit_documents_still_posterize() {
         let mut s = session(depth);
         assert!(s.is_enabled(POSTERIZE), "{depth} bit: {:?}", s.disabled_reason(POSTERIZE));
         let before = steps(&s);
+        let grey = active_pixel(&s);
         s.execute(POSTERIZE, json!({"levels": 4})).unwrap();
         assert_eq!(steps(&s), before + 1, "{depth} bit: one history state");
+        assert_ne!(active_pixel(&s), grey, "{depth} bit: the grey moved to a level");
     }
 }

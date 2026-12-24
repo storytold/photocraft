@@ -718,7 +718,11 @@ pub(crate) fn posterize_empty_refusal(s: &Session, p: &Value) -> Result<()> {
     let id = crate::commands::layer_param(s, p)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-    if matches!(layer.content, LayerContent::Raster(_)) && crate::layer_multi_cmds::layer_bounds(layer).is_none() {
+    if let LayerContent::Raster(surface) = &layer.content
+        // Without alpha, even a zero-valued tileless default is opaque image content.
+        && surface.format().alpha
+        && !has_visible_pixels(surface, d.doc.bounds())?
+    {
         // A locked layer keeps its lock message.
         crate::commands::check_pixels_unlocked(&d.doc, id)?;
         return Err(EngineError::Other(POSTERIZE_EMPTY.into()));
