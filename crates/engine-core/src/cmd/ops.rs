@@ -6,6 +6,8 @@ use super::{Document, EngineError, Layer, LayerContent, LayerId, LayerMask, Resu
 /// (a Photoshop action plays it without complaint).
 const ALREADY_THERE: &str = "the layer is already at the front or back";
 
+const CANNOT_MOVE: &str = "layer can't move further";
+
 /// Is layer `id` already as far as Arrange can take it in direction `dir` (up when positive)? True
 /// at the top or bottom of its stack, or just above the Background, which stays at the bottom. The
 /// Background itself is not: arranging it is refused outright.
@@ -28,43 +30,155 @@ pub(crate) fn arrange_at_end(doc: &Document, id: LayerId, dir: i32) -> bool {
     if dir > 0 { idx.saturating_add(1) >= len } else { idx <= floor }
 }
 
+/// Whether an Arrange command would leave the layers it acts on where they are. `delta` as in [`arrange`].
+pub(crate) fn arrange_moves_nothing(s: &Session, p: &Value, delta: i32) -> bool {
+    let (Some(d), Ok(block)) = (s.active(), arranged_layers(s, p)) else { return false };
+    match (block.as_slice(), delta) {
+        (&[id], _) => arrange_at_end(&d.doc, id, delta.signum()),
+        (_, i32::MIN) => holds_lowest_layer(&d.doc, &block),
+        (&[.., top], 1) => is_top_layer(&d.doc, top),
+        _ => false,
+    }
+}
+
+/// Moves the layers one step up or down (`delta` 1 or -1), or to the front or back (`i32::MAX` or `i32::MIN`).
 pub(super) fn arrange(s: &mut Session, p: &Value, label: &str, delta: i32) -> Result<Value> {
-    let id = layer_param(s, p)?;
+    let block = arranged_layers(s, p)?;
     let edited = s.edit(label, |doc, _| {
-        // The Background stays at the bottom: it doesn't move and nothing goes below it.
-        let bg = crate::background_cmds::background_id(doc);
-        if bg == Some(id) {
-            return Err(EngineError::Other("the Background layer can't be moved".into()));
+        let before = crate::clip_group::Before::read(doc, &block);
+        match block.as_slice() {
+            &[id] => arrange_one(doc, id, delta)?,
+            _ => arrange_block(doc, &block, delta)?,
         }
-        let steps = match delta {
-            i32::MAX => 10_000,
-            i32::MIN => -10_000,
-            d => d,
-        };
-        let dir = steps.signum();
-        let before = crate::clip_group::Before::read(doc, &[id]);
-        let mut moved = false;
-        for _ in 0..steps.abs() {
-            if !doc.shift(id, dir) {
-                break;
-            }
-            if crate::background_cmds::keep_background_at_bottom(bg, doc).is_err() {
-                doc.shift(id, -dir);
-                break;
-            }
-            moved = true;
-        }
-        if !moved {
-            let end = matches!(delta, i32::MAX | i32::MIN);
-            return Err(EngineError::Other(if end { ALREADY_THERE } else { "layer can't move further" }.into()));
-        }
-        crate::clip_group::settle(doc, &[id], &before, false);
+        crate::clip_group::settle(doc, &block, &before, false);
         Ok(())
     });
     match edited {
         Err(EngineError::Other(m)) if m == ALREADY_THERE => Ok(json!({"moved": false})),
         r => r.map(|_| Value::Null),
     }
+}
+
+/// The layers an Arrange command acts on, bottom to top: the selected ones, or the one given by `layer`.
+fn arranged_layers(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
+    let one = layer_param(s, p)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    if !crate::layer_multi_cmds::multi(s, p) {
+        return Ok(vec![one]);
+    }
+    let block = crate::layer_multi_cmds::top_level(doc, &crate::layer_multi_cmds::selected(s));
+    Ok(if moves_as_block(doc, &block) { block } else { vec![one] })
+}
+
+/// The Background stays at the bottom, and artboards and frames keep their layers: with one of them involved only the
+/// active layer moves.
+fn moves_as_block(doc: &Document, block: &[LayerId]) -> bool {
+    let bg = crate::background_cmds::background_id(doc);
+    let is_board = |id: LayerId| doc.layer(id).is_some_and(|l| l.artboard().is_some());
+    let one_board = block.windows(2).all(|pair| doc.artboard_of(pair[0]) == doc.artboard_of(pair[1]));
+    let in_frame = |id: LayerId| crate::frame_cmds::frame_of(doc, id).is_some_and(|frame| frame != id);
+    one_board && !block.iter().any(|&id| bg == Some(id) || is_board(id) || in_frame(id))
+}
+
+fn arrange_one(doc: &mut Document, id: LayerId, delta: i32) -> Result<()> {
+    if crate::background_cmds::background_id(doc) == Some(id) {
+        return Err(EngineError::Other("the Background layer can't be moved".into()));
+    }
+    let to_end = matches!(delta, i32::MAX | i32::MIN);
+    let mut moved = false;
+    while step(doc, id, delta.signum()) {
+        moved = true;
+        if !to_end {
+            break;
+        }
+    }
+    if moved { Ok(()) } else { Err(EngineError::Other(if to_end { ALREADY_THERE } else { CANNOT_MOVE }.into())) }
+}
+
+/// Moves `id` one place up or down among its siblings. False when it is at the end or right above the Background.
+fn step(doc: &mut Document, id: LayerId, dir: i32) -> bool {
+    let bg = crate::background_cmds::background_id(doc);
+    if !doc.shift(id, dir) {
+        return false;
+    }
+    if crate::background_cmds::keep_background_at_bottom(bg, doc).is_err() {
+        doc.shift(id, -dir);
+        return false;
+    }
+    true
+}
+
+/// Moves several layers (bottom to top) and leaves them directly above each other: forward the topmost one leads, backward
+/// the lowest.
+fn arrange_block(doc: &mut Document, block: &[LayerId], delta: i32) -> Result<()> {
+    let &[bottom, .., top] = block else { return Ok(()) };
+    match delta {
+        i32::MAX => put_at_end(doc, block, true)?,
+        i32::MIN if holds_lowest_layer(doc, block) => return Err(EngineError::Other(ALREADY_THERE.into())),
+        i32::MIN => put_at_end(doc, block, false)?,
+        1.. => {
+            if is_top_layer(doc, top) {
+                return Err(EngineError::Other(CANNOT_MOVE.into()));
+            }
+            // At the top of its group it stays, and the others still come to it.
+            step(doc, top, 1);
+            for &id in block.iter().filter(|&&id| id != top) {
+                let layer = doc.remove(id).ok_or(EngineError::NoLayer(id))?;
+                doc.insert_below(Some(top), layer);
+            }
+        }
+        _ => {
+            // At the bottom already it stays, and the others still come to it.
+            step(doc, bottom, -1);
+            for &id in block.iter().rev().filter(|&&id| id != bottom) {
+                let layer = doc.remove(id).ok_or(EngineError::NoLayer(id))?;
+                doc.insert_above(Some(bottom), layer);
+            }
+        }
+    }
+    crate::layer_multi_cmds::check_group_depth(doc, "Arrange")
+}
+
+/// Whether `id` is the topmost layer of the whole document.
+fn is_top_layer(doc: &Document, id: LayerId) -> bool {
+    doc.layers.last().is_some_and(|layer| layer.id == id)
+}
+
+/// Moves `block` to the top or bottom of the innermost group that holds all of it, or of the document.
+fn put_at_end(doc: &mut Document, block: &[LayerId], top: bool) -> Result<()> {
+    let group = common_group(doc, block);
+    let floor = lowest_place(doc, group);
+    let layers = block.iter().map(|&id| doc.remove(id).ok_or(EngineError::NoLayer(id))).collect::<Result<Vec<_>>>()?;
+    let siblings = match group {
+        Some(id) => doc.layer_mut(id).and_then(Layer::children_mut).ok_or(EngineError::NoLayer(id))?,
+        None => &mut doc.layers,
+    };
+    let at = if top { siblings.len() } else { floor };
+    siblings.splice(at..at, layers);
+    Ok(())
+}
+
+/// Whether `block` holds the lowest layer that can move in the group or document it is arranged in.
+fn holds_lowest_layer(doc: &Document, block: &[LayerId]) -> bool {
+    let group = common_group(doc, block);
+    let siblings = match group {
+        Some(id) => doc.layer(id).and_then(Layer::children),
+        None => Some(&doc.layers[..]),
+    };
+    siblings.and_then(|list| list.get(lowest_place(doc, group))).is_some_and(|lowest| block.contains(&lowest.id))
+}
+
+/// The lowest index a layer can have in `group` or in the document, where the Background stays below it.
+fn lowest_place(doc: &Document, group: Option<LayerId>) -> usize {
+    usize::from(group.is_none() && crate::background_cmds::background_id(doc).is_some())
+}
+
+/// The innermost group that holds every layer of `block`; `None` for the document itself.
+fn common_group(doc: &Document, block: &[LayerId]) -> Option<LayerId> {
+    let mut parents = block.iter().filter_map(|&id| doc.path_of(id)).map(|path| path[..path.len().saturating_sub(1)].to_vec());
+    let first = parents.next()?;
+    let shared = parents.fold(first, |shared, path| shared.iter().zip(&path).take_while(|(a, b)| a == b).map(|(a, _)| *a).collect());
+    doc.layer_at(&shared).map(|group| group.id)
 }
 
 /// Add (`Some`) or remove (`None`) a layer mask. Adding acts on every selected layer that can take
@@ -511,3 +625,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "arrange_several_layers_tests.rs"]
+mod arrange_several_layers_tests;

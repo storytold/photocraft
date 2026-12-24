@@ -1,0 +1,195 @@
+//! Arrange with several layers selected (#30463): the selection moves as one block. Rows are written top to bottom.
+
+use serde_json::{Value, json};
+
+use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+use photocraft_doc::vector::{Path, Subpath};
+use photocraft_doc::{Frame, Layer, LayerId};
+
+use crate::Session;
+
+const STACK: &str = "E D Grp{ G1 G2 } C B A Background";
+
+/// The stack above, with the layers named in `select` selected and the last of them active.
+fn stack(select: &[&str]) -> Session {
+    let mut s = crate::session();
+    run(&mut s, "file.new", json!({"width": 8, "height": 8}));
+    for name in ["A", "B", "C", "G2", "G1"] {
+        run(&mut s, "layer.new.layer", json!({"name": name}));
+    }
+    choose(&mut s, &["G2", "G1"]);
+    run(&mut s, "layer.groupLayers", json!({"name": "Grp"}));
+    let group = id(&s, "Grp");
+    s.edit("Rename", |doc, _| {
+        doc.layer_mut(group).unwrap().name = "Grp".into();
+        Ok(())
+    })
+    .unwrap();
+    for name in ["D", "E"] {
+        run(&mut s, "layer.new.layer", json!({"name": name}));
+    }
+    assert_eq!(rows(&s), STACK);
+    choose(&mut s, select);
+    s
+}
+
+fn run(s: &mut Session, command: &str, params: Value) -> Value {
+    s.execute(command, params).unwrap_or_else(|e| panic!("{command}: {e}"))
+}
+
+fn arrange(s: &mut Session, command: &str) -> Value {
+    run(s, &format!("layer.arrange.{command}"), json!({}))
+}
+
+fn id(s: &Session, name: &str) -> LayerId {
+    s.active().unwrap().doc.walk().iter().find(|(_, _, l)| l.name == name).map(|(_, _, l)| l.id).unwrap_or_else(|| panic!("no layer {name}"))
+}
+
+fn choose(s: &mut Session, names: &[&str]) {
+    let ids = names.iter().map(|name| id(s, name)).collect::<Vec<_>>();
+    crate::layer_multi_cmds::set_selection(s, ids.clone(), ids.last().copied(), None).unwrap();
+}
+
+fn rows(s: &Session) -> String {
+    fn list(layers: &[Layer]) -> String {
+        layers.iter().rev().map(row).collect::<Vec<_>>().join(" ")
+    }
+    fn row(layer: &Layer) -> String {
+        let clipped = if layer.clipped { "*" } else { "" };
+        match layer.children() {
+            Some(children) => format!("{}{{ {} }}", layer.name, list(children)),
+            None => format!("{}{clipped}", layer.name),
+        }
+    }
+    list(&s.active().unwrap().doc.layers)
+}
+
+fn states(s: &Session) -> usize {
+    s.active().unwrap().history.past_len()
+}
+
+#[test]
+fn the_selected_layers_move_as_one_block() {
+    for (select, command, want) in [
+        (["A", "C"], "bringToFront", "C A E D Grp{ G1 G2 } B Background"),
+        (["B", "D"], "bringToFront", "D B E Grp{ G1 G2 } C A Background"),
+        (["B", "D"], "sendToBack", "E Grp{ G1 G2 } C A D B Background"),
+        (["B", "D"], "bringForward", "D B E Grp{ G1 G2 } C A Background"),
+        (["B", "D"], "sendBackward", "E Grp{ G1 G2 } C A D B Background"),
+        // The lowest one is at the bottom already: the other comes to it.
+        (["A", "C"], "sendBackward", "E D Grp{ G1 G2 } B C A Background"),
+        (["A", "G2"], "bringToFront", "G2 A E D Grp{ G1 } C B Background"),
+        (["B", "G1"], "sendToBack", "E D Grp{ G2 } C A G1 B Background"),
+        (["Grp", "G1"], "bringToFront", "Grp{ G1 G2 } E D C B A Background"),
+        (["G1", "Grp"], "sendBackward", "E D C Grp{ G1 G2 } B A Background"),
+        // The top one is at the top of its group already: the other comes to it.
+        (["C", "G1"], "bringForward", "E D Grp{ G1 C G2 } B A Background"),
+        // Together already: the order stays.
+        (["D", "E"], "bringToFront", STACK),
+        (["A", "B"], "sendBackward", STACK),
+        // Both in one group: they stay in it.
+        (["G1", "G2"], "bringToFront", STACK),
+    ] {
+        for select in [select, [select[1], select[0]]] {
+            let mut s = stack(&select);
+            let (selected, before) = (s.active().unwrap().selected_layers.clone(), states(&s));
+            arrange(&mut s, command);
+            assert_eq!(rows(&s), want, "{command} {select:?}");
+            assert_eq!(s.active().unwrap().selected_layers, selected, "{command} {select:?}: the same layers stay selected");
+            assert_eq!(states(&s), before + 1, "{command} {select:?}: one history state");
+            run(&mut s, "edit.undo", json!({}));
+            assert_eq!(rows(&s), STACK, "{command} {select:?}: undo");
+        }
+    }
+}
+
+#[test]
+fn a_block_that_cannot_move_adds_no_history_state() {
+    let mut s = stack(&["B", "E"]);
+    let before = states(&s);
+    assert!(s.execute("layer.arrange.bringForward", json!({})).is_err());
+    choose(&mut s, &["A", "C"]);
+    assert_eq!(arrange(&mut s, "sendToBack"), json!({"moved": false}));
+    choose(&mut s, &["E"]);
+    assert_eq!(arrange(&mut s, "bringToFront"), json!({"moved": false}));
+    assert_eq!((rows(&s).as_str(), states(&s)), (STACK, before));
+}
+
+#[test]
+fn a_named_layer_moves_alone() {
+    let mut s = stack(&["A", "C"]);
+    let b = id(&s, "B");
+    run(&mut s, "layer.arrange.bringForward", json!({"layer": b.0}));
+    assert_eq!(rows(&s), "E D Grp{ G1 G2 } B C A Background");
+}
+
+#[test]
+fn the_background_and_artboards_keep_their_place() {
+    let mut s = stack(&["Background", "B"]);
+    arrange(&mut s, "bringToFront");
+    assert_eq!(rows(&s), "B E D Grp{ G1 G2 } C A Background", "only the active layer moves");
+    choose(&mut s, &["B", "Background"]);
+    assert!(s.execute("layer.arrange.bringToFront", json!({})).is_err());
+
+    let mut s = crate::session();
+    run(&mut s, "file.new", json!({"width": 8, "height": 8}));
+    for (board, layer) in [("Left", "L"), ("Right", "R")] {
+        run(&mut s, "layer.new.artboard", json!({"name": board, "rect": [0, 0, 8, 8]}));
+        let board = id(&s, board);
+        run(&mut s, "layer.new.layer", json!({"name": layer}));
+        let layer = id(&s, layer);
+        run(&mut s, "layer.moveTo", json!({"layer": layer.0, "target": board.0, "position": "into"}));
+    }
+    let before = rows(&s);
+    for select in [["L", "R"], ["Left", "Right"], ["L", "Right"]] {
+        choose(&mut s, &select);
+        let _ = s.execute("layer.arrange.sendToBack", json!({}));
+        for (board, layer) in [("Left", "L"), ("Right", "R")] {
+            assert_eq!(s.active().unwrap().doc.artboard_of(id(&s, layer)), Some(id(&s, board)), "{select:?} from {before}: {}", rows(&s));
+        }
+    }
+}
+
+#[test]
+fn a_layer_in_a_frame_stays_in_it() {
+    let mut s = stack(&["G1", "C"]);
+    let group = id(&s, "Grp");
+    s.edit("Frame", |doc, _| {
+        let path = Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (8.0, 0.0), (8.0, 8.0)])]);
+        doc.layer_mut(group).unwrap().frame = Some(Box::new(Frame { path, transform: Default::default(), stroke: None }));
+        Ok(())
+    })
+    .unwrap();
+    arrange(&mut s, "bringToFront");
+    assert_eq!(rows(&s), "C E D Grp{ G1 G2 } B A Background", "only the active layer moves");
+}
+
+#[test]
+fn layers_moved_together_keep_their_clip_group() {
+    let mut s = stack(&["B", "C"]);
+    let c = id(&s, "C");
+    s.edit("Clip", |doc, _| {
+        doc.layer_mut(c).unwrap().clipped = true;
+        Ok(())
+    })
+    .unwrap();
+    arrange(&mut s, "bringToFront");
+    assert_eq!(rows(&s), "C* B E D Grp{ G1 G2 } A Background");
+}
+
+#[test]
+fn an_action_plays_the_step_when_the_block_can_move() {
+    // The active layer is at the bottom, but C moves next to it.
+    let mut s = stack(&["C", "A"]);
+    let steps = vec![ActionStep::new("layer.arrange.sendBackward", json!({}))];
+    s.actions_mut().list.push(Action::new("Arrange", steps)).unwrap();
+    run(&mut s, "actions.play", json!({"action": 0}));
+    assert_eq!(rows(&s), "E D Grp{ G1 G2 } B C A Background");
+
+    choose(&mut s, &["B", "E"]);
+    let steps = vec![ActionStep::new("layer.arrange.bringForward", json!({}))];
+    s.actions_mut().list.push(Action::new("At the top", steps)).unwrap();
+    let played = run(&mut s, "actions.play", json!({"action": 1}));
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(rows(&s), "E D Grp{ G1 G2 } B C A Background");
+}
