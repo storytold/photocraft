@@ -58,16 +58,22 @@ fn scope_color_range(mask: &mut [f32], doc: &Document, area: Rect, m: SelectionM
     }
 }
 
-/// RGBA pixels the tools sample: the composite, or the active layer.
-fn sample_pixels(s: &Session, all_layers: bool, window: Option<Rect>) -> Result<(Rect, Vec<[f32; 4]>)> {
-    let d = s.active().ok_or(EngineError::NoDocument)?;
-    let area = window.map_or(d.doc.bounds(), |r| r.intersect(&d.doc.bounds()));
-    // Match the decoders' raster budget before either the layer or composite path allocates.
+/// The pixels of `area`, refused when sampling all of them at once would pass the decoders' raster budget.
+fn check_sample_size(area: Rect) -> Result<u64> {
     let len = area.size().area();
     let max_bytes: u64 = if cfg!(target_pointer_width = "64") { 8 << 30 } else { 2 << 30 };
     if len > max_bytes / std::mem::size_of::<[f32; 4]>() as u64 {
         return Err(EngineError::Other("the canvas is too large to sample for a selection".into()));
     }
+    Ok(len)
+}
+
+/// RGBA pixels the tools sample: the composite, or the active layer.
+fn sample_pixels(s: &Session, all_layers: bool, window: Option<Rect>) -> Result<(Rect, Vec<[f32; 4]>)> {
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let area = window.map_or(d.doc.bounds(), |r| r.intersect(&d.doc.bounds()));
+    // Match the decoders' raster budget before either the layer or composite path allocates.
+    let len = check_sample_size(area)?;
     if area.is_empty() {
         return Ok((area, Vec::new()));
     }
@@ -93,11 +99,6 @@ fn set_selection(s: &mut Session, label: &str, area: Rect, mask: Vec<f32>, m: Se
         Ok(doc.selection.is_some())
     })?;
     Ok(json!({ "selected": selected }))
-}
-
-fn current_mask(doc: &Document) -> (Rect, Vec<f32>) {
-    let area = doc.bounds();
-    (area, sel::mask_from_surface(doc.selection.as_ref(), area))
 }
 
 /// Grayscale the canvas is actually showing, as opaque RGBA, when that is not the colour
@@ -761,67 +762,203 @@ fn try_push(stack: &mut Vec<usize>, i: usize) -> Result<()> {
     crate::allocation::try_push(stack, i, "growing a selection")
 }
 
+/// The colours Grow and Similar compare. A layer is read a few rows at a time where it is needed;
+/// the composite is rendered whole.
+enum Samples<'a> {
+    Layer(&'a photocraft_raster::Surface),
+    Composite(Vec<[f32; 4]>),
+}
+
+/// Rows of a `w` pixels wide canvas one core works on at a time in Grow and Similar: few enough on
+/// a wide canvas that the colours in hand stay a few megabytes a core.
+fn part_rows(w: usize) -> usize {
+    ((1usize << 18) / w.max(1)).clamp(1, 16)
+}
+
+/// A pixel's state in Grow and Similar.
+const UNSELECTED: u8 = 0;
+/// Unselected, with a colour that matches the selection.
+const MATCHES: u8 = 1;
+const SELECTED: u8 = 2;
+
+impl Samples<'_> {
+    /// The colours of the `len` pixels of `area` from its row `row` on (whole rows).
+    fn rows(&self, area: Rect, row: usize, len: usize) -> Result<std::borrow::Cow<'_, [[f32; 4]]>> {
+        let w = area.width() as usize;
+        match self {
+            Samples::Composite(px) => Ok(px.get(row * w..row * w + len).unwrap_or_default().into()),
+            Samples::Layer(surf) => {
+                let y0 = area.y0 + row as i32;
+                let mut px = Vec::new();
+                px.try_reserve_exact(len).map_err(|_| crate::allocation::error("sampling pixels for a selection", "not enough memory"))?;
+                px.resize(len, [0.0f32; 4]);
+                surf.read_rgba_into(Rect::new(area.x0, y0, area.x1, y0 + (len / w.max(1)) as i32), &mut px);
+                Ok(px.into())
+            }
+        }
+    }
+}
+
 /// Grow (contiguous) / Similar (anywhere): pixels whose colour lies within
 /// tolerance of any selected pixel (indexed via ColorMatcher BVH).
 fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
+    use rayon::prelude::*;
+    const PURPOSE: &str = "growing a selection";
     let tol = f(p, "tolerance", 32.0) / 255.0;
-    let (area, px) = sample_pixels(s, b(p, "sampleAllLayers", false), None)?;
-    let (_, m) = current_mask(&s.active().ok_or(EngineError::NoDocument)?.doc);
-    let matcher =
-        sel::ColorMatcher::new(px.iter().zip(&m).filter_map(|(q, v)| (*v >= 0.5).then_some(*q)), tol).map_err(|message| EngineError::Other(message.into()))?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let area = d.doc.bounds();
+    let layer = d.active_layer.and_then(|id| d.doc.layer(id)).and_then(|l| l.surface());
+    let samples = match layer.filter(|_| !b(p, "sampleAllLayers", false)) {
+        Some(surf) => {
+            check_sample_size(area)?;
+            crate::allocation::checkpoint("sampling pixels for a selection")?;
+            Samples::Layer(surf)
+        }
+        None => Samples::Composite(sample_pixels(s, true, None)?.1),
+    };
+    let (w, h) = (area.width() as usize, area.height() as usize);
+    let rows = part_rows(w);
+    let band = (w * rows).max(1);
+    let mut state = crate::allocation::filled(w.saturating_mul(h), UNSELECTED, PURPOSE)?;
+    state.par_chunks_mut(band).enumerate().try_for_each(|(i, state)| -> Result<()> {
+        let y0 = area.y0 + (i * rows) as i32;
+        let mask = sel::try_mask_from_surface(d.doc.selection.as_ref(), Rect::new(area.x0, y0, area.x1, y0 + (state.len() / w) as i32))?;
+        for (o, v) in state.iter_mut().zip(&mask) {
+            if *v >= 0.5 {
+                *o = SELECTED;
+            }
+        }
+        Ok(())
+    })?;
+    let selected_colors = |i: usize, sink: &mut sel::ColorSink| -> std::result::Result<(), String> {
+        let state = state.get(i * band..((i + 1) * band).min(state.len())).unwrap_or_default();
+        if !state.contains(&SELECTED) {
+            return Ok(());
+        }
+        let px = samples.rows(area, i * rows, state.len()).map_err(|e| e.to_string())?;
+        px.iter().zip(state).filter(|(_, o)| **o == SELECTED).for_each(|(q, _)| sink.add(*q));
+        Ok(())
+    };
+    let matcher = sel::ColorMatcher::from_parts(state.len().div_ceil(band), selected_colors, tol).map_err(EngineError::Other)?;
     if matcher.is_empty() {
         return Err(EngineError::Other("selection is empty".into()));
     }
-    let (w, h) = (area.width() as usize, area.height() as usize);
-    let mut out = crate::allocation::filled(m.len(), 0.0f32, "growing a selection")?;
-    for (o, v) in out.iter_mut().zip(&m) {
-        *o = if *v >= 0.5 { 1.0 } else { 0.0 };
-    }
+    let done = crate::allocation::filled(state.len().div_ceil(band), false, PURPOSE)?;
+    let mut matching = Matching { samples: &samples, matcher: &matcher, area, rows, done, ahead: 1 };
     if contiguous {
-        // Frontier stack: only push selected pixels adjacent to at least one unselected pixel.
-        // Every push goes through `try_push` so a canvas-sized stack fails instead of aborting.
-        let mut stack: Vec<usize> = Vec::new();
-        for y in 0..h {
-            for x in 0..w {
-                let i = y * w + x;
-                if out[i] == 0.0 {
+        select_touching(&mut state, w, |state, row| matching.reach(state, row))?;
+    } else {
+        matching.compare(&mut state, 0..usize::MAX, SELECTED)?;
+    }
+    drop((matcher, samples));
+    let mut out = crate::allocation::filled(state.len(), 0.0f32, PURPOSE)?;
+    out.par_iter_mut().zip(&state).with_min_len(1 << 14).for_each(|(o, v)| *o = f32::from(u8::from(*v == SELECTED)));
+    drop(state);
+    let selection = sel::try_combine(None, &out, area, SelectionMode::Replace)?;
+    drop(out);
+    let selected = s.edit(if contiguous { "Grow" } else { "Similar" }, |doc, _| {
+        doc.selection = selection;
+        Ok(doc.selection.is_some())
+    })?;
+    Ok(json!({ "selected": selected }))
+}
+
+/// The comparison of unselected pixels with the selected colours, part by part.
+struct Matching<'a> {
+    samples: &'a Samples<'a>,
+    matcher: &'a sel::ColorMatcher,
+    area: Rect,
+    rows: usize,
+    /// The parts already compared.
+    done: Vec<bool>,
+    /// About how many parts Grow compares the next time it reaches a new one. It doubles each time: a
+    /// selection that hardly grows costs a few parts, and one that spreads uses every core.
+    ahead: usize,
+}
+
+impl Matching<'_> {
+    /// Marks the pixels of the parts in `range` that match as `mark`.
+    fn compare(&mut self, state: &mut [u8], range: std::ops::Range<usize>, mark: u8) -> Result<()> {
+        use rayon::prelude::*;
+        let band = (self.area.width() as usize * self.rows).max(1);
+        let (first, end) = (range.start, range.end.min(self.done.len()));
+        let state = state.get_mut(first * band..).unwrap_or_default();
+        let done = self.done.get_mut(first..end).unwrap_or_default();
+        let (samples, matcher, area, rows) = (self.samples, self.matcher, self.area, self.rows);
+        state.par_chunks_mut(band).zip(done).enumerate().try_for_each(|(i, (state, done))| -> Result<()> {
+            if std::mem::replace(done, true) || !state.contains(&UNSELECTED) {
+                return Ok(());
+            }
+            let px = samples.rows(area, (first + i) * rows, state.len())?;
+            for (o, q) in state.iter_mut().zip(px.iter()) {
+                if *o == UNSELECTED && matcher.matches(*q) {
+                    *o = mark;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Makes sure Grow has the matches of the part with `row`, comparing parts around it too.
+    fn reach(&mut self, state: &mut [u8], row: usize) -> Result<()> {
+        let part = row / self.rows;
+        if self.done.get(part).is_none_or(|done| *done) {
+            return Ok(());
+        }
+        let half = self.ahead / 2;
+        self.ahead = self.ahead.saturating_mul(2);
+        self.compare(state, part.saturating_sub(half)..part.saturating_add(half + 1), MATCHES)
+    }
+}
+
+/// Selects the [`MATCHES`] pixels of `state` (`w` wide) that touch a selected one by an edge,
+/// directly or through each other: whole runs of a row at a time, with one entry on the stack for
+/// each run found above or below. `reach` marks the matches of a row before it is looked at.
+fn select_touching(state: &mut [u8], w: usize, mut reach: impl FnMut(&mut [u8], usize) -> Result<()>) -> Result<()> {
+    let h = state.len() / w.max(1);
+    // Growing starts beside the pixels selected now, so only their rows and the next ones count.
+    let mut selected = crate::allocation::filled(h, false, "growing a selection")?;
+    selected.iter_mut().zip(state.chunks(w.max(1))).for_each(|(s, row)| *s = row.contains(&SELECTED));
+    let mut stack: Vec<usize> = Vec::new();
+    for y in (0..h).filter(|y| selected.iter().skip(y.saturating_sub(1)).take(if *y == 0 { 2 } else { 3 }).any(|s| *s)) {
+        reach(state, y)?;
+        for i in y * w..(y + 1) * w {
+            if state[i] != MATCHES {
+                continue;
+            }
+            let is_selected = |j: usize| state.get(j) == Some(&SELECTED);
+            let x = i % w;
+            if (x > 0 && is_selected(i - 1)) || (x + 1 < w && is_selected(i + 1)) || (i >= w && is_selected(i - w)) || is_selected(i + w) {
+                try_push(&mut stack, i)?;
+            }
+            while let Some(j) = stack.pop() {
+                if state[j] != MATCHES {
                     continue;
                 }
-                let has_unselected_neighbor =
-                    (x > 0 && out[i - 1] == 0.0) || (x + 1 < w && out[i + 1] == 0.0) || (y > 0 && out[i - w] == 0.0) || (y + 1 < h && out[i + w] == 0.0);
-                if has_unselected_neighbor {
-                    try_push(&mut stack, i)?;
+                let row = j - j % w;
+                let (mut x0, mut x1) = (j, j + 1);
+                while x0 > row && state[x0 - 1] == MATCHES {
+                    x0 -= 1;
                 }
-            }
-        }
-        while let Some(i) = stack.pop() {
-            let (x, y) = (i % w, i / w);
-            let n = [(x > 0).then(|| i - 1), (x + 1 < w).then(|| i + 1), (y > 0).then(|| i - w), (y + 1 < h).then(|| i + w)];
-            for j in n.into_iter().flatten() {
-                if out[j] == 0.0 && matcher.matches(px[j]) {
-                    out[j] = 1.0;
-                    try_push(&mut stack, j)?;
+                while x1 < row + w && state[x1] == MATCHES {
+                    x1 += 1;
                 }
-            }
-        }
-    } else {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            use rayon::prelude::*;
-            out.par_iter_mut().zip(px.par_iter()).for_each(|(o, q)| {
-                if *o == 0.0 && matcher.matches(*q) {
-                    *o = 1.0;
+                state[x0..x1].fill(SELECTED);
+                for near in [(row >= w).then(|| x0 - w..x1 - w), (row + w < state.len()).then(|| x0 + w..x1 + w)].into_iter().flatten() {
+                    reach(state, near.start / w)?;
+                    let mut inside = false;
+                    for k in near {
+                        let run = state[k] == MATCHES;
+                        if run && !inside {
+                            try_push(&mut stack, k)?;
+                        }
+                        inside = run;
+                    }
                 }
-            });
-        }
-        #[cfg(target_arch = "wasm32")]
-        for (o, q) in out.iter_mut().zip(&px) {
-            if *o == 0.0 && matcher.matches(*q) {
-                *o = 1.0;
             }
         }
     }
-    set_selection(s, if contiguous { "Grow" } else { "Similar" }, area, out, SelectionMode::Replace)
+    Ok(())
 }
 
 fn lasso(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1088,3 +1225,6 @@ mod wand_rgb_channel_tests;
 #[cfg(test)]
 #[path = "polygon_lasso_off_canvas_selection_tests.rs"]
 mod polygon_lasso_off_canvas_selection_tests;
+
+#[cfg(test)]
+mod grow_similar_rows_tests;
