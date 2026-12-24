@@ -1079,6 +1079,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     [
         BRIGHTNESS_CONTRAST_UNAVAILABLE,
         BRIGHTNESS_CONTRAST_EMPTY,
+        photocraft_engine::filters::EMBOSS_EMPTY,
         GLOBAL_LIGHT_BACKGROUND_ONLY,
         LAYER_LOCKED,
         CAF_LOCKED_OUTPUT,
