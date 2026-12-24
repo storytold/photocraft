@@ -11,12 +11,12 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 use crate::panels::type_panels_ui::{options_dialog, styles};
 
-type Window = Harness<'static, Box<PhotocraftApp>>;
+pub(super) type Window = Harness<'static, Box<PhotocraftApp>>;
 
 const ROMAN: &str = "Standard vertical Roman alignment";
 
 /// The style panel and the dialogs over a document with two type layers in the style "Strong", which sets `attrs`.
-fn window(paragraph: bool, attrs: Value) -> (Window, [u64; 2], u32) {
+pub(super) fn window(paragraph: bool, attrs: Value) -> (Window, [u64; 2], u32) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("prefs.set", json!({"path": "interface.language", "value": "en"})).unwrap();
     app.run("file.new", json!({"width": 300, "height": 160, "background": "transparent"})).unwrap();
@@ -41,7 +41,7 @@ fn window(paragraph: bool, attrs: Value) -> (Window, [u64; 2], u32) {
 }
 
 /// [`window`] with the options of its character style open.
-fn opened(attrs: Value) -> (Window, [u64; 2]) {
+pub(super) fn opened(attrs: Value) -> (Window, [u64; 2]) {
     let (mut h, layers, style) = window(false, attrs);
     options_dialog::open(h.state_mut(), style).unwrap();
     h.run_steps(4);
@@ -49,31 +49,31 @@ fn opened(attrs: Value) -> (Window, [u64; 2]) {
 }
 
 /// The attributes the pending style sets.
-fn pending(h: &Window) -> Value {
+pub(super) fn pending(h: &Window) -> Value {
     let open = h.state().framework.dialogs.open_dialogs();
     let fields = open.into_iter().find(|open| open.key.as_deref() == Some(options_dialog::KEY)).and_then(|open| open.fields);
     fields.expect("the options are open")["attrs"].clone()
 }
 
 /// The attributes the document's style sets.
-fn stored(h: &Window) -> Value {
+pub(super) fn stored(h: &Window) -> Value {
     json!(h.state().session.active().unwrap().doc.text_styles.character[0].attrs)
 }
 
-fn text_style(h: &Window, layer: u64) -> CharStyle {
+pub(super) fn text_style(h: &Window, layer: u64) -> CharStyle {
     let doc = &h.state().session.active().unwrap().doc;
     let LayerContent::Text(text) = &doc.layer(LayerId(layer)).unwrap().content else { panic!("a type layer") };
     text.char_runs()[0].style.clone()
 }
 
 /// The control of `role` named `label`: its bounds, value and check.
-fn control(h: &Window, role: Role, label: &str) -> (Rect, Option<String>, Option<Toggled>) {
+pub(super) fn control(h: &Window, role: Role, label: &str) -> (Rect, Option<String>, Option<Toggled>) {
     let named = |n: &egui_kittest::Node<'_>| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == label);
     let node = h.query_all_by_role(role).find(named).unwrap_or_else(|| panic!("{role:?} {label}"));
     (node.rect(), node.accesskit_node().value(), node.accesskit_node().toggled())
 }
 
-fn press(h: &mut Window, at: egui::Pos2) {
+pub(super) fn press(h: &mut Window, at: egui::Pos2) {
     h.event(Event::PointerMoved(at));
     h.run_steps(1);
     for pressed in [true, false] {
@@ -83,12 +83,12 @@ fn press(h: &mut Window, at: egui::Pos2) {
     h.run_steps(5);
 }
 
-fn click(h: &mut Window, role: Role, label: &str) {
+pub(super) fn click(h: &mut Window, role: Role, label: &str) {
     let at = control(h, role, label).0.center();
     press(h, at);
 }
 
-fn include(h: &mut Window, row: &str) {
+pub(super) fn include(h: &mut Window, row: &str) {
     click(h, Role::CheckBox, &format!("Include {row}"));
 }
 
@@ -104,7 +104,7 @@ fn type_kerning(h: &mut Window, text: &str) {
 }
 
 /// The names in the open list, from top to bottom.
-fn listed(h: &Window) -> Vec<String> {
+pub(super) fn listed(h: &Window) -> Vec<String> {
     let mut rows: Vec<(f32, String)> =
         h.query_all_by_role(Role::ListBoxOption).map(|n| (n.rect().top(), n.accesskit_node().label().unwrap_or_default())).collect();
     rows.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -112,7 +112,7 @@ fn listed(h: &Window) -> Vec<String> {
 }
 
 /// Picks `choice` in the list `label`.
-fn choose(h: &mut Window, label: &str, choice: &str) {
+pub(super) fn choose(h: &mut Window, label: &str, choice: &str) {
     click(h, Role::ComboBox, label);
     let at = h.query_all_by_role(Role::ListBoxOption).find(|n| n.accesskit_node().label().as_deref() == Some(choice)).expect("the choice").rect().center();
     press(h, at);

@@ -67,7 +67,7 @@ impl Page {
                 StyleAttribute::Strikethrough,
                 StyleAttribute::UprightRoman,
             ],
-            Page::Advanced => &[StyleAttribute::BaselineShift],
+            Page::Advanced => &[StyleAttribute::VerticalScale, StyleAttribute::HorizontalScale, StyleAttribute::BaselineShift, StyleAttribute::Language],
             Page::OpenType => &[],
         }
     }
@@ -215,6 +215,7 @@ impl StackDialog for CharacterStyleOptions {
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<Answer>> {
         let CharacterStyleOptions { styles, opening, pending, page, unit, fonts, pick_color, refusal, .. } = self;
         let title = Label::from(tl!("Character Style Options"));
+        let languages = crate::type_tool::language_entries();
         let shown = FormDialog::new(title.clone(), Bind::bound(pending))
             .opening(opening.clone())
             .button_place(ButtonPlace::Side)
@@ -234,8 +235,10 @@ impl StackDialog for CharacterStyleOptions {
                         let entry = entry(styles, pending);
                         let (values, char_style) = option_values(&entry, false, shown_page.rows());
                         let (families, faces) = (crate::type_tool::families(), crate::type_tool::styles(&char_style.font_family));
-                        let mut editor =
-                            TextStyleOptions::new(title.clone(), &values, shown_page.rows(), &families, &faces).unit(*unit).page(shown_page.title());
+                        let mut editor = TextStyleOptions::new(title.clone(), &values, shown_page.rows(), &families, &faces)
+                            .unit(*unit)
+                            .page(shown_page.title())
+                            .languages(&languages);
                         if let Some(fonts) = fonts.as_mut() {
                             editor = editor.font_picker(fonts.source());
                         }

@@ -60,6 +60,9 @@ pub(crate) fn attribute_key(attribute: StyleAttribute) -> &'static str {
         StyleAttribute::Case => "caps",
         StyleAttribute::Position => "baseline",
         StyleAttribute::UprightRoman => "rotate_roman",
+        StyleAttribute::VerticalScale => "vertical_scale",
+        StyleAttribute::HorizontalScale => "horizontal_scale",
+        StyleAttribute::Language => "language",
         _ => "",
     }
 }
@@ -248,6 +251,10 @@ fn change_attrs(change: &StyleOptionsChange) -> Option<Value> {
             CharacterChange::Leading(Leading::Fixed(v)) => json!({ "leading_pt": v }),
             CharacterChange::Tracking(v) => json!({ "tracking": v }),
             CharacterChange::BaselineShift(v) => json!({ "baseline_shift_pt": v }),
+            // The model's own fields, a share of 1: the panel's key `verticalScale` ignores 0 %.
+            CharacterChange::VerticalScale(v) => json!({ "vertical_scale": f64::from(*v) / 100.0 }),
+            CharacterChange::HorizontalScale(v) => json!({ "horizontal_scale": f64::from(*v) / 100.0 }),
+            CharacterChange::Language(tag) => json!({ "language": tag }),
             CharacterChange::FauxBold(v) => json!({ "faux_bold": v }),
             CharacterChange::FauxItalic(v) => json!({ "faux_italic": v }),
             CharacterChange::Underline(v) => json!({ "underline": v }),

@@ -77,6 +77,7 @@ pub(crate) use spell_underline::{ignore_all, ignored_words, marked_words};
 pub use task_bar::show as show_task_bar;
 pub(crate) use values::box_size_key;
 pub(crate) use values::doc_unit;
+pub(crate) use values::language_entries;
 
 pub const PLACEHOLDER: &str = "Lorem Ipsum";
 /// The placeholder of a new paragraph box made by dragging with the Type tools, measured in Photoshop (#12046). Point
