@@ -199,12 +199,24 @@ fn filter_index(cmd: &str, p: &Value, sm: &SmartObject) -> Result<usize> {
     }
 }
 
+/// A boolean parameter that may be omitted (the caller then toggles or defaults; `null` counts
+/// as omitted, as elsewhere): present but not `true`/`false` is an error, not the omission —
+/// `"visible": "true"` used to toggle the filter, and `"copy": "true"` moved the filters it was
+/// meant to copy.
+pub(super) fn bool_param(cmd: &str, p: &Value, key: &str) -> Result<Option<bool>> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_bool().map(Some).ok_or_else(|| bad(cmd, format!("`{key}` must be true or false"))),
+    }
+}
+
 pub(super) fn set_filter_visible(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.smartFilter.setVisible";
+    let visible = bool_param(CMD, p, "visible")?;
     edit_filters(s, p, "Smart Filter Visibility", |sm| {
         let i = filter_index(CMD, p, sm)?;
         let f = &mut sm.smart_filters[i];
-        f.visible = p.get("visible").and_then(Value::as_bool).unwrap_or(!f.visible);
+        f.visible = visible.unwrap_or(!f.visible);
         Ok(())
     })
 }
@@ -245,7 +257,7 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.smartFilter.setParams";
     let new = p.get("params").cloned().ok_or_else(|| bad(CMD, "pass `params` (merged into the filter's parameters, or replacing them with `replace`)"))?;
     // An editor holding all of a filter's settings replaces them, so a key it removed stops applying.
-    let replace = p.get("replace").and_then(Value::as_bool).unwrap_or(false);
+    let replace = bool_param(CMD, p, "replace")?.unwrap_or(false);
     let authorize = s.authorize;
     // A Displace given another open document as its map embeds that one in place of the old
     // (#7423). It is read here, before the edit, from the session; the request is authorized
@@ -332,11 +344,17 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn blending_options(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.smartFilter.blendingOptions";
-    let blend = match p.get("blend").and_then(Value::as_str) {
-        Some(b) => Some(parse_blend(b).filter(|m| *m != BlendMode::PassThrough).ok_or_else(|| bad(CMD, format!("unknown blend mode `{b}`")))?),
-        None => None,
+    let blend = match p.get("blend") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let b = v.as_str().ok_or_else(|| bad(CMD, format!("unknown blend mode `{v}`")))?;
+            Some(parse_blend(b).filter(|m| *m != BlendMode::PassThrough).ok_or_else(|| bad(CMD, format!("unknown blend mode `{b}`")))?)
+        }
     };
-    let opacity = p.get("opacity").and_then(Value::as_f64).map(|o| if o > 1.0 { o / 100.0 } else { o } as f32);
+    let opacity = match p.get("opacity") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_f64().map(|o| if o > 1.0 { o / 100.0 } else { o } as f32).ok_or_else(|| bad(CMD, "`opacity` must be a number"))?),
+    };
     edit_filters(s, p, "Smart Filter Blending Options", |sm| {
         let i = filter_index(CMD, p, sm)?;
         let f = &mut sm.smart_filters[i];
@@ -389,7 +407,7 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("index").is_some() {
         return Err(bad(CMD, "name the filter with `filter` (no `filter`: all of them)"));
     }
-    let copy = p.get("copy").and_then(Value::as_bool).unwrap_or(false);
+    let copy = bool_param(CMD, p, "copy")?.unwrap_or(false);
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let src = smart(doc, from)?;
     let dst = smart(doc, to).map_err(|_| bad(CMD, "smart filters can only be dropped on a smart object"))?;
@@ -450,4 +468,78 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
         },
         move |()| json!({"from": from.0, "to": to.0}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A wrong-typed lifecycle parameter is refused, not read as omitted: `"visible": "true"`
+    /// toggled the filter it meant to show, `"copy": "true"` moved the filters it meant to
+    /// copy, `"replace": "true"` merged the params it meant to replace with, and a string
+    /// `opacity` reported success while changing nothing.
+    #[test]
+    fn smart_filter_lifecycle_rejects_wrong_typed_params() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 32, "height": 32, "depth": 8})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let active = s.active().unwrap().active_layer.unwrap();
+        s.edit("setup", |doc, _| {
+            doc.layer_mut(active).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 32, 32), &[0.5, 0.25, 0.75, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        let a = s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap()["layer"].as_u64().unwrap();
+        // A selection becomes the filter mask, so the mask commands have one to act on.
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 32})).unwrap();
+        s.execute("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        // An empty layer cannot be converted, so paint it first, as for `a`.
+        let active = s.active().unwrap().active_layer.unwrap();
+        s.edit("setup", |doc, _| {
+            doc.layer_mut(active).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 32, 32), &[0.75, 0.5, 0.25, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        let b = s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap()["layer"].as_u64().unwrap();
+        let object = |s: &Session, id: u64| match &s.active().unwrap().doc.layer(LayerId(id)).unwrap().content {
+            LayerContent::Smart(sm) => sm.clone(),
+            other => panic!("not smart: {}", other.kind_name()),
+        };
+        assert!(object(&s, a).filter_mask.is_some());
+        let params = object(&s, a).smart_filters[0].params.clone();
+        let steps = s.active().unwrap().history.past_len();
+        for (cmd, params) in [
+            ("layer.smartFilter.setVisible", json!({"layer": a, "index": 0, "visible": "true"})),
+            ("layer.smartFilter.disableSmartFilters", json!({"layer": a, "enabled": "false"})),
+            ("layer.smartFilter.disableFilterMask", json!({"layer": a, "enabled": 0})),
+            ("layer.smartFilter.deleteFilterMask", json!({"layer": a, "ifPresent": "true"})),
+            ("layer.smartFilter.blendingOptions", json!({"layer": a, "index": 0, "blend": 3})),
+            ("layer.smartFilter.blendingOptions", json!({"layer": a, "index": 0, "opacity": "0.5"})),
+            ("layer.smartFilter.transfer", json!({"from": a, "to": b, "copy": "true"})),
+            ("layer.smartFilter.setParams", json!({"layer": a, "index": 0, "params": {"radius": 6}, "replace": "true"})),
+        ] {
+            assert!(s.execute(cmd, params).is_err(), "{cmd} refuses a wrong-typed parameter");
+        }
+        let sm = object(&s, a);
+        assert!(sm.smart_filters[0].visible && sm.filters_enabled, "nothing toggled");
+        assert!(sm.filter_mask.as_ref().is_some_and(|m| m.enabled), "the filter mask is untouched");
+        assert_eq!((sm.smart_filters[0].blend, sm.smart_filters[0].opacity), (BlendMode::Normal, 1.0));
+        assert_eq!(object(&s, b).smart_filters.len(), 0, "the filters were not moved either");
+        assert_eq!(sm.smart_filters[0].params, params, "the wrong-typed `replace` did not merge either");
+        assert_eq!(s.active().unwrap().history.past_len(), steps, "no history step");
+        // Omitting the parameter still toggles, `null` counts as omitted, and a boolean still sets.
+        s.execute("layer.smartFilter.setVisible", json!({"layer": a, "index": 0})).unwrap();
+        assert!(!object(&s, a).smart_filters[0].visible);
+        s.execute("layer.smartFilter.setVisible", json!({"layer": a, "index": 0, "visible": null})).unwrap();
+        assert!(object(&s, a).smart_filters[0].visible);
+        s.execute("layer.smartFilter.setVisible", json!({"layer": a, "index": 0, "visible": true})).unwrap();
+        assert!(object(&s, a).smart_filters[0].visible);
+        s.execute("layer.smartFilter.blendingOptions", json!({"layer": a, "index": 0, "blend": null, "opacity": null})).unwrap();
+        assert_eq!((object(&s, a).smart_filters[0].blend, object(&s, a).smart_filters[0].opacity), (BlendMode::Normal, 1.0));
+        // `replace: null` counts as omitted too, so the params merge as before.
+        s.execute("layer.smartFilter.setParams", json!({"layer": a, "index": 0, "params": {"radius": 3}, "replace": null})).unwrap();
+        assert_eq!(object(&s, a).smart_filters[0].params["radius"], json!(3));
+    }
 }

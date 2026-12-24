@@ -725,8 +725,9 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"layer":id?,"enabled":bool? (default: toggle)}"##,
             has_smart_filters,
             |s, p| {
+                let enabled = filters::bool_param("layer.smartFilter.disableSmartFilters", p, "enabled")?;
                 edit_filters(s, p, "Disable Smart Filters", |sm| {
-                    sm.filters_enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(!sm.filters_enabled);
+                    sm.filters_enabled = enabled.unwrap_or(!sm.filters_enabled);
                     Ok(())
                 })
             }
@@ -738,7 +739,7 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"layer":id?,"ifPresent":bool=false (true: a smart object without a filter mask is left as it is, as a Photoshop action's step needs where Photoshop added the mask by default)}"##,
             has_filter_mask,
             |s, p| {
-                if p.get("ifPresent").and_then(Value::as_bool) == Some(true) {
+                if filters::bool_param("layer.smartFilter.deleteFilterMask", p, "ifPresent")? == Some(true) {
                     let id = layer_param(s, p)?;
                     if smart(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?.filter_mask.is_none() {
                         return Ok(Value::Null);
@@ -757,9 +758,10 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"layer":id?,"enabled":bool? (default: toggle)}"##,
             has_filter_mask,
             |s, p| {
+                let enabled = filters::bool_param("layer.smartFilter.disableFilterMask", p, "enabled")?;
                 edit_filters(s, p, "Disable Filter Mask", |sm| {
                     if let Some(m) = &mut sm.filter_mask {
-                        m.enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(!m.enabled);
+                        m.enabled = enabled.unwrap_or(!m.enabled);
                     }
                     Ok(())
                 })
