@@ -1855,6 +1855,7 @@ fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
     if found.is_empty() {
         return Err(EngineError::Other("no photos found on a uniform background".into()));
     }
+    let first = s.documents().len();
     let mut out = Vec::new();
     for (k, f) in found.iter().enumerate() {
         let (pw, ph) = (f.width.round().max(1.0) as u32, f.height.round().max(1.0) as u32);
@@ -1882,6 +1883,10 @@ fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
         nd.layers.push(bg);
         let idx = s.add_document(nd, None);
         out.push(json!({"document": idx, "width": pw, "height": ph, "angle": f.angle, "center": f.center}));
+    }
+    // The first copy is in front afterwards, not the last one (#29950).
+    if s.documents().len() > first {
+        s.set_active(first);
     }
     Ok(json!({"photos": out}))
 }
@@ -1941,6 +1946,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod crop_straighten_active_document_tests;
 #[cfg(test)]
 mod hdr_ghost_exposure_tests;
 #[cfg(test)]
