@@ -268,11 +268,11 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
         .tooltip(tl!("Set opacity for fill"))
         .show(ui)
         .out_of_range;
-    let tolerance = number(tl!("Tolerance"), bind_tracked!(app.ui.tool_options => tolerance), 0.0..=255.0)
+    let tolerance = number(tl!("Tolerance"), bind_tracked!(app.ui.tool_options => bucket_tolerance), 0.0..=255.0)
         .whole_alerting_fractions()
         .tooltip(tl!("Range of colors to fill"))
         .show(ui);
-    let (anti_alias, contiguous, all_layers) = bind_tracked!(app.ui.tool_options => anti_alias, contiguous, sample_all.paint_bucket);
+    let (anti_alias, contiguous, all_layers) = bind_tracked!(app.ui.tool_options => bucket_anti_alias, bucket_contiguous, sample_all.paint_bucket);
     // An Indexed Color document greys Anti-alias and keeps its checked state (#17748).
     Checkbox::new(anti_alias).label(tl!("Anti-alias").to_owned()).tooltip(tl!("Smoothes edge transition").to_owned()).enabled(!indexed).show(ui);
     Checkbox::new(contiguous).label(tl!("Contiguous").to_owned()).tooltip(tl!("Fill only contiguous pixels").to_owned()).show(ui);
