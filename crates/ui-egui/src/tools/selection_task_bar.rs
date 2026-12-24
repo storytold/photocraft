@@ -9,7 +9,7 @@
 //! 4. Create mask from selection (Layer › Layer Mask › Reveal Selection);
 //! 5. Fill (Edit › Fill…);
 //! 6. New adjustment layer: an icon menu of Layer › New Adjustment Layer's entries;
-//! 7. the ••• menu (the bar's: Hide, Pin and Reset);
+//! 7. the ••• menu (the bar's: Hide, Reset and Pin);
 //! 8. Deselect (Select › Deselect).
 //!
 //! The reference's generative buttons are left out. The bar steps aside for the Crop tool, a Free Transform box, a
@@ -77,6 +77,12 @@ pub(crate) fn selected_on_canvas(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
     let Some(selection) = st.doc.selection.as_ref() else { return false };
     !on_canvas(selection, app.known_bounds(bounds_key(st.doc.id.0), selection), st.doc.bounds()).is_empty()
+}
+
+/// Caches the active selection's bounds for [`selected_on_canvas`], which can only read the cache: a bar that asks it
+/// each frame calls this first, or a selection off the canvas is scanned every time.
+pub(crate) fn cache_selection_bounds(app: &mut PhotocraftApp) {
+    let _ = anchor(app);
 }
 
 /// The selection's part on the canvas and whether that is the whole canvas, for the active document.
