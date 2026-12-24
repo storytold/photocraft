@@ -11,6 +11,7 @@ use crate::{PhotocraftApp, Services};
 /// Free Transform on a layer square at 100..200 on both axes, shown at 100 %, with the rulers in `unit`.
 fn transforming(unit: &str) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.use_en_us_number_region();
     app.run("file.new", json!({"width": 400, "height": 300, "resolution": 72, "background": "white"})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
     app.run("select.rect", json!({"x": 100, "y": 100, "width": 100, "height": 100})).unwrap();
