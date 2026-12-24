@@ -3,7 +3,9 @@
 //! Reset button ran before (`layer.setProps`, `layer.setAdjustment`, `layer.delete`). View previous state and Reset
 //! are greyed until the layer changed while the panel showed it (Color Balance uses its current tone values);
 //! holding View previous state shows the composite with
-//! the layer's settings from when the panel started showing it, and records nothing.
+//! the layer's settings from when the panel started showing it, and records nothing. Vibrance's Reset is enabled
+//! while one of its four values is not 0; it first returns to the settings the panel found, then to the defaults, and
+//! its name and tooltip say which of the two the click does.
 
 use std::sync::Arc;
 
@@ -65,12 +67,35 @@ fn follow(app: &mut PhotocraftApp, id: LayerId) -> bool {
     }
 }
 
+/// Whether `adj` is a Vibrance with one of its four values set.
+fn vibrance_set(adj: &Adjustment) -> bool {
+    matches!(adj, Adjustment::Vibrance { vibrance, saturation, temperature, tint, .. }
+        if [vibrance, saturation, temperature, tint].into_iter().any(|&v| v != 0.0))
+}
+
+/// The settings the first Reset of a Vibrance layer returns to (#28971): those the panel found, while the layer
+/// differs from them and one of their values is set, while the layer still is a Vibrance (a layer replaced by another
+/// kind keeps its id and the record) with one of its own values set, so that Reset is enabled. `None` for every other
+/// Reset, which goes to the defaults.
+pub(crate) fn vibrance_found<'a>(app: &'a PhotocraftApp, id: LayerId, adj: &Adjustment) -> Option<&'a Adjustment> {
+    if !vibrance_set(adj) {
+        return None;
+    }
+    let doc = app.session.active()?.doc.id;
+    let p = app.adjust_previous.as_ref().filter(|p| p.doc == doc && p.layer == id && p.hidden == app.properties_hidden)?;
+    (p.found != *adj && vibrance_set(&p.found)).then_some(&p.found)
+}
+
 /// The row under the layer's controls.
 pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: &Adjustment) {
     let changed = follow(app, id);
     let enabled = match adj {
         Adjustment::ColorBalance { shadows, midtones, highlights, .. } => shadows.iter().chain(midtones).chain(highlights).any(|&v| v != 0.0),
         _ => changed,
+    };
+    let reset_enabled = match adj {
+        Adjustment::Vibrance { .. } => vibrance_set(adj),
+        _ => enabled,
     };
     let Some((clipped, visible)) = app.session.active().and_then(|s| s.doc.layer(id).map(|l| (l.clipped, l.visible))) else { return };
     let reset = ui.horizontal(|ui| {
@@ -93,11 +118,16 @@ pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: 
         let by_key = previous.response.has_focus() && ui.input(|i| i.key_down(egui::Key::Space));
         hold(app, enabled && (previous.held || by_key));
 
-        let reset = IconButton::new(IconId::new("reset"))
-            .label(tl!("Reset to defaults"))
-            .tooltip(tl!("Return this adjustment to its default settings."))
-            .enabled(enabled)
-            .show(ui);
+        // The first click of a Vibrance layer edited since the panel opened it returns to the opened settings.
+        let to_opened = vibrance_found(app, id, adj).is_some();
+        let reset_tip = if to_opened {
+            tl!("Return this adjustment to its settings from when the panel opened the layer. The next click returns it to its default settings.")
+        } else {
+            tl!("Return this adjustment to its default settings.")
+        };
+        // The accessible name says what this click does, as the tooltip does.
+        let reset_name = if to_opened { tl!("Reset to opened settings") } else { tl!("Reset to defaults") };
+        let reset = IconButton::new(IconId::new("reset")).label(reset_name).tooltip(reset_tip).enabled(reset_enabled).show(ui);
 
         let eye = IconId::new(if visible { "eye" } else { "eye_off" });
         let visibility = IconButton::new(eye).label(tl!("Layer visibility")).tooltip(tl!("Show or hide this adjustment layer.")).selected(visible).show(ui);
@@ -192,3 +222,7 @@ fn preview_key(revision: u64, layer: LayerId) -> u64 {
 #[cfg(test)]
 #[path = "threshold_layer_reset_buttons_tests.rs"]
 mod threshold_layer_reset_buttons_tests;
+
+#[cfg(test)]
+#[path = "adjustment_vibrance_reset_steps_tests.rs"]
+mod adjustment_vibrance_reset_steps_tests;
