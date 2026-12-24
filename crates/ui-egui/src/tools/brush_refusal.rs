@@ -217,11 +217,16 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
     if !hidden && tool == Tool::Pencil && !app.vector_mask_targeted() && adjustment_content_targeted(app) {
         return Some(crate::i18n::fmt(tl!(CONTENT), &[("tool", tl!("pencil"))]));
     }
-    // The History Brush's measured alerts (#12850), on a layer's pixels only: a mask or channel
-    // target, and Indexed or Bitmap documents (not measured), keep today's messages.
+    // The History Brush's measured alerts, on a layer's pixels (#12850) and, for the hidden and locked
+    // ones, on a pixel layer's mask (#28462): other masks, a channel target, and Indexed or Bitmap
+    // documents (not measured) keep today's messages.
     let history_brush_measured_mode =
         !matches!(app.session.active().map(|st| st.doc.mode), Some(photocraft_doc::ColorMode::Indexed | photocraft_doc::ColorMode::Bitmap));
-    if tool == Tool::HistoryBrush && history_brush_measured_mode && pixels_target(&crate::canvas::paint_target(app)) {
+    let history_target = crate::canvas::paint_target(app);
+    if tool == Tool::HistoryBrush
+        && history_brush_measured_mode
+        && (pixels_target(&history_target) || (mask_target(&history_target) && history_brush_mask_measured(app)))
+    {
         use photocraft_engine::hidden_target::HISTORY_BRUSH_HIDDEN;
         use photocraft_engine::retouch_cmds::{HISTORY_BRUSH_GROUP, HISTORY_BRUSH_LOCKED, history_brush_refusal};
         if hidden {
@@ -230,13 +235,13 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
         // The command's order (`paint.historyBrush`): a group is refused by its precondition, then the
         // source is resolved, then the layer's locks. The press refuses in the same order, except that
         // a layer that must be rasterized first keeps the prompt: its source lookup would only report
-        // the missing pixels.
+        // the missing pixels. A mask has only the lock here; its source refusals open on release (#17806).
         if layer_refusal(app, tool) == Some(GROUP) {
             return Some(tl!(HISTORY_BRUSH_GROUP).to_owned());
         }
         if crate::dialogs::rasterize_prompt::needed(app).is_none() {
             let mut p = crate::retouch_ui::history_brush_params(app);
-            p["target"] = crate::canvas::paint_target(app);
+            p["target"] = history_target;
             if let Some(why) = history_brush_refusal(&app.session, &p) {
                 return Some(tl!(&why).to_owned());
             }
@@ -365,6 +370,13 @@ fn art_history_mask_measured(app: &PhotocraftApp) -> bool {
     st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(photocraft_engine::hidden_target::art_history_mask_measured)
 }
 
+/// Whether the active layer's raster mask takes the History Brush's measured alerts (#28462): an enabled mask on a pixel
+/// layer.
+fn history_brush_mask_measured(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(photocraft_engine::hidden_target::history_brush_mask_measured)
+}
+
 /// Whether `target` is the active layer's mask thumbnail (`"mask"`), not a filter mask or channel.
 pub(crate) fn mask_target(target: &serde_json::Value) -> bool {
     target.as_str() == Some("mask")
@@ -400,8 +412,8 @@ fn red_eye_target_refusal(app: &PhotocraftApp) -> Option<&'static str> {
     }
 }
 
-/// [`GROUP`] or [`LOCKED`] when `tool` can't paint the layer, including the Brush and the Art
-/// History Brush on a locked layer mask (#18337).
+/// [`GROUP`] or [`LOCKED`] when `tool` can't paint the layer, including the Brush, the Art History
+/// Brush (#18337) and the History Brush (#28462) on a locked layer mask.
 fn layer_refusal(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     let st = app.session.active()?;
     let layer = st.active_layer.and_then(|id| st.doc.layer(id))?;
@@ -411,6 +423,7 @@ fn layer_refusal(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
         // The Eraser was measured only on a shown raster layer's mask (#17708).
         let measured_tool = tool == Tool::Brush
             || (tool == Tool::ArtHistoryBrush && art_history_mask_measured(app))
+            || (tool == Tool::HistoryBrush && history_brush_mask_measured(app))
             || (tool == Tool::Eraser
                 && matches!(layer.content, photocraft_doc::LayerContent::Raster(_))
                 && st.doc.path_of(layer.id).is_some_and(|path| st.doc.shown_at(&path)));
@@ -610,6 +623,10 @@ mod paint_bucket_refusal_alerts_tests;
 #[cfg(test)]
 #[path = "../eraser_locked_mask_alert_tests.rs"]
 mod eraser_locked_mask_alert_tests;
+
+#[cfg(test)]
+#[path = "history_brush_mask_locked_hidden_tests.rs"]
+mod history_brush_mask_locked_hidden_tests;
 
 #[cfg(test)]
 #[path = "history_brush_format_alert_tests.rs"]
