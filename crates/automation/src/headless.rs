@@ -299,7 +299,10 @@ impl Headless {
     /// Whether a save to `requested` would replace the file of the document at `index`.
     fn is_own_file(&self, index: usize, requested: &str) -> bool {
         let state = &self.session.documents()[index];
-        state.path.as_deref() == Some(requested) || self.sources.get(&state.doc.id.0).is_some_and(|source| self.replaces_source(requested, source))
+        let own = state.path.as_deref();
+        // The path still counts once another document's save there has taken the source away.
+        let sources = [self.sources.get(&state.doc.id.0).cloned(), own.and_then(|own| self.saved_source_of(own))];
+        own == Some(requested) || sources.iter().flatten().any(|source| self.replaces_source(requested, source))
     }
 
     /// The index of the open document read from `source`, if one is open.
