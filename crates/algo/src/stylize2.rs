@@ -1,5 +1,6 @@
 //! Stylize: Diffuse, Extrude, Tiles, Trace Contour, Wind.
 
+use photocraft_color::ColorMode;
 use photocraft_geom::Rect;
 
 mod extrude;
@@ -16,13 +17,40 @@ fn read_px(src: &Image, x: i32, y: i32, buf: &mut [f32]) {
     }
 }
 
+/// Darken Only or Lighten Only of Diffuse: every channel of `px`, alpha too,
+/// becomes the smaller or larger of its own and `nb`'s value. The colour
+/// stored in a fully transparent pixel does not count, and a pixel that turns
+/// transparent keeps its own for a transparency lock to bring back.
+fn darken_or_lighten(px: &mut [f32], nb: &[f32], alpha: bool, darken: bool) {
+    let visible = |p: &[f32]| !alpha || p.last().is_some_and(|a| *a > 0.0);
+    match (visible(px), visible(nb)) {
+        (true, true) => {
+            for (own, other) in px.iter_mut().zip(nb) {
+                *own = if darken { own.min(*other) } else { own.max(*other) };
+            }
+        }
+        (true, false) if darken => {
+            if let Some(own) = px.last_mut() {
+                *own = 0.0;
+            }
+        }
+        (false, true) if !darken => px.copy_from_slice(nb),
+        _ => {}
+    }
+}
+
 /// Diffuse: every pixel is swapped for a random neighbour (within 1 px);
-/// Darken/Lighten Only accept the neighbour only when darker/lighter;
-/// Anisotropic picks the most similar neighbour, softening noise.
+/// Darken/Lighten Only take the smaller/larger value of each channel of the
+/// two instead ([`darken_or_lighten`]), or where the reference application was
+/// not measured (outside RGB and Grayscale, and where one of the two is partly
+/// transparent) the whole neighbour when it is darker/lighter; Anisotropic
+/// picks the most similar neighbour, softening noise.
 pub(crate) fn diffuse(src: &Image, out: Rect, ctx: &Ctx, mode: DiffuseMode, seed: u32) -> Vec<f32> {
     let n = src.ch;
     let mut res = src.crop(out);
     let mut nb = [0.0f32; MAXC];
+    let by_channel = mode != DiffuseMode::Normal && matches!(ctx.mode, ColorMode::Rgb | ColorMode::Grayscale);
+    let partly = |p: &[f32]| ctx.alpha && p.last().is_some_and(|a| *a > 0.0 && *a < 1.0);
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
         match mode {
@@ -51,6 +79,10 @@ pub(crate) fn diffuse(src: &Image, out: Rect, ctx: &Ctx, mode: DiffuseMode, seed
                 let dx = (hash01(x, y, 1, seed) * 3.0) as i32 - 1;
                 let dy = (hash01(x, y, 2, seed) * 3.0) as i32 - 1;
                 read_px(src, x + dx, y + dy, &mut nb[..n]);
+                if by_channel && !partly(px) && !partly(&nb[..n]) {
+                    darken_or_lighten(px, &nb[..n], ctx.alpha, mode == DiffuseMode::DarkenOnly);
+                    continue;
+                }
                 if ctx.alpha && nb[n - 1] <= 0.0 && px[n - 1] > 0.0 && mode != DiffuseMode::Normal {
                     continue;
                 }
@@ -420,3 +452,7 @@ fn wind_direct(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "diffuse_darken_lighten_tests.rs"]
+mod diffuse_darken_lighten_tests;
