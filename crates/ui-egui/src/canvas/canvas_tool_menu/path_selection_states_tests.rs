@@ -1,8 +1,8 @@
 //! #13289, measured on the reference: Path Selection's canvas menu lists New Guides From Shape and Clipping Path…
 //! enabled with or without a targeted path; its transform row reads Free Transform (greyed) with no path targeted and
 //! Free Transform Path with one; with components selected its Fill and Stroke rows read Fill Subpath… / Stroke
-//! Subpath… and act on those components only. `ui.inspect` lists the rows as the menu shows them. The Pen's menu, which
-//! shares the rows, keeps its states.
+//! Subpath… and act on those components only. `ui.inspect` lists the rows as the menu shows them. The Pen's menu shares the
+//! rows (#27723).
 
 use egui::Modifiers;
 use egui_kittest::Harness;
@@ -149,12 +149,20 @@ fn with_no_component_selected_fill_and_stroke_act_on_the_whole_path() {
 }
 
 #[test]
-fn the_pens_menu_keeps_its_states() {
+fn the_pens_menu_enables_guides_and_clipping_path() {
     let mut app = app();
     app.ui.tool = Tool::Pen;
     let h = menu_at(app, [180.0, 130.0]);
-    // Red is a pixel layer and no saved path is targeted: the Pen greys both, as before.
-    assert_rows(&h, "Pen", &[("New Guides From Shape", "view.newGuidesFromShape", false), ("Clipping Path…", "path.clippingPath.set", false)]);
+    // Red is a pixel layer and the saved path isn't targeted: the Pen enables both (#27723) and names no path to transform.
+    assert_rows(
+        &h,
+        "Pen",
+        &[
+            ("New Guides From Shape", "view.newGuidesFromShape", true),
+            ("Clipping Path…", "path.clippingPath.set", true),
+            ("Free Transform", "path.transform", false),
+        ],
+    );
 }
 
 /// The tools past the Eraser run their own `paint.*` command along the path, which must not receive `subpaths` (its
