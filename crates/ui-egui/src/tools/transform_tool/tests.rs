@@ -3190,6 +3190,9 @@ fn an_unskewed_box_shows_its_horizontal_skew_as_zero() {
 #[path = "channel_merge_tests.rs"]
 mod channel_merge_tests;
 
+#[path = "warp_toggle_guides_tests.rs"]
+mod warp_toggle_guides_tests;
+
 #[path = "warp_remove_split_tests.rs"]
 mod warp_remove_split_tests;
 
@@ -3266,6 +3269,38 @@ fn scaling_a_reopened_smart_object_box_keeps_its_rotation() {
     for (corner, want) in [(s[0], s[1]), (s[2], s[1]), (s[2], s[3]), (s[0], s[3])].into_iter().zip(want) {
         let got = h.apply(corner.0, corner.1);
         assert!((got.0 - want[0]).abs() < 1e-6 && (got.1 - want[1]).abs() < 1e-6, "{corner:?} lands on {got:?}, not {want:?}");
+    }
+}
+
+/// A layer from a PSD that stores twice its contents' pixel size opens in a box around its art, and the preview
+/// starts exactly on it (#27064).
+#[test]
+fn a_layer_stored_at_another_size_opens_with_its_preview_in_place() {
+    let mut app = turned_smart_object();
+    let exported = photocraft_io::export(&app.session.active().unwrap().doc, "psd", &Default::default()).unwrap();
+    let mut doc = photocraft_io::import("stored.psd", &exported.bytes).unwrap().document;
+    let id = doc.walk().into_iter().find(|(_, _, l)| matches!(l.content, LayerContent::Smart(_))).map(|(_, _, l)| l.id).unwrap();
+    let want = photocraft_engine::smart_cmds::placed_box(&doc, doc.layer(id).unwrap()).unwrap().1;
+    let Some(LayerContent::Smart(sm)) = doc.layer_mut(id).map(|l| &mut l.content) else { panic!("a smart object") };
+    let raw = sm.psd_raw.clone().expect("a placed record");
+    let (w, h) = photocraft_io::smart_map::stored_size(&photocraft_io::smart_map::parse_sold(&raw).unwrap().descriptor).unwrap();
+    sm.psd_raw = photocraft_io::smart_map::rebase_sold_size(&raw, (2.0 * w, 2.0 * h)).map(std::sync::Arc::new);
+    for v in &mut sm.transform.m[..4] {
+        *v /= 2.0;
+    }
+    app.session.add_document(doc, None);
+    app.session.select_layer(id).unwrap();
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    let t = open(&app);
+    for (got, want) in quad_of(t).iter().flatten().zip(want.iter().flatten()) {
+        assert!((got - want).abs() < 1e-6, "the box is around the art: {:?} vs {want:?}", quad_of(t));
+    }
+    let (frame, map) = (t.placed.unwrap().frame, t.doc_map().unwrap());
+    for at in BoxState::from_rect(frame).quad {
+        let got = map.apply(at);
+        assert!((got.x - at.x).abs() < 1e-6 && (got.y - at.y).abs() < 1e-6, "the preview starts at {got:?}, the art is at {at:?}");
     }
 }
 
@@ -3475,6 +3510,10 @@ fn free_transform_selection_of_pixel_layer_targeted_linked_mask_previews_mask() 
     let m = &l.mask.as_ref().unwrap().surface;
     assert!(m.sample_channel(4, 4, 0) > 0.99 && m.sample_channel(24, 4, 0) < 0.01, "selected mask moved");
 }
+
+#[cfg(test)]
+#[path = "warp_arrow_keys_tests.rs"]
+mod warp_arrow_keys_tests;
 
 #[cfg(test)]
 #[path = "warp_type_defaults_tests.rs"]

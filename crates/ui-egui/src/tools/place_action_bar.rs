@@ -216,11 +216,15 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         let can_remove = can_remove_background(app);
         // The path Free Transform takes instead of the layer (#19686): on the Background the path
         // active in the Paths panel, on another pixel layer the path a selected component is on.
-        // On the Background with no such path, Free Transform is greyed. A locked or hidden
-        // video layer needs an independent target that Free Transform can edit.
+        // The button invokes the menu command. Apply its hidden-layer rule to layer-owned
+        // targets, including a mask shown in grayscale, while paths and document channels
+        // remain independent of the hidden layer.
         let bar_path = crate::vector_ui::task_bar_free_transform_path(app);
-        let can_transform =
-            not_indexed && (!st.doc.is_background(active_id) || bar_path.is_some()) && (bar_path.is_some() || !video_transform_held(app, &st.doc, layer));
+        let can_transform = not_indexed
+            && (bar_path.is_some()
+                || (!st.doc.is_background(active_id)
+                    && !crate::menus::enable_rules::hidden_layer_blocks(app, "edit.freeTransform")
+                    && !video_transform_held(app, &st.doc, layer)));
 
         // 1. Remove background (text button)
         if Button::new(tl!("Remove background")).icon(IconSpec::svg(IconId::new("scissors"))).enabled(can_remove).show(ui).clicked() {

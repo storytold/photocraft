@@ -1,6 +1,7 @@
 //! #26493: Edit › Transform's flips and rotations (and Free Transform) refuse a `target` they don't know and a layer the
 //! document doesn't have as parameter errors, before anything changes. #26504: a flip or rotation of a hidden smart
-//! object, or of one locked in place, is refused as a disabled command, as the menu greys it (#25418, #25417).
+//! object or pixel layer, or of a smart object locked in place, is refused as a disabled command, as the menu greys it
+//! (#25418, #25417, #28115).
 
 use std::sync::Arc;
 
@@ -125,11 +126,53 @@ fn transform_again_is_refused_on_a_hidden_or_locked_smart_object() {
     assert!(err.contains("locked"), "{err}");
 }
 
+/// #28115: a hidden layer's masks, vector mask and colour channels are its own, so naming one is refused like its pixels.
 #[test]
-fn a_hidden_pixel_layer_keeps_turning() {
+fn a_target_that_belongs_to_a_hidden_pixel_layer_is_refused() {
     let (mut s, layer) = session();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("layer.vectorMask.revealAll", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
     s.execute("layer.hideLayers", json!({"layer": layer.0})).unwrap();
+    for target in [json!("pixels"), json!("mask"), json!("vectorMask"), json!({"color": 0}), json!({"colors": [0]})] {
+        let err = refused(&mut s, "edit.transform.flipHorizontal", json!({"target": target}), AutomationErrorCode::CommandDisabled);
+        assert!(err.contains("hidden"), "{target}: {err}");
+    }
+    // An alpha channel is the document's.
+    s.execute("edit.transform.flipHorizontal", json!({"target": {"channel": 0}})).unwrap();
+}
+
+/// #28115: Edit › Transform is greyed on a hidden pixel layer too, and Warp is refused with the rest.
+#[test]
+fn a_hidden_pixel_layer_is_not_turned_or_warped() {
+    let (mut s, layer) = session();
+    s.execute("edit.transform", json!({"scaleX": 90})).unwrap();
+    s.execute("layer.hideLayers", json!({"layer": layer.0})).unwrap();
+    for id in PRESETS.into_iter().chain(["edit.transform.again"]) {
+        let err = refused(&mut s, id, json!({}), AutomationErrorCode::CommandDisabled);
+        assert!(err.contains("hidden"), "{id}: {err}");
+    }
+    let arc = json!({"style": "arc", "bend": 50});
+    let named = json!({"layer": layer.0, "style": "arc", "bend": 50});
+    // The app's exemption for its open Warp box is session state: a parameter does not reach it.
+    let boxed = json!({"style": "arc", "bend": 50, "_openBox": true});
+    for p in [&arc, &named, &boxed] {
+        let err = refused(&mut s, "edit.transform.warp", p.clone(), AutomationErrorCode::CommandDisabled);
+        assert!(err.contains("hidden"), "{err}");
+    }
+    // A document channel can turn and warp over a hidden layer. Naming the layer still refuses it.
+    s.execute("channel.target", json!({"channel": 0})).unwrap();
     s.execute("edit.transform.flipHorizontal", json!({})).unwrap();
+    refused(&mut s, "edit.transform.warp", named, AutomationErrorCode::CommandDisabled);
+    let before = s.active().unwrap().doc.clone();
+    s.execute("edit.transform.warp", arc.clone()).unwrap();
+    assert_eq!(s.active().unwrap().doc.layers, before.layers);
+    assert_ne!(s.active().unwrap().doc.channels, before.channels);
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    // Shown again, both work.
+    s.execute("layer.showLayers", json!({"layer": layer.0})).unwrap();
+    s.execute("edit.transform.flipHorizontal", json!({})).unwrap();
+    s.execute("edit.transform.warp", arc).unwrap();
 }
 
 #[test]

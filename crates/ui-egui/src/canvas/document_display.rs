@@ -383,6 +383,17 @@ enum Prepared {
     Cpu(CompositePrep),
 }
 
+/// Isolated previews count toward the picture time but do not change the
+/// last known compositor used for smart guides on the normal canvas.
+fn record_picture(ctx: &egui::Context, total: &mut Option<f64>, started: f64, cpu_key: egui::Id, prepared: Option<&Prepared>, isolated: bool) {
+    if prepared.is_some() || isolated {
+        picture_cost(ctx, total, "picture", started);
+    }
+    if let Some(prepared) = prepared {
+        ctx.data_mut(|data| data.insert_temp(cpu_key, matches!(prepared, Prepared::Cpu(_))));
+    }
+}
+
 fn isolated_preview_texture(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, output: Option<u32>) -> Option<egui::TextureId> {
     let texture = super::channel_transform_preview::texture(app, ctx, idx, output).or_else(|| super::move_ui::channel_texture(app, idx, output));
     // Texture preparation can start validation on an otherwise idle canvas.
@@ -522,6 +533,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     // The view commands asked of this view (a menu row, an action step, a new document's fit) run in the canvas's pass.
     let queued = view.pending.clone();
     let mut bound = given;
+    // The centred smart line is measured on the GPU canvas only; over a picture drawn on the CPU it stays opaque (#25436).
+    // A document the GPU canvas gives up on (too large for its textures) shows that only once its picture is prepared,
+    // after the lines: the canvas's last pass tells, and a line shows only while a drag goes on.
+    let cpu_key = id.with("cpu picture");
+    let on_cpu = app.gpu.is_none() || !gpu_ok || ctx.data(|data| data.get_temp::<bool>(cpu_key)).unwrap_or(false);
     let mut canvas = Canvas::new(label.clone())
         .id(id)
         .view(Bind::bound(&mut bound))
@@ -535,6 +551,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         .with_rulers(super::rulers::strips(app, host))
         .view_follows_pointer(follows_pointer)
         .precise_cursors(app.session.prefs().cursors.other == photocraft_engine::prefs::OtherCursor::Precise)
+        .whole_pixel_smart_lines(on_cpu)
         .tool_regions(regions);
     if let Some((from, anchor)) = ease {
         canvas = canvas.ease_from(from, anchor);
@@ -655,9 +672,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             None if isolated_texture.is_none() => CompositePrep::new(app, ctx, idx, output, live.as_ref()).map(Prepared::Cpu),
             None => None,
         };
-        if prepared.is_some() || isolated_texture.is_some() {
-            picture_cost(ctx, &mut picture_ms, "picture", picture_started);
-        }
+        record_picture(ctx, &mut picture_ms, picture_started, cpu_key, prepared.as_ref(), isolated_texture.is_some());
         // The grid reads the committed composite; with the GPU picture on there is no CPU one yet.
         let grid_prep = (app.ui.view.shows(app.ui.view.show.pixel_grid) && matches!(prepared, Some(Prepared::Gpu(_))))
             .then(|| CompositePrep::new(app, ctx, idx, output, None))

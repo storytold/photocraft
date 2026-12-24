@@ -170,10 +170,10 @@ impl Preview {
 
     /// Resample only when geometry changes; cache deterministic geometry failures as well.
     fn update(&mut self, t: &Geometry) -> Result<(), String> {
-        self.update_for(t, &[])
+        self.update_for(t, &[], None)
     }
 
-    fn update_for(&mut self, t: &Geometry, layers: &[u64]) -> Result<(), String> {
+    fn update_for(&mut self, t: &Geometry, layers: &[u64], type_move: Option<[i32; 2]>) -> Result<(), String> {
         let k = f64::from(self.factor);
         let mut params = json!({"target": t.target, "rect": t.rect.map(|v| v / k), "interpolation": t.interpolation});
         if !layers.is_empty() {
@@ -192,6 +192,9 @@ impl Preview {
                     *value /= k;
                 }
             }
+            if let Some(by) = type_move {
+                params["move"] = json!(by);
+            }
             params["warp"] = json!(warp);
             "edit.transform.warp"
         } else {
@@ -207,6 +210,8 @@ impl Preview {
             session.prefs.edit(|prefs| prefs.general.image_interpolation = source.interpolation);
             session.authorize = source.authorize;
         }
+        // This is the preview of an already open box, including when its host was hidden during the edit.
+        session.committing_warp_box = true;
         session.tools.background = self.background;
         session.add_document((*self.base).clone(), self.linked_source.as_ref().and_then(|source| source.path.clone()));
         if let Some(layer) = self.layer {
@@ -505,7 +510,7 @@ pub(crate) fn texture(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, 
     // Reuse a failure already checked above; transient failures must not extract twice in a frame.
     let updated = match refused {
         Some(error) => Err(error),
-        None if linked => preview.update_for(t, &transform.layers),
+        None if linked => preview.update_for(t, &transform.layers, transform.session.warp().and_then(crate::state::SessionWarp::type_move)),
         None => preview.update(t),
     };
     if let Err(error) = updated {
@@ -1705,6 +1710,38 @@ mod tests {
         crate::transform_tool::commit(&mut a);
         assert!(!a.ui.status_error, "{}", a.ui.status);
         assert_eq!(pixels, committed_pixels(&a));
+    }
+
+    #[test]
+    fn warp_nudge_previews_match_commit_on_a_colour_channel_and_a_linked_type_mask() {
+        for on_type in [false, true] {
+            let ctx = egui::Context::default();
+            let mut a = if on_type {
+                let mut a = PhotocraftApp::new(Session::new(), crate::Services::default());
+                a.run("file.new", json!({"width":400,"height":200})).unwrap();
+                a.sync_views();
+                a.run("type.create", json!({"x":60,"y":120,"text":"Hello"})).unwrap();
+                a.run("type.warpText", json!({"style":"flag","bend":30})).unwrap();
+                a.run("layer.layerMask.revealAll", json!({})).unwrap();
+                a.run("channel.target", json!({"channel":"mask"})).unwrap();
+                a.run("view.layerMask", json!({"mode":"overlay"})).unwrap();
+                a
+            } else {
+                let mut a = app();
+                a.run("channel.target", json!({"channel":"red"})).unwrap();
+                a
+            };
+            crate::transform_tool::begin_warp(&mut a, &ctx).unwrap();
+            let id = texture(&mut a, &ctx, 0, None).unwrap();
+            let before = uploaded_preview_pixels(&ctx, id).unwrap();
+            crate::transform_tool::nudge_warp(&mut a, craft::behavior::kurbo::Vec2::new(4.0, 0.0), 0.0);
+            let id = texture(&mut a, &ctx, 0, None).unwrap();
+            let moved = uploaded_preview_pixels(&ctx, id).expect("a nudge invalidates the preview");
+            assert!(before != moved, "nudge should move the preview (type={on_type})");
+            crate::transform_tool::commit(&mut a);
+            assert!(!a.ui.status_error, "{}", a.ui.status);
+            assert!(moved == committed_pixels(&a), "preview should match commit (type={on_type})");
+        }
     }
 
     #[test]

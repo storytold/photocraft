@@ -401,6 +401,8 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
             None => crate::move_ui::floating_channel(app).is_some() || app.session.active().and_then(|s| s.active_layer).is_some(),
         },
         "edit.transform.warp" => crate::transform_tool::resolved_params(app, &Value::Null).is_ok_and(|params| app.session.is_enabled_with(id, &params)),
+        // `enable_rules::disabled` greys it with no Warp grid drawn.
+        "edit.transform.toggleWarpGuides" => true,
         "edit.defineCustomShape" => define_custom_shape_enabled(app),
         // A targeted layer mask enables what edits it (Invert on an adjustment layer's mask).
         i => app.session.is_enabled_with(i, &app.with_mask_target(i, Value::Null)),

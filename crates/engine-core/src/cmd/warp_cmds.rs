@@ -417,14 +417,14 @@ fn warp_layer_inner(
     Ok(())
 }
 
-/// Source boxes of the smart objects under a warped layer, by layer id.
+/// Contents boxes of the smart objects under a warped layer, in their placements' units, by layer id.
 type Frames = std::collections::HashMap<LayerId, [f64; 4]>;
 
 fn source_frames(doc: &Document, l: &Layer, out: &mut Frames) {
     match &l.content {
         LayerContent::Group(g) => g.children.iter().for_each(|c| source_frames(doc, c, out)),
         LayerContent::Smart(sm) => {
-            if let Some(b) = crate::smart_cmds::source_box(doc, sm) {
+            if let Some(b) = crate::smart_cmds::placement_box(doc, sm) {
                 out.insert(l.id, b);
             }
         }
@@ -531,14 +531,39 @@ fn type_warp(cmd: &str, w: &Warp) -> Result<Option<photocraft_doc::text::TextWar
     }
 }
 
-/// Warp on a type layer sets its Warp Text style: one history step, and the type stays editable.
-fn warp_type_layer(s: &mut Session, cmd: &str, id: LayerId, w: &Warp, label: &str) -> Result<Value> {
+/// The `move` of a warp on type: whole document pixels, `(0, 0)` when absent. A whole number sent as a JSON float
+/// (`3.0`) counts, as for the engine's other integer parameters; a fraction is refused, and so is a value outside the
+/// 32-bit coordinate range.
+fn type_move(cmd: &str, p: &Value) -> Result<(i32, i32)> {
+    let whole = |v: &Value| -> Result<i32> {
+        let n = v
+            .as_i64()
+            .or_else(|| v.as_f64().filter(|f| f.is_finite() && f.fract() == 0.0).map(|f| f as i64))
+            .ok_or_else(|| bad(cmd, "`move` must be [dx, dy] in whole pixels"))?;
+        i32::try_from(n).map_err(|_| bad(cmd, format!("`move` = {n} is outside the 32-bit coordinate range")))
+    };
+    match p.get("move") {
+        None | Some(Value::Null) => Ok((0, 0)),
+        Some(v) => match v.as_array().map(Vec::as_slice) {
+            Some([dx, dy]) => Ok((whole(dx)?, whole(dy)?)),
+            _ => Err(bad(cmd, "`move` must be [dx, dy] in whole pixels")),
+        },
+    }
+}
+
+/// Warp on a type layer sets its Warp Text style and moves the layer by `by`: one history step, and the type stays
+/// editable. A move is refused on a hidden layer, as `layer.translate` refuses it, except when the app applies its open
+/// Warp box ([`Session::committing_warp_box`]).
+fn warp_type_layer(s: &mut Session, cmd: &str, id: LayerId, w: &Warp, by: (i32, i32), label: &str) -> Result<Value> {
     let tw = type_warp(cmd, w)?;
     let unchanged = s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| matches!(&l.content, LayerContent::Text(t) if t.warp == tw));
-    if unchanged {
+    if unchanged && by == (0, 0) {
         return Ok(json!({"layer": id.0, "changed": false}));
     }
+    let mut shift = (0, 0);
+    let open_box = s.committing_warp_box;
     s.edit(label, |doc, _| {
+        let before = doc.clone();
         let group = crate::transform_cmds::group_locks(doc, id);
         let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
@@ -546,11 +571,23 @@ fn warp_type_layer(s: &mut Session, cmd: &str, id: LayerId, w: &Warp, label: &st
         if locks.position || locks.all {
             return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
         }
+        // The move is `layer.translate`'s, so a layer it refuses for being hidden (its own or a group's) is not moved here.
+        // The app's open box still commits it.
+        if by != (0, 0) && !open_box && !crate::hidden_target::shown(&before, id) {
+            return Err(EngineError::Other(crate::hidden_target::HIDDEN.into()));
+        }
         let LayerContent::Text(t) = &mut l.content else { return Err(EngineError::Other("not a type layer".into())) };
-        t.warp = tw.clone();
-        crate::type_cmds::refresh_at(dpi, format, t);
+        // A move alone keeps the rendering of the type, as `layer.translate` does.
+        if !unchanged {
+            t.warp = tw.clone();
+            crate::type_cmds::refresh_at(dpi, format, t);
+        }
+        if by != (0, 0) {
+            shift = crate::layer_multi_cmds::move_layer_fitting(doc, &before, id, by.0, by.1)?;
+        }
         Ok(())
     })?;
+    crate::artboard_cmds::follow_shift(s, shift);
     Ok(json!({"layer": id.0, "changed": true, "warp": tw}))
 }
 
@@ -688,6 +725,9 @@ fn apply(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let layer = p.get("layer").and_then(Value::as_u64).map(LayerId).or(st.active_layer);
     let isolated_bounds = if p["target"] == "pixels" { None } else { crate::channel_transform::source_bounds(&st.doc, layer, p)? };
     if let Some(bounds) = isolated_bounds {
+        if p.get("move").is_some_and(|v| !v.is_null()) {
+            return Err(bad(cmd, "`move` is for type layers, not isolated channels"));
+        }
         let mut rect = match p.get("rect") {
             Some(r) => {
                 let r: [f64; 4] = serde_json::from_value(r.clone()).map_err(|_| bad(cmd, "rect must contain four numbers"))?;
@@ -743,7 +783,10 @@ fn apply(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let (id, rect) = target(s, cmd, p)?;
     let w = warp_from_params(cmd, p, rect_f(rect))?;
     if matches!(s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content), Some(LayerContent::Text(_))) {
-        return warp_type_layer(s, cmd, id, &w, label);
+        return warp_type_layer(s, cmd, id, &w, type_move(cmd, p)?, label);
+    }
+    if p.get("move").is_some_and(|v| !v.is_null()) {
+        return Err(bad(cmd, "`move` is for type layers; move the warp's own points on any other layer"));
     }
     let is_smart = matches!(s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content), Some(LayerContent::Smart(_)));
     if w.is_identity() && !is_smart {
@@ -1042,7 +1085,7 @@ fn grid(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub fn specs() -> Vec<CommandSpec> {
-    const P: &str = r##"{"layer":id?,"rect":[x0,y0,x1,y1]? (source box; default = layer content/selection bounds; scalar targets use inline warp bounds when given, otherwise target/selection bounds, and preserve samples outside the box),"style":"custom|none|arc|arcLower|arcUpper|arch|bulge|shellLower|shellUpper|flag|wave|fish|rise|fisheye|inflate|squeeze|twist|cylinder","bend":%=50,"hDistort":%,"vDistort":%,"vertical":bool,"values":[left,bottom,right,top,topDepth,bottomDepth,wrap]? (cylinder: silhouettes and edges in document px, the ellipses' depths in half-axis units, wrap 0..1; horizontal only),"mesh":{"us":[0,…,1],"vs":[0,…,1],"points":[[x,y]…]} ((3c+1)×(3r+1) control points, row-major, document px; on a smart object `us`/`vs` span the source contents, so points equal to the placement are an identity warp even when it is skewed),"grid":[cols,rows]?,"warp":{full warp object}?,"interpolation":"bicubic|bilinear|nearest","stepName":"Warp|Free Transform"="Warp" (History step name; Free Transform's warp toggle sends "Free Transform"; any other value is refused),"target":"pixels"|"mask"|"quickMask"|{"channel":i}|{"color":i}|{"colors":[i,…]}=Channels panel target (explicit layer without target transforms the layer; a linked mask follows the same targeting rules as Free Transform)} — on a type layer a style (or none) sets its Warp Text and the type stays editable"##;
+    const P: &str = r##"{"layer":id?,"rect":[x0,y0,x1,y1]? (source box; default = layer content/selection bounds; scalar targets use inline warp bounds when given, otherwise target/selection bounds, and preserve samples outside the box),"style":"custom|none|arc|arcLower|arcUpper|arch|bulge|shellLower|shellUpper|flag|wave|fish|rise|fisheye|inflate|squeeze|twist|cylinder","bend":%=50,"hDistort":%,"vDistort":%,"vertical":bool,"values":[left,bottom,right,top,topDepth,bottomDepth,wrap]? (cylinder: silhouettes and edges in document px, the ellipses' depths in half-axis units, wrap 0..1; horizontal only),"mesh":{"us":[0,…,1],"vs":[0,…,1],"points":[[x,y]…]} ((3c+1)×(3r+1) control points, row-major, document px; on a smart object `us`/`vs` span the source contents, so points equal to the placement are an identity warp even when it is skewed),"grid":[cols,rows]?,"warp":{full warp object}?,"interpolation":"bicubic|bilinear|nearest","stepName":"Warp|Free Transform"="Warp" (History step name; Free Transform's warp toggle sends "Free Transform"; any other value is refused),"move":[dx,dy]? (type layers only: moves the layer by whole document px in the same step, as `layer.translate` does, so a hidden or position-locked layer is refused; whole numbers sent as floats count),"target":"pixels"|"mask"|"quickMask"|{"channel":i}|{"color":i}|{"colors":[i,…]}=Channels panel target (explicit layer without target transforms the layer; a linked mask follows the same targeting rules as Free Transform)} — on a type layer a style (or none) sets its Warp Text and the type stays editable"##;
     const S: &str = r##"{"warp":{…}? (the warp being edited; returned split),"rect":[x0,y0,x1,y1]?,"style":str?,"mesh":{…}?,"grid":[cols,rows]? (with custom style),"bend":%?,"hDistort":%?,"vDistort":%?,"vertical":bool?,"values":[left,bottom,right,top,topDepth,bottomDepth,wrap]? (cylinder),"at":[x,y]? (document point; default = middle of the patch)} — pass only `at` or no options to edit the active smart object's warp; the other options require `warp`, `style` or `mesh`. A split adds only its own line: a 1×1 custom mesh (the Default grid, whose thirds are only guide lines) and a preset fitted as one patch are cut as they are, so splitWarpCrosswise on an identity custom warp returns a 2×2 mesh; without `at` its knots are at 0, 1/2 and 1, with `at` the new knots are where it points. A line is refused within 1 % of a patch's width or height from the box edge or another line, and at the 64-line limit: a crosswise split then adds only the other one, and with none to add a split fails ("nothing to split or remove there")."##;
     const G: &str = r##"{"warp":{…}? (the warp being edited; returned with the new mesh),"rect":[x0,y0,x1,y1]?,"size":n|"default"|"3"|"4"|"5" (square patches, 1..=64; 1 and "default" are the single-patch grid),"columns":n?,"rows":n? (Grid › Custom…: columns × rows patches, both together, whole numbers 1..=50, instead of `size`)} — without `warp`/`style`/`mesh`, edits the active smart object's warp. The surface is kept and the new lines are real splits at i/n."##;
     vec![

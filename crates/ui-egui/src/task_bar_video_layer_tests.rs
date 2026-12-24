@@ -252,7 +252,7 @@ fn a_held_video_layer_keeps_free_transform_for_the_quick_mask() {
 
 #[test]
 fn a_video_layer_mask_must_be_visible_and_unlocked_to_transform_from_the_bar() {
-    for (held, locked) in [(json!({"locks": {"all": true}}), true), (json!({"visible": false}), false)] {
+    for held in [json!({"locks": {"all": true}}), json!({"visible": false})] {
         for linked in [false, true] {
             let mut app = document();
             let video = add_video(&mut app, true);
@@ -280,27 +280,34 @@ fn a_video_layer_mask_must_be_visible_and_unlocked_to_transform_from_the_bar() {
             assert!(h.state().ui.transform.is_none());
 
             run(&mut h, "view.layerMask", json!({"mode": "gray"}));
-            assert_eq!(greyed(&h, FREE_TRANSFORM), locked, "the visible mask can transform when unlocked, linked {linked}");
-            if !locked {
-                h.get_by_label(FREE_TRANSFORM).click();
-                h.run_steps(4);
-                assert!(conversion_question(h.state()).is_none());
-                assert_eq!(h.state().ui.transform.as_ref().and_then(|t| t.target.as_ref()), Some(&json!("mask")));
-            }
+            assert!(greyed(&h, FREE_TRANSFORM), "viewing the mask does not show or unlock its host");
+            assert!(crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).is_err());
+            assert!(h.state().ui.transform.is_none());
+            set_props(&mut h, video, &json!({"locks":{"all":false}, "visible":true}));
+            assert!(!greyed(&h, FREE_TRANSFORM));
+            h.get_by_label(FREE_TRANSFORM).click();
+            h.run_steps(4);
+            assert!(conversion_question(h.state()).is_none());
+            assert_eq!(h.state().ui.transform.as_ref().and_then(|t| t.target.as_ref()), Some(&json!("mask")));
         }
     }
 }
 
 #[test]
-fn lock_all_or_hiding_a_plain_pixel_layer_keeps_free_transform() {
-    for held in [json!({"locks": {"all": true}}), json!({"visible": false})] {
+fn hiding_a_plain_pixel_layer_greys_free_transform_but_lock_all_alone_does_not() {
+    for (held, hidden) in [(json!({"locks": {"all": true}}), false), (json!({"visible": false}), true)] {
         let mut app = document();
         add_video(&mut app, true);
         let pixels = add_pixels(&mut app);
         let mut h = harness(app);
         set_props(&mut h, pixels, &held);
         assert_eq!(h.state().session.active().unwrap().active_layer, Some(pixels));
-        assert!(!greyed(&h, FREE_TRANSFORM), "{held}: a plain pixel layer keeps Free Transform, as before");
+        assert_eq!(greyed(&h, FREE_TRANSFORM), hidden, "{held}: the bar follows the hidden-layer rule");
+        if hidden {
+            run(&mut h, "channel.new", json!({"name":"Alpha 1","fill":"white"}));
+            run(&mut h, "channel.target", json!({"channel":0}));
+            assert!(!greyed(&h, FREE_TRANSFORM), "a saved channel belongs to the document");
+        }
     }
 }
 
