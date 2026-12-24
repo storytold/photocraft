@@ -100,6 +100,10 @@ fn store_preferences(app: &mut PhotocraftApp, now: Instant) -> Option<Instant> {
     }
     if let Some(merged) = merged {
         adopt_merged(app, merged);
+        if app.session.prefs.rev() != app.prefs_rt.saved_rev {
+            // The next tick hands the correction over; without a deadline an idle window would not run one.
+            return Some(now);
+        }
     }
     result.next_deadline
 }
@@ -150,12 +154,17 @@ fn saved(app: &mut PhotocraftApp) {
 /// show again"). The change stays pending in the store, and is retried, when the write fails.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn save_preferences(app: &mut PhotocraftApp) -> Result<(), String> {
-    hand_over(app, None);
-    let Some((store, _)) = app.services.settings.as_mut() else { return Ok(()) };
-    store.flush().map_err(|e| e.to_string())?;
-    let merged = store.take_merged_change().then(|| store.get().clone());
-    if let Some(merged) = merged {
-        adopt_merged(app, merged);
+    // Once more when adopting another instance's values left a correction to write: at exit no later save would.
+    for _ in 0..2 {
+        hand_over(app, None);
+        let Some((store, _)) = app.services.settings.as_mut() else { return Ok(()) };
+        store.flush().map_err(|e| e.to_string())?;
+        if let Some(merged) = store.take_merged_change().then(|| store.get().clone()) {
+            adopt_merged(app, merged);
+        }
+        if app.session.prefs.rev() == app.prefs_rt.saved_rev {
+            break;
+        }
     }
     saved(app);
     Ok(())

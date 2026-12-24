@@ -369,12 +369,13 @@ fn recovery_row(ui: &mut egui::Ui, key: &str, draft: &mut SettingsDraft) {
         return;
     }
     draft.set(key, &on);
+    if key == SAVE_IN_BACKGROUND {
+        // Also when it comes back on: the draft may still hold a tick from before another source turned it off.
+        draft.set(AUTOSAVE, &false);
+    }
     let note = match (key == SAVE_IN_BACKGROUND, on) {
         (true, true) => tl!("Saving recovery information is available."),
-        (true, false) => {
-            draft.set(AUTOSAVE, &false);
-            tl!("Saving recovery information is off while Save in Background is off.")
-        }
+        (true, false) => tl!("Saving recovery information and its interval are off while Save in Background is off."),
         (false, true) => tl!("The recovery interval is available."),
         (false, false) => tl!("The recovery interval is unavailable."),
     };

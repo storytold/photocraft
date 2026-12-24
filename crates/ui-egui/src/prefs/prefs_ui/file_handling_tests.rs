@@ -82,17 +82,23 @@ fn a_launch_stores_recovery_off_over_an_older_file() {
 }
 
 /// One running instance turns background saving off while another turns recovery on: the merged file holds both until
-/// the instance that merged them writes the value it uses.
+/// the instance that merged them writes the value it uses, in its upkeep or in the one save at exit.
 #[test]
 fn a_merge_of_two_instances_stores_recovery_off() {
-    let (mut first, files) = app_with_json(&json!({"fileHandling": {"autosave": false}}));
-    upkeep(&mut first);
-    let mut second = app_on(&files);
-    upkeep(&mut second);
-    first.run("prefs.set", json!({"path": "fileHandling.saveInBackground", "value": false})).unwrap();
-    upkeep(&mut first);
-    second.run("prefs.set", json!({"path": "fileHandling.autosave", "value": true})).unwrap();
-    upkeep(&mut second);
-    assert!(!second.session.prefs().file_handling.autosave);
-    assert_eq!(stored(&files), (Some(false), Some(false)));
+    for at_exit in [false, true] {
+        let (mut first, files) = app_with_json(&json!({"fileHandling": {"autosave": false}}));
+        upkeep(&mut first);
+        let mut second = app_on(&files);
+        upkeep(&mut second);
+        first.run("prefs.set", json!({"path": "fileHandling.saveInBackground", "value": false})).unwrap();
+        upkeep(&mut first);
+        second.run("prefs.set", json!({"path": "fileHandling.autosave", "value": true})).unwrap();
+        if at_exit {
+            crate::prefs_ui::save_preferences(&mut second).unwrap();
+        } else {
+            upkeep(&mut second);
+        }
+        assert!(!second.session.prefs().file_handling.autosave, "at exit: {at_exit}");
+        assert_eq!(stored(&files), (Some(false), Some(false)), "at exit: {at_exit}");
+    }
 }
