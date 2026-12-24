@@ -83,7 +83,7 @@ pub use appearance::{active_pasteboard_slot, canvas_style, pasteboard_color, pas
 pub(crate) use appearance::{cycle_appearance, interface_zoom, show_selected_theme, step_brightness, sync_appearance, theme_submenu};
 #[cfg(test)]
 pub(crate) use customize_toolbar::CustomizeToolbarDialog;
-pub(crate) use customize_toolbar::{open as open_customize_toolbar, take as take_customize_toolbar};
+pub(crate) use customize_toolbar::{live_show as customize_toolbar_live_show, open as open_customize_toolbar, take as take_customize_toolbar};
 // The Hover layer bounds rows (#18994) are driven from their own test module.
 #[cfg(test)]
 pub(crate) use custom_rows::{HOVER_WIDTH_PRESETS, hover_color_entries};
