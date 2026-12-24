@@ -401,7 +401,8 @@ fn red_eye_target_refusal(app: &PhotocraftApp) -> Option<&'static str> {
 }
 
 /// [`GROUP`] or [`LOCKED`] when `tool` can't paint the layer, including the Brush and the Art
-/// History Brush on a locked layer mask (#18337).
+/// History Brush on a locked layer mask (#18337). A Brush press that paints a new layer above the locked one is not
+/// refused (#31702).
 fn layer_refusal(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     let st = app.session.active()?;
     let layer = st.active_layer.and_then(|id| st.doc.layer(id))?;
@@ -417,7 +418,7 @@ fn layer_refusal(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
         (mask_target(&target) && measured_tool && st.doc.effective_locks(layer.id).all).then_some(LOCKED)
     } else if layer.is_group() {
         Some(GROUP)
-    } else if locked(st.doc.effective_locks(layer.id), tool) {
+    } else if locked(st.doc.effective_locks(layer.id), tool) && !crate::dialogs::rasterize_prompt::press_paints_new_layer(app, tool) {
         Some(LOCKED)
     } else {
         None
