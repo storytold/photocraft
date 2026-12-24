@@ -18,6 +18,17 @@ use crate::image::Image;
 use crate::noise::hash01;
 use crate::{Ctx, MezzotintType};
 
+/// Cell size the kernels and halo actually use. The dialog and engine clamp
+/// to 3–300, but stored or directly constructed params can carry anything:
+/// uncapped, the halo window grows without bound (the tiled apply then
+/// rejects the run or reads gigabytes per tile) and the scalar kernels'
+/// `i32` cell geometry saturates. The floor stays at the kernels' historic
+/// 2 px (preview-scaled calls go below the dialog minimum); `max`/`min`
+/// also map NaN to the floor and +∞ to the ceiling.
+pub(crate) fn clamped_cell_size(cell_size: f32) -> f32 {
+    cell_size.max(2.0).min(300.0)
+}
+
 /// Colour Halftone: each channel is screened at its own angle into dots
 /// whose area follows the channel's ink (1 − value in additive models).
 pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32, angles: [f32; 4]) -> Vec<f32> {
@@ -123,7 +134,7 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
 /// colour of its pixels.
 fn crystallize_direct(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u32) -> Vec<f32> {
     let n = src.ch;
-    let cell = cell_size.max(2.0);
+    let cell = clamped_cell_size(cell_size);
     let b = ctx.bounds;
     let origin = (b.x0 as f32, b.y0 as f32);
     // Cells whose territory can reach `out`, and the window holding all their pixels.
@@ -323,7 +334,7 @@ pub(crate) fn mezzotint(src: &Image, out: Rect, ctx: &Ctx, kind: MezzotintType, 
 /// on a canvas of the background colour.
 fn pointillize_direct(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u32, background: [f32; 4]) -> Vec<f32> {
     let n = src.ch;
-    let cell = cell_size.max(2.0);
+    let cell = clamped_cell_size(cell_size);
     let b = ctx.bounds;
     let origin = (b.x0 as f32, b.y0 as f32);
     let bg = native(ctx, background);
@@ -377,9 +388,42 @@ fn pointillize_direct(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u
 }
 
 pub(crate) fn crystallize(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u32) -> Vec<f32> {
+    let cell_size = clamped_cell_size(cell_size);
     cells::crystallize(src, out, ctx, cell_size, seed).unwrap_or_else(|| crystallize_direct(src, out, ctx, cell_size, seed))
 }
 
 pub(crate) fn pointillize(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u32, background: [f32; 4]) -> Vec<f32> {
+    let cell_size = clamped_cell_size(cell_size);
     cells::pointillize(src, out, ctx, cell_size, seed, background).unwrap_or_else(|| pointillize_direct(src, out, ctx, cell_size, seed, background))
+}
+
+#[cfg(test)]
+mod cell_size_tests {
+    use super::*;
+    use crate::{FilterParams, Halo};
+    use photocraft_color::ColorMode;
+
+    /// Stored/direct params bypass the engine's 3–300 clamp: an uncapped size
+    /// must behave as the 300 px ceiling (and NaN as the 2 px floor), halo
+    /// included, instead of saturating geometry or the tile window.
+    #[test]
+    fn oversized_cell_sizes_clamp_to_the_documented_ceiling() {
+        // Wide enough that 300 px cells still tile several across.
+        let bounds = Rect::new(0, 0, 700, 24);
+        let ctx = Ctx { bounds, mode: ColorMode::Rgb, alpha: true };
+        let mut src = Image::new(bounds, 4);
+        for (i, px) in src.data.chunks_exact_mut(4).enumerate() {
+            let x = (i % 700) as f32 / 700.0;
+            px.copy_from_slice(&[x, 1.0 - x, 0.25 + 0.5 * x, 1.0]);
+        }
+        let bg = [1.0, 0.0, 0.0, 1.0];
+        for huge in [301.0, 1.0e9, f32::INFINITY] {
+            assert_eq!(crystallize(&src, bounds, &ctx, huge, 7), crystallize(&src, bounds, &ctx, 300.0, 7), "crystallize {huge}");
+            assert_eq!(pointillize(&src, bounds, &ctx, huge, 7, bg), pointillize(&src, bounds, &ctx, 300.0, 7, bg), "pointillize {huge}");
+        }
+        assert_eq!(crystallize(&src, bounds, &ctx, f32::NAN, 7), crystallize(&src, bounds, &ctx, 2.0, 7));
+        assert_eq!(pointillize(&src, bounds, &ctx, f32::NAN, 7, bg), pointillize(&src, bounds, &ctx, 2.0, 7, bg));
+        assert_eq!(FilterParams::Crystallize { cell_size: 1.0e9, seed: 0 }.halo(), Halo::Radius(901));
+        assert_eq!(FilterParams::Pointillize { cell_size: f32::INFINITY, seed: 0, background: bg }.halo(), Halo::Radius(601));
+    }
 }
