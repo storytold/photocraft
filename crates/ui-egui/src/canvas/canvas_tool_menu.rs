@@ -3606,6 +3606,9 @@ mod fill_path_anti_alias_tests;
 mod fill_path_remembered_tests;
 
 #[cfg(test)]
+mod stroke_path_no_source_tests;
+
+#[cfg(test)]
 mod saved_layer_path_tests;
 
 #[cfg(test)]
