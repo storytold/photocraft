@@ -882,6 +882,11 @@ fn captured_target(app: &PhotocraftApp, command: &str, spec_dialog: bool) -> Opt
     }
 }
 
+/// A grid cell: a whole number, also when written as a decimal (`5.0`, as imported actions store it).
+fn grid_cell(value: &Value) -> Option<i64> {
+    value.as_i64().or_else(|| value.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64))
+}
+
 /// `value` as the field of `param`, when the row can hold it.
 fn field_for(param: &Param, value: &Value) -> Option<FieldValue> {
     let field = match &param.kind {
@@ -892,7 +897,7 @@ fn field_for(param: &Param, value: &Value) -> Option<FieldValue> {
         ParamKind::Choice { .. } | ParamKind::Radio { .. } | ParamKind::Text { .. } | ParamKind::Pattern { .. } => {
             FieldValue::Text(value.as_str().map(str::to_owned).or_else(|| value.as_i64().map(|i| i.to_string()))?)
         }
-        ParamKind::Grid { .. } => FieldValue::Grid(value.as_array()?.iter().map(Value::as_i64).collect::<Option<Vec<_>>>()?),
+        ParamKind::Grid { .. } => FieldValue::Grid(value.as_array()?.iter().map(grid_cell).collect::<Option<Vec<_>>>()?),
         ParamKind::Point { .. } => {
             let point = value.as_array()?;
             FieldValue::Point([point.first()?.as_f64()?, point.get(1)?.as_f64()?])
