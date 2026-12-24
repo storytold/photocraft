@@ -88,12 +88,8 @@ pub fn run(session: &CoreSession, options: &workloads::Options, watch: &dyn work
 
 /// The `n` slowest finished rows of `rows` by median, as `(name, p50 ms)`.
 pub fn slowest(rows: &Value, n: usize) -> Vec<(String, f64)> {
-    let mut found: Vec<(String, f64)> = rows
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|row| Some((row.get("name")?.as_str()?.to_owned(), row.pointer("/time/p50Ms")?.as_f64()?)))
-        .collect();
+    let mut found: Vec<(String, f64)> =
+        rows.as_array().into_iter().flatten().filter_map(|row| Some((row.get("name")?.as_str()?.to_owned(), row.pointer("/time/p50Ms")?.as_f64()?))).collect();
     found.sort_by(|a, b| b.1.total_cmp(&a.1));
     found.truncate(n);
     found

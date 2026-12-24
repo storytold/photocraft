@@ -212,12 +212,7 @@ const WORKLOADS: &[Workload] = &[
         prepare: Bench::undo,
         run: |b| b.command("filter.cameraRaw", json!({"exposure": 0.5, "shadows": 40, "clarity": 20, "sharpenAmount": 40})),
     },
-    Workload {
-        id: "transform.rotate",
-        name: "Turn a layer by 7 degrees",
-        prepare: Bench::undo,
-        run: |b| b.command("edit.transform", json!({"rotate": 7})),
-    },
+    Workload { id: "transform.rotate", name: "Turn a layer by 7 degrees", prepare: Bench::undo, run: |b| b.command("edit.transform", json!({"rotate": 7})) },
     Workload {
         id: "image.resize",
         name: "Image Size to a half",
@@ -231,7 +226,6 @@ const WORKLOADS: &[Workload] = &[
 
 /// A photo-like picture (gradients, soft light, fine noise) as a JPEG file.
 fn picture(w: u32, h: u32) -> Result<Vec<u8>> {
-    let failed = |e: photocraft_codecs::Error| EngineError::Other(e.to_string());
     let mut pixels = vec![0u8; w as usize * h as usize * 3];
     pixels.par_chunks_mut(w as usize * 3).enumerate().for_each(|(y, row)| {
         for (x, pixel) in row.chunks_exact_mut(3).enumerate() {
@@ -244,9 +238,9 @@ fn picture(w: u32, h: u32) -> Result<Vec<u8>> {
             }
         }
     });
-    let image =
-        photocraft_codecs::Image::from_raw(w, h, photocraft_codecs::ChannelLayout::Rgb, photocraft_codecs::SampleType::U8, pixels).map_err(failed)?;
-    photocraft_codecs::encode(&image, photocraft_codecs::Format::Jpeg, &Default::default()).map_err(failed)
+    let image = photocraft_codecs::Image::from_raw(w, h, photocraft_codecs::ChannelLayout::Rgb, photocraft_codecs::SampleType::U8, pixels)
+        .map_err(|e| EngineError::Other(e.to_string()))?;
+    photocraft_codecs::encode(&image, photocraft_codecs::Format::Jpeg, &Default::default()).map_err(|e| EngineError::Other(e.to_string()))
 }
 
 /// A session with only the settings that bear on speed: the user's script events or history log

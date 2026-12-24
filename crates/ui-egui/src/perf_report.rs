@@ -254,20 +254,12 @@ const STEPS: &[Step] = &[
     },
     Step { id: "window.brushLarge", name: "Paint, soft 300 px brush", before: |app, _| round_brush(app, 300.0), act: drag, done: release },
     Step { id: "window.brushOwn", name: "Paint, your current brush", before: |app, target| take_brush(app, target.brush.clone()), act: drag, done: release },
-    Step {
-        id: "window.moveLayer",
-        name: "Drag a layer",
-        before: |app, _| crate::tool_memory::select(app, Tool::Move),
-        act: drag,
-        done: release,
-    },
+    Step { id: "window.moveLayer", name: "Drag a layer", before: |app, _| crate::tool_memory::select(app, Tool::Move), act: drag, done: release },
     Step {
         id: "window.opacity",
         name: "Change a layer's opacity",
         before: nothing,
-        act: |app, _, target, frame, _| {
-            app.run("layer.setProps", json!({"layer": target.layer, "opacity": 0.4 + 0.05 * (frame % 10) as f64})).map(|_| ())
-        },
+        act: |app, _, target, frame, _| app.run("layer.setProps", json!({"layer": target.layer, "opacity": 0.4 + 0.05 * (frame % 10) as f64})).map(|_| ()),
         done: ended,
     },
     Step {
@@ -630,12 +622,14 @@ fn finish(app: &mut PhotocraftApp, mut run: WindowRun) {
     let sections = vec![("application", std::mem::take(&mut run.app)), ("engine", std::mem::take(&mut run.engine)), ("window", window)];
     give_back(app, run);
     let report = engine::assemble(environment, sections);
-    let mut prompt = StandardPrompt::custom(tl!("The performance report is ready. The file is plain text, so you can read it before you share it, for example in a bug report.").to_owned())
-        .title(tl!("Performance Report").to_owned())
-        .button(PromptChoice::Proceed, tl!("Save…").to_owned())
-        .button(PromptChoice::Alternate, tl!("Copy").to_owned())
-        .button(PromptChoice::Cancel, tl!("Close").to_owned())
-        .tag(Ask::Finished);
+    let mut prompt = StandardPrompt::custom(
+        tl!("The performance report is ready. The file is plain text, so you can read it before you share it, for example in a bug report.").to_owned(),
+    )
+    .title(tl!("Performance Report").to_owned())
+    .button(PromptChoice::Proceed, tl!("Save…").to_owned())
+    .button(PromptChoice::Alternate, tl!("Copy").to_owned())
+    .button(PromptChoice::Cancel, tl!("Close").to_owned())
+    .tag(Ask::Finished);
     for (heading, rows) in [(tl!("Slowest operations:"), "engine"), (tl!("Slowest in the window, per frame:"), "window")] {
         let listed: Vec<String> = engine::slowest(&report[rows]["rows"], 3).iter().map(|(name, ms)| format!("{} {ms:.0} ms", tl!(name))).collect();
         prompt = prompt.paragraph(format!("{heading} {}", listed.join(", ")));
