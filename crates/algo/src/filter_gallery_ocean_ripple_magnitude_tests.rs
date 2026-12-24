@@ -13,11 +13,13 @@ const BOUNDS: Rect = Rect::new(0, 0, SIDE, SIDE);
 const INNER: Rect = Rect::new(96, 96, 224, 224);
 
 /// Red holds a pixel's x and green its y, so an output pixel names where it was read from.
+/// Alpha differs from pixel to pixel too, so alpha read from a displaced position shows.
 fn coordinates() -> Surface {
     let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U16, true));
     for y in 0..SIDE {
         for x in 0..SIDE {
-            s.write_pixel(x, y, &[x as f32 / SIDE as f32, y as f32 / SIDE as f32, 0.5, 0.75]);
+            let alpha = 0.25 + 0.5 * ((x * 7 + y * 13) % SIDE) as f32 / SIDE as f32;
+            s.write_pixel(x, y, &[x as f32 / SIDE as f32, y as f32 / SIDE as f32, 0.5, alpha]);
         }
     }
     s
@@ -52,6 +54,10 @@ fn high_magnitude_shifts_far_more_and_drifts_top_left() {
     let before = s.read_region(INNER);
     let (default, _) = shift(&before, &ripple(&s, 9.0, SIDE));
     let (high, offset) = shift(&before, &ripple(&s, 20.0, SIDE));
+    // The issue asks for about 4 px at the default 9 and about 26 px at 20 (23 px measured on a
+    // 256 px image, 27 px on this one).
+    assert!((3.0..5.5).contains(&default), "average shift {default} at 9");
+    assert!((22.0..31.0).contains(&high), "average shift {high} at 20");
     assert!(high > default * 4.0, "average shift {high} at 20, {default} at 9");
     // Content moves toward the top left when pixels are read from below and to the right.
     assert!(offset[0] > 1.0 && offset[1] > 1.0, "offset {offset:?}");
