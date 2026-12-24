@@ -986,6 +986,9 @@ mod move_cursor_cross_tests;
 #[path = "move_drag_cursor_tests.rs"]
 mod move_drag_cursor_tests;
 #[cfg(test)]
+#[path = "move_empty_selected_area_alert_tests.rs"]
+mod move_empty_selected_area_alert_tests;
+#[cfg(test)]
 #[path = "../move_locked_drag_guides_tests.rs"]
 mod move_locked_drag_guides_tests;
 #[cfg(test)]
