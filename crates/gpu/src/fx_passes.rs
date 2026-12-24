@@ -28,7 +28,7 @@ impl Compositor {
         let lineage = if is_group { None } else { fx::lineage(layer) };
         let frame = self.frame;
         let (rw, rh) = (region.width(), region.height());
-        let shape = |r: Rect| fx::shape(doc, layer, f.shadow.map_or(r, |(_, offset)| offset.source(r)));
+        let shape = |r: Rect| fx::shape(doc, layer, f.shadow.map_or(r, |(_, offset)| offset.source(r)), f.shadow.is_some());
 
         // What changed: everything (new settings / size), the position only, some tiles, or
         // nothing.

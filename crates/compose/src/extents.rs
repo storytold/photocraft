@@ -1,4 +1,4 @@
-use photocraft_doc::GlobalLight;
+use photocraft_doc::{Fill, GlobalLight};
 
 use super::content::{render_content_with, surface_to_buffer_with};
 use super::ctx::Ctx;
@@ -140,8 +140,8 @@ pub(crate) fn effect_shape_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &
     let shape_alloc = ForEffectShape { alloc };
     let Some(path) = effect_outline(layer).filter(|_| n > 0) else {
         // A group holding a fill layer is rendered once, with its fills ending at the canvas
-        // ([`FillsEndAt`]): inside the canvas that is the plain render, past it the group's shape.
-        let rendered = if matches!(layer.content, LayerContent::Group(_)) && !cx.canvas.contains_rect(&rect) && holds_fill(layer) {
+        // ([`FillsEndAt`]). Inside the canvas too: a fill's shadow there can come from past it.
+        let rendered = if matches!(layer.content, LayerContent::Group(_)) && holds_fill(layer) {
             render_content_with(layer, rect, cx, &FillsEndAt { alloc: &shape_alloc, canvas: cx.canvas })?
         } else {
             render_content_with(layer, rect, cx, &shape_alloc)?
@@ -248,6 +248,40 @@ fn fill_layer_ends_at_canvas(layer: &Layer, rect: Rect, cx: &Ctx, a: &mut [f32])
             *v = 0.0;
         }
     }
+}
+
+/// Whether `layer`'s drop shadows are cast from past the canvas too, where its shape for every
+/// other effect ends ([`fill_layer_ends_at_canvas`]): a solid colour fill. The reference
+/// application continues the shadow of one along the canvas edge as if the fill went on
+/// (psd-tools' mask-fill-canvas-edge-shadow files, #25515). No reference shows how a gradient or a
+/// pattern goes on there.
+pub(crate) fn casts_from_past_canvas(layer: &Layer) -> bool {
+    layer.advanced.transparency_shapes && matches!(layer.content, LayerContent::Fill(Fill::Solid(_)))
+}
+
+/// The shape `layer`'s drop shadows are cast from over `rect`: its effect shape, which past the
+/// canvas holds the masked fill of a layer that [`casts_from_past_canvas`].
+pub(crate) fn shadow_shape_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &Ctx, alloc: &A) -> Result<Vec<f32>, A::Error> {
+    let mut a = effect_shape_with(layer, rect, cx, alloc)?;
+    // In the shape of a group around it the fill ends at the canvas, and so does what it casts.
+    if cx.canvas.contains_rect(&rect) || alloc.fills_end_at().is_some() || !casts_from_past_canvas(layer) {
+        return Ok(a);
+    }
+    let LayerContent::Fill(fill @ Fill::Solid(colour)) = &layer.content else { return Ok(a) };
+    // Stored pixels that could not be read leave the layer empty: nothing casts a shadow.
+    if layer.fill_cache.as_ref().is_some_and(|c| c.fill == *fill && bounds::content_bounds(&c.surface).is_empty()) {
+        return Ok(a);
+    }
+    let mv = mask_vals(layer, rect, cx);
+    let w = rect.width().max(1) as usize;
+    for (i, v) in a.iter_mut().enumerate() {
+        let (x, y) = (rect.x0.saturating_add((i % w) as i32), rect.y0.saturating_add((i / w) as i32));
+        if !cx.canvas.contains(x, y) {
+            *v = colour.alpha * mask_k(&mv, i);
+        }
+    }
+    recycle_mask(mv);
+    Ok(a)
 }
 
 /// `alloc`, with fill layers' pixels ending at `canvas` ([`BufferAlloc::fills_end_at`]). It holds

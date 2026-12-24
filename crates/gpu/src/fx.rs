@@ -362,7 +362,7 @@ pub(crate) fn layer_programs(
     }
     enabled
         .map(|e| match e {
-            Effect::DropShadow(s) if photocraft_compose::effects::distant_drop_shadow(s) => MapProgram::empty(),
+            Effect::DropShadow(s) if photocraft_compose::effects::displaced_drop_shadow(&f.layer, s) => MapProgram::empty(),
             _ => program_with(e, light, stroke_shape, patterns, anchor),
         })
         .collect()
@@ -488,13 +488,15 @@ fn fields_in_windows<const N: usize>(
     })
 }
 
-/// The layer's shape (`compose::layer_shape`) over `r`, in parallel bands. Callers hand the
-/// result back with `photocraft_raster::scratch::give` once they have read it.
-pub(crate) fn shape(doc: &photocraft_doc::Document, layer: &Layer, r: Rect) -> Vec<f32> {
+/// The shape of the layer's effects (`compose::layer_shape`) over `r`, or with `shadow` the one its
+/// displaced drop shadows are cast from (`compose::layer_shadow_shape`), in parallel bands. Callers
+/// hand the result back with `photocraft_raster::scratch::give` once they have read it.
+pub(crate) fn shape(doc: &photocraft_doc::Document, layer: &Layer, r: Rect, shadow: bool) -> Vec<f32> {
+    let of = if shadow { photocraft_compose::layer_shadow_shape } else { photocraft_compose::layer_shape };
     if r.is_empty() {
         return Vec::new();
     }
-    let parts = par_map(bands(r, BAND), |band| photocraft_compose::layer_shape(doc, layer, band));
+    let parts = par_map(bands(r, BAND), |band| of(doc, layer, band));
     let mut shape = photocraft_raster::scratch::take_cap(parts.iter().map(Vec::len).sum());
     // A band can be a pooled mask (Transparency Shapes Layer off): hand each back once copied.
     for part in parts {

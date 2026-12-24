@@ -1338,21 +1338,19 @@ impl<'a> Planner<'a> {
         check_effect_gradients(&items)?;
         check_effect_patterns(&items)?;
         let canvas = self.cx.canvas;
-        use photocraft_compose::effects::{DropShadowOffset, distant_drop_shadow, drop_shadow_halo};
+        use photocraft_compose::effects::{DropShadowOffset, displaced_drop_shadow, drop_shadow_halo, drop_shadow_source_bounds};
         let region = bounds::effect_region(layer, canvas);
         let sb = photocraft_compose::paint_bounds(layer).unwrap_or_else(|| bounds::layer_bounds(layer, canvas));
         let source = photocraft_compose::advanced::effects_source(layer);
         let mut distant_shadows = vec![None; items.len()];
         let mut shadow_bounds = Rect::EMPTY;
-        let mut source_bounds = None;
         for (i, e) in items.iter().enumerate() {
             let Effect::DropShadow(s) = e else { continue };
-            if !distant_drop_shadow(s) {
+            if !displaced_drop_shadow(layer, s) {
                 continue;
             }
-            let source_bounds = *source_bounds.get_or_insert_with(|| photocraft_compose::effect_source_bounds(source.as_ref(), canvas));
             let Some(offset) = DropShadowOffset::new(s, &self.cx.light) else { continue };
-            let footprint = offset.footprint(s, source_bounds);
+            let footprint = offset.footprint(s, drop_shadow_source_bounds(source.as_ref(), s, canvas));
             if footprint.intersect(&canvas).is_empty() {
                 continue;
             }
@@ -1519,7 +1517,7 @@ impl<'a> Planner<'a> {
         };
         for &(i, e) in &rev {
             if let Effect::DropShadow(s) = e {
-                let coverage = if photocraft_compose::effects::distant_drop_shadow(s) {
+                let coverage = if photocraft_compose::effects::displaced_drop_shadow(layer, s) {
                     let Some(shadow) = work.distant_shadows[i] else { continue };
                     MapRef { fx: shadow, item: 0, map: 0 }
                 } else {

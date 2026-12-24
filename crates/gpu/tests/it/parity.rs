@@ -5161,6 +5161,56 @@ fn distant_drop_shadow_matches_cpu_and_draws_in_a_separate_gpu_page() {
     assert!(g.comp.fx_cache_bytes() < 64 * 1024 && g.paged.fx_cache_bytes() < 64 * 1024, "off-canvas source must not pad the GPU maps");
 }
 
+/// #25515: a solid colour fill casts its drop shadows from past the canvas, and its stroke still
+/// takes the canvas border as an edge.
+#[test]
+fn a_solid_fills_shadow_from_past_the_canvas_matches_the_cpu() {
+    let Some(mut g) = gpu() else { return };
+    let mut d = Document::with_background("fill shadow", Size::new(300, 300), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut layer = Layer::new("fill", LayerContent::Fill(Fill::Solid(Color::rgb(0.0, 1.0, 0.0))));
+    let mut mask = LayerMask::reveal_all();
+    mask.surface = photocraft_raster::Surface::with_default(PixelFormat::GRAY8, &[0.0]);
+    mask.surface.fill_rect(Rect::new(-60, 100, 150, 200), &[1.0]);
+    layer.mask = Some(mask);
+    let shadow = |distance: f32, size: f32| {
+        Effect::DropShadow(Shadow {
+            common: FxCommon::new(BlendMode::Normal, 1.0),
+            color: Color::BLACK,
+            angle: 135.0,
+            use_global_light: false,
+            distance,
+            spread: 0.0,
+            size,
+            contour: photocraft_doc::Contour::Linear,
+            anti_alias: false,
+            noise: 0.0,
+            knocks_out: true,
+        })
+    };
+    let stroke = Effect::Stroke(photocraft_doc::StrokeFx {
+        common: FxCommon::new(BlendMode::Normal, 1.0),
+        size: 6.0,
+        position: photocraft_doc::StrokePosition::Inside,
+        paint: photocraft_doc::FxPaint::Color(Color::rgb(0.0, 0.0, 1.0)),
+        overprint: false,
+        fill: Default::default(),
+    });
+    layer.effects.items = vec![shadow(40.0, 0.0), stroke];
+    d.layers.push(layer);
+    let hard = diff_rect_full(&mut g, &d, d.bounds(), "hard shadow from past the canvas").unwrap();
+    let at = |x: usize, y: usize| hard.whole[y * 300 + x];
+    assert!(at(3, 215)[0] < 0.01, "cast from past the canvas: {:?}", at(3, 215));
+    assert!(at(2, 150)[2] > 0.99, "the stroke along the canvas border: {:?}", at(2, 150));
+    d.layers[1].effects.items[0] = shadow(40.0, 12.0);
+    diff_rect_full(&mut g, &d, d.bounds(), "soft shadow from past the canvas").unwrap();
+    // The kept shadow shape follows an edit past the canvas.
+    d.layers[1].mask.as_mut().unwrap().surface.fill_rect(Rect::new(-60, 100, 0, 200), &[0.0]);
+    let edited = diff_rect_full(&mut g, &d, d.bounds(), "mask edited past the canvas").unwrap();
+    assert!(edited.whole[215 * 300 + 3][0] > 0.9, "the source of the shadow is gone");
+    g.comp.forget_doc(d.id);
+    g.paged.forget_doc(d.id);
+}
+
 #[test]
 fn distant_drop_shadows_preserve_the_backdrop_and_each_other_in_one_crop() {
     let Some(mut g) = gpu() else { return };

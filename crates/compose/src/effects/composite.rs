@@ -6,7 +6,7 @@ use super::paint::{
 };
 use super::{
     Bevel, BevelStyle, BlendMode, Buffer, Effect, FxArrays, FxMaps, FxPaint, GlobalLight, Layer, MAX_REACH, Map, PREPARED_PATTERN_BYTES, Pattern, Placement,
-    PreparedPatterns, Rect, StrokePosition, distant_drop_shadow, psblend,
+    PreparedPatterns, Rect, StrokePosition, displaced_drop_shadow, psblend,
 };
 use crate::{BufferAlloc, InfallibleBufferAlloc};
 
@@ -18,7 +18,7 @@ pub fn build_maps(layer: &Layer, shape: Vec<f32>, rect: Rect, light: &GlobalLigh
     // Document rendering uses the windowed path with the actual source outside the output rect.
     for (i, e) in layer.effects.items.iter().filter(|e| e.enabled()).enumerate() {
         if let Effect::DropShadow(s) = e
-            && distant_drop_shadow(s)
+            && displaced_drop_shadow(layer, s)
         {
             let map = shadow_map(&maps.shape, &super::bounded_distant_shadow(s), light, false, (rect.x0, rect.y0));
             maps.distant_shadows.push((i, rect, map));
@@ -78,7 +78,7 @@ pub(crate) fn map_count(layer: &Layer) -> usize {
     let per: usize = items
         .iter()
         .map(|e| match e {
-            Effect::DropShadow(s) if distant_drop_shadow(s) => 0,
+            Effect::DropShadow(s) if displaced_drop_shadow(layer, s) => 0,
             Effect::DropShadow(_) | Effect::InnerShadow(_) | Effect::OuterGlow(_) | Effect::InnerGlow(_) | Effect::Satin(_) => 1,
             Effect::BevelEmboss(_) => 2,
             _ => 0,
@@ -116,7 +116,7 @@ pub(crate) fn build_maps_prepared(
         .iter()
         .enumerate()
         .map(|(i, e)| match e {
-            Effect::DropShadow(s) if distant_drop_shadow(s) => Vec::new(),
+            Effect::DropShadow(s) if displaced_drop_shadow(layer, s) => Vec::new(),
             Effect::DropShadow(s) => vec![shadow_map(&shape, s, light, false, (rect.x0, rect.y0))],
             Effect::InnerShadow(s) => vec![shadow_map(&shape, s, light, true, (rect.x0, rect.y0))],
             Effect::OuterGlow(g) => vec![glow_map(&shape, g, false, (rect.x0, rect.y0))],
@@ -646,7 +646,7 @@ impl<'a> EffectPass<'a> {
     fn paint_exterior(&self, work: &mut Buffer, shape: &Map) {
         for (i, e) in self.rev() {
             if let Effect::DropShadow(s) = e {
-                let mut m = if distant_drop_shadow(s) { self.maps.crop_distant_shadow(i, self.big) } else { self.fx(i, 0) };
+                let mut m = if displaced_drop_shadow(self.layer, s) { self.maps.crop_distant_shadow(i, self.big) } else { self.fx(i, 0) };
                 if s.knocks_out {
                     // The layer hides the shadow beneath it where its fill is see-through (at 100 %
                     // fill in a normal mode it covers it anyway; at 0 % the shape shows the bare
