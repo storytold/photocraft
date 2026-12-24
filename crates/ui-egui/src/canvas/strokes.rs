@@ -13,7 +13,7 @@ use super::display::{canvas_display, display_image};
 use super::paint_thread::{PaintThread, Step};
 use super::paint_tool::PaintStroke;
 use super::textures::shown_as_document;
-use crate::state::Tool;
+use crate::state::{Tool, UiState};
 use photocraft_geom::Rect as DRect;
 use serde_json::json;
 
@@ -547,13 +547,28 @@ pub(super) fn brush_seed(app: &PhotocraftApp, d: &PaintStroke) -> Option<u64> {
 
 /// Starts the live preview of `d`, from the params its tool commits. `None` without an active
 /// document, or when the tool's preview can't begin.
-pub(super) fn begin_live_stroke(app: &PhotocraftApp, d: &PaintStroke) -> Option<LiveStroke> {
+pub(super) fn begin_live_stroke(app: &mut PhotocraftApp, d: &PaintStroke) -> Option<LiveStroke> {
     begin_live_stroke_seeded(app, d, None)
+}
+
+/// A press's preview of a retouching stroke. One refused as too large says so on the status bar at
+/// once, as [`take_steps`] does for a later point. Any other failure only leaves the stroke without
+/// a preview (Sample All Layers has none by design): the release reports what the command refuses.
+fn previewed<T>(ui: &mut UiState, preview: photocraft_engine::Result<T>) -> Option<T> {
+    preview
+        .map_err(|e| {
+            let message = e.to_string();
+            if message.contains("stroke too large") {
+                ui.status = message;
+                ui.status_error = true;
+            }
+        })
+        .ok()
 }
 
 /// [`begin_live_stroke`] with the jitter `seed` a Brush or Mixer stroke reuses, when it replaces a
 /// preview that already showed dabs placed by that seed.
-fn begin_live_stroke_seeded(app: &PhotocraftApp, d: &PaintStroke, seed: Option<u64>) -> Option<LiveStroke> {
+fn begin_live_stroke_seeded(app: &mut PhotocraftApp, d: &PaintStroke, seed: Option<u64>) -> Option<LiveStroke> {
     static STROKES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let st = app.session.active()?;
     // The points the press rendered: a drag's first, or both ends of a ⇧-click line. A retouching
@@ -575,7 +590,8 @@ fn begin_live_stroke_seeded(app: &PhotocraftApp, d: &PaintStroke, seed: Option<u
         let mut p = crate::retouch_ui::color_replacement_params(app);
         p["points"] = crate::retouch_ui::dab_points(app, d.tool, pressed);
         unsmoothed_line(&mut p, d.line);
-        EngineStroke::Dab(Box::new(photocraft_engine::brush_cmds::live_color_replacement(&app.session, &p).ok()?))
+        let live = photocraft_engine::brush_cmds::live_color_replacement(&app.session, &p);
+        EngineStroke::Dab(Box::new(previewed(&mut app.ui, live)?))
     } else if let Some((cmd, mut p)) = crate::retouch_ui::dab_params(app, d.tool) {
         // The params `retouch_ui::finish_stroke` commits; Sample All Layers isn't previewed.
         crate::retouch_ui::alt_finger_painting(d.tool, d.modifiers.alt, &mut p);
@@ -583,7 +599,8 @@ fn begin_live_stroke_seeded(app: &PhotocraftApp, d: &PaintStroke, seed: Option<u
         p["points"] = crate::retouch_ui::dab_points(app, d.tool, pressed);
         p["target"] = paint_target(app);
         unsmoothed_line(&mut p, d.line);
-        EngineStroke::Dab(Box::new(photocraft_engine::retouch_cmds::LiveDab::begin(&app.session, cmd, &p).ok()?))
+        let live = photocraft_engine::retouch_cmds::LiveDab::begin(&app.session, cmd, &p);
+        EngineStroke::Dab(Box::new(previewed(&mut app.ui, live)?))
     } else if d.tool == Tool::PatternStamp {
         // The params `retouch_ui::finish_stroke` commits.
         let mut p = crate::retouch_ui::pattern_stamp_params(app, pressed);
@@ -591,15 +608,18 @@ fn begin_live_stroke_seeded(app: &PhotocraftApp, d: &PaintStroke, seed: Option<u
         p["target"] = paint_target(app);
         unsmoothed_line(&mut p, d.line);
         if app.ui.tool_options.pattern_stamp_impressionist {
-            EngineStroke::Dab(Box::new(photocraft_engine::retouch_cmds::live_pattern_impressionist(&app.session, &p).ok()?))
+            let live = photocraft_engine::retouch_cmds::live_pattern_impressionist(&app.session, &p);
+            EngineStroke::Dab(Box::new(previewed(&mut app.ui, live)?))
         } else {
-            EngineStroke::Retouch(Box::new(photocraft_engine::retouch_cmds::LiveRetouch::begin(&app.session, "paint.patternStamp", &p).ok()?))
+            let live = photocraft_engine::retouch_cmds::LiveRetouch::begin(&app.session, "paint.patternStamp", &p);
+            EngineStroke::Retouch(Box::new(previewed(&mut app.ui, live)?))
         }
     } else if d.tool == Tool::BackgroundEraser {
         // The params `eraser_ui::finish_stroke` commits (layer pixels only).
         let mut p = crate::eraser_ui::background_eraser_params(app, pressed, d.line, crate::eraser_ui::mouse_stroke(&app.stylus, d.pen));
         unsmoothed_line(&mut p, d.line);
-        EngineStroke::Dab(Box::new(photocraft_engine::eraser_cmds::live_background_eraser(&app.session, &p).ok()?))
+        let live = photocraft_engine::eraser_cmds::live_background_eraser(&app.session, &p);
+        EngineStroke::Dab(Box::new(previewed(&mut app.ui, live)?))
     } else if let Some(cmd) = live_retouch_command(d.tool) {
         // The params `retouch_ui::finish_stroke` commits.
         let mut p = if d.tool == Tool::HistoryBrush {
@@ -610,7 +630,8 @@ fn begin_live_stroke_seeded(app: &PhotocraftApp, d: &PaintStroke, seed: Option<u
         p["points"] = json!(pressed);
         p["target"] = paint_target(app);
         unsmoothed_line(&mut p, d.line);
-        EngineStroke::Retouch(Box::new(photocraft_engine::retouch_cmds::LiveRetouch::begin(&app.session, cmd, &p).ok()?))
+        let live = photocraft_engine::retouch_cmds::LiveRetouch::begin(&app.session, cmd, &p);
+        EngineStroke::Retouch(Box::new(previewed(&mut app.ui, live)?))
     } else {
         // Only the first point is rendered here, on the calling thread: the rest go to the paint thread
         // through `feed_live_stroke`, as a stroke fed point by point, so a long held drag never
@@ -680,20 +701,21 @@ pub(super) fn feed_live_stroke_waiting(app: &mut PhotocraftApp, stroke: &PaintSt
 const LIVE_STROKE_WAIT: std::time::Duration = if cfg!(test) { std::time::Duration::MAX } else { std::time::Duration::from_millis(LIVE_STROKE_WAIT_MS) };
 const LIVE_STROKE_WAIT_MS: u64 = 6;
 
-/// Record painted steps on the live stroke. A failed one drops the live stroke (the commit then
-/// renders the stroke itself), except the Mixer Brush's, which keeps its last valid preview.
+/// Record painted steps on the live stroke. A failed one says why on the status bar and drops the
+/// live stroke (the commit then renders the stroke itself), except the Mixer Brush's, which keeps
+/// its last valid preview.
 fn take_steps(app: &mut PhotocraftApp, tool: Tool, steps: Vec<Step>) {
     let Some(l) = app.live_stroke.as_mut() else { return };
     for step in steps {
         match step {
             Ok(r) => l.damage.push(r),
             Err(e) => {
+                app.ui.status = e.to_string();
+                app.ui.status_error = true;
                 if tool == Tool::MixerBrush {
                     // Keep the last valid preview and its document/revision guard. All input
                     // stays in the drag; release replays it without the preview tile budget.
                     l.preview_failed = true;
-                    app.ui.status = e.to_string();
-                    app.ui.status_error = true;
                 } else {
                     app.live_stroke = None;
                 }

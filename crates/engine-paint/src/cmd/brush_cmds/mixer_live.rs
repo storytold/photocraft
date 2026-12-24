@@ -23,10 +23,20 @@ const MAX_TILES: usize = 256;
 const PREVIEW_SIZE: f32 = 1024.0;
 const TILE: i32 = 256;
 
-/// The most pixels one previewed or sampled dab may cover. A tip a leaning pen stretches covers
-/// more for the same size, so it gets that much more.
-fn max_footprint(dab: &Dab) -> u64 {
-    (4_194_304.0 * f64::from(dab.height_factor())) as u64
+/// The most pixels one previewed or sampled dab may cover, before a leaning pen stretches it.
+const MAX_FOOTPRINT: u64 = 4_194_304;
+
+/// Whether `dab` is over [`MAX_FOOTPRINT`]. It is measured upright: the box of a turned or soft tip
+/// grows by more than its stretch, and a tip that paints upright must still paint when the pen leans.
+fn over_footprint(ctx: &BrushContext, dab: &Dab) -> bool {
+    let rect = ctx.dab_rect(&Dab { height: 1.0, ..*dab }, false);
+    u64::from(rect.width()).saturating_mul(u64::from(rect.height())) > MAX_FOOTPRINT
+}
+
+/// The working tiles a non-empty `rect` touches.
+fn tiles_of(rect: Rect) -> impl Iterator<Item = (i32, i32)> {
+    (rect.y0.div_euclid(TILE)..=(rect.y1 - 1).div_euclid(TILE))
+        .flat_map(move |ty| (rect.x0.div_euclid(TILE)..=(rect.x1 - 1).div_euclid(TILE)).map(move |tx| (tx, ty)))
 }
 
 fn interpolate_preview_point(start: &StrokePoint, point: &StrokePoint, f: f64) -> StrokePoint {
@@ -103,22 +113,19 @@ impl Core {
             if r.is_empty() {
                 continue;
             }
-            let full = self.ctx.dab_rect(dab, false);
-            if self.preview_limits && u64::from(full.width()).saturating_mul(u64::from(full.height())) > max_footprint(dab) {
-                return Err(bad(CMD, format!("Mixer Brush footprint exceeds {} pixels", max_footprint(dab))));
+            if self.preview_limits && over_footprint(&self.ctx, dab) {
+                return Err(bad(CMD, "Mixer Brush footprint exceeds 4194304 pixels"));
             }
             // Float working tiles avoid repeated integer-depth quantization. Initialize only
             // touched tiles, keeping unchanged source tiles shared by the document snapshots.
-            for ty in r.y0.div_euclid(TILE)..=(r.y1 - 1).div_euclid(TILE) {
-                for tx in r.x0.div_euclid(TILE)..=(r.x1 - 1).div_euclid(TILE) {
-                    if !self.tiles.contains(&(tx, ty)) {
-                        if self.preview_limits && self.tiles.len() >= MAX_TILES {
-                            return Err(bad(CMD, "Mixer Brush stroke working set exceeds 256 tiles"));
-                        }
-                        let tile = Rect::new(tx * TILE, ty * TILE, (tx + 1) * TILE, (ty + 1) * TILE);
-                        self.work.write_region(tile, &self.pre.read_region(tile));
-                        self.tiles.insert((tx, ty));
+            for (tx, ty) in tiles_of(r) {
+                if !self.tiles.contains(&(tx, ty)) {
+                    if self.preview_limits && self.tiles.len() >= MAX_TILES {
+                        return Err(bad(CMD, "Mixer Brush stroke working set exceeds 256 tiles"));
                     }
+                    let tile = Rect::new(tx * TILE, ty * TILE, (tx + 1) * TILE, (ty + 1) * TILE);
+                    self.work.write_region(tile, &self.pre.read_region(tile));
+                    self.tiles.insert((tx, ty));
                 }
             }
             // Render the visible document including the active layer exactly once, before
@@ -176,11 +183,24 @@ impl LiveMixer {
         Ok(live)
     }
 
-    /// Whether a stroke the live preview refuses only for its tip size still paints on release.
+    /// Whether a stroke the live preview refuses only for its tip size, or for how far a leaning pen
+    /// stretches the tip at the press, still paints on release.
     /// `Err` when the stroke can't be painted at all (locked layer, bad params...).
     pub fn defers_to_release(s: &Session, p: &Value) -> Result<bool> {
-        let (live, _) = Self::prepare(s, p, false)?;
-        Ok(live.core.ctx.brush.size > PREVIEW_SIZE)
+        let (mut live, points) = Self::prepare(s, p, false)?;
+        if live.core.ctx.brush.size > PREVIEW_SIZE {
+            return Ok(true);
+        }
+        let Some(&(mut point)) = points.first() else { return Ok(false) };
+        if !point.pressure_present {
+            point = resolve_no_pen(&live.core.ctx.brush, point);
+        }
+        let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+        live.core.generator.push(&[point], &mut dabs, &mut dual);
+        live.core.generator.finish(&mut dabs, &mut dual);
+        let rects = dabs.iter().map(|dab| live.core.ctx.dab_rect(dab, false)).filter(|r| !r.is_empty());
+        let tiles: BTreeSet<_> = rects.flat_map(tiles_of).collect();
+        Ok(dabs.iter().any(|dab| dab.height_factor() > 1.0) && tiles.len() > MAX_TILES)
     }
 
     /// Validate the params and capture the document and paint load, without rendering a dab.
@@ -444,10 +464,10 @@ pub(super) fn sample(s: &mut Session, p: &Value) -> Result<Value> {
     let dabs = photocraft_paint::dabs(&Stroke { brush: brush.clone(), points });
     let dab = dabs.first().ok_or_else(|| bad("brush.mixer.sample", "brush has no contact"))?;
     let ctx = BrushContext::new(&brush);
-    let rect = ctx.dab_rect(dab, false);
-    if u64::from(rect.width()).saturating_mul(u64::from(rect.height())) > max_footprint(dab) {
+    if over_footprint(&ctx, dab) {
         return Err(bad("brush.mixer.sample", "sampling footprint is too large"));
     }
+    let rect = ctx.dab_rect(dab, false);
     let fp = ctx.footprint(dab, 0);
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let mut doc = crate::float_cmds::displayed(st, (0, 0)).unwrap_or_else(|| (*st.doc).clone());

@@ -512,7 +512,7 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     if tool == Tool::MixerBrush && app.live_stroke.is_none() {
         use photocraft_engine::brush_cmds::mixer_live::LiveMixer;
         let p = stroke_params(app, &stroke, &app.stylus.stroke_points(&stroke.points));
-        // A tip above the preview size keeps the stroke: the release renders it. Otherwise the
+        // A tip too large to preview keeps the stroke: the release renders it. Otherwise the
         // first dab itself is invalid; do not queue an unexpected release edit.
         if !LiveMixer::defers_to_release(&app.session, &p).is_ok_and(|deferred| deferred) {
             if let Err(e) = LiveMixer::begin(&app.session, &p) {

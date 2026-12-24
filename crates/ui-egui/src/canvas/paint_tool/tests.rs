@@ -442,6 +442,29 @@ fn color_replacement_commits_the_tilt_its_preview_shows() {
     }
 }
 
+/// A stroke its live preview refuses as too large says why while it is drawn, at a later point of the
+/// drag or at the press, not only at the release.
+#[test]
+fn a_stroke_refused_while_drawn_says_why_before_the_release() {
+    // A Dodge drag grows too long; one Smudge dab and the pickup around it don't fit at the press.
+    for (tool, size, far) in [(Tool::Dodge, 500, Some(12000.0)), (Tool::Smudge, 5000, None)] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 64, "height": 64, "background": "white"})).unwrap();
+        app.ui.tool = tool;
+        // The tool loads its own brush first, so the size below is not replaced at the press.
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        app.run("tools.setBrush", json!({"brush": {"size": size, "smoothing": {"amount": 0.0}}})).unwrap();
+        tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, M);
+        if let Some(far) = far {
+            assert!(app.live_stroke.is_some() && !app.ui.status_error, "{tool:?}: {}", app.ui.status);
+            tool_event(&mut app, ToolEvent::Move { x: far, y: far, pressure: 1.0 }, M);
+        }
+        assert!(app.live_stroke.is_none(), "{tool:?}: no preview");
+        assert!(app.ui.status_error && app.ui.status.contains("stroke too large"), "{tool:?}: {}", app.ui.status);
+        tool_event(&mut app, ToolEvent::Up { x: far.unwrap_or(20.0), y: far.unwrap_or(20.0) }, M);
+    }
+}
+
 /// Brush drag along y = 40 with one canvas frame per pointer move; returns the document the
 /// canvas showed at the last move, the committed one, and whether the release refreshed only
 /// the stroke's rectangle.

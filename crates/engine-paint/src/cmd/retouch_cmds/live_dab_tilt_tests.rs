@@ -34,6 +34,17 @@ fn the_preview_paints_the_stretched_dab_its_commit_paints() {
     }
 }
 
+/// The stretched height stops at the largest brush size, so one click of a large brush fits however
+/// far the pen leans: the early estimate must not refuse it.
+#[test]
+fn one_click_of_a_large_leaning_brush_is_accepted() {
+    let s = session(4000);
+    let point = StrokePoint { tilt_x: 60.0, ..StrokePoint::new(32.0, 32.0, 1.0) };
+    let stroke = Stroke { brush: (*s.tools.brush).clone(), points: vec![point] };
+    reject_huge_stroke("paint.colorReplacement", &stroke).unwrap();
+    reject_huge_extent("paint.backgroundEraser", &stroke, 0, MAX_STROKE_PIXELS).unwrap();
+}
+
 /// A stroke that only fits while its tips are not stretched is refused while it is drawn, not
 /// shown and then refused at the release.
 #[test]
