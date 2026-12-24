@@ -344,25 +344,60 @@ fn an_unlinked_vector_mask_on_a_huge_layer_picks_the_artboard() {
     assert_eq!(siblings(&scene.s, id).0, Some(scene.two));
 }
 
-/// A layer its mask hides wholly is on no artboard, linked mask or not, though its hidden pixels overlap one.
+/// A layer its unlinked mask hides wholly was not measured: its hidden pixels pick no artboard, and off the canvas it is
+/// still centred.
 #[test]
-fn a_wholly_hidden_layer_picks_no_artboard() {
-    for linked in [true, false] {
-        let mut scene = scene();
+fn a_wholly_hidden_layer_lands_as_before() {
+    let mut scene = scene();
+    for (rect, lands) in [([350, 150], [350, 150]), ([700, 500], [290, 190])] {
         scene.s.set_active(0);
-        let layer = add(&mut scene.s, "Copy", Rect::from_xywh(350, 150, 20, 20));
+        let layer = add(&mut scene.s, "Copy", Rect::from_xywh(rect[0], rect[1], 20, 20));
         scene
             .s
             .edit("mask", |doc, _| {
                 let mut mask = photocraft_doc::LayerMask::hide_all();
-                mask.linked = linked;
+                mask.linked = false;
                 doc.layer_mut(layer).unwrap().mask = Some(mask);
                 Ok(())
             })
             .unwrap();
         let id = duplicate(&mut scene.s, scene.outside, &[layer], json!({}))[0];
-        assert_eq!(siblings(&scene.s, id).0, None, "linked {linked}");
+        assert_eq!(siblings(&scene.s, id).0, None, "{rect:?}");
+        let pixels = crate::layer_multi_cmds::layer_bounds(boards(&scene.s).layer(id).unwrap()).unwrap();
+        // Centring rounds to a whole pixel beside the exact middle.
+        assert!((pixels.x0 - lands[0]).abs() <= 1 && (pixels.y0 - lands[1]).abs() <= 1, "{rect:?}: {pixels:?}");
     }
+}
+
+/// A shape wholly off its own canvas has no pixel bounds, so it is still centred.
+#[test]
+fn a_shape_off_its_canvas_is_still_centred() {
+    let mut scene = scene();
+    scene.s.set_active(0);
+    let shape = scene.s.execute("shape.create", json!({"kind": "rect", "rect": [1200, 900, 40, 20], "fill": "#ff0000"})).unwrap();
+    let shape = LayerId(shape["layer"].as_u64().unwrap());
+    let id = duplicate(&mut scene.s, scene.outside, &[shape], json!({}))[0];
+    assert!(Rect::new(0, 0, 600, 400).contains_rect(&bounds(&scene.s, id)), "{:?}", bounds(&scene.s, id));
+}
+
+/// A layer out of an artboard counts from that artboard's origin (#28104), also for the artboard it goes to.
+#[test]
+fn a_layer_out_of_an_artboard_picks_by_the_place_it_moves_to() {
+    let mut scene = scene();
+    scene.s.set_active(0);
+    let board = artboard(&mut scene.s, "Source", [340, 140, 200, 150]);
+    let layer = scene
+        .s
+        .edit("add", |doc, _| {
+            let l = painted(doc, "Copy", Rect::from_xywh(350, 150, 20, 20));
+            let id = l.id;
+            doc.layer_mut(board).and_then(Layer::children_mut).unwrap().push(l);
+            Ok(id)
+        })
+        .unwrap();
+    let id = duplicate(&mut scene.s, scene.outside, &[layer], json!({}))[0];
+    assert_eq!(bounds(&scene.s, id), Rect::from_xywh(10, 10, 20, 20));
+    assert_eq!(siblings(&scene.s, id).0, Some(scene.one), "not Two, where it lay on the source's canvas");
 }
 
 /// A caller that centres the copy, on the canvas or a point, has given it its place: no artboard takes it.
