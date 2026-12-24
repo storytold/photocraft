@@ -312,10 +312,10 @@ fn the_part_a_mask_shows_picks_the_artboard() {
                 Ok(())
             })
             .unwrap();
-        for more in [json!({}), json!({"offset": [0, 0]})] {
+        for (more, by) in [(json!({}), 0), (json!({"offset": [0, 0]}), 0), (json!({"offset": [7, 7]}), 7)] {
             let id = duplicate(&mut scene.s, scene.outside, &[layer], more)[0];
             assert_eq!(siblings(&scene.s, id).0, Some(scene.two), "linked {linked}, vector {vector}");
-            assert_eq!(bounds(&scene.s, id), shown, "linked {linked}, vector {vector}");
+            assert_eq!(bounds(&scene.s, id), shown.translate(by, by), "linked {linked}, vector {vector}");
         }
     }
 }

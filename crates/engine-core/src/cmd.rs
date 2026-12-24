@@ -103,6 +103,8 @@ mod layer_duplicate_artboard_overlap_tests;
 #[cfg(test)]
 mod layer_duplicate_artboard_tests;
 #[cfg(test)]
+mod layer_duplicate_centre_rounding_tests;
+#[cfg(test)]
 mod layer_duplicate_keeps_source_active_tests;
 #[cfg(test)]
 mod layer_duplicate_multi_history_tests;
