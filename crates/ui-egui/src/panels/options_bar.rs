@@ -100,12 +100,18 @@ fn ending(app: &PhotocraftApp, tool: Tool) -> Option<Ending> {
     }
 }
 
-/// A key of the bar's commit and cancel cells and of the open outline its hints follow: the canvas opens and ends these
-/// edits (a type session, a crop frame, a removal stroke, a lasso outline) without a command, so the options bar's
+/// Whether the bar's own buttons (Home, the tool icon with its preset picker, Share and the workspace switcher) are
+/// greyed: a crop is pending, text is being typed or Free Transform is open. Search stays live (#31225).
+pub(crate) fn frame_greyed(app: &PhotocraftApp) -> bool {
+    app.ui.transform.is_some() || app.ui.text_edit.is_some() || crate::crop_ui::pending(app)
+}
+
+/// A key of the bar's commit and cancel cells, of its greyed buttons ([`frame_greyed`]) and of the open outline its
+/// hints follow: the canvas opens and ends these edits (a type session, a crop frame, a removal stroke, a lasso outline) without a command, so the options bar's
 /// content version holds this key. It holds which edit the cells end and whether they answer: Remove keeps its pair on
 /// the bar, greyed while nothing waits, so the enabled state is what moves (#12545).
-pub(crate) fn edit_key(app: &PhotocraftApp) -> (Option<(End, bool)>, bool) {
-    (ending(app, app.ui.tool).map(|ending| (ending.end, ending.enabled)), app.canvas_tools.selection.outline_open())
+pub(crate) fn edit_key(app: &PhotocraftApp) -> (Option<(End, bool)>, bool, bool) {
+    (ending(app, app.ui.tool).map(|ending| (ending.end, ending.enabled)), frame_greyed(app), app.canvas_tools.selection.outline_open())
 }
 
 /// Whether the bar's grip takes a drag: Lock Workspace keeps a docked bar docked, but a floating bar still moves and
@@ -138,13 +144,14 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // Share sits in the bar's end group, left of Search and the workspace switcher. The group never touches
     // `app`; it only records the click, which is handled after the bar is shown.
     // Systems where Share can't work don't get the button.
-    let share_enabled = app.session.active().is_some();
+    let greyed = frame_greyed(app);
+    let share_enabled = app.session.active().is_some() && !greyed;
     let mut share_clicked = false;
     bar = bar.trailing(|ui, _| {
         if crate::export_dialog::share_supported() {
             share_button(ui, share_enabled, &mut share_clicked);
         }
-        right_end(ui, searching, &workspaces, &mut ends);
+        right_end(ui, searching, !greyed, &workspaces, &mut ends);
     });
     // The bar's dropdowns take the wheel without a click; its number fields only once clicked into, and then over the
     // bar's body (not its leading or trailing group, which lie outside the scope's area) but not over the canvas
@@ -189,8 +196,9 @@ enum RightEnd {
 }
 
 /// The bar's right end: the Search button, which opens and closes the search Edit › Search opens, then the workspace
-/// switcher, whose menu runs the Window › Workspace commands (`workspaces` are its rows).
-fn right_end(ui: &mut egui::Ui, searching: bool, workspaces: &[Entry<crate::workspace_ui::SwitcherPick>], ends: &mut Vec<RightEnd>) {
+/// switcher, whose menu runs the Window › Workspace commands (`workspaces` are its rows). `switchable` is whether the
+/// switcher takes input.
+fn right_end(ui: &mut egui::Ui, searching: bool, switchable: bool, workspaces: &[Entry<crate::workspace_ui::SwitcherPick>], ends: &mut Vec<RightEnd>) {
     let mut send = |end: RightEnd| {
         if !ends.contains(&end) {
             ends.push(end);
@@ -203,7 +211,13 @@ fn right_end(ui: &mut egui::Ui, searching: bool, workspaces: &[Entry<crate::work
     }
     // One button with its arrow: a press on either opens the menu.
     let tip = tl!("Choose a Workspace");
-    let switcher = IconButton::new(IconId::new("app_window")).label(tip.to_owned()).tooltip(tip).popup(PopupKind::Menu).popup_mark(PopupMark::Menu).show(ui);
+    let switcher = IconButton::new(IconId::new("app_window"))
+        .label(tip.to_owned())
+        .tooltip(tip)
+        .enabled(switchable)
+        .popup(PopupKind::Menu)
+        .popup_mark(PopupMark::Menu)
+        .show(ui);
     if let Some(pick) = Menu::new(tip.to_owned()).opened_by(&switcher.response, Trigger::Press).align(Align::End).pick(ui, workspaces).picked {
         send(RightEnd::Workspace(pick));
     }
@@ -407,8 +421,8 @@ struct LeadProps<'a> {
     home_on: bool,
     home_enabled: bool,
     tool: Tool,
-    /// The tool picker is greyed while warping, as in the reference.
-    warping: bool,
+    /// The tool icon and its preset picker are greyed during an edit ([`frame_greyed`]), as in the reference.
+    greyed: bool,
     repositioning: bool,
     /// The tool preset picker the tool icon opens.
     picker: tool_preset_picker::PickerProps,
@@ -430,14 +444,20 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui, repositioning: bool) {
     let documents = app.session.documents().len();
     let auto = app.session.prefs().general.auto_show_home_screen;
     let on = app.ui.chrome.shows_home(documents, app.session.documents_generation(), auto);
+    let greyed = frame_greyed(app);
+    if greyed {
+        // An edit that starts with the picker open (from the menu bar or a shortcut) closes it with its greyed icon.
+        app.ui.tool_preset_picker = false;
+    }
     let mut sent = Vec::new();
     let props = LeadProps {
         home_on: on,
         // Escape can reveal an empty workspace even while auto-show remains on.
-        home_enabled: documents > 0 || !on,
+        // During an edit Home does not open, but one shown over a floating bar can still be left.
+        home_enabled: (documents > 0 || !on) && (on || !greyed),
         // While Fill is open the Eyedropper shows as current (`canvas_input::shown_tool`).
         tool: if repositioning { Tool::Move } else { crate::dialogs::canvas_input::shown_tool(app) },
-        warping: app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_some()),
+        greyed,
         repositioning,
         picker: tool_preset_picker::PickerProps::of(app),
         out: Outbox::new(&mut sent),
@@ -465,7 +485,7 @@ fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
             props.out.send(LeadEvent::Home);
         }
         let tool = BarTool::new(icons::tool_icon(props.tool), tl!(props.tool.label()).to_owned())
-            .enabled(!props.warping && !props.repositioning)
+            .enabled(!props.greyed && !props.repositioning)
             .preset_picker(props.picker.open())
             .show(ui);
         if props.repositioning {

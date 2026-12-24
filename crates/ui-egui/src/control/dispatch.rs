@@ -461,6 +461,9 @@ fn ui_set(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
         if app.home_screen_up() {
             return err("toolPresetPicker needs the options bar, which the Home screen hides: leave Home first");
         }
+        if crate::panels::options_bar::frame_greyed(app) {
+            return err("toolPresetPicker is greyed during a crop, a text edit or Free Transform: commit or cancel it first");
+        }
     }
     // Everything is validated and materialized before the first field is applied, so a
     // rejected call applies none of its fields (#412's guarantee, down to the values
