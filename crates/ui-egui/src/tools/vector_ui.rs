@@ -26,6 +26,7 @@ mod path_ops;
 mod paths_panel;
 mod pen;
 mod pen_resume;
+mod several_paths;
 pub(crate) mod shapes;
 
 pub(crate) use options::enabled_stroke_width;
@@ -52,6 +53,8 @@ pub use paths_panel::{PathEntry, PathRow, path_rows, paths_panel};
 use pen::pen_path_op;
 pub(crate) use pen::{PATH_OPS, pen_path, pen_path_mode_op, set_path_op};
 pub use pen::{cancel_stale, pen_commit};
+pub use several_paths::AlsoSelectedPaths;
+pub(crate) use several_paths::forget_stale as forget_stale_paths;
 pub use shapes::is_shape_tool;
 pub(crate) use shapes::{create_geometry, kind_of, tool_history_name};
 
@@ -193,6 +196,9 @@ mod saved_layer_path_keyboard_tests;
 
 #[cfg(test)]
 mod paths_symmetry_menu_tests;
+
+#[cfg(test)]
+mod paths_multi_select_tests;
 
 #[cfg(test)]
 mod path_drag_preview_tests;

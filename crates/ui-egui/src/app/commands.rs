@@ -906,6 +906,7 @@ impl PhotocraftApp {
         if document.as_ref().map(|d| d.0) != self.path_document.as_ref().map(|d| d.0) {
             crate::tools::gradient_ui::reset_greyed_mode(self);
         }
+        vector_ui::forget_stale_paths(self);
         self.path_document = document;
         vector_ui::cancel_stale_pen(self);
         crate::direct_select::cancel_stale(self);

@@ -420,12 +420,16 @@ pub(crate) fn free_transform_points(app: &PhotocraftApp) -> bool {
 /// tool (#19686), and `path.transform`'s params that name it, as [`free_transform_path`] builds them.
 /// On the Background, the work or saved path active in the Paths panel; on another pixel layer, the
 /// work or saved path a selected component belongs to (the one Path Selection edits). Other layers
-/// and states were not measured and give `None`, so the icon keeps transforming the layer.
+/// and states were not measured and give `None`, so the icon keeps transforming the layer. With several
+/// paths selected in the Paths panel, all of them, on any pixel layer (#28380).
 pub(crate) fn task_bar_free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> {
     let st = app.session.active()?;
     let id = st.active_layer?;
     if !matches!(st.doc.layer(id)?.content, LayerContent::Raster(_)) {
         return None;
+    }
+    if let Some(several) = super::several_paths::transform_target(app) {
+        return Some(several);
     }
     let (target, path) = target_path(app)?;
     if !matches!(target, PathRef::Work | PathRef::Saved(_)) {
