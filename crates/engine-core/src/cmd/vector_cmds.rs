@@ -458,4 +458,7 @@ mod round_corners_tests;
 mod path_list_tests;
 
 #[cfg(test)]
+mod stroke_path_refusal_tests;
+
+#[cfg(test)]
 mod stroke_path_pencil_hard_tests;
