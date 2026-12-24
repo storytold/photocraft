@@ -136,6 +136,9 @@ fn a_profile_that_is_not_rgb_or_unreadable_is_left_out() {
         ("rgb abstract", Some(rgb_class(b"abst"))),
         ("rgb named color", Some(rgb_class(b"nmcl"))),
         ("rgb unknown class", Some(rgb_class(b"nope"))),
+        ("rgb tag out of range", Some(rgb_tag_out_of_range())),
+        ("rgb unknown major version", Some(rgb_major_version(6))),
+        ("rgb major version 5", Some(rgb_major_version(5))),
         ("none", None),
     ] {
         let mut s = session(profile);
@@ -149,9 +152,33 @@ fn a_profile_that_is_not_rgb_or_unreadable_is_left_out() {
 #[test]
 fn a_wrong_typed_include_icc_is_an_error() {
     let mut s = session(Some(Builtin::Srgb.profile().to_bytes()));
-    for v in [Value::Null, json!("yes"), json!(1), json!([true]), json!({})] {
+    for v in [json!("yes"), json!(1), json!([true]), json!({})] {
         let e = export(&mut s, "bad", json!({"includeIcc": v})).expect_err(&format!("includeIcc {v}"));
         assert!(e.to_string().contains("includeIcc"), "{e}");
+    }
+}
+
+/// As for the command's other params, `null` means "not set".
+#[test]
+fn a_null_include_icc_takes_the_default() {
+    let mut s = session(Some(Builtin::Srgb.profile().to_bytes()));
+    let pdf = export(&mut s, "null", json!({"includeIcc": null})).unwrap();
+    assert_eq!(default_rgb_profiles(&pdf).len(), 2);
+}
+
+/// `iccOmitted` tells a profile that could not be written from a document that has none.
+#[test]
+fn the_reply_reports_an_omitted_profile_only_when_there_was_one_to_write() {
+    let cmyk = Builtin::CoatedCmyk.profile().to_bytes();
+    let srgb = Builtin::Srgb.profile().to_bytes();
+    for (profile, include, omitted) in [(None, true, false), (Some(cmyk.clone()), true, true), (Some(cmyk), false, false), (Some(srgb), true, false)] {
+        for mode in ["multiPage", "perArtboard"] {
+            let mut s = session(profile.clone());
+            let dir = tempfile::tempdir().unwrap();
+            let params = json!({"dir": dir.path().to_string_lossy(), "prefix": "p", "mode": mode, "includeIcc": include});
+            let reply = s.execute("file.export.artboardsToPdf", params).unwrap();
+            assert_eq!(reply["iccOmitted"], omitted, "{mode}, includeIcc {include}: {reply}");
+        }
     }
 }
 
@@ -181,6 +208,25 @@ fn rgb_without_colorimetry() -> Arc<Vec<u8>> {
     bytes[128..132].copy_from_slice(&0_u32.to_be_bytes());
     let parsed = craft_cms::Profile::parse(&bytes).unwrap();
     assert!(parsed.device_to_pcs(craft_cms::Intent::RelativeColorimetric).is_err());
+    Arc::new(bytes)
+}
+
+/// sRGB whose copyright tag became a gamut tag past the profile's end. The CMS drops that tag and reads the rest.
+fn rgb_tag_out_of_range() -> Arc<Vec<u8>> {
+    let mut bytes = Builtin::Srgb.profile().to_bytes().to_vec();
+    let count = u32::from_be_bytes(bytes[128..132].try_into().unwrap()) as usize;
+    let entry = (0..count).map(|i| 132 + i * 12).find(|&at| bytes[at..at + 4] == *b"cprt").unwrap();
+    let past_the_end = u32::try_from(bytes.len()).unwrap() + 4;
+    bytes[entry..entry + 4].copy_from_slice(b"gamt");
+    bytes[entry + 4..entry + 8].copy_from_slice(&past_the_end.to_be_bytes());
+    craft_cms::Profile::parse(&bytes).expect("the CMS still reads it");
+    Arc::new(bytes)
+}
+
+fn rgb_major_version(major: u8) -> Arc<Vec<u8>> {
+    let mut bytes = Builtin::Srgb.profile().to_bytes().to_vec();
+    bytes[8] = major;
+    craft_cms::Profile::parse(&bytes).expect("the CMS does not check the version");
     Arc::new(bytes)
 }
 

@@ -2209,7 +2209,8 @@ pub(super) fn finish(
     {
         let dir = params.get("dir").and_then(Value::as_str).unwrap_or_default();
         let mut message = format!("{}\n{dir}", tl!("Artboards To PDF was successful."));
-        if params.get("includeIcc").and_then(Value::as_bool).unwrap_or(true) && reply["iccEmbedded"] == false {
+        // A document without a profile has nothing to leave out, so it gets no note (#13653).
+        if reply["iccOmitted"] == true {
             message.push('\n');
             message.push_str(tl!("The document's ICC profile could not be embedded in the PDF."));
         }

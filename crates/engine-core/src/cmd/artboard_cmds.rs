@@ -1599,7 +1599,7 @@ struct PdfRgbProfile<'a> {
 /// ISO 32000-1 Table 67 and ISO 32000-2 Table 66: use the PDF version
 /// supporting this known ICC revision. PDF 2.0 permits newer v4 tags but
 /// reader support for their processing varies; the stream retains DeviceRGB
-/// as its Alternate. Keep the legacy header for unknown major revisions.
+/// as its Alternate. `artboards_to_pdf` passes only majors 2 and 4.
 fn pdf_icc_version((major, minor_bugfix): (u8, u8)) -> &'static str {
     match (major, minor_bugfix >> 4) {
         (2, 3..=4) | (4, 0) => "1.5",
@@ -1608,6 +1608,18 @@ fn pdf_icc_version((major, minor_bugfix): (u8, u8)) -> &'static str {
         (4, _) => "2.0",
         _ => "1.4",
     }
+}
+
+/// Whether every tag of an ICC profile lies inside its `bytes`.
+fn icc_tags_in_range(bytes: &[u8]) -> bool {
+    let u32_at = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at.checked_add(4)?)?.try_into().ok()?));
+    let in_range = |i: u32| {
+        let entry = 132 + i as usize * 12;
+        let (offset, len) = (u32_at(entry + 4)?, u32_at(entry + 8)?);
+        Some(u64::from(offset) + u64::from(len) <= bytes.len() as u64)
+    };
+    // A count past the table's end stops at the first entry that is not there.
+    u32_at(128).is_some_and(|count| (0..count).all(|i| in_range(i) == Some(true)))
 }
 
 /// One page of [`raster_pdf_masked`]: width px, height px, dpi, JPEG bytes and, when the page
@@ -1797,7 +1809,7 @@ fn artboards_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
         },
     };
     let include_icc = match p.get("includeIcc") {
-        None => true,
+        None | Some(Value::Null) => true,
         Some(v) => v.as_bool().ok_or_else(|| bad(cmd, "`includeIcc` must be true or false"))?,
     };
     // Only a readable RGB profile can describe the RGB page images (#13653); any other is left out.
@@ -1824,7 +1836,15 @@ fn artboards_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
         if !matches!(bytes.get(20..24), Some(b"XYZ " | b"Lab ")) {
             return None;
         }
+        // The CMS drops a damaged optional tag, but the page would carry the original bytes.
+        if !icc_tags_in_range(bytes) {
+            return None;
+        }
         let profile = craft_cms::Profile::parse(bytes).ok()?;
+        // PDF's ICCBased spaces are defined for ICC major versions 2 and 4.
+        if !matches!(profile.version.0, 2 | 4) {
+            return None;
+        }
         // F32 page samples are linear, even for older documents tagged with an encoded profile.
         // This writer quantizes the existing samples; do not tag them with an unproven transfer.
         let describes_samples = doc.depth != SampleType::F32 || crate::display_color::is_linear_rgb(&profile);
@@ -1860,9 +1880,11 @@ fn artboards_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
     }
     guard.check()?;
     let icc_embedded = icc.is_some();
+    // A profile was there and asked for, but can't describe the pages; without one nothing is left out.
+    let icc_omitted = include_icc && doc.icc_profile.is_some() && !icc_embedded;
     if !per_artboard {
         write_file(&path, &raster_pdf_masked(&pages, icc))?;
-        return Ok(json!({"path": path, "pages": pages.len(), "files": [path], "iccEmbedded": icc_embedded}));
+        return Ok(json!({"path": path, "pages": pages.len(), "files": [path], "iccEmbedded": icc_embedded, "iccOmitted": icc_omitted}));
     }
     let mut files = Vec::new();
     for (page, name) in pages.iter().zip(pdf_file_stems(&prefix, &names)) {
@@ -1870,7 +1892,7 @@ fn artboards_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
         write_file(&file, &raster_pdf_masked(std::slice::from_ref(page), icc))?;
         files.push(file);
     }
-    Ok(json!({"pages": pages.len(), "files": files, "iccEmbedded": icc_embedded}))
+    Ok(json!({"pages": pages.len(), "files": files, "iccEmbedded": icc_embedded, "iccOmitted": icc_omitted}))
 }
 
 /// The folder part of `path`: `""` for a bare file name, and the root itself for a file at
@@ -1979,7 +2001,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.export.artboardsToPdf",
             "Artboards to PDF…",
             &["File", "Export"],
-            r##"{"path":str? (.pdf; an explicit path wins for multiPage; with perArtboard supplies dir/prefix defaults),"mode":"multiPage|perArtboard"="multiPage" (Multi-Page Document: one file at "path", else "<dir>/<prefix>.pdf" with portable filename characters; Document Per Artboard: one single-page file per board, "<dir>/<prefix><artboard name>.pdf", spaces kept, characters a file name can't hold become "_", a name an earlier board already took, ignoring case, gets "-2", "-3"…),"dir":folder? (required nonempty when path omitted; else folder of path; the folder written to must exist, it is not created),"prefix":str=file name of "path" without ".pdf", else the document name,"content":"overlapping|artboard"="overlapping" (Include Overlapping Areas: a board's page also shows the visible boards above it where they overlap it; artboard: Artboard Content Only),"artboards":[id]?,"quality":0..12=8 (quality 12 writes the colour without chroma subsampling),"includeBackground":bool=true (false: a white board's fill is left out and the page gets a soft mask, so it is transparent where the board's layers have no pixels; an empty board, other fills and documents other than 8-bit RGB keep it),"reversePageOrder":bool=false (the default page order the other way round),"includeIcc":bool=true (include a usable RGB document ICC profile in every page),"encoding":"jpeg|zip"="jpeg" (zip: lossless Flate pages, quality ignored)} → {path (multi-page), pages, files, iccEmbedded} (iccEmbedded reports whether an ICC profile was written; one raster page per board, bottom artboard of the Layers panel first)"##,
+            r##"{"path":str? (.pdf; an explicit path wins for multiPage; with perArtboard supplies dir/prefix defaults),"mode":"multiPage|perArtboard"="multiPage" (Multi-Page Document: one file at "path", else "<dir>/<prefix>.pdf" with portable filename characters; Document Per Artboard: one single-page file per board, "<dir>/<prefix><artboard name>.pdf", spaces kept, characters a file name can't hold become "_", a name an earlier board already took, ignoring case, gets "-2", "-3"…),"dir":folder? (required nonempty when path omitted; else folder of path; the folder written to must exist, it is not created),"prefix":str=file name of "path" without ".pdf", else the document name,"content":"overlapping|artboard"="overlapping" (Include Overlapping Areas: a board's page also shows the visible boards above it where they overlap it; artboard: Artboard Content Only),"artboards":[id]?,"quality":0..12=8 (quality 12 writes the colour without chroma subsampling),"includeBackground":bool=true (false: a white board's fill is left out and the page gets a soft mask, so it is transparent where the board's layers have no pixels; an empty board, other fills and documents other than 8-bit RGB keep it),"reversePageOrder":bool=false (the default page order the other way round),"includeIcc":bool=true (include a usable RGB document ICC profile in every page),"encoding":"jpeg|zip"="jpeg" (zip: lossless Flate pages, quality ignored)} → {path (multi-page), pages, files, iccEmbedded, iccOmitted} (iccEmbedded: an ICC profile was written; iccOmitted: includeIcc was on, but the document's profile can't describe the RGB pages and was left out; one raster page per board, bottom artboard of the Layers panel first)"##,
             export_artboards,
             artboards_to_pdf
         ),
@@ -2069,13 +2091,13 @@ mod pdf_page_order_tests;
 #[cfg(test)]
 #[path = "artboards_to_pdf_icc_tests.rs"]
 mod artboards_to_pdf_icc_tests;
+
 #[cfg(test)]
 #[path = "artboard_cmds/pdf_quality_tests.rs"]
 mod pdf_quality_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/pdf_reverse_page_order_tests.rs"]
 mod pdf_reverse_page_order_tests;
-
 #[cfg(test)]
 #[path = "artboard_cmds/pdf_zip_encoding_tests.rs"]
 mod pdf_zip_encoding_tests;

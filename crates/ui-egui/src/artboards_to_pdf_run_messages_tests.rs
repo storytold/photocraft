@@ -73,6 +73,7 @@ fn a_finished_run_says_so_with_the_destination_on_a_second_line() {
     let lines: Vec<&str> = message.lines().collect();
     assert_eq!(lines.first(), Some(&"Artboards To PDF was successful."), "{message}");
     assert_eq!(lines.get(1), Some(&dir.path().to_string_lossy().as_ref()), "{message}");
+    assert_eq!(lines.len(), 2, "no note about a profile the document never had: {message}");
 }
 
 #[test]
@@ -80,6 +81,8 @@ fn a_finished_run_only_notes_an_omitted_profile_when_it_was_requested() {
     for include in [true, false] {
         let (mut app, ctx) = app();
         app.run("image.mode.cmyk", json!({})).unwrap();
+        let cmyk = craft::cms::Builtin::CoatedCmyk.profile().to_bytes();
+        std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).icc_profile = Some(cmyk);
         let dir = tempfile::tempdir().unwrap();
         let dialog = open(&mut app, &ctx);
         set(&mut app, &ctx, dialog, "dir", json!(dir.path()));
