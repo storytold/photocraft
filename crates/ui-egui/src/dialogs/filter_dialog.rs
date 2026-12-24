@@ -810,6 +810,15 @@ pub(crate) fn fields(app: &PhotocraftApp, command: &str, params: &[Param]) -> Di
     fields
 }
 
+const DUOTONE: &str = "image.mode.duotone";
+
+/// The Duotone type of the open document, one per ink count; None when it is not a Duotone document.
+fn document_duotone_type(app: &PhotocraftApp) -> Option<&'static str> {
+    let doc = &app.session.active()?.doc;
+    let duotone = doc.duotone.as_ref().filter(|_| doc.mode == photocraft_color::ColorMode::Duotone)?;
+    ["monotone", "duotone", "tritone", "quadtone"].get(duotone.inks.len().checked_sub(1)?).copied()
+}
+
 /// Command-specific open defaults (ruler straighten, warp from layer, …), as JSON by parameter key.
 fn command_defaults(app: &PhotocraftApp, command: &str, params: &[Param]) -> Map<String, Value> {
     let mut map = Map::new();
@@ -821,6 +830,11 @@ fn command_defaults(app: &PhotocraftApp, command: &str, params: &[Param]) -> Map
     }
     if command == "type.warpText" {
         warp_defaults(app, &mut map);
+    }
+    if command == DUOTONE
+        && let Some(kind) = document_duotone_type(app)
+    {
+        map.insert("type".into(), json!(kind));
     }
     // Photoshop's Pattern Name dialog starts from the name the pattern would get anyway.
     if command == "edit.definePattern" {
@@ -999,6 +1013,11 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     }
     if command == MATCH_COLOR && result.fields.contains(MATCH_COLOR_SELECTIONS) {
         remember_match_color_selections(ctx, &result.fields);
+    }
+    if command == DUOTONE {
+        // Opened on a Duotone document it has no remember key, but a Grayscale one still opens at the last confirmed type.
+        let key = SaveKey::named(super::params::memory_scope(command));
+        craft::ui::runtime::memory::set_saved_value::<Option<DialogFields>>(ctx, &key, Some(result.fields.clone()));
     }
     if command == super::fade_modes::COMMAND {
         remember_fade_opacity(ctx, &result.fields);
@@ -1429,9 +1448,11 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
         fields.set("opacity", opacity);
     }
     let build = builder(app, command, title, params, reset, preview, false);
-    let id = if assign_memory.is_some() || matches!(command, HDR_TONING | SHADOWS_HIGHLIGHTS | SCALE_EFFECTS) {
+    let own_duotone = command == DUOTONE && document_duotone_type(app).is_some();
+    let id = if own_duotone || assign_memory.is_some() || matches!(command, HDR_TONING | SHADOWS_HIGHLIGHTS | SCALE_EFFECTS) {
         // Assign Profile owns its per-model pick. HDR Toning (#14737), Shadows/Highlights (#26565)
         // and Scale Effects (#14994) reopen at their defaults even if an older version saved values.
+        // On a Duotone document the document's own type wins over the last confirmed one (#29005).
         crate::dialogs::params::open_param_unsaved(app, command, fields, captured, build)
     } else {
         crate::dialogs::params::open_param(app, command, fields, captured, build)
@@ -2879,6 +2900,10 @@ mod tests;
 #[cfg(test)]
 #[path = "trim_alt_reset_tests.rs"]
 mod trim_alt_reset_tests;
+
+#[cfg(test)]
+#[path = "duotone_reopen_tests.rs"]
+mod duotone_reopen_tests;
 
 #[cfg(test)]
 mod hdr_toning_reopen_tests;
