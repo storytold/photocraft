@@ -44,6 +44,22 @@ const STROKE_TOOLS: [(&str, &str, Tool); 17] = [
 const MAKE_SELECTION_OPERATIONS: [(&str, &str); 4] =
     [("replace", "New Selection"), ("add", "Add to Selection"), ("subtract", "Subtract from Selection"), ("intersect", "Intersect with Selection")];
 
+/// The `path.stroke` tool name for the active tool `tool`, when it is one of the dialog's Tool list
+/// (#29327). The other tools are not in the list (Quick Selection and the Art History Brush are not
+/// in our Tool list yet), so a plain click with them keeps the remembered tool.
+pub(crate) fn stroke_tool_name(tool: Tool) -> Option<&'static str> {
+    STROKE_TOOLS.iter().find(|(_, _, t)| *t == tool).map(|(key, _, _)| *key)
+}
+
+/// The Simulate Pressure the Stroke Path dialog remembered last (#10527): the saved value under the
+/// `path.stroke` memory scope, `false` when there is none or the field was never saved (#29327).
+pub(crate) fn remembered_simulate_pressure(ctx: &egui::Context) -> bool {
+    use craft::ui::runtime::memory::{SaveKey, saved_value};
+    saved_value::<Option<DialogFields>>(ctx, &SaveKey::named(crate::dialogs::params::memory_scope("path.stroke")))
+        .and_then(|fields| fields.bool("simulatePressure"))
+        .unwrap_or(false)
+}
+
 /// Does the dialog of `key` belong to this family?
 pub(crate) fn owns(key: &str) -> bool {
     COMMANDS.contains(&key)
