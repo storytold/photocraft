@@ -494,6 +494,14 @@ fn paste_into(s: &mut Session, p: &Value, outside: bool) -> Result<Value> {
     Ok(r)
 }
 
+fn reveal_all_enabled(s: &Session) -> std::result::Result<(), String> {
+    let doc = &s.active().ok_or("no document open")?.doc;
+    if doc.layers.len() == 1 && doc.background().is_some() {
+        return Err("the Background is the only layer".into());
+    }
+    Ok(())
+}
+
 /// The canvas grown to every layer's pixels: Image › Reveal All's new canvas, and what the Crop
 /// tool shows while a frame is edited.
 pub fn reveal_all_bounds(doc: &Document) -> Rect {
@@ -1323,7 +1331,7 @@ pub fn specs() -> Vec<CommandSpec> {
             crate::adjust_cmds::has_adjustable,
             equalize
         ),
-        spec!("image.revealAll", "Reveal All", &["Image"], None, "{}", has_doc, |s, _| {
+        spec!("image.revealAll", "Reveal All", &["Image"], None, "{}", reveal_all_enabled, |s, _| {
             let d = s.active().ok_or(EngineError::NoDocument)?;
             let all = reveal_all_bounds(&d.doc);
             if all == d.doc.bounds() {
@@ -1603,3 +1611,7 @@ mod layer_from_background_dialog_tests;
 #[cfg(test)]
 #[path = "layer_from_background_greyed_mode_tests.rs"]
 mod layer_from_background_greyed_mode_tests;
+
+#[cfg(test)]
+#[path = "reveal_all_enabled_tests.rs"]
+mod reveal_all_enabled_tests;
