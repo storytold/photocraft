@@ -297,7 +297,8 @@ fn zoomed_out_preview_matches_the_applied_result_scaled_down() {
     for f in ["graphicPen", "charcoal", "reticulation", "stainedGlass", "spatter", "chalkCharcoal"] {
         ui(&mut app, json!({"filter": f})).unwrap();
         let params = source.command_params(&effects_of(&app));
-        let reference = box_mean(&applied(&app, layer, &params), source.canvas, 4);
+        // The preview stores each 4×4 average in the 8-bit document format, so the reference is rounded the same way.
+        let reference: Vec<f32> = box_mean(&applied(&app, layer, &params), source.canvas, 4).iter().map(|v| (v * 255.0).round() / 255.0).collect();
         // A render request at 25 % shows the whole layer, averaged 4×4.
         let k = preview_factor(0.25);
         assert_eq!(k, 4, "{f}: at 25 % the preview averages 4×4");
