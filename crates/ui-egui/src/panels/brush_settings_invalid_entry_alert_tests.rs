@@ -100,14 +100,15 @@ fn alerts(h: &Panel) -> Vec<String> {
     h.state().framework.dialogs.open_dialogs().iter().map(|d| d.fields.as_ref().expect("the alert's text")["message"].to_string()).collect()
 }
 
-/// `text` without the marks that group digits, which differ by region ("9,999", "9 999").
-fn without_grouping(text: &str) -> String {
-    text.chars().filter(|c| !c.is_whitespace() && !matches!(c, '.' | ',' | '\'' | '\u{2019}')).collect()
+/// The whole numbers `text` names, in order, read without the marks that group digits ("9,999", "9 999" by region).
+fn numbers(text: &str) -> Vec<f64> {
+    let text: String = text.chars().filter(|c| !c.is_whitespace() && !matches!(c, '.' | ',' | '\'' | '\u{2019}')).collect();
+    let text = text.replace('\u{2212}', "-");
+    text.split(|c: char| !c.is_ascii_digit() && c != '-').filter_map(|number| number.parse().ok()).collect()
 }
 
 #[test]
 fn a_value_typed_past_either_end_of_a_field_takes_the_closest_with_one_alert() {
-    let format = crate::i18n::framework_i18n().format();
     for (section, fields) in FIELDS {
         let mut h = panel(section, Control::Fade);
         for label in fields {
@@ -116,10 +117,7 @@ fn a_value_typed_past_either_end_of_a_field_takes_the_closest_with_one_alert() {
                 enter(&mut h, label, &format!("{typed}"));
                 let open = alerts(&h);
                 assert_eq!(open.len(), 1, "page {section}, {label} {typed}: {open:?}");
-                for end in [low, high] {
-                    let end = format.number_ungrouped(end, 0);
-                    assert!(without_grouping(&open[0]).contains(&without_grouping(&end)), "page {section}, {label}: {} names {end}", open[0]);
-                }
+                assert_eq!(numbers(&open[0]), [low, high], "page {section}, {label}: {} names the field's range", open[0]);
                 h.get_by_label("OK").click();
                 h.run_steps(4);
                 assert_eq!(alerts(&h).len(), 0, "page {section}, {label} {typed}: OK closes the only alert");
