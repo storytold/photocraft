@@ -1010,6 +1010,7 @@ slice.fromGuides
 slice.set
 slice.promote
 slice.delete
+slice.combine
 slice.divide
 slice.list
 layer.newLayerBasedSlice
