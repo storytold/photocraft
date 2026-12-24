@@ -20,11 +20,10 @@ fn resize_noise_packed_scratch_reload_fits_its_separate_forecast() {
     let _process = crate::lock(&crate::PROCESS);
     let dir = tempfile::tempdir().unwrap();
     spill::configure(None, 0).unwrap();
-    struct RestoreScratch(fn(&std::path::Path) -> Option<(u64, u64)>);
+    struct RestoreScratch;
     impl Drop for RestoreScratch {
         fn drop(&mut self) {
             let _ = spill::configure(None, 0);
-            spill::set_volume_space_for_tests(self.0);
         }
     }
 
@@ -52,8 +51,10 @@ fn resize_noise_packed_scratch_reload_fits_its_separate_forecast() {
     assert_ne!(expected, digest(&intermediate, resized_area), "the fixture must actually exercise smoothing");
     drop(resident);
 
-    // Mock only the process-local free-space query; the scratch file and I/O are real.
-    let _scratch = RestoreScratch(spill::use_test_volume_space());
+    // Mock only the process-local free-space query; the scratch file and I/O are real. Like the other
+    // scratch tests, leave the mock in place: another test may have set it while waiting for the lock.
+    spill::use_test_volume_space();
+    let _scratch = RestoreScratch;
     let start = spill::stats();
     spill::configure_for_tests(dir.path(), 4 << 20).unwrap();
     spill::settle();
