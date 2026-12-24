@@ -574,12 +574,16 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             // The reference app's "Color and vibrance" Properties order (#18836): Temperature,
             // Tint, Vibrance, Saturation; the values vector is in the same order.
             let words = Env::of(ui).words::<AdjustWords>();
-            let mut fields = vec![
-                AdjustField::new("temperature", crate::i18n::t("Temperature").to_string(), -100.0..=100.0, 0.0)
-                    .unit_kind(craft::ui::runtime::env::UnitKind::Percent),
-                AdjustField::new("tint", words.tint.clone(), -100.0..=100.0, 0.0).unit_kind(craft::ui::runtime::env::UnitKind::Percent),
-            ];
-            fields.extend(if context.is_dialog() { AdjustField::vibrance(&words) } else { AdjustField::vibrance_properties(&words) });
+            // Temperature and Tint look like the Vibrance rows of the same place (#28974): signed and
+            // unitless in Properties, percent in the dialog. So they start from those rows.
+            let rows = || if context.is_dialog() { AdjustField::vibrance(&words) } else { AdjustField::vibrance_properties(&words) };
+            let mut fields = rows();
+            let names = [("temperature", crate::i18n::t("Temperature").to_string().into()), ("tint", words.tint.clone())];
+            for (field, (key, label)) in fields.iter_mut().zip(names) {
+                field.key = key;
+                field.label = label;
+            }
+            fields.extend(rows());
             let out = AdjustSliders::new("Vibrance", &fields, Bind::bound(values)).context(context).show(ui);
             let legacy = *use_legacy;
             let mut out = lifted(out.events, |values| AdjustValue::Vibrance { values, use_legacy: legacy });
@@ -879,6 +883,10 @@ mod tests {
 #[cfg(test)]
 #[path = "adjust_vibrance_field_display_tests.rs"]
 mod adjust_vibrance_field_display_tests;
+
+#[cfg(test)]
+#[path = "adjust_vibrance_temperature_tint_display_tests.rs"]
+mod adjust_vibrance_temperature_tint_display_tests;
 
 #[cfg(test)]
 mod ui_tests;
