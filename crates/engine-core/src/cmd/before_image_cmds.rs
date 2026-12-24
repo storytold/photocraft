@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use photocraft_algo::resample::Resample;
 use photocraft_algo::transform::{Homography, Interp};
 use photocraft_color::{ColorMode, PixelFormat};
-use photocraft_doc::{CanvasState, Document, Layer, LayerContent, LayerId, Size, SmartSource, VectorMask};
+use photocraft_doc::{CanvasState, Document, Layer, LayerContent, LayerId, LayerMask, PathOp, Size, SmartSource, VectorMask};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
@@ -121,6 +121,11 @@ impl BeforeImage {
         self.held.set(None);
     }
 
+    /// Whether it keeps the last image made.
+    pub(crate) fn is_held(&self) -> bool {
+        self.held.get().is_some()
+    }
+
     /// The documents it keeps in memory.
     pub(crate) fn documents(&self) -> Vec<Arc<Document>> {
         std::iter::once(self.opened.clone()).chain(self.held.get().map(|p| p.doc)).collect()
@@ -187,25 +192,108 @@ impl BeforeImage {
     }
 }
 
-/// Ends what would not stay as it was opened: a fill has no edge of its own, so it ends at the canvas and leaves area a
-/// canvas change adds transparent; a smart object linked to a file outside the document keeps its pixels, as that file
-/// can have changed since.
+/// Ends what would not stay as it was opened: a layer that reaches past the canvas ends at its edge ([`end_at`]), so
+/// area a canvas change adds is transparent; a fill the file stored the pixels of keeps them; a smart object linked to a
+/// file outside the document keeps its pixels too, as that file can have changed since, and may not be one this session
+/// can open: without pixels it stays empty.
 fn keep_as_opened(doc: &mut Document) {
     let (canvas, fmt) = (doc.bounds(), doc.pixel_format());
+    let background = doc.background().map(|l| l.id);
     let metadata = &doc.metadata;
-    image_cmds::for_each_layer(&mut doc.layers, &mut |l| match &mut l.content {
-        LayerContent::Fill(_) if l.vector_mask.as_ref().is_none_or(|m| !m.enabled) => {
-            let edge = photocraft_vector::shapes::rect(f64::from(canvas.x0), f64::from(canvas.y0), f64::from(canvas.width()), f64::from(canvas.height()));
-            l.vector_mask = Some(VectorMask::new(edge));
+    image_cmds::for_each_layer(&mut doc.layers, &mut |l| {
+        if let LayerContent::Smart(sm) = &mut l.content
+            && matches!(&sm.source, SmartSource::Linked { path } if photocraft_io::linked::embedded_payload(metadata, path).is_none())
+        {
+            let px = sm.cache.take().unwrap_or_else(|| Surface::new(fmt));
+            l.content = LayerContent::Raster(if px.format() == fmt { px } else { px.convert(fmt) });
+            l.psd_blocks.retain(|(k, _)| !matches!(k, b"SoLd" | b"SoLE" | b"PlLd"));
         }
-        LayerContent::Smart(sm) if matches!(&sm.source, SmartSource::Linked { path } if photocraft_io::linked::embedded_payload(metadata, path).is_none()) => {
-            if let Some(px) = sm.cache.take() {
-                l.content = LayerContent::Raster(if px.format() == fmt { px } else { px.convert(fmt) });
-                l.psd_blocks.retain(|(k, _)| !matches!(k, b"SoLd" | b"SoLE" | b"PlLd"));
+        if let LayerContent::Fill(fill) = &l.content
+            && let Some(stored) = l.fill_cache.take()
+            && stored.fill == *fill
+        {
+            // A fill has nothing outside the canvas.
+            let px = clear_outside(&stored.surface, canvas);
+            l.content = LayerContent::Raster(if px.format() == fmt { px } else { px.convert(fmt) });
+            l.psd_blocks.retain(|(k, _)| !matches!(k, b"SoCo" | b"GdFl" | b"PtFl"));
+        }
+        // The Background is cut itself ([`open_background`]).
+        if Some(l.id) != background && reaches_past(l, canvas) {
+            end_at(l, canvas);
+        }
+    });
+}
+
+/// Whether a fill, or the pixels or effects of a pixel layer, can show outside `canvas`.
+fn reaches_past(l: &Layer, canvas: Rect) -> bool {
+    match &l.content {
+        LayerContent::Fill(_) => true,
+        LayerContent::Raster(surf) => {
+            let pixels = photocraft_compose::bounds::content_bounds(surf);
+            photocraft_compose::effects::has_effects(l)
+                || !surf.format().alpha
+                || surf.default_pixel().last().is_some_and(|a| *a > 0.0)
+                || pixels.intersect(&canvas) != pixels
+        }
+        _ => false,
+    }
+}
+
+/// Hides what `l` shows outside `canvas`. Its pixels stay, as a shadow that falls inside can come from outside. The edge
+/// goes into a mask the layer does not use, which hides the effects there too, or else into one it uses.
+fn end_at(l: &mut Layer, canvas: Rect) {
+    let edge = || photocraft_vector::shapes::rect(f64::from(canvas.x0), f64::from(canvas.y0), f64::from(canvas.width()), f64::from(canvas.height()));
+    let (is_fill, effects) = (matches!(l.content, LayerContent::Fill(_)), photocraft_compose::effects::has_effects(l));
+    let Some(vector) = l.vector_mask.as_mut().filter(|m| m.enabled) else {
+        l.vector_mask = Some(VectorMask::new(edge()));
+        l.advanced.vector_mask_hides_effects = !is_fill;
+        if is_fill && effects {
+            // A fill's effects follow the edge it was opened with, and one of the masks hides what they show past it.
+            match l.mask.as_mut().filter(|m| m.enabled) {
+                Some(pixel) => {
+                    cut_mask(pixel, canvas);
+                    l.advanced.vector_mask_hides_effects = !l.advanced.layer_mask_hides_effects;
+                }
+                None => {
+                    l.mask = Some(canvas_mask(canvas));
+                    l.advanced.layer_mask_hides_effects = true;
+                }
             }
         }
-        _ => {}
-    });
+        return;
+    };
+    let pixel = l.mask.as_mut().filter(|m| m.enabled);
+    // Not for a fill: its gradient is laid out in the bounds of the path.
+    if !is_fill && (pixel.is_some() || !effects) && vector.feather <= 0.0 && vector.density >= 1.0 && !vector.path.inverted {
+        vector.path.subpaths.extend(edge().subpaths.into_iter().map(|s| s.with_op(PathOp::Intersect)));
+        return;
+    }
+    let Some(pixel) = pixel else {
+        l.mask = Some(canvas_mask(canvas));
+        l.advanced.layer_mask_hides_effects = true;
+        return;
+    };
+    cut_mask(pixel, canvas);
+}
+
+/// A mask that shows `canvas` only.
+fn canvas_mask(canvas: Rect) -> LayerMask {
+    let mut mask = LayerMask::hide_all();
+    mask.surface.fill_rect(canvas, &[1.0]);
+    mask
+}
+
+/// Makes `pixel` hide everything outside `canvas`.
+fn cut_mask(pixel: &mut LayerMask, canvas: Rect) {
+    let mut cut = LayerMask::hide_all().surface.convert(pixel.surface.format());
+    cut.fill_rect(canvas, &pixel.surface.default_pixel());
+    for (at, _) in pixel.surface.tiles() {
+        let r = at.rect().intersect(&canvas);
+        if !r.is_empty() {
+            cut.write_region(r, &pixel.surface.read_region(r));
+        }
+    }
+    pixel.surface = cut;
 }
 
 /// Makes the Background a normal layer whose pixels end at the canvas: area a canvas change adds is transparent in
@@ -244,6 +332,25 @@ fn clear_outside(surf: &Surface, canvas: Rect) -> Surface {
     out
 }
 
+/// Refuses a new size in pixels that the command itself would refuse too, here for the memory a second image takes.
+fn check_resample(doc: &Document, size: Size) -> Result<()> {
+    image_cmds::check_resample_budget(CMD, doc, size.width, size.height, "")?;
+    crate::memory_gate::ensure("show the opened image", crate::memory_gate::image_size_need(doc, size.width, size.height))
+}
+
+/// What a Perspective Crop of the quad `corners` to `size` reads of `doc`: the canvas, or around the quad when the canvas
+/// is too large to draw whole. The room beside it is for the pixels a reduction blends.
+fn crop_source(doc: &Document, corners: &[[f64; 2]; 4], size: Size) -> Result<Rect> {
+    let Err(refused) = crate::file_cmds::check_flattenable(doc, CMD) else { return Ok(doc.bounds()) };
+    let range = |axis: usize| corners.iter().fold((f64::MAX, f64::MIN), |(lo, hi), c| (lo.min(c[axis]), hi.max(c[axis])));
+    let ((x0, x1), (y0, y1)) = (range(0), range(1));
+    let scale = ((x1 - x0) / f64::from(size.width.max(1))).max((y1 - y0) / f64::from(size.height.max(1))).max(1.0);
+    let room = 8.0 * scale + 16.0;
+    let area = Rect::new((x0 - room).floor() as i32, (y0 - room).floor() as i32, (x1 + room).ceil() as i32, (y1 + room).ceil() as i32);
+    let area = area.intersect(&doc.bounds());
+    if u64::from(area.width()) * u64::from(area.height()) > photocraft_compose::MAX_RENDER_PIXELS { Err(refused) } else { Ok(area) }
+}
+
 impl CanvasStep {
     /// Makes the change on `doc`, whose `background` is a normal layer ([`open_background`]).
     fn run(&self, doc: &mut Document, background: Option<LayerId>) -> Result<()> {
@@ -262,7 +369,7 @@ impl CanvasStep {
                     && *size != doc.size
                 {
                     let f = filter(doc, *f);
-                    image_cmds::check_resample_budget(CMD, doc, size.width, size.height, "")?;
+                    check_resample(doc, *size)?;
                     image_cmds::resample_doc_with_styles(doc, "image.imageSize", size.width, size.height, f, *scale_styles)?;
                 }
             }
@@ -293,8 +400,9 @@ impl CanvasStep {
                     });
                 }
                 if let Some((size, f)) = resample {
-                    let f = filter(doc, *f);
-                    image_cmds::check_resample_budget(CMD, doc, size.width, size.height, "")?;
+                    // The Crop tool resamples a Bitmap document with its own filter.
+                    let f = if doc.mode == ColorMode::Indexed { Resample::Nearest } else { *f };
+                    check_resample(doc, *size)?;
                     image_cmds::resample_doc(doc, "image.crop", size.width, size.height, f)?;
                 }
                 if let Some(dpi) = resolution {
@@ -303,7 +411,8 @@ impl CanvasStep {
             }
             Self::Perspective { corners, map, size, interp, resolution } => {
                 // Type, shapes and smart objects can't follow the map as they are: one picture does.
-                let merged = crate::file_cmds::flattened_checked(doc, doc.pixel_format(), CMD)?;
+                let area = crop_source(doc, corners, *size)?;
+                let merged = photocraft_compose::composite_to_surface(doc, area, doc.pixel_format(), None);
                 let mut layer = Layer::new("Layer 0", LayerContent::Raster(merged));
                 layer.id = background.unwrap_or(layer.id);
                 doc.layers = vec![layer].into();
@@ -317,11 +426,22 @@ impl CanvasStep {
     }
 }
 
+impl Session {
+    /// The active document's [`DocState::before_image`], made with this session's file permission, as an edit is: a smart
+    /// object drawn again for it can read a file the document names.
+    pub fn before_image(&self) -> Result<Arc<Document>> {
+        let st = self.active().ok_or(EngineError::NoDocument)?;
+        let _authorization = crate::jobs::render_authorization_scope(self.authorize);
+        let _document = crate::doc_path::scope(st.path.as_deref().map(std::path::Path::new));
+        st.before_image()
+    }
+}
+
 impl DocState {
     /// The document as it was opened or created, with the canvas changes the current one has had: rotation, flips,
     /// Image Size, Crop, Trim and Canvas Size. The area they added is transparent. It does not depend on the history or
     /// its snapshots, and without a canvas change it is the opened document itself.
-    pub fn before_image(&self) -> Result<Arc<Document>> {
+    pub(crate) fn before_image(&self) -> Result<Arc<Document>> {
         self.before.at(self.doc.canvas_state)
     }
 
@@ -342,7 +462,7 @@ fn point(p: &Value) -> Result<Option<(i32, i32)>> {
 
 fn read(s: &mut Session, p: &Value) -> Result<Value> {
     let at = point(p)?;
-    let before = s.active().ok_or(EngineError::NoDocument)?.before_image()?;
+    let before = s.before_image()?;
     let mut out = json!({
         "width": before.size.width,
         "height": before.size.height,
@@ -359,7 +479,7 @@ fn read(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn open(s: &mut Session, _: &Value) -> Result<Value> {
-    let mut doc = (*s.active().ok_or(EngineError::NoDocument)?.before_image()?).clone();
+    let mut doc = (*s.before_image()?).clone();
     doc.id = photocraft_doc::DocId::fresh();
     doc.name = format!("{} before", doc.name);
     image_cmds::reidentify_copied_layers(&mut doc);

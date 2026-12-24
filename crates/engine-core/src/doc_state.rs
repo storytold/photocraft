@@ -245,7 +245,8 @@ impl DocState {
         let snaps: Vec<&Document> =
             self.snapshots.iter().map(|s| &*s.doc).chain(self.type_steps.documents().map(|d| &**d)).chain([&**self.before.opened()]).collect();
         let dropped = self.history.trim_with(&self.inputs.doc, &snaps);
-        if dropped > 0 {
+        let max = self.history.max_bytes;
+        if dropped > 0 || (max > 0 && self.before.is_held() && self.memory_bytes() > max) {
             self.before.release();
         }
         dropped
