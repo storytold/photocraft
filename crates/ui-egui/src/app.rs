@@ -102,6 +102,7 @@ impl PhotocraftApp {
             held_erase: false,
             standard_maximized: false,
             last_stroke_history: None,
+            full_screen_bars: false,
             last_pencil_auto_erase: None,
             last_stroke_end: None,
             pencil_auto_erase_chain: None,
