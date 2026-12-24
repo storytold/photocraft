@@ -98,9 +98,9 @@ pub(super) fn canceled(app: &mut PhotocraftApp) {
 
 /// The `formatOptions` dialog of the control API: parks a save of `params.path` as Save As
 /// does (no copy, recorded as `file.saveAs`) behind the options of `params.format` (`jpeg`,
-/// `tiff`, `targa`, `dds` or `pdf`). The request opens the prompt for the format it names, whatever the
-/// path's extension, but `pdf` only for a path that is written as PDF: its answer names a print
-/// standard, which another format would drop.
+/// `tiff`, `targa` or `dds`). The request opens the prompt for the format it names, whatever the
+/// path's extension. Save as PDF isn't offered: it reads and embeds profile files with the user's
+/// authority, and `app.save` takes its choices within the client's own.
 pub fn open(app: &mut PhotocraftApp, _ctx: &egui::Context, params: &Value) -> Result<DialogId, String> {
     let format = params.get("format").and_then(Value::as_str).ok_or("formatOptions: `format` must be a string")?;
     let path = params.get("path").and_then(Value::as_str).ok_or("formatOptions: `path` must be a string")?.to_owned();
@@ -110,8 +110,7 @@ pub fn open(app: &mut PhotocraftApp, _ctx: &egui::Context, params: &Value) -> Re
         "tiff" => tiff_options_ui::park_dialog(app, path, false, record),
         "targa" => targa_options_ui::park_dialog(app, path, false, record),
         "dds" => dds_options_ui::park_dialog(app, path, false, record),
-        "pdf" if !pdf_options_ui::is_pdf_path(&path) => Err(format!("formatOptions: `pdf` needs a path ending in .pdf, got `{path}`")),
-        "pdf" => pdf_options_ui::park(app, path, record, pdf_options_ui::Parked::default()),
+        "pdf" => Err("formatOptions: save a PDF with `app.save`, which takes `pdfStandard` and the other PDF choices".into()),
         other => Err(format!("unknown format options `{other}`")),
     }
 }

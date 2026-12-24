@@ -351,15 +351,13 @@ fn a_copy_is_refused_while_a_save_writes_the_same_file() {
     assert_eq!(fields(&h)["pdfStandard"], json!("x4-2008"));
 }
 
-/// The control API opens the dialog only for a path that is written as PDF: a PNG would drop the
-/// standard and still record it.
+/// A control client can't open the dialog, which works with the user's files, not the client's.
 #[test]
-fn the_control_dialog_opens_only_for_a_pdf() {
+fn a_control_client_does_not_open_the_dialog() {
     let (mut h, _writes) = pdf_app("unused.pdf");
     let ctx = h.ctx.clone();
-    let mut asked = |path: &str| crate::format_prompts::open(h.state_mut(), &ctx, &json!({"format": "pdf", "path": path})).is_ok();
-    assert!(!asked("a.png"));
-    assert!(asked("a.pdf"));
+    let e = crate::format_prompts::open(h.state_mut(), &ctx, &json!({"format": "pdf", "path": "a.pdf"})).unwrap_err();
+    assert!(e.contains("app.save") && h.state().parked_save.is_none(), "{e}");
 }
 
 /// A spot plate choice given with Save As outlives the dialog, in the file and in the step.
@@ -399,8 +397,8 @@ fn plates_asked_for_rule_out_pdf_x() {
     assert_eq!(h.state().session.journal.last().unwrap().1["pdfSpotPlates"], json!(true));
 }
 
-/// The file gets the output profile and the working space the dialog opened on, also when their
-/// names stand for others by the time of Save PDF.
+/// The file gets the output profile and the Color Settings the dialog opened on, also when they
+/// have changed by the time of Save PDF.
 #[test]
 fn the_profile_shown_is_the_one_written() {
     for command in ["file.saveAs", "file.saveACopy"] {
@@ -408,10 +406,13 @@ fn the_profile_shown_is_the_one_written() {
         let (mut h, _writes) = pdf_app_with("shown.pdf", |app| v2_working_cmyk(app, dir.path()));
         let working = |mode| h.state().session.color().working(mode).to_bytes();
         let (shown, rgb) = (working(photocraft_doc::ColorMode::Cmyk), working(photocraft_doc::ColorMode::Rgb));
-        let seen: Rc<RefCell<Vec<bool>>> = Rc::default();
+        let settings = &h.state().session.color().settings;
+        let how = (settings.intent(), settings.bpc);
+        let seen: Rc<RefCell<Vec<(bool, bool)>>> = Rc::default();
         let exported = seen.clone();
         h.state_mut().services.export = Some(Box::new(move |_, _, settings| {
-            exported.borrow_mut().push(settings.pdf.x.as_ref().is_some_and(|x| x.profile == shown && x.source.as_ref() == Some(&rgb)));
+            let x = settings.pdf.x.as_ref().unwrap();
+            exported.borrow_mut().push((x.profile == shown && x.source.as_ref() == Some(&rgb), (x.intent, x.bpc) == how));
             Ok((b"null".to_vec(), Vec::new()))
         }));
         let ctx = h.ctx.clone();
@@ -419,9 +420,11 @@ fn the_profile_shown_is_the_one_written() {
         h.run_steps(3);
         set(&mut h, "pdfOutputProfile", json!("working-cmyk"));
         set(&mut h, "pdfStandard", json!("x4-2008"));
-        h.state_mut().run("edit.colorSettings", json!({"workingCmyk": "coated-cmyk", "workingRgb": "adobe-rgb-compat"})).unwrap();
+        h.state_mut()
+            .run("edit.colorSettings", json!({"workingCmyk": "coated-cmyk", "workingRgb": "adobe-rgb-compat", "intent": "perceptual", "bpc": !how.1}))
+            .unwrap();
         press(&mut h, Key::Enter);
-        assert_eq!(seen.borrow().as_slice(), [true], "{command}");
+        assert_eq!(seen.borrow().as_slice(), [(true, true)], "{command}: the profiles, the intent and black point");
     }
 }
 

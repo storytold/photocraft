@@ -392,15 +392,16 @@ pub struct PdfRequest {
 /// opened.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PdfColor {
-    /// What an untagged RGB document's colour is read in.
-    rgb: Arc<craft_cms::Profile>,
+    /// What an untagged RGB document's colour is read in; `None` for any other document.
+    rgb: Option<Arc<craft_cms::Profile>>,
     intent: craft_cms::Intent,
     bpc: bool,
 }
 
 impl PdfColor {
-    pub fn of(color: &crate::color_cmds::ColorState) -> Self {
-        PdfColor { rgb: color.working(ColorMode::Rgb), intent: color.settings.intent(), bpc: color.settings.bpc }
+    pub fn of(color: &crate::color_cmds::ColorState, doc: &Document) -> Self {
+        let untagged_rgb = doc.mode == ColorMode::Rgb && crate::color_cmds::embedded_profile(doc).is_none();
+        PdfColor { rgb: untagged_rgb.then(|| color.working(ColorMode::Rgb)), intent: color.settings.intent(), bpc: color.settings.bpc }
     }
 }
 
@@ -445,9 +446,9 @@ impl PdfRequest {
     pub fn resolve_shown(color: &crate::color_cmds::ColorState, params: &PdfParams, output: Arc<craft_cms::Profile>, shown: PdfColor) -> Result<Option<Self>> {
         let request = Self::resolve_for(color, params, crate::jobs::authorization_installed(), Some(output))?;
         Ok(request.map(|request| PdfRequest {
-            rgb: match request.rgb {
-                WorkingSpace::Profile(_) => WorkingSpace::Profile(shown.rgb),
-                ungranted => ungranted,
+            rgb: match (request.rgb, shown.rgb) {
+                (WorkingSpace::Profile(_), Some(rgb)) => WorkingSpace::Profile(rgb),
+                (rgb, _) => rgb,
             },
             intent: shown.intent,
             bpc: shown.bpc,

@@ -581,7 +581,7 @@ fn dialog(app: &PhotocraftApp, doc: &Document, needs_plates: bool) -> PdfOptions
         candidates: candidates(app, doc),
         source: app.session.color().document_profile(doc),
         mode: doc.mode,
-        color: PdfColor::of(app.session.color()),
+        color: PdfColor::of(app.session.color(), doc),
         embedded: embedded_profile(doc).is_some(),
         saves: (pdf_saves(doc, false), pdf_saves(doc, true)),
         spots: doc.channels.iter().filter(|ch| ch.spot.is_some()).map(|ch| ch.name.clone()).collect(),
