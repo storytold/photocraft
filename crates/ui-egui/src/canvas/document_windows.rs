@@ -742,11 +742,16 @@ fn screen_mode_return(app: &PhotocraftApp, ctx: &egui::Context, hidden: bool) ->
 }
 
 /// Marks `window`, showing `view`, when a tool `sampled` in it and it is drawn inside the main window: it has no focus
-/// of its own to gain there, so its sample is noted here (#20144). A window of another viewport marks itself directly.
+/// of its own to gain there, so its sample is noted here (#20144). A window of its own viewport is marked only as it
+/// gains the focus, and not when the app opened it (#16891).
 fn mark_embedded_sample(ctx: &egui::Context, window: u64, view: ViewKey, viewport: egui::ViewportId, sampled: bool) {
-    if !sampled {
-        return;
+    if sampled && viewport == egui::ViewportId::ROOT {
+        mark_sample(ctx, window, view, viewport);
     }
+}
+
+/// Marks `window`, showing `view`, as the one sampled last.
+fn mark_sample(ctx: &egui::Context, window: u64, view: ViewKey, viewport: egui::ViewportId) {
     let mark = DeferredActivation { window, view, viewport };
     if viewport == egui::ViewportId::ROOT {
         // Held back to the end of the pass ([`settle_embedded_mark`]): a key in this pass came before the sample, so it
@@ -1108,7 +1113,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             } else if sampling_press && app.session.active_index() != Some(doc) {
                 // Sampling keeps the session's active document. Its next non-sampling gesture or genuine keyboard
                 // interaction promotes the sampled window in its own input pass, before commands can edit a document.
-                mark_embedded_sample(ui.ctx(), id, key, sampling_viewport, true);
+                mark_sample(ui.ctx(), id, key, sampling_viewport);
             } else {
                 activate_view(app, key);
                 activated_by = Some(id);
