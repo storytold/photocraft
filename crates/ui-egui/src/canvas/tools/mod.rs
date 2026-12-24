@@ -544,8 +544,8 @@ impl CanvasTool for Preflight<'_, '_> {
             if !resizes && self.refused(pointer, at) {
                 return ToolAction::Done;
             }
-            // The Adjustment Brush's ⌥-click with "Choose an object" on samples; the tool answers the press itself,
-            // while the ⌥ stand-in only lends its pointer (#20043).
+            // The Adjustment Brush's ⌥-click samples; the tool answers the press itself, while the ⌥ stand-in only
+            // lends its pointer (#20043, #31615).
             if self.alt_stand_in && self.scope.with_app(|app| crate::adjustment_brush::alt_click(app, pointer.mods, at)) {
                 return ToolAction::Done;
             }
@@ -631,13 +631,13 @@ impl CanvasTool for Preflight<'_, '_> {
     }
 
     /// A quick-pick chord keeps the pointer: the press is the preflight's. Otherwise the Adjustment
-    /// Brush keeps its own ⌥-press but lends the pointer to the Eyedropper stand-in while "Choose an
-    /// object" is on, so ⌥ shows the eyedropper (#20043); a dialog's canvas pick keeps its own ⌥.
+    /// Brush keeps its own ⌥-press but lends the pointer to the Eyedropper stand-in, so ⌥ shows the
+    /// eyedropper (#20043, #31615); a dialog's canvas pick keeps its own ⌥.
     /// A shape tool lends the pointer where its ⌥-press samples (#28276).
     fn lends(&self, cx: &ToolContext<'_>) -> bool {
         (self.dialog || !self.scope.with_app(|app| super::quick_pick::takes(app, cx.mods)))
             && (self.inner.lends(cx)
-                || (self.own_tool && self.alt_stand_in && self.scope.with_app(|app| super::cursor_policy::adjustment_brush_alt_samples(app, cx.mods)))
+                || (self.own_tool && self.alt_stand_in && super::cursor_policy::adjustment_brush_alt_samples(self.tool, cx.mods))
                 || self.shape_lends(cx))
     }
 
@@ -787,7 +787,7 @@ fn with_rig<R>(
     // an ignored press to the stand-in of a held key.
     let perspective_idle = fam == Family::PerspectiveCrop && crate::perspective_crop_ui::hands_command_to_move(&tools.perspective);
     let command_wanted = stand_ins && !scale_ruler && !transform_open && (rotate_view || perspective_idle || command_stand_in_now(app));
-    let alt_wanted = stand_ins && !transform_open && (super::cursor_policy::alt_eyedropper(tool) || crate::adjustment_brush::choosing(app, tool));
+    let alt_wanted = stand_ins && !transform_open && (super::cursor_policy::alt_eyedropper(tool) || tool == Tool::AdjustmentBrush);
     let source_wanted = stand_ins && matches!(tool, Tool::CloneStamp | Tool::Healing);
 
     let CanvasTools {

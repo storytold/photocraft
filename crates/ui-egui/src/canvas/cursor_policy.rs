@@ -215,11 +215,11 @@ pub(crate) fn alt_samples(tool: Tool, mods: craft::keymap::Mods) -> bool {
         && matches!(tool, Tool::Brush | Tool::Pencil | Tool::Gradient | Tool::PaintBucket | Tool::BackgroundEraser | Tool::ColorReplacement | Tool::MagicEraser)
 }
 
-/// Whether ⌥ is the Adjustment Brush's Eyedropper stand-in: only while its "Choose an object"
-/// button is on (#20043), so a ⌥ press with the button off stays today's stroke. Control+Alt stays
-/// the brush-resize drag, as in [`alt_samples`].
-pub(crate) fn adjustment_brush_alt_samples(app: &PhotocraftApp, mods: Mods) -> bool {
-    mods.alt && !mods.ctrl && crate::adjustment_brush::choosing(app, app.ui.tool)
+/// Whether ⌥ is the Adjustment Brush's Eyedropper stand-in, with "Choose an object" on (#20043) or
+/// off (#31615). It is not in [`alt_samples`] because the tool answers the press itself, to read a
+/// targeted mask (`adjustment_brush::alt_click`). Control+Alt stays the brush-resize drag, as there.
+pub(crate) fn adjustment_brush_alt_samples(tool: Tool, mods: Mods) -> bool {
+    mods.alt && !mods.ctrl && tool == Tool::AdjustmentBrush
 }
 
 /// Whether the Eyedropper can be `tool`'s ⌥ stand-in.

@@ -94,11 +94,11 @@ pub fn choosing(app: &PhotocraftApp, tool: Tool) -> bool {
     tool == Tool::AdjustmentBrush && app.ui.tool_options.adjustment_brush_choose_object
 }
 
-/// The ⌥-click with "Choose an object" on (#20043): the pick goes to the foreground colour and the
-/// press paints nothing, so it costs no history state and the button stays on. False for another
-/// tool, another key or the button off, which leave the press to today's stroke.
+/// The ⌥-click (#20043, #31615): the pick goes to the foreground colour and the press paints
+/// nothing, so it costs no history state and "Choose an object" stays as it is. False for another
+/// tool or another key, which leave the press to the stroke.
 pub fn alt_click(app: &mut PhotocraftApp, mods: craft::keymap::Mods, at: [f64; 2]) -> bool {
-    if !crate::canvas::cursor_policy::adjustment_brush_alt_samples(app, mods) {
+    if !crate::canvas::cursor_policy::adjustment_brush_alt_samples(app.ui.tool, mods) {
         return false;
     }
     // Off the image or over transparency the Eyedropper leaves both swatches alone and says nothing.
