@@ -34,19 +34,24 @@ fn document(rect: [i32; 4], snap: bool) -> Box<PhotocraftApp> {
     app
 }
 
-/// Drags B from `rect` so that its top left corner is at `to`: the last move's lines. B must end exactly there.
-fn drag(app: &mut PhotocraftApp, rect: [i32; 4], to: [i32; 2]) -> Vec<SnapLine> {
+/// Drags the active layer from `x`, `y` over the distance `by`: the last move's lines.
+fn drag_by(app: &mut PhotocraftApp, [x, y]: [f64; 2], by: [f64; 2]) -> Vec<SnapLine> {
     let none = egui::Modifiers::NONE;
-    let [x, y] = [f64::from(rect[0]) + 50.0, f64::from(rect[1]) + 40.0];
-    let by = [f64::from(to[0] - rect[0]), f64::from(to[1] - rect[1])];
     tool_event(app, ToolEvent::Down { x, y, pressure: 1.0 }, none);
     tool_event(app, ToolEvent::Move { x: x + by[0] / 2.0, y: y + by[1] / 2.0 + 30.0, pressure: 1.0 }, none);
     let last = tool_event_response(app, ToolEvent::Move { x: x + by[0], y: y + by[1], pressure: 1.0 }, none);
     tool_event(app, ToolEvent::Up { x: x + by[0], y: y + by[1] }, none);
+    last.snapped
+}
+
+/// Drags B from `rect` so that its top left corner is at `to`: the last move's lines. B must end exactly there.
+fn drag(app: &mut PhotocraftApp, rect: [i32; 4], to: [i32; 2]) -> Vec<SnapLine> {
+    let from = [f64::from(rect[0]) + 50.0, f64::from(rect[1]) + 40.0];
+    let lines = drag_by(app, from, [f64::from(to[0] - rect[0]), f64::from(to[1] - rect[1])]);
     let st = app.session.active().unwrap();
     let b = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
     assert_eq!([b.x0, b.y0], to, "B stays where it is dropped");
-    last.snapped
+    lines
 }
 
 /// The span of the line along `along` at `at`.
@@ -102,5 +107,21 @@ fn a_mask_or_another_zoom_draws_none() {
     for (case, mut app) in [("mask", masked), ("zoom", zoomed)] {
         let lines = drag(&mut app, START, [667, 400]);
         assert_eq!(span(&lines, Axis::X, 520), None, "{case}: {lines:?}");
+    }
+}
+
+/// Type is not measured with Snap off either. With Snap on the same drag draws its start position lines.
+#[test]
+fn paragraph_and_vertical_type_draw_none_with_snap_off() {
+    for params in [
+        json!({"box": [100, 100, 150, 60], "text": "Hxg", "font": "Inter", "size": 40}),
+        json!({"x": 100, "y": 100, "text": "Hxg", "font": "Inter", "size": 40, "orientation": "vertical"}),
+    ] {
+        for snap in [true, false] {
+            let mut app = document(START, snap);
+            app.run("type.create", params.clone()).unwrap();
+            let lines = drag_by(&mut app, [110.0, 110.0], [67.0, 0.0]);
+            assert_eq!(lines.iter().any(|l| l.along == Axis::X), snap, "{params}, snap {snap}: {lines:?}");
+        }
     }
 }
