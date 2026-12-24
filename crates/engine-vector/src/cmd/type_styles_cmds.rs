@@ -779,11 +779,13 @@ fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         d.char_attrs.extend(c_over);
         d.para_attrs.extend(p_over);
     } else {
-        let even = evenly_formatted(s, p, &run)?;
+        // Against the style in use: `id` can name another one, which the text may differ from without any override.
+        let overridden = !st.char_overrides(&run, para.style_sheet, FAMILY).is_empty();
+        let fill = overridden && evenly_formatted(s, p, &run)?;
         let run = CharStyle { style_sheet: Some(id), ..run };
         let over = st.char_overrides(&run, para.style_sheet, FAMILY);
         let d = st.char_style_mut(id).ok_or_else(|| bad(cmd, "no such style"))?;
-        if even && !over.is_empty() {
+        if fill {
             d.attrs.extend(ts::char_attrs(&run).into_iter().filter(|(k, _)| BASIC_CHAR_ATTRS.contains(&k.as_str())));
         }
         d.attrs.extend(over);

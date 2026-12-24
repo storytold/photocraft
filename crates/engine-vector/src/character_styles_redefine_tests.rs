@@ -84,6 +84,17 @@ fn redefine_without_overrides_leaves_the_style_as_it_was() {
     assert_eq!((attrs(&s, style), runs(&s, layer)), before);
 }
 
+/// The text differs from the other style, but overrides nothing of its own.
+#[test]
+fn redefining_another_style_from_text_without_overrides_stores_the_difference_alone() {
+    let (mut s, layer, _) = session();
+    let other = s.execute("type.characterStyle.new", json!({"attrs": {"color": "#0000c8"}, "fromSelection": false})).unwrap()["id"].as_u64().unwrap() as u32;
+    assert_eq!(overridden(&mut s, layer), false);
+    let color = runs(&s, layer)[0].color;
+    s.execute("type.characterStyle.redefine", json!({"id": other, "layer": layer})).unwrap();
+    assert_eq!(Value::Object(attrs(&s, other)), json!({"color": color}));
+}
+
 /// Other text that uses the style would take on what the first run got from its paragraph.
 #[test]
 fn redefine_over_differently_formatted_runs_stores_the_overrides_alone() {
