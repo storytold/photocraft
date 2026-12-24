@@ -217,7 +217,8 @@ impl LineSpan {
     /// The span of the slots that don't hang.
     fn new(slots: &[KernSlot], kern_px: &[f32], hangs: &[bool]) -> Self {
         let mut span = Self { lead: 0.0, width: 0.0, kerning: 0.0 };
-        let mut started = false;
+        // Without ink, a left-to-right line's whitespace follows its start instead of leading up to it.
+        let mut started = !slots.iter().any(|s| s.ink || s.rtl);
         for ((s, &kern), &hangs) in slots.iter().zip(kern_px).zip(hangs) {
             if !hangs {
                 started = true;

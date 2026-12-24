@@ -5971,14 +5971,31 @@ fn right_to_left_line_wrapping_after_a_latin_word_keeps_its_alignment() {
 #[test]
 fn kerned_justified_right_to_left_lines_end_at_the_edge() {
     let mut e = TextEngine::new();
-    let text = ["אבג דה"; 16].join(" ");
+    let kern = 10.0;
+    let text = ["אבג דה"; 48].join(" ");
     for horizontal_scale in [0.5, 1.5] {
-        let style = CharStyle { font_family: "Inter".into(), size_pt: 20.0, horizontal_scale, kern: 10.0, ..Default::default() };
+        let style = CharStyle { font_family: "Inter".into(), size_pt: 20.0, horizontal_scale, kern, ..Default::default() };
         let l = e.layout(&right_to_left_box(&text, style, TextAlign::JustifyLeft, 300.0), 72.0);
         assert!(l.lines.len() >= 3, "the paragraph wraps: {:?}", l.lines);
         for li in 0..l.lines.len() - 1 {
             let (x0, x1) = letters_of(&l, &text, li);
-            assert!((x1 - 300.0).abs() < 0.05 && x0 < 0.05, "{horizontal_scale} line {li}: ink {x0}..{x1}");
+            // Justification fills the box before kerning is added: at most the kerning sticks out on the left.
+            let kerning = l.clusters.iter().filter(|c| c.line == li).count() as f32 * kern / 1000.0 * 20.0;
+            assert!((x1 - 300.0).abs() < 0.05 && x0 < 0.05 && x0 > -kerning - 0.05, "{horizontal_scale} line {li}: ink {x0}..{x1}, kerning {kerning}");
+        }
+    }
+}
+
+/// #27106: a left-to-right line of only whitespace starts at its anchor.
+#[test]
+fn whitespace_only_left_to_right_line_starts_at_its_anchor() {
+    let mut e = TextEngine::new();
+    for text in ["\t", "   "] {
+        let style = CharStyle { font_family: "Inter".into(), size_pt: 20.0, ..Default::default() };
+        for shape in [TextShape::Point, TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 100.0 }] {
+            let l = e.layout(&TextLayer { shape: shape.clone(), ..styled(text, style.clone()) }, 72.0);
+            let (x0, x1) = l.clusters.iter().fold((f32::MAX, f32::MIN), |(x0, x1), c| (x0.min(c.x), x1.max(c.x + c.advance)));
+            assert!(x0.abs() < 0.01 && x1 > 1.0, "{shape:?} {text:?}: clusters {x0}..{x1}");
         }
     }
 }
