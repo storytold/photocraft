@@ -73,6 +73,21 @@ fn the_command_is_refused_and_changes_nothing() {
     assert_eq!(past_len(&app), steps + 1, "a layer with no links keeps warping");
 }
 
+/// Transform Selection moves the outline alone, so the layer's link doesn't matter to it.
+#[test]
+fn a_transform_selection_box_still_warps() {
+    let (mut app, background, a) = app();
+    link(&mut app, background, a, true);
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    let ctx = app.ctx().clone();
+    crate::transform_tool::begin_selection(&mut app, &ctx).unwrap();
+    crate::transform_tool::enter_warp(&mut app, &ctx).unwrap();
+    assert!(app.ui.transform.as_ref().unwrap().session.warp().is_some(), "the outline warps");
+    for id in ["edit.transform.splitWarpCrosswise", "edit.transform.splitWarpHorizontally", "edit.transform.splitWarpVertically"] {
+        assert!(enabled(&app, id), "{id} is enabled over the outline");
+    }
+}
+
 /// A Warp the box offered could not be committed, so a box already open doesn't switch to Warp either.
 #[test]
 fn an_open_box_over_the_layer_does_not_switch_to_warp() {

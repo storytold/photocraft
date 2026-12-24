@@ -429,9 +429,9 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     // editable type is among them.
     if transform {
         let targets = photocraft_engine::transform_cmds::selection_targets(st);
-        // A box over the layer leaves a linked Background out, but the layer doesn't warp (#28320).
-        let warps = id == "edit.transform.warp" || id.starts_with("edit.transform.splitWarp") || id == "edit.transform.removeWarpSplit";
-        if warps && photocraft_engine::warp_cmds::linked_to_others(&st.doc, &targets) {
+        // A box over the layer leaves a linked Background out, but the layer doesn't warp (#28320). An open box says
+        // itself whether it warps (`transform_tool::is_enabled`): one over the selection outline still does.
+        if id == "edit.transform.warp" && app.ui.transform.is_none() && photocraft_engine::warp_cmds::linked_to_others(&st.doc, &targets) {
             return true;
         }
         // Judged on the layers the box moves, linked ones included (#11217): one linked layer
