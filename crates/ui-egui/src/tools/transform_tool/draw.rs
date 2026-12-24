@@ -613,6 +613,10 @@ pub(super) fn show_warp(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview
     // `preset`: a split cuts the mesh as it is. The Default grid's thirds are only guide lines, so a split of it adds
     // its own line and nothing at the thirds (#27820); a grid of several patches has none to add.
     let mut grid = WarpGrid::new("Warp grid", Bind::given(w.mesh.clone()), t.session.rect()).id_salt((pv.session, pv.warp_grid.generation)).preset();
+    // The Default grid shows its edge handles at once; a preset style's grid only near the pointer (#28591).
+    if w.warp.style.is_preset() {
+        grid = grid.handles_near_pointer();
+    }
     if let Some(split) = split {
         grid = grid.split(split);
     }
