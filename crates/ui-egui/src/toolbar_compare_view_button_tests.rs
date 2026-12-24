@@ -7,7 +7,7 @@ use egui::Rect;
 use egui::accesskit::{Role, Toggled};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use photocraft_engine::prefs::Preferences;
+use photocraft_engine::prefs::{Preferences, SavedPrefsExt};
 use serde_json::{Value, json};
 
 use super::footer_now;
@@ -141,6 +141,16 @@ fn resting_on_it_shows_a_card_with_its_name_and_a_sentence() {
     h.run_steps(60);
     assert!(h.query_all_by_label(sentence).next().is_some(), "the card says what the button does");
     assert!(h.query_all_by_label(BUTTON).count() >= 2, "and names it");
+
+    // It follows Rich Tooltips alone, as the tools' cards do.
+    for (plain, rich) in [(false, true), (true, false)] {
+        let mut app = app();
+        app.run("prefs.set", json!({"values": {"notifications.showTooltips": plain, "notifications.richTooltips": rich}})).unwrap();
+        let mut h = app_harness(app);
+        h.hover_at(rect(&h, BUTTON).center());
+        h.run_steps(60);
+        assert_eq!(h.query_all_by_label(sentence).next().is_some(), rich, "Tooltips {plain}, Rich Tooltips {rich}");
+    }
 }
 
 #[test]
@@ -151,8 +161,11 @@ fn it_sits_between_quick_mask_and_screen_mode_inside_the_toolbar() {
         let [mask, compare, screen] = [QUICK_MASK, BUTTON, "Screen Mode"].map(|name| reading(rect(&h, name)));
         assert!(mask < compare && compare < screen, "{columns} columns: {mask:?}, {compare:?}, {screen:?}");
     }
+    let h = footer(app(), 3);
+    let [mask, compare, screen] = [QUICK_MASK, BUTTON, "Screen Mode"].map(|name| rect(&h, name).center().y);
+    assert!(mask == compare && compare == screen, "three columns hold the three in one row: {mask}, {compare}, {screen}");
     // In the app, each at its narrowest width, no footer button hangs past the panel's edge onto the next one.
-    for columns in [1, 2] {
+    for columns in [1, 2, 3] {
         let mut h = app_harness(app());
         let ctx = h.ctx.clone();
         let (request, _) = crate::control::ControlRequest::new("ui.set", json!({"toolbarColumns": columns}));

@@ -225,14 +225,16 @@ fn the_button_is_the_footer_s_last_item_in_both_column_layouts() {
         let add = add_button_rect(&h);
         let screen = screen_rect(&h);
         let mask = h.get_by_role_and_label(Role::Button, "Edit in Quick Mask Mode").rect();
-        // The footer wraps to the rail's columns, so the new button is the last row in one column and the odd one
-        // out on its own row below the pair in two columns; either way it is below Screen Mode.
+        let compare = h.get_by_role_and_label(Role::Button, "Compare with Original").rect();
+        // The footer wraps to the rail's columns: in two columns Quick Mask and Compare with Original share a row and
+        // Screen Mode takes the next. The new button is on the last row either way, below Screen Mode.
         assert!(add.center().y > screen.center().y, "{columns} columns: the button is below Screen Mode: add {add:?}, screen {screen:?}");
         assert!(add.center().y > mask.center().y, "{columns} columns: it is the footer's last item: add {add:?}, mask {mask:?}, screen {screen:?}");
         if columns > 1 {
-            assert_eq!(mask.center().y, screen.center().y, "{columns} columns: the first two buttons share a row: mask {mask:?}, screen {screen:?}");
+            assert_eq!(mask.center().y, compare.center().y, "{columns} columns: the first two buttons share a row: mask {mask:?}, compare {compare:?}");
+            assert!(screen.center().y > mask.center().y, "{columns} columns: Screen Mode is on the next: screen {screen:?}, mask {mask:?}");
         } else {
-            for neighbor in [mask, screen] {
+            for neighbor in [mask, compare, screen] {
                 assert!((add.center().x - neighbor.center().x).abs() <= 0.5, "the buttons share the single-column center: {add:?} vs {neighbor:?}");
             }
         }
@@ -473,11 +475,13 @@ fn the_two_column_rail_footer_wraps_its_buttons_into_the_panel() {
     assert_eq!(steps, Some(2), "the palette really shows two columns");
     let (add, screen) = (add_button_rect(&h), screen_rect(&h));
     let mask = h.get_by_role_and_label(Role::Button, "Edit in Quick Mask Mode").rect();
-    for (name, button) in [("Quick Mask", mask), ("Screen Mode", screen), ("Add or generate images", add)] {
+    let compare = h.get_by_role_and_label(Role::Button, "Compare with Original").rect();
+    for (name, button) in [("Quick Mask", mask), ("Compare with Original", compare), ("Screen Mode", screen), ("Add or generate images", add)] {
         assert!(rail.contains(button.center()) && button.max.x <= rail.max.x + 0.5, "{name} stays inside the two-column rail: {button:?} in {rail:?}");
     }
-    assert_eq!(mask.center().y, screen.center().y, "the first two buttons share the wrapped row: {mask:?} {screen:?}");
-    assert!(add.center().y > screen.center().y, "the new button is the odd one out below them: {add:?} vs {screen:?}");
+    assert_eq!(mask.center().y, compare.center().y, "the first two buttons share the wrapped row: {mask:?} {compare:?}");
+    assert!(screen.center().y > mask.center().y, "Screen Mode is on the row below them: {screen:?} vs {mask:?}");
+    assert!(add.center().y > screen.center().y, "the new button is the last, below Screen Mode: {add:?} vs {screen:?}");
 }
 
 #[test]

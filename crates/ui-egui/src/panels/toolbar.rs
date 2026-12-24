@@ -4,7 +4,7 @@ use craft::behavior::{IconId, Proposal};
 use craft::color_ui::ui::{PairWell, SwatchPair, Well};
 use craft::ui::buttons::{IconButton, PopupMark};
 use craft::ui::contract::overlay::{Anchor, Place};
-use craft::ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, PopupKind, Props as _, Show as _, ShowContainer as _, Tracked, clicked};
+use craft::ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, PopupKind, Props as _, Show as _, ShowContainer as _, TooltipSpec, Tracked, clicked};
 use craft::ui::docking::{DockGrid, DockSizes};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
@@ -259,17 +259,21 @@ impl QuickMaskState {
     }
 }
 
-/// The Quick Mask button's accessible description follows the active document's mask.
+/// The footer's command states: the Quick Mask button's accessible description follows the active document's mask, and
+/// the Compare with Original button is greyed while its command is (#28256).
 pub(super) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
     let state = QuickMaskState::of(app);
-    let facts = (state, crate::i18n::current().code());
+    let compare = crate::menus::is_enabled(app, COMPARE);
+    let facts = (state, crate::i18n::current().code(), compare);
     derived_states(app, name, &facts, || {
         let hint = match state {
-            QuickMaskState::Off => return Vec::new(),
-            QuickMaskState::MaskedAreas => tl!("Color marks masked areas"),
-            QuickMaskState::SelectedAreas => tl!("Color marks selected areas"),
+            QuickMaskState::Off => None,
+            QuickMaskState::MaskedAreas => Some(tl!("Color marks masked areas")),
+            QuickMaskState::SelectedAreas => Some(tl!("Color marks selected areas")),
         };
-        vec![(CommandRef::new(QUICK_MASK), CommandState::new().hint(hint.to_string()))]
+        let mut states = vec![(CommandRef::new(COMPARE), CommandState::new().enabled(compare))];
+        states.extend(hint.map(|hint| (CommandRef::new(QUICK_MASK), CommandState::new().hint(hint.to_string()))));
+        states
     })
 }
 
@@ -294,11 +298,13 @@ fn quick_mask_button(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 fn compare_button(app: &PhotocraftApp, ui: &mut egui::Ui) {
     let tools = [RailTool::new(0_u8, CommandRef::new(COMPARE)).icon(IconSpec::svg(IconId::new("compare-with-original")))];
     let tip = compare_tip::CompareTip::new(app);
-    FlyoutButton::new(&tools, &0)
-        .id_salt("compare-with-original")
-        .selected(crate::canvas::compare_split::on(app))
-        .tips(&tip)
-        .show_with_tip(ui, |ui| tip.show(&0, ui));
+    let button = FlyoutButton::new(&tools, &0).id_salt("compare-with-original").selected(crate::canvas::compare_split::on(app)).tips(&tip);
+    if tip.has(&0) {
+        // Like the tools' cards, this one also shows while the plain tooltips are off.
+        button.tooltip(TooltipSpec::new(Label::Empty).independent_rich_content()).show_with_tip(ui, |ui| tip.show(&0, ui));
+    } else {
+        button.show(ui);
+    }
 }
 
 /// The footer's "Add or generate images" button (#16880): the picture-and-plus icon with the tool flyout's
@@ -439,13 +445,13 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
         .into_iter()
         .filter_map(|(show, mode)| show.then_some(mode))
         .collect();
-    // The buttons sit centred in the rail's columns, side by side in two columns. A two-column rail is two cells wide,
-    // so the mode buttons take two to a row and Add or generate images the next: a third in one row would hang past the
-    // panel's right edge (#16880).
+    // The buttons sit centred in the rail's columns, side by side in two columns or more. The rail is as many cells wide
+    // as it has columns, so a row holds that many mode buttons and Add or generate images takes the next row: one more
+    // in a row would hang past the panel's right edge (#16880).
     let row = || Row::new().fill_width().align(RowAlign::Center).gap(Gap::Tight);
     if columns > 1 {
-        for pair in modes.chunks(2) {
-            row().show(ui, |ui, _| pair.iter().for_each(|mode| mode.show(app, ui)));
+        for in_row in modes.chunks(columns) {
+            row().show(ui, |ui, _| in_row.iter().for_each(|mode| mode.show(app, ui)));
         }
         if show_add_images {
             row().show(ui, |ui, _| add_image_button(app, ui, measuring, flyout_key));

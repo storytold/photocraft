@@ -46,10 +46,6 @@ impl ToolTips<u8> for CompareTip {
         });
     }
 
-    fn independent_of_plain_tooltips(&self) -> bool {
-        true
-    }
-
     fn revision(&self) -> u64 {
         self.revision
     }
