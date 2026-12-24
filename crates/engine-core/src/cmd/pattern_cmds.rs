@@ -730,7 +730,7 @@ fn is_default_layer_name(name: &str) -> bool {
 
 /// The modes the reference refuses a pattern fill layer in; Duotone and Multichannel are not measured and stay
 /// available (#25811).
-fn new_fill_layer_enabled(s: &Session) -> std::result::Result<(), String> {
+pub(crate) fn new_fill_layer_enabled(s: &Session) -> std::result::Result<(), String> {
     match s.active().map(|st| st.doc.mode) {
         Some(ColorMode::Bitmap) => Err("not available in Bitmap mode".into()),
         Some(ColorMode::Indexed) => Err("not available in Indexed Color mode".into()),

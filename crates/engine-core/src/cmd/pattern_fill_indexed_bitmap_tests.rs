@@ -26,7 +26,9 @@ fn pattern_fill_refuses_bitmap_and_indexed_without_copying_patterns_or_recording
         for result in [s.execute(CREATE, params.clone()), run(&mut s, &params)] {
             assert!(matches!(result, Err(EngineError::Disabled(id, why)) if id == CREATE && why == reason), "{label}");
         }
-        assert!(s.execute("pattern.presets.apply", params).is_err(), "{label}: the Patterns panel's way in");
+        // The Patterns panel's way in refuses at its own gate, before a floating selection would drop.
+        let preset = s.execute("pattern.presets.apply", params);
+        assert!(matches!(preset, Err(EngineError::Disabled(id, why)) if id == "pattern.presets.apply" && why == reason), "{label}");
         let after = s.active().unwrap();
         assert!(Arc::ptr_eq(&doc, &after.doc), "{label}");
         assert_eq!(after.active_layer, active, "{label}");
