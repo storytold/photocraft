@@ -9,7 +9,7 @@
 //! 4. Create mask from selection (Layer › Layer Mask › Reveal Selection);
 //! 5. Fill (Edit › Fill…);
 //! 6. New adjustment layer: an icon menu of Layer › New Adjustment Layer's entries;
-//! 7. the ••• menu (the bar's: Hide, Pin and Reset);
+//! 7. the ••• menu (the bar's: Hide, Reset and Pin);
 //! 8. Deselect (Select › Deselect).
 //!
 //! The reference's generative buttons are left out. The bar steps aside for the Crop tool, a Free Transform box, a

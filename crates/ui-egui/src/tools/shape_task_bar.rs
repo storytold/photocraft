@@ -8,7 +8,7 @@
 //! 4. Corner radius, for a shape that has one ([`Corners`]): a popover with the radius of all corners, then for a
 //!    rectangle Top Left, Top Right, Bottom Left and Bottom Right;
 //! 5. Duplicate layer (`layer.duplicate`) and More properties (`window.panel.properties`, shown);
-//! 6. the ⋯ menu (the bar's: Hide bar, Pin bar position, Reset bar position).
+//! 6. the ⋯ menu (the bar's: Hide bar, Reset bar position, Pin bar position).
 //!
 //! Shown while exactly one layer is selected and it is a shape layer, Window › Contextual Task Bar is ticked, and no
 //! Crop tool, transform, canvas gesture or dialog is running. A custom shape is a plain path once drawn, so every path
