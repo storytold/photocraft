@@ -178,4 +178,8 @@ mod search_suggestion_keys_tests;
 mod large_tabs_preview_tests;
 
 #[cfg(test)]
+mod units_rulers_column_units_tests;
+#[cfg(test)]
+mod units_rulers_layout_tests;
+#[cfg(test)]
 mod units_rulers_ranges_ui_tests;

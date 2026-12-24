@@ -295,7 +295,14 @@ fn selective_color_layer_and_destructive() {
             paint(&mut s, |_, _| [0.9, 0.1, 0.1, 1.0]);
             let before = rgba(&s, 1, 1);
             // Reds: −100 % cyan (absolute) makes red redder; +100 % black darkens.
-            s.execute("image.adjustments.selectiveColor", json!({"method": "absolute", "reds": [0, 0, 0, 60]})).unwrap();
+            let run = s.execute("image.adjustments.selectiveColor", json!({"method": "absolute", "reds": [0, 0, 0, 60]}));
+            if mode == "lab" {
+                // The command works only in RGB and CMYK documents (#26545).
+                assert!(matches!(run, Err(EngineError::Disabled(..))), "{depth} {mode}: {run:?}");
+                assert_eq!(rgba(&s, 1, 1), before, "{depth} {mode}: pixels unchanged");
+                continue;
+            }
+            run.unwrap();
             let after = rgba(&s, 1, 1);
             assert!(after[0] < before[0] - 0.05, "{depth} {mode}: {before:?} → {after:?}");
         }
@@ -533,7 +540,12 @@ fn selective_color_and_color_lookup_reject_wrong_typed_params() {
                 let what = format!("{kind} {p} {depth} {mode}");
                 let mut s = session(depth, mode);
                 let (layers, steps, px) = (doc(&s).layers.len(), s.active().unwrap().history.past_len(), rgba(&s, 3, 3));
-                named(s.execute(&format!("image.adjustments.{kind}"), p.clone()), key, &what);
+                let run = s.execute(&format!("image.adjustments.{kind}"), p.clone());
+                // The command is refused in a Lab document (#26545), before the params its schema
+                // does not check are read.
+                if !(*kind == "selectiveColor" && mode == "lab" && matches!(run, Err(EngineError::Disabled(..)))) {
+                    named(run, key, &what);
+                }
                 named(s.execute(&format!("layer.newAdjustmentLayer.{kind}"), p.clone()), key, &what);
                 assert_eq!(doc(&s).layers.len(), layers, "{what}: no layer added");
                 assert_eq!(s.active().unwrap().history.past_len(), steps, "{what}: no history step");

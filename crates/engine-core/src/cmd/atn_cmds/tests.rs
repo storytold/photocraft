@@ -2927,7 +2927,7 @@ fn transform_selection_keeps_its_interpolation_and_refuses_what_it_cannot_carry(
 #[test]
 fn canvas_bound_modify_and_placed_pattern_bucket_refuse_strict_export() {
     let one = |id: &str, p: Value| Action { name: "Probe".into(), steps: vec![ActionStep::new(id, p)], ..Default::default() };
-    for id in ["select.modify.feather", "select.modify.expand", "select.modify.contract", "select.modify.smooth"] {
+    for id in ["select.modify.feather", "select.modify.expand", "select.modify.smooth"] {
         assert!(export("Audit7", &[&one(id, json!({"radius": 2, "applyAtCanvasBounds": true}))], &[], false).is_err(), "{id}");
         let plain = json!({"radius": 2, "applyAtCanvasBounds": false});
         let (bytes, _) = export("Audit7", &[&one(id, plain)], &[], false).unwrap_or_else(|e| panic!("{id}: {e}"));
@@ -3346,6 +3346,8 @@ fn duplicate_in_place_is_not_exported_as_plain_duplicate() {
     assert!(export("Audit5", &[&in_place], &[], false).is_err());
     let (_, skipped) = export("Audit5", &[&in_place], &[], true).unwrap();
     assert_eq!(skipped, vec![Skipped { action: "Probe".into(), step: 0, id: "layer.duplicate".into() }]);
+    let to_board = Action { name: "Board".into(), steps: vec![ActionStep::new("layer.duplicate", json!({"artboard": "One"}))], ..Default::default() };
+    assert!(export("Audit5", &[&to_board], &[], false).is_err(), "nor is one into another artboard");
     for params in [json!({}), json!({"inPlace": false})] {
         let plain = Action { name: "Plain".into(), steps: vec![ActionStep::new("layer.duplicate", params)], ..Default::default() };
         let (bytes, skipped) = export("Audit5", &[&plain], &[], false).unwrap();

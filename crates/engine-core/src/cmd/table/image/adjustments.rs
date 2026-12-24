@@ -264,6 +264,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 "exposure" => crate::adjust_cmds::exposure_enabled,
                 "colorLookup" => crate::adjust_cmds::color_lookup_enabled,
                 "hueSaturation" => crate::adjust_cmds::hue_saturation_target_enabled,
+                // Selective Color works only in RGB and CMYK, on a visible pixel layer or a smart object (#26545).
+                "selectiveColor" => crate::adjust_cmds::selective_color_enabled,
                 _ => crate::adjust_cmds::has_adjustable,
             },
             run: |s, p| {
@@ -282,6 +284,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 if kind == "hueSaturation" {
                     crate::adjust_cmds::hue_saturation_refusal(s, p)?;
+                }
+                if kind == "selectiveColor" {
+                    crate::adjust_cmds::selective_color_refusal(s, p)?;
                 }
                 let filled;
                 let p = if kind == "colorLookup" {

@@ -216,6 +216,13 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     {
         return Some(r);
     }
+    // Selective Color greys some modes, a layer mask, a single colour channel and a hidden pixel
+    // layer (#26545).
+    if id == crate::adjust_cmds::SELECTIVE_COLOR_ID
+        && let Some(r) = crate::adjust_cmds::selective_color_enabled_with(s, p)
+    {
+        return Some(r);
+    }
     match target_of(p) {
         // Photoshop greys these out on a targeted mask or channel, so a target named in the params
         // is refused as one from the Channels panel is (#10457).

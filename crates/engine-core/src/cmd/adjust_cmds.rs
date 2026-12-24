@@ -887,10 +887,83 @@ pub(crate) fn color_lookup_refusal(s: &Session, p: &Value) -> Result<()> {
     Ok(())
 }
 
+/// Image › Adjustments › Selective Color's id.
+pub(crate) const SELECTIVE_COLOR_ID: &str = "image.adjustments.selectiveColor";
+/// The reference application's alert for Selective Color on a document or target it refuses.
+pub(crate) const SELECTIVE_COLOR_UNAVAILABLE: &str = "The command \"Selective Color\" is not currently available.";
+/// The reference application's alert for Selective Color on an empty pixel layer.
+pub(crate) const SELECTIVE_COLOR_EMPTY: &str = "Could not complete the Selective Color command because the active layer is empty.";
+
+/// Selective Color's precondition with no params: the Channels panel's target, as
+/// [`selective_color_enabled_with`] checks it, else [`has_adjustable`].
+pub(crate) fn selective_color_enabled(s: &Session) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, SELECTIVE_COLOR_ID, Value::Null);
+    selective_color_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Selective Color's precondition for a call with `p`, its target filled in from the Channels
+/// panel, as the reference application has it (#26545): it works only in RGB and CMYK documents,
+/// so it is greyed in Lab, Grayscale, Indexed, Bitmap and Multichannel ones, and on a targeted
+/// layer mask, a single targeted colour channel and a hidden pixel layer (the active one or the one
+/// `"layer"` names); otherwise the adjustability check on the layer the call edits. An alpha
+/// channel or Quick Mask target keeps [`has_adjustable`] alone, as before; `None` for a smart
+/// object's filter mask, which keeps its own check. Duotone, several targeted colour channels, a
+/// layer inside a hidden group and a hidden smart object keep today's behaviour (not measured).
+pub(crate) fn selective_color_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    use photocraft_color::ColorMode;
+    match crate::channel_cmds::target_of(p) {
+        Target::Mask => Some(Err(SELECTIVE_COLOR_UNAVAILABLE.into())),
+        Target::FilterMask => None,
+        Target::Alpha(_) | Target::QuickMask => Some(has_adjustable(s)),
+        Target::Pixels => {
+            let d = s.active()?;
+            if matches!(d.doc.mode, ColorMode::Lab | ColorMode::Grayscale | ColorMode::Indexed | ColorMode::Bitmap | ColorMode::Multichannel) {
+                return Some(Err(SELECTIVE_COLOR_UNAVAILABLE.into()));
+            }
+            if crate::color_channels::target(s, p).ok().flatten().is_some_and(|colors| colors.len() == 1) {
+                return Some(Err(SELECTIVE_COLOR_UNAVAILABLE.into()));
+            }
+            // A `"layer"` the document does not have is not judged on the active layer: the run
+            // reports the missing layer.
+            let layer = match crate::commands::explicit_layer(s, p) {
+                Ok(Some(id)) if d.doc.layer(id).is_some() => Some(id),
+                Ok(Some(_)) | Err(_) => return Some(Ok(())),
+                Ok(None) => d.active_layer,
+            };
+            let hidden = layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_)));
+            Some(if hidden { Err(SELECTIVE_COLOR_UNAVAILABLE.into()) } else { adjustable_layer_ok(s, layer) })
+        }
+    }
+}
+
+/// Why Selective Color with `p` (its target filled in) must stop before it edits anything
+/// (#26545): [`selective_color_enabled_with`]'s refusals, or an empty pixel layer. `Ok` for every
+/// target Selective Color works on.
+pub(crate) fn selective_color_refusal(s: &Session, p: &Value) -> Result<()> {
+    if let Some(Err(why)) = selective_color_enabled_with(s, p) {
+        return Err(EngineError::Disabled(SELECTIVE_COLOR_ID.into(), why));
+    }
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if let LayerContent::Raster(surface) = &layer.content
+        // Without alpha, even a zero-valued tileless default is opaque image content.
+        && surface.format().alpha
+        && !has_visible_pixels(surface, d.doc.bounds())?
+    {
+        return Err(EngineError::Other(SELECTIVE_COLOR_EMPTY.into()));
+    }
+    Ok(())
+}
+
 /// Whether `s` has a pixel the layer shows, as the reference application's "the active layer is
 /// empty" counts it: alpha above 0, so pixels the Eraser cleared (it keeps their colour bytes) are
 /// empty. A tile that can't be read from scratch storage is an error, not an empty layer.
-fn has_visible_pixels(s: &Surface, canvas: Rect) -> Result<bool> {
+pub(crate) fn has_visible_pixels(s: &Surface, canvas: Rect) -> Result<bool> {
     let fmt = s.format();
     if !fmt.alpha {
         return Ok(!s.content_bounds().is_empty());

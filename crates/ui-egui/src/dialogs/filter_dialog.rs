@@ -91,6 +91,9 @@ const GAUSSIAN_BLUR_RADIUS_DECIMALS: u32 = 1;
 
 const HDR_TONING: &str = "image.adjustments.hdrToning";
 pub(crate) const SHADOWS_HIGHLIGHTS: &str = "image.adjustments.shadowsHighlights";
+/// The decimals and arrow step of Shadows/Highlights' Black Clip and White Clip, in percent.
+const SHADOWS_HIGHLIGHTS_CLIP_DECIMALS: u32 = 3;
+const SHADOWS_HIGHLIGHTS_CLIP_STEP: f64 = 0.001;
 
 /// Parameter keys measured in pixels (scaled for proxy previews).
 fn is_pixel_param(key: &str) -> bool {
@@ -115,13 +118,16 @@ fn is_pixel_param(key: &str) -> bool {
     )
 }
 
-/// A range field's unit. Unsharp Mask uses tenths of a pixel, including the 0.1 px minimum. A plain "px" label instead
-/// of the pixel unit kind keeps the field at the default precision, so it shows what the preview and Apply use: the
-/// pixel kind would show whole pixels.
+/// A range field's unit, with the precision and step of the rows that set them with it. Unsharp Mask uses tenths of a
+/// pixel, including the 0.1 px minimum. A plain "px" label instead of the pixel unit kind keeps the field at the default
+/// precision, so it shows what the preview and Apply use: the pixel kind would show whole pixels.
 fn range_unit(command: &str, p: Param) -> Param {
     let ParamKind::Range { max, .. } = p.kind else { return p };
     if command == "filter.sharpen.unsharpMask" && p.key == "radius" {
         p.decimals(1).unit_label(Label::from(tl!("px")))
+    } else if command == SHADOWS_HIGHLIGHTS && matches!(p.key.as_str(), "blackClip" | "whiteClip") {
+        // Black Clip and White Clip keep thousandths of a percent; Up and Down step 0.001, Shift ten times that (#26556).
+        p.decimals(SHADOWS_HIGHLIGHTS_CLIP_DECIMALS).arrow_step(SHADOWS_HIGHLIGHTS_CLIP_STEP).unit(UnitKind::Percent)
     } else if command == "filter.distort.displace" && matches!(p.key.as_str(), "horizontal" | "vertical") {
         // Percentages of the map's shift, shown bare and whole. They stay in the pixel list: the shift is a fixed number of
         // document pixels, so a proxy preview still divides them.
@@ -2812,6 +2818,9 @@ mod shadows_highlights_reopen_tests;
 #[cfg(test)]
 #[path = "shadows_highlights_defaults_tests.rs"]
 mod shadows_highlights_defaults_tests;
+
+#[cfg(test)]
+mod shadows_highlights_clip_fields_tests;
 
 #[cfg(test)]
 mod multi_channel_dialog_tests {
