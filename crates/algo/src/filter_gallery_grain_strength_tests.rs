@@ -23,7 +23,7 @@ fn noise(ty: f32, intensity: f32) -> [Vec<f32>; 3] {
     e.set("intensity", intensity);
     let b = Rect::new(0, 0, SIDE, SIDE);
     let out = apply_tiled(&s, &FilterParams::FilterGallery { effects: vec![e] }, b, b, None, 256, Some(b)).read_region(b);
-    [0, 1, 2].map(|c| out.chunks_exact(4).map(|p| p[c] - 0.5).collect())
+    [0, 1, 2].map(|c| out.as_chunks::<4>().0.iter().map(|p| p[c] - 0.5).collect())
 }
 
 fn mean(v: &[f32]) -> f32 {
