@@ -21,6 +21,8 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     ("filter.stylize.extrude", "size"),
     ("filter.stylize.extrude", "depth"),
     ("filter.cameraRaw", "exposure"),
+    // Scripted High Pass uses the closest allowed radius (#30327).
+    ("filter.other.highPass", "radius"),
     ("image.adjustments.selectiveColor", "cyan"),
     ("image.adjustments.selectiveColor", "magenta"),
     ("image.adjustments.selectiveColor", "yellow"),

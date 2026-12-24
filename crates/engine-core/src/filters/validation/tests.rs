@@ -104,7 +104,6 @@ fn core_filter_numbers_reject_wrong_types_and_documented_range_violations() {
         ("distort.wave", "amplitudeMin", 1.0, 998.0),
         ("distort.wave", "amplitudeMax", 1.0, 999.0),
         ("distort.ripple", "amount", -999.0, 999.0),
-        ("other.highPass", "radius", 0.1, 1000.0),
         ("other.minimum", "radius", 0.2, 500.0),
     ];
     for depth in [8, 16, 32] {
@@ -456,5 +455,34 @@ fn layer_params_accept_recorded_name_selectors() {
         }
         let err = validate_params(id, &json!({"layer": false})).unwrap_err().to_string();
         assert!(err.contains("layer"), "{err}");
+    }
+}
+
+#[test]
+fn high_pass_clamps_scripted_radii_but_still_rejects_non_numbers() {
+    const ID: &str = "filter.other.highPass";
+    for depth in [8, 16, 32] {
+        let mut s = session(depth);
+        for value in [json!("big"), json!(true), json!(false), Value::Null, json!([]), json!({})] {
+            rejected(&mut s, ID, "radius", value);
+        }
+        let run = |params: Value| {
+            let mut s = session(depth);
+            let result = s.execute(ID, params).unwrap();
+            let d = s.active().unwrap();
+            let pixels = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().read_region(d.doc.bounds());
+            (result["filter"]["radius"].as_f64().unwrap() as f32, pixels)
+        };
+        let low = run(json!({"radius": 0.1}));
+        let high = run(json!({"radius": 1000}));
+        assert_eq!((low.0, high.0), (0.1, 1000.0));
+        assert_ne!(low.1, high.1);
+        for radius in [-3.0, 0.0, 0.05, 0.09] {
+            assert_eq!(run(json!({"radius": radius})), low, "{depth}-bit, {radius}");
+        }
+        for radius in [1000.01, 1001.0, 5000.0] {
+            assert_eq!(run(json!({"radius": radius})), high, "{depth}-bit, {radius}");
+        }
+        assert_eq!(run(json!({})), run(json!({"radius": 10})));
     }
 }
