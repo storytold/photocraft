@@ -1025,6 +1025,10 @@ mod locked_layer_filter_enable_tests;
 mod fill_several_layers_greyed_tests;
 
 #[cfg(test)]
+#[path = "hidden_layer_edits_greyed_tests.rs"]
+mod hidden_layer_edits_greyed_tests;
+
+#[cfg(test)]
 #[path = "several_layers_distort_greyed_tests.rs"]
 mod several_layers_distort_greyed_tests;
 

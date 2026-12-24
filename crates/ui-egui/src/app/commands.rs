@@ -1142,7 +1142,7 @@ const COLOR_BALANCE_BITMAP_ALERT: &str = "The command \"Color Balance\" is not c
 /// The engine refusal in `error` that the status bar shows in the interface language: Brightness/
 /// Contrast's hidden and empty layer alerts (#14359), Global Light's Background-only reason (#14681), a
 /// filter greyed on a locked layer, Content-Aware Fill's output into a locked layer (#20560), an edit
-/// refused by a locked group around the layer (#20890), Convert to Smart Object refused while a smart object's contents are
+/// refused by a locked group around the layer (#20890) or on a hidden layer (#27088), Convert to Smart Object refused while a smart object's contents are
 /// open for editing, and Exposure's document-mode refusal (#14746),
 /// alone or at the end of a longer message after a `: ` (a greyed command's reason, a failed action
 /// step, a batch's first failure). What comes before the refusal is kept as it was, except the engine's
@@ -1157,6 +1157,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
     use photocraft_engine::filters::BOX_BLUR_EMPTY;
     use photocraft_engine::filters::SELECTED_AREA_EMPTY;
+    use photocraft_engine::hidden_target::HIDDEN;
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
     use photocraft_engine::smart_cmds::SMART_CONTENTS_OPEN;
     if let Some((before, mode)) = exposure_mode_refusal_parts(error) {
@@ -1181,6 +1182,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         GROUP_LOCKED,
         SMART_CONTENTS_OPEN,
         COLOR_BALANCE_BITMAP_ALERT,
+        HIDDEN,
         SELECTED_AREA_EMPTY,
     ]
     .into_iter()
@@ -1194,6 +1196,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
             CAF_LOCKED_GROUP => tl!("the layer's group is locked, so Content-Aware Fill cannot add a layer to it"),
             GROUP_LOCKED => tl!("Could not complete your request because its group is locked"),
             COLOR_BALANCE_BITMAP_ALERT => tl!("The command \"Color Balance\" is not currently available."),
+            HIDDEN => tl!("Could not complete your request because the target layer is hidden."),
             SELECTED_AREA_EMPTY => tl!("Could not complete the command because the selected area is empty."),
             SMART_CONTENTS_OPEN => {
                 tl!("a smart object's contents are open for editing; close the contents document (save it first to keep its edits) before converting it")

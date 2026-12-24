@@ -378,6 +378,24 @@ fn filters_stay_grey_where_rasterizing_would_not_help() {
     assert_eq!(crate::menus::is_enabled(&app, "edit.fill"), app.session.is_enabled("edit.fill"));
 }
 
+/// #10476: a filter on a hidden type layer is refused, so its menu item stays grey and no prompt
+/// opens: the layer is not rasterized for a filter that would then fail.
+#[test]
+fn a_hidden_type_layer_greys_the_filters_and_asks_nothing() {
+    let mut app = app_with(Kind::Type);
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.setProps", json!({"layer": layer.0, "visible": false})).unwrap();
+    let before = past(&app);
+    for filter in [BLUR, "filter.blur.blurMore", "filter.liquify"] {
+        assert!(!crate::menus::is_enabled(&app, filter), "{filter} stays grey");
+        assert!(filter_needs(&app, filter).is_none(), "{filter}: no prompt");
+    }
+    assert!(menu(&mut app, "filter.blur.blurMore").is_err());
+    assert!(prompt(&app).is_none());
+    assert_eq!(past(&app), before, "nothing was rasterized");
+    assert_eq!(active_content(&app), "Type");
+}
+
 /// The filter prompt offers Convert to Smart Object only where the filter runs as a smart filter
 /// (Vanishing Point edits pixels only), and Rasterize opens the filter on the rasterized layer.
 #[test]
