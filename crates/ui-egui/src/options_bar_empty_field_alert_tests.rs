@@ -68,9 +68,9 @@ fn messages(h: &H) -> Vec<String> {
     h.state().framework.dialogs.open_dialogs().iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_owned)).collect()
 }
 
-/// Empties the field and commits it with Enter; the value stays, shown and stored. Returns the alerts that opened.
+/// Empties the field and commits it with Enter; the stored value stays. Returns the alerts that opened.
 fn empty(h: &mut H, tool: Tool, label: &str) -> Vec<String> {
-    let before = (stored(h.state()), shown(h, label));
+    let before = stored(h.state());
     field(h, label).click();
     h.run_steps(2);
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
@@ -81,7 +81,7 @@ fn empty(h: &mut H, tool: Tool, label: &str) -> Vec<String> {
     assert!(messages(h).is_empty(), "{tool:?} {label}: no alert before the commit");
     h.key_press(Key::Enter);
     h.run_steps(4);
-    assert_eq!((stored(h.state()), shown(h, label)), before, "{tool:?} {label}: the value stays");
+    assert_eq!(stored(h.state()), before, "{tool:?} {label}: the value stays");
     messages(h)
 }
 
@@ -98,7 +98,9 @@ fn an_emptied_field_keeps_its_value_and_shows_its_alert_once() {
         (Tool::Polygon, "Sides", "Invalid numeric entry. An integer between ", ["3", "100"], "Previous value inserted."),
     ] {
         let mut h = bar(tool);
+        let text = shown(&h, label);
         let alerts = empty(&mut h, tool, label);
+        assert_eq!(shown(&h, label), text, "{tool:?} {label}: the field shows its value again");
         assert_eq!(alerts.len(), 1, "{tool:?} {label}: one alert, {alerts:?}");
         assert!(alerts[0].starts_with(start) && alerts[0].ends_with(end), "{tool:?} {label}: {alerts:?}");
         let digits: String = alerts[0].chars().filter(|c| c.is_ascii_digit() || c.is_whitespace()).collect();
