@@ -7,8 +7,9 @@ use std::ops::RangeInclusive;
 
 use craft::behavior::{EditEvents, IconId, Selection};
 use craft::draw::ui::brush_presets::{BrushCardPart, BrushCardParts};
-use craft::draw::ui::brush_settings::{BrushSizeField, DynamicControl, DynamicControlRow, TipAngle, TipEllipse};
+use craft::draw::ui::brush_settings::{BrushSettingsWords, BrushSizeField, DynamicControl, DynamicControlRow, TipAngle, TipEllipse};
 use craft::theme::variant::Tone;
+use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, EditResponse, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Divider, Icon, Shade, Text};
@@ -17,7 +18,7 @@ use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::presets::{PresetBrowser, PresetEvent, PresetState, PresetView};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
-use craft::ui::runtime::env::UnitKind;
+use craft::ui::runtime::env::{Env, UnitKind};
 use egui::Ui;
 use photocraft_engine::BrushSettings;
 use photocraft_engine::paint::{self, BrushPreset, Control, Dynamic, MAX_BRUSH_SIZE, MaskMode, Pattern, PatternStyle, TipShape};
@@ -62,8 +63,6 @@ const PATTERNS: [(PatternStyle, &str); 5] = [
     (PatternStyle::Wash, "Wash"),
 ];
 
-/// The largest dual brush tip, in pixels.
-const MAX_DUAL_SIZE: f64 = 2500.0;
 /// The tip grids' height before they scroll.
 const GRID_HEIGHT: f32 = 104.0;
 /// The longest side of a tile made from a library pattern.
@@ -79,6 +78,9 @@ pub(crate) struct SectionOut {
     pub picked: Option<BrushKey>,
     /// The history key of the last edit of the pass (`history_keys::coalesce`), for `commit_keyed`.
     pub key: Option<String>,
+    /// How many edit events the pass took in, whether or not they have a key (a one-step `Set` has none).
+    #[cfg(test)]
+    pub events: usize,
 }
 
 impl SectionOut {
@@ -87,6 +89,10 @@ impl SectionOut {
     pub(crate) fn merge(&mut self, later: SectionOut) {
         self.picked = later.picked.or(self.picked.take());
         self.key = later.key.or(self.key.take());
+        #[cfg(test)]
+        {
+            self.events += later.events;
+        }
     }
 
     /// Takes the edit events of `edit` into the pass's key; whether it held any.
@@ -99,6 +105,10 @@ impl SectionOut {
         let mut any = false;
         for event in events.iter() {
             self.key = history_keys::coalesce("brush", event);
+            #[cfg(test)]
+            {
+                self.events += 1;
+            }
             any = true;
         }
         any
@@ -226,11 +236,13 @@ impl Pane<'_> {
         self.out.note(&edit)
     }
 
-    /// `label`'s select over the mask modes.
-    fn mode(&mut self, ui: &mut Ui, label: &str, mode: &mut MaskMode) {
-        let entries: Vec<Entry<MaskMode>> = MASK_MODES.iter().map(|(m, l)| Entry::new(*m, tl!(*l).to_string())).collect();
+    /// `label`'s select over the mask modes except those in `without`.
+    fn mode(&mut self, ui: &mut Ui, label: &str, mode: &mut MaskMode, without: &[MaskMode]) {
+        let entries: Vec<Entry<MaskMode>> = MASK_MODES.iter().filter(|(m, _)| !without.contains(m)).map(|(m, l)| Entry::new(*m, tl!(*l).to_string())).collect();
+        // A brush can store a mode its list leaves out: the closed field still names it (#27450).
+        let stored = MASK_MODES.iter().find(|(m, _)| *m == *mode).map_or("", |(_, l)| tl!(*l));
         Field::new(label.to_owned()).show(ui, |ui, _| {
-            let edit = Select::new(label.to_owned(), Bind::bound(&mut *mode), &entries).show(ui);
+            let edit = Select::new(label.to_owned(), Bind::bound(&mut *mode), &entries).unlisted_label(stored.to_owned()).show(ui);
             self.out.note(&edit);
         });
     }
@@ -295,9 +307,9 @@ impl Pane<'_> {
     /// `angle` offers the direction controls (Photoshop only has them for Angle Jitter).
     fn control_row(&mut self, ui: &mut Ui, id: &'static str, d: &mut Dynamic, angle: bool) {
         let pressure_override = self.pressure_override(id);
-        // Flow and Opacity offer five controls (#17757). A saved controller remains in `d` until the user edits it.
-        let transfer = matches!(id, "brush-opacity-ctl" | "brush-flow-ctl");
-        let n = if transfer {
+        // Size, Flow and Opacity offer five controls (#17757, #27448). A saved controller remains in `d` until the user edits it.
+        let five = matches!(id, "brush-size-ctl" | "brush-opacity-ctl" | "brush-flow-ctl");
+        let n = if five {
             5
         } else if angle || matches!(d.control, Control::InitialDirection | Control::Direction) {
             8
@@ -319,7 +331,7 @@ impl Pane<'_> {
         let shaped = !d.curve.is_linear();
         let mut steps = f64::from(d.fade_steps);
         // The chooser restricts new selections, not editing a loaded Rotation response curve.
-        let preserve_rotation_curve = !angle && transfer;
+        let preserve_rotation_curve = !angle && five;
         let mut curve_toggled = false;
         if pressure_override {
             Row::new().show(ui, |ui, _| {
@@ -329,6 +341,25 @@ impl Pane<'_> {
                         let entries = [Entry::new(Control::PenPressure, tl!("Pen Pressure").to_owned())];
                         Select::new(tl!("Control").to_owned(), Bind::given(Control::PenPressure), &entries).enabled(false).show(ui);
                     });
+                });
+            });
+        } else if id == "brush-size-ctl"
+            && let Some((_, stored)) = CONTROLS[n..].iter().find(|(control, _)| *control == d.control)
+        {
+            // The framework's row shows an empty list for a stored control it does not offer; this one names it (#27448).
+            let entries: Vec<Entry<Control>> = CONTROLS[..n].iter().map(|(control, label)| Entry::new(*control, tl!(*label).to_owned())).collect();
+            let rotation = d.control == Control::Rotation;
+            let words = Env::of(ui).words::<BrushSettingsWords>();
+            Field::new(words.control.clone()).show(ui, |ui, _| {
+                Row::new().show(ui, |ui, _| {
+                    Select::new(words.control.clone(), Bind::bound(&mut d.control), &entries).unlisted_label(tl!(*stored).to_owned()).show(ui);
+                    if rotation {
+                        let toggle = ToggleButton::new(words.response_curve.clone(), Bind::given(open || shaped))
+                            .icon(IconSpec::svg(IconId::new("spline")))
+                            .icon_only()
+                            .show(ui);
+                        curve_toggled = !toggle.events.is_empty();
+                    }
                 });
             });
         } else {
@@ -419,7 +450,7 @@ impl Pane<'_> {
         });
         let degrees = Shown::whole(-180.0, 180.0, Some(UnitKind::Degrees));
         self.field(ui, tl!("Angle:"), &mut b.angle, d.angle, degrees, true);
-        self.field(ui, tl!("Roundness:"), &mut b.roundness, d.roundness, Shown::percent(1.0, 100.0), true);
+        self.field(ui, tl!("Roundness:"), &mut b.roundness, d.roundness, Shown::percent(0.0, 100.0), true);
         let mut tip = TipAngle::new(f64::from(b.angle), f64::from(b.roundness));
         let edit = TipEllipse::new(tl!("Angle and roundness"), Bind::bound(&mut tip)).show(ui);
         if self.out.note(&edit) {
@@ -503,7 +534,12 @@ impl Pane<'_> {
         if let Pattern::Procedural { size, .. } = &mut tx.pattern {
             self.whole(ui, tl!("Pattern Size"), size, 128, 16.0..=1024.0, Some(UnitKind::Pixels));
         }
-        self.field(ui, tl!("Scale"), &mut tx.scale, dd.scale, Shown::percent(0.0, 1000.0), true);
+        // The row takes 1 to 1000 %; a stored scale below that still shows as it is stored (#27458).
+        let scale = Shown::percent(1.0, 1000.0);
+        let mut shown_scale = Shown { min: 0.0, ..scale }.show(tx.scale);
+        if self.number(ui, tl!("Scale"), &mut shown_scale, scale.show(dd.scale), scale, true) {
+            tx.scale = scale.store(shown_scale);
+        }
         let brightness = Shown { factor: 150.0, min: -150.0, max: 150.0, unit: None };
         self.field(ui, tl!("Brightness"), &mut tx.brightness, dd.brightness, brightness, true);
         // Photoshop's -50..100 contrast onto the model's -1..1.
@@ -513,7 +549,7 @@ impl Pane<'_> {
             tx.contrast = (if contrast < 0.0 { contrast / 50.0 } else { contrast / 100.0 }) as f32;
         }
         self.check(ui, tl!("Texture Each Tip"), &mut tx.each_tip);
-        self.mode(ui, tl!("Mode:"), &mut tx.mode);
+        self.mode(ui, tl!("Mode:"), &mut tx.mode, &[]);
         self.field(ui, tl!("Depth"), &mut tx.depth, dd.depth, AMOUNT, true);
         let each = tx.each_tip;
         Stack::new().enabled(each).show(ui, |ui, _| {
@@ -525,7 +561,7 @@ impl Pane<'_> {
 
     fn dual_brush(&mut self, ui: &mut Ui, b: &mut BrushSettings, d: &BrushSettings) {
         let (db, dd) = (&mut b.dual_brush, &d.dual_brush);
-        self.mode(ui, tl!("Mode:"), &mut db.mode);
+        self.mode(ui, tl!("Mode:"), &mut db.mode, &[MaskMode::Subtract, MaskMode::Height]);
         self.check(ui, tl!("Flip"), &mut db.flip);
         // The dual tip is a sub-setting, not a selection: no persistent highlight (a look-alike match would highlight
         // an arbitrary duplicate).
@@ -534,7 +570,7 @@ impl Pane<'_> {
         {
             (db.tip, db.size, db.hardness, db.angle, db.roundness, db.spacing) = (tip, size, hardness, angle, roundness, spacing);
         }
-        self.size(ui, &mut db.size, MAX_DUAL_SIZE, &db.tip.clone());
+        self.size(ui, &mut db.size, f64::from(MAX_BRUSH_SIZE), &db.tip.clone());
         let s = Shown::percent(1.0, 1000.0);
         let mut spacing = s.show(db.spacing);
         let edit = self.tip_field(number_field(tl!("Spacing"), &mut spacing, s.show(dd.spacing), s, true)).show(ui);
@@ -654,12 +690,24 @@ pub(crate) fn section_body(app: &mut PhotocraftApp, ui: &mut Ui, b: &mut BrushSe
 mod tests;
 
 #[cfg(test)]
+#[path = "brush_settings_dual_mode_list_tests.rs"]
+mod brush_settings_dual_mode_list_tests;
+
+#[cfg(test)]
 #[path = "brush_pose_pressure_range_tests.rs"]
 mod brush_pose_pressure_range_tests;
 
 #[cfg(test)]
+#[path = "brush_settings_size_control_list_tests.rs"]
+mod brush_settings_size_control_list_tests;
+
+#[cfg(test)]
 #[path = "brush_control_pressure_lock_tests.rs"]
 mod brush_control_pressure_lock_tests;
+
+#[cfg(test)]
+#[path = "brush_settings_field_ranges_tests.rs"]
+mod brush_settings_field_ranges_tests;
 
 #[cfg(test)]
 #[path = "brush_pressure_toggles_brush_tests.rs"]

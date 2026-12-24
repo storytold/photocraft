@@ -76,6 +76,7 @@ pub use params::pt;
 pub use params::{parse_path, parse_stroke, path_json};
 pub use paths::PEN_STEP_NAMES;
 pub use paths::STROKE_PATH_TOOLS;
+pub(crate) use paths::admit_stroke_tool;
 pub use paths::is_work;
 pub use paths::names_layer;
 pub use paths::path_mut;
@@ -83,6 +84,7 @@ use paths::{
     clipping_path_clear, clipping_path_set, path_delete, path_fill, path_rename, path_set, path_stroke, path_to_selection, path_to_selection_with_mode,
     path_transform, paths_list, resolve_path_for, select_to_work_path,
 };
+pub use shape::MODIFY_COLOR_FILL;
 pub use shape::bake_path;
 pub(crate) use shape::combine_selection_refusal;
 pub use shape::with_shape;
@@ -120,7 +122,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Edit Shape",
             [],
             leak(format!(
-                r##"{{"layer":id?,"path":{{…}}? (replaces; drops live shape),"kind":str?,"rect":[x,y,w,h]?,"radii":[tl,tr,br,bl]|r?,"sides":n?,"starRatio":r?,"cornerRadius":px?,"historyName":str? ("Edit Shape" forces the generic label. Omission or null uses the normal label.),"from":[x,y]?,"to":[x,y]?,"weight":px? (live-shape params regenerate the path),"arrowStart":bool?,"arrowEnd":bool?,"arrowWidth":px?,"arrowLength":px?,"arrowConcavity":-50..50? (line arrows),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"op":"combine|…"? + "subpath":index? (default all but the first),"fillRule":"nonzero|evenodd"?,{fill}?,{stroke}? (merged into the current stroke),"gradientStop":{{"paint":"fill|stroke","index":n,"color":[r,g,b]}}? (one stop by location, RGB channels 0..1),"useAlignedRendering":bool?,"name":str?,"stepName":"Drag Paths"? (History step name; Path Selection sends it when it drags the whole shape; default "Edit Shape" or the edit's own name; any other value is refused)}} → shape.info"##
+                r##"{{"layer":id?,"path":{{…}}? (replaces; drops live shape),"kind":str?,"rect":[x,y,w,h]?,"radii":[tl,tr,br,bl]|r?,"sides":n?,"starRatio":r?,"cornerRadius":px?,"historyName":str? ("Edit Shape" forces the generic label. Omission or null uses the normal label.),"from":[x,y]?,"to":[x,y]?,"weight":px? (live-shape params regenerate the path),"arrowStart":bool?,"arrowEnd":bool?,"arrowWidth":px?,"arrowLength":px?,"arrowConcavity":-50..50? (line arrows),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"op":"combine|…"? + "subpath":index? (default all but the first),"fillRule":"nonzero|evenodd"?,{fill}?,{stroke}? (merged into the current stroke),"gradientStop":{{"paint":"fill|stroke","index":n,"color":[r,g,b]}}? (one stop by location, RGB channels 0..1),"useAlignedRendering":bool?,"name":str?,"stepName":"Drag Paths|Modify Color Fill Layer"? (History step name; Path Selection sends "Drag Paths" when it drags the whole shape, Layer Content Options' colour picker "Modify Color Fill Layer" with a `fill`; default "Edit Shape" or the edit's own name; any other value is refused)}} → shape.info"##
             )),
             has_layer,
             shape_edit
@@ -453,3 +455,6 @@ mod polygon_history_names_tests;
 
 #[cfg(test)]
 mod round_corners_tests;
+
+#[cfg(test)]
+mod stroke_path_color_mode_tests;

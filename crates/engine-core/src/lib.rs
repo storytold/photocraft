@@ -286,8 +286,8 @@ pub struct Session {
     pub style_clipboard: craft_tracked::Tracked<Option<CopiedStyle>>,
     /// Shape path context menu: copied vector fill and stroke styles.
     pub path_fill_clipboard: Option<photocraft_doc::Fill>,
-    /// Complete stroke and the source layer's Align Edges setting.
-    pub path_stroke_clipboard: Option<(photocraft_doc::ShapeStroke, bool)>,
+    /// Complete stroke (`None` for a shape without one) and the source layer's Align Edges setting.
+    pub path_stroke_clipboard: Option<(Option<photocraft_doc::ShapeStroke>, bool)>,
     /// Path components copied with Path Selection (`path.copyComponents`, #7321), and the pixel
     /// clipboard's revision then: Paste adds them to a path while no pixels were copied since.
     pub path_clipboard: Option<(photocraft_doc::Path, craft_tracked::Revision)>,
@@ -408,9 +408,13 @@ pub struct Session {
 }
 
 #[cfg(test)]
+mod add_noise_lab_tests;
+#[cfg(test)]
 mod bitmap_new_channel_tests;
 #[cfg(test)]
 mod bitmap_quick_mask_tests;
+#[cfg(test)]
+mod box_blur_empty_layer_tests;
 #[cfg(test)]
 mod embed_all_linked_tests;
 #[cfg(test)]
@@ -437,19 +441,29 @@ mod quick_mask_exit_all_white_tests;
 mod quick_mask_history_name_tests;
 
 #[cfg(test)]
+mod raw_develop_list_range_tests;
+#[cfg(test)]
 mod second_keys_zoom_actions_tests;
 #[cfg(test)]
 mod tests;
 
 #[cfg(test)]
+mod box_blur_script_radius_tests;
+#[cfg(test)]
 mod dense_budget_tests;
 #[cfg(test)]
 mod new_layer_cmyk_neutral_tests;
 
+#[cfg(test)]
+mod clone_source_link_tests;
 pub mod command_hints;
+#[cfg(test)]
+mod crystallize_script_values_tests;
 #[cfg(test)]
 mod menu_sets_tests;
 
+#[cfg(test)]
+mod add_noise_script_amount_tests;
 #[cfg(test)]
 mod black_white_layer_unclamped_weights_tests;
 #[cfg(test)]

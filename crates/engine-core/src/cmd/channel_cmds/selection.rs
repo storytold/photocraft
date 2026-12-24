@@ -1,5 +1,6 @@
+use super::manage::{color_value, indicates_param, opacity_param};
 use super::planes::{channel_format, next_alpha_name, plane_surface, read_plane};
-use super::refs::{ChanRef, ResolvedSource, bad, doc_index, parse_ref, resolve_source};
+use super::refs::{ChanRef, ResolvedSource, bad, doc_index, parse_ref, resolve_source, source_layer};
 use super::view::{ChannelTarget, QuickMaskOptions};
 use super::{
     AlphaChannel, ColorIndicates, ColorMode, Document, EngineError, PixelFormat, Rect, Result, SelectionMode, Session, Surface, Value, json, operation, sel,
@@ -22,6 +23,9 @@ pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let channel = p.get("channel").cloned().unwrap_or(Value::Null);
     let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
+    let indicates = indicates_param(p.get("indicates"));
+    let color = color_value(cmd, p, "color")?;
+    let opacity = opacity_param(p);
     let prev = s.active_index();
     s.set_active(di);
     let r = s.edit("Save Selection", |doc, _| {
@@ -37,7 +41,24 @@ pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
         match (existing, op.as_str()) {
             (None, _) | (_, "new") => {
                 let name = name.clone().unwrap_or_else(|| next_alpha_name(doc, "Alpha"));
-                doc.channels.push(AlphaChannel::new(name, plane_surface(&selection, area, fmt)));
+                let mut ch = AlphaChannel::new(name, Surface::new(fmt));
+                if let Some(v) = indicates {
+                    ch.indicates = v;
+                }
+                if let Some(c) = color {
+                    ch.color = c;
+                }
+                if let Some(o) = opacity {
+                    ch.opacity = o;
+                }
+                // A Selected Areas channel is black where selected (#17641).
+                ch.surface = if ch.indicates == ColorIndicates::SelectedAreas {
+                    let vals: Vec<f32> = selection.iter().map(|v| ch.selection_strength(*v)).collect();
+                    plane_surface(&vals, area, fmt)
+                } else {
+                    plane_surface(&selection, area, fmt)
+                };
+                doc.channels.push(ch);
                 Ok(doc.channels.len() - 1)
             }
             (Some(i), op) => {
@@ -180,6 +201,12 @@ pub(super) fn load_channel(s: &mut Session, p: &Value, report_weak: bool) -> Res
     // loads its luminosity in the working gray; other channels (colour channels, alphas, masks)
     // load their values, as ⌘-clicking them does.
     let luminosity = composite_luminosity(s, p, cmd)?;
+    // Before the source's size check: a group has nothing to load, whatever its document's canvas.
+    if let Some(group) = group_transparency(s, p, cmd)? {
+        let selected = s.active().is_some_and(|st| st.doc.selection.is_some());
+        let reason = format!("\"{group}\" is a group: it has no pixels of its own to load as a selection");
+        return Ok(json!({ "selected": selected, "loaded": false, "reason": reason }));
+    }
     let src = resolve_source(s, p, cmd, true)?;
     // A Selected Areas alpha stores the gray it shows, black where selected (#17641). The
     // conversion is its own inverse, so it commutes with `invert`.
@@ -259,6 +286,28 @@ pub(super) fn load_channel(s: &mut Session, p: &Value, report_weak: bool) -> Res
             Ok(if report_weak { json!({ "selected": selected, "noPixelsAbove50Percent": weak }) } else { json!({ "selected": selected }) })
         },
     )
+}
+
+/// The group's name when `p` loads a group's transparency. A group has no pixels of its own (#17050), so that loads
+/// nothing: the selection and the history stay as they were and the result says why (`"loaded": false`), as Ctrl+click
+/// on its folder icon in the Layers panel does nothing (#16785). It isn't an error, so an Action step that loads it
+/// plays on. The source layer is resolved as [`resolve_source`] resolves it: `layer` by id, name or `{"background": true}`,
+/// else the active layer; the merged transparency (`"layer": "merged"`) isn't a group's. Artboards, which weren't
+/// measured, load as before.
+fn group_transparency(s: &Session, p: &Value, cmd: &str) -> Result<Option<String>> {
+    let st = &s.documents()[doc_index(s, p, "document")?];
+    let transparency = matches!(p.get("channel").and_then(|v| parse_ref(v, &st.doc)), Some(ChanRef::Transparency));
+    if !transparency || p.get("layer").is_some_and(|v| v == "merged") {
+        return Ok(None);
+    }
+    let layer = source_layer(&st.doc, p, cmd)?.or(st.active_layer).and_then(|id| st.doc.layer(id));
+    Ok(layer.filter(|l| l.is_group() && l.artboard().is_none()).map(|l| l.name.clone()))
+}
+
+/// Whether `select.loadSelection` with `p` changes nothing because its source is the transparency of a group that isn't
+/// an artboard, so that a floating selection needn't drop for it. A source that doesn't resolve is the command's own error to report.
+pub(crate) fn loads_nothing(s: &Session, p: &Value) -> bool {
+    matches!(group_transparency(s, p, "select.loadSelection"), Ok(Some(_)))
 }
 
 // ---------------------------------------------------------------------------------------------

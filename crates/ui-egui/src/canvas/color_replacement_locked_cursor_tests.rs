@@ -31,14 +31,16 @@ fn lock_all(h: &mut Harness<'static, Box<PhotocraftApp>>, on: bool) {
 }
 
 #[test]
-fn lock_all_gives_the_not_allowed_cursor_on_the_image_and_pasteboard() {
+fn lock_all_gives_the_not_allowed_cursor_on_the_image_and_the_arrow_beside_it() {
     let mut h = pixel_layer();
     let tip = cursor(&mut h, 100.0);
     assert!(matches!(tip, Some(Cursor::Painted(PaintedCursor::Circle { .. } | PaintedCursor::Outline { .. }))), "unlocked: the tip outline, got {tip:?}");
     lock_all(&mut h, true);
-    for x in [100.0, -40.0] {
-        assert_eq!(cursor(&mut h, x), BLOCKED, "x={x}");
-        assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::NotAllowed, "x={x}");
+    // Beside the image the reference application shows the plain arrow (#27166).
+    let arrow = Some(Cursor::System(CursorIcon::Default));
+    for (x, shown, system) in [(100.0, BLOCKED, egui::CursorIcon::NotAllowed), (-40.0, arrow, egui::CursorIcon::Default)] {
+        assert_eq!(cursor(&mut h, x), shown, "x={x}");
+        assert_eq!(h.output().platform_output.cursor_icon, system, "x={x}");
     }
     lock_all(&mut h, false);
     assert_eq!(cursor(&mut h, 100.0), tip, "unlocked again: the tip outline");

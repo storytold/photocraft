@@ -72,6 +72,8 @@ mod exposure_mode_refusal_tests;
 pub mod exr_cmds;
 pub mod extra_cmds;
 pub mod file_cmds;
+#[cfg(test)]
+mod fill_path_empty_tests;
 pub mod float_cmds;
 pub mod font_library_cmds;
 pub mod frame_cmds;
@@ -82,6 +84,8 @@ pub mod generative_cmds;
 pub mod gradient_fill_cmds;
 #[cfg(test)]
 mod gradient_fill_convert_empty_tests;
+#[cfg(test)]
+mod gradient_fill_default_name_tests;
 pub mod group_view_cmds;
 #[cfg(test)]
 mod history_brush_default_source_tests;
@@ -94,6 +98,8 @@ pub mod history_select_cmds;
 pub mod history_source_cmds;
 #[cfg(test)]
 mod hue_saturation_enabled_tests;
+#[cfg(test)]
+mod hue_saturation_layer_enabled_tests;
 pub mod image_cmds;
 pub mod layer_copy_cmds;
 #[cfg(test)]
@@ -108,6 +114,8 @@ mod layer_duplicate_multi_history_tests;
 mod layer_duplicate_new_document_history_tests;
 #[cfg(test)]
 mod layer_duplicate_new_document_name_tests;
+#[cfg(test)]
+mod layer_duplicate_out_of_artboard_tests;
 #[cfg(test)]
 mod layer_from_background_name_tests;
 pub mod layer_label_cmds;
@@ -156,6 +164,8 @@ pub mod render_cmds;
 mod rotate_canvas_bitmap_tests;
 #[cfg(test)]
 mod solid_fill_behind_tests;
+#[cfg(test)]
+mod solid_fill_lock_pixels_tests;
 #[cfg(test)]
 mod solid_fill_name_counter_tests;
 
@@ -220,7 +230,7 @@ use adjust_params::{adjust_mode, destructive_adjust, doc_mode, new_adjustment};
 pub use adjust_params::{adjustment_from_params, adjustment_kind};
 pub use enabled::GROUP_LOCKED;
 pub use enabled::always;
-pub(crate) use enabled::check_all_unlocked;
+pub use enabled::check_all_unlocked;
 pub use enabled::check_pixels_unlocked;
 pub(crate) use enabled::fill_several_layers_refusal;
 pub use enabled::has_pixel_or_channel;

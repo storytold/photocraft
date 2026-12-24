@@ -53,6 +53,7 @@ document.activate
 document.move
 command.list
 document.pixel
+layer.newAdjustmentLayer.light
 layer.newAdjustmentLayer.brightnessContrast
 image.adjustments.brightnessContrast
 layer.newAdjustmentLayer.grain
@@ -869,6 +870,7 @@ edit.transform.splitWarpCrosswise
 edit.transform.splitWarpHorizontally
 edit.transform.splitWarpVertically
 edit.transform.removeWarpSplit
+edit.transform.convertWarpAnchorPoint
 edit.transform.warpGrid
 layerComp.new
 layerComp.update
@@ -1009,6 +1011,7 @@ slice.fromGuides
 slice.set
 slice.promote
 slice.delete
+slice.combine
 slice.divide
 slice.list
 layer.newLayerBasedSlice

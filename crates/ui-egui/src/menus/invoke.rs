@@ -650,7 +650,13 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
         }
         "file.saveAs" => {
             let choices = crate::FormatChoices::from_params(params, id)?;
-            app.save_as_with(params.get("path").and_then(Value::as_str).map(str::to_string), choices)
+            let path = params.get("path").and_then(Value::as_str).map(str::to_string);
+            // A path whose type can't keep the whole document is refused: Save a Copy writes
+            // those (#26060). A recorded Save As replays as before (`replay_save`).
+            if let Some(refusal) = path.as_deref().and_then(|path| app.session.active().and_then(|st| crate::file_dialog::save_as_refusal(&st.doc, path))) {
+                return Err(refusal);
+            }
+            app.save_as_with(path, choices)
         }
         crate::dialogs::save_all::COMMAND => crate::dialogs::save_all::start(app, ctx),
         _ => return Ok(None),
@@ -719,7 +725,8 @@ fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) ->
         "window.newWindowForDocument" => Some((|| {
             let doc = app.session.active_index().ok_or_else(|| no_document("no document"))?;
             let wid = app.ui.alloc_id();
-            let view = app.ui.views[doc].clone();
+            // As in Arrange › New Window, a new window starts unmirrored.
+            let view = crate::state::View { flip_horizontal: false, ..app.ui.views[doc].clone() };
             app.ui.windows.push(crate::state::DocWindow { id: wid, document: doc, view, open: true, floating: false, focused: false, position: None });
             Ok(json!({"window": wid}))
         })()),
@@ -738,6 +745,37 @@ fn filter_layer_options(app: &mut PhotocraftApp) -> Option<EngineResult<Value>> 
         Ok(None) => Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: tl!("This filter has no settings to change.").into() }),
         Err(e) => Err(EngineError::Other(e)),
     })
+}
+
+/// Runs Layer Content Options before Properties opens. The Layers panel comes here also where the menu entry is greyed:
+/// the engine then refuses the command, whose reply only names the editor (#27151, #27154, #27155). Parameters the
+/// command does not document are refused either way, as the engine refuses them before Properties shows.
+fn run_content_options(app: &mut PhotocraftApp, id: &str, params: Value) -> EngineResult<Value> {
+    if !app.session.is_enabled(id) && crate::panels::layers_events::opens_content(app) {
+        photocraft_engine::check_command_parameter_keys(id, &params)?;
+        // No command runs here, so the reply the engine would give (the layer and its editor) is built from the
+        // active layer, and a failure shown earlier is cleared as a command's success does.
+        let reply = app.session.active().and_then(|st| {
+            use photocraft_doc::LayerContent as C;
+            let l = st.doc.layer(st.active_layer?)?;
+            let editor = match &l.content {
+                C::Adjustment(a) => format!("adjustment:{}", photocraft_engine::commands::adjustment_kind(a)),
+                C::Fill(_) => "fill".to_owned(),
+                C::Text(_) => "text".to_owned(),
+                C::Smart(_) => "smartObject".to_owned(),
+                C::Shape(_) => "shape".to_owned(),
+                C::Filter(f) => format!("filter:{}", f.command),
+                _ => return None,
+            };
+            Some(json!({"layer": l.id.0, "editor": editor}))
+        });
+        if app.ui.status_error {
+            app.ui.status.clear();
+            app.ui.status_error = false;
+        }
+        return Ok(reply.unwrap_or(Value::Null));
+    }
+    app.run_typed(id, params)
 }
 
 fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> EngineResult<Value> {
@@ -848,7 +886,7 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             if let Some(dialog) = crate::pattern_fill_ui::open(app) {
                 return Ok(dialog_reply(dialog));
             }
-            let r = app.run_typed(id, params)?;
+            let r = run_content_options(app, id, params)?;
             crate::panel_docking::show_panel(app, "properties", Some(true)).map_err(EngineError::Other)?;
             Ok(r)
         }
@@ -1418,10 +1456,16 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         | "edit.transform.splitWarpHorizontally"
         | "edit.transform.splitWarpVertically"
         | "edit.transform.removeWarpSplit"
+        | "edit.transform.convertWarpAnchorPoint"
             if app.ui.transform.as_ref().is_some_and(|transform| transform.session.warp().is_some()) && params.get("warp").is_none() =>
         {
             let at = params.get("at").and_then(Value::as_array).and_then(|array| Some([array.first()?.as_f64()?, array.get(1)?.as_f64()?]));
-            Some(crate::transform_tool::split(app, id, at).map(|_| transform_reply(app)))
+            // A bad `at` is refused as in the engine, not read as "the picked point".
+            if id == "edit.transform.convertWarpAnchorPoint" && at.is_none() && params.get("at").is_some() {
+                Some(Err("`at` must be a document point [x, y]".into()))
+            } else {
+                Some(crate::transform_tool::split(app, id, at).map(|_| transform_reply(app)))
+            }
         }
         "edit.transform.warpGrid" if app.ui.transform.as_ref().is_some_and(|transform| transform.session.warp().is_some()) && params.get("warp").is_none() => {
             Some(crate::transform_tool::edit_session_warp(app, id, params).map(|_| transform_reply(app)))
@@ -1584,6 +1628,7 @@ fn select_layer_under_cursor(app: &mut PhotocraftApp, ctx: &egui::Context) -> Re
     let picked = app.run("layer.pickAt", json!({"x": x, "y": y, "target": "layer", "select": false}))?;
     if let Some(layer) = picked.get("layer").and_then(Value::as_u64) {
         app.run("layer.select", json!({"layer": layer, "mode": "replace"}))?;
+        crate::layer_filter_ui::settle::refuse_hidden_pick(app);
     }
     Ok(picked)
 }

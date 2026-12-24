@@ -747,6 +747,9 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
         && s.active().is_some_and(|st| matches!((st.doc.mode, st.doc.depth), (ColorMode::Rgb | ColorMode::Grayscale, SampleType::F32)))
         && normalize_black_to_white(&mut stops, &mut reverse);
     let dither = GradientDither::from(b(p, "dither", true)); // Photoshop dithers by default.
+    // The CMYK profile was measured for two opaque colour stops, Dither off and Smoothness 100 only;
+    // other gradients keep the built-in conversion (#28529). Read before the stops are baked.
+    let profile_measured = dither == GradientDither::Off && smoothness >= 1.0 && stops.len() == 2 && stops.iter().all(|(_, c)| c[3] >= 1.0);
     // 16- and 32-bit masks of an RGB document bake the method's ramp in luminance (#19361). Other
     // blend modes on a 32-bit mask were not measured and keep their path.
     let tool = deep_mask_ramp::Tool { method, classic: classic_tool, use_transparency, smoothness, normal_float: rgb32_mask };
@@ -854,6 +857,11 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     }
     check_gradient_mode(s, mode)?;
     let layer = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
+    // The ramp becomes inks through the document's own CMYK profile, as the Brush's colour does (#28529).
+    // 32-bit CMYK and the gradients that were not measured keep the built-in conversion.
+    let cmyk = (profile_measured && s.active().is_some_and(|st| st.doc.mode == ColorMode::Cmyk && st.doc.depth != SampleType::F32))
+        .then(|| crate::brush_cmds::doc_cmyk_space(s))
+        .flatten();
     s.edit(step_name(p), |doc, _| {
         // The measured 50% setting uses 8-bit source coverage for these layer masks and Classic pixel gradients.
         // Dissolve's strength already counts in 8-bit levels: it keeps 50 %, so its pixels are the same at
@@ -896,8 +904,10 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
                 msg: "mode `clear` can't erase a layer with Lock Transparent Pixels on".into(),
             });
         }
-        photocraft_algo::paint::in_document_mode(doc_mode, || {
-            paint_gradient(surf, area, from, to, shape, &stops, reverse, opacity, mode, dither, sel.as_ref(), lock);
+        photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+            photocraft_algo::paint::in_document_mode(doc_mode, || {
+                paint_gradient(surf, area, from, to, shape, &stops, reverse, opacity, mode, dither, sel.as_ref(), lock);
+            });
         });
         Ok(())
     })?;
@@ -1494,6 +1504,10 @@ mod gradient_mask_method_levels_tests;
 #[cfg(test)]
 #[path = "gradient_classic_mask_gray_tests.rs"]
 mod gradient_classic_mask_gray_tests;
+
+#[cfg(test)]
+#[path = "gradient_cmyk_profile_tests.rs"]
+mod gradient_cmyk_profile_tests;
 
 #[cfg(test)]
 #[path = "gradient_mode_gray_doc_mask_tests.rs"]

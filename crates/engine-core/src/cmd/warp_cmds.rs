@@ -100,7 +100,7 @@ pub fn smart_warp_doc_space(layer: &Layer) -> Option<Warp> {
         return Some(p);
     }
     let mesh = w.to_mesh(1, 1).map_points(|p| hom_apply(&t, p));
-    Some(Warp::custom(mesh, b))
+    Some(Warp::custom(mesh, b).with_corners(&w.corners))
 }
 
 /// The grid of `layer`'s stored warp with no edits, in document space: the patches [`smart_warp_doc_space`] shows (one
@@ -277,6 +277,20 @@ fn warp_layer(
     result
 }
 
+/// The errors [`warp_layer_inner`] gives for `l` and the layers under it, in its order, for the ones that depend on
+/// the layer alone: a lock (`locks` as [`crate::transform_cmds::transform_locks`] gives them, `selected` where a
+/// selection limits `l` itself) and a generative layer. Nothing is changed.
+fn refuse_locked_or_generative(locks: Locks, l: &Layer, selected: bool) -> Result<()> {
+    if crate::transform_cmds::locks_refuse(locks, l, selected) {
+        return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
+    }
+    match &l.content {
+        LayerContent::Group(g) => g.children.iter().try_for_each(|c| refuse_locked_or_generative(c.locks.union(locks), c, false)),
+        LayerContent::Raster(_) if l.generative.is_some() => Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into())),
+        _ => Ok(()),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn warp_layer_inner(
     lift: Option<Lift<'_>>,
@@ -323,7 +337,7 @@ fn warp_layer_inner(
                     // A `mesh` parameter's knots span the contents, not the warp box's image (#4113).
                     match frames.and_then(|f| f.get(&l.id)).and_then(|&c| content_frame_warp(&mesh, c, sb)) {
                         Some(cw) => Some(cw),
-                        None => Some(Warp::custom(mesh, sb)),
+                        None => Some(Warp::custom(mesh, sb).with_corners(&w.corners)),
                     }
                 }
                 WarpStyle::Cylinder => cylinder_in_source(w, &inv, sb),
@@ -338,6 +352,8 @@ fn warp_layer_inner(
                 m.surface = warp_mesh_gray_checked(&m.surface, &map, Fold::IN_PLACE, interp, ctl)?.ok_or(EngineError::Cancelled)?;
             }
         }
+        // Only the shown pixels would warp, and they must stay one of the layer's variations.
+        LayerContent::Raster(_) if l.generative.is_some() => return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into())),
         _ => {
             if let Some(surf) = l.surface_mut() {
                 // The hard outline is measured on 8 and 16 bit RGB; 32 bit and other modes keep
@@ -561,6 +577,14 @@ fn apply(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     if p.get("mesh").is_none() && s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| is_stored_cylinder(l, &w)) {
         return Ok(json!({"layer": id.0, "changed": false}));
     }
+    // Refused here, before a job starts, so dispatch can put back the floating selection it dropped: a worker's
+    // refusal comes after dispatch has returned. `warp_layer_inner` still checks, on the document the worker has.
+    if let Some(st) = s.active() {
+        let l = st.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+        // The Background's position lock never counts: it becomes a normal layer, or only its selected pixels move.
+        let locks = crate::transform_cmds::transform_locks(l, crate::transform_cmds::group_locks(&st.doc, id), st.doc.is_background(id));
+        refuse_locked_or_generative(locks, l, st.doc.selection.is_some() && !l.is_group())?;
+    }
     let interp = Interp::parse(p.get("interpolation").and_then(Value::as_str).unwrap_or("bicubic"));
     // Preferences › General › Image Interpolation at Nearest Neighbor turns off the antialiasing of
     // the warped outline (measured), whatever `interpolation` the warp samples with.
@@ -588,7 +612,9 @@ fn warp_doc(
     content_knots: bool,
     ctl: &Interrupt,
 ) -> Result<()> {
-    let sel = doc.selection.clone();
+    // As Free Transform: an Indexed Color document keeps to the colours of its table (#27070).
+    let look = if doc.mode == photocraft_color::ColorMode::Indexed { (Interp::Nearest, Outline::Hard) } else { look };
+    let sel = crate::transform_cmds::lifting_selection(doc, doc.selection.clone())?;
     let frames = content_knots.then(|| {
         let mut f = Frames::new();
         if let Some(l) = doc.layer(id) {
@@ -656,7 +682,7 @@ fn split_warp_inner(w: &Warp, at: Option<[f64; 2]>, how: Split, picked_anchor: O
         Split::Vertical => mesh.split_u(s),
         Split::Remove => remove_split(&mut mesh, s, t, if at.is_none() { picked_anchor } else { None }),
     };
-    ok.then(|| Warp::custom(mesh, w.bounds))
+    ok.then(|| Warp::custom(mesh, w.bounds).with_corners(&w.corners))
 }
 
 fn remove_split(mesh: &mut BezierMesh, s: f64, t: f64, picked: Option<usize>) -> bool {
@@ -708,6 +734,14 @@ fn inline_warp(cmd: &str, p: &Value) -> Result<Option<Warp>> {
     Ok(Some(warp_from_params(cmd, p, param_rect(p))?))
 }
 
+/// Refuses the options that only describe an inline warp, for a call on the active smart object's.
+fn refuse_inline_options(cmd: &str, p: &Value) -> Result<()> {
+    match ["rect", "grid", "bend", "hDistort", "vDistort", "vertical", "values", "_pickedAnchor"].into_iter().find(|key| p.get(*key).is_some()) {
+        Some(key) => Err(bad(cmd, format!("parameter `{key}` requires an inline warp (`warp`, `mesh` or `style`)"))),
+        None => Ok(()),
+    }
+}
+
 fn split(s: &mut Session, p: &Value, cmd: &str, how: Split) -> Result<Value> {
     let at = p.get("at").and_then(Value::as_array).and_then(|a| Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?]));
     if let Some(w) = inline_warp(cmd, p)? {
@@ -717,10 +751,17 @@ fn split(s: &mut Session, p: &Value, cmd: &str, how: Split) -> Result<Value> {
         let out = split_warp_inner(&w, at, how, picked).ok_or_else(|| bad(cmd, "nothing to split or remove there"))?;
         return Ok(json!({"warp": out}));
     }
-    if let Some(key) = ["rect", "grid", "bend", "hDistort", "vDistort", "vertical", "values", "_pickedAnchor"].into_iter().find(|key| p.get(*key).is_some()) {
-        return Err(bad(cmd, format!("parameter `{key}` requires an inline warp (`warp`, `mesh` or `style`)")));
-    }
-    // The active smart object's stored warp.
+    refuse_inline_options(cmd, p)?;
+    let (id, w, t) = stored_warp(s, cmd)?;
+    let at_src = at.and_then(|a| t.inverse().map(|inv| hom_apply(&inv, a)));
+    let out = split_warp(&w, at_src, how).ok_or_else(|| bad(cmd, "nothing to split or remove there"))?;
+    let label = if matches!(how, Split::Remove) { "Remove Warp Split" } else { "Split Warp" };
+    store_warp(s, label, id, &out, Pixels::Refresh)?;
+    Ok(json!({"layer": id.0, "warp": out}))
+}
+
+/// The active smart object, its stored warp (none yet: the flat one over its contents) and its placement.
+fn stored_warp(s: &Session, cmd: &str) -> Result<(LayerId, Warp, Homography)> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let id = st.active_layer.ok_or(EngineError::Other("no active layer".into()))?;
     let layer = st.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
@@ -733,17 +774,103 @@ fn split(s: &mut Session, p: &Value, cmd: &str, how: Split) -> Result<Value> {
         let c = [hom_apply(&inv, [f64::from(b.x0), f64::from(b.y0)]), hom_apply(&inv, [f64::from(b.x1), f64::from(b.y1)])];
         Warp::none([c[0][0].min(c[1][0]), c[0][1].min(c[1][1]), c[0][0].max(c[1][0]), c[0][1].max(c[1][1])])
     });
-    let t = crate::smart_cmds::placement(sm);
-    let at_src = at.and_then(|a| t.inverse().map(|inv| hom_apply(&inv, a)));
-    let out = split_warp(&w, at_src, how).ok_or_else(|| bad(cmd, "nothing to split or remove there"))?;
-    let label = if matches!(how, Split::Remove) { "Remove Warp Split" } else { "Split Warp" };
+    Ok((id, w, crate::smart_cmds::placement(sm)))
+}
+
+/// What [`store_warp`] does about the smart object's rendered pixels.
+#[derive(Clone, Copy, PartialEq)]
+enum Pixels {
+    /// The warp changes nothing that is drawn: the cache, and the file's freshness stamp, stay as they are.
+    Keep,
+    /// Render again when the source allows; keep the cached pixels when it doesn't.
+    Refresh,
+    /// The warp puts pixels elsewhere, so the step is refused when the source can't be rendered again.
+    Require,
+}
+
+/// Gives smart object `id` the warp `out`: one history step `label`.
+fn store_warp(s: &mut Session, label: &str, id: LayerId, out: &Warp, pixels: Pixels) -> Result<()> {
     s.edit(label, |doc, _| {
         if let Some(Layer { content: LayerContent::Smart(sm), .. }) = doc.layer_mut(id) {
             sm.warp = Some(out.clone());
         }
-        crate::smart_cmds::refresh(doc, id).map(|_| ())
-    })?;
-    Ok(json!({"layer": id.0, "warp": out}))
+        if pixels != Pixels::Keep {
+            let refreshed = crate::smart_cmds::refresh(doc, id)?;
+            if pixels == Pixels::Require {
+                crate::smart_cmds::require_refresh(doc, id, refreshed)?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// `w` with split point `index` converted as it is seen through the placement `t`, so a stored warp's handles line up
+/// where Warp mode puts them: an uneven scale, a skew or a perspective does not keep the lengths the alignment measures.
+/// Points it leaves in place keep their stored values.
+fn converted_as_placed(w: &Warp, index: usize, t: &Homography) -> Option<Warp> {
+    let stored = w.mesh.as_ref()?;
+    let placed = stored.map_points(|p| hom_apply(t, p));
+    let mut out = Warp { mesh: Some(placed.clone()), ..w.clone() }.with_converted_anchor(index)?;
+    let mesh = out.mesh.as_mut()?;
+    if *mesh == placed {
+        mesh.points.clone_from(&stored.points);
+    } else {
+        let inv = t.inverse()?;
+        for (point, (was, kept)) in mesh.points.iter_mut().zip(placed.points.iter().zip(&stored.points)) {
+            *point = if *point == *was { *kept } else { hom_apply(&inv, *point) };
+        }
+    }
+    mesh.is_valid().then_some(out)
+}
+
+/// Edit › Transform › Convert Warp Anchor Point: switches a split point of the mesh between smooth and corner
+/// ([`Warp::with_converted_anchor`]).
+fn convert_anchor(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "edit.transform.convertWarpAnchorPoint";
+    let at = match p.get("at") {
+        None => None,
+        Some(v) => {
+            Some(v.as_array().and_then(|a| Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?])).ok_or_else(|| bad(CMD, "`at` must be a document point [x, y]"))?)
+        }
+    };
+    let inline = inline_warp(CMD, p)?;
+    if inline.is_none() {
+        refuse_inline_options(CMD, p)?;
+    }
+    let picked = p.get("_pickedAnchor").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok()).filter(|_| at.is_none());
+    if at.is_none() && picked.is_none() {
+        return Err(bad(CMD, "pass `at`, the document point [x, y] of the split point to convert"));
+    }
+    let (stored, w, t) = match inline {
+        Some(w) => (None, w, Homography::IDENTITY),
+        None => stored_warp(s, CMD).map(|(id, w, t)| (Some(id), w, t))?,
+    };
+    // The split point nearest to `at`, measured in the document.
+    let nearest = |at: [f64; 2]| {
+        let mesh = w.mesh.as_ref().filter(|_| w.style == WarpStyle::Custom)?;
+        let far = |i: usize| {
+            let q = hom_apply(&t, mesh.points[i]);
+            (q[0] - at[0]).hypot(q[1] - at[1])
+        };
+        (0..mesh.points.len()).filter(|&i| mesh.is_split_point(i)).min_by(|&a, &b| far(a).total_cmp(&far(b)))
+    };
+    let index = at.map_or(picked, nearest);
+    let (index, out) =
+        index.and_then(|i| Some((i, converted_as_placed(&w, i, &t)?))).ok_or_else(|| bad(CMD, "the warp has no split point to convert there"))?;
+    if let Some(id) = stored {
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let locks = doc.effective_locks(id);
+        if locks.position || locks.all {
+            let name = doc.layer(id).map_or("", |l| l.name.as_str());
+            return Err(EngineError::Other(format!("layer \"{name}\" is locked")));
+        }
+        // Smooth to corner moves nothing, and corner to smooth moves nothing that already lies on a line: only a
+        // mesh that changes has to be drawn again (and needs the contents to do it).
+        let pixels = if out.mesh != w.mesh { Pixels::Require } else { Pixels::Keep };
+        store_warp(s, "Convert Warp Anchor Point", id, &out, pixels)?;
+        return Ok(json!({"layer": id.0, "warp": out, "corner": out.is_corner(index)}));
+    }
+    Ok(json!({"warp": out, "corner": out.is_corner(index)}))
 }
 
 /// Square preset size. `"default"` is 1. Numbers outside 1..=64 are rejected, not clamped.
@@ -796,11 +923,11 @@ fn grid_counts(cmd: &str, p: &Value) -> Result<(usize, usize)> {
 }
 
 /// Even `columns`×`rows` patches fitted to `w`. The surface stays; knots sit at `i/columns` across
-/// and `j/rows` down.
+/// and `j/rows` down. A corner point stays one where a new knot falls on it.
 fn resize_warp(w: &Warp, columns: usize, rows: usize) -> Warp {
     let mesh = w.to_mesh(1, 1);
     let knots = |n: usize| -> Vec<f64> { (0..=n).map(|i| i as f64 / n as f64).collect() };
-    Warp::custom(BezierMesh::fit(&|s, t| mesh.eval(s, t), knots(columns), knots(rows)), w.bounds)
+    Warp::custom(BezierMesh::fit(&|s, t| mesh.eval(s, t), knots(columns), knots(rows)), w.bounds).with_corners(&w.corners)
 }
 
 fn grid(s: &mut Session, p: &Value) -> Result<Value> {
@@ -841,6 +968,7 @@ pub fn specs() -> Vec<CommandSpec> {
     const P: &str = r##"{"layer":id?,"rect":[x0,y0,x1,y1]? (warp box; default = layer content ∩ selection),"style":"custom|none|arc|arcLower|arcUpper|arch|bulge|shellLower|shellUpper|flag|wave|fish|rise|fisheye|inflate|squeeze|twist|cylinder","bend":%=50,"hDistort":%,"vDistort":%,"vertical":bool,"values":[left,bottom,right,top,topDepth,bottomDepth,wrap]? (cylinder: silhouettes and edges in document px, the ellipses' depths in half-axis units, wrap 0..1; horizontal only),"mesh":{"us":[0,…,1],"vs":[0,…,1],"points":[[x,y]…]} ((3c+1)×(3r+1) control points, row-major, document px; on a smart object `us`/`vs` span the source contents, so points equal to the placement are an identity warp even when it is skewed),"grid":[cols,rows]?,"warp":{full warp object}?,"interpolation":"bicubic|bilinear|nearest","stepName":"Warp|Free Transform"="Warp" (History step name; Free Transform's warp toggle sends "Free Transform"; any other value is refused)} — on a type layer a style (or none) sets its Warp Text and the type stays editable"##;
     const S: &str = r##"{"warp":{…}? (the warp being edited; returned split),"rect":[x0,y0,x1,y1]?,"style":str?,"mesh":{…}?,"grid":[cols,rows]? (with custom style),"bend":%?,"hDistort":%?,"vDistort":%?,"vertical":bool?,"values":[left,bottom,right,top,topDepth,bottomDepth,wrap]? (cylinder),"at":[x,y]? (document point; default = middle of the patch)} — pass only `at` or no options to edit the active smart object's warp; the other options require `warp`, `style` or `mesh`. A split adds only its own line: a 1×1 custom mesh (the Default grid, whose thirds are only guide lines) and a preset fitted as one patch are cut as they are, so splitWarpCrosswise on an identity custom warp returns a 2×2 mesh; without `at` its knots are at 0, 1/2 and 1, with `at` the new knots are where it points. A line is refused within 1 % of a patch's width or height from the box edge or another line, and at the 64-line limit: a crosswise split then adds only the other one, and with none to add a split fails ("nothing to split or remove there")."##;
     const G: &str = r##"{"warp":{…}? (the warp being edited; returned with the new mesh),"rect":[x0,y0,x1,y1]?,"size":n|"default"|"3"|"4"|"5" (square patches, 1..=64; 1 and "default" are the single-patch grid),"columns":n?,"rows":n? (Grid › Custom…: columns × rows patches, both together, whole numbers 1..=50, instead of `size`)} — without `warp`/`style`/`mesh`, edits the active smart object's warp. The surface is kept and the new lines are real splits at i/n."##;
+    const C: &str = r##"{"at":[x,y] (document point; the split point nearest to it is converted),"warp":{…}? (the warp being edited; returned converted),"rect":[x0,y0,x1,y1]?,"mesh":{…}?,"grid":[cols,rows]?} — switches a split point, inside the grid or on its edge, between smooth (dragging a handle turns the opposite one, and inside the grid the crossing line's two handles too, by the same angle; a handle dragged onto its point turns none, and one dragged off its point only sends the opposite one straight across) and corner (the others stay); either way the two mesh points beside the dragged handle move with it, so the lines that cross there stay smooth (at a corner the dragged handle's own line may bend at the point); returns `corner`. Smooth to corner moves nothing, corner to smooth lines the handles up again. The corner points are the warp's `corners`, as [u,v] knots. Without `warp`, `mesh` or `style`, edits the active smart object's warp; a warp with no split point is refused."##;
     vec![
         CommandSpec {
             id: "edit.transform.warp",
@@ -903,6 +1031,16 @@ pub fn specs() -> Vec<CommandSpec> {
             run: |s, p| split(s, p, "edit.transform.removeWarpSplit", Split::Remove),
         },
         CommandSpec {
+            id: "edit.transform.convertWarpAnchorPoint",
+            label: "Convert Warp Anchor Point",
+            menu: &["Edit", "Transform"],
+            shortcut: None,
+            params: C,
+            enabled: has_layer,
+            journal: true,
+            run: convert_anchor,
+        },
+        CommandSpec {
             id: "edit.transform.warpGrid",
             label: "Warp Grid",
             menu: &[],
@@ -938,6 +1076,10 @@ mod warp_remove_split_default_grid_tests;
 mod warp_pref_hard_edge_tests;
 
 #[cfg(test)]
+#[path = "warp_convert_anchor_tests.rs"]
+mod warp_convert_anchor_tests;
+
+#[cfg(test)]
 #[path = "warp_custom_grid_tests.rs"]
 mod warp_custom_grid_tests;
 
@@ -952,3 +1094,7 @@ mod warp_several_targets_refused_tests;
 #[cfg(test)]
 #[path = "warp_mixed_targets_refused_tests.rs"]
 mod warp_mixed_targets_refused_tests;
+
+#[cfg(test)]
+#[path = "warp_generative_refused_tests.rs"]
+mod warp_generative_refused_tests;

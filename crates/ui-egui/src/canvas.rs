@@ -28,11 +28,13 @@ pub(crate) mod background_redraw;
 pub(crate) mod cam_preview;
 pub mod canvas_tool_menu;
 pub mod channel_view;
+pub(crate) mod crop_past_canvas;
 pub(crate) mod cursor_policy;
 mod display;
 pub(crate) mod document_area;
 pub(crate) mod document_display;
 pub(crate) mod document_windows;
+pub(crate) mod drag_picture;
 mod eyedropper_tool;
 pub(crate) mod filter_preview;
 pub mod gpu_canvas;
@@ -228,7 +230,7 @@ pub fn canvas_view(
         // A document switched while a button is down ends the gesture of the document it began on.
         tools::end_foreign_gesture(app, &ctx, doc.id.0);
     }
-    let flip = app.ui.view.flip_horizontal;
+    let flip = view.flip_horizontal;
     let pass = document_display::CanvasPass { ctx: &ctx, host, doc: &doc, output, rect, ppp, flip, aspect };
     let shown = document_display::show(app, ui, &mut view, &pass);
     canvas_tool_menu::run(ui, app, &shown.output, &shown.response, shown.guides.as_ref(), shown.overlay_context);
@@ -260,6 +262,9 @@ mod tab_profile_mismatch_mark_tests;
 
 #[cfg(test)]
 mod tabs_tests;
+
+#[cfg(test)]
+mod document_tab_menu_position_tests;
 
 #[cfg(test)]
 #[path = "screen_mode_floating_documents_tests.rs"]

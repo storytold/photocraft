@@ -17,7 +17,11 @@ mod scrollbar_hover;
 pub(crate) mod selection;
 
 #[cfg(test)]
+mod momentary_zoom_other_tile_tests;
+#[cfg(test)]
 mod momentary_zoom_scrubby_tests;
+#[cfg(test)]
+mod space_pan_floating_document_tests;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -684,10 +688,11 @@ impl Preflight<'_, '_> {
             if tool == Tool::AdjustmentBrush {
                 return crate::adjustment_brush::press_refused(app);
             }
-            // Auto-Select's press picks the layer to move, so the hidden active layer is not its target.
+            // Auto-Select's press picks the layer to move, so the hidden active layer is not its target. A press inside
+            // the selection picks nothing while a layer is active (#27053); with none, it picks.
             // ⌘ flips Auto-Select only in the Move tool itself, not in the Move that ⌘ summons (#9619).
             let flip = mods.cmd && app.ui.tool == Tool::Move;
-            let picks = tool == Tool::Move && !crate::move_ui::moves_selected_pixels_with(app, tool) && app.ui.tool_options.move_auto_select != flip;
+            let picks = tool == Tool::Move && !crate::move_ui::press_inside_selection(app, at) && app.ui.tool_options.move_auto_select != flip;
             // The Spot Healing Brush's Alt-click heals nothing whatever the target is, so its alert comes before the
             // target-painting refusals (#12563).
             let refused = crate::retouch_ui::spot_healing_alt_click(app, tool, mods)
@@ -1175,8 +1180,8 @@ pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: 
     if let Some(pan) = response.pan {
         scroll_all_windows::follow(app, source, pan);
     }
-    if let Some(step) = response.zoom_step {
-        zoom_all_windows::follow(app, source, step);
+    if let (Some(_), Some(next)) = (response.zoom_step, response.view) {
+        zoom_all_windows::follow(app, source, next);
     }
     // PLAN: the sheet sends `response.ignored_press` under Blur Gallery to the momentary Zoom (p01 §2.2 dialog row); the
     // framework gives a press no way to start a momentary tool, so the press stays ignored.

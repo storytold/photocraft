@@ -15,6 +15,7 @@ mod channels;
 pub mod clarity;
 mod color;
 mod grain;
+pub mod light;
 pub mod raw_develop;
 pub mod temperature_tint;
 mod tone;
@@ -208,7 +209,7 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
             apply_tone(buf, *space, &luts, identity, float_tone_extrapolates(adj, depth, mode));
         }
         Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, .. } => {
-            let table = (!*colorize && ranges.iter().any(|r| !r.is_neutral())).then(|| hue_range_tables(ranges, depth == Some(SampleType::F32)));
+            let table = (!*colorize && ranges.iter().any(|r| !r.is_neutral())).then(|| hue_range_tables(ranges, depth));
             map_rgb(buf, |c| {
                 let (dh, ds, dl) = match &table {
                     Some(t) => {
@@ -350,6 +351,14 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                 p[..3].copy_from_slice(&o);
             }
         }
+        // Without the document (a lone buffer, a colour preview) the buffer is the whole image; the
+        // compositor finds the image's tones once for a render (`Ctx::apply_layer_adjustment`).
+        Adjustment::Light { contrast, .. } => match light::controls(adj) {
+            Some(controls) if mode == ColorMode::Rgb && depth != Some(SampleType::F32) => {
+                light::LightTone::new(&controls, light::LightImage::new(buf).as_ref()).apply(buf)
+            }
+            _ => apply_in_canvas(&Adjustment::light_as_brightness_contrast(*contrast), buf, transfer, depth, mode, canvas),
+        },
         Adjustment::ClarityDehaze { clarity: amount, dehaze } => clarity::apply(buf, *amount, *dehaze, depth, transfer.is_linear()),
         // Without the document's canvas (a lone buffer, a colour preview) the buffer is the frame;
         // the compositor passes the canvas (`Ctx::apply_adjustment`).
@@ -385,9 +394,10 @@ pub fn tile_reach(adj: &Adjustment) -> i32 {
     }
 }
 
-/// Whether `adj`'s result at a pixel depends on the whole image (Dehaze: the haze colour).
+/// Whether `adj`'s result at a pixel depends on the whole image (Dehaze: the haze colour; Light: the
+/// tones of the image and of each pixel's surroundings).
 pub fn whole_image(adj: &Adjustment) -> bool {
-    matches!(adj, Adjustment::ClarityDehaze { dehaze, .. } if clarity::whole_image(*dehaze))
+    matches!(adj, Adjustment::ClarityDehaze { dehaze, .. } if clarity::whole_image(*dehaze)) || light::controls(adj).is_some_and(|c| c.reads_image())
 }
 
 /// What one straight-alpha sRGB colour becomes under `adj` in an 8-bit RGB document: [`apply_in`] over a 1 x 1 buffer,
@@ -553,6 +563,8 @@ mod curves_channel_composite_tests;
 #[cfg(test)]
 mod gradient_map_grayscale_tests;
 #[cfg(test)]
+mod levels_cmyk_composite_tests;
+#[cfg(test)]
 mod levels_degenerate_input_tests;
 #[cfg(test)]
 mod threshold_luminance_ties_tests;
@@ -561,6 +573,9 @@ mod tone_tests;
 
 #[cfg(test)]
 mod hue_saturation_range_multiply_tests;
+
+#[cfg(test)]
+mod hue_range_edges_tests;
 
 /// Legacy Brightness/Contrast scales contrast around 128 of 255 (contrast 80 keeps 128 at 128,
 /// measured on Photoshop 27.11; a 0.5 pivot moved it to 130).

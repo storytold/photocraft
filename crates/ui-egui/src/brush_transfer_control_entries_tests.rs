@@ -72,7 +72,7 @@ fn wetness_mix_angle_and_unmeasured_controls_keep_their_entries() {
     assert_eq!(entries(&mut transfer, 2), six);
     assert_eq!(entries(&mut transfer, 3), six);
     let mut shape = harness(1, BrushSettings::default(), Tool::MixerBrush);
-    assert_eq!(entries(&mut shape, 0), six, "Size Jitter keeps its entries");
+    assert_eq!(entries(&mut shape, 0), FIVE, "Size Jitter leaves out Rotation too (#27448)");
     let mut angle = six.clone();
     angle.extend(["Initial Direction", "Direction"]);
     assert_eq!(entries(&mut shape, 1), angle);

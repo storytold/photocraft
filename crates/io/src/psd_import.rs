@@ -62,8 +62,9 @@ pub(crate) struct Ctx<'a> {
     pub dpi: f32,
     /// The parsed `Txt2` block (type settings EngineData lacks, e.g. optical kerning).
     pub txt2: Option<photocraft_text::engine_data::Value>,
-    /// Smart-filter caches from the global `FEid`/`FXid` blocks (filter masks, by placed id).
-    pub filter_effects: Vec<craft_psd::filter_effects::FilterEffectsItem>,
+    /// Smart-filter caches from the global `FEid`/`FXid` blocks (filter masks, by placed id;
+    /// the first item of an id wins).
+    pub filter_effects: std::collections::HashMap<String, craft_psd::filter_effects::FilterEffectsItem>,
     /// Filter-mask pixels decoded once per placed id. Each layer applies its own switches to a
     /// surface clone, sharing tile storage even when its enabled/linked state differs.
     pub filter_masks: std::collections::HashMap<String, Option<Surface>>,
@@ -457,7 +458,7 @@ impl Ctx<'_> {
         let surface = if let Some(done) = self.filter_masks.get(placed) {
             done.clone()
         } else {
-            let item = self.filter_effects.iter().find(|i| i.id == placed);
+            let item = self.filter_effects.get(placed);
             let surface = match item.map(|item| crate::smart_map::mask_surface_from_item(item, self.mask_fmt.sample)).transpose() {
                 Ok(surface) => surface.flatten(),
                 Err(e) => {
@@ -605,6 +606,33 @@ impl Ctx<'_> {
         self.warn(format!("layer \"{name}\": its {layout} layout is kept and saved, but {not_drawn}; {shown}"));
     }
 
+    /// Tells which settings of a Light layer the document does not apply: only 8 and 16-bit RGB documents draw
+    /// Light; elsewhere it shows as Brightness/Contrast with the layer's Contrast. The settings are kept and saved.
+    fn warn_light_not_drawn(&mut self, name: &str, adj: &photocraft_doc::Adjustment) {
+        let photocraft_doc::Adjustment::Light { exposure, contrast, highlights, shadows, whites, blacks } = adj else { return };
+        if photocraft_doc::Adjustment::holds_light(self.fmt.mode, self.fmt.sample) {
+            return;
+        }
+        let others = [exposure, highlights, shadows, whites, blacks].iter().any(|v| **v != 0.0);
+        let clipped = matches!(
+            photocraft_doc::Adjustment::light_as_brightness_contrast(*contrast),
+            photocraft_doc::Adjustment::BrightnessContrast { contrast: kept, .. } if kept != *contrast
+        );
+        let mut lost = Vec::new();
+        if others {
+            lost.push("exposure, highlights, shadows, whites and blacks are not applied");
+        }
+        if clipped {
+            lost.push("the contrast is held within Brightness/Contrast's range there");
+        }
+        if !lost.is_empty() {
+            self.warn(format!(
+                "layer \"{name}\": Light needs an 8 or 16-bit RGB document, so this one is shown as Brightness/Contrast with the contrast: {}; the settings are kept and saved",
+                lost.join(", and ")
+            ));
+        }
+    }
+
     fn layer_from_record(&mut self, rec: &LayerRecord) -> Layer {
         let name = rec.name();
         let fill_key = [b"SoCo", b"GdFl", b"PtFl"].into_iter().find(|k| rec.block(k).is_some());
@@ -635,10 +663,11 @@ impl Ctx<'_> {
             // Kept verbatim for saving, but it renders as nothing: say so rather than open the
             // layer silently without its effect (#1763).
             if matches!(adj, photocraft_doc::Adjustment::Unsupported { .. }) {
-                // Photoshop 2026's Light adjustment shares the Brightness/Contrast key (#6542).
+                // A Light adjustment shares the Brightness/Contrast key (#6542); `adjust_map` reads
+                // the usual form (#6543), so this one is in another brightness mode or lacks a setting.
                 let light = k == b"brit" && adjust_map::is_extended_brit(cged);
                 let why = if light {
-                    " (Light adjustments, with Exposure, Highlights, Shadows, Whites and Blacks, aren't supported yet)".to_string()
+                    " (a setting is missing, or it is in a form PhotoCraft doesn't know)".to_string()
                 } else {
                     adjust_map::unreadable_reason(k, &data).map(|r| format!(" ({r})")).unwrap_or_default()
                 };
@@ -647,6 +676,9 @@ impl Ctx<'_> {
                     if light { "Light" } else { adjust_map::label(k) }
                 ));
             }
+            // Light is read in every mode, but only 8 and 16-bit RGB documents draw it: elsewhere the
+            // compositor shows Brightness/Contrast with its Contrast. Unedited, the block is saved as read.
+            self.warn_light_not_drawn(&name, &adj);
             // Photoshop's CMYK Channel Mixer is checked against its own files, but not yet with
             // Monochrome on (#8047): say so. Unedited, its block is saved back as it was read.
             if matches!(adj, photocraft_doc::Adjustment::ChannelMixer { cmyk: Some(_), monochrome: true, .. }) {
@@ -828,7 +860,7 @@ impl Ctx<'_> {
                     None => {
                         // Every distinct source is kept until the import ends, so what they add up to is
                         // bounded: past the limit the layer keeps its stored pixels, unmixed.
-                        let item = self.filter_effects.iter().find(|i| i.id == p.placed);
+                        let item = self.filter_effects.get(&p.placed);
                         // The surface keeps whole tiles over the item's rect, not its logical pixels.
                         let cost = item
                             .map_or(0, |i| photocraft_raster::tile_storage_bytes(Rect::new(i.rect.left, i.rect.top, i.rect.right, i.rect.bottom), &self.fmt));
@@ -1698,7 +1730,7 @@ fn psd_to_document_global(
         fatal_error: None,
         dpi: doc.resolution_dpi,
         txt2: global.iter().find(|(_, k, _)| k == b"Txt2").and_then(|(_, _, d)| photocraft_text::psd::parse_txt2(d)),
-        filter_effects: Vec::new(),
+        filter_effects: Default::default(),
         filter_masks: Default::default(),
         unfiltered: Default::default(),
         unfiltered_bytes: 0,
@@ -1719,7 +1751,11 @@ fn psd_to_document_global(
             return None;
         }
         match craft_psd::filter_effects::FilterEffects::parse(data) {
-            Ok(fx) => cx.filter_effects.extend(fx.items),
+            Ok(fx) => {
+                for item in fx.items {
+                    cx.filter_effects.entry(item.id.clone()).or_insert(item);
+                }
+            }
             Err(e) => cx.warn(format!("smart filter masks ({}) could not be read: {e}", String::from_utf8_lossy(key))),
         }
     }

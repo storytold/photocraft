@@ -157,6 +157,8 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // runs outside the codec, which keeps that operand to itself. A new edit starts from the stored value.
     let edit_start_id = ui.scope_id().with("feather-edit-start");
     let edit_start = ui.data(|data| data.get_temp::<f64>(edit_start_id)).unwrap_or(value);
+    // Dragging the marquees' label moves the value 1 px per point (#27212). The lassos' was not measured and keeps 0.1 px.
+    let scrub = if matches!(app.ui.tool, Tool::Lasso | Tool::PolygonLasso | Tool::MagneticLasso) { 0.1 } else { 1.0 };
     let shown = Field::new(caption.clone())
         .side(SideLabel::new().scrub(true))
         .id_salt("feather")
@@ -165,6 +167,7 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             NumberField::new(caption.clone(), Bind::given(Some(value)))
                 .range(0.0..=1000.0)
                 .step(0.1)
+                .scrub_step(scrub)
                 .commit_decimals(1)
                 .unit_kind(UnitKind::Pixels)
                 .codec(NumberCodec::new(reader.clone(), 1).fixed().or_parse(feather_fallback(reader.clone(), other, edit_start)))
@@ -334,7 +337,7 @@ fn other_mark_entry(reader: Reader, other: char, start: Option<f64>) -> impl Fn(
     }
 }
 
-/// The Anti-alias checkbox over the shared tool option.
+/// The Anti-alias checkbox over the marquees' and lassos' shared option.
 fn anti_alias(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) {
     if let Some(next) = check(ui, label("Anti-alias"), app.ui.tool_options.anti_alias, enabled) {
         app.ui.tool_options.anti_alias = next;
@@ -584,12 +587,14 @@ fn wand(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         app.ui.tool_options.magic_wand_sample_size = size.pixels();
     }
     divider(ui);
-    if let Some(next) = number(ui, "tolerance", label("Tolerance"), f64::from(app.ui.tool_options.tolerance), 0.0..=255.0, None, None) {
-        app.ui.tool_options.tolerance = next as f32;
+    if let Some(next) = number(ui, "tolerance", label("Tolerance"), f64::from(app.ui.tool_options.magic_wand_tolerance), 0.0..=255.0, None, None) {
+        app.ui.tool_options.magic_wand_tolerance = next as f32;
     }
-    anti_alias(app, ui, true);
-    if let Some(next) = check(ui, label("Contiguous"), app.ui.tool_options.contiguous, true) {
-        app.ui.tool_options.contiguous = next;
+    if let Some(next) = check(ui, label("Anti-alias"), app.ui.tool_options.magic_wand_anti_alias, true) {
+        app.ui.tool_options.magic_wand_anti_alias = next;
+    }
+    if let Some(next) = check(ui, label("Contiguous"), app.ui.tool_options.magic_wand_contiguous, true) {
+        app.ui.tool_options.magic_wand_contiguous = next;
     }
     if let Some(next) = check(ui, label("Sample All Layers"), app.ui.tool_options.sample_all.magic_wand, true) {
         app.ui.tool_options.sample_all.magic_wand = next;
@@ -723,6 +728,10 @@ mod marquee_ratio_range_tests;
 #[cfg(test)]
 #[path = "../../marquee_feather_other_separator_tests.rs"]
 mod feather_other_separator_tests;
+
+#[cfg(test)]
+#[path = "../../marquee_feather_label_drag_tests.rs"]
+mod feather_label_drag_tests;
 
 #[cfg(test)]
 #[path = "../../selection_brush_options_tests.rs"]

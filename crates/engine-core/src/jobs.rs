@@ -1953,12 +1953,15 @@ impl Session {
         let live_commit = self.live_commit.take();
         self.sync_scratch_state();
         self.sync_mask_overlays();
-        // A refused Exact conversion or Fill must also undo its automatic floating-selection drop:
-        // their refusals (a palette that doesn't fit, a pattern too large to render, memory) say the
-        // document was not changed. The fill keys run Fill, so its refusals are theirs too (#27910).
+        // A refused Exact conversion, Fill, Warp or Content-Aware Scale must also undo its automatic
+        // floating-selection drop: their refusals (a palette that doesn't fit, a pattern too large to
+        // render, memory, a generative layer) say the document was not changed. The fill keys run
+        // Fill, so its refusals are theirs too (#27910).
         let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
             || id == "edit.fill"
             || crate::channel_cmds::FILL_KEY_IDS.contains(&id)
+            || id == "edit.transform.warp"
+            || id == "edit.contentAwareScale"
         {
             self.active.and_then(|index| {
                 self.docs
@@ -2070,6 +2073,21 @@ impl Session {
                 && !self.tools.mask_targeted;
             if id == "image.adjustments.gradientMap" || pixel_gradient_layer {
                 supply_gradient_map_source(&mut params, || gradient_map_default_source(gradient_map_swatches(&self.tools)));
+            }
+        }
+        // A new Color Balance layer's omitted checkbox takes the session choice, written into the params that are both run and
+        // journaled so a recorded step repeats what it created. Action playback and batches keep their own default (checked); a script's steps take the session choice like direct commands.
+        if id == "layer.newAdjustmentLayer.colorBalance"
+            && self.recording.playing == 0
+            && self.recording.batch_depth == 0
+            && params.get("preserveLuminosity").is_none_or(Value::is_null)
+            && let Some(last) = self.edit_state.color_balance_preserve_luminosity
+        {
+            match &mut params {
+                Value::Object(map) => {
+                    map.insert("preserveLuminosity".into(), last.into());
+                }
+                _ => params = json!({"preserveLuminosity": last}),
             }
         }
         // Pixel commands follow the Channels panel target unless the caller names one.
@@ -2323,7 +2341,8 @@ impl Session {
         if !extra.is_empty()
             && let Some(st) = self.active_mut()
         {
-            st.last_damage = Some(d.union(&extra));
+            // The layer is laid out again under any Clarity and Dehaze or Light layer above it.
+            st.last_damage = Some(d.union(&crate::damage::grow_spatial(&st.doc, extra)));
             st.record_damage();
         }
     }

@@ -72,6 +72,7 @@ pub(crate) fn each_pass(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::transform_tool::poll_preview(app, ctx);
     crate::cas_transform::tick(app, ctx);
     crate::background_redraw::poll_all(app);
+    super::drag_picture::each_pass(app, ctx);
     crate::layer_transfer::prepare(app, ctx);
     // Pen pressure/tilt for the tools' events (mouse = 1.0), unless Preferences › Tools › Use Tablet Pressure is off;
     // the pen's eraser end selects the Eraser.
@@ -461,6 +462,10 @@ mod status_bar_in_document_area_tests;
 #[cfg(test)]
 #[path = "arrange_new_window_tab_tests.rs"]
 mod arrange_new_window_tab_tests;
+
+#[cfg(test)]
+#[path = "flip_active_view_tests.rs"]
+mod flip_active_view_tests;
 
 #[cfg(test)]
 #[path = "close_command_one_view_tests.rs"]

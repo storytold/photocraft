@@ -62,9 +62,9 @@ pub(crate) fn layer_thumb_frame(layer: &photocraft_doc::Layer, area: photocraft_
 }
 
 /// The shape of a thumbnail picture of document area `frame`, which the Layers panel fits into its
-/// thumbnail box (#20343, #20344).
-pub(crate) fn thumb_aspect_of(frame: photocraft_geom::Rect) -> craft::ui::list::ThumbAspect {
-    craft::ui::list::ThumbAspect::of_size(frame.width().max(1) as f32, frame.height().max(1) as f32)
+/// thumbnail box (#20343, #20344). `stretch` scales its width (the view's pixel aspect, #27931).
+pub(crate) fn thumb_aspect_of(frame: photocraft_geom::Rect, stretch: f32) -> craft::ui::list::ThumbAspect {
+    craft::ui::list::ThumbAspect::of_size(frame.width().max(1) as f32 * stretch, frame.height().max(1) as f32)
 }
 
 impl PhotocraftApp {
