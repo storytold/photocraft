@@ -790,7 +790,7 @@ fn fill_keeping_alpha(
 enum FillContents {
     /// A colour, and the same one as Edit › Fill takes it.
     Color([f32; 4], Source<'static>),
-    /// The Foreground or Background Color with the CMYK inks it was picked with.
+    /// The Foreground or Background Color with the CMYK inks it was picked with, in a CMYK document.
     Inks(Source<'static>),
     /// The layer as it is in this history state or snapshot.
     History(std::sync::Arc<Document>),
@@ -805,7 +805,7 @@ fn fill_contents(s: &Session, p: &Value, mode: BlendMode) -> Result<FillContents
     };
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let swatch = |role, color| match edit_fill_source(s, color, s.tools.picked_role_cmyk(role)) {
-        inks @ Source::Cmyk { .. } => FillContents::Inks(inks),
+        inks @ Source::Cmyk { .. } if st.doc.mode == ColorMode::Cmyk => FillContents::Inks(inks),
         source => FillContents::Color(color, source),
     };
     let gray = |v| Ok(FillContents::Color([v, v, v, 1.0], Source::Color([v, v, v, 1.0])));

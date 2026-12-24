@@ -126,6 +126,23 @@ fn the_foreground_and_background_keep_their_picked_inks() {
     }
 }
 
+/// Inks only matter in CMYK: elsewhere the Foreground Color fills as the same `color` does.
+#[test]
+fn picked_inks_change_nothing_outside_cmyk() {
+    let red = [0.8, 0.2, 0.2];
+    let colors = json!({"foreground": red, "foregroundCmyk": [0.1, 0.9, 0.9, 0.1]});
+    for document in DOCUMENTS.into_iter().filter(|(name, ..)| *name != "CMYK") {
+        for preserve in [true, false] {
+            let filled = |contents: &str| {
+                let fill = json!({"contents": contents, "color": red, "opacity": 60, "preserveTransparency": preserve});
+                let [path, _] = filled_with_colors(document, &colors, &fill);
+                path
+            };
+            assert_eq!(filled("foreground"), filled("color"), "{}, Preserve Transparency {preserve}", document.0);
+        }
+    }
+}
+
 #[test]
 fn a_mode_edit_fill_refuses_is_refused_and_changes_nothing() {
     let mut s = session(DOCUMENTS[6]);
