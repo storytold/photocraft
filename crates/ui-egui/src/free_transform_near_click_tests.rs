@@ -69,7 +69,7 @@ fn steps(app: &PhotocraftApp) -> usize {
 }
 
 fn selected(app: &PhotocraftApp) -> Vec<LayerId> {
-    app.session.active().unwrap().selected_layers()
+    app.session.active().unwrap().selected_layers().to_vec()
 }
 
 #[test]
@@ -114,7 +114,7 @@ fn a_click_past_the_zone_applies_the_box_and_selects_nothing() {
             }
             zoom(&mut app, 4.0);
             let index = app.session.active_index().unwrap();
-            app.ui.views[index].center = at;
+            app.ui.views[index].center = at.map(|v| v as f32);
             testing::shown(&mut app);
             let before = steps(&app);
             click(&mut app, at);

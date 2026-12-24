@@ -50,7 +50,7 @@ fn zoom_in_on(app: &mut PhotocraftApp, at: [f64; 2]) {
     let index = app.session.active_index().unwrap();
     let pixels_per_point = app.ctx().pixels_per_point();
     app.ui.views[index].set_zoom(4.0, pixels_per_point);
-    app.ui.views[index].center = at;
+    app.ui.views[index].center = at.map(|v| v as f32);
     app.ui.views[index].clear_pending();
     crate::canvas::testing::shown(app);
 }
