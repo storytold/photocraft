@@ -1341,16 +1341,16 @@ fn memory_share_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, available: f6
             }
         };
         button(ui, "minus", tl!("Use Less Memory"), tl!("Lowers the amount by 1% of the available RAM."), stored > MEMORY_LEAST_MB, -step);
-        let mut at = stored;
-        Slider::new(Bind::bound(&mut at), MEMORY_LEAST_MB..=available)
-            .label(label)
-            .step(step)
-            .value_text(format!("{} MB", whole(whole_mb(stored))))
-            .tooltip(tip)
-            .show(ui);
+        // The bar works in whole percents, so a key or wheel step moves the setting by exactly one, also from a typed
+        // amount between two. Its left end is the least amount.
+        let least = f64::from(memory_percent_of(MEMORY_LEAST_MB, available));
+        let thumb = f64::from(percent).max(least);
+        let mut at = thumb;
+        Slider::new(Bind::bound(&mut at), least..=100.0).label(label).step(1.0).value_text(format!("{} MB", whole(whole_mb(stored)))).tooltip(tip).show(ui);
         button(ui, "plus", tl!("Use More Memory"), tl!("Raises the amount by 1% of the available RAM."), stored < available, step);
-        if at != stored {
-            mb = at.clamp(MEMORY_LEAST_MB, available);
+        let at = at.round();
+        if at != thumb {
+            mb = if at <= least { MEMORY_LEAST_MB } else { (available * at / 100.0).clamp(MEMORY_LEAST_MB, available) };
         }
     });
     if mb != stored {

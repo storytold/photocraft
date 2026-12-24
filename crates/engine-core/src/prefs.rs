@@ -1164,13 +1164,14 @@ impl Performance {
     }
 
     /// The one limit of Preferences › Performance › Memory Usage on a machine with `ram` bytes, in bytes:
-    /// `ram / 100 * percent` (integer division, so it rounds down). `None` and `Some(0)` mean unknown and give
+    /// `ram / 100 * percent` (integer division, so it rounds down), at most the share the process may take
+    /// ([`photocraft_raster::memory::MAX_PROCESS_PERCENT`]). `None` and `Some(0)` mean unknown and give
     /// [`Performance::memory_usage_mb`], capped on the web, where a saved 8192 is larger than the module's address
     /// space. A limit in MB that was not turned into a percent yet still holds.
     fn memory_limit_for(&self, ram: Option<u64>) -> u64 {
         let mb = u64::from(honoured_memory_usage_mb(self.memory_usage_mb, cfg!(target_arch = "wasm32"))) << 20;
         let Some(ram) = ram.filter(|&r| r > 0) else { return mb };
-        let share = |percent: u8| ram / 100 * u64::from(percent.clamp(1, 100));
+        let share = |percent: u8| ram / 100 * u64::from(percent.clamp(1, photocraft_raster::memory::MAX_PROCESS_PERCENT));
         if self.memory_usage_mb == DEFAULT_MEMORY_USAGE_MB {
             share(self.memory_usage_percent.unwrap_or(DEFAULT_MEMORY_USAGE_PERCENT))
         } else {
@@ -2612,6 +2613,9 @@ impl Preferences {
         {
             next.performance.memory_usage_percent = Some(nearest_memory_percent(next.performance.memory_usage_mb, ram));
             next.performance.memory_usage_mb = DEFAULT_MEMORY_USAGE_MB;
+        } else if path == "performance" {
+            // The whole section can hold both limits, as a file can.
+            next.performance.adopt_memory_percent(crate::memory::physical_memory());
         }
         if !defer_gridline_range
             && (matches!(path, validate::GRIDLINE_EVERY | "guidesGridAndSlices")

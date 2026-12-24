@@ -42,7 +42,7 @@ fn an_older_limit_in_mb_becomes_the_nearest_percent() {
         let mut p = performance(saved.clone());
         p.adopt_memory_percent(Some(ram));
         assert_eq!(p.memory_usage_percent, Some(percent), "{saved}");
-        assert_eq!(p.history_budget_for(Some(ram)), budget(ram / 100 * u64::from(percent)), "{saved}: the percent is the only limit left");
+        assert_eq!(p.history_budget_for(Some(ram)), budget(ram / 100 * u64::from(percent.min(95))), "{saved}: the percent is the only limit left");
     }
 }
 
@@ -80,6 +80,18 @@ fn the_last_of_the_two_keys_set_is_the_limit() {
     let share = |percent: u64| budget(ram / 100 * percent);
     assert_eq!(p.performance.history_budget_bytes(), share(80), "no MB limit stays behind");
     p.set("performance.memoryUsagePercent", json!(100)).unwrap();
-    assert_eq!(p.performance.history_budget_bytes(), share(100));
-    assert_eq!(u64::from(p.performance.effective_memory_usage_mb()), (ram / 100 * 100) >> 20, "the transform and GPU budgets read the same limit");
+    assert_eq!(p.performance.history_budget_bytes(), share(95), "no more than the process may take");
+    assert_eq!(u64::from(p.performance.effective_memory_usage_mb()), (ram / 100 * 95) >> 20, "the transform and GPU budgets read the same limit");
+}
+
+/// A script can write the whole section: an MB limit in it must not stay behind, where the page never shows it.
+#[test]
+fn a_limit_in_mb_inside_the_whole_section_becomes_the_percent() {
+    let Some(ram) = ram() else { return };
+    let mb = u32::try_from((ram >> 20) / 4).unwrap() | 1;
+    let mut p = Preferences::default();
+    p.set("performance", json!({"memoryUsageMb": mb, "memoryUsagePercent": 70})).unwrap();
+    assert_eq!(p.performance.memory_usage_percent, Some(25), "the lower of the two");
+    p.set("performance.memoryUsagePercent", json!(80)).unwrap();
+    assert_eq!(p.performance.history_budget_bytes(), budget(ram / 100 * 80), "no MB limit stays behind");
 }

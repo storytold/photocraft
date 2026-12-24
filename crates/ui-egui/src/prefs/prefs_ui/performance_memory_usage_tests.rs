@@ -126,6 +126,32 @@ fn the_bar_runs_from_the_least_amount_to_the_whole_machine() {
     assert!(disabled(&h, MORE) && !disabled(&h, LESS), "+ is greyed at the maximum");
 }
 
+/// Left and Right on the bar move the setting by one percent each, from a stored percent, from a typed amount between
+/// two, and away from the least amount. On 19200 MB the least amount is half a percent, on 8192 MB more than one.
+#[test]
+fn an_arrow_key_on_the_bar_moves_one_percent() {
+    for ram in [8192, RAM_MB, 19200] {
+        let mut h = rows(Some(ram), 34);
+        let key = |h: &mut Rows, key, expected: u32| {
+            h.get_by_role_and_label(Role::Slider, AMOUNT).focus();
+            h.run_steps(2);
+            h.key_press(key);
+            h.run_steps(3);
+            assert_eq!(percent(h), expected, "{key:?} on {ram} MB");
+            assert_eq!(amount(h), super::whole_mb(ram as f64 * f64::from(expected) / 100.0), "the amount of that percent");
+        };
+        key(&mut h, egui::Key::ArrowLeft, 33);
+        key(&mut h, egui::Key::ArrowRight, 34);
+        key(&mut h, egui::Key::ArrowRight, 35);
+        type_amount(&mut h, &(ram * 497 / 1000).to_string());
+        assert_eq!(percent(&h), 49);
+        key(&mut h, egui::Key::ArrowRight, 50);
+        drag_to_end(&mut h, false);
+        assert_eq!(amount(&h), 96.0);
+        key(&mut h, egui::Key::ArrowRight, 2);
+    }
+}
+
 /// The browser reports no memory size: the amount in MB is the setting there, with nothing about a share.
 #[test]
 fn without_a_known_memory_size_the_page_keeps_the_field_in_mb() {

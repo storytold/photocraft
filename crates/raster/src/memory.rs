@@ -42,11 +42,14 @@ pub struct Budgets {
     pub transient_bytes: u64,
 }
 
+/// The largest share of the machine's memory the process may take, in percent; the rest stays for the system.
+pub const MAX_PROCESS_PERCENT: u8 = 95;
+
 /// Other applications and untiled buffers count against the same ceiling. Keep both system
 /// headroom and a working reserve; virtual address-space size is deliberately not treated as RSS.
 pub fn budgets(policy: Policy, sample: Snapshot, resident_tiles: u64) -> Budgets {
     let ceiling = match (policy.percent, sample.total_bytes) {
-        (Some(p), total) if total > 0 => total / 100 * u64::from(p.clamp(1, 95)),
+        (Some(p), total) if total > 0 => total / 100 * u64::from(p.clamp(1, MAX_PROCESS_PERCENT)),
         _ => policy.absolute_bytes,
     }
     .max(MIB);
