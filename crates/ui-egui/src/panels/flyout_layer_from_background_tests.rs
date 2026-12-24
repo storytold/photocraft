@@ -33,7 +33,7 @@ fn row_ids(app: &PhotocraftApp) -> Vec<Option<String>> {
     panel_rows(app)
         .into_iter()
         .filter_map(|row| match row {
-            PanelRow::Command(c) => Some(Some(c.id.clone())),
+            PanelRow::Command(c) | PanelRow::Labelled(_, c) => Some(Some(c.id.clone())),
             PanelRow::Separator => Some(None),
             _ => None,
         })
@@ -44,10 +44,12 @@ fn row_ids(app: &PhotocraftApp) -> Vec<Option<String>> {
 fn with_the_background_active_the_menu_starts_with_layer_from_background_and_a_separator() {
     let mut app = doc_app();
     let mut others = row_ids(&app);
-    // AI Blend into Scene and its separator are not offered for the Background (#19634, measured, later).
-    if let Some(at) = others.iter().position(|id| id.as_deref() == Some(photocraft_engine::layer_menu_cmds::blend_into_scene::ID)) {
-        others.drain(at..(at + 2).min(others.len()));
+    // The block of Blending Options… and AI Blend into Scene, its separator, Frame from Layers… and Mask All Objects are
+    // not offered for the Background (#19634, #31439).
+    if let Some(at) = others.iter().position(|id| id.as_deref() == Some("layer.layerStyle.blendingOptions")) {
+        others.drain(at..(at + 3).min(others.len()));
     }
+    others.retain(|id| !matches!(id.as_deref(), Some("layer.new.frameFromLayers" | "layer.maskAllObjects")));
     select_background(&mut app);
     let ids = row_ids(&app);
     assert_eq!(ids.first().cloned().flatten().as_deref(), Some(FROM_BACKGROUND), "{ids:?}");

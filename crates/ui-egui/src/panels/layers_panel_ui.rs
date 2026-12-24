@@ -20,6 +20,13 @@ const OPTIONS_PREF: &str = "ui.layersPanelOptions";
 const CLIP_PREF: &str = "interface.clipThumbnailsToLayerBounds";
 const LOCK_LAYERS: &str = "layer.lockLayers";
 const DUPLICATE: &str = "layer.duplicate";
+const DELETE: &str = "layer.delete";
+const DELETE_HIDDEN: &str = "layer.delete.hiddenLayers";
+const BLENDING_OPTIONS: &str = "layer.layerStyle.blendingOptions";
+const FRAME_FROM_LAYERS: &str = "layer.new.frameFromLayers";
+const CONVERT_TO_SMART_OBJECT: &str = "layer.smartObjects.convertToSmartObject";
+const MASK_ALL_OBJECTS: &str = "layer.maskAllObjects";
+const RASTERIZE_STYLE: &str = "layer.rasterize.layerStyle";
 
 /// The Layers panel menu's own commands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet)]
@@ -133,6 +140,83 @@ pub(crate) fn shortcut_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     rows_for(app, true)
 }
 
+/// The Layer menu entries of the panel menu that are left out, not greyed, where they do not apply (#31439). `all`
+/// offers every one of them, for the shortcut list.
+struct LayerEntries<'a> {
+    app: &'a PhotocraftApp,
+    all: bool,
+    /// The one selected layer; `None` with several selected or none.
+    single: Option<&'a photocraft_doc::Layer>,
+    several: bool,
+}
+
+impl<'a> LayerEntries<'a> {
+    fn of(app: &'a PhotocraftApp, all: bool) -> Self {
+        let st = app.session.active();
+        let selected = st.map(|st| st.selected_layers()).unwrap_or_default();
+        let single = st.filter(|_| selected.len() == 1).and_then(|st| st.doc.layer(selected[0]));
+        Self { app, all, single, several: selected.len() > 1 }
+    }
+
+    /// Whether `id` applies to the selected layers: what the measured menu lists for their kind, as far as the Layer
+    /// menu has it live.
+    fn applies(&self, id: &str) -> bool {
+        use photocraft_doc::LayerContent as Content;
+        if id != DELETE_HIDDEN {
+            let Some(layer) = self.single else {
+                return self.several && !crate::layer_menu_ui::single_layer_only(id) && self.live(id);
+            };
+            let group = crate::layer_menu_ui::plain_group(layer);
+            let content = &layer.content;
+            let kind = match id {
+                FRAME_FROM_LAYERS => !group && !matches!(content, Content::Adjustment(_) | Content::Text(_) | Content::Shape(_)),
+                MASK_ALL_OBJECTS => matches!(content, Content::Raster(_) | Content::Smart(_) | Content::Adjustment(_)),
+                RASTERIZE_STYLE => !group,
+                photocraft_engine::layer_css_cmds::ID | photocraft_engine::layer_svg_cmds::ID => !matches!(content, Content::Adjustment(_)),
+                // A fully locked layer keeps its place, its look and its kind, as in the row menu (#18482).
+                DELETE | BLENDING_OPTIONS | CONVERT_TO_SMART_OBJECT => !layer.locks.all,
+                _ => true,
+            };
+            if !kind {
+                return false;
+            }
+        }
+        self.live(id)
+    }
+
+    fn live(&self, id: &str) -> bool {
+        // Frame from Layers runs Group from Layers before it makes the frame.
+        crate::menus::is_enabled(self.app, id) && (id != FRAME_FROM_LAYERS || self.app.session.is_enabled("layer.new.groupFromLayers"))
+    }
+
+    /// The rows of those `ids` that are offered.
+    fn rows(&self, ids: &[&'static str]) -> Vec<PanelRow> {
+        ids.iter().filter(|id| self.all || self.applies(id)).map(|id| self.row(id)).collect()
+    }
+
+    /// The row of `id`. Entries of a Layer submenu whose title needs the submenu's name ("Layer", "Hidden Layers",
+    /// "Layer Style") are named in full.
+    fn row(&self, id: &'static str) -> PanelRow {
+        let label = match id {
+            DELETE if self.single.is_some_and(crate::layer_menu_ui::plain_group) && !self.all => tl!("Delete Group"),
+            DELETE if self.several && !self.all => tl!("Delete Layers"),
+            DELETE => tl!("Delete Layer"),
+            DELETE_HIDDEN => tl!("Delete Hidden Layers"),
+            RASTERIZE_STYLE => tl!("Rasterize Layer Style"),
+            _ => return PanelRow::Command(CommandRef::new(id)),
+        };
+        PanelRow::Labelled(label.to_string().into(), CommandRef::new(id))
+    }
+}
+
+/// Adds `block` and the separator below it; nothing for an empty block.
+fn push_block(rows: &mut Vec<PanelRow>, block: Vec<PanelRow>) {
+    if !block.is_empty() {
+        rows.extend(block);
+        rows.push(PanelRow::Separator);
+    }
+}
+
 fn rows_for(app: &PhotocraftApp, all: bool) -> Vec<PanelRow> {
     // A pending crop's panel menu has nothing for its rows, only Tab Group (#17661).
     if !all && crate::layer_row_ui::CropRows::of(app).is_some() {
@@ -180,8 +264,10 @@ fn rows_for(app: &PhotocraftApp, all: bool) -> Vec<PanelRow> {
         command("layer.new.group"),
         // Duplicate Layer… opens the Duplicate Layer dialog, like Layer › Duplicate Layer… (#14615).
         command(DUPLICATE),
-        command("layer.new.groupFromLayers"),
     ]);
+    let entries = LayerEntries::of(app, all);
+    rows.extend(entries.rows(&[DELETE, DELETE_HIDDEN]));
+    rows.push(command("layer.new.groupFromLayers"));
     // Ungroup Layers, exports, Merge, Merge Visible and Create/Release Clipping Mask (#18480).
     if all || group_active {
         rows.push(command("layer.ungroupLayers"));
@@ -196,7 +282,6 @@ fn rows_for(app: &PhotocraftApp, all: bool) -> Vec<PanelRow> {
     }
     if all {
         rows.push(command("layer.releaseClippingMask"));
-        rows.push(command("layer.new.artboardFromLayers"));
     }
     rows.extend([
         command("layer.mergeVisible"),
@@ -217,12 +302,24 @@ fn rows_for(app: &PhotocraftApp, all: bool) -> Vec<PanelRow> {
     if all {
         rows.push(command("layer.showLayers"));
     }
-    // The reference's Harmonize (#19634) follows the Hide block on one pixel layer or smart object (not the Background).
+    // Blending Options… follows the Hide block, then the reference's Harmonize (#19634) on one pixel layer or smart object (not the Background).
     let single = st.is_some_and(|st| st.selected_layers().len() == 1);
+    let mut style = entries.rows(&[BLENDING_OPTIONS]);
     if all || (!background_active && active.is_some_and(|l| crate::layer_menu_ui::offers_blend_into_scene(l, !single))) {
-        rows.extend([command(photocraft_engine::layer_menu_cmds::blend_into_scene::ID), PanelRow::Separator]);
+        style.push(command(photocraft_engine::layer_menu_cmds::blend_into_scene::ID));
     }
-    rows.extend([command("layer.new.artboard"), PanelRow::Separator]);
+    push_block(&mut rows, style);
+    let mut artboard = vec![command("layer.new.artboard")];
+    artboard.extend(entries.rows(&["layer.new.artboardFromLayers", FRAME_FROM_LAYERS]));
+    push_block(&mut rows, artboard);
+    for block in [
+        &[CONVERT_TO_SMART_OBJECT, MASK_ALL_OBJECTS][..],
+        &["layer.layerStyle.copyLayerStyle", "layer.layerStyle.clear"],
+        &[RASTERIZE_STYLE],
+        &[photocraft_engine::layer_css_cmds::ID, photocraft_engine::layer_svg_cmds::ID],
+    ] {
+        push_block(&mut rows, entries.rows(block));
+    }
     let words = Env::of_root(app.ctx()).words::<LayersPanelWords>();
     rows.extend(craft::layers::ui::panel::panel_rows(&words));
     rows
@@ -270,7 +367,7 @@ pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandSta
     }
     // The other Layer menu rows grey as they do there (#24209): New Layer… in Indexed Color would only show an error.
     for row in panel_rows(app) {
-        if let PanelRow::Command(c) | PanelRow::Shortcut(c, _) = row
+        if let Some(c) = crate::panels::panel_docking::panel_row_command(&row).cloned()
             && crate::menu_catalog::CATALOG.iter().any(|m| m.3 == c.id)
             && !states.iter().any(|(set, _)| *set == c)
         {
@@ -456,6 +553,10 @@ mod flyout_layer_from_background_tests;
 #[cfg(test)]
 #[path = "layers_panel_menu_merge_export_clip_tests.rs"]
 mod layers_panel_menu_merge_export_clip_tests;
+
+#[cfg(test)]
+#[path = "layers_panel_menu_layer_entries_tests.rs"]
+mod layers_panel_menu_layer_entries_tests;
 
 #[cfg(test)]
 #[path = "layers_panel_menu_lock_show_hints_tests.rs"]
