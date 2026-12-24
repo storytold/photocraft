@@ -321,13 +321,12 @@ fn clone_source_flip_scale_rotation() {
     // 200 %: 4 px right of the anchor samples 2 px right of the source.
     let px = layer_px(&s2, 44, 24);
     assert!((px[0] - 22.0 / 63.0).abs() < 0.02, "{px:?}");
-    // Rotation 90° (counter-clockwise on screen): 3 px right of the anchor comes from 3 px
-    // below the source.
+    // Rotation 90° clockwise: 3 px right of the anchor comes from 3 px above the source.
     let mut s3 = clone_doc(32);
     s3.execute("cloneSource.set", json!({"source": [20, 20], "rotation": 90})).unwrap();
     s3.execute("paint.cloneStamp", json!({"points": [[40, 24]], "size": 21, "hardness": 100})).unwrap();
     let px = layer_px(&s3, 43, 24);
-    assert!((px[0] - 20.0 / 63.0).abs() < 0.02 && (px[1] - 23.0 / 47.0).abs() < 0.02, "{px:?}");
+    assert!((px[0] - 20.0 / 63.0).abs() < 0.02 && (px[1] - 17.0 / 47.0).abs() < 0.02, "{px:?}");
     // Explicit params override the slot; healing follows the slot too.
     let mut s4 = clone_doc(8);
     s4.execute("cloneSource.set", json!({"source": [20, 20], "rotation": 45})).unwrap();

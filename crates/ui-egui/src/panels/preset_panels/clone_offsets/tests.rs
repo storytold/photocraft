@@ -106,7 +106,7 @@ fn clone_offset_readout_uses_the_selected_slot_and_destination_document() {
 fn clone_offsets_share_transformed_sampling_geometry_during_a_stroke() {
     for (transform, want) in [
         (json!({"width": 200}), [18.0, 18.0]),
-        (json!({"rotation": 90}), [14.0, 20.0]),
+        (json!({"rotation": 90}), [18.0, 12.0]),
         (json!({"flipH": true}), [12.0, 18.0]),
         (json!({"flipV": true}), [20.0, 14.0]),
     ] {
