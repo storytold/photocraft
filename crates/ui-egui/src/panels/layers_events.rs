@@ -937,14 +937,15 @@ fn run_with_field(app: &mut PhotocraftApp, id: &str, mut p: Value) -> bool {
     ran
 }
 
-/// Targets (`true`) or un-targets the active layer's mask, as `ui.maskTarget` does.
-fn set_mask_target(app: &mut PhotocraftApp, target: bool) {
+/// Targets (`true`) or un-targets the active layer's mask, as `ui.maskTarget` does. `colour_rows_of_any_layer`: a
+/// targeted mask also takes a targeted colour channel off whatever the active layer is, not only a pixel layer.
+fn set_mask_target(app: &mut PhotocraftApp, target: bool, colour_rows_of_any_layer: bool) {
     app.end_filter_mask_view();
     app.ui.mask_target = target;
     app.ui.vector_mask_target = false;
     app.ui.filter_mask_target = None;
     if app.ui.mask_target {
-        app.target_mask_over_colour_rows();
+        app.target_mask_over_colour_rows_of(colour_rows_of_any_layer);
     } else if let Some(st) = app.session.active_mut()
         && st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::LayerMask
     {
@@ -961,9 +962,9 @@ fn set_mask_target(app: &mut PhotocraftApp, target: bool) {
 fn artboard_mask_target_after_row_click(app: &mut PhotocraftApp, p: &Value) {
     let landed = p.get("layer").and_then(Value::as_u64).is_some_and(|board| app.session.active().is_some_and(|st| st.active_layer == Some(LayerId(board))));
     if landed {
-        set_mask_target(app, true);
+        set_mask_target(app, true, true);
     } else if p.get("was_active").and_then(Value::as_bool) == Some(false) {
-        set_mask_target(app, false);
+        set_mask_target(app, false, false);
     }
 }
 
@@ -1016,7 +1017,7 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
             continue;
         }
         if id == "ui.maskTarget" {
-            set_mask_target(app, p.as_bool().unwrap_or(false));
+            set_mask_target(app, p.as_bool().unwrap_or(false), false);
             continue;
         }
         if id == ARTBOARD_MASK_TARGET_AFTER_ROW_CLICK {
