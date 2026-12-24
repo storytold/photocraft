@@ -73,15 +73,30 @@ pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
     }
 }
 
-/// The menu's reason for greying Edit › Transform on a hidden smart object (#25418).
-pub const HIDDEN_SMART_OBJECT: &str = "This command is unavailable because the target layer is hidden.";
+/// The menu's reason for greying Edit › Transform on a hidden pixel layer or smart object (#25418, #28115).
+pub const HIDDEN_LAYER: &str = "This command is unavailable because the target layer is hidden.";
 
-/// A flip or rotation of a hidden smart object (#25418) or of one locked in place (#25417) is refused before it
-/// runs: the menu greys Edit › Transform for both, and a script or agent is refused the same way (#26504), as a
-/// disabled command. As the menu's rules: a targeted alpha channel, colour channel or the Quick Mask turns instead of
-/// the layer, and with several layers selected (none named) neither applies. Transform Again, greyed by the same
-/// rule, is refused the same way.
-pub(crate) fn admit_greyed_smart_object(s: &Session, id: &str, p: &Value) -> Result<()> {
+/// Whether Edit › Transform is greyed on `layer` for being hidden: a pixel layer or a smart object. Type, shape, fill
+/// and group layers, and a layer only its group hides, were not measured and keep transforming.
+pub fn hidden_blocks_transform(layer: &Layer) -> bool {
+    !layer.visible && matches!(layer.content, LayerContent::Raster(_) | LayerContent::Smart(_))
+}
+
+/// A flip or rotation of a hidden pixel layer or smart object (#25418, #28115), or of a smart object locked in place
+/// (#25417), is refused before it runs: the menu greys Edit › Transform for them, and a script or agent is refused the
+/// same way (#26504), as a disabled command. As the menu's rules: a targeted alpha channel or the Quick Mask turns instead
+/// of the layer, and with several layers selected (none named) neither applies. The layer's masks, vector mask and
+/// colour channels belong to it and are refused with it, as in the reference. Transform Again, greyed by the same
+/// rule, is refused the same way, and so is a warp of a hidden one, which always works on the layer whatever is
+/// targeted. A Warp box opened while the layer was shown still commits ([`Session::committing_warp_box`]).
+pub(crate) fn admit_greyed_transform(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == "edit.transform.warp" {
+        let layer = crate::commands::layer_param(s, p).ok().and_then(|l| s.active()?.doc.layer(l));
+        return match layer {
+            Some(layer) if !s.committing_warp_box && hidden_blocks_transform(layer) => Err(EngineError::Disabled(id.to_string(), HIDDEN_LAYER.into())),
+            _ => Ok(()),
+        };
+    }
     let again = id == "edit.transform.again";
     if !again && !PRESETS.contains(&id) {
         return Ok(());
@@ -89,18 +104,19 @@ pub(crate) fn admit_greyed_smart_object(s: &Session, id: &str, p: &Value) -> Res
     let Some(st) = s.active() else { return Ok(()) };
     // Transform Again takes no params: it moves the selected layers, or the panel's alpha channel or Quick Mask.
     let p = if again { with_panel_target(s, &Value::Null) } else { crate::channel_cmds::inject_target(s, id, p.clone()) };
-    if matches!(p.get("target"), Some(Value::Object(_))) || p.get("target").and_then(Value::as_str) == Some("quickMask") {
+    if crate::channel_cmds::is_channel_target(&p) {
         return Ok(());
     }
     let named = crate::commands::explicit_layer(s, &p)?;
     if named.is_none() && st.selected_layers().len() > 1 {
         return Ok(());
     }
-    let Some(layer) = named.or(st.active_layer).and_then(|l| st.doc.layer(l)).filter(|l| matches!(l.content, LayerContent::Smart(_))) else {
+    let Some(layer) = named.or(st.active_layer).and_then(|l| st.doc.layer(l)) else { return Ok(()) };
+    if hidden_blocks_transform(layer) {
+        return Err(EngineError::Disabled(id.to_string(), HIDDEN_LAYER.into()));
+    }
+    if !matches!(layer.content, LayerContent::Smart(_)) {
         return Ok(());
-    };
-    if !layer.visible {
-        return Err(EngineError::Disabled(id.to_string(), HIDDEN_SMART_OBJECT.into()));
     }
     // An unlinked layer mask or a vector mask turns without moving the layer; the layer's pixels, a linked mask (by
     // itself too, with a selection) and a filter mask are kept by a lock in place. A target the layer lacks fails as the command does.

@@ -8,7 +8,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_color::ColorMode;
 use serde_json::{Value, json};
 
-use super::tests::dialog_open;
+use super::tests::{confirm_hosted, dialog_open, hosted};
 use crate::PhotocraftApp;
 
 const ROW: &str = "Anti-aliased";
@@ -129,6 +129,27 @@ fn anti_aliased_is_on_again_in_an_rgb_document_after_an_indexed_one() {
     h.run_steps(4);
     assert!(enabled(&h));
     assert!(checked(&h));
+}
+
+/// Fill Path remembers its settings (#29250); OK in a greyed dialog keeps the earlier choice, not its `false`.
+#[test]
+fn ok_in_an_indexed_document_keeps_the_earlier_anti_aliased_choice() {
+    for earlier in [None, Some(false)] {
+        let mut app = app(ColorMode::Rgb);
+        let ctx = app.ctx().clone();
+        if let Some(on) = earlier {
+            super::pen_dialogs::open(&mut app, "path.fill", "work");
+            hosted(&mut app).set_field("antiAlias", FieldValue::Bool(on));
+            confirm_hosted(&mut app, &ctx);
+        }
+        app.run("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": false})).unwrap();
+        super::pen_dialogs::open(&mut app, "path.fill", "work");
+        confirm_hosted(&mut app, &ctx);
+        app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+        add_path(&mut app);
+        super::pen_dialogs::open(&mut app, "path.fill", "work");
+        assert_eq!(hosted(&mut app).fields().bool("antiAlias"), Some(earlier.unwrap_or(true)), "{earlier:?}");
+    }
 }
 
 #[test]
