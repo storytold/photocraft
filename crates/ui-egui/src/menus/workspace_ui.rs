@@ -198,21 +198,27 @@ fn builtin_workspaces() -> Vec<NamedWorkspace<String>> {
 
 pub fn load(app: &mut PhotocraftApp) {
     restore_pars(app);
-    load_set(app);
+    let moved = load_set(app);
     // The current workspace is never a deleted one, whatever the file says; ids of no built-in are dropped.
     let Workspaces { set, .. } = &*app.workspaces;
     let deleted = app.session.prefs().deleted_workspaces.iter();
     let deleted = deleted.filter(|id| **id != set.current && set.builtin.iter().any(|w| w.id == **id)).cloned().collect();
     app.workspaces.deleted_builtin = deleted;
+    // Only now: `store` writes the deleted list too, so it has to hold the one just read.
+    if moved {
+        store(app);
+    }
 }
 
-fn load_set(app: &mut PhotocraftApp) {
+/// Builds `app.workspaces` without its deleted list. True when saves of the earlier format moved into the set, which
+/// [`load`] then stores.
+fn load_set(app: &mut PhotocraftApp) -> bool {
     let prefs = app.session.prefs();
     let mut set = WorkspaceSet::new(builtin_workspaces());
     if prefs.workspace_set.is_null() && prefs.workspaces.is_empty() && !prefs.workspace_locked && prefs.panel_layout.get("workspace").is_none() {
         let options_place = options_place_of(prefs, &set.current);
         *app.workspaces = Workspaces { set, options_place, ..Default::default() };
-        return;
+        return false;
     }
     let prefs = prefs.clone();
     let stored = (!prefs.workspace_set.is_null()).then(|| serde_json::from_value::<WorkspaceSet<String>>(prefs.workspace_set.clone()).ok()).flatten();
@@ -226,14 +232,13 @@ fn load_set(app: &mut PhotocraftApp) {
             }
             let options_place = options_place_of(&prefs, &set.current);
             *app.workspaces = Workspaces { set, options_place, ..Default::default() };
+            false
         }
         None => {
             let moved = migrate(app, &prefs, &mut set);
             let options_place = options_place_of(app.session.prefs(), &set.current);
             *app.workspaces = Workspaces { set, options_place, ..Default::default() };
-            if moved {
-                store(app);
-            }
+            moved
         }
     }
 }
@@ -521,7 +526,8 @@ fn open_delete(app: &mut PhotocraftApp, chosen: Option<&str>) -> DialogId {
 /// Asks before the built-in workspace `id` is deleted.
 fn ask_delete_builtin(app: &mut PhotocraftApp, id: String) {
     let name = app.workspaces.set.find(&id).map(|w| w.name.clone()).unwrap_or_default();
-    let question = tl!("Delete the workspace “{name}”? Restore Default Workspaces in Preferences › Workspace brings it back.");
+    let question =
+        tl!("Delete the workspace “{name}”? Changes to its layout are discarded. Restore Default Workspaces in Preferences › Workspace brings it back.");
     let prompt = StandardPrompt::custom(crate::i18n::fmt(question, &[("name", &name)]))
         .title(tl!("Delete Workspace").to_owned())
         .button(PromptChoice::Proceed, tl!("Yes").to_owned())

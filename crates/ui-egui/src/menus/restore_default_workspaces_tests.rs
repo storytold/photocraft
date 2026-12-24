@@ -1,7 +1,7 @@
 //! #26020: Delete Workspace… also deletes built-in workspaces, after a question, and Preferences › Workspace › Restore
 //! Default Workspaces brings them back.
 
-use craft::ui::dialog::StackDialog as _;
+use craft::ui::dialog::{StackDialog as _, StandardPrompt};
 use craft::ui::patterns::dock::HostedDeleteWorkspace;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -10,6 +10,7 @@ use photocraft_engine::prefs::SavedPrefsExt as _;
 use serde_json::{Value, json};
 
 use super::{DeleteBuiltin, save, switcher_entries};
+use crate::control::{ControlRequest, Reply, handle};
 use crate::dialogs::alerts;
 use crate::panels::panel_docking;
 use crate::{PhotocraftApp, Services, menus, prefs_ui};
@@ -168,4 +169,57 @@ fn the_restore_command_refuses_any_params() {
         assert!(invoke(&mut app, "workspace.restoreDefaults", params.clone()).is_err(), "{params}");
         assert!(!lists(&app, "motion"), "{params}");
     }
+}
+
+/// The reply of the control request `method`, after a frame.
+fn control(h: &mut H, method: &str, params: Value) -> Value {
+    let ctx = h.ctx.clone();
+    let (request, _reply) = ControlRequest::new(method, params);
+    let Reply::Done(reply) = handle(h.state_mut(), &ctx, &request) else { panic!("{method} should reply immediately") };
+    h.run_steps(4);
+    reply
+}
+
+/// Runs Delete Workspace… with no name over control and picks `name`; returns the dialog's id.
+fn pick_over_control(h: &mut H, name: &str) -> Value {
+    let dialog = control(h, "ui.menu.invoke", json!({"id": "window.workspace.deleteWorkspace"}))["result"]["dialog"].clone();
+    let set = control(h, "ui.dialog.set", json!({"dialog": dialog, "field": "name", "value": name}));
+    assert_eq!(set["ok"], true, "{set}");
+    dialog
+}
+
+#[test]
+fn a_confirm_over_control_names_the_question_and_the_reopened_dialog() {
+    let mut h = harness();
+    let dialog = pick_over_control(&mut h, "Motion");
+    // With another question open the dialog cannot ask, so it stays.
+    alerts::ask_reset_warning_dialogs(h.state_mut());
+    h.run_steps(4);
+    let refused = control(&mut h, "ui.dialog.confirm", json!({"dialog": dialog}));
+    assert!(refused["ok"] == false && chosen(&h) == Some(json!({"name": "Motion"})), "{refused}");
+    let other = h.state().framework.dialogs.get::<StandardPrompt>().unwrap().id().value().to_string();
+    control(&mut h, "ui.dialog.cancel", json!({"dialog": other}));
+    let question = control(&mut h, "ui.dialog.confirm", json!({"dialog": dialog}))["result"]["dialog"].clone();
+    assert!(question.is_string() && lists(h.state(), "motion"), "{question}");
+    let reopened = control(&mut h, "ui.dialog.confirm", json!({"dialog": question, "choice": "no"}))["result"]["dialog"].clone();
+    assert!(reopened.is_string() && chosen(&h) == Some(json!({"name": "Motion"})), "{reopened}");
+    let question = control(&mut h, "ui.dialog.confirm", json!({"dialog": reopened}))["result"]["dialog"].clone();
+    let reopened = control(&mut h, "ui.dialog.cancel", json!({"dialog": question}))["result"]["dialog"].clone();
+    let question = control(&mut h, "ui.dialog.confirm", json!({"dialog": reopened}))["result"]["dialog"].clone();
+    let yes = control(&mut h, "ui.dialog.confirm", json!({"dialog": question, "choice": "yes"}));
+    assert!(yes["ok"] == true && yes["result"].is_null() && !lists(h.state(), "motion"), "{yes}");
+}
+
+#[test]
+fn moving_the_earlier_format_in_keeps_the_deleted_list() {
+    let mut app = app();
+    invoke(&mut app, "window.workspace.deleteWorkspace", json!({"name": "Motion"})).unwrap();
+    // A damaged set beside the old lock flag: loading rebuilds the set and stores it.
+    app.session.prefs.edit(|prefs| {
+        prefs.workspace_set = json!("damaged");
+        prefs.workspace_locked = true;
+    });
+    let moved = restarted(&app);
+    assert!(!lists(&moved, "motion"));
+    assert!(!lists(&restarted(&moved), "motion"), "the stored list outlives the move");
 }

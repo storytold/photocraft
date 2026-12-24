@@ -956,12 +956,17 @@ by ID or label, and `onto` is accepted for `anchor`.
   `optionsBar: {enabled, floating, at, gripEnabled}`, `at` being null until the bar was first placed.
 - `ui.dock {operation, …}` takes the shared `ui.dock` operations (`open`, `close`, `activate`,
   `float`, `moveFloating`, `move`, `setStackOpen`, `resizeStack`, `resizeSplit`) or `{action}`.
-- `window.workspace.lock {locked?}` sets Lock Workspace; `window.workspace {name}`,
-  `window.workspace.new {name}`, `window.workspace.delete {name}` and `window.workspace.reset`
-  run the Window › Workspace commands. `window.workspace.deleteWorkspace {name}` also takes a built-in workspace other than the current
-  one, without a question; its changed layout is discarded. `workspace.restoreDefaults` (no parameters) lists every deleted built-in workspace again and
-  replies `{restored: [id, …]}`, each with its original layout;
-  saved workspaces, the current one and changed layouts of the other built-in ones stay as they are.
+- `window.workspace.lockWorkspace` toggles Lock Workspace and replies `{locked}`. `window.workspace.select {name}`
+  (a workspace's name or id), `window.workspace.newWorkspace {name}`, `window.workspace.deleteWorkspace {name}` and
+  `window.workspace.resetWorkspace` run the other Window › Workspace commands.
+  `window.workspace.deleteWorkspace {name}` also takes a built-in workspace other than the current one, without a
+  question; its changed layout is discarded. In the Delete Workspace… dialog (the same id without `name`),
+  `ui.dialog.confirm` on a built-in workspace replies `{dialog}`, a Yes/No question to answer with
+  `ui.dialog.confirm {dialog, choice: "yes"|"no"}`; `no` (or `ui.dialog.cancel`) replies with the `{dialog}` of the
+  reopened Delete Workspace… dialog. That first confirm is refused while another question is open.
+  `workspace.restoreDefaults` (no parameters) lists every deleted built-in workspace again and replies
+  `{restored: [id, …]}`, each with its original layout; saved workspaces, the current one and changed layouts of the
+  other built-in ones stay as they are.
 
 Panel IDs are stable across themes. Invalid IDs, non-finite or invalid geometry, and
 invalid destinations return an error without changing the arrangement.
