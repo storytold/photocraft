@@ -108,9 +108,22 @@ fn replace_restyles_the_text_in_one_undoable_step_and_skip_keeps_it() {
         assert_eq!(steps(&s) - before, usize::from(replace));
         if replace {
             s.execute("edit.undo", json!({})).unwrap();
-            assert_eq!(sizes(&s)[0], ("A", 20.0));
+            assert_eq!(sizes(&s), [("A", 20.0), ("New", 30.0)], "a new name is no part of the step");
             assert_eq!(text_size(&s, layer), 20.0);
         }
+    }
+}
+
+#[test]
+fn replacing_with_the_same_settings_takes_no_history_state() {
+    let source = with(file("psd", &[("A", 48.0)]), "replace");
+    let mut s = crate::session();
+    document(&mut s, &[("A", 20.0)]);
+    let before = steps(&s);
+    for _ in 0..2 {
+        s.execute(LOAD, source.clone()).unwrap();
+        assert_eq!(sizes(&s), [("A", 48.0)]);
+        assert_eq!(steps(&s), before + 1);
     }
 }
 

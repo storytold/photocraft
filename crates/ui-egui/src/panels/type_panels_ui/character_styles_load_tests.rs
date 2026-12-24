@@ -129,4 +129,11 @@ fn automation_that_may_not_run_the_load_is_told_so_when_it_confirms_the_question
     assert!(reply["error"].as_str().is_some_and(|error| error.contains("load denied")), "{reply}");
     assert!(alerts::prompt_tagged::<HeldLoad>(&app).is_some(), "the question stays for the user");
     assert_eq!(sizes(&app), list(&[("Big", 20.0)]));
+
+    // Cancel loads nothing, so it is not judged as the load.
+    let (request, _reply) = ControlRequest::new("ui.dialog.confirm", json!({"dialog": id, "choice": "cancel"}));
+    let Reply::Done(reply) = handle(&mut app, &ctx, &request) else { panic!("an immediate reply") };
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(alerts::prompt_tagged::<HeldLoad>(&app).is_none(), "the question is answered");
+    assert_eq!(sizes(&app), list(&[("Big", 20.0)]));
 }

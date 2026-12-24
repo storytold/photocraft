@@ -660,15 +660,7 @@ impl Ctx<'_> {
             // foreign-order block must never be handed to the big-endian reader (#4758). Canonical
             // data the typed reader can't decode stays a type layer as before (usually without
             // text), so its TySh is saved back verbatim instead of being dropped with the raster.
-            let parsed = (!block.is_foreign_order())
-                .then(|| {
-                    photocraft_text::psd::text_layer_from_tysh(&block.data, self.dpi).or_else(|| {
-                        let (text, transform) = blocks::parse_tysh(&block.data)?;
-                        photocraft_text::psd::transform_is_safe(&transform).then(|| TextLayer { text, transform, ..Default::default() })
-                    })
-                })
-                .flatten();
-            if let Some(mut t) = parsed {
+            if let Some(mut t) = text_layer_of(block, self.dpi) {
                 let mut path_error = None;
                 if let Some(txt2) = &self.txt2 {
                     photocraft_text::psd::apply_txt2(&mut t, &block.data, txt2);
@@ -951,6 +943,18 @@ impl Ctx<'_> {
             })
             .collect()
     }
+}
+
+/// The type layer a `TySh` block opens as, before the document's shared text data is applied; `None` when the layer is
+/// kept as pixels instead (type data in another byte order or with an unsafe transform).
+pub(crate) fn text_layer_of(block: &TaggedBlock, dpi: f32) -> Option<TextLayer> {
+    if block.is_foreign_order() {
+        return None;
+    }
+    photocraft_text::psd::text_layer_from_tysh(&block.data, dpi).or_else(|| {
+        let (text, transform) = blocks::parse_tysh(&block.data)?;
+        photocraft_text::psd::transform_is_safe(&transform).then(|| TextLayer { text, transform, ..Default::default() })
+    })
 }
 
 /// Sets `Layer::link_group` from resource 1026's per-record ids (`nodes` and `layers` correspond,

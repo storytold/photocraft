@@ -720,8 +720,8 @@ fn load_character_styles(s: &mut Session, p: &Value) -> Result<Value> {
             _ => return Err(bad(LOAD_CHARACTER_STYLES, format!("`duplicates` must be \"replace\" or \"skip\", got {v}"))),
         }),
     };
-    let mut st = styles(s)?;
-    let (known, new): (Vec<_>, Vec<_>) = file_character_styles(p)?.into_iter().partition(|d| st.character.iter().any(|o| o.name == d.name));
+    let own = styles(s)?;
+    let (known, new): (Vec<_>, Vec<_>) = file_character_styles(p)?.into_iter().partition(|d| own.character.iter().any(|o| o.name == d.name));
     if !known.is_empty() && choice.is_none() {
         return Err(EngineError::Other(format!(
             "no character styles were loaded: {} of the file are unique and {} are duplicates of names the document has; pass `duplicates`: \"replace\" or \"skip\"",
@@ -732,19 +732,22 @@ fn load_character_styles(s: &mut Session, p: &Value) -> Result<Value> {
     const LABEL: &str = "Load Character Styles";
     let (added, duplicates, mut layers) = (new.len(), known.len(), 0);
     let replace = duplicates > 0 && choice == Some(Duplicates::Replace);
+    // The new names never belong to a step, whatever the answer: undoing Replace keeps them, as after Skip.
+    if added > 0 {
+        crate::type_extra_cmds::add_styles_outside_history(s, LABEL, &TextStyles { character: new, ..Default::default() })?;
+    }
     if replace {
+        let before = styles(s)?;
+        let mut st = before.clone();
         for own in &mut st.character {
             if let Some(def) = known.iter().find(|d| d.name == own.name) {
                 own.attrs.clone_from(&def.attrs);
             }
         }
-        for def in new {
-            let id = st.next_char_id().ok_or_else(|| exhausted_id(false))?;
-            st.character.push(CharacterStyleDef { id, ..def });
+        // A file whose settings the document already has takes no step.
+        if st != before {
+            layers = commit(s, LABEL, st, &[], Op::default())?;
         }
-        layers = commit(s, LABEL, st, &[], Op::default())?;
-    } else if added > 0 {
-        crate::type_extra_cmds::add_styles_outside_history(s, LABEL, &TextStyles { character: new, ..Default::default() })?;
     }
     let (replaced, skipped) = if replace { (duplicates, 0) } else { (0, duplicates) };
     Ok(json!({ "added": added, "replaced": replaced, "skipped": skipped, "layers": layers }))

@@ -95,12 +95,17 @@ pub fn character_styles_of_bytes(bytes: Vec<u8>) -> Result<Vec<CharacterStyleDef
 /// The named character styles a PSD or PSB holds, in its order: the ones opening it would give the document. A file
 /// without any gives an empty list.
 fn character_styles_in(source: craft_psd::Source) -> Result<Vec<CharacterStyleDef>, IoError> {
-    let file = craft_psd::PsdFile::from_source(source)?;
+    // Embedded smart objects can be most of a file and hold no styles of it: they stay unread too.
+    let linked = |key: &[u8; 4], _| matches!(key, b"lnk2" | b"lnk3" | b"lnkD");
+    let (file, _) = craft_psd::PsdFile::from_source_deferring(source, linked, |_| Ok(false), |_| false)?;
     // The document's resolution as the importer takes it: below 1 ppi the field is not a usable one.
     let dpi = file.resolution().map(|r| r.h_res()).filter(|x| x.is_finite() && *x >= 1.0).map_or(72.0, |x| x as f32);
     let (mut styles, mut ids, mut warnings) = (TextStyles::default(), HashMap::new(), Vec::new());
-    for block in file.layers().iter().filter_map(|layer| layer.block(b"TySh")).filter(|block| !block.is_foreign_order()) {
+    // As in the import, a record with an adjustment's data is that adjustment, whatever type data it has.
+    let is_adjustment = |layer: &craft_psd::LayerRecord| crate::adjust_map::ADJUSTMENT_KEYS.into_iter().any(|k| layer.block(k).is_some());
+    for block in file.layers().iter().filter(|layer| !is_adjustment(layer)).filter_map(|layer| layer.block(b"TySh")) {
         if photocraft_text::psd_styles::has_named_sheets(&block.data)
+            && crate::psd_import::text_layer_of(block, dpi).is_some()
             && let Some(sheets) = photocraft_text::psd_styles::read_style_sheets(&block.data, dpi)
         {
             merge_character_sheets(&sheets, &mut styles, &mut ids, &mut warnings);
