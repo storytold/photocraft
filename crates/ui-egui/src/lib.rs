@@ -1357,6 +1357,8 @@ mod move_history_names_tests;
 mod move_shift_diagonal_tests;
 
 #[cfg(test)]
+mod layer_content_options_lock_all_tests;
+#[cfg(test)]
 mod layer_reveal_automation_tests;
 #[cfg(test)]
 mod layers_active_thumbnail_frame_tests;
