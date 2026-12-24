@@ -471,7 +471,11 @@ fn spin_blur(p: &Value) -> FilterParams {
 }
 
 /// Blur Gallery › Path Blur parameters: the listed paths with bounded speeds, or one straight path from the flat params.
+/// An empty list is no path, which blurs nothing (#31526).
 fn path_blur(p: &Value) -> FilterParams {
+    if p.get("paths").and_then(Value::as_array).is_some_and(Vec::is_empty) {
+        return FilterParams::PathBlur { paths: Vec::new() };
+    }
     FilterParams::PathBlur {
         paths: list::<BlurPath>(p, "paths")
             .map(|mut v| {
