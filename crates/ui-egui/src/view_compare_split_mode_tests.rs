@@ -254,6 +254,33 @@ fn another_document_ends_it_and_does_not_show_it() {
         h.state_mut().run("document.activate", json!({"document": document})).unwrap();
     }
     assert!(!on(h.state()));
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+    let ctx = h.ctx.clone();
+    for item in ["window.document.0", "window.document.1"] {
+        crate::menus::invoke(h.state_mut(), &ctx, item, json!({})).unwrap();
+    }
+    assert!(!on(h.state()), "the Window menu's documents");
+}
+
+/// A font that arrives after its layer was deleted changes only the opened image, which the canvas must draw again.
+#[test]
+fn a_late_font_for_the_opened_image_alone_redraws_the_canvas() {
+    let mut h = harness();
+    let layer = h.state_mut().run("type.create", json!({"text": "Hello", "size": 24})).unwrap()["layer"].as_u64().unwrap();
+    let doc = (*h.state().session.active().unwrap().doc).clone();
+    h.state_mut().session.add_document(doc, None);
+    h.state_mut().sync_views();
+    h.state_mut().run("layer.delete", json!({"layer": layer})).unwrap();
+    h.run_steps(4);
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+    let key = |h: &H| (crate::panels::region_versions::canvas(h.state()), h.state().session.active().unwrap().revision);
+    let before = key(&h);
+    let doc = h.state().session.active().unwrap().doc.id;
+    let late = photocraft_engine::TypeLayerRef { doc, layer: photocraft_doc::LayerId(layer), first_snapshot: true };
+    h.state_mut().session.refresh_type_layers(&[late]);
+    let after = key(&h);
+    assert_ne!(after.0, before.0);
+    assert_eq!(after.1, before.1, "the current document has not changed");
 }
 
 /// Closing another document's tab leaves the comparison alone; closing the compared one ends it.
@@ -406,6 +433,22 @@ fn no_command_edits_while_it_is_on_and_it_leaves_no_trace() {
     invoke(&mut h, COMMAND, json!({})).unwrap();
     assert_eq!(saved(&h), before, "leaving adds nothing either");
     assert!(enabled(&h, "edit.undo"));
+}
+
+#[test]
+fn a_command_that_reads_does_not_drop_a_floating_selection() {
+    let mut h = harness();
+    h.state_mut().run("select.rect", json!({"x": 10, "y": 10, "width": 40, "height": 40})).unwrap();
+    h.state_mut().run("select.float", json!({"dx": 15, "dy": 0})).unwrap();
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+    let state = |h: &H| h.state().session.active().map(|st| (st.floating.is_some(), st.history.past_len()));
+    let before = state(&h);
+    assert!(before.is_some_and(|(floating, _)| floating), "starting leaves it afloat");
+    for id in ["document.pixel", "document.inspect", "command.list"] {
+        assert!(h.state_mut().run(id, json!({"x": 1, "y": 1})).unwrap_err().contains("compare"), "{id}");
+    }
+    assert_eq!(state(&h), before);
+    h.state_mut().run("document.before", json!({})).unwrap();
 }
 
 #[test]

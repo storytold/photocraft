@@ -137,9 +137,11 @@ pub(crate) fn view(app: &PhotocraftApp) -> Option<CompareView> {
     on(app).then(|| Remembered::of(app).view)
 }
 
-/// The part of the canvas's version the mode holds: whether it shows, how, and where its line is.
-pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<(CompareView, Option<u64>)> {
-    shown(app).map(|compare| (Remembered::of(app).view, compare.position.map(f64::to_bits)))
+/// The part of the canvas's version the mode holds: whether it shows, how, where its line is, and the opened document,
+/// which a late font draws again without a change of the current one.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<(CompareView, Option<u64>, usize)> {
+    let opened = Arc::as_ptr(app.session.active()?.opened_document()) as usize;
+    shown(app).map(|compare| (Remembered::of(app).view, compare.position.map(f64::to_bits), opened))
 }
 
 /// Drops the place of a line of another view than the remembered one, so that the new view's line starts at the centre.
@@ -198,7 +200,7 @@ pub(crate) fn command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, 
         Some(value) => value.as_bool().ok_or("on must be a boolean")?,
         None => position.is_some() || view.is_some() || !on(app),
     };
-    if position.is_some() && want && view.unwrap_or(Remembered::of(app).view) == CompareView::Single {
+    if position.is_some() && view.unwrap_or(Remembered::of(app).view) == CompareView::Single {
         return Err("the view \"single\" has no line to put at a position".into());
     }
     if want && !on(app) {
@@ -362,7 +364,16 @@ fn runs_while_on(id: &str) -> bool {
 
 /// Whether the mode holds command `id` back.
 pub(crate) fn blocks(app: &PhotocraftApp, id: &str) -> bool {
-    on(app) && !runs_while_on(id)
+    on(app) && (!runs_while_on(id) || read_drops_piece(app, id))
+}
+
+/// Whether command `id`, which only reads, would drop a floating selection first: that is an edit of the image. Save,
+/// Close and another document drop it as always.
+fn read_drops_piece(app: &PhotocraftApp, id: &str) -> bool {
+    photocraft_engine::float_cmds::drops_for(&app.session, id)
+        && id != "document.activate"
+        && menu_of(id).is_none()
+        && photocraft_engine::commands::find(id).is_some()
 }
 
 /// What a command held back answers.
@@ -544,7 +555,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareC
     let view = Remembered::of(app).view;
     let centre = image_centre(canvas.view, state.doc.size);
     let position = compare.position.unwrap_or_else(|| share(canvas.rect, centre, view.level()));
-    let before = match state.before_image() {
+    let before = match app.session.before_image() {
         Ok(before) => before,
         Err(error) => {
             // Never the current image under the name of the opened one.

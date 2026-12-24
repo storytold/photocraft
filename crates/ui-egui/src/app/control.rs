@@ -53,6 +53,8 @@ impl PhotocraftApp {
             }
             // `ui.set` may have changed the edit target: the next request sees its colours.
             self.sync_mask_targets();
+            // A request that switched the document ended the comparison, also when the next one switches back.
+            crate::canvas::compare_split::settle(self);
         }
         self.control = Some(channel);
     }
