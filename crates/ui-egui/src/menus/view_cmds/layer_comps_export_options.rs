@@ -37,8 +37,7 @@ pub(super) fn rows() -> Vec<Param> {
         quality("jpg"),
         section("pdf", tl!("PDF Options:")),
         of("pdf", "encoding", tl!("Encoding"), ParamKind::radio(opts(&[("zip", tl!("ZIP")), ("jpeg", tl!("JPEG"))]), Some("jpeg".to_owned()))),
-        // Greyed unless the encoding is JPEG: ZIP writes the lossless page and never reads it.
-        quality("pdf").enabled_when("pdf.encoding", "jpeg"),
+        quality("pdf"),
         section("psd", tl!("PSD Options:")),
         of("psd", "maximizeCompatibility", tl!("Maximize Compatibility"), ParamKind::bool(true)),
         section("tga", tl!("Targa Options:")),

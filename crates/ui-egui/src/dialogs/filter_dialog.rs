@@ -2211,7 +2211,7 @@ pub(super) fn finish(
         app.session.active().is_some_and(|st| app.filter_preview.as_ref().is_some_and(|p| p.key.doc == st.doc.id) && app.session.job_on(st.doc.id).is_some());
     settle_preview(app, &cmd, &params, outcome.is_ok() && running);
     // A finished Layer Comps to Files says so (#13953); scripts get the reply and no alert. What a file could not hold
-    // (a Duotone document written as RGB, missing spot plates, a PNG-8 not interlaced) is reported as well (#13949).
+    // (a PNG-8 not interlaced, spot plates a PDF with JPEG encoding leaves out) is reported as well (#13949).
     if let Ok(r) = &outcome
         && cmd == "file.export.layerCompsToFiles"
     {
