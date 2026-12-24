@@ -16,6 +16,8 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 
+#[path = "adjust_grain_input_tests.rs"]
+mod adjust_grain_input_tests;
 #[path = "black_white_layer_history_merge_tests.rs"]
 mod black_white_layer_history_merge_tests;
 #[path = "clarity_dehaze_ui_tests.rs"]
