@@ -567,6 +567,34 @@ fn an_animated_gif_becomes_a_video_layer_with_every_frame() {
 }
 
 #[test]
+fn replacing_footage_adopts_only_a_supplied_rate_and_leaves_the_timeline_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let clip = dir.path().join("clip.gif");
+    write_gif(clip.to_str().unwrap(), 8, 8, &[([255, 0, 0], 10), ([0, 255, 0], 10)]);
+    let still = dir.path().join("still.gif");
+    write_gif(still.to_str().unwrap(), 8, 8, &[([0, 0, 255], 0)]);
+
+    let mut s = session();
+    s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let rates = |s: &Session| {
+        let doc = &s.active().unwrap().doc;
+        (doc.layer(id).unwrap().video.as_ref().unwrap().fps, doc.timeline.as_ref().unwrap().fps)
+    };
+    let before = rates(&s);
+    let count = frames(&s, id);
+    s.execute("layer.videoLayers.replaceFootage", json!({"path":clip})).unwrap();
+    assert_eq!(rates(&s), (10.0, before.1));
+    assert_ne!(frames(&s, id), count);
+    assert!(s.undo());
+    assert_eq!(rates(&s), before);
+    assert_eq!(frames(&s, id), count);
+    assert!(s.redo());
+    s.execute("layer.videoLayers.replaceFootage", json!({"path":still})).unwrap();
+    assert_eq!(rates(&s), (10.0, before.1));
+}
+
+#[test]
 fn an_explicit_fps_beats_the_gif_delays() {
     let dir = tmpdir("gifin-fps");
     let path = format!("{dir}/anim.gif");
