@@ -22,6 +22,7 @@ mod crop_fill;
 mod damage;
 pub mod display_color;
 pub mod doc_path;
+pub mod document_fonts;
 pub mod filter_layer;
 pub mod filters;
 pub mod filters_ext;
@@ -260,6 +261,12 @@ pub struct Session {
     /// the tools still edit and show their text on that working layer there, and their commit
     /// decides what it becomes. No command, action, script or automation request sets it.
     pub type_tool_working_layer: bool,
+    /// Set by the app only while it applies its open Warp box: a box opened while its layer was shown
+    /// still commits after the layer was hidden, which `edit.transform.warp` otherwise refuses
+    /// (#28115). On a type layer that covers its `move` too, also in a box opened on a layer
+    /// already hidden, as Free Transform moves one. No command, action, script or automation
+    /// request sets it.
+    pub committing_warp_box: bool,
     /// The hidden layer an open Type Mask of the active document works on, which is no type layer of the document. The
     /// UI sets it before each command it runs.
     pub type_mask_layer: Option<LayerId>,
@@ -439,6 +446,8 @@ mod quick_mask_exit_all_white_tests;
 mod quick_mask_history_name_tests;
 
 #[cfg(test)]
+mod extrude_script_values_tests;
+#[cfg(test)]
 mod second_keys_zoom_actions_tests;
 #[cfg(test)]
 mod tests;
@@ -454,5 +463,7 @@ mod menu_sets_tests;
 
 #[cfg(test)]
 mod black_white_layer_unclamped_weights_tests;
+#[cfg(test)]
+mod dust_and_scratches_script_values_tests;
 #[cfg(test)]
 mod guide_color_at_creation_tests;
