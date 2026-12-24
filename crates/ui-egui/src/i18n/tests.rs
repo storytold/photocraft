@@ -19,6 +19,18 @@ fn hindi_tags_resolve() {
     assert_eq!(Lang::from_pref("HI"), hi);
 }
 
+/// The web build has no font for these scripts unless the host serves one: without it they are not
+/// offered. The desktop and the other languages don't depend on served fonts.
+#[test]
+fn the_web_offers_indian_languages_only_with_a_served_font() {
+    for code in ["gu", "kn", "ml", "or"] {
+        assert!(!offered(code, true, |_| false), "{code}: the web, no font");
+        assert!(offered(code, true, |asked| asked == code), "{code}: the web, font served");
+        assert!(offered(code, false, |_| false), "{code}: the desktop");
+    }
+    assert!(offered("fr", true, |_| false));
+}
+
 /// Gujarati, Kannada, Malayalam and Odia: regional tags resolve, and neighbouring languages don't.
 #[test]
 fn indian_language_tags_resolve() {

@@ -166,6 +166,17 @@ pub static LANGUAGES: [LangInfo; LANGUAGE_COUNT] = [
     LangInfo { code: "ka", complete_menus: true },
 ];
 
+/// Languages the web build offers only while the host serves a font for their script: the bundled
+/// fonts lack it and a browser offers no system fonts, so their labels would be boxes.
+const WEB_NEEDS_SERVED_FONT: [&str; 4] = ["gu", "kn", "ml", "or"];
+
+/// Whether the language `code` can be offered: always on the desktop; on the `web`, one of
+/// [`WEB_NEEDS_SERVED_FONT`] only if its script's font is `served`. The language is resolved every
+/// frame, so a saved or browser language takes over from English once the font manifest is read.
+fn offered(code: &str, web: bool, served: impl FnOnce(&str) -> bool) -> bool {
+    !web || !WEB_NEEDS_SERVED_FONT.contains(&code) || served(code)
+}
+
 /// Per language of [`LANGUAGES`], PhotoCraft's own catalog rows as written (escaped): (context,
 /// source) to translation, read on first use ([`Lang::owns`]).
 static OWN_ROWS: [OnceLock<HashMap<(&'static str, &'static str), &'static str>>; LANGUAGE_COUNT] = [const { OnceLock::new() }; LANGUAGE_COUNT];
@@ -209,9 +220,13 @@ impl Lang {
         self.i18n().code(self.lang)
     }
 
-    /// A language by its exact code (any case): one of [`LANGUAGES`] whose catalogs are embedded.
+    /// A language by its exact code (any case): one of [`LANGUAGES`] whose catalogs are embedded
+    /// and that this build can draw ([`offered`]).
     pub fn from_code(code: &str) -> Option<Lang> {
         let info = LANGUAGES.iter().find(|l| l.code.eq_ignore_ascii_case(code))?;
+        if !offered(info.code, cfg!(target_arch = "wasm32"), |code| photocraft_text::served::fallback_for_language(code).is_some()) {
+            return None;
+        }
         I18N.from_code(info.code).map(|lang| Lang { lang, catalogs: None })
     }
 
