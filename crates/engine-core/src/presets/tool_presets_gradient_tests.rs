@@ -80,6 +80,7 @@ fn a_damaged_gradient_is_refused_and_changes_nothing() {
         json!({"name": "x"}),
         json!({"name": "x", "stops": []}),
         json!({"name": "x", "stops": [[0.0, {"rgb": [1e100, 0.0, 0.0]}], [1.0, "background"]]}),
+        json!({"name": "x", "stops": [[0.0, {"rgb": [255.0, 0.0, 0.0]}], [1.0, "background"]]}),
         json!({"name": "x", "stops": [[0.0, "foreground"], [1.0, "background"]], "opacity": [[0.0, 1e100]]}),
     ];
     for gradient in damaged {

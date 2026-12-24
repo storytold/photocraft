@@ -529,12 +529,13 @@ fn stored_gradient(t: &ToolPreset, cmd: &str) -> Result<Option<GradientPreset>> 
     let Some(value) = t.options.get("gradient").filter(|v| !v.is_null() && is_gradient_tool(&t.tool)) else { return Ok(None) };
     let damaged = || bad(cmd, format!("tool preset \"{}\": its `gradient` is damaged", t.name));
     let gradient = GradientPreset::deserialize(value).map_err(|_| damaged())?;
-    let finite_color = |c: &StopColor| match c {
-        StopColor::Rgb(rgb) => rgb.iter().all(|v| v.is_finite()),
+    // Channels are 0..1, give or take a rounding error: a 0..255 colour would paint as a flat, clipped band.
+    let sound_color = |c: &StopColor| match c {
+        StopColor::Rgb(rgb) => rgb.iter().all(|v| (-0.001..=1.001).contains(v)),
         StopColor::Foreground | StopColor::Background => true,
     };
     let sound = gradient.stops.len() >= 2
-        && gradient.stops.iter().all(|(at, color)| at.is_finite() && finite_color(color))
+        && gradient.stops.iter().all(|(at, color)| at.is_finite() && sound_color(color))
         && gradient.opacity.iter().all(|(at, opacity)| at.is_finite() && opacity.is_finite())
         && gradient.color_midpoints.iter().chain(&gradient.opacity_midpoints).all(|v| v.is_finite());
     if sound { Ok(Some(gradient)) } else { Err(damaged()) }
