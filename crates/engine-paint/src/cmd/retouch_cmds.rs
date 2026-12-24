@@ -267,6 +267,10 @@ fn parse_brush_timed(s: &Session, p: &Value, cmd: &str, timed: bool) -> Result<(
     // The Eraser's Erase to History in Pencil or Block mode paints back through that hard tip.
     if flag(p, "eraseToHistory", false) && (flag(p, "pencil", false) || flag(p, "block", false)) {
         brush = crate::brush_cmds::pencil_shape(brush, p)?;
+        // The block isn't smoothed, as in `paint.pencil`: it follows the pointer to the release (#28496).
+        if flag(p, "block", false) {
+            brush.smoothing.enabled = false;
+        }
     }
     let timed = timed || (brush.build_up && history_eraser_takes_time(s, p, cmd));
     let pts: Vec<StrokePoint> = points
@@ -624,3 +628,7 @@ mod dodge_airbrush_tests;
 
 #[cfg(test)]
 mod burn_airbrush_tests;
+
+#[cfg(test)]
+#[path = "../eraser_block_history_smoothing_tests.rs"]
+mod eraser_block_history_smoothing_tests;

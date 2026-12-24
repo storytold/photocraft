@@ -49,6 +49,15 @@ fn draft(h: &mut H, field: &str, text: &str) {
     h.run_steps(3);
 }
 
+/// The image and the source are nearly the same dark colour, so Tolerance 100 holds every stroke back: near white it
+/// would start them (#28459).
+fn held_back_by_tolerance(app: &mut PhotocraftApp) {
+    app.ui.tool_options.art_history_tolerance = 100.0;
+    app.run("edit.fill", json!({"color": "#101010"})).unwrap();
+    app.run("history.setSource", json!({"state": 1})).unwrap();
+    app.run("edit.fill", json!({"color": "#202020"})).unwrap();
+}
+
 fn steps(h: &H) -> usize {
     h.state().session.active().unwrap().history.past_len()
 }
@@ -158,8 +167,7 @@ fn a_later_click_in_the_same_batch_is_a_stroke() {
 #[test]
 fn a_drag_across_the_image_without_a_sample_on_it_still_adds_a_state() {
     let mut h = harness();
-    h.state_mut().ui.tool_options.art_history_tolerance = 100.0;
-    h.state_mut().run("edit.fill", json!({"color": "#f0f0f0"})).unwrap();
+    held_back_by_tolerance(h.state_mut());
     let n = steps(&h);
     let before = background_pixel(&h, 32, 24);
     draft(&mut h, "Angle", "30");
@@ -181,10 +189,8 @@ fn a_held_press_beside_the_image_that_commits_a_value_keeps_the_undone_steps() {
     let mut h = harness();
     let app = h.state_mut();
     app.ui.tool_options.art_history_area = 50.0;
-    app.ui.tool_options.art_history_tolerance = 100.0;
-    for color in ["#f0f0f0", "#e8e8e8"] {
-        app.run("edit.fill", json!({"color": color})).unwrap();
-    }
+    held_back_by_tolerance(app);
+    app.run("edit.fill", json!({"color": "#303030"})).unwrap();
     assert!(app.session.undo());
     let n = steps(&h);
     draft(&mut h, "Opacity", "30");

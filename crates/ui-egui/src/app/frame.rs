@@ -306,6 +306,7 @@ impl PhotocraftApp {
                     let panels_hidden = cx.shell().is_some_and(|shell| shell.panels_hidden());
                     crate::panel_docking::show(app, ui, panels_hidden);
                 }
+                transform_tool::apply_waiting_warp(app);
                 notices::show(app, ui);
                 smart_svg_ui::host(app, &ui.ctx().clone());
             })
