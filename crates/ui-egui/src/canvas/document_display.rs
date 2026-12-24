@@ -783,7 +783,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     if !measuring
         && primary
         && app.session.active_index() == Some(idx)
-        && app.ui.transform.as_ref().is_some_and(|transform| transform.canvas_focus_pending)
+        && (app.ui.transform.as_ref().is_some_and(|transform| transform.canvas_focus_pending) || app.canvas_tools.crop.canvas_focus_pending)
         && !app.dialog_open()
         && !ctx.any_popup_open()
         && !overlay_blocks_transform_focus(ctx)
@@ -804,6 +804,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         if let Some(transform) = app.ui.transform.as_mut() {
             transform.canvas_focus_pending = false;
         }
+        app.canvas_tools.crop.canvas_focus_pending = false;
     }
     let response = hosted.unwrap_or_default();
     // The host also echoes the canvas's view (for example when rulers inset its rect). Only an actual tool
