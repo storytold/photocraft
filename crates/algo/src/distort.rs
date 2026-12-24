@@ -51,12 +51,12 @@ fn bounded(v: f32, lo: f32, hi: f32) -> f32 {
 }
 
 /// A Wave amplitude endpoint. Unlike the wavelength endpoints, 0 amplitude is a meaningful
-/// identity/no-op, so preserve it (and map NaN to it) instead of flooring it to the dialog
-/// minimum; every other value is held to the endpoint's positive range (1–998 for the minimum
-/// endpoint, 1–999 for the maximum), so a positive sub-minimum or over-range/infinite endpoint
-/// clamps as the engine's clamp would.
+/// identity/no-op, so preserve it (and map NaN and any negative endpoint, including −∞, to it)
+/// instead of flooring it to the dialog minimum; every positive value is held to the endpoint's
+/// positive range (1–998 for the minimum endpoint, 1–999 for the maximum), so a positive
+/// sub-minimum or over-range/infinite endpoint clamps as the engine's clamp would.
 fn bounded_wave_amplitude(v: f32, hi: f32) -> f32 {
-    if v == 0.0 || v.is_nan() { 0.0 } else { v.clamp(1.0, hi) }
+    if v <= 0.0 || v.is_nan() { 0.0 } else { v.clamp(1.0, hi) }
 }
 
 pub(crate) fn twirl(src: &Image, out: Rect, ctx: &Ctx, angle: f32) -> Vec<f32> {
@@ -167,9 +167,9 @@ fn shape(t: WaveType, phase: f32) -> f32 {
 pub(crate) fn wave(src: &Image, out: Rect, ctx: &Ctx, w: WaveSpec) -> Vec<f32> {
     let n = w.generators.clamp(1, MAX_WAVE_GENERATORS);
     // Wavelength endpoints held to the engine/dialog ranges (1–998 / 2–999), with NaN flooring
-    // to the minimum as a finite 0 does. Amplitude endpoints use their own helper: 0 (and NaN,
-    // mapped to 0) is the identity/no-op and must not floor to the dialog minimum, while
-    // positive endpoints clamp to 1–998 / 1–999.
+    // to the minimum as a finite 0 does. Amplitude endpoints use their own helper: 0 (and NaN or
+    // any negative endpoint, mapped to 0) is the identity/no-op and must not floor to the dialog
+    // minimum, while positive endpoints clamp to 1–998 / 1–999.
     let wavelength = (bounded(w.wavelength.0, 1.0, 998.0), bounded(w.wavelength.1, 2.0, 999.0));
     let amplitude = (bounded_wave_amplitude(w.amplitude.0, 998.0), bounded_wave_amplitude(w.amplitude.1, 999.0));
     let lerp = |(a, b): (f32, f32), t: f32| a + (b - a).max(0.0) * t;
@@ -245,10 +245,11 @@ mod tests {
 
     /// Stored or direct parameters bypass the engine's clamp: a NaN setting must move nothing
     /// where 0 is in range — including Wave amplitude, whose 0 is the identity/no-op even
-    /// though the dialog range is positive — and floor to the dialog minimum for Wave
-    /// wavelengths, exactly as a finite 0 does there. An infinite or over-range setting must
-    /// land on the range's end, not turn the affected
-    /// output NaN (a NaN sample coordinate makes its bilinear weights NaN).
+    /// though the dialog range is positive, and to which a negative amplitude endpoint (even
+    /// −∞) likewise maps — and floor to the dialog minimum for Wave wavelengths, exactly as a
+    /// finite 0 does there. A positive infinite or over-range setting must land on the range's
+    /// end, not turn the affected output NaN (a NaN sample coordinate makes its bilinear
+    /// weights NaN).
     #[test]
     fn non_finite_and_over_range_settings_stay_finite() {
         let rect = Rect::new(0, 0, 16, 12);
@@ -263,9 +264,12 @@ mod tests {
         let run_wave = |wavelength: (f32, f32), amplitude: (f32, f32)| {
             wave(&src, rect, &ctx, WaveSpec { generators: 3, wavelength, amplitude, wave_type: WaveType::Sine, undefined: UndefinedAreas::Repeat, seed: 9 })
         };
-        // Wave amplitude 0 is the identity, and NaN amplitude maps to that same identity.
+        // Wave amplitude 0 is the identity, and NaN or negative amplitude (even −∞) maps to
+        // that same identity rather than flooring to the dialog minimum.
         assert_eq!(run_wave((10.0, 20.0), (0.0, 0.0)).as_slice(), src.data.as_slice());
         assert_eq!(run_wave((10.0, 20.0), (f32::NAN, f32::NAN)).as_slice(), src.data.as_slice());
+        assert_eq!(run_wave((10.0, 20.0), (-5.0, -1.0)).as_slice(), src.data.as_slice());
+        assert_eq!(run_wave((10.0, 20.0), (f32::NEG_INFINITY, f32::NEG_INFINITY)).as_slice(), src.data.as_slice());
         let cases: Vec<(Vec<f32>, Vec<f32>)> = vec![
             (twirl(&src, rect, &ctx, f32::NAN), twirl(&src, rect, &ctx, 0.0)),
             (twirl(&src, rect, &ctx, f32::MAX), twirl(&src, rect, &ctx, 999.0)),
@@ -281,7 +285,8 @@ mod tests {
             (run_wave((f32::NAN, f32::NAN), (5.0, 5.0)), run_wave((1.0, 2.0), (5.0, 5.0))),
             (run_wave((f32::INFINITY, f32::INFINITY), (5.0, 5.0)), run_wave((998.0, 999.0), (5.0, 5.0))),
             (run_wave((10.0, 20.0), (0.0, f32::INFINITY)), run_wave((10.0, 20.0), (0.0, 999.0))),
-            (run_wave((10.0, 20.0), (-5.0, -1.0)), run_wave((10.0, 20.0), (1.0, 1.0))),
+            (run_wave((10.0, 20.0), (-5.0, -1.0)), run_wave((10.0, 20.0), (0.0, 0.0))),
+            (run_wave((10.0, 20.0), (f32::NEG_INFINITY, 5.0)), run_wave((10.0, 20.0), (0.0, 5.0))),
         ];
         for (got, expected) in cases {
             assert!(got.iter().all(|v| v.is_finite()));
