@@ -71,6 +71,21 @@ fn the_target_selection_and_a_closed_source_make_no_difference() {
     assert_eq!(pasted(&mut s), (75, 25));
 }
 
+/// A selection of two rectangles spans pixels it leaves out. They are copied clear, with their colour.
+#[test]
+fn pixels_left_out_by_the_selection_do_not_count() {
+    let mut s = copied((50, 50), None);
+    for (mode, [x, y, width, height]) in [("new", [100, 50, 50, 100]), ("add", [0, 0, 10, 10])] {
+        s.execute("select.rect", json!({"x": x, "y": y, "width": width, "height": height, "mode": mode})).unwrap();
+    }
+    s.execute("edit.copy", json!({})).unwrap();
+    new_document(&mut s, (800, 600), 72.0);
+    s.execute("edit.pasteSpecial.pasteInPlace", json!({})).unwrap();
+    let st = s.active().unwrap();
+    let b = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().covered_bounds();
+    assert_eq!(b, Rect::from_xywh(225, 150, 50, 100), "the middle of the right half, 125 of 400, is 250 of 800");
+}
+
 #[test]
 fn a_type_layer_moves_like_pixels() {
     let bounds = |s: &Session| {

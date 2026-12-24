@@ -903,8 +903,9 @@ fn in_place_offset(clip: &Clip, doc: &Document) -> (i32, i32) {
     let same_scale = clip.resolution == Some(doc.resolution_dpi) && !doc.has_artboards();
     let one = clip.layers.as_ref().is_none_or(|copied| copied.layers.len() == 1);
     let Some(from) = clip.canvas.filter(|from| *from != to && elsewhere && same_scale && one) else { return (0, 0) };
-    // The painted pixels count, not the empty border of the selection they were copied with.
-    let b = clip.surface.content_bounds();
+    // The painted pixels count, not the empty border of the selection they were copied with. Around
+    // them the copy keeps the colour of clear pixels, which does not count either.
+    let b = clip.surface.covered_bounds();
     if b.is_empty() {
         return (0, 0);
     }
