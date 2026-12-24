@@ -9,8 +9,8 @@ use craft::theme::{ModeChoice, Rgba, Size, Srgba, TextSize, ThemeId};
 use craft::theme_store::{AppearanceAction, AppearanceDraft, SelectionChange, SuiteView, Target};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
-use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, Sizing};
-use craft::ui::display::{Icon, Picture, PictureSize, Shade, Text};
+use craft::ui::contract::{Bind, Entry, FieldLayout, Gap, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft::ui::display::{Divider, Elide, Icon, Picture, PictureSize, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
@@ -98,6 +98,11 @@ pub(super) const AGENTS_PAGE: &str = "integrations";
 /// Let Agents Connect on the Agents page: without the suite's `AI-MCP` flag, the person's consent to agents.
 #[cfg(not(target_arch = "wasm32"))]
 const CONNECT_AGENTS: &str = "integrations.connectAgents";
+/// Preferences › History Log (#25940): the check box that titles the page's one group, and the settings inside it.
+pub(super) const HISTORY_LOG_ENABLED: &str = "historyLog.enabled";
+pub(super) const HISTORY_LOG_DESTINATION: &str = "historyLog.destination";
+pub(super) const HISTORY_LOG_FILE: &str = "historyLog.filePath";
+pub(super) const HISTORY_LOG_DETAIL: &str = "historyLog.detail";
 /// The scratch disk entry that names the system's temporary folder rather than a path.
 const SYSTEM_TEMP: &str = "(system temp)";
 
@@ -107,6 +112,8 @@ const SYSTEM_TEMP: &str = "(system temp)";
 pub(super) struct PrefsCustom {
     suite: Option<SuiteView>,
     picker_open: bool,
+    /// History Log's save dialog is out: the window waits for its answer as it does for a Color Picker.
+    log_file_pick_open: bool,
     // Shared only by clones for this Preferences pass; never a global pending picker request.
     pending_color: Arc<Mutex<Option<ColorRequest>>>,
     lang: crate::i18n::Lang,
@@ -127,6 +134,11 @@ pub(super) struct PrefsCustom {
 }
 
 impl PrefsCustom {
+    /// What to close before Apply, while [`nested_open`](CustomSettings::nested_open) holds.
+    pub(super) fn close_first(&self) -> &'static str {
+        if self.log_file_pick_open { tl!("Close the save dialog first.") } else { tl!("Close the Color Picker first.") }
+    }
+
     pub(super) fn take_pending_color(&self) -> Option<ColorRequest> {
         self.pending_color.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
     }
@@ -139,6 +151,7 @@ impl PrefsCustom {
         PrefsCustom {
             suite: app.framework.appearance_view(),
             picker_open,
+            log_file_pick_open: log_file_pick_open(app.ctx()),
             pending_color: Arc::default(),
             lang: crate::i18n::Lang::from_pref(&app.session.prefs().interface.language),
             gpu_info,
@@ -178,6 +191,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             MEMORY_MB => self.memory_mb_row(ui, draft),
             HISTORY_STATES | CACHE_LEVELS => performance_count_row(ui, draft, key),
             RENDERING_MODE => rendering_mode_row(ui, draft),
+            HISTORY_LOG_ENABLED => history_log_group(ui, draft),
             super::fields::EXPORT_LOCATION => export_location_row(ui, draft),
             RAW_XMP_SIDECARS => raw_xmp_sidecars_row(ui, draft),
             GPU_BACKEND => self.gpu_rows(ui, draft),
@@ -261,7 +275,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
     }
 
     fn nested_open(&self) -> bool {
-        self.picker_open
+        self.picker_open || self.log_file_pick_open
     }
 }
 
@@ -1574,6 +1588,192 @@ fn rendering_mode_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     help(ui, tl!("Applies at next launch."));
 }
 
+/// The save dialog History Log has asked for, and why the last one made no file. It is kept with the pass that last
+/// drew the group, where the window can reach it: while a dialog is out Preferences takes no input
+/// ([`PrefsCustom::nested_open`]), and [`drop_stray_log_file_pick`] forgets one whose group is gone.
+#[derive(Clone, Default)]
+struct LogFilePick {
+    ticket: Option<craft::host::PickId>,
+    failed: Option<String>,
+    drawn: u64,
+}
+
+fn log_file_pick_id() -> egui::Id {
+    egui::Id::unique("photocraft.prefs.history_log_file_pick")
+}
+
+fn log_file_pick(ctx: &egui::Context) -> LogFilePick {
+    ctx.data(|data| data.get_temp::<LogFilePick>(log_file_pick_id())).unwrap_or_default()
+}
+
+/// Whether History Log's save dialog is out and unanswered.
+fn log_file_pick_open(ctx: &egui::Context) -> bool {
+    log_file_pick(ctx).ticket.is_some()
+}
+
+/// What a control client is told when it writes the draft while History Log's save dialog is out: the window takes
+/// no input then, and neither does the draft, so the answer lands on the choice that asked for it.
+pub(super) fn log_file_pick_refusal(ctx: &egui::Context) -> Option<&'static str> {
+    log_file_pick_open(ctx).then(|| tl!("Close the save dialog first."))
+}
+
+/// Forgets History Log's save dialog once nothing can take its answer: Preferences closed or drawing another page
+/// (`page_shown` false; automation can change the page or the search while the dialog is out), or the group stopped
+/// being drawn. The file service then cancels the dialog and writes no file for it, and the group's notice goes with
+/// it. `true` when a dialog was dropped unanswered: the caller puts a draft left without a file back to Metadata
+/// ([`log_destination_needs_file`]).
+pub(super) fn drop_stray_log_file_pick(ctx: &egui::Context, files: &dyn craft::host::Files, page_shown: bool) -> bool {
+    let pick = log_file_pick(ctx);
+    if pick.ticket.is_none() && pick.failed.is_none() {
+        return false;
+    }
+    if page_shown && pick.drawn + 2 >= ctx.cumulative_pass_nr() {
+        return false;
+    }
+    if let Some(ticket) = pick.ticket {
+        files.forget(ticket);
+    }
+    ctx.data_mut(|data| data.remove_temp::<LogFilePick>(log_file_pick_id()));
+    pick.ticket.is_some()
+}
+
+/// Puts the destination back to Metadata while no file is chosen, so a file destination never stays without a file:
+/// after a save dialog's answer, and after one dropped unanswered.
+pub(super) fn log_destination_needs_file(draft: &mut SettingsDraft) {
+    if draft.get::<String>(HISTORY_LOG_FILE).unwrap_or_default().is_empty() {
+        draft.set(HISTORY_LOG_DESTINATION, &"metadata".to_string());
+    }
+}
+
+/// The save dialog for the History Log file (#25940): `PhotoCraft Edit Log.txt`, of type Log (*.txt), starting in the
+/// last save folder while History Log has no folder of its own. The file service writes the empty file, after its
+/// replace question for an existing one, so the chosen file is there and empty once the answer arrives.
+fn log_file_request(files: &dyn craft::host::Files) -> craft::host::PickRequest {
+    let name = crate::i18n::fmt(tl!("{app} Edit Log"), &[("app", "PhotoCraft")]);
+    let request = craft::host::PickRequest::save("historyLog").file_name(format!("{name}.txt")).filter(tl!("Log (*.txt)"), &["txt"]).suggested_extension("txt");
+    match files.last_folder("document") {
+        Some(folder) => request.default_directory(folder),
+        None => request,
+    }
+}
+
+/// The Edit Log Items choices, labelled in the language the window is drawn in.
+fn log_detail_options() -> Vec<(String, String)> {
+    choices_of(HISTORY_LOG_DETAIL).into_iter().map(|(id, label)| (id, crate::i18n::t(&label).to_owned())).collect()
+}
+
+/// The labels [`history_log_group`] draws. The group stands in for the page's generated rows, so Search finds the page
+/// by a setting only through these words (and its title). Keep them in step with the group; they are looked up by
+/// their English text, as `tl!` does, so a translated query finds the page too.
+pub(super) const HISTORY_LOG_SEARCH_WORDS: &[Word] = &[
+    Word::plain("Save Log Items To"),
+    Word::plain("Metadata"),
+    Word::plain("Text File"),
+    Word::plain("Both"),
+    Word::plain("Choose…"),
+    Word::plain("Edit Log Items"),
+    Word::plain("Sessions only"),
+    Word::plain("Concise"),
+    Word::plain("Detailed"),
+];
+
+/// Preferences › History Log (#25940), the reference application's one group: its title is the History Log check box,
+/// and inside it "Save Log Items To:" with the Metadata / Text File / Both radios, Choose… and the chosen path beside
+/// them, a separator, and Edit Log Items. Off greys the whole body (the choices stay shown); Metadata greys Choose… and
+/// the path. Text File or Both with no path asks for the file at once; with a path, only Choose… asks. While no path
+/// is set, anything but a saved file the app can name puts the radio back to Metadata, so a file destination never
+/// stays without a file; the reason shows under the radios unless the user cancelled. A host that can't pick paths
+/// (the web build) offers Metadata only. The path is stored as the file service answered it.
+fn history_log_group(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let was_on: bool = draft.get(HISTORY_LOG_ENABLED).unwrap_or(false);
+    let mut on = was_on;
+    GroupBox::new(tl!("History Log"), Some(Bind::bound(&mut on))).show(ui, |ui, cx| {
+        let host = cx.env.host().cloned();
+        let can_pick = host.as_ref().is_some_and(|host| host.files().can_pick());
+        let mut pick = log_file_pick(ui.ctx());
+        if let Some(ticket) = pick.ticket
+            && let Some(answer) = cx.take_pick_answer(ticket)
+        {
+            pick.ticket = None;
+            pick.failed = match answer {
+                craft::host::Picked::Saved { path, .. } => match crate::file_open::path_text(&path, true) {
+                    Ok(path) => {
+                        draft.set(HISTORY_LOG_FILE, &path);
+                        None
+                    }
+                    Err(unnamed) => Some(unnamed),
+                },
+                craft::host::Picked::Failed(error) | craft::host::Picked::Unavailable(error) => {
+                    Some(crate::i18n::fmt(tl!("The log file could not be created: {error}"), &[("error", &error)]))
+                }
+                _ => None,
+            };
+            log_destination_needs_file(draft);
+        }
+        let destination: String = draft.get(HISTORY_LOG_DESTINATION).unwrap_or_else(|| "metadata".to_string());
+        let path: String = draft.get(HISTORY_LOG_FILE).unwrap_or_default();
+        let mut ask = false;
+        Text::new(tl!("Save Log Items To:")).show(ui);
+        Row::new().show(ui, |ui, _| {
+            // The radios are one group of their own: a group that held Choose… would take it out of the Tab order. So
+            // Choose… and the path stand beside the group, as far down as Text File is.
+            let mut drop = 0.0;
+            let group = RadioGroup::new(tl!("Save Log Items To"), Bind::given(destination.clone())).show(ui, |ui, _| {
+                Stack::new().show(ui, |ui, _| {
+                    let first = Radio::new("metadata".to_string()).label(tl!("Metadata")).show(ui);
+                    let second = Radio::new("textFile".to_string()).label(tl!("Text File")).enabled(can_pick).show(ui);
+                    drop = second.rect.top() - first.rect.top();
+                    Radio::new("both".to_string()).label(tl!("Both")).enabled(can_pick).show(ui);
+                });
+            });
+            let mut shown = destination.clone();
+            if let Some(picked) = group.output.value().cloned()
+                && picked != destination
+            {
+                draft.set(HISTORY_LOG_DESTINATION, &picked);
+                ask |= picked != "metadata" && path.is_empty();
+                shown = picked;
+            }
+            Stack::new().gap(Gap::None).show(ui, |ui, _| {
+                ui.add_space(drop);
+                Row::new().enabled(can_pick && shown != "metadata").show(ui, |ui, _| {
+                    ask |= Button::new(tl!("Choose…")).show(ui).clicked();
+                    if !path.is_empty() {
+                        Text::new(path.clone()).role(TypeRole::Caption).elide(Elide::Middle).show(ui);
+                    }
+                });
+            });
+        });
+        if ask && let Some(host) = &host {
+            let files = host.files();
+            if let Some(old) = pick.ticket {
+                files.forget(old);
+            }
+            pick.ticket = Some(files.save(log_file_request(files), Vec::new()));
+            pick.failed = None;
+        }
+        if let Some(reason) = pick.failed.clone() {
+            Notice::new(Tone::Bad, Label::from(reason)).layout(NoticeLayout::Inline).show(ui);
+        }
+        if pick.ticket.is_some() || pick.failed.is_some() {
+            pick.drawn = ui.ctx().cumulative_pass_nr();
+            ui.data_mut(|data| data.insert_temp(log_file_pick_id(), pick));
+        } else {
+            ui.data_mut(|data| data.remove_temp::<LogFilePick>(log_file_pick_id()));
+        }
+        Divider::horizontal().show(ui);
+        let detail: String = draft.get(HISTORY_LOG_DETAIL).unwrap_or_else(|| "concise".to_string());
+        if let Some(next) = choose(ui, tl!("Edit Log Items"), "history-log-detail", detail.clone(), &log_detail_options())
+            && next != detail
+        {
+            draft.set(HISTORY_LOG_DETAIL, &next);
+        }
+    });
+    if on != was_on {
+        draft.set(HISTORY_LOG_ENABLED, &on);
+    }
+}
+
 /// An enabled disk may be unticked only while another entry stays enabled, so spilling is not switched off by accident.
 fn scratch_disk_may_untick(disks: &[Value]) -> bool {
     disks.iter().filter(|d| d.get("enabled").and_then(Value::as_bool).unwrap_or(false)).count() > 1
@@ -2033,3 +2233,7 @@ mod select_custom_canvas_color_tests;
 #[cfg(test)]
 #[path = "transparency_gamut_page_tests.rs"]
 mod transparency_gamut_page_tests;
+
+#[cfg(test)]
+#[path = "history_log_page_tests.rs"]
+mod history_log_page_tests;

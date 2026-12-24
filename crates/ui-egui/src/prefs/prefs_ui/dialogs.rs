@@ -206,6 +206,8 @@ pub(crate) struct PrefsDialog {
     doc: Option<Doc>,
     /// The page, search text and Apply error the window keeps.
     state: PreferencesState,
+    /// The page the last pass drew. A search that hides the chosen page (`state.selected`) shows another one.
+    shown_page: Option<String>,
     /// The engine's preferences revision the document was last based on.
     saved_rev: u64,
     /// The language the document's labels are in: the draft's language, which previews before Apply.
@@ -251,7 +253,7 @@ impl PrefsDialog {
     fn apply(&mut self) -> Result<(), String> {
         let Some(doc) = self.doc.take() else { return Err("Preferences is not open".into()) };
         let mut with_custom = doc.custom(self.custom.clone());
-        let applied = if with_custom.nested_open() { Err(tl!("Close the Color Picker first.").to_string()) } else { with_custom.apply() };
+        let applied = if with_custom.nested_open() { Err(self.custom.close_first().to_string()) } else { with_custom.apply() };
         self.doc = Some(with_custom.custom(()));
         self.file_edits();
         self.state.error = applied.as_ref().err().cloned();
@@ -315,6 +317,7 @@ impl StackDialog for PrefsDialog {
         if out.closed.is_some() || draft_overlay_key(with_custom.draft()) != overlay_before {
             ui.ctx().request_repaint();
         }
+        self.shown_page.clone_from(&out.page);
         // Only a tick in the window warns: `prefs.set` and a rebase change the draft outside a pass.
         self.no_copy_ticked |= !no_copy_before && no_copy(with_custom.draft());
         self.doc = Some(with_custom.custom(()));
@@ -358,6 +361,10 @@ impl StackDialog for PrefsDialog {
     fn set_json_field(&mut self, ctx: &egui::Context, field: &str, mut value: Value) -> Result<(), String> {
         match field {
             "values" => {
+                // The draft waits for History Log's save dialog as the window does (#25940).
+                if let Some(refusal) = super::custom_rows::log_file_pick_refusal(ctx) {
+                    return Err(refusal.to_string());
+                }
                 if let Some(general) = value.get_mut("general").and_then(Value::as_object_mut) {
                     general.insert("resetWarningDialogs".into(), json!(false));
                 }
@@ -441,6 +448,9 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
     }
     super::fields::raw_workflow_presets::forget_prompt(app.ctx());
     super::custom_rows::forget_scratch_disk_selection(app.ctx());
+    // A save dialog a closed window left out is not this window's to answer: its answer would land on a draft that
+    // never asked for the file.
+    super::custom_rows::drop_stray_log_file_pick(app.ctx(), app.framework.host().files(), false);
     let doc = match SettingsDocument::new(PrefPages::of(app.session.prefs())) {
         Ok(doc) => doc,
         Err(error) => {
@@ -463,6 +473,7 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
     let dialog = PrefsDialog {
         doc: Some(doc),
         state,
+        shown_page: None,
         saved_rev,
         labels: host.lang(),
         words,
@@ -491,6 +502,8 @@ pub(crate) fn preference_pages(lang: craft::i18n::Lang) -> Vec<PageInfo> {
             ),
             // Cursors draws its own rows, so Search needs their words to find it by a setting (#19430).
             StandardPage::Cursors => page.info().search_words(super::custom_rows::CURSORS_SEARCH_WORDS.iter().copied()),
+            // History Log is one group the app draws, in place of its generated rows (#25940).
+            StandardPage::HistoryLog => page.info().search_words(super::custom_rows::HISTORY_LOG_SEARCH_WORDS.iter().copied()),
             _ => page.info(),
         })
         .collect();
@@ -570,6 +583,12 @@ pub(crate) fn feed(app: &mut PhotocraftApp) {
 /// Carries the window's requests out after a host pass: the answer it ended with, the edits Apply filed, the colour
 /// picker its swatch asked for and the picker's answer. A window that is gone takes its picker with it.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let log_page_shown = app.framework.dialogs.get::<PrefsDialog>().is_some_and(|dialog| dialog.shown_page.as_deref() == Some("historyLog"));
+    if super::custom_rows::drop_stray_log_file_pick(ctx, app.framework.host().files(), log_page_shown)
+        && let Some(doc) = app.framework.dialogs.get_mut::<PrefsDialog>().and_then(|dialog| dialog.doc.as_mut())
+    {
+        super::custom_rows::log_destination_needs_file(doc.draft_mut());
+    }
     let (mut batches, mut range_alert) = match app.framework.dialogs.take::<PrefsDialog>() {
         Some(DialogResult::Ok(PrefsAnswer(edits, range_alert))) => (edits, range_alert),
         _ => (Vec::new(), None),
