@@ -365,7 +365,7 @@ impl FontDb {
         let faces = catalog.faces();
         // One call per file: fontique's directory scan is much slower on large folders.
         for path in new_font_files(faces.iter().filter(|f| is_installed_face(f)), &mut self.installed) {
-            self.fcx.collection.load_fonts_from_paths([path]);
+            self.load_font_file(path);
         }
         // Faces without a file (a suitcase font, added bytes) load from the Catalog. The
         // Catalog is the source, so they register without the mirror back into it.
@@ -375,6 +375,25 @@ impl FontDb {
         self.draws_cache.clear();
         self.traits_cache.clear();
         self.refresh_generics();
+    }
+
+    /// Registers one installed font file. A collection is checked before fontique's loader sees
+    /// it: that loader registers the whole collection for every face and keeps appending the
+    /// family records, so a collection repeating one face's offset or listing hundreds multiplies
+    /// the work. Only the face-count and repeated-offset checks of [`sanitize_font_blob`] apply to
+    /// a file loaded from its path; the variation-axis cap applies only to a collection that
+    /// repeated offsets and so is read whole and sanitized. A clean file keeps the lazy path load.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn load_font_file(&mut self, path: std::path::PathBuf) {
+        match admit_font_file(&path) {
+            FileAdmit::Path => {
+                self.fcx.collection.load_fonts_from_paths([path]);
+            }
+            FileAdmit::Bytes(blob) => {
+                self.register_bytes(blob, None);
+            }
+            FileAdmit::Refuse => {}
+        }
     }
 
     /// Registers `faces` (faces without a file) from the bytes `catalog` loads, each blob once.
@@ -463,7 +482,7 @@ impl FontDb {
             return;
         }
         for (key, path) in update.files {
-            self.fcx.collection.load_fonts_from_paths([path]);
+            self.load_font_file(path);
             self.installed.insert(key);
         }
         self.register_unfiled(catalog, update.unfiled.iter());
@@ -1048,6 +1067,60 @@ enum NameMatch {
     /// [`NameMatch::Loose`], and the subfamily alone matches the part after the first hyphen.
     LooseBySubfamily,
 }
+
+/// How an installed font file is handed to fontique.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) enum FileAdmit {
+    /// Load it from its path.
+    Path,
+    /// Register these cleaned bytes (a collection that repeated offsets).
+    Bytes(Blob<u8>),
+    Refuse,
+}
+
+/// Judges the font file at `path` from its header: only a collection (`ttcf`) is read further.
+/// A file it sends to [`FileAdmit::Path`] is not checked for variation axes.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn admit_font_file(path: &std::path::Path) -> FileAdmit {
+    use std::io::Read;
+    let Ok(file) = std::fs::File::open(path) else { return FileAdmit::Refuse };
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return FileAdmit::Refuse;
+    }
+    let mut file = file.take(MAX_FONT_FILE_BYTES);
+    let mut head = [0u8; 12];
+    if file.read_exact(&mut head).is_err() {
+        // Too short for a collection header: fontique decides (it rejects it).
+        return FileAdmit::Path;
+    }
+    if &head[..4] != b"ttcf" {
+        return FileAdmit::Path;
+    }
+    let n = u32::from_be_bytes([head[8], head[9], head[10], head[11]]) as usize;
+    if n == 0 || n > MAX_COLLECTION_FACES {
+        return FileAdmit::Refuse;
+    }
+    let mut dir = vec![0u8; n * 4];
+    if file.read_exact(&mut dir).is_err() {
+        return FileAdmit::Refuse;
+    }
+    let mut offsets: Vec<&[u8; 4]> = dir.as_chunks::<4>().0.iter().collect();
+    offsets.sort_unstable();
+    if !offsets.windows(2).any(|w| w[0] == w[1]) {
+        return FileAdmit::Path;
+    }
+    // Repeated offsets: read it whole (bounded) and register the deduplicated collection once.
+    let mut bytes = head.to_vec();
+    bytes.extend_from_slice(&dir);
+    if file.read_to_end(&mut bytes).is_err() || bytes.len() as u64 >= MAX_FONT_FILE_BYTES {
+        return FileAdmit::Refuse;
+    }
+    sanitize_font_blob(Blob::new(Arc::new(bytes))).map_or(FileAdmit::Refuse, FileAdmit::Bytes)
+}
+
+/// Most bytes of one installed font file read for admission (the cap of [`sanitize_font_blob`]).
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_FONT_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Maximum faces and cumulative variation axes admitted from a single font blob.
 const MAX_COLLECTION_FACES: usize = 256;

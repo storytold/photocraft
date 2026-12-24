@@ -5459,3 +5459,37 @@ fn whole_pixel_spacing_gives_a_narrow_last_character_no_negative_advance() {
         }
     }
 }
+
+/// A font file in a folder of its own for one test.
+#[cfg(not(target_arch = "wasm32"))]
+fn font_file(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("photocraft-text-admit-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("f.ttc");
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn installed_collections_are_admitted_before_fontique_loads_them() {
+    use fonts::{FileAdmit, admit_font_file};
+    let inter = fonts::BUNDLED[0].1.as_slice();
+    // A clean collection and a plain font load from their paths.
+    let clean = make_ttc(&[inter, fonts::BUNDLED[3].1.as_slice()]);
+    assert!(matches!(admit_font_file(&font_file("clean", &clean)), FileAdmit::Path));
+    assert!(matches!(admit_font_file(&font_file("plain", inter)), FileAdmit::Path));
+    // A collection repeating one face's offset is registered once, from cleaned bytes.
+    let mut repeated = make_ttc(&[inter, inter]);
+    let first = repeated[12..16].to_vec();
+    repeated[16..20].copy_from_slice(&first);
+    let FileAdmit::Bytes(blob) = admit_font_file(&font_file("repeated", &repeated)) else { panic!("repeated offsets should be cleaned") };
+    assert_eq!(fonts::face_count(blob.as_ref()), 1);
+    // Thousands of faces (only the header is needed to say so) are refused.
+    let mut many = b"ttcf".to_vec();
+    many.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    many.extend_from_slice(&5000u32.to_be_bytes());
+    many.resize(12 + 5000 * 4, 0);
+    assert!(matches!(admit_font_file(&font_file("many", &many)), FileAdmit::Refuse));
+}
