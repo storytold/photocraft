@@ -55,6 +55,50 @@ choice!(
     Unit { Pixels = "pixels", Inches = "inches", Centimeters = "cm", Millimeters = "mm", Points = "points", Picas = "picas", Percent = "percent" } default Pixels
 );
 choice!(TypeUnit { Pixels = "pixels", Points = "points", Millimeters = "mm" } default Points);
+choice!(
+    /// Units & Rulers › Column Size: the unit Width or Gutter is shown in (#26005).
+    ColumnUnit { Inches = "inches", Centimeters = "cm", Millimeters = "mm", Points = "points", Picas = "picas" } default Points
+);
+
+impl ColumnUnit {
+    pub fn unit(self) -> Unit {
+        match self {
+            Self::Inches => Unit::Inches,
+            Self::Centimeters => Unit::Centimeters,
+            Self::Millimeters => Unit::Millimeters,
+            Self::Points => Unit::Points,
+            Self::Picas => Unit::Picas,
+        }
+    }
+
+    /// The reference application's limits of Column Size › Width in this unit, which are not conversions of each other.
+    pub fn width_range(self) -> (f64, f64) {
+        match self {
+            Self::Inches => (0.001, 8.0),
+            Self::Centimeters => (0.01, 20.0),
+            Self::Millimeters => (0.01, 200.0),
+            Self::Points => UnitsAndRulers::COLUMN_WIDTH_RANGE,
+            Self::Picas => (0.01, 50.0),
+        }
+    }
+
+    /// `points` in this unit; `per_inch` is [`PointSize::per_inch`].
+    pub fn from_points(self, points: f64, per_inch: f64) -> f64 {
+        match self {
+            Self::Points => points,
+            // At `per_inch` dpi a pixel is a point.
+            unit => unit.unit().from_px(points, per_inch, 1.0, per_inch),
+        }
+    }
+
+    /// The inverse of [`ColumnUnit::from_points`].
+    pub fn to_points(self, value: f64, per_inch: f64) -> f64 {
+        match self {
+            Self::Points => value,
+            unit => unit.unit().to_px(value, per_inch, 1.0, per_inch),
+        }
+    }
+}
 choice!(PointSize { PostScript = "postScript", Traditional = "traditional" } default PostScript);
 choice!(Interpolation { BicubicAutomatic = "bicubicAutomatic", Nearest = "nearestNeighbor", Bilinear = "bilinear", Bicubic = "bicubic", BicubicSmoother = "bicubicSmoother", BicubicSharper = "bicubicSharper", PreserveDetails = "preserveDetails" } default BicubicAutomatic);
 choice!(ColorPicker { Adobe = "adobe", System = "system" } default Adobe);
@@ -1368,6 +1412,10 @@ pub struct UnitsAndRulers {
     /// Column Size › Gutter in points, the space between columns.
     #[serde(deserialize_with = "gutter")]
     pub gutter: f64,
+    /// The unit Preferences shows Column Size › Width in; the width itself stays in points.
+    pub column_width_unit: ColumnUnit,
+    /// The unit Preferences shows Column Size › Gutter in; the gutter itself stays in points.
+    pub gutter_unit: ColumnUnit,
     #[serde(deserialize_with = "preset_resolution")]
     pub print_resolution: f64,
     #[serde(deserialize_with = "preset_resolution")]
@@ -1413,6 +1461,8 @@ impl Default for UnitsAndRulers {
             type_units: TypeUnit::Points,
             column_width: 180.0,
             gutter: 12.0,
+            column_width_unit: ColumnUnit::Points,
+            gutter_unit: ColumnUnit::Points,
             print_resolution: 300.0,
             screen_resolution: 72.0,
             point_size: PointSize::PostScript,
