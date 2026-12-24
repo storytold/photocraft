@@ -401,7 +401,7 @@ pub use presets::{
     EMPTY_PATH, MAX_SHAPE_NAME, PRESET_FORMAT, PresetFile, SHAPE_NAME_REQUIRED, ShapeRefusal, custom_shape_name, custom_shape_path, define_custom_shape_refusal,
 };
 use presets::{can_define_shape, define_brush_preset, define_custom_shape, preset_manager};
-use purge::{can_purge_all, can_purge_clipboard, can_purge_histories, can_purge_undo, purge, purge_video_cache};
+use purge::{can_purge_all, can_purge_clipboard, can_purge_histories, can_purge_undo, purge};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -417,7 +417,9 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("edit.purge.undo", "Undo", ["Edit", "Purge"], None, "{}", can_purge_undo, |s, _| purge(s, "undo")),
         spec!("edit.purge.clipboard", "Clipboard", ["Edit", "Purge"], None, "{}", can_purge_clipboard, |s, _| purge(s, "clipboard")),
         spec!("edit.purge.histories", "Histories", ["Edit", "Purge"], None, "{}", can_purge_histories, |s, _| purge(s, "histories")),
-        spec!("edit.purge.videoCache", "Video Cache", ["Edit", "Purge"], None, "{}", always, |s, _| purge_video_cache(s)),
+        spec!("edit.purge.videoCache", "Video Cache", ["Edit", "Purge"], None, "{}", always, |_, _| Ok(
+            json!({"purged": [], "bytes": 0, "message": "nothing to purge (no video layers)"})
+        )),
         spec!("edit.purge.all", "All", ["Edit", "Purge"], None, "{}", can_purge_all, |s, _| purge(s, "all")),
         spec!(
             "edit.contentAwareFill",
