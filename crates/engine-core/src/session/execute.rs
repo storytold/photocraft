@@ -132,6 +132,10 @@ impl Session {
         if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
             crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
         }
+        // Trim based on Transparent pixels over a visible Background likewise (#26687).
+        if id == "image.trim" && crate::float_cmds::drops_for(self, id) {
+            crate::image_cmds::trim_refusal(self, &run_params)?;
+        }
         crate::layer_menu_cmds::authorize_stack_mode(self, id, params)?;
         if let Some(why) = crate::vector_cmds::combine_selection_refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));

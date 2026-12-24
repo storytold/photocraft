@@ -1403,18 +1403,29 @@ fn turned_crop_source(old: Size, new: Size, angle: f64, target: Rect) -> Rect {
     Rect::new((x0 - KERNEL_REACH).floor() as i32, (y0 - KERNEL_REACH).floor() as i32, (x1 + KERNEL_REACH).ceil() as i32, (y1 + KERNEL_REACH).ceil() as i32)
 }
 
-/// Image → Trim.
 /// Whether Trim refuses Transparent pixels in `doc`: a visible Background covers the canvas, so the reference
-/// application greys the choice and refuses it from a script (#26687).
+/// application greys the choice and refuses it from a script (#26687). An ordinary bottom layer with its transparency
+/// and position locked looks like a Background, but one that leaves an edge of the canvas clear still trims.
 pub fn trim_transparent_refused(doc: &photocraft_doc::Document) -> bool {
-    doc.background().is_some_and(|background| background.visible)
+    doc.background().is_some_and(|background| {
+        background.visible && background.surface().is_some_and(|surface| !surface.default_is_clear() || surface.covered_bounds().contains_rect(&doc.bounds()))
+    })
 }
 
-fn trim(s: &mut Session, p: &Value) -> Result<Value> {
+/// Refuses Trim based on Transparent pixels (the default) where [`trim_transparent_refused`] says so. `admit` asks
+/// too, before a floating selection drops, so a refused Trim leaves it floating.
+pub(crate) fn trim_refusal(s: &Session, p: &Value) -> Result<()> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     if p.get("basedOn").and_then(Value::as_str).unwrap_or("transparent") == "transparent" && trim_transparent_refused(&d.doc) {
         return Err(bad("image.trim", "the parameters are not valid at this time: Transparent pixels is unavailable while a Background layer is visible"));
     }
+    Ok(())
+}
+
+/// Image → Trim.
+fn trim(s: &mut Session, p: &Value) -> Result<Value> {
+    trim_refusal(s, p)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
     let canvas = d.doc.bounds();
     let buf = flatten_whole(&d.doc, "image.trim")?;
     let bounds = |r: Rect| json!({ "x": r.x0, "y": r.y0, "width": r.width(), "height": r.height() });

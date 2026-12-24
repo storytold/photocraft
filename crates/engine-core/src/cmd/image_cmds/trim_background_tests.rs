@@ -89,3 +89,37 @@ fn refusal_follows_the_documents_background() {
     s.execute("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
     assert!(!super::trim_transparent_refused(&s.active().unwrap().doc));
 }
+
+/// Every command drops a floating selection before it runs, which moves pixels and adds a step: a refused Trim must
+/// be turned down before that. The pixel colour choices still drop it and trim.
+#[test]
+fn a_refused_trim_leaves_a_floating_selection_floating() {
+    let mut s = doc();
+    s.execute("select.rect", json!({"x": 50, "y": 40, "width": 100, "height": 80})).unwrap();
+    s.execute("select.float", json!({"dx": 5})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let past = steps(&s);
+    for params in [json!({"basedOn": "transparent"}), json!({})] {
+        assert!(s.execute("image.trim", params.clone()).is_err(), "{params}");
+        let st = s.active().unwrap();
+        assert!(st.floating.is_some(), "{params}: the piece dropped");
+        assert!(std::sync::Arc::ptr_eq(&before, &st.doc), "{params}: the document changed");
+        assert_eq!(steps(&s), past, "{params}: a step was recorded");
+    }
+    s.execute("image.trim", json!({"basedOn": "topLeft"})).unwrap();
+    // The red rectangle moved 5 px right: x 55..260, y 40..200.
+    assert_eq!(size(&s), (205, 160));
+}
+
+/// Transparency and position locks on an ordinary bottom layer give it a Background's traits; its clear margins trim
+/// all the same.
+#[test]
+fn a_locked_bottom_layer_with_clear_margins_still_trims() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 300, "background": "transparent"})).unwrap();
+    paint(&mut s, Rect::new(50, 40, 150, 120), [1.0, 0.0, 0.0, 1.0]);
+    s.execute("layer.lockLayers", json!({"transparency": true, "position": true})).unwrap();
+    assert!(s.active().unwrap().doc.background().is_some(), "the locks give it a Background's traits");
+    s.execute("image.trim", json!({"basedOn": "transparent"})).unwrap();
+    assert_eq!(size(&s), (100, 80));
+}
