@@ -1452,6 +1452,8 @@ mod options_bar_field_wheel_modifiers_tests;
 #[cfg(test)]
 mod options_bar_scrub_modifier_mid_drag_tests;
 #[cfg(test)]
+mod options_bar_size_empty_text_tests;
+#[cfg(test)]
 mod options_bar_strict_field_invalid_entry_tests;
 #[cfg(test)]
 mod options_fields_apply_on_commit_tests;

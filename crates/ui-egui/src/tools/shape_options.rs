@@ -304,7 +304,8 @@ fn number_proposal(event: &EditEvent<Option<f64>>) -> Option<f64> {
 /// (`shape.edit {transform}`, one "Scale Paths" step per gesture); the tool's own Weight and
 /// arrowhead settings for the next line stay as they are. What the link does was not measured: it
 /// shows off and changes nothing. Each takes 1 to 300000 px, decimals kept (#19759); a typed value past that
-/// becomes the closest end, and its range alert comes back for the bar to show.
+/// becomes the closest end, and its range alert comes back for the bar to show. Enter over an emptied W takes the
+/// smallest length with no alert (#28401); an emptied H, not measured, keeps the thickness.
 fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, target: Option<&SelectedShape>) -> Option<RangeAlert> {
     use craft::ui::contract::{ShowContainer as _, SideLabel};
     use craft::ui::form::Field;
@@ -336,20 +337,23 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
                     // Typing and Up/Down change only the text; the line changes when it commits (#19757).
                     .applies_on_commit()
                     .show(ui);
-                (shown.edit.events, shown.out_of_range)
+                let emptied = shown.edit.submitted && shown.emptied.is_some();
+                (shown.edit.events, shown.out_of_range, emptied)
             })
             .inner
             .unwrap_or_default()
     };
     Divider::vertical().show(ui);
-    let (w_events, w_alert) = field(ui, "line-w", tl!("W:"), w);
+    let (w_events, w_alert, w_emptied) = field(ui, "line-w", tl!("W:"), w);
     let _ = craft::ui::text::link_toggle(Label::from(tl!("Maintain aspect ratio").to_owned()), Bind::given(false)).show(ui);
-    let (h_events, h_alert) = field(ui, "line-h", tl!("H:"), h);
+    let (h_events, h_alert, _) = field(ui, "line-h", tl!("H:"), h);
     let alert = w_alert.or(h_alert);
     let (Some((doc, layer, live)), Some((w, h))) = (live, size) else { return alert };
     for (axis, events) in [("w", w_events), ("h", h_events)] {
         for event in &events {
-            let Some(value) = number_proposal(event) else { continue };
+            let committed = matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. });
+            let smallest = (axis == "w" && w_emptied && committed).then_some(*LINE_SIZE_RANGE.start());
+            let Some(value) = number_proposal(event).or(smallest) else { continue };
             let (length, thickness) = if axis == "w" { (value, h) } else { (w, value) };
             // A cleared, zero, negative or non-finite value is not a size: no edit. A size under the
             // line's minimum is no edit either, and says why.
