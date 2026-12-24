@@ -71,6 +71,8 @@ fn pen_pressure_warns_left_of_the_control_until_a_pen_is_used() {
 fn the_warning_follows_the_picked_control_and_the_field_keeps_the_focus() {
     let mut h = panel(SHAPE_DYNAMICS, |b| b.shape_dynamics.size.control = Control::Fade);
     assert_eq!(warnings(&h), 0);
+    let fields: Vec<_> = h.query_all_by_role(Role::ComboBox).map(|field| field.rect()).collect();
+    assert_eq!(fields[0].x_range(), fields[2].x_range(), "without the icon the field lines up with Roundness Jitter's");
     size_control(&h).focus();
     h.run_steps(2);
     for (key, control) in [(Key::ArrowDown, Control::PenPressure), (Key::ArrowUp, Control::Fade), (Key::ArrowUp, Control::Off), (Key::ArrowDown, Control::Fade)]
@@ -91,7 +93,9 @@ fn pressure_for_size_shows_its_own_warning_only() {
         b.pressure_size = true;
     });
     assert_eq!((warnings(&h), h.query_all_by_label(PRESSURE_OVERRIDE_LABEL).count()), (0, 1));
-    h.state_mut().session.tools.brush.pressure_size = false;
+    let tools = &mut h.state_mut().session.tools;
+    tools.brush.pressure_size = false;
+    tools.brush_changed();
     h.run_steps(3);
     assert_eq!((warnings(&h), h.query_all_by_label(PRESSURE_OVERRIDE_LABEL).count()), (1, 0));
 }

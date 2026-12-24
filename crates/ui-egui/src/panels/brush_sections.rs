@@ -348,12 +348,15 @@ impl Pane<'_> {
                 }
                 row.show(ui)
             };
-            let result = if needs_pen {
-                let warned = Row::new().show(ui, |ui, _| {
-                    control_warning(ui, tl!(NO_PEN_LABEL));
-                    control(ui)
+            let result = if id == "brush-size-ctl" {
+                // The control keeps its own salted place, so the field keeps the focus as the icon comes and goes.
+                let shown = Row::new().show(ui, |ui, _| {
+                    if needs_pen {
+                        control_warning(ui, tl!(NO_PEN_LABEL));
+                    }
+                    Row::new().id_salt("control").show(ui, |ui, _| control(ui)).inner
                 });
-                warned.inner
+                shown.inner.flatten()
             } else {
                 Some(control(ui))
             };
