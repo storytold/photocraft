@@ -86,12 +86,15 @@ pub(crate) fn token_of(app: &PhotocraftApp, dialog: DialogId) -> Option<u64> {
     paused_token(app, &json!(dialog.value()))
 }
 
-/// Puts `warning`, from an earlier part of the same Play, into its result `v`, or keeps it for the rest of the Play when
-/// `v` is paused. A warning `v` has itself stays.
+/// Puts `warning`, from an earlier part of the same Play, into its result `v`, or into the paused playback when `v` is
+/// paused, which gives it back when it goes on ([`resume`]). A warning either has itself stays.
 fn carry_warning(app: &mut PhotocraftApp, v: &mut Value, warning: Option<String>) {
     let Some(warning) = warning else { return };
-    if v.get("paused").is_some_and(Value::is_object) {
-        app.paused_playbacks.warning.get_or_insert(warning);
+    if let Some(paused) = v.get("paused").filter(|p| p.is_object()) {
+        let token = waiting_dialog(paused).and_then(|dialog| paused_token(app, dialog));
+        if let Some(entry) = token.and_then(|t| app.paused_playbacks.paused.get_mut(&t)) {
+            entry.warning.get_or_insert(warning);
+        }
     } else if v.get("warning").is_none() {
         v["warning"] = Value::String(warning);
     }
@@ -1110,6 +1113,8 @@ pub(crate) struct PausedPlayback {
     /// own command ([`run_step_dialog`]), but [`resume`] lets each such action take it again as it
     /// plays, so its callers and the rest of the set keep the gate they had.
     pub(super) kept: bool,
+    /// What a step before the pause could not do ([`PausedPlaybacks::warning`]): it belongs to this Play alone.
+    warning: Option<String>,
 }
 
 /// The longest caller chain a paused playback keeps; [`actions_cmds::playback_plan`] refuses deeper
@@ -1166,7 +1171,8 @@ pub(crate) struct PausedPlaybacks {
     pub(super) paused: std::collections::HashMap<u64, PausedPlayback>,
     /// The Step by Step or Pause For playback waiting for its next step ([`playback::tick`]).
     pub(super) timer: Option<playback::Timer>,
-    /// What a step of the Play that is running or paused could not do, though the step succeeded; shown at its end.
+    /// What a step of the running Play could not do, though the step succeeded; a pause takes it along
+    /// ([`PausedPlayback::warning`]).
     warning: Option<String>,
 }
 
@@ -1195,6 +1201,7 @@ impl PausedPlaybacks {
                 timed: false,
                 played: Vec::new(),
                 kept: false,
+                warning: None,
             },
         );
         self.last
@@ -1472,6 +1479,7 @@ pub fn resume(app: &mut PhotocraftApp, token: u64) -> Result<(), String> {
     let own = u64::from(!paused.timed);
     app.session.authorize = gate;
     let journal_from = app.session.journal.len();
+    app.paused_playbacks.warning = paused.warning.clone();
     let mut played = play_owned(app, &params, owner, inner, &mut PlaybackBudget::new()).map_err(|error| error.to_string());
     let warning = app.paused_playbacks.warning.take();
     if let Ok(v) = &mut played {
