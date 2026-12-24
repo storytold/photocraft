@@ -1194,9 +1194,10 @@ fn transform_again(s: &mut Session) -> Result<Value> {
 /// keeps to the same documents.
 fn repeat_transform(s: &mut Session, p: Value) -> Result<Value> {
     let (_, of_preset) = last_transform(s)?;
+    let place = next_transform_place(s);
     let r = s.execute("edit.transform", p)?;
     if of_preset && let Some((command, params)) = s.journal.last().filter(|(id, _)| id == "edit.transform").cloned() {
-        note_preset_transform(s, s.journal.len().saturating_sub(1), command, params);
+        note_preset_transform(s, place, command, params);
     }
     Ok(r)
 }
@@ -1235,8 +1236,9 @@ fn transform_again_copy(s: &mut Session) -> Result<Value> {
 struct PresetTransforms(Vec<Preset>);
 
 struct Preset {
-    /// Where the journal holds the command.
-    at: usize,
+    /// Which of the transforms in the journal it is, counted from the first. Other entries can leave
+    /// the journal from before it, as Undo Typing takes one out.
+    place: usize,
     command: String,
     params: Value,
     /// The document it ran in, and that one's canvas.
@@ -1244,21 +1246,25 @@ struct Preset {
     canvas: Rect,
 }
 
-/// Where the journal will hold the Rotate or Flip that starts now. What was noted for entries taken
-/// back out of the journal, as a batch does with its steps, is dropped, so it can't pass for this one.
-pub(crate) fn preset_transform_place(s: &mut Session) -> usize {
-    let at = s.journal.len();
-    s.slot_or_default_mut::<PresetTransforms>().0.retain(|preset| preset.at < at);
-    at
+/// The entries of the journal that Free Transform, its presets and the like left.
+fn transforms(s: &Session) -> impl DoubleEndedIterator<Item = &(String, Value)> {
+    s.journal.iter().filter(|(id, _)| id.starts_with("edit.transform"))
+}
+
+/// Which of the transforms in the journal the one that starts now will be. What was noted for entries
+/// taken back out of the journal, as a batch does with its steps, is dropped, so it can't pass for
+/// this one.
+pub(crate) fn next_transform_place(s: &mut Session) -> usize {
+    let place = transforms(s).count();
+    s.slot_or_default_mut::<PresetTransforms>().0.retain(|preset| preset.place < place);
+    place
 }
 
 /// Remembers the `edit.transform` with `params` that the Rotate or Flip `command` ran, for Again.
-/// `at` is its [`preset_transform_place`].
-pub(crate) fn note_preset_transform(s: &mut Session, at: usize, command: String, params: Value) {
+/// `place` is its [`next_transform_place`].
+pub(crate) fn note_preset_transform(s: &mut Session, place: usize, command: String, params: Value) {
     let Some((doc, canvas)) = s.active().map(|d| (d.doc.id, d.doc.bounds())) else { return };
-    let presets = &mut s.slot_or_default_mut::<PresetTransforms>().0;
-    presets.retain(|preset| preset.at < at);
-    presets.push(Preset { at, command, params, doc, canvas });
+    s.slot_or_default_mut::<PresetTransforms>().0.push(Preset { place, command, params, doc, canvas });
 }
 
 /// The params of the newest transform of the session, a box's or a Rotate's or Flip's, and whether it
@@ -1267,10 +1273,12 @@ pub(crate) fn note_preset_transform(s: &mut Session, at: usize, command: String,
 fn last_transform(s: &Session) -> Result<(&Value, bool)> {
     let here = |preset: &Preset| s.active().is_some_and(|d| d.doc.id == preset.doc || d.doc.bounds() == preset.canvas);
     let mut presets = s.slot_or_default::<PresetTransforms>().0.iter().rev().peekable();
-    for (at, (id, params)) in s.journal.iter().enumerate().rev() {
-        while presets.next_if(|preset| preset.at > at).is_some() {}
+    let mut place = transforms(s).count();
+    for (id, params) in transforms(s).rev() {
+        place -= 1;
+        while presets.next_if(|preset| preset.place > place).is_some() {}
         let plain = id == "edit.transform";
-        match presets.next_if(|preset| preset.at == at && preset.command == *id && (!plain || preset.params == *params)) {
+        match presets.next_if(|preset| preset.place == place && preset.command == *id && (!plain || preset.params == *params)) {
             Some(preset) if here(preset) => return Ok((&preset.params, true)),
             None if plain => return Ok((params, false)),
             _ => {}

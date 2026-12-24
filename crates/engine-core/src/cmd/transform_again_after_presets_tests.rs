@@ -111,6 +111,16 @@ fn a_turn_taken_out_of_the_journal_gives_way_to_the_one_before() {
     assert_eq!(bounds(&s, b), Rect::new(100, 600, 200, 700), "turned about the middle of A");
 }
 
+/// Undo Typing takes an entry of its own out from before a later turn.
+#[test]
+fn a_turn_is_found_after_an_entry_before_it_left_the_journal() {
+    let (mut s, a, _) = session();
+    s.execute("edit.transform.rotate90Cw", json!({})).unwrap();
+    s.journal.remove(0);
+    s.execute(AGAIN, json!({})).unwrap();
+    assert_eq!(bounds(&s, a), A, "two quarter turns");
+}
+
 /// Again after a turned mask was not measured: it repeats what it did before.
 #[test]
 fn a_turned_mask_is_not_repeated() {
