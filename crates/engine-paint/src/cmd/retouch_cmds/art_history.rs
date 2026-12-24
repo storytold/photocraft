@@ -423,7 +423,10 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let one_component = components.as_ref().is_some_and(|c| c.len() == 1);
     // Masks, alpha channels, the Quick Mask and strokes on some of the colour channels were not
     // measured: Tolerance compares them with the source alone.
-    let white = s.active().map(|st| st.doc.mode).filter(|_| pixel_target(p) && components.is_none()).and_then(mode_white);
+    let white = s
+        .active()
+        .filter(|st| pixel_target(p) && components.as_ref().is_none_or(|c| c.len() == crate::channel_cmds::color_count(&st.doc)))
+        .and_then(|st| mode_white(st.doc.mode));
     if blend.is_some() && (!pixel_target(p) || one_component) {
         return Err(err("only the Normal mode is supported on a single channel or a mask"));
     }
