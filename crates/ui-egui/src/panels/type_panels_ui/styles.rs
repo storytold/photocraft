@@ -27,7 +27,7 @@ pub(crate) fn run_fired(_app: &mut PhotocraftApp, _ctx: &egui::Context, _command
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct StyleSource {
     doc: DocId,
-    /// The selected layers and the style they use (`None`: several styles); `None` while no type is active.
+    /// The selected layers, or the one being edited, and the style they use (`None`: several styles); `None` while no type is active.
     in_use: Option<(Vec<LayerId>, Option<u64>)>,
 }
 
@@ -59,6 +59,11 @@ fn follow_style_in_use(source: &mut Option<StyleSource>, picked: &mut Selection<
 pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     let prefix = if paragraph { "type.paragraphStyle" } else { "type.characterStyle" };
     let kind_index = usize::from(paragraph);
+    // Another document's style with the same id is another style.
+    if app.ui.type_panels.options_doc.is_some_and(|doc| app.session.active().is_none_or(|st| st.doc.id != doc)) {
+        app.ui.type_panels.options = None;
+        app.ui.type_panels.options_doc = None;
+    }
     let tgt = super::target(app);
     let list = if app.session.active().is_some() { app.session.execute(&format!("{prefix}.list"), tgt.clone()).ok() } else { None };
     let styles: Vec<Value> = list.as_ref().and_then(|l| l["styles"].as_array().cloned()).unwrap_or_default();
@@ -74,7 +79,8 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     if let Some(st) = app.session.active().filter(|_| list.is_some()) {
         let is_type = |id: &&LayerId| st.doc.layer(**id).is_some_and(|l| matches!(l.content, LayerContent::Text(_)));
         one_layer = app.ui.text_edit.is_some() || st.selected_layers().iter().filter(is_type).count() < 2;
-        let now = StyleSource { doc: st.doc.id, in_use: has_target.then(|| (st.selected_layers().to_vec(), cur_id)) };
+        let layers = || app.ui.text_edit.as_ref().map_or_else(|| st.selected_layers().to_vec(), |edit| vec![LayerId(edit.layer)]);
+        let now = StyleSource { doc: st.doc.id, in_use: has_target.then(|| (layers(), cur_id)) };
         let ids: Vec<u64> = styles.iter().filter_map(|s| s["id"].as_u64()).collect();
         let view = &mut app.ui.type_panels;
         follow_style_in_use(&mut view.style_source[kind_index], &mut view.style_selection[kind_index], now, &ids, one_layer);
@@ -98,6 +104,8 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     if let Some(message) = &output.status {
         app.ui.status = message.text.as_str().to_owned();
         app.ui.status_error = matches!(message.tone, craft::theme::variant::Tone::Bad);
+        // Clicked at a bare caret, where nothing is applied: the row goes back to the style in use.
+        app.ui.type_panels.style_source[kind_index] = None;
     }
     match output.action {
         Some(TextStyleAction::Apply { id, clear_overrides, .. }) => {
@@ -123,7 +131,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
             if let Some(r) = super::run(app, &format!("{prefix}.new"), p)
                 && let Some(nid) = r["id"].as_u64()
             {
-                app.ui.type_panels.options = Some((paragraph, nid as u32));
+                super::open_options(app, paragraph, nid as u32);
             }
         }
         Some(TextStyleAction::Duplicate(id)) => {
@@ -133,7 +141,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
             super::run(app, &format!("{prefix}.delete"), json!({ "id": id }));
             app.ui.type_panels.options = None;
         }
-        Some(TextStyleAction::Options(id)) => app.ui.type_panels.options = Some((paragraph, id as u32)),
+        Some(TextStyleAction::Options(id)) => super::open_options(app, paragraph, id as u32),
         Some(TextStyleAction::DuplicateHighlighted) => {
             // "No character style" (id 0) is never duplicated; the base paragraph style is.
             for id in highlighted.iter().filter(|id| **id != 0 || paragraph) {

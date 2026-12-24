@@ -105,7 +105,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: Kind, id: u32) -> Result<Dialo
         color.a = original.alpha;
     }
     panel_docking::show_panel(app, kind.panel(), Some(true))?;
-    app.ui.type_panels.options = Some((kind.paragraph(), id));
+    super::open_options(app, kind.paragraph(), id);
     // The instance keeps two style pickers apart: the host replaces a dialog only by one of the same instance. No
     // screen eyedropper button, as in the reference application (#17017).
     let mut picker = ColorPickerDialog::new(format!("textStyle.{}.{id}", kind.name()), tl!("Color Picker (Text Color)"), color)

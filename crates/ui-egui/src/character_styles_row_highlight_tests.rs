@@ -211,3 +211,64 @@ fn several_type_layers_keep_the_row_clicked_last() {
     h.run_steps(6);
     assert_eq!(picked(&h), ["Quiet"]);
 }
+
+/// Opens the text of the active layer with the caret at its start and nothing selected.
+fn edit_with_a_bare_caret(h: &mut AppHarness) {
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "type.editText", json!({})).unwrap();
+    h.run_steps(6);
+    let edit = h.state_mut().ui.text_edit.as_mut().unwrap();
+    (edit.caret, edit.anchor) = (0, 0);
+    h.run_steps(6);
+}
+
+#[test]
+fn a_click_at_a_bare_caret_goes_back_to_the_style_in_use() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let (mut h, layers) = harness("characterStyle");
+    select(&mut h, layers.loud);
+    edit_with_a_bare_caret(&mut h);
+    let before = in_use(&h, layers.loud);
+    click_row(&mut h, "Quiet");
+    assert_eq!(in_use(&h, layers.loud), before, "nothing applied");
+    assert_eq!(picked(&h), ["Loud"]);
+}
+
+#[test]
+fn editing_one_of_several_type_layers_selects_its_style() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let (mut h, layers) = harness("characterStyle");
+    let loud = in_use(&h, layers.loud)[0].unwrap();
+    run(&mut h, "type.characterStyle.apply", json!({"id": loud, "layer": layers.bare}));
+    click_row(&mut h, "Quiet");
+    let session = &mut h.state_mut().session;
+    session.execute("layer.select", json!({"layer": layers.bare})).unwrap();
+    session.execute("layer.select", json!({"layer": layers.loud, "mode": "add"})).unwrap();
+    h.run_steps(6);
+    assert_eq!(picked(&h), ["Quiet"], "both use Loud");
+    edit_with_a_bare_caret(&mut h);
+    assert_eq!(picked(&h), ["Loud"]);
+}
+
+#[test]
+fn style_options_close_when_another_document_becomes_active() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let (mut h, _) = harness("characterStyle");
+    click_row(&mut h, "Quiet");
+    panel(&h).get_by_role_and_label(Role::Button, OPTIONS).click();
+    h.run_steps(6);
+    let open = h.state().ui.type_panels.options;
+    assert!(open.is_some());
+    // The second document has styles with the same ids.
+    h.state_mut().session.execute("file.new", json!({"width": 40, "height": 30, "background": "white"})).unwrap();
+    for name in ["One", "Two"] {
+        h.state_mut().session.execute("type.characterStyle.new", json!({"name": name, "fromSelection": false})).unwrap();
+    }
+    h.run_steps(6);
+    assert_eq!(h.state().ui.type_panels.options, None);
+    // Opened there, they stay.
+    click_row(&mut h, "Two");
+    panel(&h).get_by_role_and_label(Role::Button, OPTIONS).click();
+    h.run_steps(6);
+    assert_eq!(h.state().ui.type_panels.options, open);
+}
