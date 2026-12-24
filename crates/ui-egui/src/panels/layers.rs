@@ -104,6 +104,8 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .no_matches_message(tl!("No layers match the filter."))
         .document(st.doc.id)
         .hover_tint(tint)
+        // The Down arrow does nothing in the name field, as in the reference application (#28445).
+        .rename_ignores_down(true)
         .blend_controls_enabled(!hold.blend)
         .fill_enabled(!hold.fill)
         .filter_controls_enabled(!hold.filter)
@@ -425,6 +427,10 @@ mod shape_transform_greyed_tests;
 #[cfg(test)]
 #[path = "layers_transform_greyed_after_change_tests.rs"]
 mod transform_greyed_after_change_tests;
+
+#[cfg(test)]
+#[path = "layers_rename_arrow_tests.rs"]
+mod rename_arrow_tests;
 
 #[cfg(test)]
 #[path = "layers_long_name_row_tests.rs"]
