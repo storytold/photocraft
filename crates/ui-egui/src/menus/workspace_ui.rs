@@ -533,6 +533,18 @@ pub(crate) fn switcher_entries(set: &WorkspaceSet<String>) -> Vec<Entry<Switcher
     rows
 }
 
+/// Window › Workspace's reset entry: the English label with the active built-in workspace's name (#27190). `None` for a
+/// saved workspace, whose name in the entry was not measured: the entry keeps "Reset Workspace".
+pub(crate) fn reset_label(set: &WorkspaceSet<String>) -> Option<String> {
+    reset_name(set).map(|name| format!("Reset {name}"))
+}
+
+/// The English name of the active workspace when it is a built-in one, which Window › Workspace's reset entry names. The
+/// menu translates it when it is built, so a change of language shows in the entry.
+pub(crate) fn reset_name(set: &WorkspaceSet<String>) -> Option<&'static str> {
+    BUILTIN.iter().find(|(id, _)| *id == set.current).map(|&(_, english)| english)
+}
+
 /// The state of each workspace command, for the command source.
 pub fn states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
     workspace_states(&app.workspaces.set).into_iter().map(|(command, state)| (CommandRef::from(command), state)).collect()
