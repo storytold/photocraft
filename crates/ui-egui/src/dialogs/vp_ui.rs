@@ -666,7 +666,7 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<(), String
 }
 
 /// Opens the workspace on `layer` of the active document with `clip` to paste, from `restore`'s planes, paste, strokes
-/// and bar when given (a commit given back), else from the defaults.
+/// and bar when given (a commit given back), else with no planes or strokes and the last Stamp options and Grid Size.
 fn open_on(
     app: &mut PhotocraftApp,
     layer: LayerId,
@@ -688,7 +688,12 @@ fn open_on(
     let (base, document) = (st.doc.clone(), st.doc.id);
     let source = Arc::new(PcVanishingSource::new(base, layer, &surface, canvas, clip));
     let restored = restore.is_some();
-    let (session, mut settings) = restore.unwrap_or_default();
+    let (session, mut settings) = restore.unwrap_or_else(|| {
+        let mut settings = VanishingPointSettings::default();
+        settings.grid_size = app.vanishing_settings.grid_size;
+        settings.stamp = app.vanishing_settings.stamp;
+        (VanishingPointSession::default(), settings)
+    });
     let seen = session.clone();
     settings.paste = source.has_paste();
 
@@ -759,6 +764,8 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     };
     let events = hosted.take_events();
     let ok = hosted.take_ok();
+    // Kept while open: a closed workspace can no longer be read, and Cancel keeps them too.
+    app.vanishing_settings = *hosted.workspace().settings();
     let (mut paint, mut refresh, mut refused) = (false, false, Vec::new());
     let (mut dragging, mut changed) = (false, false);
     let mut gesture = None;
