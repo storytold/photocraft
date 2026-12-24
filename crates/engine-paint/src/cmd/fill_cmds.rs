@@ -20,7 +20,7 @@ use crate::color_cmds::swatch_in_doc;
 use crate::commands::{cmyk_param, color_param, layer_param, parse_blend};
 use crate::content_sampling::{content_aware, content_aware_options};
 pub use crate::pixel_fill::greyed_modes;
-use crate::pixel_fill::{AlphaPaint, Blend, Source, alpha_paint_into, blend_into, check_mode_available, keep_in_color_table, snap_black_white};
+use crate::pixel_fill::{AlphaPaint, Blend, Source, alpha_paint_into, blend_into, check_mode_available, keep_in_color_table, snap_black_white, table_color};
 use crate::{EngineError, Result, Session};
 
 const CMD: &str = "edit.fill";
@@ -440,15 +440,6 @@ fn apply(s: &mut Session, id: Option<photocraft_doc::LayerId>, p: &Value, area: 
 fn indexed_table(doc: &photocraft_doc::Document, p: &Value) -> Option<photocraft_doc::ColorTable> {
     let pixels = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
     doc.color_table.clone().filter(|t| pixels && doc.mode == ColorMode::Indexed && !t.colors.is_empty())
-}
-
-/// `c`'s colour as its nearest entry of `table`, keeping `c`'s alpha: Dissolve takes it as its odds,
-/// and the per-pixel table step maps what a partly transparent colour blends to.
-fn table_color(table: &photocraft_doc::ColorTable, c: [f32; 4]) -> [f32; 4] {
-    let mut px = [[c[0], c[1], c[2], 1.0]];
-    photocraft_algo::quantize::quantize(&mut px, 1, &table.colors, photocraft_algo::quantize::Dither::None, 0.0, table.transparent.map(usize::from));
-    let [[r, g, b, _]] = px;
-    [r, g, b, c[3]]
 }
 
 /// A fill colour as a Multichannel document takes it (#17479, #19721): its grey in the working Gray space of

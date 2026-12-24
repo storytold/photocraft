@@ -59,10 +59,10 @@ fn a_path_fill_matches_edit_fill() {
             if name == "Indexed" && mode == "multiply" {
                 continue; // Refused, below.
             }
-            for opacity in [100, 60, 40] {
-                let fill = json!({"color": "#c81e1e", "mode": mode, "opacity": opacity, "preserveTransparency": true});
+            for (color, opacity) in [("#c81e1e", 100.0), ("#c81e1e", 60.0), ("#c81e1e", 40.0), ("#c81e1e", 0.49), ("#c81e1e", 50.6), ("#99999999", 100.0)] {
+                let fill = json!({"color": color, "mode": mode, "opacity": opacity, "preserveTransparency": true});
                 let [path, selection] = filled_both_ways(document, &fill);
-                assert_eq!(path, selection, "{name}, {mode} at {opacity} %");
+                assert_eq!(path, selection, "{name}, {color} in {mode} at {opacity} %");
             }
         }
     }

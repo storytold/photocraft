@@ -4,7 +4,7 @@ use super::{
     Affine, BlendMode, ClippingPath, Color, Document, EngineError, LayerContent, LayerId, NamedPath, Path, Point, Rect, Result, SelectionMode, Session, Value,
     bad, json, parse_blend, sel, vector,
 };
-use crate::pixel_fill::{Blend, Source, blend_into, keep_in_color_table};
+use crate::pixel_fill::{Blend, Source, blend_into, keep_in_color_table, table_color};
 use photocraft_color::ColorMode;
 use photocraft_color::convert::CmykSpace;
 use photocraft_doc::ColorTable;
@@ -744,7 +744,8 @@ fn edit_fill_source(s: &Session, color: [f32; 4]) -> Source<'static> {
 }
 
 /// Blends `source` over the path's `coverage` as Edit › Fill does with Preserve Transparency. In an Indexed Color
-/// document (`table`) a pixel is filled or left, never mixed.
+/// document (`table`) the colour is a table entry, and a pixel is filled or left, never mixed. Dissolve takes a
+/// whole percent.
 fn fill_keeping_alpha(
     surf: &mut Surface,
     area: Rect,
@@ -757,8 +758,14 @@ fn fill_keeping_alpha(
     let opacity = match threshold {
         true if opacity >= 0.5 => 1.0,
         true => 0.0,
+        false if mode == BlendMode::Dissolve => (opacity * 100.0).round() / 100.0,
         false => opacity,
     };
+    let nearest = match (table, source) {
+        (Some(table), Source::Color(rgba) | Source::Cmyk { rgba, .. }) => Some(Source::Color(table_color(table, *rgba))),
+        _ => None,
+    };
+    let source = nearest.as_ref().unwrap_or(source);
     let in_table = table.map(|table| (table, surf.clone()));
     let blend = Blend { mode, opacity, keep_alpha: true, restore: false, threshold, mask_target: false };
     blend_into(surf, area, source, Some(&sel::mask_to_surface(coverage, area)), blend)?;
