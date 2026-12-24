@@ -249,6 +249,21 @@ fn subtract_paints_black_and_swaps_the_colours() {
     assert_eq!(s.tools.foreground, [1.0, 1.0, 1.0, 1.0]);
 }
 
+/// `subtract` acts on an existing layer's mask only: a new layer, by a stroke or by an object, is painted white.
+#[test]
+fn subtract_does_not_empty_a_new_layers_mask() {
+    for target in [json!({"points": [[600, 450]], "size": 100, "hardness": 1.0}), json!({"point": [600, 450]})] {
+        let mut s = doc();
+        let mut p = target.clone();
+        p["kind"] = json!("levels");
+        p["subtract"] = json!(true);
+        let r = s.execute(CMD, p).unwrap();
+        assert_eq!(r["created"], json!(true), "{target}");
+        assert!(mask_at(&s, 600, 450) >= 250.0, "{target}");
+        assert_eq!((s.tools.foreground, s.tools.background), ([1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0]), "{target}");
+    }
+}
+
 #[test]
 fn entries_grey_out_per_mode_and_depth() {
     let off = |mode, depth| -> Vec<&str> { ENTRIES.iter().map(|e| e.kind).filter(|k| !enabled_in(k, mode, depth)).collect() };
@@ -370,6 +385,9 @@ fn a_named_colour_paints_only_an_existing_layers_mask() {
     };
     let both = grey_with("subtract", json!(true));
     let (point, rect) = (grey_with("point", json!([600, 450])), grey_with("rect", json!([500, 350, 200, 200])));
+    // A refused call leaves a moved floating selection floating: its drop would add a history state.
+    s.execute("select.rect", json!({"x": 500, "y": 350, "width": 200, "height": 200})).unwrap();
+    s.execute("select.float", json!({"target": "mask", "dx": 5})).unwrap();
     for refused in [both, point, rect, dab(json!("grey")), dab(json!(7)), dab(json!([0.5, 0.5]))] {
         let before = past(&s);
         assert!(s.execute(CMD, refused.clone()).is_err(), "{refused}");

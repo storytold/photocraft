@@ -27,7 +27,11 @@ fn stored_kind(app: &PhotocraftApp) -> &'static str {
 
 /// The first offered entry is still used for the task bar and the legacy fallback cases.
 pub fn kind(app: &PhotocraftApp) -> &'static str {
-    let stored = stored_kind(app);
+    offered_or_fallback(app, stored_kind(app))
+}
+
+/// `stored`, or the kind the dropdown falls back to where the document doesn't offer it.
+fn offered_or_fallback(app: &PhotocraftApp, stored: &'static str) -> &'static str {
     match app.session.active() {
         Some(_) if ab::offered_now(&app.session, stored) => stored,
         Some(st) => ab::offered_kind(stored, st.doc.mode, st.doc.depth),
@@ -49,40 +53,72 @@ fn unavailable_kind(app: &PhotocraftApp) -> Option<&'static str> {
     (measured && !ab::enabled_in(stored, mode, depth)).then_some(stored)
 }
 
-/// Selecting an adjustment layer sets the dropdown to its kind, once per selection, so a later
-/// pick in the dropdown sticks. Without an active layer "Choose an object" ends: its greyed buttons
-/// could not turn it off, and a stroke then paints a new layer (#28456).
+/// Keeps the tool's options in step with the active layer: the dropdown's kind, and Add wherever a stroke would make
+/// a new layer, as Subtract acts on an existing adjustment layer's mask only. Without an active layer "Choose an
+/// object" ends: its greyed buttons could not turn it off, and a stroke then paints a new layer (#28456).
 pub fn follow_active_layer(app: &mut PhotocraftApp) {
     if !can_choose_object(app) {
         app.ui.tool_options.adjustment_brush_choose_object = false;
     }
-    let active = app.session.active().and_then(|st| st.active_layer).map(|l| l.0);
-    if app.ui.tool_options.adjustment_brush_followed == active {
-        return;
+    follow_kind(app);
+    if app.ui.tool_options.adjustment_brush_subtract && !stroke_paints_active(app) {
+        app.ui.tool_options.adjustment_brush_subtract = false;
     }
-    app.ui.tool_options.adjustment_brush_followed = active;
-    // In a mode without the Light entry (Multichannel) a Brightness/Contrast layer without a mask can't be
-    // painted, so the chosen adjustment stays.
-    if let Some(k) = ab::active_kind(&app.session).filter(|k| *k != "light" || ab::offered_now(&app.session, k)) {
+}
+
+/// Selecting an adjustment layer sets the dropdown to its kind, once per selection, so a later
+/// pick in the dropdown sticks.
+fn follow_kind(app: &mut PhotocraftApp) {
+    if let Some(k) = kind_to_follow(app) {
         app.ui.tool_options.adjustment_brush_kind = k.into();
     }
+    app.ui.tool_options.adjustment_brush_followed = app.session.active().and_then(|st| st.active_layer).map(|l| l.0);
+}
+
+/// The selected adjustment layer's kind, where the dropdown has yet to take it over. Inspection reports it as the
+/// dropdown's kind until an options bar follows it.
+pub fn kind_to_follow(app: &PhotocraftApp) -> Option<&'static str> {
+    let active = app.session.active().and_then(|st| st.active_layer).map(|l| l.0);
+    if app.ui.tool_options.adjustment_brush_followed == active {
+        return None;
+    }
+    // In a mode without the Light entry (Multichannel) a Brightness/Contrast layer without a mask can't be
+    // painted, so the chosen adjustment stays.
+    ab::active_kind(&app.session).filter(|k| *k != "light" || ab::offered_now(&app.session, k))
+}
+
+/// Whether a stroke now paints into the active layer's mask. It asks with the kind the stroke will have, so the answer
+/// doesn't wait for an options bar to follow the selection (`ui.inspect` can come first).
+fn stroke_paints_active(app: &PhotocraftApp) -> bool {
+    let kind = kind_to_follow(app).map_or_else(|| kind(app), |k| offered_or_fallback(app, k));
+    ab::paints_active(&app.session, kind)
 }
 
 /// Whether a stroke now paints into the active adjustment layer's mask with that mask's own swatches as the current
 /// pair, so the foreground colour is what it paints (#31172). Quick Mask and an alpha channel bring other swatches.
 fn paints_with_foreground(app: &PhotocraftApp) -> bool {
     let tools = &app.session.tools;
-    tools.mask_targeted && !tools.alpha_swatches && !tools.quick_mask_on && ab::paints_active(&app.session, kind(app))
+    tools.mask_targeted && !tools.alpha_swatches && !tools.quick_mask_on && stroke_paints_active(app)
 }
 
 /// Whether the tool subtracts: on an existing layer's mask Subtract and a black foreground are the same state (#31172),
-/// so X switches it too; elsewhere it is the button's own. A grey or coloured foreground doesn't subtract (not measured).
+/// so X switches it too; elsewhere it is the button's own, and off where a stroke would make a new layer. A grey or
+/// coloured foreground doesn't subtract (not measured).
 pub fn subtracts(app: &PhotocraftApp) -> bool {
     if paints_with_foreground(app) {
         let [r, g, b, _] = app.session.tools.foreground;
         return r <= 0.0 && g <= 0.0 && b <= 0.0;
     }
-    app.ui.tool_options.adjustment_brush_subtract
+    app.ui.tool_options.adjustment_brush_subtract && stroke_paints_active(app)
+}
+
+/// Reset Tool and a tool preset write the mode to the tool's options alone, but on an existing layer's mask the
+/// foreground colour holds it (#31172): sets the colours where they say otherwise.
+pub fn apply_stored_mode(app: &mut PhotocraftApp) {
+    let subtract = app.ui.tool_options.adjustment_brush_subtract;
+    if paints_with_foreground(app) && (subtracts(app) != subtract || paints_neither(app)) {
+        set_subtract(app, subtract);
+    }
 }
 
 /// Whether a stroke now paints a grey or a colour into the mask: neither Subtract's black nor Add's white. The options
@@ -94,8 +130,12 @@ fn paints_neither(app: &PhotocraftApp) -> bool {
 }
 
 /// Subtract (black over white) or Add (white over black): the mode and the colours the stroke
-/// paints the mask with.
+/// paints the mask with. Subtract does nothing where a stroke would make a new layer.
 pub fn set_subtract(app: &mut PhotocraftApp, subtract: bool) {
+    follow_active_layer(app);
+    if subtract && !stroke_paints_active(app) {
+        return;
+    }
     app.ui.tool_options.adjustment_brush_subtract = subtract;
     let (fg, bg) = if subtract { ("#000000", "#ffffff") } else { ("#ffffff", "#000000") };
     if let Err(e) = app.run("tools.setColors", json!({"foreground": fg, "background": bg})) {
