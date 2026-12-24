@@ -1,15 +1,20 @@
 //! Layer › Rasterize › Layer Style (#2245): bake a layer's effects into its pixels.
 //!
-//! The layer is rendered alone by the compositor (the same path as the canvas) at 100 % opacity
-//! in Normal mode, so its effects, fill opacity and masks end up in the pixels; its own opacity,
-//! blend mode, knockout and Blend If stay layer properties and apply to the baked pixels. For a
-//! Normal layer whose effects blend Normal the document looks the same before and after. An
+//! The layer is rendered alone by the compositor (the same path as the canvas) in Normal mode (in
+//! Dissolve for a Dissolve layer), so its effects, opacity, fill opacity, masks and the This Layer
+//! ranges of Blend If end up in the pixels. What is left is a plain Normal layer at 100 %
+//! (#30587): the blend mode, knockout, excluded channels and the Underlying Layer ranges need the
+//! layers beneath and are dropped, so an outside stroke on a Multiply layer keeps its colour.
+//! Dissolve is baked as its dither. Blend If and excluded channels are dropped only in the modes
+//! that apply them (RGB, Grayscale, Duotone); in other modes they never reached the pixels and
+//! stay on the layer. For a Normal layer without knockout, excluded channels or Underlying Layer
+//! ranges, whose effects blend Normal, the document looks the same before and after. An
 //! effect in another mode (a Multiply shadow, a Screen glow) is evaluated against the
 //! transparent backdrop of the isolated layer, so it can look different afterwards; no single
 //! layer of pixels can blend one part Multiply and another Screen.
 
 use photocraft_color::BlendMode;
-use photocraft_doc::{Knockout, Layer, LayerContent, LayerId};
+use photocraft_doc::{BlendRange, Knockout, Layer, LayerContent, LayerId};
 use photocraft_raster::{Surface, from_rgba_into};
 use serde_json::{Value, json};
 
@@ -102,17 +107,25 @@ fn bake_one(s: &mut Session, id: LayerId, key: &str) -> Result<bool> {
             return Err(EngineError::Other("the layer could not be rasterized".into()));
         }
         let fmt = doc.pixel_format();
+        // Only some modes apply Blend If and excluded channels (the compositor leaves them out in
+        // CMYK, Lab and Multichannel). Where they never reached the pixels, they stay on the layer.
+        let blend_if_applied = photocraft_compose::blend_if_active(&l, doc.mode);
+        let channels_applied = photocraft_compose::channel_weights(&l, doc.mode).is_some();
         // The pixels (also those past the canvas) and everything the effects reach from them.
         let area = render_area(doc, &l);
         check_render_area(area, fmt)?;
         let mut alone = l.clone();
         alone.visible = true;
-        alone.opacity = 1.0;
-        alone.blend = BlendMode::Normal;
+        // Dissolve needs no backdrop: its dither goes into the pixels.
+        if alone.blend != BlendMode::Dissolve {
+            alone.blend = BlendMode::Normal;
+        }
         alone.clipped = false;
-        // These depend on the layers beneath and stay on the layer, applied to the baked pixels.
+        // These depend on the layers beneath.
         alone.advanced.knockout = Knockout::None;
-        alone.blend_if = Default::default();
+        for [_, underlying] in &mut alone.blend_if.ranges {
+            *underlying = BlendRange::FULL;
+        }
         alone.excluded_channels = 0;
         let mut px = Surface::new(fmt);
         if !area.is_empty() {
@@ -137,8 +150,17 @@ fn bake_one(s: &mut Session, id: LayerId, key: &str) -> Result<bool> {
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         l.content = LayerContent::Raster(px);
         l.fill_cache = None;
-        // Fill opacity, the masks and the effects are in the pixels now.
+        // All of these are in the pixels now, or gone with the backdrop they needed.
+        l.blend = BlendMode::Normal;
+        l.opacity = 1.0;
         l.fill_opacity = 1.0;
+        if blend_if_applied {
+            l.blend_if = Default::default();
+        }
+        if channels_applied {
+            l.excluded_channels = 0;
+        }
+        l.advanced.knockout = Knockout::None;
         l.mask = None;
         l.vector_mask = None;
         l.effects.items.clear();

@@ -9,6 +9,8 @@ pub mod notes_cmds;
 #[cfg(test)]
 mod notes_stored_values_tests;
 pub mod path_edit_cmds;
+#[cfg(test)]
+mod rasterize_style_blend_tests;
 pub mod rasterize_style_cmds;
 pub mod shape_attributes_cmds;
 pub mod smart_svg_cmds;
