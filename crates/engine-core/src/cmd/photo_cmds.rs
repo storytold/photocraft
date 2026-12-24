@@ -1818,6 +1818,30 @@ fn mask_unselected(sel: &Surface, area: Rect, w: usize, h: usize, rgba: &mut [[f
     true
 }
 
+/// The pixels in which the photos are looked for: the active layer alone (#29934). Letters are no photos, so a type
+/// layer has none. `None` for the merged image where the layer alone was not measured: with a selection, for a layer with a
+/// mask, effects or a lower opacity or fill, and for one without pixels of its own.
+fn searched_layer(st: &crate::DocState, fmt: PixelFormat) -> Option<Surface> {
+    let layer = st.active_layer.and_then(|id| st.doc.layer(id))?;
+    let masked = layer.mask.is_some() || layer.vector_mask.is_some() || layer.frame.is_some();
+    let styled = layer.effects.enabled && !layer.effects.items.is_empty();
+    if st.doc.selection.is_some() || masked || styled || layer.opacity < 1.0 || layer.fill_opacity < 1.0 {
+        return None;
+    }
+    match &layer.content {
+        LayerContent::Text(_) => Some(Surface::new(fmt)),
+        LayerContent::Raster(_) | LayerContent::Smart(_) | LayerContent::Shape(_) | LayerContent::Fill(_) => {
+            let mut alone = layer.clone();
+            alone.clipped = false;
+            alone.blend = photocraft_color::BlendMode::Normal;
+            let mut doc = Document::clone(&st.doc);
+            doc.layers = vec![alone].into();
+            Some(flattened(&doc, fmt))
+        }
+        _ => None,
+    }
+}
+
 /// Validate the selected layer, then open cropped scan photos without editing the source document.
 fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
     crop_ready(s)?;
@@ -1833,7 +1857,7 @@ fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
     }
     let (w, h) = (area.width() as usize, area.height() as usize);
     let mut rgba = vec![[0.0f32; 4]; w * h];
-    flat.read_rgba_into(area, &mut rgba);
+    searched_layer(st, fmt).as_ref().unwrap_or(&flat).read_rgba_into(area, &mut rgba);
     // Transparent pixels count as background.
     for q in rgba.iter_mut() {
         if q[3] < 1.0 {
@@ -1941,6 +1965,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod crop_straighten_active_layer_tests;
 #[cfg(test)]
 mod hdr_ghost_exposure_tests;
 #[cfg(test)]
