@@ -360,6 +360,12 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
 /// The command a hosted parameter dialog stands for, with its values: the dialog's key, when the key is a command (an
 /// engine command or a shell one such as `file.save`). Automation is judged for it when the dialog is confirmed.
 pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(String, Value)> {
+    // Load Character Styles' question reads the picked file when it is answered; Cancel reads nothing.
+    if !answers_cancel(app, id)
+        && let Some(command) = crate::type_panels_ui::character_styles_load::held_command(app, id)
+    {
+        return Some(command);
+    }
     let key = key_of(app, id)?;
     // Merge to HDR Pro's source dialog is no command, but its OK reads the files it lists (#14013): it is judged as
     // the merge it collects the sources for, with those files as `paths`.
