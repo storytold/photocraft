@@ -282,11 +282,6 @@ pub(crate) fn begin_controls(app: &mut PhotocraftApp, ctx: &egui::Context) -> Co
 /// The Move tool's transform box in the accessibility tree.
 const CONTROLS_LABEL: &str = "Transform controls";
 
-/// The view a still click on a corner was measured in: 100% zoom in screen pixels, upright, with square pixels.
-fn measured_view(view: &craft::behavior::CanvasView, pixels_per_point: f32) -> bool {
-    (view.zoom * f64::from(pixels_per_point) - 1.0).abs() < 1e-6 && view.rotation == 0.0 && view.aspect == 1.0
-}
-
 /// The measured zones, in screen points. They keep their size in screen pixels at every zoom (#28325), so the distances
 /// divide by the display scale, not the document zoom. Boxes too small on screen for them keep their original zones:
 /// opposing 23.5-pixel outer reaches must fit without overlapping. Rotated views were not measured.
