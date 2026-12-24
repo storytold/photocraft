@@ -175,6 +175,9 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         Some(mv) => crate::layers_panel_ui::preview_reorder(app, &super::layers_events::move_params(mv)),
         None => app.reorder_preview = None,
     }
+    if out.requests_taken {
+        crate::haptics::on_layer_drop(app, out.drop_preview);
+    }
     super::layers_events::apply_layers_events(app, &ctx, out.events);
 }
 

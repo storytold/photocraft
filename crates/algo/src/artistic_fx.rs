@@ -1064,10 +1064,16 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
                 .collect();
             line_blur(&mut n, 1, w, h, direction(e.choice("strokeDirection")), r);
             let sd = 0.2887 / ((2 * r + 1) as f32).sqrt();
+            // The tone where ink starts: below everything at Balance 0, mid grey from 50 up. Above
+            // 50 the mid tones are darkened instead, so that white stays paper and black stays ink.
+            let start = (2.0 * bal - 0.5).min(0.5);
+            let darken = (bal - 0.5).max(0.0) * 0.6;
             for i in 0..win.c.len() {
-                let z = (n[i] - 0.5) / sd;
-                let t = l[i] + z * 0.16;
-                win.c[i] = mix(bg, fg, smoothstep(bal + 0.04, bal - 0.04, t));
+                // Unblurred dots keep their even spread, so their ink follows the tone.
+                let noise = if r == 0 { n[i] - 0.5 } else { ((n[i] - 0.5) / sd).clamp(-2.5, 2.5) * 0.16 };
+                let v = clamp01(l[i]);
+                let t = v - darken * v * (1.0 - v) + noise;
+                win.c[i] = if t < start { fg } else { bg };
             }
         }
         F::HalftonePattern => {
