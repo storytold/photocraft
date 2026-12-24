@@ -238,6 +238,31 @@ fn apply_type_convert_slot(app: &PhotocraftApp, rows: &mut Vec<Row>) {
     }
 }
 
+/// Window › Workspace: saved workspaces follow the presets, checked while current. Built-in workspaces the user
+/// deleted are not listed.
+fn workspace_rows(app: &PhotocraftApp, rows: &mut Vec<Row>, perspective_crop: bool) {
+    let set = &app.workspaces.set;
+    if !set.saved.is_empty()
+        && let Some(after) = rows.iter().position(|i| i.command.id == "window.workspace.motion")
+    {
+        let wp = ["Window", "Workspace"];
+        let entries = set.saved.iter().map(|w| {
+            let id = format!("window.workspace.{}", w.id);
+            Row::new(&wp, id.as_str(), w.name.clone()).kind(ItemKind::Check(set.current == w.id)).enabled(!perspective_crop)
+        });
+        // The separator parts them from the built-in ones, while any of those is left.
+        let separator = app.workspaces.listed_builtin().next().map(|_| Row::separator(&wp));
+        for (k, it) in separator.into_iter().chain(entries).enumerate() {
+            rows.insert(after + 1 + k, it);
+        }
+    }
+    if !app.workspaces.deleted_builtin.is_empty() {
+        rows.retain(|row| {
+            !row.command.id.strip_prefix("window.workspace.").is_some_and(|id| app.workspaces.deleted_builtin.iter().any(|deleted| deleted == id))
+        });
+    }
+}
+
 /// The rows before Edit › Menus customization: every command with its label, shortcut and state.
 /// The Keyboard Shortcuts Menus tab reads these, so hidden rows can be unhidden.
 pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
@@ -368,28 +393,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
             rows.insert(after + 1 + k, it);
         }
     }
-    // Window › Workspace: saved workspaces follow the presets, checked while current.
-    let set = &app.workspaces.set;
-    if !set.saved.is_empty()
-        && let Some(after) = rows.iter().position(|i| i.command.id == "window.workspace.motion")
-    {
-        let wp = ["Window", "Workspace"];
-        let entries = set.saved.iter().map(|w| {
-            let id = format!("window.workspace.{}", w.id);
-            Row::new(&wp, id.as_str(), w.name.clone()).kind(ItemKind::Check(set.current == w.id)).enabled(!perspective_crop)
-        });
-        // The separator parts them from the built-in ones, while any of those is left.
-        let separator = app.workspaces.listed_builtin().next().map(|_| Row::separator(&wp));
-        for (k, it) in separator.into_iter().chain(entries).enumerate() {
-            rows.insert(after + 1 + k, it);
-        }
-    }
-    // Built-in workspaces the user deleted are not listed.
-    if !app.workspaces.deleted_builtin.is_empty() {
-        rows.retain(|row| {
-            !row.command.id.strip_prefix("window.workspace.").is_some_and(|id| app.workspaces.deleted_builtin.iter().any(|deleted| deleted == id))
-        });
-    }
+    workspace_rows(app, &mut rows, perspective_crop);
     pixel_aspect_rows(app, &mut rows);
     // Keep the update command with the links, ahead of System Info and About.
     if let Some(at) = rows.iter().position(|i| i.command.id == "help.checkForUpdates") {
