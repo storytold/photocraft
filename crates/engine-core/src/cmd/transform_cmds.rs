@@ -609,6 +609,23 @@ pub fn background_among(doc: &Document, ids: &[LayerId]) -> Option<LayerId> {
     ids.iter().copied().find(|id| doc.is_background(*id))
 }
 
+/// What Transform Again moves with `targets` selected when the Background is among them or linked to
+/// one of them: all of them and their linked layers, the Background too, which becomes a normal layer.
+/// Measured: Again isn't refused there as the box is, and moves whole layers whatever is selected
+/// (#28318). `None` without the Background, or with it as the only target.
+pub(crate) fn again_with_background(doc: &Document, targets: &[LayerId]) -> Option<Vec<LayerId>> {
+    let ids = crate::layer_multi_cmds::move_targets(doc, targets);
+    let background = background_among(doc, &ids)?;
+    (targets != [background]).then_some(ids)
+}
+
+/// The bounds of the layers `ids` together, as [`transform_bounds_of`] gives them without a selection.
+pub(crate) fn whole_bounds_of(doc: &Document, ids: &[LayerId]) -> Rect {
+    let mut doc = doc.clone();
+    doc.selection = None;
+    transform_bounds_of(&doc, ids)
+}
+
 /// Whether any of `ids`, or any layer inside a group among them (nested groups included), is a
 /// smart object with smart filters. A box over a group moves the layers in it, and a group selected
 /// with its children keeps only the group as a root, so the children count too. Free Transform's
@@ -1470,6 +1487,10 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
             .find(|name| v.as_str() == Some(name))
             .ok_or_else(|| bad("`stepName` must be \"Transform Path\", \"Transform Again\", \"Flip Horizontal\", \"Flip Vertical\" or \"Rotate\""))?,
     };
+    let with_background = match p.get("withBackground") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad("`withBackground` must be true or false"))?,
+    };
     let p = &with_panel_target(s, p);
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let many = layers_param(&st.doc, p)?;
@@ -1492,6 +1513,8 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
         (None, false) => return Err(EngineError::Other("no active layer".into())),
     };
     let listed = many.is_some();
+    // Set when Transform Again takes the Background along: whole layers move and the selection goes.
+    let mut whole = false;
     // The layers the box moves: those listed, the one named, or else the layer selection (#6501).
     let mut ids: Vec<LayerId> = match (many, explicit) {
         (Some(ids), _) => ids,
@@ -1499,11 +1522,15 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
         (None, Some(id)) => vec![id],
         (None, None) => {
             let ids = selection_targets(st);
-            if let Some(bg) = background_among(&st.doc, &ids) {
+            if let Some(all) = with_background.then(|| again_with_background(&st.doc, &ids)).flatten() {
+                whole = true;
+                all
+            } else if let Some(bg) = background_among(&st.doc, &ids) {
                 let name = st.doc.layer(bg).map_or("Background", |l| l.name.as_str());
                 return Err(EngineError::Other(format!("layer \"{name}\" is locked")));
+            } else {
+                ids
             }
-            ids
         }
     };
     if let Some(missing) = ids.iter().find(|id| st.doc.layer(**id).is_none()) {
@@ -1524,6 +1551,7 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
         _ => {
             let b = match lone {
                 Some(surf) => target_bounds(&st.doc, surf),
+                None if whole => whole_bounds_of(&st.doc, &ids),
                 None => transform_bounds_of(&st.doc, &ids),
             };
             if b.is_empty() {
@@ -1564,7 +1592,12 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
     crate::jobs::edit_job(
         s,
         step_name,
-        move |doc, _, ctx| ctx.stage(0.0, 1.0, "Transforming", |ctl| transform_doc(doc, id, &ids, &p, lone, &h, affine, (interp, default), background, ctl)),
+        move |doc, _, ctx| {
+            if whole {
+                doc.selection = None;
+            }
+            ctx.stage(0.0, 1.0, "Transforming", |ctl| transform_doc(doc, id, &ids, &p, lone, &h, affine, (interp, default), background, ctl))
+        },
         move |()| json!({"rect": rect, "layers": layers}),
     )
 }
@@ -1663,7 +1696,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Free Transform",
         menu: &[],
         shortcut: None,
-        params: r##"{"layer":id?,"layers":[id,…]? (several layers moved by one box, one step; default with neither = the selected layers, as Photoshop's Free Transform with several selected; refused as locked when the Background is among several),"rect":[x0,y0,x1,y1]? (source frame; default = the layers' content ∩ selection, using each horizontal paragraph box),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"=Preferences › General › Image Interpolation, "bicubicAutomatic" out of the box (pixels, masks and channels: Smoother and Sharper use Image Size's filters; Automatic is Sharper along an axis that shrinks and Smoother along one that grows when the box keeps its axes, and Bicubic otherwise; 32-bit RGB draws every smooth method as Bilinear; a smart object draws every bicubic alike, and keeps its own method when none is named),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; the shape tools' bounding box sends Transform Path, Transform Again its own name, Edit › Transform's flips and rotations theirs; default "Free Transform"; any other value is refused),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target (a filter mask moves its smart object; an unlinked mask, an alpha channel or the Quick Mask transforms alone; a linked mask too with a selection or on an adjustment layer, else it moves with its layer)}"##,
+        params: r##"{"layer":id?,"layers":[id,…]? (several layers moved by one box, one step; default with neither = the selected layers, as Photoshop's Free Transform with several selected; refused as locked when the Background is among several),"withBackground":bool=false (with neither `layer` nor `layers`, as Transform Again: a Background selected with other layers, or linked to the selected ones, becomes a normal layer and moves with them instead; the layers then move whole and the selection is dropped),"rect":[x0,y0,x1,y1]? (source frame; default = the layers' content ∩ selection, using each horizontal paragraph box),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"=Preferences › General › Image Interpolation, "bicubicAutomatic" out of the box (pixels, masks and channels: Smoother and Sharper use Image Size's filters; Automatic is Sharper along an axis that shrinks and Smoother along one that grows when the box keeps its axes, and Bicubic otherwise; 32-bit RGB draws every smooth method as Bilinear; a smart object draws every bicubic alike, and keeps its own method when none is named),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; the shape tools' bounding box sends Transform Path, Transform Again its own name, Edit › Transform's flips and rotations theirs; default "Free Transform"; any other value is refused),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target (a filter mask moves its smart object; an unlinked mask, an alpha channel or the Quick Mask transforms alone; a linked mask too with a selection or on an adjustment layer, else it moves with its layer)}"##,
         enabled: has_layer,
         journal: true,
         run: transform,
