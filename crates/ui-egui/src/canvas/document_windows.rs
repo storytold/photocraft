@@ -1114,7 +1114,10 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let _ = super::tabs::apply(app, ui.ctx(), row);
     }
     // A title bar menu's command runs as the menu bar's does, once every window drew: it may open a dialog or a document.
-    if let Some((key, command)) = title_menu_pick {
+    // Not for a document whose window closed it in this pass: the command would reach the document active after it.
+    if let Some((key, command)) = title_menu_pick
+        && super::tabs::document_index(app, key.doc).is_some()
+    {
         activate_view(app, key);
         crate::shortcut_dispatch::dispatch(app, ui.ctx(), command);
     }

@@ -38,6 +38,8 @@ struct Host {
     time: f64,
     /// The OS window has the keyboard; the main window holds it otherwise.
     focused: bool,
+    /// The system asks the OS window to close in its next pass.
+    closing: bool,
 }
 
 impl Host {
@@ -59,9 +61,13 @@ impl Host {
             let mut host = host.borrow_mut();
             host.shown.entry(id).or_default();
             host.time += 1.0 / 60.0;
+            let mut viewports = host.infos();
+            if std::mem::take(&mut host.closing) {
+                viewports.entry(id).or_default().events.push(egui::ViewportEvent::Close);
+            }
             egui::RawInput {
                 viewport_id: id,
-                viewports: host.infos(),
+                viewports,
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, window_rect().size())),
                 events: std::mem::take(&mut host.events),
                 time: Some(host.time),
@@ -232,6 +238,24 @@ fn an_entry_acts_on_the_document_the_window_shows() {
     d.pick("Duplicate…");
     let documents = d.h.state().session.documents();
     assert_eq!(documents.iter().map(|st| st.doc.size.width).collect::<Vec<_>>(), [200, 320, 200], "the window's document is copied");
+}
+
+/// The pick and the system's close arrive in one pass: the document is gone, and the command must not reach the other one.
+#[test]
+fn an_entry_picked_as_its_window_closes_leaves_the_other_document_alone() {
+    let mut d = Desktop::new();
+    let at = d.band();
+    d.click(at, PointerButton::Secondary);
+    let row = d.rows().into_iter().find(|row| row.label == "Image Size…").expect("the menu's row").rect.center();
+    let press = |pressed| Event::PointerButton { pos: row, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    d.send(vec![Event::PointerMoved(row)]);
+    d.send(vec![press(true)]);
+    d.host.borrow_mut().closing = true;
+    d.send(vec![press(false)]);
+    d.steps(3);
+    assert_eq!(d.h.state().session.documents().len(), 1, "the window closed its document");
+    assert_eq!(d.active(), "docked");
+    assert!(d.h.state().top_dialog().is_none(), "the command ran on the other document");
 }
 
 #[test]
