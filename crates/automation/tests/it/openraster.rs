@@ -107,3 +107,22 @@ fn an_openraster_file_never_overwrites_what_it_cannot_hold() {
     assert_eq!(st.path.as_deref(), psd.to_str());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// #7435: a save without the location is a copy: the next plain save still writes the document's own file.
+#[test]
+fn a_save_without_the_location_leaves_the_document_its_own_file() {
+    let dir = tmp("location");
+    let own = dir.join("own.psd").to_str().unwrap().to_string();
+    let share = dir.join("share.psd").to_str().unwrap().to_string();
+    let mut h = Headless::trusted_local();
+    h.handle("doc.new", json!({"width": 8, "height": 8})).unwrap();
+    h.handle("doc.save", json!({"path": own})).unwrap();
+    exec(&mut h, "layer.new.layer", json!({}));
+
+    let without_location = photocraft_io::ExportOptions { remove_location: true, ..Default::default() };
+    h.save(None, Some(std::path::Path::new(&share)), None, &without_location).unwrap();
+    assert!(std::path::Path::new(&share).exists());
+    let st = h.session.active().unwrap();
+    assert_eq!((st.path.as_deref(), st.is_dirty()), (Some(own.as_str()), true));
+    std::fs::remove_dir_all(dir).unwrap();
+}

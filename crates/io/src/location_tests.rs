@@ -78,17 +78,15 @@ fn exif_with_nothing_but_gps_goes() {
     assert_eq!(exif_without_gps(&exif), Ok(None));
 }
 
-/// Only the main directory is empty then: what a later one says is kept.
+/// A main directory with nothing left can't be written, so the block is refused, and its loss reported, when another
+/// directory says more.
 #[test]
-fn exif_whose_first_directory_only_names_gps_keeps_the_others() {
+fn exif_whose_first_directory_only_names_gps_is_not_dropped_silently() {
     let mut main = IfdBuilder::new();
     main.set_child(GPS_IFD, gps_directory());
     let second = IfdBuilder::new().with(MAKE, Value::Ascii("TestMake".into()));
     let exif = Arc::new(TiffWriter::new(ByteOrder::Little, false).write(&[main, second]).unwrap());
-    let out = exif_without_gps(&exif).unwrap().unwrap();
-    let tiff = Tiff::parse(&out).unwrap();
-    assert!(!names_gps(&tiff) && !holds(&out, ByteOrder::Little, LATITUDE[2].0));
-    assert_eq!(tiff.ifds[1].string(MAKE).as_deref(), Some("TestMake"));
+    assert_eq!(exif_without_gps(&exif), Err(Unreadable));
 }
 
 /// Cut short anywhere, a block either loses its GPS directory or is refused; it never keeps it.
