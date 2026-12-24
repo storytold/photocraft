@@ -28,7 +28,7 @@ impl Desktop {
         }
     }
     /// The point `at` of B's window in the coordinates of A's.
-    fn from_a(&self, at: Pos2) -> Pos2 {
+    fn in_a(&self, at: Pos2) -> Pos2 {
         let origin = |b| self.host.borrow().windows[&self.viewport(b)].1.min;
         at + (origin(true) - origin(false))
     }
@@ -70,13 +70,13 @@ fn a_drag_onto_another_floating_window_takes_the_colour_drawn_there_for_every_sa
         desktop.button(false, a, true);
         let (first, last) = (desktop.at(true, [150.0, 100.0]), desktop.at(true, [180.0, 170.0]));
         for at in [first, last] {
-            let from_a = desktop.from_a(at);
+            let from_a = desktop.in_a(at);
             desktop.event(false, Event::PointerMoved(from_a));
             desktop.answer_screenshots();
             desktop.event(false, Event::PointerMoved(from_a));
             near(desktop.h.state().session.tools.foreground, shown_in_b(at));
         }
-        let release = desktop.from_a(last);
+        let release = desktop.in_a(last);
         desktop.button(false, release, false);
         desktop.steps(2);
         near(desktop.h.state().session.tools.foreground, shown_in_b(last));
@@ -95,7 +95,7 @@ fn a_drag_over_another_window_never_takes_the_document_it_covers() {
     desktop.steps(2);
     desktop.press_a();
     let b = desktop.at(true, [150.0, 150.0]);
-    let from_a = desktop.from_a(b);
+    let from_a = desktop.in_a(b);
     let host = CanvasHost { idx: 0, window: Some(desktop.a), view: 0 };
     let under = ToolHost::shown_space(&desktop.h.ctx, host.canvas_id()).unwrap().view.to_doc(from_a);
     assert!((0.0..800.0).contains(&under.x) && (0.0..600.0).contains(&under.y), "A's image lies under the pointer: {under:?}");
@@ -118,7 +118,7 @@ fn a_quick_release_takes_the_other_windows_colour_once_its_frame_arrives() {
         desktop.steps(2);
         desktop.press_a();
         let b = desktop.at(true, [150.0, 150.0]);
-        let from_a = desktop.from_a(b);
+        let from_a = desktop.in_a(b);
         desktop.event(false, Event::PointerMoved(from_a));
         if frame_first {
             desktop.answer_screenshots();
