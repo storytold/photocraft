@@ -62,16 +62,16 @@ fn a_press_on_a_pixel_layer_opens_no_dialog() {
     assert!(alerts(&app).is_empty());
 }
 
-/// #27202: in a Bitmap document a press on the canvas and one beside it both open the alert, and
-/// the selection and the history stay.
+/// #27202: in a Bitmap document a press on the canvas, one beside it and one inside the selection all
+/// open the alert, and the selection and the history stay.
 #[test]
 fn a_press_in_a_bitmap_document_opens_the_error_dialog() {
-    for at in [32.0, -30.0] {
+    for at in [32.0, -30.0, 8.0] {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
         app.run("image.mode.grayscale", json!({})).unwrap();
         app.run("image.mode.bitmap", json!({"method": "threshold"})).unwrap();
-        app.run("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+        app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 16})).unwrap();
         // The task bar under the selection would cover the pressed point.
         app.ui.panels.context_task_bar = false;
         app.ui.tool = Tool::MagicWand;
@@ -87,6 +87,6 @@ fn a_press_in_a_bitmap_document_opens_the_error_dialog() {
         let doc = app.session.active().unwrap();
         assert_eq!(doc.history.past_len(), before, "press at {at}: no history step");
         let bounds = doc.doc.selection.as_ref().map(|s| s.content_bounds());
-        assert_eq!(bounds, Some(photocraft_geom::Rect::new(0, 0, 4, 4)), "press at {at}: selection unchanged");
+        assert_eq!(bounds, Some(photocraft_geom::Rect::new(0, 0, 16, 16)), "press at {at}: selection unchanged");
     }
 }

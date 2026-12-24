@@ -1125,20 +1125,31 @@ fn apply(app: &mut PhotocraftApp, prompted: &mut bool, tool: Tool, event: Select
             (_, shape) => run_commit(app, tool, shape, operation),
         },
         SelectEvent::Deselect => deselect(app),
-        SelectEvent::DragSelection(edit) => drag_event(app, prompted, edit),
+        SelectEvent::DragSelection(edit) => drag_event(app, prompted, tool, edit),
         _ => {}
     }
+}
+
+/// A Bitmap document refuses every Magic Wand click, also one beside the canvas or inside the selection, which would
+/// deselect: shows the alert and says whether it did (#27202).
+fn wand_bitmap_alert(app: &mut PhotocraftApp) -> bool {
+    let refused = photocraft_engine::selection_cmds::wand_refuses_bitmap(&app.session);
+    if refused {
+        let _ = crate::dialogs::alerts::alert(app, tl!(photocraft_engine::selection_cmds::WAND_BITMAP_ERROR));
+    }
+    refused
 }
 
 /// A Magic Wand click: a New click off the document deselects ("Deselect", #11782), any other samples. With nothing
 /// selected that click records its "Deselect" step too (#12572); the Deselect command is unavailable then, so the wand's
 /// own command does it, at a point no document has.
 fn wand_click(app: &mut PhotocraftApp, click: &WandClick) {
+    if wand_bitmap_alert(app) {
+        return;
+    }
     let (x, y) = (click.at.x.floor(), click.at.y.floor());
     let on_canvas = app.session.active().is_some_and(|st| st.doc.bounds().contains(x as i32, y as i32));
-    // A Bitmap document refuses every wand click, beside the canvas too, so the command answers there (#27202).
-    let bitmap = app.session.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Bitmap);
-    if click.operation == SelectionOperation::New && !on_canvas && !bitmap {
+    if click.operation == SelectionOperation::New && !on_canvas {
         if app.session.is_enabled("select.deselect") {
             deselect(app);
         } else if app.session.active().is_some() {
@@ -1167,9 +1178,6 @@ fn wand_click(app: &mut PhotocraftApp, click: &WandClick) {
             // History are already as they were.
             let _ = crate::dialogs::alerts::alert(app, tl!(photocraft_engine::selection_cmds::WAND_GROUP_TARGET_ERROR));
         }
-        Err(e) if e == photocraft_engine::selection_cmds::WAND_BITMAP_ERROR => {
-            let _ = crate::dialogs::alerts::alert(app, tl!(photocraft_engine::selection_cmds::WAND_BITMAP_ERROR));
-        }
         // Every other answer, and every other tool's error, stays on the status line (`run`).
         Err(e) => crate::dialogs::alerts::report_error(app, e),
     }
@@ -1178,7 +1186,7 @@ fn wand_click(app: &mut PhotocraftApp, click: &WandClick) {
 /// The "Don't show again" key of the Magic Wand's "No pixels are selected." alert.
 pub(crate) const WAND_NO_PIXELS_PREF: &str = "magicWand.noPixelsSelected";
 
-fn drag_event(app: &mut PhotocraftApp, prompted: &mut bool, edit: EditEvent<SelectionDrag>) {
+fn drag_event(app: &mut PhotocraftApp, prompted: &mut bool, tool: Tool, edit: EditEvent<SelectionDrag>) {
     match edit {
         EditEvent::Begin { before: Mixed::Same(drag), .. } => {
             *prompted = false;
@@ -1187,7 +1195,7 @@ fn drag_event(app: &mut PhotocraftApp, prompted: &mut bool, edit: EditEvent<Sele
         EditEvent::Update { value, .. } => refuse_pixel_drag(app, prompted, value),
         EditEvent::Commit { after, .. } => {
             *prompted = false;
-            finish_drag(app, after);
+            finish_drag(app, tool, after);
         }
         EditEvent::Cancel { .. } => {
             *prompted = false;
@@ -1233,8 +1241,8 @@ fn refuse_pixel_drag(app: &mut PhotocraftApp, prompted: &mut bool, drag: Selecti
 }
 
 /// The release of a selection drag: the outline moves (`Move Selection`) or the piece does. A click deselects; a
-/// click on a piece that never moved puts it back.
-fn finish_drag(app: &mut PhotocraftApp, drag: SelectionDrag) {
+/// click on a piece that never moved puts it back. A Magic Wand click in a Bitmap document is refused instead (#27202).
+fn finish_drag(app: &mut PhotocraftApp, tool: Tool, drag: SelectionDrag) {
     let pixels = matches!(drag.kind, DragKind::Pixels { .. });
     let [dx, dy] = drag.delta;
     let offset = piece_offset(app);
@@ -1243,6 +1251,7 @@ fn finish_drag(app: &mut PhotocraftApp, drag: SelectionDrag) {
             run(app, "select.drop", json!({}));
         }
         (true, true) => {}
+        (false, true) if tool == Tool::MagicWand && wand_bitmap_alert(app) => {}
         (false, true) => deselect(app),
         // The cut was refused: nothing floats and nothing moves.
         (true, false) if offset.is_none() => {}

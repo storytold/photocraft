@@ -288,11 +288,18 @@ fn group_target(s: &Session) -> bool {
     })
 }
 
+/// Is the active document in Bitmap mode, where the Magic Wand is refused (#27202)?
+pub fn wand_refuses_bitmap(s: &Session) -> bool {
+    s.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Bitmap)
+}
+
+/// The `check_params` hook: the Magic Wand is refused in a Bitmap document before a floating selection drops, so that
+/// neither the selection nor the history changes (#27202).
+pub(crate) fn check_wand_mode(s: &Session, id: &str, _: &Value) -> Result<()> {
+    if id == "select.magicWand" && wand_refuses_bitmap(s) { Err(EngineError::Other(WAND_BITMAP_ERROR.into())) } else { Ok(()) }
+}
+
 fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
-    // First of all, so that no click in a Bitmap document changes the selection or the history (#27202).
-    if s.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Bitmap) {
-        return Err(EngineError::Other(WAND_BITMAP_ERROR.into()));
-    }
     let (x, y) = (f(p, "x", 0.0).floor() as i32, f(p, "y", 0.0).floor() as i32);
     let size = wand_sample_size(p)?;
     // A new selection from a point beside the document selects nothing and records "Deselect", also when nothing was

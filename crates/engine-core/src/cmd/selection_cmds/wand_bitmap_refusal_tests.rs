@@ -49,6 +49,19 @@ fn a_bitmap_document_is_refused_and_nothing_changes() {
     }
 }
 
+/// A selection moved but not yet dropped keeps floating: the refusal comes before the drop, which would add a step.
+#[test]
+fn a_refused_click_leaves_a_floating_selection_floating() {
+    let mut s = session(ColorMode::Bitmap);
+    s.execute("select.rect", json!({"x": 20, "y": 20, "width": 10, "height": 10})).unwrap();
+    s.execute("select.float", json!({"dx": 3, "dy": 2})).unwrap();
+    let (before, n) = (bounds(&s), steps(&s));
+    s.execute("select.magicWand", json!({"x": 32, "y": 32})).unwrap_err();
+    assert_eq!(crate::float_cmds::floating(s.active().unwrap()).map(|f| f.offset), Some((3, 2)), "the piece still floats");
+    assert_eq!(bounds(&s), before, "selection unchanged");
+    assert_eq!(steps(&s), n, "no history step");
+}
+
 #[test]
 fn every_other_mode_keeps_selecting() {
     use ColorMode::*;
