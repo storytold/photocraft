@@ -1643,6 +1643,40 @@ fn pen_point_allowed(app: &PhotocraftApp, target: PathRef, hit: &BezierHit) -> b
     crate::direct_select::path_of(app, &target).is_some_and(|path| path.subpaths.get(subpath).is_some_and(|sub| sub.closed))
 }
 
+/// With no anchor selected, the Pen's entry on a corner of a one-component shape layer is Add
+/// Anchor Point, not Delete (#27727). The new anchor goes just before the corner, on the segment
+/// arriving at it (the engine refuses `t` 0 and 1). The shape's components are counted, not its
+/// subpaths: a component's later loops are joined subpaths. A corner with no arriving segment (a
+/// one-knot subpath, the first knot of an open one) keeps `entry`, and so does every other case.
+fn pen_shape_corner(app: &PhotocraftApp, target: PathRef, hit: BezierHit, entry: (String, Value, (u64, u64))) -> (String, Value, (u64, u64)) {
+    let (BezierHit::Anchor { knot, .. }, PathRef::Layer(id)) = (hit, target) else { return entry };
+    let Some(layer) = app.session.active().and_then(|st| st.doc.layer(photocraft_doc::LayerId(id))) else { return entry };
+    let is_shape = matches!(layer.content, LayerContent::Shape(_));
+    let ds = &app.ui.direct_selection;
+    let selected = ds.target == Some(target) && !ds.anchors.is_empty() && crate::direct_select::still_valid(app, ds);
+    if !is_shape || selected {
+        return entry;
+    }
+    let Some(path) = crate::direct_select::path_of(app, &target) else { return entry };
+    let [_] = path.components().as_slice() else { return entry };
+    let Some(subpath) = path.subpaths.get(knot.subpath) else { return entry };
+    let count = subpath.knots.len();
+    // A segment arrives at the corner only when the subpath has two knots or more and, for its
+    // first knot, is closed (`path.addAnchor` refuses the rest).
+    let before = match knot.knot {
+        _ if count < 2 || knot.knot >= count => return entry,
+        0 if subpath.closed => count - 1,
+        0 => return entry,
+        k => k - 1,
+    };
+    let (_, mut params, stamp) = entry;
+    if let Some(o) = params.as_object_mut() {
+        o.insert("knot".into(), json!(before));
+        o.insert("t".into(), json!(0.99));
+    }
+    (POINT_ADD.to_string(), params, stamp)
+}
+
 const POINT_DELETE: &str = "path.deleteAnchor";
 const POINT_ADD: &str = "path.addAnchor";
 
@@ -2465,7 +2499,9 @@ fn capture(app: &mut PhotocraftApp, menu: &mut CanvasToolMenu, doc: [f64; 2], po
     } else if menu.tool == Tool::Pen && menu.has_path {
         // The Pen's overlay reports the right-click's hit as the anchor tools' does; only the
         // measured configuration heads the menu with the entry (#12915).
-        menu.point = point.filter(|(target, hit)| pen_point_allowed(app, *target, hit)).and_then(|(target, hit)| point_at(app, target, hit));
+        menu.point = point
+            .filter(|(target, hit)| pen_point_allowed(app, *target, hit))
+            .and_then(|(target, hit)| point_at(app, target, hit).map(|entry| pen_shape_corner(app, target, hit, entry)));
     }
     menu.inside_selection = splits_at_selection(menu.tool) && selected_at(app, doc);
     menu.pixel_layer = app.session.active().is_some_and(|st| {
@@ -3129,6 +3165,10 @@ mod pen_anchor_row_tests;
 
 #[cfg(test)]
 mod pen_free_transform_label_tests;
+
+#[cfg(test)]
+#[path = "canvas_tool_menu/pen_shape_anchor_tests.rs"]
+mod pen_shape_anchor_tests;
 
 #[cfg(test)]
 #[path = "canvas_tool_menu/path_selection_states_tests.rs"]
