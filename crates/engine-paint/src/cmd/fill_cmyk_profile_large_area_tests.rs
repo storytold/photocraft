@@ -79,8 +79,8 @@ fn a_colour_picked_in_inks_is_written_exactly_over_many_tiles() {
     }
 }
 
-/// Content-Aware and a pattern defined here read inks and write them back: both conversions take the document's
-/// profile, so the fill keeps the colour it was read from, inside one tile and over several.
+/// Content-Aware reads the layer's inks, so with the document's profile; a pattern defined here holds inks of the
+/// built-in conversion, so it is read with that one. Both fills keep the colour, inside one tile and over several.
 #[test]
 fn contents_read_from_inks_keep_their_colour() {
     let icc = fogra39();
