@@ -988,6 +988,10 @@ fn layer_via(s: &mut Session, cut: bool) -> Result<Value> {
         })?;
         return Ok(json!({"layer": nid.0}));
     }
+    // Copying a selection checks only the layer's own Lock All, not a parent group's lock.
+    if !cut && d.doc.layer(id).is_some_and(|layer| layer.locks.all) {
+        crate::commands::check_all_unlocked(&d.doc, id)?;
+    }
     let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::Other("the active layer has no pixels".into()))?;
     let clip = lift(surf, d.doc.selection.as_ref(), d.doc.bounds())?;
     if clip.bounds.is_empty() {
@@ -1656,6 +1660,10 @@ mod tests;
 #[cfg(test)]
 #[path = "flatten_history_match_tests.rs"]
 mod flatten_history_match_tests;
+
+#[cfg(test)]
+#[path = "layer_via_copy_locked_tests.rs"]
+mod layer_via_copy_locked_tests;
 
 #[cfg(test)]
 #[path = "layer_via_cut_locked_group_tests.rs"]
