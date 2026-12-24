@@ -130,7 +130,9 @@ fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
         }
         // The box Free Transform opens on them: the content's frames joined (#20036).
         let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
-        crate::transform_tool::video_canvas_frame(app).unwrap_or_else(|| photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids))
+        // The canvas box is only for a lone framed layer, so every gate `framed_layers` applies still holds.
+        let canvas = if ids.len() == 1 { crate::transform_tool::video_canvas_frame(app) } else { None };
+        canvas.unwrap_or_else(|| photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids))
     };
     if b.is_empty() {
         return None;
