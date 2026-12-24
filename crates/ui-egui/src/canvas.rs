@@ -262,6 +262,9 @@ mod tab_profile_mismatch_mark_tests;
 mod tabs_tests;
 
 #[cfg(test)]
+mod document_tab_cycle_order_tests;
+
+#[cfg(test)]
 #[path = "screen_mode_floating_documents_tests.rs"]
 mod screen_mode_floating_documents_tests;
 #[cfg(test)]
@@ -307,6 +310,9 @@ mod layer_edges_tests;
 #[cfg(test)]
 #[path = "canvas/move_readout_arrows_tests.rs"]
 mod move_readout_arrows_tests;
+#[cfg(test)]
+#[path = "canvas/move_readout_ruler_unit_tests.rs"]
+mod move_readout_ruler_unit_tests;
 
 #[cfg(test)]
 #[path = "canvas/transformation_values_position_tests.rs"]
