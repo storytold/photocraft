@@ -1621,9 +1621,9 @@ impl Document {
 
     /// The "Layer N" a new plain layer is suggested: one above the highest parsed number among
     /// the names of every layer and group in the document, at any depth (#17366, #19650,
-    /// #22446), or 1. Only Layer > New > Layer and its dialog use this; other callers keep
-    /// [`Self::next_layer_name`]. Names must have the exact "Layer " prefix, and a number too
-    /// large for u64 is not counted.
+    /// #22446), or 1. Layer > New > Layer, its dialog and New Video Layer from File use this;
+    /// other callers keep [`Self::next_layer_name`]. Names must have the exact "Layer " prefix,
+    /// and a number too large for u64 is not counted.
     pub fn next_layer_suggestion(&self) -> String {
         fn highest(layers: &[Layer]) -> Option<u64> {
             layers
