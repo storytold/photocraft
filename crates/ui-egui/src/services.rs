@@ -756,6 +756,9 @@ pub struct Services {
     pub flush_autosaves: Option<AutosaveResultsFn>,
     pub discard_autosave: Option<DiscardAutosaveFn>,
     pub recover: Option<RecoverFn>,
+    /// Whether the last `recover` left out documents that another running PhotoCraft holds. A
+    /// process that crashed can take a while to end, so a launch asks again for a moment.
+    pub recovery_elsewhere: Option<Box<dyn FnMut() -> bool>>,
     pub adopt_autosave: Option<AdoptAutosaveFn>,
     /// History Log text file output.
     pub append_text: Option<AppendTextFn>,
