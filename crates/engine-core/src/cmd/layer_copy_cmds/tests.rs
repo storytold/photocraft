@@ -386,6 +386,55 @@ fn a_copy_job_renders_a_pattern_shape_with_its_pattern_for_a_resized_destination
     assert!(!painted.is_empty() && painted.x0 >= 20 && painted.x1 <= 40, "the shape shows its pattern where it is: {painted:?}");
 }
 
+/// Review of #29139: a copy brings the patterns the copied layers refer to and no others, so a flat image dragged onto
+/// another document leaves the destination's pattern list alone, while a pattern shape, a group holding one and a layer
+/// style that uses one still bring theirs.
+#[test]
+fn a_copy_brings_only_the_patterns_its_layers_use() {
+    let pattern = |id: &str| {
+        let mut tile = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+        tile.fill_rect(Rect::new(0, 0, 4, 4), &[0.0, 0.0, 1.0, 1.0]);
+        let mut pattern = photocraft_doc::Pattern::new(id, tile, 4, 4);
+        pattern.id = id.into();
+        pattern
+    };
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 120, "height": 50})).unwrap();
+    let pixels = LayerId(s.execute("layer.new.layer", json!({"name": "pixels"})).unwrap()["layer"].as_u64().unwrap());
+    let shape = LayerId(s.execute("shape.create", json!({"kind": "rect", "rect": [20, 10, 20, 20], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap());
+    let styled = LayerId(s.execute("layer.new.layer", json!({"name": "styled"})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("Patterns", |doc, _| {
+        doc.patterns.extend(["unused", "fill", "overlay"].map(pattern));
+        if let Some(LayerContent::Shape(sh)) = doc.layer_mut(shape).map(|l| &mut l.content) {
+            sh.fill = Some(photocraft_doc::Fill::Pattern { name: "fill".into(), id: "fill".into(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) });
+        }
+        if let Some(l) = doc.layer_mut(styled) {
+            l.effects.items.push(photocraft_doc::Effect::PatternOverlay {
+                common: photocraft_doc::FxCommon::new(photocraft_doc::BlendMode::Normal, 1.0),
+                name: "overlay".into(),
+                id: "overlay".into(),
+                scale: 1.0,
+                angle: 0.0,
+                link: true,
+                phase: (0.0, 0.0),
+            });
+        }
+        Ok(())
+    })
+    .unwrap();
+    let held = |s: &crate::Session, n: usize| doc(s, n).patterns.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+    let cases = [(vec![pixels], vec![]), (vec![shape], vec!["fill"]), (vec![styled], vec!["overlay"]), (vec![pixels, shape, styled], vec!["fill", "overlay"])];
+    for (n, (layers, want)) in cases.into_iter().enumerate() {
+        let dest = n + 1;
+        s.execute("file.new", json!({"width": 60, "height": 50})).unwrap();
+        s.set_active(0);
+        let ids: Vec<u64> = layers.iter().map(|l| l.0).collect();
+        s.execute("layer.copyToDocument", json!({"source": 0, "document": dest, "layers": ids})).unwrap();
+        assert_eq!(held(&s, dest), want, "{layers:?}");
+        s.set_active(0);
+    }
+}
+
 /// Review of #25214: a pattern id the destination takes while a copy job runs (no resize) is its own once the copies
 /// land, so a copied shape painted with that id renders with the destination's pattern, which it keeps.
 #[test]
@@ -426,4 +475,124 @@ fn a_copy_job_renders_a_pattern_shape_with_a_pattern_the_destination_took_meanwh
     let mut px = [[0.0f32; 4]; 1];
     sh.cache.as_ref().expect("a rendered shape").read_rgba_into(Rect::new(30, 20, 31, 21), &mut px);
     assert!(px[0][1] > 0.5 && px[0][2] < 0.5, "the copy shows the destination's green pattern, not the source's blue: {:?}", px[0]);
+}
+
+/// Two runs of one 60 pt text in a new grayscale document 0 of `depth` bits: "H" in #c04080 (point
+/// or paragraph text, `boxed`) and "I" coloured #20a0e0 afterwards. The type layer is selected.
+fn coloured_text_in_gray(depth: u32, boxed: bool) -> (Session, LayerId) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 160, "height": 100, "depth": depth, "mode": "grayscale"})).unwrap();
+    let place = if boxed { json!({"box": [10, 10, 140, 80]}) } else { json!({"x": 10, "y": 70}) };
+    let mut p = json!({"text": "HI", "size": 60, "color": "#c04080"});
+    p.as_object_mut().unwrap().extend(place.as_object().unwrap().clone());
+    let t = LayerId(s.execute("type.create", p).unwrap()["layer"].as_u64().unwrap());
+    s.execute("type.setStyle", json!({"layer": t.0, "range": [1, 2], "color": "#20a0e0"})).unwrap();
+    (s, t)
+}
+
+/// The colours, without repeats, of the fully covered pixels of type layer `id` in document `i`,
+/// from left to right: the colour of the first character comes first.
+/// Neighbouring 8-bit levels count as one colour: a dithered conversion mixes two of them.
+fn solid_colours(s: &Session, i: usize, id: LayerId) -> Vec<Vec<f32>> {
+    let surf = doc(s, i).layer(id).unwrap().surface().unwrap();
+    let mut out: Vec<Vec<f32>> = Vec::new();
+    let (bounds, n) = (surf.content_bounds(), surf.channels());
+    let (px, w) = (surf.read_region(bounds), bounds.width() as usize);
+    let columns = (0..w).flat_map(|x| px.chunks(n).skip(x).step_by(w));
+    for px in columns.filter(|px| px.last() == Some(&1.0)) {
+        if !out.iter().any(|c| c.iter().zip(px).all(|(a, b)| (a - b).abs() <= 1.5 / 255.0)) {
+            out.push(px.to_vec());
+        }
+    }
+    out
+}
+
+/// Types a character into type layer `id` of document `i` and takes it out again: the text is drawn
+/// from its stored colours, and must show the greys it showed before, each character its own.
+fn check_edit_keeps_the_greys(s: &mut Session, i: usize, id: LayerId, label: &str) {
+    s.set_active(i);
+    let before = solid_colours(s, i, id);
+    assert_eq!(before.len(), 2, "{label}: one colour per run: {before:?}");
+    assert!(before.iter().all(|c| (c[0] - c[1]).abs() < 0.01 && (c[1] - c[2]).abs() < 0.01), "{label}: greys: {before:?}");
+    s.execute("type.edit", json!({"layer": id.0, "replace": {"start": 2, "end": 2, "text": "I"}})).unwrap();
+    s.execute("type.edit", json!({"layer": id.0, "replace": {"start": 2, "end": 3, "text": ""}})).unwrap();
+    let after = solid_colours(s, i, id);
+    // An 8-bit copy rounds the grey once more than the stored colour does.
+    let same = after.len() == before.len() && after.iter().flatten().zip(before.iter().flatten()).all(|(a, b)| (a - b).abs() <= 1.5 / 255.0);
+    assert!(same, "{label}: {before:?} before the edit, {after:?} after it");
+}
+
+/// #27090: text coloured in a Grayscale document shows as grey. Copied into an RGB document it stays
+/// that grey when it is edited; the colour it was given came back.
+#[test]
+fn gray_text_copied_into_an_rgb_document_stays_gray_when_edited() {
+    for (depth, boxed) in [(8, false), (8, true), (16, false)] {
+        let (mut s, _) = coloured_text_in_gray(depth, boxed);
+        s.execute("file.new", json!({"width": 160, "height": 100, "depth": depth})).unwrap();
+        s.set_active(0);
+        let id = copied(&s.execute("layer.copyToDocument", json!({"document": 1})).unwrap());
+        check_edit_keeps_the_greys(&mut s, 1, id, &format!("{depth}-bit, paragraph text {boxed}"));
+    }
+}
+
+#[test]
+fn gray_text_stays_gray_when_edited_after_the_document_becomes_rgb() {
+    let (mut s, t) = coloured_text_in_gray(8, false);
+    s.execute("image.mode.rgb", json!({})).unwrap();
+    check_edit_keeps_the_greys(&mut s, 0, t, "Image > Mode > RGB Color");
+    let (mut s, t) = coloured_text_in_gray(8, false);
+    s.execute("edit.convertToProfile", json!({"profile": "srgb", "dither": true})).unwrap();
+    assert_eq!(doc(&s, 0).mode, ColorMode::Rgb);
+    check_edit_keeps_the_greys(&mut s, 0, t, "Convert to Profile with dither");
+}
+
+/// A Grayscale document saved with RGB text colours, as every earlier version did.
+#[test]
+fn gray_text_of_a_reopened_document_stays_gray_when_edited_as_rgb() {
+    let (s, t) = coloured_text_in_gray(8, false);
+    let saved = photocraft_format::save_to_bytes(doc(&s, 0), &photocraft_format::SaveOptions::default()).unwrap();
+    let opened = photocraft_format::load_from_bytes(&saved).unwrap();
+    let LayerContent::Text(text) = &opened.layer(t).unwrap().content else { panic!("the type layer reopens") };
+    assert!(text.runs.iter().all(|r| r.style.color.mode == ColorMode::Rgb), "stored as RGB: {:?}", text.runs);
+    let mut s = crate::session();
+    s.add_document(opened, None);
+    s.execute("image.mode.rgb", json!({})).unwrap();
+    check_edit_keeps_the_greys(&mut s, 0, t, "reopened");
+}
+
+/// The named styles of the text turn grey with it, so it has no local override, and changing
+/// another attribute of the style does not bring the colour back.
+#[test]
+fn a_type_style_turns_gray_with_the_gray_text_that_uses_it() {
+    let (mut s, t) = coloured_text_in_gray(8, false);
+    s.edit("style", |doc, _| {
+        let color = photocraft_doc::Color::rgb(0.75, 0.25, 0.5);
+        let attrs = json!({"color": color}).as_object().unwrap().clone();
+        doc.text_styles.character.push(photocraft_doc::text_styles::CharacterStyleDef { id: 1, name: "Pink".into(), attrs });
+        let Some(LayerContent::Text(text)) = doc.layer_mut(t).map(|l| &mut l.content) else { panic!("a type layer") };
+        text.runs[0].style.color = color;
+        text.runs[0].style.style_sheet = Some(1);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.mode.rgb", json!({})).unwrap();
+    let style: photocraft_doc::Color = serde_json::from_value(doc(&s, 0).text_styles.character[0].attrs["color"].clone()).unwrap();
+    assert_eq!(style, text(&s, 0, t).runs[0].style.color, "the style follows its text");
+    assert!((style.c[0] - style.c[1]).abs() < 0.01 && (style.c[1] - style.c[2]).abs() < 0.01, "a grey: {style:?}");
+}
+
+#[test]
+fn rgb_text_copied_into_another_rgb_document_keeps_its_colour() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 160, "height": 100})).unwrap();
+    s.execute("type.create", json!({"text": "H", "size": 60, "x": 10, "y": 70, "color": "#c04080"})).unwrap();
+    s.execute("file.new", json!({"width": 160, "height": 100})).unwrap();
+    s.set_active(0);
+    let id = copied(&s.execute("layer.copyToDocument", json!({"document": 1})).unwrap());
+    s.set_active(1);
+    s.execute("type.edit", json!({"layer": id.0, "text": "I"})).unwrap();
+    let shown = solid_colours(&s, 1, id);
+    let want = [192.0 / 255.0, 64.0 / 255.0, 128.0 / 255.0];
+    assert!(shown.iter().all(|c| c.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.01)), "{shown:?}");
+    assert_eq!(shown.len(), 1);
 }

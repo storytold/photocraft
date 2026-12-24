@@ -50,6 +50,12 @@ Layer › New Adjustment Layer › Clarity and dehaze… (#3470, #22746) and its
 
 No trademark list or register was searched for these words. This is a naming record, not a legal determination.
 
+## Light (layer.newAdjustmentLayer.light)
+
+Layer › New Adjustment Layer › Light… (#6543) and its Properties rows (Exposure, Contrast, Highlights, Shadows, Whites, Blacks) use plain descriptive words for how bright a picture and its parts are. RAW Develop already names the same six controls so, under the same heading.
+
+No trademark list or register was searched for these words. This is a naming record, not a legal determination.
+
 ## Grain (layer.newAdjustmentLayer.grain)
 
 Layer › New Adjustment Layer › Grain… (#1748) and its Properties rows (Amount, Size, Roughness) use plain descriptive words for the film grain the layer adds.

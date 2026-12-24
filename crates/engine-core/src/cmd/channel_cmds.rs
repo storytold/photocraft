@@ -31,10 +31,17 @@ mod quick_mask_invert_history_tests;
 #[cfg(test)]
 mod quick_mask_multichannel_target_tests;
 #[cfg(test)]
+mod rename_history_name_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
+mod bitmap_name_tests;
+#[cfg(test)]
 mod calculations_new_document_tests;
+
+#[cfg(test)]
+mod reorder_history_tests;
 
 // ---------------------------------------------------------------------------------------------
 // Enabled predicates
@@ -138,7 +145,12 @@ mod tone_target;
 mod view;
 
 #[cfg(test)]
+mod split_names_tests;
+#[cfg(test)]
 mod undo_channel_target_tests;
+
+#[cfg(test)]
+mod duplicate_names_tests;
 
 use calc::{apply_image, calculations};
 use manage::{delete_channel, duplicate_channel, move_channel, new_channel, new_spot, options, rename_channel, set_visible};
@@ -183,7 +195,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Save Selection…",
             ["Select"],
             None,
-            r##"{"name":str?,"channel":"new"|index|name="new","document":index?,"operation":"new|replace|add|subtract|intersect"="new"}"##,
+            r##"{"name":str?,"channel":"new"|index|name="new","document":index?,"operation":"new|replace|add|subtract|intersect"="new","color":"#rrggbb"="#ff0000","opacity":0..100=50,"indicates":"masked|selected"="masked"} (color, opacity and indicates apply to a new channel)"##,
             has_selection,
             save_selection
         ),

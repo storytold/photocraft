@@ -47,6 +47,10 @@ pub(crate) struct PanelEntry {
     /// The dock adds only Close and Close Tab Group after the panel's own rows, none of its other rows (Float, Move
     /// Panel To, Float Tab Group, Maximize Frame …), as the reference's Character panel menu ends (#20414).
     pub closing_rows_only: bool,
+    /// The panel's group shows its panel menu button also while `rows` is empty; the menu then holds the dock's rows.
+    pub menu_button: bool,
+    /// Whether the panel's Close and Close Tab Group rows are greyed now.
+    pub close_held: fn(&PhotocraftApp) -> bool,
 }
 
 /// The toolbar: a column of tool buttons that docks, floats and resizes in whole tool columns like a panel of its own.
@@ -90,6 +94,8 @@ const fn panel(id: &'static str, label: fn() -> String, icon: &'static str, leas
         states: no_states,
         run: runs_nothing,
         closing_rows_only: false,
+        menu_button: false,
+        close_held: |_| false,
     }
 }
 
@@ -147,6 +153,9 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         rows: super::properties::masks_flyout::panel_rows,
         states: super::properties::masks_flyout::source_states,
         run: super::properties::masks_flyout::run_fired,
+        closing_rows_only: true,
+        menu_button: true,
+        close_held: super::properties::masks_flyout::close_held,
         ..panel("properties", || tl!("Properties").to_string(), "adjustments", LEAST, super::properties::panel)
     },
     panel("adjustments", || tl!("Adjustments").to_string(), "contrast", LEAST, |app, ui| scrolled(app, ui, super::properties::adjustments::panel)),
@@ -385,7 +394,8 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
 }
 
 /// The groups of saved layouts written before the workspace (`panels.<group>`, `dockTabs.<group>`,
-/// `dock.collapsed`): each old group key with its panels in the one tab order. Color, Properties, Character and
+/// `dock.collapsed`): each old group key with its panels in the fixed legacy order the `dockTabs` indices count in (the built-in
+/// workspaces may list a group's tabs differently: Brush Settings comes first there). Color, Properties, Character and
 /// Layers are the default expanded dock column from top to bottom; Navigator, History and Brushes the default column
 /// of icons.
 pub(crate) const LEGACY_GROUPS: &[(&str, &[&str])] = &[
@@ -421,10 +431,18 @@ const TOOLBAR_DOCK_WIDTH: f32 = 60.0;
 
 /// A built-in workspace group. Notes shares the Layer Comps group without joining the legacy visibility settings.
 fn workspace_group(key: &str) -> Group<String> {
-    let panels: &[&str] = LEGACY_GROUPS.iter().find(|(group, _)| *group == key).map_or(&[], |(_, panels)| *panels);
+    let panels: &[&str] = match key {
+        // Brush Settings is the first tab (#27467); `LEGACY_GROUPS` keeps the order the `dockTabs` indices count in.
+        "brushes" => &["brushSettings", "brushes"],
+        _ => LEGACY_GROUPS.iter().find(|(group, _)| *group == key).map_or(&[], |(_, panels)| *panels),
+    };
     let notes = (key == "history").then_some(NOTES);
     Group::new(panels.iter().copied().chain(notes).map(str::to_owned).collect(), 0)
 }
+
+/// The style panels, one group at the foot of the column of icons (#27594). They floated in the layouts saved before,
+/// so they are not among [`LEGACY_GROUPS`].
+pub(crate) const STYLE_GROUP: [&str; 2] = ["paragraphStyles", "characterStyles"];
 
 /// Every panel laid out: the toolbar's column in a dock at the start edge, the canvas with the Timeline below it, an
 /// end dock of two columns (from the window edge inward: the expanded groups, then the column of icons Photoshop keeps
@@ -435,8 +453,9 @@ fn full_layout() -> Layout<String> {
     // Window › Agent's place, at the foot of the expanded column; no built-in workspace shows it.
     let agent = Group::new(vec![crate::agent_panel::PANEL.to_owned()], 0);
     let expanded = Column::new(EXPANDED_GROUPS.iter().map(|key| workspace_group(key)).chain(std::iter::once(agent)).collect());
-    let icons =
-        Column::new(LEGACY_GROUPS.iter().map(|(key, _)| *key).filter(|key| !EXPANDED_GROUPS.contains(key)).map(workspace_group).collect()).with_iconic(true);
+    let styles = Group::new(STYLE_GROUP.map(str::to_owned).to_vec(), 0);
+    let icon_groups = LEGACY_GROUPS.iter().map(|(key, _)| *key).filter(|key| !EXPANDED_GROUPS.contains(key)).map(workspace_group);
+    let icons = Column::new(icon_groups.chain(std::iter::once(styles)).collect()).with_iconic(true);
     let canvas =
         Node::split(Axis::Y, SplitSize::FixedSecond(TIMELINE_HEIGHT), Node::tabs(vec![CANVAS.to_owned()], 0), Node::tabs(vec!["timeline".to_owned()], 0));
     let beside = Node::split(Axis::X, SplitSize::Ratio(0.8), canvas, Node::dock(DockEdge::End, vec![expanded, icons]));
@@ -446,6 +465,7 @@ fn full_layout() -> Layout<String> {
         .iter()
         .filter_map(|panel| panel.float_size.map(|size| (panel.id, size)))
         .zip(1_u64..)
+        .filter(|((id, _), _)| !STYLE_GROUP.contains(id))
         .map(|((id, size), window)| Floating::single(window, vec![id.to_owned()], 0, float_rect(id, size)))
         .collect();
     Layout::new(Some(root), floating)
@@ -495,3 +515,7 @@ pub(crate) fn preset(name: &str) -> Workspace<String> {
 pub(crate) fn default_workspace() -> Workspace<String> {
     preset("Essentials")
 }
+
+#[cfg(test)]
+#[path = "brush_settings_tab_order_tests.rs"]
+mod brush_settings_tab_order_tests;

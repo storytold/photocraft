@@ -66,6 +66,10 @@ impl PhotocraftApp {
             let next = photocraft_engine::brush_key_cmds::hardness_step(self.session.tools.brush.hardness, id == "tools.increaseBrushHardness");
             return self.run_command_typed("tools.setBrush", json!({"hardness": next}));
         }
+        // Under a filter that deselects what it hides, the layer steps go to the listed rows (#27780).
+        if let Some(result) = crate::layer_filter_ui::nav::intercept(self, id, &params) {
+            return result;
+        }
         if let Some(result) = crate::delete_group_alert::intercept(self, id, &params) {
             return result.map_err(EngineError::Other);
         }
@@ -91,7 +95,9 @@ impl PhotocraftApp {
         let extension = (id == "image.canvasSize").then(|| crate::sizing::canvas_extension_of_params(&params));
         let journal_from = self.session.journal.len();
         let adjustment_notice = self.adjustment_warning_label(id, &params);
+        let selected = crate::layer_filter_ui::settle::before_command(self, id, &params);
         let result = self.run_command_typed_with_target(id, params, target);
+        crate::layer_filter_ui::settle::after_command(self, selected, result.is_ok());
         // A run from an action, a script or the control channel updates the dialog it skipped (#14209).
         if result.is_ok() {
             crate::filter_dialog::remember_runs(self, journal_from);
@@ -177,6 +183,13 @@ impl PhotocraftApp {
         match id {
             "image.adjustments.gradientMap" | "layer.newAdjustmentLayer.gradientMap" => Some(tl!("Gradient Map")),
             "layer.newAdjustmentLayer.rawDevelop" => Some(tl!("RAW Develop")),
+            // Made, converted or merged where the document can't hold a Light layer: what it lost.
+            "layer.newAdjustmentLayer.light"
+            | "image.mode.grayscale"
+            | "image.mode.cmyk"
+            | "image.mode.lab"
+            | "image.mode.bits32"
+            | "edit.convertToProfile" => Some(tl!("Light")),
             "layer.setAdjustment" => {
                 let layer = photocraft_engine::commands::layer_param(&self.session, params).ok()?;
                 match &self.session.active()?.doc.layer(layer)?.content {
@@ -981,6 +994,7 @@ impl PhotocraftApp {
         self.canvases.retain(|(doc, _), _| ids.contains(doc));
         self.raster_logs.retain(|(doc, _), _| ids.contains(doc));
         self.navigator_textures.retain(|doc, _| ids.contains(doc));
+        canvas::crop_past_canvas::drop_stale(self);
         // Closing a document cancels its page work; its GPU pages go with `retain_gpu_documents`.
         self.streams.retain(|doc, _| ids.contains(doc));
         // A parameter dialog holds a target in a document that has left the session: it closes with it.
@@ -1063,6 +1077,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::adjust_cmds::{BRIGHTNESS_CONTRAST_EMPTY, BRIGHTNESS_CONTRAST_UNAVAILABLE, exposure_mode_refusal_parts};
     use photocraft_engine::commands::GROUP_LOCKED;
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
+    use photocraft_engine::filters::BOX_BLUR_EMPTY;
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
     use photocraft_engine::smart_cmds::SMART_CONTENTS_OPEN;
     if let Some((before, mode)) = exposure_mode_refusal_parts(error) {
@@ -1079,6 +1094,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     [
         BRIGHTNESS_CONTRAST_UNAVAILABLE,
         BRIGHTNESS_CONTRAST_EMPTY,
+        BOX_BLUR_EMPTY,
         GLOBAL_LIGHT_BACKGROUND_ONLY,
         LAYER_LOCKED,
         CAF_LOCKED_OUTPUT,
@@ -1091,6 +1107,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     .find_map(|reason| {
         let before = error.strip_suffix(reason).filter(|before| before.is_empty() || before.ends_with(": "))?;
         let text = match reason {
+            BOX_BLUR_EMPTY => tl!("Could not complete the Box Blur command because the selected area is empty."),
             GLOBAL_LIGHT_BACKGROUND_ONLY => tl!("the document has only the Background layer"),
             LAYER_LOCKED => tl!("the layer is locked"),
             CAF_LOCKED_OUTPUT => tl!("the layer is locked, so Content-Aware Fill cannot fill it"),

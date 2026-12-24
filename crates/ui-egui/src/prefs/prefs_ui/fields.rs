@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use craft::ui::patterns::preferences::SettingRule;
+use craft::ui::runtime::env::Word;
 use photocraft_engine::prefs::{self, SECTIONS};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -350,6 +351,11 @@ pub(super) const TRANSFORMATION_VALUES: &str = "tools.showTransformationValues";
 pub(super) mod raw_workflow_presets;
 
 impl PrefPages {
+    /// The Interface page's settings.
+    pub(super) fn interface(&self) -> &prefs::Interface {
+        &self.interface
+    }
+
     /// The pages of `prefs`.
     pub(super) fn of(prefs: &prefs::Preferences) -> Self {
         PrefPages {
@@ -448,7 +454,28 @@ fn labelled_choices<'a>(path: &str, options: &[&'a str]) -> Vec<(&'a str, String
     if path == "general.colorPicker" {
         labelled.sort_by_key(|(id, _)| *id != "system");
     }
+    if path == "general.imageInterpolation" {
+        for (id, label) in &mut labelled {
+            if let Some(hinted) = interpolation_label(id) {
+                *label = hinted.into();
+            }
+        }
+    }
     labelled
+}
+
+/// General › Image Interpolation's entries with the reference application's hints (#25919). Kept apart from
+/// [`choice_label`], whose ids other settings share (RAW Defaults has a `bilinear` too).
+fn interpolation_label(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "nearestNeighbor" => "Nearest Neighbor (preserve hard edges)",
+        "bilinear" => "Bilinear",
+        "bicubic" => "Bicubic (best for smooth gradients)",
+        "bicubicSmoother" => "Bicubic Smoother (best for enlargement)",
+        "bicubicSharper" => "Bicubic Sharper (best for reduction)",
+        "bicubicAutomatic" => "Bicubic Automatic",
+        _ => return None,
+    })
 }
 
 /// Where and when setting `path` applies: hidden until implemented, Linux only, shown on Windows only (the system
@@ -600,6 +627,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         r.label("Check Spelling as You Type").help("Underlines misspelled words while you edit a type layer, without changing the image").group("Spelling")
     });
     plugins_page(&mut rules);
+    workspace_page(&mut rules);
     tweak(&mut rules, TYPE_ENGINE_NOTE, |r| r.label("Text Engine").group("Text Engine").custom_rows());
     page_tooltips(&mut rules);
 
@@ -742,6 +770,24 @@ fn plugins_page(rules: &mut BTreeMap<String, SettingRule>) {
     for key in ["plugIns.useAdditionalPluginsFolder", "plugIns.additionalPluginsFolder"] {
         tweak(rules, key, |r| r.group(PLUGINS_FOLDERS_GROUP));
     }
+}
+
+/// Preferences › Workspace (#26014): the panel and tab settings in Options, the narrow options bar in More Options, as in
+/// the reference application, and PhotoCraft's own Remember workspace changes untitled below both. Groups show in the
+/// order of their first row, so `prefs::Workspace` lists its fields in this order. Each renamed row keeps its old label
+/// as a search word: Search matches one run of text, and "Auto collapse icon panels" is not inside the new label.
+fn workspace_page(rules: &mut BTreeMap<String, SettingRule>) {
+    for (key, old_label, group) in [
+        ("autoCollapseIconPanels", "Auto collapse icon panels", "Options"),
+        ("autoShowHiddenPanels", "Auto show hidden panels", "Options"),
+        ("openDocumentsAsTabs", "Open documents as tabs", "Options"),
+        ("enableFloatingDocumentWindowDocking", "Enable floating document window docking", "Options"),
+        ("largeTabs", "Large tabs", "Options"),
+        ("enableNarrowOptionsBar", "Enable narrow options bar", "More Options"),
+    ] {
+        tweak(rules, &format!("workspace.{key}"), |r| r.group(group).search_words([Word::plain(old_label)]));
+    }
+    tweak(rules, "workspace.rememberWorkspaceChanges", |r| r.untitled_group("below more options"));
 }
 
 /// Preferences › Transparency & Gamut (#25985): the grid rows in one group, the gamut warning rows in another. The two
@@ -1007,6 +1053,13 @@ fn tweak(rules: &mut BTreeMap<String, SettingRule>, key: &str, change: impl FnOn
 fn label_override(key: &str) -> Option<&'static str> {
     Some(match key {
         "appearanceMode" => "Appearance Mode",
+        // Workspace, as the reference application labels its checkboxes (#26014).
+        "autoCollapseIconPanels" => "Auto-Collapse Iconic Panels",
+        "autoShowHiddenPanels" => "Auto-Show Hidden Panels",
+        "openDocumentsAsTabs" => "Open Documents as Tabs",
+        "enableFloatingDocumentWindowDocking" => "Enable Floating Document Window Docking",
+        "largeTabs" => "Large Tabs",
+        "enableNarrowOptionsBar" => "Enable Narrow Options Bar",
         // Interface › Presentation, as the reference application labels the three rows (#25953). The search still
         // finds them by "Language", "font size" and "scale" (the label's words and the key).
         "language" => "UI Language",
@@ -1161,6 +1214,9 @@ mod general_page_tests;
 #[cfg(test)]
 #[path = "../color_picker_choice_tests.rs"]
 mod color_picker_choice_tests;
+#[cfg(test)]
+#[path = "../image_interpolation_labels_tests.rs"]
+mod image_interpolation_labels_tests;
 #[cfg(test)]
 #[path = "../raw_defaults_labels_tests.rs"]
 mod raw_defaults_labels_tests;

@@ -155,7 +155,7 @@ pub(crate) mod params {
             ..ParamFamily::new(super::manage_missing_fonts::owns, super::manage_missing_fonts::run)
         },
         ParamFamily { check: Some(history_copy::check), document: Some(history_copy::document), ..ParamFamily::new(history_copy::owns, history_copy::run) },
-        ParamFamily::new(raw_options_ui::owns, raw_options_ui::run),
+        ParamFamily { check: Some(raw_options_ui::check), ..ParamFamily::new(raw_options_ui::owns, raw_options_ui::run) },
         ParamFamily::new(history_options_ui::owns, history_options_ui::run),
         ParamFamily { check: Some(brush_preset_dialog::check), ..ParamFamily::new(brush_preset_dialog::owns, brush_preset_dialog::run) },
         ParamFamily::new(crate::panels::preset_panels::new_tool_preset::owns, crate::panels::preset_panels::new_tool_preset::run_ok),
@@ -504,6 +504,9 @@ pub(crate) mod params {
             if key.as_deref() == Some(super::file_forms::CREATE_DROPLET) && footer.as_deref() == Some(super::file_forms::CHOOSE_DROPLET_OUTPUT) {
                 super::file_forms::choose_droplet_output(app, id);
             }
+            if key.as_deref() == Some(super::file_forms::SCRIPT_EVENTS) && footer.as_deref() == Some(super::file_forms::SCRIPT_PATH_PICK) {
+                super::file_forms::browse_script_events_script(app, id);
+            }
             if let (Some(action), Some(footer)) = (footer, family.and_then(|family| family.footer)) {
                 footer(app, ctx, id, &action);
             }
@@ -755,6 +758,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     palette::show(app, ui);
     crate::filter_dialog::reconcile_match_color(app);
     adjust_dialog::feed_gradient_map_reset(app);
+    adjust_dialog::feed_levels_depth(app);
     filter_preview_ui::feed(app, ui.ctx());
     crate::prefs_ui::feed(app);
     raw_options_ui::poll(app);
@@ -1062,6 +1066,8 @@ pub(crate) mod convert_tool_presets_dialog;
 mod convert_tool_presets_dialog_tests;
 pub mod count_group_name_ui;
 pub mod credits;
+#[cfg(test)]
+mod custom_smart_filter_edit_tests;
 pub mod dds_options_ui;
 mod define_brush_dialog;
 #[cfg(test)]
@@ -1072,9 +1078,13 @@ mod define_pattern_dialog;
 mod define_pattern_dialog_tests;
 #[cfg(test)]
 mod define_pattern_empty_name_tests;
+#[cfg(test)]
+mod deinterlace_dialog_layout_tests;
 pub(crate) mod delete_brush_group_alert;
 pub mod delete_group_alert;
 pub mod delete_layer_prompt;
+#[cfg(test)]
+mod discard_close_inactive_tests;
 pub mod discard_ui;
 pub mod disk_change_prompt;
 pub mod distort_ui;
@@ -1115,6 +1125,8 @@ pub mod history_options_ui;
 pub(crate) mod image_processor_ui;
 #[cfg(test)]
 mod image_size_resolution_unit_tests;
+#[cfg(test)]
+mod indexed_color_lists_tests;
 pub mod jpeg_options_ui;
 pub mod layer_from_background_ui;
 pub mod layer_picker;
@@ -1146,6 +1158,8 @@ mod paths_export_default_tests;
 mod paths_export_document_bounds_tests;
 pub(crate) mod pattern_fill_ui;
 pub mod preset_group_prompt;
+#[cfg(test)]
+mod proof_setup_ok_tests;
 pub mod rasterize_prompt;
 pub(crate) mod raw_options_ui;
 #[cfg(test)]

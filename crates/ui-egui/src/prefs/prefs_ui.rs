@@ -160,6 +160,9 @@ mod grid_unit_conversion_tests;
 mod presentation_labels_tests;
 
 #[cfg(test)]
+mod workspace_page_tests;
+
+#[cfg(test)]
 mod prev_next_search_tests;
 
 #[cfg(test)]

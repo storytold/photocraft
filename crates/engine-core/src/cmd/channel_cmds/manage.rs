@@ -2,9 +2,7 @@ use super::planes::{channel_format, color_count, edit_mode, next_alpha_name, pla
 use super::refs::{ChanRef, alpha_index, bad, doc_index, gray_plane, parse_ref};
 use super::selection::{uniform, unselected_surface};
 use super::targeting::{invert_region, target};
-use super::view::{
-    ChannelTarget, QuickMaskOptions, RedoView, color_names, composite_name, fix_view, keep_view_for_undo, keep_view_for_undo_and_redo, touch, view_before_step,
-};
+use super::view::{ChannelTarget, QuickMaskOptions, RedoView, color_names, composite_name, fix_view, keep_view_for_undo_and_redo, touch, view_before_step};
 use super::{
     AlphaChannel, Color, ColorIndicates, ColorMode, DocState, Document, EngineError, Layer, PixelFormat, Result, Session, Surface, Value, json, list, sel,
 };
@@ -12,7 +10,7 @@ use super::{
 // ---------------------------------------------------------------------------------------------
 // Channel management
 
-fn indicates_param(v: Option<&Value>) -> Option<ColorIndicates> {
+pub(super) fn indicates_param(v: Option<&Value>) -> Option<ColorIndicates> {
     match v?.as_str()? {
         "masked" | "maskedAreas" => Some(ColorIndicates::MaskedAreas),
         "selected" | "selectedAreas" => Some(ColorIndicates::SelectedAreas),
@@ -20,12 +18,17 @@ fn indicates_param(v: Option<&Value>) -> Option<ColorIndicates> {
     }
 }
 
-fn color_value(cmd: &str, p: &Value, key: &str) -> Result<Option<Color>> {
+pub(super) fn color_value(cmd: &str, p: &Value, key: &str) -> Result<Option<Color>> {
     if p.get(key).is_none() {
         return Ok(None);
     }
     let c = crate::commands::color_param(cmd, p, key, [1.0, 0.0, 0.0, 1.0])?;
     Ok(Some(Color::rgb(c[0], c[1], c[2])))
+}
+
+/// `opacity` (percent) as a fraction.
+pub(super) fn opacity_param(p: &Value) -> Option<f32> {
+    p.get("opacity").and_then(Value::as_f64).map(|v| (v as f32 / 100.0).clamp(0.0, 1.0))
 }
 
 /// A new channel is black outside the canvas. For a zero-default selection, only the stored
@@ -62,7 +65,7 @@ pub(super) fn new_channel(s: &mut Session, p: &Value) -> Result<Value> {
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
     let indicates = indicates_param(p.get("indicates"));
     let color = color_value("channel.new", p, "color")?;
-    let opacity = p.get("opacity").and_then(Value::as_f64).map(|v| (v as f32 / 100.0).clamp(0.0, 1.0));
+    let opacity = opacity_param(p);
     let before = view_before_step(s);
     let i = s.edit("New Channel", |doc, _| {
         let area = doc.bounds();
@@ -90,8 +93,9 @@ pub(super) fn new_channel(s: &mut Session, p: &Value) -> Result<Value> {
         doc.channels.push(ch);
         Ok(doc.channels.len() - 1)
     })?;
-    // Photoshop targets and shows a new channel on its own; undo targets what was before.
-    keep_view_for_undo(s, before);
+    // The reference application targets and shows a new channel on its own; undo targets what was before,
+    // redo the new channel again.
+    keep_view_for_undo_and_redo(s, before, RedoView::TargetAlpha(i));
     target(s, ChannelTarget::Alpha(i));
     Ok(json!({ "channel": i }))
 }
@@ -131,25 +135,44 @@ pub(super) fn duplicate_channel(s: &mut Session, p: &Value) -> Result<Value> {
     if r == ChanRef::QuickMask && ch.indicates == ColorIndicates::SelectedAreas {
         invert_region(&mut ch.surface, area)?;
     }
+    // The destination, resolved: a new document, or the open document `doc_index` names (the active one when
+    // `document` is missing or null). A copy is "in the same document" when that is the source document.
+    let to_new = matches!(p.get("document"), Some(Value::String(x)) if x == "new");
+    let dest = if to_new { None } else { Some(doc_index(s, p, "document")?) };
+    let same_document = dest.is_some() && dest == s.active_index();
     let base = match r {
         ChanRef::Alpha(_) | ChanRef::QuickMask => ch.name.clone(),
         ChanRef::Color(k) => color_names(edit_mode(&src.doc))[k].to_string(),
+        // In the same document the reference names a layer mask's copy after its layer: "Top Mask copy" (#29522).
+        // In another or a new document it keeps the composite's name.
+        ChanRef::LayerMask if same_document => src
+            .active_layer
+            .and_then(|id| src.doc.layer(id))
+            .map_or_else(|| composite_name(edit_mode(&src.doc)).to_string(), |layer| format!("{} Mask", layer.name)),
         _ => composite_name(edit_mode(&src.doc)).to_string(),
     };
-    ch.name = p.get("name").and_then(Value::as_str).map_or_else(|| format!("{base} copy"), str::to_string);
+    let given = p.get("name").and_then(Value::as_str).map(str::to_string);
+    // A copy in the same document without a name, or with an empty one, is numbered against the channels there
+    // (#29522): "Alpha 1 copy", then the lowest free "Alpha 1 copy 2", "Alpha 1 copy 3", …
+    let numbered = same_document.then(|| copy_channel_name(&src.doc, &base));
+    ch.name = match (given, numbered) {
+        (Some(name), _) if !name.is_empty() => name,
+        (Some(name), None) => name,
+        (_, Some(numbered)) => numbered,
+        (None, None) => format!("{base} copy"),
+    };
     if p.get("invert").and_then(Value::as_bool).unwrap_or(false) {
         let v: Vec<f32> = read_plane(&ch.surface, area).into_iter().map(|v| 1.0 - v).collect();
         ch.surface = plane_surface(&v, area, ch.surface.format());
     }
-    match p.get("document") {
-        Some(Value::String(x)) if x == "new" => {
+    match dest {
+        None => {
             // Photoshop makes a multichannel document; ours is grayscale with the channel as pixels.
             let doc = gray_document(&ch.name, &src.doc, &read_plane(&ch.surface, area));
             let i = s.add_document(doc, None);
             Ok(json!({ "document": i }))
         }
-        _ => {
-            let di = doc_index(s, p, "document")?;
+        Some(di) => {
             if s.documents()[di].doc.size != src.doc.size {
                 return Err(bad(cmd, "the destination document must have the same size"));
             }
@@ -169,6 +192,21 @@ pub(super) fn duplicate_channel(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(json!({ "channel": r?, "document": di }))
         }
     }
+}
+
+/// The default name of a copy of the channel named `base` in `doc`: `<root> copy`, or the lowest free `<root> copy N`
+/// from 2, where `<root>` is `base` without a trailing " copy" or " copy N", as layer copies are named (#29522).
+fn copy_channel_name(doc: &Document, base: &str) -> String {
+    let root = match base.rsplit_once(" copy") {
+        Some((root, rest)) if rest.is_empty() || rest.strip_prefix(' ').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) => root,
+        _ => base,
+    };
+    let names: std::collections::HashSet<&str> = doc.channels.iter().map(|c| c.name.as_str()).collect();
+    let first = format!("{root} copy");
+    if !names.contains(first.as_str()) {
+        return first;
+    }
+    (2..=names.len() + 2).map(|n| format!("{root} copy {n}")).find(|n| !names.contains(n.as_str())).unwrap_or(first)
 }
 
 /// A one-layer grayscale document whose pixels are `plane` (Split Channels, Duplicate Channel
@@ -245,7 +283,7 @@ pub(super) fn rename_channel(s: &mut Session, p: &Value) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let i = alpha_index(doc, p, "channel", cmd)?;
     let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "missing `name`"))?.to_string();
-    s.edit("Rename Channel", |doc, _| {
+    s.edit("Channel Options", |doc, _| {
         doc.channels[i].name = name;
         Ok(())
     })?;
@@ -262,7 +300,7 @@ pub(super) fn move_channel(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({ "channel": i }));
     }
     let before = view_before_step(s);
-    s.edit("Channel Order", |doc, _| {
+    s.edit("Rearrange Channels", |doc, _| {
         let c = doc.channels.remove(i);
         doc.channels.insert(to, c);
         Ok(())
@@ -363,21 +401,30 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
             })?;
         }
         ChanRef::QuickMask => {
-            // Quick Mask Options persist for the session; the live Quick Mask follows them.
-            let mut probe = AlphaChannel {
-                color: s.quick_mask_options.color,
-                opacity: s.quick_mask_options.opacity,
-                indicates: s.quick_mask_options.indicates,
-                ..AlphaChannel::new("Quick Mask", Surface::new(PixelFormat::GRAY8))
+            // Quick Mask Options persist for the session, and the live Quick Mask takes the same change. After an undo,
+            // or in another document, the two differ, so what `p` leaves out stays as each of them has it (#27469).
+            let change = |from: QuickMaskOptions| -> Result<QuickMaskOptions> {
+                let mut probe = AlphaChannel {
+                    color: from.color,
+                    opacity: from.opacity,
+                    indicates: from.indicates,
+                    ..AlphaChannel::new("Quick Mask", Surface::new(PixelFormat::GRAY8))
+                };
+                apply(&mut probe)?;
+                if probe.spot.is_some() {
+                    return Err(bad(cmd, "Quick Mask can't be a spot channel"));
+                }
+                Ok(QuickMaskOptions { color: probe.color, opacity: probe.opacity, indicates: probe.indicates })
             };
-            apply(&mut probe)?;
-            if probe.spot.is_some() {
-                return Err(bad(cmd, "Quick Mask can't be a spot channel"));
-            }
-            s.quick_mask_options = QuickMaskOptions { color: probe.color, opacity: probe.opacity, indicates: probe.indicates };
-            if let Some(mask) = s.active().and_then(|d| d.doc.quick_mask.as_ref()) {
-                let o = s.quick_mask_options;
-                let label = if p["indicates"].is_string() && mask.indicates != o.indicates { "Invert Quick Mask" } else { "Quick Mask Options" };
+            // The live mask's indication before the change, and its options after it.
+            let live = doc
+                .quick_mask
+                .as_ref()
+                .map(|q| change(QuickMaskOptions { color: q.color, opacity: q.opacity, indicates: q.indicates }).map(|o| (q.indicates, o)))
+                .transpose()?;
+            let session = change(s.quick_mask_options)?;
+            if let Some((was, o)) = live {
+                let label = if p["indicates"].is_string() && was != o.indicates { "Invert Quick Mask" } else { "Quick Mask Options" };
                 s.edit(label, |doc, _| {
                     let area = doc.bounds();
                     let fmt = channel_format(doc);
@@ -400,6 +447,8 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
                     Ok(())
                 })?;
             }
+            // Last: an edit that fails leaves the session's options alone too.
+            s.quick_mask_options = session;
         }
         ChanRef::LayerMask => {
             // Layer Mask Display Options: only the rubylith's colour and opacity, for every mask

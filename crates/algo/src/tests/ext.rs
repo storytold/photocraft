@@ -599,7 +599,7 @@ fn variance(s: &Surface, r: Rect, c: usize) -> f32 {
 
 fn noisy(st: SampleType) -> Surface {
     let s = flat(st, R, [0.5, 0.5, 0.5, 1.0]);
-    run(&s, &FilterParams::AddNoise { amount: 20.0, distribution: Distribution::Gaussian, monochromatic: false, seed: 4 })
+    run(&s, &FilterParams::AddNoise { amount: 5.0, distribution: Distribution::Gaussian, monochromatic: false, seed: 4 })
 }
 
 #[test]

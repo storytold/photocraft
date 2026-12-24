@@ -91,6 +91,23 @@ fn a_locked_or_hidden_name_menu_drops_only_the_inapplicable_actions() {
     assert_clean(&rows);
 }
 
+/// #27146: with nothing it can merge into, Merge Down is left out and its key changes nothing.
+#[test]
+fn a_pixel_name_menu_above_a_hidden_layer_leaves_out_merge_down_and_the_key_does_nothing() {
+    let (mut app, pixel, background) = fixture();
+    app.run("layer.setProps", json!({"layer": background.0, "visible": false})).unwrap();
+    let (rows, _) = menu(&app, &target(pixel));
+    assert_eq!(entry(&rows, "layer.mergeDown"), None);
+    assert_clean(&rows);
+
+    let (before, steps) = (app.session.active().unwrap().doc.clone(), app.session.active().unwrap().history.past_len());
+    let ctx = app.ctx().clone();
+    crate::shortcut_dispatch::dispatch(&mut app, &ctx, "layer.mergeLayers");
+    let st = app.session.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&before, &st.doc), "the layers stay");
+    assert_eq!(st.history.past_len(), steps);
+}
+
 #[test]
 fn a_background_name_menu_omits_layer_only_actions_and_label_color() {
     let (mut app, _, background) = fixture();

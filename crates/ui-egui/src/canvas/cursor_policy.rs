@@ -143,13 +143,13 @@ pub(crate) const MAGIC_ERASER_HOTSPOT: egui::Vec2 = egui::vec2(4.6, 18.4);
 /// where a press would land on a component (`path_components::over_component`). ⌘ keeps the light
 /// one; Precise Other Cursors (or Caps Lock, `precise`) the crosshair. `mods` and `at` are the
 /// press's while a drag runs, so the arrow does not flicker under an ⌥-drag: the components move
-/// away from the pointer only on release. Lent to a shape tool by ⌘/Ctrl
-/// (`direct_select::lends_path_selection`) it is the solid arrow everywhere (#25464).
+/// away from the pointer only on release. Lent to a shape, pen or anchor tool by its keys
+/// (`direct_select::lends_path_selection`) it is the solid arrow everywhere (#25464, #25463).
 pub(crate) fn path_selection_cursor(app: &PhotocraftApp, mods: Mods, at: Option<[f64; 2]>, precise: bool) -> Cursor {
     if precise {
         return Cursor::Painted(PaintedCursor::Crosshair);
     }
-    let solid = crate::vector_ui::is_shape_tool(app.ui.tool) || (mods.alt && !mods.cmd && at.is_some_and(|at| crate::path_components::over_component(app, at)));
+    let solid = app.ui.tool != Tool::PathSelection || (mods.alt && !mods.cmd && at.is_some_and(|at| crate::path_components::over_component(app, at)));
     Cursor::Painted(PaintedCursor::arrow(!solid))
 }
 
@@ -355,6 +355,23 @@ fn all_and_pixel_locks(doc: &photocraft_doc::Document, path: &[usize]) -> (bool,
 pub(super) fn group_blocks(app: &PhotocraftApp, tool: Tool) -> bool {
     let paints = (tool.is_brushlike() && tool != Tool::AdjustmentBrush) || matches!(tool, Tool::PaintBucket | Tool::MagicEraser | Tool::RedEye);
     paints && crate::brush_refusal::group_pixels_targeted(app)
+}
+
+/// The pointer over a target the painting tool can't paint, at the document point `at`: the not-allowed sign, but the
+/// plain arrow beside the image for the Color Replacement tool on the pixels of a layer with its own Lock All (#27166).
+pub(super) fn blocked_paint_cursor(app: &PhotocraftApp, at: Option<[f64; 2]>) -> CursorIcon {
+    let beside_the_image = || {
+        let (state, [x, y]) = (app.session.active()?, at?);
+        let layer = state.active_layer.and_then(|id| state.doc.layer(id))?;
+        let (width, height) = (f64::from(state.doc.size.width), f64::from(state.doc.size.height));
+        let outside = x < 0.0 || y < 0.0 || x >= width || y >= height;
+        Some(outside && layer.locks.all && matches!(layer.content, photocraft_doc::LayerContent::Raster(_)))
+    };
+    if app.ui.tool == Tool::ColorReplacement && beside_the_image() == Some(true) && crate::brush_refusal::pixels_target(&super::paint_target(app)) {
+        CursorIcon::Default
+    } else {
+        CursorIcon::NotAllowed
+    }
 }
 
 /// Whether the painting tool shows the not-allowed cursor for its current target. The Color
@@ -654,6 +671,10 @@ mod color_replacement_target_cursor_tests;
 #[cfg(test)]
 #[path = "color_replacement_pixel_lock_cursor_tests.rs"]
 mod color_replacement_pixel_lock_cursor_tests;
+
+#[cfg(test)]
+#[path = "color_replacement_pasteboard_cursor_tests.rs"]
+mod color_replacement_pasteboard_cursor_tests;
 
 #[cfg(test)]
 #[path = "art_history_mode_cursor_tests.rs"]

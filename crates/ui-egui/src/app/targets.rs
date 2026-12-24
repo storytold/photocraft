@@ -96,13 +96,17 @@ impl PhotocraftApp {
             && self.session.active().is_some_and(|st| {
                 photocraft_engine::cmd::layer_param(&self.session, &params).ok().and_then(|l| st.doc.layer(l)).is_some_and(mixer_refuses_layer)
             });
+        // With a selection, a Move drag of an adjustment layer whose own icon is targeted moves the layer itself: only a
+        // targeted mask gives up its selected part, and an unlinked mask stays where it is (#27066).
+        let layer_itself = matches!(id, "paint.backgroundEraser" | "select.float")
+            || id == "layer.translate" && self.session.active().is_some_and(|st| st.doc.selection.is_some());
         let target = if self.filter_mask_targeted() && photocraft_engine::channel_cmds::follows_filter_mask(id) {
             "filterMask"
         } else if self.vector_mask_targeted() && photocraft_engine::channel_cmds::follows_vector_mask_target(id) {
             // The Layers panel targets a vector mask: the Rotate/Flip presets turn its path
             // alone, whether it is linked or not (#12283).
             "vectorMask"
-        } else if self.layer_mask_targeted_with_fallbacks(id != "paint.backgroundEraser" && !mixer_content, !mixer_content) {
+        } else if self.layer_mask_targeted_with_fallbacks(!layer_itself && !mixer_content, !mixer_content) {
             "mask"
         } else {
             return params;
@@ -215,13 +219,21 @@ impl PhotocraftApp {
     /// Channels panel off colour rows left selected and onto the mask, as in Photoshop, so tools,
     /// menu commands and the engine all edit the mask. A view change only: no command, no step.
     pub(crate) fn target_mask_over_colour_rows(&mut self) {
+        self.target_mask_over_colour_rows_of(false);
+    }
+
+    /// [`Self::target_mask_over_colour_rows`]; `any_layer` also takes the rows off for a masked layer of any other kind
+    /// (a name click on a masked artboard, #28376).
+    pub(crate) fn target_mask_over_colour_rows_of(&mut self, any_layer: bool) {
         use photocraft_engine::channel_cmds::ChannelTarget;
         let Some(st) = self.session.active() else { return };
-        let raster_with_mask =
-            st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| l.mask.is_some() && matches!(l.content, photocraft_doc::LayerContent::Raster(_)));
+        let with_mask = st
+            .active_layer
+            .and_then(|id| st.doc.layer(id))
+            .is_some_and(|l| l.mask.is_some() && (any_layer || matches!(l.content, photocraft_doc::LayerContent::Raster(_))));
         if matches!(st.channel_view.target, ChannelTarget::Color(_))
             && photocraft_engine::mask_view_cmds::current(st).is_none()
-            && raster_with_mask
+            && with_mask
             && let Some(st) = self.session.active_mut()
         {
             let v = &mut st.channel_view;
