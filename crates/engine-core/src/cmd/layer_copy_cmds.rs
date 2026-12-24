@@ -63,6 +63,13 @@ fn center(r: Rect) -> [f64; 2] {
     [(f64::from(r.x0) + f64::from(r.x1)) / 2.0, (f64::from(r.y0) + f64::from(r.y1)) / 2.0]
 }
 
+/// The whole-pixel move that centres an off-canvas copy whose centre is `delta` from the destination's, on one axis:
+/// left or up it ends on the centre (a half rounded down), right or down on the last whole pixel before it, as measured
+/// in the reference application (#27139).
+fn centring_move(delta: f64) -> f64 {
+    if delta > 0.0 { delta.ceil() - 1.0 } else { delta.floor() }
+}
+
 /// The part of `l`'s pixels its layer masks show: what Photoshop centres a pasted layer on (#9681).
 /// A layer with an enabled pixel or vector mask is cropped to the pixels where its effective mask
 /// (as the compositor applies it: density, feather, the path's own coverage) and its ink are both
@@ -410,6 +417,23 @@ pub(crate) fn translate_copies(copies: &mut Document, destination: &Document, dx
         for l in &mut copies.layers {
             crate::commands::translate_layer(&snapshot, l, dx, dy);
             crate::vector_cmds::translate_vectors(&snapshot, l, f64::from(dx), f64::from(dy));
+            translate_unlinked_masks(l, dx, dy);
+        }
+    }
+}
+
+/// Moves the masks the Move tool leaves in place: a copy carries all of a layer, so an unlinked mask keeps its place
+/// relative to the content (#9684).
+fn translate_unlinked_masks(l: &mut Layer, dx: i32, dy: i32) {
+    if let Some(m) = l.mask.as_mut().filter(|m| !m.linked) {
+        m.surface = crate::layer_multi_cmds::shift_surface(&m.surface, dx, dy);
+    }
+    if let Some(vm) = l.vector_mask.as_mut().filter(|vm| !vm.linked) {
+        vm.path = vm.path.transform(&photocraft_geom::Affine::translate(f64::from(dx), f64::from(dy)));
+    }
+    if let LayerContent::Group(g) = &mut l.content {
+        for c in &mut g.children {
+            translate_unlinked_masks(c, dx, dy);
         }
     }
 }
@@ -460,7 +484,7 @@ fn placed_children(children: &[Layer]) -> impl Iterator<Item = (&Layer, bool)> {
 }
 
 /// The part of a layer with the given pixel `bounds` that its masks show, without its effects. A mask that is not
-/// linked stays behind when the copy moves, so it does not limit what is placed; nor can the cache of a shape that
+/// linked moves with the copy but does not limit what is placed yet (#27230); nor can the cache of a shape that
 /// reaches past the canvas tell what shows out there. Both keep `bounds`, for the caller to limit by linked masks.
 fn placed_pixels(layer: &Layer, bounds: Rect, canvas: Rect) -> Option<Rect> {
     let unlinked = layer.mask.as_ref().is_some_and(|m| m.enabled && !m.linked) || layer.vector_mask.as_ref().is_some_and(|m| m.enabled && !m.linked);
@@ -474,7 +498,7 @@ fn moving_pixels(layer: &Layer, doc: &Document, paints: &photocraft_compose::sha
 }
 
 enum CopyPlacement {
-    /// Moving an ancestor would separate its mask from a stationary descendant.
+    /// An unlinked mask that can clip the copy keeps it at its place (#27230 is to centre it like a linked one).
     Stationary,
     /// Holds a fill or adjustment that no mask limits, beside content with these (maybe empty) bounds: a group's mask
     /// can still bound it, and without one only the other content has a place.
@@ -532,10 +556,10 @@ fn copy_placement(
                 let counts = counts && counts_for_placement(child);
                 let Some(placement) = copy_placement(child, follows || !counts, doc, dest, paints, measured) else { continue };
                 match placement {
-                    // Also in a child that only follows: the copy leaves its fixed mask behind (#27230).
+                    // Also in a child that only follows (#27230).
                     CopyPlacement::Stationary => stationary = true,
                     // What counts in a group that only follows still tells whether the group's own fixed mask has
-                    // anything to stay behind from.
+                    // anything to clip.
                     _ if !counts => {}
                     CopyPlacement::Unbounded(rect) => {
                         unbounded = true;
@@ -579,9 +603,28 @@ fn copy_placement(
     (!bounds.is_empty()).then_some(CopyPlacement::Bounds(bounds))
 }
 
-/// The bounds that decide where `layers`, copied together from `doc`, land: those of the copies that count, and the whole
-/// canvas for one a fixed mask keeps in place. Empty when nothing has a place.
-fn placing_bounds(layers: &[Layer], doc: &Document, dest: Rect, paints: &photocraft_compose::shape_paint::ShapePaints<'_>, measured: &mut Rect) -> Vec<Rect> {
+/// The origin of the artboard that holds every one of the layers `ids`, else 0,0: with layers from different artboards,
+/// or one outside all of them, the reference application keeps the canvas positions (#28104). An artboard is not inside
+/// itself.
+fn shared_artboard_origin(doc: &Document, ids: &[LayerId]) -> (i32, i32) {
+    let mut boards = ids.iter().map(|id| doc.artboard_of(*id).filter(|board| board != id));
+    let Some(Some(first)) = boards.next() else { return (0, 0) };
+    if boards.any(|board| board != Some(first)) {
+        return (0, 0);
+    }
+    doc.layer(first).and_then(Layer::artboard).map_or((0, 0), |board| (board.rect.x0, board.rect.y0))
+}
+
+/// The bounds that decide where `layers`, copied together from `doc`, land: those of the copies that count, and `fixed`
+/// (the whole source canvas) for one a fixed mask keeps in place. Empty when nothing has a place.
+fn placing_bounds(
+    layers: &[Layer],
+    doc: &Document,
+    dest: Rect,
+    fixed: Rect,
+    paints: &photocraft_compose::shape_paint::ShapePaints<'_>,
+    measured: &mut Rect,
+) -> Vec<Rect> {
     let (mut each, mut shows) = (Vec::new(), false);
     for l in layers {
         if matches!(l.content, LayerContent::Adjustment(_) | LayerContent::Filter(_)) {
@@ -592,7 +635,7 @@ fn placing_bounds(layers: &[Layer], doc: &Document, dest: Rect, paints: &photocr
         match copy_placement(l, !counts, doc, dest, paints, measured) {
             Some(CopyPlacement::Stationary) => {
                 shows = true;
-                each.push(doc.bounds());
+                each.push(fixed);
             }
             Some(CopyPlacement::Unbounded(bounds) | CopyPlacement::Bounds(bounds)) if counts => {
                 shows = true;
@@ -607,7 +650,7 @@ fn placing_bounds(layers: &[Layer], doc: &Document, dest: Rect, paints: &photocr
     if !shows {
         for l in layers.iter().filter(|l| matches!(l.content, LayerContent::Adjustment(_))) {
             match copy_placement(l, false, doc, dest, paints, measured) {
-                Some(CopyPlacement::Stationary) => each.push(doc.bounds()),
+                Some(CopyPlacement::Stationary) => each.push(fixed),
                 Some(CopyPlacement::Unbounded(bounds) | CopyPlacement::Bounds(bounds)) if !bounds.is_empty() => each.push(bounds),
                 _ => {}
             }
@@ -616,11 +659,11 @@ fn placing_bounds(layers: &[Layer], doc: &Document, dest: Rect, paints: &photocr
     each
 }
 
-/// The bounds of what `layer`'s linked masks and its children's hold other than their default value: a translation
-/// moves them with the layer.
-fn linked_mask_bounds(layer: &Layer) -> Rect {
-    let own = layer.mask.as_ref().filter(|m| m.linked).map_or(Rect::EMPTY, |m| m.surface.content_bounds());
-    layer.children().unwrap_or_default().iter().fold(own, |r, l| r.union(&linked_mask_bounds(l)))
+/// The bounds of what `layer`'s masks and its children's hold other than their default value: a copy moves them with the
+/// layer, linked or not.
+fn mask_bounds(layer: &Layer) -> Rect {
+    let own = layer.mask.as_ref().map_or(Rect::EMPTY, |m| m.surface.content_bounds());
+    layer.children().unwrap_or_default().iter().fold(own, |r, l| r.union(&mask_bounds(l)))
 }
 
 /// `layer.copyToDocument`.
@@ -671,7 +714,8 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(EngineError::Other(format!("layers can't be copied with a {:?} {role} document", doc.mode)));
         }
     }
-    let board = match destination_artboard(&ddoc, p)? {
+    let picked = destination_artboard(&ddoc, p)?;
+    let board = match picked {
         // Duplicate Layer's Artboard = Canvas (`centerOutside`, no `artboard`) with the destination's active layer inside
         // an artboard: the same as picking that artboard (#14613). An artboard itself active, a copied artboard, or a
         // plain copy (a drag) keep today's placement.
@@ -743,7 +787,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     // Placement: centred on the destination's canvas, centred on a point, or offset from where
     // the layers are in the source (default: the same canvas position).
     // `centerOutside`: copies that would land wholly off the destination's canvas are centred on it, the rest keep
-    // their place, as Duplicate Layer does (#14606); a half pixel rounds towards the top left.
+    // their place, as Duplicate Layer does (#14606); [`centring_move`] rounds.
     // A shape's cache is clipped to the source canvas, so one lying wholly outside it has no pixel bounds: its place
     // comes from its geometry, as Align and Distribute measure it (CodeRabbit on #16086).
     // Measured only when `centerOutside` is asked for: it can render a shape again. The group is centred only when
@@ -754,17 +798,24 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("artboards can't be copied into an artboard"));
     }
     let center_outside = p.get("centerOutside").and_then(Value::as_bool).unwrap_or(false);
+    // Copies out of one artboard keep their place inside it (#28104): their coordinates count from its origin, also for
+    // whether they lie off the destination. An explicit placement counts from the canvas, and so does a drag.
+    let placed_by_params = flag("center") || ["at", "offset"].iter().any(|key| p.get(key).is_some());
+    let (ox, oy) = if (board.is_some() || center_outside) && !placed_by_params { shared_artboard_origin(&sdoc, &ids) } else { (0, 0) };
     let (placed, measured, outside) = if center_outside || board.is_some() {
         let paints = photocraft_compose::shape_paint::ShapePaints::new(&sdoc);
         let mut measured = Rect::EMPTY;
-        // Unlinked masks stay in document coordinates, even when the board has an offset.
-        let target = board.map_or_else(|| ddoc.bounds(), |(_, b)| b);
-        let each = placing_bounds(&copies.layers, &sdoc, target, &paints, &mut measured);
+        // Unlinked masks are compared with the board where it lies, not at the origin (#27230), seen from the source
+        // artboard's origin.
+        let target = board.map_or_else(|| ddoc.bounds(), |(_, b)| b).translate(ox, oy);
+        // A copy a fixed mask keeps in place meets `dest` below wherever the source artboard lies, so nothing is centred.
+        let fixed = sdoc.bounds().translate(ox, oy);
+        let each = placing_bounds(&copies.layers, &sdoc, target, fixed, &paints, &mut measured);
         let placed = each.iter().fold(Rect::EMPTY, |a, b| a.union(b));
         // Into an artboard (#14613): the copies keep their source coordinates relative to the board's origin, and are
         // centred in the board when that puts every one of them wholly off it. Measured against the board moved to the
         // origin, so a board far out never pushes a source rectangle past the coordinates a layer can have.
-        let dest = board.map_or_else(|| ddoc.bounds(), |(_, b)| Rect::new(0, 0, b.x1.saturating_sub(b.x0), b.y1.saturating_sub(b.y0)));
+        let dest = board.map_or_else(|| ddoc.bounds(), |(_, b)| Rect::new(0, 0, b.x1.saturating_sub(b.x0), b.y1.saturating_sub(b.y0))).translate(ox, oy);
         // With nothing that has a place (a hidden group, an unbounded fill) the copies keep theirs.
         let all_off = !each.is_empty() && each.iter().all(|r| r.intersect(&dest).is_empty());
         (placed, measured, all_off)
@@ -776,10 +827,17 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         let (bx, by) = (f64::from(b.x0), f64::from(b.y0));
         // `placed` is in source coordinates, measured against the board at the origin; the board's origin is part of
         // the offset.
-        if outside { ((d[0] - c[0]).floor() + bx, (d[1] - c[1]).floor() + by) } else { (bx, by) }
+        if !outside {
+            (bx - f64::from(ox), by - f64::from(oy))
+        } else if picked.is_some() {
+            // Not measured for an artboard picked by name or id: always rounded towards the top left.
+            ((d[0] - c[0]).floor() + bx, (d[1] - c[1]).floor() + by)
+        } else {
+            (centring_move(d[0] - c[0] + bx), centring_move(d[1] - c[1] + by))
+        }
     } else if outside {
         let (c, d) = (center(placed), center(ddoc.bounds()));
-        ((d[0] - c[0]).floor(), (d[1] - c[1]).floor())
+        (centring_move(d[0] - c[0]), centring_move(d[1] - c[1]))
     } else if p.get("center").and_then(Value::as_bool).unwrap_or(false) {
         let (c, d) = (center(content), center(ddoc.bounds()));
         (d[0] - c[0], d[1] - c[1])
@@ -787,20 +845,19 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         let c = center(content);
         (at[0] - c[0], at[1] - c[1])
     } else {
-        point(p, "offset")?.map_or((0.0, 0.0), |o| (o[0], o[1]))
+        point(p, "offset")?.map_or((-f64::from(ox), -f64::from(oy)), |o| (o[0], o[1]))
     };
-    let (dx, dy) = (dx.round() as i32, dy.round() as i32);
+    let (dx, dy) = (dx.round(), dy.round());
     // A board far out can put the copies past the coordinates a layer can have: refuse before anything moves.
-    // What moves: the copies' measured pixels (not the source canvas a fixed mask is placed by) and their linked masks,
+    // What moves: the copies' measured pixels (not the source canvas a fixed mask is placed by) and their masks,
     // which move with them also where they reach past the layer's pixels.
-    let moved = copies.layers.iter().fold(measured, |r, l| r.union(&linked_mask_bounds(l)));
-    let fits = |v: i32, d: i32| i32::try_from(i64::from(v) + i64::from(d)).is_ok();
-    if board.is_some() && !(fits(moved.x0, dx) && fits(moved.x1, dx) && fits(moved.y0, dy) && fits(moved.y1, dy)) {
-        return Err(bad("the copies would land outside the coordinates a layer can have on that artboard"));
+    let moved = copies.layers.iter().fold(measured, |r, l| r.union(&mask_bounds(l)));
+    let fits = |v: i32, d: f64| [d, f64::from(v) + d].iter().all(|n| (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(n));
+    if (board.is_some() || (ox, oy) != (0, 0)) && !(fits(moved.x0, dx) && fits(moved.x1, dx) && fits(moved.y0, dy) && fits(moved.y1, dy)) {
+        return Err(bad("the copies would land outside the coordinates a layer can have there"));
     }
     // Artboards duplicated on their own get a place beside what the destination holds (#28103); other layers copied along
     // (not measured), a drag and an explicit placement keep the one above.
-    let placed_by_params = flag("center") || ["at", "offset"].iter().any(|key| p.get(key).is_some());
     let boards: Option<Vec<Rect>> = copies.layers.iter().map(|l| l.artboard().map(|b| b.rect)).collect();
     let beside = match boards {
         Some(boards) if center_outside && !placed_by_params => {
@@ -810,7 +867,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         _ => None,
     };
     let shifts = beside.as_ref().map(|b| b.shifts.clone());
-    let (dx, dy) = shifts.as_ref().and_then(|s| s.first().copied()).unwrap_or((dx, dy));
+    let (dx, dy) = shifts.as_ref().and_then(|s| s.first().copied()).unwrap_or((dx as i32, dy as i32));
     let color = CopyColor::new(s, &sdoc, &ddoc);
     // One layer or several, the step is "Duplicate Layer" (#14611).
     let label = "Duplicate Layer";
@@ -1112,17 +1169,106 @@ fn destination_artboard(ddoc: &Document, p: &Value) -> Result<Option<(LayerId, R
     }
 }
 
+/// The artboard of the same document that `layer.duplicate`'s `artboardId` or `artboard` picks for the copy of layer `id`
+/// (#27140), with its rectangle. `None` without one, and for the artboard the layer is already on: the copy then stays
+/// beside its original. A group or an artboard was not measured and can't go into another one yet.
+pub(crate) fn duplicate_board(doc: &Document, id: LayerId, p: &Value) -> Result<Option<(LayerId, Rect)>> {
+    let board = destination_artboard(doc, p).map_err(|e| match e {
+        EngineError::BadParams { msg, .. } => EngineError::BadParams { cmd: "layer.duplicate".into(), msg },
+        e => e,
+    })?;
+    let Some(board) = board.filter(|(board, _)| doc.artboard_of(id) != Some(*board)) else { return Ok(None) };
+    if doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Group(_))) {
+        return Err(EngineError::BadParams { cmd: "layer.duplicate".into(), msg: "a group or an artboard can't be duplicated into another artboard".into() });
+    }
+    Ok(Some(board))
+}
+
+/// Puts `copy`, a duplicate of layer `id`, on top of the artboard `board` of the same document (#27140), at the place it
+/// has relative to its own artboard, or to the canvas outside every artboard. One that would lie wholly off the board is
+/// centred in it. Its masks come along, linked or not.
+pub(crate) fn insert_on_board(doc: &mut Document, id: LayerId, mut copy: Layer, (board, rect): (LayerId, Rect)) -> Result<LayerId> {
+    let own = doc.artboard_of(id).and_then(|b| doc.layer(b)).and_then(Layer::artboard).map_or(Rect::EMPTY, |b| b.rect);
+    // Linked masks are measured and moved with the layer; the copy gets its own links back below.
+    let mask_linked = copy.mask.as_mut().map(|m| std::mem::replace(&mut m.linked, true));
+    let vector_linked = copy.vector_mask.as_mut().map(|m| std::mem::replace(&mut m.linked, true));
+    prepare_shapes(std::slice::from_mut(&mut copy), doc, false);
+    let snapshot = doc.clone();
+    let paints = photocraft_compose::shape_paint::ShapePaints::new(&snapshot);
+    let mut moved = copy.mask.as_ref().map_or(Rect::EMPTY, |m| m.surface.content_bounds());
+    if matches!(copy.content, LayerContent::Adjustment(_) | LayerContent::Filter(_)) {
+        moved = moved.union(&moving_pixels(&copy, &snapshot, &paints));
+    }
+    // One layer with linked masks only, so nothing stays behind. A filter layer has no place of its own.
+    let placement = match copy.content {
+        LayerContent::Filter(_) => None,
+        _ => copy_placement(&copy, false, &snapshot, rect, &paints, &mut moved),
+    };
+    let placed = match placement {
+        Some(CopyPlacement::Bounds(r) | CopyPlacement::Unbounded(r)) => r,
+        _ => Rect::EMPTY,
+    };
+    // In i64: a board can lie at either end of the coordinates (#931). Each axis: the layer, the board, the own origin.
+    let axes = [(placed.x0, placed.x1, rect.x0, rect.x1, own.x0), (placed.y0, placed.y1, rect.y0, rect.y1, own.y0)]
+        .map(|(p0, p1, b0, b1, o)| [p0, p1, b0, b1, o].map(i64::from));
+    // Nothing that has a place (an unmasked fill or adjustment, an empty layer) keeps its own.
+    let off = !placed.is_empty() && axes.iter().any(|[p0, p1, b0, b1, o]| *p1 <= *o || *p0 >= o + (b1 - b0));
+    let [dx, dy] = axes.map(|[p0, p1, b0, b1, o]| {
+        if !off {
+            return b0 - o;
+        }
+        // Centred as measured: right or down it ends on the last whole pixel before the centre, left or up on the
+        // centre (a half rounded down). One pixel on a board one pixel wide or high would end beside it: it stays on.
+        let twice = (b0 + b1) - (p0 + p1);
+        if twice > 0 { (twice - 1).div_euclid(2).max(b0 - p1 + 1) } else { twice.div_euclid(2) }
+    });
+    let fits = |v: i32, d: i64| i32::try_from(i64::from(v) + d).is_ok();
+    let (Ok(sx), Ok(sy), true) = (i32::try_from(dx), i32::try_from(dy), fits(moved.x0, dx) && fits(moved.x1, dx) && fits(moved.y0, dy) && fits(moved.y1, dy))
+    else {
+        return Err(EngineError::Other("the copy would land outside the coordinates a layer can have on that artboard".into()));
+    };
+    crate::commands::translate_layer(&snapshot, &mut copy, sx, sy);
+    crate::vector_cmds::translate_vectors(&snapshot, &mut copy, f64::from(sx), f64::from(sy));
+    if let (Some(m), Some(linked)) = (copy.mask.as_mut(), mask_linked) {
+        m.linked = linked;
+    }
+    if let (Some(m), Some(linked)) = (copy.vector_mask.as_mut(), vector_linked) {
+        m.linked = linked;
+    }
+    let top = doc.layer(board).and_then(Layer::children).and_then(<[Layer]>::last).map(|l| l.id);
+    if top.is_some() {
+        return Ok(crate::layer_place::insert_new(doc, top, copy, crate::layer_place::Place::Above));
+    }
+    // Nothing below it on the empty board to clip to.
+    copy.clipped = false;
+    let nid = copy.id;
+    doc.layer_mut(board).and_then(Layer::children_mut).ok_or(EngineError::NoLayer(board))?.push(copy);
+    Ok(nid)
+}
+
 /// The `run_params` hook: a journaled step names the artboard its `artboardId` picked, since ids mean nothing in another
 /// document. Resolved as the copy starts: `document` is a tab index, and the tabs can move while the copy runs as a job.
 pub(crate) fn journal_artboard(s: &Session, id: &str, params: &mut Value) {
-    if id != CMD {
+    if id != CMD && id != "layer.duplicate" {
         return;
     }
-    let Some(board) = params.as_object_mut().and_then(|p| p.remove("artboardId")).and_then(|v| v.as_u64()).map(LayerId) else { return };
-    let Ok(Some(dest)) = doc_index(s, params, "document") else { return };
-    let name = s.documents().get(dest).and_then(|d| d.doc.layer(board)).map(|l| l.name.clone());
-    if let (Some(name), Some(p)) = (name, params.as_object_mut()) {
-        p.insert("artboard".into(), json!(name));
+    let Some(board) = params.get("artboardId").map(|v| v.as_u64().map(LayerId)) else { return };
+    // Duplicate Layer takes an artboard only within the active document (#27140).
+    let dest = if id == CMD { doc_index(s, params, "document") } else { Ok(s.active_index()) };
+    let doc = dest.ok().flatten().and_then(|dest| s.documents().get(dest)).map(|d| &d.doc);
+    let layer = board.and_then(|board| doc.and_then(|d| d.layer(board)));
+    // A name alone means the topmost artboard of that name. Duplicate Layer's step keeps the id of another one, so a
+    // replay in the same document puts the copy on that artboard or fails, and never on a different one (#27140).
+    let topmost = |name: &str| doc.and_then(|d| d.artboards().into_iter().rfind(|(_, n, _)| *n == name)).map(|(top, ..)| top);
+    let keep_id = id != CMD && layer.is_some_and(|l| topmost(&l.name).is_some_and(|top| Some(top) != board));
+    let Some(p) = params.as_object_mut() else { return };
+    if keep_id {
+        p.remove("artboard");
+        return;
+    }
+    p.remove("artboardId");
+    if let Some(layer) = layer {
+        p.insert("artboard".into(), json!(layer.name.clone()));
     }
 }
 
@@ -1132,7 +1278,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Copy Layers to Document",
         menu: &[],
         shortcut: None,
-        params: r##"{"document":index (destination),"layers":[id,…]?=the source's selected layers,"source":index?=active,"selectionOnly":bool=false (copy selected pixels from one raster layer),"center":bool=false (centre on the destination's canvas),"centerOutside":bool=false (centre only copies that would land wholly off the destination's canvas; without `artboard`, a destination whose active layer is inside an artboard takes the copies into that artboard as `artboard` does; artboards copied without other layers, `center`, `at` or `offset` land right of the destination's artboards and layers, or of their own source position when it has no artboard; a copied artboard past the canvas grows it),"at":[x,y]? (centre the copies on this point),"offset":[dx,dy]?=[0,0] (from their place in the source),"name":str? (one layer: the copy's name),"activate":bool=true (false: the active document stays active),"artboard":str? (an artboard of the destination, by name, the topmost of that name: the copies go inside it at their source position offset by its origin, centred in it when that puts them wholly off it),"artboardId":int? (the same by layer id, instead of `artboard`: exact when several artboards share a name)}"##,
+        params: r##"{"document":index (destination),"layers":[id,…]?=the source's selected layers,"source":index?=active,"selectionOnly":bool=false (copy selected pixels from one raster layer),"center":bool=false (centre on the destination's canvas),"centerOutside":bool=false (centre only copies that would land wholly off the destination's canvas; without `artboard`, a destination whose active layer is inside an artboard takes the copies into that artboard as `artboard` does; artboards copied without other layers, `center`, `at` or `offset` land right of the destination's artboards and layers, or of their own source position when it has no artboard; a copied artboard past the canvas grows it; layers that all come from one artboard count from its origin instead of the canvas's, unless `center`, `at` or `offset` places them),"at":[x,y]? (centre the copies on this point),"offset":[dx,dy]?=[0,0] (from their place in the source),"name":str? (one layer: the copy's name),"activate":bool=true (false: the active document stays active),"artboard":str? (an artboard of the destination, by name, the topmost of that name: the copies go inside it at their source position (from their own artboard's origin when they all come from one) offset by its origin, centred in it when that puts them wholly off it),"artboardId":int? (the same by layer id, instead of `artboard`: exact when several artboards share a name)}"##,
         enabled,
         run: copy_to_document,
         journal: true,
