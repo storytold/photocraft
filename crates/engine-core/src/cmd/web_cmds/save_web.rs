@@ -96,6 +96,17 @@ fn html_table_edges(rects: impl Iterator<Item = Rect>) -> (Vec<i32>, Vec<i32>) {
     (xs, ys)
 }
 
+/// Whether a table of images at `rects` needs spacer images to hold its shape: some column has no image of exactly its
+/// width, or some row none of exactly its height (#28224).
+pub(super) fn needs_spacer(rects: &[Rect]) -> bool {
+    let (xs, ys) = html_table_edges(rects.iter().copied());
+    let own = |edges: &[i32], side: fn(&Rect) -> [i32; 2]| {
+        let sides: std::collections::HashSet<[i32; 2]> = rects.iter().map(side).collect();
+        edges.windows(2).all(|edge| sides.contains(edge))
+    };
+    !own(&xs, |r| [r.x0, r.x1]) || !own(&ys, |r| [r.y0, r.y1])
+}
+
 /// The HTML table for `cells` (rect, td body) over a `w`×`h` image: one column per distinct x
 /// edge, one row per y edge, colspan/rowspan per slice, and a spacer row fixing column widths.
 fn html_table(title: &str, w: u32, h: u32, cells: &[(Rect, String, String)], spacer: Option<&str>) -> String {
@@ -401,10 +412,15 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     // text goes into its first piece only. In the HTML, a slice that isn't exported stays as an
     // empty cell, so the exported ones keep their place in the table.
     let mut texted = std::collections::HashSet::new();
+    // Whether every cell so far holds an image.
+    let mut images_only = true;
     for (r, reserved) in all.iter().zip(reserved) {
         let piece = piece_for(r);
         if piece.is_empty() {
             continue;
+        }
+        if !picked(r) || r.kind == SliceKind::NoImage {
+            images_only = false;
         }
         if !picked(r) {
             if html {
@@ -442,8 +458,10 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     }
     let mut html_path = None;
     if html {
-        let grid = cells.len() > 1;
-        let spacer = grid.then(|| if images.is_empty() { "spacer.gif".to_string() } else { format!("{images}/spacer.gif") });
+        let rects: Vec<Rect> = cells.iter().map(|(r, _, _)| *r).collect();
+        // Which cells hold a column or row open when some have no image is not known: those tables keep their spacers.
+        let spaced = cells.len() > 1 && (!images_only || needs_spacer(&rects));
+        let spacer = spaced.then(|| if images.is_empty() { "spacer.gif".to_string() } else { format!("{images}/spacer.gif") });
         if let Some(sp) = &spacer {
             let gif = photocraft_codecs::web::encode_gif_indexed(1, 1, &[0], &[[0, 0, 0]], Some(0), false).map_err(other)?;
             write(&web_derived_path(&dir, sp, native_paths)?, &gif)?;
