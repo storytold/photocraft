@@ -104,6 +104,8 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .no_matches_message(tl!("No layers match the filter."))
         .document(st.doc.id)
         .hover_tint(tint)
+        // Tab in the name field selects the layer it moves to and passes hidden ones (#28444).
+        .rename_tab_selects(true)
         .blend_controls_enabled(!hold.blend)
         .fill_enabled(!hold.fill)
         .filter_controls_enabled(!hold.filter)
@@ -437,3 +439,7 @@ mod name_middle_ellipsis_tests;
 #[cfg(test)]
 #[path = "layers_remove_wait_paint_tests.rs"]
 mod remove_wait_paint_tests;
+
+#[cfg(test)]
+#[path = "layers_rename_tab_order_tests.rs"]
+mod rename_tab_order_tests;
