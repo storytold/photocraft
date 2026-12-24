@@ -203,6 +203,53 @@ pub fn clear_brush_controls(current: &BrushSettings) -> BrushSettings {
     b
 }
 
+/// `current` with every lock open and each section that was locked as `preset`, the current preset's brush, has it
+/// (#27457). Smoothing stays the tool's, as when a preset is picked. Without a preset, or while its library is still
+/// loading, the sections keep their settings.
+fn reset_locked_sections(current: &BrushSettings, preset: Option<&BrushSettings>) -> BrushSettings {
+    let mut b = current.clone();
+    b.locks = photocraft_paint::brush::SectionLocks::default();
+    let Some(mut p) = preset.cloned() else { return b };
+    // The Dual Brush tip keeps its size relative to the brush, as when the preset is picked.
+    p.resize_with_dual_brush(current.size);
+    let l = &current.locks;
+    if l.shape_dynamics {
+        b.shape_dynamics = p.shape_dynamics.clone();
+    }
+    if l.scattering {
+        b.scattering = p.scattering.clone();
+    }
+    if l.texture {
+        b.texture = p.texture.clone();
+    }
+    if l.dual_brush {
+        b.dual_brush = p.dual_brush.clone();
+    }
+    if l.color_dynamics {
+        b.color_dynamics = p.color_dynamics.clone();
+    }
+    if l.transfer {
+        b.transfer = p.transfer.clone();
+    }
+    if l.pose {
+        b.pose = p.pose.clone();
+    }
+    if l.noise {
+        b.noise = p.noise;
+    }
+    if l.wet_edges {
+        b.wet_edges = p.wet_edges;
+    }
+    if l.build_up {
+        b.build_up = p.build_up;
+        b.build_up_rate = p.build_up_rate;
+    }
+    if l.protect_texture {
+        b.protect_texture = p.protect_texture;
+    }
+    b
+}
+
 /// Copy the current brush's Texture settings to other painting tools that have Texture enabled.
 pub fn copy_texture_to_other_tools(app: &mut PhotocraftApp) {
     let texture = app.session.tools.brush.texture.clone();
@@ -224,7 +271,7 @@ pub(crate) enum BrushSettingsCommand {
     /// Turn off every unlocked section except Smoothing and reset its options.
     #[command(label = "Clear Brush Controls")]
     ClearControls,
-    /// Unlock every section.
+    /// Unlock every section and put the locked ones except Smoothing back to the current preset.
     #[command(label = "Reset All Locked Settings")]
     ResetLocks,
     /// Copy the Texture settings to the other tools that have Texture on.
@@ -272,16 +319,27 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
             commit(app, &before, &cleared);
         }
         BrushSettingsCommand::ResetLocks => {
-            let before = (*app.session.tools.brush).clone();
-            let mut after = before.clone();
-            after.locks = photocraft_paint::brush::SectionLocks::default();
-            commit(app, &before, &after);
+            let tools = &app.session.tools;
+            let preset = tools.current_preset_index().and_then(|i| tools.presets.get(i)).map(|p| &p.brush);
+            let before = (*tools.brush).clone();
+            let after = reset_locked_sections(&before, preset);
+            if before != after {
+                let mut patch = brush_patch(&before, &after);
+                // `brush_patch` names no pattern id that is gone, and the picker would keep showing the old pattern.
+                if before.texture.pattern_id.is_some() && after.texture.pattern_id.is_none() {
+                    patch["texture"]["patternId"] = Value::Null;
+                }
+                run_or_status(app, "tools.setBrush", json!({ "brush": patch }));
+            }
         }
         BrushSettingsCommand::CopyTexture => copy_texture_to_other_tools(app),
     }
     true
 }
 
+#[cfg(test)]
+#[path = "brush_settings_reset_locked_tests.rs"]
+mod brush_settings_reset_locked_tests;
 #[cfg(test)]
 mod brushes_delete_key_tests;
 #[cfg(test)]
