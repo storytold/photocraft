@@ -50,8 +50,10 @@ struct Run {
     gesture: Option<MoveGesture>,
     /// The press, in document units.
     start: [f64; 2],
-    /// The moved layers' (or selected pixels') box at the press, in document units.
+    /// The moved layers' (or selected pixels') box at the press, in document units, as it snaps.
     box_rect: Option<[f64; 4]>,
+    /// The box the moved layers show at the press, a shape's stroke included: what the ⌥-drag's distances run between.
+    shown_rect: Option<[f64; 4]>,
     /// The baseline origin and fractional glyph edges for a single moving point-type layer.
     type_guides: Option<PointTypeGuides>,
     /// The whole-pixel offset so far, as a vector.
@@ -82,6 +84,7 @@ impl Run {
             gesture: None,
             start,
             box_rect: None,
+            shown_rect: None,
             type_guides: None,
             delta: [0.0; 2],
             offset: (0, 0),
@@ -167,6 +170,12 @@ impl MoveTool {
         Some((r.box_rect?, r.delta))
     }
 
+    /// [`Self::dragged_box`] as the layers show, a shape's stroke included.
+    pub(crate) fn dragged_shown_box(&self) -> Option<([f64; 4], [f64; 2])> {
+        let (_, delta) = self.dragged_box()?;
+        Some((self.run.as_ref()?.shown_rect?, delta))
+    }
+
     /// The drag under way when it moves layers or selected pixels.
     pub(crate) fn layer_drag(&self) -> Option<MoveLayerDrag> {
         let r = self.run.as_ref().filter(|r| matches!(r.kind, Kind::Layers | Kind::Pixels))?;
@@ -247,7 +256,7 @@ fn on_empty_board(app: &PhotocraftApp, [x, y]: [f64; 2]) -> bool {
 }
 
 /// The box of what a drag moves, where it is at the press: the selected pixels' outline (the float's
-/// piece once cut), else the union of the frames of what moves: a group carries its layers and linked layers go
+/// piece once cut), else the union of the boxes what moves snaps by: a group carries its layers and linked layers go
 /// along.
 fn moving_box(app: &PhotocraftApp, pixels: bool) -> Option<[f64; 4]> {
     let st = app.session.active()?;
@@ -259,10 +268,13 @@ fn moving_box(app: &PhotocraftApp, pixels: bool) -> Option<[f64; 4]> {
         };
         return (!b.is_empty()).then(|| rect4(b));
     }
-    photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers())
-        .into_iter()
-        .filter_map(|id| crate::snap_ui::tree_rect(&st.doc, id))
-        .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
+    layers_box(st, crate::snap_ui::snapping_rect)
+}
+
+/// The union of what `rect` gives for each layer a drag moves.
+fn layers_box(st: &photocraft_engine::DocState, rect: fn(&photocraft_doc::Document, photocraft_doc::LayerId) -> Option<[f64; 4]>) -> Option<[f64; 4]> {
+    let movers = photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers());
+    photocraft_engine::snap::union(movers.into_iter().filter_map(|id| rect(&st.doc, id)))
 }
 
 fn moving_type_guides(app: &PhotocraftApp) -> Option<PointTypeGuides> {
@@ -415,6 +427,7 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
     let mut run = Run::plain(Kind::Layers, p);
     run.gesture = Some(gesture);
     run.box_rect = moving_box(app, false);
+    run.shown_rect = app.session.active().and_then(|st| layers_box(st, crate::snap_ui::tree_rect));
     run.type_guides = moving_type_guides(app);
     run.picked = picked;
     run.unsnapped = app.session.active().is_some_and(|st| {

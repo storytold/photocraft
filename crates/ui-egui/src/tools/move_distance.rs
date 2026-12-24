@@ -121,7 +121,7 @@ fn duplicate_drag(app: &PhotocraftApp) -> Option<(Rect, Rect)> {
     if !crate::move_mods::duplicated(app) {
         return None;
     }
-    let (r, d) = app.canvas_tools.mover.dragged_box()?;
+    let (r, d) = app.canvas_tools.mover.dragged_shown_box()?;
     Some((rect(r), rect([r[0] + d[0], r[1] + d[1], r[2] + d[0], r[3] + d[1]])))
 }
 
