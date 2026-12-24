@@ -1045,6 +1045,10 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         let response = tool_host.smart_guide_color(smart).temporary_tool(temporary).run(ui, out, selected);
         (response, selected.autoscrolls_on_hover())
     });
+    // `out.space` is the view this pass started from, before the drag's turn.
+    if let (Some(angle), Some(space)) = (response.rotation, out.space.as_ref()) {
+        crate::haptics::on_rotation(app, pointer::mods(&ctx).shift, space.view.rotation, angle);
+    }
     // A secondary press in the pass of the primary press that began the drag comes after the host started it.
     if primary && !dragging && !consumed_secondary && tools.gradient.from.is_some() {
         consumed_secondary = crate::gradient_ui::tool::secondary_press(app, &mut tools.gradient, &ctx, out, true, reposition);

@@ -719,6 +719,9 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // Jobs that just ended freed slots: queued batch opens start now (#23908).
     app.drain_pending_opens();
     app.poll_os_clipboard_export(ctx);
+    // Quick jobs end before a progress bar is worth a pulse; a Batch shows its documents, not a bar.
+    let progress = app.session.jobs().iter().any(|job| job.command != "file.automate.batch" && job.elapsed_ms >= DIALOG_DELAY_MS);
+    crate::haptics::on_progress(app, progress);
     // A focused open tab that ended (or was cancelled elsewhere) gives way to the documents.
     if app.jobs.focus.is_some_and(|j| !app.jobs.opens.iter().any(|o| o.job == j)) {
         app.jobs.focus = app.jobs.opens.last().map(|o| o.job);
