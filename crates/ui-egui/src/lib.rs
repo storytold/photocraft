@@ -1359,6 +1359,8 @@ mod edit_paste_no_document_tests;
 #[cfg(test)]
 mod paste_shortcut_copied_files_tests;
 #[cfg(test)]
+mod smart_object_transform_preview_method_tests;
+#[cfg(test)]
 mod transform_blend_tests;
 #[cfg(test)]
 mod transform_clip_tests;
