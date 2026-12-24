@@ -6,7 +6,7 @@ use egui::Modifiers;
 use serde_json::json;
 
 use super::*;
-use crate::canvas::{ToolEvent, tool_event};
+use crate::canvas::{ToolEvent, tool_event, tool_event_response};
 use crate::menus::view_cmds::SnapTo;
 
 /// A 1000 x 800 document, fitted in its view, with board A over x 0 to 400 and B over x 500 to 900, both over y 0 to 400, and
@@ -78,6 +78,43 @@ fn a_boards_guide_does_not_pull_beside_the_board() {
     // Over A, and below it.
     for (y, x) in [(100, 350), (500, 353)] {
         assert_eq!(drag_p(&mut app().0, [353.0, f64::from(y)]), [x, y], "at y {y}");
+    }
+}
+
+/// Point type picks each axis's snap from its glyph edges, its box's centre and its baseline origin. Its top ends 1 px or
+/// less above the board's lower end and 3 px right of the board's guide, which holds it, unless a guide of the canvas
+/// moves it down past that end.
+#[test]
+fn point_type_moved_past_a_guides_end_by_the_other_axis_lets_it_go() {
+    for by_centre in [true, false] {
+        for below in [false, true] {
+            let (mut app, a, _) = app();
+            let made = app.run("type.create", json!({"x": 100, "y": 200, "text": "Hxg", "font": "Inter", "size": 60})).unwrap();
+            let id = LayerId(made["layer"].as_u64().unwrap());
+            // The x that meets the guide, and the top of what it belongs to; the box's centre down the page.
+            let place = |app: &PhotocraftApp| {
+                let doc = &app.session.active().unwrap().doc;
+                let [x0, y0, x1, y1] = tree_rect(doc, id).unwrap();
+                let glyphs = point_type_guides(doc, doc.layer(id).unwrap()).expect("upright point type").glyphs;
+                let (x, top) = if by_centre { (x0.midpoint(x1), y0) } else { (glyphs[0], glyphs[1]) };
+                (x, top, y0.midpoint(y1))
+            };
+            assert_eq!(app.session.active().unwrap().doc.artboard_of(id), Some(a), "the type lies in A");
+            let (x, top, middle) = place(&app);
+            let (dx, dy) = ((353.0 - x).round(), (400.0 - top).floor());
+            if below {
+                app.run("view.newGuide", json!({"orientation": "horizontal", "position": middle + dy + 3.0})).unwrap();
+            }
+            let m = Modifiers::NONE;
+            tool_event(&mut app, ToolEvent::Down { x: 60.0, y: 60.0, pressure: 1.0 }, m);
+            let moved = tool_event_response(&mut app, ToolEvent::Move { x: 60.0 + dx, y: 60.0 + dy, pressure: 1.0 }, m);
+            tool_event(&mut app, ToolEvent::Up { x: 60.0 + dx, y: 60.0 + dy }, m);
+            let case = format!("by centre: {by_centre}, canvas guide: {below}");
+            let (landed, landed_top, _) = place(&app);
+            assert_eq!(landed_top, top + dy + if below { 3.0 } else { 0.0 }, "{case}");
+            assert_eq!((landed - 350.0).abs() < 1.0, !below, "lands at x {landed}, {case}");
+            assert_eq!(moved.snapped.iter().any(|line| line.along == Axis::Y), !below, "the board's guide is marked only where it holds, {case}");
+        }
     }
 }
 
