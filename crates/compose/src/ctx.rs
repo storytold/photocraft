@@ -31,6 +31,9 @@ impl RenderVectorMasks {
     }
 }
 
+/// Raster proxies of plain groups, and the canvas their gradient strokes span.
+pub(crate) type ProxyStrokeFrame<'a> = (&'a [photocraft_doc::LayerId], Rect);
+
 /// Rendering context shared down the tree.
 pub(crate) struct Ctx<'a> {
     /// Document canvas: fill layers and gradients are laid out relative to it, never to the render rect.
@@ -71,7 +74,7 @@ pub(crate) struct Ctx<'a> {
     pub(crate) doc: Option<&'a Document>,
     /// Raster proxies of plain groups in a temporary transform preview, and their original
     /// canvas frame in work pixels. The rest of the temporary document keeps its own frames.
-    pub(crate) proxy_group_stroke_frame: Option<(&'a [photocraft_doc::LayerId], Rect)>,
+    pub(crate) proxy_group_stroke_frame: Option<ProxyStrokeFrame<'a>>,
     /// Effect-map identities of this render's document layers (see [`LayerKeys`]).
     pub(crate) layer_keys: LayerKeys,
     /// Whether 8-bit RGB Curves put each channel's output on a whole level
