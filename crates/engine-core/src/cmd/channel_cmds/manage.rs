@@ -131,11 +131,17 @@ pub(super) fn duplicate_channel(s: &mut Session, p: &Value) -> Result<Value> {
     if r == ChanRef::QuickMask && ch.indicates == ColorIndicates::SelectedAreas {
         invert_region(&mut ch.surface, area)?;
     }
+    // The destination, resolved: a new document, or the open document `doc_index` names (the active one when
+    // `document` is missing or null). A copy is "in the same document" when that is the source document.
+    let to_new = matches!(p.get("document"), Some(Value::String(x)) if x == "new");
+    let dest = if to_new { None } else { Some(doc_index(s, p, "document")?) };
+    let same_document = dest.is_some() && dest == s.active_index();
     let base = match r {
         ChanRef::Alpha(_) | ChanRef::QuickMask => ch.name.clone(),
         ChanRef::Color(k) => color_names(edit_mode(&src.doc))[k].to_string(),
-        // The reference names a layer mask's copy after its layer: "Top Mask copy" (#29522).
-        ChanRef::LayerMask => src
+        // In the same document the reference names a layer mask's copy after its layer: "Top Mask copy" (#29522).
+        // In another or a new document it keeps the composite's name.
+        ChanRef::LayerMask if same_document => src
             .active_layer
             .and_then(|id| src.doc.layer(id))
             .map_or_else(|| composite_name(edit_mode(&src.doc)).to_string(), |layer| format!("{} Mask", layer.name)),
@@ -144,11 +150,7 @@ pub(super) fn duplicate_channel(s: &mut Session, p: &Value) -> Result<Value> {
     let given = p.get("name").and_then(Value::as_str).map(str::to_string);
     // A copy in the same document without a name, or with an empty one, is numbered against the channels there
     // (#29522): "Alpha 1 copy", then the lowest free "Alpha 1 copy 2", "Alpha 1 copy 3", …
-    let numbered = match p.get("document") {
-        Some(Value::String(x)) if x == "new" => None,
-        None => Some(copy_channel_name(&src.doc, &base)),
-        Some(_) => None,
-    };
+    let numbered = same_document.then(|| copy_channel_name(&src.doc, &base));
     ch.name = match (given, numbered) {
         (Some(name), _) if !name.is_empty() => name,
         (Some(name), None) => name,
@@ -159,15 +161,14 @@ pub(super) fn duplicate_channel(s: &mut Session, p: &Value) -> Result<Value> {
         let v: Vec<f32> = read_plane(&ch.surface, area).into_iter().map(|v| 1.0 - v).collect();
         ch.surface = plane_surface(&v, area, ch.surface.format());
     }
-    match p.get("document") {
-        Some(Value::String(x)) if x == "new" => {
+    match dest {
+        None => {
             // Photoshop makes a multichannel document; ours is grayscale with the channel as pixels.
             let doc = gray_document(&ch.name, &src.doc, &read_plane(&ch.surface, area));
             let i = s.add_document(doc, None);
             Ok(json!({ "document": i }))
         }
-        _ => {
-            let di = doc_index(s, p, "document")?;
+        Some(di) => {
             if s.documents()[di].doc.size != src.doc.size {
                 return Err(bad(cmd, "the destination document must have the same size"));
             }

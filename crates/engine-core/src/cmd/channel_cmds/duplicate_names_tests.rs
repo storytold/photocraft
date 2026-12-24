@@ -82,3 +82,29 @@ fn a_given_name_and_other_documents_keep_todays_names() {
     let doc = r["document"].as_u64().unwrap() as usize;
     assert_eq!(s.documents()[doc].doc.name, "Alpha 1 copy", "a new document keeps today's name");
 }
+
+#[test]
+fn a_layer_masks_copy_into_a_new_or_another_document_keeps_the_composite_name() {
+    let mut s = session();
+    s.execute("layer.new.layer", json!({"name": "Top"})).unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    let r = s.execute("channel.duplicate", json!({"channel": "mask", "document": "new"})).unwrap();
+    let doc = r["document"].as_u64().unwrap() as usize;
+    assert_eq!(s.documents()[doc].doc.name, "RGB copy");
+    s.set_active(0);
+    s.execute("file.new", json!({"width": 20, "height": 10})).unwrap();
+    s.set_active(0);
+    let r = s.execute("channel.duplicate", json!({"channel": "mask", "document": 2})).unwrap();
+    let di = r["document"].as_u64().unwrap() as usize;
+    let ci = r["channel"].as_u64().unwrap() as usize;
+    assert_eq!(s.documents()[di].doc.channels[ci].name, "RGB copy");
+}
+
+#[test]
+fn an_explicit_destination_that_is_the_source_document_is_numbered() {
+    let mut s = session();
+    duplicate(&mut s, json!({"channel": 0}));
+    assert_eq!(duplicate(&mut s, json!({"channel": 0, "document": 0})), "Alpha 1 copy 2", "the active document's index");
+    assert_eq!(duplicate(&mut s, json!({"channel": 0, "document": 0, "name": ""})), "Alpha 1 copy 3", "an empty name");
+    assert_eq!(duplicate(&mut s, json!({"channel": 0, "document": null})), "Alpha 1 copy 4", "a null document");
+}
