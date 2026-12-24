@@ -557,7 +557,9 @@ fn vibrance_properties_edits_merge_and_reset_is_its_own_state() {
     h.run_steps(3);
     assert_eq!(vib(&h), start, "one Undo returns to the values before them");
 
-    click(&mut h, at(0.75));
+    // Away from the last click: a second click there would be a double-click, which puts the slider back.
+    click(&mut h, at(0.25));
+    assert_ne!(vib(&h), start, "an edit for Reset to clear");
     let reset = h.get_by_label("Reset to defaults").rect();
     let before = history_len(&h);
     click(&mut h, reset.center());
