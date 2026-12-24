@@ -89,28 +89,34 @@ impl Drop for Request {
 }
 
 /// Asks, resets the saved preferences after a Yes, and starts PhotoCraft again with the same
-/// arguments plus `files`, the documents that reached this process another way. `primary` is given
-/// up just before that start. This process must end afterwards.
-pub fn ask_and_restart(language: &str, primary: Option<&Primary>, mut files: Vec<String>) {
+/// arguments plus `files`, the documents that reached this process another way. `more_files` is
+/// asked once more after the answer, for documents that arrived while the question was up and that
+/// `primary` does not receive (the Apple events on macOS). `primary` is given up just before that
+/// start. This process must end afterwards. When another PhotoCraft is running it only says so and
+/// starts nothing.
+pub fn ask_and_restart(language: &str, primary: Option<&Primary>, mut files: Vec<String>, more_files: &dyn Fn() -> Vec<String>) {
     i18n::set_current(i18n::Lang::from_pref(language));
     // A launch that is not the primary (`--safe-gpu`, macOS, ...) takes the lock for the question.
     let lock = if primary.is_none() { crate::services::config_dir().map(|dir| single_instance::lock_alone(&dir)) } else { None };
     if matches!(lock, Some(Err(std::fs::TryLockError::WouldBlock))) {
+        // Like a launch handed to a running copy: say so and end, rather than open a second window
+        // on the same settings. No primary exists here, and the lock is not held.
         tell_already_running(language);
-    } else {
-        if let Some(Err(error)) = &lock {
-            log::warn!("could not check for a running PhotoCraft: {error}");
-        }
-        match ask_while_receiving(primary, &mut files) {
-            rfd::MessageDialogResult::Yes => match reset() {
-                Ok(()) => log::info!("the preferences were reset at startup"),
-                Err(error) => tell(&i18n::fmt(i18n::t("The preferences could not be reset: {error}"), &[("error", &error)])),
-            },
-            // rfd's answer when it has no way to show the question (Linux without a dialog tool).
-            rfd::MessageDialogResult::Cancel => tell(i18n::t("The preferences were not reset, because the question could not be shown.")),
-            _ => log::info!("the preferences were not reset: not confirmed"),
-        }
+        return;
     }
+    if let Some(Err(error)) = &lock {
+        log::warn!("could not check for a running PhotoCraft: {error}");
+    }
+    match ask_while_receiving(primary, &mut files) {
+        rfd::MessageDialogResult::Yes => match reset() {
+            Ok(()) => log::info!("the preferences were reset at startup"),
+            Err(error) => tell(&i18n::fmt(i18n::t("The preferences could not be reset: {error}"), &[("error", &error)])),
+        },
+        // rfd's answer when it has no way to show the question (Linux without a dialog tool).
+        rfd::MessageDialogResult::Cancel => tell(i18n::t("The preferences were not reset, because the question could not be shown.")),
+        _ => log::info!("the preferences were not reset: not confirmed"),
+    }
+    files.extend(more_files());
     if let Some(primary) = primary {
         primary.shutdown();
     }

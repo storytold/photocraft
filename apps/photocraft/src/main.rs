@@ -659,7 +659,7 @@ fn main() -> eframe::Result {
     #[cfg(target_os = "macos")]
     let _ = (new_instance, &launch_options);
     if reset_request.wanted_early() {
-        reset_preferences::ask_and_restart(&prefs.interface.language, single_instance.as_ref(), Vec::new());
+        reset_preferences::ask_and_restart(&prefs.interface.language, single_instance.as_ref(), Vec::new(), &Vec::new);
         return Ok(());
     }
     // LaunchServices keeps macOS to one PhotoCraft, except for the program run directly, as with
@@ -679,6 +679,10 @@ fn main() -> eframe::Result {
             None
         }
     };
+    // Shared with the window's callback, which takes it; what is left when the window never got
+    // that far is joined before a reset.
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+    let settings_in_callback = settings.clone();
     photocraft_ui_egui::warm::startup(&prefs.interface.language);
 
     // Bind and authenticate the authorized control listener before display/GPU initialization.
@@ -818,6 +822,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             created_in_callback.store(true, std::sync::atomic::Ordering::Relaxed);
+            let settings = settings_in_callback.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
             if request_in_callback.finish() {
                 reset_in_callback.store(true, std::sync::atomic::Ordering::Relaxed);
                 // Nothing may still be reading the settings file when it is reset.
@@ -1103,14 +1108,22 @@ fn main() -> eframe::Result {
         s.finish();
     }
     if reset_wanted {
-        if let Some(s) = sentinel.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
-            s.finish();
-        }
+        // Dropped, not finished: the lock is free for the restart, and a marker kept above (a
+        // renderer error with a safer backend to try) stays for the restarted start to read.
+        drop(sentinel.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
+        // When the window never got to its callback, the settings-store thread is still detached:
+        // nothing may be reading the settings file when it is reset.
+        drop(settings.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take().map(std::thread::JoinHandle::join));
         #[cfg(target_os = "macos")]
         let files = apple_events.take_files();
         #[cfg(not(target_os = "macos"))]
         let files = Vec::new();
-        reset_preferences::ask_and_restart(&prefs.interface.language, single_instance.as_ref(), files);
+        // Documents opened from Finder while the question is up arrive as Apple events.
+        #[cfg(target_os = "macos")]
+        let more_files = || apple_events.take_files();
+        #[cfg(not(target_os = "macos"))]
+        let more_files = Vec::new;
+        reset_preferences::ask_and_restart(&prefs.interface.language, single_instance.as_ref(), files, &more_files);
         return Ok(());
     }
     // Retry in a fresh process: winit event loops cannot be recreated reliably in-process.
