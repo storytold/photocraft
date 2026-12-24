@@ -57,15 +57,16 @@ fn contents(s: &Session, doc: &Document, mut src: Document, intent: Intent, bpc:
             l.name = "Layer 0".into();
             l.locks = Default::default();
         }
-        embed_nested(&src.metadata, l);
+        embed_nested(doc, &src.metadata, l);
     }
     let patterns = std::mem::take(&mut src.patterns).into_iter().filter(|p| !doc.patterns.iter().any(|d| d.id == p.id)).collect();
     Ok((layers, patterns, src.bounds()))
 }
 
 /// Nested PSD placed layers find their files in the contents' own global blocks, which stay
-/// behind: embed those sources so the nested smart objects keep rendering in the document.
-fn embed_nested(meta: &Metadata, l: &mut Layer) {
+/// behind: embed those sources so the nested smart objects keep rendering in the document,
+/// restating any stored-size placement in source pixels before its PSD record is dropped (#10553).
+fn embed_nested(doc: &Document, meta: &Metadata, l: &mut Layer) {
     let found = match &l.content {
         LayerContent::Smart(SmartObject { source: SmartSource::Linked { path }, .. }) => photocraft_io::linked::find_linked_file(meta, path),
         _ => None,
@@ -74,11 +75,27 @@ fn embed_nested(meta: &Metadata, l: &mut Layer) {
         if let LayerContent::Smart(sm) = &mut l.content {
             sm.source = SmartSource::Embedded { file_name: f.file_name, bytes: Arc::new(f.bytes) };
             sm.source_size = None;
+            if let Some((m, pixels)) = super::contents::psd_units_fit(doc, sm) {
+                super::contents::restate_units(sm, &m, pixels);
+            }
         }
         detach_psd(l);
     }
     for c in l.children_mut().into_iter().flatten() {
-        embed_nested(meta, c);
+        embed_nested(doc, meta, c);
+    }
+}
+
+/// `sm`'s placement restated against the pixel `canvas` of its decoded contents (#10553).
+fn restated_for<'a>(sm: &'a SmartObject, canvas: Rect) -> std::borrow::Cow<'a, SmartObject> {
+    let pixels = [f64::from(canvas.x0), f64::from(canvas.y0), f64::from(canvas.x1), f64::from(canvas.y1)];
+    match super::contents::units_fit(sm, || Some(pixels)) {
+        Some((m, pixels)) => {
+            let mut sm = sm.clone();
+            super::contents::restate_units(&mut sm, &m, pixels);
+            std::borrow::Cow::Owned(sm)
+        }
+        None => std::borrow::Cow::Borrowed(sm),
     }
 }
 
@@ -97,8 +114,19 @@ fn transformed(sm: &SmartObject) -> bool {
 /// scaled, rotated, skewed or distorted. One that is only moved converts without asking; a warped
 /// one, or one whose contents can't be read (a missing linked file), is refused before any question.
 pub fn asks_to_retain_transforms(doc: &Document, layer: &Layer) -> bool {
-    matches!(&layer.content, LayerContent::Smart(sm)
-        if !warped(sm) && transformed(sm) && super::source_bytes(&doc.metadata, &sm.source).is_some())
+    let LayerContent::Smart(sm) = &layer.content else { return false };
+    if warped(sm) {
+        return false;
+    }
+    let Some((name, bytes)) = super::source_bytes(&doc.metadata, &sm.source) else { return false };
+    let needs_restate = super::contents::placed_frame(sm).is_some() && !(matches!(sm.source, SmartSource::Linked { .. }) && sm.source_size.is_some());
+    if needs_restate {
+        // Restate against the same decoded canvas `place` uses, not a fractional preview frame.
+        let Ok(src) = decode_source(&name, &bytes) else { return false };
+        transformed(&restated_for(sm, src.bounds()))
+    } else {
+        transformed(sm)
+    }
 }
 
 /// Moves unpacked layers from source pixels to where the smart object placed them: an exact
@@ -112,9 +140,11 @@ fn place(s: &Session, doc: &Document, sm: &SmartObject, layers: &mut [Layer], ca
     if warped(sm) {
         return Err(other("a warped smart object can't be converted to layers; rasterize it instead (Layer › Smart Objects › Rasterize)"));
     }
+    // Use the canvas of the contents just loaded, not a fresh read of the source: a linked file
+    // replaced or removed meanwhile can't rescale or centre these layers by another file's size.
+    let sm = restated_for(sm, canvas);
+    let sm = sm.as_ref();
     if !retain && transformed(sm) {
-        // The canvas of the contents just loaded, not a fresh read of the source: a linked file
-        // replaced meanwhile can't centre these layers by another file's size.
         let [x0, y0, x1, y1] = [f64::from(canvas.x0), f64::from(canvas.y0), f64::from(canvas.x1), f64::from(canvas.y1)];
         let h = placement(sm);
         let (mut sx, mut sy) = (0.0, 0.0);
@@ -151,10 +181,13 @@ fn place(s: &Session, doc: &Document, sm: &SmartObject, layers: &mut [Layer], ca
     }
     let h = placement(sm);
     let affine = sm.perspective.is_none().then_some(sm.transform);
-    if let SmartSource::Embedded { bytes, .. } = &sm.source
-        && photocraft_io::svg::is_svg(bytes)
-        && let Some(transform) = affine
-    {
+    let embedded_svg = match &sm.source {
+        SmartSource::Embedded { bytes, .. } => photocraft_io::svg::is_svg(bytes),
+        SmartSource::Linked { path } => {
+            photocraft_io::linked::embedded_payload(&doc.metadata, path).is_some_and(|(_, bytes)| photocraft_io::svg::is_svg(bytes))
+        }
+    };
+    if embedded_svg && let Some(transform) = affine {
         check_destination_shapes(layers, transform, doc.size, doc.pixel_format().bytes_per_pixel()).map_err(other)?;
     }
     for l in layers {
