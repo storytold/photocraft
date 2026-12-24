@@ -1024,6 +1024,11 @@ mod tests {
         assert!(app.type_box_preview.as_ref().is_some_and(|p| p.dragging));
         assert_eq!(height(&session_layer(&app, id)), 180.0);
 
+        // So does Toggle Guides, refused here with no Warp open: a refusal applies nothing.
+        assert!(crate::menus::invoke(&mut app, &ctx, "edit.transform.toggleWarpGuides", json!({})).is_err());
+        assert!(app.type_box_preview.as_ref().is_some_and(|p| p.dragging));
+        assert_eq!(height(&session_layer(&app, id)), 180.0);
+
         // Any other command sees the box applied, in the drag's one history step.
         crate::menus::invoke(&mut app, &ctx, "layer.setProps", json!({"layer": id.0, "opacity": 0.5})).unwrap();
         let t = session_layer(&app, id);
