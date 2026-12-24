@@ -467,6 +467,75 @@ fn justified_first_lines_end_at_the_edge_past_a_first_line_indent() {
 }
 
 #[test]
+fn rtl_justify_all_fills_box_from_left_edge_to_right_edge() {
+    let mut e = TextEngine::new();
+    let style = CharStyle { font_family: "Inter".into(), size_pt: 24.0, underline: true, ..Default::default() };
+    let make = |text: &str, shape: TextShape, ps: ParagraphStyle| {
+        let mut t = styled(text, style.clone());
+        t.shape = shape;
+        with_para(t, ps)
+    };
+    let box400 = TextShape::Box { x: 0.0, y: 0.0, width: 400.0, height: 200.0 };
+
+    // Control: Align Right stays flush against the right edge.
+    let right =
+        e.layout(&make("שלום עולם", box400.clone(), ParagraphStyle { align: TextAlign::Right, direction: TextDirection::Rtl, ..Default::default() }), 72.0);
+    assert!(right.lines[0].x0 > 100.0 && (right.lines[0].x1 - 400.0).abs() < 0.5, "align right: {:?}", right.lines[0]);
+
+    // Justify All on an RTL paragraph (explicit RTL and auto-detected RTL) fills 0..400 instead
+    // of starting at the right-aligned offset and overflowing past 400 (#24884).
+    for direction in [TextDirection::Rtl, TextDirection::Auto] {
+        let layer = make("שלום עולם", box400.clone(), ParagraphStyle { align: TextAlign::JustifyAll, direction, ..Default::default() });
+        let (l, rendered) = e.render(&layer, 72.0, PixelFormat::RGBA8);
+        let ln = &l.lines[0];
+        assert!(ln.x0.abs() < 0.5 && (ln.x1 - 400.0).abs() < 0.5, "{direction:?}: line must fill 0..400, got {ln:?}");
+        let min_c = l.clusters.iter().map(|c| c.x).fold(f32::MAX, f32::min);
+        let max_c = l.clusters.iter().map(|c| c.x + c.advance).fold(f32::MIN, f32::max);
+        assert!(min_c.abs() < 0.5 && (max_c - 400.0).abs() < 0.5, "{direction:?}: clusters {min_c}..{max_c}");
+        assert!(l.glyphs.iter().all(|g| g.x >= -1.0 && g.x <= 401.0), "{direction:?}: glyphs out of box: {:?}", l.glyphs);
+        let min_d = l.decorations.iter().map(|d| d.x0).fold(f32::MAX, f32::min);
+        let max_d = l.decorations.iter().map(|d| d.x1).fold(f32::MIN, f32::max);
+        assert!(min_d.abs() < 0.5 && (max_d - 400.0).abs() < 0.5, "{direction:?}: underline {min_d}..{max_d}: {:?}", l.decorations);
+        assert!(rendered.rect.x0 >= -4 && rendered.rect.x1 <= 410, "{direction:?}: rendered rect {:?}", rendered.rect);
+    }
+
+    // Box offset, start/end indents, and first-line indent (on the right for RTL): the line starts
+    // at x + start_indent and ends at x + width - end_indent - first_line_indent.
+    let indented = make(
+        "שלום עולם",
+        TextShape::Box { x: 40.0, y: 10.0, width: 400.0, height: 200.0 },
+        ParagraphStyle {
+            align: TextAlign::JustifyAll,
+            direction: TextDirection::Rtl,
+            start_indent_pt: 15.0,
+            end_indent_pt: 10.0,
+            first_line_indent_pt: 20.0,
+            ..Default::default()
+        },
+    );
+    let l = e.layout(&indented, 72.0);
+    let ln = &l.lines[0];
+    assert!((ln.x0 - 55.0).abs() < 0.5 && (ln.x1 - 410.0).abs() < 0.5, "indented RTL JustifyAll: {ln:?}");
+
+    // Forced line break in a justified RTL paragraph: line 0 fills 0..400; under JustifyRight the
+    // last line stays right-aligned, under JustifyAll it also fills 0..400.
+    for align in [TextAlign::JustifyRight, TextAlign::JustifyAll] {
+        let l = e.layout(&make("שלום עולם\u{3}שלום", box400.clone(), ParagraphStyle { align, direction: TextDirection::Rtl, ..Default::default() }), 72.0);
+        assert_eq!(l.lines.len(), 2, "{align:?}");
+        assert!(l.lines[0].x0.abs() < 0.5 && (l.lines[0].x1 - 400.0).abs() < 0.5, "{align:?} forced-break line 0: {:?}", l.lines[0]);
+        if align == TextAlign::JustifyAll {
+            assert!(l.lines[1].x0.abs() < 0.5 && (l.lines[1].x1 - 400.0).abs() < 0.5, "JustifyAll last line: {:?}", l.lines[1]);
+        } else {
+            assert!(l.lines[1].x0 > 200.0 && (l.lines[1].x1 - 400.0).abs() < 0.5, "JustifyRight last line: {:?}", l.lines[1]);
+        }
+    }
+
+    // A single-cluster RTL line cannot be justified and stays aligned to the paragraph start edge.
+    let single = e.layout(&make("ש", box400, ParagraphStyle { align: TextAlign::JustifyAll, direction: TextDirection::Rtl, ..Default::default() }), 72.0);
+    assert!(single.lines[0].x0 > 200.0 && (single.lines[0].x1 - 400.0).abs() < 0.5, "single RTL cluster: {:?}", single.lines[0]);
+}
+
+#[test]
 fn justification_moves_each_glyph_and_underline_with_its_own_character() {
     // Kerning of -1000 after the space pulls "b" left of "a", so the clusters' starts are out of
     // order; each glyph and the underline's ends still move with the character they belong to.
@@ -1628,6 +1697,114 @@ fn legacy_file_with_both_object_lists_repairs_the_stale_one() {
     let slots = out.path(&["1", "1"]).and_then(E::as_array).expect("the numbered objects");
     assert_eq!(slots.first().and_then(|o| o.path(&["0", "0"])).and_then(E::as_str), Some("AVA\r"), "the numbered object is kept as it was");
     assert_eq!(before.path(&["1", "1"]).and_then(E::as_array).and_then(|s| s.first()), slots.first(), "the numbered object changes not at all");
+}
+
+/// #23443: a block holding only the older Photoshop's objects (no numbered `/1 /1` list) is
+/// written back byte for byte by an unedited save: it isn't given a numbered stub per layer.
+#[test]
+fn unedited_photoshop_era_block_is_byte_identical() {
+    use photocraft_doc::text::Kerning;
+    let prev = photoshop_era_txt2(&["One", "Two\rLines"]);
+    let style = CharStyle { kerning: Kerning::Metrics, ..Default::default() };
+    let (t0, t1) = (styled("One", style.clone()), styled("Two\nLines", style));
+    let out = crate::psd::build_txt2(&[(0, &t0), (1, &t1)], Some(&prev));
+    assert!(out == prev, "the block changed:\n{}", String::from_utf8_lossy(&out));
+    // A layer the older list has no entry for still gets its numbered object.
+    let t2 = styled("Three", CharStyle::default());
+    let out = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &t0), (1, &t1), (2, &t2)], Some(&prev))).unwrap();
+    let slots = out.path(&["1", "1"]).and_then(crate::engine_data::Value::as_array).expect("the numbered objects");
+    assert_eq!(slots.len(), 3);
+}
+
+/// A style run of [`photoshop_era_txt2_with_runs`]: its length and its `Features` keys.
+type EraRun<'a> = (i64, Option<Vec<(&'a str, i64)>>);
+
+/// An older-only block (#23443) for one layer of `text`, its style runs `(length, Features)` as
+/// given: `None` is a run without a `Features` dictionary, as in [`photoshop_era_objects`].
+fn photoshop_era_txt2_with_runs(text: &str, runs: &[EraRun<'_>]) -> Vec<u8> {
+    use crate::engine_data::Value as E;
+    let style_run = |(len, features): &EraRun<'_>| {
+        let sheet = match features {
+            Some(keys) => {
+                let keys = keys.iter().map(|(k, v)| ((*k).into(), E::Int(*v))).collect();
+                E::Dict(vec![("StyleSheet".into(), E::Dict(vec![("Features".into(), E::Dict(keys))]))])
+            }
+            None => E::Dict(vec![("0".into(), E::String(String::new()))]),
+        };
+        E::Dict(vec![("RunData".into(), sheet), ("Length".into(), E::Int(*len))])
+    };
+    let mut objects = photoshop_era_objects(&[text]);
+    let model = objects
+        .get_mut("TextObjects")
+        .and_then(|o| match o {
+            E::Array(a) => a.first_mut(),
+            _ => None,
+        })
+        .and_then(|e| e.get_mut("Model"))
+        .unwrap();
+    model.set("StyleRun", E::Dict(vec![("RunArray".into(), E::Array(runs.iter().map(style_run).collect()))]));
+    crate::engine_data::write_bare(&[("98".into(), E::Dict(vec![("0".into(), E::Int(14))])), ("0".into(), E::dict()), ("DocumentObjects".into(), objects)])
+}
+
+/// The auto-kern modes `layer` reopens with from its saved `Txt2` block `out` (at index 0).
+fn reopened_kerning(layer: &TextLayer, out: &[u8]) -> Vec<photocraft_doc::text::Kerning> {
+    let tysh = with_text_index(&crate::psd::build_tysh(layer, 72.0, None).unwrap(), 0);
+    let mut back = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+    crate::psd::apply_txt2(&mut back, &tysh, &crate::psd::parse_txt2(out).unwrap());
+    back.char_runs().iter().map(|r| r.style.kerning).collect()
+}
+
+/// CodeRabbit on #23727: an older-only block whose runs say no auto-kern mode reopens as Metrics,
+/// so a layer set to Optical still gets the numbered object that says so; and a stylistic set,
+/// which import reads only from the numbered objects, too.
+#[test]
+fn photoshop_era_block_without_a_kern_mode_keeps_optical_in_a_numbered_object() {
+    use photocraft_doc::text::Kerning;
+    let prev = photoshop_era_txt2(&["AVA"]);
+    let t = styled("AVA", CharStyle { kerning: Kerning::Optical, ..Default::default() });
+    let out = crate::psd::build_txt2(&[(0, &t)], Some(&prev));
+    let parsed = crate::psd::parse_txt2(&out).unwrap();
+    assert!(parsed.path(&["1", "1"]).is_some(), "the numbered object carries the mode:\n{}", String::from_utf8_lossy(&out));
+    assert!(reopened_kerning(&t, &out).iter().all(|k| *k == Kerning::Optical));
+    // A layer set to Off keeps the numbered object too: the older objects still say Optical (#23727).
+    let t = styled("AVA", CharStyle { kerning: Kerning::Off, ..Default::default() });
+    let out = crate::psd::build_txt2(&[(0, &t)], Some(&prev));
+    assert!(crate::psd::parse_txt2(&out).unwrap().path(&["1", "1"]).is_some(), "Off is carried by the numbered object");
+    assert!(reopened_kerning(&t, &out).iter().all(|k| *k == Kerning::Off));
+    // So does a Txt2-only OpenType setting: import reads none from the older objects.
+    let ss01 = photocraft_doc::text::FontFeature { tag: "ss01".into(), value: 1 };
+    let t = styled("AVA", CharStyle { features: vec![ss01], ..Default::default() });
+    let out = crate::psd::build_txt2(&[(0, &t)], Some(&prev));
+    assert!(crate::psd::parse_txt2(&out).unwrap().path(&["1", "1"]).is_some(), "the numbered object carries the stylistic set");
+}
+
+/// CodeRabbit on #23727: a mismatch the older objects can't take (their first run has no
+/// `Features` to restyle from) still writes the numbered objects that carry the edit.
+#[test]
+fn photoshop_era_mismatch_that_cannot_be_written_back_keeps_the_numbered_objects() {
+    use photocraft_doc::text::Kerning;
+    let prev = photoshop_era_txt2_with_runs("AVA", &[(2, None), (2, Some(vec![("AutoKern", 2)]))]);
+    // The file's later run is Optical; the layer is Metrics now.
+    let t = styled("AVA", CharStyle { kerning: Kerning::Metrics, ..Default::default() });
+    let out = crate::psd::build_txt2(&[(0, &t)], Some(&prev));
+    assert!(crate::psd::parse_txt2(&out).unwrap().path(&["1", "1"]).is_some(), "the numbered objects are written");
+    assert!(reopened_kerning(&t, &out).iter().all(|k| *k == Kerning::Metrics), "{:?}", reopened_kerning(&t, &out));
+}
+
+/// CodeRabbit on #23727: an older entry whose runs stop short of the text reopens the rest as
+/// EngineData says (Metrics), so an Optical layer it doesn't cover to the end keeps the numbered
+/// object; one whose runs cover the whole text still comes back byte for byte.
+#[test]
+fn photoshop_era_runs_short_of_the_text_keep_optical_in_a_numbered_object() {
+    use photocraft_doc::text::Kerning;
+    let t = styled("AVA", CharStyle { kerning: Kerning::Optical, ..Default::default() });
+    let short = photoshop_era_txt2_with_runs("AVA", &[(1, Some(vec![("AutoKern", 2)]))]);
+    let out = crate::psd::build_txt2(&[(0, &t)], Some(&short));
+    assert!(crate::psd::parse_txt2(&out).unwrap().path(&["1", "1"]).is_some(), "the numbered object carries the mode:\n{}", String::from_utf8_lossy(&out));
+    assert!(reopened_kerning(&t, &out).iter().all(|k| *k == Kerning::Optical), "{:?}", reopened_kerning(&t, &out));
+    // "AVA\r" is four UTF-16 units: runs covering all of them say everything.
+    let full = photoshop_era_txt2_with_runs("AVA", &[(1, Some(vec![("AutoKern", 2)])), (3, Some(vec![("AutoKern", 2)]))]);
+    assert!(crate::psd::build_txt2(&[(0, &t)], Some(&full)) == full, "a fully covered entry is written back unchanged");
 }
 
 /// When both lists hold the layer's text, the block is written back byte for byte — #2374 holds

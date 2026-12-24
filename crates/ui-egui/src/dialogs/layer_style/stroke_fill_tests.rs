@@ -1,4 +1,4 @@
-//! #16766: the Stroke page's Fill Type lists Color, Gradient and Pattern on every stroke, new or loaded, and each type
+//! #16766, #21742: the Stroke page's Fill Type lists Color, Gradient and Pattern on every stroke, new or loaded, and each type
 //! shows the reference application's rows: Style with Shape Burst, Align with Layer (on), Dither (off) and Method
 //! (Classic) for a gradient; the pattern picker, Scale and Link with Layer for a pattern.
 
@@ -557,8 +557,7 @@ fn a_saved_custom_gradient_default_shows_the_first_stop_the_command_paints() {
     assert_eq!(first.as_deref(), Some(painted.as_str()), "the page starts where the command's stroke does: {stops:?}");
 }
 
-/// Make Default in the open dialog, then a stroke of another Fill Type on the page, which rebuilds the dialog's specs: a
-/// new effect of a kind that starts from the last OK still starts from the default just made (#24408 review).
+/// Make Default in the open dialog, then a stroke of another Fill Type on the page: a new effect of a kind that starts from the last OK still starts from the default just made (#24408 review).
 #[test]
 fn a_make_default_in_the_open_dialog_survives_a_fill_type_change() {
     let kind = EffectKind::InnerGlow;
@@ -618,8 +617,14 @@ fn make_default_after_unticking_link_hands_the_dialog_no_snapshot() {
     h.run_steps(3);
     assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
 
-    let made = h.state().ctx().data(|data| data.get_temp::<super::stroke_fill::MadeDefaults>(super::stroke_fill::made_key(id))).unwrap_or_default();
-    let (_, params) = made.iter().find(|(kind, _)| *kind == EffectKind::Stroke).expect("the stroke default was made");
+    // A stroke added from the dialog's defaults: the loaded one goes and the list's Stroke check adds a new one.
+    edit(h.state_mut(), id, |d| d.style.effects.retain(|e| e.id != stroke));
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::CheckBox, "Stroke").click();
+    h.run_steps(3);
+    let dialog = draft(h.state(), id);
+    let added = dialog.style.instances(EffectKind::Stroke).next().expect("a stroke added from the default");
+    let params = &dialog.style.effect(added).expect("the added stroke").params;
     assert!(params.get("fx").is_none(), "no loaded snapshot reaches a stroke added from the default");
     assert_eq!(
         (params.number("phaseX"), params.number("phaseY")),
@@ -652,4 +657,33 @@ fn choosing_a_method_on_a_loaded_multi_stop_stroke_keeps_its_middle_colours() {
         c[1] > 200 && c[0] < 60 && c[2] < 60
     });
     assert!(middle, "the green middle stop survives the Method change: {:?}", g.stops);
+}
+
+/// #21742: a stroke shows only its Fill Type's rows, and picking another type swaps them while the dialog stays open:
+/// a loaded pattern stroke opens on the pattern rows alone, Gradient replaces them with the gradient rows, Color with
+/// the colour alone.
+#[test]
+fn only_the_chosen_fill_types_rows_show() {
+    let mut app = app_with_rect();
+    app.run("layer.layerStyle.stroke", json!({"size": 6, "fillType": "pattern"})).unwrap();
+    let id = open(&mut app, Some(EffectKind::Stroke.key())).unwrap();
+    let stroke = first_of(&app, id, EffectKind::Stroke);
+    let mut h = harness(app);
+    h.run_steps(4);
+    let has = |h: &H, role: Role, label: &str| h.query_by_role_and_label(role, label).is_some();
+
+    assert_eq!(text(&h, id, stroke, "fillType").as_deref(), Some("pattern"), "the loaded stroke's Fill Type");
+    assert!(has(&h, Role::CheckBox, "Link with Layer"), "a pattern stroke shows its pattern rows");
+    assert!(!has(&h, Role::CheckBox, "Dither") && !has(&h, Role::ComboBox, "Method"), "and no gradient rows");
+
+    open_select(&mut h, "Fill Type");
+    choose(&mut h, "Gradient");
+    assert!(has(&h, Role::CheckBox, "Dither") && has(&h, Role::ComboBox, "Method"), "Gradient shows the gradient rows");
+    assert!(!has(&h, Role::CheckBox, "Link with Layer"), "the pattern rows go");
+
+    open_select(&mut h, "Fill Type");
+    choose(&mut h, "Color");
+    assert!(!has(&h, Role::CheckBox, "Dither") && !has(&h, Role::ComboBox, "Method"), "Color hides the gradient rows");
+    assert!(!has(&h, Role::CheckBox, "Link with Layer"), "and the pattern rows");
+    assert_eq!(text(&h, id, stroke, "fillType").as_deref(), Some("color"));
 }

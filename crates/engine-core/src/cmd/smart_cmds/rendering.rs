@@ -1,6 +1,8 @@
+use super::contents::{follow_rebased_record, rebase_record, restate_keeping_record};
 use super::filters::{smart, smart_mut};
 use super::source::{
-    SourceImage, cache_get, cache_key, cache_put, convert_svg_source, source_bytes, source_surface_from_buffer, svg_source_image_in, vector_scale,
+    RasterConversion, SourceImage, buffer_to_surface, cache_get, cache_key, cache_put, convert_svg_source, in_profile, raster_profile, source_bytes,
+    source_surface_from_buffer, svg_source_image_in, vector_scale,
 };
 use super::{
     Affine, Arc, BlendMode, Document, EngineError, Homography, JobCtx, Layer, LayerContent, LayerId, PixelFormat, Rect, Result, Size, SmartFilter, SmartObject,
@@ -12,7 +14,7 @@ use std::sync::{Mutex, Weak};
 /// Layer › Smart Objects › Stack Mode: the source's layers (or, when it holds a single group, the
 /// group's layers) combined per pixel with `mode`. Cached like [`super::source_image`], keyed by mode.
 pub fn stack_image(file_name: &str, bytes: &[u8], fmt: PixelFormat, mode: photocraft_doc::StackMode) -> Result<SourceImage> {
-    stack_image_classified(file_name, bytes, fmt, stack_depth(fmt), mode, None)
+    stack_image_classified(file_name, bytes, fmt, stack_depth(fmt), mode, None, None)
 }
 
 /// The statistics a document of pixel format `fmt` is stacked with.
@@ -29,6 +31,7 @@ fn stack_image_classified(
     depth: photocraft_algo::stack::Depth,
     mode: photocraft_doc::StackMode,
     svg: Option<bool>,
+    destination: Option<&craft_cms::Profile>,
 ) -> Result<SourceImage> {
     use photocraft_algo::stack::Stat;
     let svg = svg.unwrap_or_else(|| photocraft_io::svg::is_svg(bytes));
@@ -44,6 +47,9 @@ fn stack_image_classified(
     let path: &[u8] = if svg { b"svg" } else { b"import" };
     key.0 = *blake3::hash(&[&key.0[..], b"stack-source-v5:", depth_tag, blake3::hash(file_name.as_bytes()).as_bytes(), mode.id().as_bytes(), path].concat())
         .as_bytes();
+    if let Some(profile) = destination {
+        key = in_profile(key, profile);
+    }
     if let Some(img) = cache_get(&key) {
         return Ok(img);
     }
@@ -62,6 +68,9 @@ fn stack_image_classified(
             return Err(EngineError::Other("the SVG has too many shapes for Stack Mode at this size".into()));
         }
     }
+    // CMYK layers are rendered to sRGB for the stack statistics. Respect the embedded
+    // separation here and convert the combined RGB values directly to the destination.
+    let cmyk = destination.is_some() && doc.mode == photocraft_color::ColorMode::Cmyk;
     let frames: Vec<Vec<[f32; 4]>> = layers
         .iter()
         .filter(|l| l.visible)
@@ -69,7 +78,8 @@ fn stack_image_classified(
             let mut one = l.clone();
             one.blend = BlendMode::Normal;
             one.clipped = false;
-            photocraft_compose::render_layer(&one, bounds).into_px()
+            let alone = if cmyk { photocraft_compose::render_layer_in(&doc, &one, bounds) } else { crate::adjust_cmds::layer_alone(&doc, &one, bounds) };
+            alone.into_px()
         })
         .collect();
     if frames.is_empty() {
@@ -89,7 +99,21 @@ fn stack_image_classified(
         photocraft_doc::StackMode::Variance => Stat::Variance,
     };
     let buf = photocraft_compose::Buffer { rect: bounds, px: photocraft_algo::stack::combine(&frames, stat, depth) };
-    let img = SourceImage { surface: Arc::new(source_surface_from_buffer(&doc, &buf, fmt)?), bounds };
+    let surface = match destination {
+        Some(profile) => {
+            let conversion = if cmyk {
+                RasterConversion::from_profile(PixelFormat::RGBA32F, craft_cms::Builtin::Srgb.profile(), fmt, profile)?
+            } else {
+                RasterConversion::new(&doc, fmt, profile)?
+            };
+            match conversion {
+                Some(conversion) => conversion.stack(&buf),
+                None => buffer_to_surface(&buf, fmt),
+            }
+        }
+        None => source_surface_from_buffer(&doc, &buf, fmt)?,
+    };
+    let img = SourceImage { surface: Arc::new(surface), bounds };
     cache_put(key, img.clone());
     Ok(img)
 }
@@ -257,15 +281,7 @@ fn apply_smart_filter(doc: Option<&Document>, f: &SmartFilter, sm: &SmartObject,
             }
         }
     }
-    let projected = if mockup { super::mockup::project_onto_plane(cur, doc.map_or(canvas, Document::bounds), &f.params)? } else { None };
-
-    let rendered = if let Some(plane) = projected {
-        // A flat plane has straight projected lines. Its weave and mortar
-        // still affect lighting below, so they do not warp the contour.
-        Some(plane)
-    } else if mockup && f.params["__mockupMode"] == "architecture" {
-        Some(cur.clone())
-    } else if f.command == "image.adjustments.equalize" {
+    let rendered = if f.command == "image.adjustments.equalize" {
         ctx.check()?;
         crate::adjust_cmds::adjust_as_filter("equalize", &params, cur, sm.filter_mask.as_ref())?
     } else {
@@ -276,10 +292,7 @@ fn apply_smart_filter(doc: Option<&Document>, f: &SmartFilter, sm: &SmartObject,
         Some(out) => out,
         None => cur.clone(),
     };
-    if mockup
-        && f.params["__mockupMode"] != "architecture"
-        && let Some(doc) = doc
-    {
+    if mockup && let Some(doc) = doc {
         super::mockup::shade(doc, &mut out, &f.params, ctx)?;
     }
     if f.blend == BlendMode::Normal && f.opacity >= 1.0 { Ok(out) } else { Ok(blend_surfaces(cur, &out, f.blend, f.opacity.clamp(0.0, 1.0))) }
@@ -298,9 +311,9 @@ pub(super) fn place(name: &str, bytes: &[u8], doc: &Document, sm: &SmartObject) 
 fn raster_source(name: &str, bytes: &[u8], doc: &Document, sm: &SmartObject, is_svg: bool) -> Result<SourceImage> {
     let fmt = doc.pixel_format();
     match sm.stack_mode {
-        Some(mode) if is_svg => convert_svg_source(stack_image_classified(name, bytes, PixelFormat::RGBA32F, stack_depth(fmt), mode, Some(true))?, doc),
-        Some(mode) => stack_image_classified(name, bytes, fmt, stack_depth(fmt), mode, Some(false)),
-        None => super::source::source_image_classified(name, bytes, fmt, false),
+        Some(mode) if is_svg => convert_svg_source(stack_image_classified(name, bytes, PixelFormat::RGBA32F, stack_depth(fmt), mode, Some(true), None)?, doc),
+        Some(mode) => stack_image_classified(name, bytes, fmt, stack_depth(fmt), mode, Some(false), Some(&raster_profile(doc))),
+        None => super::source::source_image_classified(name, bytes, fmt, false, &raster_profile(doc)),
     }
 }
 
@@ -467,12 +480,18 @@ pub(super) fn display_source(sm: &SmartObject, bytes: &Arc<Vec<u8>>) -> Arc<Vec<
 /// sources, including SVGZ, use the same import admission as the existing object's render.
 pub(crate) fn source_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
     let (name, bytes) = source_bytes(&doc.metadata, &sm.source)?;
-    let bytes = display_source(sm, &bytes);
+    display_box(doc, sm, &name, &display_source(sm, &bytes))
+}
+
+/// [`source_box`] of the already read display source `bytes`.
+fn display_box(doc: &Document, sm: &SmartObject, name: &str, bytes: &[u8]) -> Option<[f64; 4]> {
     let fmt = doc.pixel_format();
     let r = match sm.stack_mode {
-        None if is_vector_svg(sm, &name, &bytes) => photocraft_io::svg::bounded_canvas_bounds(&bytes, 24_000_000).ok()?,
-        Some(mode) => stack_image_classified(&name, &bytes, fmt, stack_depth(fmt), mode, Some(is_vector_svg(sm, &name, &bytes))).ok()?.bounds,
-        None => super::source::source_image_classified(&name, &bytes, fmt, false).ok()?.bounds,
+        None if is_vector_svg(sm, name, bytes) => photocraft_io::svg::bounded_canvas_bounds(bytes, 24_000_000).ok()?,
+        Some(mode) => {
+            stack_image_classified(name, bytes, fmt, stack_depth(fmt), mode, Some(is_vector_svg(sm, name, bytes)), Some(&raster_profile(doc))).ok()?.bounds
+        }
+        None => super::source::source_image_classified(name, bytes, fmt, false, &raster_profile(doc)).ok()?.bounds,
     };
     Some([f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)])
 }
@@ -481,16 +500,33 @@ pub(crate) fn source_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
 /// the frame PhotoCraft writes as the placed size, which can be fractional where
 /// [`source_box`]'s display canvas is rounded to whole pixels. `None` without a valid preview.
 pub(crate) fn preview_frame_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
-    let preview = sm.vector_preview.as_ref()?;
-    if sm.stack_mode.is_some() {
+    if sm.vector_preview.is_none() || sm.stack_mode.is_some() {
         return None;
     }
     let (_, bytes) = source_bytes(&doc.metadata, &sm.source)?;
-    if bytes.len() > 16 * 1024 * 1024 || !photocraft_io::vector_preview::is_native_source(&bytes) {
+    preview_box(sm, &bytes)
+}
+
+/// [`preview_frame_box`] of the already read source `bytes`.
+fn preview_box(sm: &SmartObject, bytes: &Arc<Vec<u8>>) -> Option<[f64; 4]> {
+    let preview = sm.vector_preview.as_ref().filter(|_| sm.stack_mode.is_none())?;
+    if bytes.len() > 16 * 1024 * 1024 || !photocraft_io::vector_preview::is_native_source(bytes) {
         return None;
     }
-    let (w, h) = photocraft_io::vector_preview::frame_metadata(preview, native_digest(&bytes))?;
+    let (w, h) = photocraft_io::vector_preview::frame_metadata(preview, native_digest(bytes))?;
     Some([0.0, 0.0, w, h])
+}
+
+/// The box of `sm`'s contents, already read as `original`: [`preview_frame_box`], else [`source_box`].
+pub(super) fn read_contents_box(doc: &Document, sm: &SmartObject, name: &str, original: &Arc<Vec<u8>>) -> Option<[f64; 4]> {
+    preview_box(sm, original).or_else(|| display_box(doc, sm, name, &display_source(sm, original)))
+}
+
+/// `sm` with its placement in the pixels of its contents, read as `original` and drawn as `bytes`:
+/// a layer from a PSD may be placed by another stored size ([`restate_keeping_record`], #27064).
+/// Works from the bytes the render uses, so a linked file isn't read again.
+fn restate_for_render(doc: &Document, sm: &mut SmartObject, name: &str, original: &Arc<Vec<u8>>, bytes: &[u8]) {
+    restate_keeping_record(sm, |sm| preview_box(sm, original).or_else(|| display_box(doc, sm, name, bytes)));
 }
 
 /// Renders a smart object from its source. `Ok(None)` when the source is unavailable (a missing
@@ -641,7 +677,13 @@ fn render_in_with_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, snapsho
     authorize_filters(sm)?;
     let Some((name, original)) = snapshot.or_else(|| source_bytes(&doc.metadata, &sm.source)) else { return Ok(None) };
     let bytes = display_source(sm, &original);
-    render_source(doc, sm, ctx, &name, &bytes, is_vector_svg(sm, &name, &bytes), None).map(Some)
+    let is_svg = is_vector_svg(sm, &name, &bytes);
+    if sm.psd_raw.is_none() {
+        return render_source(doc, sm, ctx, &name, &bytes, is_svg, None).map(Some);
+    }
+    let mut placed = sm.clone();
+    restate_for_render(doc, &mut placed, &name, &original, &bytes);
+    render_source(doc, &placed, ctx, &name, &bytes, is_svg, None).map(Some)
 }
 
 fn authorize_filters(sm: &SmartObject) -> Result<()> {
@@ -661,9 +703,8 @@ fn render_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, name: &str, byt
     h.update(&stack_cache::placed_key(bytes, fmt, sm, canvas));
     h.update(blake3::hash(name.as_bytes()).as_bytes());
     h.update(&[u8::from(is_svg)]);
-    if is_svg {
-        h.update(&crate::color_cmds::document_profile(doc).to_bytes());
-    }
+    let profile = if is_svg { crate::color_cmds::document_profile(doc) } else { raster_profile(doc) };
+    h.update(&profile.to_bytes());
     let placed_key: StageKey = *h.finalize().as_bytes();
     let placed = || -> Result<Stage> {
         if let Some(stage) = stack_cache::get(&placed_key) {
@@ -760,22 +801,45 @@ pub(super) fn unapplied_filter_warning(name: &str) -> String {
 }
 
 pub(super) fn unapplied_filters(sm: &SmartObject) -> Vec<String> {
-    sm.smart_filters
+    unapplied_filter_names(&sm.smart_filters, sm.filters_enabled).map(str::to_string).collect()
+}
+
+/// The visible kept filters that a render of an enabled stack would skip.
+pub(super) fn unapplied_filter_names(filters: &[SmartFilter], enabled: bool) -> impl Iterator<Item = &str> {
+    filters
         .iter()
-        .filter(|f| sm.filters_enabled && f.visible && crate::commands::find(&f.command).is_none())
-        .map(|f| f.params.get("name").and_then(Value::as_str).unwrap_or(&f.command).to_string())
-        .collect()
+        .filter(move |f| enabled && f.visible && crate::commands::find(&f.command).is_none())
+        .map(|f| f.params.get("name").and_then(Value::as_str).unwrap_or(&f.command))
 }
 
 fn refresh_layer_in(doc: &Document, l: &mut Layer, ctx: &JobCtx) -> Result<bool> {
     let LayerContent::Smart(sm) = &mut l.content else { return Ok(false) };
-    match render_in(doc, sm, ctx)? {
-        Some(px) => {
-            sm.cache = Some(px);
-            Ok(true)
-        }
-        None => Ok(false),
+    ctx.check()?;
+    authorize_filters(sm)?;
+    let Some((name, original)) = source_bytes(&doc.metadata, &sm.source) else { return Ok(false) };
+    let bytes = display_source(sm, &original);
+    let is_svg = is_vector_svg(sm, &name, &bytes);
+    // Placement, record and pixels change together: callers keep the layer when the render fails.
+    let mut updated = sm.clone();
+    restate_for_render(doc, &mut updated, &name, &original, &bytes);
+    // A PSD layer linked to a file on disk is drawn from the file now: its placement and record are
+    // in the file's pixels from here on, so a later resize of the file must not restate them again.
+    if matches!(updated.source, SmartSource::Linked { .. })
+        && updated.source_size.is_none()
+        && updated.psd_raw.is_some()
+        && !super::source::is_embedded(&doc.metadata, &updated.source)
+        && let Some([x0, y0, x1, y1]) = display_box(doc, &updated, &name, &bytes)
+    {
+        updated.source_size = Some(Size::new((x1 - x0) as u32, (y1 - y0) as u32));
     }
+    let render = |obj: &SmartObject| render_source(doc, obj, ctx, &name, &bytes, is_svg, None);
+    if updated.smart_filters.iter().any(|f| f.params["__mockupPendingCalibration"] == true) {
+        super::mockup::retry_pending_calibration(doc, &mut updated, ctx, render)?;
+    }
+    updated.cache = Some(render(&updated)?);
+    follow_rebased_record(&mut l.psd_blocks, sm.psd_raw.as_ref(), &updated);
+    *sm = updated;
+    Ok(true)
 }
 
 /// Re-renders the smart object `id` of `doc`.
@@ -791,6 +855,7 @@ fn refresh_in(doc: &mut Document, id: LayerId, ctx: &JobCtx) -> Result<bool> {
     let ok = refresh_layer_in(doc, &mut l, ctx)?;
     if ok && let Some(dst) = doc.layer_mut(id) {
         dst.content = l.content;
+        dst.psd_blocks = l.psd_blocks;
         // The layer shows the file as it is now: no longer out of date once saved and opened again (#18180).
         crate::link_watch::record_read(doc, id);
     }
@@ -807,16 +872,21 @@ pub(super) fn refresh_or_fail_in(doc: &mut Document, id: LayerId, ctx: &JobCtx) 
 }
 
 pub(crate) fn refresh_modified(doc: &mut Document, id: LayerId) -> Result<bool> {
-    refresh_link(doc, id, true)
+    refresh_link(doc, id, true, &JobCtx::new())
 }
 
 pub(super) fn refresh_link_or_fail(doc: &mut Document, id: LayerId, recenter: bool) -> Result<()> {
-    let refreshed = refresh_link(doc, id, recenter)?;
+    refresh_link_or_fail_in(doc, id, recenter, &JobCtx::new())
+}
+
+pub(super) fn refresh_link_or_fail_in(doc: &mut Document, id: LayerId, recenter: bool, ctx: &JobCtx) -> Result<()> {
+    let refreshed = refresh_link(doc, id, recenter, ctx)?;
     require_refresh(doc, id, refreshed)
 }
 
 /// Refresh from one authorized snapshot so the new size describes the pixels actually shown.
-fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool) -> Result<bool> {
+fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool, ctx: &JobCtx) -> Result<bool> {
+    ctx.check()?;
     let mut sm = smart(doc, id)?.clone();
     authorize_filters(&sm)?;
     let Some((name, original)) = source_bytes(&doc.metadata, &sm.source) else { return Ok(false) };
@@ -825,6 +895,17 @@ fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool) -> Result<bool>
     let prepared = (!is_svg || sm.stack_mode.is_some()).then(|| raster_source(&name, &bytes, doc, &sm, is_svg)).transpose()?;
     let frame = prepared.as_ref().map(|img| img.bounds).or_else(|| photocraft_io::svg::bounded_canvas_bounds(&bytes, 24_000_000).ok());
     let size = frame.filter(|r| !r.is_empty()).map(|r| Size::new(r.width(), r.height()));
+    // Contents stored in the PSD itself can't have been edited since: their size is the one the
+    // record's stored size stands for, as on any other redraw.
+    if !recenter || super::source::is_embedded(&doc.metadata, &sm.source) {
+        restate_for_render(doc, &mut sm, &name, &original, &bytes);
+    } else if sm.psd_raw.is_some()
+        && let Some(pixels) = preview_box(&sm, &original).or_else(|| display_box(doc, &sm, &name, &bytes))
+    {
+        // An updated file keeps the layer's scale, whatever its new size: from here on the
+        // placement is in the new file's pixels, so the record's stored size is too.
+        rebase_record(&mut sm, pixels);
+    }
     if recenter
         && sm.warp.is_none()
         && sm.perspective.is_none()
@@ -835,9 +916,14 @@ fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool) -> Result<bool>
         sm.transform.m[4] += (f64::from(old.width) - f64::from(new.width)) / 2.0;
         sm.transform.m[5] += (f64::from(old.height) - f64::from(new.height)) / 2.0;
     }
-    let pixels = render_source(doc, &sm, &JobCtx::new(), &name, &bytes, is_svg, prepared.as_ref())?;
+    super::mockup::retry_pending_calibration(doc, &mut sm, ctx, |obj| render_source(doc, obj, ctx, &name, &bytes, is_svg, prepared.as_ref()))?;
+    let pixels = render_source(doc, &sm, ctx, &name, &bytes, is_svg, prepared.as_ref())?;
     sm.cache = Some(pixels);
     sm.source_size = size;
+    let old_raw = smart(doc, id)?.psd_raw.clone();
+    if let Some(l) = doc.layer_mut(id) {
+        follow_rebased_record(&mut l.psd_blocks, old_raw.as_ref(), &sm);
+    }
     *smart_mut(doc, id)? = sm;
     // The layer shows the file as it is now: no longer out of date once saved and opened again (#18180).
     crate::link_watch::record_read(doc, id);

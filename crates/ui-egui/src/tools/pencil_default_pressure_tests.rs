@@ -80,7 +80,7 @@ fn reset_all_restores_the_saved_pencil_without_changing_other_tools() {
     assert_defaults(&app.session.tools.brush);
 
     let current = BrushSettings::default();
-    for tool in [Tool::BackgroundEraser, Tool::Healing, Tool::CloneStamp] {
+    for tool in [Tool::BackgroundEraser, Tool::SpotHealing, Tool::CloneStamp] {
         let brush = crate::paint_mouse::fresh_brush(tool, &current);
         assert_eq!(brush.shape_dynamics, ShapeDynamics::default(), "{tool:?}");
         assert_eq!(brush.transfer, current.transfer, "{tool:?}");

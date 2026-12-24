@@ -142,6 +142,9 @@ fn attaching_the_library_keeps_the_live_or_remembered_duplicate_selected() {
     let mut saved = crate::session();
     saved.attach_preset_store(open(Box::new(mem.clone())));
     Arc::make_mut(&mut *saved.tools.presets).extend([first, second, third].map(|group| sampled("D", group, tip8(2, 2, 1))));
+    let default = &mut Arc::make_mut(&mut *saved.tools.presets)[0];
+    default.brush.spacing = 0.9;
+    default.builtin = false;
     saved.brush_presets_changed();
     saved.sync_preset_store();
 
@@ -149,7 +152,16 @@ fn attaching_the_library_keeps_the_live_or_remembered_duplicate_selected() {
     Arc::make_mut(&mut *live.tools.presets).push(sampled("D", "", tip8(2, 2, 2)));
     Arc::make_mut(&mut *live.tools.presets).push(sampled("D", first, tip8(2, 2, 3)));
     live.tools.current_preset = Some("D".into());
+    let builtin = live.tools.presets[0].name.clone();
+    let mut on_default = crate::session();
+    on_default.tools.current_preset = Some(builtin.clone());
+    on_default.attach_preset_store(open(Box::new(mem.clone())));
+    assert_eq!(on_default.tools.current_preset.as_ref(), Some(&builtin), "its saved version took the default brush's place");
+    live.tools.tool_presets = vec![("Eraser".into(), "D".into(), 1), ("Pencil".into(), builtin.clone(), 0)];
+    live.tools.followed_presets = vec![crate::FollowedPreset { noted: ("D".into(), 0), now: Some(("D".into(), 0)) }];
     live.attach_preset_store(open(Box::new(mem.clone())));
+    assert_eq!(live.tools.tool_presets, [("Eraser".into(), "D".into(), 4), ("Pencil".into(), builtin, 0)], "the other tools' presets");
+    assert_eq!(live.tools.followed_presets[0].now, Some(("D".into(), 3)), "a recent brush");
     assert_eq!(live.tools.remembered_preset_entry(), Some((Some(String::new()), 0)));
     let groups: Vec<_> = live.tools.presets.iter().filter(|p| p.name == "D").map(|p| p.group.as_str()).collect();
     assert_eq!(groups, [first, second, third, "", first]);
@@ -159,6 +171,9 @@ fn attaching_the_library_keeps_the_live_or_remembered_duplicate_selected() {
         let mut restored = crate::session();
         restored.tools.current_preset = Some("D".into());
         restored.tools.pending_preset_entry = Some((Some(group.into()), 0));
+        Arc::make_mut(&mut *restored.tools.presets).push(sampled("D", "", tip8(2, 2, 2)));
+        assert_eq!(restored.tools.current_preset_index(), None, "not the namesake listed before the library loads");
+        Arc::make_mut(&mut *restored.tools.presets).pop();
         restored.attach_preset_store(open(Box::new(mem.clone())));
         if group == second {
             assert_eq!(restored.tools.remembered_preset_entry(), Some((Some(second.into()), 0)));
@@ -618,9 +633,9 @@ fn an_actions_file_that_failed_to_load_is_not_overwritten() {
     assert!(!s.preset_store_mut().unwrap().take_warnings().is_empty());
 }
 
-// A PhotoCraft actions file that keyed calls and shortcuts by stored action id loads with names
-// only: the calls and the `actions.playById:<id>` keys move to the names loading gave the ids, and
-// the file is written back once without them.
+// A PhotoCraft actions file that keyed calls and shortcuts by stored action id loads without them:
+// the calls and the `actions.playById:<id>` keys move to the actions loading gave the ids, and the
+// file is written back once without them.
 #[test]
 fn stored_action_ids_move_to_names_on_load() {
     let id = "0123456789abcdef0123456789abcdef";
@@ -638,9 +653,10 @@ fn stored_action_ids_move_to_names_on_load() {
     });
     s.attach_preset_store(open(Box::new(mem.clone())));
     let names: Vec<&str> = s.actions().list.actions().iter().map(|action| action.name.as_str()).collect();
-    assert_eq!(names, ["Same", "Same 2", "Caller"]);
-    assert_eq!(s.actions().list.actions()[2].steps[0].params, json!({"action": "Same 2"}));
-    assert_eq!(s.prefs().shortcuts.get("actions.play:Same 2").map(String::as_str), Some("F6"));
+    assert_eq!(names, ["Same", "Same", "Caller"], "loading keeps both names (#26172)");
+    assert_eq!(s.actions().list.actions()[2].steps[0].params, json!({"action": 1}), "the call reaches the second Same by its row");
+    let key = crate::actions_cmds::play_shortcut_id(s.actions().list.actions(), 1).unwrap();
+    assert_eq!(s.prefs().shortcuts.get(&key).map(String::as_str), Some("F6"), "the key is the second Same's own");
     assert!(!s.prefs().shortcuts.keys().any(|key| key.starts_with("actions.playById:")));
     let saved = String::from_utf8(mem.files.lock().unwrap()[ACTIONS_FILE].clone()).unwrap();
     assert!(!saved.contains(id), "{saved}");

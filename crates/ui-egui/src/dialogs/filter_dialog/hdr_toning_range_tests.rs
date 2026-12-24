@@ -20,6 +20,7 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 
 fn open() -> (H, DialogId) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.use_en_us_number_region_in_raw_ui();
     app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
     let id = super::open(&mut app, CMD).unwrap();
     let mut h = Harness::builder()

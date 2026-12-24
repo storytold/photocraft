@@ -863,8 +863,8 @@ fn settings(f: &Map<String, Value>) -> ExportSettings {
         xmp_contact: metadata_choice(f) == "copyright",
         tga_bits: if fmt == "tga" { tga_bits(f) } else { None },
         embed_icc: f.get("embedProfile").and_then(Value::as_bool).unwrap_or(true),
-        // Metadata: None drops EXIF and resolution as well as XMP. A missing key keeps them,
-        // which is what Export As wrote before the choice existed.
+        // Metadata: None drops EXIF as well as XMP; JPEG, PNG and TIFF keep the resolution. A
+        // missing key keeps EXIF, which is what Export As wrote before the choice existed.
         embed_metadata: metadata != "none",
         // Export As's JPGs are progressive (SOF2) in the reference application, measured at its
         // default quality; the scan layout is one setting for the whole dialog.
@@ -1311,7 +1311,13 @@ fn sync_preview(app: &PhotocraftApp, work: &PreviewWork) -> Result<PreviewPixels
 fn preview_of(ctx: &egui::Context, open: &mut ExportOpen, work: &PreviewWork, result: Result<PreviewPixels, String>) -> ExportPreview {
     match result {
         Ok(pixels) => {
-            let filter = if nearest(&work.settings) { egui::TextureOptions::NEAREST } else { egui::TextureOptions::LINEAR };
+            // Nearest Neighbor magnifies to hard pixels but shrinks with linear sampling, so the fitted
+            // view of a picture larger than the well does not skip rows and columns.
+            let filter = if nearest(&work.settings) {
+                egui::TextureOptions { magnification: egui::TextureFilter::Nearest, ..egui::TextureOptions::LINEAR }
+            } else {
+                egui::TextureOptions::LINEAR
+            };
             let image = egui::ColorImage::from_rgba_unmultiplied([pixels.width, pixels.height], &pixels.rgba);
             let texture = ctx.load_texture("export-preview", image, filter);
             let state = PreviewState::Ready(egui::load::SizedTexture::from_handle(&texture));

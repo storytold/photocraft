@@ -233,7 +233,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
             let fitted = overview.fitted();
             json!({ "active": true, "originalZoom": original.zoom, "fitZoom": fitted.zoom,
                 "rotation": original.rotation,
-                "frame": overview.frame().map(|point| [point.x, point.y]),
+                "frame": overview.shows_frame().then(|| overview.frame().map(|point| [point.x, point.y])),
                 "center": [overview.center().x, overview.center().y] })
         }),
         "dialogs": dialogs,
@@ -269,8 +269,9 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         "histogram": crate::histogram_panel::inspect(app),
         "cameraRaw": crate::camera_raw_ui::describe(app),
     });
-    // The active document's Layers panel filter (#10877).
+    // The active document's Layers panel filter (#10877) and its switch (#18186).
     out["layerFilter"] = json!(app.ui.layer_filter);
+    out["layerFilter"]["on"] = json!(!app.ui.layer_filter_off);
     out
 }
 

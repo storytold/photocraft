@@ -46,6 +46,28 @@ fn a_32_bit_rgb_and_gray_document_holds_each_method_s_black_to_white_ramp_in_lin
 }
 
 #[test]
+fn swapping_black_and_white_matches_reverse_in_a_32_bit_document() {
+    for mode in ["rgb", "gray"] {
+        for (method, smoothness) in [("linear", 100), ("classic", 100), ("perceptual", 100), ("smooth", 100), ("smooth", 50)] {
+            for reverse in [false, true] {
+                let mut params = json!({"method": method, "smoothness": smoothness, "reverse": !reverse});
+                let expected = tenths(&surface(mode, 32, params.clone()));
+                params["colors"] = json!(["#ffffff", "#000000"]);
+                params["reverse"] = json!(reverse);
+                assert_eq!(tenths(&surface(mode, 32, params)), expected, "{mode} {method} {smoothness}, reverse {reverse}");
+            }
+        }
+    }
+}
+
+#[test]
+fn white_to_black_stripes_holds_the_first_colour_until_the_second_stop() {
+    let stripes = surface("rgb", 32, json!({"method": "stripes", "colors": ["#ffffff", "#000000"]}));
+    assert_eq!(stripes.rgba(400, 300), stripes.rgba(100, 300));
+    assert!(stripes.rgba(400, 300)[0] > stripes.rgba(701, 300)[0]);
+}
+
+#[test]
 fn linear_and_classic_are_one_ramp_in_a_32_bit_document() {
     // Every pixel of the row, not only the tenths the reference was read at.
     let linear = surface("rgb", 32, json!({"method": "linear"}));

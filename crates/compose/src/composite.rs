@@ -322,7 +322,7 @@ fn apply_blend_if_with<A: BufferAlloc>(layer: &Layer, before: &Buffer, out: &mut
     let nested = BLEND_IF_GROUPS.with(std::cell::Cell::get);
     let own = if let LayerContent::Adjustment(adj) = &layer.content {
         let mut result = alloc.clone(before)?;
-        cx.apply_adjustment(adj, &mut result);
+        cx.apply_layer_adjustment(layer.id, adj, &mut result);
         Some(result)
     } else if is_group && nested >= MAX_BLEND_IF_GROUP_DEPTH {
         None
@@ -573,15 +573,15 @@ fn composite_layer_plain_with<A: BufferAlloc>(
             recycle_mask(mv);
         }
         // A Frame's stroke over the frame's content, at the group's opacity.
-        if let Some(stroke) = shape_split::frame_stroke(layer, cx.canvas, cx.depth) {
-            blend_into(backdrop, &surface_to_buffer_with(&stroke, rect, alloc)?, BlendMode::Normal, opacity);
+        if let Some(stroke) = shape_split::frame_stroke_buffer_with(layer, rect, cx, alloc)? {
+            blend_into(backdrop, &stroke, BlendMode::Normal, opacity);
         }
         // Layers clipped to a pass-through group sit atop the group's
         // isolated rendering; their effect (isolated result with vs. without
         // them, each placed over the original backdrop) is added to the
         // pass-through result. Exact when the children blend Normal, close
         // otherwise (matches psd-tools clipping-mask3/4/5).
-        if has_clipped && let (Some(before), Some(iso)) = (before, render_content_with(layer, rect, cx, alloc)?) {
+        if has_clipped && let (Some(before), Some(iso)) = (before, super::ctx::isolated_haze_pass(layer.id, || render_content_with(layer, rect, cx, alloc))?) {
             let mut clipped_iso = alloc.clone(&iso)?;
             advanced::composite_clipped_with(clipped, &mut clipped_iso, cx, alloc)?;
             let mut without = alloc.clone(&before)?;
@@ -620,7 +620,7 @@ fn composite_layer_plain_with<A: BufferAlloc>(
         }
         let mut adjusted = alloc.filled(rect, [0.0; 4])?;
         adjusted.px.copy_from_slice(&backdrop.px);
-        cx.apply_adjustment(adj, &mut adjusted);
+        cx.apply_layer_adjustment(layer.id, adj, &mut adjusted);
         return blend_adjusted_with(layer, clipped, adjusted, mv, backdrop, cx, alloc);
     }
 
@@ -757,7 +757,12 @@ fn split_parts_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &Ctx, alloc: 
     if sh.stroke.is_none() {
         return Ok(None);
     }
-    let Some((fs, ss)) = shape_split::split(sh, cx.canvas, cx.depth) else { return Ok(None) };
+    if alloc.render_mode().is_some() {
+        let mask = mask_vals(layer, rect, cx);
+        let (fill, stroke) = cx.projected_shapes.split_with(layer.id, sh, rect, mask.as_deref(), cx, alloc)?;
+        return Ok(Some((fill, stroke, mask)));
+    }
+    let Some((fs, ss)) = shape_split::split_with_patterns(sh, cx.canvas, cx.depth, cx.patterns.source(), cx.patterns.space()) else { return Ok(None) };
     Ok(Some((surface_to_buffer_with(&fs, rect, alloc)?, surface_to_buffer_with(&ss, rect, alloc)?, mask_vals(layer, rect, cx))))
 }
 
@@ -839,7 +844,7 @@ fn composite_atop_any_with<A: BufferAlloc>(layer: &Layer, base: &mut Buffer, cx:
     }
     if let LayerContent::Adjustment(adj) = &layer.content {
         let mut adjusted = alloc.clone(base)?;
-        cx.apply_adjustment(adj, &mut adjusted);
+        cx.apply_layer_adjustment(layer.id, adj, &mut adjusted);
         let mv = mask_vals(layer, rect, cx);
         for (i, p) in base.px.iter_mut().enumerate() {
             let k = layer.opacity * layer.fill_opacity * mask_k(&mv, i);
@@ -916,23 +921,24 @@ fn composite_atop_any_with<A: BufferAlloc>(layer: &Layer, base: &mut Buffer, cx:
     // transparency inside the blend, as Fill, and covers with Opacity × masks only, as
     // `blend_layer_into` does for an unclipped layer (#24130). A stroked shape whose Fill can
     // scale its coverage directly keeps the split path, where the stroke blends at the layer's
-    // full equation.
-    let (content, opacity, shapeless, mv) = if split_layer_fill(layer)
+    // full equation. Otherwise Fill stays apart from Opacity so the special eight blend it as
+    // they do unclipped (#15696).
+    let (content, opacity, fill, shapeless, mv) = if split_layer_fill(layer)
         && let Some((mut content, stroke, mask)) = split_parts_with(layer, rect, cx, alloc)?
     {
         merge_shape_stroke(&mut content, &stroke, &mask, layer.fill_opacity);
         recycle_mask(mask);
-        (content, layer.opacity, false, None)
+        (content, layer.opacity, 1.0, false, None)
     } else {
         let Some(content) = render_content_with(layer, rect, cx, alloc)? else { return Ok(()) };
+        let fill = layer.fill_opacity.clamp(0.0, 1.0);
         if !layer.advanced.transparency_shapes && psblend::fill_is_special(layer.blend) {
-            (content, layer.opacity, true, mask_vals(layer, rect, cx))
+            (content, layer.opacity, fill, true, mask_vals(layer, rect, cx))
         } else {
-            (content, layer.opacity * layer.fill_opacity, false, None)
+            (content, layer.opacity, fill, false, None)
         }
     };
     let gamma = text_gamma(layer);
-    let fill = layer.fill_opacity.clamp(0.0, 1.0);
     for (i, p) in base.px.iter_mut().enumerate() {
         let alpha = p[3];
         if alpha <= 0.0 {
@@ -944,7 +950,7 @@ fn composite_atop_any_with<A: BufferAlloc>(layer: &Layer, base: &mut Buffer, cx:
             // pixels by spatial coverage instead of continuously mixing the colours (#3052).
             let x = rect.x0 + (i as i32 % rect.width() as i32);
             let y = rect.y0 + (i as i32 / rect.width() as i32);
-            if dissolve_noise(x, y) < s[3] * opacity {
+            if dissolve_noise(x, y) < s[3] * opacity * fill {
                 *p = [s[0], s[1], s[2], alpha];
             }
             continue;
@@ -961,8 +967,9 @@ fn composite_atop_any_with<A: BufferAlloc>(layer: &Layer, base: &mut Buffer, cx:
             let r = psblend::composite_fill(layer.blend, [p[0], p[1], p[2], 1.0], [s[0], s[1], s[2], cover], opacity, fill * own, gamma);
             *p = [r[0], r[1], r[2], alpha];
         } else {
-            // Blend as if the base were opaque, then keep the base's alpha.
-            let r = blend::composite_gamma(layer.blend, [p[0], p[1], p[2], 1.0], s, opacity, gamma);
+            // Blend as if the base were opaque, then keep the base's alpha. Fill stays apart from
+            // Opacity so the special eight blend it as they do unclipped (#15696).
+            let r = blend::composite_fill(layer.blend, [p[0], p[1], p[2], 1.0], s, opacity, fill, gamma);
             *p = [r[0], r[1], r[2], alpha];
         }
     }

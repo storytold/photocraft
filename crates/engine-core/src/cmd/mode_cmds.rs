@@ -48,6 +48,17 @@ fn mode_is(s: &Session, modes: &[ColorMode], what: &str) -> Enabled {
     if modes.contains(&d.doc.mode) { Ok(()) } else { Err(format!("{what} (the document is {:?})", d.doc.mode)) }
 }
 
+/// #25416, measured: from a 16-bit Grayscale document Duotone, Bitmap and Indexed Color are greyed
+/// (Duotone exists in 8 bit only). Grayscale 32 bit and other 16-bit modes were not measured.
+fn mode_is_not_gray16(s: &Session, modes: &[ColorMode], what: &str) -> Enabled {
+    mode_is(s, modes, what)?;
+    let d = s.active().ok_or("no document open")?;
+    if d.doc.mode == ColorMode::Grayscale && d.doc.depth == SampleType::U16 {
+        return Err("Needs an 8 Bits/Channel image (Image › Mode › 8 Bits/Channel first)".into());
+    }
+    Ok(())
+}
+
 /// #14509, measured: in a Bitmap document only Arbitrary is greyed in the Image Rotation
 /// submenu - 180, the two 90 turns and both flips stay available - and a scripted call answers
 /// this sentence with the document unchanged. The Crop tool's straighten shares
@@ -927,8 +938,30 @@ fn default_inks(n: usize) -> Vec<DuotoneInk> {
     all.iter().take(n).map(|(name, c)| DuotoneInk::new(*name, *c)).collect()
 }
 
+/// One to four inks, as the reference refuses more or none from a script (#29022); fewer than `type` asks for are still
+/// filled with built-in inks.
+fn ink_count(cmd: &str, count: usize) -> Result<()> {
+    if count == 0 {
+        return Err(bad(cmd, "inks must hold at least one ink (one to four inks)"));
+    }
+    if count > 4 {
+        return Err(bad(cmd, format!("inks holds {count} inks; a Duotone document has at most four inks")));
+    }
+    Ok(())
+}
+
+/// `image.mode.duotone`'s ink count, checked with the params before a floating selection is dropped, so a refused
+/// call leaves the document as it was (#29022).
+pub(crate) fn check_duotone_inks(_: &Session, id: &str, p: &Value) -> Result<()> {
+    match p.get("inks").and_then(Value::as_array) {
+        Some(inks) if id == "image.mode.duotone" => ink_count(id, inks.len()),
+        _ => Ok(()),
+    }
+}
+
 fn parse_inks(cmd: &str, v: &Value, n: usize) -> Result<Vec<DuotoneInk>> {
     let a = v.as_array().ok_or_else(|| bad(cmd, "inks: [{\"name\",\"color\":\"#rrggbb\",\"curve\":[[in,out],…] (0..100)}, …]"))?;
+    ink_count(cmd, a.len())?;
     let defaults = default_inks(n.max(a.len()).min(4));
     let mut out = Vec::new();
     for (i, ink) in a.iter().take(4).enumerate() {
@@ -1006,7 +1039,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Indexed Color…",
             ["Image", "Mode"],
             r##"{"palette":"selective|perceptual|adaptive|exact|systemMac|systemWindows|web|uniform"="selective","colors":2..256=256,"forced":"blackWhite|none|primaries|web"="blackWhite","transparency":bool=true,"matte":color,"dither":"diffusion|none|pattern|noise"="diffusion","amount":0..100=75} (flattens; matte: none|foreground|background|white|black|gray|netscapeGray|#rrggbb; gray=50% Gray (#808080), netscapeGray=Netscape Gray (#c0c0c0))"##,
-            |s| mode_is(
+            |s| mode_is_not_gray16(
                 s,
                 &[ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Indexed, ColorMode::Duotone, ColorMode::Cmyk, ColorMode::Lab],
                 "Indexed Color needs an RGB or Grayscale image"
@@ -1026,15 +1059,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "Bitmap…",
             ["Image", "Mode"],
             r##"{"resolution":1..30000=document,"method":"diffusion|threshold|pattern|halftone|customPattern"="diffusion","frequency":1..999=53,"angle":-180..180=45,"shape":"round|ellipse|line|square|diamond|cross"="round","pattern":id|name=Patterns panel selection} (resolution: Output in pixels/inch, resamples first; frequency/angle/shape: Halftone Screen, frequency in lines/inch; pattern: Custom Pattern; flattens)"##,
-            |s| mode_is(s, &[ColorMode::Grayscale], "Bitmap needs a Grayscale image (Image › Mode › Grayscale first)"),
+            |s| mode_is_not_gray16(s, &[ColorMode::Grayscale], "Bitmap needs a Grayscale image (Image › Mode › Grayscale first)"),
             bitmap
         ),
         spec!(
             "image.mode.duotone",
             "Duotone…",
             ["Image", "Mode"],
-            r##"{"type":"duotone|monotone|tritone|quadtone"="duotone","inks":json} (inks: [{"name","color":"#rrggbb","curve":[[in,out],…] in 0..100}, …])"##,
-            |s| mode_is(s, &[ColorMode::Grayscale, ColorMode::Duotone], "Duotone needs a Grayscale image (Image › Mode › Grayscale first)"),
+            r##"{"type":"duotone|monotone|tritone|quadtone"="duotone","inks":json} (inks: one to four [{"name","color":"#rrggbb","curve":[[in,out],…] in 0..100}, …]; more than four, or none, is refused)"##,
+            |s| mode_is_not_gray16(s, &[ColorMode::Grayscale, ColorMode::Duotone], "Duotone needs a Grayscale image (Image › Mode › Grayscale first)"),
             duotone
         ),
     ]
@@ -1077,7 +1110,14 @@ mod color_table_presets_tests;
 #[cfg(test)]
 #[path = "crop_32bit_turn_tests.rs"]
 mod crop_32bit_turn_tests;
+#[cfg(test)]
+#[path = "image_mode_gray16_special_modes_tests.rs"]
+mod image_mode_gray16_special_modes_tests;
 
 #[cfg(test)]
 #[path = "../indexed_index_layer_tests.rs"]
 mod indexed_index_layer_tests;
+
+#[cfg(test)]
+#[path = "duotone_ink_count_tests.rs"]
+mod duotone_ink_count_tests;

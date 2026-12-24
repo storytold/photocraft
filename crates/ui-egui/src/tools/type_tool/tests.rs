@@ -321,14 +321,9 @@ fn text_reading_the_provisional_name_does_not_rename_the_layer_mid_edit() {
     assert_eq!(name(&app), "Goodbye", "and from then on the name follows the text");
 }
 
-/// The first commit's rename goes through `type.edit` with `name`, and a Lock All that reaches
-/// the layer after typing (a lock command does not commit an open session first) refuses that
-/// rename. This pins that the refusal is not silent: `PhotocraftApp::run`'s shell reports every
-/// failed command in the status bar, so the call site may ignore its error. The lock guard
-/// itself stands - committing the open session before the lock is the design item there, not
-/// renaming across the guard - so the layer keeps its provisional Layer N name.
+/// A direct command does not take the Layers panel's UI path around the engine's Type lock guard.
 #[test]
-fn a_first_commit_rename_refused_by_a_lock_reaches_the_status_bar() {
+fn direct_lock_command_keeps_the_engine_type_edit_lock_guard() {
     let mut app = app();
     click(&mut app, 50.0, 100.0, Modifiers::NONE);
     insert(&mut app, "Hi");
@@ -336,11 +331,35 @@ fn a_first_commit_rename_refused_by_a_lock_reaches_the_status_bar() {
     app.run("layer.select", json!({"layer": id.0, "mode": "replace"})).unwrap();
     app.run("layer.lockLayers", json!({"all": true})).unwrap();
     commit(&mut app);
-    assert_eq!(app.session.active().unwrap().doc.layer(id).unwrap().name, "Layer 1", "the lock guard stands: the rename is refused");
-    assert!(app.ui.status_error, "and the refusal reaches the status bar, not just the ignored call result");
-    assert!(app.ui.status.contains("locked"), "with the engine's own message: {}", app.ui.status);
+    assert_eq!(name_of(&app, id), "Layer 1", "a direct engine lock does not run the panel-only commit");
+    assert!(app.session.active().unwrap().doc.layer(id).unwrap().locks.all, "the requested lock still applies");
+    assert!(app.ui.status_error, "the engine refuses the type edit on the locked layer");
+    assert!(app.ui.status.contains("locked"), "the existing engine lock message is retained: {}", app.ui.status);
 }
 
+/// A deliberate generic-looking name is kept through later text edits, independently of panel locking.
+#[test]
+fn a_manual_generic_layer_name_remains_deliberate_after_text_edits() {
+    let mut app = app();
+    let id = stacked_variant(&mut app, "Before");
+    app.run("layer.renameLayer", json!({"layer": id.0, "name": "Layer 1"})).unwrap();
+    app.run("type.edit", json!({"layer": id.0, "text": "After"})).unwrap();
+    assert_eq!(name_of(&app, id), "Layer 1", "the explicit generic label is not inferred to be automatic");
+}
+
+/// After a committed Type session is unlocked, the automatically derived layer name follows text edits.
+#[test]
+fn type_name_follows_later_edits_after_unlock() {
+    let mut app = app();
+    click(&mut app, 50.0, 100.0, Modifiers::NONE);
+    insert(&mut app, "Hi");
+    let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+    commit(&mut app);
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    app.run("layer.lockLayers", json!({"all": false})).unwrap();
+    app.run("type.edit", json!({"layer": id.0, "text": "Again"})).unwrap();
+    assert_eq!(name_of(&app, id), "Again", "after unlocking, the committed automatic name follows later text edits");
+}
 /// The layer's name in the active document.
 fn name_of(app: &PhotocraftApp, id: LayerId) -> String {
     app.session.active().unwrap().doc.layer(id).unwrap().name.clone()

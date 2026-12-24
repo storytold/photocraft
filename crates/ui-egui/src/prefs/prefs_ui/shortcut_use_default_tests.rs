@@ -18,18 +18,26 @@ const OTHER: &str = "edit.search";
 
 /// Whether each button named `name` can be clicked.
 fn buttons(h: &Harness<'_, Box<PhotocraftApp>>, name: &str) -> Vec<bool> {
-    h.query_all_by_role(Role::Button)
-        .filter(|node| node.accesskit_node().label().as_deref() == Some(name))
-        .map(|node| !node.accesskit_node().is_disabled())
-        .collect()
+    enabled(h, Role::Button, name)
 }
 
-/// Clicks the one button named `name`.
+/// Whether each link named `name` can be clicked: the pending cell's warning offers its actions as links.
+fn links(h: &Harness<'_, Box<PhotocraftApp>>, name: &str) -> Vec<bool> {
+    enabled(h, Role::Link, name)
+}
+
+/// Whether each node of `role` named `name` can be clicked.
+fn enabled(h: &Harness<'_, Box<PhotocraftApp>>, role: Role, name: &str) -> Vec<bool> {
+    h.query_all_by_role(role).filter(|node| node.accesskit_node().label().as_deref() == Some(name)).map(|node| !node.accesskit_node().is_disabled()).collect()
+}
+
+/// Clicks the one button or warning link named `name`.
 fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, name: &str) {
     let button = h
         .query_all_by_role(Role::Button)
+        .chain(h.query_all_by_role(Role::Link))
         .find(|node| node.accesskit_node().label().as_deref() == Some(name))
-        .unwrap_or_else(|| panic!("a button named {name}"));
+        .unwrap_or_else(|| panic!("a button or link named {name}"));
     button.click();
     h.run_steps(2);
 }
@@ -78,8 +86,8 @@ fn use_default_warns_when_another_command_holds_the_key_and_accept_moves_it_back
     let warning: Vec<String> = h.query_all_by_label_contains("is used by").filter_map(|node| node.accesskit_node().label()).collect();
     assert!(!warning.is_empty(), "the conflict warning shows, as for a typed key");
     assert!(keys(h.state(), VIA_COPY).is_empty(), "nothing moves before Accept");
-    assert_eq!(buttons(&h, "Accept and Go to Conflict"), [true]);
-    assert_eq!(buttons(&h, "Undo Changes"), [true]);
+    assert_eq!(links(&h, "Accept and Go to Conflict"), [true]);
+    assert_eq!(links(&h, "Undo Changes"), [true]);
     click(&mut h, "Accept");
     assert_eq!(keys(h.state(), VIA_COPY), ["Cmd+J"], "Layer Via Copy has its default key");
     assert!(keys(h.state(), OTHER).is_empty(), "taken from the other command");

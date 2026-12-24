@@ -1,5 +1,7 @@
 //! Paint helpers: Paint Bucket, Outline Fill and Gradient tool.
 
+mod deep_mask_ramp;
+
 use photocraft_algo::paint::{
     FillMode, GradientDither, GradientShape, bucket_fill_inks, bucket_fill_region_inks, in_linear_light, paint_gradient, sample_stops,
     smooth_black_to_white_in_linear_light,
@@ -41,12 +43,21 @@ fn point(p: &Value, k: &str) -> Option<(f32, f32)> {
     Some((a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32))
 }
 
-/// Two opaque stops, black at 0 and white at 1: the pair whose 32-bit ramp was measured (#17541).
-fn black_to_white(stops: &[(f32, [f32; 4])]) -> bool {
+/// Bake either order of the two opaque endpoints with the same black → white ramp (#17541).
+/// Smooth's measured table runs in one direction, so reverse the sampling for white → black.
+fn normalize_black_to_white(stops: &mut [(f32, [f32; 4])], reverse: &mut bool) -> bool {
     let [(t0, c0), (t1, c1)] = stops else { return false };
     let half_code = 0.5 / 255.0;
+    if !(t0.abs() <= half_code && (*t1 - 1.0).abs() <= half_code) {
+        return false;
+    }
     let grey = |c: [f32; 4], v: f32| c[3] > 1.0 - half_code && [c[0], c[1], c[2]].iter().all(|x| (x - v).abs() <= half_code);
-    t0.abs() <= half_code && (t1 - 1.0).abs() <= half_code && grey(*c0, 0.0) && grey(*c1, 1.0)
+    if grey(*c0, 1.0) && grey(*c1, 0.0) {
+        std::mem::swap(c0, c1);
+        *reverse = !*reverse;
+        return true;
+    }
+    grey(*c0, 0.0) && grey(*c1, 1.0)
 }
 
 /// `opacity` (1..100 %) as a coverage in 0.01..=1, clamped like the Magic Eraser's: a value
@@ -714,7 +725,7 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     let stops = MaskGrey::pre_stops(mask_grey.as_ref(), stops);
     let mask_ramp = MaskGrey::is_ramp(mask_grey.as_ref());
     // An 8- or 16-bit Grayscale document blends the Classic gradient in its Gray channel (#17542).
-    let (gray_channel, stops) = gray_channel_stops(s, classic_tool, target, mode, stops);
+    let (gray_channel, mut stops) = gray_channel_stops(s, classic_tool, target, mode, stops);
     // Measured Classic Gradient tool on a Normal 32-bit Grayscale mask (#18672). Gradient mode
     // and non-Normal blends were not measured and keep today's Rec. 601 path.
     let gray32_mask_linear = target == crate::channel_cmds::Target::Mask
@@ -729,15 +740,19 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let smoothness = (f(p, "smoothness", 100.0) / 100.0).clamp(0.0, 1.0);
     let gray32_eased = gray32_mask_linear && smoothness >= 1.0;
-    // A 32-bit RGB or Grayscale layer holds a black → white ramp in linear light (#17541), measured
-    // for two opaque stops at 0 and 1 with a method. The other documents and stops keep the ramp
-    // as baked for 8 bits.
-    let linear_light = black_to_white(&stops)
-        && method.is_some()
-        && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
-        && s.active().is_some_and(|st| matches!((st.doc.mode, st.doc.depth), (ColorMode::Rgb | ColorMode::Grayscale, SampleType::F32)));
+    // Stripes holds the first colour up to the second stop, so swapping stops differs from Reverse.
+    let mut reverse = b(p, "reverse", false);
+    let linear_light = method.is_some_and(|m| m != photocraft_io::GradientMethod::Stripes)
+        && target == crate::channel_cmds::Target::Pixels
+        && s.active().is_some_and(|st| matches!((st.doc.mode, st.doc.depth), (ColorMode::Rgb | ColorMode::Grayscale, SampleType::F32)))
+        && normalize_black_to_white(&mut stops, &mut reverse);
     let dither = GradientDither::from(b(p, "dither", true)); // Photoshop dithers by default.
+    // 16- and 32-bit masks of an RGB document bake the method's ramp in luminance (#19361). Other
+    // blend modes on a 32-bit mask were not measured and keep their path.
+    let tool = deep_mask_ramp::Tool { method, classic: classic_tool, use_transparency, smoothness, normal_float: rgb32_mask };
+    let deep_mask = deep_mask_ramp::stops(s, p, tool, &stops, [fg, bg])?;
     let (stops, dither) = match bake_method {
+        Some(_) if deep_mask.is_some() => (deep_mask.unwrap_or_default(), dither),
         Some(photocraft_io::GradientMethod::Smooth) if gray32_eased => {
             (gray32_mask_eased_stops(s, p, fg, &GRAY32_SMOOTH_Y, Some(&GRAY32_SMOOTH_OPACITY_FADE))?, dither)
         }
@@ -788,8 +803,6 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 Some(split) if rgb8_pixels => smooth_split_stops_with(split, photocraft_io::bake_gradient_smooth_opacity, true),
                 Some(split) => smooth_split_stops(split),
-                // 32-bit RGB masks use the mask Smooth grey response (#17547 row as fractions).
-                None if rgb32_mask && m == photocraft_io::GradientMethod::Smooth && smoothness >= 1.0 => rgb32_mask_smooth_bake(stops),
                 None => {
                     // In a 32-bit document Linear and Classic are one ramp: Classic's curve in linear light.
                     let m = if linear_light && m == photocraft_io::GradientMethod::Linear { photocraft_io::GradientMethod::Classic } else { m };
@@ -830,7 +843,6 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
         // Classic is its curve in linear light already; Linear was baked as Classic.
         _ => stops,
     };
-    let reverse = b(p, "reverse", false);
     let opacity = opacity(p, "paint.gradient")?;
     // Masks and channels have no transparency to paint behind: Behind would change nothing there.
     if mode == FillMode::Behind && target != crate::channel_cmds::Target::Pixels {
@@ -904,8 +916,8 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
 /// (`ramp`), the method's ramp is baked in RGB as on pixels and each baked colour is stored as its
 /// working gray: black → white Smooth stores 77 at the midpoint, the gray of the RGB ramp's 99
 /// (#17547). Gradient mode's stops first become the RGB colour of their luma's gray tone, so a
-/// red → blue ramp runs 76 … 28. 16- and 32-bit masks, other gray spaces and Stripes were not
-/// measured for the ramp and keep today's bake.
+/// red → blue ramp runs 76 … 28. Other gray spaces and Stripes keep today's bake; an RGB document's
+/// 16- and 32-bit masks have their own ramp ([`deep_mask_ramp`]).
 ///
 /// An 8- or 16-bit Grayscale document's mask stores what an RGB document's Classic draw stores, in
 /// both modes: the colours are converted to the document's gray (RGB 128 → 105, red → 107; the
@@ -1051,54 +1063,6 @@ fn rgb32_mask_dot_gain(s: &Session, rgb: [f32; 3]) -> Option<f32> {
     let mut out = [0.0f32; 16];
     t.eval(&rgb, &mut out).ok()?;
     out[0].is_finite().then_some(out[0].clamp(0.0, 1.0))
-}
-
-/// Smooth black→white (and other grey) ramps on a 32-bit RGB mask: the #17547 mask row as
-/// fractions (midpoint 0.3021), via the mask Smooth lightness response retuned from the opacity
-/// curve's 1.75 exponent.
-fn rgb32_mask_smooth_bake(stops: Vec<(f32, [f32; 4])>) -> Vec<(f32, [f32; 4])> {
-    use photocraft_algo::paint::sample_stops;
-    let greys: Vec<(f32, f32)> = stops.iter().map(|(t, c)| (*t, c[0])).collect();
-    let mids = vec![0.5; greys.len().saturating_sub(1)];
-    let baked = photocraft_io::gradient_bake::bake_smooth_mask_opacity(greys.clone(), &mids);
-    // Opacity uses L^1.75 (#18670). COLOUR_POWER is not a measured response: it is fitted to the
-    // one measured Smooth midpoint (0.3021; this path gives 0.3010, within the 0.002 #18671
-    // allows). Interim: once #17547 lands, reuse its 16-bit result and remove this exponent.
-    const OPACITY_POWER: f32 = 1.75;
-    const COLOUR_POWER: f32 = 1.715;
-    let scale = COLOUR_POWER / OPACITY_POWER;
-    baked
-        .into_iter()
-        .map(|(t, g)| {
-            let g = retune_between_stops(&greys, t, g, scale);
-            let a = sample_stops(&stops, t)[3];
-            (t, [g, g, g, a])
-        })
-        .collect()
-}
-
-/// Applies `scale` to how far `g` has gone from the grey stop before `t` to the one after it, so
-/// the stops' own levels (and a flat ramp) stay where they are; black→white is `g^scale` itself.
-fn retune_between_stops(greys: &[(f32, f32)], t: f32, g: f32, scale: f32) -> f32 {
-    // The bake holds the first level up to the first stop and the last from the last stop on,
-    // also when coincident stops start or end the ramp (`gradient_bake::eval`).
-    if greys.first().is_some_and(|(at, _)| t <= *at) || greys.last().is_some_and(|(at, _)| t >= *at) {
-        return g.clamp(0.0, 1.0);
-    }
-    let after = greys.iter().position(|(at, _)| *at > t);
-    let (from, to) = match after {
-        Some(0) | None => return g.clamp(0.0, 1.0),
-        Some(i) => match (greys.get(i - 1), greys.get(i)) {
-            (Some(a), Some(b)) => (a.1, b.1),
-            _ => return g.clamp(0.0, 1.0),
-        },
-    };
-    let span = to - from;
-    if !g.is_finite() || !span.is_finite() || span.abs() <= f32::EPSILON {
-        return g.clamp(0.0, 1.0);
-    }
-    let u = ((g - from) / span).clamp(0.0, 1.0);
-    (from + span * u.powf(scale)).clamp(0.0, 1.0)
 }
 
 /// Whether `paint.gradient` blends a Classic gradient (`classic`) in the Gray channel (#17542), with `stops` as grey

@@ -69,9 +69,9 @@ fn open_regular(path: &std::path::Path) -> std::io::Result<std::fs::File> {
 }
 
 /// Reads a `.wasm` file (refusing anything that isn't a regular file or exceeds the module limit)
-/// and loads it.
+/// and loads it, returning both the validated plug-in and the exact bytes read.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn load_file(path: &std::path::Path, limits: Limits) -> Result<Plugin> {
+pub fn load_file_bytes(path: &std::path::Path, limits: Limits) -> Result<(Plugin, Vec<u8>)> {
     use std::io::Read;
     // Open first, without blocking on a FIFO, and judge the file that was opened: a name checked
     // and then opened again can be swapped for a special file in between.
@@ -85,7 +85,15 @@ pub fn load_file(path: &std::path::Path, limits: Limits) -> Result<Plugin> {
     }
     let mut bytes = Vec::new();
     f.take(limits.max_module_bytes as u64 + 1).read_to_end(&mut bytes).map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
-    Ok(Plugin::load(&bytes, limits)?.with_source(path.display().to_string()))
+    let plugin = Plugin::load(&bytes, limits)?.with_source(path.display().to_string());
+    Ok((plugin, bytes))
+}
+
+/// Reads a `.wasm` file (refusing anything that isn't a regular file or exceeds the module limit)
+/// and loads it.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_file(path: &std::path::Path, limits: Limits) -> Result<Plugin> {
+    load_file_bytes(path, limits).map(|(plugin, _)| plugin)
 }
 
 /// What [`load_folder`] did.

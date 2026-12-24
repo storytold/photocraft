@@ -1,6 +1,7 @@
 //! One Layers panel filter per open document, as in the reference application (#10877): `UiState::layer_filter` is
 //! the active document's. When another document becomes active the filter stays with the one it belongs to and the
-//! new active document's comes back; a new or opened document starts with Kind and nothing on. The filters are
+//! new active document's comes back, each with its on/off switch (#18186); a new or opened document starts with Kind
+//! and nothing on, switched on. The filters are
 //! session only: not saved with the document or the workspace, and closing a document drops its filter.
 
 use std::collections::HashMap;
@@ -17,8 +18,8 @@ pub struct DocumentFilters {
     active: Option<DocId>,
     /// The session's document list this was last kept for ([`photocraft_engine::Session::documents_generation`]).
     generation: u64,
-    /// The other open documents' filters, by document.
-    others: HashMap<DocId, LayerFilter>,
+    /// The other open documents' filters and whether each one's switch is off, by document.
+    others: HashMap<DocId, (LayerFilter, bool)>,
 }
 
 /// Keep `UiState::layer_filter` the active document's filter: [`PhotocraftApp::sync_views`] calls it each frame and
@@ -34,8 +35,8 @@ pub(crate) fn follow_document(app: &mut PhotocraftApp) {
     }
     if kept.active != active {
         if let Some(previous) = kept.active {
-            kept.others.insert(previous, std::mem::take(&mut ui.layer_filter));
-            ui.layer_filter = active.and_then(|id| kept.others.remove(&id)).unwrap_or_default();
+            kept.others.insert(previous, (std::mem::take(&mut ui.layer_filter), std::mem::take(&mut ui.layer_filter_off)));
+            (ui.layer_filter, ui.layer_filter_off) = active.and_then(|id| kept.others.remove(&id)).unwrap_or_default();
         }
         kept.active = active;
     }

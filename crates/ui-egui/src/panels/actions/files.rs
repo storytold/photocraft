@@ -41,14 +41,11 @@ pub(super) fn load_source(app: &mut PhotocraftApp, name: &str, params: Value) ->
     } else {
         loaded
     };
-    // Show what arrived: select the first loaded action, expanded.
-    let first = r["actions"][0].as_str().and_then(|first| {
-        let list = &app.session.actions().list;
-        list.actions().iter().position(|a| a.name == first).map(|i| (i, first.to_string()))
-    });
-    if let Some((i, first)) = first {
+    // Show what arrived: select the first loaded action, expanded (by its row: another set may have
+    // an action of its name).
+    if let Some(i) = r["indices"][0].as_u64().and_then(|i| usize::try_from(i).ok()) {
         app.ui.actions.panel.selected = Some(ActionSelection::Action(i));
-        app.ui.actions.panel.expanded.insert(first);
+        app.ui.actions.panel.set_expanded(&app.session.actions().list, i, true);
     }
     // Showing the panel cannot fail for the Actions panel; a missing group has nothing to reveal.
     let _ = show_panel(app, "actions", Some(true));

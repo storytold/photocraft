@@ -14,7 +14,20 @@ mod right_click;
 mod gradient_fill_layer_shift_right_click;
 
 pub(super) fn harness(prefs: Option<&str>) -> Harness<'static, Box<PhotocraftApp>> {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    harness_on(prefs, None)
+}
+
+/// [`harness`] on the window system `windows` (`None`: the headless default, which reports no buttons).
+pub(super) fn harness_on(prefs: Option<&str>, windows: Option<std::sync::Arc<craft::window::system::FakeSystem>>) -> Harness<'static, Box<PhotocraftApp>> {
+    let mut app = match &windows {
+        // The runtime takes its window system when it is installed, before the app is made on the context.
+        Some(windows) => {
+            let ctx = egui::Context::default();
+            PhotocraftApp::setup_context_with(&ctx, crate::theme::AppTheme::default(), windows.clone());
+            PhotocraftApp::with_context(ctx, photocraft_engine::Session::new(), crate::Services::default())
+        }
+        None => PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default()),
+    };
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
     app.run("tools.setColors", json!({"foreground": "#0000ff"})).unwrap();
@@ -301,16 +314,18 @@ fn right_stroke_erases_with_pen_pressure_through_the_control_channel_path() {
     assert_eq!(s[0]["erase"], json!(true));
     let first = s[0]["points"][0][2].as_f64().unwrap();
     assert!((first - 0.4).abs() < 1e-3, "pressure reaches the erasing stroke: {first}");
-    // With the default preference the right button opens the picker and nothing paints.
+    // With the default preference the right button opens the picker and nothing paints; the next right-click closes
+    // it (#23076) and paints nothing either.
     let mut h = harness(None);
     secondary_pen_stroke(&mut h);
     assert!(strokes(&h).is_empty(), "nothing paints");
+    assert!(picker_at(&h).is_some(), "the right button opens the picker");
     let c = h.state().last_canvas_rect.center();
     h.event(egui::Event::PointerMoved(c));
     h.run_steps(1);
     press(&mut h, c, PointerButton::Secondary, true);
     press(&mut h, c, PointerButton::Secondary, false);
-    assert!(picker_at(&h).is_some() && strokes(&h).is_empty());
+    assert!(picker_at(&h).is_none() && strokes(&h).is_empty());
 }
 
 #[test]
@@ -381,6 +396,35 @@ fn the_brush_is_a_per_tool_option_that_presets_keep() {
     tool_event(&mut app, ToolEvent::Down { x: 5.0, y: 5.0, pressure: 1.0 }, Modifiers::NONE);
     assert_eq!(amount(&app), 0.0);
     tool_event(&mut app, ToolEvent::Up { x: 30.0, y: 5.0 }, Modifiers::NONE);
+}
+
+/// #23765: the Healing Brush's Pen Pressure size is its own, so a tool first picked after it with
+/// untouched dynamics starts with the generic Shape Dynamics; edited dynamics are passed on.
+#[test]
+fn tools_first_picked_after_the_healing_brush_do_not_inherit_its_pen_pressure_size() {
+    let first_tools = [Tool::SpotHealing, Tool::Remove, Tool::PatternStamp, Tool::Blur, Tool::Sharpen, Tool::MixerBrush];
+    for tool in first_tools {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+        app.ui.tool = Tool::Healing;
+        sync_tool_brush(&mut app);
+        assert!(app.session.tools.brush.shape_dynamics.enabled, "the Healing Brush starts at Pen Pressure");
+        app.ui.tool = tool;
+        sync_tool_brush(&mut app);
+        let generic = BrushSettings::default().shape_dynamics;
+        assert_eq!(app.session.tools.brush.shape_dynamics, generic, "{tool:?} starts with the generic dynamics");
+        assert!(!app.session.tools.brush.shape_dynamics.enabled, "{tool:?} starts with Shape Dynamics off");
+    }
+    // Dynamics the user edited are still passed on.
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app.ui.tool = Tool::Healing;
+    sync_tool_brush(&mut app);
+    app.session.tools.brush.shape_dynamics.size.jitter = 0.5;
+    let edited = app.session.tools.brush.shape_dynamics.clone();
+    app.ui.tool = Tool::SpotHealing;
+    sync_tool_brush(&mut app);
+    assert_eq!(app.session.tools.brush.shape_dynamics, edited, "edited dynamics carry over");
 }
 
 /// #10263: the Art History Brush starts at full opacity the first time it is picked, with its own
@@ -729,7 +773,7 @@ fn deleting_one_tools_preset_leaves_the_other_tools_preset() {
     assert!(app.session.tools.brush == brush, "the Brush keeps its settings");
     let eraser = format!("{:?}", Tool::Eraser);
     assert!(
-        app.session.tools.tool_presets.iter().any(|(t, n)| *t == eraser && *n == y),
+        app.session.tools.tool_presets.iter().any(|(t, n, _)| *t == eraser && *n == y),
         "the Eraser still has its preset: {:?}",
         app.session.tools.tool_presets
     );
@@ -739,8 +783,8 @@ fn deleting_one_tools_preset_leaves_the_other_tools_preset() {
     assert_eq!(app.session.tools.current_preset, None, "and the Brush still marks none");
 }
 
-/// #9014 with #14316: a tool comes back to the preset it set aside by name, so an unnamed Update
-/// overwrites that name's first entry, not the same-named duplicate the outgoing tool had picked.
+/// #9014 with #14316 and #20690: a tool comes back to the preset it set aside, so an unnamed Update
+/// overwrites that one, not the same-named duplicate the outgoing tool had picked.
 #[test]
 fn a_returning_tool_does_not_take_the_outgoing_tools_duplicate() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -765,4 +809,9 @@ fn a_returning_tool_does_not_take_the_outgoing_tools_duplicate() {
     let spacings: Vec<f32> = app.session.tools.presets.iter().filter(|p| p.name == "Dup").map(|p| p.brush.spacing).collect();
     assert!((spacings[0] - 0.77).abs() < f32::EPSILON, "the Eraser's preset is updated: {spacings:?}");
     assert!((spacings[1] - 0.77).abs() >= f32::EPSILON, "the Brush's duplicate is untouched: {spacings:?}");
+    switch(&mut app, Tool::Brush);
+    app.run("brush.presets.update", json!({"brush": {"spacing": 0.33}})).unwrap();
+    let spacings: Vec<f32> = app.session.tools.presets.iter().filter(|p| p.name == "Dup").map(|p| p.brush.spacing).collect();
+    assert!((spacings[1] - 0.33).abs() < f32::EPSILON, "the Brush comes back to its own duplicate: {spacings:?}");
+    assert!((spacings[0] - 0.77).abs() < f32::EPSILON, "the Eraser's preset is untouched: {spacings:?}");
 }

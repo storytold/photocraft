@@ -34,10 +34,57 @@ pub(crate) fn keypad_enter_commits(app: &PhotocraftApp, ctx: &egui::Context, raw
     if !app.canvas_tools.type_tool.editor.is_some_and(|editor| focus::is_focused(ctx, editor)) {
         return;
     }
+    keypad_enter_as_commit(ctx, raw);
+}
+
+/// Gives the keypad Enter presses of `raw` Cmd alone ([`keypad_enter_commits`]).
+fn keypad_enter_as_commit(ctx: &egui::Context, raw: &mut egui::RawInput) {
     let platform = craft::keymap::egui::platform(ctx);
     for event in &mut raw.events {
         if let egui::Event::Key { key: egui::Key::Enter, physical_key: Some(egui::Key::NumpadEnter), modifiers, .. } = event {
             *modifiers = craft::keymap::Mods { cmd: true, ..Default::default() }.to_egui(platform);
+        }
+    }
+}
+
+fn editor_keyboard_key() -> egui::Id {
+    egui::Id::unique("photocraft.type-editor-keyboard")
+}
+
+/// Notes whether the type editor has the keyboard in the running window's pass, for [`WindowKeypadEnter`]. One window
+/// holds the record: the editor moving to another window replaces it, a document window's pass starts with `false`
+/// (`shortcuts::around_document_window`) and the end of the edit clears it ([`clear_editor_keyboard`]), so a window the
+/// editor left keeps none.
+pub(crate) fn note_editor_keyboard(ctx: &egui::Context, has: bool) {
+    let key = editor_keyboard_key();
+    let viewport = ctx.viewport_id();
+    ctx.data_mut(|d| {
+        if has {
+            d.insert_temp(key, viewport);
+        } else if d.get_temp::<egui::ViewportId>(key) == Some(viewport) {
+            d.remove_temp::<egui::ViewportId>(key);
+        }
+    });
+}
+
+/// Drops the record of [`note_editor_keyboard`]: the edit has ended, in whatever window it had the keyboard.
+pub(crate) fn clear_editor_keyboard(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove_temp::<egui::ViewportId>(editor_keyboard_key()));
+}
+
+/// [`keypad_enter_commits`] for the document windows: the app's `raw_input_hook` runs for the main window only (#16897).
+/// It must be added ahead of the runtime's plugin (`app::framework::install`), whose input hook routes the keys.
+pub(crate) struct WindowKeypadEnter;
+
+impl egui::Plugin for WindowKeypadEnter {
+    fn debug_name(&self) -> &'static str {
+        "photocraft.window_keypad_enter"
+    }
+
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        let viewport = input.viewport_id;
+        if viewport != egui::ViewportId::ROOT && ctx.data(|d| d.get_temp::<egui::ViewportId>(editor_keyboard_key())) == Some(viewport) {
+            keypad_enter_as_commit(ctx, input);
         }
     }
 }
@@ -52,6 +99,10 @@ pub(super) fn begin_edit(app: &mut PhotocraftApp, ctx: &egui::Context, id: Layer
         && !shows_own_layout(&doc, t)
     {
         app.run("type.edit", json!({"layer": id.0, "coalesce": key}))?;
+        // The editor is installed after this command re-renders the imported text.
+        if latest_step_matches(app, key) {
+            app.recorded_type_edit = current_row_id(app).map(|row| (key.to_owned(), vec![row]));
+        }
     }
     focus_editor(ctx);
     Ok(())
@@ -281,6 +332,73 @@ pub(crate) fn toggle_hyphenate(app: &mut PhotocraftApp) {
     set_style(app, &ed, (a, b), json!({ "hyphenate": on }), true);
 }
 
+/// Preferences ▸ Type ▸ Automatic detection of Bulleted and Numbered lists while typing (#17396). When the space just
+/// typed before char `caret` completes "1. ", "a) ", "* " or "- " at the start of a paragraph that is no list item yet,
+/// those characters go and the paragraph becomes a numbered, lettered or bulleted list item (a bullet is the typed
+/// character), in the typing session's history step. Returns the caret, now at the paragraph start; `None` keeps the
+/// text as typed. Other triggers were not measured in the reference application and stay text.
+pub(super) fn start_list(app: &mut PhotocraftApp, caret: usize) -> Option<usize> {
+    if !app.session.prefs().type_.auto_list_detection {
+        return None;
+    }
+    let ed = app.ui.text_edit.clone()?;
+    let t = text_layer(&app.session.active()?.doc, LayerId(ed.layer))?;
+    let end = super::byte_of(&t.text, caret);
+    let start = t.text.get(..end)?.rfind(['\n', '\r']).map_or(0, |i| i + 1);
+    let typed = t.text.get(start..end)?;
+    // The marker as the list model stores it: a bullet is the typed character.
+    let list = match typed {
+        "1. " => json!({"numbering": "decimal", "suffix": "."}),
+        "a) " => json!({"numbering": "lowerAlpha", "suffix": ")"}),
+        "* " | "- " => json!({"bullet": typed.get(..1)?}),
+        _ => return None,
+    };
+    // In a paragraph that already is a list item the characters stay.
+    if paragraph_list_at(t, start).is_some() {
+        return None;
+    }
+    // A style chosen at the caret is for the item's text, which starts where the removed characters did.
+    let pending = super::insertion_style::pending(app).cloned();
+    let first = caret.checked_sub(typed.chars().count())?;
+    // One command, so the session gets one undo step: none shows the paragraph without both the characters and the list.
+    let params = json!({
+        "layer": ed.layer,
+        "replace": {"start": first, "end": caret, "text": ""},
+        "paragraph": {"list": list},
+        "coalesce": ed.session,
+    });
+    crate::type_transform::finish(app);
+    if let Err(e) = app.run("type.edit", params) {
+        app.ui.status = e;
+        app.ui.status_error = true;
+        return None;
+    }
+    if let Some(ed) = app.ui.text_edit.as_mut() {
+        ed.caret = first;
+        ed.anchor = first;
+    }
+    app.ui.type_insertion_style = pending.and_then(|mut p| {
+        p.caret = first;
+        p.revision = app.session.active()?.revision;
+        Some(p)
+    });
+    Some(first)
+}
+
+/// The list style of the paragraph that starts at byte `start` of `t`.
+fn paragraph_list_at(t: &TextLayer, start: usize) -> Option<photocraft_doc::text::ListStyle> {
+    let mut at = 0usize;
+    let mut list = None;
+    for r in t.paragraph_runs() {
+        if at > start {
+            break;
+        }
+        list = r.style.list;
+        at = at.saturating_add(r.len);
+    }
+    list
+}
+
 /// End the editing session. A new layer left empty is deleted; a new layer is named after its text.
 pub fn commit(app: &mut PhotocraftApp) {
     commit_with(app, egui::Modifiers::NONE);
@@ -300,6 +418,34 @@ pub fn commit_with(app: &mut PhotocraftApp, _mods: egui::Modifiers) {
 pub(crate) fn commit_before_selecting(app: &mut PhotocraftApp, selected: &[u64]) {
     let switches = selected.len() > 1 && app.ui.text_edit.as_ref().is_some_and(|ed| !selected.contains(&ed.layer));
     commit_ending(app, !switches);
+}
+
+/// End a matching nonempty ordinary Type creation before Lock All makes its target uneditable.
+/// Empty and conversion commits leave their layer in place until the panel lock has applied.
+pub(crate) fn commit_before_locking(app: &mut PhotocraftApp, targets: &[u64]) {
+    let Some(ed) = app.ui.text_edit.as_ref().filter(|ed| ed.created && !ed.mask) else { return };
+    let layer = LayerId(ed.layer);
+    if edit_home(app, ed) != app.session.active_index() || !targets.contains(&ed.layer) || current_text(app, layer).is_none_or(|text| text.trim().is_empty()) {
+        return;
+    }
+    // These commits delete the working layer or turn it into a selection/ink fill. Keep the
+    // panel's lock target alive by applying Lock All without ending those sessions first.
+    let Some(state) = app.session.active() else { return };
+    let Some(text) = text_layer(&state.doc, layer) else { return };
+    if photocraft_engine::type_cmds::commits_as_selection(state.doc.mode, text) || photocraft_engine::type_cmds::commits_as_ink_fill(state, layer) {
+        return;
+    }
+    commit_ending(app, true);
+}
+
+/// Whether committing the open edit turns its text into a selection or ink and deletes its layer: a Type Mask, and new
+/// text in the modes that keep no type layer (#12041, #17919).
+pub(crate) fn commit_removes_layer(app: &PhotocraftApp) -> bool {
+    let (Some(ed), Some(st)) = (app.ui.text_edit.as_ref(), app.session.active()) else { return false };
+    let layer = LayerId(ed.layer);
+    let Some(text) = text_layer(&st.doc, layer).filter(|text| !text.text.trim().is_empty()) else { return ed.mask };
+    ed.mask
+        || ed.created && (photocraft_engine::type_cmds::commits_as_selection(st.doc.mode, text) || photocraft_engine::type_cmds::commits_as_ink_fill(st, layer))
 }
 
 /// End the match selection Find and Replace Text showed on the canvas. Showing a match is a view of it, not an
@@ -470,6 +616,12 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         projects_glyphs = false;
     }
     let Some(ed) = app.ui.text_edit.take() else { return };
+    // An undone step still counts while it is available to redo.
+    let recorded = app
+        .recorded_type_edit
+        .take()
+        .is_some_and(|(key, rows)| key == ed.session && app.session.active().is_some_and(|st| rows.iter().any(|&id| st.history.row_of(id).is_some())))
+        || latest_step_matches(app, &ed.session);
     app.ui.type_mask_layer_changes = None;
     if let Some(tool) = app.ui.text_edit_return_tool.take()
         && app.ui.tool.is_type()
@@ -535,7 +687,7 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
             app.ui.status = error;
             app.ui.status_error = true;
         }
-    } else if ends_an_edit && worked_on_layer(app, &ed) && !session_recorded(app, &ed) {
+    } else if ends_an_edit && worked_on_layer(app, &ed) && !recorded {
         // Ending an edit of an existing layer is a step of its own even when the session changed
         // nothing (#12050), so the History list shows the edit the user just ended. The Cancel
         // button ends through `cancel`, which never runs this.
@@ -557,23 +709,53 @@ fn mask_operation(mode: Option<MaskSelectionMode>) -> &'static str {
 /// A coalesce key for one deliberate step inside a typing session: the ⇧⌘ character toggles are one
 /// history step per press (their place in the reference application's one-state rule is not
 /// measured, #17904), so each press takes a fresh key and no two presses share a state. The key
-/// still names the session, which is how [`session_recorded`] knows the session already opened a
+/// still names the session, which is how [`remember_history_step`] knows the session already opened a
 /// state and must not add an empty one when the edit ends (#12050).
 fn session_step_key(app: &mut PhotocraftApp, session: &str) -> String {
     format!("{session}-{}", app.ui.alloc_id())
 }
 
-/// Has this session opened a history state of its own? Its typing carries the session's key, and
-/// its one-step-per-press keys ([`session_step_key`]) carry that key with a press number, so the
-/// state they leave names the session that made it. Ending such a session adds nothing: the undo
-/// step the user just made is already there, and an empty state behind it would be a History row
-/// that undoes nothing. A state left by an *earlier* session carries that session's key, so a
-/// later unchanged edit of the same layer still records its own (#12050).
-fn session_recorded(app: &PhotocraftApp, ed: &TextEdit) -> bool {
-    app.session.active().is_some_and(|st| recorded_in(st, ed))
+/// Remember a Type edit's history step even if a later command changes the coalescing key.
+pub(crate) fn remember_history_step(app: &mut PhotocraftApp) {
+    if let Some(ed) = &app.ui.text_edit
+        && !ed.created
+        && ed.document.is_none_or(|doc| active_doc_id(app) == Some(doc))
+        && latest_step_matches(app, &ed.session)
+        && let Some(st) = app.session.active()
+        && let Some(row) = st.history.row_id(st.history.past_len())
+    {
+        let Some((_, rows)) = app.recorded_type_edit.as_mut().filter(|(key, _)| *key == ed.session) else {
+            app.recorded_type_edit = Some((ed.session.clone(), vec![row]));
+            return;
+        };
+        // Coalesced keystrokes share a row. Undo can discard the newest step
+        // while the history limit can evict the oldest, so remember both.
+        if rows.last() == Some(&row) {
+            return;
+        }
+        if rows.len() > st.history.max_states {
+            let kept: std::collections::HashSet<_> = st.history.kept_ids().collect();
+            rows.retain(|id| kept.contains(id));
+        }
+        rows.push(row);
+    }
 }
 
-/// [`session_recorded`] for the document `st`.
+/// The id of the active document's current history state.
+fn current_row_id(app: &PhotocraftApp) -> Option<u64> {
+    let history = &app.session.active()?.history;
+    history.row_id(history.past_len())
+}
+
+fn latest_step_matches(app: &PhotocraftApp, session: &str) -> bool {
+    app.session
+        .active()
+        .and_then(|st| st.coalesce.as_deref())
+        .and_then(|key| key.strip_prefix(session))
+        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('-'))
+}
+
+/// Has this session opened a history state of its own in the document `st`?
 fn recorded_in(st: &photocraft_engine::DocState, ed: &TextEdit) -> bool {
     let pressed = format!("{}-", ed.session);
     st.coalesce.as_deref().is_some_and(|k| k == ed.session || k.starts_with(pressed.as_str()))
@@ -658,13 +840,16 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
 /// session's own commands (its coalesce key) and the History steps (Undo / Redo, Step Backward /
 /// Forward, Toggle Last State and the History panel's states), which reach the session's step
 /// themselves, keep it open; ending it first would spend one of their steps. So do the commands
-/// that leave the document alone (queries, the tool colours). A mask with text keeps
-/// today's behaviour.
+/// that leave the document alone (queries, the tool colours) and Save and Load Default Type Styles,
+/// which record no step (#27923). A mask with text keeps today's behaviour. The command also learns
+/// here which layer is the mask's working layer.
 pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) {
-    let Some(ed) = app.ui.text_edit.as_ref().filter(|ed| ed.mask) else { return };
+    let mask = app.ui.text_edit.as_ref().filter(|ed| ed.mask);
+    app.session.type_mask_layer = mask.filter(|ed| edit_home(app, ed).is_some_and(|home| app.session.active_index() == Some(home))).map(|ed| LayerId(ed.layer));
+    let Some(ed) = mask else { return };
     let own = format!("{}-", ed.session);
     let key = params.get("coalesce").and_then(serde_json::Value::as_str);
-    if key.is_some_and(|k| k == ed.session || k.starts_with(own.as_str())) || steps_history(id) || leaves_document(id) {
+    if key.is_some_and(|k| k == ed.session || k.starts_with(own.as_str())) || steps_history(id) || leaves_document(id) || DEFAULT_TYPE_STYLES.contains(&id) {
         return;
     }
     let Some(home) = edit_home(app, ed).and_then(|i| app.session.documents().get(i)) else { return };
@@ -673,6 +858,9 @@ pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &
         commit_ending(app, false);
     }
 }
+
+/// Type › Save and Load Default Type Styles: a text edit stays open through them.
+const DEFAULT_TYPE_STYLES: [&str; 2] = ["type.saveDefaultTypeStyles", "type.loadDefaultTypeStyles"];
 
 /// Commands that don't change the document: the engine's queries (`type.info`, `command.list`,
 /// every `.list`, `.get` and `.info` reader and the few others named here) and the colour commands
@@ -729,6 +917,7 @@ pub fn cancel(app: &mut PhotocraftApp) {
     crate::type_box_preview::discard(app);
     crate::type_transform::reset(app);
     let Some(ed) = app.ui.text_edit.take() else { return };
+    app.recorded_type_edit = None;
     if let Some(tool) = app.ui.text_edit_return_tool.take()
         && app.ui.tool.is_type()
     {
@@ -776,7 +965,7 @@ fn cancel_mask(app: &mut PhotocraftApp, ed: &TextEdit) {
 /// deletes the working layer instead.
 fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit) {
     if ed.mask {
-        if !session_recorded(app, ed) {
+        if !latest_step_matches(app, &ed.session) {
             return;
         }
         let layer = LayerId(ed.layer);
@@ -819,6 +1008,10 @@ fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit) {
         let _ = app.run("type.edit", json!({"layer": ed.layer, "name": name, "coalesce": ed.session}));
     }
 }
+
+#[cfg(test)]
+#[path = "auto_list_detection_tests.rs"]
+mod auto_list_detection_tests;
 
 #[cfg(test)]
 #[path = "bare_caret_pending_style_tests.rs"]

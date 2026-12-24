@@ -77,6 +77,28 @@ fn several_layers_leave_duplicate_empty_and_as_greyed_and_empty() {
     assert_eq!(r#as.accesskit_node().value().as_deref(), Some(""), "and empty");
 }
 
+/// #28113: a Background keeps its name in a new document, so As: is greyed on it; another destination frees it again.
+#[test]
+fn a_background_greys_as_on_its_name_only_for_new() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    for name in ["Card", "Poster"] {
+        app.run("file.new", json!({"width": 40, "height": 30, "name": name})).unwrap();
+    }
+    let card = app.session.documents()[0].doc.id.0.to_string();
+    super::duplicate_layer_ui::open(&mut app).unwrap();
+    let mut h = harness(app);
+    h.run_steps(4);
+    let id = top(h.state());
+    set(h.state_mut(), id, "name", json!("Foo")).unwrap();
+    for (document, greyed, shown) in [("new", true, "Background"), (card.as_str(), false, "Foo")] {
+        set(h.state_mut(), id, "document", json!(document)).unwrap();
+        h.run_steps(4);
+        let r#as = field(&h, "As");
+        assert_eq!(r#as.accesskit_node().is_disabled(), greyed, "{document}");
+        assert_eq!(r#as.accesskit_node().value().as_deref(), Some(shown), "{document}");
+    }
+}
+
 #[test]
 fn the_destination_name_is_always_shown_and_takes_input_only_for_new() {
     let mut h = dialog(false);
@@ -146,6 +168,26 @@ fn new_set_before_the_first_draw_still_focuses_name() {
     field(&h, "As").click();
     h.run_steps(4);
     assert!(field(&h, "As").is_focused(), "Name takes the focus once, not on every draw");
+}
+
+/// The dialog opens on a remembered Document = New: the value it opens with is no change, so As: keeps the opening
+/// focus and typing names the copy, not the new document (#23551).
+#[test]
+fn new_restored_at_open_leaves_the_focus_on_as() {
+    use craft::ui::patterns::form_dialogs::DialogFields;
+    use craft::ui::runtime::memory::{SaveKey, set_saved_value};
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let mut saved = DialogFields::new();
+    saved.set("document", "new");
+    set_saved_value::<Option<DialogFields>>(app.ctx(), &SaveKey::named(crate::dialogs::params::memory_scope(super::duplicate_layer_ui::KEY)), Some(saved));
+    app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Paint"})).unwrap();
+    super::duplicate_layer_ui::open(&mut app).unwrap();
+    let mut h = harness(app);
+    h.run_steps(4);
+    assert!(!field(&h, "Name").accesskit_node().is_disabled(), "the dialog opened on the remembered Document = New");
+    assert!(field(&h, "As").is_focused(), "As: keeps the opening focus");
+    assert!(!field(&h, "Name").is_focused(), "a Document = New the dialog opened with does not move the focus");
 }
 
 #[test]

@@ -722,6 +722,18 @@ pub fn parse_placed_warp(key: &[u8; 4], data: &[u8]) -> Option<photocraft_geom::
     warp_of(get_desc(&d, "quiltWarp").or_else(|| get_desc(&d, "warp"))?).flatten()
 }
 
+/// Whether a `SoLd`/`SoLE` block stores a warp that [`parse_placed_warp`] can't read (an
+/// unmeasured cylinder, an unknown style, a broken mesh), so the layer's stored pixels are warped
+/// but a re-render from the source would draw it flat (#10518). `false` for no warp, `warpNone`,
+/// a readable warp and any other block.
+pub fn placed_warp_unreadable(key: &[u8; 4], data: &[u8]) -> bool {
+    if key != b"SoLd" && key != b"SoLE" {
+        return false;
+    }
+    let Some(d) = data.get(8..).and_then(parse_prefix_versioned) else { return false };
+    get_desc(&d, "quiltWarp").or_else(|| get_desc(&d, "warp")).is_some_and(|w| warp_of(w).is_none())
+}
+
 /// A `warp` or `quiltWarp` descriptor (the `SoLd` key, or the whole descriptor after a `PlLd`
 /// record's corners) as a warp: `Some(None)` for no warp (`warpNone`, or a warp that moves
 /// nothing), `None` when it can't be read (an unknown style, missing bounds, a mesh that is
