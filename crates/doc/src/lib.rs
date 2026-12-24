@@ -1235,9 +1235,9 @@ pub struct FileEncoding {
     /// where the count must still hold. A document's own Save or Save As clears it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_images: Option<u32>,
-    /// PSD/PSB: whether the document's file holds the real merged image (`Some(false)`: a white
+    /// PSD: whether the document's file holds the real merged image (`Some(false)`: a white
     /// placeholder), as opened or as last saved. File › Save keeps it that way, whatever the
-    /// preference says (#28449). `None` follows the preference.
+    /// preference says (#28449). `None` follows the preference, as a PSB does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub psd_merged_image: Option<bool>,
 }

@@ -58,7 +58,7 @@ pub struct SaveOpts {
     /// PSD/PSB: write the real merged image (Preferences › File Handling › Maximize PSD and PSB
     /// File Compatibility).
     pub psd_maximize_compatibility: bool,
-    /// PSD/PSB: a plain Save, which keeps the merged image the document's file has or lacks
+    /// PSD: a plain Save, which keeps the merged image the document's file has or lacks
     /// ([`photocraft_doc::FileEncoding::psd_merged_image`]) over the field above.
     pub keep_merged_image: bool,
     /// `.pcraft`: request the full-size composite (`"pcraftFullComposite"`; unset, Preferences ›

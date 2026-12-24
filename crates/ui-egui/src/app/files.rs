@@ -624,7 +624,7 @@ impl PhotocraftApp {
         self.save_as_step(path, params.get("tiffLayers").and_then(Value::as_bool), choices)
     }
 
-    /// A plain Save's `choices`: a PSD or PSB keeps the merged image its file has or lacks,
+    /// A plain Save's `choices`: a PSD keeps the merged image its file has or lacks,
     /// whatever the preference, unless they answer that (#28449).
     fn with_own_merged_image(&self, choices: FormatChoices) -> FormatChoices {
         let own = self.session.active().and_then(|st| st.doc.file_encoding.psd_merged_image);
@@ -633,9 +633,14 @@ impl PhotocraftApp {
 
     /// Document `doc` was written to `path` by a save with (`merged`) or without the real merged
     /// image, which its later plain Saves keep. Called before [`Self::saved`] or
-    /// [`Self::saved_automation`]; a copy leaves the document as it was.
-    pub(crate) fn note_merged_image(&mut self, doc: DocId, path: &str, merged: bool, copy: bool) {
-        if !copy && let Some(st) = self.session.document_mut(doc) {
+    /// [`Self::saved_automation`]; a copy leaves the document as it was, and so does a user's save
+    /// that the writer can't confirm, such as a download in the browser.
+    pub(crate) fn note_merged_image(&mut self, doc: DocId, path: &str, merged: bool, copy: bool, automation: bool) {
+        let confirmed = automation || !self.services.write_unconfirmed;
+        if !copy
+            && confirmed
+            && let Some(st) = self.session.document_mut(doc)
+        {
             st.note_merged_image(path, merged);
         }
     }
@@ -753,7 +758,7 @@ impl PhotocraftApp {
         let write = self.services.write.as_mut().ok_or("no writer configured")?;
         write(&path, &bytes)?;
         let revision = saved_revision_after_write(!self.services.write_unconfirmed, written, previous);
-        self.note_merged_image(doc, &path, settings.psd_maximize_compatibility, copy);
+        self.note_merged_image(doc, &path, settings.psd_maximize_compatibility, copy, false);
         self.saved(doc, revision, &path, &warnings, copy);
         Ok(Some((path, warnings)))
     }
@@ -1095,7 +1100,7 @@ impl PhotocraftApp {
             message: "automation write authority is not configured".into(),
         })?;
         write(&target, &bytes)?;
-        self.note_merged_image(doc, &target, settings.psd_maximize_compatibility, copy);
+        self.note_merged_image(doc, &target, settings.psd_maximize_compatibility, copy, true);
         self.saved_automation(doc, revision, &target, location.as_deref(), &warnings, copy);
         Ok(reply(&target, &warnings))
     }
@@ -1706,11 +1711,25 @@ mod tests {
                 assert_eq!(save(&agent(None)), own, "{case}: automation's plain save");
                 assert_eq!(save(&menu("file.saveAs", json!({"path": "fail.psd", "maximizeCompatibility": !own}))), !own, "{case}: the answer wins");
                 assert_eq!(save(&menu("file.save", json!({}))), own, "{case}: the failed save left the choice");
+                assert_eq!(save(&menu("file.save", json!({"maximizeCompatibility": !own}))), !own, "{case}: an answer to a plain Save wins");
+                assert_eq!(save(&agent(None)), !own, "{case}: and is kept");
                 assert_eq!(save(&menu("file.saveAs", json!({"path": "b.psd"}))), preferred, "{case}: Save As follows the preference");
                 assert_eq!(save(&menu("file.save", json!({}))), preferred, "{case}: and the next Save keeps it");
                 assert_eq!(save(&menu("file.saveAs", json!({"path": "b.psd", "maximizeCompatibility": !preferred}))), !preferred, "{case}: an answer");
                 assert_eq!(save(&agent(None)), !preferred, "{case}: is kept too");
                 assert_eq!(save(&agent(Some("c.psd"))), preferred, "{case}: a scripted save to a path follows the preference");
+                let download = |app: &mut PhotocraftApp| {
+                    app.services.write_unconfirmed = true;
+                    menu("file.saveAs", json!({"path": "d.psd", "maximizeCompatibility": !preferred}))(app);
+                };
+                assert_eq!(save(&download), !preferred, "{case}: a download");
+                assert_eq!(save(&agent(None)), preferred, "{case}: nobody knows if it was kept, so the choice stays");
+                assert_eq!(save(&agent(Some("e.psb"))), preferred, "{case}: a PSB follows the preference");
+                let other = |app: &mut PhotocraftApp| {
+                    app.session.prefs.edit(|p| p.file_handling.maximize_psd_compatibility = if preferred { Ask::Never } else { Ask::Always });
+                    agent(None)(app);
+                };
+                assert_eq!(save(&other), !preferred, "{case}: also its plain Save, when the preference changes");
             }
         }
     }

@@ -165,11 +165,16 @@ impl crate::DocState {
     }
 
     /// A finished save, not of a copy, wrote `path` with the real merged image (`merged`) or
-    /// without it: a PSD or PSB keeps that for its later plain Saves (#28449). Like
-    /// [`Self::saved_to`], no history step.
+    /// without it: a PSD keeps that for its later plain Saves (#28449), and a PSB follows the
+    /// preference. Like [`Self::saved_to`], no history step.
     pub fn note_merged_image(&mut self, path: &str, merged: bool) {
-        if matches!(extension(path).as_deref(), Some("psd" | "psb")) && self.doc.file_encoding.psd_merged_image != Some(merged) {
-            Arc::make_mut(self.doc_mut()).file_encoding.psd_merged_image = Some(merged);
+        let own = match extension(path).as_deref() {
+            Some("psd") => Some(merged),
+            Some("psb") => None,
+            _ => return,
+        };
+        if self.doc.file_encoding.psd_merged_image != own {
+            Arc::make_mut(self.doc_mut()).file_encoding.psd_merged_image = own;
         }
     }
 

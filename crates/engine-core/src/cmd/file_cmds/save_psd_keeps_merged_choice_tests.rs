@@ -41,20 +41,20 @@ fn an_opened_psd_knows_its_choice_and_a_psb_follows_the_preference() {
 }
 
 #[test]
-fn a_saves_choice_outlives_undo_and_only_a_psd_or_psb_makes_one() {
+fn a_saves_choice_outlives_undo_and_only_a_psd_makes_one() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
-    for (path, merged) in [("a.psd", false), ("a.psb", true)] {
+    for (path, merged, want) in [("a.psd", false, Some(false)), ("a.psb", false, None), ("a.psd", true, Some(true)), ("a.psb", true, None)] {
         let st = s.active_mut().unwrap();
         st.note_merged_image(path, merged);
         st.note_merged_image("a.pcraft", !merged);
         st.note_merged_image("a.tif", !merged);
-        assert_eq!(choice(&s), Some(merged), "{path}");
+        assert_eq!(choice(&s), want, "{path}");
         assert!(s.undo());
-        assert_eq!(choice(&s), Some(merged), "{path}: after Undo");
+        assert_eq!(choice(&s), want, "{path}: after Undo");
         assert!(s.redo());
-        assert_eq!(choice(&s), Some(merged), "{path}: after Redo");
+        assert_eq!(choice(&s), want, "{path}: after Redo");
     }
 }
 
