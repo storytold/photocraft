@@ -72,6 +72,15 @@ fn points(p: &Value) -> Result<Vec<[f32; 3]>> {
     Ok(out)
 }
 
+/// The stroke's random series (#31194). The tool sends a new one with every press, so the recorded
+/// params repeat their strokes; without it a command keeps one fixed series.
+fn stroke_seed(p: &Value) -> Result<u32> {
+    match p.get("seed") {
+        None | Some(Value::Null) => Ok(0),
+        Some(v) => v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| err("`seed` must be a whole number 0..4294967295")),
+    }
+}
+
 fn style_of(p: &Value) -> Result<Style> {
     match p.get("style") {
         None | Some(Value::Null) => Ok(Style::TightShort),
@@ -392,6 +401,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     // Percent of the channel range; 0 (paint everywhere) is the default, as in Photoshop.
     let tolerance = ranged(p, "tolerance", 0.0, 0.0, 100.0)? / 100.0;
     let style = style_of(p)?;
+    let stroke_seed = stroke_seed(p)?;
     // The stamp mixes the source in by coverage, so only Normal is right elsewhere; other modes
     // need a stroke buffer (blending each dab with the already-mixed result rings every dab edge).
     // Hue, Saturation, Color and Luminosity work on a Lab or CMYK document's own channels (#18330).
@@ -438,7 +448,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     // Compare document modes: the pixel format reads Indexed and Multichannel as RGB (#12826).
     let src_surface = source_surface(s, id, p)?;
     // Truncating a huge row index only changes the seed.
-    let seed = RNG_SEED ^ p.get("state").and_then(Value::as_u64).map_or(0, |i| i as u32);
+    let seed = RNG_SEED ^ stroke_seed ^ p.get("state").and_then(Value::as_u64).map_or(0, |i| i as u32);
     // The generator follows the level lines of the source's brightness inside the canvas (#18336).
     let canvas = s.active().ok_or(EngineError::NoDocument)?.doc.bounds();
     let light = |x: f32, y: f32| {

@@ -52,7 +52,7 @@ pub(crate) fn resolve_render_seed(id: &str, p: &mut Value) {
 
 /// A new nonzero seed on each call, on native and on the web: the process's random hash keys,
 /// the wall clock and a call counter (so two calls in the same instant still differ).
-fn fresh_seed() -> u32 {
+pub fn fresh_seed() -> u32 {
     use std::hash::{BuildHasher, Hasher};
     use std::sync::atomic::{AtomicU64, Ordering};
     static DRAWS: AtomicU64 = AtomicU64::new(0);

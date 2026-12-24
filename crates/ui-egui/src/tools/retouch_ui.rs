@@ -381,6 +381,8 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
                 "style": o.art_history_style,
                 "area": o.art_history_area,
                 "tolerance": o.art_history_tolerance,
+                // Every press paints its own random strokes; recorded, it repeats them (#31194).
+                "seed": photocraft_engine::filters_ext::fresh_seed(),
                 "opacity": app.session.tools.brush.opacity * 100.0,
                 // The bar's Mode list (#18329): the engine paints it or refuses it with a message.
                 "mode": app.session.tools.brush.mode.label(),
@@ -1493,6 +1495,10 @@ mod remove_pending_controls_tests;
 #[cfg(test)]
 #[path = "art_history_hold_tests.rs"]
 mod art_history_hold_tests;
+
+#[cfg(test)]
+#[path = "art_history_random_strokes_tests.rs"]
+mod art_history_random_strokes_tests;
 
 #[cfg(test)]
 #[path = "art_history_move_rate_tests.rs"]
