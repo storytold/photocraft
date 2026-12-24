@@ -523,8 +523,10 @@ fn written_page_height(pdf: &[u8]) -> Option<f64> {
 /// that can't be read is an error; one without text annotations gives no notes.
 pub fn read_notes(bytes: &[u8]) -> Result<(Vec<photocraft_doc::Note>, f64), IoError> {
     use craft_pdf::syntax::object::{Array, Dict, Name, Object, Rect, String as PdfString};
-    let pdf = craft_pdf::open_slice_with_options(bytes, None, &craft_pdf::OpenOptions::default())
-        .map_err(|e| IoError::Unsupported(format!("the PDF could not be read: {e:?}")))?;
+    let pdf = craft_pdf::open_slice_with_options(bytes, None, &craft_pdf::OpenOptions::default()).map_err(|e| match e {
+        craft_pdf::OpenError::Allocation => IoError::OutOfMemory("not enough memory to read the PDF".into()),
+        e => IoError::Unsupported(format!("the PDF could not be read: {e:?}")),
+    })?;
     let pages = pdf.pages();
     let Some(page) = pages.first() else {
         return Err(IoError::Unsupported("the PDF has no pages".into()));
