@@ -73,3 +73,25 @@ fn cancel_and_escape_keep_the_method_and_the_confirmed_output() {
         assert_eq!(shown(h.state(), id), ("pattern".to_owned(), 144.0), "escape {escape}");
     }
 }
+
+#[test]
+fn cancelling_a_recorded_step_editor_keeps_the_menu_method() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.background_jobs = false;
+    new_document(&mut app);
+    let id = open(&mut app);
+    set(&mut app, id, "method", json!("halftone"));
+    let ctx = app.ctx().clone();
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    passes(&mut app);
+
+    new_document(&mut app);
+    let id = crate::panels::actions::open_recorded_editor(&mut app, COMMAND, &json!({"method": "threshold"})).unwrap();
+    passes(&mut app);
+    assert_eq!(shown(&app, id).0, "threshold");
+    crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
+    passes(&mut app);
+
+    let id = open(&mut app);
+    assert_eq!(shown(&app, id).0, "halftone");
+}

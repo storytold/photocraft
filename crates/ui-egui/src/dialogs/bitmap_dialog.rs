@@ -52,9 +52,27 @@ pub(crate) fn defaults(app: &PhotocraftApp, f: &mut DialogFields) {
     };
 }
 
+/// Set while [`opening_recorded_step`] opens an editor.
+fn recorded_step_flag() -> egui::Id {
+    egui::Id::unique("bitmap recorded step")
+}
+
+/// Runs `open` as the opening of a recorded step's editor: a Bitmap dialog opened in it keeps no method on close, as its
+/// method is the step's and not a choice made from the menu.
+pub(crate) fn opening_recorded_step<T>(app: &mut PhotocraftApp, open: impl FnOnce(&mut PhotocraftApp) -> T) -> T {
+    let ctx = app.ctx().clone();
+    ctx.data_mut(|data| data.insert_temp(recorded_step_flag(), true));
+    let opened = open(app);
+    ctx.data_mut(|data| data.remove::<bool>(recorded_step_flag()));
+    opened
+}
+
 /// Keeps the chosen method for the next opening however the dialog closes (#28997). Only the method: the other values
 /// are remembered at OK alone, so it goes into the dialog's saved values beside them.
-pub(crate) fn keep_method_on_close(dialog: HostedParamDialog) -> HostedParamDialog {
+pub(crate) fn keep_method_on_close(ctx: &egui::Context, dialog: HostedParamDialog) -> HostedParamDialog {
+    if ctx.data(|data| data.get_temp::<bool>(recorded_step_flag())).unwrap_or(false) {
+        return dialog;
+    }
     dialog.on_close_values(|ctx, fields, _| {
         let Some(method) = fields.text("method") else { return };
         let key = SaveKey::named(crate::dialogs::params::memory_scope(COMMAND));
