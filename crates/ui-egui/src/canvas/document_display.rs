@@ -525,6 +525,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     // The view commands asked of this view (a menu row, an action step, a new document's fit) run in the canvas's pass.
     let queued = view.pending.clone();
     let mut bound = given;
+    // The centred smart line is measured on the GPU canvas only; over a picture drawn on the CPU it stays opaque (#25436).
+    // A document the GPU canvas gives up on (too large for its textures) shows that only once its picture is prepared,
+    // after the lines: the canvas's last pass tells, and a line shows only while a drag goes on.
+    let cpu_key = id.with("cpu picture");
+    let on_cpu = app.gpu.is_none() || !gpu_ok || ctx.data(|data| data.get_temp::<bool>(cpu_key)).unwrap_or(false);
     let mut canvas = Canvas::new(label.clone())
         .id(id)
         .view(Bind::bound(&mut bound))
@@ -538,6 +543,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         .with_rulers(super::rulers::strips(app, host))
         .view_follows_pointer(follows_pointer)
         .precise_cursors(app.session.prefs().cursors.other == photocraft_engine::prefs::OtherCursor::Precise)
+        .whole_pixel_smart_lines(on_cpu)
         .tool_regions(regions);
     if let Some((from, anchor)) = ease {
         canvas = canvas.ease_from(from, anchor);
@@ -668,8 +674,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             None => CompositePrep::over_checker(app, ctx, idx, output, live.as_ref(), baked, cells.is_some()).map(Prepared::Cpu),
         };
         release_unmixed(app, ctx, (doc.id, output), prepared.as_ref());
-        if prepared.is_some() {
+        if let Some(prepared) = &prepared {
             picture_cost(ctx, &mut picture_ms, "picture", picture_started);
+            ctx.data_mut(|data| data.insert_temp(cpu_key, matches!(prepared, Prepared::Cpu(_))));
         }
         // The grid reads the committed composite: with the GPU picture on there is no CPU one yet, and one with the
         // checkerboard mixed in has the cells' colours, which matters only at the zooms the grid draws at.

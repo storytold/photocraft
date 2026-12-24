@@ -186,6 +186,9 @@ jobs:
         PHOTOCRAFT_CORPUS_TESTS=1
         RAYON_NUM_THREADS=4
       timeout-minutes: 100
+      # A build of nearly every crate can use up a hosted runner's memory, and the runner then shuts
+      # down mid-build (exit 143). Not on the cluster runners, whose containers can't add swap.
+      add-swap: ${{ !(github.ref == 'refs/heads/main' && github.event_name != 'pull_request') }}
       cache-workspace-crates: true
       # These three depend on nearly the whole workspace, so nearly every change rebuilds their
       # test executables anyway: of 192 merged PRs that touched Rust code, at most 1 could have
