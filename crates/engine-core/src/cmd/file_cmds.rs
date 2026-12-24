@@ -164,7 +164,17 @@ impl crate::DocState {
         renamed
     }
 
-    /// Gives `restored`, a document from history, the file identity [`Self::saved_to`] changes outside history.
+    /// A finished save, not of a copy, wrote `path` with the real merged image (`merged`) or
+    /// without it: a PSD or PSB keeps that for its later plain Saves (#28449). Like
+    /// [`Self::saved_to`], no history step.
+    pub fn note_merged_image(&mut self, path: &str, merged: bool) {
+        if matches!(extension(path).as_deref(), Some("psd" | "psb")) && self.doc.file_encoding.psd_merged_image != Some(merged) {
+            Arc::make_mut(self.doc_mut()).file_encoding.psd_merged_image = Some(merged);
+        }
+    }
+
+    /// Gives `restored`, a document from history, the file identity [`Self::saved_to`] and
+    /// [`Self::note_merged_image`] change outside history.
     pub(crate) fn keep_file_identity(&self, restored: &mut Arc<Document>) {
         if restored.name != self.doc.name {
             Arc::make_mut(restored).name.clone_from(&self.doc.name);
@@ -172,6 +182,10 @@ impl crate::DocState {
         let source_images = self.doc.file_encoding.source_images;
         if restored.file_encoding.source_images != source_images {
             Arc::make_mut(restored).file_encoding.source_images = source_images;
+        }
+        let merged = self.doc.file_encoding.psd_merged_image;
+        if restored.file_encoding.psd_merged_image != merged {
+            Arc::make_mut(restored).file_encoding.psd_merged_image = merged;
         }
     }
 }
@@ -530,6 +544,10 @@ mod place_selection_centre_tests;
 #[cfg(test)]
 #[path = "file_cmds/new_document_xmp_tests.rs"]
 mod new_document_xmp_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/save_psd_keeps_merged_choice_tests.rs"]
+mod save_psd_keeps_merged_choice_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/file_info_history_page_tests.rs"]

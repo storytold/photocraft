@@ -186,6 +186,8 @@ pub struct SaveJob {
     pub path: String,
     /// A copy leaves the document's path and unsaved state alone.
     pub copy: bool,
+    /// Whether it writes a PSD's real merged image ([`PhotocraftApp::note_merged_image`]).
+    merged_image: bool,
     /// An automation save records without firing user-configured hooks.
     pub automation: bool,
     /// Where an automation save's file is on disk, recorded instead of `path` (its request path,
@@ -632,6 +634,7 @@ fn start_save_typed(
     let label = crate::i18n::fmt(tl!("Saving {name}"), &[("name", &name)]);
     let target = path.clone();
     let result_path = path.clone();
+    let merged_image = settings.psd_maximize_compatibility;
     let state = Arc::new(SaveState::default());
     let worker = Arc::clone(&state);
     let started = app.session.start_job(
@@ -649,6 +652,7 @@ fn start_save_typed(
     match started? {
         Started::Done(v) => {
             let warnings = warnings_of(&v);
+            app.note_merged_image(doc, &path, merged_image, copy);
             if automation {
                 app.saved_automation(doc, revision, &path, location.as_deref(), &warnings, copy);
             } else {
@@ -666,6 +670,7 @@ fn start_save_typed(
                 revision,
                 path,
                 copy,
+                merged_image,
                 automation,
                 location,
                 written,
@@ -700,6 +705,7 @@ pub(crate) fn close_when_saved(app: &mut PhotocraftApp, doc: DocId) -> bool {
 fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, label: &str, outcome: JobOutcome) {
     match outcome {
         JobOutcome::Done(v) => {
+            app.note_merged_image(save.doc, &save.path, save.merged_image, save.copy);
             if save.automation {
                 // The control session's write root stores the bytes, as for an inline automation save.
                 app.saved_automation(save.doc, save.revision, &save.path, save.location.as_deref(), &warnings_of(&v), save.copy);

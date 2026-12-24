@@ -1322,6 +1322,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     if save_and_close {
         save.tiff_layers = save_close_tiff_layers;
         save.preserve_alpha = true;
+        save.keep_merged_image = super::save::maximize_compatibility_param(p, cmd)?.is_none();
     }
     // Scratch sessions answer to the caller's gate, or to the kept gate of an action automation
     // wrote: a gate can only be added here, never removed.

@@ -58,6 +58,9 @@ pub struct SaveOpts {
     /// PSD/PSB: write the real merged image (Preferences › File Handling › Maximize PSD and PSB
     /// File Compatibility).
     pub psd_maximize_compatibility: bool,
+    /// PSD/PSB: a plain Save, which keeps the merged image the document's file has or lacks
+    /// ([`photocraft_doc::FileEncoding::psd_merged_image`]) over the field above.
+    pub keep_merged_image: bool,
     /// `.pcraft`: request the full-size composite (`"pcraftFullComposite"`; unset, Preferences ›
     /// File Handling › Save Full-Size Composite in .pcraft Files, off by default). The save may
     /// omit it; check the manifest's `full_composite` member.
@@ -84,6 +87,7 @@ impl Default for SaveOpts {
             pdf_spot_plates: true,
             image_previews: true,
             psd_maximize_compatibility: true,
+            keep_merged_image: false,
             pcraft_full_composite: false,
         }
     }
@@ -117,6 +121,7 @@ impl SaveOpts {
             pdf_spot_plates: pdf_spot_plates_param(p, cmd)?,
             image_previews: file_handling.image_previews != crate::prefs::Ask::Never,
             psd_maximize_compatibility: maximize_compatibility_param(p, cmd)?.unwrap_or(file_handling.maximize_psd_compatibility != crate::prefs::Ask::Never),
+            keep_merged_image: false,
             pcraft_full_composite: pcraft_full_composite_param(p, cmd)?.unwrap_or(file_handling.pcraft_full_composite),
         })
     }
@@ -280,7 +285,7 @@ pub(super) fn encode_with_interrupt(doc: &Document, path: &str, save: impl Into<
         bmp_bits: save.bmp_bits,
         pdf_spot_plates: save.pdf_spot_plates,
         image_previews: save.image_previews,
-        psd_maximize_compatibility: save.psd_maximize_compatibility,
+        psd_maximize_compatibility: doc.file_encoding.psd_merged_image.filter(|_| save.keep_merged_image).unwrap_or(save.psd_maximize_compatibility),
         pcraft_full_composite: save.pcraft_full_composite,
         // Linked files a PSD embeds are resolved against the document being worked on.
         document_path: crate::doc_path::current(),
