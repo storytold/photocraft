@@ -697,6 +697,9 @@ pub struct Services {
     /// (Tab, Alt; see `zoom_field`). No platform sets it yet, so the alert falls back to
     /// [`Self::beep`].
     pub alert: Option<fn()>,
+    /// Plays pulses on a haptic mouse (desktop; see [`crate::haptics`]). `None` in the web build
+    /// and in tests.
+    pub haptics: Option<craft_haptics::Haptics>,
     /// Files delivered asynchronously (web drag-and-drop): drained every frame and opened as
     /// documents.
     pub inbox: Option<Inbox>,
@@ -720,7 +723,8 @@ pub struct Services {
     /// Wayland (#5031), rather than a clipboard that holds no image. `None` where that can't happen.
     pub clipboard_unreadable: Option<ClipboardUnreadableFn>,
     /// Whether the OS clipboard holds pasteable text right now. Menu enablement uses this to tell
-    /// text from image content (#18253); `None` when the host can't probe.
+    /// text from image content (#18253); `None` when the host can't probe: type-edit Paste then follows what the app
+    /// copied last and whether the window was away since (#18977).
     pub clipboard_has_text: Option<ClipboardHasFn>,
     /// Whether the OS clipboard holds content the image getter pastes although it also holds text (copied image
     /// files, SVG source): a `true` keeps image Paste enabled beside text. `false` or `None`: enablement falls back

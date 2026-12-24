@@ -60,8 +60,8 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
         crate::move_hover::tool_switched(app);
     }
     app.ui.tool = tool;
-    ended_by_tool(app);
     crate::dialogs::canvas_input::tool_chosen(app);
+    ended_by_tool(app);
 }
 
 /// A switch to `tool` that stands (the toolbar, a menu, a tapped tool letter, a letter with ⇧ or ⌥)
