@@ -699,9 +699,15 @@ impl CanvasTool for PaintTool<'_> {
         scope.with_app(|app| {
             // Escape ends a Selection Brush stroke where it is and keeps it: what was painted up to the
             // key is one step, and the rest of the drag paints nothing (#20341). Escape during a mouse Brush
-            // stroke keeps it too, as if the button were released there (#17608): pen strokes and Airbrush
-            // (Build-up) were not measured and keep the discard, as do Mixer Brush and the other cancel reasons.
-            let keep_brush = app.stylus.feed.get().is_none() && !app.session.tools.brush.build_up;
+            // stroke keeps it too, as if the button were released there (#17608), and so does a mouse Art History
+            // Brush stroke (#31976): pen strokes and the Brush's Airbrush (Build-up) were not measured and keep the
+            // discard, as do the other tools and the other cancel reasons.
+            let no_pen = app.stylus.feed.get().is_none();
+            let build_up = app.session.tools.brush.build_up;
+            let keeps = |stroke: &PaintStroke| {
+                let tool = stroke.tool == Tool::ArtHistoryBrush || (stroke.tool == Tool::Brush && !build_up);
+                tool && no_pen && !stroke.pen
+            };
             match state.stroke.take() {
                 Some(stroke) if reason == CancelReason::Escape && stroke.tool == Tool::SelectionBrush => {
                     state.background_connection = None;
@@ -712,7 +718,7 @@ impl CanvasTool for PaintTool<'_> {
                 // As `release` ends it. A Brush ⇧-click already holds its connecting point in the stroke's
                 // points (`background_connection` is only the Background Eraser's), and the live stroke stays
                 // for `finish`, whose commit reads its seed.
-                Some(mut stroke) if reason == CancelReason::Escape && stroke.tool == Tool::Brush && !stroke.pen && keep_brush => {
+                Some(mut stroke) if reason == CancelReason::Escape && keeps(&stroke) => {
                     state.background_connection = None;
                     // The release adds the pointer's end point when the last move was too small for one.
                     if let Some([x, y]) = stroke.pointer_at {
@@ -891,6 +897,9 @@ mod color_hud_pasteboard_tests;
 #[path = "../selection_brush_keys_tests.rs"]
 mod selection_brush_keys_tests;
 
+#[cfg(test)]
+#[path = "art_history_escape_keeps_stroke_tests.rs"]
+mod art_history_escape_keeps_stroke_tests;
 #[cfg(test)]
 #[path = "brush_escape_keeps_stroke_tests.rs"]
 mod brush_escape_keeps_stroke_tests;
