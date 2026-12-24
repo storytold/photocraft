@@ -61,6 +61,27 @@ fn layer_px(s: &Session, id: LayerId) -> Vec<f32> {
     }
 }
 
+#[test]
+fn painting_after_insert_or_duplicate_changes_only_the_new_frame() {
+    for command in ["layer.videoLayers.insertBlankFrame", "layer.videoLayers.duplicateFrame"] {
+        let mut s = session();
+        let id = LayerId(s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap()["layer"].as_u64().unwrap());
+        s.execute("edit.fill", json!({"color":"#ff0000"})).unwrap();
+        let original = layer_px(&s, id);
+        let before = s.active().unwrap().history.past_len();
+        s.execute(command, json!({})).unwrap();
+        assert_eq!(s.active().unwrap().history.past_len(), before + 1);
+        assert_eq!(s.active().unwrap().doc.timeline.as_ref().unwrap().current, 1);
+        s.execute("edit.fill", json!({"color":"#0000ff"})).unwrap();
+        let painted = layer_px(&s, id);
+        assert_ne!(painted, original);
+        s.execute("timeline.setFrame", json!({"frame":0})).unwrap();
+        assert_eq!(layer_px(&s, id), original);
+        s.execute("timeline.setFrame", json!({"frame":1})).unwrap();
+        assert_eq!(layer_px(&s, id), painted);
+    }
+}
+
 /// #1288: a fill on a video frame survives scrubbing away and back, and reaches Render Video.
 #[test]
 fn edits_to_a_frame_survive_scrubbing_and_render() {

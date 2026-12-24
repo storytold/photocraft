@@ -134,15 +134,24 @@ fn grow_duration(t: &mut Timeline, frames: usize) {
 
 /// Edit the active video layer's [`VideoData`] at the playhead, then re-sync the displayed frame.
 fn edit_video(s: &mut Session, label: &str, f: impl FnOnce(&mut VideoData, usize) -> Result<()>) -> Result<Value> {
+    edit_video_and_seek(s, label, |v, cur| f(v, cur).map(|()| None))
+}
+
+/// The edit can select the frame it inserted. Move before syncing so the next stroke
+/// reaches the new frame and one undo restores both the stack and the playhead.
+fn edit_video_and_seek(s: &mut Session, label: &str, f: impl FnOnce(&mut VideoData, usize) -> Result<Option<usize>>) -> Result<Value> {
     let count = s.edit(label, |doc, active| {
         store(doc);
         let cur = doc.timeline.as_ref().map_or(0, |t| t.current);
         let id = active.ok_or(EngineError::NoDocument)?;
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         let v = l.video.as_mut().ok_or_else(|| EngineError::BadParams { cmd: label.into(), msg: "the active layer is not a video layer".into() })?;
-        f(v, cur)?;
+        let seek = f(v, cur)?;
         let n = v.frames.len();
         if let Some(t) = &mut doc.timeline {
+            if let Some(frame) = seek {
+                t.current = frame;
+            }
             grow_duration(t, n);
         }
         sync(doc);
@@ -191,7 +200,7 @@ fn new_blank(s: &mut Session, _p: &Value) -> Result<Value> {
 
 fn insert_blank(s: &mut Session, _p: &Value) -> Result<Value> {
     let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
-    edit_video(s, "Insert Blank Frame", move |v, cur| {
+    edit_video_and_seek(s, "Insert Blank Frame", move |v, cur| {
         check_frame_growth(v.frames.len(), v.original_frames.as_ref().map(Vec::len))?;
         let at = cur.saturating_add(1).min(v.frames.len());
         v.frames.insert(at, blank_of(fmt));
@@ -199,12 +208,12 @@ fn insert_blank(s: &mut Session, _p: &Value) -> Result<Value> {
             // The stacks stay aligned, but never index past a shorter one.
             original.insert(at.min(original.len()), blank_of(fmt));
         }
-        Ok(())
+        Ok(Some(at))
     })
 }
 
 fn duplicate_frame(s: &mut Session, _p: &Value) -> Result<Value> {
-    edit_video(s, "Duplicate Frame", |v, cur| {
+    edit_video_and_seek(s, "Duplicate Frame", |v, cur| {
         if let Some(f) = v.frames.get(cur) {
             check_frame_growth(v.frames.len(), v.original_frames.as_ref().map(Vec::len))?;
             let f = f.clone();
@@ -213,8 +222,9 @@ fn duplicate_frame(s: &mut Session, _p: &Value) -> Result<Value> {
                 original.insert((cur + 1).min(original.len()), orig);
             }
             v.frames.insert(cur + 1, f);
+            return Ok(Some(cur + 1));
         }
-        Ok(())
+        Ok(None)
     })
 }
 
