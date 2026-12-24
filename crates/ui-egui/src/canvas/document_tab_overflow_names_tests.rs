@@ -104,17 +104,25 @@ fn the_list_names_documents_alone_and_a_pick_shows_the_full_title() {
 #[test]
 fn a_panes_list_names_documents_alone() {
     let mut h = harness(24);
+    // Doc24 first and Doc01 last: whichever pane is checked, its tab order differs from the name order.
+    h.state_mut().run("document.move", json!({"document": 23, "to": 0})).unwrap();
+    h.state_mut().run("document.move", json!({"document": 1, "to": 23})).unwrap();
+    h.run_steps(4);
     run(&mut h, "window.arrange.twoUpVertical");
     let area = h.state().last_canvas_rect;
     let panes = crate::canvas::document_area::arranged_panes(h.state(), area).expect("the documents are arranged");
     let groups = h.state().ui.document_windows.docked.clone();
     let (group, (_, pane)) = groups.iter().zip(panes).max_by_key(|(group, _)| group.documents.len()).expect("two panes");
-    let mut held: Vec<String> =
-        group.documents.iter().filter_map(|key| super::document_index(h.state(), key.doc)).map(|i| h.state().session.documents()[i].doc.name.clone()).collect();
+    // A pane lists its documents in the session's tab order.
+    let mut held: Vec<usize> = group.documents.iter().filter_map(|key| super::document_index(h.state(), key.doc)).collect();
     held.sort();
+    let held: Vec<String> = held.into_iter().map(|i| h.state().session.documents()[i].doc.name.clone()).collect();
+    let mut by_name = held.clone();
+    by_name.sort();
+    assert_ne!(held, by_name, "the pane's tab order is not its name order");
 
     open_list(&mut h, pane);
-    assert_eq!(texts(&rows(&h)), held, "the pane's documents by name");
+    assert_eq!(texts(&rows(&h)), held, "the pane's documents by name, in tab order");
 }
 
 #[test]
