@@ -1514,7 +1514,7 @@ fn selected(layout: &Layout<String>, panel: &String) -> bool {
 
 /// The workspace actions of the old panel and dock words, each a JSON object or absent, on the live workspace:
 /// `panels.<group>` shows a hidden group's panels or closes a shown group's; `dockTabs.<group>: i` selects the i-th
-/// panel of the group's tab order; `dock.hidden_tabs` closes the named tabs; `dock.collapsed` (every collapsed group)
+/// panel of the group's fixed legacy order (`LEGACY_GROUPS`, not the order the tabs are laid out in); `dock.hidden_tabs` closes the named tabs; `dock.collapsed` (every collapsed group)
 /// minimizes those groups and expands the others. `dock.order` and `dock.heights` are refused: groups are arranged
 /// with `window.panel.layout`.
 pub(crate) fn legacy_actions(
@@ -1601,7 +1601,7 @@ fn legacy_on(layout: &Layout<String>, panels: Option<&Value>, dock_tabs: Option<
 }
 
 /// The old panel and dock words of the live workspace, for readers of `ui.inspect`: `panels.<group>` is whether any
-/// of the group's panels shows, `dockTabs.<group>` the index of its selected panel in the group's tab order, for the
+/// of the group's panels shows, `dockTabs.<group>` the index of its selected panel in the group's fixed legacy order (`LEGACY_GROUPS`), for the
 /// groups that show.
 pub(crate) fn legacy_view(app: &PhotocraftApp) -> Value {
     let layout = app.ui.docking.layout();
