@@ -93,15 +93,31 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     };
 
     let mut selection = app.ui.type_panels.style_selection[kind_index].clone();
-    let output = TextStylesPanel::new(label, kind, &rows, Bind::bound(&mut selection))
+    // Two documents share style ids, so a selection and the list's keyboard row, which Delete falls back to, count only
+    // in the document they were made in (#27582).
+    let document = app.session.active_tracked().map(|st| st.source()).filter(|_| !paragraph);
+    if !paragraph && app.ui.type_panels.style_selection_document != document {
+        app.ui.type_panels.style_selection_document = document;
+        selection = Default::default();
+    }
+    // Deleted styles no longer count as selected (#27582).
+    if !paragraph && list.is_some() && !selection.items.is_empty() {
+        selection.items.retain(|id| rows.iter().any(|row| row.id == *id));
+        if selection.lead.is_none_or(|lead| !selection.items.contains(&lead)) {
+            selection.lead = selection.items.last().copied();
+            selection.anchor = selection.lead;
+        }
+    }
+    let list_panel = TextStylesPanel::new(label, kind, &rows, Bind::bound(&mut selection))
         .layer_clicks(layer_clicks)
         .alt_click_tip(paragraph)
         .current(cur_id, overridden)
         .redefine_unchanged(redefine_unchanged)
         .target(has_target)
         .text_selected(text_selected)
-        .empty(tl!("No document"))
-        .show(ui);
+        .pick_several(!paragraph)
+        .empty(tl!("No document"));
+    let output = if paragraph { list_panel.show(ui) } else { ui.push_id(document, |ui| list_panel.show(ui)).inner };
     let highlighted: Vec<u64> = rows.iter().map(|r| r.id).filter(|id| selection.contains(id)).collect();
     app.ui.type_panels.style_selection[kind_index] = selection;
 
