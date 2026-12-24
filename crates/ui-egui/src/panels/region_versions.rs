@@ -159,7 +159,9 @@ pub(crate) fn toolbar_footer(app: &PhotocraftApp) -> u64 {
     let place = (app.session.active().is_some(), app.services.files.is_some(), crate::menus::is_enabled(app, super::toolbar::PLACE_IMAGE));
     // The chips show `chip_colors`, which also follows the document mode and the channel targeted, none of which runs a command.
     let chips = super::toolbar::chip_colors(app).map(|c| c.map(f32::to_bits));
-    chrome(app, (colours(app), chips, quick_mask, app.ui.view.screen_mode, place))
+    // The compare button follows its mode and whether it can start, which an edit or a dialog opening decides (#28256).
+    let compare = (crate::canvas::compare_split::on(app), crate::menus::is_enabled(app, crate::canvas::compare_split::COMMAND));
+    chrome(app, (colours(app), chips, quick_mask, app.ui.view.screen_mode, place, compare))
 }
 
 /// The version of the toolbar's group view, which the dock keys the toolbar's column by: the rail's slots (in the

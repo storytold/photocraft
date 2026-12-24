@@ -87,6 +87,21 @@ fn done_keeps_a_loaded_preset_with_its_letters_and_show_flags() {
     assert!(!prefs.toolbar.show_colors, "the preset's Show flags are kept");
 }
 
+/// A preset file says nothing about the Compare with Original button (#28256), so its toggle stays as the dialog has it,
+/// stored or not.
+#[test]
+fn loading_a_preset_keeps_the_compare_toggle_as_set_in_the_dialog() {
+    let mut app = app();
+    let id = open(&mut app);
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, "showCompare", json!(false)).unwrap();
+    load_preset(&mut app, &preset()).unwrap();
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    let toolbar = &app.session.prefs().toolbar;
+    assert!(!toolbar.show_compare, "the toggle turned off before the load is stored off");
+    assert!(!toolbar.show_colors, "with the preset's own flags");
+}
+
 #[test]
 fn a_letter_edited_after_loading_a_preset_is_kept_by_done() {
     let mut app = app();

@@ -1,7 +1,7 @@
-//! #20034: the Customize Toolbar dialog's "Show:" row. Five toggle buttons (the fifth from #25470), all on by default and in this order, for
-//! the "…" slot, the colour chips, the Quick Mask button, the Screen Mode button and the "Add or generate images" button, each with its tooltip as its
+//! #20034: the Customize Toolbar dialog's "Show:" row. Six toggle buttons (the last from #25470, the fourth from #28256), all on by default and in this order, for
+//! the "…" slot, the colour chips, the Quick Mask button, the Compare with Original button, the Screen Mode button and the "Add or generate images" button, each with its tooltip as its
 //! accessible name and its on/off state in the accessibility tree; on, the icon sits on a filled plate, off, it stands
-//! alone. Done writes the five through `edit.toolbar` with the layout; Restore Defaults turns them all on; Cancel,
+//! alone. Done writes the six through `edit.toolbar` with the layout; Restore Defaults turns them all on; Cancel,
 //! Escape and the title bar's × keep the stored values; no history state.
 
 use craft::ui::dialog::{DialogId, StackDialog as _};
@@ -16,14 +16,15 @@ use crate::PhotocraftApp;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-/// The five flags in the row's order.
-const FLAGS: [&str; 5] = ["showMore", "showColors", "showQuickMask", "showScreenMode", "showAddImages"];
+/// The six flags in the row's order.
+const FLAGS: [&str; 6] = ["showMore", "showColors", "showQuickMask", "showCompare", "showScreenMode", "showAddImages"];
 
-/// The five tooltips, as the issues measured them, in the row's order.
-const TIPS: [&str; 5] = [
+/// The six tooltips, as the issues measured them, in the row's order.
+const TIPS: [&str; 6] = [
     "Toggle showing extra tools in the last toolbar slot",
     "Show Foreground/Background Colors",
     "Show Quick Mask Mode",
+    "Show Compare with Original",
     "Show Screen Mode",
     "Add or generate images",
 ];
@@ -66,14 +67,14 @@ fn set(app: &mut PhotocraftApp, id: DialogId, key: &str, value: Value) -> Result
     app.framework.dialogs.set_json_field(&ctx, id, key, value)
 }
 
-/// The five stored Show flags, in the row's order.
-fn stored(app: &PhotocraftApp) -> [bool; 5] {
+/// The six stored Show flags, in the row's order.
+fn stored(app: &PhotocraftApp) -> [bool; 6] {
     let toolbar = &app.session.prefs().toolbar;
-    [toolbar.show_more, toolbar.show_colors, toolbar.show_quick_mask, toolbar.show_screen_mode, toolbar.show_add_images]
+    [toolbar.show_more, toolbar.show_colors, toolbar.show_quick_mask, toolbar.show_compare, toolbar.show_screen_mode, toolbar.show_add_images]
 }
 
-/// Stores the five flags through `edit.toolbar`, as the control channel would.
-fn store(app: &mut PhotocraftApp, flags: [bool; 5]) {
+/// Stores the six flags through `edit.toolbar`, as the control channel would.
+fn store(app: &mut PhotocraftApp, flags: [bool; 6]) {
     let params: serde_json::Map<String, Value> = FLAGS.iter().zip(flags).map(|(flag, on)| ((*flag).to_string(), json!(on))).collect();
     app.run("edit.toolbar", Value::Object(params)).unwrap();
 }
@@ -118,7 +119,7 @@ fn plate_in(h: &H, rect: Rect) -> bool {
 }
 
 #[test]
-fn the_row_shows_five_toggles_in_order_each_named_by_its_tooltip_and_on() {
+fn the_row_shows_six_toggles_in_order_each_named_by_its_tooltip_and_on() {
     let (h, _) = harness(app());
     assert!(h.query_all_by_label("Show:").next().is_some(), "the row's label is shown");
     let mut last = f32::MIN;
@@ -160,79 +161,79 @@ fn a_click_turns_a_toggle_off_its_plate_goes_and_done_writes_it_with_the_layout(
     assert_eq!(state, Some(Toggled::False), "the click turned Show Foreground/Background Colors off");
     assert!(!plate_in(&h, rect), "off, the icon stands alone: the state is the plate's shape, not only a colour");
     assert!(plate_in(&h, toggle(&h, TIPS[0]).1), "the other toggles keep their plates");
-    assert_eq!(stored(h.state()), [true; 5], "nothing is stored before Done");
+    assert_eq!(stored(h.state()), [true; 6], "nothing is stored before Done");
     h.get_by_role_and_label(Role::Button, "Clear Tools").click();
     h.run_steps(4);
     h.get_by_role_and_label(Role::Button, "Done").click();
     h.run_steps(4);
     assert!(!is_open(h.state(), id), "Done closed the dialog");
-    assert_eq!(stored(h.state()), [true, false, true, true, true], "Done wrote the toggles");
+    assert_eq!(stored(h.state()), [true, false, true, true, true, true], "Done wrote the toggles");
     assert!(h.state().session.prefs().toolbar.layout().toolbar.is_empty(), "together with the layout");
 }
 
 #[test]
-fn the_toggles_open_on_the_stored_flags_and_done_writes_all_five() {
+fn the_toggles_open_on_the_stored_flags_and_done_writes_all_six() {
     let mut app = app();
-    store(&mut app, [false, true, false, true, false]);
+    store(&mut app, [false, true, false, true, false, true]);
     let id = open(&mut app);
-    assert_eq!(lists(&app, id).shown(), [false, true, false, true, false], "the dialog opens on the stored flags");
+    assert_eq!(lists(&app, id).shown(), [false, true, false, true, false, true], "the dialog opens on the stored flags");
     edit(&mut app, id, |lists| {
         lists.set_shown(0, true);
         lists.set_shown(3, false);
     });
     confirm(&mut app, id);
-    assert_eq!(stored(&app), [true, true, false, false, false]);
+    assert_eq!(stored(&app), [true, true, false, false, false, true]);
 }
 
 #[test]
-fn restore_defaults_turns_all_five_on_and_a_later_click_still_counts() {
+fn restore_defaults_turns_all_six_on_and_a_later_click_still_counts() {
     let mut app = app();
-    store(&mut app, [false; 5]);
+    store(&mut app, [false; 6]);
     let id = open(&mut app);
     edit(&mut app, id, ToolLists::restore_defaults);
-    assert_eq!(lists(&app, id).shown(), [true; 5], "the toggles show on at once");
+    assert_eq!(lists(&app, id).shown(), [true; 6], "the toggles show on at once");
     confirm(&mut app, id);
-    assert_eq!(stored(&app), [true; 5], "Done wrote them on");
+    assert_eq!(stored(&app), [true; 6], "Done wrote them on");
     // A toggle turned off after Restore Defaults stays off; the others keep Restore Defaults' on.
-    store(&mut app, [false; 5]);
+    store(&mut app, [false; 6]);
     let id = open(&mut app);
     edit(&mut app, id, ToolLists::restore_defaults);
     edit(&mut app, id, |lists| lists.set_shown(2, false));
     confirm(&mut app, id);
-    assert_eq!(stored(&app), [true, true, false, true, true]);
+    assert_eq!(stored(&app), [true, true, false, true, true, true]);
 }
 
 #[test]
 fn the_restore_defaults_button_turns_the_toggles_on() {
     let mut app = app();
-    store(&mut app, [false; 5]);
+    store(&mut app, [false; 6]);
     let (mut h, _) = harness(app);
     assert!(TIPS.iter().all(|tip| toggle(&h, tip).0 == Some(Toggled::False)), "the toggles show the stored flags off");
     h.get_by_role_and_label(Role::Button, "Restore Defaults").click();
     h.run_steps(4);
     assert!(TIPS.iter().all(|tip| toggle(&h, tip).0 == Some(Toggled::True)), "Restore Defaults turned them all on");
-    assert_eq!(stored(h.state()), [false; 5], "only the dialog changed");
+    assert_eq!(stored(h.state()), [false; 6], "only the dialog changed");
 }
 
 #[test]
 fn cancel_escape_and_the_close_button_keep_the_stored_flags() {
     // Cancel.
     let mut app = app();
-    store(&mut app, [true, false, true, false, true]);
+    store(&mut app, [true, false, true, false, true, false]);
     let id = open(&mut app);
-    edit(&mut app, id, |lists| (0..5).for_each(|at| lists.set_shown(at, at % 2 == 1)));
+    edit(&mut app, id, |lists| (0..6).for_each(|at| lists.set_shown(at, at % 2 == 1)));
     cancel(&mut app, id);
-    assert_eq!(stored(&app), [true, false, true, false, true], "Cancel kept them");
+    assert_eq!(stored(&app), [true, false, true, false, true, false], "Cancel kept them");
     // Escape and the title bar's ×, each after a click on every toggle.
     for close in ["Escape", "Close"] {
         let mut app = self::app();
-        store(&mut app, [true, false, true, false, true]);
+        store(&mut app, [true, false, true, false, true, false]);
         let (mut h, id) = harness(app);
         for tip in TIPS {
             h.get_by_role_and_label(Role::Button, tip).click();
             h.run_steps(2);
         }
-        assert_eq!(lists(h.state(), id).shown(), [false, true, false, true, false], "the clicks flipped every toggle");
+        assert_eq!(lists(h.state(), id).shown(), [false, true, false, true, false, true], "the clicks flipped every toggle");
         if close == "Escape" {
             h.key_press(Key::Escape);
         } else {
@@ -240,7 +241,7 @@ fn cancel_escape_and_the_close_button_keep_the_stored_flags() {
         }
         h.run_steps(4);
         assert!(!is_open(h.state(), id), "{close} closed the dialog");
-        assert_eq!(stored(h.state()), [true, false, true, false, true], "{close} kept the stored flags");
+        assert_eq!(stored(h.state()), [true, false, true, false, true, false], "{close} kept the stored flags");
     }
 }
 
@@ -250,9 +251,9 @@ fn changing_the_toggles_adds_no_history_state() {
     app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
     let steps = app.session.active().unwrap().history.past_len();
     let id = open(&mut app);
-    edit(&mut app, id, |lists| (0..5).for_each(|at| lists.set_shown(at, false)));
+    edit(&mut app, id, |lists| (0..6).for_each(|at| lists.set_shown(at, false)));
     confirm(&mut app, id);
-    assert_eq!(stored(&app), [false; 5]);
+    assert_eq!(stored(&app), [false; 6]);
     assert_eq!(app.session.active().unwrap().history.past_len(), steps, "no history state");
 }
 
@@ -270,12 +271,12 @@ fn the_toggles_are_read_and_set_over_the_control_channel_and_bad_values_are_refu
         assert!(set(&mut app, id, "showMore", bad.clone()).is_err(), "showMore = {bad} is refused");
     }
     assert!(set(&mut app, id, "showEverything", json!(true)).is_err(), "an unknown field is refused");
-    assert_eq!(lists(&app, id).shown(), [true, true, false, true, true], "the refused values changed nothing");
+    assert_eq!(lists(&app, id).shown(), [true, true, false, true, true, true], "the refused values changed nothing");
     // Restore Defaults reads all on; a toggle set after it keeps the others on.
     edit(&mut app, id, ToolLists::restore_defaults);
     assert!(FLAGS.iter().all(|flag| fields(&app)[*flag] == true));
     set(&mut app, id, "showColors", json!(false)).unwrap();
     assert_eq!(fields(&app)["restored"], false, "a toggle after Restore Defaults is the dialog's own value now");
     confirm(&mut app, id);
-    assert_eq!(stored(&app), [true, false, true, true, true]);
+    assert_eq!(stored(&app), [true, false, true, true, true, true]);
 }
