@@ -279,7 +279,7 @@ pub(crate) fn composite_color_in_view(app: &mut PhotocraftApp, key: crate::state
     sample_color_at_zoom(app, [x, y], size, SampleSource::All, zoom)
 }
 
-/// The Color Picker's Multichannel spot sample: an encoded working Gray tone and its sRGB preview.
+/// The Color Picker's Multichannel spot or alpha channel sample: an encoded working Gray tone and its sRGB preview.
 pub(crate) fn multichannel_ink_gray(app: &PhotocraftApp, at: [f64; 2], size: SampleSize) -> Option<(f32, [f32; 3])> {
     use craft::cms::{Builtin, TransformOptions, cached};
     use photocraft_doc::ColorMode;
@@ -294,12 +294,13 @@ pub(crate) fn multichannel_ink_gray(app: &PhotocraftApp, at: [f64; 2], size: Sam
     }
     let ink = match state.channel_view.target {
         ChannelTarget::Composite => doc.channels.iter().find(|ch| ch.spot.is_some()),
-        ChannelTarget::Alpha(index) => doc.channels.get(index).filter(|ch| ch.spot.is_some()),
+        ChannelTarget::Alpha(index) => doc.channels.get(index),
         _ => None,
     }?;
     let rect = sample_rect_at(at[0], at[1], size.pixels(), Some(f64::from(app.current_zoom())), doc.bounds())?;
-    // Spot channels store ink density, with white document tone at zero ink.
-    let gray = (1.0 - mean_plane(&ink.surface, rect)?).clamp(0.0, 1.0);
+    // Spot channels store ink density, with white document tone at zero ink; an alpha channel stores its tone directly.
+    let plane = mean_plane(&ink.surface, rect)?;
+    let gray = if ink.spot.is_some() { 1.0 - plane } else { plane }.clamp(0.0, 1.0);
     let profile = app.session.color().working(ColorMode::Grayscale);
     let transform = cached(&profile, Builtin::Srgb.profile(), TransformOptions::default()).ok()?;
     let mut rgb = [0.0; 3];

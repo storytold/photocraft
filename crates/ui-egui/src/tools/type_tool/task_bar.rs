@@ -3,12 +3,13 @@
 //!
 //! Left to right:
 //! 1. the grip (the widget's);
-//! 2. font family dropdown;
+//! 2. font family picker, whose hovered family previews on the text;
 //! 3. font size field, held to the engine's type size range (an entry outside it is clamped, with the range alert);
 //! 4. text colour swatch, disabled while type mask text is edited;
 //! 5. Left / Center / Right alignment toggles, the active one shown on;
-//! 6. More text options: a popover with Leading (Auto when empty), Tracking, Faux Bold, Faux Italic and Underline;
-//! 7. the ⋯ menu (the widget's: Hide bar, Pin bar position, Reset bar position, then More Properties).
+//! 6. Dynamic Text toggle, on while the layer is Dynamic Text ([`super::dynamic_text`]);
+//! 7. More text options: a popover with Leading (Auto when empty), Tracking, Faux Bold, Faux Italic and Underline;
+//! 8. the ⋯ menu: More Properties, then the widget's Hide bar, Reset bar position and Pin bar position.
 //!
 //! Shown when Window → Contextual Task Bar is on, there is an active document and no dialog is open, and either
 //! - a text-edit session is live and a Type-family tool is active: the bar is for the edited layer; or
@@ -18,22 +19,20 @@
 use craft::behavior::kurbo::Point;
 use craft::behavior::overlay::{Align, Side};
 use craft::behavior::{EditEvent, IconId};
-use craft::keymap::CommandRef;
-use craft::text::ui::character::CharacterWords;
+use craft::font_manager::picker::FontPicker;
+use craft::text::ui::character::{CharacterChange, CharacterWords};
 use craft::theme::Srgba;
 use craft::ui::buttons::{IconButton, ToggleButton};
 use craft::ui::canvas_controls::{TaskBar, TaskBarCx};
 use craft::ui::choice::Swatch;
-use craft::ui::contract::{Bind, Entry, LabelScheme, PopupKind, Props as _, Show as _, ShowContainer as _, clicked};
+use craft::ui::contract::{Bind, LabelScheme, PopupKind, Props as _, Show as _, ShowContainer as _, clicked};
 use craft::ui::display::Divider;
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Row;
-use craft::ui::menu::PanelRow;
-use craft::ui::pickers::Select;
 use craft::ui::popover::Popover;
 use craft::ui::primitives::MixedMark;
 use craft::ui::runtime::env::{Env, Label};
-use craft::ui::text::{NumberField, RangeAlert};
+use craft::ui::text::{NumberField, NumberValue, RangeAlert};
 use photocraft_engine::type_cmds::{LEADING_MAX_PT, LEADING_MIN_PT, TRACKING_MAX, TRACKING_MIN, TYPE_SIZE_MAX_PT, TYPE_SIZE_MIN_PT};
 use serde_json::json;
 
@@ -69,7 +68,7 @@ fn target(app: &PhotocraftApp) -> Option<u64> {
 
 /// Returns true when the bar's conditions are met (guards `ui.inspect` too).
 pub fn eligible(app: &PhotocraftApp) -> bool {
-    target(app).is_some()
+    target(app).is_some() && !crate::view_cmds::chrome_hiding(app)
 }
 
 /// Screen rect that anchors the bar: type layer `layer`'s bounding box in document coordinates.
@@ -115,6 +114,10 @@ fn text_anchor(app: &mut PhotocraftApp, layer: u64) -> Option<[Point; 4]> {
 
 /// Shows the bar left-aligned under the target type layer, inside `area` (the canvas rect).
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
+    // Tab and Shift+Tab take this bar down with the chrome and the dock, as the other task bars (#20092).
+    if crate::view_cmds::chrome_hiding_in(app, ui) {
+        return false;
+    }
     let Some(layer) = target(app) else { return false };
     let Some(corners) = text_anchor(app, layer) else { return false };
     // Another text layer or document is a new context: an unpinned bar goes back to automatic placement.
@@ -124,7 +127,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     let mut place = app.ui.panels.task_bar;
     let output = TaskBar::new(label(tl!("Contextual Task Bar")), &corners, Bind::bound(&mut place))
         .side(Side::Below, Align::Start)
-        .more_rows(vec![PanelRow::Command(CommandRef::with_params("window.panel.properties", json!({"show": true})))])
+        .leading_more_action(label(tl!("More Properties")))
         .show(ui, area, |ui, cx| {
             contents(app, ui, cx, layer);
         });
@@ -135,6 +138,13 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     }
     let r = output.output.rect;
     app.ui.task_bar_shown = Some([r.min.x, r.min.y, r.max.x, r.max.y]);
+    // More Properties brings the panel forward and never toggles it off, so its command carries `show`.
+    let ctx = ui.ctx().clone();
+    if output.output.leading_action
+        && let Err(e) = crate::menus::invoke(app, &ctx, "window.panel.properties", json!({"show": true}))
+    {
+        crate::notices::error(app, e);
+    }
     true
 }
 
@@ -166,10 +176,97 @@ fn type_unit(app: &PhotocraftApp) -> (f32, &'static str) {
     }
 }
 
-/// The bar's contents for type layer `layer`: font family, size, colour, three alignments, More text options, ⋯ menu.
+/// The Size field's value. With several sizes in the target the field shows only the first one, and a number typed
+/// there is a change even when it equals that size: such a value never equals a typed one, so the field reports the
+/// commit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ShownSize {
+    number: f64,
+    first_of_mixed: bool,
+}
+
+impl NumberValue for ShownSize {
+    fn number(&self) -> Option<f64> {
+        Some(self.number)
+    }
+    fn of_number(number: f64) -> Self {
+        Self { number, first_of_mixed: false }
+    }
+    fn blank() -> Option<Self> {
+        None
+    }
+    fn named(&self) -> Option<u32> {
+        None
+    }
+    fn from_name(_: u32) -> Option<Self> {
+        None
+    }
+}
+
+/// The Size field can only give back one value on Escape. Keep the original point sizes of
+/// a mixed selection, in the character offsets used by type.setStyle.
+fn size_spans(app: &PhotocraftApp) -> Vec<([usize; 2], f32)> {
+    let Some(text) = super::defaults::target_text(app) else { return Vec::new() };
+    if text.runs.len() < 2 {
+        return Vec::new();
+    }
+    let [start, end] = super::defaults::target(app).and_then(|(_, range)| range).unwrap_or([0, usize::MAX]);
+    let mut spans: Vec<([usize; 2], f32)> = Vec::new();
+    let (mut byte, mut at) = (0_usize, 0_usize);
+    for run in text.char_runs() {
+        let next = at + text.text[byte..byte + run.len].chars().count();
+        let (a, b) = (at.max(start), next.min(end));
+        if a < b {
+            if let Some((range, size)) = spans.last_mut()
+                && *size == run.style.size_pt
+            {
+                range[1] = b;
+            } else {
+                spans.push(([a, b], run.style.size_pt));
+            }
+        }
+        byte += run.len;
+        at = next;
+        if at >= end {
+            break;
+        }
+    }
+    spans
+}
+
+/// Keep the sizes only for the active drag. On cancellation the character handler still restores
+/// the tool defaults, but its single starting value must not overwrite a mixed selection.
+fn preserve_mixed_sizes(app: &mut PhotocraftApp, layer: u64, target: egui::Id, event: &mut EditEvent<CharacterChange>) {
+    let Some(id) = event.id() else { return };
+    let key = target.with(id);
+    match event {
+        EditEvent::Begin { .. } => {
+            let spans = size_spans(app);
+            if spans.len() > 1 {
+                app.ctx().data_mut(|data| data.insert_temp(key, spans));
+            }
+        }
+        EditEvent::Commit { .. } | EditEvent::Cancel { .. } => {
+            let saved = app.ctx().data_mut(|data| data.remove_temp::<Vec<([usize; 2], f32)>>(key));
+            if let Some(spans) = saved
+                && let EditEvent::Cancel { before, .. } = event
+                && before.take().is_some()
+            {
+                let coalesce = app.ui.text_edit.as_ref().map(|ed| ed.session.clone()).or_else(|| crate::history_keys::coalesce("type", event));
+                for (range, size) in spans {
+                    let _ = app.run("type.setStyle", json!({"layer": layer, "range": range, "size": size, "coalesce": coalesce}));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The bar's contents for type layer `layer`: font family, size, colour, three alignments, Dynamic Text, More text
+/// options, ⋯ menu.
 fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, layer: u64) {
     use super::defaults::{apply, shown_scale};
-    use super::fonts::{families, selected_style, styles};
+    use super::fonts::{selected_style, styles};
     use super::options_bar::styles_at;
 
     // Current styles — font, size, colour.
@@ -183,14 +280,34 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
     };
     let mut alert: Option<RangeAlert> = None;
 
-    // 1. Font family dropdown
-    let font_families = families();
-    let entries: Vec<Entry<String>> = font_families.iter().map(|f| Entry::new(f.clone(), f.clone())).collect();
-    let pick = Select::new(label(tl!("Font")), Bind::bound(&mut fam), &entries).show(ui);
-    if pick.events.committed().is_some() {
+    // 1. Font family: the options bar's font picker, so a hovered family previews on the text as there (#23441).
+    let mut font_state = super::fonts::font_state(app);
+    let pick = {
+        let source = font_state.source();
+        let mut field = FontPicker::new(label(tl!("Font")), Bind::bound(&mut fam), source.catalog).served(source.served).scripts(source.scripts);
+        if let Some(settings) = source.settings {
+            field = field.settings(settings);
+        }
+        if let Some(filters) = source.filters {
+            field = field.filters(filters);
+        }
+        if let Some(text) = source.preview_text {
+            field = field.preview_text(text);
+        }
+        field.show(ui)
+    };
+    super::fonts::finish_font_state(app, font_state);
+    super::values::follow_family(app, crate::type_font_preview::PreviewOwner::TaskBar, pick.preview, pick.rested.as_deref());
+    if let Some(picked) = pick.picked {
+        fam = picked;
         app.ui.tool_options.type_font = fam.clone();
         let st = styles(&fam);
-        if !st.contains(&style) {
+        // A style row picked in an expanded family names its style; a family row keeps the current style if it has it.
+        if let Some(picked_style) = pick.picked_style.filter(|s| st.contains(s)) {
+            style = picked_style;
+            app.ui.tool_options.type_style = style.clone();
+            apply(app, json!({"font": fam, "fontStyle": style}), None);
+        } else if !st.contains(&style) {
             style = st.first().cloned().unwrap_or_else(|| "Regular".into());
             app.ui.tool_options.type_style = style.clone();
             apply(app, json!({"font": fam, "fontStyle": style}), None);
@@ -199,45 +316,25 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         }
     }
 
-    // 2. Font size field. A typed size applies when it commits; until then the field shows its own draft, kept here
-    // between passes: bound to the layer's size, the next pass would read as the host changing the value under the
-    // edit and drop it (#22348). The draft belongs to the layer and its text-edit session, if any: a session that ends
-    // while the field is not drawn leaves its draft behind, and the next edit of the layer reads the layer's size
-    // again; another layer never shows it. The range is the engine's type size range in the shown unit; an entry
-    // outside it commits clamped to the range, with the range alert, as one change.
+    // 2. Keep typed sizes in the field until commit (#22348), but preview the whole drag.
+    // Changing the layer or starting a new edit discards the previous draft.
     let (unit, unit_label) = type_unit(app);
-    let session = app.ui.text_edit.as_ref().map(|ed| ed.session.clone());
-    let draft_id = egui::Id::unique("photocraft.type-task-bar.size-draft").with((layer, session));
-    let draft = ui.ctx().data(|d| d.get_temp::<Option<f64>>(draft_id));
-    let mut display = draft.unwrap_or(Some(f64::from(size * unit)));
-    let size_field = NumberField::new(label(tl!("Size")), Bind::bound(&mut display))
+    let document = app.session.active_tracked().map(|st| st.source());
+    let session = app.ui.text_edit.as_ref().map(|ed| ed.session.as_str());
+    let size_target = egui::Id::unique("photocraft.task-bar.size").with((document, layer, session));
+    let shown_size = ShownSize { number: f64::from(size * unit), first_of_mixed: size_spans(app).len() > 1 };
+    let size_field = NumberField::named(label(tl!("Size")), Bind::given(shown_size))
         .range(TYPE_SIZE_MIN_PT * f64::from(unit)..=TYPE_SIZE_MAX_PT * f64::from(unit))
         .unit(unit_label)
+        .edit_target(size_target)
+        .commit_typed(true)
         .show(ui);
-    let mut next = draft;
-    for event in size_field.edit.events.iter() {
-        match event {
-            EditEvent::Update { value, .. } => next = Some(*value),
-            EditEvent::Begin { .. } => {}
-            _ => next = None,
-        }
+    let mut changes: Vec<_> =
+        size_field.edit.events.into_iter().map(|event| event.map(|value| CharacterChange::Size((value.number / f64::from(unit)) as f32))).collect();
+    for event in &mut changes {
+        preserve_mixed_sizes(app, layer, size_target, event);
     }
-    if next != draft {
-        ui.ctx().data_mut(|d| {
-            if let Some(value) = next {
-                d.insert_temp(draft_id, value);
-            } else {
-                d.remove::<Option<f64>>(draft_id);
-            }
-        });
-    }
-    if size_field.edit.events.committed().is_some()
-        && let Some(d) = display
-    {
-        let pt = (d / f64::from(unit)) as f32;
-        app.ui.tool_options.type_size = pt;
-        apply(app, json!({"size": pt, "metricsAsShown": true}), None);
-    }
+    super::values::apply_character_events(app, &changes);
     alert = size_field.out_of_range.or(alert);
 
     Divider::vertical().show(ui);
@@ -285,7 +382,12 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
 
     Divider::vertical().show(ui);
 
-    // 5. More text options
+    // 5. Dynamic Text
+    super::dynamic_text::toggle(app, ui);
+
+    Divider::vertical().show(ui);
+
+    // 6. More text options
     let current = styles_at(app).map(|(c, _)| c);
     let values = MoreValues {
         leading: current.as_ref().and_then(|c| c.leading_pt).map(|l| f64::from(l * scale * unit)),
@@ -308,7 +410,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         }
     }
 
-    // 6. ⋯ menu
+    // 7. ⋯ menu
     cx.more_menu(ui);
 
     if let Some(alert) = alert {
@@ -582,3 +684,7 @@ mod size_field_tests;
 #[cfg(test)]
 #[path = "task_bar_mask_swatch_tests.rs"]
 mod mask_swatch_tests;
+
+#[cfg(test)]
+#[path = "task_bar_font_preview_tests.rs"]
+mod font_preview_tests;

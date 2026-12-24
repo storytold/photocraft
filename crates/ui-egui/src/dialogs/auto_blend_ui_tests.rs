@@ -284,6 +284,33 @@ fn the_method_saved_by_the_generic_dialog_reopens() {
     assert_eq!(sent(&h, id)["method"], json!("stack"));
 }
 
+/// A dialog confirmation stores Stack under the hidden remembered key, then a successful script run supersedes it.
+#[test]
+fn a_scripted_method_supersedes_the_last_confirmed_dialog_method() {
+    let (mut h, id) = dialog();
+    set(h.state_mut(), id, "method", json!("stack")).unwrap();
+    crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
+    h.run_steps(3);
+    h.state_mut().run("history.undo", json!({})).unwrap();
+
+    let id = open(&mut h);
+    assert!(checked(&h, Role::RadioButton, "Stack Images"), "the dialog confirmation was remembered before the script");
+    let ctx = h.ctx.clone();
+    crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+
+    h.state_mut().run(COMMAND, json!({"method": "panorama"})).unwrap();
+    h.state_mut().run("history.undo", json!({})).unwrap();
+    h.run_steps(2);
+
+    let reopened = open(&mut h);
+    assert!(checked(&h, Role::RadioButton, "Panorama"), "the successful script method wins over the prior dialog value");
+    assert!(!checked(&h, Role::RadioButton, "Stack Images"));
+    assert!(checked(&h, Role::CheckBox, SEAMLESS), "omitted options retain their dialog defaults");
+    assert!(!checked(&h, Role::CheckBox, FILL));
+    let ctx = h.ctx.clone();
+    crate::dialogs::cancel(h.state_mut(), &ctx, reopened).unwrap();
+}
+
 /// An agent's method set and OK in one go, with no frame between, is the method the dialog reopens with (CodeRabbit on
 /// #22025); a method that is not one of the two is refused.
 #[test]

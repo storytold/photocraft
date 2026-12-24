@@ -332,6 +332,8 @@ pub struct ClipSource<'a> {
     layer: &'a Layer,
     clip: &'a Group,
     revision: u64,
+    /// The document columns the commit keeps ([`super::committed_columns`]).
+    columns: Option<(f64, f64)>,
 }
 
 impl<'a> ClipSource<'a> {
@@ -342,7 +344,8 @@ impl<'a> ClipSource<'a> {
         let clip = pv.clip.as_ref()?.group.as_ref()?;
         let st = app.session.active().filter(|st| st.doc.id == pv.doc.id)?;
         let layer = st.doc.layer(LayerId(t.layer)).filter(|l| l.visible)?;
-        Some(Self { doc: &st.doc, layer, clip, revision: transform_fx::revision_of(st.revision, layer) })
+        let columns = super::committed_columns(app);
+        Some(Self { doc: &st.doc, layer, clip, revision: transform_fx::revision_of(st.revision, layer), columns })
     }
 
     /// The still layers of the group as they are now.
@@ -371,6 +374,8 @@ impl StyledSource for ClipSource<'_> {
     }
 
     fn compose(&self, plan: &StylePlan, content: &StyledContent) -> Option<ColorImage> {
+        let kept = transform_fx::keep_columns(content, self.columns, plan.scale);
+        let content = kept.as_ref().unwrap_or(content);
         let work = transform_fx::work_layer(self.layer, plan.scale);
         // The unlinked masks stay where they are: they clip the moving pixels in their new place,
         // and those that hide the style clip what is drawn from them (#4560).

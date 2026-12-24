@@ -94,6 +94,8 @@ pub struct LayerStyleSource<'a> {
     revision: u64,
     /// The layers under the moving one when its blend mode reaches them ([`blends_with_backdrop`]).
     under: Option<Under<'a>>,
+    /// The document columns the commit keeps ([`committed_columns`](crate::transform_tool::committed_columns)).
+    columns: Option<(f64, f64)>,
 }
 
 /// The layers a blend mode meets: the preview document (or one group of it), and the render of it
@@ -118,7 +120,8 @@ impl<'a> LayerStyleSource<'a> {
         let scope = blend_scope(&st.doc, id);
         let layer = st.doc.layer(id).filter(|l| l.visible && (scope.is_some() || effects::has_effects(l) || has_placed_mask(l)))?;
         let under = scope.map(|group| Under { doc: &pv.doc, backdrop: pv.backdrop(), group });
-        Some(Self { doc: &st.doc, layer, revision: revision_of(st.revision, layer), under })
+        let columns = crate::transform_tool::committed_columns(app);
+        Some(Self { doc: &st.doc, layer, revision: revision_of(st.revision, layer), under, columns })
     }
 }
 
@@ -310,7 +313,7 @@ fn special_fill(l: &Layer) -> bool {
 /// group's layers and the canvas under them (`over` is associative), and a Pass Through group's
 /// layers composite straight onto the canvas (`photocraft_compose::composite` renders one with any
 /// of those apart, or mixes it back with the layers under it).
-fn joins_plainly(doc: &Document, g: &Layer) -> bool {
+pub(crate) fn joins_plainly(doc: &Document, g: &Layer) -> bool {
     matches!(g.blend, BlendMode::Normal | BlendMode::PassThrough)
         && g.visible
         && !g.clipped
@@ -449,7 +452,7 @@ impl StyledSource for LayerStyleSource<'_> {
             return None;
         }
         // The unlinked masks stay where they are: they clip the pixels in their new place.
-        let mut content = content.clone();
+        let mut content = keep_columns(content, self.columns, plan.scale).unwrap_or_else(|| content.clone());
         if let Some(mask) = PlacedMask::of(self.layer, canvas, false) {
             mask.clip(&mut content.texels, content_rect, plan.scale);
         }
@@ -474,6 +477,24 @@ impl StyledSource for LayerStyleSource<'_> {
         }
         Some(image(&out))
     }
+}
+
+/// `content` without the texels outside the document columns `columns` (at `scale` work pixels per
+/// document pixel), which the commit drops; `None` when it keeps them all.
+pub(crate) fn keep_columns(content: &StyledContent, columns: Option<(f64, f64)>, scale: f64) -> Option<StyledContent> {
+    let (left, right) = columns?;
+    let (left, right) = (left * scale, right * scale);
+    let width = content.rect.width().max(1) as usize;
+    let mut kept = content.clone();
+    for row in kept.texels.chunks_mut(width) {
+        for (i, texel) in row.iter_mut().enumerate() {
+            let centre = f64::from(content.rect.x0) + i as f64 + 0.5;
+            if centre < left || centre > right {
+                *texel = [0.0; 4];
+            }
+        }
+    }
+    Some(kept)
 }
 
 /// `r` as the compositor's rectangle.
@@ -733,7 +754,7 @@ mod tests {
     fn composite(layer: &Layer, w: usize, h: usize, quad: [Point; 4], zoom: f32) -> (ColorImage, StylePlan) {
         let texels = ColorImage::new([w, h], vec![BLUE; w * h]);
         let doc = doc();
-        let source = LayerStyleSource { doc: &doc, layer, revision: 0, under: None };
+        let source = LayerStyleSource { doc: &doc, layer, revision: 0, under: None, columns: None };
         let (plan, content) = planned(&source, &texels, quad, zoom);
         (source.compose(&plan, &content).expect("composited"), plan)
     }
@@ -789,7 +810,7 @@ mod tests {
         let quad = [Point::new(40.0, 20.0), Point::new(150.0, 40.0), Point::new(130.0, 180.0), Point::new(20.0, 150.0)];
         let texels = ColorImage::new([30, 40], (0..1200).map(|i| if i % 7 == 0 { Color32::TRANSPARENT } else { BLUE }).collect());
         let doc = doc();
-        let source = LayerStyleSource { doc: &doc, layer: &l, revision: 0, under: None };
+        let source = LayerStyleSource { doc: &doc, layer: &l, revision: 0, under: None, columns: None };
         let (plan, content) = planned(&source, &texels, quad, 1.0);
         assert!(plan.shown.height() as usize > 2 * BAND_ROWS, "{:?}", plan.shown);
         let banded = source.compose(&plan, &content).expect("composited");

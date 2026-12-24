@@ -1,41 +1,44 @@
 //! The path dialogs of the Pen's canvas menu, the Paths panel and the Pen options bar: Make
 //! Selection, Stroke Path, Fill Path, Clipping Path, Transform Path, Define Custom Shape and Make
 //! Work Path. Each is a `ParamDialog` opened through `dialogs::params::open_param`, which gives it
-//! the remembered-values key `photocraft.<command>`. Only Stroke Path's Simulate Pressure is
-//! remembered (#10527); every other row opens at its default.
+//! the remembered-values key `photocraft.<command>`. Fill Path remembers every row (#29250) and Stroke
+//! Path its Simulate Pressure (#10527); every other row opens at its default.
 
 use craft::ui::contract::Bind;
 use craft::ui::dialog::Alert;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
+use craft::ui::runtime::memory::{SaveKey, set_saved_value};
 use serde_json::{Value, json};
 
 use super::pen_pending;
 use crate::PhotocraftApp;
+use crate::state::Tool;
 
 /// The commands this family's dialogs run.
 const COMMANDS: [&str; 7] =
     ["edit.defineCustomShape", "path.toSelection", "path.fill", "path.stroke", "path.clippingPath.set", "path.transform", "select.toWorkPath"];
 
-/// The brush-based tools Stroke Path can stroke with, as `path.stroke`'s `tool` takes them.
-const STROKE_TOOLS: [(&str, &str); 17] = [
-    ("brush", "Brush"),
-    ("pencil", "Pencil"),
-    ("eraser", "Eraser"),
-    ("backgroundEraser", "Background Eraser"),
-    ("cloneStamp", "Clone Stamp"),
-    ("patternStamp", "Pattern Stamp"),
-    ("healingBrush", "Healing Brush"),
-    ("spotHealingBrush", "Spot Healing Brush"),
-    ("historyBrush", "History Brush"),
-    ("blur", "Blur"),
-    ("sharpen", "Sharpen"),
-    ("smudge", "Smudge"),
-    ("dodge", "Dodge"),
-    ("burn", "Burn"),
-    ("sponge", "Sponge"),
-    ("colorReplacement", "Color Replacement"),
-    ("mixerBrush", "Mixer Brush"),
+/// The brush-based tools Stroke Path can stroke with: `path.stroke`'s `tool`, its label and the tool
+/// whose brush it paints with.
+const STROKE_TOOLS: [(&str, &str, Tool); 17] = [
+    ("brush", "Brush", Tool::Brush),
+    ("pencil", "Pencil", Tool::Pencil),
+    ("eraser", "Eraser", Tool::Eraser),
+    ("backgroundEraser", "Background Eraser", Tool::BackgroundEraser),
+    ("cloneStamp", "Clone Stamp", Tool::CloneStamp),
+    ("patternStamp", "Pattern Stamp", Tool::PatternStamp),
+    ("healingBrush", "Healing Brush", Tool::Healing),
+    ("spotHealingBrush", "Spot Healing Brush", Tool::SpotHealing),
+    ("historyBrush", "History Brush", Tool::HistoryBrush),
+    ("blur", "Blur", Tool::Blur),
+    ("sharpen", "Sharpen", Tool::Sharpen),
+    ("smudge", "Smudge", Tool::Smudge),
+    ("dodge", "Dodge", Tool::Dodge),
+    ("burn", "Burn", Tool::Burn),
+    ("sponge", "Sponge", Tool::Sponge),
+    ("colorReplacement", "Color Replacement", Tool::ColorReplacement),
+    ("mixerBrush", "Mixer Brush", Tool::MixerBrush),
 ];
 
 /// The Make Selection operations, in Photoshop's order: (`path.toSelection` mode, label).
@@ -57,7 +60,7 @@ fn number(key: &str, label: &str, range: (f64, f64), default: f64, decimals: u32
 }
 
 fn define_custom_shape(_: &PhotocraftApp) -> Vec<Param> {
-    vec![plain("name", "Name:", ParamKind::text(""))]
+    vec![plain("name", "Name:", ParamKind::text("Shape 1")).select_on_focus()]
 }
 
 /// Photoshop's Make Selection dialog: Rendering (Feather Radius, Anti-aliased) and Operation.
@@ -81,17 +84,38 @@ fn make_selection_params(app: &PhotocraftApp) -> Vec<Param> {
 fn fill_params(app: &PhotocraftApp) -> Vec<Param> {
     let fg = app.session.tools.foreground;
     vec![
-        plain("color", "Color:", ParamKind::color(Some([fg[0], fg[1], fg[2]]))),
-        number("opacity", "Opacity:", (0.0, 100.0), 100.0, 0),
-        number("feather", "Feather Radius (pixels):", (0.0, 250.0), 0.0, 1),
-        plain("antiAlias", "Anti-aliased", ParamKind::bool(true)),
+        Param::new("color", tl!("Color:").to_string(), ParamKind::color(Some([fg[0], fg[1], fg[2]]))),
+        Param::new("opacity", tl!("Opacity:").to_string(), ParamKind::number(Some(0.0), Some(100.0), 100.0, 1.0, 0)),
+        Param::new("feather", tl!("Feather Radius (pixels):").to_string(), ParamKind::number(Some(0.0), Some(250.0), 0.0, 1.0, 1)),
+        Param::new("antiAlias", tl!("Anti-aliased").to_string(), ParamKind::bool(true)),
     ]
 }
 
+/// Keeps a confirmed Fill Path's settings for the next opening. A swatch left at the foreground colour is not
+/// kept, so the next dialog follows the foreground of that moment.
+fn remember_fill(app: &PhotocraftApp, ctx: &egui::Context, result: &ParamResult) {
+    let fg = app.session.tools.foreground;
+    let bytes = |c: [f32; 3]| c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+    let mut values = ParamDialog::remembered(&fill_params(app), &result.fields);
+    if values.color("color").map(bytes) == Some(bytes([fg[0], fg[1], fg[2]])) {
+        values.remove("color");
+    }
+    set_saved_value(ctx, &fill_memory(), Some(values));
+}
+
+/// Drops the remembered Fill Path settings: the next dialog opens at its defaults.
+pub(crate) fn forget_fill(ctx: &egui::Context) {
+    set_saved_value(ctx, &fill_memory(), None::<DialogFields>);
+}
+
+fn fill_memory() -> SaveKey {
+    SaveKey::named(crate::dialogs::params::memory_scope("path.fill"))
+}
+
 /// Photoshop's Stroke Path dialog: the brush-based tool to stroke with (painting with that tool's
-/// current options) and Simulate Pressure, the one remembered row (#2978, #10527).
+/// current options) and Simulate Pressure, its one remembered row (#2978, #10527).
 fn stroke_params(_: &PhotocraftApp) -> Vec<Param> {
-    let tools = STROKE_TOOLS.iter().map(|(key, label)| (key.to_string(), tl!(label).to_string().into())).collect();
+    let tools = STROKE_TOOLS.iter().map(|(key, label, _)| (key.to_string(), tl!(label).to_string().into())).collect();
     vec![
         plain("tool", "Tool:", ParamKind::choice(tools, Some("brush".into()))),
         Param::new("simulatePressure", tl!("Simulate Pressure").to_string(), ParamKind::bool(false)),
@@ -131,8 +155,8 @@ pub(crate) fn open_target(app: &mut PhotocraftApp, command: &str, name: &str, sa
 
 /// Path Selection's Fill Subpath… and Stroke Subpath… (#13289): the dialog of `command` for the subpaths `subpaths`
 /// of the path `name` only.
-pub(crate) fn open_subpaths(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: &[usize]) {
-    open_with(app, command, name, Some(subpaths), false);
+pub(crate) fn open_subpaths(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: &[usize], saved: bool) {
+    open_with(app, command, name, Some(subpaths), saved);
 }
 
 /// The key of the subpaths a dialog acts on, as their indices joined by commas; absent for the whole path.
@@ -169,14 +193,14 @@ fn open_with(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: Optio
     let key = command.to_owned();
     let title = title(command);
     crate::dialogs::params::open_param(app, command, fields, Value::Null, move |fields: &mut DialogFields| {
-        ParamDialog::command(key.clone(), tl!(title).to_string(), rows.clone()).values(Bind::bound(fields))
+        ParamDialog::command(key.clone(), tl!(title).to_string(), rows.clone()).values(Bind::bound(fields)).opens_on_field(key == "edit.defineCustomShape")
     });
 }
 
-/// The title of the dialog of `command`: the name of its menu row.
+/// The dialog title, including the dedicated naming form used by Define Custom Shape.
 fn title(command: &str) -> &'static str {
     match command {
-        "edit.defineCustomShape" => "Define Custom Shape",
+        "edit.defineCustomShape" => "Shape Name",
         "path.toSelection" => "Make Selection",
         "path.fill" => "Fill Path",
         "path.stroke" => "Stroke Path",
@@ -189,14 +213,15 @@ fn title(command: &str) -> &'static str {
 /// OK in a dialog of this family: runs the command with the confirmed values. A combining Make
 /// Selection mode without a selection runs `replace`. OK in Make Selection deselects and hides the
 /// path, as ⌘↩ does (#6079); a new selection is the History step Selection Change, as in Photoshop
-/// (#12917). Simulate Pressure is remembered only after the stroke ran. [`check`] ran the command
-/// and named the step; this runs what follows a passed check.
+/// (#12917). Fill Path's settings and Simulate Pressure are remembered only after the command ran.
+/// [`check`] ran the command and named the step; this runs what follows a passed check.
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     match result.key.as_str() {
         "path.toSelection" => {
             let name = result.fields.text("name").unwrap_or_default().to_string();
             crate::vector_ui::deselect_loaded_path(app, &name);
         }
+        "path.fill" => remember_fill(app, ctx, &result),
         "path.stroke" => result.remember(ctx),
         _ => {}
     }
@@ -220,6 +245,9 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     // Custom Shape tool's shape get their shapes' new keys, as after a panel rename (#14291).
     let chosen = (result.key == "edit.defineCustomShape").then(|| crate::panels::preset_browser::shapes_before_manager_edit(app, None));
     let revision = app.session.active().map(|st| st.revision);
+    if result.key == "path.stroke" {
+        return stroke(app, params).map_err(Label::from);
+    }
     app.run(result.key.as_str(), params.clone()).map_err(Label::from)?;
     if let Some(chosen) = chosen {
         crate::panels::preset_browser::keep_chosen_shapes(app, chosen);
@@ -228,6 +256,18 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
         name_make_selection_step(app, &params, revision);
     }
     Ok(())
+}
+
+/// Runs `path.stroke` with the brush of the tool it names, not the live brush (the last brush tool's,
+/// #16182), and puts the live brush back after.
+pub(crate) fn stroke(app: &mut PhotocraftApp, params: Value) -> Result<(), String> {
+    let tool = params.get("tool").and_then(Value::as_str).unwrap_or("brush");
+    let Some(&(_, _, tool)) = STROKE_TOOLS.iter().find(|(key, _, _)| *key == tool) else { return app.run("path.stroke", params).map(drop) };
+    let brush = crate::paint_mouse::tool_brush(app, tool);
+    let live = std::mem::replace(&mut *app.session.tools.brush, brush);
+    let result = app.run("path.stroke", params);
+    *app.session.tools.brush = live;
+    result.map(drop)
 }
 
 /// The engine parameters a dialog's confirmed values make; `None` for a key the family does not own.
@@ -311,7 +351,8 @@ pub(crate) fn make_selection(app: &mut PhotocraftApp) -> Result<(), String> {
     }
     let name = if pending_layer { Some("layer".to_string()) } else { crate::vector_ui::active_path_name(app) }
         .ok_or_else(|| "No path is available for this action".to_string())?;
-    open(app, "path.toSelection", &name);
+    let saved = !pending_layer && crate::vector_ui::active_path_is_saved(app);
+    open_target(app, "path.toSelection", &name, saved);
     Ok(())
 }
 

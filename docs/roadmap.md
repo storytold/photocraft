@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-11 · **Last updated:** 2026-12-12 · **Change:** minor (release history completed: all 33 published releases now listed through v0.24.6 (2026-12-10); milestones 0.7/0.8/0.9 moved from "What's next" to history (shipped as v0.7.0, v0.8.2 and v0.9.0, 0.8 released as 0.8.2); alpha gate, focus and estimates unchanged) · **Target:** Adobe Photoshop 2026
+> **Last reviewed:** 2026-10-11 · **Last updated:** 2026-12-12 · **Change:** minor (Current focus 5: 0 fully missing of Photoshop's 68 tools, the Art History Brush partial, estimate 2–9 h, #15348; previously: release history completed: all 33 published releases now listed through v0.24.6 (2026-12-10); milestones 0.7/0.8/0.9 moved from "What's next" to history (shipped as v0.7.0, v0.8.2 and v0.9.0, 0.8 released as 0.8.2); alpha gate, focus and estimates unchanged; previously M11: the desktop app connects to MCP clients from Edit › Preferences › AI Integrations, no terminal, no restart; alpha gate, focus and estimates unchanged) · **Target:** Adobe Photoshop 2026
 
 - UI.5: Panels can detach, join other tab groups, split, resize and redock through shared docking transactions. Custom layouts persist with workspaces, respect workspace locking, and retain collapse flags for intact native groups.
 
@@ -33,12 +33,12 @@ The **Hours to pass** column uses the [2026-10-10 calibration](target-app-parity
 
 | Core workflow | Works end to end? | Evidence | Hours to pass |
 |---|---|---|---:|
-| Photo retouch: open JPEG/raw, heal/clone/remove, adjustment layers, export JPEG, save and reopen | yes | Spot Healing, Healing, Clone, Patch, Remove tools; 16 adjustment layers; raw for DNG/CR2/NEF/ARW/RAF; JPEG export; MCP workflow tests (`automation/tests/it/agent_tasks.rs`). Quality complaints (#1092, #2104) and no CR3 don't stop the workflow | 0 |
+| Photo retouch: open JPEG/raw, heal/clone/remove, adjustment layers, export JPEG, save and reopen | yes | Spot Healing, Healing, Clone, Patch, Remove tools; 17 adjustment layers; raw for DNG/CR2/NEF/ARW/RAF; JPEG export; MCP workflow tests (`automation/tests/it/agent_tasks.rs`). Quality complaints (#1092, #2104) and no CR3 don't stop the workflow | 0 |
 | Composite: layers, masks, selections, blend modes, smart objects; save as PSD and `.pcraft` and reopen | yes | PSD round trip ≥ 169/170, 308/309, 258/258 corpus files; `.pcraft` atomic save and crash recovery. Multi-layer Smart Object conversion (#2604) and mask targeting (#2458) are partial but have workarounds | 0 |
 | Cut-out: select a subject, refine the edge, mask, export PNG with transparency | partial (not blocking) | Object/Quick Selection, Select Subject (classical), Refine Edge dialog, layer masks, PNG export. Select and Mask is a dialog, not the workspace; no Refine Hair (#2671) | 0 (depth: 80–140 h, G7) |
 | Design: type, shapes, layer styles, artboards; export PNG/JPEG; save and reopen | partial (not blocking) | Point/paragraph type, shapes with stroke controls, all 10 layer effects, artboards, Export As. One macOS report of a 60 s freeze on choosing the Type tool (#2518, not reproduced); no type on a path | 0 (fix #2518: 2–6 h) |
 | Paint with a pen tablet: pressure brushes, layers, save and reopen | partial (not blocking) | Pressure, tilt, rotation on macOS (AppKit monitor); every Brush Settings section. Lag with big brushes (#2619) and feel gaps ([brush-parity.md](brush-parity.md)) | 0 (feel: 100–180 h, G4) |
-| Exchange PSDs with Photoshop users: open a client PSD, edit, send a PSD back | partial (not blocking for alpha; blocking for beta) | Photoshop-authored oracle 133/256 render as Photoshop does; most exports open in Photoshop (smart objects verified), but some don't (#1281, #2469) | 0 for alpha; 150–250 h for beta (G1) |
+| Exchange PSDs with Photoshop users: open a client PSD, edit, send a PSD back | partial (not blocking for alpha; blocking for beta) | Photoshop-authored oracle 133/256 render as Photoshop does; most exports open in Photoshop (smart objects verified), but some don't (#9091, #11602 open; #1281 closed 2026-11-10; #2469 duplicate of #7698, fixed by #7773 merged 2026-10-21); Photoshop re-open of our exports is not test-covered | 0 for alpha; 150–250 h for beta (G1) |
 
 **Result: passes.** Every core workflow completes end to end and the work saves and reopens in
 PhotoCraft; the partial rows are depth and fidelity gaps with workarounds, not blockers. Ready for
@@ -55,7 +55,7 @@ real work is ~45%, inside the alpha band (~40–75%), but close to its floor.
 | M4 Native format + engine | ✅ | ~700 commands, `.pcraft` (incremental, autosave, crash recovery), CLI, persistent preferences |
 | M5 GPU compositor | 🟡 | wgpu compositor drives the canvas, layer effects, vector masks, artboards, pattern fills and every clip case included (≤1/255 vs CPU); Multichannel documents fall back to the CPU |
 | M6 Paint + select | 🟡 | brush engine, all selection tools, multi-layer selection, snapping + smart guides, free transform + warp; stylus pressure on Windows (WM_POINTER via winit), the web (Pointer Events, with tilt/twist), macOS (AppKit event monitor: pressure, tilt, rotation, eraser end) and Linux X11 (XInput2 raw valuators); on Linux Wayland native tablet-v2 on winit's connection (#79, #639) |
-| M7 Adjust + filters | 🟡 | 16 adjustment layers + destructive-only adjustments, 70+ filters incl. Blur Gallery, Actions record/replay, Fade |
+| M7 Adjust + filters | 🟡 | 17 adjustment layers + destructive-only adjustments, 70+ filters incl. Blur Gallery, Actions record/replay, Fade |
 | M8 PSD v2 | 🟡 | adjustments (incl. Selective Color, Color Lookup), fills, effects, patterns, text, shapes, smart objects, alpha channels; oracle floors 146/170 (io), 236/309 (psd-tools), 133/256 (Photoshop-authored) |
 | M9 Text, vector, styles | 🟡 | type engine + Warp Text, shapes / pen / paths, all 10 effects on CPU and GPU (parity ≤1/255, 30/31 corpus effect files on the GPU) |
 | M10 Smart features | 🟡 | classical Select Subject / Object, content-aware fill and scale, healing, auto-align / auto-blend; ML backend not started |
@@ -113,7 +113,8 @@ not finish stay under "What's next" below, without a version number.
 Ranked; each item links to its gap entry. Pick from the top unless an issue is assigned to you.
 
 1. **PSD that Photoshop trusts** ([G1](gaps.md#g1-psd-fidelity-and-photoshop-acceptance)):
-   fix Photoshop refusing our files (#1281, #2469; text-layer case #2374 closed); add a
+   fix Photoshop refusing our files (#9091, #11602; #1281 closed 2026-11-10; #2469 duplicate of
+   #7698, fixed by #7773 merged 2026-10-21; text-layer case #2374 closed); add a
    Photoshop re-open check (FILE-216-4); Photoshop-oracle floor 133/256 → 200+. 150–250 h.
 2. **Performance budgets** ([G2](gaps.md#g2-interactive-performance)): the 22 over-budget
    scenarios, the P12 GPU crash at 150 layers, brush and cursor lag (#2619, #2566). 200–350 h.
@@ -125,7 +126,7 @@ Ranked; each item links to its gap entry. Pick from the top unless an issue is a
 4. **Brush and transform feel** ([G4](gaps.md#g4-brush-feel), [G5](gaps.md#g5-transform-handles-and-modifiers)):
    [`brush-parity.md`](brush-parity.md) and [`ui-parity.md`](ui-parity.md) rows marked partial
    or missing. 150–250 h.
-5. **Missing tools** ([G6](gaps.md#g6-missing-tools)): 14 of Photoshop's 68. 60–100 h.
+5. **Missing tools** ([G6](gaps.md#g6-missing-tools)): 0 fully missing of Photoshop's 68; all 68 present, 1 partial (the Art History Brush). 2–9 h.
 
 ## What's next, with estimates
 
@@ -171,6 +172,7 @@ Each milestone has a **definition of done (DoD)** and must leave `main` green on
 | Date | Change | Summary |
 |---|---|---|
 | 2026-12-12 | minor | Release history completed: all 33 published releases listed (latest v0.24.6, 2026-12-10); milestones 0.7/0.8/0.9 moved from "What's next" to history (shipped as v0.7.0, v0.8.2 and v0.9.0, 0.8 released as 0.8.2); unfinished scope kept as unversioned work; alpha gate and estimates unchanged |
+| 2026-12-12 | minor | Current focus 5: 0 fully missing of Photoshop's 68 tools (all present, the Art History Brush partial), estimate 60–100 h → 2–9 h (#15348); milestones and alpha gate unchanged |
 | 2026-11-12 | minor | M11: Edit › Preferences › AI Integrations connects MCP clients to the running app without a terminal or restart; milestones, alpha gate and estimates unchanged |
 | 2026-10-11 | minor | Linked adaptive Unsharp Mask performance and quality evidence; milestones, alpha gate and estimates unchanged |
 | 2026-10-10 | minor | Photomerge is implemented; real-world quality validation remains open |

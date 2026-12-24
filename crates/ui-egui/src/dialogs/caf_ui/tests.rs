@@ -160,19 +160,38 @@ fn the_lasso_edits_the_fill_area_and_the_window_follows() {
 /// problem, not as the black fill it would make; undoing the stroke brings the preview back.
 #[test]
 fn an_erased_sampling_area_previews_as_an_error() {
-    let mut app = app_with_selection();
+    // The error depends on the sampling area, so keep the 20 px selection on a smaller image.
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.session.execute("file.new", json!({"width": 80, "height": 64, "depth": 8})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint", |doc, active| {
+            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surface.fill_rect(Rect::new(0, 0, 80, 64), &[0.2, 0.3, 0.8, 1.0]);
+            surface.fill_rect(Rect::new(0, 32, 80, 64), &[0.5, 0.3, 0.5, 1.0]);
+            surface.fill_rect(Rect::new(32, 24, 48, 40), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("select.rect", json!({"x": 30, "y": 22, "width": 20, "height": 20})).unwrap();
+    app.sync_views();
+
     open(&mut app).unwrap();
     ui(&mut app, json!({"sampling": "rectangular"})).unwrap();
-    settle(&mut app, |d| d["previewReady"] == json!(true) && d["previewError"].is_null());
-    // Subtracting (the default) with a brush wider than the 200 × 160 window.
-    ui(&mut app, json!({"stroke": {"points": [[100.0, 80.0]], "size": 600}})).unwrap();
+    let ready = settle(&mut app, |d| d["previewReady"] == json!(true) && d["previewError"].is_null());
+    let samples = ready["sampledProxyPixels"].as_u64().unwrap();
+    assert!(samples > 0, "{ready}");
+    let revision = ready["previewRevision"].as_u64().unwrap();
+
+    // The radius covers all four corners of the 80 × 64 image.
+    ui(&mut app, json!({"stroke": {"points": [[40.0, 32.0]], "size": 128}})).unwrap();
     let d = settle(&mut app, |d| !d["previewError"].is_null());
     assert_eq!(d["sampledProxyPixels"].as_u64(), Some(0), "{d}");
     assert!(d["previewError"].as_str().is_some_and(|e| e.contains("nothing to sample from")), "{d}");
-    let runs = d["previewRuns"].as_u64().unwrap();
+
     ui(&mut app, json!({"undo": true})).unwrap();
-    let d = settle(&mut app, |d| d["previewError"].is_null() && d["previewRuns"].as_u64().unwrap() > runs);
-    assert!(d["previewError"].is_null(), "{d}");
+    let revived = settle(&mut app, |d| d["previewError"].is_null() && d["previewRevision"].as_u64().unwrap() > revision);
+    assert_eq!(revived["sampledProxyPixels"].as_u64(), Some(samples), "{revived}");
 }
 
 /// A fill the engine refuses reaches the workspace as the held OK's `Err`: the engine's reason shows, no history

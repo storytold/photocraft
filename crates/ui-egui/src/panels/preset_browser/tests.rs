@@ -55,6 +55,29 @@ fn each_preset_event_runs_its_edit_command_for_every_prefix() {
     }
 }
 
+#[test]
+fn delete_group_event_runs_once_before_its_menu_command_report() {
+    use craft::ui::patterns::presets::PresetItemCommands;
+    use craft::ui::runtime::commands::{CommandRef, CommandSet, FirePhase, FireSource, Fired};
+
+    let mut app = app();
+    let name = app.run("gradient.presets.edit", json!({"action": "newGroup", "name": "Menu route test"})).unwrap()["group"]
+        .as_str()
+        .expect("the new group has a target")
+        .to_owned();
+    let before = app.session.presets().gradients.len();
+    let ctx = app.ctx().clone();
+
+    apply(&mut app, &ctx, GRADIENTS, &[], &[], vec![PresetEvent::Delete(group(&name))]);
+    assert_eq!(app.session.presets().gradients.len(), before - 1, "the browser event executes the group deletion");
+    assert!(!app.session.presets().gradients.iter().any(|entry| entry.name == name));
+
+    let fired = Fired::new(CommandRef::new(PresetItemCommands::DeleteGroup.id()), FireSource::Menu, FirePhase::Press, 0.0);
+    crate::shortcut_dispatch::run_fired(&mut app, &ctx, &[fired]);
+    assert_eq!(app.session.presets().gradients.len(), before - 1, "the browser's companion command does not execute it again");
+    assert!(!app.ui.status_error, "the handled menu command does not report an unavailable-command error");
+}
+
 /// After a successful move the panel's selection follows the preset into its new folder, qualified
 /// key and all, so the footer Delete still reaches the preset where it now stands.
 #[test]
@@ -165,7 +188,7 @@ fn each_panel_uses_a_preset_its_own_way() {
         (STYLES, PresetEvent::select(item("s"), shift), run("style.presets.apply", json!({"preset": "s", "add": true}))),
         (STYLES, PresetEvent::drop_at(item("s"), at, shift), run("style.presets.apply", json!({"preset": "s"}))),
         (STYLES, PresetEvent::select(group("G"), none), None),
-        (GRADIENTS, PresetEvent::select(item("g"), none), run("gradient.presets.select", json!({"preset": "g"}))),
+        (GRADIENTS, PresetEvent::select(item("g"), none), run("gradient.presets.select", json!({"preset": "g", "presetPath": ["g"]}))),
         (GRADIENTS, PresetEvent::activate(item("g"), none), Some(Act::Rename("g".into()))),
         (SHAPES, PresetEvent::select(item("Star"), none), Some(Act::CustomShapeTool)),
         (
@@ -184,7 +207,7 @@ fn each_panel_uses_a_preset_its_own_way() {
     let point = crate::canvas::document_display::doc_point_at(&app, gradient_drop).expect("the drop is on the canvas");
     assert_eq!(
         panel_act(&app, GRADIENTS, &PresetEvent::drop_at(item("g"), gradient_drop, none)),
-        run("gradient.presets.apply", json!({"preset": "g", "at": [point.x.floor() as i32, point.y.floor() as i32]}))
+        run("gradient.presets.apply", json!({"preset": "g", "presetPath": ["g"], "at": [point.x.floor() as i32, point.y.floor() as i32]}))
     );
     let canvas = canvas_drop_rect(&app).shrink(2.0);
     let bounds = app.session.active().unwrap().doc.bounds();

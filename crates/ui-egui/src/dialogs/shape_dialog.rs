@@ -5,7 +5,7 @@
 
 use craft::behavior::kurbo::Point;
 use craft::draw::ui::shape_drag::{CreateShapeDialog, CreateShapeOptions, ShapeKind};
-use craft::ui::dialog::{DialogId, DialogResult};
+use craft::ui::dialog::{DialogId, DialogResult, StackDialog as _};
 use craft::ui::patterns::form_dialogs::GuideUnits;
 
 use crate::PhotocraftApp;
@@ -33,12 +33,15 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: ShapeKind, at: Point) -> Optio
     if kind == ShapeKind::Ellipse {
         options = ellipse_prefill(app, options);
     }
+    if kind == ShapeKind::Triangle {
+        options = triangle_prefill(app, options);
+    }
     // Create Rectangle opens at 100 × 100 px with From Center off every time, whatever the last OK was, and its Width
     // takes 0, which creates nothing (#13339). Its radii still start from the options bar's Radius (not measured).
     if kind == ShapeKind::Rectangle {
         options = options.recalled().zero_width();
     }
-    let dialog = CreateShapeDialog::new(options);
+    let dialog = if kind == ShapeKind::Polygon { polygon_dialog(app, options) } else { CreateShapeDialog::new(options) };
     // Create Ellipse's range alert carries the dialog's own title, "Create Ellipse", as the reference's does (#13230).
     // The other kinds' alerts weren't measured and keep the app's name.
     let dialog = if kind == ShapeKind::Ellipse { dialog } else { dialog.alert_title(tl!("PhotoCraft")) };
@@ -60,6 +63,82 @@ fn ellipse_prefill(app: &PhotocraftApp, mut options: CreateShapeOptions) -> Crea
         _ => options.size = (100.0, 100.0),
     }
     options.from_center = false;
+    options.recalled()
+}
+
+/// Apply both converted sizes to a disposable candidate. A refused conversion or setter leaves
+/// the original SDK recall intact, rather than losing the dialog or leaking a Width-only change.
+fn polygon_dialog(app: &PhotocraftApp, options: CreateShapeOptions) -> CreateShapeDialog {
+    let prefilled = || {
+        let (width, height) = polygon_size(app)?;
+        let units = options.units?;
+        let width = units.from_pixels(width, units.ruler, units.width_px)?;
+        let height = units.from_pixels(height, units.ruler, units.height_px)?;
+        let mut dialog = CreateShapeDialog::new(options);
+        // Each setter recalls SDK memory first, so only dimensions are replaced (#13310).
+        dialog.set_json_field(app.ctx(), "width", serde_json::json!(width)).ok()?;
+        dialog.set_json_field(app.ctx(), "height", serde_json::json!(height)).ok()?;
+        Some(dialog)
+    };
+    prefilled().unwrap_or_else(|| CreateShapeDialog::new(options))
+}
+
+/// Only live polygons prefill from their path box, which excludes raster/stroke expansion.
+/// Other shape kinds retain their existing recall; pixel layers and no selection start at 100 px.
+fn polygon_size(app: &PhotocraftApp) -> Option<(f64, f64)> {
+    use photocraft_doc::{LayerContent, LiveShape};
+
+    let active = app.session.active().and_then(|st| st.active_layer.and_then(|id| st.doc.layer(id)));
+    let shape = match active.map(|layer| &layer.content) {
+        None | Some(LayerContent::Raster(_)) => return Some((100.0, 100.0)),
+        Some(LayerContent::Shape(shape)) => shape,
+        _ => return None,
+    };
+    if !matches!(shape.live, Some(LiveShape::Polygon { .. })) {
+        return None;
+    }
+    let size = polygon_outline_size(&shape.path);
+    Some(size.filter(|(w, h)| CreateShapeOptions::SIZE.contains(w) && CreateShapeOptions::SIZE.contains(h)).unwrap_or((100.0, 100.0)))
+}
+
+/// The exact strokeless bounds of the stored cubic segments, not their control hull.
+fn polygon_outline_size(path: &photocraft_doc::Path) -> Option<(f64, f64)> {
+    use craft::behavior::kurbo::{CubicBez, Rect, Shape};
+
+    if path.inverted {
+        return None;
+    }
+    let mut bounds: Option<Rect> = None;
+    for [a, b, c, d] in path.subpaths.iter().flat_map(photocraft_doc::Subpath::segments) {
+        if [a, b, c, d].iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
+            return None;
+        }
+        let point = |p: photocraft_geom::Point| Point::new(p.x, p.y);
+        let segment = CubicBez::new(point(a), point(b), point(c), point(d)).bounding_box();
+        if !segment.is_finite() {
+            return None;
+        }
+        bounds = Some(bounds.map_or(segment, |bounds| bounds.union(segment)));
+    }
+    bounds.map(|rect| (rect.width(), rect.height()))
+}
+
+/// Create Triangle opens on the active triangle's outline dimensions or the standard size (#13357).
+/// A different shape keeps the dialog's remembered values.
+fn triangle_prefill(app: &PhotocraftApp, mut options: CreateShapeOptions) -> CreateShapeOptions {
+    use photocraft_doc::{LayerContent, LiveShape};
+
+    let active = app.session.active().and_then(|state| state.active_layer.and_then(|id| state.doc.layer(id)));
+    if let Some(LayerContent::Shape(shape)) = active.map(|layer| &layer.content) {
+        if !matches!(shape.live, Some(LiveShape::Triangle { .. })) {
+            return options;
+        }
+        if let Some(bounds) = crate::vector_ui::outline_bounds(&shape.path) {
+            let range = CreateShapeOptions::SIZE;
+            let fit = |size: f64| size.clamp(*range.start(), *range.end());
+            options.size = (fit(bounds.width()), fit(bounds.height()));
+        }
+    }
     options.recalled()
 }
 
@@ -115,9 +194,16 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
         return;
     }
 
-    if let Err(e) = crate::vector_ui::create_geometry(app, &shape.geometry, shape.kind, crate::vector_ui::tool_history_name(shape.kind)) {
-        app.ui.status = e;
-        app.ui.status_error = true;
+    match crate::vector_ui::create_geometry(app, &shape.geometry, shape.kind, crate::vector_ui::tool_history_name(shape.kind)) {
+        Ok(_) => {
+            if let craft::draw::geometry::shape::ShapeGeometry::Triangle { corner_radius, .. } = shape.geometry {
+                app.ui.tool_options.triangle_corner_radius = corner_radius as f32;
+            }
+        }
+        Err(error) => {
+            app.ui.status = error;
+            app.ui.status_error = true;
+        }
     }
 }
 
@@ -134,3 +220,11 @@ mod create_ellipse_prefill_tests;
 #[cfg(test)]
 #[path = "shape_dialog/create_ellipse_range_alert_tests.rs"]
 mod create_ellipse_range_alert_tests;
+
+#[cfg(test)]
+#[path = "shape_dialog/create_polygon_fields_tests.rs"]
+mod create_polygon_fields_tests;
+
+#[cfg(test)]
+#[path = "shape_dialog/create_triangle_fields_tests.rs"]
+mod create_triangle_fields_tests;

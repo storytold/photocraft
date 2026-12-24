@@ -1,5 +1,5 @@
 //! #11806: a double-click inside a pending Perspective Crop quad commits it, in one "Perspective Crop" history
-//! state; a double-click on a corner handle or outside does nothing, and a single click leaves the quad as it was.
+//! state; a double-click on a corner or edge midpoint handle (#11801) or outside does nothing, and a single click leaves the quad as it was.
 
 use craft::behavior::kurbo::Point;
 use egui::Modifiers;
@@ -63,6 +63,15 @@ fn a_double_click_on_a_corner_handle_does_nothing() {
     let mut app = app_with(QUAD);
     let before = steps(&app);
     double_click(&mut app, QUAD[0], Modifiers::NONE);
+    assert!(pending(&app), "still pending");
+    assert_eq!(steps(&app), before);
+}
+
+#[test]
+fn a_double_click_on_an_edge_midpoint_handle_does_nothing() {
+    let mut app = app_with(QUAD);
+    let before = steps(&app);
+    double_click(&mut app, [200.0, 250.0], Modifiers::NONE);
     assert!(pending(&app), "still pending");
     assert_eq!(steps(&app), before);
 }

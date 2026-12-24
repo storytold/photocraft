@@ -34,6 +34,7 @@ fn workspace_encoded_native_bundle_uses_requested_name_without_mutating_source()
     let doc = &headless.session.active().unwrap().doc;
     let (bytes, warnings) = files::save_bytes(doc, "exports/Renamed.pcraft", None, &Default::default()).unwrap();
     assert!(warnings.is_empty());
+    assert_eq!(photocraft_format::read_manifest(&bytes).unwrap().document.name, "Renamed.pcraft");
     let reopened = files::open_bytes("Renamed.pcraft", &bytes).unwrap().document;
     assert_eq!(reopened.name, "Renamed.pcraft");
     assert_eq!(doc.name, "Original", "a copy should not retarget the open document");

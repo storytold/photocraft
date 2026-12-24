@@ -28,7 +28,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use photocraft_compose::effects::FieldKind;
-use photocraft_doc::{Contour, Effect, GlobalLight, Layer, LayerContent, Pattern};
+use photocraft_doc::{Contour, Effect, GlobalLight, Layer, LayerContent, Pattern, Shadow};
 use photocraft_geom::{Rect, TileCoord};
 use photocraft_raster::{Surface, Tile};
 
@@ -247,10 +247,12 @@ impl B {
     }
     /// A glow's last step: its contour over the Range, then (centre-source inner glows) the
     /// inverse, then × the shape when inner.
-    fn finish_glow(&mut self, a: In, lut: Option<Vec<f32>>, inner: bool, center: bool) {
+    fn finish_glow(&mut self, a: In, lut: Option<Vec<f32>>, inner: bool, center: bool, pixel_area: bool) {
         let mut s =
             stage(Kernel::MFinish, Some(a), None, [0.0, if center { 2.0 } else { 0.0 }, f32::from(u8::from(lut.is_some())), f32::from(u8::from(inner))], 0);
         s.lut = lut.map(Arc::new);
+        s.p1[0] = f32::from(u8::from(pixel_area));
+        s.radius = i32::from(pixel_area);
         if inner {
             s.s = Some(In::Shape);
         }
@@ -330,13 +332,47 @@ pub(crate) fn program(e: &Effect, light: &GlobalLight, vector_shape: bool) -> Ma
 pub(crate) fn program_with(e: &Effect, light: &GlobalLight, stroke_shape: StrokeShape, patterns: &[Pattern], anchor: (f64, f64)) -> MapProgram {
     let mut b = B { stages: Vec::new(), fields: Vec::new() };
     let maps = match e {
-        Effect::DropShadow(s) | Effect::InnerShadow(s) => b.shadow(s, light, matches!(e, Effect::InnerShadow(_))),
+        Effect::DropShadow(s) | Effect::InnerShadow(s) => {
+            let angle = if s.use_global_light { light.angle } else { s.angle };
+            b.shadow(s, offset(angle, s.distance), matches!(e, Effect::InnerShadow(_)))
+        }
         Effect::OuterGlow(g) | Effect::InnerGlow(g) => b.glow(g, matches!(e, Effect::InnerGlow(_))),
         Effect::Satin(s) => b.satin(s),
         Effect::BevelEmboss(bv) => b.bevel(bv, light, patterns, anchor),
         Effect::Stroke(st) => b.stroke(st, stroke_shape),
         Effect::ColorOverlay { .. } | Effect::GradientOverlay { .. } | Effect::PatternOverlay { .. } => return MapProgram::empty(),
     };
+    MapProgram { key: b.key(maps), maps, stages: b.stages, fields: b.fields }
+}
+
+/// Programs over a layer's ordinary shape, or one Drop Shadow's inverse-translated shape.
+pub(crate) fn layer_programs(
+    f: &crate::plan::FxLayer<'_>,
+    light: &GlobalLight,
+    stroke_shape: StrokeShape,
+    patterns: &[Pattern],
+    anchor: (f64, f64),
+) -> Vec<MapProgram> {
+    let mut enabled = f.layer.effects.items.iter().filter(|e| e.enabled());
+    if let Some((item, _)) = f.shadow {
+        return match enabled.nth(item) {
+            Some(Effect::DropShadow(s)) => vec![distant_shadow_program(s)],
+            _ => Vec::new(),
+        };
+    }
+    enabled
+        .map(|e| match e {
+            Effect::DropShadow(s) if photocraft_compose::effects::distant_drop_shadow(s) => MapProgram::empty(),
+            _ => program_with(e, light, stroke_shape, patterns, anchor),
+        })
+        .collect()
+}
+
+fn distant_shadow_program(shadow: &Shadow) -> MapProgram {
+    // Coordinate translation is already in the shape input. Keep the fractional AA and the
+    // spread, blur and contour stages in exactly the same program as a short Drop Shadow.
+    let mut b = B { stages: Vec::new(), fields: Vec::new() };
+    let maps = b.shadow(&photocraft_compose::effects::bounded_distant_shadow(shadow), (0.0, 0.0), false);
     MapProgram { key: b.key(maps), maps, stages: b.stages, fields: b.fields }
 }
 
@@ -536,6 +572,44 @@ pub(crate) fn shape_sources(layer: &Layer) -> (Option<&Surface>, Option<&Surface
     };
     let mask = layer.mask.as_ref().filter(|m| m.enabled).map(|m| &m.surface);
     (content, mask)
+}
+
+/// Where a non-group layer's shape sources (content, mask) were moved from
+/// ([`photocraft_raster::Surface::shifted_from`] of each), and the scratch read-error
+/// generation ([`photocraft_raster::spill::read_error_generation`]) when they were read.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Lineage {
+    sources: [Option<(u64, i32, i32)>; 2],
+    scratch: u64,
+}
+
+/// The [`Lineage`] of `layer`'s shape sources, when its shape is read from them alone wherever
+/// the layer sits: not for a fill layer (its shape ends at the canvas), a shape layer (its
+/// outline), a group, a frame, or a layer with a vector mask or a feathered mask (read from the
+/// canvas-wide combined mask). Not while a scratch tile is unreadable either: a shape read then
+/// may hold placeholder zeros, so maps built from it must not be reused unchecked. Taken before
+/// the shape is read, so a tile that fails or recovers during the read changes the next one.
+pub(crate) fn lineage(layer: &Layer) -> Option<Lineage> {
+    let plain = matches!(layer.content, LayerContent::Raster(_) | LayerContent::Smart(_) | LayerContent::Text(_))
+        && layer.vector_mask.is_none()
+        && layer.frame.is_none()
+        && !photocraft_compose::masks::has_feather(layer);
+    let scratch = photocraft_raster::spill::read_error_generation();
+    let healthy = !photocraft_raster::spill::any_failed();
+    let (content, mask) = shape_sources(layer);
+    (plain && healthy).then(|| Lineage { sources: [content.map(Surface::shifted_from), mask.map(Surface::shifted_from)], scratch })
+}
+
+/// Whether the sources `new` are those `old` came from, moved by (`dx`, `dy`) since, with no
+/// scratch tile failing or recovering in between: then the shape moved unchanged with them,
+/// without reading a pixel.
+pub(crate) fn moved_by(old: &Lineage, new: &Lineage, dx: i32, dy: i32) -> bool {
+    old.scratch == new.scratch
+        && old.sources.iter().zip(&new.sources).all(|(o, n)| match (o, n) {
+            (Some((a, ax, ay)), Some((b, bx, by))) => a == b && bx.checked_sub(*ax) == Some(dx) && by.checked_sub(*ay) == Some(dy),
+            (None, None) => true,
+            _ => false,
+        })
 }
 
 /// Everything a non-group layer's shape depends on except tile contents and position.

@@ -223,6 +223,167 @@ fn keys_pressed_in_a_panel_window_run_photocrafts_shortcuts() {
     assert_eq!(layers(&desktop), before, "⌘Z in the Layers window undoes");
 }
 
+/// #26467: clicking a control in a native floating panel must not steal the main shell's
+/// screen-mode shortcuts. The same document-wide commands work back in the main window.
+#[test]
+fn screen_mode_shortcuts_survive_focus_in_a_floating_panel() {
+    use craft::ui::shell::ScreenMode;
+
+    let mut desktop = Desktop::new(app_with_document());
+    let history = desktop.h.state().session.active().unwrap().history.past_len();
+    let viewport = desktop.float_and_focus("color");
+    desktop.click(viewport, pos2(140.0, 100.0));
+    desktop.key(viewport, Key::F, Modifiers::NONE);
+    assert_eq!(desktop.h.state().ui.view.screen_mode, ScreenMode::FullScreenWithMenuBar);
+    desktop.key(viewport, Key::F, Modifiers::SHIFT);
+    assert_eq!(desktop.h.state().ui.view.screen_mode, ScreenMode::Standard);
+
+    // The control channel uses this same menu command route, including while focus belongs to
+    // the floating panel.
+    let ctx = desktop.h.ctx.clone();
+    for (command, expected) in [("view.screenMode.cycle", ScreenMode::FullScreenWithMenuBar), ("view.screenMode.cycleBack", ScreenMode::Standard)] {
+        crate::menus::invoke(desktop.h.state_mut(), &ctx, command, json!({})).unwrap();
+        desktop.steps(2);
+        assert_eq!(desktop.h.state().ui.view.screen_mode, expected);
+    }
+
+    desktop.host.borrow_mut().focus = None;
+    desktop.steps(2);
+    for (modifiers, expected) in [(Modifiers::NONE, ScreenMode::FullScreenWithMenuBar), (Modifiers::SHIFT, ScreenMode::Standard)] {
+        for pressed in [true, false] {
+            desktop.h.input_mut().events.push(Event::Key { key: Key::F, physical_key: None, pressed, repeat: false, modifiers });
+            desktop.steps(2);
+        }
+        assert_eq!(desktop.h.state().ui.view.screen_mode, expected);
+    }
+    assert_eq!(desktop.h.state().session.active().unwrap().history.past_len(), history, "screen modes change the view, without editing the document");
+}
+
+/// #27051: with the keyboard in a floating panel, the View › Screen Mode rows pick their mode from the menu bar and from
+/// automation, and Full Screen Mode from the menu still asks first.
+#[test]
+fn screen_mode_rows_work_with_the_keyboard_in_a_floating_panel() {
+    use craft::ui::runtime::commands::{FireSource, fire};
+    use craft::ui::shell::{ScreenMode, ScreenModeCommands};
+
+    let mut desktop = Desktop::new(app_with_document());
+    let viewport = desktop.float_and_focus("color");
+    desktop.click(viewport, pos2(140.0, 100.0));
+    let ctx = desktop.h.ctx.clone();
+    for (id, mode) in [("view.screenMode.fullScreenWithMenuBar", ScreenMode::FullScreenWithMenuBar), ("view.screenMode.standard", ScreenMode::Standard)] {
+        crate::menus::invoke(desktop.h.state_mut(), &ctx, id, json!({})).unwrap();
+        desktop.steps(2);
+        assert_eq!(desktop.h.state().ui.view.screen_mode, mode, "{id}");
+    }
+
+    assert!(fire(&ctx, ScreenModeCommands::FullScreen, FireSource::Menu));
+    desktop.steps(2);
+    assert!(desktop.h.state().dialog_open(), "the menu's Full Screen Mode asks");
+    assert_eq!(desktop.h.state().ui.view.screen_mode, ScreenMode::Standard, "and waits for the answer");
+}
+
+/// #27051: F typed into a text field of a floating panel is text.
+#[test]
+fn f_in_a_floating_panels_text_field_types() {
+    use craft::ui::shell::ScreenMode;
+
+    let mut desktop = Desktop::new(app_with_document());
+    let viewport = desktop.float_and_focus("color");
+    desktop.steps(2);
+    let hex = |desktop: &Desktop| {
+        let host = desktop.host.borrow();
+        host.windows[&viewport]
+            .nodes
+            .values()
+            .find(|node| node.role() == egui::accesskit::Role::TextInput && node.label() == Some("Hex color"))
+            .expect("the Color panel has a hex field")
+            .clone()
+    };
+    let at = hex(&desktop).bounds().expect("the field has bounds");
+    desktop.click(viewport, pos2(((at.x0 + at.x1) / 2.0) as f32, ((at.y0 + at.y1) / 2.0) as f32));
+    desktop.send(
+        viewport,
+        vec![Event::Key { key: Key::F, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }, Event::Text("f".into())],
+    );
+    assert_eq!(hex(&desktop).value(), Some("f"), "the field holds the letter");
+    assert_eq!(desktop.h.state().ui.view.screen_mode, ScreenMode::Standard);
+}
+
+/// #27051: with a floating document window in front, F and Shift+F cycle the application's screen mode, pressed in that
+/// window or in the main one.
+#[test]
+fn screen_mode_shortcuts_work_with_a_floating_document_in_front() {
+    use craft::ui::shell::ScreenMode;
+
+    let mut app = app_with_document();
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    let mut desktop = Desktop::new(app);
+    let floated = desktop.h.state().session.documents()[0].doc.id.0;
+    let ctx = desktop.h.ctx.clone();
+    crate::menus::invoke(desktop.h.state_mut(), &ctx, "window.arrange.floatInWindow", json!({"document": floated, "position": [600.0, 200.0]})).unwrap();
+    desktop.h.state_mut().session.set_active(0);
+    desktop.steps(3);
+    let viewport = *desktop.host.borrow().windows.keys().next().expect("the floated document has its own OS window");
+    desktop.host.borrow_mut().focus = Some(viewport);
+    desktop.click(viewport, pos2(100.0, 100.0));
+    for (modifiers, mode) in [(Modifiers::NONE, ScreenMode::FullScreenWithMenuBar), (Modifiers::SHIFT, ScreenMode::Standard)] {
+        desktop.key(viewport, Key::F, modifiers);
+        assert_eq!(desktop.h.state().ui.view.screen_mode, mode, "in the document window");
+    }
+    desktop.host.borrow_mut().focus = None;
+    desktop.steps(2);
+    for (modifiers, mode) in [(Modifiers::NONE, ScreenMode::FullScreenWithMenuBar), (Modifiers::SHIFT, ScreenMode::Standard)] {
+        for pressed in [true, false] {
+            desktop.h.input_mut().events.push(Event::Key { key: Key::F, physical_key: None, pressed, repeat: false, modifiers });
+            desktop.steps(2);
+        }
+        assert_eq!(desktop.h.state().ui.view.screen_mode, mode, "in the main window");
+    }
+}
+
+/// #15638: a key pressed in a floating document window (Window › Arrange › Float in Window) reaches
+/// PhotoCraft's shortcut dispatch, as one pressed in the main window does: V picks the Move tool, S the
+/// Clone Stamp, and ⌘Z undoes in the floated document.
+#[test]
+fn keys_pressed_in_a_floating_document_window_run_photocrafts_shortcuts() {
+    use crate::state::Tool;
+    let mut app = app_with_document();
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    let mut desktop = Desktop::new(app);
+    let windows = |desktop: &Desktop| desktop.host.borrow().windows.keys().copied().collect::<Vec<_>>();
+    assert!(windows(&desktop).is_empty(), "no OS window before the float");
+    let floated = desktop.h.state().session.documents()[0].doc.id.0;
+    let ctx = desktop.h.ctx.clone();
+    let floats = crate::menus::invoke(desktop.h.state_mut(), &ctx, "window.arrange.floatInWindow", json!({"document": floated, "position": [600.0, 200.0]}));
+    assert!(floats.is_ok(), "the document floats: {floats:?}");
+    desktop.h.state_mut().session.set_active(0);
+    desktop.steps(3);
+    let [viewport] = windows(&desktop)[..] else { panic!("the floated document has its own OS window: {:?}", windows(&desktop)) };
+
+    // The main window, the control: its keys run the shortcuts.
+    desktop.h.state_mut().ui.tool = Tool::Brush;
+    for pressed in [true, false] {
+        desktop.h.input_mut().events.push(Event::Key { key: Key::V, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+        desktop.steps(2);
+    }
+    assert_eq!(desktop.h.state().ui.tool, Tool::Move, "V in the main window picks the Move tool");
+    desktop.host.borrow_mut().focus = Some(viewport);
+    desktop.steps(2);
+
+    desktop.h.state_mut().ui.tool = Tool::Brush;
+    desktop.key(viewport, Key::V, Modifiers::NONE);
+    assert_eq!(desktop.h.state().ui.tool, Tool::Move, "V in the floating document window picks the Move tool");
+    desktop.key(viewport, Key::S, Modifiers::NONE);
+    assert_eq!(desktop.h.state().ui.tool, Tool::CloneStamp, "S in the floating document window picks the Clone Stamp");
+
+    let layers = |desktop: &Desktop| desktop.h.state().session.documents()[0].doc.layers.len();
+    let before = layers(&desktop);
+    desktop.h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    assert_eq!(layers(&desktop), before + 1);
+    desktop.key(viewport, Key::Z, Modifiers::COMMAND);
+    assert_eq!(layers(&desktop), before, "⌘Z in the floating document window undoes in its document");
+}
+
 /// The Mac menu bar, reporting one key equivalent.
 struct MenuKey(Vec<MenuEvent>);
 
@@ -309,6 +470,99 @@ fn a_floated_toolbar_stays_in_the_main_window_while_other_panels_get_os_windows(
     assert!(floating(TOOLBAR) && floating("layers"), "both panels float");
     assert!(desktop.window(TOOLBAR).is_none(), "the toolbar floats in the main window");
     assert!(desktop.window("layers").is_some(), "the Layers panel floats in its own OS window");
+}
+
+/// With Properties in its own OS window and a transform box open, a click in the window's Transform fields keeps
+/// Enter from committing the box, and the fields' rect (the window's coordinates) catches no click of the main
+/// window that happens to lie over it (#18645).
+#[test]
+fn enter_stays_in_a_floated_properties_transform_field_only_for_a_click_in_its_window() {
+    let mut app = app_with_document();
+    app.run("layer.new.layer", json!({"name": "Color"})).unwrap();
+    app.run("select.rect", json!({"x": 8, "y": 8, "width": 30, "height": 20})).unwrap();
+    app.run("edit.fill", json!({"color": "#cc6644"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    let mut desktop = Desktop::new(app);
+    let ctx = desktop.h.ctx.clone();
+    crate::menus::invoke(desktop.h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    let viewport = desktop.float_and_focus("properties");
+    desktop.steps(4);
+    assert!(desktop.h.state().ui.transform.is_some(), "Free Transform is open");
+    let (rect_viewport, rect, _) = desktop.h.state().properties_transform_rect.expect("the floated panel shows the fields");
+    assert_eq!(rect_viewport, viewport, "the rect is the floated window's");
+    let holds = |desktop: &Desktop| desktop.h.state().properties_transform_holds_enter;
+
+    // A click of the main window where the fields' rect lies (in the window's coordinates) holds nothing.
+    let over = rect.center();
+    let button = |pressed| Event::PointerButton { pos: over, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    desktop.host.borrow_mut().focus = None;
+    desktop.h.event(Event::PointerMoved(over));
+    desktop.h.event(button(true));
+    desktop.steps(2);
+    assert!(!holds(&desktop), "a main window click over the rect's coordinates is not a click in the fields");
+    desktop.h.event(button(false));
+    desktop.steps(2);
+    desktop.host.borrow_mut().focus = Some(viewport);
+    // The click outside the box ended the transform: open it again for the rest.
+    if desktop.h.state().ui.transform.is_none() {
+        crate::menus::invoke(desktop.h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+        desktop.steps(4);
+    }
+    assert!(desktop.h.state().properties_transform_rect.is_some(), "the fields show again");
+
+    // A click in the field in the floated window holds Enter, and Enter leaves the box open.
+    let button = |pressed| Event::PointerButton { pos: over, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    desktop.send(viewport, vec![Event::PointerMoved(over)]);
+    desktop.send(viewport, vec![button(true)]);
+    desktop.send(viewport, vec![button(false)]);
+    assert!(holds(&desktop), "a click in the floated window's fields holds Enter");
+    desktop.key(viewport, Key::Enter, Modifiers::NONE);
+    desktop.steps(4);
+    assert!(desktop.h.state().ui.transform.is_some(), "Enter in the field leaves the box open");
+
+    // Ctrl/Cmd+A, a digit and Tab typed in the floated window stay there as well (#25387).
+    let steps = |desktop: &Desktop| desktop.h.state().session.active().unwrap().history.entries();
+    let before = steps(&desktop);
+    for (key, modifiers) in [(Key::A, Modifiers::COMMAND), (Key::Num5, Modifiers::NONE), (Key::Tab, Modifiers::NONE)] {
+        desktop.key(viewport, key, modifiers);
+    }
+    desktop.steps(4);
+    assert_eq!(steps(&desktop), before, "the keys add no history step");
+    assert!(!crate::view_cmds::chrome_hiding(desktop.h.state()), "Tab leaves the panels shown");
+    assert!(holds(&desktop), "the panel still holds the keyboard");
+
+    // The keyboard focuses a control of the main window, with no press: Enter is that control's, not the panel's.
+    let control = egui::Id::unique("a control of the main window");
+    desktop.h.ctx.memory_mut(|m| m.request_focus(control));
+    desktop.steps(2);
+    assert!(holds(&desktop), "the floated window still has the keyboard");
+    desktop.host.borrow_mut().focus = None;
+    desktop.h.ctx.memory_mut(|m| m.request_focus(control));
+    desktop.steps(1);
+    assert!(!holds(&desktop), "focus in the main window ends the hold");
+
+    // The main window takes the keyboard with no press and no focused control, as after Alt+Tab: Enter is the box's.
+    desktop.h.ctx.memory_mut(|m| m.surrender_focus(control));
+    desktop.host.borrow_mut().focus = Some(viewport);
+    desktop.send(viewport, vec![Event::PointerMoved(over), button(true)]);
+    desktop.send(viewport, vec![button(false)]);
+    assert!(holds(&desktop), "a click in the fields holds Enter again");
+    desktop.host.borrow_mut().focus = None;
+    desktop.h.event(Event::WindowFocused(true));
+    desktop.steps(1);
+    assert!(!holds(&desktop), "the main window taking the keyboard ends the hold");
+
+    // A click anywhere in the main window gives Enter back to the box.
+    desktop.host.borrow_mut().focus = Some(viewport);
+    desktop.send(viewport, vec![Event::PointerMoved(over), button(true)]);
+    desktop.send(viewport, vec![button(false)]);
+    assert!(holds(&desktop), "a click in the fields holds Enter again");
+    desktop.host.borrow_mut().focus = None;
+    let away = pos2(700.0, 890.0);
+    desktop.h.event(Event::PointerMoved(away));
+    desktop.h.event(Event::PointerButton { pos: away, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    desktop.steps(2);
+    assert!(!holds(&desktop), "a click in the main window ends the hold");
 }
 
 /// A monitor of the desktop, in physical pixels, as winit reports it.

@@ -2,7 +2,7 @@
 
 **Stage: alpha** · next: beta, ~30 points (ready for real work ~45% → ~75%, with reliable PSD) and ~1,100–1,800 h away
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-11-08 · **Change:** minor (historical effort calibration dated; estimates unchanged; Print: Japanese paper sizes — はがき, 往復はがき, JIS B5/B4, A6, L判, 2L判, KG判, 六切, 四切; previously: Object Finder retains large enclosed foregrounds (#6548); Russian catalog covers every dynamic label; previously minor: oracle floor 145 of 258 and 953 open issues, as in gaps.md and on GitHub; toolbox count 56 of 68, 12 missing) · **Target:** Adobe Photoshop 2026
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-12 · **Change:** minor (missing-tools counts agree with the measured toolbox inventory: tools 68/68, rank 5 estimate 60–100 h → 2–9 h, breadth ~76% → ~79%, #15348; previously: historical effort calibration dated; estimates unchanged; Print: Japanese paper sizes — はがき, 往復はがき, JIS B5/B4, A6, L判, 2L判, KG判, 六切, 四切; previously: Object Finder retains large enclosed foregrounds (#6548); Russian catalog covers every dynamic label; previously minor: oracle floor 145 of 258 and 953 open issues, as in gaps.md and on GitHub; toolbox count 56 of 68, 12 missing) · **Target:** Adobe Photoshop 2026
 
 PhotoCraft's one-page summary of how close it is to Adobe Photoshop 2026 (27.11.0, measured from
 the installed app on 2026-10-10) at version 0.6.0. Detail: [target-app parity](docs/target-app-parity.md)
@@ -20,7 +20,7 @@ recalibrate these estimates. About 80% of the work parallelizes.
 
 | | Value | Kind |
 |---|---|---|
-| **Feature breadth** | **~76%** | partly measured: menus 628/628, tools 56/68, panels 30/35, formats 13+4 of 31 |
+| **Feature breadth** | **~79%** | partly measured: menus 628/628, tools 68/68, panels 30/35, formats 13+4 of 31 |
 | **Ready for real work** | **~45%** (40–50%) | estimated: weighted by dimension below |
 | Mainstream practitioner | ~43% (38–48%) | estimated: weekly areas of a typical pro, with discounts ([method](docs/target-app-parity.md#mainstream-practitioner-43)) |
 | Essentials user | ~61% (55–67%) | estimated: core features only ([method](docs/target-app-parity.md#essentials-user-61)) |
@@ -42,7 +42,9 @@ architecture and the PSD writer are the serial parts.
 
 **Why alpha.** Core workflows (open, layer, select, paint, adjust, filter, type, save) work end to
 end, and breadth is high, but 953 issues are open (2026-10-13), 22 of 25 performance budgets
-are missed, and PSDs we write are not yet reliably accepted by Photoshop (#1281, #2469). Beta
+are missed, and PSDs we write are not yet reliably accepted by Photoshop (#9091 and #11602 are
+open; the earlier reports are closed: #1281 as completed 2026-11-10, #2469 as a duplicate of
+#7698, fixed by #7773 merged 2026-10-21; no test opens our exports in Photoshop yet). Beta
 needs ~75% ready and no blocking PSD gap. The [alpha gate](docs/roadmap.md#alpha-gate) passes: all six core workflows
 (retouch, composite, cut-out, design, paint, PSD exchange) complete end to end and save and reopen;
 four are partial in depth, none blocked.
@@ -53,7 +55,7 @@ Hours use the [2026-10-10 calibration](docs/target-app-parity.md#remaining-effor
 
 | Dimension | % ready | Hours to full | Doc |
 |---|---:|---:|---|
-| Features (depth) | 55% (breadth 76%) | 600–1,000 | [target-app-parity](docs/target-app-parity.md#feature-areas) |
+| Features (depth) | 55% (breadth 79%) | 600–1,000 | [target-app-parity](docs/target-app-parity.md#feature-areas) |
 | UI/UX fidelity (tools, handles, modifiers, brush feel, panels) | 40% | 350–600 | [ui-parity](docs/ui-parity.md), [brush-parity](docs/brush-parity.md), [context-menu-parity](docs/context-menu-parity.md) |
 | File formats | 60% (presence ~80%) | 300–500 | [file-format-parity](docs/file-format-parity.md) |
 | Hardware (GPU, pen, displays) | 50% | 80–150 | [hardware-parity](docs/hardware-parity.md) |
@@ -122,7 +124,7 @@ Hours use the [2026-10-10 calibration](docs/target-app-parity.md#remaining-effor
 | 2 | Performance budgets: the 22 over-budget scenarios and the 150-layer GPU crash | 200–350 h |
 | 3 | User bug backlog to under 100 open | 250–400 h |
 | 4 | Brush and transform feel (brush-parity, ui-parity rows) | 160–290 h |
-| 5 | The 12 missing tools | 60–100 h |
+| 5 | The missing tools: 0 fully missing (all 68 toolbox tools present, 1 partial: the Art History Brush) | 2–9 h |
 
 Detail and the next releases: [docs/roadmap.md](docs/roadmap.md).
 
@@ -148,6 +150,7 @@ Detail and the next releases: [docs/roadmap.md](docs/roadmap.md).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-12 | minor | Missing-tools counts agree with the measured toolbox inventory (#15348): headline tools 56/68 → 68/68, feature breadth ~76% → ~79%, Upcoming rank 5 reads 0 fully missing with the Art History Brush partial, estimate 60–100 h → 2–9 h |
 | 2026-11-08 | minor | Dated the historical effort calibration and linked it beside estimate tables on current main; numerical estimates unchanged |
 | 2026-10-22 | minor | Print: Japanese paper sizes (はがき, 往復はがき, JIS B5/B4, A6, L判, 2L判, KG判, 六切, 四切) in the Print dialog, `file.print` and the PDF output |
 | 2026-10-17 | minor | Object Finder retains large enclosed foregrounds (#6548) |

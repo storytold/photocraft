@@ -167,12 +167,22 @@ fn all_shown() -> Show {
     Show { layer_edges: true, mesh: true, ..Show::default() }
 }
 
+/// Whether everything Show › All turns on is already on: the Show flags, Extras, Grid and Guides, Artboard Names, and
+/// the active document's tile bounds while Pattern Preview is on (with it off All cannot bring them back, and turning
+/// it on checks them again).
 fn all_on(app: &PhotocraftApp) -> bool {
     let o = &app.ui.view;
     let mut show = o.show;
     let per_doc = app.active_show();
     per_doc.apply_to_show(&mut show);
-    show == all_shown() && o.extras && per_doc.grid && per_doc.guides
+    let tile_bounds_on = !o.pattern_preview || active_tile_bounds_shown(app);
+    show == all_shown() && o.extras && per_doc.grid && per_doc.guides && !app.session.prefs().artboard_names_hidden && tile_bounds_on
+}
+
+/// Whether the active document's Pattern Preview tile bounds are checked; `false` without a document.
+fn active_tile_bounds_shown(app: &PhotocraftApp) -> bool {
+    let active = app.session.active().and_then(|d| super::doc_instance(app, d.doc.id));
+    active.is_some_and(|d| !app.ui.view.tile_bounds_hidden.contains(&d))
 }
 
 /// The Japanese OpenType rows while an inline edit is open: the menu writes that edit's layer and
@@ -312,8 +322,7 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return Some(show.canvas_guides || (show.artboard_guides && !super::document_has_guides(app)));
     }
     if id == TILE_BOUNDS {
-        let active = app.session.active().and_then(|d| super::doc_instance(app, d.doc.id));
-        return Some(active.is_some_and(|d| !o.tile_bounds_hidden.contains(&d)));
+        return Some(active_tile_bounds_shown(app));
     }
     if let Some(k) = id.strip_prefix("view.show.") {
         let mut s = o.show;
@@ -658,9 +667,13 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
 /// A View › Screen Mode command from a menu, the toolbar's list or automation: fired to the window's shell, as its
 /// key fires it, which applies it in its next pass. Refused where the menu greys it: Full Screen Mode shows a
 /// document (#9349).
-fn screen_mode(app: &PhotocraftApp, ctx: &egui::Context, id: &str) -> Result<Value, String> {
+fn screen_mode(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) -> Result<Value, String> {
     if is_enabled(app, id) == Some(false) {
         return Err(if app.session.documents().is_empty() { "Full Screen Mode needs an open document".into() } else { format!("{id} is not available now") });
+    }
+    if id == "view.screenMode.fullScreen" && !crate::dialogs::alerts::dismissed(app, crate::dialogs::full_screen_notice::PREF) {
+        let dialog = crate::dialogs::full_screen_notice::ask(app).map_err(|_| "Another prompt is already open".to_string())?;
+        return Ok(json!({"dialog": dialog.value().to_string()}));
     }
     match crate::shortcut_dispatch::fire_bridged(ctx, id) {
         Some(true) => Ok(Value::Null),
@@ -824,8 +837,13 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
     }
     match id {
         "view.extras" => {
-            o.extras = flag_param(p, o.extras);
-            Ok(json!(o.extras))
+            let was = o.extras;
+            let on = flag_param(p, was);
+            o.extras = on;
+            if was && !on {
+                app.ui.document_show.extras_turned_off();
+            }
+            Ok(json!(on))
         }
         "view.flipHorizontal" => {
             o.flip_horizontal = flag_param(p, o.flip_horizontal);

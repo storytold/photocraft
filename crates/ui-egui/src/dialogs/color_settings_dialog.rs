@@ -15,13 +15,21 @@
 //! Profile menu and the line naming the profile in use (#569). Engine and Settings-menu values the
 //! reference measures in its own way keep today's controls.
 
-use craft::ui::patterns::form_dialogs::{Param, ParamKind};
-use craft::ui::runtime::env::Label;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::ui::patterns::form_dialogs::{FieldValue, Param, ParamKind};
+use craft::ui::runtime::env::{Env, Label};
+use craft::ui::runtime::focus::FocusRequest;
+use craft::ui::text::{NumberField, RangeAlert};
 use craft::ui::value_drag::SliderScale;
+use photocraft_engine::color_cmds::{DEFAULT_MONITOR_DESATURATION, MAX_MONITOR_DESATURATION};
 use photocraft_engine::installed_profiles::InstalledProfile;
 
 use crate::PhotocraftApp;
-use crate::filter_dialog::{COLOR_SETTINGS_COMMAND as COMMAND, color_settings_preset_row, color_settings_text_gamma_rows, installed_profile_choices};
+use crate::filter_dialog::{
+    COLOR_SETTINGS_COMMAND as COMMAND, color_settings_alert_id, color_settings_preset_row, color_settings_text_gamma_rows, installed_profile_choices,
+};
 
 /// The built-in working spaces each menu lists, in the params doc's order. An installed profile of the
 /// same space follows them, by description (#6323).
@@ -128,12 +136,16 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<Param> {
         check("bpc", tl!("Use Black Point Compensation"), true),
         check("dither", tl!("Use Dither (8-bit/channel images)"), true),
         Param::section(tl!("Advanced Controls")).beside(),
+    ];
+    // Desaturate Monitor Colors By, the first control of the group (#14244).
+    list.extend(desaturate_rows());
+    list.extend([
         Param::new("blendTextGamma", tl!("Blend Text Colors Using Gamma"), ParamKind::range(GAMMA_MIN, GAMMA_MAX, GAMMA_DEFAULT, SliderScale::Linear)),
         // PhotoCraft's own controls stand under the reference's groups, outside Advanced Controls.
         Param::section_end("photocraftControls"),
         check("reset", tl!("Reset"), false),
         choice("monitorProfile", tl!("Monitor Profile"), monitor_options(&installed), MONITOR_PROFILES[0]),
-    ];
+    ]);
     // The checkbox beside the gamma field, in place of the range row above (#14243).
     color_settings_text_gamma_rows(&mut list);
     // The monitor line: the cell holds the text each frame refreshes, which the build closure cannot read.
@@ -144,6 +156,70 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<Param> {
     }));
     list
 }
+
+/// Desaturate Monitor Colors By's checkbox and field.
+const DESATURATE_ON: &str = "desaturateMonitorColorsOn";
+const DESATURATE: &str = "desaturateMonitorColors";
+
+/// Where the move of the focus into the Desaturate field stands since the dialog opened.
+#[derive(Clone, Copy)]
+enum FieldFocus {
+    /// The field is to take the focus at its next real draw.
+    Pending,
+    /// The field took the focus in this pass; the dialog's opening focus can still move it after the row draws.
+    HeldSince(u64),
+    /// No move to make.
+    Done,
+}
+
+/// Desaturate Monitor Colors By (#14244): a checkbox (off by default) with a whole-percent field beside it (20 by
+/// default) and "%". The field stays editable while the box is off, and a value typed into it checks the box. A value
+/// typed past 0 to 100 is held to the closest end with the range alert ("An integer between 0 and 100 is required.
+/// Closest value inserted."), a fraction rounds to the nearest whole percent and an emptied field puts its value
+/// back. The field has the keyboard focus when the dialog opens.
+fn desaturate_rows() -> [Param; 2] {
+    let (max, default) = (f64::from(MAX_MONITOR_DESATURATION), f64::from(DEFAULT_MONITOR_DESATURATION));
+    let label = Label::from(tl!("Desaturate Monitor Colors By"));
+    let on = Param::new(DESATURATE_ON, label.clone(), ParamKind::bool(false)).beside_next();
+    let focus = Arc::new(Mutex::new(FieldFocus::Pending));
+    let field = Param::custom(DESATURATE, Label::Empty, move |ui, fields, _| {
+        let value = fields.number(DESATURATE).filter(|v| v.is_finite()).unwrap_or(default);
+        let mut focus = focus.lock().unwrap_or_else(PoisonError::into_inner);
+        // A measuring run draws the row too but moves no focus: only a real draw asks for it.
+        let take = !craft::ui::runtime::measure::active(ui.ctx()) && !matches!(*focus, FieldFocus::Done);
+        let shown = ui
+            .horizontal(|ui| {
+                let field = NumberField::new(label.clone(), Bind::given(Some(value))).commit_decimals(0).range(0.0..=max).step(1.0);
+                let shown = if take { field.request_focus(FocusRequest::Take) } else { field }.show(ui);
+                ui.label(tl!("%"));
+                shown
+            })
+            .inner;
+        if take {
+            let pass = ui.ctx().cumulative_pass_nr();
+            *focus = match *focus {
+                _ if !craft::ui::runtime::focus::is_focused(ui.ctx(), shown.edit.response.id) => FieldFocus::Pending,
+                FieldFocus::HeldSince(since) if since < pass => FieldFocus::Done,
+                FieldFocus::HeldSince(since) => FieldFocus::HeldSince(since),
+                _ => FieldFocus::HeldSince(pass),
+            };
+        }
+        if let Some(alert) = shown.out_of_range.clone() {
+            ui.ctx().data_mut(|d| d.insert_temp::<Option<(RangeAlert, Env)>>(color_settings_alert_id(), Some((alert, Env::of(ui)))));
+        }
+        if let Some(v) = shown.edit.value().copied().flatten().filter(|v| v.is_finite()) {
+            fields.set(DESATURATE, FieldValue::Number(v.round().clamp(0.0, max)));
+            fields.set(DESATURATE_ON, FieldValue::Bool(true));
+        }
+        shown.edit.response.clone()
+    })
+    .opens_with(FieldValue::Number(default));
+    [on, field]
+}
+
+#[cfg(test)]
+#[path = "color_settings_desaturate_tests.rs"]
+mod desaturate_tests;
 
 #[cfg(test)]
 #[path = "color_settings_layout_tests.rs"]

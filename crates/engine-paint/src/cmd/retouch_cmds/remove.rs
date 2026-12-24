@@ -108,7 +108,7 @@ fn parse_strokes(s: &Session, p: &Value) -> Result<(Vec<Stroke>, Vec<Stroke>, Op
         reject_huge_stroke(CMD, &stroke)?;
         return Ok((vec![stroke], Vec::new(), id));
     };
-    const ENTRY: &str = "each `strokes` entry is a point list or {\"points\", \"size\"?, \"hardness\"?, \"spacing\"?, \"subtract\"?}";
+    const ENTRY: &str = "each `strokes` entry is a point list or {\"points\", \"size\"?, \"hardness\"?, \"spacing\"?, \"pressureSize\"?, \"subtract\"?}";
     let list = list.as_array().ok_or_else(|| bad(CMD, ENTRY))?;
     if list.is_empty() {
         return Err(bad(CMD, "`strokes` is empty"));
@@ -123,7 +123,7 @@ fn parse_strokes(s: &Session, p: &Value) -> Result<(Vec<Stroke>, Vec<Stroke>, Op
         let mut subtract = false;
         match entry {
             // A stroke drawn with another brush than the rest (the waiting strokes of Remove after
-            // each stroke off keep the size, hardness and spacing each was drawn with).
+            // each stroke off keep the size, hardness, spacing and pressure-size choice).
             Value::Object(e) => {
                 let points = e.get("points").ok_or_else(|| bad(CMD, ENTRY))?;
                 o.insert("points".into(), points.clone());
@@ -131,6 +131,9 @@ fn parse_strokes(s: &Session, p: &Value) -> Result<(Vec<Stroke>, Vec<Stroke>, Op
                     if let Some(v) = e.get(k) {
                         o.insert(k.into(), v.clone());
                     }
+                }
+                if e.get("pressureSize").is_some_and(|v| !v.is_boolean()) {
+                    return Err(bad(CMD, "`pressureSize` must be true or false"));
                 }
                 // A `subtract` that is no boolean is a malformed entry: an error, never a guess.
                 subtract = match e.get("subtract") {
@@ -143,7 +146,8 @@ fn parse_strokes(s: &Session, p: &Value) -> Result<(Vec<Stroke>, Vec<Stroke>, Op
                 o.insert("points".into(), points.clone());
             }
         }
-        let (stroke, layer) = parse_brush(s, &one, CMD)?;
+        let (mut stroke, layer) = parse_brush(s, &one, CMD)?;
+        stroke.brush.pressure_size = super::queued_remove_pressure_size(stroke.brush.pressure_size, entry);
         reject_huge_stroke(CMD, &stroke)?;
         if subtract {
             subtracts.push(stroke);

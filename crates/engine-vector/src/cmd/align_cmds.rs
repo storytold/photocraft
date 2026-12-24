@@ -27,7 +27,7 @@ use photocraft_algo::panorama::{Layout, Placement};
 use photocraft_algo::pyramid;
 use photocraft_algo::resample::{crop_surface, translate_surface};
 use photocraft_algo::transform::Interp;
-use photocraft_algo::warp::warp_mesh_gray;
+use photocraft_algo::warp::{Fold, warp_mesh_gray_checked};
 use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerMask};
 use photocraft_geom::Rect;
 use photocraft_raster::{Surface, to_rgba};
@@ -260,7 +260,8 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
             let mask = match l.mask.as_ref() {
                 Some(m) => Some(match plane_matrix(pl, (0.0, 0.0)) {
                     Some(h) => crate::transform_cmds::warp_gray(&m.surface, &h, Interp::Bilinear)?,
-                    None => warp_mesh_gray(&m.surface, &|x, y| pl.forward(x, y), Interp::Bilinear),
+                    None => warp_mesh_gray_checked(&m.surface, &|x, y| pl.forward(x, y), Fold::Rows, Interp::Bilinear, &photocraft_raster::Interrupt::NONE)?
+                        .ok_or(EngineError::Cancelled)?,
                 }),
                 None => None,
             };

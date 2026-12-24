@@ -22,7 +22,7 @@
 //! - `methods`: this list.
 
 use std::io::{BufRead, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -447,6 +447,29 @@ pub fn serve_tcp(addr: &str, h: Arc<Mutex<Headless>>, token: String, ready: impl
     serve_tcp_until_idle(addr, h, token, ready, TCP_IDLE_TIMEOUT)
 }
 
+/// Resolve `addr` and bind the first loopback address it names (#22717). The loopback check
+/// happens before the socket exists: binding first and checking `local_addr()` afterwards
+/// leaves a live, unauthenticated listener on a non-loopback interface for that moment.
+/// Binding one of the resolved addresses keeps the name from being resolved a second time,
+/// after the check.
+fn loopback_listener(addr: &str) -> Result<TcpListener, AutomationError> {
+    let resolved: Vec<std::net::SocketAddr> = addr.to_socket_addrs().map_err(|e| AutomationError::Io(format!("resolve {addr}: {e}")))?.collect();
+    if resolved.is_empty() {
+        return Err(AutomationError::Io(format!("resolve {addr}: no addresses")));
+    }
+    if !resolved.iter().all(|socket| socket.ip().is_loopback()) {
+        return Err(bad(format!("{addr} is not a loopback address")));
+    }
+    let mut last_error = None;
+    for socket in &resolved {
+        match TcpListener::bind(socket) {
+            Ok(listener) => return Ok(listener),
+            Err(e) => last_error = Some(AutomationError::Io(format!("bind {socket}: {e}"))),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| AutomationError::Io(format!("bind {addr}: no address could be bound"))))
+}
+
 fn serve_tcp_until_idle(
     addr: &str,
     h: Arc<Mutex<Headless>>,
@@ -454,11 +477,8 @@ fn serve_tcp_until_idle(
     ready: impl FnOnce(std::net::SocketAddr),
     idle: Duration,
 ) -> Result<(), AutomationError> {
-    let listener = TcpListener::bind(addr).map_err(|e| AutomationError::Io(format!("bind {addr}: {e}")))?;
+    let listener = loopback_listener(addr)?;
     let local = listener.local_addr().map_err(|e| AutomationError::Io(e.to_string()))?;
-    if !local.ip().is_loopback() {
-        return Err(bad(format!("{addr} is not a loopback address")));
-    }
     listener.set_nonblocking(true).map_err(|e| AutomationError::Io(e.to_string()))?;
     ready(local);
     let limiter = ConnectionLimiter::new(MAX_CONNECTIONS);

@@ -307,11 +307,32 @@ pub struct WarpGuideOptions {
     pub density: f32,
     /// Auto / Always / Never Show Guides.
     pub show: WarpGuideShow,
+    /// The last mode used other than Always: Toggle Guides swaps between it and Always (#28970).
+    pub other: WarpGuideShow,
+}
+
+impl WarpGuideOptions {
+    /// Picks a Show Guides mode, remembering the one it leaves for [`Self::toggle`].
+    pub fn set_show(&mut self, show: WarpGuideShow) {
+        if self.show != WarpGuideShow::Always {
+            self.other = self.show;
+        }
+        self.show = show;
+    }
+
+    /// Toggle Guides: Always becomes the last other mode, any other mode becomes Always.
+    pub fn toggle(&mut self) {
+        self.set_show(match (self.show, self.other) {
+            (WarpGuideShow::Always, WarpGuideShow::Never) => WarpGuideShow::Never,
+            (WarpGuideShow::Always, _) => WarpGuideShow::Auto,
+            _ => WarpGuideShow::Always,
+        });
+    }
 }
 
 impl Default for WarpGuideOptions {
     fn default() -> Self {
-        WarpGuideOptions { color: WarpGuideColor::Default, opacity: 70.0, density: 2.0, show: WarpGuideShow::Always }
+        WarpGuideOptions { color: WarpGuideColor::Default, opacity: 70.0, density: 2.0, show: WarpGuideShow::Always, other: WarpGuideShow::Auto }
     }
 }
 /// The Remove tool's overlay colour on a fresh start, whatever the theme: pink, #EC5AAA (measured, #17078).
@@ -428,6 +449,33 @@ pub struct ToolOptions {
     /// it sets `bucket_blend_mode` to Normal, as the Brush's Behind does; picking any other mode
     /// leaves it.
     pub bucket_behind: bool,
+    /// Outline Fill › Mode (any layer mode; Clear is `outline_fill_clear`, Behind is
+    /// `outline_fill_behind`), kept apart from the Paint Bucket's so one tool does not change the other.
+    pub outline_fill_blend_mode: photocraft_color::BlendMode,
+    /// Outline Fill › Mode: Clear, which erases the area inside the outline.
+    pub outline_fill_clear: bool,
+    /// Outline Fill › Mode: Behind, which fills only the pixels' transparency.
+    pub outline_fill_behind: bool,
+    /// Outline Fill › Opacity, 1..=100.
+    pub outline_fill_opacity: f32,
+    /// Outline Fill › Fill: Average, which fills with the mean colour inside the outline instead
+    /// of the foreground colour.
+    pub outline_fill_average: bool,
+    /// Outline Fill › All Layers: Average reads the visible image instead of the layer being filled.
+    pub outline_fill_all_layers: bool,
+    /// Outline Fill › Shape: `freehand` (the Lasso's outline), `rectangle` or `ellipse` (a marquee drag).
+    pub outline_fill_shape: String,
+    /// Outline Fill › Style: `fill`, `stroke` (the outline only) or `fillStroke` (the stroke in the
+    /// background colour).
+    pub outline_fill_style: String,
+    /// Outline Fill › Width of the stroke, whole pixels 1..=250.
+    pub outline_fill_stroke_width: f32,
+    /// Outline Fill › Position of the stroke: `inside`, `center` or `outside` the outline.
+    pub outline_fill_stroke_location: String,
+    /// Outline Fill › Feather, in pixels 0..=250: softens the edge of the fill and the stroke.
+    pub outline_fill_feather: f32,
+    /// Outline Fill › New Layer: paints on a new layer above the target instead of on it.
+    pub outline_fill_new_layer: bool,
     /// Type tool: family, style name, size (pt), anti-aliasing and paragraph alignment.
     pub type_font: String,
     pub type_style: String,
@@ -461,9 +509,19 @@ pub struct ToolOptions {
     pub pattern_stamp_pattern: Option<String>,
     /// current | currentAndBelow | all
     pub clone_sample: String,
+    /// Healing Brush: sample the composite with adjustment layers hidden.
+    pub healing_ignore_adjustments: bool,
     /// Healing Brush › Mode: Replace, which copies the source without healing (#12101). Like the
     /// painting tools' Clear flags it is tool-only: the stroke params carry it, not the brush.
     pub healing_replace: bool,
+    /// Healing Brush › Source: "sampled" (the Alt-clicked clone source) or "pattern" (the pattern
+    /// named by `healing_pattern`) (#12104). Tool-only like the Replace flag: the stroke params
+    /// carry it, and the Clone Stamp's bar never shows it.
+    pub healing_source: String,
+    /// Healing Brush › Source › Pattern: the picker's pattern, by id; empty is the library's
+    /// current one, as the Pattern Stamp's picker holds no own selection (#12104). Reset Tool
+    /// keeps it, the reference application's measured row.
+    pub healing_pattern: String,
     /// Spot Healing: contentAware | createTexture | proximityMatch
     pub spot_type: String,
     /// Patch: source (repair the selection) | destination (repair where it is dragged).
@@ -502,6 +560,8 @@ pub struct ToolOptions {
     pub blur_mode: photocraft_color::BlendMode,
     /// Smudge �?� Mode (#12959): Normal, Darken, Lighten, Hue, Saturation, Color or Luminosity.
     pub smudge_mode: photocraft_color::BlendMode,
+    /// Sharpen › Mode (#12943): the same seven Painting Modes, the Sharpen tool's own value.
+    pub sharpen_mode: photocraft_color::BlendMode,
     /// Quick Selection enhance edge.
     pub enhance_edge: bool,
     /// Quick Selection › the options bar's New / Add / Subtract mode (#12925).
@@ -1012,6 +1072,18 @@ impl Default for ToolOptions {
             bucket_blend_mode: photocraft_color::BlendMode::Normal,
             bucket_clear: false,
             bucket_behind: false,
+            outline_fill_blend_mode: photocraft_color::BlendMode::Normal,
+            outline_fill_clear: false,
+            outline_fill_behind: false,
+            outline_fill_opacity: 100.0,
+            outline_fill_average: false,
+            outline_fill_all_layers: false,
+            outline_fill_shape: "freehand".into(),
+            outline_fill_style: "fill".into(),
+            outline_fill_stroke_width: 3.0,
+            outline_fill_stroke_location: "center".into(),
+            outline_fill_feather: 0.0,
+            outline_fill_new_layer: false,
             type_font: "Inter".into(),
             type_style: "Regular".into(),
             type_size: 50.0,
@@ -1027,7 +1099,10 @@ impl Default for ToolOptions {
             pattern_stamp_angle: 0.0,
             pattern_stamp_pattern: None,
             clone_sample: "current".into(),
+            healing_ignore_adjustments: false,
             healing_replace: false,
+            healing_source: "sampled".into(),
+            healing_pattern: String::new(),
             spot_type: "contentAware".into(),
             patch_mode: "source".into(),
             patch_transparent: false,
@@ -1050,6 +1125,7 @@ impl Default for ToolOptions {
             finger_painting: false,
             blur_mode: photocraft_color::BlendMode::Normal,
             smudge_mode: photocraft_color::BlendMode::Normal,
+            sharpen_mode: photocraft_color::BlendMode::Normal,
             enhance_edge: false,
             quick_selection_mode: QuickSelectionMode::New,
             vector_mode: VectorMode::Path,
@@ -1239,6 +1315,12 @@ impl ToolOptions {
         self.bucket_clear = false;
         self.bucket_behind = false;
         self.bucket_blend_mode = photocraft_color::BlendMode::Normal;
+    }
+
+    /// Whether an Outline Fill paints a new layer: New Layer is on and the mode is not Clear, which erases and so
+    /// paints nothing a new layer could hold.
+    pub(crate) fn outline_fill_makes_layer(&self) -> bool {
+        self.outline_fill_new_layer && !self.outline_fill_clear
     }
 }
 

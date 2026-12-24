@@ -1,6 +1,7 @@
 //! The Character panel's own panel menu (#17956): the reference entries in the measured order, with separators and
-//! the checked and greyed states for a horizontal type layer, then the dock's Close and Close Tab Group. Entries with
-//! a command run it on the selected type layers and show its state as a check mark; entries without one are greyed.
+//! the checked and greyed states for a horizontal type layer, then only the dock's Close and Close Tab Group (#20414).
+//! Entries with a command run it on the selected type layers and show its state as a check mark; entries without one
+//! are greyed, Character Alignment and Middle Eastern Features with their submenu arrow (#20414).
 
 use egui::accesskit::{Role, Toggled};
 use egui::{Event, Modifiers, PointerButton, Pos2};
@@ -44,6 +45,10 @@ fn submenu(label: &str) -> Shown {
     Shown::Row { label: label.into(), greyed: false, checked: false, submenu: true }
 }
 
+fn greyed_submenu(label: &str) -> Shown {
+    Shown::Row { label: label.into(), greyed: true, checked: false, submenu: true }
+}
+
 /// A document with two horizontal Arial-like type layers, both selected.
 fn app() -> (Box<PhotocraftApp>, [LayerId; 2]) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
@@ -72,7 +77,7 @@ fn rows(app: &PhotocraftApp) -> Vec<PanelRow> {
 fn listed(rows: &[PanelRow], command: &CommandRef) -> bool {
     rows.iter().any(|row| match row {
         PanelRow::Command(c) => c == command,
-        PanelRow::Submenu(_, rows) => listed(rows, command),
+        PanelRow::Submenu(_, rows) | PanelRow::SubmenuEnabled(_, _, rows) => listed(rows, command),
         _ => false,
     })
 }
@@ -117,6 +122,17 @@ fn open_menu(h: &mut AppHarness) {
     click(h, at);
 }
 
+/// The app of [`app`] with the Character panel shown expanded and its panel menu open, in English.
+fn open_character_menu() -> AppHarness {
+    let (mut app, _) = app();
+    panel_docking::show_panel(&mut app, "character", Some(true)).unwrap();
+    app.run("window.panel.iconic", json!({"panel": "character", "iconic": false})).unwrap();
+    panel_docking::show_panel(&mut app, "character", Some(true)).unwrap();
+    let mut h = app_harness(app);
+    open_menu(&mut h);
+    h
+}
+
 /// The open menu's rows top to bottom, without its separators. Only the panel menu's popup counts, so the main menu
 /// bar's entries stay out, and its rows come in the popup's own order: a row scrolled out of the popup's view has no
 /// height on the view's edge, so its place on screen says nothing about its order.
@@ -139,24 +155,21 @@ fn shown_rows(h: &AppHarness) -> Vec<Shown> {
 
 /// The menu's own rows as [`Shown`] values, its separators included; the marks are left out.
 fn row_kinds(rows: &[PanelRow]) -> Vec<Option<bool>> {
-    rows.iter()
-        .map(|row| match row {
+    fn kind(row: &PanelRow) -> Option<bool> {
+        match row {
             PanelRow::Separator => None,
-            PanelRow::Submenu(..) => Some(true),
+            PanelRow::Submenu(..) | PanelRow::SubmenuEnabled(..) => Some(true),
+            PanelRow::Keyed(_, row) => kind(row),
             _ => Some(false),
-        })
-        .collect()
+        }
+    }
+    rows.iter().map(kind).collect()
 }
 
 #[test]
 fn the_menu_lists_the_reference_entries_in_order() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let (mut app, _) = app();
-    panel_docking::show_panel(&mut app, "character", Some(true)).unwrap();
-    app.run("window.panel.iconic", json!({"panel": "character", "iconic": false})).unwrap();
-    panel_docking::show_panel(&mut app, "character", Some(true)).unwrap();
-    let mut h = app_harness(app);
-    open_menu(&mut h);
+    let h = open_character_menu();
     let shown = shown_rows(&h);
     // Every panel menu starts with the dock's Tab Group ▸ (#19814, measured, later than this test); the Character
     // panel's own rows follow it.
@@ -167,7 +180,7 @@ fn the_menu_lists_the_reference_entries_in_order() {
         greyed_checked("Standard Vertical Roman Alignment"),
         greyed("Tate-chu-yoko"),
         Shown::Separator,
-        greyed("Character Alignment"),
+        greyed_submenu("Character Alignment"),
         Shown::Separator,
         submenu("OpenType"),
         row("Faux Bold"),
@@ -185,19 +198,16 @@ fn the_menu_lists_the_reference_entries_in_order() {
         Shown::Separator,
         greyed("No Break"),
         Shown::Separator,
-        greyed("Middle Eastern Features"),
+        greyed_submenu("Middle Eastern Features"),
         Shown::Separator,
         row("Reset Character"),
     ];
     let labels = |rows: &[Shown]| rows.iter().map(|r| if let Shown::Row { label, .. } = r { label.clone() } else { "―".into() }).collect::<Vec<_>>();
-    // The menu's own rows, then the dock's, Close and Close Tab Group among them.
+    // The menu's own rows, then the dock's (`the_menu_ends_with_only_close_and_close_tab_group`).
     let own: Vec<Shown> = want.iter().filter(|r| **r != Shown::Separator).cloned().collect();
-    let (mine, dock) = shown.split_at(own.len().min(shown.len()));
+    let mine = &shown[..own.len().min(shown.len())];
     assert_eq!(labels(mine), labels(&own), "the entries in the measured order");
     assert_eq!(mine, own.as_slice(), "with their greyed, checked and submenu marks");
-    for label in ["Close", "Close Tab Group"] {
-        assert!(dock.iter().any(|r| matches!(r, Shown::Row { label: l, greyed: false, .. } if l == label)), "the dock adds {label}: {dock:?}");
-    }
     // The separators where the reference has them.
     let kinds: Vec<Option<bool>> = want
         .iter()
@@ -207,6 +217,26 @@ fn the_menu_lists_the_reference_entries_in_order() {
         })
         .collect();
     assert_eq!(row_kinds(&rows(h.state())), kinds, "the separators and the submenu in the measured places");
+}
+
+/// The reference's menu ends with Close and Close Tab Group after Reset Character: the dock's other rows (Float, Move
+/// Panel To, Float Tab Group, Maximize Frame …) stay out of the Character panel's menu.
+#[test]
+fn the_menu_ends_with_only_close_and_close_tab_group() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let h = open_character_menu();
+    let shown = shown_rows(&h);
+    let reset = shown.iter().position(|r| matches!(r, Shown::Row { label, .. } if label == "Reset Character")).expect("the menu lists Reset Character");
+    let dock = &shown[reset + 1..];
+    let labels: Vec<&str> = dock
+        .iter()
+        .filter_map(|r| match r {
+            Shown::Row { label, .. } => Some(label.as_str()),
+            Shown::Separator => None,
+        })
+        .collect();
+    assert_eq!(labels, ["Close", "Close Tab Group"], "only the closing rows follow Reset Character");
+    assert!(dock.iter().all(|r| matches!(r, Shown::Row { greyed: false, .. })), "and both are live: {dock:?}");
 }
 
 #[test]
@@ -339,7 +369,7 @@ fn change_text_orientation_turns_the_selected_layers_and_back() {
 #[test]
 fn entries_without_a_command_are_greyed_and_change_nothing() {
     let (mut app, _) = app();
-    for label in [C::TateChuYoko, C::CharacterAlignment, C::FractionalWidths, C::SystemLayout, C::NoBreak, C::MiddleEasternFeatures] {
+    for label in [C::TateChuYoko, C::FractionalWidths, C::SystemLayout, C::NoBreak] {
         assert_eq!(state(&app, label), state(&app, label).enabled(false), "{label:?} is greyed");
         let revision = app.session.active().unwrap().revision;
         fire(&mut app, label);

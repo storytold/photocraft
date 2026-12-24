@@ -8,7 +8,7 @@
 //! 1045 and ink colours from DisplayInfo (1077), exactly as for spot channels in the other modes.
 
 use craft_psd::file::{GlobalLayerMask, LayerInfoPlacement};
-use craft_psd::resources::{ImageResource, ResolutionInfo, ids, version_info_resource};
+use craft_psd::resources::{ImageResource, ResolutionInfo, encode_resource_name, ids, version_info_resource};
 use craft_psd::{ColorMode as PsdMode, Compression, Header, ImageData, PsdFile, TaggedBlock};
 use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{AlphaChannel, Document};
@@ -211,7 +211,7 @@ pub(crate) fn layerless_file(
             continue;
         }
         let mut r = ImageResource::new(*id, crate::psd_export::imported_resource_data(*id, data, clipping_flatness));
-        r.name = crate::psd_export::legacy_name(name);
+        r.name = encode_resource_name(name);
         resources.push(r);
     }
     if let Some(data) = crate::annotations_map::fresh_scale_resource(doc) {

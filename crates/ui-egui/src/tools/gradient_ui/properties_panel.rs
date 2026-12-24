@@ -106,7 +106,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     let Some(state) = app.session.active() else { return };
     let (document, revision) = (state.doc.id, state.revision);
     let committed = stops::fill_value(fill);
-    let preview = app.gradient.panel.clone().filter(|(id, _)| *id == layer.id);
+    let preview = app.gradient.panel_in_document(document).filter(|(id, _)| *id == layer.id);
     let value = match &preview {
         Some((_, params)) => {
             // Reuse the editor's exact Update echo while this preview is current. The document command parameters
@@ -122,6 +122,8 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
         }
         None => committed.clone(),
     };
+    #[cfg(test)]
+    let input_preview_stops = preview.as_ref().and_then(|(_, params)| params.get("stops")).and_then(serde_json::Value::as_array).map(Vec::len);
 
     // The editor applies a sampled colour to the stop shared with the canvas overlay.
     let owner = ("gradient-fill", layer.id.0);
@@ -256,7 +258,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
             }
             EditEvent::Update { value, .. } => {
                 let params = stops::value_params(&committed, value);
-                app.gradient.panel = Some((layer.id, params));
+                app.gradient.panel = Some((document, layer.id, params));
                 app.gradient.panel_value = Some((document, layer.id, committed.clone(), value.clone()));
             }
             EditEvent::Cancel { .. } => {
@@ -284,13 +286,11 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
                 ui.ctx().input(|input| (input.pointer.interact_pos(), input.pointer.button_down(egui::PointerButton::Primary), input.modifiers));
             let preview_stops = app
                 .gradient
-                .panel
-                .as_ref()
+                .panel_in_document(document)
                 .filter(|(id, _)| *id == layer.id)
                 .and_then(|(_, params)| params.get("stops"))
                 .and_then(serde_json::Value::as_array)
                 .map(Vec::len);
-            let input_preview_stops = preview.as_ref().and_then(|(_, params)| params.get("stops")).and_then(serde_json::Value::as_array).map(Vec::len);
             record_test_gesture_frame(format!(
                 "pointer={pointer:?} primary_down={primary_down} modifiers={modifiers:?} properties_salt={properties_salt:?} target=document:{document:?}/layer:{} origin=GradientEditor events={stop_editor_events:?} color_request={color_requested} selection_before={selection_before:?} selection_after={selection:?} input_preview_stop_count={input_preview_stops:?} output_preview_stop_count={preview_stops:?}",
                 layer.id.0,
@@ -315,10 +315,9 @@ fn displayed_stops(
     let Some(committed) = fill_of(current_layer) else { return fallback.clone() };
     let fill = app
         .gradient
-        .panel
-        .clone()
+        .panel_in_document(state.doc.id)
         .filter(|(id, _)| *id == layer.id)
-        .and_then(|(_, params)| edited_fill(app, current_layer, state.doc.bounds(), cmds::SET, &params))
+        .and_then(|(_, params)| edited_fill(app, current_layer, state.doc.bounds(), cmds::SET, params))
         .unwrap_or_else(|| committed.clone());
     stops::of_fill(&fill)
 }

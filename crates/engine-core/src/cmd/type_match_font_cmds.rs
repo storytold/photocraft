@@ -151,14 +151,22 @@ pub fn resolve_face(engine: &mut TextEngine, name: &str) -> Option<Face> {
                 }
                 continue;
             }
-            for instance in &face.instances {
+            for (i, instance) in face.instances.iter().enumerate() {
                 if row_name(&face.family, &instance.name) == name {
                     let axes: Map<String, Value> = instance.coordinates.iter().map(|(tag, v)| (String::from_utf8_lossy(tag).into_owned(), json!(v))).collect();
-                    return Some(Face {
-                        family: face.family.clone(),
-                        style: instance.name.clone(),
-                        props: json!({"font": face.family, "fontStyle": face.style, "variations": axes}),
-                    });
+                    // The instance's own PostScript name selects it: the variable face's style and
+                    // name can belong to another face of the family too (a static Regular), which
+                    // would draw every instance at that face's weight.
+                    let mut props = json!({"font": face.family, "fontStyle": instance.name, "variations": axes});
+                    // An italic face's instances are italic even when their names do not say so
+                    // ("Light" of a variable Italic face).
+                    if face.italic {
+                        props["italic"] = json!(true);
+                    }
+                    if let Some(Some(ps)) = face.instance_postscript_names.get(i) {
+                        props["postscriptName"] = json!(ps);
+                    }
+                    return Some(Face { family: face.family.clone(), style: instance.name.clone(), props });
                 }
             }
         }

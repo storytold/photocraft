@@ -209,6 +209,41 @@ fn several_selected_layers_share_one_frame_that_transforms_them_all() {
 }
 
 #[test]
+fn move_controls_open_on_the_first_press_while_editing_a_new_overset_paragraph() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    app.sync_views();
+    app.run("prefs.set", json!({"path": "type.setDefaultFontSizeAutomatically", "value": false})).unwrap();
+    app.ui.tool = Tool::Type;
+    app.ui.tool_options.type_size = 72.0;
+    testing::press(&mut app, [50.0, 75.0], egui::Modifiers::NONE);
+    testing::move_to(&mut app, [175.0, 113.0], egui::Modifiers::NONE);
+    testing::release(&mut app, [175.0, 113.0], egui::Modifiers::NONE);
+    let edit = app.ui.text_edit.clone().expect("a new paragraph is being edited");
+    assert!(edit.created);
+    app.run("type.edit", json!({"layer": edit.layer, "text": "Sample", "coalesce": edit.session})).unwrap();
+    let before = app.session.active().unwrap().doc.clone();
+    let layer = before.layer(photocraft_doc::LayerId(edit.layer)).unwrap();
+    assert!(photocraft_engine::transform_cmds::transform_bounds(&before, layer).is_empty());
+
+    // Start from the Move handle before the next frame commits the tool switch.
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_show_transform = true;
+    let expected = corners(frame(&app).unwrap());
+    assert!(app.ui.text_edit.is_some());
+    let ctx = app.ctx().clone();
+    assert_eq!(begin_controls(&mut app, &ctx), ControlsPress::Started, "{}", app.ui.status);
+    assert!(app.ui.text_edit.is_none());
+    let st = app.session.active().unwrap();
+    assert!(!std::sync::Arc::ptr_eq(&before, &st.doc));
+    assert!(std::sync::Arc::ptr_eq(&app.transform_preview.as_ref().unwrap().doc, &st.doc));
+    assert_eq!(app.transform_area.unwrap().revision, st.revision);
+    let transform = app.ui.transform.as_ref().unwrap();
+    assert_eq!(transform.layer, edit.layer);
+    assert_eq!(corners(transform.session.rect()), expected);
+}
+
+#[test]
 fn move_transform_controls_start_free_transform_for_vector_shapes() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
@@ -295,7 +330,7 @@ fn move_transform_controls_frame_a_selection_on_the_lone_background() {
 }
 
 /// #2585: Free Transform on a position-locked layer is refused before the box opens, with
-/// Photoshop's alert, from ⌘T and from the Move tool's transform controls alike. It used to
+/// Photoshop's alert from ⌘T, and the Move tool's transform controls show no box on it. It used to
 /// open, preview every drag and fail only at commit.
 #[test]
 fn free_transform_on_a_locked_layer_is_refused_up_front() {
@@ -317,13 +352,12 @@ fn free_transform_on_a_locked_layer_is_refused_up_front() {
     assert!(app.ui.transform.is_none() && app.transform_preview.is_none(), "no box opened");
     assert_eq!(messages(&app), [crate::transform_tool::LOCKED]);
     close_alerts(&mut app, &ctx);
-    // The Move tool's transform controls.
+    // The Move tool's transform controls show no box on it (#25466), so nothing can start there.
     app.ui.tool = Tool::Move;
     app.ui.tool_options.move_show_transform = true;
-    assert!(frame(&app).is_some());
+    assert!(frame(&app).is_none());
     assert_eq!(begin_controls(&mut app, &ctx), ControlsPress::Missed);
     assert!(app.ui.transform.is_none());
-    assert_eq!(messages(&app), [crate::transform_tool::LOCKED]);
 }
 
 #[test]
@@ -421,4 +455,105 @@ fn move_transform_controls_follow_a_rotated_smart_object() {
     assert_eq!(begin_controls(&mut app, &ctx), ControlsPress::Started);
     let t = app.ui.transform.as_ref().expect("the press starts Free Transform");
     assert_eq!((t.session.rect(), t.session.quad()), (start, state.quad), "the session opens on the box the controls showed");
+}
+
+/// #24195: a repaint must not wait behind a render using the shared text engine.
+#[test]
+fn transform_controls_reuse_point_type_until_an_edit() {
+    use photocraft_engine::transform_cmds as tc;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 600, "height": 120, "background": "transparent"})).unwrap();
+    app.session.execute("type.create", json!({"x": 20, "y": 60, "text": "Hello", "size": 36})).unwrap();
+    let reopen = |app: &mut PhotocraftApp| {
+        let closed = app.session.close(0).unwrap();
+        app.session.add_document((*closed.doc).clone(), None);
+        app.session.set_active_layer(closed.active_layer);
+        app.sync_views();
+    };
+    reopen(&mut app);
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_show_transform = true;
+
+    let expected = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        let b = tc::transform_frame_of(&st.doc, &[st.active_layer.unwrap()]);
+        [b.x0, b.y0, b.x1, b.y1].map(f64::from)
+    };
+    let first = expected(&app);
+    let checked = |app: &mut PhotocraftApp| {
+        let ctx = app.ctx().clone();
+        let model = crate::menus::model(app, &ctx);
+        crate::menus::row(model.rows(), "edit.freeTransform").unwrap().kind.checked()
+    };
+    let busy_frame = |app: &mut PhotocraftApp| {
+        let (ready, locked) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let render = std::thread::spawn(move || {
+            let _guard = photocraft_text::shared().lock().unwrap();
+            ready.send(()).unwrap();
+            // Bound a deadlock if the UI starts waiting on the engine again.
+            wait.recv_timeout(std::time::Duration::from_secs(5))
+        });
+        locked.recv().unwrap();
+        let shown = frame(app).map(corners);
+        let tick = checked(app);
+        let _ = release.send(());
+        assert_eq!(tick, Some(shown.is_some()));
+        assert!(render.join().unwrap().is_ok(), "Move controls waited on the render");
+        shown
+    };
+    // Other tests can render concurrently. Retry on repaint as the canvas does.
+    let repaint = |app: &PhotocraftApp| {
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(b) = frame(app) {
+                return corners(b);
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(10), "no handles after repaint");
+            std::thread::yield_now();
+        }
+    };
+    assert_eq!(busy_frame(&mut app), None, "defer a cold measurement");
+    assert_eq!(repaint(&app), first);
+    assert_eq!(checked(&mut app), Some(true), "the cached menu follows the recovered handles");
+    assert_eq!(busy_frame(&mut app), Some(first), "reuse the measured box");
+    app.session.execute("type.edit", json!({"text": "Hello again"})).unwrap();
+    let edited = expected(&app);
+    assert!(edited[2] > first[2]);
+    // Reopening resets the revision while preserving both saved IDs.
+    reopen(&mut app);
+    assert_eq!(busy_frame(&mut app), None, "never show stale handles after reopening");
+    assert_eq!(repaint(&app), edited);
+
+    app.session.execute("type.edit", json!({"text": "An ordinary edit"})).unwrap();
+    assert_eq!(busy_frame(&mut app), None, "never show stale handles after an edit");
+    assert_eq!(repaint(&app), expected(&app));
+
+    // Skewed type uses ink bounds and needs no measurement, even on a cold frame.
+    app.session.execute("type.edit", json!({"transform": [1, 0, 0.2, 1, 20, 60]})).unwrap();
+    assert_eq!(busy_frame(&mut app), Some(expected(&app)));
+
+    // Replacing only the rendered ink leaves the text and document revision unchanged.
+    let swap_ink = |app: &mut PhotocraftApp, ink| {
+        let st = app.session.active_mut().unwrap();
+        let id = st.active_layer.unwrap();
+        let layer = std::sync::Arc::make_mut(st.doc_mut()).layer_mut(id).unwrap();
+        let photocraft_doc::LayerContent::Text(t) = &mut layer.content else { panic!("expected point type") };
+        std::mem::replace(&mut t.cache, ink)
+    };
+    let ink = swap_ink(&mut app, None);
+    assert_eq!(frame(&app), None, "discarded ink must not leave handles behind");
+    assert_eq!(checked(&mut app), Some(false));
+    swap_ink(&mut app, ink);
+    assert_eq!(busy_frame(&mut app), Some(expected(&app)));
+
+    // A multi-line layout only discovers the fallback after measuring. Reuse
+    // that decision while the engine is busy, but follow the replacement ink.
+    app.session.execute("type.edit", json!({"text": "Hello\nagain", "transform": [1, 0, 0, 1, 20, 60]})).unwrap();
+    let before = repaint(&app);
+    let ink = swap_ink(&mut app, None).unwrap();
+    swap_ink(&mut app, Some(ink.translated(10, 0, ink.content_bounds())));
+    let moved = expected(&app);
+    assert!(moved[0] > before[0]);
+    assert_eq!(busy_frame(&mut app), Some(moved));
 }

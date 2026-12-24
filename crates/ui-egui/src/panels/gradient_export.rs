@@ -51,19 +51,31 @@ fn export_params(app: &PhotocraftApp, target: Option<&PresetKey>) -> Option<Valu
         Some(key) if !selected.contains(key) => std::slice::from_ref(key),
         _ => selected.items.as_slice(),
     };
-    let library = &app.session.presets().gradients;
+    export_keys(&app.session.presets().gradients, keys)
+}
+
+fn export_keys(library: &[photocraft_engine::presets::Group<photocraft_engine::presets::gradients::GradientPreset>], keys: &[PresetKey]) -> Option<Value> {
     let mut presets = Vec::new();
     let mut groups = Vec::new();
     for key in keys {
         match key {
-            PresetKey::Item(name) if library.iter().any(|group| group.items.iter().any(|preset| &preset.name == name)) => presets.push(name),
-            PresetKey::Group(name) if library.iter().any(|group| &group.name == name && !group.items.is_empty()) => groups.push(json!(name)),
-            PresetKey::GradientFolder(path)
-                if path.split_first().is_some_and(|(root, folder)| {
-                    library.iter().any(|group| &group.name == root && group.items.iter().any(|preset| preset.folder.starts_with(folder)))
-                }) =>
-            {
-                groups.push(json!(path))
+            PresetKey::Item(name) if super::gradient_of_key(library, name).is_some() => presets.push(super::gradient_path(name)),
+            PresetKey::Group(name) => {
+                let (name, _) = super::panel_group_parts(GRADIENTS, name);
+                if library.iter().any(|group| group.name == name && !group.items.is_empty()) {
+                    groups.push(json!(name));
+                }
+            }
+            PresetKey::GradientFolder(path) => {
+                if let Some((root, folder)) = path.split_first() {
+                    let root = super::panel_group_parts(GRADIENTS, root).0;
+                    let exists = library.iter().any(|group| group.name == root && group.items.iter().any(|preset| preset.folder.starts_with(folder)));
+                    if exists {
+                        let mut path = path.clone();
+                        path[0] = root;
+                        groups.push(json!(path));
+                    }
+                }
             }
             _ => {}
         }
@@ -138,10 +150,10 @@ mod tests {
         assert!(export_params(&app, None).is_none());
         assert!(export_params(&app, Some(&PresetKey::Group("Empty".into()))).is_none());
         app.ui.presets_ui.gradient_selection = Some(Selection::new(vec![folder.clone(), item.clone()], Some(item), Some(folder.clone())));
-        let expected = json!({"groups": [["Imported", "A"]], "presets": ["Black"]});
+        let expected = json!({"groups": [["Imported", "A"]], "presets": [["Black"]]});
         assert_eq!(export_params(&app, None), Some(expected.clone()));
         assert_eq!(export_params(&app, Some(&folder)), Some(expected));
-        assert_eq!(export_params(&app, Some(&unselected)), Some(json!({"groups": [], "presets": ["Cool"]})));
+        assert_eq!(export_params(&app, Some(&unselected)), Some(json!({"groups": [], "presets": [["Cool"]]})));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -226,5 +238,15 @@ mod tests {
         assert_eq!(request.file_name.as_deref(), Some("Untitled Gradients.GRD"));
         assert_eq!(request.filters.len(), 1);
         assert_eq!(request.filters[0].extensions, ["grd"]);
+    }
+
+    #[test]
+    fn export_distinguishes_literal_separator_names_from_subgroup_rows() {
+        let literal = "A\u{1f}B\u{1f}C";
+        let preset = |name| GradientPreset::new(name, &["000000", "ffffff"]);
+        let mut group = Group::new("A", vec![preset(literal)]);
+        group.subgroups.push(Group::new("B", vec![preset("C")]));
+        let keys = [PresetKey::Item(super::super::gradient_component(literal)), PresetKey::Item("A\u{1f}B\u{1f}C".into())];
+        assert_eq!(export_keys(&[group], &keys).unwrap()["presets"], json!([[literal], ["A", "B", "C"]]));
     }
 }

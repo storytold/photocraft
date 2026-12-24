@@ -30,51 +30,145 @@ pub(crate) fn uses_default(app: &PhotocraftApp, tool: Tool) -> bool {
     !app.session.prefs().shortcuts.contains_key(&id(tool))
 }
 
-/// The letter that picks `tool` through the tool keys (group memory, Shift cycling, spring-loading): its
-/// default while unchanged, or a single letter the user gave it and another tool as well, either assigned or
-/// as the default of a tool of its group (#14208). A key only `tool` has stays an ordinary shortcut that
-/// selects just that tool (#4086).
-pub(crate) fn letter(app: &PhotocraftApp, tool: Tool) -> Option<char> {
-    if uses_default(app, tool) {
-        return (tool.key() != '\0').then_some(tool.key());
-    }
-    let own = user_letter(app, tool)?;
-    let shares = |t: Tool| user_letter(app, t) == Some(own) || (uses_default(app, t) && t.key() == own && tool.key() == own);
-    Tool::ALL.into_iter().any(|t| t != tool && shares(t)).then_some(own)
+/// The letters `tool` has now, its main key first: its own or its default, then the single letters among its
+/// further keys.
+fn held_letters(app: &PhotocraftApp, tool: Tool) -> Vec<char> {
+    let main = shortcut(app, tool);
+    let further = app.session.prefs().alternates(&id(tool), main.as_deref());
+    main.iter().chain(&further).filter_map(|key| single_letter(key)).collect()
 }
 
-/// A single letter the user assigned to `tool`, upper case.
-fn user_letter(app: &PhotocraftApp, tool: Tool) -> Option<char> {
-    let mut chars = app.session.prefs().shortcuts.get(&id(tool))?.chars();
+/// `key` as a tool letter, upper case: a single letter with no modifier.
+fn single_letter(key: &str) -> Option<char> {
+    let mut chars = key.chars();
     let c = chars.next().filter(char::is_ascii_alphabetic)?;
     chars.next().is_none().then(|| c.to_ascii_uppercase())
 }
 
-/// The first tool, in toolbar order, that the tool keys give `letter` ([`letter`]): the one its Shift+letter row names.
+/// The tools whose keys Edit › Toolbar turned off: its extra tools while Disable Shortcuts for Hidden Toolbar Extras is
+/// on, or while the "…" slot is hidden, when the dialog holds that checkbox on, else none (#12594).
+pub(crate) fn keys_off(app: &PhotocraftApp) -> Vec<Tool> {
+    let toolbar = &app.session.prefs().toolbar;
+    if toolbar.disable_hidden_shortcuts || !toolbar.show_more { crate::panels::toolbar::extra_tools(toolbar) } else { Vec::new() }
+}
+
+/// Whether `letter` picks `tool` through the tool keys (group memory, Shift cycling, spring-loading): its default
+/// while unchanged, or a letter the user gave it, as its main or a further key, that another tool has as well,
+/// whichever toolbar group that one is in (#14208, #21295). A key only `tool` has stays an ordinary shortcut that
+/// selects just that tool (#4086).
+pub(crate) fn picks(app: &PhotocraftApp, tool: Tool, letter: char) -> bool {
+    let holds = |t: Tool| held_letters(app, t).contains(&letter);
+    (uses_default(app, tool) && tool.key() == letter) || (holds(tool) && Tool::ALL.into_iter().any(|t| t != tool && holds(t)))
+}
+
+/// The tools `letter` picks ([`picks`]), in the toolbar layout's order across slots (Edit › Toolbar).
+pub(crate) fn tools_for_letter(app: &PhotocraftApp, letter: char) -> Vec<Tool> {
+    let mut group: Vec<Tool> = Tool::ALL.into_iter().filter(|t| picks(app, *t, letter)).collect();
+    let order = crate::panels::toolbar::layout_order(&app.session.prefs().toolbar);
+    group.sort_by_key(|t| order.iter().position(|x| x == t).unwrap_or(usize::MAX));
+    group
+}
+
+/// The letter that is `tool`'s main key, if it is one. For a tool with no main key it is its first further letter, so
+/// that one stays on the tool's own command, whose key the tooltip shows.
+fn main_letter(app: &PhotocraftApp, tool: Tool) -> Option<char> {
+    match shortcut(app, tool) {
+        Some(key) => single_letter(&key),
+        None => held_letters(app, tool).first().copied(),
+    }
+}
+
+/// The letter whose group a press of `tool`'s own command picks from; `None` when its main key is no letter or is
+/// `tool`'s alone. The command has only the main key: further letters are bound apart ([`further_letters`]).
+pub(crate) fn fired_letter(app: &PhotocraftApp, tool: Tool) -> Option<char> {
+    main_letter(app, tool).filter(|letter| picks(app, tool, *letter))
+}
+
+/// Whether `key` is a further letter of `tool`. A fired tool command does not say which of its keys was pressed, so
+/// these are not bound on the tool's command.
+pub(crate) fn is_further_letter(app: &PhotocraftApp, tool: Tool, key: &str) -> bool {
+    single_letter(key).is_some_and(|letter| main_letter(app, tool) != Some(letter))
+}
+
+/// The letters tools have only as further keys. Each is bound on a command of its own ([`pick_letter_id`]); a further
+/// letter that is another tool's main key comes with that tool's command, which picks within the same group. The command
+/// of a tool whose keys are off ([`keys_off`]) has no key, so its main letter needs one here for the tools that share it.
+pub(crate) fn further_letters(app: &PhotocraftApp) -> Vec<char> {
+    let off = keys_off(app);
+    let is_main = |letter: char| Tool::ALL.into_iter().any(|t| !off.contains(&t) && main_letter(app, t) == Some(letter));
+    ('A'..='Z').filter(|letter| holder(app, *letter).is_some() && !is_main(*letter)).collect()
+}
+
+/// The first tool that has `letter`, as its main or a further key, and whose keys are not off ([`keys_off`]).
+pub(crate) fn holder(app: &PhotocraftApp, letter: char) -> Option<Tool> {
+    let off = keys_off(app);
+    Tool::ALL.into_iter().find(|t| !off.contains(t) && held_letters(app, *t).contains(&letter))
+}
+
+/// The id of the command a press of `letter` runs where no tool has it as its main key.
+pub(crate) fn pick_letter_id(letter: char) -> String {
+    format!("tools.pickLetter.{}", letter.to_ascii_lowercase())
+}
+
+/// The letter a [`pick_letter_id`] names, upper case.
+pub(crate) fn pick_letter(id: &str) -> Option<char> {
+    single_letter(id.strip_prefix("tools.pickLetter.")?)
+}
+
+/// The runtime's rows of the [`pick_letter_id`] commands, with no default key. They are tools to the runtime, so the
+/// letter's release fires too and a held letter springs back. The Keyboard Shortcuts dialog does not list them: it
+/// shows the letters on the tools that have them.
+pub(crate) fn pick_letter_defs() -> impl Iterator<Item = CommandDef> {
+    ('A'..='Z').map(|letter| {
+        CommandDef::new(CommandRef::new(pick_letter_id(letter)), format!("Select Tool ({letter})"), Scope::app())
+            .with_kind(CommandKind::Tool { group: Some("tools".into()) })
+    })
+}
+
+/// Whether `key` is a further key of `tool` that is no letter, on a tool whose main letter picks within a group. It
+/// selects just `tool`, so it is bound on [`select_only_id`]: the tool's own command stands for the letter.
+pub(crate) fn is_own_further_key(app: &PhotocraftApp, tool: Tool, key: &str) -> bool {
+    single_letter(key).is_none() && fired_letter(app, tool).is_some()
+}
+
+/// The id of the command that selects just `tool`, whatever group its letter has.
+pub(crate) fn select_only_id(tool: Tool) -> String {
+    format!("tools.selectOnly.{}", tool.id())
+}
+
+/// The tool a [`select_only_id`] names.
+pub(crate) fn select_only(id: &str) -> Option<Tool> {
+    Tool::from_id(id.strip_prefix("tools.selectOnly.")?)
+}
+
+/// The runtime's rows of the [`select_only_id`] commands, with no default key. As with [`pick_letter_defs`], the
+/// Keyboard Shortcuts dialog does not list them.
+pub(crate) fn select_only_defs() -> impl Iterator<Item = CommandDef> {
+    Tool::ALL.into_iter().map(|tool| CommandDef::new(CommandRef::new(select_only_id(tool)), tool.label(), Scope::app()))
+}
+
+/// The first tool, in toolbar order, that `letter` picks ([`picks`]): the one its Shift+letter row names.
 pub(crate) fn first_with_letter(app: &PhotocraftApp, letter: char) -> Option<Tool> {
-    Tool::ALL.into_iter().filter(|t| self::letter(app, *t) == Some(letter)).min_by_key(|t| crate::panels::toolbar::toolbar_position(*t))
+    Tool::ALL.into_iter().filter(|t| picks(app, *t, letter)).min_by_key(|t| crate::panels::toolbar::toolbar_position(*t))
 }
 
 /// The letters users gave to several tools that are no tool's default, each with its first tool in toolbar
 /// order: each needs its own Shift+letter cycle row (#14208).
 pub(crate) fn shared_letters(app: &PhotocraftApp) -> Vec<(char, Tool)> {
     let defaults = group_letters();
-    let mut groups: Vec<(char, Tool)> = Vec::new();
-    for t in Tool::ALL {
-        let Some(letter) = letter(app, t).filter(|l| !defaults.iter().any(|(d, _)| d == l)) else { continue };
-        match groups.iter_mut().find(|(l, _)| *l == letter) {
-            Some(group) if crate::panels::toolbar::toolbar_position(t) < crate::panels::toolbar::toolbar_position(group.1) => group.1 = t,
-            Some(_) => {}
-            None => groups.push((letter, t)),
+    let mut letters: Vec<char> = Vec::new();
+    for letter in Tool::ALL.into_iter().flat_map(|t| held_letters(app, t)) {
+        if !letters.contains(&letter) && !defaults.iter().any(|(d, _)| *d == letter) {
+            letters.push(letter);
         }
     }
-    groups
+    letters.into_iter().filter_map(|letter| Some((letter, first_with_letter(app, letter)?))).collect()
 }
 
 /// One catalog row per tool: kind `Tool` in the group of its letter, so the tools that share a letter cycle, with the
 /// letter as the default key.
-// The runtime's own definition of each tool (`panels::tool_commands::ToolCommand`) carries the same letter and group, which is what binds the key
-// and shows in tooltips; these rows keep the Keyboard Shortcuts dialog's tool pages.
+// The runtime's own definition of each tool (`panels::tool_commands::ToolCommand`) carries the same letter, which is what binds the key
+// and shows in tooltips; `shortcut_dispatch::share_tool_keys` puts these rows in its one group. They keep the Keyboard Shortcuts dialog's tool pages.
 pub(crate) fn defs(_app: &PhotocraftApp) -> Vec<CommandDef> {
     Tool::ALL
         .into_iter()
@@ -82,7 +176,8 @@ pub(crate) fn defs(_app: &PhotocraftApp) -> Vec<CommandDef> {
             let letter = default(t);
             let mut def = CommandDef::new(CommandRef::new(id(t)), t.label(), Scope::app())
                 .with_kind(CommandKind::Tool { group: letter.clone() })
-                .with_path(vec!["Tools".into(), t.label().into()]);
+                .with_path(vec!["Tools".into(), t.label().into()])
+                .with_icon(crate::icons::tool_icon(t).name().to_owned());
             def.defaults.extend(letter.and_then(|l| Binding::parse(&l).ok()));
             def
         })

@@ -54,6 +54,8 @@ pub(crate) struct PreparedPatterns<'a> {
     budget: usize,
     /// How the document the patterns are painted into takes their colours (see [`pattern_rgba`]).
     space: PatternSpace,
+    /// Optional native CMYK/Lab → working Gray projection for `gray_bands` brush capture (#21405).
+    native_gray: Option<NativePatternGray<'a>>,
     state: Mutex<PreparedState>,
     over_budget: OverBudget,
 }
@@ -64,6 +66,7 @@ impl<'a> PreparedPatterns<'a> {
             patterns,
             budget,
             space: PatternSpace::Mode(ColorMode::Rgb),
+            native_gray: None,
             state: Mutex::new(PreparedState { slots: HashMap::new(), reserved_bytes: 0 }),
             over_budget: OverBudget::default(),
         }
@@ -77,7 +80,53 @@ impl<'a> PreparedPatterns<'a> {
     /// Patterns painted in `space`.
     pub(crate) fn in_space(mut self, space: PatternSpace) -> Self {
         self.space = space;
+        self.native_gray = None;
         self
+    }
+
+    /// Patterns converted from the document's native CMYK/Lab space straight into working Gray.
+    /// Tiles stay in the document's mode so bilinear scaling, rotation and minification match
+    /// flattening in `doc.mode`, and sampled pixels project through `transform` afterward.
+    pub(crate) fn in_native_gray(mut self, projection: NativePatternGray<'a>) -> Self {
+        self.space = PatternSpace::Mode(projection.mode);
+        self.native_gray = Some(projection);
+        self
+    }
+
+    fn build_tile(&self, p: &Pattern) -> Option<Tile> {
+        match self.native_gray {
+            Some(proj) => photocraft_color::convert::with_cmyk_space(proj.cmyk, || Tile::new_in(p, self.space)),
+            None => Tile::new_in(p, self.space),
+        }
+    }
+
+    /// Run `f` with the document's CMYK profile active when projecting native patterns.
+    pub(crate) fn with_projection_space<R>(&self, f: impl FnOnce() -> R) -> R {
+        match self.native_gray {
+            Some(proj) => photocraft_color::convert::with_cmyk_space(proj.cmyk, f),
+            None => f(),
+        }
+    }
+
+    /// Project one sampled pattern pixel through the native CMYK/Lab → working Gray transform
+    /// (caller must be inside [`Self::with_projection_space`]). No-op for normal renders.
+    #[inline]
+    pub(crate) fn project_pixel(&self, pixel: [f32; 4]) -> [f32; 4] {
+        match self.native_gray {
+            Some(proj) => proj.project_pixel(pixel),
+            None => pixel,
+        }
+    }
+
+    /// Project a rendered pattern buffer through the native CMYK/Lab → working Gray transform.
+    /// No-op for normal renders.
+    pub(crate) fn project_buffer(&self, pixels: &mut [[f32; 4]]) {
+        let Some(proj) = self.native_gray else { return };
+        photocraft_color::convert::with_cmyk_space(proj.cmyk, || {
+            for pixel in pixels.iter_mut() {
+                *pixel = proj.project_pixel(*pixel);
+            }
+        });
     }
 
     /// How the patterns' colours are painted: a colour mode's pixel-format conversion, or grey
@@ -88,6 +137,13 @@ impl<'a> PreparedPatterns<'a> {
 
     pub(crate) fn source(&self) -> &'a [Pattern] {
         self.patterns
+    }
+
+    /// Only a pattern charged to this render may be retained by a compiled paint.
+    pub(crate) fn retains(&self, id: &str, name: &str) -> bool {
+        let Some(p) = photocraft_doc::pattern::find(self.patterns, id, name) else { return false };
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.slots.contains_key(&(std::ptr::from_ref(p) as usize))
     }
 
     pub(crate) fn get(&self, id: &str, name: &str) -> Option<Arc<Tile>> {
@@ -120,7 +176,16 @@ impl<'a> PreparedPatterns<'a> {
                 // Conversion must stay serial: Rayon work stealing can re-enter this slot
                 // while its initializer is running inside an effect-map OnceLock.
                 // Run on the requesting worker to preserve its active CMYK profile.
-                slot.get_or_init(|| Tile::new_in(p, self.space).map(Arc::new)).clone()
+                slot.get_or_init(|| {
+                    let tile = self.build_tile(p)?;
+                    if tile.source.is_none() {
+                        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                        state.slots.remove(&key);
+                        state.reserved_bytes -= bytes.unwrap_or_default();
+                    }
+                    Some(Arc::new(tile))
+                })
+                .clone()
             }
             // Uncached path: a pattern whose working copy would exceed an absolute cap is not
             // materialized at all. One past the call's budget is converted under one lock, and
@@ -151,12 +216,61 @@ impl<'a> PreparedPatterns<'a> {
                         );
                     }
                 }
-                let tile = Tile::new_in(p, self.space).map(Arc::new)?;
+                let tile = self.build_tile(p).map(Arc::new)?;
                 live.retain(|_, w| w.strong_count() > 0);
-                live.insert(key, Arc::downgrade(&tile));
+                if tile.source.is_some() {
+                    live.insert(key, Arc::downgrade(&tile));
+                }
                 Some(tile)
             }
         }
+    }
+}
+
+/// Native CMYK/Lab pattern conversion into the active working Gray space (#21405).
+#[derive(Clone, Copy)]
+pub(crate) struct NativePatternGray<'a> {
+    pub mode: ColorMode,
+    pub depth: SampleType,
+    pub transform: &'a craft_cms::Transform,
+    pub cmyk: Option<&'a Arc<photocraft_color::convert::CmykSpace>>,
+    /// Set when a painted sample could not be converted: the render then fails, as it does for
+    /// the other sources, instead of painting an unconverted or invented colour.
+    pub failed: &'a AtomicBool,
+}
+
+impl NativePatternGray<'_> {
+    #[inline]
+    fn project_pixel(self, q: [f32; 4]) -> [f32; 4] {
+        if q[3] <= 0.0 {
+            return [0.0; 4];
+        }
+        self.convert(q).unwrap_or_else(|| {
+            self.failed.store(true, Ordering::Relaxed);
+            [0.0, 0.0, 0.0, q[3]]
+        })
+    }
+
+    /// `None` for a non-finite sample and for one the transform cannot convert.
+    fn convert(self, q: [f32; 4]) -> Option<[f32; 4]> {
+        let native_fmt = PixelFormat::new(self.mode, SampleType::F32, true);
+        let color_channels = self.mode.color_channels();
+        let mut native_px = [0.0f32; 5];
+        photocraft_raster::from_rgba_into(&native_fmt, q, &mut native_px);
+        // Before the depth rounding, which would turn a NaN into a plausible 0.
+        if !q.iter().chain(&native_px).all(|v| v.is_finite()) {
+            return None;
+        }
+        let color = native_px.get_mut(..color_channels)?;
+        for sample in color.iter_mut() {
+            *sample = quantize_sample(*sample, self.depth);
+        }
+        let mut converted = [0.0f32; 16];
+        self.transform.eval(color, &mut converted).ok()?;
+        converted[0].is_finite().then(|| {
+            let gray = quantize_sample(converted[0], self.depth);
+            [gray, gray, gray, q[3]]
+        })
     }
 }
 
@@ -345,6 +459,12 @@ fn rgb_to_profile_gray() -> Option<Arc<craft_cms::Transform>> {
     craft_cms::transform::cached(craft_cms::Builtin::Srgb.profile(), craft_cms::Builtin::SGray.profile(), opts).ok()
 }
 
+fn quantize_sample(v: f32, depth: SampleType) -> f32 {
+    let mut encoded = [0u8; 4];
+    photocraft_color::write_sample(&mut encoded, depth, 0, v);
+    photocraft_color::read_sample(&encoded, depth, 0)
+}
+
 /// The pixels of a paintable pattern as they paint in `space` ([`pattern_rgba`]), rounded
 /// to the pattern's own sample grid by `quantize`, read a band of rows at a time: no full-size
 /// `f32` copy. A pattern with its own colours comes through exactly (its samples are on that
@@ -419,6 +539,7 @@ impl Tile {
     fn build(p: &Pattern, space: impl Into<PatternSpace>, compact: bool) -> Option<Tile> {
         let space = space.into();
         let (w, h) = (p.width as usize, p.height as usize);
+        let generation = photocraft_raster::spill::read_error_generation();
         let texels = match p.surface.format().sample {
             // A large pattern is held at its own depth (`Pattern::working_bytes`).
             SampleType::U8 if compact => Texels::Rgba8(quantized_rgba(p, space, |v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)?),
@@ -436,7 +557,9 @@ impl Tile {
                 Texels::Premultiplied(px)
             }
         };
-        Some(Tile::with_texels(w, h, texels, Some((p.surface.generation(), space))))
+        // Scratch placeholders must not enter either the prepared or blurred tile caches.
+        let readable = photocraft_raster::spill::check_since(generation).is_ok() && p.surface.scratch_health().is_ok();
+        Some(Tile::with_texels(w, h, texels, readable.then_some((p.surface.generation(), space))))
     }
 
     fn with_texels(w: usize, h: usize, texels: Texels, source: Option<(u64, PatternSpace)>) -> Tile {
@@ -738,6 +861,20 @@ impl Placement {
         Self::anchored(anchor, link, phase, scale, angle)
     }
 
+    /// Pattern Fill placement (#25836). At 100%, unlinked and with no phase, a quarter turn
+    /// rotates the pixel grid around the centre of its first pixel. The sampler still reads pixel
+    /// centres, so move the origin by the difference between that centre and its rotated point.
+    /// Other placements keep the existing transform, including all shape and effect patterns.
+    pub fn fill(frame: Rect, link: bool, phase: (f32, f32), scale: f32, angle: f32) -> Placement {
+        let mut place = Self::new(frame, link, phase, scale, angle);
+        if !link && phase == (0.0, 0.0) && scale == 1.0 && angle.abs() == 90.0 {
+            let sin = f64::from(angle.signum());
+            place.origin = ((1.0 - sin) / 2.0, (1.0 + sin) / 2.0);
+            place.cs = (0.0, sin);
+        }
+        place
+    }
+
     /// Like [`Placement::new`], with the linked origin given as a point. Layer effects anchor
     /// linked patterns at the layer's effects reference point (PSD `fxrp`): Photoshop's
     /// pattern overlays and pattern strokes match pixel-for-pixel tiled from there.
@@ -752,22 +889,26 @@ impl Placement {
         Placement { origin, cs: (a.cos(), a.sin()), inv_scale }
     }
 
-    /// A Pattern Overlay's placement (#14961). Unlinked and unrotated, it samples the way the
-    /// reference application does: the phase rounds half away from zero to a whole pixel, and a
+    /// A Pattern Overlay's placement (#14961). Unlinked and unrotated at 100 % and above, it
+    /// rounds the phase half away from zero to a whole pixel, and a
     /// magnified tile is read at each pixel's integer index rather than its centre (texel `i`
-    /// lands on document offset `i × scale`), so every edge inside the tile gets one mixed pixel
-    /// instead of two. At 100 % and below with a whole-pixel phase this is
-    /// [`Placement::anchored`]. Linked and rotated overlays are not measured and keep it.
+    /// lands on document offset `i × scale`), so at 150 % and 200 % the measured edges get one
+    /// mixed pixel instead of two. At 100 % with a whole-pixel phase this is
+    /// [`Placement::anchored`]. Linked, rotated and minified overlays keep that placement and its
+    /// fractional phase.
     pub fn overlay(anchor: (f64, f64), link: bool, phase: (f32, f32), scale: f32, angle: f32) -> Placement {
-        if link || angle.rem_euclid(360.0) != 0.0 {
-            return Self::anchored(anchor, link, phase, scale, angle);
+        let mut place = Self::anchored(anchor, link, phase, scale, angle);
+        if link || angle.rem_euclid(360.0) != 0.0 || place.inv_scale > 1.0 {
+            return place;
         }
-        let mut place = Self::anchored(anchor, false, (phase.0.round(), phase.1.round()), scale, angle);
+        place.origin = (place.origin.0.round(), place.origin.1.round());
         if place.inv_scale < 1.0 {
             // The sampler reads the pixel centre `x + 0.5` and puts texel centres at `i + 0.5`;
             // reading index `x` at texel `i` instead moves the origin back by
             // (scale - 1) / 2 document pixels. Only the origin moves, so the GPU mirror reads
             // it through `parts` unchanged.
+            // Bilinear interpolation spans one texel, or `scale` document pixels, so the number
+            // of mixed output pixels depends on the scale and the edge's position on the grid.
             let shift = 0.5 * (1.0 / place.inv_scale - 1.0);
             place.origin = (place.origin.0 - shift, place.origin.1 - shift);
         }

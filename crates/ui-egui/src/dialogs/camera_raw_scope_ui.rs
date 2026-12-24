@@ -8,6 +8,7 @@ use craft::imaging::scopes::{ChannelMask, ClippingMask};
 use craft::imaging::ui::histogram::ChannelColor;
 use craft::imaging::ui::scopes::{ClippingFrame, HistogramSet, ScopeChannel, ScopeFrame, ScopeReadout, VectorscopeFrame};
 use craft::ui::primitives::Revision;
+use craft::ui::style::DataChannel;
 use photocraft_algo::histogram::RgbHistogram;
 use photocraft_algo::vectorscope::{HUES, SATURATIONS, Vectorscope, hue_saturation};
 use std::sync::Arc;
@@ -119,10 +120,10 @@ impl ScopeData {
         let picture = side(before);
         let [composite, red, green, blue] = &self.bins[picture];
         let channels = [
-            ScopeChannel::new("rgb", tl!("RGB"), ChannelColor::Neutral, composite, false),
-            ScopeChannel::new("red", tl!("Red"), ChannelColor::Red, red, true),
-            ScopeChannel::new("green", tl!("Green"), ChannelColor::Green, green, true),
-            ScopeChannel::new("blue", tl!("Blue"), ChannelColor::Blue, blue, true),
+            ScopeChannel::new("rgb", tl!("RGB"), ChannelColor::Channel(DataChannel::Luma), composite, false),
+            ScopeChannel::new("red", tl!("Red"), ChannelColor::Channel(DataChannel::Red), red, true),
+            ScopeChannel::new("green", tl!("Green"), ChannelColor::Channel(DataChannel::Green), green, true),
+            ScopeChannel::new("blue", tl!("Blue"), ChannelColor::Channel(DataChannel::Blue), blue, true),
         ];
         let vectorscope = &self.vectorscopes[picture][region_index(region)];
         let frame = ScopeFrame::histogram(HistogramSet::new(&channels))

@@ -326,7 +326,10 @@ pub fn assert_docs_eq(a: &Document, b: &Document) {
     assert_eq!(a.depth, b.depth);
     assert!((a.resolution_dpi - b.resolution_dpi).abs() < 1e-3, "dpi");
     assert_eq!(a.icc_profile, b.icc_profile, "icc");
-    assert_eq!(a.metadata, b.metadata, "metadata");
+    // A document opened from a layered PSD also holds the file's merged image for its next save
+    // (#4089), which a document made here has no file for.
+    let unkept = |d: &Document| Metadata { psd_merged: None, ..d.metadata.clone() };
+    assert_eq!(unkept(a), unkept(b), "metadata");
     assert_eq!(a.guides, b.guides, "guides");
     assert_eq!(a.channels.len(), b.channels.len(), "alpha channels");
     for (x, y) in a.channels.iter().zip(&b.channels) {

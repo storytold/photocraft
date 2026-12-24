@@ -55,6 +55,7 @@ const GATED: &[&str] = &[
     "paint.mixerBrush",
     "paint.colorReplacement",
     "paint.bucket",
+    "paint.outlineFill",
     "paint.gradient",
     "paint.magicEraser",
     "paint.backgroundEraser",
@@ -96,7 +97,7 @@ pub fn art_history_bits16_first(doc: &Document, id: LayerId) -> bool {
 }
 
 /// Is the layer shown: it and every group around it visible.
-fn shown(doc: &Document, id: LayerId) -> bool {
+pub(crate) fn shown(doc: &Document, id: LayerId) -> bool {
     doc.path_of(id).is_some_and(|path| (1..=path.len()).all(|n| path.get(..n).and_then(|p| doc.layer_at(p)).is_some_and(|l| l.visible)))
 }
 
@@ -116,6 +117,10 @@ fn hidden_alpha(st: &DocState, index: usize) -> bool {
 /// the Eraser targets, or a Color Replacement target it can't recolour ([`color_replacement_target`]).
 pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     if !GATED.contains(&id) {
+        return None;
+    }
+    // An Outline Fill on a new layer paints that layer, above the target, not the hidden target itself.
+    if id == "paint.outlineFill" && params.get("newLayer").and_then(Value::as_bool) == Some(true) {
         return None;
     }
     let params = crate::channel_cmds::inject_target(s, id, params.clone());

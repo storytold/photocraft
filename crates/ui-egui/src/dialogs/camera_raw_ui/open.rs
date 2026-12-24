@@ -41,6 +41,9 @@ pub struct RawOpen {
     /// The rating and label: its sidecar's, then the dialog's when it finishes. A sidecar written
     /// for it keeps them.
     pub marks: photocraft_io::camera_raw_xmp::Marks,
+    /// The rating and label its sidecar held when the open read it: Open with unchanged settings
+    /// writes the sidecar only when the dialog's marks differ from these.
+    pub read_marks: photocraft_io::camera_raw_xmp::Marks,
     /// Marked for deletion in the dialog: Done moves the file to the system's trash.
     pub trash: bool,
     /// Whether the starting settings came from an automatically loaded sidecar.
@@ -92,7 +95,8 @@ pub fn queue_open_dialog(
         demosaic: method,
         decoded: None,
         crop: report.crop,
-        marks: report.marks,
+        marks: report.marks.clone(),
+        read_marks: report.marks,
         trash: false,
         initial_auto: None,
         original_from_sidecar: false,
@@ -116,6 +120,7 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
     if app.session.prefs().raw_defaults.ignore_xmp_sidecars {
         raw.crop = None;
         raw.marks = Default::default();
+        raw.read_marks = Default::default();
     }
     let kept = kept.map(|kept| super::filmstrip::resume_settings(app, &mut raw, kept)).transpose()?;
     let index = document_index(app, raw.document).ok_or("the raw document was closed")?;
@@ -131,7 +136,12 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
     if let Some((loaded, report, file)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, path)) {
         params = loaded;
         raw.crop = report.crop;
-        raw.marks = report.marks.clone();
+        // A filmstrip raw keeps the marks its queueing read (`queue_open_dialog`): its tile shows
+        // them, and Open compares the tile's with those, so a sidecar saved elsewhere since is kept.
+        if !app.raw_shelf.iter().any(|h| h.raw.document == raw.document) {
+            raw.marks = report.marks.clone();
+            raw.read_marks = report.marks.clone();
+        }
         raw.original_from_sidecar = true;
         app.ui.status = if report.ignored.is_empty() {
             crate::i18n::fmt(tl!("Settings from {name}"), &[("name", &file)])
@@ -321,8 +331,8 @@ pub(super) fn return_on_failure(app: &mut PhotocraftApp, reply: &Value, original
     }
 }
 
-/// Swap the default-developed document `doc_id` for the re-developed one, at the same tab
-/// position and with the same path. Returns `{document, docId, previous, warnings, wb}`:
+/// Swap the default-developed document `doc_id` for the re-developed one, at the same place
+/// in the tabs and the opening order and with the same path. Returns `{document, docId, previous, warnings, wb}`:
 /// `document` is the tab index at apply time, `docId` is the replacement's stable identity.
 pub(super) fn replace_raw_document(
     s: &mut photocraft_engine::CoreSession,
@@ -337,9 +347,14 @@ pub(super) fn replace_raw_document(
     if let Some(st) = s.documents().get(index) {
         r.document.resolution_dpi = st.doc.resolution_dpi;
     }
+    let opening = s.document_opening_order().iter().position(|id| *id == doc_id);
     s.close(index);
     let (opened, _) = s.open_document(r.document, path);
     let replacement = s.documents().get(opened).ok_or(photocraft_engine::EngineError::NoDocument)?.doc.id;
+    // It stands in for the document it replaces, in the opening order as in the tabs.
+    if let Some(opening) = opening {
+        s.move_in_opening_order(replacement, opening);
+    }
     let index = match s.execute("document.move", json!({"document": opened, "to": index})) {
         Ok(moved) => moved.get("document").and_then(Value::as_u64).map_or(opened, |i| i as usize),
         Err(_) => opened,
@@ -364,6 +379,7 @@ pub(super) fn finish_redevelop(
     for id in app.view_docs.iter_mut().filter(|id| **id == raw.document) {
         *id = replacement;
     }
+    crate::jobs_ui::replaced_in_batch(app, raw.document, replacement);
     let warnings: Vec<String> =
         v.get("warnings").and_then(Value::as_array).map(|a| a.iter().filter_map(|w| w.as_str().map(str::to_string)).collect()).unwrap_or_default();
     crate::notices::io_warnings(app, &format!("Opened {}", raw.name), &without_develop_note(&warnings));
@@ -456,12 +472,14 @@ pub fn opened_without_dialog(app: &mut PhotocraftApp, index: usize, name: &str, 
         crop: None,
         initial_auto: None,
         marks: Default::default(),
+        read_marks: Default::default(),
         trash: false,
         original_from_sidecar: false,
     };
     let mut params = CameraRaw::default();
     let sidecar = path.and_then(|path| read_configured_sidecar(app, path)).map(|(loaded, report, _)| {
         raw.crop = report.crop;
+        raw.read_marks = report.marks.clone();
         raw.marks = report.marks;
         raw.original_from_sidecar = true;
         loaded

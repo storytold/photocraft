@@ -62,7 +62,9 @@ fn bar(files: Arc<ScriptedFiles>) -> (H, Writes) {
 }
 
 fn open_picker(h: &mut H) {
-    if h.query_by_label(PRESET).is_none() {
+    let gears = h.query_all_by_label(GEAR).count();
+    assert!(gears <= 1, "the picker has one gear control");
+    if gears == 0 {
         h.get_by_label(ARROW).click();
         h.run_steps(3);
     }
@@ -101,11 +103,24 @@ fn close_menu(h: &mut H) {
     h.run_steps(3);
 }
 
-/// Picks `PRESET` with a single click, which selects it and keeps the picker open.
+/// Activate a mounted picker row using the same double-click gesture as the tool picker tests.
+fn activate_picker_row(h: &mut H, at: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.run_steps(1);
+        }
+    }
+    h.run_steps(3);
+}
+
+/// Picks `PRESET` and closes the picker.
 fn select_preset(h: &mut H) {
     open_picker(h);
-    h.get_by_label(PRESET).click();
-    h.run_steps(3);
+    let at = h.get_by_label(PRESET).rect().center();
+    activate_picker_row(h, at);
     assert_eq!(h.state().ui.presets_ui.selected.get("gradients").map(String::as_str), Some(PRESET), "the click selected the gradient");
 }
 
@@ -232,4 +247,58 @@ fn import_gradients_asks_for_a_gradient_library_as_load_did() {
     choose(&mut h, "Import Gradients…");
     let request = files.requests().pop().expect("an open dialog was asked");
     assert!(format!("{request:?}").to_lowercase().contains("grd"), "it asks for .grd files: {request:?}");
+}
+
+#[test]
+fn qualified_picker_gear_exports_renames_and_deletes_only_the_selected_subgroup_row() {
+    use photocraft_engine::presets::{Group, gradients::GradientPreset};
+
+    let files = Arc::new(ScriptedFiles::held());
+    let (mut h, writes) = bar(files.clone());
+    let top = GradientPreset::new("Shared", &["000000", "ffffff"]);
+    let legacy = GradientPreset::new("Shared", &["ff0000", "0000ff"]);
+    let expected = legacy.clone();
+    let mut group = Group::new("User", vec![top.clone()]);
+    group.subgroups = vec![Group::new("Legacy", vec![legacy])];
+    h.state_mut().session.presets_mut().gradients = vec![group];
+    h.run_steps(3);
+    h.get_by_label(ARROW).click();
+    h.run_steps(3);
+    let folder = h.query_all_by_label("Legacy").next().expect("the subgroup").rect();
+    h.query_all_by_label("Legacy").next().unwrap().click();
+    h.run_steps(3);
+    let selected_row = h
+        .query_all_by_label("Shared")
+        .filter(|node| node.rect().top() > folder.top())
+        .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .expect("the subgroup preset");
+    let at = selected_row.rect().center();
+    activate_picker_row(&mut h, at);
+    let key = "User\u{1f}Legacy\u{1f}Shared";
+    assert_eq!(h.state().ui.presets_ui.selected.get("gradients").map(String::as_str), Some(key));
+
+    choose(&mut h, "Export Selected Gradients…");
+    files.answer(Picked::Paths(vec![std::env::temp_dir().join("qualified-gradient.grd")])).expect("save dialog");
+    h.state_mut().poll_file_dialog();
+    h.run_steps(3);
+    let writes = writes.lock().unwrap();
+    assert_eq!(writes.len(), 1);
+    let mut reader = photocraft_engine::Session::new();
+    let data = photocraft_engine::paint::tile::b64_encode(&writes[0].1);
+    let reply = reader.execute("gradient.presets.importGrd", json!({"data": data, "group": "Exported"})).unwrap();
+    assert_eq!(reply["count"], 1);
+    let exported = reader.presets().gradients.iter().find(|g| g.name == "Exported").unwrap();
+    assert_eq!(exported.all_items()[0].stops, expected.stops);
+    drop(writes);
+
+    choose(&mut h, "Rename Gradient…");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("Renamed".into()));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(h.state().ui.presets_ui.selected.get("gradients").map(String::as_str), Some("User\u{1f}Legacy\u{1f}Renamed"));
+    choose(&mut h, "Delete Gradient…");
+    let groups = &h.state().session.presets().gradients;
+    assert_eq!(groups[0].items[0], top);
+    assert!(groups[0].subgroups[0].items.is_empty());
 }

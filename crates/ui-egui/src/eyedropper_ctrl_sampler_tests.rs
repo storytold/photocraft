@@ -59,12 +59,12 @@ fn near(a: [f64; 2], b: [f64; 2]) -> bool {
 #[test]
 fn ctrl_drag_on_a_sampler_moves_the_sampler_not_the_layer() {
     let mut app = document();
-    let (step, foreground) = (last_step(&app), app.session.tools.foreground);
+    let foreground = app.session.tools.foreground;
     drag(&mut app, SAMPLER, SAMPLER_TO, Modifiers::COMMAND);
     let points = samplers(&app);
     assert_eq!(points.len(), 1, "{points:?}");
     assert!(near(points[0], SAMPLER_TO), "the sampler went where the drag ended: {points:?}");
-    assert_eq!(last_step(&app), step, "no Move step: the layer stays");
+    assert_eq!(last_step(&app).as_deref(), Some("Drag Color Sampler"), "no Move step: the layer stays");
     assert_eq!(app.session.tools.foreground, foreground, "the drag sampled nothing");
 }
 
@@ -118,7 +118,6 @@ fn ctrl_over_a_sampler_shows_the_sampler_target_and_off_one_the_move_cursor() {
 #[test]
 fn the_control_channel_ctrl_drag_moves_the_sampler() {
     let mut app = document();
-    let step = last_step(&app);
     let events = json!([
         {"kind": "move", "x": SAMPLER[0], "y": SAMPLER[1]},
         {"kind": "down", "x": SAMPLER[0], "y": SAMPLER[1]},
@@ -129,5 +128,5 @@ fn the_control_channel_ctrl_drag_moves_the_sampler() {
     let reply = testing::control(&mut app, "ui.pointer", json!({"command": true, "events": events}));
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(near(samplers(&app)[0], SAMPLER_TO), "{:?}", samplers(&app));
-    assert_eq!(last_step(&app), step, "no Move step");
+    assert_eq!(last_step(&app).as_deref(), Some("Drag Color Sampler"), "no Move step");
 }

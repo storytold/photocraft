@@ -13,7 +13,8 @@
 //! 8. Deselect (Select › Deselect).
 //!
 //! The reference's generative buttons are left out. The bar steps aside for the Crop tool, a Free Transform box, a
-//! text edit and the bars of shape layers, frames and the Adjustment Brush; it takes the image layer bar's place.
+//! text edit and the bars of type layers, frames and the Adjustment Brush; it takes the place of the image layer bar
+//! and of the shape layer bar (#29026).
 
 use craft::behavior::IconId;
 use craft::behavior::kurbo::Point;
@@ -48,7 +49,6 @@ fn wanted(app: &PhotocraftApp) -> bool {
         && app.ui.tool != Tool::Crop
         && app.ui.text_edit.is_none()
         && !crate::transform_task_bar::eligible(app)
-        && !crate::shape_task_bar::eligible(app)
         && !crate::tools::type_tool::task_bar::eligible(app)
         && crate::frame_tool::task_bar::wanted(app).is_none()
         && !crate::tools::adjustment_brush::task_bar_eligible(app)
@@ -68,9 +68,12 @@ fn on_canvas(selection: &photocraft_raster::Surface, bounds: photocraft_geom::Re
 /// Whether the bar can show now: [`wanted`] and a pixel selection with pixels on the canvas. `ui.inspect` checks it,
 /// so a bar that can no longer show does not report last frame's rect.
 pub fn eligible(app: &PhotocraftApp) -> bool {
-    if !wanted(app) {
-        return false;
-    }
+    wanted(app) && selected_on_canvas(app)
+}
+
+/// Whether the active document has a pixel selection with pixels on the canvas, one this bar can sit under. The
+/// shape layer's bar steps aside for it.
+pub(crate) fn selected_on_canvas(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
     let Some(selection) = st.doc.selection.as_ref() else { return false };
     !on_canvas(selection, app.known_bounds(bounds_key(st.doc.id.0), selection), st.doc.bounds()).is_empty()
@@ -88,7 +91,8 @@ fn anchor(app: &mut PhotocraftApp) -> Option<(u64, photocraft_geom::Rect, bool)>
 /// Shows the bar under the active document's selection, inside `area` (the canvas body's rect). Returns whether it
 /// showed, so the image layer bar steps aside.
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
-    if !wanted(app) {
+    // Shift+Tab hides the dock in this pass: the stored shell state lags a pass behind (#20092).
+    if !wanted(app) || crate::view_cmds::chrome_hiding_in(app, ui) {
         return false;
     }
     let Some((doc, b, whole)) = anchor(app) else { return false };

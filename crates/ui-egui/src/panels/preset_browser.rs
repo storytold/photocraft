@@ -110,12 +110,15 @@ impl Folder {
     }
 }
 
-/// What a panel's presets are built from: its folders, their display order (library indices) and what its
-/// thumbnails paint from.
+/// What a panel's presets are built from: its folders, their display order (library indices), the presets that stand
+/// at the top level after the last folder, and what its thumbnails paint from.
 #[derive(MemoProps)]
 struct PanelInputs<T> {
     folders: Vec<Folder>,
     order: Vec<usize>,
+    /// Presets at the top level after the last folder, as (key, name): the Shapes panel's Define Custom Shape results
+    /// (#22432), where the Shape picker lists them (#14296). Empty for the other panels.
+    top: Vec<(String, String)>,
     thumbs: T,
 }
 
@@ -123,12 +126,18 @@ impl<T: MemoProps> PanelInputs<T> {
     /// `panel`'s `folders` in the panel's folder order, with `thumbs`.
     fn new(presets: &PresetUi, panel: PresetPanel, folders: Vec<Folder>, thumbs: T) -> Self {
         let order = presets.display_order(panel.id, &names_of(&folders));
-        PanelInputs { folders, order, thumbs }
+        PanelInputs { folders, order, top: Vec::new(), thumbs }
+    }
+
+    /// The presets that stand at the top level after the last folder.
+    fn top(mut self, top: Vec<(String, String)>) -> Self {
+        self.top = top;
+        self
     }
 }
 
-/// The browser's rows: the folders in their order, each followed by its presets. A folder's subgroups are drawn
-/// under it first, each as a nested group with its presets one level deeper (#17550).
+/// The browser's rows: the folders in their order, each followed by its presets, then the top-level presets. A folder's
+/// subgroups are drawn under it first, each as a nested group with its presets one level deeper (#17550).
 fn panel_rows<T>(inputs: &PanelInputs<T>, _: &Env) -> Vec<PresetRow<PresetKey>> {
     fn folder_rows(folder: &Folder, depth: usize, rows: &mut Vec<PresetRow<PresetKey>>) {
         rows.push(PresetRow::group(PresetKey::Group(folder.key.clone()), folder.label.clone(), depth));
@@ -141,6 +150,7 @@ fn panel_rows<T>(inputs: &PanelInputs<T>, _: &Env) -> Vec<PresetRow<PresetKey>> 
     for folder in inputs.order.iter().filter_map(|&at| inputs.folders.get(at)) {
         folder_rows(folder, 0, &mut rows);
     }
+    rows.extend(inputs.top.iter().map(|(key, name)| PresetRow::item(PresetKey::Item(key.clone()), name.clone(), 0)));
     rows
 }
 
@@ -252,7 +262,7 @@ pub(crate) fn panel_key(app: &PhotocraftApp, panel: &str) -> u64 {
         "styles" => patterns_stamp(&app.session.patterns).hash(&mut hasher),
         "shapes" => {
             let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
-            let keys = shape_keys(&groups);
+            let keys = shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session));
             groups.iter().zip(&keys).flat_map(|(group, keys)| group.items.iter().zip(keys)).for_each(|(shape, key)| shape_key(key, shape).hash(&mut hasher));
         }
         "toolPresets" => app.ui.tool.hash(&mut hasher),
@@ -340,8 +350,12 @@ fn show(
     });
     let mut gradient_selection = if panel.id == GRADIENTS.id { gradient_export::selection(presets) } else { Selection::default() };
     let can_delete = if panel.id == GRADIENTS.id { matches!(gradient_selection.items.as_slice(), [PresetKey::Item(_)]) } else { selected.is_some() };
-    // A set row height leaves the size slider nothing to change.
-    let mut footer = PresetFooterOptions::new().new_group(!look.flat).can_delete(can_delete).slider(look.list_style.is_none());
+    // A set row height leaves the size slider nothing to change. New takes the Layers footer's glyph (#24128).
+    let mut footer = PresetFooterOptions::new()
+        .new_group(!look.flat)
+        .can_delete(can_delete)
+        .slider(look.list_style.is_none())
+        .new_icon(IconId::new(crate::icons::FOOTER_NEW));
     if let Some(leading) = look.leading {
         footer = footer.leading(leading);
     }
@@ -562,7 +576,7 @@ fn gradient_inputs(app: &PhotocraftApp) -> (Vec<String>, PanelInputs<Vec<Resolve
     let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
     let groups = &app.session.presets().gradients;
     fn folder(group: &photocraft_engine::presets::Group<photocraft_engine::presets::gradients::GradientPreset>, prefix: &str) -> Folder {
-        let key = if prefix.is_empty() { group.name.clone() } else { format!("{prefix}{SUBGROUP_SEP}{}", group.name) };
+        let key = if prefix.is_empty() { gradient_component(&group.name) } else { format!("{prefix}{SUBGROUP_SEP}{}", gradient_component(&group.name)) };
         Folder {
             name: group.name.clone(),
             label: group.name.clone(),
@@ -570,7 +584,8 @@ fn gradient_inputs(app: &PhotocraftApp) -> (Vec<String>, PanelInputs<Vec<Resolve
                 .items
                 .iter()
                 .map(|preset| {
-                    let item_key = if prefix.is_empty() { preset.name.clone() } else { format!("{key}{SUBGROUP_SEP}{}", preset.name) };
+                    let name = gradient_component(&preset.name);
+                    let item_key = if prefix.is_empty() { name } else { format!("{key}{SUBGROUP_SEP}{name}") };
                     (item_key, preset.name.clone())
                 })
                 .collect(),
@@ -585,9 +600,10 @@ fn gradient_inputs(app: &PhotocraftApp) -> (Vec<String>, PanelInputs<Vec<Resolve
         bg: [f32; 4],
         out: &mut Vec<ResolvedGradient>,
     ) {
-        let key = if prefix.is_empty() { group.name.clone() } else { format!("{prefix}{SUBGROUP_SEP}{}", group.name) };
+        let key = if prefix.is_empty() { gradient_component(&group.name) } else { format!("{prefix}{SUBGROUP_SEP}{}", gradient_component(&group.name)) };
         for preset in &group.items {
-            let item_key = if prefix.is_empty() { preset.name.clone() } else { format!("{key}{SUBGROUP_SEP}{}", preset.name) };
+            let name = gradient_component(&preset.name);
+            let item_key = if prefix.is_empty() { name } else { format!("{key}{SUBGROUP_SEP}{name}") };
             out.push((item_key, preset.folder.clone(), preset.resolve(fg, bg)));
         }
         for sg in &group.subgroups {
@@ -744,6 +760,44 @@ pub(crate) fn style_image(session: &photocraft_engine::Session, preset: &photocr
     ColorImage::from_rgba_unmultiplied([S as usize, S as usize], &px)
 }
 
+/// A copy of `patterns` whose stored large patterns resolve from their in-memory previews instead of
+/// needing a preset store, for 64×64 style thumbnails painted inside `'static` closures.
+pub(crate) fn preview_patterns(patterns: &PatternLibrary) -> PatternLibrary {
+    let mut copy = patterns.clone();
+    copy.stored.clear();
+    copy
+}
+
+/// The 64×64 thumbnail of `preset` painted from `patterns` without a preset store: saved patterns
+/// larger than 128 px draw from the preview the library already holds, scaled by the ratio of their
+/// full size to the preview size so the pattern tiles at the same visual scale.
+pub(crate) fn preview_style_image(patterns: &PatternLibrary, preset: &StylePreset) -> ColorImage {
+    let mut scratch = photocraft_engine::Session::new();
+    scratch.patterns = preview_patterns(patterns);
+    let mut adjusted = preset.clone();
+    for fx in &mut adjusted.effects {
+        if let photocraft_doc::Effect::PatternOverlay { name, id, scale, .. } = fx {
+            let pat = if id.is_empty() && name.is_empty() {
+                patterns.items.first()
+            } else {
+                let key = if id.is_empty() { name.as_str() } else { id.as_str() };
+                photocraft_doc::pattern::find(&patterns.items, key, key)
+            };
+            if let Some(pat) = pat
+                && let Some(&(full_w, full_h)) = patterns.stored.get(&pat.id)
+                && pat.width > 0
+                && pat.height > 0
+            {
+                let factor = full_w.max(full_h) as f32 / pat.width.max(pat.height) as f32;
+                if factor.is_finite() && factor > 0.0 {
+                    *scale *= factor;
+                }
+            }
+        }
+    }
+    style_image(&scratch, &adjusted)
+}
+
 /// What the style thumbnails draw from: every style with its picture's key, and the patterns their effects use, as the
 /// app holds them when the thumbnails' presets are built.
 #[derive(PlainData)]
@@ -786,11 +840,11 @@ impl StyleLibrary {
     /// every place that shows the style, so they share the textures.
     pub(crate) fn paint(&self, cx: &ContentPainterCx, rect: Rect, name: &str) {
         let Some((stamp, style)) = self.styles.iter().find(|(_, style)| style.name == name) else { return };
-        picture(cx, rect, ("style", *stamp), || {
-            let mut scratch = photocraft_engine::Session::new();
-            scratch.patterns = self.patterns.clone();
-            style_image(&scratch, style)
-        });
+        picture(cx, rect, ("style", *stamp), || self.render_thumbnail(style));
+    }
+
+    pub(crate) fn render_thumbnail(&self, style: &StylePreset) -> ColorImage {
+        preview_style_image(&self.patterns, style)
     }
 }
 
@@ -1028,8 +1082,9 @@ fn unescape_key_part(part: &str) -> String {
 
 /// The panel and picker keys of `groups`' shapes, group by group: a shape's name, or, for a name more than one shape
 /// has (two custom shapes defined with one name, #14291), the name with its group and position, so each row is its own
-/// shape. [`shape_ref`] turns a key back into the params that name the shape.
-pub(crate) fn shape_keys(groups: &[photocraft_engine::presets::Group<ShapePreset>]) -> Vec<Vec<String>> {
+/// shape. [`shape_ref`] turns a key back into the params that name the shape. `has_custom`: `groups` ends with the
+/// defined custom shapes ([`photocraft_engine::presets::shapes::has_custom_shapes`]).
+pub(crate) fn shape_keys(groups: &[photocraft_engine::presets::Group<ShapePreset>], has_custom: bool) -> Vec<Vec<String>> {
     let mut count = std::collections::HashMap::<&str, usize>::new();
     for shape in groups.iter().flat_map(|g| &g.items) {
         *count.entry(shape.name.as_str()).or_default() += 1;
@@ -1045,7 +1100,7 @@ pub(crate) fn shape_keys(groups: &[photocraft_engine::presets::Group<ShapePreset
                     if count.get(shape.name.as_str()).copied().unwrap_or(0) > 1 || shape.name.contains(SHAPE_KEY_SEP) {
                         // The position counts through every group of this name, so a library group named like the
                         // defined custom shapes' group never shares a key with them.
-                        let i = photocraft_engine::presets::shapes::shape_position(groups, gi, i).unwrap_or(i);
+                        let i = photocraft_engine::presets::shapes::shape_position(groups, gi, i, has_custom).unwrap_or(i);
                         format!("{}{SHAPE_KEY_SEP}{}{SHAPE_KEY_SEP}{i}", escape_key_part(&shape.name), escape_key_part(&g.name))
                     } else {
                         shape.name.clone()
@@ -1069,13 +1124,13 @@ pub(crate) fn shape_ref(key: &str, with_position: bool) -> Value {
 
 /// Where the shape of the panel `key` ([`shape_keys`]) is in `groups`: (group index, index in the group). A key with a
 /// group and position is that shape while it still has the key's name, and otherwise (the library changed since) the
-/// first shape of the name, as [`finish_custom_shape`] falls back to.
-pub(crate) fn shape_at(groups: &[photocraft_engine::presets::Group<ShapePreset>], key: &str) -> Option<(usize, usize)> {
+/// first shape of the name, as [`finish_custom_shape`] falls back to. `has_custom` as for [`shape_keys`].
+pub(crate) fn shape_at(groups: &[photocraft_engine::presets::Group<ShapePreset>], has_custom: bool, key: &str) -> Option<(usize, usize)> {
     let r = shape_ref(key, true);
     let name = r["preset"].as_str().unwrap_or(key);
     let exact = || {
         let position = usize::try_from(r["position"].as_u64()?).ok()?;
-        let (gi, ii) = photocraft_engine::presets::shapes::shape_at_position(groups, r["group"].as_str()?, position)?;
+        let (gi, ii) = photocraft_engine::presets::shapes::shape_at_position(groups, r["group"].as_str()?, position, has_custom)?;
         groups.get(gi)?.items.get(ii).filter(|s| s.name == name).map(|_| (gi, ii))
     };
     exact().or_else(|| groups.iter().enumerate().find_map(|(gi, g)| g.items.iter().position(|s| s.name == name).map(|ii| (gi, ii))))
@@ -1084,7 +1139,8 @@ pub(crate) fn shape_at(groups: &[photocraft_engine::presets::Group<ShapePreset>]
 /// The shape the Custom Shape tool draws: the one the Shapes panel or the picker chose last ([`shape_at`]).
 pub(crate) fn chosen_shape(app: &PhotocraftApp) -> Option<ShapePreset> {
     let mut groups = photocraft_engine::presets::shapes::all_groups(&app.session);
-    let (gi, ii) = shape_at(&groups, app.ui.presets_ui.shape())?;
+    let has_custom = photocraft_engine::presets::shapes::has_custom_shapes(&app.session);
+    let (gi, ii) = shape_at(&groups, has_custom, app.ui.presets_ui.shape())?;
     let group = groups.get_mut(gi)?;
     (ii < group.items.len()).then(|| group.items.swap_remove(ii))
 }
@@ -1092,6 +1148,11 @@ pub(crate) fn chosen_shape(app: &PhotocraftApp) -> Option<ShapePreset> {
 /// The shape name in the panel `key`.
 pub(crate) fn shape_name(key: &str) -> String {
     shape_ref(key, false)["preset"].as_str().unwrap_or(key).to_string()
+}
+
+fn panel_group_parts(panel: PresetPanel, key: &str) -> (String, Option<String>) {
+    let (name, parent) = group_key_parts(key);
+    if panel.id == GRADIENTS.id { (gradient_decode(&name), parent.as_deref().map(gradient_decode)) } else { (name, parent) }
 }
 
 /// `params` with the fields of `more` added (both objects).
@@ -1107,6 +1168,9 @@ fn merged(mut params: Value, more: Value) -> Value {
 fn item_ref(panel: PresetPanel, key: &str, with_position: bool) -> Value {
     if panel.id == SHAPES.id {
         return shape_ref(key, with_position);
+    }
+    if panel.id == GRADIENTS.id {
+        return gradient_ref(json!({}), key);
     }
     let (preset, subgroup, _) = item_key_parts(key);
     with_qualifier(json!({"preset": preset}), subgroup, None)
@@ -1124,20 +1188,36 @@ fn shape_thumb(inputs: &PanelInputs<Vec<Swatch>>, cx: &ContentPainterCx, rect: R
 /// Window › Shapes: a click picks the shape for the Custom Shape tool, a double click places it, and a drop on the
 /// canvas places it where it lands.
 pub fn shapes_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
-    let keys = shape_keys(&groups);
-    let folders: Vec<Folder> = groups
-        .iter()
-        .zip(&keys)
-        .map(|(group, keys)| Folder::new(group.name.clone(), keys.iter().cloned().zip(group.items.iter().map(|shape| shape.name.clone())).collect()))
-        .collect();
+    let (folders, top, swatches) = shapes_panel_data(&app.session);
     let names = names_of(&folders);
-    let swatches: Vec<Swatch> =
-        groups.into_iter().zip(keys).flat_map(|(group, keys)| keys.into_iter().zip(group.items)).map(|(key, shape)| shape_swatch(key, shape)).collect();
-    let source = panel_source(PanelInputs::new(&app.ui.presets_ui, SHAPES, folders, swatches), shape_thumb);
+    let source = panel_source(PanelInputs::new(&app.ui.presets_ui, SHAPES, folders, swatches).top(top), shape_thumb);
     let zone = canvas_zone(app);
     let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, SHAPES, &source, Look::default());
     apply(app, ui.ctx(), SHAPES, &names, &keys, events);
+}
+
+/// What the Shapes panel lists: the library's groups with their swatches, and the Define Custom Shape results at the
+/// top level after the last group, as the Shape picker lists them (#14296, #22432). They come from their own list,
+/// not from a group's name, so a library group named like their old group keeps its folder. Each shape has its
+/// [`shape_keys`] key, so two shapes of one name stay apart (#14291).
+fn shapes_panel_data(session: &photocraft_engine::Session) -> (Vec<Folder>, Vec<(String, String)>, Vec<Swatch>) {
+    let mut groups = photocraft_engine::presets::shapes::all_groups(session);
+    let mut keys = shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(session));
+    // `all_groups` adds the defined shapes as one last group, after the library's.
+    let defined = if groups.len() > session.presets().shapes.len() { groups.pop().zip(keys.pop()) } else { None };
+    let item = |keys: &[String], group: &photocraft_engine::presets::Group<ShapePreset>| -> Vec<(String, String)> {
+        keys.iter().cloned().zip(group.items.iter().map(|shape| shape.name.clone())).collect()
+    };
+    let folders: Vec<Folder> = groups.iter().zip(&keys).map(|(group, keys)| Folder::new(group.name.clone(), item(keys, group))).collect();
+    let top = defined.as_ref().map(|(group, keys)| item(keys, group)).unwrap_or_default();
+    let swatches: Vec<Swatch> = groups
+        .into_iter()
+        .zip(keys)
+        .chain(defined)
+        .flat_map(|(group, keys)| keys.into_iter().zip(group.items))
+        .map(|(key, shape)| shape_swatch(key, shape))
+        .collect();
+    (folders, top, swatches)
 }
 
 /// The tool's own fill as an RGBA array, alpha included, as the Shape tool sends it (`vector_ui`, #6695).
@@ -1166,17 +1246,30 @@ fn picker_state(presets: &PresetUi, id: &str) -> PresetState<String> {
         state.view = saved.view;
         state.zoom = saved.zoom;
         state.filter = saved.filter.clone();
+        if id == SHAPE_PICKER {
+            state.toggled = saved
+                .toggled
+                .iter()
+                .filter_map(|key| match key {
+                    PresetKey::Group(name) => Some(format!("{SHAPE_GROUP}{name}")),
+                    PresetKey::Item(_) | PresetKey::GradientFolder(_) => None,
+                })
+                .collect();
+        }
     }
     state
 }
 
 /// Keeps the view state of a picker's popover in `browsers[id]`.
-// PLAN: `browsers` holds `PresetState<PresetKey>`; a picker keys its rows by `String`, so its view, zoom and filter are copied.
+// Other pickers retain their existing view-only policy; Shape folders map their stable prefixed keys explicitly.
 fn keep_picker_state(presets: &mut PresetUi, id: &str, state: PresetState<String>) {
     let saved = presets.browsers.entry(id.to_string()).or_default();
     saved.view = state.view;
     saved.zoom = state.zoom;
     saved.filter = state.filter;
+    if id == SHAPE_PICKER {
+        saved.toggled = state.toggled.into_iter().filter_map(|key| key.strip_prefix(SHAPE_GROUP).map(|name| PresetKey::Group(name.to_owned()))).collect();
+    }
 }
 
 /// Options-bar shape picker for the Custom Shape tool.
@@ -1195,10 +1288,14 @@ fn show_shape_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: Option<Pos2
     let before = value.clone();
     let mut state = picker_state(&app.ui.presets_ui, SHAPE_PICKER);
     let mut open = true;
-    let picker = PresetPicker::new(tl!("Shape"), Bind::bound(&mut value), &source, Bind::bound(&mut state)).columns(7);
+    let picker = PresetPicker::new(tl!("Shape"), Bind::bound(&mut value), &source, Bind::bound(&mut state))
+        .columns(5)
+        .default_open(DefaultOpen::None)
+        .keep_open()
+        .resizable(craft::ui::runtime::memory::SaveKey::new("photocraft.shapePicker.size"));
     // The picked value comes back through `value`.
     let shown = match at {
-        Some(at) => picker.open_at(at, Bind::bound(&mut open)).show(ui).open,
+        Some(at) => picker.at(at).opened(Bind::bound(&mut open)).show(ui).open,
         None => {
             let _ = picker.show(ui);
             true
@@ -1226,8 +1323,13 @@ pub(crate) fn shape_popover_at(app: &PhotocraftApp) -> Option<[f32; 2]> {
     app.ctx().data(|d| d.get_temp(shape_popover_id()))
 }
 
-/// The canvas Shape picker while it is open; it closes on an outside press, Escape, a pick, or another tool.
+/// The canvas Shape picker while it is open; it closes on an outside press, Escape, activation, or another tool.
 pub(crate) fn show_shape_popover(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
+    // The picker is an overlay, not part of the canvas's measured size. Its sizing result is
+    // not a live dismissal and must not clear the anchor before the real pass draws it.
+    if ui.is_sizing_pass() {
+        return;
+    }
     let Some(at) = shape_popover_at(app) else { return };
     let still = app.ui.tool == crate::state::Tool::CustomShape && show_shape_picker(app, ui, Some(pos2(at[0], at[1])));
     if !still {
@@ -1244,7 +1346,7 @@ const SHAPE_GROUP: &str = "group:";
 /// so two shapes of one name stay apart (#14291).
 fn shape_picker_data(session: &photocraft_engine::Session) -> (Vec<(String, Vec<Swatch>)>, Vec<Swatch>) {
     let all = photocraft_engine::presets::shapes::all_groups(session);
-    let keys = shape_keys(&all);
+    let keys = shape_keys(&all, photocraft_engine::presets::shapes::has_custom_shapes(session));
     let library = session.presets().shapes.len();
     let mut groups: Vec<(String, Vec<Swatch>)> = all
         .into_iter()
@@ -1501,7 +1603,7 @@ fn tool_presets_rows_style(style: ToolPresetsListStyle, env: &Env) -> PresetList
 
 /// The Tool Presets panel's own menu rows; the dock adds Close and the group rows after them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet, MemoProps)]
-#[command(prefix = "toolPresetsPanel", scope = "app")]
+#[command(prefix = "toolPresetsPanel")]
 pub(crate) enum ToolPresetsCommand {
     /// Store the current tool's options as a new preset, as the footer's New button does.
     #[command(label = "New Tool Preset…")]
@@ -1906,13 +2008,43 @@ fn item_key_parts(key: &str) -> (String, Option<String>, Option<String>) {
     }
 }
 
+/// Escape gradient row components before joining them with the row separator.
+fn gradient_component(name: &str) -> String {
+    name.replace('\u{1e}', "\u{1e}e").replace(SUBGROUP_SEP, "\u{1e}s")
+}
+
+fn gradient_decode(part: &str) -> String {
+    part.replace("\u{1e}s", "\u{1f}").replace("\u{1e}e", "\u{1e}")
+}
+
+fn gradient_parts(key: &str) -> (String, Option<String>, Option<String>) {
+    let (name, subgroup, parent) = item_key_parts(key);
+    (gradient_decode(&name), subgroup.as_deref().map(gradient_decode), parent.as_deref().map(gradient_decode))
+}
+
+/// The exact row path, with bare keys referring to top-level items.
+pub(super) fn gradient_path(key: &str) -> Value {
+    let (name, subgroup, parent) = gradient_parts(key);
+    match (parent, subgroup) {
+        (Some(parent), Some(subgroup)) => json!([parent, subgroup, name]),
+        _ => json!([name]),
+    }
+}
+
+fn gradient_ref(mut params: Value, key: &str) -> Value {
+    let (preset, subgroup, _) = gradient_parts(key);
+    params["preset"] = json!(preset);
+    params["presetPath"] = gradient_path(key);
+    with_qualifier(params, subgroup, None)
+}
+
 /// The gradient preset a picker row key names: a top group's preset by its bare name, or a subgroup's preset (a legacy
 /// gradient) by its qualified key `Parent<sep>Subgroup<sep>Preset` (#23542).
 pub(crate) fn gradient_of_key<'a>(
     groups: &'a [photocraft_engine::presets::Group<photocraft_engine::presets::gradients::GradientPreset>],
     key: &str,
 ) -> Option<&'a photocraft_engine::presets::gradients::GradientPreset> {
-    match item_key_parts(key) {
+    match gradient_parts(key) {
         (name, Some(subgroup), Some(parent)) => groups
             .iter()
             .filter(|group| group.name == parent)
@@ -1963,16 +2095,16 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
             run(params)
         }
         PresetEvent::Rename { key: PresetKey::Group(group), text, .. } => {
-            let (name, parent) = group_key_parts(group);
+            let (name, parent) = panel_group_parts(panel, group);
             run(with_qualifier(json!({"action": "renameGroup", "group": name, "name": text}), None, parent))
         }
         PresetEvent::Delete(PresetKey::Item(key)) => delete(key),
         PresetEvent::Delete(PresetKey::Group(group)) => {
-            let (name, parent) = group_key_parts(group);
+            let (name, parent) = panel_group_parts(panel, group);
             run(with_qualifier(json!({"action": "deleteGroup", "group": name}), None, parent))
         }
         PresetEvent::MoveTo { key: PresetKey::Item(key), group: PresetKey::Group(group), .. } => {
-            let (to, parent) = group_key_parts(group);
+            let (to, parent) = panel_group_parts(panel, group);
             run(with_qualifier(merged(json!({"action": "move", "to": to}), item_ref(panel, key, false)), None, parent))
         }
         PresetEvent::Footer(PresetFooterEvent::NewGroup) => run(json!({"action": "newGroup", "name": "Group"})),
@@ -2003,7 +2135,9 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
                         PresetKey::Group(name) if !name.contains(SUBGROUP_SEP) => Some(name.clone()),
                         PresetKey::Group(_) | PresetKey::Item(_) | PresetKey::GradientFolder(_) => None,
                     });
-                    Some(Act::MoveFolder { from: from.clone(), before })
+                    let (from, before) =
+                        if panel.id == GRADIENTS.id { (gradient_decode(from), before.as_deref().map(gradient_decode)) } else { (from.clone(), before) };
+                    Some(Act::MoveFolder { from, before })
                 }
                 PresetKey::Item(key) => {
                     let head = &remaining[..mv.to.min(remaining.len())];
@@ -2014,7 +2148,7 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
                     } else {
                         head.len() - folder - 1
                     };
-                    let (to, parent) = group_key_parts(group);
+                    let (to, parent) = panel_group_parts(panel, group);
                     run(with_qualifier(merged(json!({"action": "move", "to": to, "index": index}), item_ref(panel, key, false)), None, parent))
                 }
                 PresetKey::GradientFolder(_) => None,
@@ -2046,10 +2180,7 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
     Some(match panel.id {
         "patterns" if select => Act::Run("pattern.presets.select".into(), json!({"pattern": key})),
         "patterns" => Act::Run("pattern.presets.apply".into(), json!({"pattern": key})),
-        "gradients" if select => {
-            let (preset, subgroup, _) = item_key_parts(key);
-            Act::Run("gradient.presets.select".into(), with_qualifier(json!({"preset": preset}), subgroup, None))
-        }
+        "gradients" if select => Act::Run("gradient.presets.select".into(), gradient_ref(json!({}), key)),
         // A double click's first click has selected the gradient; the second opens its rename (#17724).
         "gradients" if at.is_none() => Act::Rename(key.clone()),
         "gradients" => {
@@ -2058,8 +2189,7 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
             if !app.session.active()?.doc.bounds().contains(x, y) {
                 return None;
             }
-            let (preset, subgroup, _) = item_key_parts(key);
-            Act::Run("gradient.presets.apply".into(), with_qualifier(json!({"preset": preset, "at": [x, y]}), subgroup, None))
+            Act::Run("gradient.presets.apply".into(), gradient_ref(json!({"at": [x, y]}), key))
         }
         "shapes" if select => Act::CustomShapeTool,
         "shapes" => Act::Run("shape.presets.place".into(), shape_place(app, key, at)),
@@ -2081,7 +2211,8 @@ fn gradient_move_params(
     if mv.keys.len() != 1 {
         return None;
     }
-    let (from, preset) = library.iter().find_map(|group| group.items.iter().find(|item| &item.name == name).map(|item| (group, item)))?;
+    let (raw_name, _, _) = gradient_parts(name);
+    let (from, preset) = library.iter().find_map(|group| group.items.iter().find(|item| item.name == raw_name).map(|item| (group, item)))?;
     let remaining: Vec<_> = rows.iter().filter(|key| !mv.keys.contains(key)).collect();
     let at = mv.to.min(remaining.len());
     let parent = mv.parent.as_ref().or_else(|| remaining[..at].iter().rev().copied().find(|key| matches!(key, PresetKey::Group(_))))?;
@@ -2090,24 +2221,26 @@ fn gradient_move_params(
         PresetKey::GradientFolder(path) => path.split_first()?,
         PresetKey::Item(_) => return None,
     };
-    if preset.folder != folder || (!folder.is_empty() && &from.name != group) {
+    let (_, raw_group) = panel_group_parts(GRADIENTS, group);
+    let raw_group = raw_group.unwrap_or_else(|| gradient_decode(group));
+    if preset.folder != folder || (!folder.is_empty() && from.name != raw_group) {
         return None;
     }
-    let destination = library.iter().find(|entry| &entry.name == group)?;
+    let destination = library.iter().find(|entry| entry.name == raw_group)?;
     let peers: std::collections::BTreeMap<_, _> = destination
         .items
         .iter()
-        .filter(|item| &item.name != name)
+        .filter(|item| item.name != raw_name)
         .enumerate()
         .filter(|(_, item)| item.folder == folder)
         .map(|(index, item)| (item.name.as_str(), index))
         .collect();
     let index = remaining[at..].iter().find_map(|key| match key {
-        PresetKey::Item(next) => peers.get(next.as_str()).copied(),
+        PresetKey::Item(next) => peers.get(gradient_parts(next).0.as_str()).copied(),
         _ => None,
     });
     let index = index.unwrap_or_else(|| peers.values().max().map_or(0, |last| last + 1));
-    Some(json!({"action": "move", "preset": name, "to": group, "index": index}))
+    Some(json!({"action": "move", "preset": raw_name, "to": raw_group, "index": index}))
 }
 
 /// Whether the gradient reorder `mv` moves a preset of a Legacy Gradients subgroup or lands in one (#17550): such a
@@ -2129,6 +2262,20 @@ fn subgroup_move(mv: &ReorderMove<PresetKey>, rows: &[PresetKey]) -> bool {
 mod gradient_folder_move_tests {
     use super::*;
     use photocraft_engine::presets::{Group, gradients::GradientPreset};
+
+    #[test]
+    fn literal_separators_and_escape_markers_do_not_name_subgroup_rows() {
+        let literal = "A\u{1f}B\u{1f}C";
+        let key = gradient_component(literal);
+        let nested = format!("A{SUBGROUP_SEP}B{SUBGROUP_SEP}C");
+        assert_eq!(gradient_path(&key), json!([literal]));
+        assert_eq!(gradient_path(&nested), json!(["A", "B", "C"]));
+        let component = "X\u{1e}s\u{1f}Y";
+        let encoded = gradient_component(component);
+        let qualified = format!("{encoded}{SUBGROUP_SEP}{encoded}{SUBGROUP_SEP}{encoded}");
+        assert_eq!(gradient_path(&qualified), json!([component, component, component]));
+        assert_eq!(gradient_path("Red"), json!(["Red"]));
+    }
 
     #[test]
     fn a_gradient_drop_uses_the_destination_peer_in_library_order() {
@@ -2197,7 +2344,11 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
         | PresetEvent::Activate { key: PresetKey::Item(key), .. }
         | PresetEvent::DropAt { key: PresetKey::Item(key), .. } = &event
         {
-            app.ui.presets_ui.selected.insert(panel.id.into(), key.clone());
+            // A tool preset can fail while preparing a stored brush. Commit its row selection
+            // only after the same command has committed the preset to the app.
+            if panel.id != TOOL_PRESETS.id {
+                app.ui.presets_ui.selected.insert(panel.id.into(), key.clone());
+            }
             // The Custom Shape tool draws the shape the panel last used.
             if panel.id == SHAPES.id {
                 app.ui.presets_ui.custom_shape = key.clone();
@@ -2206,7 +2357,11 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
         match act {
             Act::MoveFolder { from, before } => app.ui.presets_ui.move_group(panel.id, names, &from, before.as_deref()),
             Act::CustomShapeTool => crate::tool_memory::select(app, Tool::CustomShape),
-            Act::ToolPreset(name) => tool_presets::select(app, &name),
+            Act::ToolPreset(name) => {
+                if tool_presets::select(app, &name) {
+                    app.ui.presets_ui.selected.insert(panel.id.into(), name);
+                }
+            }
             Act::ConfirmToolPresetDelete(name) => ask_to_delete_tool_preset(app, &name),
             Act::Rename(name) => PresetBrowser::request_rename(ctx, browser_id(panel), &PresetKey::Item(name)),
             Act::NewToolPreset => {
@@ -2279,9 +2434,13 @@ fn shapes_before_edit(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEve
         }
         PresetEvent::Rename { .. } => Some(ChosenShapes { selected, tool, deleted: None, moved: None, added: None }),
         // A delete clears the selection ([`after`]).
-        PresetEvent::Delete(PresetKey::Item(key)) => {
-            Some(ChosenShapes { selected: None, tool, deleted: shape_at(&groups, key).map(|(gi, ii)| (gi, Some(ii))), moved: None, added: None })
-        }
+        PresetEvent::Delete(PresetKey::Item(key)) => Some(ChosenShapes {
+            selected: None,
+            tool,
+            deleted: shape_at(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session), key).map(|(gi, ii)| (gi, Some(ii))),
+            moved: None,
+            added: None,
+        }),
         PresetEvent::Footer(PresetFooterEvent::Delete) => {
             Some(ChosenShapes { selected: None, tool, deleted: selected.map(|(gi, ii)| (gi, Some(ii))), moved: None, added: None })
         }
@@ -2317,7 +2476,8 @@ type ShapeAt = Option<(usize, usize)>;
 /// Where the Shapes panel's selection and the Custom Shape tool's shape are in `groups` ([`shape_at`]).
 fn chosen_now(app: &PhotocraftApp, groups: &[photocraft_engine::presets::Group<ShapePreset>]) -> (ShapeAt, ShapeAt) {
     let ui = &app.ui.presets_ui;
-    (ui.selected.get(SHAPES.id).and_then(|key| shape_at(groups, key)), shape_at(groups, &ui.custom_shape))
+    let has_custom = photocraft_engine::presets::shapes::has_custom_shapes(&app.session);
+    (ui.selected.get(SHAPES.id).and_then(|key| shape_at(groups, has_custom, key)), shape_at(groups, has_custom, &ui.custom_shape))
 }
 
 /// [`ChosenShapes`] before Edit › Presets › Preset Manager renames a custom shape, or deletes the one at `deleted` (its
@@ -2340,7 +2500,7 @@ pub(crate) fn shapes_before_manager_edit(app: &PhotocraftApp, deleted: Option<us
 /// whose shape (or its group) was deleted goes back to its default shape.
 pub(crate) fn keep_chosen_shapes(app: &mut PhotocraftApp, chosen: ChosenShapes) {
     let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
-    let keys = shape_keys(&groups);
+    let keys = shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session));
     // A move takes the shape out of its group (the shapes after it there move up a place) and inserts it at its index
     // of the target group, or at its end (the shapes from that index on move down a place).
     let after_move = |at: (usize, usize)| -> (usize, usize) {
@@ -2450,7 +2610,7 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
             };
             let (PresetKey::Item(old) | PresetKey::Group(old)) = key else { continue };
             if let Some(name) = name
-                && let Some(renamed) = renamed_row_key(old, text, name.as_str(), itself, matches!(key, PresetKey::Group(_)))
+                && let Some(renamed) = renamed_row_key(old, &gradient_component(text), name.as_str(), itself, matches!(key, PresetKey::Group(_)))
             {
                 *name = renamed;
             }
@@ -2476,6 +2636,7 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
     match event {
         PresetEvent::Rename { key: PresetKey::Item(key), text, .. } if ui.selected.get(panel.id) == Some(key) => {
             // A subgroup preset keeps its qualified key, with the new name in the last segment.
+            let text = if panel.id == GRADIENTS.id { gradient_component(text) } else { text.clone() };
             let renamed = match key.rfind(SUBGROUP_SEP) {
                 Some(at) => format!("{}{SUBGROUP_SEP}{}", &key[..at], text),
                 None => text.clone(),
@@ -2521,6 +2682,7 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
             if let Some(selected) = ui.selected.get(panel.id).cloned()
                 && selected.starts_with(&format!("{group}{SUBGROUP_SEP}"))
             {
+                let text = if panel.id == GRADIENTS.id { gradient_component(text) } else { text.clone() };
                 let renamed_group = match group.rfind(SUBGROUP_SEP) {
                     Some(at) => format!("{}{SUBGROUP_SEP}{}", &group[..at], text),
                     None => text.clone(),
@@ -2538,6 +2700,7 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
         }
         PresetEvent::Footer(PresetFooterEvent::New) => {
             let name = new_shape.unwrap_or_else(|| reply.get("name").or(reply.get("pattern")).and_then(Value::as_str).unwrap_or_default().to_string());
+            let name = if panel.id == GRADIENTS.id { gradient_component(&name) } else { name };
             ui.selected.insert(panel.id.into(), name.clone());
             if panel.id == GRADIENTS.id {
                 ui.gradient_selection = Some(Selection::single(PresetKey::Item(name.clone())));
@@ -2559,7 +2722,7 @@ fn new_shape_key(app: &PhotocraftApp, reply: &Value) -> Option<String> {
     let gi = groups.iter().position(|g| g.name == group)?;
     let ii = groups.get(gi)?.items.len().checked_sub(1)?;
     groups.get(gi)?.items.get(ii).filter(|s| s.name == name)?;
-    shape_keys(&groups).get(gi)?.get(ii).cloned()
+    shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session)).get(gi)?.get(ii).cloned()
 }
 
 // ------------------------------------------------------------------ pattern picker
@@ -2647,6 +2810,11 @@ fn fill_ring_id(layer: u64) -> egui::Id {
     egui::Id::unique(("gradient-fill-picker-ring", layer))
 }
 
+/// Rings the gradient preset `name` in the fill picker of `layer`.
+pub(super) fn ring_fill_preset(app: &PhotocraftApp, layer: u64, name: &str) {
+    app.ctx().data_mut(|data| data.insert_temp(fill_ring_id(layer), gradient_component(name)));
+}
+
 /// A row of the gradient picker's gear menu, or its New button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum GradientGear {
@@ -2727,13 +2895,13 @@ pub(crate) fn answer_append_default_gradients(app: &mut PhotocraftApp, _ctx: &eg
 /// Export Selected Gradients…: `name`'s preset as a `.grd` (`gradient.presets.exportGrd`), written where the save
 /// dialog says, suggested under the preset's name.
 fn export_selected_gradient(app: &mut PhotocraftApp, name: &str) {
-    let Some(reply) = run(app, "gradient.presets.exportGrd", json!({"presets": [name]})) else { return };
+    let Some(reply) = run(app, "gradient.presets.exportGrd", json!({"presets": [gradient_path(name)]})) else { return };
     let Some(bytes) = reply["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode) else {
         crate::dialogs::alerts::report_error(app, tl!("The gradients could not be exported."));
         return;
     };
     let count = reply["count"].as_u64().unwrap_or(1);
-    let stem: String = name.chars().filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')).collect();
+    let stem: String = gradient_parts(name).0.chars().filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')).collect();
     let stem = if stem.trim().is_empty() { "Gradients" } else { stem.trim() };
     let picked = app.pick_save(&format!("{stem}.grd"), move |app, path| {
         let write = app.services.write.as_mut().ok_or("no writer configured")?;
@@ -2761,7 +2929,7 @@ fn export_selected_gradient(app: &mut PhotocraftApp, name: &str) {
 /// For the Gradient tool (`GradientPickerFor::Tool`) a pick selects the gradient (`gradient.presets.select`: no
 /// history state, and the panel's selection follows). For a gradient fill layer's task bar (`GradientPickerFor::Fill`)
 /// the picked preset's name is returned for the caller to apply, the picker rings it apart from the panel's selection,
-/// and New makes a preset of the layer's gradient. Returns the name picked in this pass.
+/// and New asks for a name and makes a preset of the layer's gradient. Returns the name picked in this pass.
 pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: Pos2, open: &mut bool, target: &GradientPickerFor) -> Option<String> {
     let fill = match target {
         GradientPickerFor::Tool => None,
@@ -2808,7 +2976,8 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
         .tools(|ui: &mut egui::Ui| gear = gradient_gear(ui, picker_view, selected.is_some()).or(gear))
         .browser_id(browser)
         .keep_open()
-        .open_at(at, Bind::bound(open))
+        .at(at)
+        .opened(Bind::bound(open))
         .show(ui);
     app.ui.presets_ui.browsers.insert(key.to_string(), state);
     let ctx = ui.ctx().clone();
@@ -2820,8 +2989,7 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
         } else {
             // A picked row's key names a subgroup path (Parent<sep>Subgroup<sep>Preset) for a legacy gradient; the
             // engine command takes the preset name with the subgroup as its qualifier, as the panel's click does (#23542).
-            let (preset, subgroup, _) = item_key_parts(&name);
-            if run(app, "gradient.presets.select", with_qualifier(json!({"preset": preset, "applyToLayer": false}), subgroup, None)).is_some() {
+            if run(app, "gradient.presets.select", gradient_ref(json!({"applyToLayer": false}), &name)).is_some() {
                 app.ui.presets_ui.gradient_selection = Some(Selection::single(PresetKey::Item(name.clone())));
                 set_current(app, ui, name);
             }
@@ -2833,8 +3001,9 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
             for event in &out.events {
                 if let PresetEvent::Rename { key: PresetKey::Item(from), text, .. } = event
                     && current(app, ui) == Some(PresetKey::Item(from.clone()))
+                    && let Some(renamed) = renamed_row_key(from, &gradient_component(text), from, true, false)
                 {
-                    set_current(app, ui, text.clone());
+                    set_current(app, ui, renamed);
                 }
             }
         }
@@ -2843,32 +3012,28 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
     }
     let selected = current(app, ui);
     match gear {
-        // The new gradient opens its rename in the picker, not in the Gradients panel.
-        Some(GradientGear::New) => {
-            let params = match fill {
-                // The layer's gradient, under the ringed preset's name.
-                Some(fill) => {
-                    let mut params = fill.stops.clone();
-                    // The ringed row's key is qualified for a legacy (subgroup) gradient: the new preset takes its bare name.
-                    let name = match &selected {
-                        Some(PresetKey::Item(key)) => item_key_parts(key).0,
-                        _ => "Custom".to_string(),
-                    };
-                    params["name"] = json!(name);
-                    params
-                }
-                None => (GRADIENTS.new_params)(),
-            };
-            if let Some(reply) = run(app, &format!("{}.new", GRADIENTS.prefix), params)
-                && let Some(name) = reply.get("name").and_then(Value::as_str)
-            {
-                set_current(app, ui, name.to_string());
-                if fill.is_none() {
-                    app.ui.presets_ui.gradient_selection = Some(Selection::single(PresetKey::Item(name.to_string())));
-                }
-                PresetBrowser::request_rename(&ctx, browser, &PresetKey::Item(name.to_string()));
+        Some(GradientGear::New) => match fill {
+            // The layer's gradient asks for its name first, so Cancel adds nothing (#23451). The ringed row's key is
+            // qualified for a legacy (subgroup) gradient: the dialog starts with its bare name.
+            Some(fill) => {
+                let name = match &selected {
+                    Some(PresetKey::Item(key)) => gradient_parts(key).0,
+                    _ => "Custom".to_string(),
+                };
+                let _ = super::preset_panels::new_gradient_preset::open(app, fill, name);
             }
-        }
+            // The tool's new gradient opens its rename in the picker, not in the Gradients panel.
+            None => {
+                if let Some(reply) = run(app, &format!("{}.new", GRADIENTS.prefix), (GRADIENTS.new_params)())
+                    && let Some(name) = reply.get("name").and_then(Value::as_str)
+                {
+                    let name = gradient_component(name);
+                    set_current(app, ui, name.clone());
+                    app.ui.presets_ui.gradient_selection = Some(Selection::single(PresetKey::Item(name.clone())));
+                    PresetBrowser::request_rename(&ctx, browser, &PresetKey::Item(name));
+                }
+            }
+        },
         Some(GradientGear::Rename) => {
             if let Some(key) = selected {
                 PresetBrowser::request_rename(&ctx, browser, &key);
@@ -2877,7 +3042,7 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
         Some(GradientGear::Delete) => match (ring, selected) {
             // The ringed preset, leaving the panel's selection alone unless it was that preset.
             (Some(ring), Some(PresetKey::Item(name))) => {
-                if run(app, &format!("{}.edit", GRADIENTS.prefix), json!({"action": "delete", "preset": name})).is_some() {
+                if run(app, &format!("{}.edit", GRADIENTS.prefix), gradient_ref(json!({"action": "delete"}), &name)).is_some() {
                     ui.data_mut(|data| data.remove::<String>(ring));
                     if app.ui.presets_ui.selected.get(GRADIENTS.id) == Some(&name) {
                         app.ui.presets_ui.selected.remove(GRADIENTS.id);
@@ -2934,6 +3099,10 @@ mod custom_shape_duplicate_tests;
 mod shape_picker_groups_tests;
 
 #[cfg(test)]
+#[path = "shape_panel_groups_tests.rs"]
+mod shape_panel_groups_tests;
+
+#[cfg(test)]
 #[path = "tool_presets_delete_confirm_tests.rs"]
 mod tool_presets_delete_confirm_tests;
 
@@ -2972,6 +3141,10 @@ mod gradients_panel_thumbnail_tests;
 #[cfg(test)]
 #[path = "gradients_panel_double_click_tests.rs"]
 mod gradients_panel_double_click_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "preset_browser/custom_shape_picker_tests.rs"]
+mod custom_shape_picker_tests;
 
 #[cfg(test)]
 #[path = "tool_presets_inline_rename_empty_tests.rs"]

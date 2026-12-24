@@ -39,10 +39,11 @@ pub(super) fn init_buffer(device: &wgpu::Device, label: &str, contents: &[u8], u
 /// A tile's uniform: its document rect (x, y, w, h) and the exclusive document bounds it draws
 /// (x0, y0, x1, y1). A whole-document tile draws all its quad covers (no bound, so rounding at a
 /// shared edge cannot open a seam); a viewport page only its core, so the one-texel apron around
-/// it filters its edge without being drawn twice.
-pub(super) fn tile_uniform([x, y, w, h]: [u32; 4], core: Option<[i32; 4]>) -> [f32; 8] {
+/// it filters its edge without being drawn twice. Then its texture's mip level count: the shader
+/// can't ask for it on GLES.
+pub(super) fn tile_uniform([x, y, w, h]: [u32; 4], core: Option<[i32; 4]>, levels: u32) -> [f32; 12] {
     let [cx0, cy0, cx1, cy1] = core.map_or([-1e30, -1e30, 1e30, 1e30], |c| c.map(|v| v as f32));
-    [x as f32, y as f32, w as f32, h as f32, cx0, cy0, cx1, cy1]
+    [x as f32, y as f32, w as f32, h as f32, cx0, cy0, cx1, cy1, levels as f32, 0.0, 0.0, 0.0]
 }
 
 /// Run `f` with its validation and out-of-memory errors caught, rather than reaching the
@@ -129,7 +130,7 @@ impl DocTextures {
                     .map(|l| texture.create_view(&wgpu::TextureViewDescriptor { base_mip_level: l, mip_level_count: Some(1), ..Default::default() }))
                     .collect();
                 let full = texture.create_view(&wgpu::TextureViewDescriptor::default());
-                let uniform = init_buffer(device, "pc_canvas_tile", &f32_bytes(&tile_uniform([tx, ty, w, h], None)), wgpu::BufferUsages::UNIFORM);
+                let uniform = init_buffer(device, "pc_canvas_tile", &f32_bytes(&tile_uniform([tx, ty, w, h], None, levels_n)), wgpu::BufferUsages::UNIFORM);
                 let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("pc_canvas_tile"),
                     layout: &res.tile_bgl,
