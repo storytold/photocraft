@@ -455,6 +455,8 @@ mod second_keys_zoom_actions_tests;
 mod tests;
 
 #[cfg(test)]
+mod box_blur_script_radius_tests;
+#[cfg(test)]
 mod dense_budget_tests;
 #[cfg(test)]
 mod new_layer_cmyk_neutral_tests;
