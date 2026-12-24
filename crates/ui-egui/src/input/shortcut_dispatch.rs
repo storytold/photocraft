@@ -1008,12 +1008,12 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
     // doesn't run every region at the repeat rate.
     // A view command (the canvas runs it) changes only what the view's regions hold in their versions.
     let counts = |f: &&Fired| bridge_of(&f.command).is_none_or(|(id, _)| !crate::panels::region_versions::changes_only_the_view(app, id));
-    if fired.iter().filter(|f| f.target.is_none() && f.phase != FirePhase::Repeat).any(|f| counts(&f)) {
+    if fired.iter().filter(|f| f.target.is_none() && f.phase != FirePhase::Repeat && !held_by_stroke(app, f)).any(|f| counts(&f)) {
         app.commands_run += 1;
         ctx.request_repaint();
     }
     for f in fired {
-        if f.target.is_some() || held_by_perspective_crop(app, f) {
+        if f.target.is_some() || held_by_perspective_crop(app, f) || held_by_stroke(app, f) {
             continue;
         }
         if preset_browser_menu_command_is_handled(f) {
@@ -1232,6 +1232,14 @@ fn held_by_perspective_crop(app: &PhotocraftApp, f: &Fired) -> bool {
     crate::tool_shortcuts::tool(id).or(keyed).is_some_and(|tool| crate::tool_shortcuts::uses_default(app, tool))
 }
 
+/// A painting stroke being drawn takes the command keys and runs nothing for them, as in the reference application
+/// (#31184): run now, Delete, Undo or Merge Down would change the layer under the stroke, which then lands on another
+/// one. A key-up still runs, so a tool letter or the erase key held since before the stroke is let go. Escape is the
+/// canvas's own key, and the brush size and hardness steps have their own rule ([`run_pressed`]).
+fn held_by_stroke(app: &PhotocraftApp, f: &Fired) -> bool {
+    f.source == FireSource::Key && f.phase != FirePhase::Release && !brush_tip_step(f.command.id.as_str()) && crate::canvas::tools::stroke_held(app)
+}
+
 /// Selects the tool the key `letter` picks. The group is the tools that have that letter ([`crate::tool_shortcuts::picks`]), in the
 /// toolbar layout's order across slots (Edit › Toolbar); the rail's last-used memory is `app.ui.group_tools`, with the group's index among the letters as
 /// the slot. `plain` is a letter press with no Shift step: only those spring (#2672). `at` is the press's input time.
@@ -1361,6 +1369,9 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
 /// ([`dispatch_as`]). A command the menus still enable is left alone: it runs only through its fired press.
 pub(crate) fn report_declined(app: &mut PhotocraftApp, ctx: &egui::Context, declined: &[Fired]) {
     for f in declined {
+        if held_by_stroke(app, f) {
+            continue;
+        }
         let command = bridge_of(&f.command).map_or_else(|| f.command.clone(), |(id, _)| CommandRef::new(id));
         let id = command.id.as_str();
         let command_id = if id.starts_with(crate::actions::SHORTCUT_PREFIX) { "actions.play" } else { id };
@@ -1518,3 +1529,7 @@ mod quick_mask_free_transform_tests;
 #[cfg(test)]
 #[path = "size_keys_during_stroke_tests.rs"]
 mod size_keys_during_stroke_tests;
+
+#[cfg(test)]
+#[path = "command_keys_during_stroke_tests.rs"]
+mod command_keys_during_stroke_tests;
