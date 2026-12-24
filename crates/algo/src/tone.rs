@@ -120,25 +120,39 @@ pub struct LabStats {
     pub std: [f32; 3],
 }
 
+/// Pixels whose Lab values [`lab_stats`] holds at once.
+const LAB_BLOCK: usize = 1 << 16;
+/// Pixels one core converts at a time.
+const LAB_RUN: usize = 4096;
+
 /// Statistics for Match Color (pixels weighted by alpha × optional mask).
 pub fn lab_stats(px: &[[f32; 4]], mask: Option<&[f32]>) -> Option<LabStats> {
     let mut sum = [0.0f64; 3];
     let mut sq = [0.0f64; 3];
     let mut reference = None;
     let mut wsum = 0.0f64;
-    for (i, q) in px.iter().enumerate() {
-        let w = f64::from(q[3] * mask.map_or(1.0, |m| m.get(i).copied().unwrap_or(0.0)));
-        if w <= 0.0 {
-            continue;
+    // The conversions run on every core a block at a time; the sums are added in pixel order, so
+    // they are the same whatever the number of cores.
+    let mut labs = vec![[0.0f32; 3]; px.len().min(LAB_BLOCK)];
+    for (b, block) in px.chunks(LAB_BLOCK).enumerate() {
+        par_rows(&mut labs, LAB_RUN, 1, |run, labs| {
+            for (lab, q) in labs.iter_mut().zip(block.iter().skip(run * LAB_RUN)).filter(|(_, q)| q[3] != 0.0) {
+                *lab = srgb_to_lab([q[0], q[1], q[2]]);
+            }
+        });
+        for (i, (q, lab)) in block.iter().zip(&labs).enumerate() {
+            let w = f64::from(q[3] * mask.map_or(1.0, |m| m.get(b * LAB_BLOCK + i).copied().unwrap_or(0.0)));
+            if w <= 0.0 {
+                continue;
+            }
+            let reference = *reference.get_or_insert(lab.map(f64::from));
+            for k in 0..3 {
+                let delta = f64::from(lab[k]) - reference[k];
+                sum[k] += w * delta;
+                sq[k] += w * delta * delta;
+            }
+            wsum += w;
         }
-        let lab = srgb_to_lab([q[0], q[1], q[2]]);
-        let reference = *reference.get_or_insert(lab.map(f64::from));
-        for k in 0..3 {
-            let delta = f64::from(lab[k]) - reference[k];
-            sum[k] += w * delta;
-            sq[k] += w * delta * delta;
-        }
-        wsum += w;
     }
     if wsum <= 0.0 {
         return None;
@@ -202,17 +216,19 @@ pub fn match_color(px: &mut [[f32; 4]], target: &LabStats, source: Option<&LabSt
         dst_mean[1] = 0.0;
         dst_mean[2] = 0.0;
     }
-    for q in px.iter_mut().filter(|q| q[3] > 0.0) {
-        let c = [q[0], q[1], q[2]];
-        let lab = srgb_to_lab(c);
-        let l = ((lab[0] - target.mean[0]) * scale(0) + dst_mean[0]) * lum;
-        let a = ((lab[1] - target.mean[1]) * scale(1) + dst_mean[1]) * inten;
-        let b = ((lab[2] - target.mean[2]) * scale(2) + dst_mean[2]) * inten;
-        let o = lab_to_srgb([l.clamp(0.0, 100.0), a, b]);
-        for i in 0..3 {
-            q[i] = (o[i] + (c[i] - o[i]) * fade).clamp(0.0, 1.0);
+    par_rows(px, LAB_RUN, 1, |_, run| {
+        for q in run.iter_mut().filter(|q| q[3] > 0.0) {
+            let c = [q[0], q[1], q[2]];
+            let lab = srgb_to_lab(c);
+            let l = ((lab[0] - target.mean[0]) * scale(0) + dst_mean[0]) * lum;
+            let a = ((lab[1] - target.mean[1]) * scale(1) + dst_mean[1]) * inten;
+            let b = ((lab[2] - target.mean[2]) * scale(2) + dst_mean[2]) * inten;
+            let o = lab_to_srgb([l.clamp(0.0, 100.0), a, b]);
+            for i in 0..3 {
+                q[i] = (o[i] + (c[i] - o[i]) * fade).clamp(0.0, 1.0);
+            }
         }
-    }
+    });
 }
 
 /// Image › Adjustments › HDR Toning ("Local Adaptation" method) parameters.
@@ -609,3 +625,7 @@ mod match_color_flat_source_tests;
 #[cfg(test)]
 #[path = "tone_match_color_fade_none_tests.rs"]
 mod match_color_fade_none_tests;
+
+#[cfg(test)]
+#[path = "tone_match_color_parallel_tests.rs"]
+mod match_color_parallel_tests;
