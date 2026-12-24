@@ -380,13 +380,27 @@ pub fn stroke_length(size: f32, style: Style) -> Option<f32> {
     len.is_finite().then_some(len)
 }
 
+/// Area / tip from which a burst has the full count of every Style (#31200).
+const FULL_BURST_RATIO: f32 = 5.0;
+
 /// How many strokes a press's burst starts inside the Area circle: one at Area 0, more the larger
-/// Area is against the tip, the same for every Style.
-pub fn burst_count(size: f32, area: f32) -> usize {
+/// Area is against the tip. From [`FULL_BURST_RATIO`] tips on, every Style starts the same
+/// number. Below it the strokes fall away steeply, those of the curls more than the others: a
+/// 21 px tip at Area 50 starts about four strokes, or a single curl (#31200). Between the measured
+/// tips and Areas the law is a fit; Dab's count with a large tip was not measured and stays linear.
+pub fn burst_count(size: f32, area: f32, style: Style) -> usize {
     if !(size.is_finite() && area.is_finite()) || size <= 0.0 || area <= 0.0 {
         return 1;
     }
-    let n = (7.0 * area / size).round();
+    let ratio = area / size;
+    let fall = if style == Style::Dab {
+        0
+    } else if style.turn() != 0.0 {
+        4
+    } else {
+        2
+    };
+    let n = (7.0 * ratio * (ratio / FULL_BURST_RATIO).min(1.0).powi(fall)).round();
     if n.is_finite() { (n as usize).clamp(1, MAX_BURST) } else { 1 }
 }
 
@@ -559,7 +573,7 @@ pub fn generate_strokes(
     let heading = [heading_angle.cos(), heading_angle.sin()];
     let mut tracer =
         Tracer { light: &light, size, style, seed, scales, turn_sign: if signed01(seed, 0, 8) < 0.0 { -1.0 } else { 1.0 }, out: Generated::default() };
-    let n = burst_count(size, area);
+    let n = burst_count(size, area, style);
     let r = area.max(0.0) / 2.0;
     const GOLDEN: f32 = 2.399_963_2;
     for i in 0..n {
