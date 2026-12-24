@@ -394,6 +394,12 @@ pub struct LangCache<K, V> {
     entries: std::sync::OnceLock<std::sync::Mutex<LangEntries<K, V>>>,
 }
 
+impl<K: Eq + std::hash::Hash, V: Clone> Default for LangCache<K, V> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<K: Eq + std::hash::Hash, V: Clone> LangCache<K, V> {
     pub const fn new() -> Self {
         Self { entries: std::sync::OnceLock::new() }

@@ -161,7 +161,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Edit"], "Keyboard Shortcuts…", Some("Cmd+Alt+Shift+K"), "edit.keyboardShortcuts"),
     (&["Edit"], "Menus…", Some("Cmd+Alt+Shift+M"), "edit.menus"),
     (&["Edit"], "Toolbar…", None, "edit.toolbar"),
-    (&["Edit"], "Customize Save Dialog File Formats…", None, photocraft_engine::prefs::save_formats::COMMAND),
+    (&["Edit"], "Customize Save Dialog File Formats…", None, "edit.customizeSaveFormats"),
     (&["Edit"], "---", None, "---"),
     (&["Edit", "Preferences"], "General…", Some("Cmd+K"), "edit.preferences.general"),
     (&["Edit", "Preferences"], "---", None, "---"),
