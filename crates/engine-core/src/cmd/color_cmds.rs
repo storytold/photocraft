@@ -1300,11 +1300,9 @@ fn convert_gradient(
         stops.iter_mut().for_each(|s| cc(&mut s.1));
         return;
     };
-    let baked = photocraft_io::gradient_bake::interpolation_matches(source, stops, opacity);
-    // RGB stops of a CMYK document with its own profile are separated with it first (#28530).
-    let rendered_in_from = stops.iter().any(|s| s.1.mode == from);
-    let space = if rendered_in_from { None } else { active_cmyk_space() };
-    with_cmyk_space(space.as_ref(), || convert_gradient_source(source, baked, rendered_in_from || space.is_some(), from, cc));
+    // Render stops held in inks were converted with the built-in profile, so they are compared with it.
+    let baked = with_cmyk_space(None, || photocraft_io::gradient_bake::interpolation_matches(source, stops, opacity));
+    convert_gradient_source(source, baked, stops.iter().any(|s| s.1.mode == from), from, cc);
     if baked {
         *stops = photocraft_io::gradient_bake::bake_interpolation(source);
     } else {
@@ -1312,7 +1310,8 @@ fn convert_gradient(
     }
 }
 
-/// The retained-source conversion order shared by Mode and bounded native brush projection.
+/// The retained-source conversion order shared by Mode and bounded native brush projection. RGB
+/// stops of a CMYK document with its own profile, the active space, are separated with it first (#28530).
 fn convert_gradient_source(
     source: &mut photocraft_doc::effects::GradientInterpolation,
     baked: bool,
@@ -1320,8 +1319,9 @@ fn convert_gradient_source(
     from: ColorMode,
     cc: &mut dyn FnMut(&mut Color),
 ) {
-    if baked && rendered_in_from {
-        source.stops.iter_mut().filter(|s| s.1.mode != from).for_each(|s| s.1 = s.1.in_mode(from));
+    let space = if rendered_in_from { None } else { active_cmyk_space() };
+    if baked && (rendered_in_from || space.is_some()) {
+        with_cmyk_space(space.as_ref(), || source.stops.iter_mut().filter(|s| s.1.mode != from).for_each(|s| s.1 = s.1.in_mode(from)));
     }
     source.stops.iter_mut().for_each(|s| cc(&mut s.1));
 }

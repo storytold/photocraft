@@ -260,7 +260,7 @@ pub(super) fn prepare(s: &Session, max_bytes: usize) -> Result<Option<Prepared>>
     let mut prepared_effects = crate::allocation::capacity(effect_count, PURPOSE)?;
     let mut prepared_shapes = crate::allocation::capacity(shape_count, PURPOSE)?;
 
-    walk_visible(&doc.layers, 0, &mut |layer| {
+    let mut project = |layer: &Layer| {
         if let LayerContent::Fill(fill @ Fill::Gradient { .. }) = &layer.content {
             let projection = crate::color_cmds::gradient_projection::try_project(
                 fill,
@@ -299,7 +299,9 @@ pub(super) fn prepare(s: &Session, max_bytes: usize) -> Result<Option<Prepared>>
             prepared_shapes.push(PreparedShape::new(layer.id, fill, Some(projected_stroke)));
         }
         Ok(())
-    })?;
+    };
+    // RGB gradient stops are separated with the document's own profile, as Mode does (#28530).
+    photocraft_color::convert::with_cmyk_space(photocraft_compose::cmyk_space(doc).as_ref(), || walk_visible(&doc.layers, 0, &mut project))?;
 
     prepared_gradients.sort_unstable_by_key(PreparedGradient::layer);
     prepared_effects.sort_unstable_by_key(PreparedEffects::layer);

@@ -1,6 +1,7 @@
 //! Bounded render-only gradient projection, with Mode's complete Fill-cache equality.
 
 use super::{Color, ColorMode, Fill, Result, Transform, convert_color, convert_gradient_source};
+use photocraft_color::convert::with_cmyk_space;
 use photocraft_doc::effects::GradientInterpolation;
 use photocraft_io::gradient_bake::{PreparedInterpolation, try_prepare_interpolation};
 
@@ -79,7 +80,9 @@ fn project_stops(
         let bytes = PreparedInterpolation::required_bytes(source.stops.len(), source.opacity_stops.len())
             .map_err(|e| crate::allocation::error(PURPOSE, &e.to_string()))?;
         budget.charge(bytes)?;
-        let mut prepared = try_prepare_interpolation(source, stops, opacity_stops, bytes).map_err(|e| crate::allocation::error(PURPOSE, &e.to_string()))?;
+        // Compared with the built-in inks, as Mode does.
+        let mut prepared = with_cmyk_space(None, || try_prepare_interpolation(source, stops, opacity_stops, bytes))
+            .map_err(|e| crate::allocation::error(PURPOSE, &e.to_string()))?;
         let mut retained = budget.interpolation(source)?;
         convert_gradient_source(&mut retained, prepared.matches(), stops.iter().any(|s| s.1.mode == from), from, &mut convert);
         if prepared.matches() {
