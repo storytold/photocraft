@@ -755,6 +755,13 @@ impl History {
         self.watched == Some(id) && self.watched_left
     }
 
+    /// Follow what `later` follows, with whether it has stepped back since: for a history consolidated from an
+    /// earlier snapshot, whose steps back are in `later` only.
+    pub fn keep_watch_from(&mut self, later: &Self) {
+        self.watched = later.watched;
+        self.watched_left = later.watched_left;
+    }
+
     /// [`HistoryState::id`] of the current state.
     pub fn current_id(&self) -> u64 {
         self.current_id

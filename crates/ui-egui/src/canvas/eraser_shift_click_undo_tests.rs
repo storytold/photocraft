@@ -1,6 +1,8 @@
 //! #28495: In Block mode a step through History forgets the last point, so the next ⇧-click marks only its own square.
 
+use craft::automation::actions::ActionStep;
 use egui::{Key, Modifiers};
+use photocraft_engine::actions_cmds::{Action, ActionsExt};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -165,6 +167,26 @@ fn without_a_step_back_the_line_is_drawn() {
         assert!(app.session.rollback(), "the step is taken back");
     };
     assert!(joins("block", taken_back), "a later step that failed and was taken back");
+}
+
+#[test]
+fn an_action_with_an_undo_ends_the_line_also_as_a_single_state() {
+    let line = |single: bool, steps: &[&str]| {
+        let play = |app: &mut PhotocraftApp| {
+            app.run("actions.setHistory", json!({"singleState": single})).unwrap();
+            let count = steps.len();
+            let steps = steps.iter().map(|id| ActionStep::new(*id, json!({}))).collect();
+            app.session.actions_mut().list.push(Action::new("Steps", steps)).unwrap();
+            let played = app.run("actions.play", json!({"action": "Steps"})).unwrap();
+            assert_eq!(played["ran"], count, "{played}");
+        };
+        joins("block", play)
+    };
+    for single in [false, true] {
+        assert!(line(single, &["select.all"]), "no step back, single state: {single}");
+        assert!(!line(single, &["select.all", "edit.undo"]), "nothing left changed, single state: {single}");
+        assert!(!line(single, &["select.all", "edit.undo", "select.all"]), "one step left, single state: {single}");
+    }
 }
 
 #[test]
