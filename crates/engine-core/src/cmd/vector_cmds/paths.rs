@@ -821,6 +821,52 @@ fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::P
     Ok(json!({ "damage": [dmg.x0, dmg.y0, dmg.width(), dmg.height()] }))
 }
 
+/// Why Stroke Path refuses `p`'s tool in the active document, if it does (#29339): some tools' own commands paint in
+/// modes where Stroke Path refuses them, and mouse strokes share those commands. A mask, alpha channel or colour
+/// channel target (explicit, or the one selected in the Channels panel) is left to the command.
+fn stroke_tool_refusal(s: &Session, p: &Value) -> Option<String> {
+    use photocraft_color::{ColorMode, SampleType};
+    let tool = p.get("tool").and_then(Value::as_str).unwrap_or("brush");
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return None;
+    }
+    // A colour target the command would paint on, or one that is invalid, is the command's to judge. An object
+    // target that names no channel (`{}`) paints layer pixels, so it is refused like a missing one.
+    if crate::color_channels::target(s, p).map_or(true, |c| c.is_some()) {
+        return None;
+    }
+    let name = match tool {
+        "healingBrush" => "healing brush",
+        "spotHealingBrush" => "spot healing brush",
+        "dodge" => "dodge tool",
+        "burn" => "burn tool",
+        "sponge" => "sponge tool",
+        _ => return None,
+    };
+    let why = s.active().and_then(|st| match (st.doc.mode, st.doc.depth, tool) {
+        (ColorMode::Rgb, SampleType::F32, "spotHealingBrush" | "dodge" | "burn" | "sponge") => {
+            Some("it does not work with 32 bit per channel images (convert image to 8 or 16 bit per channel to edit).")
+        }
+        (ColorMode::Bitmap, _, "healingBrush" | "spotHealingBrush") => Some("it does not work with Bitmap images (convert image to Grayscale mode to edit)."),
+        _ => None,
+    })?;
+    Some(format!("Could not use the {name} because {why}"))
+}
+
+/// The `admit` hook for `path.stroke`: the refusal of [`stroke_tool_refusal`] comes before a floating selection
+/// drops, so a refused stroke leaves the piece floating and adds no History step. It judges the target the command
+/// runs with (the Channels panel's target filled in), and leaves an unknown path to `path_stroke`.
+pub(crate) fn admit_stroke_tool(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != "path.stroke" || resolve_path_for(s, p).is_err() {
+        return Ok(());
+    }
+    let run = crate::channel_cmds::inject_target(s, id, crate::commands::inject_kind(id, p.clone()));
+    match stroke_tool_refusal(s, &run) {
+        Some(why) => Err(EngineError::Other(why)),
+        None => Ok(()),
+    }
+}
+
 pub(super) fn path_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.stroke")?;
     let tool = p.get("tool").and_then(Value::as_str).unwrap_or("brush");
@@ -829,6 +875,9 @@ pub(super) fn path_stroke(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => v.as_bool().ok_or_else(|| bad("path.stroke", "`simulatePressure` must be true or false"))?,
     };
     if let Some(&(_, cmd)) = STROKE_PATH_TOOLS.iter().find(|(t, _)| *t == tool) {
+        if let Some(why) = stroke_tool_refusal(s, p) {
+            return Err(EngineError::Other(why));
+        }
         let lines = vector::flatten_path(&path, 0.1);
         return stroke_with_command(s, p, cmd, &lines, simulate);
     }
