@@ -376,13 +376,20 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // The image keeps the name of the upper layer it holds, not the frame's (#17329).
         let name = children.last().map_or_else(|| group.name.clone(), |upper| upper.name.clone());
-        let image = crate::smart_cmds::layers_to_smart(doc, &name, children)?;
+        // A frame composites its children in isolation. Keep a single image's mode on the
+        // smart object and use it on the frame where it meets the document backdrop (#30564).
+        let blend = match children.as_slice() {
+            [source] if !source.is_group() && source.blend != BlendMode::PassThrough => source.blend,
+            _ => BlendMode::Normal,
+        };
+        let mut image = crate::smart_cmds::layers_to_smart(doc, &name, children)?;
+        image.blend = blend;
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         if let Some(children) = l.children_mut() {
             *children = vec![image];
         }
         l.frame = Some(Box::new(f));
-        l.blend = BlendMode::Normal;
+        l.blend = blend;
         refresh(l);
         Ok(())
     });
@@ -796,6 +803,8 @@ mod frame_fit_menu_tests;
 mod frame_task_bar_stroke_tests;
 #[cfg(test)]
 mod from_layers_background_tests;
+#[cfg(test)]
+mod from_layers_blend_tests;
 #[cfg(test)]
 mod from_layers_hidden_tests;
 #[cfg(test)]
