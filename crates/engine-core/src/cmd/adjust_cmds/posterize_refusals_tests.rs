@@ -119,6 +119,28 @@ fn an_empty_layer_refusal_leaves_a_floating_selection_floating() {
     assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the piece still floats");
 }
 
+/// The layer holds pixels until its piece drops beside the canvas: the refusal then comes after the
+/// drop, which is taken back.
+#[test]
+fn a_refusal_after_the_drop_puts_the_floating_piece_back() {
+    let mut s = session(8);
+    s.edit("opaque default, painted over", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        *surf = photocraft_raster::Surface::with_default(surf.format(), &[1.0, 1.0, 1.0, 1.0]);
+        surf.fill_rect(Rect::new(0, 0, 16, 16), &[0.5, 0.5, 0.5, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("select.float", json!({"dx": 16})).unwrap();
+    let (before, grey) = (steps(&s), active_pixel(&s));
+    let error = s.execute(POSTERIZE, json!({"levels": 4})).expect_err("Posterize is refused").to_string();
+    assert_eq!(error, POSTERIZE_EMPTY);
+    assert_eq!(steps(&s), before, "no history state");
+    assert_eq!(active_pixel(&s), grey, "the layer is as it was");
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the piece floats again");
+}
+
 #[test]
 fn eight_and_sixteen_bit_documents_still_posterize() {
     for depth in [8, 16] {
