@@ -240,3 +240,29 @@ fn in_a_flyout_of_an_edge_reveal_a_row_rename_opens_the_field() {
     h.run_steps(6);
     assert!(field_open(&h) && h.state().layers_rename.is_none(), "the name field is open");
 }
+
+/// A flyout that a pass dismissed is not one the next frame's rename may use: it opens again in that frame and takes its
+/// first focus at the end of it.
+#[test]
+fn a_flyout_a_pass_dismissed_is_not_shown_when_a_rename_reopens_it() {
+    let mut h = window();
+    invoke(&mut h, "ui.menu.invoke", json!({"id": "window.panel.iconic", "params": {"panel": "layers", "iconic": true}}));
+    h.state_mut().ui.flyout = Some("layers".into());
+    h.run_steps(6);
+    assert!(layers_drawn(&h), "the flyout is open");
+    let layer = h.state().session.active().unwrap().active_layer;
+    h.state_mut().layers_rename = layer;
+    assert!(crate::panel_docking::renamed_layer(h.state()).is_some(), "an open flyout takes the rename");
+
+    // A press on the panel's icon dismisses it.
+    h.state_mut().layers_rename = None;
+    h.get_by_role_and_label(Role::Button, "Layers").click();
+    // Only the frame of the press: a later pass would store the dismissal anyway.
+    h.step();
+    assert!(h.state().ui.flyout.is_none(), "the press dismissed the flyout");
+
+    // The command lands before the next dock pass.
+    h.state_mut().ui.flyout = Some("layers".into());
+    h.state_mut().layers_rename = layer;
+    assert!(crate::panel_docking::renamed_layer(h.state()).is_none(), "the rename waits for the pass that opens the flyout");
+}

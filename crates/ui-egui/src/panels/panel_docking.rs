@@ -322,7 +322,7 @@ pub(crate) struct DockModel {
     /// A panel command changed the flyout while the dock was drawing. The same press can dismiss the old flyout.
     flyout_requested: bool,
     flyout_focus: Option<(&'static str, DocKey)>,
-    /// The flyout the last pass showed ([`renamed_layer`]).
+    /// The flyout the last pass showed and left open ([`renamed_layer`]).
     flyout_shown: Option<String>,
     toolbar_extra: u16,
     /// The panel whose group shows while Tab or Shift+Tab hides the others ([`show_over_hidden`]).
@@ -1019,6 +1019,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
             _ => {}
         }
     }
+    // A flyout this pass dismissed or replaced is not shown: a command in the next frame that opens it again waits.
+    let shown_flyout = shown_flyout.filter(|panel| app.ui.flyout.as_ref() == Some(panel));
     if app.dock_model.flyout_shown != shown_flyout {
         app.dock_model.flyout_shown = shown_flyout;
         // A rename that waited for its flyout goes on in the next pass.
