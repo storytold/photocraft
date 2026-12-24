@@ -411,6 +411,7 @@ fn a_page_changed_under_the_dialog_is_not_saved_unseen() {
 #[test]
 fn only_the_editor_confirms_the_dialog() {
     use crate::lifecycle_tests::{answered, app_harness};
+    use egui::accesskit::Role;
     let writes = Rc::new(RefCell::new(0));
     let written = writes.clone();
     let services = crate::Services {
@@ -432,9 +433,21 @@ fn only_the_editor_confirms_the_dialog() {
     assert_eq!(answered(&mut h, &transport, "ui.key", json!({"key": "Enter"}))["ok"], true);
     h.run_steps(3);
     assert!(h.state().parked_save.is_some() && *writes.borrow() == 0, "the save still waits");
-    h.key_press(Key::Enter);
+    let picks = [(Role::ComboBox, "Standard"), (Role::ListBoxOption, "PDF/X-4:2008")];
+    for (role, label) in picks {
+        let at = h.get_by_role_and_label(role, label).rect().center();
+        assert_eq!(answered(&mut h, &transport, "ui.click", json!({"x": at.x, "y": at.y}))["ok"], true);
+        h.run_steps(5);
+    }
+    assert_eq!(fields(&h)["pdfStandard"], "none", "injected clicks don't choose the standard");
+    for (role, label) in picks {
+        h.get_by_role_and_label(role, label).click();
+        h.run_steps(5);
+    }
+    assert_eq!(fields(&h)["pdfStandard"], "x4-2008", "the person's do");
+    h.get_by_label("Save PDF").click();
     h.run_steps(3);
-    assert!(h.state().parked_save.is_none() && *writes.borrow() == 1, "the person's Enter saves");
+    assert!(h.state().parked_save.is_none() && *writes.borrow() == 1, "the person saves");
 }
 
 /// A spot plate choice given with Save As outlives the dialog, in the file and in the step.
@@ -453,6 +466,22 @@ fn the_spot_plate_choice_waits_with_the_save() {
     press(&mut h, Key::Enter);
     assert_eq!(seen.borrow().as_slice(), [false]);
     assert_eq!(h.state().session.journal.last().unwrap().1["pdfSpotPlates"], json!(false));
+}
+
+/// A Multichannel PDF is its spot plates: with them left out, the dialog says so before Save PDF.
+#[test]
+fn a_multichannel_document_needs_its_plates() {
+    for (plates, saves) in [(json!(false), false), (json!(null), true)] {
+        let (mut h, writes) = pdf_app_with("plates.pdf", |app| {
+            app.run("image.mode.multichannel", json!({})).unwrap();
+        });
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, "file.saveAs", json!({"pdfSpotPlates": plates})).unwrap();
+        h.run_steps(3);
+        assert_eq!(fields(&h)["problem"].is_null(), saves, "{plates}");
+        press(&mut h, Key::Enter);
+        assert_eq!((open(&h), writes.borrow().len()), (!saves, usize::from(saves)), "{plates}");
+    }
 }
 
 /// Plates asked for by name aren't dropped for PDF/X: the dialog refuses the standard, as a save

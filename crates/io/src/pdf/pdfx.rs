@@ -149,6 +149,11 @@ fn pdf_text(s: &str) -> String {
     o
 }
 
+/// `c`, or a space for a character XML has no place for: a control character or a noncharacter.
+fn xml_char(c: char) -> char {
+    if c.is_control() || matches!(c, '\u{FFFE}' | '\u{FFFF}') { ' ' } else { c }
+}
+
 fn xml_escape(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {
@@ -157,8 +162,7 @@ fn xml_escape(s: &str) -> String {
             '<' => o.push_str("&lt;"),
             '>' => o.push_str("&gt;"),
             '"' => o.push_str("&quot;"),
-            c if c.is_control() => o.push(' '),
-            c => o.push(c),
+            c => o.push(xml_char(c)),
         }
     }
     o
@@ -546,8 +550,8 @@ fn export_x(doc: &Document, x: &PdfX, secs: u64, ctl: &photocraft_raster::Interr
         data.extend(inks.iter().copied().map(to8));
         Ok(())
     })?;
-    // Control characters become spaces, in the Info title and the XMP alike, so the two agree.
-    let title: String = doc.name.rsplit_once('.').map_or(doc.name.as_str(), |(stem, _)| stem).chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    // Characters XML can't hold become spaces, in the Info title and the XMP alike, so the two agree.
+    let title: String = doc.name.rsplit_once('.').map_or(doc.name.as_str(), |(stem, _)| stem).chars().map(xml_char).collect();
     let title = match title.trim() {
         "" => "Untitled",
         t => t,

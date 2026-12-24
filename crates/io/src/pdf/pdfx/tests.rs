@@ -270,15 +270,13 @@ fn no_conversion_keeps_a_gray_documents_own_profile() {
 }
 
 #[test]
-fn control_characters_in_the_title_agree_in_info_and_xmp() {
+fn characters_xml_cant_hold_leave_the_title_in_info_and_xmp() {
     let mut d = doc(ColorMode::Rgb);
-    d.name = "Plakat	Tour
-.psd"
-        .into();
+    d.name = "Plakat\tTour\u{FFFE}Live\u{FFFF}\n.psd".into();
     let opts = pdfx(PdfXStandard::X4, None, true, 0.0);
     let out = export_x(&d, opts.x.as_ref().unwrap(), 0, &Interrupt::NONE).unwrap();
-    assert!(has(&out.bytes, "/Title (Plakat Tour)"));
-    assert!(between(&out.bytes, "/Subtype /XML", "endstream").contains(">Plakat Tour</rdf:li>"));
+    assert!(has(&out.bytes, "/Title (Plakat Tour Live)"));
+    assert!(between(&out.bytes, "/Subtype /XML", "endstream").contains(">Plakat Tour Live</rdf:li>"));
 }
 
 #[test]

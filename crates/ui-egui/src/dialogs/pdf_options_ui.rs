@@ -302,8 +302,8 @@ impl StackDialog for PdfOptionsDialog {
     fn show(&mut self, ui: &mut Ui, _stack: &DialogStack) -> Option<DialogResult<Answer>> {
         let PdfOptionsDialog { work, section, facts } = self;
         let problem = facts.problem(work);
-        // Injected input doesn't press Save PDF: the save has the authority of the person who picked
-        // the file, not the automation client's.
+        // Injected input neither changes the choices nor presses Save PDF: the save has the
+        // authority of the person who picked the file, not the automation client's.
         let injected = WindowHost::of(ui.ctx()).injected_pass();
         let mut form = FormDialog::new(label(tl!("Save as PDF")), Bind::bound(work))
             .ok_label(label(tl!("Save PDF")))
@@ -314,6 +314,7 @@ impl StackDialog for PdfOptionsDialog {
             form = form.ok_reason(label(problem));
         }
         let shown = form.show(ui, |ui, _, work| {
+            let chosen = injected.then(|| work.clone());
             FieldGroup::new(label(tl!("Standard"))).show(ui, |ui, _| {
                 let standards: Vec<Entry<Option<PdfXStandard>>> = std::iter::once(Entry::new(None, label(tl!("None"))))
                     .chain(PdfXStandard::ALL.iter().map(|s| Entry::new(Some(*s), label(s.name()))))
@@ -337,6 +338,9 @@ impl StackDialog for PdfOptionsDialog {
             );
             if let Some(next) = picked {
                 *section = next;
+            }
+            if let Some(chosen) = chosen {
+                *work = chosen;
             }
             // What stops the save, whatever section shows.
             let problem = facts.problem(work);
@@ -606,7 +610,9 @@ pub struct Parked {
 }
 
 /// The dialog for a save of `doc`, on the last answer.
-fn dialog(app: &PhotocraftApp, doc: &Document, needs_plates: bool) -> PdfOptionsDialog {
+fn dialog(app: &PhotocraftApp, doc: &Document, spot_plates: Option<bool>) -> PdfOptionsDialog {
+    // A Multichannel PDF is its spot plates: there is nothing to write without them.
+    let plain = pdf_saves(doc, false) && !(doc.mode == ColorMode::Multichannel && spot_plates == Some(false));
     let facts = Facts {
         approved: Approved::of(doc),
         candidates: candidates(app, doc),
@@ -614,9 +620,9 @@ fn dialog(app: &PhotocraftApp, doc: &Document, needs_plates: bool) -> PdfOptions
         mode: doc.mode,
         color: PdfColor::of(app.session.color(), doc),
         embedded: embedded_profile(doc).is_some(),
-        saves: (pdf_saves(doc, false), pdf_saves(doc, true)),
+        saves: (plain, pdf_saves(doc, true)),
         spots: doc.channels.iter().filter(|ch| ch.spot.is_some()).map(|ch| ch.name.clone()).collect(),
-        needs_plates,
+        needs_plates: spot_plates == Some(true),
         page_pt: pdf_page_size(doc),
     };
     // The document's own condition when every standard takes it, else the first that fits.
@@ -637,10 +643,9 @@ fn dialog(app: &PhotocraftApp, doc: &Document, needs_plates: bool) -> PdfOptions
 pub fn park(app: &mut PhotocraftApp, path: String, record: &'static str, waiting: Parked) -> Result<DialogId, String> {
     let doc = app.active_doc_id()?;
     let copy = waiting.copy_of.is_some() || app.saves_copy(&path, None)?;
-    let needs_plates = waiting.spot_plates == Some(true);
     let dialog = match &waiting.copy_of {
-        Some(copy) => dialog(app, copy, needs_plates),
-        None => dialog(app, &app.session.active().ok_or("no document")?.doc, needs_plates),
+        Some(copy) => dialog(app, copy, waiting.spot_plates),
+        None => dialog(app, &app.session.active().ok_or("no document")?.doc, waiting.spot_plates),
     };
     format_prompts::park(app, ParkedSave { doc, path, copy, record, format: ParkedFormat::Pdf(Box::new(waiting)) }, dialog)
 }
