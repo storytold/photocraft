@@ -491,7 +491,28 @@ fn labelled_choices<'a>(path: &str, options: &[&'a str]) -> Vec<(&'a str, String
     if path == "general.colorPicker" {
         labelled.sort_by_key(|(id, _)| *id != "system");
     }
+    if path == "general.imageInterpolation" {
+        for (id, label) in &mut labelled {
+            if let Some(hinted) = interpolation_label(id) {
+                *label = hinted.into();
+            }
+        }
+    }
     labelled
+}
+
+/// General › Image Interpolation's entries with the reference application's hints (#25919). Kept apart from
+/// [`choice_label`], whose ids other settings share (RAW Defaults has a `bilinear` too).
+fn interpolation_label(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "nearestNeighbor" => "Nearest Neighbor (preserve hard edges)",
+        "bilinear" => "Bilinear",
+        "bicubic" => "Bicubic (best for smooth gradients)",
+        "bicubicSmoother" => "Bicubic Smoother (best for enlargement)",
+        "bicubicSharper" => "Bicubic Sharper (best for reduction)",
+        "bicubicAutomatic" => "Bicubic Automatic",
+        _ => return None,
+    })
 }
 
 /// Where and when setting `path` applies: hidden until implemented, Linux only, shown on Windows only (the system
@@ -1240,6 +1261,9 @@ mod general_page_tests;
 #[cfg(test)]
 #[path = "../color_picker_choice_tests.rs"]
 mod color_picker_choice_tests;
+#[cfg(test)]
+#[path = "../image_interpolation_labels_tests.rs"]
+mod image_interpolation_labels_tests;
 #[cfg(test)]
 #[path = "../raw_defaults_labels_tests.rs"]
 mod raw_defaults_labels_tests;
