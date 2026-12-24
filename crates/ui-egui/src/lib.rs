@@ -62,6 +62,32 @@ pub mod i18n {
 
     #[cfg(test)]
     mod live_tests;
+
+    /// The shared framework i18n, which tests start with the machine's number region in `0`-`9` digits (see
+    /// [`use_system_region_with_latin_digits`]). Shadows the one re-exported above.
+    #[cfg(test)]
+    pub fn framework_i18n() -> &'static std::sync::Arc<craft::i18n::I18n> {
+        static START: std::sync::Once = std::sync::Once::new();
+        let i18n = photocraft_ui_base::i18n::framework_i18n();
+        START.call_once(|| use_system_region_with_latin_digits(i18n));
+        i18n
+    }
+
+    /// The number format tests start from and go back to: the machine's region, so its separators, but `0`-`9` everywhere,
+    /// so that a title reads "100%" also where the region has digits of its own.
+    #[cfg(test)]
+    pub(crate) fn use_system_region_with_latin_digits(i18n: &craft::i18n::I18n) {
+        i18n.set_region(&craft::i18n::Region::system(), craft::i18n::Digits::Latin);
+    }
+
+    /// Held by a test that changes the shared [`framework_i18n`] number format, and by one that renders text with it and
+    /// then compares that text with the format's own output, so the format cannot change between the two. A test that
+    /// panicked while holding it does not stop the others.
+    #[cfg(test)]
+    pub(crate) fn lock_shared_number_format() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 mod icon_data;
 pub mod icons;
