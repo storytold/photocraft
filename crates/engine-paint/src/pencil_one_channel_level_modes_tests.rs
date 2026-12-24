@@ -55,12 +55,14 @@ fn click(s: &mut Session, cmd: &str, extra: Value) -> (Vec<f32>, Vec<f32>) {
 }
 
 /// Each colour writes its level of `want` (in units of `1 / full`) into each channel and changes nothing else.
+/// The reference stores 16-bit `a` and `b` as `(a + 128) * 256`, so their full scale is 65280.
 #[track_caller]
 fn assert_levels(mode: &str, depth: u32, want: [f32; 3], full: f32, tolerance: f32) {
     for channel in 0..if mode == "cmyk" { 4 } else { 3 } {
         for (colour, want) in COLOURS.into_iter().zip(want) {
             let (mut expected, after) = click(&mut session(mode, depth, colour, &[channel]), "paint.pencil", json!({}));
             let what = format!("{mode}/{depth}, channel {channel}, {colour:?}");
+            let full = if (mode, depth) == ("lab", 16) && channel > 0 { 65280.0 } else { full };
             let got = after[channel] * full;
             assert!((got - want).abs() <= tolerance, "{what}: want {want}, got {got}");
             expected[channel] = after[channel];
