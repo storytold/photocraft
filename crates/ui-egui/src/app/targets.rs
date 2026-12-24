@@ -219,13 +219,21 @@ impl PhotocraftApp {
     /// Channels panel off colour rows left selected and onto the mask, as in Photoshop, so tools,
     /// menu commands and the engine all edit the mask. A view change only: no command, no step.
     pub(crate) fn target_mask_over_colour_rows(&mut self) {
+        self.target_mask_over_colour_rows_of(false);
+    }
+
+    /// [`Self::target_mask_over_colour_rows`]; `any_layer` also takes the rows off for a masked layer of any other kind
+    /// (a name click on a masked artboard, #28376).
+    pub(crate) fn target_mask_over_colour_rows_of(&mut self, any_layer: bool) {
         use photocraft_engine::channel_cmds::ChannelTarget;
         let Some(st) = self.session.active() else { return };
-        let raster_with_mask =
-            st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| l.mask.is_some() && matches!(l.content, photocraft_doc::LayerContent::Raster(_)));
+        let with_mask = st
+            .active_layer
+            .and_then(|id| st.doc.layer(id))
+            .is_some_and(|l| l.mask.is_some() && (any_layer || matches!(l.content, photocraft_doc::LayerContent::Raster(_))));
         if matches!(st.channel_view.target, ChannelTarget::Color(_))
             && photocraft_engine::mask_view_cmds::current(st).is_none()
-            && raster_with_mask
+            && with_mask
             && let Some(st) = self.session.active_mut()
         {
             let v = &mut st.channel_view;
