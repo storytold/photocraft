@@ -123,7 +123,12 @@ fn bake_layers(s: &mut Session, ids: Vec<LayerId>, bake: impl Fn(&mut Session, L
     let (first, done) = crate::analysis_cmds::compound(s, "Rasterize Layer Style", |s| {
         let mut done = Vec::new();
         for id in ids {
-            if bake(s, id, &key)? {
+            // Once a styled layer qualifies the selection, plain shapes also become
+            // pixels (#30588). Leave hidden effects and other unstyled kinds alone.
+            let plain_shape =
+                many && s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)) && l.effects.items.is_empty());
+            let converted = if plain_shape { crate::extra_cmds::rasterize_one(s, id, Some("shape"), &key)? } else { bake(s, id, &key)? };
+            if converted {
                 done.push(id.0);
             }
         }
@@ -140,7 +145,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Layer Style",
         menu: &["Layer", "Rasterize"],
         shortcut: None,
-        params: r##"{"layer":id?} (no layer: every selected layer with effects; bakes the effects, fill opacity and masks into the pixels)"##,
+        params: r##"{"layer":id?} (no layer: selected layers with effects and any plain shapes selected with them; bakes the effects, fill opacity and masks into the pixels)"##,
         enabled,
         run: rasterize_layer_style,
         journal: true,
