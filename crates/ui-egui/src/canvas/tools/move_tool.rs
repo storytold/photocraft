@@ -490,8 +490,9 @@ fn held_lines(app: &PhotocraftApp, moved: kurbo::Rect, start: [f64; 4], mods: Mo
 }
 
 /// With Smart Guides on, View › Snap on or off, the smart guides of `moved` (the box at the offset the drag commits) on
-/// the box `start` the drag started from. The start position only marks an exact match and never pulls (#28344), so it holds the
-/// layer against no other target (#27204). Where another target lines up at the same place, its line stands alone.
+/// the box `start` the drag started from, or for groups and several layers on the boxes their layers started from (#28346).
+/// These lines only mark an exact match and never pull (#28344), so a layer's start holds it against no other target
+/// (#27204). Where another target lines up at the same place, its line stands alone.
 fn start_lines(app: &PhotocraftApp, moved: kurbo::Rect, start: [f64; 4], mods: Mods) -> Vec<SnapLine> {
     let Some(idx) = app.session.active_index() else { return Vec::new() };
     let options = snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));

@@ -325,21 +325,21 @@ fn a_group_is_framed_by_the_layers_inside_it() {
 fn a_dragged_group_snaps_to_other_layers() {
     let mut app = app_with_group();
     // 72 px down puts the group's bottom edge (130 -> 202) 2 px past the target's top (200); no
-    // other edge or centre is within reach.
-    group_drag(&mut app, [60.0, 60.0], [80.0, 132.0]);
+    // other edge or centre is as near, and 38 px right is out of reach of everything.
+    group_drag(&mut app, [60.0, 60.0], [98.0, 132.0]);
     let (m, s) = (child_bounds(&app, "mover"), child_bounds(&app, "second"));
-    assert_eq!((m.x0, m.y0, s.y0), (60, 110, 170), "snapped 2 px up, the layers kept their spacing");
+    assert_eq!((m.x0, m.y0, s.y0), (78, 110, 170), "snapped 2 px up, the layers kept their spacing");
 }
 
-/// #13418: a moving group's layers are not snap targets, or it would snap to where it started.
+/// #28346: a moving group snaps to where its layers started, not to where the group itself did.
 #[test]
-fn a_dragged_group_does_not_snap_to_its_own_layers() {
+fn a_dragged_group_snaps_to_where_its_own_layers_started() {
     let mut app = app_with_group();
     // +46, +3: the group's left edge (86) is 4 px from where the mover's right edge was (90) and
-    // its top (43) 3 px from where the mover's top was (40); nothing else is in reach.
+    // its top (43) 3 px from where the mover's top was (40).
     group_drag(&mut app, [60.0, 60.0], [106.0, 63.0]);
     let b = child_bounds(&app, "mover");
-    assert_eq!((b.x0, b.y0), (86, 43), "moved by the raw offset");
+    assert_eq!((b.x0, b.y0), (90, 40), "pulled to the mover's start box");
 }
 
 /// Selected pixels float off the active layer alone: a layer linked to it stays put, and is no snap

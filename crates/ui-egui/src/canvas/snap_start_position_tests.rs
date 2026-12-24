@@ -210,27 +210,21 @@ fn free_transform_open_adds_no_start_position_target() {
     }
 }
 
-/// Neighbour case (#16855's "not measured" rows): two selected layers dragged together keep today's
-/// behaviour, so no start box joins the targets mid-drag. The group, linked, floating-pixels and
-/// Cmd stand-in arms are the same single-layer gate, so one test covers them.
-/// Guard test, passes on old `upstream/main` as well - it pins that the change adds nothing here.
+/// Two selected layers dragged together draw the lines of where each of them started, but are not pulled there (#28346).
 #[test]
-fn two_layers_dragged_together_add_no_start_position_target() {
+fn two_layers_dragged_together_mark_their_start_positions_without_a_pull() {
     let mut app = app_with_mover();
     let (mover, still) = (mover_id(&app), layer_id(&app, "still"));
     app.run("layer.select", json!({"name": "still", "mode": "add"})).unwrap();
     let moving = [mover, still];
-    let mut selected = app.session.active().unwrap().selected_layers().to_vec();
-    selected.sort_unstable_by_key(|l| l.0);
-    let mut pair = moving.to_vec();
-    pair.sort_unstable_by_key(|l| l.0);
-    assert_eq!(selected, pair, "both layers are the drag's moving set");
-    // Land the pair clear of every other target: no line, and nothing at the mover's press edges.
+    // 100 px right puts the pair's left edge on the centre the quiet layer started with; 300 px down is clear of everything.
+    let centre = S[0].midpoint(S[2]);
+    assert_eq!(S[0] + 100.0, centre);
     let to = [(M[0] + M[2]) / 2.0 + 100.0, (M[1] + M[3]) / 2.0 + 300.0];
     let lines = drag_move(&mut app, to);
-    assert!(lines.iter().all(|l| l.kind != SnapKind::LayerEdge && l.kind != SnapKind::LayerCenter), "no layer guide for a two-layer drag: {lines:?}");
-    for (along, at) in [(Axis::Y, M[0]), (Axis::Y, M[2]), (Axis::Y, (M[0] + M[2]) / 2.0), (Axis::X, M[1]), (Axis::X, M[3]), (Axis::X, (M[1] + M[3]) / 2.0)] {
-        assert_eq!(near(&app, &moving, along, at), None, "{along:?} {at}: the press box of a two-layer drag is no target");
+    assert_eq!(v_line(&lines, centre).expect("the quiet layer's start centre is marked").kind, SnapKind::LayerCenter);
+    for (along, at) in [(Axis::Y, M[0]), (Axis::Y, M[2]), (Axis::Y, centre), (Axis::X, M[1]), (Axis::X, M[3]), (Axis::X, (M[1] + M[3]) / 2.0)] {
+        assert_eq!(near(&app, &moving, along, at), None, "{along:?} {at}: the start boxes of a two-layer drag do not pull");
     }
     drag_up(&mut app, to);
 }
