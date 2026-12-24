@@ -42,7 +42,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
 
     let mut selection = app.ui.type_panels.style_selection[kind_index].clone();
     // Styles deleted while several rows were selected no longer count as selected (#27582).
-    if !paragraph && selection.items.len() > 1 {
+    if !paragraph && list.is_some() && selection.items.len() > 1 {
         selection.items.retain(|id| rows.iter().any(|row| row.id == *id));
         if selection.lead.is_none_or(|lead| !selection.items.contains(&lead)) {
             selection.lead = selection.items.last().copied();
