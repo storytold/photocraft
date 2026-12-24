@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::alerts;
 use super::flatten_hidden_alert::{FlattenHidden, PREF};
 use crate::PhotocraftApp;
+use crate::canvas::{ToolEvent, tool_event};
 
 /// A Background and two layers; with `hidden`, the lower one is hidden.
 fn app(hidden: bool) -> Box<PhotocraftApp> {
@@ -15,7 +16,7 @@ fn app(hidden: bool) -> Box<PhotocraftApp> {
 }
 
 fn add_document(app: &mut PhotocraftApp, hidden: bool) {
-    app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
+    app.run("file.new", json!({"width": 1600, "height": 900})).unwrap();
     let lower = app.run("layer.new.layer", json!({})).unwrap()["layer"].clone();
     app.run("layer.new.layer", json!({})).unwrap();
     if hidden {
@@ -84,6 +85,61 @@ fn a_layer_hidden_in_a_group_asks_too() {
     app.run("layer.groupLayers", json!({})).unwrap();
     menu(&mut app);
     assert!(asking(&app));
+}
+
+/// The issue leaves a visible layer in a hidden group unmeasured, so it flattens at once as before.
+#[test]
+fn a_hidden_group_of_visible_layers_does_not_ask() {
+    let mut app = app(false);
+    app.run("select.allLayers", json!({})).unwrap();
+    let group = app.run("layer.groupLayers", json!({})).unwrap()["layer"].clone();
+    app.run("layer.setProps", json!({"layer": group, "visible": false})).unwrap();
+    menu(&mut app);
+    assert!(!asking(&app));
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Flatten Image"));
+}
+
+#[test]
+fn ok_shows_the_new_state_and_layer_in_their_panels() {
+    let mut app = app(true);
+    menu(&mut app);
+    app.pending_reveal = None;
+    app.ui.history_reveal = None;
+    answer(&mut app, "proceed", false);
+    assert!(app.pending_reveal.is_some());
+    assert!(app.ui.history_reveal.is_some());
+}
+
+/// [`app`] with a paragraph text layer whose bottom handle is held 80 px lower, not applied yet.
+fn app_with_a_held_type_box() -> Box<PhotocraftApp> {
+    let mut app = app(true);
+    app.sync_views();
+    app.ui.extras.rulers = false;
+    app.ui.extras.snap = false;
+    app.ui.tool = crate::state::Tool::Type;
+    app.run("type.create", json!({"text": "Text", "size": 32, "x": 300, "y": 420, "box": [300, 300, 240, 180]})).unwrap();
+    let ctx = app.ctx().clone();
+    crate::type_tool::edit_active(&mut app, &ctx).unwrap();
+    app.background_jobs = true;
+    tool_event(&mut app, ToolEvent::Down { x: 420.0, y: 480.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Move { x: 420.0, y: 560.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    assert!(app.type_box_preview.is_some());
+    app
+}
+
+#[test]
+fn a_held_type_box_is_applied_by_ok_and_not_by_cancel() {
+    let mut app = app_with_a_held_type_box();
+    let revision = |app: &PhotocraftApp| app.session.active().unwrap().revision;
+    let (before, unchanged) = (steps(&app), revision(&app));
+    menu(&mut app);
+    answer(&mut app, "cancel", false);
+    assert_eq!((steps(&app), revision(&app)), (before, unchanged));
+    assert!(app.type_box_preview.is_some(), "the box is still held");
+    menu(&mut app);
+    answer(&mut app, "proceed", false);
+    assert!(app.type_box_preview.is_none());
+    assert_eq!((layers(&app), steps(&app)), (1, before + 2), "the box, then Flatten Image");
 }
 
 #[test]

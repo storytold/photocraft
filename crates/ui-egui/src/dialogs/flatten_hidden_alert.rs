@@ -4,7 +4,7 @@
 use craft::behavior::IconId;
 use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
 use photocraft_doc::DocId;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::alerts;
 use crate::PhotocraftApp;
@@ -12,7 +12,7 @@ use crate::PhotocraftApp;
 /// Its "Don't show again", under `Preferences::dialogs`.
 pub const PREF: &str = "layer.flattenImage.hiddenLayers";
 
-pub const COMMAND: &str = "layer.flattenImage";
+const COMMAND: &str = "layer.flattenImage";
 
 /// The document the open question is about, and its edit count then.
 #[derive(PartialEq)]
@@ -27,13 +27,16 @@ impl FlattenHidden {
     }
 }
 
-/// Whether the menu's Flatten Image asks first: a person chose it, a layer is hidden, and "Don't show again" was not ticked.
-pub(crate) fn asks(app: &PhotocraftApp) -> bool {
-    if app.automation_input || app.programmatic_playback {
-        return false;
-    }
-    let hides_a_layer = app.session.active().is_some_and(|st| st.doc.walk().iter().any(|(_, _, layer)| !layer.visible));
-    hides_a_layer && !alerts::dismissed(app, PREF)
+/// Whether command `id` is the menu's Flatten Image and asks first: a person chose it, a layer is hidden, and "Don't
+/// show again" was not ticked.
+pub(crate) fn asks(app: &PhotocraftApp, id: &str, params: &Value) -> bool {
+    let from_menu = id == COMMAND && params.as_object().is_none_or(|object| object.is_empty());
+    from_menu && !app.automation_input && !app.programmatic_playback && hides_a_layer(app) && !alerts::dismissed(app, PREF)
+}
+
+/// Whether the active document has a hidden layer. A hidden group alone doesn't count: whether it asks was not measured.
+fn hides_a_layer(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| st.doc.walk().iter().any(|(_, _, layer)| !layer.visible && !layer.is_group()))
 }
 
 /// Opens the question about the active document; the id of the question already open when there is one.
@@ -59,7 +62,7 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         alerts::remember_skip(app, PREF);
     }
     let flattened = if FlattenHidden::of_active(app).as_ref() == Some(&asked) {
-        app.run(COMMAND, json!({})).map(|_| ())
+        flatten(app)
     } else {
         Err(tl!("The document changed before it could be flattened.").into())
     };
@@ -67,4 +70,15 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         alerts::report_error(app, error);
     }
     true
+}
+
+/// Flattens as the menu does: a held Type box drag is applied first, and the panels show the new state and layer.
+fn flatten(app: &mut PhotocraftApp) -> Result<(), String> {
+    crate::type_box_preview::end_drag(app);
+    let revealed = crate::layer_reveal::mark(app);
+    let history = crate::panels::history::mark(app);
+    let result = app.run(COMMAND, json!({}));
+    crate::layer_reveal::file(app, revealed);
+    crate::panels::history::file(app, history);
+    result.map(|_| ())
 }
