@@ -22,7 +22,7 @@ use craft::ui::style::TypeRole;
 use photocraft_doc::{DocId, Document};
 use photocraft_engine::paint::BrushSettings;
 use photocraft_engine::perf_report::{self as engine, workloads};
-use photocraft_engine::prefs::Performance;
+use photocraft_engine::prefs::Preferences;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -67,6 +67,8 @@ impl Plan {
 #[derive(Default)]
 pub(crate) struct PerfReport {
     phase: Phase,
+    /// A cancelled run's worker, which still finishes the measurement it was in.
+    stopping: Option<JoinHandle<Result<Measured, String>>>,
     /// The last finished report.
     report: Option<Value>,
 }
@@ -300,6 +302,12 @@ fn refusal(app: &PhotocraftApp) -> Option<&'static str> {
     if busy(app) {
         return Some("A performance report is already running.");
     }
+    if app.perf_report.stopping.as_ref().is_some_and(|worker| !worker.is_finished()) {
+        return Some("The cancelled performance report is still stopping. Try again in a moment.");
+    }
+    if app.session.recording.target.is_some() {
+        return Some("Stop recording the action first, then start the performance report.");
+    }
     let open_edit = app.canvas_tools.person_stroking() || app.live_stroke_busy() || app.ui.transform.is_some() || app.ui.text_edit.is_some();
     (open_edit || !app.session.jobs().is_empty() || app.dialog_open())
         .then_some("Finish the current edit, dialog or background task first, then start the performance report.")
@@ -408,9 +416,9 @@ fn describe(app: &PhotocraftApp) -> Value {
     })
 }
 
-fn measure(plan: Plan, performance: &Performance, shared: &Shared) -> Result<Measured, String> {
-    let engine = workloads::run(performance, &plan.engine, shared).map_err(|e| e.to_string())?;
-    let (mut document, layer) = workloads::window_document(performance, plan.document.0, plan.document.1).map_err(|e| e.to_string())?;
+fn measure(plan: Plan, prefs: &Preferences, shared: &Shared) -> Result<Measured, String> {
+    let engine = workloads::run(prefs, &plan.engine, shared).map_err(|e| e.to_string())?;
+    let (mut document, layer) = workloads::window_document(prefs, plan.document.0, plan.document.1).map_err(|e| e.to_string())?;
     document.name = tl!("Performance Report").to_owned();
     Ok(Measured { engine, document, layer })
 }
@@ -420,26 +428,30 @@ fn start(app: &mut PhotocraftApp, plan: Plan) -> Result<(), String> {
         return Err(tl!(why).to_owned());
     }
     let shared = Arc::new(Shared::default());
-    let performance = app.session.prefs().performance.clone();
+    let environment = engine::environment(&app.session);
+    let described = describe(app);
+    let prefs = app.session.prefs().clone();
     let theirs = Arc::clone(&shared);
     let worker = std::thread::Builder::new()
         .name("performance-report".into())
-        .spawn(move || measure(plan, &performance, &theirs))
+        .spawn(move || measure(plan, &prefs, &theirs))
         .map_err(|e| format!("couldn't start the measurement: {e}"))?;
-    let environment = engine::environment(&app.session);
-    let described = describe(app);
     app.perf_report.report = None;
     app.perf_report.phase = Phase::Engine(Box::new(EngineRun { plan, environment, app: described, shared, worker: Some(worker) }));
     app.ctx.request_repaint();
     Ok(())
 }
 
-/// Stops the run, gives back what it borrowed and keeps no report.
-fn cancel(app: &mut PhotocraftApp) {
+/// Stops the run, gives back what it borrowed and keeps no report. Closing the app calls it too, so
+/// neither the test document nor the test's tool and brush outlive the run.
+pub(crate) fn cancel(app: &mut PhotocraftApp) {
     match std::mem::take(&mut app.perf_report.phase) {
         Phase::Idle => return,
         // The worker sees it before its next measurement and ends on its own.
-        Phase::Engine(run) => run.shared.cancel.store(true, Ordering::Relaxed),
+        Phase::Engine(mut run) => {
+            run.shared.cancel.store(true, Ordering::Relaxed);
+            app.perf_report.stopping = run.worker.take();
+        }
         Phase::Window(run) => give_back(app, *run),
     }
     app.ui.status = tl!("Performance report cancelled").to_owned();
@@ -462,6 +474,10 @@ pub(crate) fn hold_input(app: &mut PhotocraftApp, input: &mut egui::RawInput) {
                 | Event::Zoom(_)
                 | Event::Touch { .. }
                 | Event::Text(_)
+                | Event::Copy
+                | Event::Cut
+                | Event::Paste(_)
+                | Event::PasteImage(_)
                 | Event::Key { pressed: true, .. }
         )
     });
@@ -730,7 +746,7 @@ mod tests {
             crate::tool_memory::select(&mut app, Tool::Eraser);
             crate::paint_mouse::sync_tool_brush(&mut app);
             app.session.tools.brush.size = 77.0;
-            app.session.tools.current_preset = Some("Chalk".into());
+            app.session.tools.current_preset = app.session.tools.presets.first().map(|p| p.name.clone());
             app.session.tools.brush_changed();
             app
         });
@@ -752,7 +768,7 @@ mod tests {
         assert_eq!(app.session.active().unwrap().doc.name, "SECRET");
         assert!(!app.session.active().unwrap().is_dirty() || app.session.active().unwrap().revision <= 1, "the user's document is untouched");
         assert_eq!((app.ui.tool, app.session.tools.brush.size), (Tool::Eraser, 77.0));
-        assert_eq!(app.session.tools.current_preset.as_deref(), Some("Chalk"));
+        assert_eq!(app.session.tools.current_preset, app.session.tools.presets.first().map(|p| p.name.clone()));
     }
 
     fn settings(h: &Harness<'static, Box<PhotocraftApp>>) -> Value {
@@ -763,6 +779,11 @@ mod tests {
     fn a_run_reports_every_step_and_gives_the_users_work_back() {
         let mut h = harness();
         let before = settings(&h);
+        let recent = h.state().ui.brush_picker_state.recent.clone();
+        assert!(!recent.is_empty(), "the user's brush is in the recent row");
+        h.state_mut().session.recording.target = Some((0, 0));
+        assert!(start(h.state_mut(), Plan::quick()).is_err(), "the run's commands are no steps of the user's action");
+        h.state_mut().session.recording.target = None;
         start(h.state_mut(), Plan::quick()).unwrap();
         assert!(invoke(h.state_mut(), &json!({"start": true})).is_err(), "one run at a time");
         run_until(&mut h, |app| !busy(app));
@@ -770,6 +791,7 @@ mod tests {
         assert_eq!(settings(&h), before, "no tool or brush of the run is remembered");
         let app = h.state();
         assert_given_back(app);
+        assert_eq!(app.ui.brush_picker_state.recent, recent, "no brush of the run joins the recent row");
         let report = app.perf_report.report.as_ref().expect("a report");
         let rows = report["window"]["rows"].as_array().unwrap();
         assert_eq!(rows.len(), STEPS.len());
@@ -797,11 +819,57 @@ mod tests {
             h.step();
         }
         assert!(h.state().live_stroke.is_some(), "the stroke goes on");
+        let key = |pressed| egui::Event::Key { key: egui::Key::V, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::COMMAND };
+        let events = vec![egui::Event::Copy, egui::Event::Cut, egui::Event::Paste("text".into()), key(false)];
+        let mut input = egui::RawInput { events, ..Default::default() };
+        let ctx = h.ctx.clone();
+        eframe::App::raw_input_hook(&mut **h.state_mut(), &ctx, &mut input);
+        assert_eq!(input.events, [key(false)], "no copy, cut or paste reaches the test document");
         h.key_press(egui::Key::Escape);
         run_until(&mut h, |app| !busy(app));
         h.run_steps(3);
         assert_eq!(settings(&h), before, "no tool or brush of the run is remembered");
         assert_given_back(h.state());
         assert!(h.state().perf_report.report.is_none());
+    }
+
+    #[test]
+    fn a_cancelled_worker_ends_before_the_next_run() {
+        let mut h = harness();
+        let plan = Plan::quick();
+        start(h.state_mut(), Plan { engine: workloads::Options { size: (2400, 1800), ..plan.engine }, ..plan }).unwrap();
+        cancel(h.state_mut());
+        assert!(!busy(h.state()));
+        assert!(start(h.state_mut(), plan).is_err(), "two workers would time each other");
+        run_until(&mut h, |app| refusal(app).is_none());
+        start(h.state_mut(), plan).unwrap();
+        cancel(h.state_mut());
+    }
+
+    /// Closing in the middle of a run remembers the same tool and brushes as closing without one, and
+    /// asks nothing about the test document.
+    #[test]
+    fn closing_the_app_ends_the_run_first() {
+        let closed = |run: bool, asks: bool| {
+            let mut h = harness();
+            if run {
+                start(h.state_mut(), Plan::quick()).unwrap();
+                run_until(
+                    &mut h,
+                    |app| matches!(&app.perf_report.phase, Phase::Window(run) if STEPS[run.step].id == "window.opacity" && run.frame > SETTLE + 2),
+                );
+            }
+            let app = h.state_mut();
+            if asks {
+                let decision = crate::discard_ui::close_decision(app);
+                assert!(matches!(decision, craft::ui::shell::embed::CloseDecision::Close), "nothing of the user's is unsaved");
+            }
+            eframe::App::on_exit(&mut **app);
+            assert_given_back(app);
+            settings(&h)
+        };
+        let usual = closed(false, false);
+        assert_eq!(closed(true, false), usual);
+        assert_eq!(closed(true, true), usual);
     }
 }

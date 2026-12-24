@@ -15,7 +15,6 @@ const CHOICES: &[&str] = &[
     "performance.renderingMode",
     "performance.gpuBackend",
     "performance.linuxDisplayServer",
-    "interface.language",
     "cursors.painting",
     "cursors.other",
 ];

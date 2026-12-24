@@ -1,6 +1,7 @@
 //! The timed engine workloads: the same synthetic picture and the same commands on every machine,
 //! so two reports can be compared row by row.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use photocraft_doc::Document;
@@ -8,7 +9,7 @@ use rayon::prelude::*;
 use serde_json::{Value, json};
 
 use super::timing;
-use crate::{EngineError, Result, Session, prefs::Performance};
+use crate::{EngineError, Result, Session, prefs::Preferences};
 
 /// How much to measure.
 #[derive(Clone, Copy, Debug)]
@@ -106,12 +107,14 @@ fn open(bytes: &[u8]) -> Result<Document> {
 fn write_file(_: &mut Bench) -> Result<()> {
     use std::io::Write;
     let failed = |e: std::io::Error| EngineError::Other(format!("temporary file: {}", e.kind()));
-    let path = std::env::temp_dir().join(format!("photocraft-perf-{}.tmp", std::process::id()));
+    static WRITES: AtomicU32 = AtomicU32::new(0);
+    let nth = WRITES.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("photocraft-perf-{}-{nth}.tmp", std::process::id()));
     let block: Vec<u8> = (0..1u32 << 20).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
-    let written = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).and_then(|mut file| {
-        (0..64).try_for_each(|_| file.write_all(&block))?;
-        file.sync_all()
-    });
+    // A file that was there before is not this run's to remove.
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(failed)?;
+    let written = (0..64).try_for_each(|_| file.write_all(&block)).and_then(|()| file.sync_all());
+    drop(file);
     let removed = std::fs::remove_file(&path);
     written.and(removed).map_err(failed)
 }
@@ -186,7 +189,7 @@ const WORKLOADS: &[Workload] = &[
             b.command("layer.setProps", json!({"opacity": opacity}))
         },
     },
-    Workload { id: "layer.duplicate", name: "Duplicate a layer", prepare: ready, run: |b| b.command("layer.duplicate", json!({})) },
+    Workload { id: "layer.duplicate", name: "Duplicate a layer", prepare: Bench::undo, run: |b| b.command("layer.duplicate", json!({})) },
     Workload {
         id: "filter.gaussianBlur",
         name: "Gaussian Blur, 20 px",
@@ -243,18 +246,23 @@ fn picture(w: u32, h: u32) -> Result<Vec<u8>> {
     photocraft_codecs::encode(&image, photocraft_codecs::Format::Jpeg, &Default::default()).map_err(|e| EngineError::Other(e.to_string()))
 }
 
-/// A session with only the settings that bear on speed: the user's script events or history log
-/// must not see these runs.
-fn session(performance: &Performance) -> Session {
+/// A session with only the settings that bear on speed or that `Session::apply_prefs` sets for the
+/// whole process (memory, scratch disk, missing glyphs), so the user's own session keeps them. The
+/// user's script events or history log must not see these runs.
+fn session(user: &Preferences) -> Session {
     let mut s = Session::new();
-    s.edit_prefs(|prefs| prefs.performance = performance.clone());
+    s.edit_prefs(|prefs| {
+        prefs.performance = user.performance.clone();
+        prefs.scratch_disks = user.scratch_disks.clone();
+        prefs.type_ = user.type_.clone();
+    });
     s
 }
 
 /// The test document, `w` × `h` pixels, and its photo layer's id: the picture as Background and as a
 /// layer above it, a text layer and a Levels layer.
-fn document(jpeg: &[u8], performance: &Performance, h: u32) -> Result<(Document, u64)> {
-    let mut s = session(performance);
+fn document(jpeg: &[u8], prefs: &Preferences, h: u32) -> Result<(Document, u64)> {
+    let mut s = session(prefs);
     s.add_document(open(jpeg)?, None);
     s.execute("layer.duplicate", json!({}))?;
     let photo = s.active().and_then(|st| st.active_layer).map(|l| l.0).ok_or(EngineError::NoDocument)?;
@@ -265,18 +273,18 @@ fn document(jpeg: &[u8], performance: &Performance, h: u32) -> Result<(Document,
 }
 
 /// The document the window's frame tests work on, `w` × `h` pixels, and its photo layer's id.
-pub fn window_document(performance: &Performance, w: u32, h: u32) -> Result<(Document, u64)> {
-    document(&picture(w, h)?, performance, h)
+pub fn window_document(prefs: &Preferences, w: u32, h: u32) -> Result<(Document, u64)> {
+    document(&picture(w, h)?, prefs, h)
 }
 
-/// Runs every workload under the user's `performance` settings. A workload that fails is a row with
+/// Runs every workload under the user's settings `prefs`. A workload that fails is a row with
 /// its `error`; one the time limit left out says `skipped`. `Cancelled` when `watch` stops it.
-pub fn run(performance: &Performance, options: &Options, watch: &dyn Watch) -> Result<Value> {
+pub fn run(prefs: &Preferences, options: &Options, watch: &dyn Watch) -> Result<Value> {
     let total = WORKLOADS.len();
     watch.step(0, total, "Preparing");
     let (w, h) = options.size;
     let jpeg = picture(w, h)?;
-    let (doc, photo) = document(&jpeg, performance, h)?;
+    let (doc, photo) = document(&jpeg, prefs, h)?;
     let started = Instant::now();
     let mut rows = Vec::with_capacity(total);
     for (done, workload) in WORKLOADS.iter().enumerate() {
@@ -292,7 +300,7 @@ pub fn run(performance: &Performance, options: &Options, watch: &dyn Watch) -> R
         watch.step(done, total, workload.name);
         let mut samples = Vec::new();
         // Each workload has its own session: one that fails halfway, or its history, can't slow the next.
-        let mut bench = Bench { session: session(performance), size: options.size, jpeg: jpeg.clone(), turn: 0 };
+        let mut bench = Bench { session: session(prefs), size: options.size, jpeg: jpeg.clone(), turn: 0 };
         bench.session.add_document(doc.clone(), None);
         let outcome = bench.command("layer.select", json!({"layer": photo})).and_then(|()| {
             let mut spent = Duration::ZERO;
@@ -329,13 +337,26 @@ mod tests {
     #[test]
     fn every_workload_runs() {
         let options = Options { size: (320, 240), runs: 2, ..Options::quick() };
-        let report = run(&Performance::default(), &options, &Unwatched).unwrap();
+        let report = run(&Preferences::default(), &options, &Unwatched).unwrap();
         let rows = report["rows"].as_array().unwrap();
         assert_eq!(rows.len(), WORKLOADS.len());
         for row in rows {
             assert!(row.get("error").is_none() && row.get("skipped").is_none(), "{row}");
             assert!(row["time"]["samples"].as_u64() >= Some(1), "{row}");
         }
+    }
+
+    /// `apply_prefs` sets these for the whole process, the user's open session included.
+    #[test]
+    fn a_workloads_session_keeps_the_users_process_wide_settings() {
+        let mut user = Preferences::default();
+        user.scratch_disks.size_limit_mb = 4321;
+        user.type_.missing_glyph_protection = false;
+        user.performance.history_states = 7;
+        let bench = session(&user);
+        assert_eq!(bench.prefs().scratch_disks, user.scratch_disks);
+        assert!(!bench.prefs().type_.missing_glyph_protection());
+        assert_eq!(bench.prefs().performance.history_states, 7);
     }
 
     #[test]
@@ -347,6 +368,6 @@ mod tests {
                 true
             }
         }
-        assert!(matches!(run(&Performance::default(), &Options::quick(), &Stop), Err(EngineError::Cancelled)));
+        assert!(matches!(run(&Preferences::default(), &Options::quick(), &Stop), Err(EngineError::Cancelled)));
     }
 }

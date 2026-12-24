@@ -325,6 +325,8 @@ impl PhotocraftApp {
 
 impl eframe::App for PhotocraftApp {
     fn on_exit(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::perf_report::cancel(self);
         if let Err(err) = tool_memory::save_on_exit(self) {
             log::warn!("Preferences: could not save the final tool state: {err}");
         }
@@ -388,7 +390,10 @@ impl eframe::App for PhotocraftApp {
         }
         ctx.data_mut(|d| d.insert_temp(focus_id, raw_input.focused));
         let typing = ctx.text_edit_focused() || self.ui.text_edit.is_some();
-        shortcuts::clipboard_keys(ctx, typing, raw_input, &mut shortcuts::services_text_reader(&mut self.services));
+        // A paste the performance report held back must not come back with its key's release.
+        if !shortcuts::measuring(self) {
+            shortcuts::clipboard_keys(ctx, typing, raw_input, &mut shortcuts::services_text_reader(&mut self.services));
+        }
         // The numeric keypad's Enter commits a type edit; the main Enter key types a line break (#15084).
         crate::type_tool::keypad_enter_commits(self, ctx, raw_input);
         #[cfg(not(target_arch = "wasm32"))]

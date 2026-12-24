@@ -83,7 +83,7 @@ pub fn assemble(environment: Value, sections: Vec<(&str, Value)>) -> Value {
 /// The headless report: [`environment`] and the engine workloads.
 pub fn run(session: &CoreSession, options: &workloads::Options, watch: &dyn workloads::Watch) -> crate::Result<Value> {
     let environment = environment(session);
-    let engine = workloads::run(&session.prefs().performance, options, watch)?;
+    let engine = workloads::run(session.prefs(), options, watch)?;
     Ok(assemble(environment, vec![("engine", engine)]))
 }
 
