@@ -541,7 +541,8 @@ pub(crate) fn resolve_shape_path(s: &Session, id: &str, p: &mut Value) -> Result
 }
 
 /// A flattened document (or one of its layers) laid over white, as an opaque RGBA map image, and
-/// whether it is 8-bit.
+/// whether it is 8-bit. On an 8-bit document, partly transparent pixels are rounded to whole
+/// levels, as a map embedded in a smart filter stores them.
 fn map_from_document(doc: &Document, layer: Option<u64>) -> Option<(algo::Image, bool)> {
     let buf = match layer.and_then(|l| doc.layer(photocraft_doc::LayerId(l))) {
         Some(l) => crate::adjust_cmds::layer_alone(doc, l, l.surface().map(|s| s.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds())),
@@ -550,10 +551,17 @@ fn map_from_document(doc: &Document, layer: Option<u64>) -> Option<(algo::Image,
     if buf.rect.is_empty() {
         return None;
     }
+    let levels = doc.depth == photocraft_color::SampleType::U8;
     // Displace reads only the colour, so no paint counts as white and partial paint as its mix with white.
-    let data = buf.px.iter().flat_map(|&[r, g, b, a]| [r * a + (1.0 - a), g * a + (1.0 - a), b * a + (1.0 - a), 1.0]).collect();
+    // An embedded map keeps whole 8-bit levels, so a mix is rounded to one here too: otherwise the
+    // same map would displace differently read from a file and embedded from an open document.
+    let over_white = |v: f32, a: f32| {
+        let mixed = v * a + (1.0 - a);
+        if levels && a < 1.0 { (mixed * 255.0).round() / 255.0 } else { mixed }
+    };
+    let data = buf.px.iter().flat_map(|&[r, g, b, a]| [over_white(r, a), over_white(g, a), over_white(b, a), 1.0]).collect();
     let img = algo::Image { rect: buf.rect, ch: 4, data };
-    Some((img, doc.depth == photocraft_color::SampleType::U8))
+    Some((img, levels))
 }
 
 /// Resolves inputs that live outside the target layer: Displace's map (`mapPath`, or
