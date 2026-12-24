@@ -803,8 +803,25 @@ impl CanvasTool for PaintTool<'_> {
             if let Some(cursor) = click_tool_cursor(tool, cx.precise()) {
                 return cursor;
             }
+            let mut stroke = self.state.stroke.as_ref().map(|stroke| stroke.modifiers);
+            // Quick Selection over the selection it would drag shows the marquees' move-selection cursor
+            // (#28278), kept while a drag that began there stays inside. Outside, its release adds, as with ⇧.
+            if tool == Tool::QuickSelection
+                && let Some(at) = cx.pointer.as_ref().and_then(|pointer| doc_point(cx, pointer.pos))
+            {
+                let latched = app.ui.shell.latched;
+                let held = Mods { alt: cx.mods.alt || latched.alt, shift: cx.mods.shift || latched.shift, ..cx.mods };
+                let (start, mods) = self.state.stroke.as_ref().map_or((at, held), |stroke| (stroke.start, stroke.modifiers));
+                let moves = |at| crate::retouch_ui::quick_selection_moves_outline(app, at, mods);
+                if moves(start) {
+                    if moves(at) {
+                        return super::tools::selection::move_selection_cursor(CursorIcon::Move.into());
+                    }
+                    stroke = Some(Mods { shift: true, ..mods });
+                }
+            }
             // This tool owns the paint state while the canvas host runs.
-            crate::brush_cursor::cursor(app, cx, self.state.stroke.is_some())
+            crate::brush_cursor::cursor(app, cx, stroke)
         })
     }
 

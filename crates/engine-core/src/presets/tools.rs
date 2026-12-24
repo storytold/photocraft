@@ -879,8 +879,8 @@ pub fn converts_to_brush_preset(tool: &str) -> bool {
 }
 
 /// Convert to Brush Preset: one named tool preset of a brush tool becomes a brush preset of the same name (numbered
-/// when the name is taken) at the end of the brush presets, like Convert All makes them. The tool preset, the current
-/// brush and the foreground stay as they were.
+/// when the name is taken, unlike Convert All, which keeps it) at the end of the brush presets. The tool preset, the
+/// current brush and the foreground stay as they were.
 fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "tool.presets.convert";
     let name = req_str(p, "preset", CMD)?;
@@ -1015,7 +1015,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Convert All to Brush Presets",
             menu: &[],
             shortcut: None,
-            params: r##"{"remove":bool=false (then delete the converted tool presets)} → {group,converted:[names],count,removed:[tool preset names]} (one brush preset per Brush, Pencil, Eraser, Mixer Brush, Clone Stamp, History Brush, Blur and Dodge tool preset, in list order, into a new group "Converted Tool Presets", then "… 2", "… 3"; each named exactly as its tool preset, also when a brush preset has that name already; the other tool presets stay; with none of those tools' presets it is refused and changes nothing)"##,
+            params: r##"{"remove":bool=false (then delete the converted tool presets)} → {group,converted:[names],count,removed:[tool preset names]} (one brush preset per Brush, Pencil, Eraser, Mixer Brush, Clone Stamp, History Brush, Blur and Dodge tool preset, in list order, into a new group "Converted Tool Presets", then "… 2", "… 3"; each named exactly as its tool preset, also when a brush preset has that name already (an unnamed one gets its tool's name, numbered when a brush preset has it); the other tool presets stay; with none of those tools' presets it is refused and changes nothing)"##,
             enabled: always,
             run: convert_all,
             journal: true,
