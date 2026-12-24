@@ -128,6 +128,14 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
     if let Some(message) = crate::discard_ui::view_close_refusal(app, id, &params) {
         return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message });
     }
+    // A Revert of a missing file is refused before the unsaved-changes question, whose answer could only fail, and
+    // before a control client is told the call succeeded (#30124).
+    if id == "file.revert"
+        && app.session.is_enabled(id)
+        && let Some(message) = photocraft_engine::file_cmds::revert_refusal(&app.session)
+    {
+        return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message });
+    }
     if crate::discard_ui::intercept(app, id, &params) {
         return Ok(Value::Null);
     }
