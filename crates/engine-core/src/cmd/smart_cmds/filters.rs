@@ -340,6 +340,7 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
             if crate::commands::find(&f.command).is_none() {
                 return Err(bad(CMD, "this smart filter isn't implemented in PhotoCraft: it is kept as is (it can only be deleted)"));
             }
+            let old = f.params.clone();
             if let Some(params) = edited_params {
                 f.params = params;
             } else if replace {
@@ -364,6 +365,7 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
                     f.params = photocraft_io::smart_map::displace_without_map(&f.params);
                 }
             }
+            crate::filters::floor_new_maximum_radius(&f.command, &mut f.params, Some(&old));
             // As applying it does: the re-render can't read the document's alpha channels.
             if f.command == "filter.blur.lensBlur" && f.params.get("depthMap").and_then(Value::as_str) == Some("channel") {
                 return Err(EngineError::Other(crate::filters::LENS_BLUR_CHANNEL_ON_SMART.into()));
