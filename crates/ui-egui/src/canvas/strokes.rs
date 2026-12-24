@@ -845,9 +845,10 @@ impl StrokeHistory {
         Some(Self { generation: history.generation(), state })
     }
 
-    /// Whether History has moved since: the stroke was undone (also when it was redone after that or other steps
-    /// were recorded after that, in linear or non-linear History) or its source state was set. A step recorded on
-    /// top of the stroke is no move.
+    /// Whether History has moved since: any step back since the stroke (also when it was redone after that or other
+    /// steps were recorded after that, in linear or non-linear History), and so dropping the stroke's own state. A
+    /// step recorded on top of the stroke is no move, and nor is a History Brush source set, the stroke's row
+    /// dropped for the state limit, or a row deleted from the History panel.
     fn moved(self, app: &PhotocraftApp) -> bool {
         let Some(st) = app.session.active() else { return true };
         let history = &st.history;

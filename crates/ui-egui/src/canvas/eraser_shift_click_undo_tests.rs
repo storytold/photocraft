@@ -124,6 +124,26 @@ fn a_step_after_the_undo_in_non_linear_history_keeps_the_line_off() {
 }
 
 #[test]
+fn a_change_that_leaves_the_clicks_state_current_or_held_keeps_the_line() {
+    assert!(
+        joins("block", |app| {
+            app.run("history.setSource", json!({"state": 0})).unwrap();
+        }),
+        "a History Brush source set between the clicks"
+    );
+    let mut app = document("block");
+    app.session.active_mut().unwrap().history.non_linear = true;
+    assert!(
+        joins_in(app, |app| {
+            let row = app.session.active().unwrap().history.past_len();
+            app.run("edit.fill", json!({"color": "#dc1e1e"})).unwrap();
+            app.run("history.deleteState", json!({"state": row})).unwrap();
+        }),
+        "the click's row deleted from the History panel"
+    );
+}
+
+#[test]
 fn a_click_dropped_for_the_state_limit_keeps_the_line() {
     let mut app = document("block");
     app.run("history.setSource", json!({"state": 0})).unwrap();
