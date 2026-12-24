@@ -674,12 +674,15 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let c = p.get("color").and_then(color).unwrap_or(Color::rgba(fg[0], fg[1], fg[2], fg[3]));
     let rgb = c.to_rgb();
     let src = [rgb[0], rgb[1], rgb[2], c.alpha];
-    let opacity = (f64p(p, "opacity").unwrap_or(100.0) / 100.0).clamp(0.0, 1.0) as f32;
     let mode = p.get("mode").and_then(Value::as_str).and_then(parse_blend).unwrap_or(BlendMode::Normal);
     let feather = f64p(p, "feather").unwrap_or(0.0) as f32;
     let aa = p.get("antiAlias").and_then(Value::as_bool).unwrap_or(true);
     let id = layer_id(s, p)?;
     let keep_alpha = keeps_alpha(s, p, id, mode)?;
+    let percent = f64p(p, "opacity").unwrap_or(100.0);
+    // Dissolve takes a whole percent in Edit › Fill, so also here with Preserve Transparency.
+    let percent = if keep_alpha && mode == BlendMode::Dissolve { percent.round() } else { percent };
+    let opacity = (percent / 100.0).clamp(0.0, 1.0) as f32;
     let source = edit_fill_source(s, src);
     s.edit("Fill Path", |doc, _| {
         let area = doc.bounds();
@@ -744,8 +747,7 @@ fn edit_fill_source(s: &Session, color: [f32; 4]) -> Source<'static> {
 }
 
 /// Blends `source` over the path's `coverage` as Edit › Fill does with Preserve Transparency. In an Indexed Color
-/// document (`table`) the colour is a table entry, and a pixel is filled or left, never mixed. Dissolve takes a
-/// whole percent.
+/// document (`table`) the colour is a table entry, and a pixel is filled or left, never mixed.
 fn fill_keeping_alpha(
     surf: &mut Surface,
     area: Rect,
@@ -758,7 +760,6 @@ fn fill_keeping_alpha(
     let opacity = match threshold {
         true if opacity >= 0.5 => 1.0,
         true => 0.0,
-        false if mode == BlendMode::Dissolve => (opacity * 100.0).round() / 100.0,
         false => opacity,
     };
     let nearest = match (table, source) {
