@@ -75,3 +75,11 @@ fn a_square_cut_by_the_picture_edge_is_not_darkened() {
     let (whole, cut) = (at(&out, 3, 3)[0], at(&out, 44, 3)[0]);
     assert!((whole - cut).abs() < 0.03, "{whole} {cut}");
 }
+
+#[test]
+fn transparent_pixels_do_not_darken_a_square() {
+    // The layer ends five columns into the 9 px square that starts at column 18.
+    let out = run(4.0, |x, _| if x < 23 { [0.5, 0.5, 0.5, 1.0] } else { [0.0; 4] });
+    let (whole, edge) = (at(&out, 4, 4)[0], at(&out, 22, 4)[0]);
+    assert!((whole - edge).abs() < 0.03, "{whole} {edge}");
+}

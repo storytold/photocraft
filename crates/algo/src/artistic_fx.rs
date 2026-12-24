@@ -531,10 +531,18 @@ fn basrelief_sigma(e: &GalleryEffect) -> f32 {
 fn patch_size(e: &GalleryEffect) -> f32 {
     e.get("squareSize").round() + 5.0
 }
+/// The source alpha of each pixel of `r`, for Patchwork's averages; empty for a stack without it.
+fn patch_alpha(effects: &[GalleryEffect], src: &Image, r: Rect, ctx: &Ctx) -> Vec<f32> {
+    if !effects.iter().any(|e| e.filter == F::Patchwork) {
+        return Vec::new();
+    }
+    src.crop(r).chunks_exact(src.ch).map(|px| rgba(ctx, px)[3]).collect()
+}
 /// The average colour of each Patchwork square that touches the window, row by row, with the
 /// column and row of the first square and the number of columns. A square cut by the edge of
-/// `bounds` averages only the part inside it.
-fn patch_averages(win: &Win, bounds: Rect, size: i32) -> (Vec<Px>, i32, i32, usize) {
+/// `bounds` averages only the part inside it. Pixels count by their `alpha`, so the hidden colour
+/// of transparent ones stays out, unless the whole square is transparent.
+fn patch_averages(win: &Win, alpha: &[f32], bounds: Rect, size: i32) -> (Vec<Px>, i32, i32, usize) {
     let (bx0, by0) = (win.r.x0.div_euclid(size), win.r.y0.div_euclid(size));
     let (bx1, by1) = ((win.r.x1 - 1).div_euclid(size), (win.r.y1 - 1).div_euclid(size));
     let mut avg = Vec::new();
@@ -543,15 +551,18 @@ fn patch_averages(win: &Win, bounds: Rect, size: i32) -> (Vec<Px>, i32, i32, usi
             let cell = Rect::new(bx * size, by * size, (bx + 1) * size, (by + 1) * size).intersect(&win.r);
             let inside = cell.intersect(&bounds);
             let area = if inside.width() > 0 && inside.height() > 0 { inside } else { cell };
-            let mut sum = [0.0f32; 3];
+            let (mut sum, mut plain, mut weight) = ([0.0f32; 3], [0.0f32; 3], 0.0f32);
             for y in area.y0..area.y1 {
                 for x in area.x0..area.x1 {
                     let p = win.at(x, y);
-                    sum = [sum[0] + p[0], sum[1] + p[1], sum[2] + p[2]];
+                    let a = alpha.get((y - win.r.y0) as usize * win.w + (x - win.r.x0) as usize).copied().unwrap_or(1.0);
+                    sum = [sum[0] + p[0] * a, sum[1] + p[1] * a, sum[2] + p[2] * a];
+                    plain = [plain[0] + p[0], plain[1] + p[1], plain[2] + p[2]];
+                    weight += a;
                 }
             }
             let n = (area.width() as f32 * area.height() as f32).max(1.0);
-            avg.push(map(sum, |v| v / n));
+            avg.push(if weight > 0.0 { map(sum, |v| v / weight) } else { map(plain, |v| v / n) });
         }
     }
     (avg, bx0, by0, (bx1 - bx0 + 1) as usize)
@@ -581,9 +592,10 @@ pub(crate) fn run(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx) 
         return src.crop(out);
     }
     let mut win = Win { r, w, h, c: src.data.chunks_exact(n).map(|px| rgb(rgba(ctx, px))).collect() };
+    let alpha = patch_alpha(effects, src, r, ctx);
     // The reach that sized `src` comes from the clamped values, so the pixels must use them too.
     for e in effects.iter().map(GalleryEffect::clamped) {
-        apply(&e, &mut win, ctx);
+        apply(&e, &mut win, ctx, &alpha);
     }
     finish(&win, src, out, ctx)
 }
@@ -610,8 +622,9 @@ impl Prepared {
         let r = src.rect;
         let (w, h) = (r.width() as usize, r.height() as usize);
         let mut win = Win { r, w, h, c: src.data.chunks_exact(src.ch).map(|px| rgb(rgba(ctx, px))).collect() };
+        let alpha = patch_alpha(effects, src, r, ctx);
         for e in effects.get(..last).unwrap_or_default() {
-            apply(e, &mut win, ctx);
+            apply(e, &mut win, ctx, &alpha);
         }
         let traced = cutout::trace(&win.c, r, &cutout_settings(effects.get(last)?));
         Some(Prepared { traced, rest: effects.get(last + 1..).unwrap_or_default().to_vec() })
@@ -625,8 +638,9 @@ impl Prepared {
             return src.crop(out);
         }
         let mut win = Win { r, w, h, c: self.traced.render(r) };
+        let alpha = patch_alpha(&self.rest, src, r, ctx);
         for e in &self.rest {
-            apply(e, &mut win, ctx);
+            apply(e, &mut win, ctx, &alpha);
         }
         finish(&win, src, out, ctx)
     }
@@ -651,9 +665,12 @@ fn finish(win: &Win, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
 
 /// Applies one gallery effect to the working window in place. Each category handles its own
 /// filters and reports whether the effect was one of them.
-fn apply(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) {
-    let handled =
-        apply_artistic(e, win) || apply_brush_strokes(e, win) || apply_distort(e, win) || apply_sketch(e, win, ctx) || apply_stylize_texture(e, win, ctx);
+fn apply(e: &GalleryEffect, win: &mut Win, ctx: &Ctx, alpha: &[f32]) {
+    let handled = apply_artistic(e, win)
+        || apply_brush_strokes(e, win)
+        || apply_distort(e, win)
+        || apply_sketch(e, win, ctx)
+        || apply_stylize_texture(e, win, ctx, alpha);
     debug_assert!(handled, "every gallery filter belongs to a category");
 }
 
@@ -1235,7 +1252,7 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
 }
 
 /// Stylize and Texture filters.
-fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
+fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx, alpha: &[f32]) -> bool {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
     let (fg, bg) = (rgb(e.foreground), rgb(e.background));
@@ -1335,7 +1352,7 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
         F::Patchwork => {
             let size = patch_size(e);
             let rel = g("relief") / 25.0;
-            let (avg, bx0, by0, cols) = patch_averages(win, ctx.bounds, size as i32);
+            let (avg, bx0, by0, cols) = patch_averages(win, alpha, ctx.bounds, size as i32);
             // The line between squares gets wider and darker as they grow.
             let (line, depth) = (size / 6.0, size * 0.012);
             let hv = |x: f32, y: f32| {
