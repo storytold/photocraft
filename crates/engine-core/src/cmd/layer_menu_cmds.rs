@@ -90,6 +90,10 @@ fn scale_effects_enabled(s: &Session) -> Enabled {
 }
 
 fn has_content_options(s: &Session) -> Enabled {
+    // Measured greyed with several layers selected: it would edit only the active one (#27155).
+    if s.active().is_some_and(|d| d.selected_layers().len() > 1) {
+        return Err("Layer Content Options needs a single selected layer".into());
+    }
     let l = active_layer(s)?;
     // The layer's own Lock All only: a group's was not measured (#27154).
     if l.locks.all && matches!(l.content, LayerContent::Fill(_) | LayerContent::Shape(_)) {
