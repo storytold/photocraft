@@ -1,4 +1,4 @@
-use photocraft_doc::{Fill, GlobalLight};
+use photocraft_doc::{Effect, Fill, GlobalLight};
 
 use super::content::{render_content_with, surface_to_buffer_with};
 use super::ctx::Ctx;
@@ -269,10 +269,10 @@ pub(crate) fn shadow_shape_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &
     }
     let LayerContent::Fill(fill @ Fill::Solid(colour)) = &layer.content else { return Ok(a) };
     // Stored pixels that could not be read leave the layer empty: nothing casts a shadow.
-    if layer.fill_cache.as_ref().is_some_and(|c| c.fill == *fill && bounds::content_bounds(&c.surface).is_empty()) {
+    if layer.fill_cache.as_ref().is_some_and(|c| c.fill == *fill && c.surface.default_is_clear() && bounds::content_bounds(&c.surface).is_empty()) {
         return Ok(a);
     }
-    let mv = mask_vals(layer, rect, cx);
+    let mv = shadow_mask_vals(layer, rect, cx);
     let w = rect.width().max(1) as usize;
     for (i, v) in a.iter_mut().enumerate() {
         let (x, y) = (rect.x0.saturating_add((i % w) as i32), rect.y0.saturating_add((i / w) as i32));
@@ -282,6 +282,23 @@ pub(crate) fn shadow_shape_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &
     }
     recycle_mask(mv);
     Ok(a)
+}
+
+/// [`mask_vals`] for [`shadow_shape_with`]: a feathered mask, otherwise built for the canvas alone,
+/// covers all that `layer`'s drop shadows can be cast from. That area is the same for every tile,
+/// so they share one cached mask.
+fn shadow_mask_vals(layer: &Layer, rect: Rect, cx: &Ctx) -> Option<Vec<f32>> {
+    let shadows = layer.effects.items.iter().filter(|e| e.enabled()).filter_map(|e| match e {
+        Effect::DropShadow(s) => Some(effects::drop_shadow_source_bounds(layer, s, cx.canvas)),
+        _ => None,
+    });
+    let area = shadows.fold(cx.canvas, |area, source| area.union(&source));
+    let Some(mask) = masks::has_feather(layer).then(|| masks::combined_mask(layer, area)).flatten() else {
+        return mask_vals(layer, rect, cx);
+    };
+    let mut v = photocraft_raster::scratch::take_cap(rect.width() as usize * rect.height() as usize);
+    mask.read_region_into(rect, &mut v);
+    Some(v)
 }
 
 /// `alloc`, with fill layers' pixels ending at `canvas` ([`BufferAlloc::fills_end_at`]). It holds

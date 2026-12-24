@@ -81,6 +81,28 @@ fn an_unreadable_fill_casts_no_shadow_from_past_the_canvas() {
     assert_eq!(at(3, 57)[3], 0.0);
 }
 
+/// Stored pixels can also be all default pixel, without a tile: an opaque one is no empty layer.
+#[test]
+fn a_fill_stored_as_one_opaque_default_pixel_casts_its_shadow_from_past_the_canvas() {
+    let mut layer = stored(shadowed_bar(Fill::Solid(FILL)), None);
+    let cache = layer.fill_cache.as_mut().expect("just stored");
+    cache.surface = Surface::with_default(PixelFormat::RGBA8, &[0.0, 1.0, 0.0, 1.0]);
+    assert_eq!(render(layer)(3, 57), SHADOW);
+}
+
+/// A feathered mask is read past the canvas too, not only a hard one.
+#[test]
+fn a_feathered_mask_lets_the_shadow_go_on_along_the_canvas_edge() {
+    let mut layer = shadowed_bar(Fill::Solid(FILL));
+    let mask = layer.mask.as_mut().expect("the bar is masked");
+    mask.feather = 2.0;
+    let at = render(layer);
+    // The bar's shadow spans y 34..64 and is seen below the bar itself, from about y 55.
+    let (inner, edge) = (at(30, 58), at(3, 58));
+    assert!(inner[3] > 0.9, "cast from inside the canvas: {inner:?}");
+    assert!((edge[3] - inner[3]).abs() < 0.02, "cast from past the canvas: {edge:?}, further in {inner:?}");
+}
+
 /// The stroke's shape still ends at the canvas, also for a group around the shadowed fill, whose
 /// shape holds the fill's shadow.
 #[test]
