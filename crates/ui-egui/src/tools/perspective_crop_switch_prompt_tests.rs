@@ -1,7 +1,6 @@
 //! #11969: with a Perspective Crop quad pending, a toolbar click on another tool asks "Crop the
-//! image?" with Crop (the default), Cancel and Don't Crop. The reference orders them Crop, Cancel,
-//! Don't Crop (measured on Windows); the other platforms keep their own order. Crop commits and
-//! switches, Don't Crop drops the quad and switches, Cancel keeps the tool and the quad. Without a
+//! image?" with Crop (the default), Cancel and Don't Crop, in that order on every platform (#14965).
+//! Crop commits and switches, Don't Crop drops the quad and switches, Cancel keeps the tool and the quad. Without a
 //! quad the click switches at once, as before.
 
 use craft::host::target::Os;
@@ -145,11 +144,10 @@ fn cancel_keeps_the_tool_and_the_quad() {
     assert_eq!((h.state().ui.tool, quad_pending(&h), steps(&h)), (Tool::PerspectiveCrop, true, before));
 }
 
-/// The reference's order for this prompt is Crop, Cancel, Don't Crop (#11969). Windows draws it; the other platforms
-/// keep their own order for a three-button prompt with Don't Crop as the other answer (not measured there).
+/// #14965: the prompt draws the reference's order, Crop, Cancel, Don't Crop, on every platform, and Enter crops.
 #[test]
-fn the_buttons_read_crop_cancel_dont_crop_on_windows_and_keep_the_platform_order_elsewhere() {
-    let order = |os: Os| {
+fn the_buttons_read_crop_cancel_dont_crop_on_every_platform_and_enter_crops() {
+    for os in [Os::Windows, Os::Mac, Os::Linux] {
         let mut h = harness(true, os);
         click_tool(&mut h, "Brush Tool");
         h.run_steps(3);
@@ -162,27 +160,35 @@ fn the_buttons_read_crop_cancel_dont_crop_on_windows_and_keep_the_platform_order
         };
         let mut row = [("Crop", x("Crop")), ("Cancel", x("Cancel")), ("Don't Crop", x("Don't Crop"))];
         row.sort_by(|a, b| a.1.total_cmp(&b.1));
-        row.map(|(name, _)| name)
-    };
-    assert_eq!(order(Os::Windows), ["Crop", "Cancel", "Don't Crop"], "the measured order");
-    for os in [Os::Mac, Os::Linux] {
-        assert_eq!(order(os), ["Don't Crop", "Cancel", "Crop"], "{os:?} keeps the platform order");
+        assert_eq!(row.map(|(name, _)| name), ["Crop", "Cancel", "Don't Crop"], "{os:?}: the measured order");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+        assert!(prompt(&h).is_none(), "{os:?}: Enter answers");
+        assert_ne!(size(&h), (160, 120), "{os:?}: with Crop");
+        assert_eq!(h.state().ui.tool, Tool::Brush, "{os:?}: and switches");
     }
 }
 
-/// Every other prompt keeps its order: Don't Crop's role is this prompt's alone. A Save anyway / Save as… / Cancel
-/// style three-button prompt without `alternate_role` still reads Alternate, Cancel, Accept off Windows.
+/// Every other prompt keeps its platform's order: the fixed order is this prompt's alone.
 #[test]
 fn another_prompt_keeps_its_platform_order() {
-    let mut h = harness(false, Os::Windows);
-    let prompt = StandardPrompt::custom("Another question?")
-        .button(PromptChoice::Proceed, "Yes")
-        .button(PromptChoice::Alternate, "No")
-        .button(PromptChoice::Cancel, "Cancel");
-    let _ = crate::dialogs::alerts::open_prompt(h.state_mut(), prompt);
-    h.run_steps(3);
-    let x = |label: &str| h.get_by_role_and_label(Role::Button, label).rect().center().x;
-    assert!(x("Yes") < x("No") && x("No") < x("Cancel"), "Windows: the accepting button first, then the other answer, then Cancel");
+    let order = |os: Os| {
+        let mut h = harness(false, os);
+        let prompt = StandardPrompt::custom("Another question?")
+            .button(PromptChoice::Proceed, "Yes")
+            .button(PromptChoice::Alternate, "No")
+            .button(PromptChoice::Cancel, "Cancel");
+        let _ = crate::dialogs::alerts::open_prompt(h.state_mut(), prompt);
+        h.run_steps(3);
+        let x = |label: &str| h.get_by_role_and_label(Role::Button, label).rect().center().x;
+        let mut row = ["Yes", "No", "Cancel"].map(|label| (label, x(label)));
+        row.sort_by(|a, b| a.1.total_cmp(&b.1));
+        row.map(|(name, _)| name)
+    };
+    assert_eq!(order(Os::Windows), ["Yes", "No", "Cancel"], "Windows: the accepting button first, Cancel last");
+    for os in [Os::Mac, Os::Linux] {
+        assert_eq!(order(os), ["No", "Cancel", "Yes"], "{os:?}: the accepting button last, Cancel before it");
+    }
 }
 
 #[test]

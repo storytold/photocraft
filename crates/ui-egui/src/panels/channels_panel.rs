@@ -194,8 +194,7 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<ChannelRow<Row>> {
 }
 
 /// With Use Legacy Channel Shortcuts on, the key column shows the legacy keys (#18436): RGB `Ctrl+~`, Red `Ctrl+1` …,
-/// Alpha 1 `Ctrl+4`; Grayscale Gray `Ctrl+1`, Alpha 1 `Ctrl+2`. `None` while the default keys apply, which the panel
-/// numbers itself.
+/// Alpha 1 `Ctrl+4`; Grayscale Gray `Ctrl+1`, Alpha 1 `Ctrl+2`. `None` while the default keys apply.
 pub(crate) fn legacy_shortcut_labels(app: &PhotocraftApp, rows: &[ChannelRow<Row>]) -> Option<Vec<Option<String>>> {
     let layout = crate::shortcut_dispatch::legacy_channel_layout(app)?;
     let colors = rows.iter().filter(|row| matches!(row.key, Row::Color(_))).count();
@@ -211,17 +210,34 @@ pub(crate) fn legacy_shortcut_labels(app: &PhotocraftApp, rows: &[ChannelRow<Row
     Some(rows.iter().map(label).collect())
 }
 
-/// In Multichannel there is no composite row. Number inks, saved channels and Quick Mask
-/// from slot 3, skipping a layer mask and stopping at the last bound digit.
+/// The key column: each channel row's key, and on the layer mask's row the key that shows the mask as an
+/// overlay (`\` unless the user changed it). The mask row takes no number, so the rows after it keep theirs.
 fn shortcut_labels(app: &PhotocraftApp, rows: &[ChannelRow<Row>]) -> Option<Vec<Option<String>>> {
-    let st = app.session.active()?;
-    if !channel_cmds::uses_multichannel_shortcuts(&st.doc) {
-        return legacy_shortcut_labels(app, rows);
+    let mut labels = channel_key_labels(app, rows)?;
+    for (row, label) in rows.iter().zip(&mut labels) {
+        if row.key == Row::LayerMask {
+            *label = crate::shortcuts::shortcut_label(app, photocraft_engine::mask_view_cmds::OVERLAY_ID);
+        }
     }
-    let mut slots = 3..=9;
-    let label = |row: &ChannelRow<Row>| match row.key {
-        Row::Alpha(_) | Row::QuickMask => channel_chord_text(&slots.next()?.to_string()),
-        _ => None,
+    Some(labels)
+}
+
+/// The channel keys of `rows`: the legacy keys when they apply, else numbers in row order up to the last bound
+/// digit. The composite is 2; Multichannel has no composite row, so its inks start at 3.
+fn channel_key_labels(app: &PhotocraftApp, rows: &[ChannelRow<Row>]) -> Option<Vec<Option<String>>> {
+    let multichannel = channel_cmds::uses_multichannel_shortcuts(&app.session.active()?.doc);
+    if !multichannel && let Some(labels) = legacy_shortcut_labels(app, rows) {
+        return Some(labels);
+    }
+    let mut slots = if multichannel { 3..=9 } else { 2..=9 };
+    let label = |row: &ChannelRow<Row>| {
+        let number = match row.key {
+            Row::LayerMask => None,
+            // Outside Multichannel the row itself says whether Quick Mask has a number.
+            Row::QuickMask if !multichannel => row.shortcut_number,
+            Row::Composite | Row::Color(_) | Row::Alpha(_) | Row::QuickMask => slots.next(),
+        };
+        channel_chord_text(&number?.to_string())
     };
     Some(rows.iter().map(label).collect())
 }
@@ -594,3 +610,7 @@ mod channels_quick_mask_shortcut_tests;
 #[cfg(test)]
 #[path = "channels_multichannel_shortcuts_tests.rs"]
 mod channels_multichannel_shortcuts_tests;
+
+#[cfg(test)]
+#[path = "channels_mask_row_shortcut_tests.rs"]
+mod channels_mask_row_shortcut_tests;
