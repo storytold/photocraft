@@ -39,6 +39,12 @@ pub(crate) struct PreviousState {
     shown: Option<(u64, Arc<Document>)>,
 }
 
+/// The settings layer `layer` of document `doc` had when the panel started showing it, while that record is current;
+/// the Properties menu's Reset Photo Filters restores them (#25851).
+pub(crate) fn found(app: &PhotocraftApp, doc: DocId, layer: LayerId) -> Option<&Adjustment> {
+    app.adjust_previous.as_ref().filter(|p| p.doc == doc && p.layer == layer && p.hidden == app.properties_hidden).map(|p| &p.found)
+}
+
 /// Follows the layer the panel shows and remembers the first change from its starting settings.
 fn follow(app: &mut PhotocraftApp, id: LayerId) -> bool {
     let hidden = app.properties_hidden;

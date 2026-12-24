@@ -5,11 +5,14 @@
 use craft::behavior::IconId;
 use craft::behavior::{DisplayOrder, ItemSource, SelectionChange};
 use craft::ui::contract::{CollectionEvent, ShowCollection as _};
+use craft::ui::menu::PanelRow;
 use craft::ui::patterns::panels::Inspector;
 use craft::ui::primitives::IconSpec;
+use craft::ui::runtime::commands::CommandRef;
 use craft::ui::runtime::env::Label;
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use photocraft_algo::transform::Homography;
 use photocraft_doc::{Layer, LayerContent, LayerId};
@@ -17,11 +20,40 @@ use photocraft_doc::{Layer, LayerContent, LayerId};
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::app::framework::SourceStates;
 
 pub(super) mod adjustments;
 
 #[path = "properties_masks_flyout.rs"]
 pub(super) mod masks_flyout;
+
+#[cfg(test)]
+#[path = "photo_filter_layer_flyout_tests.rs"]
+mod photo_filter_layer_flyout_tests;
+
+/// The Properties panel menu's own rows, before the dock's: the mask entries while a mask is targeted, else a Photo
+/// Filter layer's entries (#25851).
+pub(super) fn flyout_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    let rows = masks_flyout::panel_rows(app);
+    if rows.is_empty() { adjustments::flyout_rows(app) } else { rows }
+}
+
+/// The menu's entries of every selection state, for the shortcut list: the mask entries, then a Photo Filter layer's.
+pub(super) fn shortcut_rows() -> Vec<PanelRow> {
+    let mut rows = masks_flyout::shortcut_rows();
+    rows.extend(adjustments::shortcut_rows());
+    rows
+}
+
+/// The states of the menu's own entries. The mask entries' are derived under a name of their own, as both are derived.
+pub(super) fn flyout_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
+    adjustments::source_states(app, name, || masks_flyout::source_states(app, "properties.masks"))
+}
+
+/// Runs a fired entry of the menu; `false` for another command.
+pub(super) fn run_flyout(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    masks_flyout::run_fired(app, ctx, command) || adjustments::run_fired(app, ctx, command)
+}
 
 #[cfg(test)]
 mod combine_shapes_tests;
