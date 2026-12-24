@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
+mod frame_color;
+
 /// Maximum dense RGBA staging pixels in one animated GIF frame. A GIF also keeps the
 /// quantised frame and palette while rendering, so the document canvas limit is not enough.
 const MAX_GIF_FRAME_PIXELS: u64 = 64 << 20;
@@ -396,8 +398,11 @@ fn tiff_page_error(display: &std::path::Path, name: &str, page: usize, error: ph
 
 /// Load frames from `path`: a single image (1 frame, or every frame of an animated GIF or WebP), or a
 /// directory of images (sorted = an image sequence). Each becomes a full raster frame in the
-/// document's format.
-fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft_io::ImportOptions) -> Result<Footage> {
+/// active document's format, a 32-bit float one converted to its colour space first
+/// ([`frame_color`]).
+fn load_frames(s: &Session, path: &str, opts: &photocraft_io::ImportOptions) -> Result<Footage> {
+    let target: &Document = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let fmt = target.pixel_format();
     let p = std::path::Path::new(path);
     let is_img = |f: &std::path::Path| {
         matches!(
@@ -488,9 +493,10 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
                 for page in pages {
                     // Same admission policy, caller limit and import settings as any other TIFF
                     // page import: a multi-page TIFF is not a way around the memory budget.
-                    let doc = photocraft_io::import_tiff_page_with_options(&name, &bytes, Some(page), opts, &photocraft_raster::Interrupt::NONE)
+                    let mut doc = photocraft_io::import_tiff_page_with_options(&name, &bytes, Some(page), opts, &photocraft_raster::Interrupt::NONE)
                         .map_err(|e| tiff_page_error(f, &name, page, e))?
                         .document;
+                    frame_color::to_document(s, target, &name, &mut doc)?;
                     // The page is flattened before admission of the next one, so the retained
                     // frames of every page count against the footage limit, as GIF and WebP
                     // frames do.
@@ -504,6 +510,7 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
         if f.extension().is_some_and(|e| e.eq_ignore_ascii_case("tga")) {
             photocraft_io::tga_alpha_channel_to_transparency(&mut doc);
         }
+        frame_color::to_document(s, target, &name, &mut doc)?;
         keep(&mut frames, crate::file_cmds::flattened_checked(&doc, fmt, "layer.videoLayers.newVideoLayerFromFile")?)
             .map_err(|msg| EngineError::Other(format!("`{}`: {msg}", f.display())))?;
     }
@@ -519,7 +526,7 @@ fn new_from_file(s: &mut Session, p: &Value) -> Result<Value> {
         .ok_or_else(|| EngineError::BadParams { cmd: "layer.videoLayers.newVideoLayerFromFile".into(), msg: "need `path`".into() })?
         .to_string();
     let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
-    let Footage { frames, fps: footage_fps, warnings } = load_frames(&path, fmt, &footage_import_options(s))?;
+    let Footage { frames, fps: footage_fps, warnings } = load_frames(s, &path, &footage_import_options(s))?;
     // An explicit `fps` wins, then the rate the footage implies, then 30.
     let fps = crate::timeline_cmds::fps_param("layer.videoLayers.newVideoLayerFromFile", p)?.or(footage_fps).unwrap_or(30.0);
     let n = frames.len();
@@ -555,8 +562,7 @@ fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
         .and_then(Value::as_str)
         .ok_or_else(|| EngineError::BadParams { cmd: "layer.videoLayers.replaceFootage".into(), msg: "need `path`".into() })?
         .to_string();
-    let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
-    let Footage { frames, warnings, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
+    let Footage { frames, warnings, .. } = load_frames(s, &path, &footage_import_options(s))?;
     let mut out = edit_video(s, "Replace Footage", move |v, _| {
         v.original_frames = Some(frames.clone());
         v.frames = frames;
@@ -601,7 +607,7 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
     };
     // The footage path is stored in the document.
     let file = crate::doc_path::resolve(&path).map_err(|why| crate::doc_path::refusal("the footage", &path, why))?;
-    let Footage { mut frames, warnings, .. } = load_frames(&file.to_string_lossy(), fmt, &footage_import_options(s))?;
+    let Footage { mut frames, warnings, .. } = load_frames(s, &file.to_string_lossy(), &footage_import_options(s))?;
     let mut out = edit_video(s, "Reload Frame", move |v, cur| {
         // The frame the layer shows at the playhead, as `sync` picks it.
         let at = cur.min(v.frames.len().saturating_sub(1));
@@ -654,7 +660,7 @@ fn frames_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
         .ok_or_else(|| EngineError::BadParams { cmd: "file.import.videoFramesToLayers".into(), msg: "need `path`".into() })?
         .to_string();
     let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
-    let Footage { frames, warnings, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
+    let Footage { frames, warnings, .. } = load_frames(s, &path, &footage_import_options(s))?;
     let n = frames.len();
     s.edit("Video Frames to Layers", |doc, active| {
         let mut above = *active;

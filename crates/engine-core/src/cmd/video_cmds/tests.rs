@@ -513,18 +513,47 @@ fn tga_sequence_frames_keep_their_transparency() {
     let dir = tmpdir("tga");
     write_tga(&format!("{dir}/f01.tga"));
     write_tga(&format!("{dir}/f02.tga"));
-    let frames = load_frames(
-        &dir,
-        photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8, true),
-        &photocraft_io::ImportOptions::default(),
-    )
-    .unwrap()
-    .frames;
+    let frames = load_frames(&session(), &dir, &photocraft_io::ImportOptions::default()).unwrap().frames;
     assert_eq!(frames.len(), 2);
     for f in &frames {
         assert_eq!(f.pixel(2, 6), vec![1.0, 0.0, 0.0, 1.0]);
         assert_eq!(f.pixel(12, 6)[3], 0.0, "the right half stays transparent");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An OpenEXR frame stores linear light, so its numbers are far darker than the picture looks.
+/// Loaded into a document it has to show what a display-encoded copy of the picture shows, not
+/// those numbers; a document in the file's own colour space takes the numbers as they are.
+#[test]
+fn a_float_frame_lands_in_the_documents_colour_space() {
+    let dir = tmpdir("float");
+    let (png, exr) = (format!("{dir}/grey.png"), format!("{dir}/grey.exr"));
+    // One mid-grey picture, written display-encoded and as linear light.
+    let mut picture = crate::session();
+    picture.execute("file.new", json!({"width": 16, "height": 12, "background": "#808080"})).unwrap();
+    for (file, format) in [(&png, "png"), (&exr, "exr")] {
+        let bytes = photocraft_io::export(&picture.active().unwrap().doc, format, &photocraft_io::ExportOptions::default()).unwrap().bytes;
+        std::fs::write(file, bytes).unwrap();
+    }
+    let stored = match &photocraft_io::import("grey.exr", &std::fs::read(&exr).unwrap()).unwrap().document.layers[0].content {
+        LayerContent::Raster(surface) => surface.pixel(1, 1)[0],
+        _ => panic!("an OpenEXR opens as pixels"),
+    };
+    let shown = |s: &mut Session, file: &str| {
+        let r = s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": file})).unwrap();
+        frame_rgb(s, LayerId(r["layer"].as_u64().unwrap()), 0)[0]
+    };
+
+    let mut s = session();
+    let (display, linear) = (shown(&mut s, &png), shown(&mut s, &exr));
+    assert!(display - stored > 0.2, "the file's numbers ({stored}) should be far darker than the picture ({display})");
+    assert!((linear - display).abs() < 0.01, "the OpenEXR frame shows {linear}, its display-encoded copy {display}");
+
+    let mut own = crate::session();
+    own.execute("file.new", json!({"width": 16, "height": 12, "depth": 32, "profile": "linear-srgb"})).unwrap();
+    let kept = shown(&mut own, &exr);
+    assert!((kept - stored).abs() < 0.001, "a linear sRGB document shows {kept} for the stored {stored}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
