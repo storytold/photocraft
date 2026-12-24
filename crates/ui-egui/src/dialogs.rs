@@ -1053,6 +1053,8 @@ mod calculations_mask_group_tests;
 #[cfg(test)]
 mod calculations_preview_tests;
 #[cfg(test)]
+mod extrude_solid_front_faces_tests;
+#[cfg(test)]
 mod new_brush_include_color_row_tests;
 
 #[cfg(test)]
