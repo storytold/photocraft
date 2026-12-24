@@ -2082,6 +2082,21 @@ impl Session {
                 supply_gradient_map_source(&mut params, || gradient_map_default_source(gradient_map_swatches(&self.tools)));
             }
         }
+        // A new Color Balance layer's omitted checkbox takes the session choice, written into the params that are both run and
+        // journaled so a recorded step repeats what it created. Action playback and batches keep their own default (checked); a script's steps take the session choice like direct commands.
+        if id == "layer.newAdjustmentLayer.colorBalance"
+            && self.recording.playing == 0
+            && self.recording.batch_depth == 0
+            && params.get("preserveLuminosity").is_none_or(Value::is_null)
+            && let Some(last) = self.edit_state.color_balance_preserve_luminosity
+        {
+            match &mut params {
+                Value::Object(map) => {
+                    map.insert("preserveLuminosity".into(), last.into());
+                }
+                _ => params = json!({"preserveLuminosity": last}),
+            }
+        }
         // Pixel commands follow the Channels panel target unless the caller names one.
         let run_params = self.admit(id, spec, &params)?;
         // This UI-only disclosure preference applies to both `execute` and `start`:
