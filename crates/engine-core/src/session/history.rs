@@ -17,9 +17,9 @@ impl Session {
         taken
     }
 
-    /// The move [`Self::undo`] makes, for Step Backward and Toggle Last State: Toggle Last State stays available after
-    /// it (#29663).
-    pub(crate) fn step_back(&mut self) -> bool {
+    /// The move [`Self::undo`] makes, for Step Backward, Toggle Last State and an app's own recovery that takes back a
+    /// step it just made: Toggle Last State stays available after it (#29663).
+    pub fn step_back(&mut self) -> bool {
         let anchor = self.step_run_anchor();
         let taken = self.history_move(|s| s.undo_step(History::undo));
         self.continue_step_run(anchor, taken);

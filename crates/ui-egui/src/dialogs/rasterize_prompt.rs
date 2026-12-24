@@ -488,7 +488,8 @@ fn rasterize_then_move(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64
     let painted = app.session.active().map(|st| st.history.past_len()) != before;
     if !app.ui.tool_options.cam_transform_on_drop && !painted && app.ui.status_error {
         let err = app.ui.status.clone();
-        app.session.undo();
+        // Taking back the rasterize step is not an Edit › Undo: Toggle Last State stays as it was.
+        app.session.step_back();
         app.ui.status = err.clone();
         app.ui.status_error = true;
         return Err(err);
