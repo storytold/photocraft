@@ -39,6 +39,8 @@ mod tests;
 mod bitmap_name_tests;
 #[cfg(test)]
 mod calculations_new_document_tests;
+#[cfg(test)]
+mod duplicate_new_unsaved_tests;
 
 #[cfg(test)]
 mod reorder_history_tests;
