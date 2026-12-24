@@ -1896,6 +1896,7 @@ pub(super) fn document_window_canvas(
             // A focus gain and the first press can arrive in the same pass. The window reports the focus gain
             // after drawing its body, so switch the session here before a tool reads the previous document or view.
             activate_view(app, key);
+            app.canvas_tools.activating_press = craft::ui::runtime::pointer::press_state(ui.ctx()).press.map(|press| (host, press));
             ui.ctx().data_mut(|d| {
                 d.remove::<DeferredActivation>(deferred_activation_key());
                 if keyed && deferred.is_some_and(|pending| pending.viewport == egui::ViewportId::ROOT) {
@@ -1979,6 +1980,10 @@ mod tests {
 #[cfg(test)]
 #[path = "floating_minimise_activates_next_tests.rs"]
 mod floating_minimise_activates_next_tests;
+
+#[cfg(test)]
+#[path = "../zoom_click_inactive_floating_window_tests.rs"]
+mod zoom_click_inactive_floating_window_tests;
 
 #[cfg(test)]
 #[path = "eyedropper_floating_window_tests.rs"]

@@ -28,7 +28,7 @@ use std::collections::HashMap;
 
 use craft::behavior::geometry::SnapLine;
 use craft::behavior::kurbo::{Size, Vec2};
-use craft::behavior::{CancelReason, Cursor, GesturePhase, PointerButton};
+use craft::behavior::{CancelReason, Cursor, GesturePhase, PointerButton, PressStart};
 use craft::draw::ui::{CropShown, CropToolPass};
 use craft::keymap::{Key, Mods};
 use craft::ui::canvas::{
@@ -125,6 +125,8 @@ pub(crate) struct CanvasTools {
     stroke_origin: Option<([f64; 2], StrokeOrigin)>,
     /// The active document which an inactive Eyedropper gesture deliberately left active.
     inactive_eyedropper_from: Option<u64>,
+    /// The last press that made a floating window the active one, with that window's canvas (#27193).
+    pub(crate) activating_press: Option<(CanvasHost, PressStart)>,
     /// Secondary angles before their first shared update, keyed by document identity. Keep these through an option
     /// change so cancelling a live drag can still undo its earlier updates without changing any other camera state.
     rotation_before: HashMap<photocraft_doc::DocId, f32>,
@@ -164,6 +166,7 @@ impl Default for CanvasTools {
             gesture_on: None,
             stroke_origin: None,
             inactive_eyedropper_from: None,
+            activating_press: None,
             rotation_before: HashMap::new(),
             #[cfg(test)]
             frames: None,
@@ -1074,6 +1077,13 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         let response = tool_host.smart_guide_color(smart).temporary_tool(temporary).run(ui, out, selected);
         (response, selected.autoscrolls_on_hover())
     });
+    // The Zoom tool reports a step for a click alone, not for a drag, a scrub or a press held still. The click whose
+    // press made this window the active one does no more than that: its step is taken back, here and for the windows
+    // that would follow it.
+    let activated = out.press.phase.start().is_some_and(|start| tools.activating_press == Some((host, start)));
+    if activated && response.zoom_step.take().is_some() {
+        response.view = out.view;
+    }
     // `out.space` is the view this pass started from, before the drag's turn.
     if let (Some(angle), Some(space)) = (response.rotation, out.space.as_ref()) {
         crate::haptics::on_rotation(app, pointer::mods(&ctx).shift, space.view.rotation, angle);
