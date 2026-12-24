@@ -337,8 +337,6 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     let quick_mask = st.doc.quick_mask.is_some() && st.channel_view.target == ChannelTarget::Composite;
     let active_layer = st.active_layer.and_then(|id| st.doc.layer(id)).filter(|l| !st.doc.is_background(l.id));
     let mask = app.session.active_index() == Some(i) && app.ui.mask_target && active_layer.is_some_and(|l| l.mask.is_some());
-    let filter_mask = app.session.active_index() == Some(i) && app.filter_mask_targeted_for_document(st);
-    let several = st.selected_layers().len() > 1 && !mask && !filter_mask && !quick_mask && st.channel_view.target == ChannelTarget::Composite;
     // A pending crop in default mode names the Crop Preview layer at depth 8 whatever the document's depth, as
     // Photoshop does (#17662). Measured on RGB and Lab documents with the composite targeted; the other modes and
     // targets keep the active layer.
@@ -348,6 +346,9 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
         && !quick_mask
         && st.channel_view.target == ChannelTarget::Composite
         && matches!(st.doc.mode, photocraft_doc::ColorMode::Rgb | photocraft_doc::ColorMode::Lab);
+    // The Crop Preview layer keeps its title over a smart object whose filter mask is the target.
+    let filter_mask = !crop_preview && app.session.active_index() == Some(i) && app.filter_mask_targeted_for_document(st);
+    let several = st.selected_layers().len() > 1 && !mask && !filter_mask && !quick_mask && st.channel_view.target == ChannelTarget::Composite;
     let layer = if crop_preview {
         format!("{}, ", tl!("Crop Preview"))
     } else {

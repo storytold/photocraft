@@ -1,10 +1,13 @@
 //! #28512: the document tab says "Filter Mask" while a smart filter mask is the target, and names no
 //! layer while several are selected.
 
+use egui::Modifiers;
 use serde_json::json;
 
 use super::tab_title_at;
 use crate::PhotocraftApp;
+use crate::canvas::{ToolEvent, tool_event};
+use crate::state::Tool;
 
 /// A document named "oracle" with the smart object "SO", which has a blur. Returns its id.
 fn app(depth: u8) -> (Box<PhotocraftApp>, u64) {
@@ -33,6 +36,24 @@ fn a_targeted_filter_mask_is_named_with_the_documents_depth() {
         app.ui.filter_mask_target = None;
         assert_eq!(title(&app), format!("oracle @ 100% (SO, RGB/{depth})"), "the smart object again");
     }
+}
+
+#[test]
+fn a_pending_crop_keeps_its_title_over_a_targeted_filter_mask() {
+    let (mut app, id) = app(8);
+    app.ui.extras.snap = false;
+    app.ui.tool = Tool::Crop;
+    app.ui.filter_mask_target = Some(id);
+    for event in [
+        ToolEvent::Down { x: 4.0, y: 4.0, pressure: 1.0 },
+        ToolEvent::Move { x: 16.0, y: 12.0, pressure: 1.0 },
+        ToolEvent::Move { x: 28.0, y: 24.0, pressure: 1.0 },
+        ToolEvent::Up { x: 28.0, y: 24.0 },
+    ] {
+        tool_event(&mut app, event, Modifiers::NONE);
+    }
+    assert!(crate::crop_ui::pending(&app) && app.filter_mask_targeted());
+    assert_eq!(title(&app), "oracle @ 100% (Crop Preview, RGB/8)");
 }
 
 #[test]
