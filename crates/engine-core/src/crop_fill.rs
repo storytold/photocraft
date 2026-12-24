@@ -9,7 +9,8 @@
 //! nonpixel or empty active layer), which retain the Background-else-active target. Without a
 //! Background the active layer is sampled from its own pixels too, with Delete Cropped Pixels on or
 //! off (#28486). Other layers keep their transparency, as after a plain crop, and a fill that would
-//! add only transparency is left out: that is a plain crop.
+//! add only transparency is left out: that is a plain crop. A layer whose own pixels are all fully
+//! opaque or fully transparent is extended with fully opaque ones (#28489).
 //! Each connected piece of the
 //! uncovered area (each corner, each edge strip) is filled on its own, with Photoshop's sampling
 //! window around that piece, and only pixels the image covers are sampled.
@@ -195,6 +196,20 @@ fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, own_pixel
         }
         (y as usize).checked_mul(w).and_then(|i| i.checked_add(x as usize)).and_then(|i| labels.get(i)).copied().unwrap_or(0)
     };
+    // Only fully opaque and fully transparent pixels of its own: the extension is opaque (#28489). A
+    // turned crop antialiases the layer's edges, so its pixels before the turn decide. A layer that
+    // covers the old canvas is left out: its fill is opaque anyway.
+    let original = held.unwrap_or(surf);
+    let opaque = own_pixels
+        && has_alpha
+        && any_alpha(surf, canvas, |x, y, a| a < 1.0 && label(x, y) == 0)
+        && !any_alpha(original, original.content_bounds(), |_, _, a| a > 0.0 && a < 1.0);
+    let mut options = crate::content_sampling::content_aware_options(true, SEED);
+    if opaque {
+        // Colour adaptation leaves the alpha alone, and the fallback for a layer too small to copy
+        // patches from doesn't mix in its transparent surroundings.
+        options.alpha_channel = Some(n - 1);
+    }
     let fill_piece = |(k, bounds): (usize, &Rect)| -> Result<(Rect, Vec<f32>, bool)> {
         let k = k as u32 + 1;
         // A partial active layer can have no donor near a distant turned corner. Only the
@@ -206,12 +221,11 @@ fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, own_pixel
         } else {
             *bounds
         };
-        let (window, px) = crate::content_sampling::content_aware_native(
+        let (window, px) = crate::content_sampling::content_aware_native_with_options(
             surf,
             sampling_bounds,
             canvas,
-            true,
-            SEED,
+            &options,
             |x, y| label(x, y) == k,
             // A partial active layer (EdgeHalf in #10868) must extend its own image, not
             // sample its empty canvas rows into the new strip. Keep legacy sampling intact.
@@ -230,6 +244,10 @@ fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, own_pixel
                 let dst = ((y - bounds.y0) as usize * bounds.width() as usize + (x - bounds.x0) as usize) * n;
                 if let (Some(s), Some(d)) = (px.get(src..src + n), out.get_mut(dst..dst + n)) {
                     d.copy_from_slice(s);
+                    // Copies of a turned layer's antialiased edge are opaque too.
+                    if opaque && let Some(a) = d.last_mut() {
+                        *a = 1.0;
+                    }
                     visible |= !has_alpha || s.last().is_some_and(|a| *a > 0.0);
                 }
             }
@@ -251,6 +269,12 @@ fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, own_pixel
         surf.write_region(r, &px);
     }
     Ok(Outcome::Filled)
+}
+
+/// Whether any pixel of `surf` in `area` has an alpha that passes `test`. The surface has alpha.
+fn any_alpha(surf: &Surface, area: Rect, test: impl Fn(i32, i32, f32) -> bool + Sync) -> bool {
+    let a = surf.channels().saturating_sub(1);
+    (area.y0..area.y1).into_par_iter().any(|y| (area.x0..area.x1).any(|x| test(x, y, surf.sample_channel(x, y, a))))
 }
 
 /// Checks the candidate rectangle for a covered pixel that passes the target's donor policy.
@@ -395,6 +419,10 @@ mod background_colour_tests;
 #[cfg(test)]
 #[path = "crop_fill_no_background_tests.rs"]
 mod no_background_tests;
+
+#[cfg(test)]
+#[path = "crop_fill_opaque_tests.rs"]
+mod opaque_tests;
 
 #[cfg(test)]
 mod tests {
