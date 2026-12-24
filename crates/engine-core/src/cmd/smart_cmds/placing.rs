@@ -134,6 +134,8 @@ pub(crate) fn redraw_moved(doc: &mut Document, ids: &[LayerId], preference: Inte
             && let Some(dst) = doc.layer_mut(id)
         {
             *dst = l;
+            // Drawn from the linked file as it is now, so the layer is no longer out of date.
+            crate::link_watch::record_read(doc, id);
         }
     }
 }

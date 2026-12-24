@@ -1,5 +1,6 @@
 //! #28338: the Interpolation entry last picked on a pixel layer does not reach a smart object, whose bar has no such menu:
-//! the commit draws it with Preferences › General › Image Interpolation. The Move tool's own moves keep its pixels.
+//! the commit draws it with Preferences › General › Image Interpolation. Its layer mask still follows the pick, and the
+//! Move tool's own moves keep its pixels.
 
 use craft::draw::ui::transform::Interpolation;
 use photocraft_doc::{LayerContent, SmartObject};
@@ -63,8 +64,28 @@ fn a_committed_box_draws_a_smart_object_with_the_preference_and_keeps_the_pick()
         enlarge(&mut app);
         assert_eq!(smooth(smart(&app).cache.as_ref().unwrap()), is_smooth, "{pick:?} picked, {preference:?} preferred");
         assert_eq!(app.ui.tool_options.transform.interpolation, Some(pick), "the pick waits for the next pixel layer");
-        let (_, params) = app.session.journal.iter().rev().find(|(id, _)| id == "edit.transform").expect("the commit runs the command");
-        assert!(params.get("interpolation").is_none(), "the hidden pick is not sent: {params}");
+    }
+}
+
+#[test]
+fn the_mask_of_a_smart_object_still_follows_the_pick() {
+    for (pick, preference, is_smooth) in [(Interpolation::NearestNeighbor, Pref::Bilinear, false), (Interpolation::Bilinear, Pref::Nearest, true)] {
+        let mut app = app(pick);
+        app.session
+            .edit("Mask", |doc, active| {
+                let mut mask = photocraft_doc::LayerMask::hide_all();
+                mask.surface.fill_rect(photocraft_geom::Rect::new(30, 20, 45, 40), &[1.0]);
+                doc.layer_mut(active.unwrap()).unwrap().mask = Some(mask);
+                Ok(())
+            })
+            .unwrap();
+        prefer(&mut app, preference);
+        enlarge(&mut app);
+        let st = app.session.active().unwrap();
+        let mask = &st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().unwrap().surface;
+        let row: Vec<f32> = (0..80).map(|x| mask.sample_channel(x, 30, 0)).collect();
+        assert!(row.contains(&1.0) && row.contains(&0.0), "the mask has both ends: {row:?}");
+        assert_eq!(row.iter().any(|v| (0.02..0.98).contains(v)), is_smooth, "{pick:?} picked, {preference:?} preferred: {row:?}");
     }
 }
 

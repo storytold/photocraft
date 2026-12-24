@@ -152,3 +152,19 @@ fn the_revision_moves_when_a_document_opens_out_of_date() {
     f.s.execute("layer.smartObjects.updateChanged", json!({})).unwrap();
     assert_eq!(f.s.out_of_date_links_revision(), opened, "nothing changed at the look");
 }
+
+/// #28338: a move by command draws the object anew after a change of the Image Interpolation preference, from the file as
+/// it is now. The Move tool's own moves keep the stored pixels, and so the mark.
+#[test]
+fn a_move_that_draws_the_layer_anew_leaves_out_of_date_and_one_that_keeps_its_pixels_does_not() {
+    let mut f = saved_and_closed();
+    save(&f.art, &png("#0000ff"));
+    reopen(&mut f);
+    f.s.edit_prefs(|p| p.general.image_interpolation = crate::prefs::Interpolation::Nearest);
+    f.s.execute("layer.translate", json!({"layer": f.layer, "dx": 1, "dy": 0, "nest": true})).unwrap();
+    assert!(is(centre(&f.s), RED), "{:?}", centre(&f.s));
+    assert_eq!(f.s.out_of_date_links(), [f.stored.clone()].into(), "the pixels are still the old file's");
+    f.s.execute("layer.translate", json!({"layer": f.layer, "dx": 1, "dy": 0})).unwrap();
+    assert!(is(centre(&f.s), BLUE), "{:?}", centre(&f.s));
+    assert!(f.s.out_of_date_links().is_empty(), "the layer shows the file as it is now");
+}
