@@ -200,6 +200,25 @@ fn a_flat_warp_after_other_edits_removes_it_too() {
     assert_eq!(bounds(&app), square());
 }
 
+/// Arrow keys after Reset move the flat warp (#27831): the commit keeps that move instead of taking the warp for none.
+/// Reset takes an earlier arrow move back with the warp.
+#[test]
+fn an_arrow_move_after_reset_is_committed_and_reset_takes_one_back() {
+    use craft::behavior::kurbo::Vec2;
+
+    let ctx = egui::Context::default();
+    for (before_reset, after_reset, expected) in [(0.0, 5.0, square().translate(5, 0)), (5.0, 0.0, square()), (5.0, 3.0, square().translate(3, 0))] {
+        let mut app = warped(arc());
+        begin_warp(&mut app, &ctx).unwrap();
+        super::super::warp::nudge_warp(&mut app, Vec2::new(before_reset, 0.0), 0.0);
+        reset_warp(&mut app);
+        super::super::warp::nudge_warp(&mut app, Vec2::new(after_reset, 0.0), 0.0);
+        commit(&mut app);
+        assert!(app.ui.transform.is_none(), "{}", app.ui.status);
+        assert_eq!(bounds(&app), expected, "{before_reset} before Reset, {after_reset} after it");
+    }
+}
+
 #[test]
 fn reset_without_a_stored_warp_still_changes_nothing() {
     let ctx = egui::Context::default();

@@ -430,3 +430,38 @@ fn a_stored_edited_grid_under_a_rotation_asks_and_starts_flat_over_its_box() {
     assert_eq!(cells(&h), (4, 4));
     assert!(apart(&mesh(&h), &flat) < 1e-6, "flat over the box it opened on");
 }
+
+/// The control points where the canvas shows them, with the arrow keys' move.
+fn shown(h: &H) -> BezierMesh {
+    h.state().ui.transform.as_ref().and_then(|t| t.session.warp()).expect("still warping").applied().to_mesh(1, 1)
+}
+
+/// Arrow keys that moved the whole warp (#27831) are no edit of its grid: another size asks nothing and keeps the move,
+/// also after a box mode held the warp. A moved point still asks, and OK keeps the move.
+#[test]
+fn an_arrow_move_is_no_edit_and_stays() {
+    for held in [false, true] {
+        let mut h = warping();
+        let flat = mesh(&h);
+        pick(&mut h, "3 x 3");
+        crate::transform_tool::nudge_warp(h.state_mut(), craft::behavior::kurbo::Vec2::new(30.0, 10.0), 0.0);
+        h.run_steps(2);
+        let moved = flat.map_points(|p| [p[0] + 30.0, p[1] + 10.0]);
+        assert!(apart(&shown(&h), &moved) < 1e-6);
+        if held {
+            invoke(&mut h, "edit.transform.rotate");
+            invoke(&mut h, "edit.transform.warp");
+            assert!(apart(&shown(&h), &moved) < 1e-6, "Warp mode goes on with the moved warp");
+        }
+        pick(&mut h, "4 x 4");
+        assert!(!asks(&h), "held: {held}");
+        assert_eq!(cells(&h), (4, 4));
+        assert!(apart(&shown(&h), &moved) < 1e-6, "held: {held}");
+        move_point(&mut h, 42);
+        pick(&mut h, "5 x 5");
+        assert!(asks(&h), "held: {held}");
+        press(&mut h, "OK");
+        assert_eq!(cells(&h), (5, 5));
+        assert!(apart(&shown(&h), &moved) < 1e-6, "held: {held}");
+    }
+}

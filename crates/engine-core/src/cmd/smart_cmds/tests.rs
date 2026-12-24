@@ -1807,6 +1807,44 @@ fn a_warp_on_a_placed_smart_object_opens_again_as_it_was_left() {
     }
 }
 
+/// A placement and a warp in the units of a PSD record that stores twice the contents' pixel size (#27064) open the same
+/// grid, also where only the far part of the contents tells it: the contents are measured in those units too (#27072).
+#[test]
+fn a_warp_stored_at_another_size_opens_again_as_left() {
+    let (mut s, id) = placed_smart(warp_placements()[0].1);
+    let mut left = opened_warp(&s);
+    left.mesh = Some(photocraft_geom::warp::BezierMesh::identity(left.bounds, 3, 3));
+    left.mesh.as_mut().unwrap().points[76][0] += 20.0;
+    commit_warp(&mut s, id, &left);
+    let before = flat(&s);
+    let exported = photocraft_io::export(&s.active().unwrap().doc, "psd", &Default::default()).unwrap();
+    let imported = photocraft_io::import("stored.psd", &exported.bytes).unwrap().document;
+    let raw = imported.walk().into_iter().find_map(|(_, _, l)| if let LayerContent::Smart(sm) = &l.content { sm.psd_raw.clone() } else { None }).unwrap();
+    let (w, h) = photocraft_io::smart_map::stored_size(&photocraft_io::smart_map::parse_sold(&raw).unwrap().descriptor).unwrap();
+    s.edit("stored size", |doc, _| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(LayerId(id)).unwrap().content else { panic!("smart") };
+        sm.psd_raw = photocraft_io::smart_map::rebase_sold_size(&raw, (2.0 * w, 2.0 * h)).map(std::sync::Arc::new);
+        sm.transform.m[..4].iter_mut().for_each(|v| *v /= 2.0);
+        let warp = sm.warp.as_mut().unwrap();
+        warp.bounds = warp.bounds.map(|v| 2.0 * v);
+        warp.mesh.as_mut().unwrap().points.iter_mut().flatten().for_each(|v| *v *= 2.0);
+        Ok(())
+    })
+    .unwrap();
+    let doc = &s.active().unwrap().doc;
+    let shown = crate::warp_cmds::smart_warp_to_edit(doc, doc.layer(LayerId(id)).unwrap()).unwrap();
+    assert_eq!(shown.bounds, left.bounds);
+    let (a, b) = (left.mesh.as_ref().unwrap(), shown.mesh.as_ref().unwrap());
+    assert_eq!((a.nx(), a.ny()), (b.nx(), b.ny()), "the grid has as many lines");
+    let (p, q) = (a.points[76], b.points[76]);
+    assert!((p[0] - q[0]).hypot(p[1] - q[1]) < 5.0, "the moved point opens at {q:?}, left at {p:?}");
+
+    let mut nudged = shown.clone();
+    nudged.mesh.as_mut().unwrap().points[76][0] += 0.5;
+    assert_eq!(commit_warp(&mut s, id, &nudged)["changed"], true);
+    assert!(mean_diff(&before, &flat(&s)) < 0.01, "a second commit keeps the picture");
+}
+
 /// Warp opened again on a flipped smart object still shows a change that lies in one narrow patch, and opens over a box
 /// that isn't on whole pixels (#27072).
 #[test]
