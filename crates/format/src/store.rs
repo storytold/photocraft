@@ -61,6 +61,7 @@ fn decompress_bounded(data: &[u8], max: usize, exact: Option<usize>, what: &str)
     craft_pcraft_bundle::decode_frame(data, max, exact, what).map_err(bundle_error)
 }
 
+#[cfg(test)]
 fn decompress(data: &[u8], expected: usize, what: &str) -> Result<Vec<u8>> {
     decompress_bounded(data, expected, Some(expected), what)
 }
@@ -417,17 +418,30 @@ impl LoadFetch<'_> {
 }
 
 impl Fetch for LoadFetch<'_> {
-    fn tile(&mut self, hash: &str, len: usize) -> Result<Vec<u8>> {
+    fn tile(&mut self, hash: &str, len: usize) -> Result<Result<Vec<u8>>> {
         let Some(path) = tile_path(hash) else {
             return Err(FormatError::corrupt(format!("invalid tile hash `{hash}`")));
         };
+        let z = match self.src.get(&path, len + len / 8 + 4096) {
+            Ok(z) => z,
+            Err(damage @ FormatError::Corrupt(_)) => return Ok(Err(damage)),
+            Err(e) => return Err(e),
+        };
+        // Counted once there is something to decompress: a tile that isn't there takes no room from the others.
         self.account(len)?;
-        let z = self.src.get(&path, len + len / 8 + 4096)?;
-        let data = decompress(&z, len, &path)?;
+        let data = match decompress_bounded(&z, len, None, &path) {
+            Ok(data) => data,
+            Err(damage @ FormatError::Corrupt(_)) => return Ok(Err(damage)),
+            Err(e) => return Err(e),
+        };
         if hash_bytes(&data) != hash {
-            return Err(FormatError::corrupt(format!("{path}: content does not match its hash")));
+            return Ok(Err(FormatError::corrupt(format!("{path}: content does not match its hash"))));
         }
-        Ok(data)
+        // The tile is what was saved under this hash, so it is the manifest that asks for another size.
+        if data.len() != len {
+            return Err(FormatError::corrupt(format!("{path}: expected {len} bytes, got {}", data.len())));
+        }
+        Ok(Ok(data))
     }
 
     /// Fetch a content-addressed blob under the load options' per-blob limit.

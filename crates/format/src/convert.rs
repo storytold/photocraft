@@ -54,8 +54,9 @@ pub(crate) trait Sink {
 }
 
 pub(crate) trait Fetch {
-    /// Canonical (little-endian) tile bytes of the given expected length.
-    fn tile(&mut self, hash: &str, len: usize) -> Result<Vec<u8>>;
+    /// Canonical (little-endian) tile bytes of the given expected length. The inner error says that the stored tile
+    /// itself is missing or damaged; the outer one is a limit or a manifest that can't be right about the tile.
+    fn tile(&mut self, hash: &str, len: usize) -> Result<Result<Vec<u8>>>;
     fn blob(&mut self, hash: &str) -> Result<Arc<Vec<u8>>>;
     /// Fetch an optional display payload without allocating beyond its stricter limit.
     fn blob_bounded(&mut self, hash: &str, limit: usize) -> Result<Arc<Vec<u8>>>;
@@ -425,17 +426,6 @@ pub(crate) struct Salvage {
 }
 
 impl Salvage {
-    /// Whether the load can go on without tile `hash`, now noted as damaged.
-    fn accept(&mut self, hash: &str, error: &FormatError) -> bool {
-        // A limit says nothing about the file's contents.
-        if !matches!(error, FormatError::Corrupt(_)) {
-            return false;
-        }
-        self.bad.insert(hash.to_owned());
-        self.note();
-        true
-    }
-
     fn note(&mut self) {
         match self.damage.last_mut() {
             Some(last) if last.part == self.part => last.tiles += 1,
@@ -474,12 +464,14 @@ impl Loader<'_> {
         // Both edges of a tile's rectangle must fit in i32 (`TileCoord::rect` multiplies by the
         // tile size): -8388608 ..= 8388606. A damaged manifest can name any index (#938).
         let fits = |i: i32| i.checked_mul(TILE_SIZE).is_some() && i.checked_add(1).and_then(|e| e.checked_mul(TILE_SIZE)).is_some();
+        // The places a damaged tile left blank: `s` holds nothing there.
+        let mut blank = std::collections::HashSet::new();
         for t in &m.tiles {
             if !fits(t.tx) || !fits(t.ty) {
                 return Err(FormatError::corrupt(format!("tile ({}, {}) is outside the coordinate range", t.tx, t.ty)));
             }
             let c = TileCoord::new(t.tx, t.ty);
-            if s.tile(c).is_some() {
+            if s.tile(c).is_some() || blank.contains(&c) {
                 return Err(FormatError::corrupt(format!("duplicate tile ({}, {})", t.tx, t.ty)));
             }
             if let Some(tile) = self.tiles.get(&f.sample).and_then(|m| m.get(&t.hash)) {
@@ -495,12 +487,18 @@ impl Loader<'_> {
                 && salvage.bad.contains(&t.hash)
             {
                 salvage.note();
+                blank.insert(c);
                 continue;
             }
-            let mut bytes = match self.fetch.tile(&t.hash, len) {
-                Ok(bytes) => bytes,
-                Err(e) if self.salvage.as_deref_mut().is_some_and(|salvage| salvage.accept(&t.hash, &e)) => continue,
-                Err(e) => return Err(e),
+            let mut bytes = match (self.fetch.tile(&t.hash, len)?, self.salvage.as_deref_mut()) {
+                (Ok(bytes), _) => bytes,
+                (Err(_), Some(salvage)) => {
+                    salvage.bad.insert(t.hash.clone());
+                    salvage.note();
+                    blank.insert(c);
+                    continue;
+                }
+                (Err(e), None) => return Err(e),
             };
             swap_to_le(&mut bytes, f.sample);
             s.tile_mut(c).bytes_mut().copy_from_slice(&bytes);
@@ -709,13 +707,16 @@ impl Loader<'_> {
                 psd_raw: self.opt_blob(psd_raw)?,
                 filters_enabled: *filters_enabled,
                 filter_mask: match filter_mask {
-                    Some(mm) => Some(LayerMask {
-                        surface: self.surface(&mm.surface)?,
-                        enabled: mm.enabled,
-                        linked: mm.linked,
-                        density: mm.density,
-                        feather: mm.feather,
-                    }),
+                    Some(mm) => {
+                        self.reading(|| format!("the smart filter mask of layer \"{}\"", m.name));
+                        Some(LayerMask {
+                            surface: self.surface(&mm.surface)?,
+                            enabled: mm.enabled,
+                            linked: mm.linked,
+                            density: mm.density,
+                            feather: mm.feather,
+                        })
+                    }
                     None => None,
                 },
                 warp: warp.clone().filter(|w| w.mesh.as_ref().is_none_or(|m| m.is_valid())),
