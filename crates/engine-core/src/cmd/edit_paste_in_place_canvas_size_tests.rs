@@ -125,6 +125,14 @@ fn a_shape_across_the_canvas_edge_moves_as_a_whole() {
     new_document(&mut s, (800, 600), 72.0);
     s.execute("edit.pasteSpecial.pasteInPlace", json!({})).unwrap();
     assert_eq!(bounds(&s), (750.0, 150.0, 850.0, 250.0), "its middle is on the right edge again");
+
+    // Indexed Color takes the pixels that were on the canvas instead, so theirs is the middle that counts.
+    new_document(&mut s, (800, 600), 72.0);
+    s.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none"})).unwrap();
+    s.execute("edit.pasteSpecial.pasteInPlace", json!({})).unwrap();
+    let st = s.active().unwrap();
+    let pixels = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().covered_bounds();
+    assert_eq!(pixels, Rect::from_xywh(725, 150, 50, 100));
 }
 
 #[test]
