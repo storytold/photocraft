@@ -89,12 +89,12 @@ pub(crate) fn status(app: &PhotocraftApp, params: &Value) -> Result<Value, Strin
 
 /// Whether an update checker exists: not on the web, and not in a nightly the launcher manages.
 #[cfg(not(target_arch = "wasm32"))]
-fn supported(app: &PhotocraftApp) -> bool {
+pub(crate) fn supported(app: &PhotocraftApp) -> bool {
     app.updates_rt.updater.is_some()
 }
 
 #[cfg(target_arch = "wasm32")]
-fn supported(_app: &PhotocraftApp) -> bool {
+pub(crate) fn supported(_app: &PhotocraftApp) -> bool {
     false
 }
 
@@ -480,7 +480,9 @@ mod tests {
         assert_eq!(call(&mut app, "ui.set", serde_json::json!({"updatesOpen": true}))["ok"], true);
         let inspected = call(&mut app, "ui.inspect", serde_json::json!({}));
         assert_eq!(inspected["result"]["updatesOpen"], true);
-        assert_eq!(inspected["result"]["updates"]["supported"], true);
+        // `ui.inspect` and `updates.status` answer for the same checker: a client that reads either one learns whether
+        // a check can start.
+        assert_eq!(inspected["result"]["updates"]["supported"], status_of(&app)["supported"]);
         assert_eq!(call(&mut app, "ui.set", serde_json::json!({"updatesOpen": false, "maskTarget": "bad"}))["ok"], false);
         assert!(app.ui.updates_open);
         assert_eq!(call(&mut app, "ui.set", serde_json::json!({"updatesOpen": false}))["ok"], true);

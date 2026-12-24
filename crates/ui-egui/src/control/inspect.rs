@@ -246,7 +246,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         "notices": notices(app, ctx),
         "updatesOpen": app.ui.updates_open,
         "updates": {
-            "supported": cfg!(not(target_arch = "wasm32")),
+            "supported": crate::updates_ui::supported(app),
             "currentVersion": photocraft_engine::build_info::VERSION,
             "status": crate::updates_ui::status_message(app),
         },
