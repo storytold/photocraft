@@ -473,6 +473,22 @@ fn import_warnings_reach_status_notice_and_control_response() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An inline open shows the fonts it left out, not only returns them.
+#[test]
+fn skipped_document_fonts_reach_the_notice_of_an_inline_open() {
+    let (dir, paths) = files("skipped-fonts", &["flat.png"], b"x");
+    let folder = dir.join(photocraft_engine::document_fonts::FOLDER);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("broken.ttf"), b"not a font").unwrap();
+    let (mut app, _) = app_with(Vec::new());
+    app.background_jobs = false;
+    let warnings = app.open_path(&paths[0]).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let skipped = |w: &String| w.contains(photocraft_engine::document_fonts::FOLDER);
+    assert!(warnings.iter().any(skipped), "{warnings:?}");
+    assert!(app.ui.notices.iter().any(|n| n.lines.iter().any(skipped)), "{:?}", app.ui.notices);
+}
+
 #[test]
 fn export_warnings_reach_status_notice_and_control_response() {
     let (mut app, _) = app_with(Vec::new());

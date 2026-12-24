@@ -22,6 +22,7 @@ mod crop_fill;
 mod damage;
 pub mod display_color;
 pub mod doc_path;
+pub mod document_fonts;
 pub mod filter_layer;
 pub mod filters;
 pub mod filters_ext;
