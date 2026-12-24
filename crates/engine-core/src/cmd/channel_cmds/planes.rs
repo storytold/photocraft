@@ -185,14 +185,19 @@ pub fn channel_format(doc: &Document) -> PixelFormat {
     PixelFormat::new(ColorMode::Grayscale, doc.depth, false)
 }
 
+/// The highest N of the channels named "Alpha N", 0 without one. A number too large for u64 is not counted.
+fn highest_alpha_number(doc: &Document) -> u64 {
+    let number = |name: &str| name.strip_prefix("Alpha ").filter(|n| n.bytes().all(|b| b.is_ascii_digit())).and_then(|n| n.parse::<u64>().ok());
+    doc.channels.iter().filter_map(|c| number(&c.name)).max().unwrap_or(0)
+}
+
 /// The automatic name of a new channel. "Alpha N" is one above the highest number in use, gaps included (#31187); any
 /// other `base` takes the lowest free number (Spot Color 1, 2, …).
 pub fn next_alpha_name(doc: &Document, base: &str) -> String {
-    if base == "Alpha" {
-        // A number too large for u64 is not counted.
-        let number = |name: &str| name.strip_prefix("Alpha ").filter(|n| n.bytes().all(|b| b.is_ascii_digit())).and_then(|n| n.parse::<u64>().ok());
-        let highest = doc.channels.iter().filter_map(|c| number(&c.name)).max().unwrap_or(0);
-        return format!("Alpha {}", highest.saturating_add(1));
+    if base == "Alpha"
+        && let Some(next) = highest_alpha_number(doc).checked_add(1)
+    {
+        return format!("Alpha {next}");
     }
     // `channels.len() + 1` candidates always include a free one.
     (1..=doc.channels.len() + 1).map(|n| format!("{base} {n}")).find(|n| !doc.channels.iter().any(|c| &c.name == n)).unwrap_or_else(|| base.to_string())

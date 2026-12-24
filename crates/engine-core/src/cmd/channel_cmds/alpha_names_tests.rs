@@ -39,6 +39,16 @@ fn the_number_is_one_above_the_highest() {
 }
 
 #[test]
+fn past_the_largest_number_the_lowest_free_one_is_used() {
+    let below = format!("Alpha {}", u64::MAX - 1);
+    let largest = format!("Alpha {}", u64::MAX);
+    let mut s = session(&[&below]);
+    for expected in [largest.as_str(), "Alpha 1", "Alpha 2"] {
+        assert_eq!(new_name(&mut s, json!({})), expected);
+    }
+}
+
+#[test]
 fn a_deleted_channels_number_is_used_again_when_it_was_the_highest() {
     let mut s = session(&["Alpha 1", "Alpha 2", "Alpha 3"]);
     s.execute("channel.delete", json!({"channel": 2})).unwrap();
