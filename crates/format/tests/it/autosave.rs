@@ -191,6 +191,70 @@ fn list_ignores_junk() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The document is in the bundle; a sidecar a disk error or power loss damaged must not hide it.
+#[test]
+fn a_damaged_sidecar_does_not_hide_its_document() {
+    let dir = temp_dir("sidecar-damaged");
+    let doc = rich_doc(ColorMode::Rgb, SampleType::U16);
+    let saver = Autosaver::new(&dir, "k");
+    saver.request(Arc::new(doc.clone()), 4, Some("/work/k.psd".into()), SaveOptions::default());
+    saver.flush().unwrap().unwrap();
+    let sidecar = dir.join("k.json");
+    let whole = std::fs::read(&sidecar).unwrap();
+    for damaged in [&whole[..whole.len() / 2], b"", &[0; 300], b"{}"] {
+        std::fs::write(&sidecar, damaged).unwrap();
+        let entries = list_recovery(&dir);
+        assert_eq!(entries.len(), 1, "{} bytes left", damaged.len());
+        assert_eq!((entries[0].info.key.as_str(), &entries[0].info.original_path), ("k", &None));
+        assert_eq!(entries[0].info.document_name, doc.name);
+        assert_eq!(recover(&entries[0]).unwrap(), doc);
+    }
+    // The document's next autosave writes a good one again, and discarding removes it.
+    save_once(&dir, "k", doc);
+    assert_eq!(list_recovery(&dir)[0].info.revision, 1);
+    std::fs::write(&sidecar, b"").unwrap();
+    discard_recovery(&dir, &list_recovery(&dir)[0]).unwrap();
+    assert!(list_recovery(&dir).is_empty() && !sidecar.exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A sidecar that reads well but belongs to another key says the pair isn't one: it stays hidden, as
+/// a stray or copied file did before.
+#[test]
+fn a_bundle_beside_another_keys_sidecar_is_not_listed() {
+    let dir = temp_dir("sidecar-of-another");
+    save_once(&dir, "k", marked(1, 3));
+    save_once(&dir, "other", marked(2, 5));
+    std::fs::copy(dir.join("other.json"), dir.join("k.json")).unwrap();
+    assert_eq!(list_recovery(&dir).iter().map(|e| e.info.key.as_str()).collect::<Vec<_>>(), ["other"]);
+    assert!(dir.join("k.pcraft").is_dir());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An entry with a damaged sidecar is owned, taken over and removed like any other.
+#[test]
+fn an_entry_with_a_damaged_sidecar_goes_through_the_store() {
+    let dir = temp_dir("sidecar-damaged-store");
+    let doc = marked(1, 3);
+    save_once(&dir, "work", doc.clone());
+    std::fs::write(dir.join("work.json"), b"{\"key\": \"wo").unwrap();
+    let (mut store, mut second) = (RecoveryStore::new(&dir), RecoveryStore::new(&dir));
+    let (offered, elsewhere) = store.claim();
+    assert_eq!((offered.len(), elsewhere), (1, false));
+    assert_eq!((offered[0].info.key.as_str(), &offered[0].info.original_path), ("work", &None));
+    assert_eq!(recover(&offered[0]).unwrap(), doc);
+    let (offered, elsewhere) = second.claim();
+    assert!(offered.is_empty() && elsewhere);
+    assert!(store.adopt(70, "work"));
+    assert!(!second.adopt(71, "work"));
+    store.discard(70).unwrap();
+    assert!(list_recovery(&dir).is_empty() && !dir.join("work.json").exists());
+    let (offered, elsewhere) = second.claim();
+    assert!(offered.is_empty() && !elsewhere);
+    drop((store, second));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Save one snapshot under `key` and wait for it.
 fn save_once(dir: &std::path::Path, key: &str, doc: Document) {
     let saver = Autosaver::new(dir, key);
