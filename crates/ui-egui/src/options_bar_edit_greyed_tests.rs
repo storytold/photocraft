@@ -1,4 +1,4 @@
-//! #31225: while a crop is pending, text is being typed or Free Transform is open, the options bar's Home button, tool
+//! #31225: while a drawn crop is pending, text is being typed or Free Transform is open, the options bar's Home button, tool
 //! icon with its preset picker, Share and workspace switcher are greyed and a click on them does nothing; Search stays
 //! live. They answer again once the edit is committed or cancelled.
 
@@ -6,6 +6,8 @@ use egui::accesskit::Role;
 use egui::{Modifiers, Pos2, Rect};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use photocraft_engine::presets::PresetsExt as _;
+use photocraft_engine::presets::tools::ToolPreset;
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -159,6 +161,28 @@ fn a_click_on_a_greyed_button_does_nothing_and_search_opens() {
         click(&mut h, at);
         assert!(h.state().ui.palette.open, "Search opens during {edit:?}");
     }
+}
+
+/// A ratio, as a tool preset picks it, starts a crop of its own: the picker stays usable to try the next preset
+/// (#19790). A frame drawn after it greys the bar, and a ratio picked for that frame keeps it grey.
+#[test]
+fn a_ratio_alone_greys_nothing_until_the_frame_is_drawn() {
+    let ratio = |h: &mut H, ratio: &str| {
+        let settings = json!({"toolOptions": {"crop_ratio": ratio}});
+        h.state_mut().session.presets_mut().tool_presets = vec![ToolPreset { name: ratio.into(), tool: "crop".into(), options: settings }];
+        crate::panels::preset_panels::tool_presets::pick(h.state_mut(), ratio);
+        h.run_steps(6);
+    };
+    let mut h = harness(Tool::Crop);
+    for picked in ["1:1", "16:9"] {
+        ratio(&mut h, picked);
+        assert!(Edit::Crop.live(&h), "{picked} starts a crop");
+        assert_frame_enabled(&h, Tool::Crop, &format!("after {picked}"));
+    }
+    Edit::Crop.start(&mut h);
+    assert!(top_node(&h, "Home").1, "a drawn frame greys Home");
+    ratio(&mut h, "4:3");
+    assert!(top_node(&h, "Home").1, "the drawn frame fitted to a ratio is still the user's");
 }
 
 /// The control channel says that the picker cannot open during an edit instead of reporting success.

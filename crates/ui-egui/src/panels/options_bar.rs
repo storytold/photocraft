@@ -101,9 +101,9 @@ fn ending(app: &PhotocraftApp, tool: Tool) -> Option<Ending> {
 }
 
 /// Whether the bar's own buttons (Home, the tool icon with its preset picker, Share and the workspace switcher) are
-/// greyed: a crop is pending, text is being typed or Free Transform is open. Search stays live (#31225).
+/// greyed: a crop frame was drawn or changed, text is being typed or Free Transform is open. Search stays live (#31225).
 pub(crate) fn frame_greyed(app: &PhotocraftApp) -> bool {
-    app.ui.transform.is_some() || app.ui.text_edit.is_some() || crate::crop_ui::pending(app)
+    app.ui.transform.is_some() || app.ui.text_edit.is_some() || crate::crop_ui::edited(app)
 }
 
 /// A key of the bar's commit and cancel cells, of its greyed buttons ([`frame_greyed`]) and of the open outline its
