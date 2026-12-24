@@ -141,6 +141,8 @@ mod path_selection_select_mode_tests;
 #[cfg(test)]
 mod path_selection_shape_over_saved_path_tests;
 #[cfg(test)]
+mod pen_ctrl_alt_path_selection_tests;
+#[cfg(test)]
 mod symmetry_unsupported_alert_tests;
 
 #[cfg(test)]
