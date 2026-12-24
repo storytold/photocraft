@@ -360,6 +360,37 @@ fn a_control_client_does_not_open_the_dialog() {
     assert!(e.contains("app.save") && h.state().parked_save.is_none(), "{e}");
 }
 
+/// The person who picked the file answers the dialog: a control client neither changes nor confirms
+/// it, by request or by injected keys.
+#[test]
+fn only_the_editor_confirms_the_dialog() {
+    use crate::lifecycle_tests::{answered, app_harness};
+    let writes = Rc::new(RefCell::new(0));
+    let written = writes.clone();
+    let services = crate::Services {
+        export: Some(Box::new(|_, _, _| Ok((Vec::new(), Vec::new())))),
+        write: Some(Box::new(move |_, _| {
+            *written.borrow_mut() += 1;
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let (mut h, transport) = app_harness(services, 1);
+    crate::pdf_options_ui::park(h.state_mut(), "picked.pdf".into(), "file.saveAs", Default::default()).unwrap();
+    h.run_steps(3);
+    for (method, params) in [("ui.dialog.set", json!({"dialog": "top", "field": "pdfBleedMm", "value": 5.0})), ("ui.dialog.confirm", json!({"dialog": "top"}))]
+    {
+        let reply = answered(&mut h, &transport, method, params);
+        assert_eq!(reply["ok"], false, "{method}: {reply}");
+    }
+    assert_eq!(answered(&mut h, &transport, "ui.key", json!({"key": "Enter"}))["ok"], true);
+    h.run_steps(3);
+    assert!(h.state().parked_save.is_some() && *writes.borrow() == 0, "the save still waits");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().parked_save.is_none() && *writes.borrow() == 1, "the person's Enter saves");
+}
+
 /// A spot plate choice given with Save As outlives the dialog, in the file and in the step.
 #[test]
 fn the_spot_plate_choice_waits_with_the_save() {

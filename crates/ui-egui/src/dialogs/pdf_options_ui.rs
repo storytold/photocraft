@@ -27,6 +27,7 @@ use craft::ui::patterns::form_dialogs::{FormDialog, SectionList};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
+use craft::ui::runtime::windows::WindowHost;
 use craft::ui::sections::{HeaderStrength, Section as Group};
 use craft::ui::style::TypeRole;
 use craft::ui::text::NumberField;
@@ -276,6 +277,9 @@ impl StackDialog for PdfOptionsDialog {
     fn show(&mut self, ui: &mut Ui, _stack: &DialogStack) -> Option<DialogResult<Answer>> {
         let PdfOptionsDialog { work, section, facts } = self;
         let problem = facts.problem(work);
+        // Injected input doesn't press Save PDF: the save has the authority of the person who picked
+        // the file, not the automation client's.
+        let injected = WindowHost::of(ui.ctx()).injected_pass();
         let mut form = FormDialog::new(label(tl!("Save as PDF")), Bind::bound(work))
             .ok_label(label(tl!("Save PDF")))
             .ok_enabled(problem.is_none())
@@ -310,8 +314,9 @@ impl StackDialog for PdfOptionsDialog {
                 *section = next;
             }
             // What stops the save, whatever section shows.
-            if let Some(problem) = facts.problem(work) {
-                Notice::new(Tone::Warn, label(&problem)).layout(NoticeLayout::Inline).announce(Politeness::Polite).show(ui);
+            let problem = facts.problem(work);
+            if let Some(problem) = &problem {
+                Notice::new(Tone::Warn, label(problem)).layout(NoticeLayout::Inline).announce(Politeness::Polite).show(ui);
             } else if work.standard.is_some() && !facts.spots.is_empty() {
                 let text = crate::i18n::fmt(
                     tl!("PDF/X leaves out the spot channels ({names}). A plain PDF keeps them as spot plates."),
@@ -319,11 +324,11 @@ impl StackDialog for PdfOptionsDialog {
                 );
                 Notice::new(Tone::Warn, label(&text)).layout(NoticeLayout::Inline).announce(Politeness::Polite).show(ui);
             }
-            true
+            // With this pass's edits: a standard picked in the pass of Save PDF may not fit the
+            // chosen profile. An accepted answer closes the dialog, so it is held back here.
+            problem.is_none() && !injected
         });
         match (shown.accepted, shown.closed) {
-            // Checked again with this pass's edits: a standard picked in the pass of Save PDF may
-            // not fit the chosen profile, and then the dialog stays.
             (Some(work), _) => facts.answer(&work).map(DialogResult::Ok),
             (None, Some(_)) => Some(DialogResult::Cancel),
             (None, None) => None,
@@ -612,6 +617,11 @@ pub fn park(app: &mut PhotocraftApp, path: String, record: &'static str, waiting
         None => dialog(app, &app.session.active().ok_or("no document")?.doc, needs_plates),
     };
     format_prompts::park(app, ParkedSave { doc, path, copy, record, format: ParkedFormat::Pdf(Box::new(waiting)) }, dialog)
+}
+
+/// Whether `id` is the open Save as PDF dialog.
+pub(crate) fn is_open_as(app: &PhotocraftApp, id: DialogId) -> bool {
+    app.framework.dialogs.get::<PdfOptionsDialog>().is_some_and(|dialog| dialog.id() == id)
 }
 
 /// Takes the dialog's answer for the parked save (a `dialogs::TAKERS` entry): writes it on Save

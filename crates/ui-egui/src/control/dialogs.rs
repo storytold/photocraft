@@ -459,6 +459,10 @@ pub(crate) fn method(app: &mut PhotocraftApp, ctx: &egui::Context, req: &Control
     if req.method != "ui.dialog.cancel" && key_of(app, id).as_deref().is_some_and(crate::dialogs::history_copy::owns) {
         return Some(err("Choose and confirm the history copy in the editor; `ui.dialog.cancel` closes it."));
     }
+    // Save as PDF writes the file the person picked, with their authority: they choose and confirm it.
+    if req.method != "ui.dialog.cancel" && crate::dialogs::pdf_options_ui::is_open_as(app, id) {
+        return Some(err("Choose and confirm Save as PDF in the editor; `ui.dialog.cancel` closes it and `app.save` takes the same choices."));
+    }
     Some(match req.method.as_str() {
         "ui.dialog.set" => set(app, ctx, id, p),
         "ui.dialog.confirm" => confirm(app, ctx, id, p),
