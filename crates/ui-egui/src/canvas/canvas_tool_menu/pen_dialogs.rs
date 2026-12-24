@@ -7,6 +7,7 @@
 use craft::ui::contract::Bind;
 use craft::ui::dialog::Alert;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::{SaveKey, set_saved_value};
 use serde_json::{Value, json};
@@ -22,23 +23,23 @@ const COMMANDS: [&str; 7] =
 /// The brush-based tools Stroke Path can stroke with: `path.stroke`'s `tool`, its label and the tool
 /// whose brush it paints with.
 const STROKE_TOOLS: [(&str, &str, Tool); 17] = [
-    ("brush", "Brush", Tool::Brush),
     ("pencil", "Pencil", Tool::Pencil),
+    ("brush", "Brush", Tool::Brush),
     ("eraser", "Eraser", Tool::Eraser),
     ("backgroundEraser", "Background Eraser", Tool::BackgroundEraser),
     ("cloneStamp", "Clone Stamp", Tool::CloneStamp),
     ("patternStamp", "Pattern Stamp", Tool::PatternStamp),
+    ("mixerBrush", "Mixer Brush Tool", Tool::MixerBrush),
     ("healingBrush", "Healing Brush", Tool::Healing),
     ("spotHealingBrush", "Spot Healing Brush", Tool::SpotHealing),
     ("historyBrush", "History Brush", Tool::HistoryBrush),
+    ("smudge", "Smudge", Tool::Smudge),
     ("blur", "Blur", Tool::Blur),
     ("sharpen", "Sharpen", Tool::Sharpen),
-    ("smudge", "Smudge", Tool::Smudge),
     ("dodge", "Dodge", Tool::Dodge),
     ("burn", "Burn", Tool::Burn),
     ("sponge", "Sponge", Tool::Sponge),
-    ("colorReplacement", "Color Replacement", Tool::ColorReplacement),
-    ("mixerBrush", "Mixer Brush", Tool::MixerBrush),
+    ("colorReplacement", "Color Replacement Tool", Tool::ColorReplacement),
 ];
 
 /// The Make Selection operations, in Photoshop's order: (`path.toSelection` mode, label).
@@ -116,10 +117,11 @@ fn fill_memory() -> SaveKey {
 /// current options) and Simulate Pressure, its one remembered row (#2978, #10527).
 fn stroke_params(_: &PhotocraftApp) -> Vec<Param> {
     let tools = STROKE_TOOLS.iter().map(|(key, label, _)| (key.to_string(), tl!(label).to_string().into())).collect();
-    vec![
-        plain("tool", "Tool:", ParamKind::choice(tools, Some("brush".into()))),
-        Param::new("simulatePressure", tl!("Simulate Pressure").to_string(), ParamKind::bool(false)),
-    ]
+    let mut tool = plain("tool", "Tool:", ParamKind::choice(tools, Some("brush".into())));
+    for &(key, _, brush) in &STROKE_TOOLS {
+        tool = tool.option_icon(key, IconSpec::svg(crate::icons::tool_icon(brush)));
+    }
+    vec![tool, Param::new("simulatePressure", tl!("Simulate Pressure").to_string(), ParamKind::bool(false))]
 }
 
 fn clipping_params(_: &PhotocraftApp) -> Vec<Param> {
