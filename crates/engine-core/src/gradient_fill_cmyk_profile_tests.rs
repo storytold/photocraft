@@ -6,7 +6,7 @@ use std::sync::Arc;
 use craft_cms::Builtin;
 use photocraft_color::convert::{CmykSpace, cmyk_to_rgb, rgb_to_cmyk, with_cmyk_space};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{Document, Fill, LayerContent, LayerId};
+use photocraft_doc::{Document, Fill, Layer, LayerContent, LayerId};
 use serde_json::json;
 
 use super::{CREATE, GET, SET, STOP};
@@ -94,14 +94,15 @@ fn a_black_stop_has_the_inks_of_painted_black() {
 }
 
 /// The middle of a red to blue ramp, C, M, Y, K % measured in the reference
-/// application with a Coated FOGRA39 profile. Ours is fitted to the same press data.
+/// application with a Coated FOGRA39 profile. Ours is only fitted to the same press data: its inks
+/// are up to 4.7 points off here, the built-in conversion's 31 points.
 #[test]
 fn the_inks_are_the_measured_ones() {
     let want = [42.0, 73.3, 32.2, 18.0];
     let mut s = session("cmyk", 8, fogra39());
     fill_layer(&mut s, &PAIRS[2], "smooth");
     let got = row(doc(&s))[400].iter().map(|v| v * 100.0).collect::<Vec<_>>();
-    assert!(far(&got, &want) < 15.0, "{got:?}, measured {want:?}");
+    assert!(far(&got, &want) < 5.0, "{got:?}, measured {want:?}");
 }
 
 /// Opening and confirming the gradient, as its editors do, doesn't move the stops or the inks.
@@ -141,17 +142,24 @@ fn a_save_keeps_the_method_and_the_inks() {
     }
 }
 
-/// Leaving CMYK converts the gradient, and a save still finds it baked.
+/// Leaving CMYK converts the gradient from the inks of the document's own profile, as it converts a
+/// solid fill of those inks, and a save still finds it baked.
 #[test]
 fn a_mode_change_converts_the_kept_gradient() {
     for (target, mode) in [(Builtin::SGray, ColorMode::Grayscale), (Builtin::Srgb, ColorMode::Rgb)] {
         let mut s = session("cmyk", 16, fogra39());
         let id = fill_layer(&mut s, &PAIRS[2], "smooth");
         let mut d = doc(&s).clone();
+        let Fill::Gradient { interpolation: Some(src), .. } = fill(&d, id) else { panic!("not a kept gradient") };
+        let space = CmykSpace::for_profile(fogra39().as_ref());
+        let inks = with_cmyk_space(space.as_ref(), || src.stops[0].1.in_mode(ColorMode::Cmyk));
+        d.layers.push(Layer::new("Inks", LayerContent::Fill(Fill::Solid(inks))));
         crate::color_cmds::convert_document(&mut d, target.profile(), craft_cms::Intent::RelativeColorimetric, true).unwrap();
         let Fill::Gradient { stops, opacity_stops, interpolation: Some(src), .. } = fill(&d, id) else { panic!("the kept gradient is gone") };
         assert!(src.stops.iter().all(|(_, c)| c.mode == mode), "{mode:?}: {:?}", src.stops);
         assert!(photocraft_io::gradient_bake::interpolation_matches(src, stops, opacity_stops), "{mode:?}: a save would drop the method");
+        let LayerContent::Fill(Fill::Solid(solid)) = &d.layers.last().unwrap().content else { panic!("not a solid fill") };
+        assert!(far(&src.stops[0].1.to_rgb(), &solid.to_rgb()) < 0.005, "{mode:?}: {:?}, the same inks {solid:?}", src.stops[0]);
     }
 }
 
@@ -224,8 +232,8 @@ fn other_settings_keep_the_printable_stops() {
 #[test]
 fn nearly_equal_stops_are_not_merged() {
     let mut s = session("cmyk", 16, None);
-    let near = json!([[0, [0.4, 0.4, 0.4, 1]], [1, [0.401, 0.401, 0.401, 1]]]);
-    let id = LayerId(s.execute(CREATE, json!({"from": [0, 2], "to": [800, 2], "stops": near})).unwrap()["layer"].as_u64().unwrap());
+    let id = fill_layer(&mut s, &["#666666", "#666666"], "smooth");
+    s.execute(SET, json!({"layer": id.0, "stops": [[0, [0.4, 0.4, 0.4, 1]], [1, [0.401, 0.401, 0.401, 1]]]})).unwrap();
     let kept = |s: &Session| {
         let Fill::Gradient { interpolation: Some(src), .. } = fill(doc(s), id) else { panic!("not a kept gradient") };
         src.stops.clone()
