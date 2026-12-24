@@ -31,8 +31,7 @@ fn a_layer_row_takes_the_reference_history_names() {
     assert_eq!(step(&mut s, "layer.renameLayer", json!({"layer": id, "name": "Sky"})), "Name Change");
     assert_eq!(step(&mut s, "layer.setLabelColor", json!({"layer": id, "color": "red"})), "Color Change");
     assert_eq!(step(&mut s, "layer.hideLayers", json!({"layer": id})), "Layer Visibility");
-    // Showing a layer again is not measured against the reference; it keeps its name.
-    assert_eq!(step(&mut s, "layer.showLayers", json!({"layer": id})), "Show Layer");
+    assert_eq!(step(&mut s, "layer.showLayers", json!({"layer": id})), "Layer Visibility");
 }
 
 #[test]

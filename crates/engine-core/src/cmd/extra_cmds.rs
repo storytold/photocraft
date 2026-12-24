@@ -955,7 +955,7 @@ fn set_visible(s: &mut Session, p: &Value, visible: bool) -> Result<Value> {
         return crate::layer_multi_cmds::set_visible_selected(s, visible);
     }
     let id = layer_param(s, p)?;
-    s.edit_visibility(if visible { "Show Layer" } else { "Layer Visibility" }, |doc, _| {
+    s.edit_visibility("Layer Visibility", |doc, _| {
         doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.visible = visible;
         Ok(())
     })?;
@@ -1591,6 +1591,9 @@ mod layer_from_background_modes_tests;
 mod layer_from_background_visible_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path = "visibility_history_tests.rs"]
+mod visibility_history_tests;
 
 #[cfg(test)]
 #[path = "layer_from_background_history_tests.rs"]
