@@ -1,5 +1,5 @@
 //! #27457: Reset All Locked Settings opens every lock and puts each section that was locked back to the current preset's
-//! state; the other sections and the tip stay.
+//! state; Smoothing, the other sections and the tip stay.
 
 use photocraft_engine::paint::{BrushPreset, Control, GrayTile, Pattern, brush::PresetCaptures, brush::SectionLocks};
 use serde_json::json;
@@ -84,7 +84,7 @@ fn a_locked_section_goes_back_to_a_preset_that_has_it_on() {
 
 #[test]
 fn every_section_that_can_be_locked_goes_back_to_the_preset() {
-    for (section, (name, _)) in SECTIONS.iter().enumerate().skip(1) {
+    for (section, (name, _)) in SECTIONS.iter().enumerate().skip(1).filter(|(_, (name, _))| *name != "Smoothing") {
         let mut app = app();
         pick(&mut app, "Plain");
         let preset = (*app.session.tools.brush).clone();
@@ -99,6 +99,21 @@ fn every_section_that_can_be_locked_goes_back_to_the_preset() {
         assert_eq!(section_flag(&mut brush, section), section_flag(&mut expected, section), "{}", name);
         assert_eq!(brush.locks, SectionLocks::default(), "{}", name);
     }
+}
+
+/// Picking a preset never changes the tool's Smoothing, so the reset leaves it alone, too.
+#[test]
+fn a_locked_smoothing_keeps_its_settings_and_only_its_lock_opens() {
+    let mut app = app();
+    set(&mut app, |b| {
+        b.smoothing.amount = 0.5;
+        b.smoothing.pulled_string = true;
+        b.locks.smoothing = true;
+    });
+    let mut expected = (*app.session.tools.brush).clone();
+    reset_locks(&mut app);
+    expected.locks = SectionLocks::default();
+    assert_eq!(*app.session.tools.brush, expected);
 }
 
 #[test]

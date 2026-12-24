@@ -204,7 +204,8 @@ pub fn clear_brush_controls(current: &BrushSettings) -> BrushSettings {
 }
 
 /// `current` with every lock open and each section that was locked as `preset`, the current preset's brush, has it
-/// (#27457). Without a preset, or while its library is still loading, the sections keep their settings.
+/// (#27457). Smoothing stays the tool's, as when a preset is picked. Without a preset, or while its library is still
+/// loading, the sections keep their settings.
 fn reset_locked_sections(current: &BrushSettings, preset: Option<&BrushSettings>) -> BrushSettings {
     let mut b = current.clone();
     b.locks = photocraft_paint::brush::SectionLocks::default();
@@ -243,9 +244,6 @@ fn reset_locked_sections(current: &BrushSettings, preset: Option<&BrushSettings>
         b.build_up = p.build_up;
         b.build_up_rate = p.build_up_rate;
     }
-    if l.smoothing {
-        b.smoothing = p.smoothing.clone();
-    }
     if l.protect_texture {
         b.protect_texture = p.protect_texture;
     }
@@ -273,7 +271,7 @@ pub(crate) enum BrushSettingsCommand {
     /// Turn off every unlocked section except Smoothing and reset its options.
     #[command(label = "Clear Brush Controls")]
     ClearControls,
-    /// Unlock every section and put the locked ones back to the current preset.
+    /// Unlock every section and put the locked ones except Smoothing back to the current preset.
     #[command(label = "Reset All Locked Settings")]
     ResetLocks,
     /// Copy the Texture settings to the other tools that have Texture on.
