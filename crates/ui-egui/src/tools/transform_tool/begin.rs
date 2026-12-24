@@ -11,8 +11,8 @@ use super::preview::{
     prepare_lone, prepare_several, shows_smart_filters, warp_preview_image,
 };
 use super::{
-    Arc, BezierMesh, CAS_ONLY_SCALES, Color32, DocId, Document, Follow, Homography, LOCKED, LayerContent, LayerId, MadeLayer, OpenPreview, OtherTexels,
-    PhotocraftApp, Warp, WarpStyle, default_interpolation, json, settings, swap_mode_texels,
+    Arc, BezierMesh, CAS_ONLY_SCALES, Color32, DocId, Document, Follow, Homography, LINKED_LOCKED, LOCKED, LayerContent, LayerId, MadeLayer, OpenPreview,
+    OtherTexels, PhotocraftApp, TRANSFORM_LINKED_LOCKED, Warp, WarpStyle, default_interpolation, json, settings, swap_mode_texels,
 };
 use crate::state::{FreeTransform, Placed, SessionWarp, placed_state};
 
