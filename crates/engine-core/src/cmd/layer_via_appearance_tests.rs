@@ -59,6 +59,14 @@ fn layer_via_cut_keeps_opacity_and_blend_mode() {
     check_new_layer(&s);
 }
 
+#[test]
+fn layer_via_cut_without_a_selection_still_makes_a_plain_layer() {
+    let mut s = red_square();
+    s.execute("select.deselect", json!({})).unwrap();
+    s.execute("layer.new.layerViaCut", json!({})).unwrap();
+    assert_eq!((active(&s).opacity, active(&s).blend), (1.0, BlendMode::Normal));
+}
+
 /// The Background has no look of its own to pass on.
 #[test]
 fn layer_via_copy_of_the_background_is_a_plain_layer() {

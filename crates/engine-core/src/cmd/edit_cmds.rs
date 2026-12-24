@@ -1001,8 +1001,10 @@ fn layer_via(s: &mut Session, cut: bool) -> Result<Value> {
         }
         let source = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         let mut l = Layer::raster(doc.next_layer_name("Layer"), clip.surface.format());
-        l.opacity = source.opacity;
-        l.blend = source.blend;
+        if has_sel {
+            l.opacity = source.opacity;
+            l.blend = source.blend;
+        }
         if !cut {
             l.effects = source.effects.clone();
         }
