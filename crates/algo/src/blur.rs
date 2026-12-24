@@ -7,17 +7,7 @@ use crate::image::{Edge, Image, premultiply, unpremultiply};
 use crate::photo_util::par_rows;
 use crate::{Ctx, FilterParams, RadialMethod, RadialQuality};
 
-#[cfg(test)]
-use self::motion as motion_rows;
-
-pub(crate) mod motion_apply;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod motion_bench;
-mod motion_fft;
-#[cfg(test)]
-mod motion_fft_tests;
-#[cfg(test)]
-mod motion_tests;
+pub(crate) mod motion;
 pub(crate) mod radial;
 
 /// Normalized Gaussian kernel with standard deviation `sigma` (radius 3σ).
@@ -503,85 +493,6 @@ fn average_samples(src: &Image, out: Rect, ctx: &Ctx, (edge, area): (Edge, Rect)
     #[cfg(target_arch = "wasm32")]
     {
         res.chunks_mut(ow * n).enumerate().for_each(|(row, data)| process_row(out.y0 + row as i32, data));
-    }
-    res
-}
-
-/// Sample offsets of a motion blur of `distance` at `angle`, relative to the pixel centre.
-fn motion_offsets(angle: f32, distance: f32) -> Vec<(f32, f32)> {
-    let d = distance.abs();
-    let (s, c) = angle.to_radians().sin_cos();
-    let steps = d.ceil() as i32;
-    (0..=steps)
-        .map(|i| {
-            let t = i as f32 / steps as f32 - 0.5;
-            (c * d * t, -s * d * t)
-        })
-        .collect()
-}
-
-/// Motion blur: the mean of bilinear samples along a line centred on the pixel. The offsets are the
-/// same for every pixel, so their bilinear taps are merged once into a fixed kernel, which is
-/// applied tap by tap to whole rows of a premultiplied window (the same premultiplied mean the
-/// per-sample loop takes, summed in another order).
-pub(crate) fn motion(src: &Image, out: Rect, ctx: &Ctx, angle: f32, distance: f32) -> Vec<f32> {
-    if distance.abs() < 0.5 {
-        return src.crop(out);
-    }
-    let offs = motion_offsets(angle, distance);
-    let k = 1.0 / offs.len() as f32;
-    // Merged taps (dx, dy, weight), in the order first seen.
-    let mut taps: Vec<(i32, i32, f32)> = Vec::new();
-    let mut slot = std::collections::HashMap::new();
-    for &(ox, oy) in &offs {
-        let (x0, y0) = (ox.floor(), oy.floor());
-        let (ax, ay) = (ox - x0, oy - y0);
-        let (x0, y0) = (x0 as i32, y0 as i32);
-        for (dx, dy, w) in [(0, 0, (1.0 - ax) * (1.0 - ay)), (1, 0, ax * (1.0 - ay)), (0, 1, (1.0 - ax) * ay), (1, 1, ax * ay)] {
-            if w <= 0.0 {
-                continue;
-            }
-            let i = *slot.entry((x0 + dx, y0 + dy)).or_insert_with(|| {
-                taps.push((x0 + dx, y0 + dy, 0.0));
-                taps.len() - 1
-            });
-            taps[i].2 += w * k;
-        }
-    }
-    let reach = taps.iter().map(|t| t.0.abs().max(t.1.abs())).max().unwrap_or(0);
-    let n = src.ch;
-    let win = out.inflate(reach);
-    let ww = win.width() as usize;
-    // Premultiplied window; outside the source reads as transparent, as the sampler does.
-    let mut pw = vec![0.0f32; ww * win.height() as usize * n];
-    for y in win.y0..win.y1 {
-        for x in win.x0..win.x1 {
-            let i = ((y - win.y0) as usize * ww + (x - win.x0) as usize) * n;
-            let a = if ctx.alpha { src.get(x, y, n - 1) } else { 1.0 };
-            for c in 0..n {
-                let v = src.get(x, y, c);
-                pw[i + c] = if ctx.alpha && c < n - 1 { v * a } else { v };
-            }
-        }
-    }
-    let (ow, oh) = (out.width() as usize, out.height() as usize);
-    let mut res = vec![0.0f32; ow * oh * n];
-    let r = reach as usize;
-    for (oy, row) in res.chunks_exact_mut(ow * n).enumerate() {
-        for &(dx, dy, w) in &taps {
-            let start = ((oy + r).wrapping_add_signed(dy as isize) * ww + r.wrapping_add_signed(dx as isize)) * n;
-            for (o, v) in row.iter_mut().zip(&pw[start..start + ow * n]) {
-                *o += w * v;
-            }
-        }
-        if ctx.alpha {
-            for px in row.chunks_exact_mut(n) {
-                let a = px[n - 1];
-                for v in px.iter_mut().take(n - 1) {
-                    *v = if a > 1e-7 { *v / a } else { 0.0 };
-                }
-            }
-        }
     }
     res
 }
