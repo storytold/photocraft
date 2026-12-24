@@ -517,8 +517,9 @@ pub enum DynamicPosition {
 
 /// Dynamic Text settings of a type layer, as a PSD stores them in its type descriptor. The
 /// spacings are the fractions the file holds (1 = 100 %), so they survive a save unchanged.
-/// Nothing lays Circle, Arch or Bow type out yet: a layer keeps the pixels its file has until
-/// it is edited, and one the file has no pixels for is drawn as ordinary type.
+/// The text engine fits Block type to its text box or shape. Nothing lays Circle, Arch or Bow
+/// type out yet: a layer keeps the pixels its file has until it is edited, and one the file has
+/// no pixels for is drawn as ordinary type.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default)]
 pub struct DynamicText {
@@ -542,7 +543,7 @@ impl Default for DynamicText {
 impl DynamicText {
     pub const WORD_SPACING_MIN: f32 = 0.0;
     pub const WORD_SPACING_MAX: f32 = 3.0;
-    pub const LINE_SPACING_MIN: f32 = -0.5;
+    pub const LINE_SPACING_MIN: f32 = 0.0;
     pub const LINE_SPACING_MAX: f32 = 2.0;
 
     /// `layout` with the settings a new conversion gets: 100 % word spacing, 25 % line spacing,
