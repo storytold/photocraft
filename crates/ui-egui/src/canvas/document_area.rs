@@ -68,6 +68,8 @@ pub(crate) fn each_pass(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     crate::gradient_ui::live_overlay::prune_shared_selections(app);
     retain_gpu_documents(app);
+    // A Move drag's finished snapshot render, taken once for every view of the document (before any is prepared).
+    crate::move_ui::collect_snapshot(app, ctx);
     publish_shown(app);
     crate::transform_tool::poll_preview(app, ctx);
     crate::cas_transform::tick(app, ctx);

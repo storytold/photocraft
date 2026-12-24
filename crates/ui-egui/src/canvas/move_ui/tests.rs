@@ -952,6 +952,7 @@ fn a_snapshot_uploads_straight_alpha_the_way_the_canvas_does() {
     tx.send(photocraft_compose::Buffer { rect: Rect::new(0, 0, 1, 1), px }).unwrap();
     let ctx = egui::Context::default();
     let xf = CanvasView::new(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 800.0)), Point::new(2048.0, 2048.0), 0.1);
+    super::collect_snapshot(&mut app, &ctx);
     let _ = super::snapshot_shapes(&mut app, &ctx, &xf, 0);
     let mut delta = ctx.tex_manager().write().take_delta();
     let texel = delta
@@ -1169,6 +1170,7 @@ fn a_costly_drag_snapshot_stays_on_the_board_holding_the_layer() {
     tx.send(photocraft_compose::Buffer { rect: Rect::new(0, 0, 1, 1), px }).unwrap();
     let ctx = egui::Context::default();
     let xf = CanvasView::new(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 800.0)), Point::new(2048.0, 2048.0), 0.1);
+    super::collect_snapshot(&mut app, &ctx);
     let _ = super::snapshot_shapes(&mut app, &ctx, &xf, 0);
     // Arrived: the next frame hides the layers and draws it.
     let _ = super::display_doc(&mut app, 0);
@@ -1267,6 +1269,7 @@ fn each_display_converts_the_snapshot_itself() {
     let keys = |app: &PhotocraftApp| {
         app.move_preview.as_ref().and_then(|p| p.snapshot.as_ref()).map(|s| s.textures.iter().map(|(k, _)| *k).collect::<Vec<_>>()).unwrap()
     };
+    super::collect_snapshot(&mut app, &ctx);
     let _ = super::snapshot_shapes(&mut app, &ctx, &xf, 0);
     let first = keys(&app);
     assert_eq!(first.len(), 1, "the first display's texture");
@@ -1557,7 +1560,7 @@ fn in_group(app: &mut PhotocraftApp, f: fn(&mut photocraft_doc::Layer)) {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_large_layer_drags_as_a_snapshot_only_where_that_looks_like_the_live_drag() {
-    let live: [(&str, Setup); 8] = [
+    let live: [(&str, Setup); 12] = [
         ("under a layer that stays put", |app| {
             add_above(app, |l| l.surface_mut().unwrap().fill_rect(Rect::new(9, 9, 99, 99), &[0.0, 0.0, 1.0, 1.0]));
         }),
@@ -1573,6 +1576,24 @@ fn a_large_layer_drags_as_a_snapshot_only_where_that_looks_like_the_live_drag() 
         ("in a group with a mask", |app| in_group(app, |g| g.mask = Some(photocraft_doc::LayerMask::reveal_all()))),
         ("in a faded group", |app| in_group(app, |g| g.opacity = 0.5)),
         ("in Pixel Art Preview", |app| app.ui.view.pixel_art_preview = true),
+        ("with Proof Colors on", |app| {
+            app.session.execute("view.proofColors", json!({"on": true})).unwrap();
+        }),
+        ("with Gamut Warning on", |app| {
+            app.session.execute("view.gamutWarning", json!({"on": true})).unwrap();
+        }),
+        ("a shape reaching past the canvas", |app| {
+            app.session.execute("shape.create", json!({"kind": "rect", "rect": [-100, -100, 3300, 2300], "fill": "#0000ff"})).unwrap();
+        }),
+        ("a shape painted with an unlinked pattern", |app| {
+            app.session.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 3050, 2028], "fill": "#0000ff"})).unwrap();
+            edit_active(app, |l| {
+                if let photocraft_doc::LayerContent::Shape(sh) = &mut l.content {
+                    sh.fill =
+                        Some(photocraft_doc::Fill::Pattern { name: "p".into(), scale: 1.0, id: String::new(), angle: 0.0, link: false, phase: (0.0, 0.0) });
+                }
+            });
+        }),
         ("holding three small patches far apart only", |app| {
             edit_active(app, |l| {
                 let s = l.surface_mut().unwrap();
@@ -1610,6 +1631,12 @@ fn a_large_layer_drags_as_a_snapshot_only_where_that_looks_like_the_live_drag() 
     add_above(&mut app, |_| {});
     start_costly_drag(&mut app);
     assert!(super::snapshot_drag(&app), "a linked mask and the opacity move along, the group is plain, the layer above empty");
+
+    // A shape that stays inside the canvas keeps the picture: its stored pixels are all there is of it.
+    let mut app = large_layer_app();
+    app.session.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 3050, 2028], "fill": "#0000ff"})).unwrap();
+    start_costly_drag(&mut app);
+    assert!(super::snapshot_drag(&app), "a shape strictly inside the canvas");
 
     // Zoomed in, the snapshot would be soft: also in another view of the document, and where the
     // pixel aspect ratio widens the pixels.
@@ -1655,6 +1682,66 @@ fn a_snapshot_never_shows_over_the_layer_it_stands_for() {
     assert!(!shown.layer(moving).unwrap().visible);
     assert!(!super::snapshot_shapes(&mut app, &ctx, &xf, 0).is_empty(), "the snapshot in its place");
     ctx.tex_manager().write().take_delta().clear();
+}
+
+/// An ⌥-drag copies the layers once the pointer has moved a little, which makes a new revision: the
+/// preview is built for the copy, not for the original layers (whose snapshot render would hold the
+/// only slot, leaving the copy's drag live to its end).
+#[test]
+fn an_alt_drag_builds_its_snapshot_for_the_copy() {
+    let mut app = large_layer_app();
+    let alt = egui::Modifiers { alt: true, ..Default::default() };
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 2048.0, y: 64.0, pressure: 1.0 }, alt);
+    assert!(super::display_doc(&mut app, 0).is_none(), "the canvas shows the document");
+    assert!(app.move_preview.is_none(), "nothing is built for the layers about to be copied");
+    drop(super::SnapshotSlot::take().expect("no render of the original holds the slot"));
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 2148.0, y: 94.0, pressure: 1.0 }, alt);
+    assert!(crate::move_mods::duplicated(&app), "the copy is made");
+    let _ = super::display_doc(&mut app, 0);
+    assert!(super::snapshot_drag(&app), "the copy's drag follows the pointer as a snapshot");
+}
+
+/// The render of a snapshot is taken once, at the start of the frame (`each_pass`), not by the view
+/// that draws it: a view prepared earlier in the frame than the one that took it would show the
+/// layers hidden (the views share the canvas's texture) without the picture.
+#[test]
+fn a_snapshot_render_is_taken_at_the_start_of_the_frame_for_every_view() {
+    let mut app = banded();
+    start_costly_drag(&mut app);
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).expect("a snapshot").rx = Some(rx);
+    let px = photocraft_raster::scratch::take(1, [1.0, 0.0, 0.0, 1.0]);
+    tx.send(photocraft_compose::Buffer { rect: Rect::new(0, 0, 1, 1), px }).unwrap();
+    let ctx = egui::Context::default();
+    let xf = CanvasView::new(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 800.0)), Point::new(2048.0, 2048.0), 0.1);
+    let picture = |app: &PhotocraftApp| app.move_preview.as_ref().and_then(|p| p.snapshot.as_ref()).is_some_and(|s| s.picture.is_some());
+    let _ = super::snapshot_shapes(&mut app, &ctx, &xf, 0);
+    assert!(!picture(&app), "drawing a view takes nothing");
+    super::super::document_area::each_pass(&mut app, &ctx);
+    assert!(picture(&app), "the frame's start took it");
+    ctx.tex_manager().write().take_delta().clear();
+}
+
+/// The Navigator draws the snapshot where the canvas does, over the document in its preview box.
+#[test]
+fn a_snapshot_is_placed_in_the_navigator_box_like_on_the_canvas() {
+    let mut app = banded();
+    start_costly_drag(&mut app);
+    let px = photocraft_raster::scratch::take(1, [1.0, 0.0, 0.0, 1.0]);
+    app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).expect("a snapshot").picture =
+        Some(photocraft_compose::Buffer { rect: Rect::new(0, 0, 1, 1), px });
+    let ctx = egui::Context::default();
+    let doc = app.session.active().unwrap().doc.size;
+    let navigator = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(200.0, 200.0));
+    let (w, h) = (f64::from(doc.width), f64::from(doc.height));
+    let to_box = |p: Point| egui::pos2(navigator.min.x + (p.x / w) as f32 * navigator.width(), navigator.min.y + (p.y / h) as f32 * navigator.height());
+    assert!(super::snapshot_mesh(&mut app, &ctx, 0, to_box).is_none(), "not while the canvas still shows the layers");
+    let _ = super::display_doc(&mut app, 0).expect("the canvas hides the layers");
+    let Some(egui::Shape::Mesh(mesh)) = super::snapshot_mesh(&mut app, &ctx, 0, to_box) else { panic!("the Navigator draws the snapshot") };
+    ctx.tex_manager().write().take_delta().clear();
+    assert!(mesh.vertices.iter().all(|v| navigator.expand(0.01).contains(v.pos)), "inside the box: {:?}", mesh.vertices);
+    let (left, right) = (mesh.vertices[0].pos.x, mesh.vertices[1].pos.x);
+    assert!((right - left) > navigator.width() * 0.9, "the band spans the document: {left}..{right}");
 }
 
 /// In the running window, every frame of a drag shows the layer once: the frame that hides it on the
@@ -1723,7 +1810,16 @@ fn the_frame_that_hides_the_layer_draws_its_snapshot() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_snapshot_drag_goes_on_live_once_the_view_no_longer_suits_it() {
-    let changes: [(&str, Setup); 2] = [("zoomed in", |app| app.ui.views[0].zoom = 4.0), ("in Pixel Art Preview", |app| app.ui.view.pixel_art_preview = true)];
+    let changes: [(&str, Setup); 4] = [
+        ("zoomed in", |app| app.ui.views[0].zoom = 4.0),
+        ("in Pixel Art Preview", |app| app.ui.view.pixel_art_preview = true),
+        ("with Proof Colors", |app| {
+            app.session.execute("view.proofColors", json!({"on": true})).unwrap();
+        }),
+        ("with Gamut Warning", |app| {
+            app.session.execute("view.gamutWarning", json!({"on": true})).unwrap();
+        }),
+    ];
     for (case, change) in changes {
         let mut app = large_layer_app();
         app.ui.views[0].zoom = 0.25;

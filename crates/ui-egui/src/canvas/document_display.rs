@@ -643,8 +643,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         if prepared.is_some() {
             picture_cost(ctx, &mut picture_ms, "picture", picture_started);
         }
-        // A Move drag's picture of the layers, at the pointer, in every view of the dragged document. After the
-        // document is prepared, which hides the layers: the pass that hides them draws it.
+        // A Move drag's picture of the layers, at the pointer, in every view of the dragged document (its render was
+        // taken for all of them at the start of the frame, `move_ui::collect_snapshot`). Drawn after the document is
+        // prepared, which hides the layers: the pass that hides them draws it.
         clipping.extend(crate::move_ui::snapshot_shapes(app, ctx, &space.view, idx));
         // The grid reads the committed composite; with the GPU picture on there is no CPU one yet.
         let grid_prep = (app.ui.view.shows(app.ui.view.show.pixel_grid) && matches!(prepared, Some(Prepared::Gpu(_))))

@@ -379,35 +379,54 @@ fn snapshot_pool() -> Option<&'static rayon::ThreadPool> {
     .as_ref()
 }
 
-/// A costly drag's snapshot at the pointer, once its render has arrived (taking it), as shapes for
-/// the picture slot of a canvas showing document `idx` (over the picture, under the controls):
-/// none unless the drag is in that document.
+/// Takes the finished render of a drag's snapshot, if it has arrived. Once per frame, before any
+/// view of the document is prepared (`document_area::each_pass`): the first view to be prepared
+/// with the picture hides the layers in the GPU texture all views share, so every view must see
+/// the picture in the same frame, or the others would paint the texture without the layers and
+/// without the picture.
+pub(crate) fn collect_snapshot(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let Some(s) = app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()) else { return };
+    let Some(rx) = &s.rx else { return };
+    match rx.try_recv() {
+        Ok(buf) => {
+            let size = [buf.rect.width() as usize, buf.rect.height() as usize];
+            if buf.px.len() == size[0] * size[1] {
+                s.picture = Some(buf);
+                // This frame's views hide the layers under it (`display_doc`).
+                ctx.request_repaint();
+            }
+            s.rx = None;
+        }
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => s.rx = None,
+        // The render thread can't wake the UI: look again soon, even if the pointer rests.
+        Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
+    }
+}
+
+/// A drag's snapshot at the pointer, as shapes for the picture slot of a canvas showing document
+/// `idx` (over the picture, under the controls): none unless the drag is in that document.
 pub(crate) fn snapshot_shapes(app: &mut PhotocraftApp, ctx: &egui::Context, view: &craft::behavior::CanvasView, idx: usize) -> Vec<egui::Shape> {
+    snapshot_mesh(app, ctx, idx, |p| view.to_screen(p)).into_iter().collect()
+}
+
+/// A drag's snapshot at the pointer as one mesh, its document points placed by `to_screen`, for
+/// whatever shows document `idx` (a canvas, or the Navigator) while the canvas's texture has the
+/// moving layers hidden: nothing until it does ([`collect_snapshot`] takes the render).
+pub(crate) fn snapshot_mesh(
+    app: &mut PhotocraftApp,
+    ctx: &egui::Context,
+    idx: usize,
+    to_screen: impl Fn(craft::behavior::kurbo::Point) -> egui::Pos2,
+) -> Option<egui::Shape> {
     if !app.move_preview.as_ref().is_some_and(|p| app.session.documents().get(idx).is_some_and(|st| st.doc.id == p.doc)) {
-        return Vec::new();
+        return None;
     }
     let offset = drag_offset(app);
     // Converted for the monitor the way the canvas is, so the layers keep their colours in the drag.
     let doc = app.move_preview.as_ref().and_then(|p| app.session.documents().iter().find(|st| st.doc.id == p.doc)).map(|st| st.doc.clone());
     let display = doc.and_then(|d| super::display::canvas_display(app, &d, crate::monitor_status::view_display(app, ctx)).0);
-    let Some(p) = app.move_preview.as_mut() else { return Vec::new() };
-    let Some(s) = p.snapshot.as_mut() else { return Vec::new() };
-    if let Some(rx) = &s.rx {
-        match rx.try_recv() {
-            Ok(buf) => {
-                let size = [buf.rect.width() as usize, buf.rect.height() as usize];
-                if buf.px.len() == size[0] * size[1] {
-                    s.picture = Some(buf);
-                    // The next frame hides the layers under it (`display_doc`), with or without input.
-                    ctx.request_repaint();
-                }
-                s.rx = None;
-            }
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => s.rx = None,
-            // The render thread can't wake the UI: look again soon, even if the pointer rests.
-            Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
-        }
-    }
+    let p = app.move_preview.as_mut()?;
+    let s = p.snapshot.as_mut()?;
     let key = display.as_ref().map_or(0, |d| d.key);
     if let Some(picture) = &s.picture
         && !s.textures.iter().any(|(k, _)| *k == key)
@@ -421,23 +440,20 @@ pub(crate) fn snapshot_shapes(app: &mut PhotocraftApp, ctx: &egui::Context, view
     }
     // Until the canvas hides the layers (`display_doc`: not while the pointer rests where it pressed),
     // the picture would show them twice.
-    if p.shown.is_none() {
-        return Vec::new();
-    }
-    let texture = s.textures.iter().find(|(k, _)| *k == key).map(|(_, t)| t);
-    let (Some(texture), Some((dx, dy))) = (texture, offset) else { return Vec::new() };
-    let Some((r, uvs)) = snapshot_quad(s.rect.translate(dx, dy), s.clip) else { return Vec::new() };
+    p.shown.as_ref()?;
+    let texture = s.textures.iter().find(|(k, _)| *k == key).map(|(_, t)| t)?;
+    let (r, uvs) = snapshot_quad(s.rect.translate(offset?.0, offset?.1), s.clip)?;
     let corners = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)];
     let mut mesh = egui::Mesh::with_texture(texture.id());
     for ((x, y), uv) in corners.into_iter().zip(uvs) {
         mesh.vertices.push(egui::epaint::Vertex {
-            pos: view.to_screen(craft::behavior::kurbo::Point::new(f64::from(x), f64::from(y))),
+            pos: to_screen(craft::behavior::kurbo::Point::new(f64::from(x), f64::from(y))),
             uv,
             color: egui::Color32::WHITE,
         });
     }
     mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
-    vec![egui::Shape::mesh(mesh)]
+    Some(egui::Shape::mesh(mesh))
 }
 
 /// The part of a snapshot drawn at `full` that lies on `clip` (the canvas, or the artboard holding
@@ -525,6 +541,12 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         app.move_preview = None;
         return None;
     };
+    // An ⌥-drag's copy is made once the pointer has moved a little, which is a new revision: a
+    // preview (and a snapshot render holding the only slot) of the original layers would be
+    // discarded at once. The canvas shows the document until then.
+    if crate::move_mods::copy_pending(app) {
+        return None;
+    }
     let aim = if app.vector_mask_targeted() { MoveAim::VectorMask } else { MoveAim::from(app.layer_mask_targeted()) };
     let st = app.session.documents().get(idx)?;
     let (doc_id, revision, doc) = (st.doc.id, st.revision, st.doc.clone());
@@ -707,8 +729,9 @@ const SNAPSHOT_AREA_PX: u64 = 6_000_000;
 /// as a snapshot than live, though few layers are redrawn: each live step cuts, converts and
 /// uploads all their tiles again. Stricter than for a drag too costly to show live, as this one can
 /// stay live: nothing that stays put shows above them (the snapshot covers it), nothing in them
-/// depends on what lies below or on a mask that stays put, no group fades them together with layers
-/// that stay put, and the document's views suit it ([`views_suit_snapshot`]).
+/// depends on what lies below or on a mask that stays put, no shape among them is drawn again at
+/// each offset ([`shape_renders_again`]), no group fades them together with layers that stay put,
+/// and the document's views suit it ([`views_suit_snapshot`]).
 fn smoother_as_snapshot(app: &PhotocraftApp, idx: usize, doc: &Document, bounds: Option<Rect>, moving: &[LayerId]) -> bool {
     use photocraft_doc::{Layer, LayerContent};
     let Some(b) = bounds else { return false };
@@ -748,6 +771,7 @@ fn smoother_as_snapshot(app: &PhotocraftApp, idx: usize, doc: &Document, bounds:
             return !above || photocraft_compose::change_bounds(l, doc.bounds()).is_some_and(|r| r.is_empty());
         }
         !matches!(l.content, LayerContent::Adjustment(_) | LayerContent::Filter(_))
+            && !(moves && shape_renders_again(l, canvas))
             && (moves || l.opacity >= 1.0 && l.fill_opacity >= 1.0)
             && l.excluded_channels == 0
             && l.blend_if.is_default()
@@ -759,15 +783,21 @@ fn smoother_as_snapshot(app: &PhotocraftApp, idx: usize, doc: &Document, bounds:
 }
 
 /// Whether every view of document `idx` shows a snapshot of the layers over `bounds` as it would
-/// show them live: the plain composite, its pixels averaged as the snapshot's are, no pixel of the
-/// snapshot drawn over more than two of the screen in either direction.
+/// show them live: the plain composite (no Proof Colors or Gamut Warning, which the canvas applies
+/// through its display LUT and the snapshot's conversion lacks), its pixels averaged as the
+/// snapshot's are, no pixel of the snapshot drawn over more than two of the screen in either
+/// direction.
 fn views_suit_snapshot(app: &PhotocraftApp, idx: usize, doc: &Document, bounds: Rect) -> bool {
     use super::document_windows::{view_of, views_of};
+    use photocraft_engine::color_cmds::ColorExt as _;
     let front = app.ui.views.get(idx).map_or(1.0, |v| v.zoom);
     let zoom = views_of(app, doc.id).into_iter().filter_map(|key| view_of(app, key)).fold(front, |z, v| z.max(v.zoom));
     let reduction = bounds.width().max(bounds.height()).div_ceil(SNAPSHOT_SIDE) as f32;
+    let proof = app.session.color().proof(doc.id);
     reduction * zoom * app.ui.view.display_aspect().max(1.0) <= 2.0
         && !app.ui.view.pixel_art_preview
+        && !proof.enabled
+        && !proof.gamut_warning
         && app.session.documents().get(idx).is_some_and(|st| st.channel_view.is_plain(doc))
 }
 
@@ -880,6 +910,23 @@ fn shape_reach(l: &photocraft_doc::Layer, canvas: Rect) -> Option<Rect> {
     let photocraft_doc::LayerContent::Shape(sh) = &l.content else { return None };
     let b = photocraft_vector::CompiledShape::new(sh, photocraft_vector::DEFAULT_TOLERANCE, canvas).bounds()?;
     Some(photocraft_compose::effects::output_bounds(l, b))
+}
+
+/// Whether the live drag renders shape layer `l` again at every offset (`shift_shape`) instead of
+/// shifting the pixels it stores: it reaches the canvas edge or past it (the stored pixels are cut
+/// there, and a snapshot made from them would show a straight edge where the rest comes into
+/// view), or it is painted with a pattern that is not linked to it (the pattern stays where the
+/// document tiles it while the shape moves over it, which a snapshot carrying the pattern along
+/// can't show). `false` for other layers.
+fn shape_renders_again(l: &photocraft_doc::Layer, canvas: Rect) -> bool {
+    let photocraft_doc::LayerContent::Shape(sh) = &l.content else { return false };
+    let unlinked = |f: &photocraft_doc::Fill| matches!(f, photocraft_doc::Fill::Pattern { link: false, .. });
+    if sh.fill.as_ref().is_some_and(unlinked) || sh.stroke.as_ref().is_some_and(|s| unlinked(&s.paint)) {
+        return true;
+    }
+    let inside = |r: Rect| !r.is_empty() && r.x0 > canvas.x0 && r.y0 > canvas.y0 && r.x1 < canvas.x1 && r.y1 < canvas.y1;
+    // The stored pixels too: an empty cache can be an off-canvas shape moving back into view.
+    !shape_reach(l, canvas).is_some_and(inside) || !sh.cache.as_ref().is_some_and(|c| inside(photocraft_compose::bounds::content_bounds(c)))
 }
 
 /// `ids` and every layer inside them (groups move their contents), in document order. Only the
