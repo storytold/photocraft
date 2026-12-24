@@ -304,7 +304,8 @@ pub(crate) fn strips(app: &PhotocraftApp, host: CanvasHost) -> Option<Rulers<'st
     })
 }
 
-/// Whether an edit that waits for its commit or cancel holds the canvas: text, a transform or warp, or a crop.
+/// Whether an edit that waits for its commit or cancel holds the canvas: text, a transform or warp, a crop, or
+/// strokes of the Remove tool.
 fn modal_edit(app: &PhotocraftApp) -> bool {
     let ui = &app.ui;
     ui.text_edit.is_some()
@@ -315,6 +316,7 @@ fn modal_edit(app: &PhotocraftApp) -> bool {
         || app.distort.active()
         || crate::crop_ui::pending(app)
         || crate::perspective_crop_ui::pending(app)
+        || crate::retouch_ui::bar::strokes_wait(app)
 }
 
 /// Whether the primary button went down this pass over the top or left ruler strip of the canvas shown over `canvas`,

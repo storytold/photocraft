@@ -90,3 +90,17 @@ fn a_double_click_during_text_editing_or_a_transform_opens_nothing() {
         assert!(ui.text_edit.is_some() || ui.transform.is_some(), "{command} goes on");
     }
 }
+
+#[test]
+fn a_double_click_while_remove_strokes_wait_opens_nothing_and_keeps_them() {
+    let mut h = canvas(false);
+    h.state_mut().ui.tool = Tool::Remove;
+    h.state_mut().ui.tool_options.remove_after_each_stroke = false;
+    crate::retouch_ui::remove_pending_add(h.state_mut(), &[[30.0, 30.0, 1.0], [60.0, 60.0, 1.0]]);
+    h.run_steps(2);
+    assert_eq!(h.state().remove_pending.len(), 1, "a stroke waits");
+    let at = ruler_at(&h, true, 60.0, 40.0);
+    click(&mut h, at, 2);
+    assert_eq!(page(&h), None);
+    assert_eq!(h.state().remove_pending.len(), 1, "the stroke still waits");
+}
