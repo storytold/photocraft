@@ -156,6 +156,11 @@ impl ChannelView {
 
 pub use crate::state::QuickMaskOptions;
 
+/// Whether `doc` is a Multichannel document whose only channel is an ink.
+pub(crate) fn is_lone_ink(doc: &Document) -> bool {
+    doc.mode == ColorMode::Multichannel && matches!(doc.channels.as_slice(), [ink] if ink.spot.is_some())
+}
+
 /// Keep the view valid after the document changed (undo, deleted channels, mode changes).
 pub(crate) fn fix_view(st: &mut DocState) {
     let n = st.doc.channels.len();
@@ -169,6 +174,11 @@ pub(crate) fn fix_view(st: &mut DocState) {
     {
         let v = &mut st.channel_view;
         v.alpha_visible.truncate(n);
+        // Outside Quick Mask the only ink is the picture, so its eye is on (#28410): the canvas
+        // could not tell it from an ink hidden in Quick Mask otherwise.
+        if !quick && is_lone_ink(&st.doc) {
+            v.set_alpha_visible(0, true);
+        }
         if v.all_inks && !(multichannel && matches!(v.target, ChannelTarget::Alpha(i) if st_inks.get(i).copied().unwrap_or(false))) {
             v.all_inks = false;
         }
