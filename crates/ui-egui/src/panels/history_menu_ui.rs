@@ -5,6 +5,7 @@
 
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
+use craft::ui::runtime::env::Label;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -19,6 +20,7 @@ pub const ITEMS: &[Option<&str>] = &[
     Some("history.newSnapshot"),
     Some("history.deleteState"),
     Some("history.clear"),
+    None,
     Some("history.newDocument"),
     None,
     // Without params `history.options` opens the History Options dialog (#3535).
@@ -44,10 +46,22 @@ fn command_state(app: &PhotocraftApp, cmd: &str) -> bool {
     app.ui.transform.is_none() && !crate::crop_ui::holds_history(app, cmd) && app.session.is_enabled(cmd)
 }
 
-/// The History items of the panel menu, as command rows: their labels and chords come from the menu
-/// catalogue, their state from [`command_states`].
+/// The History items of the panel menu, as command rows: their chords come from the menu catalogue,
+/// their state from [`command_states`].
 pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
-    ITEMS.iter().map(|item| item.map_or(PanelRow::Separator, |id| PanelRow::Command(CommandRef::new(id)))).collect()
+    ITEMS.iter().map(|item| item.map_or(PanelRow::Separator, row)).collect()
+}
+
+/// One item's row. Delete and New Document are named as this menu names them, not as the commands
+/// are (`Delete State`, `New Document from State`), which other places still show.
+fn row(id: &str) -> PanelRow {
+    let command = CommandRef::new(id);
+    let label = match id {
+        "history.deleteState" => tl!("Delete").to_string(),
+        "history.newDocument" => tl!("New Document").to_string(),
+        _ => return PanelRow::Command(command),
+    };
+    PanelRow::Labelled(Label::from(label), command)
 }
 
 /// Whether each item can run now.
@@ -96,6 +110,10 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
     }
     true
 }
+
+#[cfg(test)]
+#[path = "history_menu_labels_tests.rs"]
+mod labels_tests;
 
 #[cfg(test)]
 mod tests {
