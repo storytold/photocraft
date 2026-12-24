@@ -6,6 +6,7 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::canvas::testing;
+use crate::state::Tool;
 
 type Prompted = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
 
@@ -122,27 +123,77 @@ fn closing_a_floating_document_keeps_what_the_main_window_shows() {
     }
 }
 
-/// Another document becoming active applies an open transform or text edit, which Cancel could not take back.
+/// Another document becoming active applies or drops an open edit, which Cancel could not take back.
 #[test]
 fn an_edit_open_in_the_active_document_stays_open() {
-    for transform in [false, true] {
+    for edit in ["text", "transform", "edit.puppetWarp", "edit.perspectiveWarp"] {
         let (mut h, _, second) = close_first(true, |app| {
             app.run("type.create", json!({"text": "A", "size": 8, "x": 0, "y": 8})).unwrap();
             app.sync_views();
             let ctx = app.ctx().clone();
-            if transform {
-                crate::transform_tool::begin(app, &ctx).unwrap();
-            } else {
-                app.ui.tool = crate::state::Tool::Type;
-                crate::type_tool::edit_active(app, &ctx).unwrap();
+            match edit {
+                "text" => {
+                    app.ui.tool = crate::state::Tool::Type;
+                    crate::type_tool::edit_active(app, &ctx).unwrap();
+                }
+                "transform" => crate::transform_tool::begin(app, &ctx).unwrap(),
+                warp => {
+                    // The warps need pixels.
+                    app.run("layer.new.layer", json!({})).unwrap();
+                    app.run("edit.fill", json!({"contents": "black"})).unwrap();
+                    app.sync_views();
+                    crate::distort_ui::menu(app, &ctx, warp, &json!({})).unwrap().unwrap();
+                }
             }
         });
         answer(&mut h, "cancel");
         let app = h.state_mut();
+        // What the next frame does to an edit whose document is no longer active.
+        app.sync_views();
         crate::type_tool::end_if_left(app);
         crate::transform_tool::end_if_left(app);
-        assert!(if transform { app.ui.transform.is_some() } else { app.ui.text_edit.is_some() }, "the edit is still open, transform={transform}");
-        assert_eq!(active(&h), Some(second));
+        let open = match edit {
+            "text" => app.ui.text_edit.is_some(),
+            "transform" => app.ui.transform.is_some(),
+            _ => app.distort.active(),
+        };
+        assert!(open, "the edit is still open: {edit}");
+        assert_eq!(active(&h), Some(second), "{edit}");
+    }
+}
+
+/// A Lasso outline belongs to the canvas it was begun on, so a tab switch drops it.
+#[test]
+fn a_lasso_outline_open_in_the_active_document_stays_open() {
+    for tool in [Tool::PolygonLasso, Tool::OutlineFill] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        for _ in 0..2 {
+            app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+        }
+        app.session.set_active(0);
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.session.set_active(1);
+        app.ui.tool = tool;
+        let second = app.session.documents()[1].doc.id;
+        let open = |app: &PhotocraftApp| app.canvas_tools.selection.outline_open() || app.canvas_tools.outline_fill.outline_open();
+        // Outline Fill's outline stays open between clicks while Alt is held; the Polygonal Lasso's needs no key.
+        let mods = if tool == Tool::OutlineFill { egui::Modifiers::ALT } else { egui::Modifiers::NONE };
+        testing::modifiers(&mut app, mods);
+        testing::press(&mut app, [8.0, 8.0], mods);
+        testing::release(&mut app, [8.0, 8.0], mods);
+        assert!(open(&app), "an outline is open: {tool:?}");
+
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, "file.close", json!({"document": 0})).unwrap();
+        for _ in 0..3 {
+            testing::frame(&mut app);
+        }
+        give(&mut app, "cancel");
+        for _ in 0..3 {
+            testing::frame(&mut app);
+        }
+        assert!(open(&app), "the outline is still open: {tool:?}");
+        assert_eq!(app.session.active().map(|d| d.doc.id), Some(second), "{tool:?}");
     }
 }
 

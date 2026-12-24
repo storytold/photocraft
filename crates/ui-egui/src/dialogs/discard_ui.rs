@@ -243,9 +243,16 @@ fn in_tab_strip(app: &PhotocraftApp, doc: DocId) -> bool {
 fn edit_open(app: &PhotocraftApp) -> bool {
     let ui = &app.ui;
     ui.transform.is_some()
+        // A large layer's box still preparing is dropped with the layer made for it (a copy, a placed file).
+        || app.transform_preparing.is_some()
         || ui.text_edit.is_some()
         || ui.pen.is_some()
         || ui.cam_transform.is_some()
+        // Puppet Warp and Perspective Warp.
+        || app.distort.active()
+        // A Lasso outline, the selection tools' or Outline Fill's.
+        || app.canvas_tools.selection.outline_open()
+        || app.canvas_tools.outline_fill.outline_open()
         || crate::crop_ui::pending(app)
         || crate::perspective_crop_ui::pending(app)
 }
