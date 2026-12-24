@@ -1094,19 +1094,49 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
 }
 
 /// Minimum / Maximum in the document's polarity. CMYK samples are ink, so there Maximum spreads
-/// paper white and Minimum spreads ink (as Photoshop does): the colour channels run inverted,
-/// alpha keeps its usual polarity.
+/// paper white and Minimum spreads ink (as Photoshop does): the colour channels run inverted.
+///
+/// On a layer with transparency only the pixels that are not fully transparent count for the
+/// colour, and the opacity goes the other way: Minimum grows the opaque area and Maximum shrinks
+/// it (#30886, #30771).
 fn min_max_ink(src: &Image, out: Rect, ctx: &Ctx, radius: f32, max: bool, preserve: Preserve) -> Vec<f32> {
-    if !fxutil::subtractive(ctx) {
-        return other::min_max_preserve(src, out, radius, max, preserve);
-    }
     let n = src.ch.max(1);
     let cc = if ctx.alpha { n - 1 } else { n };
-    let flip = |data: &mut [f32]| data.chunks_exact_mut(n).for_each(|px| px.iter_mut().take(cc).for_each(|v| *v = 1.0 - *v));
-    let mut inv = src.clone();
-    flip(&mut inv.data);
-    let mut res = other::min_max_preserve(&inv, out, radius, max, preserve);
-    flip(&mut res);
+    let ink = fxutil::subtractive(ctx);
+    let transparent = ctx.alpha && src.data.chunks_exact(n).any(|px| px[cc] < 1.0);
+    if !ink && !transparent {
+        return other::min_max_preserve(src, out, radius, max, preserve);
+    }
+    let flip = |colour: &mut [f32]| colour.iter_mut().for_each(|v| *v = 1.0 - *v);
+    // A value that no pixel in reach can lose to.
+    let never = if max { f32::MIN } else { f32::MAX };
+    let mut turned = src.clone();
+    for px in turned.data.chunks_exact_mut(n) {
+        if ink {
+            flip(&mut px[..cc]);
+        }
+        if transparent {
+            if px[cc] <= 0.0 {
+                px[..cc].fill(never);
+            }
+            px[cc] = -px[cc];
+        }
+    }
+    let mut res = other::min_max_preserve(&turned, out, radius, max, preserve);
+    let width = out.width().max(1) as usize;
+    for (i, px) in res.chunks_exact_mut(n).enumerate() {
+        if ink {
+            flip(&mut px[..cc]);
+        }
+        if transparent {
+            px[cc] = -px[cc];
+            let (x, y) = (out.x0 + (i % width) as i32, out.y0 + (i / width) as i32);
+            // A pixel that was transparent and still is keeps its own colour: maybe none counted.
+            if px[cc] <= 0.0 && src.get(x, y, cc) <= 0.0 {
+                px.iter_mut().enumerate().for_each(|(c, v)| *v = src.get(x, y, c));
+            }
+        }
+    }
     res
 }
 
@@ -1954,6 +1984,8 @@ mod custom_zero_matrix_tests;
 mod filter_gallery_graphic_pen_tests;
 #[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;
+#[cfg(test)]
+mod minimum_maximum_transparency_tests;
 #[cfg(test)]
 mod paint_bucket_alpha_edge_tests;
 #[cfg(test)]
