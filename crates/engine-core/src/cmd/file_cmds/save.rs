@@ -279,11 +279,11 @@ pub fn dds_param(p: &Value, cmd: &str) -> Result<Option<photocraft_io::DdsOption
 /// The PDF a save's params ask for, before its profile is resolved: `"pdfStandard"` (`"none"`,
 /// or a [`photocraft_io::PdfXStandard`] id: `"x1a2001"`, `"x3-2002"`, `"x4-2008"`),
 /// `"pdfOutputProfile"` (a built-in id, `working-cmyk`, `document` or an `.icc`/`.icm` path;
-/// unset, the document's own CMYK profile, else the working CMYK), `"pdfBleedMm"` (0–50, the
-/// bleed already inside the document) and `"pdfConvert"` (PDF/X-3 and PDF/X-4: `true` converts
-/// the colour to the output profile, `false` keeps it in the document's profile; unset, `true`).
-/// Shared by every save that takes it (the engine's commands, the app's Save As and recorded
-/// actions).
+/// unset, a CMYK document's own profile, or the built-in default when it is untagged, else the
+/// working CMYK), `"pdfBleedMm"` (0–50, the bleed already inside the document) and
+/// `"pdfConvert"` (PDF/X-3 and PDF/X-4: `true` converts the colour to the output profile,
+/// `false` keeps it in the document's profile; unset, `true`). Shared by every save that takes
+/// it (the engine's commands, the app's Save As and recorded actions).
 #[derive(Clone, Debug, PartialEq)]
 pub struct PdfParams {
     /// `None`: a plain PDF (`"pdfStandard": "none"`).
