@@ -71,6 +71,12 @@ fn discarded(app: &PhotocraftApp, id: &str, params: &Value) -> (Option<DocId>, V
     let transform = crate::transform_tool::unsaved_transform(app);
     let mut dirty: Vec<_> =
         affected(app, id, target).into_iter().filter_map(|i| docs.get(i)).filter(|d| d.is_dirty() || Some(d.doc.id) == transform).map(|d| d.doc.id).collect();
+    // Close All and Close Others ask about the active document first, then the others as they were opened.
+    if matches!(id, "file.closeAll" | "file.closeOthers") {
+        let active = app.session.active().map(|d| d.doc.id);
+        let opened = app.session.document_opening_order();
+        dirty.sort_by_key(|id| (Some(*id) != active, opened.iter().position(|o| o == id)));
+    }
     dirty.sort_by_key(|id| Some(*id) != transform);
     (target.and_then(|i| docs.get(i)).map(|d| d.doc.id), dirty)
 }
@@ -651,3 +657,7 @@ fn answer_choice(given: UnsavedAnswer) -> Answer {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "discard_prompt_order_tests.rs"]
+mod prompt_order_tests;
