@@ -35,7 +35,7 @@ fn ripple(s: &Surface, magnitude: f32, tile: i32) -> Vec<f32> {
 /// Mean distance per axis and mean offset (x, y) of the pixels read, in pixels.
 fn shift(before: &[f32], after: &[f32]) -> (f32, [f32; 2]) {
     let (mut distance, mut offset, mut n) = (0.0, [0.0, 0.0], 0.0);
-    for (a, b) in before.chunks_exact(4).zip(after.chunks_exact(4)) {
+    for (a, b) in before.as_chunks::<4>().0.iter().zip(after.as_chunks::<4>().0) {
         let (dx, dy) = ((b[0] - a[0]) * SIDE as f32, (b[1] - a[1]) * SIDE as f32);
         distance += (dx.abs() + dy.abs()) / 2.0;
         offset = [offset[0] + dx, offset[1] + dy];
@@ -71,5 +71,5 @@ fn magnitude_zero_keeps_the_picture_and_large_shifts_have_no_tile_seams() {
 
     let whole = ripple(&s, 20.0, SIDE);
     assert!(close(&ripple(&s, 20.0, 32), &whole), "tiles differ from one pass");
-    assert!(whole.chunks_exact(4).zip(before.chunks_exact(4)).all(|(a, b)| a[3] == b[3]), "alpha changed");
+    assert!(whole.as_chunks::<4>().0.iter().zip(before.as_chunks::<4>().0).all(|(a, b)| a[3] == b[3]), "alpha changed");
 }
