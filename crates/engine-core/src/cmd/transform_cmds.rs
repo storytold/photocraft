@@ -999,7 +999,7 @@ fn apply_transform(
                 *c = warp_surface(c, src, h, photocraft_algo::warp::placement_interp(sampling, c.format()))?;
             }
             if let Some(m) = &mut sm.filter_mask {
-                m.surface = warp_gray(&m.surface, h, interp.other)?;
+                m.surface = warp_gray(&m.surface, h, sampling)?;
             }
         }
         _ => {
@@ -1034,9 +1034,9 @@ fn apply_transform(
     {
         m.surface = match lift {
             Some(lift) => warp_gray_selected(&m.surface, lift.sel, h, interp.pixels)?,
-            // A pixel layer's mask stays on its pixels, also where those land on whole pixels.
+            // The mask of a pixel layer or a group stays on the pixels, also where those land on whole pixels.
             None => {
-                let snapped = matches!(l.content, LayerContent::Raster(_)).then(|| interp.snapped(h, interp.pixels)).flatten();
+                let snapped = matches!(l.content, LayerContent::Raster(_) | LayerContent::Group(_)).then(|| interp.snapped(h, interp.pixels)).flatten();
                 warp_gray_in(&m.surface, snapped.as_ref().unwrap_or(h), interp.pixels, interp.canvas)?
             }
         };

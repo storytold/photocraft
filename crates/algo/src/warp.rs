@@ -125,11 +125,13 @@ pub fn place_source_sampled(
     if let Some(scaled) = scale_with_variant(src, src_rect, &h, interpolation)? {
         return Ok(scaled);
     }
+    // A scale those passes decline still fills the same whole-pixel box.
+    let h = snapped_placement(src_rect, &h, interpolation).unwrap_or(h);
     // Only scaled and moved: the reference application draws the placement in its box snapped
     // out to whole pixels and nothing past it (a kernel's overshoot beyond the edge is dropped).
     if near(b, 0.0)
         && near(c, 0.0)
-        && let Some(clip) = snapped_box(src_rect, t.m)
+        && let Some(clip) = snapped_box(src_rect, [h.0[0], h.0[3], h.0[1], h.0[4], h.0[2], h.0[5]])
     {
         return crate::transform::warp_surface_in_canvas_clipped(src, src_rect, &h, interpolation, src_rect, clip);
     }
@@ -154,8 +156,17 @@ pub fn snapped_placement(src_rect: Rect, h: &crate::transform::Homography, inter
     let (x0, y0) = round(h.apply(u0, v0));
     let (x1, y1) = round(h.apply(f64::from(src_rect.x1), f64::from(src_rect.y1)));
     let (sx, sy) = ((x1 - x0) / f64::from(src_rect.width()), (y1 - y0) / f64::from(src_rect.height()));
-    (sx.is_finite() && sy.is_finite() && sx > 0.0 && sy > 0.0)
-        .then(|| crate::transform::Homography([sx, 0.0, x0 - sx * u0, 0.0, sy, y0 - sy * v0, 0.0, 0.0, 1.0]))
+    (sx.is_finite() && sy.is_finite() && sx > 0.0 && sy > 0.0).then_some(crate::transform::Homography([
+        sx,
+        0.0,
+        x0 - sx * u0,
+        0.0,
+        sy,
+        y0 - sy * v0,
+        0.0,
+        0.0,
+        1.0,
+    ]))
 }
 
 /// A placement [`snapped_placement`] applies to, drawn with Bicubic Smoother, Sharper or Automatic by the passes a pixel

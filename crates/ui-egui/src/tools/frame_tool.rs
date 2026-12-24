@@ -739,7 +739,8 @@ fn release_image(app: &mut PhotocraftApp, m: ImageMove, at: KPoint, mods: Mods, 
     if let Some(frame) = frame {
         select(app, frame, Target::Content);
     }
-    let r = app.run("layer.translate", json!({"layer":image.0,"dx":dx,"dy":dy}));
+    // A move by hand names `nest`, as the Move tool's does: a smart object keeps its pixels (#28338).
+    let r = app.run("layer.translate", json!({"layer":image.0,"dx":dx,"dy":dy,"nest":false}));
     report(app, r);
 }
 
@@ -768,7 +769,7 @@ fn nudge(app: &mut PhotocraftApp, dx: f64, dy: f64, mods: Mods, now: f64) -> boo
         f.transform = Affine::translate(dx, dy).mul(&f.transform);
         ("layer.frame.set", json!({"layer":id.0,"transform":f.transform.m}))
     } else {
-        ("layer.translate", json!({"layer":if t==Target::Content{child.unwrap_or(id).0}else{id.0},"dx":dx,"dy":dy}))
+        ("layer.translate", json!({"layer":if t==Target::Content{child.unwrap_or(id).0}else{id.0},"dx":dx,"dy":dy,"nest":false}))
     };
     let r = crate::nudge_bundle::run(app, "frame", command, params);
     report(app, r);

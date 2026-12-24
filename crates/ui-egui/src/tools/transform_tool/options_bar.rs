@@ -1,4 +1,3 @@
-use craft::behavior::geometry::TransformMode;
 use craft::behavior::{IconId, RulerUnits, Ticks};
 use craft::draw::ui::transform::{BarSlot, TransformBar, TransformEdit, TransformGroups, TransformRequest};
 use craft::imaging::ui::warp::{CylinderValues, WarpFieldValues, WarpFields, WarpFieldsEdit, WarpFieldsOutput, WarpGridChoice, WarpStyleEntry};
@@ -78,8 +77,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             groups.size = true;
             bar = bar.groups(groups).extra(BarSlot::new(|ui| crate::cas_transform::fields(app, ui, &t)));
         }
-        let mode = t.session.current_mode();
-        if smart_object && mode != TransformMode::Warp {
+        if smart_object {
             // A smart object has no skew fields and no Interpolation menu in any mode of the box (the preference decides);
             // a greyed Anti-alias box follows the angle instead (#17883, #25394, #28338). The handles still skew it.
             let mut groups = TransformGroups::ALL;
