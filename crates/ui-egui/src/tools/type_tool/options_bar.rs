@@ -50,7 +50,8 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         values::pick_color(app, request.color.map(|c| [c.r, c.g, c.b]));
     }
     if let Some(entry) = out.size_invalid_entry.take() {
-        // The size typed with the other decimal mark (#19767): the field kept the number in front of it.
+        // The size typed with the other decimal mark (#19767): the field kept the number in front of it. Or Enter over
+        // text that is no number (#28396): the field went back to the size it had.
         crate::tools::option_cells::invalid_entry_alert(app, ui, &entry);
     }
     // A size typed outside the field's range was kept as the nearest limit; the reference says so in a modal
