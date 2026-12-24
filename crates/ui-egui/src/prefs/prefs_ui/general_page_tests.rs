@@ -13,7 +13,8 @@ use crate::PhotocraftApp;
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 const LEFT: [&str; 3] = ["Auto show the Home Screen", "Skip Transform when Placing", "Use Legacy Free Transform"];
-const RIGHT: [&str; 4] = ["Beep When Done", "Export Clipboard", "Resize Image During Place", "Always Create Smart Objects when Placing"];
+const RIGHT: [&str; 5] =
+    ["Beep When Done", "Export Clipboard", "Resize Image During Place", "Always Create Smart Objects when Placing", "Create new layer when brushing"];
 const ZOOM: [&str; 3] = ["Zoom with Scroll Wheel", "Animated Zoom", "Zoom Resizes Windows"];
 
 fn page(name: &str) -> H {
@@ -97,9 +98,12 @@ fn a_zoom_box_ticked_on_tools_is_saved_under_general() {
 
 #[test]
 fn search_finds_the_moved_and_relabelled_settings_on_their_pages() {
-    for (query, page_name, row) in
-        [("animated zoom", "Tools", "Animated Zoom"), ("scroll wheel", "Tools", "Zoom with Scroll Wheel"), ("beep when done", "General", "Beep When Done")]
-    {
+    for (query, page_name, row) in [
+        ("animated zoom", "Tools", "Animated Zoom"),
+        ("scroll wheel", "Tools", "Zoom with Scroll Wheel"),
+        ("beep when done", "General", "Beep When Done"),
+        ("brushing", "General", "Create new layer when brushing"),
+    ] {
         let mut h = page("general");
         h.get_by_label("Search settings").click();
         h.run_steps(2);

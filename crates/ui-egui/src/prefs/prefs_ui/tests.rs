@@ -2781,13 +2781,13 @@ fn memory_usage_percent_keeps_its_label_whole_in_a_wider_window() {
     assert!(label.height() < line * 1.5, "Memory Usage Percent stays on one line: {label:?}, a line is {line}");
 }
 
-/// #21967: Preferences › General shows the Color picker choice only on Windows, where the system Color Picker is.
+/// #21967: Preferences › General shows the Color Picker choice only on Windows, where the system Color Picker is.
 #[test]
 fn the_color_picker_choice_shows_only_on_windows() {
     let files = Arc::new(MemoryFiles::default());
     let h = prefs_harness(&files, "general", vec2(1280.0, 800.0), |_| {});
-    let shown = h.query_all_by_role(egui::accesskit::Role::ComboBox).any(|n| n.accesskit_node().label().as_deref() == Some("Color picker"));
-    assert_eq!(shown, cfg!(target_os = "windows"), "the Color picker row shows on Windows only");
+    let shown = h.query_all_by_role(egui::accesskit::Role::ComboBox).any(|n| n.accesskit_node().label().as_deref() == Some("Color Picker"));
+    assert_eq!(shown, cfg!(target_os = "windows"), "the Color Picker row shows on Windows only");
 }
 
 /// #10585: the Actions panel's closed set folders come back after a restart, a folder opened again comes back open,

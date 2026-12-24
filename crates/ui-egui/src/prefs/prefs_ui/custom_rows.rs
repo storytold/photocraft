@@ -161,12 +161,12 @@ impl CustomSettings<PrefPages> for PrefsCustom {
         match key {
             RESET_WARNING_DIALOGS_ROW => {
                 Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+                    if Button::new(tl!("Reset All Warning Dialogs")).show(ui).clicked() {
+                        ui.data_mut(|data| data.insert_temp(reset_warning_dialogs_id(), true));
+                    }
                     // A browser tab closes without the exit hook that runs the reset.
                     if !cfg!(target_arch = "wasm32") && Button::new(tl!("Reset Preferences On Quit")).show(ui).clicked() {
                         ui.data_mut(|data| data.insert_temp(reset_preferences_on_quit_id(), true));
-                    }
-                    if Button::new(tl!("Reset All Warning Dialogs")).show(ui).clicked() {
-                        ui.data_mut(|data| data.insert_temp(reset_warning_dialogs_id(), true));
                     }
                 });
             }

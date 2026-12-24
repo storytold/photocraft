@@ -78,6 +78,7 @@ const GENERAL_KEY_ORDER: &[&str] = &[
     "exportClipboard",
     "resizeImageDuringPlace",
     "alwaysCreateSmartObjectsWhenPlacing",
+    "createNewLayerWhenBrushing",
 ];
 
 /// The Options box of General (#25918): its left column, then its right one, with the reference application's labels.
@@ -87,11 +88,12 @@ const GENERAL_OPTIONS_LEFT: [(&str, &str); 3] = [
     ("skipTransformWhenPlacing", "Skip Transform when Placing"),
     ("useLegacyFreeTransform", "Use Legacy Free Transform"),
 ];
-const GENERAL_OPTIONS_RIGHT: [(&str, &str); 4] = [
+const GENERAL_OPTIONS_RIGHT: [(&str, &str); 5] = [
     ("beepWhenDone", "Beep When Done"),
     ("exportClipboard", "Export Clipboard"),
     ("resizeImageDuringPlace", "Resize Image During Place"),
     ("alwaysCreateSmartObjectsWhenPlacing", "Always Create Smart Objects when Placing"),
+    ("createNewLayerWhenBrushing", "Create new layer when brushing"),
 ];
 const GENERAL_OPTIONS_GROUP: &str = "Options";
 
@@ -508,7 +510,7 @@ fn availability(rules: &mut BTreeMap<String, SettingRule>, path: &str) {
 
 /// The search label of the General page's reset buttons: the web build has no Reset Preferences On Quit.
 fn reset_row_label() -> &'static str {
-    if cfg!(target_arch = "wasm32") { "Reset All Warning Dialogs" } else { "Reset Preferences On Quit / Reset All Warning Dialogs" }
+    if cfg!(target_arch = "wasm32") { "Reset All Warning Dialogs" } else { "Reset All Warning Dialogs / Reset Preferences On Quit" }
 }
 
 /// The rules of every setting from the engine's schema: choices, ranges, colours, hidden settings, the ones read
@@ -755,6 +757,7 @@ fn general_page(rules: &mut BTreeMap<String, SettingRule>) {
     // Preferences › General (#25918): the dropdowns, then the reference application's Options box in two columns,
     // then the Reset All Warning Dialogs button and Automatically Check for Updates below it. The three zoom settings
     // show on Tools instead.
+    tweak(rules, "general.colorPicker", |r| r.label("Color Picker"));
     tweak(rules, "general.imageInterpolation", |r| r.label("Image Interpolation"));
     for (key, label) in GENERAL_OPTIONS_LEFT {
         tweak(rules, &format!("general.{key}"), |r| r.label(label).group(GENERAL_OPTIONS_GROUP));
@@ -1086,7 +1089,6 @@ fn label_override(key: &str) -> Option<&'static str> {
         "darkTheme" => "Dark Theme",
         "lightTheme" => "Light Theme",
         "automaticallyCheckUpdates" => "Automatically Check for Updates",
-        "createNewLayerWhenBrushing" => "Create new layer when brushing",
         // Export › Quick Export Color Space, as the reference application writes it (#13783).
         "convertToSrgb" => "Convert to sRGB",
         // Export › PNG's option, as the reference application labels it (#13785).

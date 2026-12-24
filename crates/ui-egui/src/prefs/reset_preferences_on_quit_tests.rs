@@ -32,6 +32,7 @@ fn confirmed_reset_on_quit_overrides_the_final_tool_save_but_cancel_keeps_it() {
         let warnings = h.get_by_role_and_label(Role::Button, "Reset All Warning Dialogs");
         assert!(!button.accesskit_node().is_disabled());
         assert_eq!(button.rect().center().y, warnings.rect().center().y);
+        assert!(warnings.rect().right() <= button.rect().left(), "Reset All Warning Dialogs comes first (#32152)");
         button.click();
         h.run_steps(4);
         assert!(h.query_all_by_label(ASK).next().is_some());
