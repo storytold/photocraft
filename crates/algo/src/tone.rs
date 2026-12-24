@@ -294,24 +294,22 @@ pub fn match_color_to_source(px: &mut [[f32; 4]], target: &MatchStats, source: &
     if fade == 1.0 || (same && lift == 0.0) {
         return;
     }
-    // A source without spread in a channel has no ratio to give. Measured with a one-colour source
-    // (#25755, #25763): the target keeps its own spread in `l` and `α` and takes the source's one
-    // value in `β`. A source flat in some channels only (a gray with several tones) is not
-    // measured: the target keeps its own spread there, as with the Lab transfer. A target without
-    // spread keeps its own, as in `match_color`. The source's ratio is phased in across the
-    // numerical guard only.
+    // A one-colour source has no ratio to give. The measured one (#25755, #25763) leaves the target
+    // its own spread in `l` and `α` and gives its one value in `β`. Other single colours differ from
+    // axis to axis without a pattern, so this one stands for all: the target keeps its detail.
+    // A source flat only in `α` and `β` is a gray picture, and its ratio of 0 makes the result gray.
+    // A target without spread keeps its own, as in `match_color`.
     const LOW_SPREAD: f32 = 1e-4;
-    const FLAT_SOURCE_SCALE: [f32; 3] = [1.0, 1.0, 0.0];
+    const ONE_COLOUR_SCALE: [f32; 3] = [1.0, 1.0, 0.0];
     let one_colour = source.opponent_std.iter().all(|&s| s < LOW_SPREAD);
     let scale: [f32; 3] = std::array::from_fn(|k| {
         let (t, s) = (target.opponent_std[k], source.opponent_std[k]);
-        let flat = if one_colour { FLAT_SOURCE_SCALE[k] } else { 1.0 };
         if t <= LOW_SPREAD {
             1.0
-        } else if s >= LOW_SPREAD {
-            s / t
+        } else if one_colour {
+            ONE_COLOUR_SCALE[k]
         } else {
-            flat + (s / LOW_SPREAD).clamp(0.0, 1.0) * (s / t - flat)
+            s / t
         }
     });
     for q in px.iter_mut().filter(|q| q[3] > 0.0) {

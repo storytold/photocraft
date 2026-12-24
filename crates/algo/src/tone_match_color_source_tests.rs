@@ -4,7 +4,7 @@
 //! strips, matched to a source whose two halves are (40,60,160) and (90,140,220), at Color
 //! Intensity 100 with Neutralize off. A result is compared as the 8-bit level a document stores.
 
-use super::{MatchColor, lab_stats, match_color, match_color_to_source, match_stats, to_opponent};
+use super::{MatchColor, lab_stats, match_color, match_color_to_source, match_stats};
 
 /// The issue's "Done when": every channel within 3 levels of the tables.
 const TOLERANCE: i32 = 3;
@@ -161,23 +161,68 @@ fn another_intensity_or_neutralize_with_a_source_keeps_the_lab_transfer() {
     }
 }
 
+/// Two more sources measured on the same target: each one's colours in equal parts, and the result on
+/// the 17 colour strips.
+const OTHER_SOURCES: [(&str, &[[u8; 3]], [[u8; 3]; 17]); 2] = [
+    (
+        "a gray source",
+        &[[60, 60, 60], [180, 180, 180]],
+        [
+            [96, 96, 96],
+            [147, 147, 147],
+            [138, 138, 138],
+            [168, 168, 168],
+            [104, 104, 104],
+            [142, 142, 142],
+            [97, 97, 97],
+            [132, 132, 132],
+            [124, 124, 124],
+            [145, 145, 145],
+            [102, 102, 102],
+            [125, 125, 125],
+            [114, 114, 114],
+            [82, 82, 82],
+            [119, 119, 119],
+            [166, 166, 166],
+            [53, 53, 53],
+        ],
+    ),
+    (
+        "a source of four colours",
+        &[[200, 40, 40], [40, 180, 60], [30, 60, 200], [240, 230, 200]],
+        [
+            [255, 103, 0],
+            [240, 236, 0],
+            [0, 255, 0],
+            [0, 198, 187],
+            [212, 0, 255],
+            [244, 0, 245],
+            [255, 0, 55],
+            [237, 204, 0],
+            [0, 228, 0],
+            [0, 171, 184],
+            [107, 0, 255],
+            [217, 0, 203],
+            [255, 122, 0],
+            [0, 98, 152],
+            [132, 138, 132],
+            [179, 174, 157],
+            [115, 84, 54],
+        ],
+    ),
+];
+
 #[test]
-fn a_gray_source_with_several_tones_keeps_the_targets_colour_spread() {
-    // Only a one-colour source is measured to drop the red-green spread (#25755); a gray source
-    // with spread in lightness is flat on both opponent axes and keeps the target's spread on both,
-    // as the Lab transfer did.
-    let gray: Vec<[f32; 4]> = (0..8).map(|i| pixel([i * 32; 3])).collect();
-    let source = match_stats(&gray, None).expect("the source is opaque");
-    let colours: Vec<[f32; 4]> = STRIPS[17..].iter().map(|&(input, _)| pixel(input)).collect();
-    let stats = match_stats(&colours, None).expect("the strips are opaque");
-    let mut px = colours.clone();
-    match_color_to_source(&mut px, &stats, &source, &MatchColor::default());
-    let spread = |px: &[[f32; 4]], k: usize| {
-        let v: Vec<f32> = px.iter().map(|q| to_opponent([q[0], q[1], q[2]])[k]).collect();
-        let mean = v.iter().sum::<f32>() / v.len() as f32;
-        (v.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / v.len() as f32).sqrt()
-    };
-    for k in [1, 2] {
-        assert!(spread(&px, k) > spread(&colours, k) / 2.0, "opponent axis {k} keeps the target's spread");
+fn other_sources_give_the_reference_result_and_a_gray_one_makes_the_layer_gray() {
+    let mut wrong = Vec::new();
+    for (name, colours, want) in OTHER_SOURCES {
+        let pixels: Vec<[f32; 4]> = colours.iter().map(|&c| pixel(c)).collect();
+        let source = match_stats(&pixels, None).expect("the source is opaque");
+        let mut px = target();
+        let stats = match_stats(&px, None).expect("the strips are opaque");
+        match_color_to_source(&mut px, &stats, &source, &MatchColor::default());
+        let got: Vec<[u8; 3]> = px[17..].iter().map(|&q| levels(q)).collect();
+        wrong.extend(off(name, &got, STRIPS[17..].iter().zip(want).map(|(&(input, _), want)| (input, want))));
     }
+    assert!(wrong.is_empty(), "{} results are more than {TOLERANCE} levels off:\n{}", wrong.len(), wrong.join("\n"));
 }
