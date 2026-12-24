@@ -819,6 +819,7 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
         curves_current: (kind == "curves").then(|| app.session.presets().curves_preset.clone()).flatten(),
         white_balance: None,
         curve_field_levels: app.session.active().and_then(|st| adjust_editors::curve_field_levels(st.doc.depth)),
+        depth: app.session.active().map_or(photocraft_doc::SampleType::U8, |st| st.doc.depth),
     }
 }
 
@@ -986,6 +987,19 @@ pub(super) fn feed_gradient_map_reset(app: &PhotocraftApp) {
         && let Ok(mut setup) = open.setup.lock()
     {
         setup.swatches = gradient_map_swatches(&app.session.tools);
+    }
+}
+
+/// Sync the document depth an open Levels dialog's Auto follows (#25741), before the host renders the dialog: a
+/// conversion under the open dialog (the control channel, the CLI) changes the rule the next Auto uses, even when
+/// that Auto comes in the pass right after the conversion.
+pub(super) fn feed_levels_depth(app: &PhotocraftApp) {
+    if let Some(open) = app.adjust_open.as_ref().filter(|open| open.kind == "levels")
+        && let Some(depth) = app.session.active().map(|st| st.doc.depth)
+        && let Ok(mut shared) = open.setup.lock()
+        && shared.depth != depth
+    {
+        shared.depth = depth;
     }
 }
 
