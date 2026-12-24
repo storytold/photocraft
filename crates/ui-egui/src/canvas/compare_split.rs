@@ -207,7 +207,7 @@ pub(crate) fn report(app: &PhotocraftApp) -> Value {
 }
 
 /// Shows and remembers `view`. Another view's line starts at the image's centre.
-fn show_as(app: &mut PhotocraftApp, view: CompareView) {
+pub(crate) fn show_as(app: &mut PhotocraftApp, view: CompareView) {
     let now = Remembered::of(app);
     if now.view == view {
         return;
@@ -370,22 +370,37 @@ pub(crate) fn enter_key(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
-/// The View dropdown, and whether it had the keyboard when the last pass ended.
-#[derive(Clone, Copy)]
-struct ViewFocus(egui::Id, bool);
+/// The View dropdowns shown so far (the options bar's and the contextual task bar's), each with whether it had the
+/// keyboard when the last pass ended.
+#[derive(Clone, Default)]
+struct ViewFocus(Vec<(egui::Id, bool)>);
 
 fn view_focus_key() -> egui::Id {
     egui::Id::unique("pc-compare-view-focus")
 }
 
-/// Whether the View dropdown had the keyboard before this pass, whose Esc egui itself already took the focus for.
+/// Whether a View dropdown had the keyboard before this pass, whose Esc egui itself already took the focus for.
 fn view_had_focus(ctx: &egui::Context) -> bool {
-    let Some(ViewFocus(id, had)) = ctx.data(|data| data.get_temp(view_focus_key())) else { return false };
-    let has = focus::has(ctx, id);
-    if has != had {
-        ctx.data_mut(|data| data.insert_temp(view_focus_key(), ViewFocus(id, has)));
+    let Some(ViewFocus(mut selects)) = ctx.data(|data| data.get_temp(view_focus_key())) else { return false };
+    let had = selects.iter().any(|(_, had)| *had);
+    for (id, had) in &mut selects {
+        *had = focus::has(ctx, *id);
     }
+    ctx.data_mut(|data| data.insert_temp(view_focus_key(), ViewFocus(selects)));
     had
+}
+
+/// A dropdown named `name` over the three views, which writes the picked one to `picked`.
+pub(crate) fn view_select(ui: &mut egui::Ui, name: &str, picked: &mut CompareView) {
+    let views = CompareView::ALL.map(|view| Entry::new(view, view.label().to_owned()));
+    let select = Select::new(name.to_owned(), Bind::bound(picked), &views).tooltip(tl!("Choose how the original image is shown").to_owned()).show(ui);
+    let id = select.response.id;
+    ui.ctx().data_mut(|data| {
+        let ViewFocus(selects) = data.get_temp_mut_or_default(view_focus_key());
+        if !selects.iter().any(|(known, _)| *known == id) {
+            selects.push((id, false));
+        }
+    });
 }
 
 /// Esc ends the mode before it straightens a turned view, leaves a full screen mode or deselects. With the View
@@ -415,11 +430,7 @@ fn idle(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
 /// Returns whether it is.
 pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     let Some(mut picked) = view(app) else { return false };
-    let views = CompareView::ALL.map(|view| Entry::new(view, view.label().to_owned()));
-    let select =
-        Select::new(tl!("View").to_owned(), Bind::bound(&mut picked), &views).tooltip(tl!("Choose how the original image is shown").to_owned()).show(ui);
-    let had = ui.ctx().data(|data| data.get_temp(view_focus_key())).is_some_and(|ViewFocus(_, had)| had);
-    ui.ctx().data_mut(|data| data.insert_temp(view_focus_key(), ViewFocus(select.response.id, had)));
+    view_select(ui, tl!("View"), &mut picked);
     show_as(app, picked);
     Divider::vertical().show(ui);
     for tool in [Tool::Zoom, Tool::Hand] {

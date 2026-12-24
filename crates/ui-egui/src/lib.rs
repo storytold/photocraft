@@ -1738,4 +1738,7 @@ mod save_copy_extension_case_tests;
 mod view_compare_split_mode_tests;
 
 #[cfg(test)]
+mod view_compare_task_bar_tests;
+
+#[cfg(test)]
 mod view_compare_views_tests;

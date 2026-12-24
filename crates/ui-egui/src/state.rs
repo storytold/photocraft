@@ -82,6 +82,8 @@ pub enum TaskBarContext {
     Image { doc: u64, layer: u64 },
     /// The Adjustment Brush's bar for one document (#17621).
     AdjustmentBrush { doc: u64 },
+    /// The bar of View › Compare with Original for the compared document (#28255).
+    Compare { doc: u64 },
     /// A targeted layer mask's bar for that layer (#16753).
     Mask { doc: u64, layer: u64 },
     /// The bar for the layer Remove Background has just masked (#19674).

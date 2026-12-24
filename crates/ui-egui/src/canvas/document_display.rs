@@ -1066,8 +1066,9 @@ fn canvas_controls(
 }
 
 fn contextual_task_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, bar_area: Rect, primary: bool) {
-    // Its buttons edit, which waits for the comparison's end.
+    // The other forms' buttons edit, which waits for the comparison's end.
     if super::compare_split::on(app) {
+        crate::tools::compare_task_bar::show(app, ui, bar_area);
         return;
     }
     let mut drawn = crate::crop_task_bar::show(app, ui, bar_area);
