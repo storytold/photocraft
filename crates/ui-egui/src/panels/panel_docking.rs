@@ -279,7 +279,7 @@ pub(crate) struct DockSpecs {
     density: u8,
     /// Active UI font scale bits from the installed font stack, so UI Font Size changes refresh panel minimums.
     font_scale_bits: u32,
-    /// Measured least width of the Layers panel so its filter, blend/Opacity and Lock/Fill rows never wrap or clip.
+    /// Measured least width of the Layers panel, at which every control of its stacked header stays whole.
     layers_min_width: f32,
 }
 
@@ -429,8 +429,12 @@ fn layers_width_key(app: &PhotocraftApp) -> (bool, u8, u32) {
     (fonts_ready, density, font_scale_bits)
 }
 
-/// The least width of the Layers panel that keeps its filter bar, Blend/Opacity row and Lock/Fill row
-/// on single lines inside the panel without stacking captions above fields or clipping controls.
+/// The least width of the Layers, Channels and Paths panels, the column measured in the reference application (#28299).
+const LAYERS_COLUMN_MIN: f32 = 208.0;
+
+/// The least width of the Layers panel: [`LAYERS_COLUMN_MIN`], or what its widest header control needs with a large
+/// interface font or the comfortable density. Below the width its filter bar, Blend/Opacity row and Lock/Fill row need
+/// on single lines, the header stacks its controls, so each of them stays whole.
 fn layers_min_width(app: &PhotocraftApp, fonts_ready: bool) -> f32 {
     use craft::layers::ui::filter::LayerFilterWords;
     use craft::layers::ui::rows::BlendRowsWords;
@@ -439,13 +443,12 @@ fn layers_min_width(app: &PhotocraftApp, fonts_ready: bool) -> f32 {
     use craft::ui::runtime::words::CommonWords;
     use craft::ui::style::{StyleCx, TypeRole};
 
+    if !fonts_ready {
+        return LAYERS_COLUMN_MIN;
+    }
     let ctx = app.ctx();
-    let fallback = registry::entry("layers").map_or(220.0, |entry| entry.min[0]);
     StyleCx::with_root(ctx, |cx| {
         let tokens = cx.tokens;
-        if !fonts_ready {
-            return fallback.max(tokens.size.dock.column).ceil();
-        }
         let env = Env::of_root(ctx);
         let common = env.words::<CommonWords>();
         let filter_words = env.words::<LayerFilterWords>();
@@ -460,13 +463,11 @@ fn layers_min_width(app: &PhotocraftApp, fonts_ready: bool) -> f32 {
             cx.text_width(TypeRole::Label, formatted.as_str())
         };
 
-        // Select chrome: side padding, gap and disclosure chevron around the widest offered face.
-        let select_chrome = 2.0 * control.pad_x + control.gap + control.icon;
         // Percent NumberField with its popup-slider chevron: at least one number cell, wider if large text needs it.
         let percent_text = cx.text_width(TypeRole::Mono, "100 %") + 2.0 * control.pad_x + control.gap + control.icon;
         let percent_field = control.number.max(percent_text);
 
-        // Row 1: LayerFilterBar (FilterBy::Kind) — type Select fitted to the widest offered type + 5 KindButtons.
+        // The type select of LayerFilterBar, fitted to the widest offered type between its magnifier and its chevron.
         let filter_labels = [
             &filter_words.kind,
             &filter_words.name,
@@ -479,21 +480,15 @@ fn layers_min_width(app: &PhotocraftApp, fonts_ready: bool) -> f32 {
             &filter_words.group,
         ];
         let widest_filter = filter_labels.iter().map(|label| cx.text_width(TypeRole::Label, label.as_str())).fold(0.0_f32, f32::max);
-        let filter_select = (widest_filter + select_chrome).min(tokens.size.length.field.md);
-        // Each KindButton's slot is at least a regular control width wide (five touching slots).
-        let kind_slot = control.height.max(small.height);
-        let filter_row = filter_select + tokens.space.gap.row + 5.0 * kind_slot;
+        let filter_select = (widest_filter + 2.0 * (control.pad_x + control.gap + control.icon)).min(tokens.size.length.field.md);
 
-        // Rows 2 and 3 are one two-column grid: the Blend mode Select over the Lock caption and its 5 small toggles,
-        // then the Opacity and Fill fields (caption + percent NumberField) lined up in one column an item gap away.
-        // The grid stacks its cells when the wider of each column's cells do not fit side by side.
-        let opacity_width = caption_width(blend_words.opacity.as_str()) + label_gap + percent_field;
-        let fill_width = caption_width(blend_words.fill.as_str()) + label_gap + percent_field;
-        let blend_min = tokens.size.length.short.max(cx.text_width(TypeRole::Label, tl!("Normal")) + select_chrome);
-        let lock_width = caption_width(blend_words.lock.as_str()) + label_gap + 5.0 * small.height;
-        let grid_row = blend_min.max(lock_width) + tokens.space.gap.item + opacity_width.max(fill_width);
+        // The captioned Opacity and Fill fields and the Lock caption with its five small toggles, each on its own line.
+        let opacity = caption_width(blend_words.opacity.as_str()) + label_gap + percent_field;
+        let fill = caption_width(blend_words.fill.as_str()) + label_gap + percent_field;
+        let locks = caption_width(blend_words.lock.as_str()) + label_gap + 5.0 * small.height;
 
-        fallback.max(filter_row.max(grid_row) + pad_x).ceil()
+        let widest = [filter_select, opacity, fill, locks].into_iter().fold(0.0_f32, f32::max);
+        LAYERS_COLUMN_MIN.max(widest + pad_x).ceil()
     })
 }
 
@@ -530,7 +525,9 @@ fn spec(specs: &DockSpecs, panel: &str) -> PanelSpec {
     let least_width = if panel == "toolPresets" && specs.tool_presets_floating_alone {
         TOOL_PRESETS_FLOAT_WIDTH
     } else if panel == "layers" {
-        specs.layers_min_width.max(entry.min[0])
+        specs.layers_min_width
+    } else if matches!(panel, "channels" | "paths") {
+        LAYERS_COLUMN_MIN
     } else {
         entry.min[0]
     };
@@ -1690,6 +1687,10 @@ mod tests;
 #[cfg(test)]
 #[path = "tool_presets_default_width_tests.rs"]
 mod tool_presets_default_width_tests;
+
+#[cfg(test)]
+#[path = "dock_resize_limits_tests.rs"]
+mod dock_resize_limits_tests;
 
 #[cfg(test)]
 #[path = "layers_min_width_tests.rs"]
