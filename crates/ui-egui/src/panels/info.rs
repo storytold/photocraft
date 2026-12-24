@@ -169,8 +169,8 @@ pub(crate) fn quick_mask_k(app: &PhotocraftApp, (x, y): (i32, i32)) -> Option<u8
 
 /// The Color Table index of the pixel at `(x, y)` in an Indexed Color document (#17538): the index
 /// recorded with the pixels while it holds, so entries of one colour stay apart, else the nearest
-/// entry to the pixel's colour (the transparent entry for a clear pixel). `None` without a Color
-/// Table. Indexed documents have one layer: the recorded one, or the first with pixels.
+/// opaque entry to the pixel's colour (the transparent entry for a clear pixel). `None` without a
+/// Color Table. Indexed documents have one layer: the recorded one, or the first with pixels.
 pub(crate) fn pointer_index(app: &PhotocraftApp, (x, y): (i32, i32)) -> Option<u8> {
     let doc = &app.session.active()?.doc;
     let table = doc.color_table.as_ref()?;
@@ -186,7 +186,7 @@ pub(crate) fn pointer_index(app: &PhotocraftApp, (x, y): (i32, i32)) -> Option<u
     if c[3] <= 0.0 {
         return table.transparent;
     }
-    u8::try_from(table.nearest([c[0], c[1], c[2]])).ok()
+    u8::try_from(table.nearest_paint([c[0], c[1], c[2]])).ok()
 }
 
 /// The Info panel's first colour readout under the pointer: RGB out of Quick Mask, one K row in Quick Mask (#17797).

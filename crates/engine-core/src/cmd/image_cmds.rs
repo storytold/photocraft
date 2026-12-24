@@ -1369,8 +1369,8 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
 }
 
 /// The colour a crop fills the area past the canvas with: the background colour, or on an Indexed
-/// Color document the colour table's entry nearest to it (Euclidean RGB, a tie to the lower index),
-/// so the table keeps its entries (#17677).
+/// Color document the colour table's opaque entry nearest to it (Euclidean RGB, a tie to the lower
+/// index), so the table keeps its entries (#17677).
 fn crop_extension(s: &Session) -> [f32; 4] {
     let bg = s.tools.background;
     let Some(table) = s.active().filter(|d| d.doc.mode == ColorMode::Indexed).and_then(|d| d.doc.color_table.as_ref()) else {
@@ -1379,7 +1379,7 @@ fn crop_extension(s: &Session) -> [f32; 4] {
     if table.colors.is_empty() {
         return bg;
     }
-    let [r, g, b] = table.rgb(table.nearest([bg[0], bg[1], bg[2]]));
+    let [r, g, b] = table.rgb(table.nearest_paint([bg[0], bg[1], bg[2]]));
     [r, g, b, bg[3]]
 }
 
