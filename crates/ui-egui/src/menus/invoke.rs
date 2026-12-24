@@ -405,6 +405,11 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
         let committed = crate::crop_ui::apply(app);
         return Some(Ok(json!({"committed": committed})));
     }
+    // Character/Paragraph Styles with `options`, Edit › Check Spelling dialog: before the panel ids, which would only
+    // show or hide the panel.
+    if let Some(r) = crate::type_panels_ui::menu(app, id, params) {
+        return Some(r);
+    }
     if let Some(result) = crate::panel_docking::command(app, id, params) {
         return Some(result);
     }
@@ -421,10 +426,6 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     }
     // Workspace Select, Modifier Keys, custom pixel aspect, Extras/32-bit options.
     if let Some(r) = crate::workspace_ui::menu(app, id, params) {
-        return Some(r);
-    }
-    // Character/Paragraph Styles, Glyphs, Edit › Check Spelling dialog.
-    if let Some(r) = crate::type_panels_ui::menu(app, id, params) {
         return Some(r);
     }
     // Image > Variables (Define / Data Sets), Apply Data Set.
