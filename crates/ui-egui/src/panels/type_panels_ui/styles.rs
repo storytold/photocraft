@@ -45,6 +45,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         .current(cur_id, overridden)
         .target(has_target)
         .text_selected(text_selected)
+        .four_button_footer(!paragraph)
         .empty(tl!("No document"))
         .show(ui);
     let highlighted: Vec<u64> = rows.iter().map(|r| r.id).filter(|id| selection.contains(id)).collect();

@@ -1167,6 +1167,8 @@ pub(crate) mod testing {
 mod navigator_gpu_tests;
 
 #[cfg(test)]
+mod character_styles_buttons_tests;
+#[cfg(test)]
 mod color_picker_drag_tests;
 #[cfg(test)]
 mod color_picker_position_memory_tests;
