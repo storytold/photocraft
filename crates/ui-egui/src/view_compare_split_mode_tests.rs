@@ -365,8 +365,9 @@ fn a_copy_over_the_own_file_keeps_the_images_aligned_after_revert() {
     session.execute("select.rect", json!({"x": 0, "y": 0, "width": 10, "height": 20})).unwrap();
     session.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
     session.execute("select.deselect", json!({})).unwrap();
-    std::fs::write(&path, bytes(&session.active().unwrap().doc).unwrap()).unwrap();
-    app.session.execute("file.open", json!({"path": path})).unwrap();
+    let file = bytes(&session.active().unwrap().doc).unwrap();
+    std::fs::write(&path, &file).unwrap();
+    photocraft_engine::file_cmds::open_bytes_as(&mut app.session, "own.pcraft", &file, None, Some(path.clone())).unwrap();
     app.run("image.imageRotation.180", json!({})).unwrap();
     let doc = app.session.active().unwrap().doc.clone();
     crate::view_cmds::write_copy(&mut app, &doc, &path, crate::FormatChoices::default()).unwrap();
