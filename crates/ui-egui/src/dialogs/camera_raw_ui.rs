@@ -614,6 +614,8 @@ impl RawDevelopSource for PcRawSource {
 
 /// App state beside the hosted workspace while RAW Develop is open.
 pub(crate) struct RawSession {
+    /// The document the preview was made from: a filter's OK writes only there.
+    pub(crate) document: photocraft_doc::DocId,
     /// The layer the filter applies to.
     pub(crate) layer: LayerId,
     pub(crate) target: Target,
@@ -843,6 +845,11 @@ fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Result<Value, S
         filmstrip::sync_marks(app);
     }
     let session = app.raw.as_ref().ok_or(tl!("RAW Develop isn't open"))?;
+    // A file that finished opening behind the workspace can be the active document now. The open-time dialog
+    // is not bound: its filmstrip switches the active document itself.
+    if session.target != Target::OpenRaw && app.session.active().is_none_or(|st| st.doc.id != session.document) {
+        return Err(tl!("RAW Develop belongs to a different document").to_string());
+    }
     let (layer, target, original) = (session.layer, session.target.clone(), session.original.clone());
     let raw = session.raw_open.clone();
     let settings = &result.settings;

@@ -617,9 +617,6 @@ pub(super) enum Coverage {
 }
 
 pub fn open(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
-    if photocraft_engine::color_channels::selected(&app.session).is_some_and(|c| c.len() > 1) {
-        return Err("RAW Develop requires the composite or one colour channel".into());
-    }
     let (layer, surf, target) = crate::distort_ui::dialog_source(app, photocraft_engine::lens_cmds::RAW)?;
     open_pixels(app, ctx, layer, surf.clone(), CameraRaw::default(), Coverage::Selection, Target::NewFilter(target))
 }

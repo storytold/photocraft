@@ -459,6 +459,50 @@ fn raw_filter_previews_and_develops_the_targeted_plane() {
     }
 }
 
+/// Colour rows left selected under a shown mask don't stop RAW Develop: it edits the mask.
+#[test]
+fn a_shown_mask_opens_raw_develop_with_several_colour_rows_selected() {
+    use crate::distort_ui::component_tests::{gray_target, plane};
+
+    let (mut app, params) = gray_target("adjustment");
+    let ctx = app.ctx().clone();
+    app.run("channel.target", json!({"colors":[0,2]})).unwrap();
+    assert!(menu(&mut app, &ctx, "filter.cameraRaw", &json!({})).unwrap().is_err(), "an adjustment layer has no colour rows to develop");
+    app.run("view.layerMask", json!({"mode":"gray"})).unwrap();
+    let before = plane(&app, &params).clone();
+    develop(&mut app, &ctx, json!({}));
+    assert_eq!(processed(&app)[0], before.rgba(0, 0), "the mask is previewed");
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui":{"set":{"exposure":1.0}, "commit":true}})).unwrap().unwrap();
+    assert!(plane(&app, &params).sample_channel(0, 0, 0) > before.sample_channel(0, 0, 0), "OK edits the mask");
+}
+
+/// A file that finishes opening in the background becomes the active document under the open workspace.
+#[test]
+fn raw_filter_ok_never_edits_another_document() {
+    use crate::distort_ui::component_tests::{gray_target, plane};
+
+    let (mut app, params) = gray_target("mask");
+    let ctx = app.ctx().clone();
+    let first = app.session.active_index().unwrap();
+    let layer = app.session.active().unwrap().active_layer;
+    let before = plane(&app, &params).clone();
+    develop(&mut app, &ctx, json!({"ui":{"set":{"exposure":1.0}}}));
+
+    // The other document has a mask on a layer with the same id, so the command itself would run there.
+    app.session.execute("file.new", json!({"width":120, "height":80})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().active_layer, layer);
+    let other = app.session.active().unwrap().doc.clone();
+    assert!(menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui":{"commit":true}})).unwrap().is_err());
+    assert!(Arc::ptr_eq(&other, &app.session.active().unwrap().doc), "the other document is untouched");
+    assert!(app.raw.is_some(), "the workspace stays open with its settings");
+
+    assert!(app.session.set_active(first));
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui":{"commit":true}})).unwrap().unwrap();
+    assert!(plane(&app, &params).sample_channel(0, 0, 0) > before.sample_channel(0, 0, 0), "OK lands on the previewed mask");
+}
+
 #[test]
 fn dialog_drives_the_engine() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());

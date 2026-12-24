@@ -193,6 +193,7 @@ fn open_session(
         return Err(tl!("RAW Develop is already open").to_string());
     }
     let st = app.session.active().ok_or("no document")?;
+    let document = st.doc.id;
     let canvas = st.doc.bounds();
     let name = st.doc.layer(layer).map(|l| l.name.clone()).unwrap_or_default();
     // The engine derives the same value for the command (`lens_cmds::camera_raw_cmd`).
@@ -308,6 +309,7 @@ fn open_session(
         app.framework.dialogs.open(HostedWorkspace::new(RawDevelopWorkspace::new(open), dyn_source).held_ok());
     }
     app.raw = Some(RawSession {
+        document,
         layer,
         target,
         raw_open,
