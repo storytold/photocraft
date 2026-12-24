@@ -155,7 +155,8 @@ fn percent_fields_store_whole_percents_as_fractions_in_range() {
     let near = |a: f32, b: f32| (a - b).abs() < 1e-6;
 
     let mut h = harness(0, BrushSettings { spacing: 0.42, spacing_enabled: false, ..Default::default() }, Tool::Brush);
-    assert!(spin(&h, 42.0).accesskit_node().is_disabled(), "Spacing Off disables its field");
+    let off = h.query_all_by_role(Role::SpinButton).map(|n| n.accesskit_node()).find(|n| n.label().is_some_and(|name| name.starts_with("Spacing"))).unwrap();
+    assert!(off.is_disabled() && off.numeric_value().is_none(), "Spacing Off disables and empties its field");
     h.get_by_role_and_label(Role::CheckBox, "Spacing").click();
     h.run_steps(2);
     assert!(h.state().brush.spacing_enabled);

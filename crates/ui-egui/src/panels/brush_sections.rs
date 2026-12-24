@@ -380,7 +380,8 @@ impl Pane<'_> {
         self.check(ui, tl!("Both Axes"), both_axes);
     }
 
-    /// The Spacing switch with its percent field (1 to 1000 %) beside it, enabled with the switch.
+    /// The Spacing switch with its percent field (1 to 1000 %) beside it, enabled with the switch and without a value
+    /// while it is off (#28357); the stored one shows again with it.
     fn spacing(&mut self, ui: &mut Ui, b: &mut BrushSettings, reset: f32) {
         Row::new().show(ui, |ui, _| {
             self.check(ui, tl!("Spacing"), &mut b.spacing_enabled);
@@ -390,8 +391,8 @@ impl Pane<'_> {
             let field = SliderField::new(tl!("Spacing"), Bind::bound(&mut shown).reset(reset), s.min..=s.max)
                 .layout(SliderFieldLayout::Inline)
                 .step(1.0)
-                .unit_kind(UnitKind::Percent)
-                .enabled(b.spacing_enabled);
+                .unit_kind(UnitKind::Percent);
+            let field = if b.spacing_enabled { field } else { field.enabled(false).blank_when_disabled() };
             let edit = self.tip_field(field).show(ui);
             if self.out.note(&edit) {
                 b.spacing = ((shown / s.factor) as f32).clamp(0.01, 10.0);
@@ -668,3 +669,7 @@ mod brush_pressure_toggles_brush_tests;
 #[cfg(test)]
 #[path = "brush_sections_sampled_hardness_tests.rs"]
 mod brush_sections_sampled_hardness_tests;
+
+#[cfg(test)]
+#[path = "brush_settings_spacing_off_tests.rs"]
+mod brush_settings_spacing_off_tests;
