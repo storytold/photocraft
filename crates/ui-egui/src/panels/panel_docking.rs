@@ -380,7 +380,7 @@ fn shows_place(shell: &ShellCx, layout: &Layout<String>, place: &PanelPlace) -> 
             Some(Node::Dock { side: DockEdge::End, .. }) => PaneEdge::End,
             _ => PaneEdge::Top,
         },
-        PanelPlace::Node(_) => PaneEdge::Top,
+        _ => PaneEdge::Top,
     };
     shell.dock_visible(edge)
 }
