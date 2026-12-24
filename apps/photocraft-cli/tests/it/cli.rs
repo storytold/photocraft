@@ -2637,7 +2637,8 @@ fn mcp_refuses_no_system_fonts_when_the_window_may_answer() {
     let flags = dir.join("flags.toml");
     let o = bin().args(args).env("PHOTOCRAFT_CONFIG_DIR", &dir).env("CRAFT_FLAGS_FILE", &flags).stdin(Stdio::null()).output().unwrap();
     let err = String::from_utf8_lossy(&o.stderr);
-    assert!(!o.status.success() && err.contains("--no-system-fonts requires headless MCP mode"), "{err}");
+    assert_eq!(o.status.code(), Some(2), "a usage error: {err}");
+    assert!(err.contains("--no-system-fonts requires headless MCP mode"), "{err}");
     // Headless it starts and answers.
     let env = [("PHOTOCRAFT_CONFIG_DIR", dir.as_os_str()), ("CRAFT_FLAGS_FILE", flags.as_os_str())];
     let r = mcp_session(&[&args[..], &["--headless"]].concat(), &env, &[("command_list", json!({}))]);

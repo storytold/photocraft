@@ -46,7 +46,7 @@ pub(crate) fn adopt_postscript_face(fonts: &mut FontDb, s: &mut CharStyle) {
     let Some(ps) = s.postscript_name.clone() else {
         return;
     };
-    if fonts.known_faces(&s.font_family).iter().any(|f| f.postscript_name.as_deref() == Some(&ps)) {
+    if fonts.known_faces(&s.font_family).iter().any(|f| f.has_postscript_name(&ps)) {
         return;
     }
     let f = fonts.resolve_postscript(&ps);

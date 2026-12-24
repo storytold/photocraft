@@ -455,7 +455,8 @@ enum ServerOptionError {
     /// Explicit GPU flags require headless MCP mode, not bridge mode.
     #[error("configure rendering on the desktop app; --gpu and --no-gpu require headless MCP mode")]
     BridgeGpu,
-    /// The app a bridge reaches has its own fonts.
+    /// The app a bridge reaches, or the open window an `mcp` without `--headless` may hand the
+    /// work to, has its own fonts.
     #[error("--no-system-fonts requires headless MCP mode; for the desktop app, start it with PHOTOCRAFT_NO_SYSTEM_FONTS=1")]
     BridgeFonts,
     /// A token flag without the bridge or port that reads it would be ignored (#8035).
@@ -669,7 +670,8 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
                 {
                     return Err(ServerOptionError::BridgeGpu.into_clap(sub));
                 }
-                if a.bridge.is_some() && a.fonts.no_system_fonts {
+                // Without `--headless`, the open window serves the session when agents may use it.
+                if !a.headless && a.fonts.no_system_fonts && (a.bridge.is_some() || craft::automation::agents::mcp_flag()) {
                     return Err(ServerOptionError::BridgeFonts.into_clap(sub));
                 }
                 check_server(sub, m, a.bridge.is_some(), "--bridge")?;

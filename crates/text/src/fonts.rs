@@ -208,6 +208,11 @@ impl FaceInfo {
         let on_axis = || self.axes.iter().any(|(tag, min, _, max)| tag == "wght" && (*min..=*max).contains(&f32::from(weight)));
         self.italic == italic && (self.weight.round() as u16 == weight || on_axis())
     }
+
+    /// Whether `ps` is the face's own PostScript name or that of one of its named instances.
+    pub(crate) fn has_postscript_name(&self, ps: &str) -> bool {
+        self.postscript_name.as_deref() == Some(ps) || self.instance_postscript_names.iter().flatten().any(|n| n == ps)
+    }
 }
 
 /// Result of a PostScript-name lookup.
@@ -480,11 +485,15 @@ impl FontDb {
 
     /// Registers what shaping `text` may draw missing characters with: the installed faces of the
     /// default family, which comes first in the [`Self::fallback_stack`], and the rest of the stack
-    /// unless every face of the default family has every character (shaping then never gets past it).
+    /// unless every face of the default family has every character (shaping then never gets past it),
+    /// or Missing Glyph Protection is off (shaping then uses the default family only).
     pub(crate) fn register_fallbacks_for(&mut self, text: &str) {
         self.register_waiting(DEFAULT_FAMILY);
         #[cfg(not(target_arch = "wasm32"))]
         {
+            if !self.missing_glyph_protection {
+                return;
+            }
             let settled = self.unasked.is_none() && !self.fallbacks.iter().any(|f| self.waiting.lists(f));
             if settled || self.default_family_covers(text) {
                 return;
@@ -652,9 +661,10 @@ impl FontDb {
         let Some(blob) = sanitize_font_blob(blob) else {
             return Vec::new();
         };
-        // The installed files of the same family come before these bytes.
+        // The installed files of the same family come before these bytes. An override family is a
+        // private alias no installed file can have, so only files already waiting under it register.
         match family {
-            Some(family) => self.prepare_family(family),
+            Some(family) => self.register_waiting(family),
             None => {
                 for name in family_names(blob.as_ref()) {
                     self.prepare_family(&name);
@@ -848,7 +858,8 @@ impl FontDb {
 
     /// The data and collection index of the face of `family` that CSS weight and slant select.
     fn matched_face(&mut self, family: &str, weight: u16, italic: bool) -> Option<(Blob<u8>, u32)> {
-        if !self.known_faces(family).iter().any(|f| f.spans(weight, italic)) {
+        // The bundled default family is complete: a weight or slant it lacks draws the nearest face.
+        if family != DEFAULT_FAMILY && !self.known_faces(family).iter().any(|f| f.spans(weight, italic)) {
             self.ask_font_service();
         }
         let info = self.family_info(family)?;
@@ -1062,7 +1073,10 @@ impl FontDb {
             return;
         }
         let mut faces = self.known_faces(&family);
-        if !holds_face(&faces, style) && self.ask_font_service() {
+        // The bundled default family is complete: a weight or slant it lacks (Inter has no bold or
+        // italic) draws the nearest face, so only a PostScript name it lacks asks.
+        let complete = family == DEFAULT_FAMILY && style.postscript_name.is_none();
+        if !complete && !holds_face(&faces, style) && self.ask_font_service() {
             faces = self.known_faces(&family);
         }
         let index = style.postscript_name.as_ref().and_then(|ps| faces.iter().position(|f| f.postscript_name.as_ref() == Some(ps)));
@@ -1492,7 +1506,7 @@ pub fn guess_from_postscript(ps: &str) -> ResolvedFont {
 /// slant), so no other face of the family could be drawn instead.
 fn holds_face(faces: &[FaceInfo], style: &photocraft_doc::text::CharStyle) -> bool {
     faces.iter().any(|f| {
-        style.postscript_name.as_ref().is_none_or(|ps| f.postscript_name.as_ref() == Some(ps))
+        style.postscript_name.as_ref().is_none_or(|ps| f.has_postscript_name(ps))
             && (style.font_style.is_empty() || f.style.eq_ignore_ascii_case(&style.font_style))
             && f.spans(style.weight, style.italic)
     })
@@ -1715,6 +1729,7 @@ mod tests {
         for (what, asks, text, style) in [
             ("the default family", false, "Name badge", named(super::DEFAULT_FAMILY)),
             ("no family", false, "Name badge", named("")),
+            ("a bold, italic default family", false, "Name badge", CharStyle { weight: 700, italic: true, ..named(super::DEFAULT_FAMILY) }),
             ("a family in the folders", false, "Name badge", named(folder)),
             ("a family only the service knows", true, "Name badge", named(served)),
             ("a missing family", true, "Name badge", named("No Such Font")),
@@ -1725,6 +1740,12 @@ mod tests {
             let _ = engine.layout(&layer(text, style), 72.0);
             assert_eq!(asked(), asks, "{what}");
         }
+
+        // Without Missing Glyph Protection the fallback families are never used: no ask for them.
+        let (mut off, asked) = engine();
+        off.fonts.set_missing_glyph_protection(false);
+        let _ = off.layout(&layer("\u{13000}", named(super::DEFAULT_FAMILY)), 72.0);
+        assert!(!asked(), "protection off");
 
         // More faces of the default family are there for the text that asked for them.
         std::fs::write(dir.join("elsewhere").join("Inter.ttf"), super::INTER_REGULAR.as_slice()).unwrap();

@@ -118,7 +118,9 @@ fn font_database(system_fonts_off: bool) -> Arc<usvg::fontdb::Database> {
             db.load_font_data(bytes.to_vec());
         }
     } else {
-        // The same installed files the shaper registers: one scan serves both.
+        // The same installed files the shaper selects. On Windows the shaper reads the font folders
+        // first and asks the font service only when they lack something; this list waits for the
+        // Catalog's full scan (the font service included), so SVG text pays that scan there.
         #[cfg(not(target_arch = "wasm32"))]
         for path in photocraft_text::fonts::installed_font_files() {
             let _ = db.load_font_file(path);
