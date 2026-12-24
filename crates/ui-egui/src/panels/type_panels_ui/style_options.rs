@@ -9,6 +9,7 @@ use craft::text::ui::character::{
 };
 use craft::theme::Rgba;
 use photocraft_doc::text::{CharStyle, Digits, ParagraphStyle};
+use photocraft_doc::text_styles::StyleAttrs;
 use serde_json::{Value, json};
 
 use super::{color_picker, run};
@@ -74,6 +75,11 @@ fn further_keys(attribute: StyleAttribute) -> &'static [&'static str] {
         StyleAttribute::Kerning => &["kern"],
         _ => &[],
     }
+}
+
+/// Whether `attrs` define a font or a style of one, so that a font style can be shown for them.
+pub(super) fn sets_face(attrs: &StyleAttrs) -> bool {
+    std::iter::once(&attribute_key(StyleAttribute::Font)).chain(further_keys(StyleAttribute::Font)).any(|key| attrs.contains_key(*key))
 }
 
 fn is_paragraph_attribute(attribute: StyleAttribute) -> bool {

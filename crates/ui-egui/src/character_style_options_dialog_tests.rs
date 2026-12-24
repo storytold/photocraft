@@ -169,7 +169,7 @@ fn the_dialog_has_three_pages_and_always_opens_on_the_first() {
         })
         .to_vec();
     assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "the pages in their order: {tops:?}");
-    let shown = |h: &Window| [has(h, "Include Font size"), has(h, "Include Baseline shift"), has(h, "There are no OpenType settings here yet.")];
+    let shown = |h: &Window| [has(h, "Font size"), has(h, "Baseline shift"), has(h, "There are no OpenType settings here yet.")];
     let ok = h.get_by_label("OK").rect();
     for (at, page) in ["basic", "advanced", "openType"].into_iter().enumerate() {
         set(&mut h, "page", json!(page)).unwrap();
@@ -289,12 +289,15 @@ fn enter_in_an_edited_field_commits_it_and_the_next_enter_is_ok() {
 }
 
 #[test]
-fn an_attribute_is_set_and_unset_by_its_check() {
+fn an_attribute_is_set_and_unset_by_its_field() {
     let (mut h, ..) = opened();
-    click(&mut h, "Include Tracking");
-    assert!(fields(&h)["attrs"].get("tracking").is_some(), "the check sets the attribute");
-    click(&mut h, "Include Font size");
-    assert!(fields(&h)["attrs"].get("size_pt").is_none(), "and unsets it");
+    type_over(&mut h, Role::SpinButton, "Tracking", "50");
+    key(&mut h, Key::Tab);
+    assert_eq!(fields(&h)["attrs"]["tracking"], 50.0, "typing sets the attribute");
+    type_over(&mut h, Role::SpinButton, "Font size", "");
+    key(&mut h, Key::Delete);
+    key(&mut h, Key::Tab);
+    assert!(fields(&h)["attrs"].get("size_pt").is_none(), "and emptying the field unsets it");
 }
 
 #[test]

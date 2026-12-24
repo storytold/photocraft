@@ -1,0 +1,160 @@
+//! What a character style does not set looks blank in Character Style Options, an edit alone sets it, and an emptied
+//! field unsets it (#28095).
+
+use egui::accesskit::{Role, Toggled};
+use egui::{Event, Key, Modifiers};
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use serde_json::{Value, json};
+
+use crate::character_style_options_basic_tests::{Window, choose, click, control, opened, pending, stored, text_style};
+use crate::panels::type_panels_ui::color_picker::{self, Kind};
+use crate::panels::type_panels_ui::options_dialog;
+
+const SWITCHES: [(&str, &str); 4] =
+    [("Strikethrough", "strikethrough"), ("Underline", "underline"), ("Faux Bold", "faux_bold"), ("Faux Italic", "faux_italic")];
+
+/// Types `text` over what the field `label` holds, or empties it, and leaves it with Tab.
+fn enter(h: &mut Window, label: &str, text: &str) {
+    click(h, Role::SpinButton, label);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    h.key_press(Key::Delete);
+    if !text.is_empty() {
+        h.event(Event::Text(text.to_owned()));
+    }
+    h.run_steps(2);
+    h.key_press(Key::Tab);
+    h.run_steps(4);
+}
+
+/// The value the control of `role` named `label` reads.
+fn read(h: &Window, role: Role, label: &str) -> String {
+    control(h, role, label).1.unwrap_or_default()
+}
+
+/// The well of the Color row.
+fn well(h: &Window) -> String {
+    read(h, Role::ColorWell, "Text color")
+}
+
+fn style_is_greyed(h: &Window) -> bool {
+    let named = |n: &egui_kittest::Node<'_>| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == "Font style");
+    h.query_all_by_role(Role::ComboBox).find(named).expect("the Font style list").accesskit_node().is_disabled()
+}
+
+fn advanced(h: &mut Window) {
+    click(h, Role::ListItem, "Advanced Character Formats");
+}
+
+#[test]
+fn an_empty_style_shows_blank_controls_and_ok_stores_nothing() {
+    let (mut h, _) = opened(json!({}));
+    for field in ["Font size", "Leading", "Kerning", "Tracking"] {
+        assert_eq!(read(&h, Role::SpinButton, field), "", "{field}");
+    }
+    assert_eq!(read(&h, Role::ComboBox, "Font style"), "");
+    assert!(style_is_greyed(&h), "no family, no style");
+    assert_eq!(well(&h), "Not set");
+    let boxes = SWITCHES.map(|(name, _)| control(&h, Role::CheckBox, name));
+    assert!(boxes.windows(2).all(|pair| pair[0].0.bottom() <= pair[1].0.top()), "one column in this order");
+    assert!(boxes.iter().all(|(_, _, on)| *on == Some(Toggled::False)));
+    assert!(!h.query_all_by_role(Role::CheckBox).any(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Include"))));
+    advanced(&mut h);
+    assert_eq!(read(&h, Role::SpinButton, "Baseline shift"), "");
+    click(&mut h, Role::Button, "OK");
+    assert_eq!(stored(&h), json!({}));
+}
+
+#[test]
+fn typing_sets_only_that_attribute_and_emptying_it_unsets_it() {
+    let (mut h, layers) = opened(json!({}));
+    let inherited = text_style(&h, layers[0]);
+    for (page, field, typed, attr) in
+        [(false, "Font size", "33", "size_pt"), (false, "Tracking", "50", "tracking"), (true, "Baseline shift", "4", "baseline_shift_pt")]
+    {
+        if page {
+            advanced(&mut h);
+        }
+        enter(&mut h, field, typed);
+        assert_eq!(pending(&h), json!({attr: typed.parse::<f64>().unwrap()}), "{field}: nothing inherited comes along");
+        enter(&mut h, field, "");
+        assert_eq!((pending(&h), read(&h, Role::SpinButton, field)), (json!({}), String::new()), "{field}");
+    }
+    enter(&mut h, "Baseline shift", "4");
+    click(&mut h, Role::Button, "OK");
+    let style = text_style(&h, layers[0]);
+    assert_eq!((style.baseline_shift_pt, style.size_pt), (4.0, inherited.size_pt), "the rest is inherited as before");
+}
+
+#[test]
+fn an_emptied_or_passed_leading_is_automatic() {
+    for attrs in [json!({}), json!({"leading_pt": 30.0})] {
+        let (mut h, _) = opened(attrs.clone());
+        if attrs == json!({}) {
+            enter(&mut h, "Font size", "20");
+            // Tab from Size goes into its neighbour, and one more passes Leading.
+            while !h.get_by_role_and_label(Role::SpinButton, "Leading").accesskit_node().is_focused() {
+                h.key_press(Key::Tab);
+                h.run_steps(4);
+            }
+            assert!(pending(&h).get("leading_pt").is_none());
+            h.key_press(Key::Tab);
+            h.run_steps(4);
+        } else {
+            enter(&mut h, "Leading", "");
+        }
+        assert_eq!(pending(&h).get("leading_pt"), Some(&Value::Null), "{attrs}");
+        assert_ne!(read(&h, Role::SpinButton, "Leading"), "", "{attrs}: it no longer reads as unset");
+    }
+}
+
+#[test]
+fn a_family_makes_its_styles_available() {
+    let (mut h, _) = opened(json!({"font": photocraft_text::fonts::DEFAULT_FAMILY}));
+    assert!(!style_is_greyed(&h));
+    let shown = read(&h, Role::ComboBox, "Font style");
+    assert!(crate::type_tool::styles(photocraft_text::fonts::DEFAULT_FAMILY).contains(&shown), "{shown}");
+    let before = pending(&h);
+    choose(&mut h, "Font style", "Bold");
+    assert_ne!(pending(&h), before);
+}
+
+#[test]
+fn the_switches_store_off_once_touched_and_show_what_is_stored() {
+    let (mut h, _) = opened(json!({"underline": false, "faux_italic": true}));
+    assert_eq!(control(&h, Role::CheckBox, "Faux Italic").2, Some(Toggled::True));
+    for (name, attr) in SWITCHES.into_iter().filter(|(_, attr)| ["strikethrough", "faux_bold"].contains(attr)) {
+        for on in [true, false] {
+            click(&mut h, Role::CheckBox, name);
+            assert_eq!(pending(&h)[attr], on, "{name}");
+        }
+    }
+    click(&mut h, Role::Button, "OK");
+    assert_eq!(stored(&h), json!({"underline": false, "faux_italic": true, "strikethrough": false, "faux_bold": false}));
+}
+
+#[test]
+fn the_picker_of_an_unset_colour_starts_at_white_and_cancel_leaves_it_unset() {
+    let (mut h, layers) = opened(json!({}));
+    let id = options_dialog::current(h.state()).unwrap().style();
+    let color = |h: &Window| {
+        let open = h.state().framework.dialogs.open_dialogs().into_iter().rev().find_map(|open| open.fields.and_then(|f| f.get("color").cloned()));
+        open.expect("the picker is open").as_str().unwrap_or_default().trim_start_matches('#').to_ascii_lowercase()
+    };
+    click(&mut h, Role::ColorWell, "Text color");
+    assert_eq!(color(&h), "ffffff");
+    let picker = h.state().framework.dialogs.stack().top().unwrap();
+    crate::dialogs::testing::cancel(h.state_mut(), picker).unwrap();
+    h.run_steps(4);
+    assert_eq!((pending(&h), well(&h)), (json!({}), "Not set".to_owned()));
+
+    let picker = color_picker::open(h.state_mut(), Kind::Character, id).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, picker, "color", json!("#00ff00")).unwrap();
+    crate::dialogs::testing::confirm(h.state_mut(), picker).unwrap();
+    h.run_steps(4);
+    assert_ne!(well(&h), "Not set");
+    click(&mut h, Role::Button, "OK");
+    let rgba = text_style(&h, layers[0]).color.to_rgba8();
+    assert_eq!(rgba, [0, 255, 0, 255]);
+}

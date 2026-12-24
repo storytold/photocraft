@@ -6,7 +6,7 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use photocraft_doc::LayerId;
 use serde_json::{Value, json};
 
-use crate::character_style_options_basic_tests::{Window, choose, click, control, include, listed, opened, pending, stored, text_style, window};
+use crate::character_style_options_basic_tests::{Window, choose, click, control, listed, opened, pending, stored, text_style, window};
 use crate::panels::type_panels_ui::options_dialog;
 
 const SCALES: [(&str, &str); 2] = [("Vertical scale", "vertical_scale"), ("Horizontal scale", "horizontal_scale")];
@@ -118,8 +118,6 @@ fn a_style_that_holds_the_values_shows_them_and_loses_only_the_emptied_one() {
     assert_eq!(SCALES.map(|(label, _)| shown(&h, label)), ["120", "80"]);
     assert_eq!(language(&h).as_deref(), Some("Arabic"));
     enter(&mut h, "Horizontal scale", "");
-    include(&mut h, "Baseline shift");
-    include(&mut h, "Baseline shift");
     click(&mut h, Role::Button, "OK");
     let attrs = stored(&h);
     assert!(attrs.get("horizontal_scale").is_none() && attrs.get("vertical_scale").is_some() && attrs["language"] == "ar", "{attrs}");

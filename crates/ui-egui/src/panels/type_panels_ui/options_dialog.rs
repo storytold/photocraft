@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::color_picker;
-use super::style_options::{Edit, edit_of, option_values};
+use super::style_options::{Edit, edit_of, option_values, sets_face};
 use crate::PhotocraftApp;
 use crate::type_tool::FontSourceState;
 
@@ -61,10 +61,10 @@ impl Page {
                 StyleAttribute::Case,
                 StyleAttribute::Position,
                 StyleAttribute::Color,
+                StyleAttribute::Strikethrough,
+                StyleAttribute::Underline,
                 StyleAttribute::FauxBold,
                 StyleAttribute::FauxItalic,
-                StyleAttribute::Underline,
-                StyleAttribute::Strikethrough,
                 StyleAttribute::UprightRoman,
             ],
             Page::Advanced => &[StyleAttribute::VerticalScale, StyleAttribute::HorizontalScale, StyleAttribute::BaselineShift, StyleAttribute::Language],
@@ -233,12 +233,16 @@ impl StackDialog for CharacterStyleOptions {
                     |row| ListRow::new(row.title()),
                     |ui| {
                         let entry = entry(styles, pending);
-                        let (values, char_style) = option_values(&entry, false, shown_page.rows());
+                        let (mut values, char_style) = option_values(&entry, false, shown_page.rows());
+                        if !sets_face(&pending.attrs) {
+                            values.character.style = None;
+                        }
                         let (families, faces) = (crate::type_tool::families(), crate::type_tool::styles(&char_style.font_family));
                         let mut editor = TextStyleOptions::new(title.clone(), &values, shown_page.rows(), &families, &faces)
                             .unit(*unit)
                             .page(shown_page.title())
-                            .languages(&languages);
+                            .languages(&languages)
+                            .blank_unset();
                         if let Some(fonts) = fonts.as_mut() {
                             editor = editor.font_picker(fonts.source());
                         }

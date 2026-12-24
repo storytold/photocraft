@@ -88,10 +88,6 @@ pub(super) fn click(h: &mut Window, role: Role, label: &str) {
     press(h, at);
 }
 
-pub(super) fn include(h: &mut Window, row: &str) {
-    click(h, Role::CheckBox, &format!("Include {row}"));
-}
-
 /// Types `text` over what the Kerning field holds and commits it.
 fn type_kerning(h: &mut Window, text: &str) {
     click(h, Role::SpinButton, "Kerning");
@@ -125,11 +121,11 @@ fn the_first_page_places_the_four_controls_and_shows_them_whole() {
     let (size, kerning, tracking) = (rect(Role::SpinButton, "Font size"), rect(Role::SpinButton, "Kerning"), rect(Role::SpinButton, "Tracking"));
     assert!(kerning.top() >= size.bottom() && kerning.right() <= tracking.left(), "{size} {kerning} {tracking}");
     assert!(kerning.y_range().contains(tracking.center().y), "{kerning} {tracking}");
-    let include = |row: &str| rect(Role::CheckBox, &format!("Include {row}"));
-    let below = ["Tracking", "Case", "Position", "Text color", "Faux Italic", ROMAN].map(include);
+    let last = rect(Role::CheckBox, ROMAN);
+    let below = [tracking, rect(Role::ComboBox, "Case"), rect(Role::ComboBox, "Position"), rect(Role::CheckBox, "Strikethrough"), last];
     assert!(below.windows(2).all(|pair| pair[1].top() >= pair[0].bottom()), "{below:?}");
     let others = h.query_all_by_role(Role::CheckBox).filter(|n| !n.accesskit_node().label().is_some_and(|l| l.contains(ROMAN)));
-    assert!(others.into_iter().all(|n| n.rect().bottom() <= include(ROMAN).top()), "Roman alignment is the last row");
+    assert!(others.into_iter().all(|n| n.rect().bottom() <= last.top()), "Roman alignment is the last row");
     let dialog = h.query_all_by_role(Role::Dialog).next().expect("the dialog").rect();
     assert!(dialog.contains_rect(rect(Role::CheckBox, ROMAN)), "the page fits its dialog: {dialog}");
 }
@@ -155,13 +151,12 @@ fn what_is_set_reaches_every_layer_of_the_style_in_one_step() {
     let (mut h, layers) = opened(json!({"size": 20}));
     let steps = |h: &Window| h.state().session.active().unwrap().history.past_len();
     let before = steps(&h);
-    for row in ["Kerning", "Case", "Position", ROMAN] {
-        include(&mut h, row);
-    }
     type_kerning(&mut h, "Optical");
     choose(&mut h, "Case", "All Caps");
     choose(&mut h, "Position", "Superscript");
-    click(&mut h, Role::CheckBox, ROMAN);
+    for _ in 0..2 {
+        click(&mut h, Role::CheckBox, ROMAN);
+    }
     click(&mut h, Role::Button, "OK");
     let attrs = json!({"size_pt": 20.0, "kerning": "Optical", "caps": "AllCaps", "baseline": "Superscript", "rotate_roman": true});
     assert_eq!(stored(&h), attrs);
@@ -181,17 +176,13 @@ fn an_untouched_control_stays_unset_and_a_default_chosen_by_hand_is_stored() {
     let (mut h, _) = opened(json!({"size": 20}));
     let roman = |h: &Window| control(h, Role::CheckBox, ROMAN).2;
     assert_eq!(roman(&h), Some(Toggled::False), "an unset alignment shows no tick");
-    for (row, attr, value) in [("Case", "caps", json!("Normal")), ("Position", "baseline", json!("Normal")), (ROMAN, "rotate_roman", json!(false))] {
-        include(&mut h, row);
-        assert_eq!(pending(&h)[attr], value, "{row}");
+    choose(&mut h, "Position", "Normal");
+    for (tick, sideways) in [(Toggled::True, false), (Toggled::False, true)] {
+        click(&mut h, Role::CheckBox, ROMAN);
+        assert_eq!((roman(&h), &pending(&h)["rotate_roman"]), (Some(tick), &json!(sideways)), "upright, then sideways");
     }
-    assert_eq!(roman(&h), Some(Toggled::True), "upright");
-    click(&mut h, Role::CheckBox, ROMAN);
-    assert_eq!((roman(&h), &pending(&h)["rotate_roman"]), (Some(Toggled::False), &json!(true)), "unticked by hand is sideways");
-    include(&mut h, ROMAN);
-    include(&mut h, "Case");
     click(&mut h, Role::Button, "OK");
-    assert_eq!(stored(&h), json!({"size_pt": 20.0, "baseline": "Normal"}), "only what was chosen is stored");
+    assert_eq!(stored(&h), json!({"size_pt": 20.0, "baseline": "Normal", "rotate_roman": true}), "only what was chosen is stored");
 }
 
 #[test]
@@ -215,12 +206,17 @@ fn kerning_ends_at_its_limits_and_leaves_no_old_number() {
 }
 
 #[test]
-fn unsetting_kerning_removes_both_stored_parts() {
+fn emptying_kerning_is_metrics_and_removes_a_stored_number() {
     for attrs in [json!({"kerning": 35}), json!({"kern": 35.0})] {
         let (mut h, _) = opened(attrs.clone());
-        assert_eq!(control(&h, Role::CheckBox, "Include Kerning").2, Some(Toggled::True), "{attrs}");
-        include(&mut h, "Kerning");
-        assert_eq!(pending(&h), json!({}), "{attrs}");
+        click(&mut h, Role::SpinButton, "Kerning");
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.run_steps(2);
+        h.key_press(Key::Delete);
+        h.run_steps(2);
+        h.key_press(Key::Tab);
+        h.run_steps(4);
+        assert_eq!(pending(&h), json!({"kerning": "Metrics"}), "{attrs}");
     }
 }
 
