@@ -357,8 +357,9 @@ fn auto_erase_background_color(s: &Session, p: &Value, erase: bool) -> [f32; 4] 
     if erase { bg } else { pencil_color_on_target(s, p, bg) }
 }
 
-/// Whether `p` targets a mask or channel whose painted grey level was measured (#17637, #28555, #28556): a non-group layer mask (pixel or adjustment layer), an alpha channel, or Quick Mask. Smart
-/// filter masks, group masks and spot channels were not.
+/// Whether `p` targets a mask or channel whose painted grey level was measured (#17637, #28555,
+/// #28556): a non-group layer mask (pixel or adjustment layer), an alpha channel, or Quick Mask. Smart filter
+/// masks, group masks and spot channels were not.
 fn is_measured_mask_target(s: &Session, p: &Value) -> bool {
     use crate::channel_cmds::{Target, target_of};
     let Some(st) = s.active() else { return false };
