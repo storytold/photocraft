@@ -166,7 +166,7 @@ pub fn sample(rows: &Rows, c: [f32; 3]) -> [f32; 3] {
 /// The White balance eyedropper (#18838): the whole Temperature and Tint (each −100..=100) that turn
 /// the sRGB colour `c` (0..1, the pixel below the layer) closest to grey through a Vibrance of
 /// `vibrance` and `saturation` (−100..=100) with Use Legacy `use_legacy` (#18837), as an RGB
-/// document of sample type `depth` renders it (the current method runs at 8 bits only). Of equally grey
+/// document of sample type `depth` renders it (the current method runs at 8 and 16 bits). Of equally grey
 /// results the one nearest 0 / 0 wins, so a grey, black or white click gives 0 / 0. `None` if the
 /// embedded responses don't decode.
 pub fn white_balance(c: [f32; 3], vibrance: f32, saturation: f32, use_legacy: bool, depth: Option<SampleType>) -> Option<(i32, i32)> {
