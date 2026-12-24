@@ -1,10 +1,12 @@
 //! Tool Presets: choosing a preset applies its tool and options; the + button stores the current tool's own options.
 
+use photocraft_doc::vector::Path;
 use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
 
 use super::run;
 use crate::PhotocraftApp;
+use crate::panels::preset_browser;
 use crate::state::Tool;
 
 /// Options a tool preset neither stores nor applies, though Reset Tool resets them: the
@@ -14,6 +16,10 @@ const NOT_IN_PRESETS: &[&str] = &["gradient_classic"];
 /// Resize Windows to Fit lives in Preferences › Zoom Resizes Windows, not in [`crate::state::ToolOptions`].
 /// A Zoom preset still stores and restores it under this key (#18192).
 const ZOOM_RESIZES_WINDOWS: &str = "zoom_resizes_windows";
+
+/// The key of a Custom Shape preset's `options` with the tool's shape: its name, its group and its path. The shape is
+/// not in [`crate::state::ToolOptions`] either.
+const CUSTOM_SHAPE: &str = "customShape";
 
 /// A chosen tool change clears the highlight; temporary tools keep the selected tool.
 /// A clicked preset already names the tool it switches to, so it stays selected.
@@ -139,7 +145,7 @@ fn run_selection_with_action_brush(app: &mut PhotocraftApp, params: Value, defer
         (tools.brush, tools.brush_rev, tools.brush_gesture) = (brush, revision, gesture);
         (tools.current_preset, tools.current_preset_occurrence, tools.pending_preset_entry) = (current, occurrence, pending);
     }
-    let reply = match result {
+    let mut reply = match result {
         Ok(reply) => reply,
         Err(error) => {
             if let Some((_, live, _)) = outgoing {
@@ -172,7 +178,73 @@ fn run_selection_with_action_brush(app: &mut PhotocraftApp, params: Value, defer
     if let Some(stored) = reply["options"].get("toolOptions").filter(|o| o.is_object()) {
         apply_tool_options(app, tool, stored.clone());
     }
+    if tool == Some(Tool::CustomShape)
+        && let Some(stored) = reply["options"].get(CUSTOM_SHAPE).filter(|shape| !shape.is_null())
+        && let Err(warning) = apply_custom_shape(app, stored)
+    {
+        // The rest of the preset is applied, so this is a notice, not a failed command.
+        app.ui.status.clone_from(&warning);
+        app.ui.status_error = false;
+        reply["warning"] = json!(warning);
+    }
     Ok(reply)
+}
+
+/// What a Custom Shape preset stores of the tool's shape; `None` when the tool has no shape.
+fn stored_custom_shape(app: &PhotocraftApp) -> Option<Value> {
+    use photocraft_engine::presets::shapes;
+    let groups = shapes::all_groups(&app.session);
+    let (gi, ii) = preset_browser::shape_at(&groups, shapes::has_custom_shapes(&app.session), app.ui.presets_ui.shape())?;
+    let group = groups.get(gi)?;
+    let shape = group.items.get(ii)?;
+    Some(json!({"name": shape.name, "group": group.name, "path": shape.path}))
+}
+
+/// Makes the shape a preset stored ([`stored_custom_shape`]) the Custom Shape tool's. The shape is found by its path, so
+/// it may have been renamed or moved, and another shape that got its name is not taken for it. When it is no longer in the
+/// library the tool keeps its shape, and the message for the user is returned.
+fn apply_custom_shape(app: &mut PhotocraftApp, stored: &Value) -> Result<(), String> {
+    use photocraft_engine::presets::shapes;
+    let name = stored["name"].as_str().unwrap_or_default();
+    let groups = shapes::all_groups(&app.session);
+    let keys = preset_browser::shape_keys(&groups, shapes::has_custom_shapes(&app.session));
+    let path: Option<Path> = serde_json::from_value(stored["path"].clone()).ok();
+    // Of several shapes with this path, the one with the stored name, then the one in the stored group.
+    let found = path.and_then(|path| {
+        groups
+            .iter()
+            .zip(&keys)
+            .flat_map(|(group, keys)| group.items.iter().zip(keys).map(move |(shape, key)| (group, shape, key)))
+            .filter(|(_, shape, _)| same_path(&shape.path, &path))
+            .min_by_key(|(group, shape, _)| (shape.name != name, stored["group"] != group.name.as_str()))
+            .map(|(_, _, key)| key.clone())
+    });
+    match found {
+        Some(key) => {
+            app.ui.presets_ui.custom_shape = key;
+            Ok(())
+        }
+        None => {
+            let template = "The custom shape \"{name}\" of this tool preset is no longer in the library. The tool keeps its current shape.";
+            Err(crate::i18n::fmt(tl!(template), &[("name", name)]))
+        }
+    }
+}
+
+/// Whether two paths are the same outline. Saving a path as JSON can change the last digit of a coordinate.
+fn same_path(a: &Path, b: &Path) -> bool {
+    let near = |a: f64, b: f64| (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0);
+    a.fill_rule == b.fill_rule
+        && a.inverted == b.inverted
+        && a.subpaths.len() == b.subpaths.len()
+        && a.subpaths.iter().zip(&b.subpaths).all(|(a, b)| {
+            a.closed == b.closed
+                && a.op == b.op
+                && a.knots.len() == b.knots.len()
+                && a.knots.iter().zip(&b.knots).all(|(a, b)| {
+                    [(a.anchor, b.anchor), (a.in_ctrl, b.in_ctrl), (a.out_ctrl, b.out_ctrl)].iter().all(|(a, b)| near(a.x, b.x) && near(a.y, b.y))
+                })
+        })
 }
 
 fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: Value) {
@@ -272,8 +344,18 @@ pub(crate) fn new_params(app: &PhotocraftApp, tool: Tool) -> Value {
     if tool == Tool::Zoom {
         own.insert(ZOOM_RESIZES_WINDOWS.into(), json!(app.session.prefs().general.zoom_resizes_windows));
     }
-    json!({"name": tool.label(), "tool": tool.id(), "options": {"toolOptions": own}})
+    let mut options = json!({"toolOptions": own});
+    if tool == Tool::CustomShape
+        && let Some(shape) = stored_custom_shape(app)
+    {
+        options[CUSTOM_SHAPE] = shape;
+    }
+    json!({"name": tool.label(), "tool": tool.id(), "options": options})
 }
+
+#[cfg(test)]
+#[path = "tool_presets_custom_shape_tests.rs"]
+mod tool_presets_custom_shape_tests;
 
 #[cfg(test)]
 #[path = "gradient_preset_classic_mode_tests.rs"]
