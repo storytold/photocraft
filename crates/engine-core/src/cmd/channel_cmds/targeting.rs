@@ -244,6 +244,19 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
             }
             Some(if id == crate::lens_cmds::RAW { crate::lens_cmds::raw_mode(s) } else { Ok(()) })
         }
+        // Cut takes the area out of the channel itself, so it needs no pixel layer. In Quick Mask it
+        // is greyed until something is selected there (#31169).
+        Target::Alpha(i) if id == "edit.cut" => {
+            Some(if i < s.active()?.doc.channels.len() { Ok(()) } else { Err("the targeted channel doesn't exist".into()) })
+        }
+        Target::QuickMask if id == "edit.cut" => {
+            let doc = &s.active()?.doc;
+            Some(match (&doc.quick_mask, &doc.selection) {
+                (None, _) => Err("not in Quick Mask mode".into()),
+                (_, None) => Err("nothing is selected in the Quick Mask".into()),
+                _ => Ok(()),
+            })
+        }
         // The plain filters (`has_filterable_layer`) judge the target the call runs with, not
         // only the Channels panel's (#17243): an alpha channel or the Quick Mask the call names is
         // filtered on any layer, as one targeted in the panel is, and the layer's pixels it names

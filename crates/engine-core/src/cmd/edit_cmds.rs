@@ -1502,7 +1502,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Cut",
             &["Edit"],
             Some("Cmd+X"),
-            r##"{"target":"mask|filterMask"|{"color":i}|{"colors":[i,…]}?=Channels panel target,"layer":id|name?=active (colour targets only)} (a targeted mask or colour channel cuts that channel only; a colour set cuts its selected components)"##,
+            r##"{"target":"mask|filterMask|quickMask"|{"color":i}|{"colors":[i,…]}|{"channel":i}?=Channels panel target,"layer":id|name?=active (colour targets only)} (a targeted mask, Quick Mask, colour or alpha channel cuts that channel only; a colour set cuts its selected components; the Quick Mask needs a selection)"##,
             has_pixels,
             |s, p| {
                 if crate::commands::is_mask_target(p) {
@@ -1511,6 +1511,13 @@ pub fn specs() -> Vec<CommandSpec> {
                     let result = copy_mask(s, crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::FilterMask)?;
                     let bg = s.tools.background;
                     s.edit("Cut Mask", |doc, _| clear_mask(doc, id, bg, p))?;
+                    return Ok(result);
+                }
+                // An alpha channel or the Quick Mask is cut alone, whatever layer is active (#31169).
+                if crate::channel_cmds::is_channel_target(p) {
+                    let result = crate::channel_clip::copy(s, p)?.ok_or_else(|| EngineError::Other("no channel is targeted".into()))?;
+                    let bg = s.tools.background;
+                    s.edit("Cut Pixels", |doc, _| crate::channel_cmds::clear_channel(doc, p, bg))?;
                     return Ok(result);
                 }
                 // Refuse a locked layer before copying, so a refused Cut leaves the clipboard alone.
@@ -1652,6 +1659,10 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "edit_cut_channel_tests.rs"]
+mod edit_cut_channel_tests;
 
 #[cfg(test)]
 #[path = "flatten_history_match_tests.rs"]
