@@ -659,7 +659,10 @@ impl PixelTurn {
         };
         let origin = at(0, 0);
         let step = |(x, y): (i64, i64)| (x - origin.0, y - origin.1);
-        Self { origin, right: step(at(1, 0)), down: step(at(0, 1)) }
+        let (right, down) = (step(at(1, 0)), step(at(0, 1)));
+        let unit = |(x, y): (i64, i64)| x.abs() + y.abs() == 1;
+        debug_assert!(unit(right) && unit(down) && right.0 * down.0 + right.1 * down.1 == 0, "not a flip or right-angle turn: {right:?}, {down:?}");
+        Self { origin, right, down }
     }
 
     fn forth(&self, x: i64, y: i64) -> (i64, i64) {
@@ -710,6 +713,9 @@ impl PixelTurn {
         }
         let blank = out.chunks_exact(bpp).all(|p| p == s.default_bytes());
         drop(out);
+        // The new tile can go to the scratch disk before it is written to. If it then could not be
+        // read back, the writes above went to a placeholder, and `blank` says nothing.
+        tile.scratch_health().map_err(unreadable)?;
         Ok((!blank).then(|| std::sync::Arc::new(tile)))
     }
 
