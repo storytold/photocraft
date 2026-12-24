@@ -79,6 +79,13 @@ const GRID_HEIGHT: f32 = 104.0;
 
 /// Accessible name for the warning icon, without adding hover text.
 const PRESSURE_OVERRIDE_LABEL: &str = "Controlled by the options bar pressure toggle";
+/// Accessible name of the same icon while the control waits for a pen that is not there.
+const NO_PEN_LABEL: &str = "Pen Pressure needs a pen; none has been used yet";
+
+/// The warning icon left of a Control row, named `label`.
+fn control_warning(ui: &mut Ui, label: &str) {
+    Icon::new(IconSpec::svg(IconId::new("warning"))).tone(Tone::Warn).label(label.to_owned()).show(ui);
+}
 
 /// What a pane reports for its pass.
 #[derive(Debug, Default)]
@@ -376,6 +383,8 @@ struct Pane<'a> {
     out: SectionOut,
     pressure_size: bool,
     pressure_opacity: bool,
+    /// Brush Pose gives a mouse stroke its pressure, so a Pen Pressure control works without a pen.
+    pose_pressure: bool,
     /// The Eraser's Block mode erases a fixed square and a `blank` page's tool uses no settings: the tip's Size and
     /// Spacing do not apply and show no value.
     no_tip: bool,
@@ -545,6 +554,8 @@ impl Pane<'_> {
                 }
             })
             .collect();
+        // Without a pen Size Jitter's Pen Pressure has no effect (#27466). The other rows were not measured.
+        let needs_pen = id == "brush-size-ctl" && d.control == Control::PenPressure && !self.pose_pressure && !self.app.stylus.pen_seen();
         let open = self.app.ui.brush_curves_open.contains(id);
         let shaped = !d.curve.is_linear();
         let mut steps = f64::from(d.fade_steps);
@@ -553,7 +564,7 @@ impl Pane<'_> {
         let mut curve_toggled = false;
         if pressure_override {
             Row::new().show(ui, |ui, _| {
-                Icon::new(IconSpec::svg(IconId::new("warning"))).tone(Tone::Warn).label(tl!(PRESSURE_OVERRIDE_LABEL).to_owned()).show(ui);
+                control_warning(ui, tl!(PRESSURE_OVERRIDE_LABEL));
                 Field::new(tl!("Control").to_owned()).show(ui, |ui, _| {
                     Row::new().show(ui, |ui, _| {
                         let entries = [Entry::new(Control::PenPressure, tl!("Pen Pressure").to_owned())];
@@ -596,16 +607,32 @@ impl Pane<'_> {
                 });
             });
         } else {
-            let mut row = DynamicControlRow::new(&controls, Bind::bound(&mut d.control), Bind::bound(&mut steps)).curve(open, shaped);
-            if preserve_rotation_curve {
-                row = row.curve_for_unoffered(Control::Rotation);
+            let mut control = |ui: &mut Ui| {
+                let mut row = DynamicControlRow::new(&controls, Bind::bound(&mut d.control), Bind::bound(&mut steps)).curve(open, shaped);
+                if preserve_rotation_curve {
+                    row = row.curve_for_unoffered(Control::Rotation);
+                }
+                row.show(ui)
+            };
+            let result = if id == "brush-size-ctl" {
+                // The control keeps its own salted place, so the field keeps the focus as the icon comes and goes.
+                let shown = Row::new().show(ui, |ui, _| {
+                    if needs_pen {
+                        control_warning(ui, tl!(NO_PEN_LABEL));
+                    }
+                    Row::new().id_salt("control").show(ui, |ui, _| control(ui)).inner
+                });
+                shown.inner.flatten()
+            } else {
+                Some(control(ui))
+            };
+            if let Some(result) = result {
+                self.out.held(result.steps_out_of_range);
+                if self.out.note_events(&result.steps) {
+                    d.fade_steps = steps.round().clamp(1.0, 9999.0) as u32;
+                }
+                curve_toggled = result.curve_toggled;
             }
-            let result = row.show(ui);
-            self.out.held(result.steps_out_of_range);
-            if self.out.note_events(&result.steps) {
-                d.fade_steps = steps.round().clamp(1.0, 9999.0) as u32;
-            }
-            curve_toggled = result.curve_toggled;
         }
         let open = if curve_toggled {
             if !self.app.ui.brush_curves_open.remove(id) {
@@ -906,11 +933,15 @@ pub(crate) fn section_body(app: &mut PhotocraftApp, ui: &mut Ui, b: &mut BrushSe
     let defaults = BrushSettings::default();
     let blank = super::brush_panel::no_brush_settings(tool) && !ui.is_enabled();
     let no_tip = blank || eraser_ui::block_mode(app, tool);
+    // A mouse point counts as a full-pressure reading, which the pose replaces only with its Override box on; with Use
+    // Tablet Pressure off no point has a reading, and the pose always supplies it (`paint::apply_pose`).
+    let pose_pressure = b.pose.enabled && (b.pose.override_pressure || !app.session.prefs().tools.use_tablet_pressure);
     let mut pane = Pane {
         app,
         out: SectionOut::default(),
         pressure_size: pressure_toggles_shown(tool) && b.pressure_size,
         pressure_opacity: pressure_toggles_shown(tool) && b.pressure_opacity,
+        pose_pressure,
         no_tip,
         blank,
     };
@@ -945,6 +976,10 @@ mod brush_settings_size_control_list_tests;
 #[cfg(test)]
 #[path = "brush_control_pressure_lock_tests.rs"]
 mod brush_control_pressure_lock_tests;
+
+#[cfg(test)]
+#[path = "brush_settings_pen_warning_tests.rs"]
+mod brush_settings_pen_warning_tests;
 
 #[cfg(test)]
 #[path = "brush_settings_field_ranges_tests.rs"]

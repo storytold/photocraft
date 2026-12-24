@@ -112,6 +112,23 @@ fn mouse_is_full_pressure() {
 }
 
 #[test]
+fn a_full_pressure_pen_reading_with_a_rotation_report_counts_as_a_pen() {
+    let mut s = Stylus::default();
+    s.record_pointer(0.0, None);
+    s.record_pointer(1.0, Some(PointerSample::new(1.0)));
+    assert!(!s.pen_seen(), "a mouse's full pressure with no rotation report is no pen");
+    s.record_pointer(2.0, Some(PointerSample::new(1.0).with_rotation(Some(0.0))));
+    assert!(s.pen_seen(), "a simulated pen at full pressure, no tilt, rotation 0 reported");
+}
+
+#[test]
+fn a_full_pressure_reading_without_a_rotation_reading_is_no_pen() {
+    let mut s = Stylus::default();
+    s.record_pointer(0.0, Some(PointerSample::new(1.0).with_rotation(None)));
+    assert!(!s.pen_seen(), "no rotation reading at full pressure and no tilt says nothing about a pen");
+}
+
+#[test]
 fn feed_wins_and_is_sanitized() {
     // A tablet backend's out-of-range values are clamped before any brush sees them.
     let wild = PenSample { rotation_available: None, pressure: 7.0, tilt_x: 120.0, tilt_y: f32::NAN, rotation: -90.0, eraser: false }.sanitized();
