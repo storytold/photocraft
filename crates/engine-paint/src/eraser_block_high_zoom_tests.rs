@@ -151,3 +151,22 @@ fn a_square_pencil_tip_below_a_pixel_still_paints_one() {
         assert_eq!(erased(&s).len(), 1, "at {at}");
     }
 }
+
+/// A square tip is no Block: in the Eraser's Brush mode on a Bitmap document, which makes the tip aliased, a square
+/// tip of half a pixel still erases the pixel under the pointer wherever in it the pointer is.
+#[test]
+fn a_square_brush_tip_below_a_pixel_erases_one_pixel_on_a_bitmap_document() {
+    use photocraft_color::{Color, ColorMode, SampleType};
+    use photocraft_doc::{Document, Size};
+
+    for at in [0.05, 0.5, 0.95] {
+        let mut s = crate::session();
+        s.add_document(Document::with_background("bmp", Size::new(SIDE as u32, SIDE as u32), ColorMode::Bitmap, SampleType::U8, Color::BLACK), None);
+        s.execute("paint.stroke", json!({"erase": true, "brush": {"square": true}, "size": 0.5, "smoothing": false, "points": [[20.0 + at, 30.0 + at]]}))
+            .unwrap();
+        let layer = crate::active_layer_of(&s).unwrap();
+        let surface = layer.surface().unwrap();
+        let erased = (0..SIDE).flat_map(|y| (0..SIDE).map(move |x| (x, y))).filter(|&(x, y)| surface.rgba(x, y)[0] > 0.5).count();
+        assert_eq!(erased, 1, "at {at}");
+    }
+}

@@ -650,6 +650,12 @@ pub struct BrushSettings {
     /// ([`crate::grid_square`]), whatever its angle or roundness. The Eraser's Block mode.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub square: bool,
+    /// Transient: this brush is the Eraser's Block, set only where that brush is built. Only the Block may keep a
+    /// square smaller than a pixel; any other tip, a square one too, is raised to the minimums (#28498).
+    /// Never persisted in a brush preset or exposed as a user setting.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub block: bool,
     /// Opacity works as a 50 % switch: a pixel whose coverage × opacity × selection is below
     /// 0.5 is left alone, from 0.5 up it takes the whole brush colour. Set for the Pencil and
     /// the Brush in Indexed Color and Bitmap documents (#17557, #19259).
@@ -710,6 +716,7 @@ impl Default for BrushSettings {
             flip_y: false,
             aliased: false,
             square: false,
+            block: false,
             threshold_opacity: false,
             shape_dynamics: ShapeDynamics::default(),
             scattering: Scattering::default(),
@@ -777,10 +784,11 @@ impl BrushSettings {
         self.size = new_size;
     }
 
-    /// Whether this is the Eraser's Block above 1600 % zoom: a square smaller than a document pixel, which keeps its
-    /// size where every other tip is at least a pixel wide (#28498).
+    /// Whether this is the Eraser's Block (marked by `block`, not guessed from its shape) above 1600 % zoom: a square
+    /// smaller than a document pixel, which keeps its size where every other tip, a square one too, is at least a
+    /// pixel wide (#28498).
     pub(crate) fn block_below_a_pixel(&self) -> bool {
-        self.aliased && self.square && self.size < 1.0
+        self.block && self.aliased && self.square && self.size < 1.0
     }
 
     /// Copy the settings with the primary and dual diameters and Scatter amounts constrained for

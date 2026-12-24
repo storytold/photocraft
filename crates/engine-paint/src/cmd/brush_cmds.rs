@@ -850,6 +850,7 @@ fn block_brush(b: BrushSettings, p: &Value) -> Result<BrushSettings> {
         size,
         aliased: true,
         square: true,
+        block: true,
         pressure_size: false,
         pressure_opacity: false,
         // One dab per screen pixel along the segment (at least one per document pixel when zoomed in) sweeps the
