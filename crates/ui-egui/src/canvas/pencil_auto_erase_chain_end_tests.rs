@@ -156,14 +156,14 @@ fn a_successful_played_color_step_ends_the_chain_even_with_the_same_color() {
 }
 
 #[test]
-fn adding_a_sampler_ends_the_chain_without_changing_history() {
+fn adding_a_sampler_ends_the_chain_with_a_step_of_its_own() {
     let mut app = scene(true);
     click(&mut app, 20.0, Modifiers::NONE);
-    let generation = app.session.active().unwrap().history.generation();
+    let past = app.session.active().unwrap().history.past_len();
     script(&mut app, "view.colorSamplers.add", json!({"x": 42, "y": 10}));
     let state = app.session.active().unwrap();
     assert_eq!(state.color_samplers.len(), 1);
-    assert_eq!(state.history.generation(), generation);
+    assert_eq!((state.history.past_len(), state.history.undo_label()), (past + 1, Some("New Color Sampler")));
     assert_restart(&mut app, BLACK);
 }
 
