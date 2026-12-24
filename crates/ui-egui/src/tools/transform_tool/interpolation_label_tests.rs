@@ -75,3 +75,63 @@ fn painted_texts(shape: &egui::Shape, clip: egui::Rect, transform: egui::emath::
         _ => {}
     }
 }
+
+fn caption_shape(painter: &egui::Painter) -> egui::Shape {
+    let galley = painter.layout_no_wrap("Interpolation:".into(), egui::FontId::proportional(14.0), egui::Color32::WHITE);
+    egui::Shape::galley(egui::pos2(20.0, 20.0), galley, egui::Color32::WHITE)
+}
+
+#[test]
+fn painter_queued_fully_and_partly_clipped_captions_are_not_visible_evidence() {
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_pass(Default::default(), |ctx| {
+        let mut painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("caption clip control")));
+        let shape = caption_shape(&painter);
+        let bounds = shape.visual_bounding_rect();
+        assert!(bounds.is_positive());
+        let hidden = bounds.translate(egui::vec2(bounds.width() + 10.0, 0.0));
+        let partial = egui::Rect::from_min_max(bounds.min, egui::pos2(bounds.center().x, bounds.max.y));
+        for clip in [bounds.expand(1.0), hidden, partial] {
+            painter.set_clip_rect(clip);
+            painter.add(shape.clone());
+        }
+    });
+    output.textures_delta.clear();
+    assert_eq!(output.shapes.len(), 3, "the actual painter retains the hidden and partly clipped shapes");
+    let mut texts = Vec::new();
+    for shape in &output.shapes {
+        painted_texts(&shape.shape, shape.clip_rect, shape.transform_after_tessellation, &mut texts);
+    }
+    assert_eq!(texts.len(), 1, "only the completely visible caption can satisfy the fixture");
+    assert_eq!(texts[0].0, "Interpolation:");
+}
+
+#[test]
+fn nested_paint_chunks_keep_parent_child_clips_and_post_tessellation_transforms() {
+    use egui::emath::TSTransform;
+    use egui::epaint::ClippedShape;
+    let ctx = egui::Context::default();
+    let mut expected = egui::Rect::NOTHING;
+    let mut output = ctx.run_pass(Default::default(), |ctx| {
+        let mut painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("nested caption clips")));
+        let shape = caption_shape(&painter);
+        let bounds = shape.visual_bounding_rect();
+        let transform = TSTransform::new(egui::vec2(100.0, 50.0), 2.0);
+        expected = transform * bounds;
+        let partial = egui::Rect::from_min_max(bounds.min, egui::pos2(bounds.center().x, bounds.max.y));
+        for (parent, child) in [(expected.expand(2.0), bounds.expand(1.0)), (transform * partial, bounds.expand(1.0)), (expected.expand(2.0), partial)] {
+            let inner = egui::Shape::PaintChunk(vec![ClippedShape::new(child, egui::Shape::Vec(vec![shape.clone()]))].into());
+            let mut outer = ClippedShape::new(expected.expand(2.0), inner);
+            outer.transform_after_tessellation = transform;
+            painter.set_clip_rect(parent);
+            painter.add(egui::Shape::PaintChunk(vec![outer].into()));
+        }
+    });
+    output.textures_delta.clear();
+    assert_eq!(output.shapes.len(), 3);
+    let mut texts = Vec::new();
+    for shape in &output.shapes {
+        painted_texts(&shape.shape, shape.clip_rect, shape.transform_after_tessellation, &mut texts);
+    }
+    assert_eq!(texts, [("Interpolation:".into(), expected)], "neither nesting nor scaling may discard a clip or its coordinate space");
+}
