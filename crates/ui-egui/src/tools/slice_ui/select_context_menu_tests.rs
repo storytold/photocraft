@@ -118,7 +118,7 @@ fn the_dialog_rows_open_their_dialogs_for_the_slice_under_the_pointer() {
     let before = steps(&app);
     right_click(&mut app, IN_B);
     assert_eq!(choose(&mut app, "slice.set")["ok"], true);
-    assert_eq!(app.ui.slices.options.map(|(_, target)| target), Some(super::SliceTarget::Stored(b)), "Slice Options opens for B");
+    assert_eq!(app.ui.slices.options.as_ref().map(|(_, target, _)| *target), Some(super::SliceTarget::Stored(b)), "Slice Options opens for B");
     assert_eq!(steps(&app), before, "opening Slice Options adds no history step");
     app.framework.dialogs = craft::ui::dialog::DialogHost::new();
     app.ui.slices.options = None;
@@ -164,9 +164,11 @@ fn an_edit_while_the_menu_is_open_stops_its_rows_acting_on_another_slice() {
     // A new slice above and left of B sorts before it, so B's display number now names another slice.
     app.run("slice.new", json!({"rect": [10, 10, 40, 30]})).unwrap();
     assert_ne!(number_of(&app, b), b_number, "B was renumbered");
-    // Before any frame closes the menu, its rows already grey and refuse, so `ui.inspect` agrees.
+    // Before any frame closes the menu, its rows already grey and refuse.
     let menu = app.ui.canvas_tool_menu.as_ref().unwrap();
-    assert!(!crate::canvas_tool_menu::entry_enabled(&app, menu, "slice.delete"), "the stale row is greyed");
+    for command in ["slice.delete", "slice.set", "slice.divide"] {
+        assert!(!crate::canvas_tool_menu::entry_enabled(&app, menu, command), "the stale {command} row is greyed");
+    }
     assert!(!crate::canvas_tool_menu::available(&app, menu, "slice.delete"), "and refused at the guard");
     assert_ne!(choose(&mut app, "slice.delete")["ok"], true, "the stale row is refused");
     for id in [a, b, c] {
