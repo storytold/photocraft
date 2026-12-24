@@ -44,6 +44,13 @@ impl ColorTable {
         self.colors.iter().enumerate().filter(|&(i, _)| self.transparent.map(usize::from) != Some(i)).min_by_key(|&(_, e)| dist(e)).map(|(i, _)| i)
     }
 
+    /// The entry an opaque pixel of colour `c` (0..=1) takes: the [nearest opaque](Self::nearest_opaque)
+    /// one to its 8-bit levels, never the transparent entry, which holds the matte colour. A table
+    /// with no opaque entry gives the plain [nearest](Self::nearest).
+    pub fn nearest_paint(&self, c: [f32; 3]) -> usize {
+        self.nearest_opaque(c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)).unwrap_or_else(|| self.nearest(c))
+    }
+
     /// Entry `i` as RGB in 0..=1 (black past the end).
     pub fn rgb(&self, i: usize) -> [f32; 3] {
         self.colors.get(i).map_or([0.0; 3], |e| e.map(|v| f32::from(v) / 255.0))
@@ -57,10 +64,10 @@ impl ColorTable {
 /// places. One tile can't prove where its pixels came from: a move shares tiles, and a solid tile
 /// can stand in for another solid tile of the same colour. A move or a paint stroke changes the
 /// tiles at the layer's edges or under the stroke, though, so after any change but Color Table's
-/// the indices are unknown and Color Table falls back to the nearest entry. Recording costs no
-/// pixel copy while the layer is unchanged. A save keeps the indices only while they hold, and an
-/// open pairs them with the layer it loads: identical tiles load as one, so loaded pixels can't
-/// prove they are unchanged.
+/// the indices are unknown and Color Table falls back to the nearest entry (an opaque one for an
+/// opaque pixel). Recording costs no pixel copy while the layer is unchanged. A save keeps the
+/// indices only while they hold, and an open pairs them with the layer it loads: identical tiles
+/// load as one, so loaded pixels can't prove they are unchanged.
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct ColorIndices {
     /// The layer the indices are for.

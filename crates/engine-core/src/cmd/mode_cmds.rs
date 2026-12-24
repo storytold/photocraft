@@ -731,8 +731,8 @@ fn color_table(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit("Color Table", |doc, _| {
         let old = cur.clone();
         // A pixel keeps its index where it is known, so entries of one colour keep their own
-        // pixels; elsewhere it takes the nearest entry (#14342). The indices written here are
-        // known afterwards, for the recorded layer (Indexed documents have one).
+        // pixels; elsewhere an opaque pixel takes the nearest opaque entry (#14342). The indices
+        // written here are known afterwards, for the recorded layer (Indexed documents have one).
         let known = doc.color_indices.take();
         let has_pixels = |id: LayerId| doc.layers.iter().any(|l| l.id == id && l.surface().is_some());
         let record = known.as_ref().map(|k| k.layer).filter(|&id| has_pixels(id)).or_else(|| doc.layers.iter().find(|l| l.surface().is_some()).map(|l| l.id));
@@ -759,13 +759,9 @@ fn color_table(s: &mut Session, p: &Value) -> Result<Value> {
                     i
                 } else {
                     // A known index past the table stays: its pixel shows black until the table
-                    // grows back over it. Without one, an opaque pixel takes the nearest opaque
-                    // entry, never the transparent one (which holds the matte colour); only a
-                    // table with no opaque entry leaves it the plain nearest.
-                    indices.get(k).map_or_else(
-                        || old.nearest_opaque(rgb.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)).unwrap_or_else(|| old.nearest(rgb)),
-                        |&i| usize::from(i),
-                    )
+                    // grows back over it. Without one, an opaque pixel never takes the transparent
+                    // entry.
+                    indices.get(k).map_or_else(|| old.nearest_paint(rgb), |&i| usize::from(i))
                 };
                 if let Some(w) = written.get_mut(k) {
                     *w = i as u8;

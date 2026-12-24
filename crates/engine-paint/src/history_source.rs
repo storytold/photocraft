@@ -106,8 +106,10 @@ pub fn refuse_other_format(st: &DocState, source: &Document) -> Result<()> {
 /// The History Brush's source layer of an Indexed document, repainted with the current colour table
 /// after Image › Mode converted the document to Indexed Color again (#17840). Each source pixel
 /// keeps its palette index and takes that index's colour in `to`: the recorded index where it holds,
-/// else the nearest entry of the source's own table. An index past the end of `to` reads as black,
-/// and the flag says one was written. Pixels that were transparent stay as they are. The second
+/// else the nearest opaque entry of the source's own table. Where that index is `to`'s transparent
+/// entry, the opaque pixel takes the opaque entry of `to` nearest its source colour instead. An
+/// index past the end of `to` reads as black, and the flag says one was written. Pixels that were
+/// transparent stay as they are. The second
 /// surface holds each mapped pixel's index ([`ColorIndices`](photocraft_doc::ColorIndices)'s gray
 /// 8-bit form), so what is painted can keep it (#22247). `None` if
 /// either document has no colour table, or the layer's pixels are not RGB(A) (a damaged file can
@@ -147,8 +149,10 @@ pub fn indexed_with_current_table(
             let key = [0, 1, 2].map(|c| (q[c].clamp(0.0, 1.0) * 255.0).round() as u8);
             let index = match indices.as_ref().and_then(|v| v.get(i)) {
                 Some(&k) => usize::from(k),
-                None => *cache.entry(key).or_insert_with(|| from.nearest(key.map(|v| f32::from(v) / 255.0))),
+                None => *cache.entry(key).or_insert_with(|| from.nearest_paint(key.map(|v| f32::from(v) / 255.0))),
             };
+            // The transparent entry holds the matte colour: an opaque pixel never takes it.
+            let index = if to.transparent.map(usize::from) == Some(index) { to.nearest_paint(key.map(|v| f32::from(v) / 255.0)) } else { index };
             past_end |= index >= to.colors.len();
             if let Some(m) = mapped.get_mut(i) {
                 *m = u8::try_from(index).unwrap_or(u8::MAX);
