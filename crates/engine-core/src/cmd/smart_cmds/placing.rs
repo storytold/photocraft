@@ -137,6 +137,8 @@ pub(crate) fn redraw_moved(doc: &mut Document, ids: &[LayerId], preference: Inte
             && let Some(dst) = doc.layer_mut(id)
         {
             *dst = l;
+            // It shows the linked file as it is now, as after any other re-render (#18180).
+            crate::link_watch::record_read(doc, id);
         }
     }
 }

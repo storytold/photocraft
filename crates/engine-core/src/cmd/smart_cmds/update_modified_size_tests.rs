@@ -245,3 +245,26 @@ fn edited_link_without_stored_dimensions_keeps_its_opening_frame() {
         assert_eq!(sm.cache.as_ref().unwrap().content_bounds(), BEFORE);
     }
 }
+
+/// A move that draws the object anew (another Image Interpolation preference) reads the file too, so it is no longer out of
+/// date; a plain move reads nothing and leaves the record (#28338).
+#[test]
+fn a_move_that_redraws_records_the_file_it_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.png");
+    let size = Size::new(100, 60);
+    write_png(&path, size, Rect::from_size(size), [1.0, 0.0, 0.0, 1.0]);
+    let (session, _) = place(&path, 100);
+    write_png(&path, size, Rect::from_size(size), [0.0, 0.0, 1.0, 1.0]);
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(1_000_000_000)).unwrap();
+    for (preference, redrawn) in [(crate::prefs::Interpolation::BicubicAutomatic, false), (crate::prefs::Interpolation::Nearest, true)] {
+        let (mut session, id) = reopen(&session);
+        session.edit_prefs(|p| p.general.image_interpolation = preference);
+        let stamp = |session: &Session| session.active().unwrap().doc.metadata.linked_stamps.values().next().copied();
+        let before = stamp(&session);
+        session.execute("layer.translate", json!({"layer": id.0, "dx": 10, "dy": 0})).unwrap();
+        let blue = smart(&session, id).cache.as_ref().unwrap().rgba(200, 150) == [0.0, 0.0, 1.0, 1.0];
+        assert_eq!(blue, redrawn, "{preference:?}: shows the changed file");
+        assert_eq!(stamp(&session) != before, redrawn, "{preference:?}: the record follows what is shown");
+    }
+}

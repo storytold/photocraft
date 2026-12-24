@@ -903,6 +903,11 @@ impl LayerInterpolation {
         Self { pixels: interp, other: interp, smart_placement: None, canvas: None }
     }
 
+    /// The whole-pixel map Convert to Layers draws a pixel layer's scale with when `method` is a bicubic variant (#28339).
+    fn snapped(&self, h: &Homography, method: Interp) -> Option<Homography> {
+        self.canvas.and_then(|canvas| photocraft_algo::warp::snapped_placement(canvas, h, method))
+    }
+
     /// The `requested` method, or `default` when the request names none.
     fn free_transform(doc: &Document, requested: Option<Interp>, default: Interp) -> Self {
         let other = requested.unwrap_or(default);
@@ -1029,7 +1034,11 @@ fn apply_transform(
     {
         m.surface = match lift {
             Some(lift) => warp_gray_selected(&m.surface, lift.sel, h, interp.pixels)?,
-            None => warp_gray_in(&m.surface, h, interp.pixels, interp.canvas)?,
+            // A pixel layer's mask stays on its pixels, also where those land on whole pixels.
+            None => {
+                let snapped = matches!(l.content, LayerContent::Raster(_)).then(|| interp.snapped(h, interp.pixels)).flatten();
+                warp_gray_in(&m.surface, snapped.as_ref().unwrap_or(h), interp.pixels, interp.canvas)?
+            }
         };
     }
     if let Some(vm) = l.vector_mask.as_mut()
@@ -1049,12 +1058,14 @@ fn warp_whole(surf: &Surface, h: &Homography, interp: LayerInterpolation, ctl: &
     let pixel_interp = if format.mode == ColorMode::Rgb && format.sample == SampleType::F32 { interp.pixels } else { interp.other };
     let src = surf.content_bounds();
     // Convert to Layers scales with a bicubic variant as the smart object's placement does. Content past the canvas would be
-    // lost there, so it takes the general path.
+    // lost there, so it takes the general path, onto the same whole pixels.
     if let Some(canvas) = interp.canvas.filter(|c| c.contains_rect(&src))
         && let Some(scaled) = photocraft_algo::warp::scale_with_variant(surf, canvas, h, pixel_interp)?
     {
         return Ok(scaled);
     }
+    let snapped = interp.snapped(h, pixel_interp);
+    let h = snapped.as_ref().unwrap_or(h);
     match interp.canvas {
         Some(canvas) => warp_surface_in_canvas_with(surf, src, h, pixel_interp, canvas, ctl)?,
         None => warp_surface_with(surf, src, h, pixel_interp, ctl)?,

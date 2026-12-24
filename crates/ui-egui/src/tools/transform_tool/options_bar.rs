@@ -79,9 +79,9 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             bar = bar.groups(groups).extra(BarSlot::new(|ui| crate::cas_transform::fields(app, ui, &t)));
         }
         let mode = t.session.current_mode();
-        if smart_object && matches!(mode, TransformMode::Free | TransformMode::Skew | TransformMode::Distort | TransformMode::Perspective) {
-            // A smart object has no skew fields and no Interpolation menu in Free Transform, Skew, Distort and Perspective;
-            // a greyed Anti-alias box follows the angle instead (#17883, #25394). The handles still skew it.
+        if smart_object && mode != TransformMode::Warp {
+            // A smart object has no skew fields and no Interpolation menu in any mode of the box (the preference decides);
+            // a greyed Anti-alias box follows the angle instead (#17883, #25394, #28338). The handles still skew it.
             let mut groups = TransformGroups::ALL;
             groups.skew = false;
             groups.interpolation = false;

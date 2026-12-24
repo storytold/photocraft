@@ -136,10 +136,31 @@ pub fn place_source_sampled(
     crate::transform::warp_surface_in_canvas(src, src_rect, &h, interpolation, src_rect)
 }
 
-/// A placement that is only scaled and moved by `h`, drawn with Bicubic Smoother, Sharper or Automatic by the passes a pixel
-/// layer is scaled with. A smart object's box has whole-pixel corners in the reference application: each edge is rounded
-/// where it falls and the source is scaled to fill that box exactly (#28339). `None` for the other methods, a flip, a plain
-/// move and what those passes decline (very thin or very large): the caller draws these.
+/// The map a bicubic variant draws a placement with that is only scaled and moved by `h`. A smart object's box has
+/// whole-pixel corners in the reference application: each edge is rounded where it falls and `src_rect` is scaled to fill
+/// that box exactly (#28339). `None` for the other methods, a flip, a plain move and a box thinner than a pixel.
+pub fn snapped_placement(src_rect: Rect, h: &crate::transform::Homography, interpolation: Interp) -> Option<crate::transform::Homography> {
+    if interpolation == interpolation.without_variants() {
+        return None;
+    }
+    let (sx, sy) = (h.0[0], h.0[4]);
+    let near = |v: f64, to: f64| (v - to).abs() < 1e-9;
+    let scales = near(h.0[1], 0.0) && near(h.0[3], 0.0) && h.0[6] == 0.0 && h.0[7] == 0.0 && near(h.0[8], 1.0);
+    if !scales || sx <= 0.0 || sy <= 0.0 || src_rect.is_empty() || (near(sx, 1.0) && near(sy, 1.0)) {
+        return None;
+    }
+    let round = |(x, y): (f64, f64)| ((x + 0.5 + 1e-6).floor(), (y + 0.5 + 1e-6).floor());
+    let (u0, v0) = (f64::from(src_rect.x0), f64::from(src_rect.y0));
+    let (x0, y0) = round(h.apply(u0, v0));
+    let (x1, y1) = round(h.apply(f64::from(src_rect.x1), f64::from(src_rect.y1)));
+    let (sx, sy) = ((x1 - x0) / f64::from(src_rect.width()), (y1 - y0) / f64::from(src_rect.height()));
+    (sx.is_finite() && sy.is_finite() && sx > 0.0 && sy > 0.0)
+        .then(|| crate::transform::Homography([sx, 0.0, x0 - sx * u0, 0.0, sy, y0 - sy * v0, 0.0, 0.0, 1.0]))
+}
+
+/// A placement [`snapped_placement`] applies to, drawn with Bicubic Smoother, Sharper or Automatic by the passes a pixel
+/// layer is scaled with. `None` for any other, and for what those passes decline (very thin or very large): the caller
+/// draws these.
 pub fn scale_with_variant(src: &Surface, src_rect: Rect, h: &crate::transform::Homography, interpolation: Interp) -> Result<Option<Surface>, AllocationError> {
     use crate::scale_axes::Filter;
     let filter = match interpolation {
@@ -148,16 +169,10 @@ pub fn scale_with_variant(src: &Surface, src_rect: Rect, h: &crate::transform::H
         Interp::BicubicAutomatic => Filter::Automatic,
         Interp::Nearest | Interp::Bilinear | Interp::Bicubic => return Ok(None),
     };
-    let (sx, sy) = (h.0[0], h.0[4]);
-    let near = |v: f64, to: f64| (v - to).abs() < 1e-9;
-    let scales = near(h.0[1], 0.0) && near(h.0[3], 0.0) && h.0[6] == 0.0 && h.0[7] == 0.0 && near(h.0[8], 1.0);
-    if !scales || sx <= 0.0 || sy <= 0.0 || src_rect.is_empty() || (near(sx, 1.0) && near(sy, 1.0)) {
-        return Ok(None);
-    }
-    let round = |(x, y): (f64, f64)| ((x + 0.5 + 1e-6).floor(), (y + 0.5 + 1e-6).floor());
-    let (x0, y0) = round(h.apply(f64::from(src_rect.x0), f64::from(src_rect.y0)));
-    let (x1, y1) = round(h.apply(f64::from(src_rect.x1), f64::from(src_rect.y1)));
-    let place = [(x1 - x0) / f64::from(src_rect.width()), (y1 - y0) / f64::from(src_rect.height()), x0, y0];
+    let Some(snapped) = snapped_placement(src_rect, h, interpolation) else { return Ok(None) };
+    // The corner is a whole pixel: rounding drops the noise of the map's own arithmetic.
+    let (x0, y0) = snapped.apply(f64::from(src_rect.x0), f64::from(src_rect.y0));
+    let place = [snapped.0[0], snapped.0[4], x0.round(), y0.round()];
     let fmt = src.format();
     let converted;
     let src = if fmt.alpha {

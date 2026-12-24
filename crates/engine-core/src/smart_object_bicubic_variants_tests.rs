@@ -219,3 +219,35 @@ fn converting_to_layers_keeps_the_pixels() {
         }
     }
 }
+
+/// A linked mask lands on the same whole pixels as the pixels it belongs to: its hard edge stays on their black line.
+#[test]
+fn a_converted_mask_stays_on_its_pixels() {
+    let mut s = smart_lined("rgb", 8);
+    s.undo();
+    s.edit("Mask", |doc, active| {
+        let mut mask = photocraft_doc::LayerMask::hide_all();
+        mask.surface.fill_rect(Rect::new(100, 75, 200, 225), &[1.0]);
+        doc.layer_mut(active.unwrap()).unwrap().mask = Some(mask);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    prefer(&mut s, Pref::BicubicSmoother);
+    s.execute("edit.transform", json!({"matrix": [0.55, 0, 0, 0.55, 20.49, 20.49]})).unwrap();
+    let before = pixels(&s);
+    s.execute("layer.smartObjects.convertToLayers", json!({})).unwrap();
+    let st = s.active().unwrap();
+    let mut layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    if let Some(children) = layer.children() {
+        layer = &children[0];
+    }
+    let mask = &layer.mask.as_ref().expect("the contents keep their mask").surface;
+    let surface = layer.surface().unwrap();
+    let b = before.content_bounds();
+    let y = (b.y0 + b.y1) / 2;
+    for x in b.x1 - 4..b.x1 + 4 {
+        let (got, want) = (surface.pixel(x, y)[3] * mask.pixel(x, y)[0], before.pixel(x, y)[3]);
+        assert!((got - want).abs() < 0.2, "x {x}: {got}, the smart object had {want}");
+    }
+}
