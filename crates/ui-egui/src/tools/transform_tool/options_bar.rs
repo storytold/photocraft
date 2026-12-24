@@ -1,4 +1,5 @@
 use craft::behavior::geometry::TransformMode;
+use craft::behavior::kurbo::Point;
 use craft::behavior::{IconId, RulerUnits, Ticks};
 use craft::draw::ui::transform::{BarSlot, TransformBar, TransformEdit, TransformGroups, TransformRequest};
 use craft::imaging::ui::warp::{CylinderValues, WarpFieldValues, WarpFields, WarpFieldsEdit, WarpFieldsOutput, WarpGridChoice, WarpStyleEntry};
@@ -45,6 +46,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let popup_picked = t.session.warp().is_some() && bar_popup_closed(ui);
     let (x_text, y_text) = ruler_texts(app);
+    let position_zero = position_zero(app, &t);
     let units = size_unit_entries();
     // A copy too, so the Content-Aware Scale group can borrow the app while the bar holds it.
     let mut settings = app.ui.tool_options.transform.clone();
@@ -67,6 +69,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let out = {
         let mut bar = TransformBar::new(Label::from(tl!("Free Transform").to_string()), &t.session, Bind::bound(&mut settings))
             .units(x_text, y_text)
+            .position_zero(position_zero)
             .size_units(&units)
             .unavailable_interpolations(unavailable)
             .warp_switch_greyed(warp_greyed);
@@ -357,6 +360,14 @@ fn transforms_smart_object(app: &PhotocraftApp, t: &crate::state::FreeTransform)
             .active()
             .and_then(|st| st.doc.layer(photocraft_doc::LayerId(t.layer)))
             .is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Smart(_)))
+}
+
+/// Where X and Y count from: the active artboard's corner for a path's box (#28379), else the canvas corner. A layer
+/// inside an artboard and a painting symmetry were not measured and keep the canvas corner.
+fn position_zero(app: &PhotocraftApp, t: &crate::state::FreeTransform) -> Point {
+    let path = t.path.as_ref().is_some_and(|params| params.get("symmetry").is_none());
+    let board = app.session.active().filter(|_| path).and_then(|st| st.doc.layer(st.active_layer?)?.artboard());
+    board.map_or(Point::ZERO, |board| Point::new(f64::from(board.rect.x0), f64::from(board.rect.y0)))
 }
 
 fn ruler_texts(app: &PhotocraftApp) -> (RulerText, RulerText) {
