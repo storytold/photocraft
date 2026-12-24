@@ -167,7 +167,8 @@ fn a_lone_background_is_synthesised_as_layer_0() {
 /// Delete Cropped Pixels on: the crop neither fails nor fills a locked or hidden layer.
 #[test]
 fn an_unusable_active_layer_leaves_the_fill_to_layer_0() {
-    let edits: [(&str, fn(&mut Layer)); 3] = [
+    type Edit = fn(&mut Layer);
+    let edits: [(&str, Edit); 3] = [
         ("hidden", |l| l.visible = false),
         ("locked", |l| assert!(l.locks.set("pixels", true))),
         ("empty", |l| l.surface_mut().unwrap().fill_rect(BLOCKS, &[0.0; 4])),
@@ -215,7 +216,8 @@ fn a_translucent_active_layer_is_filled_together_with_layer_0() {
 }
 
 /// A strip too far from the active layer's pixels to sample within the memory limit doesn't refuse
-/// the crop: the active layer stays transparent there and Layer 0 takes the fill.
+/// the crop: the active layer stays transparent there and Layer 0 takes the fill, also when another
+/// strip near those pixels is filled on the active layer.
 #[test]
 fn a_strip_too_far_from_the_active_pixels_goes_to_layer_0() {
     let mut s = crate::session();
@@ -231,13 +233,20 @@ fn a_strip_too_far_from_the_active_pixels_goes_to_layer_0() {
             Ok((doc.background().unwrap().id, id))
         })
         .unwrap();
-    let r = Rect::new(0, -10, 40, 400);
-    let plain = cropped(&mut s, &json!({"x": r.x0, "y": r.y0, "width": r.width(), "height": r.height()}), false, false);
-    assert_layer_0(&plain, bg, "plain crop");
-    for (cap, own) in [(super::MAX_WIDENED_SAMPLE_BYTES, true), (0, false)] {
-        let mut d = plain.clone();
-        assert!(super::fill_uncovered_within(&mut d, Some(id), &super::Coverage::crop(r, 40, 400), Some(bg), cap).unwrap(), "cap {cap}");
-        let filled = |id| pixels(&d, id, Rect::new(0, 0, 40, 10)).iter().all(|px| px[3] > 0.9);
-        assert_eq!((filled(id), filled(bg)), (own, !own), "cap {cap}");
+    for bottom in [400, 410] {
+        let r = Rect::new(0, -10, 40, bottom);
+        let plain = cropped(&mut s, &json!({"x": r.x0, "y": r.y0, "width": r.width(), "height": r.height()}), false, false);
+        assert_layer_0(&plain, bg, "plain crop");
+        for (cap, own) in [(super::MAX_WIDENED_SAMPLE_BYTES, true), (0, false)] {
+            let what = format!("bottom {bottom}, cap {cap}");
+            let mut d = plain.clone();
+            assert!(super::fill_uncovered_within(&mut d, Some(id), &super::Coverage::crop(r, 40, 400), Some(bg), cap).unwrap(), "{what}");
+            let filled = |id, area| pixels(&d, id, area).iter().all(|px| px[3] > 0.9);
+            let far = Rect::new(0, 0, 40, 10);
+            assert_eq!((filled(id, far), filled(bg, far)), (own, !own), "{what}: the far strip");
+            if bottom > 400 {
+                assert!(filled(id, Rect::new(0, 410, 40, 420)), "{what}: the near strip is the active layer's");
+            }
+        }
     }
 }
