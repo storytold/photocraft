@@ -123,7 +123,9 @@ impl Desktop {
     fn steps(&mut self, n: usize) {
         for _ in 0..n {
             let infos = self.host.borrow().infos();
-            self.h.input_mut().viewports = infos;
+            let input = self.h.input_mut();
+            input.focused = infos[&ViewportId::ROOT].focused == Some(true);
+            input.viewports = infos;
             self.h.step();
         }
     }
@@ -263,6 +265,7 @@ fn a_right_click_leaves_the_window_and_the_rest_of_the_bar_alone() {
     d.host.borrow_mut().commands.clear();
     let at = d.band();
     d.click(at, PointerButton::Secondary);
+    assert_eq!(d.labels(), ROWS);
     d.click(d.bar().center() + vec2(0.0, 250.0), PointerButton::Primary);
     assert!(d.labels().is_empty(), "a click outside closes the menu");
     let mark = d.bar().left_center() + vec2(16.0, 0.0);
