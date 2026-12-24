@@ -147,10 +147,15 @@ fn assert_a_choice_starts_from_the_saved_theme(choose: impl FnOnce(&mut Photocra
     assert_shows(&h, chosen);
 }
 
-/// From the saved Medium Gray, Darken Interface goes to the darkest theme.
+/// From the saved Medium Gray, Darken Interface goes to the darkest theme, and its reply names that one, not the pick on
+/// screen.
 #[test]
 fn darken_interface_during_a_preview_steps_from_the_saved_theme() {
-    assert_a_choice_starts_from_the_saved_theme(|app, ctx| crate::prefs_ui::step_brightness(app, ctx, false).unwrap(), &AppTheme::pro());
+    let darken = |app: &mut PhotocraftApp, ctx: &egui::Context| {
+        let reply = crate::menus::invoke(app, ctx, "view.darkenInterface", json!({})).unwrap();
+        assert_eq!(reply["theme"], AppTheme::pro().id().as_str());
+    };
+    assert_a_choice_starts_from_the_saved_theme(darken, &AppTheme::pro());
 }
 
 #[test]
