@@ -374,6 +374,15 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
         let (ink, every_ink) = s
             .active_mut()
             .map_or((None, false), |st| (st.channel_view.before_quick_mask.take(), std::mem::take(&mut st.channel_view.all_inks_before_quick_mask)));
+        // A Multichannel document's only channel shows again, also when its eye was turned off in
+        // Quick Mask (#28415). Set before the edit: with nothing left to show, `fix_view` would
+        // bring the hidden colour channels back. Undo and redo keep the eye as they find it (not
+        // measured).
+        let only_channel_hidden =
+            s.active().is_some_and(|st| st.doc.mode == ColorMode::Multichannel && st.doc.channels.len() == 1 && !st.channel_view.alpha_shown(0));
+        if only_channel_hidden && let Some(st) = s.active_mut() {
+            st.channel_view.set_alpha_visible(0, true);
+        }
         let no_pixels = match s.edit("Exit Quick Mask", |doc, _| {
             let Some(q) = doc.quick_mask.take() else { return Ok(false) };
             doc.selection = selection_from(doc, &q);
@@ -384,6 +393,9 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
                 if let Some(st) = s.active_mut() {
                     st.channel_view.before_quick_mask = ink;
                     st.channel_view.all_inks_before_quick_mask = every_ink;
+                    if only_channel_hidden {
+                        st.channel_view.set_alpha_visible(0, false);
+                    }
                 }
                 return Err(e);
             }
@@ -401,11 +413,6 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
                 st.channel_view.target = ink;
                 st.channel_view.all_inks = every_ink;
                 super::fix_view(st);
-            }
-            // A Multichannel document's only channel shows again, also when its eye was turned off
-            // in Quick Mask (#28415). Undo and redo keep the eye as they find it (not measured).
-            if multichannel && st.doc.channels.len() == 1 {
-                st.channel_view.set_alpha_visible(0, true);
             }
         }
         // Kept for every Multichannel exit, even with no saved ink: a redone entry can save an

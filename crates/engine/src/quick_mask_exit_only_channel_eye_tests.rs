@@ -3,7 +3,7 @@
 use serde_json::json;
 
 use photocraft_engine::Session;
-use photocraft_engine::channel_cmds::ChannelTarget;
+use photocraft_engine::channel_cmds::ChannelView;
 
 /// A Multichannel document with part of it selected.
 fn inks(mode: &str) -> Session {
@@ -40,8 +40,8 @@ fn eye(s: &Session, channel: usize) -> bool {
     s.active().unwrap().channel_view.alpha_shown(channel)
 }
 
-fn target(s: &Session) -> ChannelTarget {
-    s.active().unwrap().channel_view.target
+fn view(s: &Session) -> ChannelView {
+    s.active().unwrap().channel_view.clone()
 }
 
 fn selection_bounds(s: &Session) -> Option<photocraft_geom::Rect> {
@@ -53,14 +53,14 @@ fn the_only_channels_eye_is_on_after_quick_mask() {
     for channel in ["Cyan", "Magenta", "Yellow", "Alpha 1"] {
         for visible in [false, true] {
             let mut s = only(channel);
-            let (active, selected) = (target(&s), selection_bounds(&s));
-            assert!(selected.is_some());
+            let (before, selected) = (view(&s), selection_bounds(&s));
+            assert!(selected.is_some() && eye(&s, 0));
             quick_mask(&mut s, true);
             set_eye(&mut s, 0, visible);
             assert_eq!(eye(&s, 0), visible, "{channel}: the eye can go off in Quick Mask");
             quick_mask(&mut s, false);
             assert!(eye(&s, 0), "{channel}, eye {visible} in Quick Mask");
-            assert_eq!(target(&s), active, "{channel} is active again");
+            assert_eq!(view(&s), before, "{channel} is active again, and nothing else shows");
             assert_eq!(selection_bounds(&s), selected, "{channel}: the selection is back");
         }
     }
