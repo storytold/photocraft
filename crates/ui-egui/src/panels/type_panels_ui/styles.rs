@@ -37,11 +37,16 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     let has_target = !cur.is_null();
     let text_selected = !tgt.get("range").and_then(Value::as_array).is_some_and(|r| r[0] == r[1]);
     let rows: Vec<TextStyleRow> = styles.iter().map(|s| TextStyleRow::new(s["id"].as_u64().unwrap_or(0), s["name"].as_str().unwrap_or(""))).collect();
+    // On a whole type layer Shift+click applies a character style as a click does and Alt+click does nothing (#27583); in a
+    // text edit the modifiers keep their other meaning.
+    let layer_clicks = !paragraph && has_target && app.ui.text_edit.is_none();
     let kind = if paragraph { TextStyleKind::Paragraph } else { TextStyleKind::Character };
     let label = if paragraph { tl!("Paragraph Styles") } else { tl!("Character Styles") };
 
     let mut selection = app.ui.type_panels.style_selection[kind_index].clone();
     let output = TextStylesPanel::new(label, kind, &rows, Bind::bound(&mut selection))
+        .layer_clicks(layer_clicks)
+        .alt_click_tip(paragraph)
         .current(cur_id, overridden)
         .target(has_target)
         .text_selected(text_selected)
