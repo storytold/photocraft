@@ -409,9 +409,12 @@ fn turn_step(size: f32) -> f32 {
 pub struct Tip {
     /// Diameter in pixels.
     pub size: f32,
-    /// Distance between the dabs along a stroke, as a fraction of the diameter (#31192). For a
-    /// flattened tip that is its Spacing times its roundness, as with the other brushes.
+    /// Distance between the dabs along a stroke, as a fraction of the diameter it counts from
+    /// (#31192).
     pub spacing: f32,
+    /// The diameter Spacing counts from, as a fraction of `size`: a flattened tip's short axis, as
+    /// with the other brushes, or 1.
+    pub across: f32,
 }
 
 impl Tip {
@@ -421,8 +424,8 @@ impl Tip {
         let longest = stroke_length(self.size, style)? * (1.0 + LENGTH_JITTER);
         // Two of them are the dabs at the stroke's ends.
         let fewest = longest / max_dabs.saturating_sub(2).max(1) as f32;
-        let step = (self.spacing * self.size).max(1.0).max(fewest);
-        (self.spacing.is_finite() && step.is_finite()).then_some(step)
+        let step = (self.spacing * self.across * self.size).max(1.0).max(fewest);
+        (self.spacing.is_finite() && self.across.is_finite() && step.is_finite()).then_some(step)
     }
 }
 
@@ -487,6 +490,8 @@ struct Tracer<'a, L: Fn(f32, f32) -> Option<f32>> {
     size: f32,
     /// Distance between a full press's dabs, see [`Tip::dab_step`].
     dab_step: f32,
+    /// See [`Tip::across`].
+    across: f32,
     style: Style,
     seed: u32,
     scales: PressureFor,
@@ -567,7 +572,8 @@ impl<L: Fn(f32, f32) -> Option<f32>> Tracer<'_, L> {
             angle_at_end = theta;
         }
         // Dabs that touch make a line, which runs its whole length; separate ones keep their distance.
-        if every <= tip && len - last > 1.0e-3 * len {
+        // The dabs' step never goes below the full tip's 1 px, so neither does the width it is held to.
+        if every <= (tip * self.across).max(scale) && len - last > 1.0e-3 * len {
             push(&mut self.out, x, y, angle_at_end)?;
         }
         let len = self.out.dabs.len() - first;
@@ -608,6 +614,7 @@ pub fn generate_strokes(
         light: &light,
         size,
         dab_step,
+        across: tip.across,
         style,
         seed,
         scales,

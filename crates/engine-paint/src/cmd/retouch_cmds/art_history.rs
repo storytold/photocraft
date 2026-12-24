@@ -444,12 +444,13 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let (stroke, id) = parse_brush(s, p, CMD)?;
-    let mut brush = stroke.brush;
+    // Only the tip itself counts here: a second tip or a texture that cannot be loaded must not stop the stroke.
+    let mut brush = BrushSettings { dual_brush: Default::default(), texture: Default::default(), ..stroke.brush };
     s.load_brush_tips(&mut brush).map_err(err)?;
     let shape = tip_shape(&brush, size, pressure_size);
     // Spacing counts from the short axis of a flattened tip, as with the Brush.
     let across = if brush.spacing_enabled { brush.roundness.clamp(0.01, 1.0) } else { 1.0 };
-    let tip = Tip { size, spacing: brush.spacing * across };
+    let tip = Tip { size, spacing: brush.spacing, across };
     // The four modes mix a pixel's channels together: a mask or one targeted channel has nothing
     // to mix, and was not measured, so it refuses instead of painting as Normal.
     // A single selected colour component (`target: {"color": i}` or one component of the Channels panel) is one channel too.

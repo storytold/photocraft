@@ -84,8 +84,10 @@ const EDGE: f32 = 40.0;
 
 /// The strokes one tap at `at` generates on the edge source.
 fn tap(at: [f32; 2], pressure: f32, size: f32, area: f32, style: Style, seed: u32, scales: PressureFor) -> Generated {
-    generate_strokes(&[[at[0], at[1], pressure]], Tip { size, spacing: 0.25 }, area, style, seed, scales, |x, _| Some(if x < EDGE { 1.0 } else { 0.114 }))
-        .unwrap()
+    generate_strokes(&[[at[0], at[1], pressure]], Tip { size, spacing: 0.25, across: 1.0 }, area, style, seed, scales, |x, _| {
+        Some(if x < EDGE { 1.0 } else { 0.114 })
+    })
+    .unwrap()
 }
 
 /// `g` stamped with a hard tip onto black: white left of the edge, blue right of it.

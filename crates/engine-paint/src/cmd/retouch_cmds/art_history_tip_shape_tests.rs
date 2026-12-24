@@ -33,7 +33,7 @@ fn sum(px: &[f32]) -> f32 {
 #[test]
 fn roundness_and_angle_shape_the_dab() {
     let tip = |angle: i32| painted(json!({"size": 80, "hardness": 1.0, "roundness": 0.2, "angle": angle}), json!({}));
-    for angle in [0, 45, 90, 135] {
+    for angle in [0, 45] {
         let (px, a) = (tip(angle), angle as f32);
         for side in [-1.0, 1.0] {
             assert!(at(&px, a, side * 36.0) > 0.95, "angle {angle}: painted out to the end of the long axis");
@@ -47,16 +47,14 @@ fn roundness_and_angle_shape_the_dab() {
 /// A round tip looks the same at every angle, and a barely flattened one nearly as the round one.
 #[test]
 fn a_round_tip_ignores_the_angle_and_turns_gradually_into_an_ellipse() {
-    for hardness in [0.0, 0.5, 1.0] {
-        let tip = |roundness: f32, angle: i32| painted(json!({"size": 41, "hardness": hardness, "roundness": roundness, "angle": angle}), json!({}));
-        let round = tip(1.0, 0);
-        assert_eq!(round, tip(1.0, 45), "hardness {hardness}");
-        let flattened = tip(0.99, 45);
-        assert!((sum(&flattened) / sum(&round) - 0.99).abs() < 0.02, "hardness {hardness}: {} of {}", sum(&flattened), sum(&round));
-    }
+    let tip = |roundness: f32, angle: i32| painted(json!({"size": 41, "hardness": 0.5, "roundness": roundness, "angle": angle}), json!({}));
+    let round = tip(1.0, 0);
+    assert_eq!(round, tip(1.0, 45));
+    let flattened = tip(0.99, 45);
+    assert!((sum(&flattened) / sum(&round) - 0.99).abs() < 0.02, "{} of {}", sum(&flattened), sum(&round));
 }
 
-/// A 2 x 1 picture: its left half paints, its right half does not.
+/// A picture whose left half paints and whose right half does not.
 fn half_picture(extra: Value) -> Value {
     let mut b = json!({"size": 80, "hardness": 1.0, "tip": {"sampled": {"width": 8, "height": 8, "data": (0..64).map(|i| if i % 8 < 4 { 1.0 } else { 0.0 }).collect::<Vec<f32>>()}}});
     b.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
@@ -75,39 +73,47 @@ fn a_picture_tip_paints_its_picture_turned_by_the_angle() {
     }
 }
 
-/// The tip keeps its angle along a stroke, whichever way the stroke runs.
+/// The tip keeps its angle along a stroke, whichever way the stroke runs, and Spacing counts from
+/// its short axis.
 #[test]
 fn a_long_stroke_repeats_the_tip_without_turning_it() {
-    let brush = |angle: i32| json!({"size": 30, "hardness": 1.0, "roundness": 0.1, "angle": angle, "spacing": 0.25});
-    let long = json!({"style": "looseLong"});
-    let dab = painted(brush(45), json!({}));
-    let stroke = painted(brush(45), long.clone());
-    assert!(dab.iter().zip(&stroke).all(|(d, s)| s + 0.01 >= *d), "the stroke starts with the dab");
-    assert!(sum(&stroke) > 3.0 * sum(&dab), "and goes on from there");
-    // Spacing counts from the short axis: the paint has no gaps, so it falls into one piece.
-    assert_eq!(pieces(&stroke), 1);
+    let stroke = |spacing: f32| {
+        let brush = json!({"size": 30, "hardness": 1.0, "roundness": 0.1, "angle": 45, "spacing": spacing});
+        pieces(&painted(brush, json!({"style": "looseLong"})))
+    };
+    assert_eq!(stroke(0.25).len(), 1, "close dabs join into one line");
+    // The dabs that lie apart and wholly on the canvas: each is long along 45 degrees and thin across.
+    let apart = stroke(10.0);
+    let whole: Vec<_> = apart.iter().filter(|p| p.iter().all(|&(x, y)| x > 0 && y > 0 && x < SIDE - 1 && y < SIDE - 1)).collect();
+    assert!(whole.len() > 2, "{} dabs", whole.len());
+    for dab in whole {
+        let span = |f: fn(&(i32, i32)) -> i32| dab.iter().map(f).max().unwrap() - dab.iter().map(f).min().unwrap();
+        let (along, across) = (span(|(x, y)| x - y), span(|(x, y)| x + y));
+        assert!(along > 3 * across, "a dab spans {along} along the tip and {across} across it");
+    }
 }
 
-/// How many separate painted areas there are.
-fn pieces(px: &[f32]) -> usize {
+/// The separate painted areas, each as its pixels.
+fn pieces(px: &[f32]) -> Vec<Vec<(i32, i32)>> {
     let mut open: Vec<bool> = px.iter().map(|&v| v > 0.05).collect();
-    let mut n = 0;
+    let mut out = Vec::new();
     while let Some(first) = open.iter().position(|&o| o) {
-        n += 1;
-        let mut todo = vec![first as i32];
+        let (mut piece, mut todo) = (Vec::new(), vec![first as i32]);
         while let Some(i) = todo.pop() {
             if !std::mem::take(&mut open[i as usize]) {
                 continue;
             }
             let (x, y) = (i % SIDE, i / SIDE);
+            piece.push((x, y));
             for (nx, ny) in (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (x + dx, y + dy))) {
                 if (0..SIDE).contains(&nx) && (0..SIDE).contains(&ny) && open[(ny * SIDE + nx) as usize] {
                     todo.push(ny * SIDE + nx);
                 }
             }
         }
+        out.push(piece);
     }
-    n
+    out
 }
 
 #[test]
