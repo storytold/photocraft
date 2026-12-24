@@ -300,8 +300,8 @@ pub(crate) fn shared_names(presets: &[BrushPreset]) -> Vec<(String, usize)> {
     presets.iter().zip(nth).filter(|(p, _)| shared(p)).map(|(p, nth)| (p.name.clone(), nth)).collect()
 }
 
-/// Keeps the panel's selection on the presets the user selected after a library edit changed their occurrences, so that
-/// Delete cannot act on a namesake (#27161).
+/// Keeps the panel's selection on the presets the user selected when their keys change: after a library edit changed
+/// their occurrences, so that Delete cannot act on a namesake, and after a rename (#27161).
 pub(crate) fn follow_selection(ctx: &egui::Context, followed: &[FollowedPreset]) {
     let key = |(name, nth): &(String, usize)| BrushKey::preset(name, *nth);
     let moves = followed.iter().filter(|f| f.now.as_ref() != Some(&f.noted)).map(|f| (key(&f.noted), f.now.as_ref().map(key))).collect();
@@ -562,10 +562,18 @@ pub(crate) fn apply_event(app: &mut PhotocraftApp, event: PresetEvent<BrushKey>,
     {
         brush_tool_for_pick(app, name);
     }
+    // A renamed preset has a new key, which the panel's selection must be told (#27161). One that shares its name is
+    // followed by `brush_picker::note_recent` instead.
+    let renamed = (id == "brush.presets.rename")
+        .then(|| params["name"].as_str().filter(|name| nth_index(app.session.tools.presets.as_slice(), name, 1).is_none()).map(str::to_owned))
+        .flatten();
     match app.run(id, params) {
         Ok(reply) => {
             if id == "brush.presets.move" {
                 announce_move(app, &reply);
+            }
+            if let Some((old, new)) = renamed.zip(reply["name"].as_str()) {
+                follow_selection(app.ctx(), &[FollowedPreset { noted: (old, 0), now: Some((new.to_owned(), 0)) }]);
             }
             Ok(())
         }
@@ -577,7 +585,8 @@ pub(crate) fn apply_event(app: &mut PhotocraftApp, event: PresetEvent<BrushKey>,
 }
 
 /// Moves several selected presets dragged as one: the first lands where the drop says, as a single one does, and each
-/// other one right after it, in the order the panel showed them.
+/// other one right after it, in the order the panel showed them. A refused move stops there; the error says how many
+/// moved before it.
 fn move_together(app: &mut PhotocraftApp, mv: &ReorderMove<BrushKey>, rows: &[BrushKey]) -> Result<(), String> {
     let presets = app.session.tools.presets.as_slice();
     // Where the presets are in the library, which each move shifts.
@@ -588,6 +597,8 @@ fn move_together(app: &mut PhotocraftApp, mv: &ReorderMove<BrushKey>, rows: &[Br
     lead.key = first.clone();
     let Some((id, mut params)) = reorder_command(presets, &lead, rows, state.view == PresetView::Grid, &closed_groups(state)) else { return Ok(()) };
     let mut last = Value::Null;
+    let mut landed = 0;
+    let mut refused = None;
     for n in 0..at.len() {
         let from = at[n];
         if n > 0 {
@@ -599,7 +610,14 @@ fn move_together(app: &mut PhotocraftApp, mv: &ReorderMove<BrushKey>, rows: &[Br
             params["folder"] = json!(before.folder);
             params["index"] = json!(ahead + 1);
         }
-        last = app.run(id, params.clone())?;
+        match app.run(id, params.clone()) {
+            Ok(reply) => last = reply,
+            Err(error) => {
+                refused = Some(error);
+                break;
+            }
+        }
+        landed += 1;
         let Some(to) = moved_index(app, &last) else { break };
         for (k, place) in at.iter_mut().enumerate() {
             if k == n {
@@ -610,8 +628,17 @@ fn move_together(app: &mut PhotocraftApp, mv: &ReorderMove<BrushKey>, rows: &[Br
             }
         }
     }
-    announce_moved_together(app, &last, at.len());
-    Ok(())
+    if landed > 0 {
+        announce_moved_together(app, &last, landed);
+    }
+    match refused {
+        None => Ok(()),
+        Some(error) if landed == 0 => Err(error),
+        Some(error) => {
+            let went = crate::i18n::trn(crate::i18n::current(), landed as u64, "{n} brush preset was moved.", "{n} brush presets were moved.");
+            Err(format!("{error} {went}"))
+        }
+    }
 }
 
 /// Where the preset a `brush.presets.move` reply names is in the library.
@@ -639,12 +666,13 @@ fn announce_move(app: &PhotocraftApp, reply: &Value) {
     );
 }
 
-/// Says how many presets a drag moved together and where they now are. `reply` is the last move's.
+/// Says how many presets a drag moved together and where they now are. `reply` is the last move's, which names the
+/// group and folder.
 fn announce_moved_together(app: &PhotocraftApp, reply: &Value, count: usize) {
-    let presets = app.session.tools.presets.as_slice();
-    let Some(BrushKey::Folder { group, folder }) = moved_index(app, reply).map(|moved| parent_of(presets, &presets[moved])) else { return };
+    let Some(group) = reply["group"].as_str() else { return };
+    let folder = Vec::<String>::deserialize(&reply["folder"]).unwrap_or_default();
     let said = crate::i18n::trn(crate::i18n::current(), count as u64, "{n} brush preset moved to {group}.", "{n} brush presets moved to {group}.");
-    announce(app.ctx(), crate::i18n::fmt(&said, &[("group", place_name(&group, &folder))]), Politeness::Polite);
+    announce(app.ctx(), crate::i18n::fmt(&said, &[("group", place_name(group, &folder))]), Politeness::Polite);
 }
 
 /// The name of the folder `folder` of `group`, or of the group itself when that is empty.
