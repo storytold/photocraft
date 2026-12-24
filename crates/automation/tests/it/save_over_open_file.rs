@@ -130,3 +130,19 @@ fn a_copy_over_another_documents_file_keeps_the_place_of_find() {
     assert_eq!(first["found"]["text"], second["found"]["text"], "{first} {second}");
     assert_ne!(first["found"]["start"], second["found"]["start"], "the search moves on to the next match");
 }
+
+/// A copy over the saver's own file leaves the saver as that file: only the other documents lose it.
+#[test]
+fn a_copy_over_the_savers_own_file_keeps_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.psd");
+    let name = file.to_str().unwrap();
+    let mut h = Headless::trusted_local();
+    h.handle("doc.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    h.handle("doc.save", json!({"path": name})).unwrap();
+    h.handle("doc.close", json!({})).unwrap();
+    h.handle("doc.open", json!({"path": name})).unwrap();
+    h.handle("doc.save", json!({"path": name, "format": "png"})).unwrap();
+    let saver = &h.session.documents()[0];
+    assert!(saver.path.as_deref() == Some(name) && !saver.is_dirty(), "{:?}", saver.path);
+}
