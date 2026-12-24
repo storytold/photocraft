@@ -12,7 +12,7 @@ use crate::state::Tool;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-/// The options bar of `tool` over a live line 120.3456 px long and 4.3456 px thick, with a stroke width of 2.3456 px.
+/// The options bar of `tool` over a live line 120.3456 px long and 4.3456 px thick.
 fn bar(tool: Tool) -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.use_en_us_number_region_in_raw_ui();
@@ -20,7 +20,6 @@ fn bar(tool: Tool) -> H {
     app.run("shape.create", json!({"kind": "line", "from": [50, 300], "to": [170.3456, 300], "weight": 4.3456})).unwrap();
     app.sync_views();
     app.ui.tool = tool;
-    app.ui.tool_options.stroke_width = 2.3456;
     let mut h =
         Harness::builder().with_context(app.ctx().clone()).with_size(vec2(2400.0, 300.0)).build_ui_state(|ui, app| crate::panels::options_bar(app, ui), app);
     h.run_steps(4);
@@ -63,8 +62,8 @@ fn the_line_weight_shows_three_decimals_and_keeps_the_typed_value() {
 
 #[test]
 fn the_stroke_width_and_the_line_size_still_show_two_decimals() {
-    let h = bar(Tool::Line);
+    let mut h = bar(Tool::Line);
     assert_eq!((shown(&h, "W:"), shown(&h, "H:")), ("120.35".to_owned(), "4.35".to_owned()));
-    let shows_two = |text: String| text.split_once('.').is_some_and(|(_, decimals)| decimals.len() <= 2);
-    assert!(shows_two(shown(&h, "Stroke width")), "{}", shown(&h, "Stroke width"));
+    type_into(&mut h, "Stroke width", "2.3456");
+    assert_eq!(shown(&h, "Stroke width"), "2.35");
 }
