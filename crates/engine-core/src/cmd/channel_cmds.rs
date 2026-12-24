@@ -140,6 +140,8 @@ mod tone_target;
 mod view;
 
 #[cfg(test)]
+mod alpha_names_tests;
+#[cfg(test)]
 mod mode_change_view_tests;
 #[cfg(test)]
 mod undo_channel_target_tests;
