@@ -73,7 +73,7 @@ pub(crate) fn follow(app: &mut PhotocraftApp, before: &mut Option<Before>, sourc
                     scale(app, &before, next, app.session.prefs().general.animated_zoom);
                 }
             }
-            ViewZoom::Rectangle { center, size, fill } => frame(app, source, center, size, fill),
+            ViewZoom::Rectangle { center, size, fill, .. } => frame(app, source, center, size, fill),
             _ => {}
         }
     }
