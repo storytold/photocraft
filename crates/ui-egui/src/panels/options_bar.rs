@@ -209,15 +209,13 @@ fn right_end(ui: &mut egui::Ui, searching: bool, switchable: bool, workspaces: &
     if search.clicked() {
         send(RightEnd::Search);
     }
+    // The switcher is the bar's last member, so this greys it alone.
+    if !switchable {
+        ui.disable();
+    }
     // One button with its arrow: a press on either opens the menu.
     let tip = tl!("Choose a Workspace");
-    let switcher = IconButton::new(IconId::new("app_window"))
-        .label(tip.to_owned())
-        .tooltip(tip)
-        .enabled(switchable)
-        .popup(PopupKind::Menu)
-        .popup_mark(PopupMark::Menu)
-        .show(ui);
+    let switcher = IconButton::new(IconId::new("app_window")).label(tip.to_owned()).tooltip(tip).popup(PopupKind::Menu).popup_mark(PopupMark::Menu).show(ui);
     if let Some(pick) = Menu::new(tip.to_owned()).opened_by(&switcher.response, Trigger::Press).align(Align::End).pick(ui, workspaces).picked {
         send(RightEnd::Workspace(pick));
     }
