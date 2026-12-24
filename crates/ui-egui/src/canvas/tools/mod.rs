@@ -19,13 +19,17 @@ pub(crate) mod selection;
 #[cfg(test)]
 mod hand_zoom_scrubby_off_tests;
 #[cfg(test)]
+mod momentary_zoom_other_tile_tests;
+#[cfg(test)]
 mod momentary_zoom_scrubby_tests;
+#[cfg(test)]
+mod space_pan_floating_document_tests;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use craft::behavior::geometry::SnapLine;
-use craft::behavior::kurbo::Size;
+use craft::behavior::kurbo::{Size, Vec2};
 use craft::behavior::{CancelReason, Cursor, GesturePhase, PointerButton};
 use craft::draw::ui::{CropShown, CropToolPass};
 use craft::keymap::{Key, Mods};
@@ -494,6 +498,9 @@ struct Preflight<'a, 'x> {
     /// The selected tool's own family tool takes the press: no dialog pick, open Free Transform or symmetry session
     /// stands in for it, so a press is a stroke attempt of the selected tool.
     own_tool: bool,
+    /// Set while Warp mode is open: an arrow no control of the grid took moves the warp (#27831), never the layer or
+    /// selection behind it. The pass holds the session, so the move (document units) is left here and applied after it.
+    warp_nudge: Option<&'a Cell<Option<Vec2>>>,
 }
 
 impl CanvasTool for Preflight<'_, '_> {
@@ -583,6 +590,10 @@ impl CanvasTool for Preflight<'_, '_> {
             return true;
         }
         let ToolKey::Nudge { direction, mods, .. } = key else { return false };
+        if let Some(warp_nudge) = self.warp_nudge {
+            warp_nudge.set(cx.space().and_then(|space| crate::transform_tool::nudge_step(space.view.unmap_vec(*direction), mods.shift)));
+            return true;
+        }
         if cx.gesture_id().is_some() {
             return false;
         }
@@ -760,6 +771,8 @@ fn with_rig<R>(
     // gesture another pick began leaves it in the app, where that tool edits it: the Frame tool's press on an image
     // handle opens the session and its drag moves the box.
     let transform_open = app.ui.transform.is_some();
+    let warping = app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_some());
+    let warp_nudge = Cell::new(None);
     let lends_transform = stand_ins && !scale_ruler && (!in_gesture || tools.gesture_pick == GesturePick::Transform);
     let free_transform = if lends_transform { app.ui.transform.take() } else { None };
     let BodyShown { crop: crop_shown, move_snap, transform_snapped, type_snap, .. } = shown;
@@ -919,6 +932,7 @@ fn with_rig<R>(
             perspective_stand_in,
             analysis_stand_in,
             own_tool: !dialog_picked && !transform_picked && !symmetry_picked,
+            warp_nudge: warping.then_some(&warp_nudge),
         };
         let mut tool_host = ToolHost::new().momentary(momentary);
         if let Some(mover) = command_t.as_mut() {
@@ -934,6 +948,10 @@ fn with_rig<R>(
     // A session a tool opened in the pass (no session was lent) stays.
     if free_transform.is_some() {
         app.ui.transform = free_transform;
+    }
+    // Before Enter and Escape: an arrow pressed in the same pass belongs to the warp Enter applies.
+    if let Some(by) = warp_nudge.take() {
+        crate::transform_tool::nudge_warp(app, by, ctx.input(|i| i.time));
     }
     if let Some(keys) = transform_keys {
         crate::transform_tool::tool_keys(app, keys);
@@ -1055,6 +1073,10 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         let response = tool_host.smart_guide_color(smart).temporary_tool(temporary).run(ui, out, selected);
         (response, selected.autoscrolls_on_hover())
     });
+    // `out.space` is the view this pass started from, before the drag's turn.
+    if let (Some(angle), Some(space)) = (response.rotation, out.space.as_ref()) {
+        crate::haptics::on_rotation(app, pointer::mods(&ctx).shift, space.view.rotation, angle);
+    }
     // A secondary press in the pass of the primary press that began the drag comes after the host started it.
     if primary && !dragging && !consumed_secondary && tools.gradient.from.is_some() {
         consumed_secondary = crate::gradient_ui::tool::secondary_press(app, &mut tools.gradient, &ctx, out, true, reposition);
