@@ -169,6 +169,15 @@ impl SelectionTools {
     pub(crate) fn drag_offset(&self) -> Option<(i32, i32)> {
         [self.marquee.phase(), self.lasso.phase(), self.polygon.phase(), self.magnetic.phase(), self.wand.drag.phase()].into_iter().find_map(drag_delta)
     }
+
+    /// [`Self::drag_offset`] of a drag of the outline. A drag of the pixels shows its floating piece's offset instead,
+    /// and nothing moves when the cut was refused.
+    fn outline_drag_offset(&self) -> Option<(i32, i32)> {
+        [self.marquee.phase(), self.lasso.phase(), self.polygon.phase(), self.magnetic.phase(), self.wand.drag.phase()]
+            .into_iter()
+            .filter(|phase| matches!(phase, SelectPhase::Dragging(SelectionDrag { kind: DragKind::Outline, .. })))
+            .find_map(drag_delta)
+    }
 }
 
 /// The whole-pixel offset of a selection drag in `phase`, if one is under way.
@@ -1219,7 +1228,9 @@ fn begin_drag(app: &mut PhotocraftApp, kind: DragKind) {
     if copy {
         params["stepName"] = json!("Duplicate");
     }
-    run(app, "select.float", params);
+    if let Err(e) = app.run("select.float", params) {
+        crate::move_ui::report_float_error(app, e);
+    }
 }
 
 /// The lock message of a pixel drag that could not cut: shown at the first move, never for a click.
@@ -1268,7 +1279,7 @@ pub(crate) fn floating_outline(app: &PhotocraftApp, idx: usize) -> Option<photoc
 /// selection drag, else the offset of Move-tool layers that carry the selection along (#7538).
 pub(crate) fn shown_offset(app: &PhotocraftApp) -> Option<(i32, i32)> {
     crate::move_ui::floating_offset(app)
-        .or_else(|| app.canvas_tools.selection.drag_offset())
+        .or_else(|| app.canvas_tools.selection.outline_drag_offset())
         .or_else(|| app.canvas_tools.retouch.drag_offset())
         .or_else(|| crate::move_ui::carries_selection(app).then(|| app.canvas_tools.mover.offset()).flatten())
 }
