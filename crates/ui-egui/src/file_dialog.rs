@@ -31,8 +31,8 @@ use crate::PhotocraftApp;
 use crate::file_open::{display_name, path_text};
 
 mod filters;
-pub(crate) use filters::{format_name, image_exts};
 use filters::{SaveCopyFormats, open_filters, open_filters_named, save_request};
+pub(crate) use filters::{format_name, image_exts};
 
 /// What a file or folder dialog asks the user for, on the web build, which keeps its own dialog
 /// path until the framework's web `Files` replaces it (FW-264).
