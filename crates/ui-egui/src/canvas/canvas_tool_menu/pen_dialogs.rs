@@ -11,6 +11,7 @@ use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamK
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::{SaveKey, set_saved_value};
+use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
 
 use super::pen_pending;
@@ -273,10 +274,19 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
 }
 
 /// Runs `path.stroke` with the brush of the tool it names, not the live brush (the last brush tool's,
-/// #16182), and puts the live brush back after.
+/// #16182), and puts the live brush back after. Clone Stamp and Healing Brush without a source point
+/// are refused here in the user's words, not the command's (#29338).
 pub(crate) fn stroke(app: &mut PhotocraftApp, params: Value) -> Result<(), String> {
     let tool = params.get("tool").and_then(Value::as_str).unwrap_or("brush");
     let Some(&(_, _, tool)) = STROKE_TOOLS.iter().find(|(key, _, _)| *key == tool) else { return app.run("path.stroke", params).map(drop) };
+    if matches!(tool, Tool::CloneStamp | Tool::Healing) && app.session.presets().clone.active().source.is_none() {
+        let message = if cfg!(target_os = "macos") {
+            tl!("No source point is set. Option-click the image with the Clone Stamp or Healing Brush to set one.")
+        } else {
+            tl!("No source point is set. Alt-click the image with the Clone Stamp or Healing Brush to set one.")
+        };
+        return Err(message.to_string());
+    }
     let brush = crate::paint_mouse::tool_brush(app, tool);
     let live = std::mem::replace(&mut *app.session.tools.brush, brush);
     let result = app.run("path.stroke", params);
