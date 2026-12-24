@@ -422,7 +422,7 @@ fn reorder(app: &mut PhotocraftApp, edit: craft::behavior::value::EditEvent<craf
 /// What dropping `row` (named `name`) on a footer button does, as in Photoshop; `None` where
 /// Photoshop does nothing either (colour channels can't be deleted here). `mask_layer` is the
 /// layer whose mask the temporary mask row shows.
-fn drop_action(row: Row, name: &str, mask_layer: Option<u64>, on: ChannelsFooterButton) -> Option<(String, Value)> {
+fn drop_action(row: Row, mask_layer: Option<u64>, on: ChannelsFooterButton) -> Option<(String, Value)> {
     match (on, row) {
         (ChannelsFooterButton::Delete, Row::Alpha(i)) => Some(("channel.delete".into(), json!({ "channel": i }))),
         // `PhotocraftApp::run` asks "Apply mask to layer before removing?", like dropping the mask's Layers thumbnail.
@@ -432,8 +432,8 @@ fn drop_action(row: Row, name: &str, mask_layer: Option<u64>, on: ChannelsFooter
         // Delete on the Quick Mask row leaves Quick Mask, as the Quick Mask button does (#19852).
         (ChannelsFooterButton::Delete, Row::QuickMask) => Some(("select.editInQuickMaskMode".into(), json!({ "on": false }))),
         (ChannelsFooterButton::Delete, _) => None,
-        // The engine would name a mask's copy after the composite; Photoshop says "Layer 1 Mask copy".
-        (ChannelsFooterButton::New, Row::LayerMask) => Some(("channel.duplicate".into(), json!({ "channel": "mask", "name": format!("{name} copy") }))),
+        // The engine names a mask's copy after its layer and numbers it ("Layer 1 Mask copy", then "… copy 2", #29522).
+        (ChannelsFooterButton::New, Row::LayerMask) => Some(("channel.duplicate".into(), json!({ "channel": "mask" }))),
         (ChannelsFooterButton::New, _) => Some(("channel.duplicate".into(), json!({ "channel": row.reference() }))),
         (ChannelsFooterButton::LoadSelection, Row::LayerMask) => Some(("select.loadSelection".into(), json!({ "channel": "mask", "layer": mask_layer? }))),
         (ChannelsFooterButton::LoadSelection, _) => Some(("select.loadSelection".into(), json!({ "channel": row.reference() }))),
@@ -443,8 +443,7 @@ fn drop_action(row: Row, name: &str, mask_layer: Option<u64>, on: ChannelsFooter
 
 /// Runs what `button` does to `key`: a footer click on the targeted row, or the row dropped on it.
 fn run_drop(app: &mut PhotocraftApp, key: Row, button: ChannelsFooterButton) {
-    let name = rows(app).into_iter().find(|r| r.key == key).map(|r| r.name).unwrap_or_default();
-    if let Some((cmd, params)) = drop_action(key, &name, masked_layer(app), button) {
+    if let Some((cmd, params)) = drop_action(key, masked_layer(app), button) {
         // Leaving Quick Mask goes where the Quick Mask button goes, so an empty mask warns "No pixels are selected.".
         let _ = if cmd == super::QUICK_MASK { super::run_quick_mask(app, params) } else { app.run(&cmd, params) };
     }
