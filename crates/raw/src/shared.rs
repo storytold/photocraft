@@ -63,12 +63,51 @@ fn polynomial(op: &craft_raw::Opcode) -> Option<MapPolynomial> {
     })
 }
 
-fn gain_maps(image: &craft_raw::RawImage) -> Vec<GainMap> {
-    image.opcodes.list1.iter().chain(&image.opcodes.list2).chain(&image.opcodes.list3).filter_map(gain_map).collect()
+/// One axis of an OpcodeList1 area, moved from stored-image coordinates to the active-area
+/// coordinates development uses: the end shifts by the active area's origin, and the start
+/// shifts to the first row or column at or after that origin the pitch selects, so a pitch
+/// above 1 keeps its phase. An area ending at or before the origin becomes empty.
+fn shift_axis(start: usize, end: usize, origin: usize, pitch: usize) -> (usize, usize) {
+    let pitch = pitch.max(1);
+    let start = if start >= origin {
+        start - origin
+    } else {
+        // The first selected position at or after `origin`, relative to it.
+        (pitch - (origin - start) % pitch) % pitch
+    };
+    (start, end.saturating_sub(origin))
 }
 
+/// The gain maps development applies. OpcodeList2/3 areas are already in active-area
+/// coordinates; a leftover OpcodeList1 map (one decode did not apply to the stored codes)
+/// is in stored-image coordinates, so its area is shifted and its map points, placed
+/// relative to the stored image, are re-placed relative to the active area.
+fn gain_maps(image: &craft_raw::RawImage) -> Vec<GainMap> {
+    let a = image.active_area;
+    let list1 = image.opcodes.list1.iter().filter_map(gain_map).map(|mut m| {
+        (m.top, m.bottom) = shift_axis(m.top, m.bottom, a.y, m.row_pitch);
+        (m.left, m.right) = shift_axis(m.left, m.right, a.x, m.col_pitch);
+        if a.width > 0 && a.height > 0 {
+            m.origin_v = (m.origin_v * image.height as f64 - a.y as f64) / a.height as f64;
+            m.spacing_v *= image.height as f64 / a.height as f64;
+            m.origin_h = (m.origin_h * image.width as f64 - a.x as f64) / a.width as f64;
+            m.spacing_h *= image.width as f64 / a.width as f64;
+        }
+        m
+    });
+    list1.chain(image.opcodes.list2.iter().chain(&image.opcodes.list3).filter_map(gain_map)).collect()
+}
+
+/// The polynomials development applies, with a leftover OpcodeList1 area shifted from
+/// stored-image to active-area coordinates as in [`gain_maps`].
 fn polynomials(image: &craft_raw::RawImage) -> Vec<MapPolynomial> {
-    image.opcodes.list1.iter().chain(&image.opcodes.list2).chain(&image.opcodes.list3).filter_map(polynomial).collect()
+    let a = image.active_area;
+    let list1 = image.opcodes.list1.iter().filter_map(polynomial).map(|mut p| {
+        (p.top, p.bottom) = shift_axis(p.top, p.bottom, a.y, p.row_pitch);
+        (p.left, p.right) = shift_axis(p.left, p.right, a.x, p.col_pitch);
+        p
+    });
+    list1.chain(image.opcodes.list2.iter().chain(&image.opcodes.list3).filter_map(polynomial)).collect()
 }
 
 /// Apply the OpcodeList1 GainMap and MapPolynomial opcodes of integer data to the stored codes,
@@ -392,5 +431,42 @@ mod tests {
         image.opcodes.list3.clear();
         image.opcodes.list2 = vec![warp];
         assert!(warnings(&image).iter().any(|w| w.contains("not applied")));
+    }
+
+    /// A leftover OpcodeList1 opcode is handed to development, which reads areas in
+    /// active-area coordinates, so adapt moves its stored-image area there: one over the
+    /// masked rows alone becomes empty instead of landing on the first active rows, a
+    /// pitched area keeps its phase, and a gain map's points are re-placed relative to
+    /// the active area. An OpcodeList2 area is already active-relative and stays put.
+    #[test]
+    fn a_leftover_opcode_list1_area_moves_to_active_area_coordinates() {
+        let area = |top, bottom, row_pitch| craft_raw::Area { top, left: 0, bottom, right: 64, plane: 0, planes: 1, row_pitch, col_pitch: 1 };
+        let poly = |top, bottom, row_pitch| craft_raw::Opcode::MapPolynomial { area: area(top, bottom, row_pitch), coefficients: vec![0.0, 2.0] };
+        let mut image = raw_image();
+        image.active_area = craft_raw::Rect { x: 16, y: 16, width: 32, height: 32 };
+        image.opcodes.list1 = vec![
+            poly(15, 20, 2),
+            poly(0, 2, 1),
+            craft_raw::Opcode::GainMap {
+                area: area(0, 64, 1),
+                points_v: 2,
+                points_h: 2,
+                spacing: [1.0, 1.0],
+                origin: [0.0, 0.0],
+                map_planes: 1,
+                gains: vec![2.0; 4],
+            },
+        ];
+        image.opcodes.list2 = vec![poly(15, 20, 2)];
+        let sensor = adapt(image);
+        let (pitched, masked, list2) = (&sensor.polynomials[0], &sensor.polynomials[1], &sensor.polynomials[2]);
+        assert_eq!((pitched.top, pitched.bottom, pitched.left, pitched.right), (1, 4, 0, 48), "stored rows 17 and 19 are active rows 1 and 3");
+        assert!(pitched.covers(0, 1, 0) && !pitched.covers(0, 0, 0), "the pitch phase survives the shift");
+        assert_eq!(masked.bottom, 0, "an area over masked rows alone covers no active row");
+        assert!(!masked.covers(0, 0, 0));
+        assert_eq!((list2.top, list2.bottom), (15, 20), "OpcodeList2 areas are not shifted");
+        let map = &sensor.gain_maps[0];
+        assert_eq!((map.top, map.bottom, map.left, map.right), (0, 48, 0, 48));
+        assert_eq!((map.origin_v, map.spacing_v, map.origin_h, map.spacing_h), (-0.5, 2.0, -0.5, 2.0), "points re-placed on the active area");
     }
 }
