@@ -386,14 +386,84 @@ fn process_surface(surf: &mut Surface, selection: Option<&Surface>, f: &mut dyn 
         return Ok(());
     }
     let fmt = surf.format();
-    let n = fmt.channels();
-    // The native read and the blended output (`n` f32 each), and the edited and original RGBA.
-    crate::allocation::check_dense(r, (n as u64).saturating_mul(8).saturating_add(32), "this adjustment")?;
-    let raw = surf.read_region(r);
-    let mut px: Vec<[f32; 4]> = raw.chunks_exact(n).map(|q| to_rgba(&fmt, q)).collect();
-    let orig = px.clone();
+    // The edited RGBA (16 bytes), the new tiles, and what the edits hold beside them: up to 8
+    // bytes a pixel in Shadows/Highlights, less in the others.
+    crate::allocation::check_dense(r, 24 + fmt.bytes_per_pixel() as u64, "this adjustment")?;
+    let mut px = read_rgba(surf, r)?;
     f(&mut px, r);
-    surf.write_region(r, &crate::pixels::mix_through_selection(&fmt, r, &orig, &px, selection));
+    write_mixed(surf, r, &px, selection)
+}
+
+/// `surf` over `r` as straight RGBA, a few rows at a time on every core, so no second full-size
+/// buffer of native samples is held.
+fn read_rgba(surf: &Surface, r: Rect) -> Result<Vec<[f32; 4]>> {
+    use rayon::prelude::*;
+    const ROWS: usize = 16;
+    let (fmt, w) = (surf.format(), r.width() as usize);
+    let mut px = crate::allocation::filled(w.saturating_mul(r.height() as usize), [0.0f32; 4], "this adjustment")?;
+    px.par_chunks_mut((w * ROWS).max(1)).enumerate().try_for_each(|(i, out)| -> Result<()> {
+        let y0 = r.y0 + (i * ROWS) as i32;
+        let raw = surf.try_read_region(Rect::new(r.x0, y0, r.x1, y0 + (out.len() / w) as i32))?;
+        for (o, q) in out.iter_mut().zip(raw.chunks_exact(fmt.channels())) {
+            *o = to_rgba(&fmt, q);
+        }
+        photocraft_raster::scratch::give(raw);
+        Ok(())
+    })?;
+    Ok(px)
+}
+
+/// Writes `px` (straight RGBA over `r`) back to `surf`, mixed through the selection over the
+/// pixels still there. The tiles are made on every core and put in place only when all of them
+/// exist, so a refusal leaves `surf` as it was.
+fn write_mixed(surf: &mut Surface, r: Rect, px: &[[f32; 4]], selection: Option<&Surface>) -> Result<()> {
+    use photocraft_geom::TILE_SIZE;
+    use rayon::prelude::*;
+    let (fmt, w, side) = (surf.format(), r.width() as usize, TILE_SIZE as usize);
+    let (n, bpp) = (fmt.channels(), fmt.bytes_per_pixel());
+    if px.len() != w * r.height() as usize {
+        return Err(EngineError::Other("the adjustment changed the number of pixels; the document was not changed".into()));
+    }
+    let mut coords = crate::allocation::capacity(r.tiles().count(), "this adjustment")?;
+    coords.extend(r.tiles());
+    crate::allocation::checkpoint("this adjustment")?;
+    let source = &*surf;
+    let tiles = coords
+        .into_par_iter()
+        .map(|tc| -> Result<_> {
+            let tr = tc.rect().intersect(&r);
+            let tw = tr.width() as usize;
+            let raw = source.try_read_region(tr)?;
+            // The part of the tile outside `r` keeps its pixels.
+            let mut tile = match source.tile(tc) {
+                Some(t) if tr != tc.rect() => t.try_clone()?,
+                _ => source.try_default_tile()?,
+            };
+            let mut coverage = [1.0f32; TILE_SIZE as usize];
+            let coverage = coverage.get_mut(..tw).unwrap_or_default();
+            let first = (tr.y0 - tc.rect().y0) as usize * side + (tr.x0 - tc.rect().x0) as usize;
+            for (row, orig) in raw.chunks_exact(tw * n).enumerate() {
+                let y = tr.y0 + row as i32;
+                if let Some(sel) = selection {
+                    sel.sample_row_strided(y, tr.x0, 1, 0, coverage);
+                }
+                // Locked only now: reading the selection locks one of its tiles.
+                let mut bytes = tile.bytes_mut();
+                let (at, from) = ((first + row * side) * bpp, (y - r.y0) as usize * w + (tr.x0 - r.x0) as usize);
+                let (Some(out), Some(edited)) = (bytes.get_mut(at..at + tw * bpp), px.get(from..from + tw)) else {
+                    return Err(EngineError::Other("the adjustment does not cover its layer; the document was not changed".into()));
+                };
+                for (((out, o), a), k) in out.chunks_exact_mut(bpp).zip(orig.chunks_exact(n)).zip(edited).zip(&*coverage) {
+                    let mut enc = [0.0f32; 8];
+                    let m = crate::pixels::mix_pixel(&fmt, &to_rgba(&fmt, o), a, *k, &mut enc);
+                    photocraft_raster::encode_pixel(&fmt, enc.get(..m).unwrap_or_default(), out);
+                }
+            }
+            photocraft_raster::scratch::give(raw);
+            Ok((tc, std::sync::Arc::new(tile)))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    surf.put_tiles(tiles);
     Ok(())
 }
 
@@ -1195,6 +1265,9 @@ fn stats_pixels(doc: &Document, layer: Option<u64>, use_selection: bool) -> Resu
     // canvas: refused past the working budget before anything is rendered.
     let mask_bytes = if use_selection && doc.selection.is_some() { 4 } else { 0 };
     crate::allocation::check_dense(area, 16 + mask_bytes, "reading the image's colours")?;
+    // The render allocates its buffer inside compose, where a failure would abort: ask for one that
+    // size here first, and give it back.
+    drop(crate::allocation::capacity::<[f32; 4]>(usize::try_from(area.size().area()).unwrap_or(usize::MAX), "reading the image's colours")?);
     let px: Vec<[f32; 4]> = match layer {
         Some(id) => {
             let l = doc.layer(photocraft_doc::LayerId(id)).ok_or(EngineError::NoLayer(photocraft_doc::LayerId(id)))?;
@@ -1568,3 +1641,7 @@ mod replace_color_localized_no_points_tests;
 #[cfg(test)]
 #[path = "adjust_match_color_hidden_source_tests.rs"]
 mod adjust_match_color_hidden_source_tests;
+
+#[cfg(test)]
+#[path = "adjust_whole_layer_edit_tests.rs"]
+mod adjust_whole_layer_edit_tests;
