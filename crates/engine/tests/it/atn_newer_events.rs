@@ -415,18 +415,18 @@ fn crop_parent_refuses_ineligible_layers_without_document_or_history_changes() {
 }
 
 #[test]
-fn crop_parent_without_photos_fails_without_creating_documents() {
+fn crop_parent_without_photos_opens_one_copy_of_the_document() {
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 80, "height": 80, "background": "white"})).unwrap();
     let before = s.active().unwrap().doc.clone();
     let history = s.active().unwrap().history.past_len();
     load_targeted(&mut s, "CropPhotosAuto0001", "file.automate.cropAndStraightenPhotos", false);
     let report = s.execute("actions.play", json!({"action": "A", "set": "Links"})).unwrap();
-    assert_eq!(report["ran"], 0, "{report}");
-    assert!(report["failed"]["error"].as_str().unwrap().contains("no photos found"), "{report}");
-    assert_eq!(s.documents().len(), 1);
-    assert_eq!(s.active().unwrap().doc, before);
-    assert_eq!(s.active().unwrap().history.past_len(), history);
+    assert_eq!(report["ran"], 1, "{report}");
+    assert_eq!(s.documents().len(), 2);
+    assert_eq!(s.documents()[1].doc.size, before.size);
+    assert_eq!(s.documents()[0].doc, before);
+    assert_eq!(s.documents()[0].history.past_len(), history);
 }
 
 #[test]

@@ -1818,6 +1818,20 @@ fn mask_unselected(sel: &Surface, area: Rect, w: usize, h: usize, rgba: &mut [[f
     true
 }
 
+/// A document of `size` with just these pixels, in the scan's colours and resolution. Without `background` they are a
+/// normal layer, which may be transparent.
+fn scan_copy(doc: &Document, name: String, size: Size, px: Surface, background: bool) -> Document {
+    let mut copy = Document::new(name, size, doc.mode, doc.depth);
+    copy.icc_profile = doc.icc_profile.clone();
+    copy.resolution_dpi = doc.resolution_dpi;
+    copy.duotone = doc.duotone.clone();
+    let mut layer = Layer::new(if background { "Background" } else { "Layer 1" }, LayerContent::Raster(px));
+    layer.locks.transparency = background;
+    layer.locks.position = background;
+    copy.layers.push(layer);
+    copy
+}
+
 /// Validate the selected layer, then open cropped scan photos without editing the source document.
 fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
     crop_ready(s)?;
@@ -1853,7 +1867,14 @@ fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
         f.center = [f.center[0] + f64::from(area.x0), f.center[1] + f64::from(area.y0)];
     }
     if found.is_empty() {
-        return Err(EngineError::Other("no photos found on a uniform background".into()));
+        // Not measured: a selection without a photo in it.
+        if doc.selection.is_some() {
+            return Err(EngineError::Other("no photos found on a uniform background".into()));
+        }
+        // One copy of the whole document (#29937).
+        let copy = scan_copy(&doc, format!("{} copy 1", doc.name), doc.size, flat, doc.background().is_some());
+        let idx = s.add_document(copy, None);
+        return Ok(json!({"photos": [], "copy": {"document": idx, "width": doc.size.width, "height": doc.size.height}}));
     }
     let mut out = Vec::new();
     for (k, f) in found.iter().enumerate() {
@@ -1872,14 +1893,7 @@ fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
             q[n - 1] = 1.0;
         }
         px.write_region(keep, &data);
-        let mut nd = Document::new(format!("{} copy {}", doc.name, k + 1), Size::new(pw, ph), doc.mode, doc.depth);
-        nd.icc_profile = doc.icc_profile.clone();
-        nd.resolution_dpi = doc.resolution_dpi;
-        nd.duotone = doc.duotone.clone();
-        let mut bg = Layer::new("Background", LayerContent::Raster(px));
-        bg.locks.transparency = true;
-        bg.locks.position = true;
-        nd.layers.push(bg);
+        let nd = scan_copy(&doc, format!("{} copy {}", doc.name, k + 1), Size::new(pw, ph), px, true);
         let idx = s.add_document(nd, None);
         out.push(json!({"document": idx, "width": pw, "height": ph, "angle": f.angle, "center": f.center}));
     }
@@ -1933,7 +1947,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Crop and Straighten Photos",
             menu: &["File", "Automate"],
             shortcut: None,
-            params: "{} → one new document per photo found on the scan (inside the selection when there is one)",
+            params: r#"{} → {"photos":[{document,width,height,angle,center}],"copy":{document,width,height}?}: one new document per photo found on the scan (inside the selection when there is one); without a photo and a selection "photos" is empty and "copy" is one copy of the whole document"#,
             enabled: |s| crop_ready(s).map_err(|e| e.to_string()),
             run: crop_and_straighten,
             journal: true,
@@ -1941,6 +1955,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod crop_straighten_nothing_found_tests;
 #[cfg(test)]
 mod hdr_ghost_exposure_tests;
 #[cfg(test)]
