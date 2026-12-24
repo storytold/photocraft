@@ -204,4 +204,70 @@ fn panes_stay_split_as_more_documents_float() {
     run(&mut h, "floatInWindow", json!({"document": moved.0, "position": [300.0, 200.0]}));
     assert_eq!(panes(&h).len(), 2, "moving a floating window leaves the panes: {:?}", panes(&h));
     assert_eq!(h.state().ui.document_windows.floating.len(), 2);
+    let window = |h: &H| h.state().ui.document_windows.floating.iter().find(|(group, _)| group.documents[0].doc == moved).map(|(_, rect)| *rect);
+    assert_eq!(window(&h).map(|rect| rect.min), Some(egui::pos2(300.0, 200.0)), "the window that floats already moves to the position");
+    run(&mut h, "floatInWindow", json!({"document": moved.0, "position": [420.0, 260.0]}));
+    assert_eq!(window(&h).map(|rect| rect.min), Some(egui::pos2(420.0, 260.0)), "and moves again");
+    assert_eq!(h.state().ui.document_windows.floating.len(), 2);
+}
+
+/// The rect of the tab of document `name` in a pane's tab strip, found by the tab's label.
+fn tab_rect(h: &H, name: &str) -> Rect {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let area = h.state().last_canvas_rect;
+    let found = h.query_all_by_role(egui::accesskit::Role::Tab).find(|node| {
+        let label = node.accesskit_node().label().unwrap_or_default().to_string();
+        label.starts_with(name) && area.contains(node.rect().center())
+    });
+    found.expect("a tab strip shows the document").rect()
+}
+
+/// Dragging a tab that is not the active document off its strip, as the tab bar reports it (`TornOff`: the document, its
+/// view and where it was released), floats that document and keeps the panes.
+#[test]
+fn a_tab_that_is_not_active_torn_off_the_strip_floats_and_keeps_the_panes() {
+    let mut h = documents(5);
+    run(&mut h, "twoUpHorizontal", json!({}));
+    assert_eq!(tabs(&h), [vec!["W1", "W2", "W3", "W4"], vec!["W5"]]);
+    h.state_mut().ui.split_at.rows = vec![0.7];
+    h.run_steps(2);
+    let before = pane(&h, "W5");
+    let from = tab_rect(&h, "W3").center();
+    let to = egui::pos2(from.x, 4.0);
+    h.event(egui::Event::PointerMoved(from));
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.run_steps(2);
+    for step in 1..=8 {
+        h.event(egui::Event::PointerMoved(from + (to - from) * (step as f32 / 8.0)));
+        h.run_steps(1);
+    }
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(4);
+
+    assert_eq!(tabs(&h), [vec!["W1", "W2", "W4"], vec!["W5"]]);
+    assert_eq!(pane(&h, "W5"), before, "the other pane does not move");
+    assert_filled(&h, "2-up Horizontal");
+    let app = h.state();
+    let floating: Vec<String> = app.ui.document_windows.floating.iter().map(|(group, _)| name(app, group.documents[0].doc)).collect();
+    assert_eq!(floating, ["W3"]);
+    assert_eq!(app.session.active_index(), Some(index(&h, "W3")), "the torn-off document is the active one");
+}
+
+/// The command a torn-off tab sends names the tab's document and view: a document that is not the active one floats,
+/// not the active document, and the panes stay.
+#[test]
+fn floating_a_named_document_and_view_leaves_the_active_document_and_the_panes() {
+    let mut h = documents(5);
+    run(&mut h, "twoUpHorizontal", json!({}));
+    let id = h.state().session.documents()[index(&h, "W3")].doc.id;
+    assert_ne!(h.state().session.active_index(), Some(index(&h, "W3")));
+    run(&mut h, "floatInWindow", json!({"document": id.0, "view": 0, "position": [300.0, 200.0]}));
+
+    assert_eq!(tabs(&h), [vec!["W1", "W2", "W4"], vec!["W5"]]);
+    assert_filled(&h, "2-up Horizontal");
+    let app = h.state();
+    let floating: Vec<(String, egui::Pos2)> =
+        app.ui.document_windows.floating.iter().map(|(group, rect)| (name(app, group.documents[0].doc), rect.min)).collect();
+    assert_eq!(floating, [("W3".to_string(), egui::pos2(300.0, 200.0))]);
 }
