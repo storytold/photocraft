@@ -1,4 +1,4 @@
-//! Private #14792 backend controls; no hosted UI or unmerged SDK dependency.
+//! #14792: `image.imageSize` with `noise`. The dialog row is tested in `photocraft-ui-egui`.
 
 use super::*;
 
