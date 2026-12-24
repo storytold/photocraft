@@ -1286,7 +1286,7 @@ fn step_name_transform_path_is_the_only_name_taken() {
     assert_eq!(s.active().unwrap().history.past_len(), steps, "a refused name changes nothing");
 }
 
-// ---- The box frames what a layer mask shows (#12724) ----
+// ---- The box frames all of a masked layer's pixels (#28490, which reverses #12724) ----
 
 /// The active layer's Free Transform box.
 fn active_frame(s: &Session) -> Rect {
@@ -1295,24 +1295,20 @@ fn active_frame(s: &Session) -> Rect {
 }
 
 #[test]
-fn the_box_frames_only_what_a_painted_mask_shows() {
+fn the_box_frames_what_a_painted_mask_hides_too() {
     let content = active_bounds(&masked(&[], true));
     let s = masked(&[Rect::new(0, 0, 20, 100)], true);
-    let frame = active_frame(&s);
-    assert!(!frame.is_empty() && frame.intersect(&content) == frame, "the box lies over the pixels: {frame:?} in {content:?}");
-    assert!(frame.x0 >= 20 && frame.width() < content.width(), "the hidden left part is left out: {frame:?}");
-    assert_eq!((frame.y0, frame.y1, frame.x1), (content.y0, content.y1, content.x1), "the shown part keeps its edges");
+    assert_eq!(active_frame(&s), content, "the hidden left part is in the box");
 }
 
 #[test]
-fn the_box_frames_a_mask_made_from_a_selection() {
+fn the_box_frames_all_pixels_behind_a_mask_made_from_a_selection() {
     let mut s = session();
     let content = active_bounds(&s);
     s.execute("select.rect", json!({"x": 0, "y": 0, "width": 15, "height": 100})).unwrap();
     s.execute("layer.layerMask.revealSelection", json!({})).unwrap();
     assert!(s.active().unwrap().doc.selection.is_none(), "the mask takes the selection, so it doesn't frame the box");
-    let frame = active_frame(&s);
-    assert!(!frame.is_empty() && frame.x1 <= 15 && frame.width() < content.width(), "only the revealed part is framed: {frame:?} of {content:?}");
+    assert_eq!(active_frame(&s), content, "the unrevealed part is in the box");
 }
 
 #[test]
@@ -1330,12 +1326,13 @@ fn an_unlinked_disabled_or_all_hiding_mask_leaves_the_box_on_the_pixels() {
 }
 
 #[test]
-fn flip_horizontal_mirrors_a_masked_layer_about_what_shows() {
+fn flip_horizontal_mirrors_a_masked_layer_about_all_its_pixels() {
     let mut s = masked(&[Rect::new(0, 0, 20, 100)], true);
-    let (shown, pixels) = (active_frame(&s), active_bounds(&s));
+    let pixels = active_bounds(&s);
     s.execute("edit.transform.flipHorizontal", json!({})).unwrap();
-    assert_eq!(active_frame(&s), shown, "the visible part flips in place");
-    assert!(active_bounds(&s).x0 > pixels.x0, "the hidden pixels swing out past the shown ones: {:?} from {pixels:?}", active_bounds(&s));
+    assert_eq!(active_bounds(&s), pixels, "the pixels flip in place");
+    let (left, right) = (mask_at(&s, pixels.x0 + 1, 15), mask_at(&s, pixels.x1 - 1, 15));
+    assert!(left > 0.99 && right < 0.01, "the mask flips with them, so the hidden part changes sides: {left}, {right}");
 }
 
 #[test]

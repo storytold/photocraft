@@ -169,32 +169,12 @@ pub fn transform_frame(doc: &Document, layer: &Layer) -> Rect {
 }
 
 /// [`transform_frame`] from the layer's content, which a point type layer's text box is not: the
-/// frame of each of several layers, and what the frame commands size from (#20036).
+/// frame of each of several layers, and what the frame commands size from (#20036). The layer mask
+/// does not cut it: linked, unlinked, feathered or hiding the whole layer, the box holds the hidden
+/// pixels too, as measured in the reference application (#28490).
 pub fn content_frame(doc: &Document, layer: &Layer) -> Rect {
-    let b = shown_through_mask(layer, transform_bounds(doc, layer));
+    let b = transform_bounds(doc, layer);
     if moves_whole(layer) { b } else { framed_by_selection(doc, b) }
-}
-
-/// `bounds` cut to where the layer's own mask shows it, so the box frames what is visible rather
-/// than the pixels the mask hides (#12724). Only a linked mask, which moves with what it masks,
-/// and only an enabled one at full density (below it the hidden pixels show through). A smart
-/// object's box stays its placed bounds and a frame's its geometry. Unchanged when the mask hides
-/// all of `bounds`, so the layer still gets a box.
-fn shown_through_mask(layer: &Layer, bounds: Rect) -> Rect {
-    if layer.frame.is_some() || matches!(layer.content, LayerContent::Smart(_)) || bounds.is_empty() {
-        return bounds;
-    }
-    let Some(m) = layer.mask.as_ref().filter(|m| m.enabled && m.linked && m.density >= 1.0) else { return bounds };
-    // A feathered mask shows its layer up to the blur's reach past its painted pixels.
-    let sigma = photocraft_vector::feather::feather_sigma(m.feather);
-    let grow = |r: Rect| if sigma > 0.0 { photocraft_vector::feather::grow(r, sigma) } else { r };
-    match photocraft_compose::bounds::nonzero_bounds(&m.surface, grow(bounds)) {
-        Some(shown) => match grow(shown).intersect(&bounds) {
-            r if r.is_empty() => bounds,
-            r => r,
-        },
-        None => bounds,
-    }
 }
 
 /// The text box Free Transform frames on a lone point type layer, as in Photoshop (#20036): from
@@ -1720,3 +1700,7 @@ mod transform_point_type_frame_tests;
 #[cfg(test)]
 #[path = "transform_paragraph_type_frame_tests.rs"]
 mod transform_paragraph_type_frame_tests;
+
+#[cfg(test)]
+#[path = "transform_masked_frame_tests.rs"]
+mod transform_masked_frame_tests;
