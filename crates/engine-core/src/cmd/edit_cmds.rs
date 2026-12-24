@@ -1227,6 +1227,27 @@ fn last_transform(s: &Session) -> Result<&Value> {
         .ok_or_else(|| EngineError::Other("there is no transform to repeat".into()))
 }
 
+/// How many transforms the journal holds. Undoing a typed edit takes that entry out of the journal,
+/// which moves the positions after it but not this count.
+fn journaled_transforms(s: &Session) -> usize {
+    s.journal.iter().filter(|(id, _)| id == "edit.transform").count()
+}
+
+/// Keeps the matrix of a scale given in percent, whose `edit.transform` is journaled next, for
+/// Transform Again (#28319).
+pub(crate) fn remember_percent_scale(s: &mut Session, matrix: [f64; 6]) {
+    let at = journaled_transforms(s);
+    // Entries from here on belong to transforms the journal has dropped since.
+    s.edit_state.percent_scales.retain(|(i, _)| *i < at);
+    s.edit_state.percent_scales.push((at, matrix));
+}
+
+/// The matrix of the last transform when that was a scale given in percent.
+fn last_percent_scale(s: &Session) -> Option<[f64; 6]> {
+    let at = journaled_transforms(s).checked_sub(1)?;
+    s.edit_state.percent_scales.iter().find(|(i, _)| *i == at).map(|(_, matrix)| *matrix)
+}
+
 fn can_transform_again(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
     let last = last_transform(s).map_err(|error| error.to_string())?;
@@ -1288,7 +1309,10 @@ fn transform_again_params(s: &Session, ids: &[LayerId]) -> Result<Value> {
             p["quad"] = json!(corners);
         }
         (_, _, Some(m)) => p["matrix"] = m,
-        _ => return Err(EngineError::Other("the last transform can't be repeated".into())),
+        _ => {
+            let matrix = last_percent_scale(s).ok_or_else(|| EngineError::Other("the last transform can't be repeated".into()))?;
+            p["matrix"] = json!(matrix);
+        }
     }
     Ok(p)
 }
@@ -1663,6 +1687,10 @@ mod layer_via_cut_locked_group_tests;
 #[cfg(test)]
 #[path = "transform_again_needs_prior_tests.rs"]
 mod transform_again_needs_prior_tests;
+
+#[cfg(test)]
+#[path = "transform_again_percent_tests.rs"]
+mod transform_again_percent_tests;
 
 #[cfg(test)]
 #[path = "layer_new_special_modes_tests.rs"]

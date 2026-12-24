@@ -177,6 +177,10 @@ pub struct EditState {
     pub find_start: Option<LayerId>,
     /// Multi-selection a Find Next narrowed to its match layer, put back when the search ends.
     pub find_selection: Option<FindSelection>,
+    /// The matrices `edit.transform` scales given in percent resolved to, for Transform Again
+    /// (#28319): the journal keeps only the percentages, which name no fixed centre. Each with how
+    /// many `edit.transform` entries the journal held before its own.
+    pub(crate) percent_scales: Vec<(usize, [f64; 6])>,
 }
 
 // ---------------------------------------------------------------------------------------------
