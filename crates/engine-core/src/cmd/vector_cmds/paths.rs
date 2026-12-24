@@ -7,7 +7,9 @@ use super::{
 use photocraft_color::ColorMode;
 use photocraft_doc::ColorTable;
 
-use crate::pixel_fill::{AlphaPaint, Blend, Source, alpha_paint_into, blend_into, fill_mode, keep_in_color_table, normal_is_threshold, snap_black_white};
+use crate::pixel_fill::{
+    AlphaPaint, Blend, Source, alpha_paint_into, blend_into, fill_mode, keep_in_color_table, normal_is_threshold, snap_black_white, swatch_source,
+};
 
 // ---------------------------------------------------------------------------
 // Document paths
@@ -690,6 +692,8 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let rgb = c.to_rgb();
     let src = [rgb[0], rgb[1], rgb[2], c.alpha];
     let (mode, alpha_paint) = fill_mode("path.fill", p, s.active().map(|st| st.doc.mode))?;
+    // Behind and Dissolve take the colour the way Edit › Fill does (#29232).
+    let swatch = swatch_source(s, p.get("color").and_then(color).is_some().then_some(src));
     let percent = f64p(p, "opacity").unwrap_or(100.0);
     // Dissolve takes whole percents, as in Edit › Fill (#17480).
     let percent = if mode == BlendMode::Dissolve { percent.round() } else { percent };
@@ -731,10 +735,10 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
         let lock = locks.transparency;
         let surf = l.surface_mut().ok_or_else(|| EngineError::Other("Fill Path needs a pixel layer".into()))?;
         if let Some(paint) = alpha_paint {
-            alpha_paint_into(surf, area, &Source::Color(src), Some(&sel::mask_to_surface(&cov, area)), paint, opacity)?;
+            alpha_paint_into(surf, area, &swatch, Some(&sel::mask_to_surface(&cov, area)), paint, opacity)?;
             surf.prune();
         } else if mode == BlendMode::Dissolve {
-            dissolve_coverage(surf, area, &cov, src, opacity, lock, &colours)?;
+            dissolve_coverage(surf, area, &cov, &swatch, opacity, lock, &colours)?;
         } else {
             paint_coverage(surf, area, &cov, src, opacity, mode, lock);
         }
@@ -749,7 +753,7 @@ fn dissolve_coverage(
     surf: &mut photocraft_raster::Surface,
     area: Rect,
     cov: &[f32],
-    src: [f32; 4],
+    source: &Source,
     opacity: f32,
     lock_alpha: bool,
     (mode, table): &(ColorMode, Option<ColorTable>),
@@ -757,7 +761,7 @@ fn dissolve_coverage(
     let mask = sel::mask_to_surface(cov, area);
     let before = surf.clone();
     let blend = Blend { mode: BlendMode::Dissolve, opacity, keep_alpha: lock_alpha, restore: false, threshold: false, mask_target: false };
-    blend_into(surf, area, &Source::Color(src), Some(&mask), blend)?;
+    blend_into(surf, area, source, Some(&mask), blend)?;
     match table {
         _ if *mode == ColorMode::Bitmap => snap_black_white(surf, area, Some(&mask))?,
         Some(table) if *mode == ColorMode::Indexed && !table.colors.is_empty() => keep_in_color_table(table, &before, surf, area, lock_alpha),

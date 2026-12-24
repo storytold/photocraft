@@ -19,7 +19,9 @@ use serde_json::{Value, json};
 use crate::color_cmds::swatch_in_doc;
 use crate::commands::{cmyk_param, color_param, layer_param};
 use crate::content_sampling::{content_aware, content_aware_options};
-use crate::pixel_fill::{AlphaPaint, Blend, Source, alpha_paint_into, blend_into, check_mode_available, fill_mode, keep_in_color_table, snap_black_white};
+use crate::pixel_fill::{
+    AlphaPaint, Blend, Source, alpha_paint_into, blend_into, check_mode_available, fill_mode, keep_in_color_table, snap_black_white, swatch_source,
+};
 pub use crate::pixel_fill::{greyed_modes, normal_is_threshold};
 use crate::{EngineError, Result, Session};
 
@@ -210,11 +212,7 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             match cmyk_param(CMD, p, "colorCmyk")? {
                 Some(cmyk) if rgba[3] >= 1.0 => Source::Cmyk { rgba, cmyk },
                 Some(_) => return Err(bad("`colorCmyk` requires an opaque color")),
-                None if p.get("color").is_none_or(Value::is_null) => color_source(s, rgba, 0),
-                None => match s.tools.matching_cmyk([picked[0], picked[1], picked[2]]) {
-                    Some(cmyk) if rgba[3] >= 1.0 => Source::Cmyk { rgba, cmyk },
-                    _ => Source::Color(rgba),
-                },
+                None => swatch_source(s, p.get("color").is_some_and(|c| !c.is_null()).then_some(picked)),
             }
         }
         "black" => Source::Color([0.0, 0.0, 0.0, 1.0]),

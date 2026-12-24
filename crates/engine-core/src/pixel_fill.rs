@@ -8,7 +8,7 @@ use photocraft_geom::{Rect, TILE_SIZE};
 use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 use serde_json::Value;
 
-use crate::{EngineError, Result};
+use crate::{EngineError, Result, Session};
 
 /// The blend modes the reference application greys in its Fill, Stroke and Fade Mode lists for a document of `mode`
 /// at `depth` (#13806, #14647, #17477); Duotone and Multichannel 8-bit grey the same as Grayscale 8-bit. Indexed keeps
@@ -220,6 +220,21 @@ pub fn fill_mode(cmd: &str, p: &Value, doc: Option<ColorMode>) -> Result<(BlendM
             crate::commands::parse_blend(m).filter(|m| *m != BlendMode::PassThrough).map(|m| (m, None)).ok_or_else(|| bad(format!("unknown blend mode `{m}`")))
         }
         Some(v) => Err(bad(format!("`mode` must be a blend mode name, not {v}"))),
+    }
+}
+
+/// What Edit › Fill paints the colour `picked` with, or without it the foreground: the grey the document takes for it, or
+/// the inks it was picked as.
+pub fn swatch_source(s: &Session, picked: Option<[f32; 4]>) -> Source<'static> {
+    let color = picked.unwrap_or(s.tools.foreground);
+    let inks = match picked {
+        Some([r, g, b, _]) => s.tools.matching_cmyk([r, g, b]),
+        None => s.tools.picked_role_cmyk(0),
+    };
+    let rgba = crate::color_cmds::swatch_in_doc(s, color);
+    match inks {
+        Some(cmyk) if rgba[3] >= 1.0 => Source::Cmyk { rgba, cmyk },
+        _ => Source::Color(rgba),
     }
 }
 

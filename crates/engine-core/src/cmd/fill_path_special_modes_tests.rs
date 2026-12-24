@@ -120,6 +120,36 @@ fn documents_of_few_colours_take_what_edit_fill_gives_them() {
     }
 }
 
+/// As Edit › Fill, in a Grayscale document the grey it takes for a swatch and for Behind in a CMYK one the inks picked for
+/// it. Dissolve converts the colour there, in both commands.
+#[test]
+fn behind_and_dissolve_take_the_colour_as_edit_fill_does() {
+    let filled = |mode: &str, fill_mode: &str, params: &Value| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 60, "height": 40, "mode": mode, "background": "transparent"})).unwrap();
+        s.execute("tools.setColors", json!({"foreground": "#0000ff", "foregroundCmyk": [0.9, 0.7, 0.1, 0.05]})).unwrap();
+        let knots = json!([[4.0, 4.0], [56.0, 4.0], [56.0, 36.0], [4.0, 36.0]]);
+        s.execute("path.set", json!({"name": "Box", "path": {"subpaths": [{"closed": true, "knots": knots}]}})).unwrap();
+        let mut params = params.clone();
+        params["name"] = json!("Box");
+        params["mode"] = json!(fill_mode);
+        s.execute("path.fill", params).unwrap();
+        let grey = crate::color_cmds::swatch_in_doc(&s, [0.0, 0.0, 1.0, 1.0])[0];
+        (layer(&s).surface().unwrap().pixel(30, 20), grey)
+    };
+    // The foreground, and the same colour given by its value.
+    for params in [json!({}), json!({"color": "#0000ff"})] {
+        let (plain, _) = filled("grayscale", "normal", &params);
+        for fill_mode in ["behind", "dissolve"] {
+            let (px, grey) = filled("grayscale", fill_mode, &params);
+            assert!((px[0] - grey).abs() < 0.01 && px[1] == 1.0, "{fill_mode} {params}: {px:?}, not {grey}");
+            assert!((plain[0] - grey).abs() > 0.05, "Normal keeps its own grey: {plain:?}");
+        }
+        let (px, _) = filled("cmyk", "behind", &params);
+        assert!(px.iter().zip([0.9, 0.7, 0.1, 0.05, 1.0]).all(|(v, want)| (v - want).abs() < 0.01), "{params}: {px:?}");
+    }
+}
+
 #[test]
 fn a_mode_that_does_not_exist_or_cannot_run_changes_nothing() {
     let mut s = session(false, |_| {});
