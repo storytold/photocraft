@@ -136,16 +136,20 @@ impl PhotocraftApp {
         let import = self.services.import.as_ref().ok_or("no importer configured")?;
         let opts = photocraft_io::ImportOptions {
             keep_raw: self.session.prefs().raw_defaults.open_in_camera_raw,
+            // The typed path below asks about the damage; nothing else that opens here does.
+            salvage_pcraft: photocraft_format::is_pcraft(bytes),
             ..photocraft_engine::jobs::import_options(self.session.prefs())
         };
-        // A PSD and a magic-detected TIFF both go through the typed IO path: only it carries
-        // `PsdApprovalRequired` (and, for a PSD, the structured damaged flag), so a layered
+        // A PSD, a `.pcraft` and a magic-detected TIFF go through the typed IO path: only it carries
+        // `PsdApprovalRequired` (and, for the first two, the structured damaged flag), so a layered
         // TIFF's high-memory decision can raise its prompt instead of becoming a terminal
         // string. Every other format keeps the shell's import service. `detect` gets no name:
         // given one it falls back to the extension, and a `.tif` name alone is no TIFF.
-        let typed_open = photocraft_io::is_psd(bytes) || photocraft_formats::detect("", bytes) == Some(photocraft_formats::Format::Tiff);
-        let (mut doc, warnings, damaged) = if typed_open {
-            // Read PSD damage as structured information in the same decode, not by
+        let typed_open = photocraft_io::is_psd(bytes)
+            || photocraft_format::is_pcraft(bytes)
+            || photocraft_formats::detect("", bytes) == Some(photocraft_formats::Format::Tiff);
+        let (mut doc, warnings, damaged, read_only) = if typed_open {
+            // Read damage as structured information in the same decode, not by
             // retrying an error or matching the text of a compatibility warning. A TIFF never
             // sets it: its layered import has no damaged-content confirmation.
             let (r, damaged) = match photocraft_io::import_for_open(name, bytes, &opts) {
@@ -158,10 +162,10 @@ impl PhotocraftApp {
                 }
                 Err(error) => return Err(error.to_string()),
             };
-            (r.document, r.warnings, damaged)
+            (r.document, r.warnings, damaged, r.source_read_only)
         } else {
             let (doc, warnings) = import(name, bytes, &opts)?;
-            (doc, warnings, false)
+            (doc, warnings, false, photocraft_io::affinity::is_affinity(bytes) || photocraft_io::is_tx_texture(name, bytes))
         };
         // Decode under the source name; only a successfully opened template becomes untitled.
         let opened_name = self.open_name(name);
@@ -184,7 +188,7 @@ impl PhotocraftApp {
             self,
             open_prompt::Held {
                 doc,
-                read_only: photocraft_io::affinity::is_affinity(bytes) || photocraft_io::is_tx_texture(name, bytes),
+                read_only,
                 damage_pending: damaged,
                 name: name.to_string(),
                 path: path.map(str::to_string),
