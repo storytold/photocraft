@@ -1477,7 +1477,10 @@ pub(crate) fn target_current(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool
         None => true,
         Some(MenuTarget::Layer(id)) => app.session.active().is_some_and(|st| {
             let id = photocraft_doc::LayerId(id);
-            st.active_layer == Some(id) && st.doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Text(_)))
+            // The type layer menu also opens on the active shape layer (#27745).
+            let shape_too = matches!(menu.kind, MenuKind::TypeLayer { .. });
+            st.active_layer == Some(id)
+                && st.doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Text(_)) || (shape_too && matches!(l.content, LayerContent::Shape(_))))
         }),
         Some(target @ MenuTarget::CropFrame(_)) => crop_target(app) == Some(target),
     }
@@ -1900,6 +1903,24 @@ pub fn type_layer_at(app: &mut PhotocraftApp, tool: Tool, doc: [f64; 2]) -> Opti
     crate::type_tool::hit_layer(app, doc[0], doc[1])
 }
 
+/// The active shape layer when a right-click inside it with the Horizontal Type tool opens the type
+/// layer menu (#27745): the only selected layer, in a document with no selection and no type.
+pub fn type_menu_shape_at(app: &mut PhotocraftApp, tool: Tool, doc: [f64; 2]) -> Option<photocraft_doc::LayerId> {
+    if tool != Tool::Type || app.ui.text_edit.is_some() {
+        return None;
+    }
+    let st = app.session.active()?;
+    let id = st.active_layer?;
+    if st.selected_layers().len() != 1 || st.doc.selection.is_some() || photocraft_engine::type_extra_cmds::has_type_layers(&st.doc) || !active_is_shape(app) {
+        return None;
+    }
+    crate::layer_pick_ui::layers_at(app, doc[0], doc[1]).iter().any(|(layer, _)| *layer == id.0).then_some(id)
+}
+
+fn active_is_shape(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))))
+}
+
 /// Make the right-clicked type layer `id` the active layer, which the structural rows (Rasterize
 /// Type, Convert to Shape…) act on and the checks show. Inside a multiselection the selection stays,
 /// so the formatting rows still act on every selected type layer, as the Type menu's do; outside it
@@ -1939,6 +1960,8 @@ fn active_type_shape(app: &PhotocraftApp) -> TypeShape {
                 photocraft_doc::text::TextShape::Box { .. } => TypeShape::Paragraph,
                 _ => TypeShape::Other,
             },
+            // Over a shape the menu lists the single Convert to Paragraph Text row (#27745).
+            LayerContent::Shape(_) => TypeShape::Point,
             _ => TypeShape::Other,
         },
         None => TypeShape::Other,
@@ -2179,6 +2202,8 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         }
         MenuKind::TypeLayer { .. } => {
             return match command {
+                // #27745: over a shape only the two text searches are live.
+                c if active_is_shape(app) => matches!(c, "edit.checkSpelling" | "edit.findAndReplaceText") && crate::menus::is_enabled(app, c),
                 // #12043: over committed type the faux rows toggle the whole layer: they run as
                 // `type.setStyle` on its type layers, so they are live exactly when that command
                 // takes them.
@@ -2484,10 +2509,14 @@ fn open_in_view(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, d
             capture(app, &mut menu, doc, None);
         }
         MenuKind::TypeLayer { .. } => {
-            let Some(id) = type_layer_at(app, tool, doc) else { return false };
-            if !target_type_layer(app, id) {
-                return false;
-            }
+            let id = match type_layer_at(app, tool, doc) {
+                Some(id) if target_type_layer(app, id) => id,
+                Some(_) => return false,
+                None => match type_menu_shape_at(app, tool, doc) {
+                    Some(id) => id,
+                    None => return false,
+                },
+            };
             // The clicked layer is the menu's target; its shape picks the Convert row (#12043).
             menu.kind = MenuKind::TypeLayer { shape: active_type_shape(app) };
             menu.target = Some(MenuTarget::Layer(id.0));
