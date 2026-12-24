@@ -2,9 +2,9 @@ use super::shortcuts::normalize_shortcut;
 use super::{
     AppearanceMode, Ask, BrushTipOutlineWeight, CacheTileSize, CanvasBorder, CanvasColor, CheckerColors, CheckerSize, ColorPicker, ColumnUnit, ControlColor,
     ExportLocation, ExportMetadata, FontPreview, GpuBackend, GuideLineStyle, Interpolation, LineStyle, LinuxDisplayServer, LogDestination, LogDetail,
-    OtherCursor, PaintingCursor, PathOptionsColor, PlaybackPerformance, PointSize, PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth,
-    RawResolutionUnit, RawSharpen, RawSharpenAmount, RenderingMode, RightClickPaint, TabletInput, TextEngine, TransformationValues, TypeUnit, UiDensity,
-    UiFontSize, UiScale, Unit, UnitsAndRulers, Value, WhenAppClosed,
+    OtherCursor, PaintingCursor, PathOptionsColor, PlaybackPerformance, PointSize, PresetResolutionUnit, PressureCurve, QuickExportFormat, RawColorSpace,
+    RawDemosaic, RawDepth, RawResolutionUnit, RawSharpen, RawSharpenAmount, RenderingMode, RightClickPaint, TabletInput, TextEngine, TransformationValues,
+    TypeUnit, UiDensity, UiFontSize, UiScale, Unit, UnitsAndRulers, Value, WhenAppClosed,
 };
 
 /// Preferences dialog sections in Photoshop's order: (id, title).
@@ -163,6 +163,7 @@ pub fn choices(path: &str) -> Option<&'static [&'static str]> {
         "unitsAndRulers.rulers" | "guidesGridAndSlices.gridUnit" => Unit::NAMES,
         "unitsAndRulers.typeUnits" => TypeUnit::NAMES,
         "unitsAndRulers.pointSize" => PointSize::NAMES,
+        "unitsAndRulers.printResolutionUnit" | "unitsAndRulers.screenResolutionUnit" => PresetResolutionUnit::NAMES,
         "unitsAndRulers.columnWidthUnit" | "unitsAndRulers.gutterUnit" => ColumnUnit::NAMES,
         "guidesGridAndSlices.guideStyle" | "guidesGridAndSlices.artboardGuideStyle" | "guidesGridAndSlices.inactiveArtboardGuideStyle" => GuideLineStyle::NAMES,
         "guidesGridAndSlices.gridStyle" => LineStyle::NAMES,
