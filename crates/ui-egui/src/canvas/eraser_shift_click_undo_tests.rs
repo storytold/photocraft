@@ -1,0 +1,116 @@
+//! #28495: In Block mode a step through History forgets the last point, so the next ⇧-click marks only its own square.
+
+use egui::{Key, Modifiers};
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::canvas::testing;
+use crate::state::Tool;
+
+// Click inside the named pixels, away from the even-sized Block tip's nearest-corner tie.
+const FIRST: [f64; 2] = [100.75, 300.75];
+const OTHER: [f64; 2] = [200.75, 200.75];
+const SECOND: [f64; 2] = [300.75, 300.75];
+
+fn document(mode: &str) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#dc1e1e"})).unwrap();
+    app.run("tools.setBrush", json!({"brush": {"size": 16, "hardness": 1.0}})).unwrap();
+    app.session.tools.brush.smoothing.amount = 0.0;
+    crate::tool_memory::select(&mut app, Tool::Eraser);
+    app.ui.tool_options.eraser_mode = mode.into();
+    app.sync_views();
+    testing::shown(&mut app);
+    let scale = app.canvas_ppp();
+    let view = &mut app.ui.views[0];
+    view.zoom = scale;
+    view.clear_pending();
+    testing::shown(&mut app);
+    app
+}
+
+/// Whether the active layer's pixel (`x`, 300) is erased.
+fn erased(app: &PhotocraftApp, x: i32) -> bool {
+    let st = app.session.active().unwrap();
+    st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, 300)[3] < 0.1
+}
+
+fn undo(app: &mut PhotocraftApp) {
+    let before = app.session.active().unwrap().history.current_id();
+    testing::key(app, Key::Z, Modifiers::COMMAND);
+    assert_ne!(app.session.active().unwrap().history.current_id(), before, "the key undid a step");
+}
+
+/// Clicks at `FIRST`, does `between`, ⇧-clicks at `SECOND`: whether a line joins the two.
+fn joins(mode: &str, between: impl FnOnce(&mut PhotocraftApp)) -> bool {
+    let mut app = document(mode);
+    testing::click(&mut app, FIRST, Modifiers::NONE);
+    assert!(erased(&app, 100), "{mode}: the first click erases");
+    between(&mut app);
+    testing::click(&mut app, SECOND, Modifiers::SHIFT);
+    assert!(erased(&app, 300), "{mode}: the ⇧-click erases");
+    let gap: Vec<_> = (120..=280).map(|x| erased(&app, x)).collect();
+    assert!(gap.iter().all(|e| *e == gap[0]), "{mode}: a whole line or none");
+    gap[0]
+}
+
+#[test]
+fn a_step_through_history_ends_the_block_erasers_line() {
+    assert!(!joins("block", undo), "undone");
+    assert!(
+        !joins("block", |app| {
+            undo(app);
+            app.run("edit.redo", json!({})).unwrap();
+        }),
+        "undone and redone"
+    );
+    assert!(
+        !joins("block", |app| {
+            testing::click(app, OTHER, Modifiers::NONE);
+            undo(app);
+        }),
+        "only the last of two clicks undone"
+    );
+    assert!(
+        !joins("block", |app| {
+            undo(app);
+            app.run("layer.new.layer", json!({})).unwrap();
+            app.run("edit.fill", json!({"color": "#dc1e1e"})).unwrap();
+        }),
+        "undone and replaced by other steps"
+    );
+}
+
+#[test]
+fn the_shift_click_after_the_lone_mark_draws_a_line_from_it() {
+    let mut app = document("block");
+    testing::click(&mut app, FIRST, Modifiers::NONE);
+    undo(&mut app);
+    testing::click(&mut app, SECOND, Modifiers::SHIFT);
+    testing::click(&mut app, [500.75, 300.75], Modifiers::SHIFT);
+    assert!((300..=500).all(|x| erased(&app, x)), "the line joins the two ⇧-clicks");
+    assert!((90..=280).all(|x| !erased(&app, x)), "nothing reaches back to the undone click");
+}
+
+#[test]
+fn without_a_step_back_the_line_is_drawn() {
+    assert!(joins("block", |_| {}), "nothing between the clicks");
+    let hide_and_show = |app: &mut PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        let background = st.doc.background().unwrap().id.0;
+        for visible in [false, true] {
+            app.run("layer.setProps", json!({"layer": background, "visible": visible})).unwrap();
+        }
+    };
+    assert!(joins("block", hide_and_show), "another layer hidden and shown");
+}
+
+#[test]
+fn undo_leaves_the_other_modes_line() {
+    for mode in ["brush", "pencil"] {
+        assert!(joins(mode, undo), "{mode}");
+    }
+}

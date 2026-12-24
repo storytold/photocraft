@@ -829,11 +829,47 @@ impl PencilAutoEraseEndpoint {
     }
 }
 
+/// Where a document's History stood when a stroke was done.
+#[derive(Clone, Copy)]
+pub(crate) struct StrokeHistory {
+    generation: u64,
+    state: u64,
+}
+
+impl StrokeHistory {
+    fn current(app: &PhotocraftApp) -> Option<Self> {
+        let history = &app.session.active()?.history;
+        Some(Self { generation: history.generation(), state: history.current_id() })
+    }
+
+    /// Whether History has moved since: the stroke was undone (also when it was redone after that) or its source state
+    /// was set. A step recorded on top of the stroke is no move.
+    fn moved(self, app: &PhotocraftApp) -> bool {
+        let Some(st) = app.session.active() else { return true };
+        let history = &st.history;
+        if history.generation() == self.generation {
+            return false;
+        }
+        if history.current_id() <= self.state {
+            return true;
+        }
+        match history.row_of(self.state) {
+            Some(row) => row > history.past_len(),
+            // Off the list: undone and then replaced by a new step, unless the state limit dropped it as an old one.
+            None => history.row_id(0).is_some_and(|oldest| oldest < self.state),
+        }
+    }
+}
+
 /// The endpoint both the actual Shift gesture and its cursor preview may use.
 pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f64; 3]> {
-    let active = app.session.active()?.doc.id;
+    let st = app.session.active()?;
     let (doc, point) = app.last_stroke_end?;
-    if doc != active {
+    if doc != st.doc.id {
+        return None;
+    }
+    // Only Block mode: the other modes and tools keep their line (#28495).
+    if crate::eraser_ui::block_mode(app, tool) && app.last_stroke_history.is_some_and(|stroke| stroke.moved(app)) {
         return None;
     }
     if tool == Tool::Pencil && app.ui.tool_options.pencil_auto_erase && PencilAutoEraseEndpoint::current(app) != app.last_pencil_auto_erase {
@@ -846,7 +882,14 @@ pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f6
 /// with no drag leaves the one press point (already snapped at the press), so it commits that
 /// one dab and moves nothing.
 pub(crate) fn finish(app: &mut PhotocraftApp, stroke: PaintStroke) {
-    let d = stroke;
+    let connects = crate::stroke_constraint::connects(stroke.tool);
+    commit(app, stroke);
+    if connects {
+        app.last_stroke_history = StrokeHistory::current(app);
+    }
+}
+
+fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
     // Control can select a different tool and release before the next frame cancels the gesture.
     // Cancel before even recording a Shift-stroke anchor, including the preview fallback paths.
     if d.tool == Tool::MixerBrush && app.ui.tool != Tool::MixerBrush {
@@ -1171,6 +1214,10 @@ mod eraser_shift_click_mode_change_tests;
 #[cfg(test)]
 #[path = "eraser_block_anchor_tests.rs"]
 mod eraser_block_anchor_tests;
+
+#[cfg(test)]
+#[path = "eraser_shift_click_undo_tests.rs"]
+mod eraser_shift_click_undo_tests;
 
 #[cfg(test)]
 #[path = "eraser_shift_click_tool_switch_tests.rs"]
