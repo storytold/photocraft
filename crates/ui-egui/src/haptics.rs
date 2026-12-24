@@ -7,7 +7,7 @@
 //!
 //! [`Services::haptics`]: crate::Services::haptics
 
-use craft::behavior::geometry::Point;
+use craft::behavior::kurbo::Point;
 use craft::ui::rails::SlotId;
 use craft_haptics::Waveform;
 use photocraft_doc::LayerId;
