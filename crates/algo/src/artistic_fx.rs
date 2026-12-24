@@ -451,7 +451,8 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::GlowingEdges => gs(0.3 + g("smoothness") * 0.25) + gs(g("edgeWidth") * 0.4) + 2,
         F::Craquelure => 0,
         F::Patchwork => patch_size(e).ceil() as i32 + 2,
-        F::StainedGlass => (glass_cell(e) * 2.5).ceil() as i32 + 2,
+        // The nearest cell point is at most 0.9 * sqrt(2) of the spacing away.
+        F::StainedGlass => (glass_cell(e) * 1.3).ceil() as i32 + 2,
     }
 }
 
@@ -530,8 +531,52 @@ fn basrelief_sigma(e: &GalleryEffect) -> f32 {
 fn patch_size(e: &GalleryEffect) -> f32 {
     3.0 + e.get("squareSize") * 1.5
 }
+/// Stained Glass's spacing between cell points: about 26 px at Cell Size 10, then growing much
+/// faster above 32 so that a small picture is down to a cell or two at 50.
 fn glass_cell(e: &GalleryEffect) -> f32 {
-    e.get("cellSize") * 1.6 + 1.0
+    let s = e.get("cellSize");
+    3.0 + 2.3 * s + 0.9 * (s - 32.0).max(0.0).powi(2)
+}
+/// Half the width of the border between two cells, which is also the width of the frame.
+fn glass_border(thickness: f32) -> f32 {
+    thickness * (0.3 + 0.01 * thickness)
+}
+/// A cell's colour: the largest channel is moved 1.25 times as far from middle gray, and the
+/// other channels are scaled with it, so the hue stays.
+fn glass_colour(p: Px) -> Px {
+    let m = p[0].max(p[1]).max(p[2]);
+    if m <= 0.0 {
+        return p;
+    }
+    let mid = 128.0 / 255.0;
+    let k = clamp01(mid + 1.25 * (m - mid)) / m;
+    map(p, |v| v * k)
+}
+/// The cell under `(x, y)`, in [`voronoi`]'s form: `d2 - d1` is twice the distance to the nearest
+/// border between cells or edge of `frame`, and the point is the cell's.
+fn glass_at(x: f32, y: f32, cell: f32, frame: Rect) -> (f32, f32, (f32, f32)) {
+    let seed = 241;
+    let (d1, _, p) = voronoi(x, y, cell, seed);
+    let (cx, cy) = ((p.0 / cell).floor() as i32, (p.1 / cell).floor() as i32);
+    let mut edge = frame_distance(x, y, frame);
+    for j in -2..=2 {
+        for i in -2..=2 {
+            if i == 0 && j == 0 {
+                continue;
+            }
+            let q = cell_point(cx + i, cy + j, cell, seed, (0.0, 0.0));
+            let apart = ((q.0 - p.0).powi(2) + (q.1 - p.1).powi(2)).sqrt().max(1e-3);
+            // Distance to the line halfway between the two cell points.
+            let d = ((q.0 - x).powi(2) + (q.1 - y).powi(2) - d1 * d1) / (2.0 * apart);
+            edge = edge.min(d.max(0.0));
+        }
+    }
+    (0.0, 2.0 * edge, p)
+}
+/// Distance from a point inside `r` to the nearest side of `r`; infinite outside it.
+fn frame_distance(x: f32, y: f32, r: Rect) -> f32 {
+    let d = (x - r.x0 as f32).min(r.x1 as f32 - x).min(y - r.y0 as f32).min(r.y1 as f32 - y);
+    if d > 0.0 { d } else { f32::INFINITY }
 }
 
 /// Total reach of a stack of effects.
@@ -1309,6 +1354,8 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             let size = patch_size(e);
             let rel = g("relief") / 25.0;
             let src = Win { r: win.r, w, h, c: win.c.clone() };
+            // The grid starts at the corner of the selection (the canvas's without one).
+            let (ox, oy) = (ctx.bounds.x0, ctx.bounds.y0);
             let hv = |x: f32, y: f32| {
                 let (bx, by) = ((x / size).floor() as i32, (y / size).floor() as i32);
                 let (u, v) = (x.rem_euclid(size), y.rem_euclid(size));
@@ -1317,9 +1364,9 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             };
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
-                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                let (fx, fy) = ((x - ox) as f32 + 0.5, (y - oy) as f32 + 0.5);
                 let (bx, by) = ((fx / size).floor(), (fy / size).floor());
-                let c = src.at(((bx + 0.5) * size) as i32, ((by + 0.5) * size) as i32);
+                let c = src.at(ox + ((bx + 0.5) * size) as i32, oy + ((by + 0.5) * size) as i32);
                 let s = (hv(fx - 1.0, fy - 1.0) - hv(fx + 1.0, fy + 1.0)) * rel * 1.5;
                 win.c[i] = map(c, |v| v * (1.0 + s));
             }
@@ -1332,17 +1379,26 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             let (cx, cy) = ((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0);
             let half = (b.width().max(b.height()) as f32 / 2.0).max(1.0);
             let src = Win { r: win.r, w, h, c: win.c.clone() };
+            let src = Win { c: src.c.iter().map(|p| glass_colour(*p)).collect(), ..src };
+            // The line below takes a threshold around `bt / 2 + 0.1`.
+            let bt = 2.0 * (glass_border(bt) - 0.1);
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-                let (d1, d2, p) = voronoi(fx, fy, cell, 241);
+                let (d1, d2, p) = glass_at(fx, fy, cell, b);
                 let border = smoothstep(bt * 0.5 + 0.6, bt * 0.5 - 0.4, (d2 - d1) * 0.5);
                 let dn = (((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt() / half).min(1.0);
                 let col = map(src.at(p.0 as i32, p.1 as i32), |v| v * (1.0 + li * 0.6 * (1.0 - dn)));
                 win.c[i] = mix(col, fg, border);
             }
         }
-        F::Texturizer => texturize(win, e.choice("texture"), g("scaling"), g("relief"), e.choice("light"), e.flag("invert")),
+        F::Texturizer => {
+            // The texture starts at the corner of the selection: shade in coordinates counted from there.
+            let (r, b) = (win.r, ctx.bounds);
+            win.r = Rect::new(r.x0 - b.x0, r.y0 - b.y0, r.x1 - b.x0, r.y1 - b.y0);
+            texturize(win, e.choice("texture"), g("scaling"), g("relief"), e.choice("light"), e.flag("invert"));
+            win.r = r;
+        }
         _ => return false,
     }
     true
