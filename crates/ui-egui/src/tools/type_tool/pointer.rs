@@ -610,7 +610,7 @@ fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], bounds: 
     // Measured for the horizontal Type tool, so the vertical Type tool and the Horizontal Type
     // Mask tool keep the plain drag; Alt+click (a drag too small for a box) stays point text.
     if alt_at_press && is_box && app.ui.tool == crate::state::Tool::Type {
-        crate::paragraph_text_size::open(app, [start[0].min(end[0]), start[1].min(end[1])], w, h, &snapshot);
+        crate::paragraph_text_size::open(app, [start[0].min(end[0]), start[1].min(end[1])], w, h, end, &snapshot);
         return;
     }
     // Photoshop (#12090): Alt+drag with the Vertical Type Mask tool opens the same dialog. With
@@ -620,9 +620,9 @@ fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], bounds: 
     // to the left of its start is not measured, so it keeps today's plain box.
     if alt_at_press && is_box && app.ui.tool == crate::state::Tool::VerticalTypeMask && end[0] >= start[0] && end[1] >= start[1] {
         if crate::canvas::tool_feedback::has_selection(app) {
-            crate::paragraph_text_size::open(app, [start[0], start[1]], w, h, &snapshot);
+            crate::paragraph_text_size::open(app, [start[0], start[1]], w, h, end, &snapshot);
         } else {
-            crate::paragraph_text_size::open_centred(app, [start[0], start[1]], 2.0 * w, 2.0 * h, &snapshot);
+            crate::paragraph_text_size::open_centred(app, [start[0], start[1]], 2.0 * w, 2.0 * h, end, &snapshot);
         }
         return;
     }
