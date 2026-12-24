@@ -627,7 +627,7 @@ fn color_range(s: &mut Session, p: &Value) -> Result<Value> {
         }
         "highlights" | "midtones" | "shadows" => {
             // Range in levels (Highlights / Shadows: one value, Midtones: [low, high]); Fuzziness
-            // is a percentage of the tonal scale.
+            // is a percentage of the room beside each limit (#26931).
             let level = |v: &Value| v.as_f64().filter(|x| (0.0..=255.0).contains(x)).map(|x| x as f32);
             let r = p.get("tonalRange");
             let (lo, hi) = match (preset, r) {
@@ -646,7 +646,7 @@ fn color_range(s: &mut Session, p: &Value) -> Result<Value> {
                     .ok_or_else(|| bad(format!("tonalRange: want [low, high] levels 0..255 (got {v})")))?,
             };
             let (area, px) = sample_pixels(s, b(p, "sampleAllLayers", true), Some(area))?;
-            (area, sel::tone_range(&px, lo, hi, fuzz(20.0).min(100.0) / 100.0 * 255.0))
+            (area, sel::tone_range(&px, lo, hi, fuzz(20.0).min(100.0)))
         }
         "outOfGamut" => {
             // Pixels the current proof setup (View › Proof Setup) can't reproduce, as the gamut
