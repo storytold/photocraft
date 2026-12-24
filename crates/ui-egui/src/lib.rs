@@ -1481,6 +1481,8 @@ mod new_doc_remember_tests;
 
 #[cfg(test)]
 mod hidden_layer_tests;
+#[cfg(test)]
+mod layer_content_options_multi_select_tests;
 
 #[cfg(test)]
 mod warp_text_dialog_tests;
