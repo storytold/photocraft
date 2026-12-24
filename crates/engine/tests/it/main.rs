@@ -54,6 +54,8 @@ mod camera_raw_baseline_pin;
 mod camera_raw_exposure_clamp;
 mod camera_raw_noise_clamp;
 mod canvas_artboard_crop;
+#[path = "../../src/channels_delete_last_channel_tests.rs"]
+mod channels_delete_last_channel_tests;
 #[path = "../../src/channels_multichannel_slot_keys_tests.rs"]
 mod channels_multichannel_slot_keys_tests;
 #[path = "../../src/channels_only_channel_eye_tests.rs"]
