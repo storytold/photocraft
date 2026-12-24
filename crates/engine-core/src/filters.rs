@@ -511,6 +511,8 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     let id = id.to_string();
     let p = p.clone();
     let layer_id = layer.0;
+    // The colour of the moment, also when an action or Last Filter runs the filter again.
+    let background = s.tools.background;
     // A background job when started with `Session::start` (#210): the filter runs on a worker,
     // checking for cancellation before every tile.
     crate::jobs::edit_job(
@@ -546,7 +548,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             if changes_alpha {
                 crate::extra_cmds::background_to_layer_for_mask(doc, layer);
             }
-            let locks = doc.effective_locks(layer);
+            let (locks, is_background) = (doc.effective_locks(layer), doc.is_background(layer));
             let l = doc.layer_mut(layer).ok_or(EngineError::NoLayer(layer))?;
             if locks.pixels || locks.all {
                 return Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)));
@@ -615,10 +617,12 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 crate::color_channels::restrict_surface_in(&before, surf, colors, extent)?;
                 return Ok(fp);
             }
-            let before = locks.transparency.then(|| surf.clone());
             let content = surf.content_bounds();
             let area = pixel_filter_area(surf, &fp, content, bounds, sel_bounds);
             let frame = distort_frame(&id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()));
+            // A lock of the transparency does not keep a layer from the clear pixels Offset leaves (#31292).
+            let uncovered = uncovered_by_offset(&fp, frame);
+            let before = (locks.transparency && (uncovered.is_empty() || is_background)).then(|| surf.clone());
             // `filter` admits `working_bytes` with this same frame. Displace reads the area grown
             // by its map's reach, past the canvas into the frame, and is priced for that; a layer
             // pixel far off the canvas widens the frame but not what it reads.
@@ -626,10 +630,30 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             if let Some(before) = &before {
                 keep_alpha(before, surf, &|| ctx.cancelled())?;
             }
+            if is_background {
+                // A Background can't hold clear pixels: they take the background colour (#31290).
+                for area in uncovered {
+                    crate::pixels::try_fill_surface(surf, area, background, selection.as_ref(), true)?;
+                }
+            }
             Ok(fp)
         },
         move |fp| json!({ "layer": layer_id, "filter": serde_json::to_value(&fp).unwrap_or(Value::Null) }),
     )
+}
+
+/// The parts of `frame` that Offset moves no pixel onto and leaves clear: a column at one side, and what is left of a row
+/// at the top or bottom. None for the other kinds of undefined areas and for other filters.
+fn uncovered_by_offset(filter: &FilterParams, frame: Rect) -> Vec<Rect> {
+    let FilterParams::Offset { horizontal, vertical, undefined: UndefinedAreas::Transparent } = *filter else { return Vec::new() };
+    let split = |by: i32, (start, end): (i32, i32)| {
+        let by = by.clamp(start.saturating_sub(end), end.saturating_sub(start));
+        if by < 0 { ((end + by, end), (start, end + by)) } else { ((start, start + by), (start + by, end)) }
+    };
+    let (column, rest) = split(horizontal, (frame.x0, frame.x1));
+    let (row, _) = split(vertical, (frame.y0, frame.y1));
+    let areas = [Rect::new(column.0, frame.y0, column.1, frame.y1), Rect::new(rest.0, row.0, rest.1, row.1)];
+    areas.into_iter().filter(|area| !area.is_empty()).collect()
 }
 
 /// Lock transparency: put the layer's alpha back after a filter, in the tiles it changed.
