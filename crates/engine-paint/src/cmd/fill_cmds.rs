@@ -741,3 +741,7 @@ mod fill_quick_mask_gray_weights_tests;
 #[cfg(test)]
 #[path = "../fill_history_missing_layer_tests.rs"]
 mod fill_history_missing_layer_tests;
+
+#[cfg(test)]
+#[path = "fill_cmyk_profile_large_area_tests.rs"]
+mod fill_cmyk_profile_large_area_tests;
