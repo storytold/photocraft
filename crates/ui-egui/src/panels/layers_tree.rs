@@ -12,8 +12,8 @@ use craft::layers::ui::filter::{EffectKind, FilterBy, FilterKind, LayerAttribute
 use craft::layers::ui::panel::MenuTarget;
 use craft::layers::ui::thumbs::{LayerThumb, LayerThumbKind, ThumbContents};
 use craft::layers::ui::tree::{
-    LayerInfo, LayerKind, LayerLocks, LayerPart, LayerProperties, LayerRowKey, LayerSelection, LayerTree, LayersFooterState, MaskInfo, SubRow, SubRowGroup,
-    SubRows, ThumbBadge,
+    BlendIcon, LayerInfo, LayerKind, LayerLocks, LayerPart, LayerProperties, LayerRowKey, LayerSelection, LayerTree, LayersFooterState, MaskInfo, SubRow,
+    SubRowGroup, SubRows, ThumbBadge,
 };
 use craft::theme::LabelColor as UiLabel;
 use craft::ui::contract::{Entry, MemoProps, PlainData, ReorderMove, Tracked};
@@ -497,6 +497,11 @@ impl LayerTree for PhotoLayers {
         info.linked = l.link_group.is_some();
         info.blend_key = l.blend.key().to_string();
         info.blend_label = (!matches!(l.blend, BlendMode::Normal | BlendMode::PassThrough)).then(|| tl!(l.blend.label()).to_string());
+        // The mode's group glyph sits before the label and stays when a narrow panel drops it (#18374).
+        info.blend_icon = info.blend_label.is_some().then(|| {
+            let group = super::BlendGroup::of(l.blend);
+            BlendIcon::new(group.icon(), group.name())
+        });
         info.effect_kinds = l.effects.items.iter().filter(|e| e.enabled()).filter_map(effect_kind).collect();
         let blended = self.live_layer(l);
         info.advanced_blending = blended.excluded_channels != 0 || blended.advanced != Default::default() || !blended.blend_if.is_default();
@@ -658,12 +663,19 @@ impl LayerTree for PhotoLayers {
         let current = BlendMode::from_key(current).or_else(|| blend_of(current)).unwrap_or(BlendMode::Normal);
         let current = if current.has_psd_equivalent() { BlendMode::Normal } else { current };
         CACHE.get_or_build((group, current), || {
+            // `blend_entry` makes the layer's own extra mode (Reflect, Negation...) head a group of its own.
             let modes: Vec<BlendKeyEntry<BlendMode>> =
                 super::layers::blend_options(group, current).into_iter().map(|(m, _)| super::blend_entry(m, m)).collect();
             blend_entries(&modes, |mode| Label::from(tl!(mode.key.label()).to_string()))
                 .into_iter()
                 .map(|entry| match entry.value() {
-                    Some(mode) => Entry::new(mode.key().to_string(), entry.label().clone()),
+                    Some(mode) => {
+                        let keyed = Entry::new(mode.key().to_string(), entry.label().clone());
+                        match entry.icon_spec() {
+                            Some(icon) => keyed.icon(icon.clone()),
+                            None => keyed,
+                        }
+                    }
                     None => Entry::separator(),
                 })
                 .collect()
