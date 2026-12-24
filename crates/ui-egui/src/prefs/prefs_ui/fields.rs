@@ -31,7 +31,7 @@ pub(super) struct PrefPages {
     plug_ins: prefs::PlugIns,
     #[serde(rename = "type")]
     type_: prefs::TypePrefs,
-    enhanced_controls: prefs::EnhancedControls,
+    enhanced_controls: EnhancedControlsPage,
     raw_defaults: prefs::RawDefaults,
     integrations: prefs::Integrations,
 }
@@ -303,6 +303,42 @@ impl Default for NotificationsPage {
     }
 }
 
+/// The Enhanced Controls page (#25897), in its order: the Haptic Response box's requirement line and its check box, then
+/// PhotoCraft's own rows. The line is a placeholder the window draws as its own row and never writes back; the other
+/// fields are `prefs::EnhancedControls`' own.
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+struct EnhancedControlsPage {
+    haptic_requirements: String,
+    haptic_feedback: bool,
+    zoom_with_trackpad_pinch: bool,
+    rotate_view_with_trackpad: bool,
+    touch_gestures: bool,
+    scrubby_slider_acceleration: bool,
+}
+
+impl Default for EnhancedControlsPage {
+    fn default() -> Self {
+        Self::of(&prefs::EnhancedControls::default())
+    }
+}
+
+impl EnhancedControlsPage {
+    fn of(settings: &prefs::EnhancedControls) -> Self {
+        // Every field by name, so a new setting can't be left off the page unnoticed.
+        let prefs::EnhancedControls { scrubby_slider_acceleration, touch_gestures, zoom_with_trackpad_pinch, rotate_view_with_trackpad, haptic_feedback } =
+            settings.clone();
+        Self {
+            haptic_requirements: String::new(),
+            haptic_feedback,
+            zoom_with_trackpad_pinch,
+            rotate_view_with_trackpad,
+            touch_gestures,
+            scrubby_slider_acceleration,
+        }
+    }
+}
+
 pub(super) const RESET_WARNING_DIALOGS_ROW: &str = "general.resetWarningDialogs";
 /// Performance › Optimize Cache Levels and Tile Size for: (#25958), a row of buttons outside the settings struct, so
 /// nothing is saved for it.
@@ -335,6 +371,8 @@ pub(super) const NOTIFICATIONS_INTRO: &str = "notifications.intro";
 pub(super) const QUIET_MODE: &str = "notifications.quietMode";
 /// Rich Tooltips (#17389), drawn indented under [`QUIET_MODE`], which turns it off.
 pub(super) const RICH_TOOLTIPS: &str = "notifications.richTooltips";
+/// The Haptic Response box's requirement line (#25897); no setting behind it.
+pub(super) const HAPTIC_REQUIREMENTS: &str = "enhancedControls.hapticRequirements";
 /// Tools › Enable Gestures (#18997), which edits [`TOUCH_GESTURES`].
 pub(super) const ENABLE_GESTURES: &str = "tools.enableGestures";
 /// The setting Enable Gestures shows.
@@ -374,7 +412,7 @@ impl PrefPages {
             guides_grid_and_slices: prefs.guides_grid_and_slices.clone(),
             plug_ins: prefs.plug_ins.clone(),
             type_: prefs.type_.clone(),
-            enhanced_controls: prefs.enhanced_controls.clone(),
+            enhanced_controls: EnhancedControlsPage::of(&prefs.enhanced_controls),
             raw_defaults: prefs.raw_defaults.clone(),
             integrations: prefs.integrations.clone(),
         }
@@ -386,9 +424,9 @@ impl PrefPages {
         let mut values = Map::new();
         let mut resets = Vec::new();
         for (key, value) in edits {
-            // The General button and the two Notifications lines live only in the window's draft; the engine has no
+            // The General button, the two Notifications lines and the haptic requirement line live only in the window's draft; the engine has no
             // setting behind them, so they must not reach `prefs.set` / `prefs.reset` (#17388).
-            if matches!(key.as_str(), RESET_WARNING_DIALOGS_ROW | NOTIFICATIONS_INTRO | NOTIFICATIONS_SYSTEM_ALERTS) {
+            if matches!(key.as_str(), RESET_WARNING_DIALOGS_ROW | NOTIFICATIONS_INTRO | NOTIFICATIONS_SYSTEM_ALERTS | HAPTIC_REQUIREMENTS) {
                 continue;
             }
             // Tools › Enable Gestures edits the Enhanced Controls setting it shows, and Use WinTab the tablet input
@@ -600,6 +638,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         r.label("Check Spelling as You Type").help("Underlines misspelled words while you edit a type layer, without changing the image").group("Spelling")
     });
     plugins_page(&mut rules);
+    enhanced_controls_page(&mut rules);
     tweak(&mut rules, TYPE_ENGINE_NOTE, |r| r.label("Text Engine").group("Text Engine").custom_rows());
     page_tooltips(&mut rules);
 
@@ -741,6 +780,20 @@ fn plugins_page(rules: &mut BTreeMap<String, SettingRule>) {
     tweak(rules, "plugIns.generatorEnabled", |r| r.help("Enable Generator Plug-Ins.").group(PLUGINS_GENERATOR_GROUP));
     for key in ["plugIns.useAdditionalPluginsFolder", "plugIns.additionalPluginsFolder"] {
         tweak(rules, key, |r| r.group(PLUGINS_FOLDERS_GROUP));
+    }
+}
+
+/// Preferences › Enhanced Controls (#25897): the Haptic Response box with its requirement line and check box, then
+/// PhotoCraft's own rows below it. The line's row carries the box's title as its label, which the window doesn't draw,
+/// so the search offers Haptic Response.
+fn enhanced_controls_page(rules: &mut BTreeMap<String, SettingRule>) {
+    const HAPTIC_GROUP: &str = "Haptic Response";
+    tweak(rules, HAPTIC_REQUIREMENTS, |r| r.label(HAPTIC_GROUP).group(HAPTIC_GROUP).custom_rows());
+    tweak(rules, "enhancedControls.hapticFeedback", |r| {
+        r.label("Enable Haptic Feedback").help("Enable haptic feedback for supported pointer devices").group(HAPTIC_GROUP)
+    });
+    for key in ["zoomWithTrackpadPinch", "rotateViewWithTrackpad"] {
+        tweak(rules, &format!("enhancedControls.{key}"), |r| r.untitled_group("below haptic response"));
     }
 }
 
@@ -1175,6 +1228,10 @@ mod file_handling_layout_tests;
 #[cfg(test)]
 #[path = "tools_page_layout_tests.rs"]
 mod tools_page_layout_tests;
+
+#[cfg(test)]
+#[path = "enhanced_controls_haptic_tests.rs"]
+mod enhanced_controls_haptic_tests;
 
 #[cfg(test)]
 #[path = "plugins_page_groups_tests.rs"]
