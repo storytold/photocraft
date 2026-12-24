@@ -2422,6 +2422,52 @@ fn an_injected_shortcut_asks_the_automation_policy() {
     assert_eq!(h.state().session.active().unwrap().doc.layers.len(), layers, "the refused command added no layer");
 }
 
+/// #28503: an Eraser stroke automation drives does not read a Working Gray that is a profile file, in its live preview
+/// either (whose pixels the release commits), nor in the preview restarted after an edit under the held button.
+#[test]
+fn an_injected_eraser_stroke_does_not_read_a_working_gray_file() {
+    fn allow(_: &str, _: &serde_json::Value) -> photocraft_engine::Result<()> {
+        Ok(())
+    }
+    let path = std::env::temp_dir().join(format!("photocraft-28503-ui-{}.icc", std::process::id()));
+    std::fs::write(&path, craft::cms::Builtin::GrayGamma22.profile().to_bytes().as_slice()).unwrap();
+    // 0,200,0 is gray 171 in the file's profile and 117 by the shared conversion, which reads no file.
+    for (restart, automation, want) in [(false, false, 171), (false, true, 117), (true, true, 117)] {
+        let services = crate::Services { automation_authorize: automation.then_some(allow as _), ..Default::default() };
+        // The whole app: its frame is what marks a pass as carrying injected input.
+        let (mut h, transport) = crate::lifecycle_tests::app_harness(services, 0);
+        let app = h.state_mut();
+        app.run("file.new", json!({"width": 64, "height": 64, "mode": "grayscale", "depth": 8})).unwrap();
+        let inks = json!([{"name": "Black", "color": "#000000"}]);
+        app.run("image.mode.duotone", json!({"type": "monotone", "inks": inks})).unwrap();
+        app.session
+            .edit("Untag", |doc, _| {
+                doc.icc_profile = None;
+                Ok(())
+            })
+            .unwrap();
+        app.run("edit.colorSettings", json!({"workingGray": path.to_str().unwrap()})).unwrap();
+        app.run("tools.setColors", json!({"background": "#00c800"})).unwrap();
+        h.run_steps(4);
+        let down = json!({"tool": "eraser", "events": [{"kind": "down", "x": 32, "y": 32}]});
+        assert_eq!(crate::lifecycle_tests::answered(&mut h, &transport, "ui.pointer", down)["ok"], true);
+        h.run_steps(4);
+        assert!(h.state().live_stroke.is_some(), "the held stroke is previewed");
+        if restart {
+            h.state_mut().session.edit("Outside edit", |_, _| Ok(())).unwrap();
+            h.run_steps(2);
+        }
+        let up = json!({"events": [{"kind": "up", "x": 32, "y": 32}]});
+        assert_eq!(crate::lifecycle_tests::answered(&mut h, &transport, "ui.pointer", up)["ok"], true);
+        h.run_steps(4);
+        assert!(h.state().live_stroke.is_none(), "the stroke was released");
+        let pixel = h.state_mut().run("document.pixel", json!({"x": 32, "y": 32})).unwrap();
+        let got = (pixel[0].as_f64().unwrap() * 255.0).round() as i64;
+        assert!((got - want).abs() <= 1, "automation {automation}, restarted {restart}: {got}, not {want}");
+    }
+    std::fs::remove_file(&path).unwrap();
+}
+
 /// Frames with the framework runtime, whose window host injects queued input one step per pass.
 fn input_frames() -> (craft::ui::testing::Frames, egui::Context) {
     let frames = craft::ui::testing::Frames::new();

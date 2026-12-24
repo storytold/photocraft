@@ -339,7 +339,12 @@ pub(crate) struct LiveStroke {
     /// The Smoothing the stroke is drawn with: the session brush's when it began. Smoothing changed during the drag
     /// (⌥+digit) leaves it alone, and its pixels are still the ones the commit takes.
     smoothing: photocraft_paint::Smoothing,
+    /// The automation gate the preview was rendered under (`None` for the person's stroke). A preview that replaces
+    /// this one keeps it, also when the pass that restarts it carries no injected input.
+    gate: Option<AutomationGate>,
 }
+
+type AutomationGate = fn(&str, &serde_json::Value) -> photocraft_engine::Result<()>;
 
 /// The previous Pencil decision belongs to the exact paint target that produced its endpoint.
 #[derive(Clone, Debug)]
@@ -453,7 +458,8 @@ pub(super) fn rebase_live_stroke(app: &mut PhotocraftApp, d: &PaintStroke) {
         // The stroke keeps the jitter seed its stale preview showed: a seed taken from the longer
         // drag would move the dabs already on screen, and the release commit reuses this one.
         let seed = app.live_stroke.as_ref().and_then(|l| l.seed);
-        app.live_stroke = begin_live_stroke_seeded(app, d, seed);
+        let gate = app.live_stroke.as_ref().and_then(|l| l.gate);
+        app.live_stroke = begin_live_stroke_gated(app, d, seed, gate);
     }
 }
 
@@ -547,11 +553,22 @@ pub(super) fn brush_seed(app: &PhotocraftApp, d: &PaintStroke) -> Option<u64> {
 
 /// Starts the live preview of `d`, from the params its tool commits. `None` without an active
 /// document, or when the tool's preview can't begin.
-pub(super) fn begin_live_stroke(app: &PhotocraftApp, d: &PaintStroke) -> Option<LiveStroke> {
-    begin_live_stroke_seeded(app, d, None)
+pub(super) fn begin_live_stroke(app: &mut PhotocraftApp, d: &PaintStroke) -> Option<LiveStroke> {
+    begin_live_stroke_gated(app, d, None, None)
 }
 
-/// [`begin_live_stroke`] with the jitter `seed` a Brush or Mixer stroke reuses, when it replaces a
+/// [`begin_live_stroke`] under the automation gate when automation drives the stroke: the commit takes the preview's
+/// pixels, so the preview must not read what the commit may not (a Color Settings profile file). `held` is the gate of
+/// the preview this one replaces.
+fn begin_live_stroke_gated(app: &mut PhotocraftApp, d: &PaintStroke, seed: Option<u64>, held: Option<AutomationGate>) -> Option<LiveStroke> {
+    let gate = app.session.authorize.or(if app.automation_input { app.services.automation_authorize } else { None }).or(held);
+    let saved = std::mem::replace(&mut app.session.authorize, gate);
+    let live = begin_live_stroke_seeded(app, d, seed);
+    app.session.authorize = saved;
+    live.map(|live| LiveStroke { gate, ..live })
+}
+
+/// The preview itself, with the jitter `seed` a Brush or Mixer stroke reuses, when it replaces a
 /// preview that already showed dabs placed by that seed.
 fn begin_live_stroke_seeded(app: &PhotocraftApp, d: &PaintStroke, seed: Option<u64>) -> Option<LiveStroke> {
     static STROKES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -636,6 +653,7 @@ fn begin_live_stroke_seeded(app: &PhotocraftApp, d: &PaintStroke, seed: Option<u
         fed,
         preview_failed: false,
         smoothing: app.session.tools.brush.smoothing.clone(),
+        gate: None,
     })
 }
 
@@ -793,7 +811,8 @@ pub(super) fn tap_at_peak_pressure(app: &mut PhotocraftApp, stroke: &mut PaintSt
     let refresh_mixer = stroke.tool == Tool::MixerBrush && peak > p[2];
     p[2] = p[2].max(peak);
     if refresh_mixer {
-        app.live_stroke = begin_live_stroke(app, stroke);
+        let gate = app.live_stroke.as_ref().and_then(|l| l.gate);
+        app.live_stroke = begin_live_stroke_gated(app, stroke, None, gate);
     }
 }
 
