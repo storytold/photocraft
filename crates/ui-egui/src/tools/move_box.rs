@@ -57,6 +57,19 @@ pub(crate) fn drag_to(app: &mut PhotocraftApp, p: [f64; 2]) -> bool {
     true
 }
 
+fn outside(rect: photocraft_geom::Rect, [x, y]: [f64; 2]) -> bool {
+    x < f64::from(rect.x0) || y < f64::from(rect.y0) || x >= f64::from(rect.x1) || y >= f64::from(rect.y1)
+}
+
+/// Whether `b` began beside every artboard of a document that has some, with Auto-Select on.
+fn began_beside_boards(app: &PhotocraftApp, b: &LayerBox) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    b.move_auto_select
+        && app.ui.tool_options.move_auto_select
+        && st.doc.has_artboards()
+        && st.doc.layers.iter().filter_map(|layer| layer.artboard()).all(|board| outside(board.rect, b.start))
+}
+
 /// The button came up at document point `p`: selects the layers the box touches. True when a
 /// marquee was running.
 pub(crate) fn release(app: &mut PhotocraftApp, p: [f64; 2]) -> bool {
@@ -67,15 +80,8 @@ pub(crate) fn release(app: &mut PhotocraftApp, p: [f64; 2]) -> bool {
         // A pasteboard click clears the layer target. With Auto-Select the same goes for
         // empty canvas between artboards. Wait for release so a drag still uses the marquee.
         if let Some(st) = app.session.active() {
-            let outside = |rect: photocraft_geom::Rect| {
-                b.start[0] < f64::from(rect.x0) || b.start[1] < f64::from(rect.y0) || b.start[0] >= f64::from(rect.x1) || b.start[1] >= f64::from(rect.y1)
-            };
-            let between_boards = b.move_auto_select
-                && app.ui.tool_options.move_auto_select
-                && !b.clear_on_empty
-                && st.doc.has_artboards()
-                && st.doc.layers.iter().filter_map(|layer| layer.artboard()).all(|board| outside(board.rect));
-            if outside(st.doc.bounds()) || between_boards {
+            let between_boards = !b.clear_on_empty && began_beside_boards(app, &b);
+            if outside(st.doc.bounds(), b.start) || between_boards {
                 let _ = app.run("select.deselectLayers", json!({}));
             }
         }
@@ -83,11 +89,13 @@ pub(crate) fn release(app: &mut PhotocraftApp, p: [f64; 2]) -> bool {
     if w == 0.0 || h == 0.0 {
         return true;
     }
+    // Beside the artboards a box that touches no layer leaves none selected (#28547), as a click does.
+    let clear_on_empty = b.clear_on_empty || began_beside_boards(app, &b);
     let target = app.ui.tool_options.move_target.clone();
     let mode = if b.add { "add" } else { "replace" };
     let p = json!({
         "x": b.start[0], "y": b.start[1], "width": w, "height": h, "target": target, "mode": mode,
-        "moveAutoSelect": b.move_auto_select, "clearOnEmpty": b.clear_on_empty,
+        "moveAutoSelect": b.move_auto_select, "clearOnEmpty": clear_on_empty,
     });
     if let Err(e) = app.run("layer.selectInRect", p) {
         app.ui.status = e;
@@ -116,6 +124,10 @@ pub(crate) fn show(app: &PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect) {
     let rect = Rect::from_points(Point::new(b.start[0], b.start[1]), Point::new(b.end[0], b.end[1]));
     Marquee::rect(tl!("Layer marquee"), rect).show_at(ui, canvas);
 }
+
+#[cfg(test)]
+#[path = "move_marquee_empty_artboard_tests.rs"]
+mod move_marquee_empty_artboard_tests;
 
 #[cfg(test)]
 mod tests {
