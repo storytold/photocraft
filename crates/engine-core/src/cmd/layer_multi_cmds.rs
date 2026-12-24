@@ -84,7 +84,12 @@ fn can_align(s: &Session) -> std::result::Result<(), String> {
     }
 }
 fn can_distribute(s: &Session) -> std::result::Result<(), String> {
-    if selected(s).len() >= 3 { Ok(()) } else { Err("select three or more layers to distribute".into()) }
+    let d = doc_state(s)?;
+    let sel = d.selected_layers();
+    if d.doc.background().is_some_and(|bg| sel.contains(&bg.id)) {
+        return Err("cannot distribute layers with the Background selected".into());
+    }
+    if sel.len() >= 3 { Ok(()) } else { Err("select three or more layers to distribute".into()) }
 }
 fn can_link(s: &Session) -> std::result::Result<(), String> {
     let d = doc_state(s)?;
@@ -257,3 +262,6 @@ mod move_board_takes_layers_tests;
 
 #[cfg(test)]
 mod align_one_layer_enabled_tests;
+
+#[cfg(test)]
+mod distribute_background_enabled_tests;
