@@ -595,6 +595,8 @@ pub struct PhotocraftApp {
     /// How many redraw blocks and reduced first pictures have landed (`background_redraw::poll`): they reach the GPU
     /// canvas between the document area's runs, so the area's version holds the count (`region_versions::canvas`).
     pub(crate) redraw_landed: u64,
+    /// The CPU canvas shows this drag at the screen's size.
+    pub(crate) drag_picture: Option<canvas::drag_picture::DragPicture>,
     /// The last finished background redraws, for going back to a state drawn a moment ago (#6528).
     pub(crate) kept: background_redraw::KeptComposites,
     /// Select › Color Range dialog preview (proxy document + mask / image textures).
