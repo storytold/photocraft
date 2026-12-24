@@ -852,6 +852,38 @@ fn short_factor(factor: f32) -> String {
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
+/// `shown`, a View › Pixel Aspect Ratio label, with the factor as the region writes numbers. `english` is the same label
+/// before translation; it and the command ids keep the dot.
+pub(crate) fn region_par_label(app: &PhotocraftApp, english: &str, mut shown: String) -> String {
+    let factor = english.strip_suffix(')').and_then(|label| label.rsplit_once('(')).and_then(|(_, factor)| factor.split_once('.'));
+    let Some((whole, decimals)) = factor else { return shown };
+    let Some(format) = app.framework.host().i18n().map(|i18n| i18n.format()) else { return shown };
+    let Ok(value) = format!("{whole}.{decimals}").parse::<f64>() else { return shown };
+    // A translation may write the factor with a comma. The last occurrence counts: a saved ratio's name can hold the
+    // same digits. Digits and decimal mark both come from the number format, so a region with its own digits gets no mix.
+    let written = ['.', ','].map(|mark| format!("{whole}{mark}{decimals}"));
+    if let Some((at, len)) = written.iter().filter_map(|text| shown.rfind(text.as_str()).map(|at| (at, text.len()))).max() {
+        shown.replace_range(at..at + len, &format.number_ungrouped(value, decimals.len()));
+    }
+    shown
+}
+
+/// The Delete dialog's Preset choices: each entry's key and its label as the submenu shows it.
+pub(crate) fn delete_par_options(app: &PhotocraftApp, entries: &[ParEntry]) -> Vec<(String, String)> {
+    let lang = crate::i18n::current();
+    entries
+        .iter()
+        .map(|e| {
+            let shown = match (e.key.as_str(), &e.saved) {
+                (SQUARE, _) => tl!("Square Pixels").to_owned(),
+                (_, Some(_)) => region_par_label(app, &e.label, e.label.clone()),
+                (_, None) => region_par_label(app, &e.label, crate::i18n::tr_id(lang, &e.command, &e.label).to_owned()),
+            };
+            (e.key.clone(), shown)
+        })
+        .collect()
+}
+
 /// The catalog's label of the factory entry `id`.
 fn factory_label(id: &str) -> String {
     let command = format!("view.pixelAspectRatio.{id}");
@@ -966,18 +998,7 @@ fn delete_par(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
 fn open_delete_par(app: &mut PhotocraftApp) -> Result<Value, String> {
     let entries = pixel_aspect_entries(app);
     let first = entries.iter().find(|e| e.key != SQUARE).map(|e| e.key.clone()).ok_or_else(|| tl!("Only Square Pixels is left.").to_owned())?;
-    let lang = crate::i18n::current();
-    let options: Vec<(String, Label)> = entries
-        .iter()
-        .map(|e| {
-            let shown = match (e.key.as_str(), &e.saved) {
-                (SQUARE, _) => tl!("Square Pixels").to_owned(),
-                (_, Some(_)) => e.label.clone(),
-                (_, None) => crate::i18n::tr_id(lang, &e.command, &e.label).to_owned(),
-            };
-            (e.key.clone(), Label::from(shown))
-        })
-        .collect();
+    let options: Vec<(String, Label)> = delete_par_options(app, &entries).into_iter().map(|(key, shown)| (key, Label::from(shown))).collect();
     let fields = DialogFields::from_pairs([("preset", FieldValue::Text(first.clone()))]);
     let params = vec![Param::new("preset", tl!("Preset:"), ParamKind::choice(options, Some(first))).disabled_options([SQUARE]).choice_submits_on_enter(true)];
     let id = crate::dialogs::params::open_param_unsaved(app, DELETE_PAR, fields, Value::Null, move |fields| {
