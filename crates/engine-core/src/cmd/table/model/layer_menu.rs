@@ -77,6 +77,13 @@ fn creation() -> Vec<CommandSpec> {
     ]
 }
 
+/// Duplicate Layer needs an active layer, and is disabled in Bitmap, Indexed Color and Multichannel
+/// documents, as the Layer › New entries are (#27888).
+fn can_duplicate(s: &Session) -> std::result::Result<(), String> {
+    crate::edit_cmds::layer_new_mode_enabled(s)?;
+    has_layer(s)
+}
+
 /// Duplicate Layer, into the same document or a new one.
 fn duplication() -> Vec<CommandSpec> {
     vec![cmd!(
@@ -84,8 +91,8 @@ fn duplication() -> Vec<CommandSpec> {
         "Duplicate Layer…",
         ["Layer"],
         None,
-        r##"{"layer":id?,"inPlace":bool=false (artboards: keep the copy on the original instead of beside it),"withLinks":bool=false (also copy every layer linked to a selected one; the copies are linked only among themselves, as the Move tool's Alt-drag copies; not with "document":"new"),"name":str? (one copy: its name),"document":index|"new"=same document (Photoshop's Destination: "new" makes a new document the size of this canvas holding just the copies),"documentName":str? (the new document's name)} (no layer: every selected layer)"##,
-        has_layer,
+        r##"{"layer":id?,"inPlace":bool=false (artboards: keep the copy on the original instead of beside it),"withLinks":bool=false (also copy every layer linked to a selected one; the copies are linked only among themselves, as the Move tool's Alt-drag copies; not with "document":"new"),"name":str? (one copy: its name; ignored for the Background copied with "document":"new", which keeps its own name),"document":index|"new"=same document (Photoshop's Destination: "new" makes a new document the size of this canvas holding just the copies),"documentName":str? (the new document's name)} (no layer: every selected layer)"##,
+        can_duplicate,
         |s, p| {
             let with_links = p.get("withLinks").and_then(Value::as_bool).unwrap_or(false);
             if let Some(d) = p.get("document") {
@@ -166,6 +173,7 @@ fn delete_layer(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(if is_group { "Delete Group" } else { "Delete Layer" }, |doc, active| {
         let neighbours = crate::layer_multi_cmds::deletion_neighbours(doc, id);
         let before = crate::clip_group::Before::read(doc, &[id]);
+        let bound = crate::variables_cmds::bound_layers(doc);
         let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
         let mut removed = doc.remove(id).ok_or(EngineError::NoLayer(id))?;
         let mut top = None;
@@ -190,6 +198,7 @@ fn delete_layer(s: &mut Session, p: &Value) -> Result<Value> {
         if doc.layers.is_empty() {
             return Err(EngineError::Other("a document must keep at least one layer".into()));
         }
+        crate::variables_cmds::drop_unbound(doc, &bound);
         if top.is_some() {
             *active = top;
         } else if active.is_some_and(|current| doc.layer(current).is_none()) {
@@ -447,6 +456,7 @@ fn adjustments() -> Vec<CommandSpec> {
                 // Any other layer is refused below, so this name is never recorded.
                 _ => "Modify Adjustment".to_string(),
             };
+            let opening = s.active().ok_or(EngineError::NoDocument)?.opening;
             let (warnings, photo_filter_preserve) = s.edit(&label, |doc, _| {
                 let mode = doc.mode;
                 let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
@@ -463,7 +473,9 @@ fn adjustments() -> Vec<CommandSpec> {
                 *adj = if let Some(eyedropped) = eyedropped {
                     eyedropped
                 } else if crate::adjust_params::user_keys(p).is_empty() {
-                    crate::adjust_params::default_for(kind, mode)?
+                    crate::adjust_params::defaults_for_layer(kind, adj, mode)?
+                } else if matches!(adj, Adjustment::Grain { .. }) {
+                    crate::adjust_params::layer_from_params(kind, p, adj, mode, (opening, id))?
                 } else {
                     crate::adjust_params::from_command_params(kind, p, Some(adj), mode)?
                 };

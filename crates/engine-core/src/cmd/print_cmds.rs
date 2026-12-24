@@ -642,9 +642,60 @@ pub struct Marks {
     pub bleed: f64,
 }
 
+/// How the page looks apart from the marks: Photoshop's Functions buttons.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PageStyle {
+    /// Functions › Border: the width in points of a black frame centred on the image edge. 0 = none.
+    pub border: f64,
+    /// Functions › Background: the colour of the paper around the image. `None` = white.
+    pub background: Option<[u8; 3]>,
+}
+
+/// `#rrggbb` as its three bytes.
+fn parse_hex_color(s: &str) -> Option<[u8; 3]> {
+    let h = s.strip_prefix('#')?;
+    if h.len() != 6 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    Some([byte(0)?, byte(2)?, byte(4)?])
+}
+
+/// The widest Border `file.print` takes, in inches (the reference application's 0.150 in; its
+/// 3.50 mm and 10.00 pt limits are both below it).
+pub const MAX_BORDER_INCHES: f64 = 0.15;
+
 /// Gap between the image edge and a crop mark, and the mark's length (pt).
 const MARK_GAP: f64 = 6.0;
 const MARK_LEN: f64 = 18.0;
+/// A star target: its radius and number of black wedges (a little larger than the 5 pt bullseye),
+/// and how far diagonally beyond the image corner its centre is (clear of the corner crop marks).
+const STAR_RADIUS: f64 = 7.0;
+const STAR_WEDGES: usize = 12;
+const STAR_OFFSET: f64 = MARK_GAP + MARK_LEN / 2.0;
+
+/// Centres of the two star targets for the image box `(x, y, w, h)`: the top-left and bottom-right
+/// corners as printed. `y_up` is PDF's bottom-up page; `mirrored` swaps them to the top-right and
+/// bottom-left for a box already mirrored by Emulsion Down (the GDI route mirrors the box itself,
+/// the PDF mirrors the page, so it passes `false`).
+fn star_centres((x, y, w, h): (f64, f64, f64, f64), y_up: bool, mirrored: bool) -> [(f64, f64); 2] {
+    let o = STAR_OFFSET;
+    let (top, bottom) = if y_up { (y + h + o, y - o) } else { (y - o, y + h + o) };
+    if mirrored { [(x + w + o, top), (x - o, bottom)] } else { [(x - o, top), (x + w + o, bottom)] }
+}
+
+/// The black wedges of a star target at `(cx, cy)`: three points on the rim of each, which the
+/// wedge's two spokes and its arc's midpoint make. Alternate sectors stay white.
+fn star_wedges((cx, cy): (f64, f64)) -> Vec<[(f64, f64); 4]> {
+    let sector = std::f64::consts::TAU / (2 * STAR_WEDGES) as f64;
+    let at = |a: f64, r: f64| (cx + r * a.cos(), cy + r * a.sin());
+    (0..STAR_WEDGES)
+        .map(|k| {
+            let a = 2.0 * k as f64 * sector;
+            [(cx, cy), at(a, STAR_RADIUS), at(a + sector / 2.0, STAR_RADIUS / (sector / 2.0).cos()), at(a + sector, STAR_RADIUS)]
+        })
+        .collect()
+}
 
 /// Corner crop marks around `(x, y, w, h)` as eight `(from, to)` segments, a horizontal then a
 /// vertical one per corner. Each starts `MARK_GAP` outside the image (so it never prints on it)
@@ -671,6 +722,8 @@ pub struct PrintPage {
     /// Photoshop's Functions › Emulsion Down: the whole page mirrored left to right, for transfer
     /// printing (sublimation, iron-on, DTF, film read from the back).
     pub emulsion_down: bool,
+    /// Functions: the Border.
+    pub style: PageStyle,
 }
 
 // ISO 32000-1, Annex D.2: the standard Helvetica font below uses WinAnsiEncoding,
@@ -749,6 +802,12 @@ fn marks_ops(m: Marks, (x, y, w, h): (f64, f64, f64, f64)) -> String {
         line(&mut s, mx, y + h + gap, mx, y + h + gap + len);
         line(&mut s, x - gap, my, x - gap - len, my);
         line(&mut s, x + w + gap, my, x + w + gap + len, my);
+        // The cross bar: a line parallel to each side through the middle of the short line.
+        let off = gap + len / 2.0;
+        line(&mut s, mx - len / 2.0, y - off, mx + len / 2.0, y - off);
+        line(&mut s, mx - len / 2.0, y + h + off, mx + len / 2.0, y + h + off);
+        line(&mut s, x - off, my - len / 2.0, x - off, my + len / 2.0);
+        line(&mut s, x + w + off, my - len / 2.0, x + w + off, my + len / 2.0);
     }
     if m.registration {
         let r = 5.0;
@@ -763,9 +822,31 @@ fn marks_ops(m: Marks, (x, y, w, h): (f64, f64, f64, f64)) -> String {
             line(&mut s, cx - r * 1.6, cy, cx + r * 1.6, cy);
             line(&mut s, cx, cy - r * 1.6, cx, cy + r * 1.6);
         }
+        // The two star targets, diagonally beyond the top-left and bottom-right corners.
+        for centre in star_centres((x, y, w, h), true, false) {
+            s.push_str("q 0 g\n");
+            for wedge in star_wedges(centre) {
+                let [a, b, c, d] = wedge;
+                s.push_str(&format!("{:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l h\n", a.0, a.1, b.0, b.1, c.0, c.1, d.0, d.1));
+            }
+            s.push_str("f\nQ\n");
+        }
     }
     s.push_str("Q\n");
     s
+}
+
+/// The Border frame around `(x, y, w, h)` as PDF operators: a black stroke of `border` points
+/// centred on the image edge. Empty for no border, so a page without one is unchanged.
+fn border_ops(border: f64, (x, y, w, h): (f64, f64, f64, f64)) -> String {
+    if border > 0.0 {
+        format!(
+            "q 0 G {border:.3} w {x:.3} {y:.3} {w:.3} {h:.3} re S Q
+"
+        )
+    } else {
+        String::new()
+    }
 }
 
 /// A one-page PDF.
@@ -787,11 +868,18 @@ fn print_pdf_pages(page: &PrintPage, separations: bool) -> Vec<u8> {
     let (pw, ph) = page.paper;
     let (x, y, w, h) = page.rect;
     // An explicit white page, so every viewer (and rasteriser) shows paper, not transparency.
-    let mut content = format!("q 1 g 0 0 {pw:.2} {ph:.2} re f Q\n");
+    let mut content = match page.style.background {
+        Some([r, g, b]) => {
+            let c = |v: u8| f64::from(v) / 255.0;
+            format!("q {:.4} {:.4} {:.4} rg 0 0 {pw:.2} {ph:.2} re f Q\n", c(r), c(g), c(b))
+        }
+        None => format!("q 1 g 0 0 {pw:.2} {ph:.2} re f Q\n"),
+    };
     if page.emulsion_down {
         content.push_str(&format!("q -1 0 0 1 {pw:.2} 0 cm\n"));
     }
     content.push_str(&format!("q {w:.3} 0 0 {h:.3} {x:.3} {y:.3} cm /Im0 Do Q\n"));
+    content.push_str(&border_ops(page.style.border, page.rect));
     content.push_str(&marks_ops(page.marks, page.rect));
     let any_marks = page.marks.corner_crop || page.marks.center_crop || page.marks.registration;
     let pad = if any_marks { 30.0 } else { 6.0 };
@@ -1011,6 +1099,7 @@ pub struct PrintLayout {
     pub marks: Marks,
     /// Emulsion Down: the page prints mirrored (`rect` is where the image is before mirroring).
     pub emulsion_down: bool,
+    pub style: PageStyle,
 }
 
 /// Symmetric safety bound for manual Top/Left offsets, shared with the dialog (inches).
@@ -1041,6 +1130,29 @@ pub fn layout(doc: &Document, p: &Value, cmd: &str) -> Result<PrintLayout> {
         registration: p.get("registrationMarks").and_then(Value::as_bool).unwrap_or(false),
         bleed,
     };
+    // Border in inches, like Bleed; the frame needs it in points.
+    let border = match p.get("border") {
+        None | Some(Value::Null) => 0.0,
+        Some(v) => {
+            v.as_f64()
+                .filter(|b| b.is_finite() && (0.0..=MAX_BORDER_INCHES).contains(b))
+                .ok_or_else(|| bad(cmd, format!("border is a width in inches, 0 to {MAX_BORDER_INCHES}")))?
+                * 72.0
+        }
+    };
+    // Background as `#rrggbb`; white (the default) is the unpainted-paper page.
+    let background = match p.get("backgroundColor") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let c = v.as_str().and_then(parse_hex_color).ok_or_else(|| bad(cmd, "backgroundColor is a colour as #rrggbb"))?;
+            (c != [255; 3]).then_some(c)
+        }
+    };
+    // Separations write one grayscale page per process ink; a coloured background has no plates of its own, and
+    // drawn as it is it would put the same RGB fill on every page.
+    if background.is_some() && p.get("colorHandling").and_then(Value::as_str) == Some("separations") {
+        return Err(bad(cmd, "separations print only on white: leave backgroundColor at #ffffff"));
+    }
     let has_marks = marks.corner_crop || marks.center_crop || marks.registration;
     // Scale to Fit Media fits the driver's printable area when it is known (the whole sheet for
     // borderless paper); marks keep their inset inside it. Without one (CUPS, PDF), the paper
@@ -1055,7 +1167,9 @@ pub fn layout(doc: &Document, p: &Value, cmd: &str) -> Result<PrintLayout> {
             // Emulsion Down mirrors the page as it prints: fit the mirror of the printable area,
             // so the printed image lands inside the real one.
             let x = if emulsion_down { pw - x - w } else { x };
-            let inset = if has_marks { 36.0 } else { 0.0 };
+            // Without marks, keep the Border's outer half (it is stroked centred on the image edge)
+            // inside the printable area.
+            let inset = if has_marks { 36.0 } else { border / 2.0 };
             if !(w > 2.0 * inset && h > 2.0 * inset) {
                 return Err(bad(cmd, "the printable area is too small for crop and registration marks"));
             }
@@ -1102,7 +1216,7 @@ pub fn layout(doc: &Document, p: &Value, cmd: &str) -> Result<PrintLayout> {
     if ![pw, ph, x, y, w, h, scale].into_iter().all(|v| v.is_finite() && v.abs() <= 1.0e9) || w <= 0.0 || h <= 0.0 {
         return Err(bad(cmd, "print layout must have finite geometry within 1000000000 points and positive image dimensions"));
     }
-    Ok(PrintLayout { paper: (pw, ph), rect: (x, y, w, h), scale, marks, emulsion_down })
+    Ok(PrintLayout { paper: (pw, ph), rect: (x, y, w, h), scale, marks, emulsion_down, style: PageStyle { border, background } })
 }
 
 /// The check Print One Copy leaves to its print job when the printers could not be listed without
@@ -1250,14 +1364,14 @@ fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spool
     let fit = p.get("scaleToFit").and_then(Value::as_bool).unwrap_or(false);
     let driver = (fit && native_route(p, spooler)).then(|| with_driver_printable(p));
     let p = driver.as_ref().unwrap_or(p);
-    let PrintLayout { paper: (pw, ph), rect: (x, y, w, h), scale, marks, emulsion_down } = layout(doc, p, cmd)?;
+    let PrintLayout { paper: (pw, ph), rect: (x, y, w, h), scale, marks, emulsion_down, style } = layout(doc, p, cmd)?;
     let (img, color) = print_image(doc, p, cmd)?;
     let description = p
         .get("description")
         .and_then(Value::as_bool)
         .unwrap_or(false)
         .then(|| crate::file_cmds::read_file_info(doc.metadata.xmp.as_deref())["description"].as_str().unwrap_or_default().to_string());
-    let page = PrintPage { paper: (pw, ph), image: img, rect: (x, y, w, h), marks, description, label, emulsion_down };
+    let page = PrintPage { paper: (pw, ph), image: img, rect: (x, y, w, h), marks, description, label, emulsion_down, style };
     let output = p.get("output").and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
     let send = p.get("send").and_then(Value::as_bool).unwrap_or(output.is_none());
     let copies = crate::commands::int(p, "copies").unwrap_or(1).clamp(1, 999) as u32;
@@ -1278,7 +1392,9 @@ fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spool
     let separations = handling == "separations";
     let driver_settings = if native { printer_settings(p)? } else { None };
     if !separations && driver_settings.is_some() {
-        return Err(other("the selected color profile or page text requires PDF printing. Save as PDF, or clear Print Settings to use PDF printing."));
+        return Err(other(
+            "the selected color profile, background or page text requires PDF printing. Save as PDF, or clear Print Settings to use PDF printing.",
+        ));
     }
     let driver_settings = match driver_settings {
         Some(settings) => Some(craft_print::DriverSettings::new(printer_name(p)?, settings)),
@@ -1361,7 +1477,7 @@ fn require_print_tickets() -> Result<()> {
 fn require_windows_pdf_at(system_root: &std::path::Path) -> Result<()> {
     if !dll_loads(&system_dll(system_root, WINDOWS_PDF_DLL)) {
         return Err(other(
-            "printing this page needs the Windows PDF component (Windows.Data.Pdf.dll), which is missing or cannot load. Save as PDF and print it from another app, or print an RGB image without page text or labels to print directly.",
+            "printing this page needs the Windows PDF component (Windows.Data.Pdf.dll), which is missing or cannot load. Save as PDF and print it from another app, or print an RGB image without page text, labels or a background colour to print directly.",
         ));
     }
     require_print_tickets_at(system_root)
@@ -1372,7 +1488,7 @@ fn require_windows_pdf_at(system_root: &std::path::Path) -> Result<()> {
 fn require_print_tickets_at(system_root: &std::path::Path) -> Result<()> {
     if !dll_loads(&system_dll(system_root, PRINT_TICKET_DLL)) {
         return Err(other(
-            "printing this page needs the Windows Print Ticket component (prntvpt.dll), which is missing or cannot load. Save as PDF and print it from another app, or print an RGB image without page text or labels to print directly.",
+            "printing this page needs the Windows Print Ticket component (prntvpt.dll), which is missing or cannot load. Save as PDF and print it from another app, or print an RGB image without page text, labels or a background colour to print directly.",
         ));
     }
     Ok(())
@@ -1407,6 +1523,8 @@ fn dll_loads(dll: &std::path::Path) -> bool {
 fn native_rgb_compatible(page: &PrintPage, handling: &str) -> bool {
     matches!(page.image.channels, 1 | 3)
         && (page.image.icc.is_none() || matches!(handling, "photocraftManages" | "photoshopManages" | "noColorManagement"))
+        // The GDI route has no filled shape, so a painted background takes the PDF route.
+        && page.style.background.is_none()
         && page.description.as_deref().is_none_or(str::is_empty)
         && page.label.as_deref().is_none_or(str::is_empty)
 }
@@ -1670,7 +1788,9 @@ fn print_windows(page: &PrintPage, p: &Value, title: &str, copies: u32) -> Resul
     let rgb = page_rgb(page)?;
     let image = craft_print::rgb::RgbImage { width: page.image.width, height: page.image.height, data: &rgb };
     let rect = page_rect_top_left(page);
-    let primitives = windows_marks::primitives(page.marks, rect);
+    let mut primitives = windows_marks::border_primitives(page.style.border, rect);
+    primitives.extend(windows_marks::primitives(page.marks, rect));
+    primitives.extend(windows_marks::cross_and_star_primitives(page.marks, rect, page.emulsion_down));
     let color_policy = match p.get("colorHandling").and_then(Value::as_str) {
         Some("photocraftManages" | "photoshopManages") => craft_print::rgb::ColorPolicy::ApplicationManaged,
         Some("noColorManagement") => craft_print::rgb::ColorPolicy::Unmanaged,
@@ -1826,6 +1946,226 @@ fn one_copy(mut q: Value, overrides: &Value, cmyk: bool) -> (Value, Value) {
 
 // ---------- Package ----------
 
+/// How deep Package follows embedded smart objects inside embedded smart objects before it leaves the rest as it is.
+const MAX_EMBEDDED_DEPTH: usize = 8;
+
+/// The linked files `file.package` has collected so far: each is copied once into `links_dir`.
+struct Links<'a> {
+    /// Where the package's `Links` folder will be once the package is installed.
+    links_dir: &'a str,
+    /// Where the copies are written meanwhile: the `Links` folder of the build folder.
+    build_links: &'a str,
+    /// The open document's file, which relative links are read from.
+    document: Option<&'a std::path::Path>,
+    /// (lower-case name, file) of the links the open document already has in the package's own `Links`: they keep
+    /// their names.
+    own: &'a [(String, std::path::PathBuf)],
+    /// Whether the session's policy refuses to read a link's file.
+    refused: &'a dyn Fn(&str) -> bool,
+    /// (the link's path, its copy's path once installed)
+    copied: Vec<(String, String)>,
+    /// Links that could not be copied, or whose use inside embedded contents could not be pointed at the copy.
+    missing: Vec<String>,
+    /// Warnings from writing embedded contents back.
+    warnings: Vec<String>,
+    /// What `relink_embedded` made of contents already seen in this run, by the bytes' `Arc` pointer, the name and
+    /// the depth. The entry keeps the source `Arc` alive, so its address can't be taken by other bytes.
+    embedded_done: std::collections::HashMap<(usize, String, usize), EmbeddedDone>,
+}
+
+/// What `relink_embedded` made of embedded contents: the new bytes (`None`: they stay as they were) and the links, at
+/// any depth, that it pointed at copies (the paths they had).
+type Relinked = (Option<std::sync::Arc<Vec<u8>>>, Vec<String>);
+
+/// The source bytes of embedded contents and what was made of them.
+type EmbeddedDone = (std::sync::Arc<Vec<u8>>, Relinked);
+
+impl Links<'_> {
+    /// The path of the copy of the file `path` links to, copying it first when it has none yet; `None` when it can't
+    /// be copied, which is then listed as missing.
+    fn copy(&mut self, path: &str) -> Result<Option<String>> {
+        if let Some((_, t)) = self.copied.iter().find(|(src, _)| src == path) {
+            return Ok(Some(t.clone()));
+        }
+        if self.missing.iter().any(|m| m == path) {
+            return Ok(None);
+        }
+        // A path that is not followed is packaged as missing, like a file that is gone.
+        let Ok(file) = crate::doc_path::resolve_in(path, self.document) else {
+            self.missing.push(path.to_string());
+            return Ok(None);
+        };
+        // A name no earlier copy has, ignoring case (macOS and Windows folders do): a
+        // renamed copy can't take the name of another link either, nor the name a link
+        // already in the folder's `Links` keeps.
+        let (links_dir, build_links, own) = (self.links_dir, self.build_links, self.own);
+        let base = file_name(path);
+        let taken = |copied: &[(String, String)], n: &str| {
+            copied.iter().any(|(_, t)| file_name(t).to_lowercase() == n.to_lowercase())
+                || own.iter().any(|(name, f)| *name == n.to_lowercase() && *f != file)
+                || std::path::Path::new(&join(build_links, n)).exists()
+                || std::fs::read_dir(build_links)
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .any(|entry| entry.file_name().to_string_lossy().to_lowercase() == n.to_lowercase())
+        };
+        let mut fname = base.clone();
+        // A clash is `<stem>_<n>.<ext>` (`<name>_<n>` without an extension), n = 1, 2, ...
+        let (clash_stem, clash_ext) = match std::path::Path::new(&base).extension().and_then(|e| e.to_str()) {
+            Some(e) if base.len() > e.len() + 1 => (&base[..base.len() - e.len() - 1], format!(".{e}")),
+            _ => (base.as_str(), String::new()),
+        };
+        let mut n = 1usize;
+        while taken(&self.copied, &fname) {
+            fname = format!("{clash_stem}_{n}{clash_ext}");
+            n += 1;
+        }
+        let t = join(links_dir, &fname);
+        // The path lives in the document, not in the params: a file the session's policy
+        // refuses is packaged as missing, as smart-object renders refuse to read it. Both
+        // spellings are gated, the stored link path as well as the resolved one, and by the
+        // command the renderer reads the file with too. `file.package` sees its own params
+        // (a gate may approve it by `dir`) with the link's `path` added.
+        if (self.refused)(path) || (self.refused)(&file.to_string_lossy()) {
+            self.missing.push(path.to_string());
+            return Ok(None);
+        }
+        // Only a file PhotoCraft can place is copied; anything else is packaged as missing.
+        match read_file(&file.to_string_lossy()).ok().filter(|bytes| crate::file_cmds::import(&fname, bytes).is_ok()) {
+            Some(bytes) => {
+                write_file(&join(build_links, &fname), &bytes)?;
+                self.copied.push((path.to_string(), t.clone()));
+                Ok(Some(t))
+            }
+            None => {
+                self.missing.push(path.to_string());
+                Ok(None)
+            }
+        }
+    }
+
+    /// The contents of an embedded smart object with the links inside them (at any depth, each file once) copied and
+    /// pointed at their copies; `None` when nothing inside links to a file, the contents can't be read or written
+    /// back, or `depth` is past [`MAX_EMBEDDED_DEPTH`]: the bytes then stay as they were (#14081).
+    ///
+    /// Contents shared by several layers (one `Arc`) are handled once per run, and every layer gets the same new bytes.
+    /// When the contents can't be re-rendered or written back, the links inside them are listed as missing: the
+    /// packaged contents still point at them.
+    fn relink_embedded(&mut self, name: &str, bytes: &std::sync::Arc<Vec<u8>>, depth: usize) -> Result<Relinked> {
+        let key = (std::sync::Arc::as_ptr(bytes) as usize, name.to_string(), depth);
+        if let Some((_, done)) = self.embedded_done.get(&key) {
+            return Ok(done.clone());
+        }
+        let (new, used) = self.relink_embedded_once(name, bytes, depth)?;
+        let done = (new.map(std::sync::Arc::new), used);
+        self.embedded_done.insert(key, (bytes.clone(), done.clone()));
+        Ok(done)
+    }
+
+    fn relink_embedded_once(&mut self, name: &str, bytes: &[u8], depth: usize) -> Result<(Option<Vec<u8>>, Vec<String>)> {
+        if depth >= MAX_EMBEDDED_DEPTH {
+            return Ok((None, Vec::new()));
+        }
+        // Only a native `.pcraft` file can hold a link to a file: the other formats' imports make none (a PSD's
+        // placed files are keyed by an id with their payload in the file), so they are not decoded.
+        if photocraft_formats::detect(name, bytes) != Some(photocraft_formats::Format::Pcraft) {
+            return Ok((None, Vec::new()));
+        }
+        let Ok(mut inner) = crate::file_cmds::import(name, bytes) else { return Ok((None, Vec::new())) };
+        // The links this contents re-point, at any depth: they stay where they were when it is left as it is.
+        let mut used: Vec<String> = Vec::new();
+        // (layer, its copy, the link's path)
+        let mut relinks: Vec<(photocraft_doc::LayerId, String, String)> = Vec::new();
+        // (layer, the link's old base name, the base name its copy got), for copies renamed by a clash.
+        let mut renames: Vec<(photocraft_doc::LayerId, String, String)> = Vec::new();
+        let mut nested: Vec<(photocraft_doc::LayerId, String, std::sync::Arc<Vec<u8>>)> = Vec::new();
+        for (_, _, l) in inner.walk() {
+            let LayerContent::Smart(so) = &l.content else { continue };
+            match &so.source {
+                SmartSource::Linked { path } => {
+                    if photocraft_io::linked::embedded_payload(&inner.metadata, path).is_some() {
+                        continue;
+                    }
+                    if let Some(target) = self.copy(path)? {
+                        if file_name(path) != file_name(&target) {
+                            renames.push((l.id, stem(path), stem(&target)));
+                        }
+                        relinks.push((l.id, target, path.clone()));
+                    }
+                }
+                SmartSource::Embedded { file_name, bytes } => {
+                    let (new, inside) = self.relink_embedded(file_name, bytes, depth + 1)?;
+                    if let Some(new) = new {
+                        nested.push((l.id, file_name.clone(), new));
+                    }
+                    used.extend(inside);
+                }
+            }
+        }
+        used.extend(relinks.iter().map(|(_, _, src)| src.clone()));
+        if relinks.is_empty() && nested.is_empty() {
+            return Ok((None, used));
+        }
+        for (id, file_name, new) in nested {
+            if let Some(layer) = inner.layer_mut(id)
+                && let LayerContent::Smart(so) = &mut layer.content
+            {
+                so.source = SmartSource::Embedded { file_name, bytes: new };
+            }
+        }
+        // A layer named after its link's old file name takes the copy's new name, as at the top level.
+        for (id, old, new) in &renames {
+            if let Some(layer) = inner.layer_mut(*id)
+                && let Some(rest) = layer.name.strip_prefix(old.as_str())
+            {
+                layer.name = format!("{new}{rest}");
+            }
+        }
+        let mut t = Session::new();
+        t.add_document(inner, None);
+        // Relinked to the copies where they are now (relinking reads them), then pointed at where they will be: the
+        // same bytes. Contents that can't be re-rendered at a copy, or written back in their own format, stay as
+        // they were.
+        let relinked = relinks.iter().all(|(id, path, _)| {
+            let built = join(self.build_links, &file_name(path));
+            t.execute("layer.smartObjects.relinkToFile", json!({"layer": id.0, "path": built})).is_ok()
+        });
+        let written = if relinked {
+            t.active().and_then(|d| {
+                // Only the native format is decoded here, and it keeps the links.
+                let mut doc = (*d.doc).clone();
+                for (id, path, _) in &relinks {
+                    if let Some(layer) = doc.layer_mut(*id)
+                        && let LayerContent::Smart(so) = &mut layer.content
+                    {
+                        so.source = SmartSource::Linked { path: path.clone() };
+                    }
+                }
+                crate::file_cmds::encode(&doc, name, None).ok()
+            })
+        } else {
+            None
+        };
+        match written {
+            Some((bytes, warnings)) => {
+                self.warnings.extend(warnings);
+                Ok((Some(bytes), used))
+            }
+            None => {
+                // Left as it is, the contents still reach every link inside them, at any depth.
+                for src in &used {
+                    if !self.missing.contains(src) {
+                        self.missing.push(src.clone());
+                    }
+                }
+                Ok((None, used))
+            }
+        }
+    }
+}
+
 /// An existing package folder (#14075): without `overwrite` an error naming it, before anything is
 /// written; with it `true`, and the new package later replaces it as a whole (it is not merged
 /// into it). A file or a symbolic link in its place is refused, not removed.
@@ -1958,11 +2298,11 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
     let links_dir = join(folder, "Links");
     let build_links = join(build, "Links");
     // Copy every linked file once; relink the copy of the document to the copies.
-    let mut copied: Vec<(String, String)> = Vec::new();
     let mut relinks: Vec<(photocraft_doc::LayerId, String)> = Vec::new();
     // (layer, the link's old base name, the base name its copy got), for copies renamed by a clash.
     let mut renames: Vec<(photocraft_doc::LayerId, String, String)> = Vec::new();
-    let mut missing = Vec::new();
+    // Embedded smart objects whose contents hold links of their own (#14081): the layer and its new contents.
+    let mut embedded: Vec<(photocraft_doc::LayerId, String, std::sync::Arc<Vec<u8>>)> = Vec::new();
     // Packaged into the open package's own folder, a link already in its `Links` keeps its name:
     // the open document's link then still finds the same file once the folder is replaced, and a
     // different file with that name takes a numbered one instead. (lower-case name, file)
@@ -1990,79 +2330,46 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
             b.display()
         )));
     }
+    let mut links = Links {
+        links_dir: &links_dir,
+        build_links: &build_links,
+        document: document.map(std::path::Path::new),
+        own: &own,
+        refused,
+        copied: Vec::new(),
+        missing: Vec::new(),
+        warnings: Vec::new(),
+        embedded_done: std::collections::HashMap::new(),
+    };
     for (_, _, l) in doc.walk() {
         let LayerContent::Smart(so) = &l.content else { continue };
-        let SmartSource::Linked { path } = &so.source else { continue };
+        let path = match &so.source {
+            SmartSource::Linked { path } => path,
+            SmartSource::Embedded { file_name, bytes } => {
+                if let (Some(new), _) = links.relink_embedded(file_name, bytes, 0)? {
+                    embedded.push((l.id, file_name.clone(), new));
+                }
+                continue;
+            }
+        };
         // PSD stores embedded placed files as Linked sources keyed by their UUID. Their payload
         // remains in the document's global blocks, so they are not filesystem links to collect.
         if photocraft_io::linked::embedded_payload(&doc.metadata, path).is_some() {
             continue;
         }
-        if missing.contains(path) {
-            continue;
-        }
-        let target = match copied.iter().find(|(src, _)| src == path) {
-            Some((_, t)) => t.clone(),
-            None => {
-                // A path that is not followed is packaged as missing, like a file that is gone.
-                let Ok(file) = crate::doc_path::resolve_in(path, document.map(std::path::Path::new)) else {
-                    missing.push(path.clone());
-                    continue;
-                };
-                // A name no earlier copy has, ignoring case (macOS and Windows folders do): a
-                // renamed copy can't take the name of another link either, nor the name a link
-                // already in the folder's `Links` keeps.
-                let base = file_name(path);
-                let taken = |n: &str| {
-                    copied.iter().any(|(_, t)| file_name(t).to_lowercase() == n.to_lowercase())
-                        || own.iter().any(|(name, f)| *name == n.to_lowercase() && *f != file)
-                        || std::path::Path::new(&join(&build_links, n)).exists()
-                        || std::fs::read_dir(&build_links)
-                            .ok()
-                            .into_iter()
-                            .flatten()
-                            .flatten()
-                            .any(|entry| entry.file_name().to_string_lossy().to_lowercase() == n.to_lowercase())
-                };
-                let mut fname = base.clone();
-                // A clash is `<stem>_<n>.<ext>` (`<name>_<n>` without an extension), n = 1, 2, ...
-                let (clash_stem, clash_ext) = match std::path::Path::new(&base).extension().and_then(|e| e.to_str()) {
-                    Some(e) if base.len() > e.len() + 1 => (&base[..base.len() - e.len() - 1], format!(".{e}")),
-                    _ => (base.as_str(), String::new()),
-                };
-                let mut n = 1usize;
-                while taken(&fname) {
-                    fname = format!("{clash_stem}_{n}{clash_ext}");
-                    n += 1;
-                }
-                let t = join(&links_dir, &fname);
-                // The path lives in the document, not in the params: a file the session's policy
-                // refuses is packaged as missing, as smart-object renders refuse to read it. Both
-                // spellings are gated, the stored link path as well as the resolved one, and by the
-                // command the renderer reads the file with too. `file.package` sees its own params
-                // (a gate may approve it by `dir`) with the link's `path` added.
-                if refused(path.as_str()) || refused(&file.to_string_lossy()) {
-                    missing.push(path.clone());
-                    continue;
-                }
-                // Only a file PhotoCraft can place is copied; anything else is packaged as missing.
-                match read_file(&file.to_string_lossy()).ok().filter(|bytes| crate::file_cmds::import(&fname, bytes).is_ok()) {
-                    Some(bytes) => {
-                        write_file(&join(&build_links, &fname), &bytes)?;
-                        copied.push((path.clone(), t.clone()));
-                        t
-                    }
-                    None => {
-                        missing.push(path.clone());
-                        continue;
-                    }
-                }
-            }
-        };
+        let Some(target) = links.copy(path)? else { continue };
         if file_name(path) != file_name(&target) {
             renames.push((l.id, stem(path), stem(&target)));
         }
         relinks.push((l.id, target));
+    }
+    let Links { copied, missing, warnings: embedded_warnings, .. } = links;
+    for (id, name, bytes) in embedded {
+        if let Some(layer) = doc.layer_mut(id)
+            && let LayerContent::Smart(so) = &mut layer.content
+        {
+            so.source = SmartSource::Embedded { file_name: name, bytes };
+        }
     }
     // A layer named after its link's old file name takes the copy's new name (the packaged copy
     // only; the open document keeps its names).
@@ -2092,7 +2399,8 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
         }
     }
     let file = format!("{}.{ext}", crate::file_cmds::sanitize(name));
-    let warnings = crate::file_cmds::save_doc(&pdoc, &join(build, &file), None)?;
+    let mut warnings = embedded_warnings;
+    warnings.extend(crate::file_cmds::save_doc(&pdoc, &join(build, &file), None)?);
     let out = join(folder, &file);
     Ok(json!({"folder": folder, "document": out, "links": copied.iter().map(|(_, t)| t).collect::<Vec<_>>(), "missing": missing, "warnings": warnings}))
 }
@@ -2292,7 +2600,7 @@ pub fn specs() -> Vec<CommandSpec> {
             CommandSpec { id: $id, label: $label, menu: $menu, shortcut: $sc, params: $params, enabled: $enabled, journal: true, run: $run }
         };
     }
-    const PRINT_PARAMS: &str = r##"{"printerSettings":hex? (Windows driver settings),"printer":name? (default printer),"copies":1..999=1,"duplex":"off|longEdge|shortEdge"? (absent keeps the printer's default),"grayscale":bool=false,"paper":"letter|legal|tabloid|a3|a4|a5|4x6|5x7"|[w,h] pt="letter","orientation":"portrait|landscape"="portrait","center":bool=true,"top":in?,"left":in?,"scale":%=100,"scaleToFit":bool=false,"printable":[x,y,w,h] pt? (the driver's printable area from the paper's top-left, as file.print.page reports it; Scale to Fit Media fits it, else the paper minus 18 pt; a native Windows print reads the driver's own instead),"colorHandling":"printerManages|photocraftManages|noColorManagement|separations"="printerManages" (separations writes one grayscale page per CMYK process ink),"printerProfile":profile? (photocraftManages),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"cornerCropMarks":bool,"centerCropMarks":bool,"registrationMarks":bool,"bleed":in=0 (Functions › Bleed: corner crop marks this far inside the image edge, on the trim line),"description":bool,"labels":bool,"labelText":string? (the label's text, the document's tab title; without it name, active layer and mode/depth; " *" is added when unsaved),"emulsionDown":bool=false (mirror the page left to right, for sublimation and other transfer printing),"output":pdf path? (print to PDF; then "send" defaults to false),"send":bool?,"printServer":"host[:port]|socket path"? (default: the system's CUPS; a named server is always printed to over IPP),"dryRun":bool=false (render the PDF, report the backend command, don't spool; write a PDF only at an explicit output path)} → {pdf:path|null (null without explicit output), imageRect, command:diagnostic array|null, sent, spooler:where the job went|null, backend:"lp|windows|ipp|portal"|null}"##;
+    const PRINT_PARAMS: &str = r##"{"printerSettings":hex? (Windows driver settings),"printer":name? (default printer),"copies":1..999=1,"duplex":"off|longEdge|shortEdge"? (absent keeps the printer's default),"grayscale":bool=false,"paper":"letter|legal|tabloid|a3|a4|a5|4x6|5x7"|[w,h] pt="letter","orientation":"portrait|landscape"="portrait","center":bool=true,"top":in?,"left":in?,"scale":%=100,"scaleToFit":bool=false,"printable":[x,y,w,h] pt? (the driver's printable area from the paper's top-left, as file.print.page reports it; Scale to Fit Media fits it, else the paper minus 18 pt; a native Windows print reads the driver's own instead),"colorHandling":"printerManages|photocraftManages|noColorManagement|separations"="printerManages" (separations writes one grayscale page per CMYK process ink),"printerProfile":profile? (photocraftManages),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"cornerCropMarks":bool,"centerCropMarks":bool (a line across each short mark),"registrationMarks":bool (bullseyes and two star targets),"bleed":in=0 (Functions › Bleed: corner crop marks this far inside the image edge, on the trim line),"description":bool,"labels":bool,"labelText":string? (the label's text, the document's tab title; without it name, active layer and mode/depth; " *" is added when unsaved),"backgroundColor":"#rrggbb"="#ffffff" (Functions › Background: the colour of the paper around the image; a native Windows print with another colour goes through the PDF route, or is refused when printerSettings is set; separations need white),"border":in=0 (Functions › Border: a black frame this wide, 0 to 0.15, centred on the image edge),"emulsionDown":bool=false (mirror the page left to right, for sublimation and other transfer printing),"output":pdf path? (print to PDF; then "send" defaults to false),"send":bool?,"printServer":"host[:port]|socket path"? (default: the system's CUPS; a named server is always printed to over IPP),"dryRun":bool=false (render the PDF, report the backend command, don't spool; write a PDF only at an explicit output path)} → {pdf:path|null (null without explicit output), imageRect, command:diagnostic array|null, sent, spooler:where the job went|null, backend:"lp|windows|ipp|portal"|null}"##;
 
     vec![
         spec!("file.print", "Print…", &["File"], Some("Cmd+P"), PRINT_PARAMS, native_doc, print),
@@ -2386,6 +2694,10 @@ mod package_folder_name_tests;
 mod package_layer_rename_tests;
 
 #[cfg(test)]
+#[path = "print_cmds/package_nested_links_tests.rs"]
+mod package_nested_links_tests;
+
+#[cfg(test)]
 #[path = "print_cmds/package_overwrite_tests.rs"]
 mod package_overwrite_tests;
 
@@ -2396,3 +2708,15 @@ mod package_psd_embedded_tests;
 #[cfg(test)]
 #[path = "print_cmds/label_text_tests.rs"]
 mod label_text_tests;
+
+#[cfg(test)]
+#[path = "print_cmds/border_tests.rs"]
+mod border_tests;
+
+#[cfg(test)]
+#[path = "print_cmds/background_color_tests.rs"]
+mod background_color_tests;
+
+#[cfg(test)]
+#[path = "print_cmds/registration_marks_tests.rs"]
+mod registration_marks_tests;

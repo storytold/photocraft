@@ -405,6 +405,8 @@ pub struct AutomationServices {
     pub write: Option<AutomationWriteFn>,
     pub open_pcraft: Option<AutomationOpenPcraftFn>,
     pub locate: Option<AutomationLocateFn>,
+    /// Where a write of a path lands below the write root ([`Services::automation_write_location`]).
+    pub write_location: Option<AutomationLocateFn>,
     pub replaces_file: Option<SameFileFn>,
     pub save: Option<AutomationSaveFn>,
     pub command: Option<AutomationCommandFn>,
@@ -658,6 +660,12 @@ pub struct Services {
     /// Where an automation open's file is on disk, for Open Recent. Without it an automation
     /// open is not listed there.
     pub automation_locate: Option<AutomationLocateFn>,
+    /// Where an automation save's file is on disk (absolute, below the write root), recorded as
+    /// the document's file: File › Save writes there, where a root-relative request path would
+    /// name a file in the working directory (#21863). Without the service the request path is
+    /// recorded. With it but without a location (none that is UTF-8), an automation save or open
+    /// records no file, so File › Save asks where to save.
+    pub automation_write_location: Option<AutomationLocateFn>,
     pub automation_replaces_file: Option<SameFileFn>,
     pub automation_command: Option<AutomationCommandFn>,
     /// Same policy as [`Self::automation_command`], as a function pointer the engine calls for
@@ -689,6 +697,9 @@ pub struct Services {
     /// (Tab, Alt; see `zoom_field`). No platform sets it yet, so the alert falls back to
     /// [`Self::beep`].
     pub alert: Option<fn()>,
+    /// Plays pulses on a haptic mouse (desktop; see [`crate::haptics`]). `None` in the web build
+    /// and in tests.
+    pub haptics: Option<craft_haptics::Haptics>,
     /// Files delivered asynchronously (web drag-and-drop): drained every frame and opened as
     /// documents.
     pub inbox: Option<Inbox>,
@@ -712,7 +723,8 @@ pub struct Services {
     /// Wayland (#5031), rather than a clipboard that holds no image. `None` where that can't happen.
     pub clipboard_unreadable: Option<ClipboardUnreadableFn>,
     /// Whether the OS clipboard holds pasteable text right now. Menu enablement uses this to tell
-    /// text from image content (#18253); `None` when the host can't probe.
+    /// text from image content (#18253); `None` when the host can't probe: type-edit Paste then follows what the app
+    /// copied last and whether the window was away since (#18977).
     pub clipboard_has_text: Option<ClipboardHasFn>,
     /// Whether the OS clipboard holds content the image getter pastes although it also holds text (copied image
     /// files, SVG source): a `true` keeps image Paste enabled beside text. `false` or `None`: enablement falls back
@@ -801,6 +813,7 @@ impl Services {
         self.automation_write = a.write;
         self.automation_open_pcraft = a.open_pcraft;
         self.automation_locate = a.locate;
+        self.automation_write_location = a.write_location;
         self.automation_replaces_file = a.replaces_file;
         self.automation_save = a.save;
         self.automation_command = a.command;

@@ -23,7 +23,7 @@ use craft::ui::patterns::preferences::{
 use craft::ui::runtime::env::{Label, Word, Words, WordsOverride, with_env};
 use craft::ui::runtime::memory::SaveKey;
 use craft::ui::runtime::requests::ColorRequest;
-use photocraft_engine::prefs::{GuidesGridAndSlices, SECTIONS, TransparencyAndGamut};
+use photocraft_engine::prefs::{GuidesGridAndSlices, SECTIONS, TransparencyAndGamut, Workspace};
 use serde_json::{Value, json};
 
 use super::custom_rows::{PrefsCustom, RangeNotice};
@@ -149,6 +149,8 @@ pub(crate) struct PrefsDialog {
     custom: PrefsCustom,
     /// The colour row whose swatch was pressed, until `take` opens the picker for it.
     pick: Option<ColorRequest>,
+    /// The transparency grid pair shown when its picker opened: a preset saved meanwhile does not mix into the edit.
+    grid_pair: Option<[[u8; 3]; 2]>,
     /// A typed value a custom row could not keep, until `take` opens its alert.
     range_alert: Option<RangeNotice>,
     /// "Do not append copy" was ticked in a pass, until `take` opens its warning.
@@ -286,13 +288,15 @@ impl StackDialog for PrefsDialog {
         Some(json!({"values": values, "page": self.state.selected, "search": self.state.search}))
     }
 
-    fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, mut value: Value) -> Result<(), String> {
+    fn set_json_field(&mut self, ctx: &egui::Context, field: &str, mut value: Value) -> Result<(), String> {
         match field {
             "values" => {
                 if let Some(general) = value.get_mut("general").and_then(Value::as_object_mut) {
                     general.insert("resetWarningDialogs".into(), json!(false));
                 }
-                self.doc.as_mut().ok_or("Preferences is not open")?.draft_mut().replace(&value).map_err(|e| format!("`values` is not valid: {e}"))
+                self.doc.as_mut().ok_or("Preferences is not open")?.draft_mut().replace(&value).map_err(|e| format!("`values` is not valid: {e}"))?;
+                ctx.request_repaint();
+                Ok(())
             }
             // A page picked over automation shows as a pick from the search suggestions does: the typed search
             // stays and the list closes (#18242).
@@ -319,12 +323,26 @@ pub(crate) fn overlay_preview(app: &PhotocraftApp) -> Option<GuidesGridAndSlices
     app.framework.dialogs.get::<PrefsDialog>()?.doc.as_ref()?.draft().get("guidesGridAndSlices")
 }
 
+/// Whether document tabs are drawn large: the open Preferences draft while the window is open,
+/// else the saved setting (#26017).
+pub(crate) fn large_tabs(app: &PhotocraftApp) -> bool {
+    app.framework
+        .dialogs
+        .get::<PrefsDialog>()
+        .and_then(|dialog| draft_large_tabs(dialog.doc.as_ref()?.draft()))
+        .unwrap_or(app.session.prefs().workspace.large_tabs)
+}
+
+fn draft_large_tabs(draft: &SettingsDraft) -> Option<bool> {
+    draft.get::<Workspace>("workspace").map(|workspace| workspace.large_tabs)
+}
+
 /// The open draft of the canvas checkerboard. Gamut warnings use the saved settings.
 pub(crate) fn transparency_grid_preview(app: &PhotocraftApp) -> Option<TransparencyAndGamut> {
     app.framework.dialogs.get::<PrefsDialog>()?.doc.as_ref()?.draft().get("transparencyAndGamut")
 }
 
-/// The grid, slice and transparency values a memoized canvas shows while Preferences is open.
+/// The grid, slice, transparency and Large Tabs values a memoized document area shows while Preferences is open.
 pub(crate) fn overlay_preview_key(app: &PhotocraftApp) -> Option<u128> {
     app.framework.dialogs.get::<PrefsDialog>().and_then(|dialog| draft_overlay_key(dialog.doc.as_ref()?.draft()))
 }
@@ -335,18 +353,16 @@ fn no_copy(draft: &SettingsDraft) -> bool {
 }
 
 fn draft_overlay_key(draft: &SettingsDraft) -> Option<u128> {
-    let g: GuidesGridAndSlices = draft.get("guidesGridAndSlices")?;
+    // Each part counts on its own: a draft without a guides section still keys the Large Tabs preview.
+    let guides = draft
+        .get::<GuidesGridAndSlices>("guidesGridAndSlices")
+        .map(|g| (g.grid_color, g.grid_style.name(), g.gridline_every.to_bits(), g.grid_unit.name(), g.subdivisions, g.slice_color, g.show_slice_numbers));
     let checker = draft.get::<TransparencyAndGamut>("transparencyAndGamut").map(|t| (t.grid_size.name(), t.colors()));
-    Some(craft::ui::contract::MemoKey::of(&(
-        g.grid_color,
-        g.grid_style.name(),
-        g.gridline_every.to_bits(),
-        g.grid_unit.name(),
-        g.subdivisions,
-        g.slice_color,
-        g.show_slice_numbers,
-        checker,
-    )))
+    let large_tabs = draft_large_tabs(draft);
+    if guides.is_none() && checker.is_none() && large_tabs.is_none() {
+        return None;
+    }
+    Some(craft::ui::contract::MemoKey::of(&(guides, checker, large_tabs)))
 }
 
 /// Opens Edit › Preferences on `section` (`general` for an unknown one). With the window open only its page changes.
@@ -357,6 +373,7 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
         return;
     }
     super::fields::raw_workflow_presets::forget_prompt(app.ctx());
+    super::custom_rows::forget_scratch_disk_selection(app.ctx());
     let doc = match SettingsDocument::new(PrefPages::of(app.session.prefs())) {
         Ok(doc) => doc,
         Err(error) => {
@@ -384,6 +401,7 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
         words,
         custom,
         pick: None,
+        grid_pair: None,
         range_alert: None,
         no_copy_ticked: false,
         edits: Vec::new(),
@@ -490,6 +508,9 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>() {
         batches.append(&mut dialog.edits);
         picked = dialog.pick.take();
+        if let Some((request, doc)) = picked.as_ref().zip(dialog.doc.as_ref()) {
+            dialog.grid_pair = super::custom_rows::grid_pair_for(doc.draft(), &request.key);
+        }
         range_alert = dialog.range_alert.take().or(range_alert);
         no_copy_warning = std::mem::take(&mut dialog.no_copy_ticked).then(|| dialog.id());
     } else {
@@ -515,16 +536,34 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if ctx.data_mut(|data| data.remove_temp::<bool>(super::custom_rows::reset_warning_dialogs_id())).unwrap_or(false) {
         crate::dialogs::alerts::ask_reset_warning_dialogs(app);
     }
+    if ctx.data_mut(|data| data.remove_temp::<bool>(super::custom_rows::reset_preferences_on_quit_id())).unwrap_or(false) {
+        crate::dialogs::alerts::ask_reset_preferences_on_quit(app);
+    }
     if let Some((key, color)) = crate::color_picker_ui::answer_for_window(app, PickWindow::Preferences)
-        && let Some(doc) = app.framework.dialogs.get_mut::<PrefsDialog>().and_then(|d| d.doc.as_mut())
+        && let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>()
+        && let Some(doc) = dialog.doc.as_mut()
     {
-        // The Guides, Grid & Slices colour rows draw themselves, so the window's own colour rule does not cover them: the
-        // answer goes to the draft as the row's `#rrggbb`, as the window writes its colour rows.
-        let [r, g, b, _] = Rgba::from(color).0;
-        doc.draft_mut().set(&key, &Rgba::rgb(r, g, b).to_hex());
-        // Select Custom Color… (#25946): the picked colour is the one Custom applies, and Custom is chosen.
-        if key == super::custom_rows::CANVAS_CUSTOM {
-            doc.draft_mut().set(super::custom_rows::CANVAS_COLOR, &"custom");
+        use super::custom_rows::{CANVAS_COLOR, CANVAS_CUSTOM, grid_color_picked, grid_pair_for};
+
+        let next = match grid_pair_for(doc.draft(), &key) {
+            Some(shown) => {
+                let next = grid_color_picked(ctx, doc.draft_mut(), &key, dialog.grid_pair.take().unwrap_or(shown), color);
+                dialog.grid_pair = next.as_ref().and_then(|request| grid_pair_for(doc.draft(), &request.key));
+                next
+            }
+            None => {
+                // Custom colour rows use the same `#rrggbb` text as the window's own colour rows.
+                let [r, g, b, _] = Rgba::from(color).0;
+                doc.draft_mut().set(&key, &Rgba::rgb(r, g, b).to_hex());
+                // Select Custom Color… (#25946): the picked colour is the one Custom applies, and Custom is chosen.
+                if key == CANVAS_CUSTOM {
+                    doc.draft_mut().set(CANVAS_COLOR, &"custom");
+                }
+                None
+            }
+        };
+        if let Some(request) = next {
+            crate::color_picker_ui::open_for_window(app, PickWindow::Preferences, request);
         }
         ctx.request_repaint();
     }
@@ -543,6 +582,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 #[cfg(test)]
 #[path = "../reset_warning_dialogs_tests.rs"]
 mod reset_warning_dialogs_tests;
+
+#[cfg(test)]
+#[path = "../reset_preferences_on_quit_tests.rs"]
+mod reset_preferences_on_quit_tests;
 
 #[cfg(test)]
 #[path = "no_copy_warning_tests.rs"]

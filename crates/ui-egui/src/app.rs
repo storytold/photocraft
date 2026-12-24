@@ -93,6 +93,7 @@ impl PhotocraftApp {
             adjust_previous: None,
             reorder_preview: None,
             reorder_preview_hit: false,
+            haptics_shown: Default::default(),
             patch_preview: None,
             cam_preview: None,
             cam_drag: None,
@@ -140,6 +141,9 @@ impl PhotocraftApp {
             adjust_open: None,
             adjust_session: None,
             properties_hidden: 0,
+            properties_transform_rect: None,
+            properties_transform_holds_enter: false,
+            warp_apply_waits: None,
             dialog_dropper: None,
             dialog_dropper_tool: None,
             layer_style_child: None,
@@ -204,6 +208,7 @@ impl PhotocraftApp {
             canvas_hover_layer: None,
             clone_preview: None,
             info_sample: None,
+            alt_hover_sample: None,
             info_cmyk_sample: None,
             os_clip_sig: None,
             os_clip_svg: None,
@@ -218,6 +223,7 @@ impl PhotocraftApp {
             transform_preparing: None,
             held_notice: None,
             placed_box_memo: None,
+            point_box_memo: Default::default(),
             move_mods: Default::default(),
             nudge_bundle: Default::default(),
             style_preview: None,
@@ -327,6 +333,12 @@ impl eframe::App for PhotocraftApp {
         craft::ui::runtime::windows::finish_placement_writes(&self.ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.close_control();
+        let reset = photocraft_engine::prefs::finish_preferences_on_quit(&mut self.session)
+            .map_err(|error| error.to_string())
+            .and_then(|reset| if reset { crate::prefs_ui::save_preferences(self) } else { Ok(()) });
+        if let Err(error) = reset {
+            log::warn!("Preferences: could not reset on quit: {error}");
+        }
         if let Some(at_exit) = self.services.at_exit.take() {
             at_exit();
         }
@@ -340,6 +352,7 @@ impl eframe::App for PhotocraftApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        crate::haptics::apply_preference(self);
         self.logic_frame(ctx, frame);
     }
 
@@ -364,10 +377,12 @@ impl eframe::App for PhotocraftApp {
         crate::panels::layers_arrows_to_tool(self, ctx, raw_input);
         // The open tool preset picker's keys, before its list's key focus takes them (#19790).
         crate::panels::options_bar::tool_preset_picker_keys(self, ctx, raw_input);
+        // The press that may close a list of the Warp bar, before the list takes it (#27757).
+        crate::transform_tool::note_press(ctx, raw_input);
         // Another application can change the OS clipboard only while this window is away: probe it again on return.
         let focus_id = egui::Id::unique("photocraft-window-was-focused");
         if raw_input.focused && !ctx.data(|d| d.get_temp::<bool>(focus_id)).unwrap_or(true) {
-            crate::menus::forget_clipboard_kinds(ctx);
+            crate::menus::clipboard_text_may_be_newer(self);
         }
         ctx.data_mut(|d| d.insert_temp(focus_id, raw_input.focused));
         let typing = ctx.text_edit_focused() || self.ui.text_edit.is_some();
@@ -410,7 +425,7 @@ impl eframe::App for PhotocraftApp {
         let last_error = photocraft_raster::spill::last_error();
         show_scratch_status(&mut self.ui, &mut self.shown_scratch_error, &mut self.blocked_scratch_status, integrity, last_error);
         self.ui_frame(ui, frame);
-        crate::menus::forget_clipboard_kinds_after_copy(ui.ctx());
+        crate::menus::forget_clipboard_kinds_after_copy(self);
     }
 }
 

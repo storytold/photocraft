@@ -262,7 +262,7 @@ fn a_dropped_preset_lands_where_the_row_before_the_drop_says() {
     for (case, presets, rows, moved, before, parent, closed, lands) in table {
         let remaining: Vec<&BrushKey> = rows.iter().filter(|k| **k != p(moved)).collect();
         let to = before.as_ref().map_or(remaining.len(), |b| remaining.iter().position(|k| *k == b).expect("the row after the drop"));
-        let place = drop_place(&presets, moved, &remaining, to, parent.as_ref(), case.starts_with("grid"), &closed);
+        let place = drop_place(&presets, &p(moved), &remaining, to, parent.as_ref(), case.starts_with("grid"), &closed);
         let (place, (lands_in, followed_by)) = match (place, lands) {
             (None, None) => continue,
             (Some(place), Some(lands)) => (place, lands),
