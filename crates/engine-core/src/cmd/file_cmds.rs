@@ -117,8 +117,9 @@ fn can_revert(s: &Session) -> std::result::Result<(), String> {
     d.path.as_ref().map(|_| ()).ok_or_else(|| "the document has never been saved".into())
 }
 
-/// Why a Revert that was chosen can't run: the document's file is gone.
-pub(crate) fn revert_refusal(s: &Session) -> Option<String> {
+/// Why a Revert that was chosen can't run: the document's file is gone. The app shell asks it too, before its
+/// unsaved-changes question. It reads the disk, so never call it while something draws.
+pub fn revert_refusal(s: &Session) -> Option<String> {
     let path = s.active()?.path.as_deref()?;
     (!is_file(path)).then(|| format!("{path} is not a file on disk"))
 }
