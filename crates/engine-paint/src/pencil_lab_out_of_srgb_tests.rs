@@ -79,6 +79,22 @@ fn auto_erase_compares_with_and_paints_the_picked_lab_colours() {
     }
 }
 
+/// Fill and the Brush store the RGB colour's Lab, not the picked values; both are still the foreground.
+#[test]
+fn auto_erase_knows_the_foreground_that_fill_and_the_brush_painted() {
+    let cases = [
+        (8, "edit.fill", json!({"contents": "foreground"})),
+        (16, "edit.fill", json!({"contents": "foreground"})),
+        (16, "paint.stroke", click(json!({"hardness": 1.0}))),
+    ];
+    for (depth, cmd, p) in cases {
+        let mut s = session(depth, PINK);
+        s.execute(cmd, p).unwrap();
+        let got = painted(&mut s, "paint.pencil", click(json!({"autoErase": true})));
+        assert!(near(got, [100.0, 0.0, 0.0], 0.1), "{depth} bit, {cmd}: {got:?}");
+    }
+}
+
 /// Outside sRGB two Lab colours can have the same RGB (both of these are 255,0,255), which must not count as a match.
 #[test]
 fn auto_erase_tells_apart_lab_colours_that_clip_to_the_same_rgb() {

@@ -636,8 +636,9 @@ struct AutoEraseBackground {
 /// background colour instead (Photoshop). The match is exact (#11966): the foreground as the
 /// layer would store it (its mode and depth) against the pixel, its alpha aside, so one level
 /// off paints the foreground. In a CMYK layer a foreground picked as CMYK is probed as the inks
-/// the stroke paints (#13060), not as its RGB stand-in converted back; in a Lab layer one picked
-/// as Lab likewise (#28551).
+/// the stroke paints (#13060), not as its RGB stand-in converted back. In a Lab layer one picked
+/// as Lab matches a pixel holding either the picked values, as the Pencil writes them (#28551), or
+/// those of its RGB stand-in, as Fill and the Brush write it.
 fn apply_auto_erase(
     brush: &mut BrushSettings,
     surf: &Surface,
@@ -660,10 +661,6 @@ fn matches_auto_erase_foreground(brush: &BrushSettings, surf: &Surface, p0: &Str
     let c = surf.rgba(p0.x.floor() as i32, p0.y.floor() as i32);
     let format = surf.format();
     let mut px = photocraft_raster::from_rgba(&format, [fg[0], fg[1], fg[2], 1.0]);
-    let picked_lab = brush.picked_lab_samples([fg[0], fg[1], fg[2]]).filter(|_| format.mode == photocraft_color::ColorMode::Lab);
-    if let (Some(lab), Some(channels)) = (picked_lab, px.get_mut(..3)) {
-        channels.copy_from_slice(&lab);
-    }
     // The renderer's condition for painting the picked inks (`StrokeRenderer::composite`), keyed
     // on the foreground being probed.
     if let (photocraft_color::ColorMode::Cmyk, Some((rgb, inks))) = (format.mode, brush.color_cmyk)
@@ -674,10 +671,14 @@ fn matches_auto_erase_foreground(brush: &BrushSettings, surf: &Surface, p0: &Str
     }
     let mut probe = Surface::new(format);
     probe.write_pixel(0, 0, &px);
-    if picked_lab.is_some() {
-        // Compared as stored: outside sRGB different Lab pixels read as the same RGB.
+    let picked_lab = brush.picked_lab_samples([fg[0], fg[1], fg[2]]).filter(|_| format.mode == photocraft_color::ColorMode::Lab);
+    if let (Some(lab), Some(channels)) = (picked_lab, px.get_mut(..3)) {
+        // Compared as stored: outside sRGB different Lab pixels read as the same RGB. The Pencil stores the picked
+        // values and Fill and the Brush the Lab of the RGB colour (the first probe), so either is the foreground.
+        channels.copy_from_slice(&lab);
+        probe.write_pixel(1, 0, &px);
         let pixel = surf.pixel(p0.x.floor() as i32, p0.y.floor() as i32);
-        return c[3] > 0.0 && pixel.iter().zip(probe.pixel(0, 0)).take(3).all(|(v, stored)| (v - stored).abs() < 1e-5);
+        return c[3] > 0.0 && (0..2).any(|x| pixel.iter().zip(probe.pixel(x, 0)).take(3).all(|(v, stored)| (v - stored).abs() < 1e-5));
     }
     let stored = probe.rgba(0, 0);
     // Far below one 8-bit level: only the float noise of the conversion.
