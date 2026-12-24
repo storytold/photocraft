@@ -63,12 +63,9 @@ fn an_action_on_one_of_two_same_named_presets_leaves_the_other_alone() {
     for (at, size) in [(0, 20.0), (1, 80.0)] {
         let other = ink(100.0 - size);
         let mut s = two_inks();
-        let row = json!({"preset": "Ink", "occurrence": at});
-        let r = s.execute("tool.presets.select", json!({"preset": "Ink", "occurrence": at, "deferBrush": true})).unwrap();
-        assert_eq!(r["options"], ink(size).options);
-        s.execute("tool.presets.convert", row.clone()).unwrap();
+        s.execute("tool.presets.convert", json!({"preset": "Ink", "occurrence": at})).unwrap();
         assert_eq!(f64::from(s.tools.presets.last().unwrap().brush.size), size);
-        assert_eq!(rows(&s), [ink(20.0), ink(80.0)], "selecting and converting change no row");
+        assert_eq!(rows(&s), [ink(20.0), ink(80.0)], "converting changes no row");
 
         s.execute("tool.presets.edit", json!({"action": "rename", "preset": "Ink", "occurrence": at, "name": "Quill"})).unwrap();
         assert_eq!(rows(&s)[at], ToolPreset { name: "Quill".into(), ..ink(size) });
@@ -79,6 +76,21 @@ fn an_action_on_one_of_two_same_named_presets_leaves_the_other_alone() {
         assert_eq!(rows(&s), [other]);
         assert!(s.execute("tool.presets.edit", json!({"action": "delete", "preset": "Ink", "occurrence": 1})).is_err());
         assert_eq!(rows(&s).len(), 1, "a row that is not there deletes nothing");
+    }
+}
+
+#[test]
+fn selecting_one_of_two_same_named_presets_gives_its_own_options() {
+    let frame = |width: f64| ToolPreset { name: "Frame".into(), tool: "rectMarquee".into(), options: json!({"toolOptions": {"marquee_width": width}}) };
+    let mut s = crate::session();
+    s.presets_mut().tool_presets = vec![frame(4.0)];
+    let mut source = crate::session();
+    source.presets_mut().tool_presets = vec![frame(5.0)];
+    let data = saved(&mut source);
+    s.execute("tool.presets.load", json!({"data": data})).unwrap();
+    for (at, width) in [(0, 4.0), (1, 5.0)] {
+        let r = s.execute("tool.presets.select", json!({"preset": "Frame", "occurrence": at})).unwrap();
+        assert_eq!(r["options"], frame(width).options);
     }
 }
 
