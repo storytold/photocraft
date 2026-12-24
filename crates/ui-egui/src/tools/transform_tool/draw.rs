@@ -23,6 +23,7 @@ use photocraft_doc::{DocId, LayerContent, LayerId};
 use photocraft_geom::warp::{Warp, WarpStyle};
 
 use super::in_place::InPlaceSource;
+use super::options_bar::transforms_smart_object;
 use super::{ClipSource, OpenPreview, begin, cancel, commit, warp};
 use crate::PhotocraftApp;
 use crate::state::{FreeTransform, SessionWarp, WarpGuideOptions, WarpGuideShow};
@@ -329,7 +330,7 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
     let mut preview = TransformPreview::new("Free Transform preview", textures)
         .map(map)
         .opacity(pv.opacity)
-        .nearest(t.session.interpolation() == Interpolation::NearestNeighbor)
+        .nearest(preview_nearest(app, t))
         .clip(canvas)
         .dragging(t.session.dragging());
     if let Some(display) = display.as_ref() {
@@ -341,6 +342,12 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
     preview.show_at(ui, rect);
     show_above(pv, ui, rect);
     mark.take_after(ui.ctx())
+}
+
+/// Whether the preview shows the moving pixels with hard edges: Nearest Neighbor, except on a lone smart object,
+/// whose preview is the same for every method (#28340).
+fn preview_nearest(app: &PhotocraftApp, t: &FreeTransform) -> bool {
+    t.session.interpolation() == Interpolation::NearestNeighbor && !transforms_smart_object(app, t)
 }
 
 /// The layers over the moving one, drawn over its pixels.
@@ -395,7 +402,7 @@ pub(crate) fn navigator_shapes(app: &PhotocraftApp, ctx: &egui::Context, rect: e
             (PreviewMap::quad(texture_quad(t, pv)), live.unwrap_or(&pv.textures))
         }
     };
-    let nearest = t.session.interpolation() == Interpolation::NearestNeighbor;
+    let nearest = preview_nearest(app, t);
     let choice = PreviewTextures::choose(scale, map.source_scale(textures.size()), nearest);
     let composite = clip.as_ref().filter(|_| pv.styled.is_some()).and_then(|source| {
         // Its own cache: the canvas's composite is at the canvas's zoom.
@@ -718,7 +725,7 @@ fn gesture_open<T>(events: &EditEvents<T>) -> bool {
 /// an axis-aligned box, Nearest Neighbor, a smart object (rendered from its source).
 pub(crate) fn committed_columns(app: &PhotocraftApp) -> Option<(f64, f64)> {
     let (t, pv) = (app.ui.transform.as_ref()?, app.transform_preview.as_ref()?);
-    if t.placed.is_some() || t.session.interpolation() == Interpolation::NearestNeighbor {
+    if t.placed.is_some() || transforms_smart_object(app, t) || t.session.interpolation() == Interpolation::NearestNeighbor {
         return None;
     }
     let quad = texture_quad(t, pv);

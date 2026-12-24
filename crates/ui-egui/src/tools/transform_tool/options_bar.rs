@@ -346,7 +346,7 @@ fn size_unit_entries() -> Vec<Entry<UnitKind>> {
 // PLAN: the `RulerText` construction below repeats `panels/layer_props_ui.rs` `ruler_text` (private there); panels-w36 owns the file and should expose one helper for both callers.
 /// The rulers' text for X and Y: the Units & Rulers unit at the document's resolution, with
 /// Percent measured against the document's width and height.
-fn transforms_smart_object(app: &PhotocraftApp, t: &crate::state::FreeTransform) -> bool {
+pub(super) fn transforms_smart_object(app: &PhotocraftApp, t: &crate::state::FreeTransform) -> bool {
     t.layers.is_empty()
         && !t.selection
         && t.target.is_none()
