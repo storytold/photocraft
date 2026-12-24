@@ -64,8 +64,6 @@ const PATTERNS: [(PatternStyle, &str); 5] = [
     (PatternStyle::Wash, "Wash"),
 ];
 
-/// The largest dual brush tip, in pixels.
-const MAX_DUAL_SIZE: f64 = 2500.0;
 /// The tip grids' height before they scroll.
 const GRID_HEIGHT: f32 = 104.0;
 /// The longest side of a tile made from a library pattern.
@@ -453,7 +451,7 @@ impl Pane<'_> {
         });
         let degrees = Shown::whole(-180.0, 180.0, Some(UnitKind::Degrees));
         self.field(ui, tl!("Angle:"), &mut b.angle, d.angle, degrees, true);
-        self.field(ui, tl!("Roundness:"), &mut b.roundness, d.roundness, Shown::percent(1.0, 100.0), true);
+        self.field(ui, tl!("Roundness:"), &mut b.roundness, d.roundness, Shown::percent(0.0, 100.0), true);
         let mut tip = TipAngle::new(f64::from(b.angle), f64::from(b.roundness));
         let edit = TipEllipse::new(tl!("Angle and roundness"), Bind::bound(&mut tip)).show(ui);
         if self.out.note(&edit) {
@@ -537,7 +535,12 @@ impl Pane<'_> {
         if let Pattern::Procedural { size, .. } = &mut tx.pattern {
             self.whole(ui, tl!("Pattern Size"), size, 128, 16.0..=1024.0, Some(UnitKind::Pixels));
         }
-        self.field(ui, tl!("Scale"), &mut tx.scale, dd.scale, Shown::percent(0.0, 1000.0), true);
+        // The row takes 1 to 1000 %; a stored scale below that still shows as it is stored (#27458).
+        let scale = Shown::percent(1.0, 1000.0);
+        let mut shown_scale = Shown { min: 0.0, ..scale }.show(tx.scale);
+        if self.number(ui, tl!("Scale"), &mut shown_scale, scale.show(dd.scale), scale, true) {
+            tx.scale = scale.store(shown_scale);
+        }
         let brightness = Shown { factor: 150.0, min: -150.0, max: 150.0, unit: None };
         self.field(ui, tl!("Brightness"), &mut tx.brightness, dd.brightness, brightness, true);
         // Photoshop's -50..100 contrast onto the model's -1..1.
@@ -568,7 +571,7 @@ impl Pane<'_> {
         {
             (db.tip, db.size, db.hardness, db.angle, db.roundness, db.spacing) = (tip, size, hardness, angle, roundness, spacing);
         }
-        self.size(ui, &mut db.size, MAX_DUAL_SIZE, &db.tip.clone());
+        self.size(ui, &mut db.size, f64::from(MAX_BRUSH_SIZE), &db.tip.clone());
         let s = Shown::percent(1.0, 1000.0);
         let mut spacing = s.show(db.spacing);
         let edit = self.tip_field(number_field(tl!("Spacing"), &mut spacing, s.show(dd.spacing), s, true)).show(ui);
@@ -700,6 +703,10 @@ mod brush_pose_pressure_range_tests;
 #[cfg(test)]
 #[path = "brush_control_pressure_lock_tests.rs"]
 mod brush_control_pressure_lock_tests;
+
+#[cfg(test)]
+#[path = "brush_settings_field_ranges_tests.rs"]
+mod brush_settings_field_ranges_tests;
 
 #[cfg(test)]
 #[path = "brush_pressure_toggles_brush_tests.rs"]
