@@ -487,6 +487,36 @@ fn shown_tone(h: &Harness<'_, Box<PhotocraftApp>>) -> Option<&'static str> {
     ["Shadows", "Midtones", "Highlights"].into_iter().find(|name| h.query_all_by_label(name).any(|n| n.accesskit_node().toggled() == Some(Toggled::True)))
 }
 
+#[test]
+fn color_balance_properties_checkbox_is_used_by_menu_and_layer_footer_creation() {
+    let mut h = app_harness("colorBalance", "rgb", 8);
+    let (first, adjustment) = layer(&h);
+    assert!(color_balance_of(&adjustment).3);
+    h.get_by_role_and_label(Role::CheckBox, "Preserve Luminosity").click();
+    h.run_steps(4);
+    assert!(!color_balance_of(&layer(&h).1).3, "the Properties checkbox committed");
+
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "layer.newAdjustmentLayer.colorBalance", json!({})).unwrap();
+    // The menu entry asks with the New Layer step first; OK makes the layer.
+    let step = h.state().framework.dialogs.stack().top().expect("the New Layer step is open");
+    crate::dialogs::confirm(h.state_mut(), &ctx, step).unwrap();
+    h.run_steps(5);
+    let (second, adjustment) = layer(&h);
+    assert_ne!(second, first);
+    assert_eq!(color_balance_of(&adjustment), ([0.0; 3], [0.0; 3], [0.0; 3], false));
+    h.get_by_role_and_label(Role::CheckBox, "Preserve Luminosity").click();
+    h.run_steps(4);
+    assert!(color_balance_of(&layer(&h).1).3);
+    h.get_by_role_and_label(Role::Button, "Create new fill or adjustment layer").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::MenuItem, "Color Balance").click();
+    h.run_steps(5);
+    let (third, adjustment) = layer(&h);
+    assert_ne!(third, second);
+    assert_eq!(color_balance_of(&adjustment), ([0.0; 3], [0.0; 3], [0.0; 3], true));
+}
+
 /// Color Balance in Properties: consecutive edits and Reset share one History step.
 /// Reset clears every tone, shows Midtones and keeps Preserve Luminosity (#25609).
 #[test]
