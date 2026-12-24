@@ -6,11 +6,14 @@
 //! Which layer: the active pixel layer alone, sampled from its own pixels; the Background keeps the
 //! background colour the crop gave its new area (#28485). The Background is synthesised when it is
 //! the active layer, and in the unmeasured cases (Delete Cropped Pixels off, or a hidden, locked,
-//! nonpixel or empty active layer), which retain the Background-else-active target. Without a
-//! Background the active layer is sampled from its own pixels too, with Delete Cropped Pixels on or
-//! off (#28486). Other layers keep their transparency, as after a plain crop, and a fill that would
-//! add only transparency is left out: that is a plain crop. Without a Background a piece whose
-//! nearest pixels are too far away to sample within [`MAX_WIDENED_SAMPLE_BYTES`] is left out too.
+//! nonpixel or empty active layer), which retain the Background-else-active target. An eligible
+//! active layer that is translucent, blended, masked, clipped, has Blend If, excluded channels,
+//! layer effects or advanced blending options, or sits in a frame or an artboard is unmeasured
+//! too: the Background is filled as well as that layer. Without a Background the active layer,
+//! whatever its look, is sampled from its own pixels too, with Delete Cropped Pixels on or off
+//! (#28486). Other layers keep their transparency, as after a plain crop, and a fill that would add
+//! only transparency is left out: that is a plain crop. Without a Background a piece whose nearest
+//! pixels are too far away to sample within [`MAX_WIDENED_SAMPLE_BYTES`] is left out too.
 //! Each connected piece of the
 //! uncovered area (each corner, each edge strip) is filled on its own, with Photoshop's sampling
 //! window around that piece, and only pixels the image covers are sampled.
@@ -134,6 +137,13 @@ pub(crate) fn fill_uncovered(doc: &mut Document, active: Option<LayerId>, cov: &
 /// [`fill_uncovered`] with `widened_cap` bytes for a sampling window beyond the normal one.
 fn fill_uncovered_within(doc: &mut Document, active: Option<LayerId>, cov: &Coverage, delete: bool, widened_cap: usize) -> Result<bool> {
     if let Some(id) = active_target(doc, active, delete) {
+        if doc.background().is_some() && !measured_look(doc, id) {
+            // Not a plain look: unmeasured, so as before the Background is filled and the active
+            // layer too, and the Background's continued image shows where the layer's doesn't.
+            let background = fill_layer(doc, target_layer(doc, active), cov, None)? == Outcome::Filled;
+            let own = fill_layer(doc, Ok(id), cov, Some(widened_cap))? == Outcome::Filled;
+            return Ok(background || own);
+        }
         match fill_layer(doc, Ok(id), cov, Some(widened_cap))? {
             Outcome::Filled => return Ok(true),
             Outcome::NothingUncovered => return Ok(false),
@@ -186,7 +196,8 @@ fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, widened_c
     let n = surf.format().channels().max(1);
     let has_alpha = surf.format().alpha;
     let has_pixel = |x, y| !has_alpha || surf.sample_channel(x, y, n - 1) > 0.0;
-    let donor_bounds = own_pixels.then(|| if has_alpha { surf.content_bounds().intersect(&canvas) } else { canvas });
+    // A default pixel that isn't clear shows everywhere no tile differs from it, so every pixel can donate.
+    let donor_bounds = own_pixels.then(|| if has_alpha && surf.default_is_clear() { surf.content_bounds().intersect(&canvas) } else { canvas });
     // An active layer without covered pixels of its own to sample leaves the fill to the Background.
     // This check does not absorb errors from synthesis or allocation.
     if donor_bounds.is_some_and(|bounds| {
@@ -303,11 +314,13 @@ pub(crate) fn hidden_content_in_added_area(doc: &Document, active: Option<LayerI
         [false, false, false, true] => Rect::new(r.x0, canvas.y1.max(r.y0), r.x1, r.y1),
         _ => return false,
     };
-    // The layer `fill_uncovered` fills: the active layer when it has pixels to sample, else the
-    // Background. In that unmeasured fallback the active layer's own hidden pixels still don't count
-    // as another layer's, as before.
+    // The layers `fill_uncovered` fills: the active layer when it has pixels to sample, else the
+    // Background; both when the active layer's look wasn't measured. In that unmeasured fallback the
+    // active layer's own hidden pixels still don't count as another layer's, as before. Without a
+    // Background both are the active layer.
     let own = active_target(doc, active, delete);
-    let samples_own = own.and_then(|id| doc.layer(id)?.surface()).is_some_and(|surf| has_pixels_in(surf, canvas.intersect(&r)));
+    let samples_own = own.is_some_and(|id| measured_look(doc, id))
+        && own.and_then(|id| doc.layer(id)?.surface()).is_some_and(|surf| has_pixels_in(surf, canvas.intersect(&r)));
     let filled = [own, if samples_own { None } else { target_layer(doc, active).ok() }];
     let sample = doc.pixel_format().sample;
     let paints = photocraft_compose::shape_paint::ShapePaints::new(doc);
@@ -326,13 +339,23 @@ fn has_pixels_in(surf: &Surface, area: Rect) -> bool {
         return !area.is_empty();
     }
     let a = surf.channels().saturating_sub(1);
-    contains_donor(surf.content_bounds().intersect(&area), |x, y| surf.sample_channel(x, y, a) > 0.0)
+    let shows = |x, y| surf.sample_channel(x, y, a) > 0.0;
+    if !surf.default_is_clear() {
+        // The default pixel shows too, also where no tile differs from it (content_bounds is then
+        // empty), so the whole area is scanned and the scan ends at the first pixel that shows.
+        return contains_donor(area, shows);
+    }
+    let bounds = surf.content_bounds().intersect(&area);
+    // Only the stored tiles: the gap between far-apart pixels can be the whole canvas, and this
+    // runs before the fill's size limit.
+    surf.tiles().any(|(c, _)| contains_donor(c.rect().intersect(&bounds), shows))
 }
 
 /// The active pixel layer the fill synthesises from its own pixels: above a Background, instead of
-/// it and only with Delete Cropped Pixels on; without a Background either way (#28486). Only the
-/// measured, editable case: ancestor visibility and locks count too, and all unmeasured cases are
-/// [`target_layer`]'s. A generative layer is left out, as a smart object is:
+/// it (or as well as it, unless the layer has [`measured_look`]) and only with Delete Cropped Pixels
+/// on; without a Background either way (#28486). Only an editable one: ancestor visibility and locks
+/// count too, and all unmeasured cases are [`target_layer`]'s. A generative layer is left out, as a
+/// smart object is:
 /// its variations would not keep the fill (#17243).
 fn active_target(doc: &Document, active: Option<LayerId>, delete: bool) -> Option<LayerId> {
     let id = active?;
@@ -343,6 +366,33 @@ fn active_target(doc: &Document, active: Option<LayerId>, delete: bool) -> Optio
     let layer = doc.layer_at(&path)?;
     (matches!(layer.content, photocraft_doc::LayerContent::Raster(_)) && layer.generative.is_none() && doc.shown_at(&path) && !doc.locks_at(&path).any())
         .then_some(id)
+}
+
+/// Whether the active layer `id` shows its pixels plainly, the look measured for the active-only
+/// fill: opacity and fill opacity 1, blend mode Normal, no layer mask and no vector mask, not
+/// clipped to the layer below, no Blend If range that hides pixels, no channel left out of
+/// blending, no layer effects, default advanced blending options, and no frame or artboard to
+/// clip it. The groups around it count too (a group's own blend may be pass-through). Any other
+/// look keeps the fill on the Background as well.
+fn measured_look(doc: &Document, id: LayerId) -> bool {
+    let Some(path) = doc.path_of(id) else { return false };
+    (1..=path.len()).all(|n| {
+        path.get(..n).and_then(|p| doc.layer_at(p)).is_some_and(|l| {
+            let blend_ok = l.blend == photocraft_doc::BlendMode::Normal || (n < path.len() && l.blend == photocraft_doc::BlendMode::PassThrough);
+            blend_ok
+                && l.opacity >= 1.0
+                && l.fill_opacity >= 1.0
+                && l.mask.is_none()
+                && l.vector_mask.is_none()
+                && !l.clipped
+                && l.blend_if.is_default()
+                && l.excluded_channels == 0
+                && !photocraft_compose::effects::has_effects(l)
+                && l.advanced.is_default()
+                && l.frame.is_none()
+                && l.artboard().is_none()
+        })
+    })
 }
 
 /// The Background, else the active pixel layer. A generative target (the active layer, or a
