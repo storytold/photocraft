@@ -77,6 +77,7 @@ pub use params::{parse_path, parse_stroke, path_json};
 pub use paths::PEN_STEP_NAMES;
 pub use paths::STROKE_PATH_TOOLS;
 pub use paths::is_work;
+pub(crate) use paths::make_selection_subpaths_refusal;
 pub use paths::names_layer;
 pub use paths::path_mut;
 use paths::{

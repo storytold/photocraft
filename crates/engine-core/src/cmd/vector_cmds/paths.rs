@@ -75,6 +75,16 @@ pub(super) fn chosen_subpaths(path: Path, p: &Value, cmd: &str) -> Result<Path> 
     Ok(Path { subpaths, inverted: false, ..path })
 }
 
+/// Refuses a `subpaths` list [`path_to_selection`] would not take, run by any of its four commands, for a check before
+/// a floating selection drops, so the refused command leaves the piece floating.
+pub(crate) fn make_selection_subpaths_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
+    let makes_selection = matches!(id, "path.toSelection" | "path.addToSelection" | "path.subtractFromSelection" | "path.intersectWithSelection");
+    if makes_selection && p.get("subpaths").is_some_and(|v| !v.is_null()) {
+        chosen_subpaths(resolve_path_for(s, p)?, p, "path.toSelection")?;
+    }
+    Ok(())
+}
+
 /// The path an edit targets, except a shape layer's (edit those with [`with_shape`], which
 /// re-renders them): `layer`'s vector mask when given, else the work path or a saved path.
 pub fn path_mut<'a>(doc: &'a mut Document, name: &str, layer: Option<LayerId>) -> Result<&'a mut Path> {

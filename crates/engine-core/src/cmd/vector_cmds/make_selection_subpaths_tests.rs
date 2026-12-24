@@ -90,3 +90,19 @@ fn a_bad_list_is_refused_and_changes_nothing() {
         }
     }
 }
+
+#[test]
+fn a_bad_list_leaves_a_floating_selection_floating() {
+    let mut s = session();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    s.execute("select.float", json!({"dx": 5})).unwrap();
+    let steps = |s: &Session| s.active().unwrap().history.past_len();
+    let floating = |s: &Session| crate::float_cmds::floating(s.active().unwrap()).is_some();
+    let before = steps(&s);
+    for command in ["path.toSelection", "path.addToSelection", "path.subtractFromSelection", "path.intersectWithSelection"] {
+        assert!(s.execute(command, json!({"name": "Path 1", "subpaths": [2]})).is_err(), "{command}");
+        assert_eq!((floating(&s), steps(&s)), (true, before), "{command}");
+    }
+    select(&mut s, "path.toSelection", json!({"subpaths": [1]}));
+    assert_eq!((floating(&s), selected(&s)), (false, [false, true]));
+}
