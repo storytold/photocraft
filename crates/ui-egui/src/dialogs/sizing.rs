@@ -39,7 +39,8 @@ pub(crate) fn pref_unit(u: photocraft_engine::prefs::Unit) -> UnitKind {
     }
 }
 
-/// Image Size resampling for Preferences › General › Image Interpolation.
+/// The `resample` name for Preferences › General › Image Interpolation, which the Crop tool resamples with. Image Size
+/// itself doesn't follow the preference (#31667).
 pub(crate) fn pref_resample(i: photocraft_engine::prefs::Interpolation) -> &'static str {
     use photocraft_engine::prefs::Interpolation;
     match i {
@@ -72,11 +73,6 @@ fn resample_key(method: Resample) -> &'static str {
 /// The method an engine name stands for, through the one name table.
 fn resample_from_key(key: &str) -> Option<Resample> {
     Resample::ALL.into_iter().find(|method| resample_key(*method) == key)
-}
-
-/// The method the Image Interpolation preference opens the dialog with.
-fn resample_of(i: photocraft_engine::prefs::Interpolation) -> Resample {
-    resample_from_key(pref_resample(i)).unwrap_or(Resample::Automatic)
 }
 
 /// The anchor name `image.canvasSize` reads.
@@ -237,7 +233,6 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
     };
     let points = ur.point_size.per_inch();
     let columns = ColumnSize::new(ur.column_width, ur.gutter);
-    let interpolation = prefs.general.image_interpolation;
     if command == IMAGE_COMMAND {
         app.ctx().data_mut(|data| data.insert_temp(egui::Id::unique(KEEP_PRINT_SIZE), keep_print_size));
         app.ctx().data_mut(|data| data.insert_temp(egui::Id::unique(FIXED_SIZE), fixed_size));
@@ -249,11 +244,9 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
     let id = if command == IMAGE_COMMAND {
         // Indexed Color and Bitmap resample with Nearest Neighbor only, as the command does (#6019, #14791).
         let nearest_only = matches!(d.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap);
-        let mut method = resample_of(interpolation);
-        if nearest_only && method != Resample::Automatic {
-            method = Resample::NearestNeighbor;
-        }
         let methods = if nearest_only { vec![Resample::Automatic, Resample::NearestNeighbor] } else { Vec::new() };
+        // The dialog starts on its own default, whatever the Image Interpolation preference says (#31667).
+        let method = Resample::Automatic;
         let values = ImageSizeValues::new(size).pixels_per_inch(dpi).points_per_inch(points).unit(unit).method(method).column_size(columns);
         app.framework.dialogs.open(HostedImageSize::new(values, move |values: Bind<'_, ImageSizeValues>| {
             ImageSize::new(values).methods(methods.clone()).bytes_per_pixel(bytes_per_pixel)
@@ -534,6 +527,10 @@ mod image_size_resample_by_mode_tests;
 #[cfg(test)]
 #[path = "image_size_scale_styles_tests.rs"]
 mod image_size_scale_styles_tests;
+
+#[cfg(test)]
+#[path = "image_size_start_method_tests.rs"]
+mod image_size_start_method_tests;
 
 #[cfg(test)]
 #[path = "number_field_letters_layers_image_size_tests.rs"]
