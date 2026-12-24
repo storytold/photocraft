@@ -2049,6 +2049,8 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let pv = s.color_mut().proof_mut(id);
     pv.setup = setup.clone();
+    // Choosing a proof condition shows it, as the fixed presets do.
+    pv.enabled = true;
     Ok(
         json!({ "profile": setup.profile.description, "intent": setup.intent.id(), "bpc": setup.bpc, "simulatePaper": setup.simulate_paper, "proofColors": pv.enabled }),
     )
@@ -2560,7 +2562,7 @@ mod tests {
         s.execute("view.proofSetup", json!({"profile": "coated-cmyk", "intent": "perceptual", "simulatePaper": true})).unwrap();
         let pv = s.color().proof(id);
         assert_eq!((pv.setup.intent, pv.setup.simulate_paper), (Intent::Perceptual, true));
-        s.execute("view.proofColors", json!({})).unwrap();
+        s.execute("view.proofColors", json!({"on": true})).unwrap();
         assert!(s.color().proof(id).enabled);
         let d = doc(&s).clone();
         let t = s.color().display_transform(&d).unwrap();
