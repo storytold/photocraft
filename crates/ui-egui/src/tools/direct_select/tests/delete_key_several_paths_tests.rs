@@ -97,3 +97,37 @@ fn free_transform_takes_the_path_the_anchors_are_selected_on() {
     assert_eq!(crate::vector_ui::free_transform_point_anchors(&params), Some(vec![[0, 1]]));
     assert_eq!(path.subpaths[0].knots.len(), 4, "B's, not A's");
 }
+
+/// A segment's delete leaves the selection on the path it was made on, so the next Delete deletes that path and not the
+/// target path.
+#[test]
+fn a_second_delete_after_a_segment_deletes_the_path_the_segment_was_deleted_from() {
+    let mut app = app();
+    let count = layers(&app);
+    testing::click(&mut app, [200.0, 300.0], Modifiers::NONE);
+    delete(&mut app);
+    assert!(path(&app, "B").is_some_and(|b| !b.subpaths[0].closed), "B's segment is gone");
+    delete(&mut app);
+    assert!(path(&app, "B").is_none(), "B is deleted");
+    assert!(path(&app, "A").is_some(), "A stays");
+    assert_eq!(layers(&app), count, "every layer is still there");
+}
+
+/// The single-path commands name a saved path "Work Path" as the work path, so such a path selected beside another is
+/// not edited by the tools: its edits would change the real work path.
+#[test]
+fn a_saved_path_the_commands_read_as_the_work_path_is_not_edited_beside_another() {
+    let mut app = app();
+    app.session
+        .edit("Import", |doc, _| {
+            doc.paths[1].name = "Work Path".into();
+            Ok(())
+        })
+        .unwrap();
+    app.sync_views();
+    crate::vector_ui::apply_paths_event(&mut app, PathsEvent::select_several(vec![PathRef::Saved(0), PathRef::Saved(1)], None));
+    let before = path(&app, "Work Path");
+    testing::click(&mut app, [200.0, 300.0], Modifiers::NONE);
+    assert_eq!(app.ui.direct_selection.target, None, "its segment is not picked");
+    assert_eq!(path(&app, "Work Path"), before);
+}

@@ -428,7 +428,7 @@ pub(crate) fn edit_paths(app: &PhotocraftApp, bezier: BezierTool) -> (Vec<EditPa
     // The paths selected with the target path show and take edits too, behind it (#29911). ⌘/Ctrl on a Pen path being
     // drawn still edits only that one.
     if !(bezier == BezierTool::Direct && app.ui.tool != Tool::DirectSelection && drafted(app).is_some()) {
-        for (r, path) in crate::vector_ui::also_selected_paths(app) {
+        for (r, path) in crate::vector_ui::also_editable_paths(app) {
             if !front.iter().any(|(have, _)| *have == r) {
                 front.push((r, path.clone()));
             }
@@ -497,7 +497,7 @@ fn drafted(app: &PhotocraftApp) -> Option<&crate::vector_ui::PenPath> {
 pub(crate) fn selected_open_end(app: &PhotocraftApp) -> Option<(PathRef, usize, usize)> {
     let ds = &app.ui.direct_selection;
     let ([[s, k]], Some(target)) = (ds.anchors.as_slice(), ds.target) else { return None };
-    let also = crate::vector_ui::also_selected_paths(app).map(|(r, p)| (r, p.clone()));
+    let also = crate::vector_ui::also_editable_paths(app).map(|(r, p)| (r, p.clone()));
     let (_, path) = active_paths(app).into_iter().chain(also).find(|(r, _)| *r == target)?;
     let sub = path.subpaths.get(*s).filter(|sub| !sub.closed)?;
     sub.knots.get(*k).filter(|_| *k == 0 || *k + 1 == sub.knots.len())?;
@@ -533,7 +533,7 @@ pub(crate) fn active_paths(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
 pub(crate) fn candidates(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
     let pen = drafted(app).map(|p| (PathRef::Pen, crate::vector_ui::pen_path(p)));
     let mut out: Vec<_> = pen.into_iter().chain(active_paths(app)).collect();
-    for (r, path) in crate::vector_ui::also_selected_paths(app) {
+    for (r, path) in crate::vector_ui::also_editable_paths(app) {
         if !out.iter().any(|(have, _)| *have == r) && writable(app, &r) {
             out.push((r, path.clone()));
         }

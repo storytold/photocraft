@@ -49,6 +49,18 @@ pub(crate) fn also_selected(app: &PhotocraftApp) -> impl Iterator<Item = (PathRe
     names.iter().filter_map(|name| listed_path(app, name))
 }
 
+/// [`also_selected`], less the saved paths whose name the single-path commands read as the work path ("Work Path", any
+/// case of "work"): `path.moveAnchors`, `path.set` and the other edits of one path name their path by that name alone, so
+/// they would change the real work path. The tools that edit and hit-test the paths selected together take these; the
+/// `"paths"` lists of Free Transform and the trash button tell the two apart and take every one.
+pub(crate) fn also_editable(app: &PhotocraftApp) -> impl Iterator<Item = (PathRef, &Path)> {
+    let doc = app.session.active().map(|st| &st.doc);
+    also_selected(app).filter(move |(key, _)| match key {
+        PathRef::Saved(i) => doc.and_then(|doc| doc.paths.get(*i)).is_some_and(|p| !photocraft_engine::vector_cmds::is_work(Some(&p.name))),
+        _ => true,
+    })
+}
+
 /// The target path when it is a saved path or the work path.
 pub(super) fn target_row(app: &PhotocraftApp) -> Option<PathRef> {
     match app.ui.selected_path.as_deref()? {

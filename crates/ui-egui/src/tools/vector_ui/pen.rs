@@ -909,12 +909,16 @@ pub(crate) fn set_path_op(app: &mut PhotocraftApp, op: &str) {
 
 /// What the Path Operations menu's Merge Shape Components merges, as a command, its params and
 /// the number of shape components there: with Path Selection or Direct Selection the path they
-/// select in (with Direct Selection the one with selected anchors first); in Shape mode the
+/// select in (with Direct Selection the one with selected anchors first, with Path Selection that or another path
+/// selected with the target when components are selected on it); in Shape mode the
 /// selected shape layer; in Path mode the path the Pen draws into (a targeted vector mask, the
 /// selected path, else the Work Path).
 pub(super) fn merge_target(app: &PhotocraftApp) -> Option<(&'static str, Value, usize)> {
     if matches!(app.ui.tool, Tool::PathSelection | Tool::DirectSelection) {
-        let anchored = crate::path_components::selected(app).filter(|_| app.ui.tool == Tool::DirectSelection).map(|(r, p, _)| (r, p));
+        // Components of another path selected with the target (#29911) are what Path Selection merges too.
+        let anchored = crate::path_components::selected(app)
+            .filter(|(r, ..)| app.ui.tool == Tool::DirectSelection || super::several_paths::also_editable(app).any(|(other, _)| other == *r))
+            .map(|(r, p, _)| (r, p));
         let (r, p) = anchored.or_else(|| crate::direct_select::active_paths(app).into_iter().next())?;
         let mut params = r.params(app);
         // Path Selection's merge is the reference's "Combine Path Components" step (#13290).

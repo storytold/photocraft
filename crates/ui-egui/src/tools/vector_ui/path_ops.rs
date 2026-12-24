@@ -161,10 +161,18 @@ pub(crate) fn deselect_loaded_path(app: &mut PhotocraftApp, name: &str) {
     app.ui.hidden_work_path = app.session.active().and_then(|st| st.doc.work_path.clone().map(|p| (st.doc.id.0, p)));
 }
 
-/// Path Selection has components of the saved path targeted in the Paths panel selected: what its bare Enter and
-/// Esc deselect (#13287).
+/// Path Selection has components of the saved path targeted in the Paths panel, or of another saved path selected with
+/// it (#29911), selected: what its bare Enter and Esc deselect (#13287).
 pub(crate) fn saved_path_components_selected(app: &PhotocraftApp) -> bool {
-    selected_saved_path_index(app).is_some_and(|(index, _)| matches!(crate::path_components::selected(app), Some((PathRef::Saved(i), ..)) if i == index))
+    match crate::path_components::selected(app) {
+        Some((PathRef::Saved(i), ..)) => target_saved_path_selected(app, i) || super::several_paths::also_editable(app).any(|(r, _)| r == PathRef::Saved(i)),
+        _ => false,
+    }
+}
+
+/// Is the saved path at `index` the one targeted in the Paths panel?
+fn target_saved_path_selected(app: &PhotocraftApp, index: usize) -> bool {
+    selected_saved_path_index(app).is_some_and(|(target, _)| target == index)
 }
 
 /// Is the active document's Work Path drawn and edited on the canvas? Not after
@@ -241,13 +249,16 @@ pub(crate) fn active_shape_path(app: &PhotocraftApp) -> Option<(u64, Path)> {
 /// Selection tool, no path being drawn and the work path the one these tools show and edit (no
 /// shape layer or targeted vector mask in front of it), as in Photoshop (#5702, #12695). It was
 /// drawn whenever one of these tools was active, but the key reached Edit › Clear, so it looked
-/// impossible to delete. A selected anchor goes first (the overlay's own key).
+/// impossible to delete. A selected anchor goes first (the overlay's own key). With several paths
+/// selected, the path the tools act on is the one their selection is on ([`acting_path`], #29911): the work path
+/// selected beside a saved path goes with a component of it selected, and components selected on a saved path beside
+/// the work path are deleted instead of the work path.
 pub(crate) fn delete_key_deletes_work_path(app: &PhotocraftApp) -> bool {
     matches!(app.ui.tool, Tool::Pen | Tool::FreeformPen | Tool::CurvaturePen | Tool::PathSelection)
         && app.ui.pen.is_none()
         && app.ui.transform.is_none()
         && app.ui.view.shows(app.active_show().target_path)
-        && matches!(target_path(app), Some((PathRef::Work, _)))
+        && matches!(acting_path(app), Some((PathRef::Work, _)))
 }
 
 /// What ⌫ / Delete edits besides an anchor (the overlay's own key): the command and its params.
@@ -277,8 +288,13 @@ pub(crate) fn delete_key_edits_path(app: &PhotocraftApp) -> Option<(&'static str
                 Some(("path.deleteComponents", params))
             }
             Some(_) => None,
+            // Nothing selected: the saved path the tools act on, which a delete of components left selected on another of
+            // the paths selected together (#29911), else the targeted one.
             None => {
-                let (i, _) = selected_saved_path_index(app)?;
+                let i = match other_selected_path(app) {
+                    Some(PathRef::Saved(i)) => i,
+                    _ => selected_saved_path_index(app)?.0,
+                };
                 Some(("path.delete", PathRef::Saved(i).params(app)))
             }
         };
@@ -307,7 +323,7 @@ pub(crate) fn delete_key_edits_path(app: &PhotocraftApp) -> Option<(&'static str
     (!holds || (ds.anchors.is_empty() && ds.segment.is_none())).then_some(())?;
     let st = app.session.active()?;
     // Nothing selected on a path selected with the target path, which an anchor's delete left selected: that path goes.
-    let selected_with = ds.target.filter(|r| holds && super::several_paths::also_selected(app).any(|(other, _)| other == *r));
+    let selected_with = ds.target.filter(|r| holds && super::several_paths::also_editable(app).any(|(other, _)| other == *r));
     match selected_with.or_else(|| target_path(app).map(|(r, _)| r))? {
         PathRef::Work => Some(("path.delete", json!({"name": "work"}))),
         PathRef::Saved(i) => Some(("path.delete", json!({"name": st.doc.paths.get(i)?.name}))),
@@ -315,6 +331,30 @@ pub(crate) fn delete_key_edits_path(app: &PhotocraftApp) -> Option<(&'static str
         PathRef::Layer(id) if targeted_vector_mask_id(app) == Some(id) => Some(("path.delete", json!({"name": "layer", "layer": id}))),
         // A shape layer's own path: measured (#13291), the key deletes the whole shape layer ("Delete Layer"), so fall through to the layer delete.
         _ => None,
+    }
+}
+
+/// The path of Direct Selection's or Path Selection's valid selection when it is one of the paths selected with the
+/// target path (#29911), not the target path itself.
+fn other_selected_path(app: &PhotocraftApp) -> Option<PathRef> {
+    let ds = &app.ui.direct_selection;
+    let selected = ds.target?;
+    let on_other = target_path(app).is_some_and(|(r, _)| r != selected) && super::several_paths::also_editable(app).any(|(other, _)| other == selected);
+    (on_other && crate::direct_select::still_valid(app, ds)).then_some(selected)
+}
+
+/// The other selected path ⌫ / Delete is about to delete a segment or components of, see [`keep_after_delete_key`].
+pub(crate) fn delete_key_other_path(app: &PhotocraftApp, command: &str) -> Option<PathRef> {
+    matches!(command, "path.deleteSegment" | "path.deleteComponents").then(|| other_selected_path(app)).flatten()
+}
+
+/// After ⌫ / Delete deleted a segment or components of `path`, one of the paths selected with the target path: the
+/// selection stays on it with nothing selected, as `delete_anchors` leaves it, so the next press deletes that path and
+/// not the target path (#29911).
+pub(crate) fn keep_after_delete_key(app: &mut PhotocraftApp, path: PathRef) {
+    if super::several_paths::also_editable(app).any(|(other, _)| other == path) {
+        app.ui.direct_selection =
+            crate::direct_select::DirectSelection { target: Some(path), owner: crate::direct_select::Owner::current(app), ..Default::default() };
     }
 }
 
@@ -365,7 +405,7 @@ fn acting_path_ref(app: &PhotocraftApp) -> Option<(PathRef, &Path)> {
     if let Some(selected) = ds.target
         && target.is_some_and(|(r, _)| r != selected)
         && crate::direct_select::still_valid(app, ds)
-        && let Some(other) = super::several_paths::also_selected(app).find(|(r, _)| *r == selected)
+        && let Some(other) = super::several_paths::also_editable(app).find(|(r, _)| *r == selected)
     {
         return Some(other);
     }
@@ -1104,8 +1144,10 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
             if !saved_path_components_selected(app) {
                 return false;
             }
+            // Enter also untargets the targeted saved path; components of another selected path are only deselected.
+            let on_target = matches!(crate::path_components::selected(app), Some((PathRef::Saved(i), ..)) if target_saved_path_selected(app, i));
             crate::path_components::deselect_components(app);
-            if let Some(name) = app.ui.selected_path.clone() {
+            if on_target && let Some(name) = app.ui.selected_path.clone() {
                 deselect_loaded_path(app, &name);
             }
             true
@@ -1163,6 +1205,8 @@ pub(crate) enum MovedPath {
     Work,
     /// The saved path selected in the Paths panel.
     Saved,
+    /// Another saved path selected with it (#29911), by its index in the document: a drag of it moves it, not the target.
+    Selected(usize),
     /// The path of the shape layer being dragged.
     Shape(u64),
     /// The targeted vector mask of the layer, during an ⌥-drag that copies its components (#13280). A plain drag keeps
@@ -1214,7 +1258,9 @@ pub(crate) fn path_selection_preview(app: &PhotocraftApp, doc: &Document) -> Opt
 fn preview_kind(app: &PhotocraftApp, doc: &Document, target: PathRef, path: &Path, duplicate: bool) -> Option<MovedPath> {
     match target {
         PathRef::Work => Some(MovedPath::Work),
-        PathRef::Saved(_) => Some(MovedPath::Saved),
+        PathRef::Saved(i) => {
+            Some(if selected_saved_path_index(app).is_some_and(|(target, _)| target == i) { MovedPath::Saved } else { MovedPath::Selected(i) })
+        }
         PathRef::Layer(id) => {
             let layer = doc.layer(photocraft_doc::LayerId(id))?;
             if !crate::direct_select::writable(app, &target) {

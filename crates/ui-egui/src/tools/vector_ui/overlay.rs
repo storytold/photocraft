@@ -90,8 +90,11 @@ fn shown_paths(app: &PhotocraftApp, doc: &Document, mods: Mods) -> Vec<(PathRef,
         // So are the paths selected with it (#29911).
         if active {
             for (r, p) in super::several_paths::also_selected(app) {
-                if r != PathRef::Work {
-                    add(r, p);
+                match r {
+                    PathRef::Work => {}
+                    // A drag of one of them shows its moved copy, not the target path's.
+                    PathRef::Saved(i) => add(r, moved(MovedPath::Selected(i)).unwrap_or(p)),
+                    _ => add(r, p),
                 }
             }
         }

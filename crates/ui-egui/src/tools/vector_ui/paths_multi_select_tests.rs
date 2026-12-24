@@ -186,3 +186,19 @@ fn make_work_path_selects_the_new_work_path_alone() {
     app.run("select.toWorkPath", json!({"tolerance": 2.0})).unwrap();
     assert_eq!(selected(&app), (Some("work"), vec![]));
 }
+
+/// With Path Selection and a component selected on another of the selected paths, Merge Shape Components merges that
+/// path, not the target path.
+#[test]
+fn merge_shape_components_takes_the_selected_component_of_another_selected_path() {
+    let mut app = app();
+    let square = |x: i32| json!({"closed": true, "knots": [[x, 20], [x + 30, 20], [x + 30, 50], [x, 50]]});
+    app.run("path.set", json!({"name": "B", "path": {"subpaths": [square(130), square(165)]}})).unwrap();
+    app.sync_views();
+    apply(&mut app, PathsEvent::select_several(vec![PathRef::Saved(0), PathRef::Saved(1)], None));
+    app.ui.tool = Tool::PathSelection;
+    crate::path_components::press(&mut app, [130.0, 35.0], false);
+    assert_eq!(app.ui.direct_selection.target, Some(PathRef::Saved(1)));
+    let (_, params, _) = super::pen::merge_target(&app).expect("a path to merge");
+    assert_eq!(params["name"], json!("B"));
+}

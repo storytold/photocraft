@@ -38,7 +38,7 @@ fn target(app: &PhotocraftApp) -> Option<(PathRef, Path)> {
 /// (#29911).
 fn press_targets(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
     let Some(first) = target(app) else { return Vec::new() };
-    let also = crate::vector_ui::also_selected_paths(app).map(|(r, p)| (r, p.clone()));
+    let also = crate::vector_ui::also_editable_paths(app).map(|(r, p)| (r, p.clone()));
     let mut out = vec![first];
     for (r, path) in also {
         if !out.iter().any(|(have, _)| *have == r) && crate::direct_select::writable(app, &r) {
@@ -51,7 +51,7 @@ fn press_targets(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
 /// Whether the path `r` is the one Path Selection selects in or one selected with it.
 fn selects_in(app: &PhotocraftApp, r: PathRef) -> bool {
     target(app).is_some_and(|(have, _)| have == r)
-        || crate::vector_ui::also_selected_paths(app).any(|(have, _)| have == r && crate::direct_select::writable(app, &have))
+        || crate::vector_ui::also_editable_paths(app).any(|(have, _)| have == r && crate::direct_select::writable(app, &have))
 }
 
 /// A Path Selection press on a shape layer, off every component of the targeted saved path and of the paths selected
