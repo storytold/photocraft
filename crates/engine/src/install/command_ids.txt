@@ -870,6 +870,7 @@ edit.transform.splitWarpCrosswise
 edit.transform.splitWarpHorizontally
 edit.transform.splitWarpVertically
 edit.transform.removeWarpSplit
+edit.transform.convertWarpAnchorPoint
 edit.transform.warpGrid
 layerComp.new
 layerComp.update
