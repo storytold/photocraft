@@ -271,9 +271,9 @@ fn new_dock_size(app: &PhotocraftApp, actions: &[Action<String>]) -> Option<Acti
             let live = app.ui.docking.layout();
             let brings_width = live.place(panel).is_some_and(|from| match &from {
                 PanelPlace::Floating { .. } => true,
-                PanelPlace::Dock { .. } => live
-                    .column(&from)
-                    .is_some_and(|source| source.width.is_some() && source.panels().all(|moved| column.panels().any(|panel| panel == moved))),
+                PanelPlace::Dock { .. } => {
+                    live.column(&from).is_some_and(|source| source.width.is_some() && source.panels().all(|moved| column.panels().any(|panel| panel == moved)))
+                }
                 _ => false,
             });
             (!brings_width).then(|| Action::resize_column(panel.clone(), registry::SIDE_WIDTH))
