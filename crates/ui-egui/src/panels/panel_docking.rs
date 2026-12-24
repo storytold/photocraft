@@ -1199,12 +1199,15 @@ fn minimize_command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, St
 }
 
 /// `window.panel.iconic {panel, iconic?}`: collapses the column holding the panel, docked or floating, to icons, or
-/// expands it; without `iconic`, toggles.
+/// expands it; without `iconic`, toggles. A hidden panel is an error, and so is a shown panel that stands in a split of
+/// the docked tree, which has no column to collapse.
 fn iconic_command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
     let fields = fields(params)?;
     let panel = required_panel(&fields)?;
     let layout = app.ui.docking.layout();
-    let current = layout.place(&panel).and_then(|place| layout.column(&place)).map(|column| column.iconic).ok_or("panel is hidden")?;
+    let place = layout.place(&panel).ok_or("panel is hidden")?;
+    let current =
+        layout.column(&place).map(|column| column.iconic).ok_or("panel is not in a dock column or a floating window, so it cannot collapse to icons")?;
     let on = match fields.get("iconic") {
         None | Some(Value::Null) => !current,
         Some(value) => value.as_bool().ok_or("iconic must be a boolean")?,

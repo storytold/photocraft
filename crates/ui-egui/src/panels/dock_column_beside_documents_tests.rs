@@ -138,6 +138,8 @@ fn a_saved_split_beside_the_documents_still_opens() {
     let layout = h.state().ui.docking.layout();
     assert!(matches!(layout.place(&"layers".to_owned()), Some(PanelPlace::Node(_))), "{layout:?}");
     assert!(shown(&h, "layers").right() <= h.state().last_canvas_rect.left() + 1.0);
+    let error = invoke(&mut h, "window.panel.iconic", json!({"panel": "layers"})).expect_err("a split has no column to collapse");
+    assert!(error.contains("not in a dock column") && !error.contains("hidden"), "{error}");
     invoke(&mut h, "window.panel.move", json!({"panel": "layers", "anchor": "toolbar", "zone": "right"})).unwrap();
     assert_eq!(column(&h, "layers").map(|(edge, _)| edge), Some(DockEdge::Start));
 }

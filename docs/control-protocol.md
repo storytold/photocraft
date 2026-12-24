@@ -942,7 +942,8 @@ by ID or label, and `onto` is accepted for `anchor`.
   `window.panel.closeOthers` close its group or the group's other panels.
 - `window.panel.minimize {panel, minimized?}` minimizes the panel's group to its tab strip, or restores it.
 - `window.panel.iconic {panel, iconic?}` collapses the column holding the panel, docked or floating, to icons,
-  or expands it; without `iconic` it toggles. The Toolbar never collapses. `window.panel.<id>` on a panel in a
+  or expands it; without `iconic` it toggles. The Toolbar never collapses. A hidden panel is an error, and so is a
+  panel in a split of the docked tree (not in a dock column or a floating window). `window.panel.<id>` on a panel in a
   collapsed column opens or closes its flyout and leaves the layout as it is.
 - `window.panel.window {panel, native?}` floats a docked panel's group and gives its floating
   window its own OS window. On the desktop every floating window has one, except the Studio
