@@ -475,8 +475,8 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 ## Localization gaps
 
 ### G13. Hindi, Arabic, Vietnamese, RTL and engine messages
-- **Progress (2026-11-11):** Mongolian Cyrillic registration and locale/switching/glyph tests
-  are prepared against shared catalogs. Catalog merge/pin and native review remain pending.
+- **Progress (2026-12-24):** The proposed Mongolian Cyrillic catalog covers 3,366/3,366
+  measured UI keys. The shared catalog merge, pin update and native review remain pending.
   This does not close G13 or change estimates ([notes](localization-mn.md)).
 - **Missing:** catalogs for Hindi, Arabic and Vietnamese (3 of the 12 key languages); right-to-
   left UI layout; Devanagari fallback fonts (Thai #1909 and Khmer, Lao and Myanmar #3259 landed); engine error and status messages in
@@ -518,6 +518,7 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-24 | minor | G13: the proposed Mongolian catalog covers 3,366 measured UI keys. Engine localization and estimates are unchanged. |
 | 2026-12-22 | minor | G8: Dynamic Text in the Block layout, with its toggle in the type task bar and the Type options bar (TYPE-218-11, partial: Circle, Arch and Bow are not drawn yet, #6653); no estimate changed |
 | 2026-12-11 | minor | G10: generic EPS and AI read and serve as smart-object contents, rasterized through the PDF reader (#11631); no estimate changed |
 | 2026-11-11 | minor | Mongolian Cyrillic registration prepared; shared catalog merge/pin and native review pending; estimates unchanged |

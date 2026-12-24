@@ -95,7 +95,7 @@ const LANGUAGE_COUNT: usize = 36;
 /// each language's CLDR rules (the craft-i18n crate).
 pub static LANGUAGES: [LangInfo; LANGUAGE_COUNT] = [
     LangInfo { code: "en", complete_menus: false },
-    LangInfo { code: "mn", complete_menus: false },
+    LangInfo { code: "mn", complete_menus: true },
     LangInfo { code: "ja", complete_menus: true },
     LangInfo { code: "zh-hans", complete_menus: true },
     // Traditional Chinese in the vocabulary used in Taiwan; `zh-TW`, `zh-HK`, `zh-MO` and `zh-Hant-*`

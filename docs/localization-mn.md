@@ -10,8 +10,8 @@ not implemented; other `mn-*` tags currently fall back to Cyrillic.
 Translations belong in [storytold/craft-i18n](https://github.com/storytold/craft-i18n):
 `locales/mn/common.tsv` and `locales/mn/photocraft.tsv`. They are a separate contribution;
 `craft-i18n.rev` must be updated to a merged catalog commit before this language ships.
-Until then, the PhotoCraft change is a draft. The registry uses `complete_menus: false`;
-new or missing source strings fall back to English.
+Until then, the PhotoCraft change is a draft. The registry sets `complete_menus: true`
+based on the proposed catalog's coverage. New strings without translations fall back to English.
 
 As with other languages, `CRAFT_I18N_DIR` embeds the catalogs at build time. A build without
 catalogs remains English-only. Local validation uses the proposed shared catalogs; the
@@ -26,6 +26,9 @@ this repository.
 | Brush | Багс |
 | Selection | Сонголт |
 | Layer mask | Давхаргын маск |
+| Quick Mask | Шуурхай маск |
+| Layer comp | Давхаргын хувилбар |
+| Brush stroke | Багсны зураас |
 | Stroke (outline) | Хүрээ / хүрээлэх |
 | Path | Зам |
 | Artboard | Ажлын самбар |
@@ -62,7 +65,7 @@ cargo test --locked -p photocraft-ui-egui --lib --test it -- mongolian bundled_c
 cargo xtask i18n-report
 ```
 
-The report counts source keys in the current build. At PhotoCraft revision `8514f6e448`,
-the proposed catalog resolves 2,349 of 3,366 measured keys. The remaining 1,017 fall back
-to English. The source set changes with the app, so this count cannot be compared
-directly with earlier versions. The shared catalog checker runs in craft-i18n.
+The proposed catalog resolves all 3,366 source keys measured at PhotoCraft revision
+`1617701d6d`. The 52 entries that match the source include product names, file formats,
+units and placeholder-only labels. The report covers a changing set of UI strings.
+Run the shared catalog checker in craft-i18n.

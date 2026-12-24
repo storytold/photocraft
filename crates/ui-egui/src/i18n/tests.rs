@@ -498,6 +498,7 @@ fn mongolian_is_registered_and_resolves_embedded_locales() {
         assert_eq!(Lang::from_pref(tag), mn, "{tag}");
     }
     assert_eq!(mn.name(), "Монгол");
+    assert!(mn.complete_menus());
     assert_eq!(mn.dir(), Dir::Ltr);
     assert_eq!(tr(mn, "untranslated test label"), "untranslated test label");
     super::system::with_system_tags(&["mn-MN"], || assert_eq!(system_lang(), mn));
