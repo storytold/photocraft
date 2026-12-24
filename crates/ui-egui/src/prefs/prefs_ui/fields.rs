@@ -664,7 +664,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     page_tooltips(&mut rules);
 
     // Rows the app draws itself (`PrefsCustom`).
-    for path in ["tools.pressureCurve", "scratchDisks.disks", "fileHandling.recentFiles", "type.favoriteFonts"] {
+    tweak(&mut rules, "scratchDisks.disks", |r| r.group("Scratch Disks").custom_rows());
+    tweak(&mut rules, "scratchDisks.sizeLimitMb", |r| r.group("Scratch Disks"));
+    for path in ["tools.pressureCurve", "fileHandling.recentFiles", "type.favoriteFonts"] {
         tweak(&mut rules, path, |r| r.custom());
     }
     transparency_gamut_page(&mut rules);

@@ -778,7 +778,7 @@ fn no_room(dir: &Path, cap: Option<u64>) -> String {
 /// of zero, as some FUSE and WebDAV mounts do), which disables only the free-space check, not
 /// spilling; [`free_space_unmeasured`] tells the user.
 #[cfg(any(unix, windows))]
-fn free_space(dir: &Path) -> Option<(u64, u64)> {
+pub(crate) fn free_space(dir: &Path) -> Option<(u64, u64)> {
     let dir = std::fs::canonicalize(dir).ok()?;
     let (available, total) = volume_space(&dir)?;
     known_space(with_purgeable_space(&dir, available, total), total)
