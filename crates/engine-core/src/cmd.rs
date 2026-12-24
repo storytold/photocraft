@@ -173,6 +173,8 @@ pub mod sample_cmds;
 pub mod select_extra_cmds;
 pub mod selection_cmds;
 #[cfg(test)]
+mod selective_color_refusals_tests;
+#[cfg(test)]
 mod set_colors_range_tests;
 pub mod slice_cmds;
 pub mod smart_cmds;
