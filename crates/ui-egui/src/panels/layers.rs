@@ -177,6 +177,9 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     // The right-click that opens a row menu lands on this pass; later passes rebuild the same menu.
     let right_clicked = ctx.input(|i| i.pointer.secondary_clicked() && i.pointer.interact_pos().is_some_and(|p| out.response.rect.contains(p)));
+    if out.requests_taken {
+        crate::haptics::on_layer_drop(app, out.drop_preview);
+    }
     super::layers_events::apply_layers_events(app, &ctx, out.events);
     crate::smart_ui::after_pass(app, &ctx, right_clicked);
 }

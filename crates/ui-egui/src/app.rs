@@ -68,6 +68,7 @@ impl PhotocraftApp {
             thumbnail_cache: std::sync::Arc::new(std::sync::Mutex::new(crate::home_recent_ui::ThumbnailCache::default())),
             canvas_tools: Default::default(),
             live_stroke: None,
+            waiting_edit: None,
             committed_stroke: None,
             retouch_from_live: false,
             transform_controls_ignore_press: false,
@@ -93,6 +94,7 @@ impl PhotocraftApp {
             adjust_previous: None,
             reorder_preview: None,
             reorder_preview_hit: false,
+            haptics_shown: Default::default(),
             patch_preview: None,
             cam_preview: None,
             cam_drag: None,
@@ -142,6 +144,7 @@ impl PhotocraftApp {
             properties_hidden: 0,
             properties_transform_rect: None,
             properties_transform_holds_enter: false,
+            warp_apply_waits: None,
             dialog_dropper: None,
             dialog_dropper_tool: None,
             layer_style_child: None,
@@ -351,6 +354,7 @@ impl eframe::App for PhotocraftApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        crate::haptics::apply_preference(self);
         self.logic_frame(ctx, frame);
     }
 
