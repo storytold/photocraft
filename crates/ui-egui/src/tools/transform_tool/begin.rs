@@ -536,7 +536,7 @@ pub(crate) fn on_prepared(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
     }
     if opened && p.warp {
         let ctx = app.ctx().clone();
-        if let Err(error) = enter_warp_from_menu(app, &ctx) {
+        if let Err(error) = open_in_warp(app, &ctx) {
             app.ui.status = error;
         }
     }
@@ -1095,8 +1095,25 @@ pub fn begin_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
             cancel(app);
             return Err(why.into());
         }
+        return open_in_warp(app, ctx);
     }
     enter_warp_from_menu(app, ctx)
+}
+
+/// Warp mode on the box the Warp command itself opened: Undo stays in it (#29243).
+fn open_in_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
+    let entered = enter_warp_from_menu(app, ctx);
+    let warping = app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_some());
+    if let Some(pv) = app.transform_preview.as_mut() {
+        pv.opened_in_warp = warping;
+    }
+    // The opening is its own undo step at once, not with whatever edit comes before the next pass: Undo of that edit
+    // must not reach the box, which `undo_leaves_opening_warp` refuses.
+    let now = app.nudge_bundle.now;
+    if warping && let Some(t) = app.ui.transform.as_mut() {
+        t.session.settle(now, false);
+    }
+    entered
 }
 
 fn enter_warp_from_menu(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
