@@ -1567,11 +1567,13 @@ fn a_large_layer_drags_as_a_snapshot_only_where_that_looks_like_the_live_drag() 
         ("in a group with a mask", |app| in_group(app, |g| g.mask = Some(photocraft_doc::LayerMask::reveal_all()))),
         ("in a faded group", |app| in_group(app, |g| g.opacity = 0.5)),
         ("in Pixel Art Preview", |app| app.ui.view.pixel_art_preview = true),
-        ("holding pixels in two far corners only", |app| {
+        ("holding three small patches far apart only", |app| {
             edit_active(app, |l| {
                 let s = l.surface_mut().unwrap();
                 *s = photocraft_raster::Surface::new(s.format());
                 s.fill_rect(Rect::new(0, 0, 99, 99), &[1.0, 0.0, 0.0, 1.0]);
+                // Where the drag starts.
+                s.fill_rect(Rect::new(2000, 20, 2099, 119), &[1.0, 0.0, 0.0, 1.0]);
                 s.fill_rect(Rect::new(2973, 1949, 3072, 2048), &[1.0, 0.0, 0.0, 1.0]);
             });
         }),
