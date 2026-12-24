@@ -382,8 +382,8 @@ fn kept_over_hidden(app: &mut PhotocraftApp, shell: Option<&ShellCx>, tools: boo
         return None;
     };
     let mut keep: BTreeSet<PanelKey> = match (layout.group(&place), layout.node_of(&place)) {
-        (Some(group), _) => group.panels.iter().map(|panel| PanelKey::of(panel)).collect(),
-        (None, Some(Node::Tabs { panels, .. })) => panels.iter().map(|panel| PanelKey::of(panel)).collect(),
+        (Some(group), _) => group.panels.iter().map(PanelKey::of).collect(),
+        (None, Some(Node::Tabs { panels, .. })) => panels.iter().map(PanelKey::of).collect(),
         _ => BTreeSet::from([PanelKey::of(&over.panel)]),
     };
     if tools {
