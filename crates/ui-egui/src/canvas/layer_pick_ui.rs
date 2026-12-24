@@ -150,8 +150,11 @@ pub fn select_topmost(app: &mut PhotocraftApp, x: f64, y: f64) -> bool {
 /// Choose a layer from the menu: select it (one `layer.select`) and close the menu.
 pub fn choose(app: &mut PhotocraftApp, layer: u64) {
     app.ui.canvas_tool_menu = None;
-    if let Err(e) = app.run("layer.select", json!({"layer": layer, "mode": "replace"})) {
-        app.ui.status = e;
+    match app.run("layer.select", json!({"layer": layer, "mode": "replace"})) {
+        Ok(_) => {
+            crate::layer_filter_ui::settle::refuse_hidden_pick(app);
+        }
+        Err(e) => app.ui.status = e,
     }
 }
 
