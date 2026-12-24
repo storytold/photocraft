@@ -44,10 +44,12 @@ fn eraser_on_background_paints_background_colour_at_every_depth_and_mode() {
             let got = layer_px(&s, 20, 10);
             assert_eq!(got[3], 1.0, "{mode}/{depth}: the Background stays opaque");
             if mode == "gray" {
-                // A Gray document takes the background swatch through the sRGB tone curve, as the
-                // reference's Eraser paints it (#11940): pure red is grey 130. The Brush's own
-                // conversion of a colour into Gray was not measured and stays as it was.
-                assert!(close(got, [0.51, 0.51, 0.51, 1.0]), "{mode}/{depth}: got {got:?}");
+                // An 8-bit Gray document converts the background swatch with its gray profile, here
+                // the default Dot Gain 20 % (#28504): pure red is grey 107. Deeper ones were not
+                // measured and take it through the sRGB tone curve (#11940): grey 130. The Brush's
+                // own conversion of a colour into Gray was not measured and stays as it was.
+                let grey = if depth == 8 { 107.0 / 255.0 } else { 0.51 };
+                assert!(close(got, [grey, grey, grey, 1.0]), "{mode}/{depth}: got {got:?}");
             } else {
                 // Exactly what the Brush paints with the background colour (CMYK documents hold
                 // the colour converted into their mode).

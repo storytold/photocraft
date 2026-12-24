@@ -101,7 +101,7 @@ fn deeper_documents_masks_and_the_clear_mode_keep_the_shared_conversion() {
         assert_eq!(brush.color, crate::color_cmds::swatch_in_doc(&mask, mask.tools.background), "{profile}, mask");
 
         let mut clear = session(profile, 8, GREEN);
-        clear.execute("paint.stroke", json!({"points": [[20, 16]], "size": 9, "hardness": 1.0, "mode": "clear"})).unwrap();
+        clear.execute("paint.stroke", json!({"points": [[20, 16]], "size": 9, "hardness": 1.0, "erase": true, "mode": "clear"})).unwrap();
         assert_near(level(&mut clear), shared, &format!("{profile}, Clear mode"));
     }
 }

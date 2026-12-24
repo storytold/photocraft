@@ -102,11 +102,11 @@ fn assert_erase_and_luma_fill(mut s: Session, erased_level: i32, what: &str) {
 #[test]
 fn other_gray_working_spaces_keep_the_plain_luma_for_fill() {
     // #11940 measured the default Working Gray only; Edit › Fill keeps its behaviour in the others.
-    // The Eraser follows the profile the document is tagged with, Dot Gain 20 %.
-    for space in ["sgray", "gray-gamma-2.2"] {
+    // The Eraser follows the Working Gray, as the document has no profile of its own.
+    for (space, erased) in [("sgray", 172), ("gray-gamma-2.2", 171)] {
         let mut s = session("grayscale");
         s.execute("edit.colorSettings", json!({"workingGray": space})).unwrap();
-        assert_erase_and_luma_fill(s, 153, &format!("workingGray {space}"));
+        assert_erase_and_luma_fill(s, erased, &format!("workingGray {space}"));
     }
 }
 
