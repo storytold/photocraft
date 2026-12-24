@@ -36,6 +36,7 @@ use craft::ui::menu::Menu;
 use craft::ui::patterns::presets::{PresetBrowser, PresetEvent, PresetFns, PresetOutput, PresetRowMenu, PresetSource, PresetState, PresetView};
 use craft::ui::popover::Popover;
 use craft::ui::runtime::access::PopupKind;
+use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::overlay::CloseReason;
 
 use crate::PhotocraftApp;
@@ -119,12 +120,17 @@ fn keys_id() -> egui::Id {
 }
 
 /// What the picker keeps between passes for its keys: its popover's id, to tell whether it is the top layer, the
-/// controls whose own keys it leaves alone, and a preset to scroll into view.
+/// controls whose own keys it leaves alone, a preset to scroll into view, and the list it shows.
 #[derive(Clone, Debug, Default)]
 struct KeyState {
     popover: Option<egui::Id>,
     controls: Vec<egui::Id>,
     reveal: Option<String>,
+    /// Which list of this opening shows. A click on the list's empty part starts the next one: a list marks the row it
+    /// was last on while it has the key focus, selected or not, and a fresh one was on none (#32015).
+    list: u32,
+    /// The list just started takes the key focus from the one it replaces, so the keys stay in the picker.
+    focus_list: bool,
 }
 
 /// Whether `key` is a letter or a digit key.
@@ -241,7 +247,12 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
         let mut version = DefaultHasher::new();
         props.presets.hash(&mut version);
         let version = version.finish();
-        let reveal = kept.reveal.take();
+        // A measuring run shows nothing, so it leaves the request to the run that does: with the row brought into view
+        // the list moves its own mark to it, and only the selected row is lit (#32015).
+        let measuring = craft::ui::runtime::measure::active(ui.ctx());
+        let reveal = if measuring { kept.reveal.clone() } else { kept.reveal.take() };
+        let browser_id = key.with(("list", kept.list));
+        let focus_list = std::cell::Cell::new(kept.focus_list);
         // The popover's layer, for its size: the size `ui.inspect` reports.
         let layer = std::cell::Cell::new(None);
         // Whether the user has resized the picker with its grip in this session: until then the list keeps to six
@@ -298,6 +309,7 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                             .show(ui, |ui, _| {
                                 let presets = props.presets.as_slice();
                                 let mut browser = PresetBrowser::new(tl!("Tool Presets").to_owned(), Bind::bound(&mut state), &source)
+                                    .browser_id(browser_id)
                                     .view_lock(PresetView::List)
                                     .row_menu(PresetRowMenu::Host)
                                     .row_items(move |key: &PresetKey| tool_preset_picker_row_items(presets, key))
@@ -318,7 +330,11 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                                     browser = browser.reveal(PresetKey::Item(name.clone()));
                                 }
                                 let out = browser.show(ui);
-                                let empty_click = empty_click(ui, opener, props, &out);
+                                let list = FocusTarget::Id(PresetBrowser::<PresetKey>::list_id(browser_id));
+                                if focus_list.get() && focus::request(ui.ctx(), list) {
+                                    focus_list.set(false);
+                                }
+                                let empty_click = empty_click(ui, opener, &out);
                                 // A body may run more than once in a pass; only a run that read input reports anything.
                                 if listed.is_none() || !out.events.is_empty() || empty_click {
                                     listed = Some((out.events, empty_click));
@@ -363,6 +379,7 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
         ui.ctx().data_mut(|d| d.insert_temp(key, state));
         kept.popover = popover_layer.get();
         kept.controls = controls;
+        kept.focus_list = focus_list.get();
         let area = layer.get().and_then(|layer| ui.ctx().memory(|m| m.area_rect(layer.id)));
         let size = area.map(|rect| rect.size());
         if let Some(size) = size {
@@ -428,7 +445,7 @@ fn room(ctx: &egui::Context, icon: egui::Rect) -> (egui::Rect, ResizeEdges, egui
 /// its response never reports a click (only its rows sense clicks). So the empty press is read from the pointer: a
 /// primary press inside the browser and a release there, barely moved, that picked no row. egui clears press_origin on
 /// the release pass, so the press point is kept across passes.
-fn empty_click(ui: &egui::Ui, opener: &egui::Response, props: &PickerProps, out: &PresetOutput<PresetKey>) -> bool {
+fn empty_click(ui: &egui::Ui, opener: &egui::Response, out: &PresetOutput<PresetKey>) -> bool {
     let rect = out.response.rect;
     let press_key = opener.id.with("tool-preset-picker-empty-press");
     let mut press_at: Option<egui::Pos2> = ui.ctx().data(|d| d.get_temp(press_key));
@@ -457,8 +474,7 @@ fn empty_click(ui: &egui::Ui, opener: &egui::Response, props: &PickerProps, out:
         ui.ctx().data_mut(|d| d.remove_temp::<egui::Pos2>(press_key));
     }
     let at = ui.ctx().input(|i| i.pointer.interact_pos());
-    props.selected.is_some()
-        && rect.is_finite()
+    rect.is_finite()
         && released
         && at.is_some_and(|p| rect.contains(p))
         // Not a click on a menu or dialog over the picker.
@@ -499,6 +515,12 @@ pub(super) fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, event: PickerE
         // No preset is applied and the picker stays open; only its highlight goes (#19788).
         PickerEvent::Deselect => {
             app.ui.presets_ui.selected.remove("toolPresets");
+            ctx.data_mut(|d| {
+                let kept = d.get_temp_mut_or_default::<KeyState>(keys_id());
+                kept.list = kept.list.wrapping_add(1);
+                kept.focus_list = true;
+            });
+            ctx.request_repaint();
         }
         PickerEvent::CurrentToolOnly(on) => remember_current_tool_only(app, on),
         // The same path as the panel menu's row: New, Rename and Delete open their dialogs, the rest apply at once.
