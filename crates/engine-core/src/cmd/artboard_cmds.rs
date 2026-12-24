@@ -1556,23 +1556,19 @@ pub fn write_jpeg_pdf(one: &Document, path: &str, quality: f64, embed_icc: bool,
     let guard = ScratchGuard::new(one)?;
     let save = SaveOpts { quality: Some(quality), embed_icc: Some(false), ..SaveOpts::default() };
     let mut warnings = Vec::new();
-    let page_of = |doc: &Document| -> Result<(Vec<u8>, Option<std::sync::Arc<Vec<u8>>>)> {
-        let colours = if embed_icc { PageColours::Jpeg } else { PageColours::Srgb };
-        let icc = embed_icc.then(|| crate::color_cmds::composite_profile(doc).to_bytes());
-        Ok((jpeg_page_masked(doc, save, colours, false, cmd)?.0, icc))
-    };
     // The grey samples of a Duotone document take their ink colours from a display adjustment (the gray profile can't
     // add them back), so the page is flattened from an RGB copy that has it.
-    let (page, icc) = match crate::mode_cmds::display_document(one) {
-        Some(mut shown) => {
-            warnings.push(format!("Duotone ({} inks) written as RGB", one.duotone.as_ref().map_or(0, |d| d.inks.len())));
-            shown.mode = ColorMode::Rgb;
-            shown.icc_profile = None;
-            shown.duotone = None;
-            page_of(&shown)?
-        }
-        None => page_of(one)?,
-    };
+    let shown = crate::mode_cmds::display_document(one).map(|mut shown| {
+        warnings.push(format!("Duotone ({} inks) written as RGB", one.duotone.as_ref().map_or(0, |d| d.inks.len())));
+        shown.mode = ColorMode::Rgb;
+        shown.icc_profile = None;
+        shown.duotone = None;
+        shown
+    });
+    let source = shown.as_ref().unwrap_or(one);
+    let colours = if embed_icc { PageColours::Jpeg } else { PageColours::Srgb };
+    let page = jpeg_page_masked(source, save, colours, false, cmd)?.0;
+    let icc = embed_icc.then(|| crate::color_cmds::composite_profile(source).to_bytes());
     guard.check()?;
     let page = (one.size.width, one.size.height, one.resolution_dpi, page, None);
     write_file(path, &raster_pdf_masked(&[page], icc.as_ref().map(|b| b.as_slice())))?;
