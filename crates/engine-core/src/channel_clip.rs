@@ -145,6 +145,35 @@ pub(crate) fn cut(s: &mut Session, id: LayerId, k: usize) -> Result<Value> {
     Ok(r)
 }
 
+/// Cut the alpha channel or Quick Mask that `p` names (#31169): copy it as [`copy`] does, then fill
+/// the selected area (or the canvas) of it with the background colour, as gray. One history step.
+/// When the fill fails, the clipboard keeps what it held.
+pub(crate) fn cut_target(s: &mut Session, p: &Value) -> Result<Value> {
+    let held = s.clipboard.as_ref().cloned();
+    let r = copy(s, p)?.ok_or_else(|| EngineError::Other("no channel is targeted".into()))?;
+    let bg = s.tools.background;
+    let filled = s.edit("Cut Pixels", |doc, _| {
+        // A spot channel stores ink: the fill goes over its tone, then back to ink, as a paste does.
+        let canvas = doc.bounds();
+        let ink = crate::channel_cmds::is_spot_target(doc, p).then(|| doc.selection.as_ref().map_or(canvas, |m| m.content_bounds().intersect(&canvas)));
+        if let Some(area) = ink {
+            crate::channel_cmds::invert_region(crate::channel_cmds::target_surface(doc, None, p)?.0, area)?;
+        }
+        crate::channel_cmds::clear_channel(doc, p, bg)?;
+        if let Some(area) = ink {
+            let (surf, _) = crate::channel_cmds::target_surface(doc, None, p)?;
+            crate::channel_cmds::invert_region(surf, area)?;
+            surf.prune();
+        }
+        Ok(())
+    });
+    if let Err(e) = filled {
+        *s.clipboard = held;
+        return Err(e);
+    }
+    Ok(r)
+}
+
 /// Copy reads only: with an alpha channel targeted it needs no pixel layer.
 pub(crate) fn copies_alpha_channel(s: &Session) -> bool {
     s.active().is_some_and(|st| matches!(st.channel_view.target, ChannelTarget::Alpha(i) if i < st.doc.channels.len()))

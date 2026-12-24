@@ -1515,10 +1515,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 // An alpha channel or the Quick Mask is cut alone, whatever layer is active (#31169).
                 if crate::channel_cmds::is_channel_target(p) {
-                    let result = crate::channel_clip::copy(s, p)?.ok_or_else(|| EngineError::Other("no channel is targeted".into()))?;
-                    let bg = s.tools.background;
-                    s.edit("Cut Pixels", |doc, _| crate::channel_cmds::clear_channel(doc, p, bg))?;
-                    return Ok(result);
+                    return crate::channel_clip::cut_target(s, p);
                 }
                 // Refuse a locked layer before copying, so a refused Cut leaves the clipboard alone.
                 let colors = crate::color_channels::target(s, p)?.filter(|c| c.len() > 1 || p.get("target").is_some() || p.get("layer").is_some());

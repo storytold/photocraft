@@ -105,3 +105,43 @@ fn cut_on_a_missing_channel_is_refused() {
         assert!(*doc(&s) == before, "{params}");
     }
 }
+
+#[test]
+fn cut_with_a_white_background_leaves_no_ink_in_a_spot_channel() {
+    for depth in [8, 16, 32] {
+        let mut s = session("rgb", depth);
+        select(&mut s, 0, 16);
+        s.execute("channel.newSpot", json!({})).unwrap();
+        s.execute("channel.target", json!({"channel": {"alpha": 0}})).unwrap();
+        select(&mut s, 4, 8);
+        s.tools.background = [1.0, 1.0, 1.0, 1.0];
+        let ink = |s: &Session, at: i32| doc(s).channels[0].surface.sample_channel(at, at, 0);
+        assert_eq!((ink(&s, 5), ink(&s, 14)), (1.0, 1.0), "{depth}");
+        s.execute("edit.cut", json!({})).unwrap();
+        assert_eq!((ink(&s, 5), ink(&s, 14), ink(&s, 20)), (0.0, 1.0, 0.0), "{depth}: only the cut area loses its ink");
+        assert_eq!(clip(&s, 5), vec![0.0, 1.0], "{depth}: the clip holds the ink's tone");
+    }
+}
+
+#[test]
+fn a_cut_that_runs_out_of_memory_keeps_the_clipboard_and_the_mask() {
+    let mut s = session("rgb", 8);
+    s.execute("edit.copy", json!({})).unwrap();
+    let held = s.clipboard.as_ref().unwrap().surface.clone();
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    select(&mut s, 4, 8);
+    let before = doc(&s).clone();
+    // Fail each allocation of the cut in turn, until none is left to fail.
+    let mut failures = 0;
+    loop {
+        crate::allocation::fail_after_for_test(failures);
+        if s.execute("edit.cut", json!({})).is_ok() {
+            break;
+        }
+        assert!(s.clipboard.as_ref().unwrap().surface == held, "allocation {failures}: the clipboard");
+        assert!(*doc(&s) == before, "allocation {failures}: the document");
+        failures += 1;
+    }
+    assert!(failures > 0);
+    assert!(s.clipboard.as_ref().unwrap().surface != held);
+}
