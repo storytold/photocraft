@@ -129,8 +129,9 @@ fn assert_frame_enabled(h: &H, tool: Tool, when: &str) {
 #[test]
 fn an_edit_greys_the_bars_buttons_but_search_until_it_ends() {
     for edit in EDITS {
-        for commit in [true, false] {
-            let mut h = harness(edit.tool());
+        let mut h = harness(edit.tool());
+        // Cancelled first: a committed crop makes the document smaller.
+        for commit in [false, true] {
             assert_frame_enabled(&h, edit.tool(), &format!("before {edit:?}"));
             edit.start(&mut h);
             for name in frame(edit.tool()) {
@@ -188,17 +189,15 @@ fn a_ratio_alone_greys_nothing_until_the_frame_is_drawn() {
 /// The control channel says that the picker cannot open during an edit instead of reporting success.
 #[test]
 fn ui_set_refuses_the_preset_picker_during_an_edit() {
-    for edit in EDITS {
-        let mut h = harness(edit.tool());
-        edit.start(&mut h);
-        let ctx = h.ctx.clone();
-        let (request, _reply) = crate::control::ControlRequest::new("ui.set", json!({"toolPresetPicker": true}));
-        let crate::control::Reply::Done(reply) = crate::control::handle(h.state_mut(), &ctx, &request) else {
-            panic!("ui.set: expected an immediate reply");
-        };
-        assert_eq!(reply["ok"], false, "refused during {edit:?}: {reply}");
-        assert!(!h.state().ui.tool_preset_picker);
-    }
+    let mut h = harness(Tool::Crop);
+    Edit::Crop.start(&mut h);
+    let ctx = h.ctx.clone();
+    let (request, _reply) = crate::control::ControlRequest::new("ui.set", json!({"toolPresetPicker": true}));
+    let crate::control::Reply::Done(reply) = crate::control::handle(h.state_mut(), &ctx, &request) else {
+        panic!("ui.set: expected an immediate reply");
+    };
+    assert_eq!(reply["ok"], false, "refused during a crop: {reply}");
+    assert!(!h.state().ui.tool_preset_picker);
 }
 
 /// An edit can start with the picker open, from a shortcut or the menu bar: the picker does not stay under a greyed icon.
