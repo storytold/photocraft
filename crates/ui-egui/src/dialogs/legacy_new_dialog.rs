@@ -233,12 +233,8 @@ impl SizePreset {
 }
 
 /// Settings of `size` pixels shown in pixels.
-#[allow(clippy::field_reassign_with_default)] // `DocumentOptions` is `#[non_exhaustive]`: it cannot be built with a struct expression here.
 fn pixels(size: PixelSize, ppi: f64) -> DocumentOptions {
-    let mut options = DocumentOptions::default();
-    options.size = size;
-    options.pixels_per_inch = ppi;
-    options
+    DocumentPreset::new("", "", size.width, size.height, ppi).pixel_sized().options(ppi, ppi)
 }
 
 /// A type with a Size list: groups of sizes, a separator between two groups.
@@ -304,14 +300,20 @@ impl Setup {
         self.types.iter().find(|(listed, _)| *listed == kind).map_or(&[], |(_, groups)| groups)
     }
 
-    /// The default size: 16 x 12 cm at 300 ppi, or with an inch ruler the New Document dialog's default size.
+    /// Whether the Color Profile list of `mode` has `profile`.
+    fn lists_profile(&self, mode: ColorMode, profile: &str) -> bool {
+        profile == new_doc_ui::UNMANAGED || self.profiles.iter().any(|listed| listed.mode == mode && listed.others.iter().any(|other| other == profile))
+    }
+
+    /// The default size at the print resolution: 16 x 12 cm, or with an inch ruler the New Document dialog's default size.
     fn default_size(&self) -> DocumentOptions {
         if self.inches {
             let default = PresetCategory::standard().into_iter().flat_map(|c| c.presets).find(|p| p.id == "default");
-            return default.map_or_else(DocumentOptions::default, |preset| preset.options(300.0, 72.0));
+            return default.map_or_else(DocumentOptions::default, |preset| preset.options(self.print_ppi, self.screen_ppi));
         }
         let paper = [16.0 / 2.54, 12.0 / 2.54];
-        let mut options = pixels(PixelSize::new((paper[0] * 300.0_f64).round() as u32, (paper[1] * 300.0_f64).round() as u32), 300.0);
+        let [width, height] = paper.map(|inches: f64| (inches * self.print_ppi).round() as u32);
+        let mut options = pixels(PixelSize::new(width, height), self.print_ppi);
         options.unit = UnitKind::Centimetres;
         options.resolution_unit = UnitKind::PixelsPerCentimetre;
         options.paper = Some(paper);
@@ -328,12 +330,15 @@ struct Form {
     options: DocumentOptions,
     size: LinkedSize,
     height_unit: UnitKind,
+    /// The width and height in inches that edits of the resolution keep, `None` for a side in pixels. Read from the
+    /// fields by the first such edit, and dropped once a size or its unit changes.
+    lengths: Option<[Option<f64>; 2]>,
 }
 
 impl Default for Form {
     fn default() -> Self {
         let options = DocumentOptions::default();
-        Self { kind: DocumentType::default(), preset: None, size: LinkedSize::new(options.size), height_unit: options.unit, options }
+        Self { kind: DocumentType::default(), preset: None, size: LinkedSize::new(options.size), height_unit: options.unit, lengths: None, options }
     }
 }
 
@@ -346,12 +351,16 @@ impl Form {
         size.set_unit(options.unit);
         size.set_resolution_unit(options.resolution_unit);
         self.size = size;
+        self.lengths = None;
     }
 
-    /// Opens on the settings of an earlier document.
+    /// Opens on the settings of an earlier document. A profile no longer installed gives way to the working one, which
+    /// is what the Color Profile row shows for it.
     fn restore(&mut self, options: DocumentOptions, setup: &Setup) {
         self.height_unit = options.unit;
         self.options = options;
+        let mode = self.options.color_mode;
+        self.options.profile = self.options.profile.take().filter(|profile| setup.lists_profile(mode, profile));
         self.changed();
         self.relink(setup);
     }
@@ -421,38 +430,54 @@ impl Form {
         size
     }
 
+    fn set_width(&mut self, value: f64) {
+        self.lengths = None;
+        self.size.set_width(value);
+    }
+
     fn set_height(&mut self, value: f64) {
+        self.lengths = None;
         let mut size = self.height();
         size.set_height(value);
         size.set_unit(self.size.unit());
         self.size = size;
     }
 
+    fn set_width_unit(&mut self, unit: UnitKind) {
+        self.lengths = None;
+        self.size.set_unit(unit);
+    }
+
+    fn set_height_unit(&mut self, unit: UnitKind) {
+        self.lengths = None;
+        self.height_unit = unit;
+    }
+
     /// Sets the resolution. A side in a physical unit keeps its length and a side in pixels its pixels, each side by its
-    /// own unit. The lengths go in as the model's paper, so the pixels round once from them and not from the pixels of
-    /// the resolution before: going to 72 ppi and back gives the size there was.
+    /// own unit. The pixels come from the lengths the first edit found, not from the resolution before: typing 150 passes
+    /// through 1 ppi, where a small side is held at one pixel, which is no longer its length.
     fn set_resolution(&mut self, value: f64, points_per_inch: f64) {
-        // A side's length in inches; `None` for a side in pixels, whose length follows the resolution.
         let inches = |shown: f64, unit: UnitKind| unit.per_inch(points_per_inch).map(|per_inch| shown / per_inch);
         let height = self.height();
-        let lengths = [inches(self.size.width(), self.size.unit()), inches(height.height(), height.unit())];
-        let anchored = |size: &LinkedSize| {
-            let (pixels, ppi) = (size.pixels(), size.pixels_per_inch());
-            let [width, height] = lengths;
-            size.clone().paper(Some([width.unwrap_or(f64::from(pixels.width) / ppi), height.unwrap_or(f64::from(pixels.height) / ppi)]))
-        };
-        self.size = anchored(&self.size);
-        let mut by_height = self.height();
-        by_height.set_resolution(value);
+        let lengths = self.lengths.unwrap_or_else(|| [inches(self.size.width(), self.size.unit()), inches(height.height(), height.unit())]);
+        self.lengths = Some(lengths);
+        let [width, height] = lengths;
+
+        let unit = self.size.unit();
+        self.size.set_unit(UnitKind::Pixels);
         self.size.set_resolution(value);
-        let height = by_height.pixels().height;
-        if self.size.pixels().height != height {
-            let unit = self.size.unit();
-            self.size.set_unit(UnitKind::Pixels);
-            self.size.set_height(f64::from(height));
-            self.size.set_unit(unit);
+        let ppi = self.size.pixels_per_inch();
+        if let Some(inches) = width {
+            self.size.set_width((inches * ppi).round());
         }
-        self.size = anchored(&self.size);
+        if let Some(inches) = height {
+            self.size.set_height((inches * ppi).round());
+        }
+        self.size.set_unit(unit);
+        // The fields show the lengths, not the rounded pixels' ones. A side in pixels has the length it has now.
+        let pixels = self.size.pixels();
+        let paper = [width.unwrap_or(f64::from(pixels.width) / ppi), height.unwrap_or(f64::from(pixels.height) / ppi)];
+        self.size = self.size.clone().paper(Some(paper));
     }
 
     /// Writes the size model back into the settings.
@@ -602,7 +627,10 @@ impl StackDialog for LegacyNew {
                 if !SIZE_UNITS.contains(&unit) {
                     return Err(refused());
                 }
-                self.form.height_unit = unit;
+                self.form.set_height_unit(unit);
+            }
+            "pixelAspect" if self.form.kind.is_artboard() && value.as_str() != Some(SQUARE_PIXELS) => {
+                return Err("artboards have square pixels".to_owned());
             }
             _ => {
                 let before = self.form.clone();
@@ -728,17 +756,17 @@ fn size_rows(ui: &mut egui::Ui, form: &mut Form, words: &NewDocumentWords, units
 
     let (number, unit) = row(ui, "width", &words.width, &words.width_unit, &form.size, Side::Width);
     if let Some(number) = number {
-        form.size.set_width(number);
+        form.set_width(number);
     }
     if let Some(unit) = unit {
-        form.size.set_unit(unit);
+        form.set_width_unit(unit);
     }
     let (number, unit) = row(ui, "height", &words.height, &words.height_unit, &form.height(), Side::Height);
     if let Some(number) = number {
         form.set_height(number);
     }
     if let Some(unit) = unit {
-        form.height_unit = unit;
+        form.set_height_unit(unit);
     }
     let (number, unit) = row(ui, "resolution", &words.resolution, &words.resolution_unit, &form.size, Side::Resolution);
     if let Some(number) = number {
@@ -864,7 +892,7 @@ fn advanced_rows(ui: &mut egui::Ui, form: &mut Form, setup: &Setup, words: &NewD
     let mut profiles = vec![Entry::new(None, working), Entry::new(Some(new_doc_ui::UNMANAGED.to_owned()), words.dont_color_manage.clone())];
     profiles.extend(others.iter().map(|name| Entry::new(Some(name.clone()), name.clone())));
     Field::new(words.profile.clone()).id_salt("profile").show(ui, |ui, _| {
-        let current = options.profile.clone().filter(|profile| profile == new_doc_ui::UNMANAGED || others.contains(profile));
+        let current = options.profile.clone().filter(|profile| setup.lists_profile(options.color_mode, profile));
         let shown = Select::new(words.profile.clone(), Bind::given(current), &profiles).sizing(Sizing::FillWidth).show(ui);
         if let Some(profile) = shown.value().cloned() {
             options.profile = profile;

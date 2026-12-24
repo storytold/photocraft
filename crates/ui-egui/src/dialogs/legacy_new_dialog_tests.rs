@@ -2,11 +2,13 @@
 //! dialog; off, the New Document dialog.
 
 use craft::ui::dialog::DialogId;
+use craft::ui::patterns::form_dialogs::DocumentOptions;
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use photocraft_doc::Document;
+use photocraft_engine::prefs::Unit;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -215,6 +217,34 @@ fn a_length_keeps_its_size_through_a_lower_resolution() {
 }
 
 #[test]
+fn a_length_survives_a_resolution_that_clamps_its_pixels() {
+    let mut h = harness(true);
+    let id = open(&mut h);
+    set(&mut h, id, "documentType", json!("usPaper"));
+    set(&mut h, id, "unit", json!("centimetres"));
+    type_number(&mut h, "Width", "1");
+    // Key by key: at 1 ppi the centimetre is held at one pixel, an inch.
+    h.get_by_role_and_label(Role::SpinButton, "Resolution").click();
+    h.run_steps(2);
+    tap(&mut h, Key::A, Modifiers::COMMAND);
+    for key in ["1", "5", "0"] {
+        h.event(Event::Text(key.into()));
+        h.run_steps(2);
+    }
+    tap(&mut h, Key::Tab, Modifiers::NONE);
+    h.run_steps(4);
+    let shown = fields(&h, id);
+    assert_eq!((number(&shown["pixelsPerInch"]), number(&shown["size"]["width"])), (150.0, 59.0), "1 cm at 150 ppi");
+
+    // 200 inches at 3000 ppi are held at the most pixels a side can have.
+    set(&mut h, id, "unit", json!("inches"));
+    type_number(&mut h, "Width", "200");
+    type_number(&mut h, "Resolution", "3000");
+    type_number(&mut h, "Resolution", "150");
+    assert_eq!(number(&fields(&h, id)["size"]["width"]), 200.0 * 150.0);
+}
+
+#[test]
 fn a_side_in_pixels_takes_its_length_from_the_new_resolution() {
     let mut h = harness(true);
     let id = open(&mut h);
@@ -243,6 +273,51 @@ fn the_type_follows_an_artboard_flag_set_by_automation() {
     assert_eq!(fields(&h, id)["documentType"], "custom");
     set(&mut h, id, "artboard", json!(true));
     assert_eq!(fields(&h, id)["documentType"], "artboard");
+}
+
+#[test]
+fn an_artboard_type_refuses_another_pixel_aspect() {
+    let mut h = harness(true);
+    let id = open(&mut h);
+    set(&mut h, id, "documentType", json!("web"));
+    let before = fields(&h, id);
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().framework.dialogs.set_json_field(&ctx, id, "pixelAspect", json!("d1DvPal")).is_err());
+    h.run_steps(2);
+    assert_eq!(fields(&h, id), before, "the refused value changes nothing");
+}
+
+#[test]
+fn a_remembered_profile_that_is_gone_gives_way_to_the_working_one() {
+    let mut h = harness(true);
+    let mut last = serde_json::to_value(DocumentOptions::default()).unwrap();
+    last["profile"] = json!("no-such-profile.icc");
+    let last: DocumentOptions = serde_json::from_value(last).unwrap();
+    craft::ui::runtime::memory::set_saved_value(&h.ctx, &super::new_doc_ui::LAST_CREATED, Some(last));
+    open(&mut h);
+    press(&mut h, "OK");
+    assert_eq!(h.state().session.documents().len(), 1, "OK creates the document");
+}
+
+#[test]
+fn the_default_size_takes_the_print_resolution() {
+    for rulers in [Unit::Centimeters, Unit::Inches] {
+        let mut h = harness(true);
+        let print = |h: &mut AppHarness, ppi: f32| {
+            h.state_mut().session.edit_prefs(|prefs| {
+                prefs.units_and_rulers.rulers = rulers;
+                prefs.units_and_rulers.print_resolution = ppi.into();
+            });
+            let id = open(h);
+            let shown = fields(h, id);
+            tap(h, Key::Escape, Modifiers::NONE);
+            h.run_steps(4);
+            (number(&shown["pixelsPerInch"]), number(&shown["size"]["width"]))
+        };
+        let (whole, half) = (print(&mut h, 300.0), print(&mut h, 150.0));
+        assert_eq!((whole.0, half.0), (300.0, 150.0), "{rulers:?}");
+        assert_eq!(half.1, (whole.1 / 2.0).round(), "{rulers:?}: the same length");
+    }
 }
 
 #[test]
