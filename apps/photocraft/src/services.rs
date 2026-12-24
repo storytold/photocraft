@@ -237,7 +237,7 @@ fn with_store<R>(store: &SharedRecovery, f: impl FnOnce(&mut RecoveryStore) -> R
 /// of documents open in another running PhotoCraft are that one's and are not recovered here.
 fn recovery_services(dir: Option<PathBuf>) -> Services {
     let store: SharedRecovery = Rc::new(RefCell::new(dir.map(RecoveryStore::new)));
-    let (s1, s2, s3, s4, s5) = (store.clone(), store.clone(), store.clone(), store.clone(), store.clone());
+    let (s1, s2, s3, s4, s5, s6) = (store.clone(), store.clone(), store.clone(), store.clone(), store.clone(), store.clone());
     let elsewhere = Rc::new(std::cell::Cell::new(false));
     let left = elsewhere.clone();
     Services {
@@ -263,9 +263,10 @@ fn recovery_services(dir: Option<PathBuf>) -> Services {
                 .collect()
         })),
         recovery_elsewhere: Some(Box::new(move || left.get())),
-        adopt_autosave: Some(Box::new(move |id: u64, key: &str| {
-            let _ = with_store(&store, |s| s.adopt(id, key));
+        release_recovery: Some(Box::new(move |key: &str| {
+            let _ = with_store(&s6, |s| s.unclaim(key));
         })),
+        adopt_autosave: Some(Box::new(move |id: u64, key: &str| with_store(&store, |s| s.adopt(id, key)).unwrap_or(false))),
         ..Default::default()
     }
 }
