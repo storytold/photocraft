@@ -1169,6 +1169,9 @@ fn a_costly_drag_snapshot_stays_on_the_board_holding_the_layer() {
     tx.send(photocraft_compose::Buffer { rect: Rect::new(0, 0, 1, 1), px }).unwrap();
     let ctx = egui::Context::default();
     let xf = CanvasView::new(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 800.0)), Point::new(2048.0, 2048.0), 0.1);
+    let _ = super::snapshot_shapes(&mut app, &ctx, &xf, 0);
+    // Arrived: the next frame hides the layers and draws it.
+    let _ = super::display_doc(&mut app, 0);
     let shapes = super::snapshot_shapes(&mut app, &ctx, &xf, 0);
     ctx.tex_manager().write().take_delta().clear();
     let xs: Vec<f32> = shapes
@@ -1625,6 +1628,30 @@ fn a_large_layer_drags_as_a_snapshot_only_where_that_looks_like_the_live_drag() 
     assert!(suits(&app), "two views zoomed out");
     super::super::document_windows::view_mut(&mut app, first).unwrap().zoom = 4.0;
     assert!(!suits(&app), "the other view zoomed in");
+}
+
+/// A snapshot that arrives while the pointer still rests where it pressed is not drawn over the
+/// layer the canvas goes on showing there (a faded layer would look denser); once the pointer
+/// moves, it is drawn and the canvas hides the layer.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_snapshot_never_shows_over_the_layer_it_stands_for() {
+    let mut app = large_layer_app();
+    let moving = app.session.active().unwrap().active_layer.unwrap();
+    let m = egui::Modifiers::NONE;
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 2048.0, y: 64.0, pressure: 1.0 }, m);
+    assert!(super::display_doc(&mut app, 0).is_none(), "the canvas shows the document");
+    let arrived = photocraft_compose::Buffer { rect: Rect::new(0, 0, 1, 1), px: vec![[1.0, 0.0, 0.0, 1.0]] };
+    app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).expect("a snapshot from the press on").picture = Some(arrived);
+    let ctx = egui::Context::default();
+    let xf = CanvasView::new(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 800.0)), Point::new(1536.0, 1024.0), 0.1);
+    assert!(super::display_doc(&mut app, 0).is_none(), "at rest the canvas still shows the layer");
+    assert!(super::snapshot_shapes(&mut app, &ctx, &xf, 0).is_empty(), "and nothing over it");
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 2148.0, y: 94.0, pressure: 1.0 }, m);
+    let (shown, _) = super::display_doc(&mut app, 0).expect("the canvas without the layer");
+    assert!(!shown.layer(moving).unwrap().visible);
+    assert!(!super::snapshot_shapes(&mut app, &ctx, &xf, 0).is_empty(), "the snapshot in its place");
+    ctx.tex_manager().write().take_delta().clear();
 }
 
 /// A view that stops suiting the snapshot mid-drag (zoomed in, Pixel Art Preview) sends the drag

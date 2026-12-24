@@ -419,6 +419,11 @@ pub(crate) fn snapshot_shapes(app: &mut PhotocraftApp, ctx: &egui::Context, view
         }
         s.textures.push((key, ctx.load_texture("move-drag-snapshot", image, egui::TextureOptions::LINEAR)));
     }
+    // Until the canvas hides the layers (`display_doc`: not while the pointer rests where it pressed),
+    // the picture would show them twice.
+    if p.shown.is_none() {
+        return Vec::new();
+    }
     let texture = s.textures.iter().find(|(k, _)| *k == key).map(|(_, t)| t);
     let (Some(texture), Some((dx, dy))) = (texture, offset) else { return Vec::new() };
     let Some((r, uvs)) = snapshot_quad(s.rect.translate(dx, dy), s.clip) else { return Vec::new() };
