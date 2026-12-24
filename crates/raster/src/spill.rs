@@ -886,6 +886,7 @@ fn maybe_evict() {
     if !worker || resident > budget.saturating_add(budget / 4) {
         // Beside the worker one pass is enough: when all that is left is in use, searching every
         // tile again for each one read back only keeps the readers waiting for the registry.
+        // A buffer that needs the memory now searches longer ([`make_room_pass`]).
         M.sweep(low_water(budget), if worker { 4096 } else { 1 << 16 });
     }
 }
@@ -915,12 +916,22 @@ impl Drop for Maintenance {
 /// One bounded clock pass, plus a due retry of a paused scratch disk. The caller owns
 /// scheduling and shutdown.
 pub fn maintain_budget() -> usize {
+    evict_over_budget(4096)
+}
+
+/// One pass of [`crate::memory::make_room`]: like [`maintain_budget`], but it searches up to
+/// 65,536 tiles, because the buffer is refused when the passes free too little.
+pub(crate) fn make_room_pass() -> usize {
+    evict_over_budget(1 << 16)
+}
+
+fn evict_over_budget(max_scan: usize) -> usize {
     M.retry();
     let budget = M.budget.load(Ordering::Relaxed);
     if budget == 0 || M.resident.load(Ordering::Relaxed) <= budget {
         return 0;
     }
-    M.sweep(low_water(budget), 4096)
+    M.sweep(low_water(budget), max_scan)
 }
 
 /// Change the memory budget of a configured scratch disk (the memory limit moved). A paused

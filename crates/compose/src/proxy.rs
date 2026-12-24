@@ -7,6 +7,7 @@
 use photocraft_doc::{Document, Layer, LayerContent, Size, SmartObject};
 use photocraft_geom::{Affine, Rect, TILE_SIZE, TileCoord};
 use photocraft_raster::{Surface, Tile};
+use std::ops::Range;
 use std::sync::Arc;
 
 /// Nearest-neighbour downsample of a surface by integer factor `k` (document coordinates / k).
@@ -29,30 +30,45 @@ pub fn downsample(s: &Surface, k: u32) -> Surface {
         let stop = next.div_euclid(kk) + i64::from(next.rem_euclid(kk) != 0);
         (tile as i32, stop.min(i64::from(end)) as i32)
     };
-    // One job per result tile, holding each source tile while it picks from it: a tile on the
-    // scratch disk is read back once, not once per row.
+    // One job per result tile and row of source tiles, holding each source tile while it picks
+    // from it: a tile on the scratch disk is read back once, not once per row, and a result of a
+    // tile or two (a thumbnail) still reads its rows of source tiles in parallel.
+    let row_bytes = TILE_SIZE as usize * bpp;
+    let fill_band = |(rows, xs, ys, ty): (&mut [u8], Range<i32>, Range<i32>, i32)| {
+        let at = |x: i64, y: i64| y as usize * row_bytes + x.rem_euclid(side) as usize * bpp;
+        let mut x = xs.start;
+        while x < xs.end {
+            let (tx, x_end) = run(x, xs.end);
+            if let Some(src) = s.tile(TileCoord { tx, ty }) {
+                let src = src.bytes();
+                for y in ys.clone() {
+                    let to = at(i64::from(x), i64::from(y - ys.start));
+                    let from = at(i64::from(x) * kk, (i64::from(y) * kk).rem_euclid(side));
+                    pick(&mut rows[to..to + (x_end - x) as usize * bpp], &src[from..], bpp, k as usize);
+                }
+            }
+            x = x_end;
+        }
+    };
     let fill = |(tc, tile): &mut (TileCoord, Arc<Tile>)| {
         let a = tc.rect().intersect(&area);
         let mut dst = Arc::make_mut(tile).bytes_mut();
-        let at = |x: i64, y: i64| (y.rem_euclid(side) * side + x.rem_euclid(side)) as usize * bpp;
+        let mut rest = &mut dst[i64::from(a.y0).rem_euclid(side) as usize * row_bytes..];
+        let mut bands = Vec::new();
         let mut y = a.y0;
         while y < a.y1 {
             let (ty, y_end) = run(y, a.y1);
-            let mut x = a.x0;
-            while x < a.x1 {
-                let (tx, x_end) = run(x, a.x1);
-                if let Some(src) = s.tile(TileCoord { tx, ty }) {
-                    let src = src.bytes();
-                    for y in y..y_end {
-                        let to = at(i64::from(x), i64::from(y));
-                        let from = at(i64::from(x) * kk, i64::from(y) * kk);
-                        pick(&mut dst[to..to + (x_end - x) as usize * bpp], &src[from..], bpp, k as usize);
-                    }
-                }
-                x = x_end;
-            }
-            y = y_end;
+            let (rows, below) = rest.split_at_mut((y_end - y) as usize * row_bytes);
+            bands.push((rows, a.x0..a.x1, y..y_end, ty));
+            (rest, y) = (below, y_end);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use rayon::prelude::*;
+            bands.into_par_iter().for_each(fill_band);
+        }
+        #[cfg(target_arch = "wasm32")]
+        bands.into_iter().for_each(fill_band);
     };
     let mut tiles = out.take_tiles(area);
     #[cfg(not(target_arch = "wasm32"))]
