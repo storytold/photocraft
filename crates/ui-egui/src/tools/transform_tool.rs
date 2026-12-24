@@ -26,7 +26,7 @@ mod begin;
 mod clip;
 pub(crate) use begin::video_layer_to_convert;
 #[cfg(test)]
-pub(crate) use begin::{SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVERAL};
+pub(crate) use begin::{SMART_FILTERS_GROUP, SMART_FILTERS_KEPT, SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVERAL};
 mod commit;
 mod draw;
 mod in_place;
@@ -46,6 +46,7 @@ pub use begin::{
 };
 pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
 use clip::ClipSource;
+pub(crate) use commit::apply_waiting_warp;
 pub(crate) use commit::{
     COMMIT_FIRST, SAVE_FOR_WEB, TASK_BAR_CLICK, answer_live_shape, before_save, commit_for_save, committing, greys_layer_menu, points_preset,
     transform_document, unsaved_transform,
@@ -58,7 +59,7 @@ pub(crate) use draw::{NavigatorAbove, navigator_above_key};
 pub use draw::{SessionShown, show_in_canvas};
 pub(crate) use draw::{forget_navigator_above, navigator_shapes};
 pub(crate) use draw::{moves_selection, selection_map, warp_grid_menu};
-pub(crate) use options_bar::{bar_key, bar_layout_key, note_press, owns_custom_grid, run_custom_grid};
+pub(crate) use options_bar::{bar_key, bar_layout_key, check_custom_grid, custom_grid_command, note_press, owns_custom_grid, run_custom_grid};
 pub use options_bar::{options_bar, reset_warp};
 pub(crate) use preview::show_only;
 use preview::{Above, composite_image, detach_unkept_clips};
@@ -67,6 +68,7 @@ use preview::{covering, preview_image};
 pub(crate) use preview::{has_adjustments_over, has_clipped_over, has_uncovered_over, has_visible_under, solo_layer};
 pub(crate) use preview::{poll_preview, read_surface};
 pub(crate) use sharp_type::sharpen_type;
+pub(crate) use warp::{cylinder_values, flat_warp_grid, nudge_step, nudge_warp};
 pub use warp::{edit_session_warp, picked_inner_anchor, split};
 
 /// Opens a prepared box once its job has landed (see [`Preparing`]).
@@ -187,6 +189,9 @@ pub struct OpenPreview {
     /// letters that draw outside its text box, or point type's ink past its text box (faux italic,
     /// baseline shift, overhanging glyphs, #20036). They are mapped through the frame's transform.
     texture_rect: Option<photocraft_geom::Rect>,
+    /// The pixels of the smart objects one layer's box moves (the layer, or those in the group) drawn
+    /// without their smart filters; empty when it moves none, or shows them filtered.
+    unfiltered: preview::Unfiltered,
     /// The layers under a moving layer whose blend mode reaches them, rendered for its composite
     /// (#11588).
     backdrop: crate::transform_fx::Backdrop,
@@ -247,6 +252,7 @@ impl OpenPreview {
             several: None,
             clip: None,
             texture_rect: None,
+            unfiltered: preview::Unfiltered::new(),
             backdrop: crate::transform_fx::Backdrop::default(),
             held: None,
             redo_holds: Vec::new(),
@@ -277,6 +283,8 @@ struct Several {
     /// moving layer (groups, type, shapes, smart objects, pixel layers without a selection) moves
     /// whole, so the live document holds what it moves, children and their looks included.
     lifted: Vec<(LayerId, photocraft_raster::Surface)>,
+    /// The moving smart objects without their smart filters, kept so that an edit elsewhere does not render them again.
+    unfiltered: preview::Unfiltered,
     /// The document showing only the moving layers, as last composited.
     moving: Document,
     /// The box's frame.
@@ -298,12 +306,13 @@ fn preview_authorization(app: &PhotocraftApp) -> Option<crate::services::Automat
 }
 
 impl Several {
-    /// `live` showing only the layers `ids`, with the `lifted` pixels in place of their layers'.
+    /// `live` showing only the layers `ids`, with the `lifted` pixels in place of their layers' and the
+    /// smart objects as `unfiltered` holds them, which is brought up to date first.
     /// Clipped layers whose clipping base is not moving are detached so the hidden base does not
     /// clip them away (#5239); clipping groups whose base moves with them stay clipped (#22617), except those
     /// moving whole over a base that lifts only its selected pixels: the rest of that base stays on
     /// the canvas, so clipped to the lifted part they would vanish over it.
-    fn shown(live: &Document, ids: &[LayerId], lifted: &[(LayerId, photocraft_raster::Surface)]) -> Document {
+    fn shown(live: &Document, ids: &[LayerId], lifted: &[(LayerId, photocraft_raster::Surface)], unfiltered: &mut preview::Unfiltered) -> Document {
         let mut d = live.clone();
         // Before `show_only`: whether a group base moves whole reads its children's own visibility.
         let lifted_ids: Vec<LayerId> = lifted.iter().map(|(id, _)| *id).collect();
@@ -313,7 +322,8 @@ impl Several {
             if let Some(l) = d.layer_mut(*id)
                 && l.visible
             {
-                let _ = preview::use_unfiltered_smart_pixels(live, l);
+                preview::render_unfiltered(live, l, unfiltered);
+                preview::show_unfiltered(l, unfiltered);
             }
         }
         for (id, surf) in lifted {
@@ -324,17 +334,16 @@ impl Several {
         d
     }
 
-    /// The bounds of the visible Smart Objects previewed without their filters.
+    /// The bounds of the visible Smart Objects previewed without their filters, those in groups included.
     fn unfiltered_bounds(moving: &Document, ids: &[LayerId]) -> photocraft_geom::Rect {
         ids.iter()
-            .filter_map(|&id| {
-                let layer = moving.layer(id)?;
-                match &layer.content {
-                    LayerContent::Smart(smart) if layer.visible && !smart.filters_enabled && !smart.smart_filters.is_empty() => {
-                        smart.cache.as_ref().map(photocraft_raster::Surface::content_bounds)
-                    }
-                    _ => None,
+            .filter_map(|&id| moving.layer(id).filter(|layer| layer.visible))
+            .flat_map(preview::shown_within)
+            .filter_map(|layer| match &layer.content {
+                LayerContent::Smart(smart) if !smart.filters_enabled && !smart.smart_filters.is_empty() => {
+                    smart.cache.as_ref().map(photocraft_raster::Surface::content_bounds)
                 }
+                _ => None,
             })
             .filter(|bounds| !bounds.is_empty())
             .fold(photocraft_geom::Rect::EMPTY, |rect, bounds| rect.union(&bounds))
@@ -416,6 +425,8 @@ fn swap_mode_texels(pv: &mut OpenPreview) {
 struct HeldWarp {
     /// The warp as Warp mode left it: its control points in the document, over its bounds.
     warp: Warp,
+    /// Its grid with no edits, in the same patches ([`SessionWarp::flat_grid`]).
+    flat: BezierMesh,
     /// The box when the warp was held; the warp moves with the box from there.
     start: [[f64; 2]; 4],
 }
@@ -429,12 +440,21 @@ impl HeldWarp {
         if quad == self.start {
             return Some(self.warp.clone());
         }
+        self.carry(&self.warp.to_mesh(1, 1), quad).map(|mesh| Warp::custom(mesh, self.warp.bounds))
+    }
+
+    /// The warp's grid with no edits, moved as [`carried`](Self::carried) moves the warp.
+    fn carried_flat(&self, quad: [[f64; 2]; 4]) -> Option<BezierMesh> {
+        if quad == self.start { Some(self.flat.clone()) } else { self.carry(&self.flat, quad) }
+    }
+
+    fn carry(&self, mesh: &BezierMesh, quad: [[f64; 2]; 4]) -> Option<BezierMesh> {
         let h = quad_to_quad(self.start, quad)?;
-        let mesh = self.warp.to_mesh(1, 1).map_points(|p| {
+        let mesh = mesh.map_points(|p| {
             let (x, y) = h.apply(p[0], p[1]);
             [x, y]
         });
-        mesh.points.iter().flatten().all(|v| v.is_finite()).then(|| Warp::custom(mesh, self.warp.bounds))
+        mesh.points.iter().flatten().all(|v| v.is_finite()).then_some(mesh)
     }
 }
 
@@ -627,6 +647,9 @@ mod background_selection_preview_tests;
 
 #[cfg(test)]
 mod locked_alert_text_tests;
+
+#[cfg(test)]
+mod warp_position_lock_selection_tests;
 
 #[cfg(test)]
 mod sharp_type_tests;
