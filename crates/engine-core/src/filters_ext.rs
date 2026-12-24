@@ -13,8 +13,8 @@ use photocraft_algo::{
     self as algo, BlurPath, BlurQuality, BlurShape, DepthSource, DiffuseMode, Distribution, ExtrudeType, FieldPin, FilterParams, HsbModel, IrisPin, LensType,
     Light, LightKind, MezzotintType, SmartBlurMode, SpinPin, TextureChannel, TileFill, UndefinedAreas, WindMethod, ZigZagStyle,
 };
-use photocraft_color::{ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{Document, Layer};
+use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
+use photocraft_doc::{Document, Knockout, Layer, LayerContent};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -543,7 +543,7 @@ pub(crate) fn resolve_shape_path(s: &Session, id: &str, p: &mut Value) -> Result
 
 /// A flattened document (or one of its layers) as a map image, and whether it is 8-bit. Displace
 /// shifts by the map's first two channels: a CMYK or Lab document's own, red and green otherwise.
-fn map_from_document(doc: &Document, layer: Option<u64>) -> Option<(algo::Image, bool)> {
+pub(crate) fn map_from_document(doc: &Document, layer: Option<u64>) -> Option<(algo::Image, bool)> {
     let layer = layer.and_then(|l| doc.layer(photocraft_doc::LayerId(l)));
     let area = layer.and_then(Layer::surface).map(|s| s.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds());
     let levels = doc.depth == SampleType::U8;
@@ -568,16 +568,20 @@ fn native_map(doc: &Document, layer: Option<&Layer>, area: Rect) -> Option<algo:
     if area.is_empty() || u64::from(area.width()) * u64::from(area.height()) > photocraft_compose::MAX_RENDER_PIXELS {
         return None;
     }
-    // One layer is flattened as a document of its own, which keeps its channel values.
+    // One layer is flattened as a document of its own, where its blend mode has nothing to blend
+    // with (Dissolve still thins the alpha).
     let only = layer.map(|l| {
         let mut l = l.clone();
         l.clipped = false;
-        let mut one = doc.clone();
-        one.layers = vec![l].into();
-        one
+        if !matches!(l.blend, BlendMode::Dissolve | BlendMode::PassThrough) {
+            l.blend = BlendMode::Normal;
+        }
+        [l]
     });
+    let mut flat = doc.clone();
+    flat.layers = painting(only.as_ref().map_or(&doc.layers[..], |l| l.as_slice()), area).into();
     let fmt = PixelFormat::new(doc.mode, SampleType::F32, true);
-    let surface = photocraft_compose::composite_to_surface(only.as_ref().unwrap_or(doc), area, fmt, None);
+    let surface = photocraft_compose::composite_to_surface(&flat, area, fmt, None);
     // A neutral a is stored as level 128, which is an 8-bit map's zero; a deeper map's is half.
     let a_offset = if doc.depth == SampleType::U8 { 0.0 } else { 0.5 - photocraft_compose::adjust::LAB_NEUTRAL };
     let n = fmt.channels();
@@ -594,6 +598,59 @@ fn native_map(doc: &Document, layer: Option<&Layer>, area: Rect) -> Option<algo:
         })
         .collect();
     Some(algo::Image { rect: area, ch: 4, data })
+}
+
+/// `layers` without those that paint nothing over `area`, and the layers clipped to them. Left in,
+/// one with a blend mode or the like would send a Lab map through the RGB compositor, which clips
+/// its colours.
+fn painting(layers: &[Layer], area: Rect) -> Vec<Layer> {
+    let mut out = Vec::new();
+    let mut base_dropped = false;
+    let mut layers = layers.iter().peekable();
+    while let Some(layer) = layers.next() {
+        if layer.clipped && base_dropped {
+            continue;
+        }
+        let mut layer = layer.clone();
+        if let LayerContent::Group(g) = &mut layer.content {
+            g.children = painting(&g.children, area);
+        }
+        let has_clipped = !layer.clipped && layers.peek().is_some_and(|next| next.clipped);
+        let nothing = paints_nothing(&layer, area, has_clipped);
+        if !layer.clipped {
+            base_dropped = nothing;
+        }
+        if !nothing {
+            out.push(layer);
+        }
+    }
+    out
+}
+
+/// Whether `layer` adds nothing to a composite over `area`, whatever lies beneath it.
+fn paints_nothing(layer: &Layer, area: Rect, has_clipped: bool) -> bool {
+    if !layer.visible {
+        return true;
+    }
+    // With Transparency Shapes Layer off, effects and knockout need no pixels.
+    if !layer.advanced.transparency_shapes {
+        return false;
+    }
+    // Layers clipped to a base show whatever its Fill.
+    let no_fill = layer.fill_opacity <= 0.0 && !has_clipped && layer.effects.items.is_empty() && layer.advanced.knockout == Knockout::None;
+    let empty = match &layer.content {
+        LayerContent::Raster(s) => layer.video.is_none() && layer.frame.is_none() && s.default_is_clear() && s.covered_bounds().is_empty(),
+        LayerContent::Group(g) => layer.frame.is_none() && g.artboard.is_none() && g.frame_stroke.is_none() && g.children.is_empty(),
+        _ => false,
+    };
+    let masked_out = || {
+        layer.mask.as_ref().filter(|m| m.enabled && m.feather <= 0.0).is_some_and(|m| {
+            let mut values = Vec::new();
+            m.values_into(area, &mut values);
+            values.iter().all(|&v| v <= 0.0)
+        })
+    };
+    layer.opacity <= 0.0 || no_fill || empty || masked_out()
 }
 
 /// Resolves inputs that live outside the target layer: Displace's map (`mapPath`, or

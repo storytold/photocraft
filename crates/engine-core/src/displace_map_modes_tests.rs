@@ -1,6 +1,8 @@
 //! Displace reads a CMYK or Lab map by its own first two channels (#29500).
 
-use photocraft_geom::Rect;
+use photocraft_color::{BlendMode, ColorMode, SampleType};
+use photocraft_doc::{Document, Layer, LayerMask};
+use photocraft_geom::{Rect, Size};
 use serde_json::json;
 
 /// The pixel at (128, 128) after displacing an image whose red and green are each pixel's own
@@ -17,7 +19,7 @@ fn displaced(mode: &str, fill: &[f32], percent: i32, source: &str, smart: bool) 
             surface.fill_rect(Rect::new(k, 0, k + 1, 256), &[v, 0.0, 0.0, 1.0]);
         }
         let mut data = surface.read_region(Rect::new(0, 0, 256, 256));
-        for (i, p) in data.chunks_exact_mut(4).enumerate() {
+        for (i, p) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             p[1] = (i / 256) as f32 / 255.0;
         }
         surface.write_region(Rect::new(0, 0, 256, 256), &data);
@@ -67,4 +69,53 @@ fn cmyk_and_lab_maps_shift_by_their_own_channels() {
         // An RGB map still shifts by red and green.
         assert_eq!(at("rgb", &[1.0, 0.0, 0.5, 1.0], 100), [255, 0], "RGB, {source}, smart {smart}");
     }
+}
+
+/// A layer that paints nothing doesn't send a saturated Lab map through display RGB, which would
+/// clip it, and neither does the blend mode of a layer read alone.
+#[test]
+fn layers_that_paint_nothing_leave_a_lab_map_unclipped() {
+    let mut doc = Document::new("map", Size::new(4, 4), ColorMode::Lab, SampleType::U8);
+    let fmt = doc.pixel_format();
+    let mut base = Layer::raster("base", fmt);
+    base.surface_mut().unwrap().fill_rect(doc.bounds(), &[0.6, 218.0 / 255.0, 38.0 / 255.0, 1.0]);
+    let base_id = base.id.0;
+    doc.layers = vec![base].into();
+    let read = |doc: &Document, layer: Option<u64>| crate::filters_ext::map_from_document(doc, layer).unwrap().0.data.clone();
+    let want = read(&doc, None);
+
+    let mut empty = Layer::raster("empty", fmt);
+    empty.blend = BlendMode::Multiply;
+    let mut clipped = Layer::raster("clipped to empty", fmt);
+    clipped.surface_mut().unwrap().fill_rect(doc.bounds(), &[0.2, 0.5, 0.5, 1.0]);
+    clipped.clipped = true;
+    let mut transparent = clipped.clone();
+    transparent.clipped = false;
+    transparent.blend = BlendMode::Multiply;
+    let mut unfilled = transparent.clone();
+    unfilled.fill_opacity = 0.0;
+    let mut masked = transparent.clone();
+    masked.mask = Some(LayerMask::hide_all());
+    transparent.opacity = 0.0;
+    let mut group = Layer::group("empty group", vec![empty.clone()]);
+    group.blend = BlendMode::Multiply;
+    for extra in [vec![empty.clone()], vec![empty, clipped], vec![transparent], vec![unfilled], vec![masked], vec![group]] {
+        let name = extra[0].name.clone();
+        let mut more = doc.clone();
+        more.layers.extend(extra);
+        assert_eq!(read(&more, None), want, "{name}");
+    }
+
+    let mut multiplied = doc.clone();
+    multiplied.layers = multiplied
+        .layers
+        .iter()
+        .cloned()
+        .map(|mut l| {
+            l.blend = BlendMode::Multiply;
+            l
+        })
+        .collect::<Vec<_>>()
+        .into();
+    assert_eq!(read(&multiplied, Some(base_id)), want, "one Multiply layer");
 }
