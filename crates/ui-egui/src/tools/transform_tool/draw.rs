@@ -622,6 +622,7 @@ pub(super) fn show_warp(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview
         grid = grid.split(split);
     }
     grid = grid.guides(guide_look(&app.ui.tool_options.warp_guides));
+    grid = grid.rule(|mesh, edit| warp::edited_mesh(&w.warp, mesh, edit));
     let shown = grid.show_at(ui, rect);
     out.busy |= gesture_open(&shown.mesh.events);
     out.picked = shown.picked;
@@ -654,7 +655,7 @@ pub(crate) fn warp_grid_menu(app: &PhotocraftApp) -> bool {
 /// modes / Warp, the three Split Warp rows, Remove Warp Split / Convert Warp Anchor Point / Toggle Guides / Rotate
 /// Object / the rotations / the flips) with Content-Aware Scale and Puppet Warp as their own group before Rotate
 /// Object, as the box's menu has them. The Split Warp rows and Remove Warp Split are enabled as Edit › Transform enables
-/// them (Remove Warp Split only with a point on a split line picked); Toggle Guides has no command yet and is greyed.
+/// them (Remove Warp Split and Convert Warp Anchor Point only with a point on a split line picked); Toggle Guides has no command yet and is greyed.
 pub(super) fn warp_menu(app: &PhotocraftApp, t: &FreeTransform, words: &TransformMenuWords) -> Vec<Entry<TransformChoice>> {
     let mut entries: Vec<Entry<TransformChoice>> = t
         .session
@@ -665,9 +666,10 @@ pub(super) fn warp_menu(app: &PhotocraftApp, t: &FreeTransform, words: &Transfor
                 choice @ (TransformChoice::SplitWarpHorizontally
                 | TransformChoice::SplitWarpVertically
                 | TransformChoice::SplitWarpCrosswise
-                | TransformChoice::RemoveWarpSplit),
+                | TransformChoice::RemoveWarpSplit
+                | TransformChoice::ConvertWarpAnchorPoint),
             ) => {
-                // The session greys Remove Warp Split always; Edit › Transform's rules enable it with a split-line point picked.
+                // The session greys the last two always; Edit › Transform's rules enable them with a split point picked.
                 let enabled = warp_menu_command(choice).is_some_and(|id| !crate::menus::enable_rules::disabled(app, id));
                 entry.enabled(enabled)
             }
@@ -703,6 +705,7 @@ fn warp_menu_command(choice: &TransformChoice) -> Option<&'static str> {
         TransformChoice::SplitWarpVertically => Some("edit.transform.splitWarpVertically"),
         TransformChoice::SplitWarpCrosswise => Some("edit.transform.splitWarpCrosswise"),
         TransformChoice::RemoveWarpSplit => Some("edit.transform.removeWarpSplit"),
+        TransformChoice::ConvertWarpAnchorPoint => Some("edit.transform.convertWarpAnchorPoint"),
         _ => None,
     }
 }

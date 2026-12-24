@@ -909,6 +909,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
             | "edit.transform.splitWarpHorizontally"
             | "edit.transform.splitWarpVertically"
             | "edit.transform.removeWarpSplit"
+            | "edit.transform.convertWarpAnchorPoint"
     ) && (!t.layers.is_empty() || moves_group(app, t))
     {
         return Some(false);

@@ -411,7 +411,11 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     // object with a stored warp, as the reference greys them there (#12494, #12942).
     if matches!(
         id,
-        "edit.transform.splitWarpCrosswise" | "edit.transform.splitWarpHorizontally" | "edit.transform.splitWarpVertically" | "edit.transform.removeWarpSplit"
+        "edit.transform.splitWarpCrosswise"
+            | "edit.transform.splitWarpHorizontally"
+            | "edit.transform.splitWarpVertically"
+            | "edit.transform.removeWarpSplit"
+            | "edit.transform.convertWarpAnchorPoint"
     ) && !app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_some())
     {
         return true;
@@ -419,6 +423,10 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     // Remove Warp Split takes out the split lines through the picked point: greyed until an inner
     // anchor is picked (#12942).
     if id == "edit.transform.removeWarpSplit" && !crate::transform_tool::picked_inner_anchor(app) {
+        return true;
+    }
+    // Convert Warp Anchor Point takes a split point on the grid's edge too (#28381).
+    if id == "edit.transform.convertWarpAnchorPoint" && !crate::transform_tool::picked_split_point(app) {
         return true;
     }
     // Free Transform Path works on the Background too: it moves the path, not the pixels.
@@ -456,7 +464,8 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
                 | "edit.transform.splitWarpCrosswise"
                 | "edit.transform.splitWarpHorizontally"
                 | "edit.transform.splitWarpVertically"
-                | "edit.transform.removeWarpSplit" => true,
+                | "edit.transform.removeWarpSplit"
+                | "edit.transform.convertWarpAnchorPoint" => true,
                 "edit.transform.distort" | "edit.transform.perspective" => text,
                 _ => false,
             };
@@ -507,6 +516,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
             | "edit.transform.splitWarpHorizontally"
             | "edit.transform.splitWarpVertically"
             | "edit.transform.removeWarpSplit"
+            | "edit.transform.convertWarpAnchorPoint"
     ) && active.is_some_and(photocraft_engine::transform_cmds::holds_type)
         && photocraft_engine::transform_cmds::lone_target(&st.doc, st.active_layer, &serde_json::json!({ "target": crate::canvas::paint_target(app) }))
             .is_ok_and(|t| t.is_none())
