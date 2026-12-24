@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use craft::host::PickRequest;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
+use photocraft_engine::presets::PresetsExt;
 use photocraft_engine::presets::tools::{SET_EXTENSION, TYPE_SET, dialog_folder, saved_set_name, saved_sets};
 use serde_json::{Value, json};
 

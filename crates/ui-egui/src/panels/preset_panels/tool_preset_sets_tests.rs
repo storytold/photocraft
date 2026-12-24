@@ -269,7 +269,7 @@ fn the_dialogs_start_in_the_tool_presets_folder() {
     let mut app = app(&files);
     app.run("file.new", json!({"width": 32, "height": 24})).unwrap();
     app.session.presets_mut().tool_presets_folder = Some(folder.clone());
-    app.ui.recent_files = vec!["/documents/a.psd".into()];
+    *app.ui.recent_files = vec!["/documents/a.psd".into()];
 
     pick(&mut app, ToolPresetsCommand::LoadPresets.into());
     assert_eq!(files.requests().pop().unwrap().directory.as_ref(), Some(&folder), "Load");
