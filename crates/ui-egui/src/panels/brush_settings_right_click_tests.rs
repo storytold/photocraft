@@ -49,7 +49,8 @@ fn menu_open(h: &Panel) -> bool {
 /// The row or tile of the section, tip or preset `name`; a tip's label adds its size ("Hard Round Fine, 5 px").
 fn item<'h>(h: &'h Panel, name: &str) -> egui_kittest::Node<'h> {
     let named = |label: &str| label.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with(", "));
-    let mut items = h.query_all_by_role(Role::ListItem).filter(|node| node.accesskit_node().label().as_deref().is_some_and(named));
+    let rows = h.query_all_by_role(Role::ListItem).chain(h.query_all_by_role(Role::TreeItem));
+    let mut items = rows.filter(|node| node.accesskit_node().label().as_deref().is_some_and(named));
     items.next().unwrap_or_else(|| panic!("{name} is listed"))
 }
 
@@ -101,6 +102,10 @@ fn a_right_click_on_a_tip_loads_it_as_a_left_click_does() {
 fn the_dual_brush_grid_and_the_brushes_panel_keep_their_right_click_menu() {
     for (id, section) in [("brushSettings", DUAL_BRUSH), ("brushes", TIP_SHAPE)] {
         let mut h = panel(id, section);
+        if id == "brushes" {
+            h.get_by_label("Expand General Brushes").click();
+            h.run_steps(3);
+        }
         let before = h.state().session.tools.brush.clone();
         item(&h, PRESET).click_secondary();
         h.run_steps(3);
