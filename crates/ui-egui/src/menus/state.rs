@@ -230,6 +230,13 @@ fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
     None
 }
 
+/// Whether the active document has a file and no change to it, so that File › Revert has nothing to do (#29981). A
+/// recorded or scripted Revert still runs then.
+pub(crate) fn revert_changes_nothing(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    st.path.is_some() && !st.is_dirty() && crate::transform_tool::unsaved_transform(app) != Some(st.doc.id)
+}
+
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     !crate::transform_tool::greys_layer_menu(app, id) && is_enabled_after_transform(app, id)
 }
@@ -339,6 +346,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
             app.session.active().is_some() && app.services.export.is_some()
         }
         crate::dialogs::save_all::COMMAND => crate::dialogs::save_all::enabled(app),
+        "file.revert" => app.session.is_enabled(id) && !revert_changes_nothing(app),
         i if i.starts_with("window.toggle.") => true,
         "window.togglePanels" => true,
         // With one document open the key stays quiet, as in Photoshop, rather than reporting why.

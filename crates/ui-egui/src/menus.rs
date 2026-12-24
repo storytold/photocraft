@@ -21,6 +21,8 @@ mod items;
 pub mod native_menu;
 pub mod parity;
 pub mod plugin_ui;
+#[cfg(test)]
+mod revert_unchanged_file_tests;
 mod state;
 #[cfg(test)]
 mod type_convert_editing_greyed_tests;
@@ -41,6 +43,7 @@ pub(crate) use items::{SHOW_ALL_ITEM, ShowAll, holdings, menu_tint, show_all_pat
 #[cfg(test)]
 pub(crate) use items::{fresh_bar, model_id};
 pub(crate) use state::is_enabled_after_transform;
+pub(crate) use state::revert_changes_nothing;
 #[cfg(test)]
 use state::translated_menu_label;
 pub use state::{fade_label, is_enabled};
