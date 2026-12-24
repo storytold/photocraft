@@ -274,9 +274,22 @@ fn with_leftovers(note: String, leftovers: &[String]) -> String {
 /// bytes, so a folder full of earlier saves costs a lookup per number, not a write; the no-replace write still claims
 /// the name atomically, and a name another program takes meanwhile moves on to the next number. A cancel on `ctx` ends
 /// the search before the next try. Returns the path written; its `Some` says the file is in place but its completion
-/// could not be confirmed (the folder could not be flushed), or names a staging file a refused name left behind.
+/// could not be confirmed (the folder could not be flushed), or names a staging file a refused name left behind. Those
+/// staging files are also added to `leftovers`, so a caller can name them after a cancel too.
 #[cfg(not(target_arch = "wasm32"))]
-fn publish(path: &str, bytes: &[u8], extension: &str, ctx: &JobCtx) -> Result<(String, Option<String>)> {
+fn publish(path: &str, bytes: &[u8], extension: &str, leftovers: &mut Vec<String>, ctx: &JobCtx) -> Result<(String, Option<String>)> {
+    publish_with(path, extension, leftovers, ctx, |out| photocraft_format::write_noreplace(out, bytes))
+}
+
+/// [`publish`] with the no-replace write as `write`.
+#[cfg(not(target_arch = "wasm32"))]
+fn publish_with(
+    path: &str,
+    extension: &str,
+    leftovers: &mut Vec<String>,
+    ctx: &JobCtx,
+    mut write: impl FnMut(&std::path::Path) -> std::result::Result<(), photocraft_format::PublishNewError>,
+) -> Result<(String, Option<String>)> {
     /// The last number tried for a taken name.
     const LAST_TAKEN_NUMBER: u32 = 100_000;
     let target = std::path::Path::new(path);
@@ -285,25 +298,24 @@ fn publish(path: &str, bytes: &[u8], extension: &str, ctx: &JobCtx) -> Result<(S
     }
     let mut out = path.to_owned();
     let mut number = 0;
-    let mut leftovers: Vec<String> = Vec::new();
     loop {
         ctx.check()?;
         // Directories and dangling symlinks count as taken too.
         let taken = match std::fs::symlink_metadata(&out) {
             Ok(_) => true,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-            Err(error) => return Err(EngineError::Other(with_leftovers(format!("{out}: {error}"), &leftovers))),
+            Err(error) => return Err(EngineError::Other(with_leftovers(format!("{out}: {error}"), leftovers))),
         };
         if !taken {
-            match photocraft_format::write_noreplace(std::path::Path::new(&out), bytes) {
+            match write(std::path::Path::new(&out)) {
                 Ok(()) => return Ok((out, (!leftovers.is_empty()).then(|| leftovers.join("; ")))),
                 Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => leftovers.extend(leftover_stage(&error.error)),
-                Err(error) if error.published => return Ok((out, Some(with_leftovers(error.to_string(), &leftovers)))),
-                Err(error) => return Err(EngineError::Other(with_leftovers(format!("{out}: {error}"), &leftovers))),
+                Err(error) if error.published => return Ok((out, Some(with_leftovers(error.to_string(), leftovers)))),
+                Err(error) => return Err(EngineError::Other(with_leftovers(format!("{out}: {error}"), leftovers))),
             }
         }
         if number >= LAST_TAKEN_NUMBER {
-            return Err(EngineError::Other(with_leftovers(format!("{out} already exists; Save Images never replaces a file"), &leftovers)));
+            return Err(EngineError::Other(with_leftovers(format!("{out} already exists; Save Images never replaces a file"), leftovers)));
         }
         number += 1;
         let suffix = format!(".{extension}");
@@ -312,12 +324,20 @@ fn publish(path: &str, bytes: &[u8], extension: &str, ctx: &JobCtx) -> Result<(S
 }
 
 #[cfg(target_arch = "wasm32")]
-fn publish(path: &str, _bytes: &[u8], _extension: &str, _ctx: &JobCtx) -> Result<(String, Option<String>)> {
+fn publish(path: &str, _bytes: &[u8], _extension: &str, _leftovers: &mut Vec<String>, _ctx: &JobCtx) -> Result<(String, Option<String>)> {
     Err(EngineError::Other(format!("cannot write {path}: no file system on the web")))
 }
 
-/// Saves raw `input`, the `index`th of the save: its path and a note when it has one.
-fn save_one(prefs: &Preferences, input: &RawSaveInput, index: usize, options: &SaveImagesOptions, ctx: &JobCtx) -> Result<(String, Option<String>)> {
+/// Saves raw `input`, the `index`th of the save: its path and a note when it has one. Staging files left behind are
+/// added to `leftovers`.
+fn save_one(
+    prefs: &Preferences,
+    input: &RawSaveInput,
+    index: usize,
+    options: &SaveImagesOptions,
+    leftovers: &mut Vec<String>,
+    ctx: &JobCtx,
+) -> Result<(String, Option<String>)> {
     let (source_folder, folder_name) = input.path.as_deref().map(folder_of).unwrap_or_default();
     let folder = match options.destination {
         SaveDestination::NewLocation => options.folder.clone(),
@@ -343,7 +363,7 @@ fn save_one(prefs: &Preferences, input: &RawSaveInput, index: usize, options: &S
     photocraft_raster::spill::check_since(generation).map_err(EngineError::Other)?;
     // Past this point the file is written whole, or not at all.
     ctx.check()?;
-    let (out, unconfirmed) = publish(&out, &bytes, &options.extension_text(), ctx)?;
+    let (out, unconfirmed) = publish(&out, &bytes, &options.extension_text(), leftovers, ctx)?;
     let note = match (note, unconfirmed) {
         (Some(note), Some(more)) => Some(format!("{note}; {more}")),
         (note, more) => note.or(more),
@@ -365,7 +385,8 @@ pub fn save_raw_images(prefs: &Preferences, inputs: &[RawSaveInput], options: &S
             break;
         }
         ctx.progress(index as f32 / count.max(1) as f32, &format!("Saving {} of {count}", index + 1));
-        match save_one(prefs, input, index, options, ctx) {
+        let mut leftovers = Vec::new();
+        match save_one(prefs, input, index, options, &mut leftovers, ctx) {
             Ok((path, note)) => {
                 if let Some(warning) = note {
                     warnings.push(json!({"file": path, "warning": warning}));
@@ -373,6 +394,10 @@ pub fn save_raw_images(prefs: &Preferences, inputs: &[RawSaveInput], options: &S
                 files.push(json!(path));
             }
             Err(EngineError::Cancelled) => {
+                // The other results carry these in their own text.
+                if !leftovers.is_empty() {
+                    warnings.push(json!({"file": input.name, "warning": leftovers.join("; ")}));
+                }
                 stopped = true;
                 break;
             }

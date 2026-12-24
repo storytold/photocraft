@@ -72,3 +72,20 @@ fn a_leftover_staging_file_of_a_refused_name_stays_in_the_note() {
     let leftover = super::leftover_stage(&wrapped).unwrap();
     assert_eq!(super::with_leftovers("saved".into(), &[leftover]), "saved; taken; staging file PC000001.TM1 remains");
 }
+
+#[test]
+fn a_cancel_after_a_refused_name_still_hands_over_its_staging_file() {
+    use std::io::{Error, ErrorKind};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("set.jpg").to_string_lossy().into_owned();
+    let ctx = crate::jobs::JobCtx::default();
+    let mut leftovers = Vec::new();
+    let result = super::publish_with(&path, "jpg", &mut leftovers, &ctx, |_| {
+        ctx.cancel();
+        let error = Error::new(ErrorKind::AlreadyExists, "taken; staging file PC000001.TM1 remains");
+        Err(photocraft_format::PublishNewError { published: false, error })
+    });
+    assert!(matches!(result, Err(crate::EngineError::Cancelled)), "{result:?}");
+    assert_eq!(leftovers, ["taken; staging file PC000001.TM1 remains"]);
+}
