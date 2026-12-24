@@ -21,9 +21,10 @@ fn frame_of(r: [f64; 4]) -> Rect {
     Rect::new(r[0], r[1], r[2], r[3])
 }
 
-/// What the content allows: editable type refuses distort and perspective, everything else allows all.
+/// What the content allows: editable type refuses distort and perspective, so ⌘ on a corner shears its box (#25351);
+/// everything else allows all.
 fn type_allow(typed: bool) -> BoxAllow {
-    if typed { BoxAllow::new(true, true, false) } else { BoxAllow::default() }
+    if typed { BoxAllow::new(true, true, false).with_corner_shear(true) } else { BoxAllow::default() }
 }
 
 /// The session over the source frame `rect`: the stored settings, the interpolation default and the nudge pause.
@@ -1592,6 +1593,10 @@ fn cancelled_frame_preparation_does_not_suppress_the_next_move_notice() {
     show_held_notice(&mut app, &ctx);
     assert!(prompt_tagged::<AlertOnce>(&app).is_some(), "the Move warning opens on release");
 }
+
+#[cfg(test)]
+#[path = "type_ctrl_corner_tests.rs"]
+mod type_ctrl_corner_tests;
 
 #[cfg(test)]
 #[path = "warp_hidden_layer_commit_tests.rs"]
