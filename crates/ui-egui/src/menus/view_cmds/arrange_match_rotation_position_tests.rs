@@ -74,6 +74,17 @@ fn near(actual: Vec2, expected: Vec2, what: &str) {
     assert!((actual - expected).length() <= 1.0, "{what}: expected {expected:?}, got {actual:?}");
 }
 
+/// Mirrors both documents' views, or turns them back, with View › Flip Horizontal; the first one ends up active.
+fn mirror(h: &mut H, flip: bool) {
+    for document in [1, 0] {
+        let key = key(h, document);
+        pick(h, key);
+        menu(h, "view.flipHorizontal", json!({"on": flip}));
+        h.run_steps(2);
+        assert_eq!(pick(h, key).flip_x, flip, "the canvas draws the flip");
+    }
+}
+
 /// Sets the first document's angle to `to`, the second view up, and matches; the second tab's image offset before and after.
 fn matched(h: &mut H, center: [f32; 2], zoom: f32, from: f32, to: f32) -> (Vec2, Vec2) {
     let (source, target) = (key(h, 0), key(h, 1));
@@ -97,7 +108,7 @@ fn matched(h: &mut H, center: [f32; 2], zoom: f32, from: f32, to: f32) -> (Vec2,
 fn the_image_centre_keeps_its_place_on_the_screen() {
     let mut h = harness(2);
     for flip in [false, true] {
-        h.state_mut().ui.view.flip_horizontal = flip;
+        mirror(&mut h, flip);
         for (center, zoom, from, to) in
             [([750.0, 600.0], 2.0, 0.0, 40.0), ([900.0, 900.0], 1.0, 0.0, 180.0), ([920.0, 870.0], 0.5, 10.0, -60.0), ([1100.0, 700.0], 1.5, -100.25, 22.75)]
         {
@@ -107,7 +118,7 @@ fn the_image_centre_keeps_its_place_on_the_screen() {
         }
     }
     // Half a turn, by hand: 100 left and 150 below the image's centre becomes 100 right and 150 above it.
-    h.state_mut().ui.view.flip_horizontal = false;
+    mirror(&mut h, false);
     matched(&mut h, [900.0, 900.0], 1.0, 0.0, 180.0);
     let center = view(&h, key(&h, 1)).center;
     near(center.into(), vec2(1100.0, 600.0), "half a turn");

@@ -490,7 +490,7 @@ fn match_views(app: &mut PhotocraftApp, zoom: bool, loc: bool, rot: bool) -> Res
     } else {
         loc.then(|| match_location_spaces(app))
     };
-    let (flip, aspect) = (app.ui.view.flip_horizontal, app.ui.view.display_aspect());
+    let aspect = app.ui.view.display_aspect();
     let take = |d: usize, v: &mut View, space: Option<CanvasSpace>| {
         let [w, h] = sizes.get(d).copied().unwrap_or(v.doc_size);
         let size = Size::new(f64::from(w), f64::from(h));
@@ -509,7 +509,7 @@ fn match_views(app: &mut PhotocraftApp, zoom: bool, loc: bool, rot: bool) -> Res
         }
         if rot && !(crop && d == i) {
             if turn {
-                turn_about_image(v, rotation, size, space, flip, aspect);
+                turn_about_image(v, rotation, size, space, aspect);
             } else {
                 v.rotation = rotation;
             }
@@ -584,10 +584,12 @@ fn view_body(app: &PhotocraftApp, key: ViewKey) -> Option<CanvasSpace> {
 /// Match Rotation on one view: turns it to `rotation` about the centre of its image, which stays where it is on the
 /// screen. An image centre out of sight in `space` comes to the middle, also when the angle is already the same
 /// (#28288). Without a drawn canvas nothing says what is out of sight, so the position on the screen is kept.
-fn turn_about_image(view: &mut View, rotation: f32, size: Size, space: Option<CanvasSpace>, flip: bool, aspect: f32) {
+fn turn_about_image(view: &mut View, rotation: f32, size: Size, space: Option<CanvasSpace>, aspect: f32) {
     let (room, ppp) = space.map_or((egui::Rect::ZERO, 1.0), |space| (space.view.rect, space.pixels_per_point));
     let image = Point::new(size.width / 2.0, size.height / 2.0);
-    let before = view.canvas_view(room, ppp, flip, aspect);
+    // Flip Horizontal mirrors the screen after the turn, so it cancels between the two mappings here and only changes the
+    // sign of the offset's x: the result is the same for a mirrored view, and the flip need not be read.
+    let before = view.canvas_view(room, ppp, false, aspect);
     let offset = before.map_vec(before.center - image);
     // A view still waiting for its first fit has no position to keep.
     let placed = !view.pending.iter().any(|request| matches!(request, ViewRequest::Open | ViewRequest::Place(_)));
@@ -596,7 +598,7 @@ fn turn_about_image(view: &mut View, rotation: f32, size: Size, space: Option<Ca
         return;
     }
     view.rotation = rotation;
-    let center = if visible { image + view.canvas_view(room, ppp, flip, aspect).unmap_vec(offset) } else { image };
+    let center = if visible { image + view.canvas_view(room, ppp, false, aspect).unmap_vec(offset) } else { image };
     view.center = [center.x as f32, center.y as f32];
 }
 
