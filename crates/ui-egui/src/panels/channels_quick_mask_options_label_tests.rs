@@ -1,6 +1,8 @@
 //! #28366: with the Quick Mask row active, the Channels panel menu says Quick Mask Options… in the place of Channel
 //! Options… and opens that dialog. With another channel active, also in Quick Mask, it says Channel Options….
 
+use craft::imaging::ui::channels::ChannelsCommands;
+use craft::ui::runtime::commands::CommandRef;
 use egui::accesskit::Role;
 use egui::{Event, Modifiers, PointerButton, Pos2};
 use egui_kittest::Harness;
@@ -19,6 +21,8 @@ const QUICK_MASK_OPTIONS: &str = "Quick Mask Options…";
 /// A 200 x 100 px document with one alpha channel in the whole app, the composite active and the Channels panel in front.
 fn harness() -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    // Keyboard Shortcuts reads the preference, so the system's language can't change what it lists.
+    app.session.prefs.edit(|prefs| prefs.interface.language = "en".into());
     app.run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
     app.run("channel.new", json!({})).unwrap();
     app.run("channel.target", json!({"channel": "composite"})).unwrap();
@@ -75,7 +79,10 @@ fn the_quick_mask_row_names_the_entry_quick_mask_options_and_opens_that_dialog()
     assert!(below("Merge Spot Channel") < at.y && at.y < below("Split Channels"), "between Merge Spot Channel and Split Channels");
     // The shortcut editor names the command, not what the open menu says.
     let shortcuts = crate::panels::panel_docking::shortcut_panel_rows(h.state());
-    assert!(!shortcuts.iter().any(|(_, label, _)| label.contains("Quick Mask Options")), "Keyboard Shortcuts keeps Channel Options");
+    let options = CommandRef::from(ChannelsCommands::ChannelOptions);
+    let (_, label, _) = shortcuts.iter().find(|(_, _, command)| *command == options).expect("Keyboard Shortcuts lists Channel Options");
+    assert!(label.contains("Channel Options"), "Keyboard Shortcuts keeps Channel Options, not {label}");
+    assert!(!shortcuts.iter().any(|(_, label, _)| label.contains("Quick Mask Options")), "Keyboard Shortcuts does not say Quick Mask Options");
     click(&mut h, at);
     assert!(h.query_by_role_and_label(Role::Dialog, "Quick Mask Options").is_some(), "the click opens Quick Mask Options");
 }
