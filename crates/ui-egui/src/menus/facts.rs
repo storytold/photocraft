@@ -81,7 +81,6 @@ struct SessionFacts {
     path_components: (bool, bool),
     presets: Revision,
     no_patterns: bool,
-    type_defaults: bool,
     measurement_log: bool,
     mask_targeted: bool,
     /// The Actions library: the list, recording and playing (library edits are undone from Edit › Undo).
@@ -275,7 +274,6 @@ impl<'a> RuleFacts<'a> {
                 path_components: (s.path_clipboard.is_some(), photocraft_engine::path_edit_cmds::components_copied_last(s)),
                 presets: s.presets().revision(),
                 no_patterns: s.patterns.items.is_empty(),
-                type_defaults: s.type_defaults.is_some(),
                 measurement_log: s.analysis.log.is_empty(),
                 mask_targeted: s.tools.mask_targeted,
                 actions: (s.actions().list.revision(), s.recording.target, s.recording.playing),

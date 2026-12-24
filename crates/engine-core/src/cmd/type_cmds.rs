@@ -1278,6 +1278,7 @@ fn info(s: &Session, p: &Value) -> Result<Value> {
     if !warnings.is_empty() {
         out["warnings"] = json!(warnings);
     }
+    cut_text::report(&d.doc, id, Some(&layout), &mut out);
     Ok(out)
 }
 
@@ -1452,6 +1453,9 @@ pub fn specs() -> Vec<CommandSpec> {
                     if !warnings.is_empty() {
                         out["warnings"] = json!(warnings);
                     }
+                }
+                if let Some(d) = s.active() {
+                    cut_text::report(&d.doc, id, None, &mut out);
                 }
                 Ok(out)
             },
@@ -1717,7 +1721,14 @@ pub fn specs() -> Vec<CommandSpec> {
                     Ok(())
                 })?;
                 let id = ids.first().ok_or_else(|| EngineError::Other("select a type layer".into()))?;
-                info(s, &json!({ "layer": id.0 }))
+                let mut out = info(s, &json!({ "layer": id.0 }))?;
+                // The result describes the first layer; the box of any other can be too small as well.
+                if let Some(d) = s.active() {
+                    for other in ids.iter().skip(1) {
+                        cut_text::warn(&d.doc, *other, &mut out);
+                    }
+                }
+                Ok(out)
             },
         },
         CommandSpec {
@@ -1754,7 +1765,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Type Layer Info",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?} → text, runs/paragraphs (char offsets + styles), shape, transform, laid-out lines (text space px), bounds"##,
+            params: r##"{"layer":id?} → text, runs/paragraphs (char offsets + styles), shape, transform, laid-out lines (text space px), bounds, "textCut":{"drawn","characters","heightNeeded" (vertical type: "widthNeeded")} when the box hides text"##,
             enabled: has_doc,
             journal: false,
             run: |s, p| info(s, p),
@@ -1996,6 +2007,11 @@ fn paste_text_attributes(s: &mut Session, p: &Value) -> Result<Value> {
     info(s, &json!({ "layer": id.0 }))
 }
 
+#[path = "type_cut_text.rs"]
+mod cut_text;
+#[cfg(test)]
+#[path = "type_cut_text_tests.rs"]
+mod cut_text_tests;
 #[cfg(test)]
 #[path = "type_rotate_roman_tests.rs"]
 mod rotate_roman_tests;
