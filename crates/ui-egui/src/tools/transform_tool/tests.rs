@@ -3133,6 +3133,9 @@ mod warp_toggle_guides_tests;
 #[path = "warp_remove_split_tests.rs"]
 mod warp_remove_split_tests;
 
+#[path = "warp_convert_anchor_tests.rs"]
+mod warp_convert_anchor_tests;
+
 #[path = "group_warp_greyed_tests.rs"]
 mod group_warp_greyed_tests;
 

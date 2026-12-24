@@ -1426,10 +1426,16 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         | "edit.transform.splitWarpHorizontally"
         | "edit.transform.splitWarpVertically"
         | "edit.transform.removeWarpSplit"
+        | "edit.transform.convertWarpAnchorPoint"
             if app.ui.transform.as_ref().is_some_and(|transform| transform.session.warp().is_some()) && params.get("warp").is_none() =>
         {
             let at = params.get("at").and_then(Value::as_array).and_then(|array| Some([array.first()?.as_f64()?, array.get(1)?.as_f64()?]));
-            Some(crate::transform_tool::split(app, id, at).map(|_| transform_reply(app)))
+            // A bad `at` is refused as in the engine, not read as "the picked point".
+            if id == "edit.transform.convertWarpAnchorPoint" && at.is_none() && params.get("at").is_some() {
+                Some(Err("`at` must be a document point [x, y]".into()))
+            } else {
+                Some(crate::transform_tool::split(app, id, at).map(|_| transform_reply(app)))
+            }
         }
         "edit.transform.warpGrid" if app.ui.transform.as_ref().is_some_and(|transform| transform.session.warp().is_some()) && params.get("warp").is_none() => {
             Some(crate::transform_tool::edit_session_warp(app, id, params).map(|_| transform_reply(app)))

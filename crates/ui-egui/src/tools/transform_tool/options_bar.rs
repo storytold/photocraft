@@ -434,7 +434,7 @@ fn warp_edit(app: &mut PhotocraftApp, edit: WarpFieldsEdit) {
             let Some(style) = WarpStyle::parse(&key) else { return };
             let on_type = warps_type(app);
             match style {
-                WarpStyle::Custom => Warp::custom(w.to_mesh(1, 1), b),
+                WarpStyle::Custom => Warp::custom(w.to_mesh(1, 1), b).with_corners(&w.corners),
                 WarpStyle::None if on_type => Warp::none(b),
                 WarpStyle::None => Warp::custom(BezierMesh::identity(b, 1, 1), b),
                 // A box too thin for a cylinder keeps its shape.
