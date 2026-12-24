@@ -226,7 +226,8 @@ pub fn warp_surface(src: &Surface, src_rect: Rect, h: &Homography, interp: Inter
 
 /// [`warp_surface`] for content whose canvas is `canvas` (a smart object's source): a bicubic
 /// downscale's pre-reduction repeats the canvas edge instead of fading into transparency, so an
-/// opaque edge stays opaque where the placed edge falls on a pixel boundary (#16932).
+/// opaque edge stays opaque where the placed edge falls on a pixel boundary (#16932). Only scaled
+/// and moved, the canvas lands on whole pixels ([`snapped_box`]).
 pub fn warp_surface_in_canvas(
     src: &Surface,
     src_rect: Rect,
@@ -235,18 +236,6 @@ pub fn warp_surface_in_canvas(
     canvas: Rect,
 ) -> Result<Surface, photocraft_raster::AllocationError> {
     warp(src, src_rect, h, interp, None, &Interrupt::NONE, WarpMode::Transform { canvas: Some(canvas) })
-}
-
-/// [`warp_surface_in_canvas`] keeping only the destination pixels inside `clip`.
-pub fn warp_surface_in_canvas_clipped(
-    src: &Surface,
-    src_rect: Rect,
-    h: &Homography,
-    interp: Interp,
-    canvas: Rect,
-    clip: Rect,
-) -> Result<Surface, photocraft_raster::AllocationError> {
-    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, WarpMode::Transform { canvas: Some(canvas) })
 }
 
 /// [`warp_surface_in_canvas`] reporting progress per destination tile; `Ok(None)` once `ctl` is
@@ -735,6 +724,35 @@ fn sample_crop_bilinear(plan: CropBilinearPlan, at: &impl Fn(i32, i32, usize) ->
     Ok(())
 }
 
+/// The whole-pixel box `canvas` lands in under a scale and move `h`: each edge rounded to the
+/// nearest pixel, halves up, as the reference application draws a placed smart object (#13273). The
+/// bounds of all four mapped corners, so a skew too small to count still moves the box as far as it
+/// moves the placement. An edge within 1e-6 px of a half counts as one, so rounding noise in a
+/// stored placement drops no row. `None` for any other map, and when the box is empty (a placement
+/// too thin to round to a pixel stays antialiased), not finite or past the `i32` range.
+fn snapped_box(canvas: Rect, h: &Homography) -> Option<Rect> {
+    const SNAP: f64 = 1e-6;
+    // The same map at any overall scale of the matrix, so the tolerance is measured against one form.
+    let h = &normalized(h)?;
+    let near_zero = |v: f64| v.abs() < 1e-9;
+    if !(near_zero(h.0[1]) && near_zero(h.0[3]) && h.0[6] == 0.0 && h.0[7] == 0.0) {
+        return None;
+    }
+    let corners = [(canvas.x0, canvas.y0), (canvas.x1, canvas.y0), (canvas.x1, canvas.y1), (canvas.x0, canvas.y1)].map(|(x, y)| h.apply(x as f64, y as f64));
+    if corners.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
+        return None;
+    }
+    let nearest = |v: f64| (v + 0.5 + SNAP).floor();
+    let lo = |axis: fn(&(f64, f64)) -> f64| nearest(corners.iter().map(axis).fold(f64::INFINITY, f64::min));
+    let hi = |axis: fn(&(f64, f64)) -> f64| nearest(corners.iter().map(axis).fold(f64::NEG_INFINITY, f64::max));
+    let b = [lo(|p| p.0), lo(|p| p.1), hi(|p| p.0), hi(|p| p.1)];
+    let limit = f64::from(i32::MAX);
+    if b.iter().any(|v| v.abs() > limit) || b[2] <= b[0] || b[3] <= b[1] {
+        return None;
+    }
+    Some(Rect::new(b[0] as i32, b[1] as i32, b[2] as i32, b[3] as i32))
+}
+
 /// Which entry point [`warp`] serves.
 #[derive(Clone, Copy)]
 enum WarpMode {
@@ -977,6 +995,27 @@ fn warp(
     // moves its own rectangle's edges.
     let given = [(src_rect.x0, src_rect.y0), (src_rect.x1, src_rect.y0), (src_rect.x1, src_rect.y1), (src_rect.x0, src_rect.y1)]
         .map(|(x, y)| h.apply(x as f64, y as f64));
+    // The lines the outline is antialiased against, and which of them lie on the canvas of a placed
+    // smart object. Scaled and moved, those become whole-pixel edges: a clip, with no coverage to
+    // fade them.
+    let sides = |r: Rect| [r.x0, r.y0, r.x1, r.y1];
+    let mut outline = sides(src_rect).map(f64::from);
+    let placed = canvas.filter(|_| crop_method.is_none());
+    let on_canvas = placed.map_or([false; 4], |c| std::array::from_fn(|i| sides(src_rect)[i] == sides(c)[i]));
+    let mut clip = clip;
+    if let Some(b) = placed.and_then(|c| snapped_box(c, h)) {
+        // Destination limits along one axis; a flip swaps which source edge lands on which side.
+        let limits = |i: usize, scale: f64| {
+            let (lo, hi) = if scale < 0.0 { (on_canvas[i + 2], on_canvas[i]) } else { (on_canvas[i], on_canvas[i + 2]) };
+            (if lo { sides(b)[i] } else { -WARP_REACH }, if hi { sides(b)[i + 2] } else { WARP_REACH })
+        };
+        let ((x0, x1), (y0, y1)) = (limits(0, h.0[0] / h.0[8]), limits(1, h.0[4] / h.0[8]));
+        let whole = Rect::new(x0, y0, x1, y1);
+        clip = Some(clip.map_or(whole, |c| c.intersect(&whole)));
+        for i in (0..4).filter(|&i| on_canvas[i]) {
+            outline[i] = if i < 2 { f64::NEG_INFINITY } else { f64::INFINITY };
+        }
+    }
     let mut h = *h;
     let mut src_rect = src_rect;
     // Pre-reduce for large downscales (bicubic alone aliases below ~50%). With a clip, the scale
@@ -1004,6 +1043,15 @@ fn warp(
     let (kx, ky) = axes.unwrap_or((scale, scale));
     let interp = if interp == Interp::BicubicAutomatic && axes.is_none() { Interp::Bicubic } else { interp };
     let (method_x, method_y) = (per_axis(kx, interp), per_axis(ky, interp));
+    // The outline once the source is reduced by `fx` × `fy` to `r`, which is rounded out to whole
+    // pixels. On the canvas edge the reduction repeats the edge, so its last row or column is opaque
+    // however little of it the content covers: measured from there the outline would reach up to a
+    // pixel past the content's own edge.
+    let before = outline;
+    let reduced_outline = |r: Rect, fx: f64, fy: f64| -> [f64; 4] {
+        let rounded = sides(r).map(f64::from);
+        std::array::from_fn(|i| if on_canvas[i] { before[i] * if i % 2 == 0 { fx } else { fy } } else { rounded[i] })
+    };
     if crop_keys.is_none() && interp == Interp::Bicubic && scale < 0.999 && scale > 0.0 {
         let f = scale.max(1.0 / 64.0);
         // With the document's canvas, or an axis-aligned scale with hard edges (#25183), the
@@ -1013,6 +1061,7 @@ fn warp(
         src = &reduced;
         h = h.mul(&Homography([1.0 / f, 0.0, 0.0, 0.0, 1.0 / f, 0.0, 0.0, 0.0, 1.0]));
         src_rect = crate::resample::scaled_rect(src_rect, f, f);
+        outline = reduced_outline(src_rect, f, f);
     } else if reducer(interp).is_some() && interp != Interp::Bicubic {
         // Each shrinking axis is first reduced with its filter, as Image Size reduces it; the
         // sampling below then reads the reduced image at about 1:1.
@@ -1034,6 +1083,7 @@ fn warp(
             src = &reduced;
             h = h.mul(&Homography([1.0 / fx, 0.0, 0.0, 0.0, 1.0 / fy, 0.0, 0.0, 0.0, 1.0]));
             src_rect = crate::resample::scaled_rect(src_rect, fx, fy);
+            outline = reduced_outline(src_rect, fx, fy);
         }
     }
     if ctl.cancelled() {
@@ -1110,7 +1160,7 @@ fn warp(
     let finished = std::sync::atomic::AtomicUsize::new(0);
     let total = tiles.len().max(1);
     let keys_rect = canvas.map_or(src_rect, |c| c.union(&src_rect));
-    let edge = if crop_keys.is_some() { keys_rect } else { src_rect };
+    let edge = if crop_keys.is_some() { sides(keys_rect).map(f64::from) } else { outline };
     // Pixels behind the horizon, and those a smooth turn or distort drops past its bounds, stay empty.
     let skipped = |x: i32, y: i32| keep.is_some_and(|k| !k.contains(x, y)) || front.is_some_and(|s| s * inv.w(x as f64 + 0.5, y as f64 + 0.5) <= 0.0);
     let work = |t: &Rect| -> Result<Option<(Rect, Vec<f32>)>, photocraft_raster::AllocationError> {
@@ -1193,6 +1243,12 @@ fn warp(
         // colour and opacity (the "pixel stretch", #3773); the outline is antialiased by coverage
         // instead. `foot_u`/`foot_v` are a destination pixel's extent in source pixels.
         let clamped = |x: i32, y: i32, c: usize| at(x.clamp(src_rect.x0, src_rect.x1 - 1), y.clamp(src_rect.y0, src_rect.y1 - 1), c);
+        // A whole-pixel edge can leave a pixel centre exactly on the source's own edge, where Nearest
+        // would read the empty pixel past it: it takes the edge pixel, as the smooth samplers do.
+        let on_edge = |v: i32, axis: usize| {
+            let v = if outline[axis].is_infinite() { v.max(sides(src_rect)[axis]) } else { v };
+            if outline[axis + 2].is_infinite() { v.min(sides(src_rect)[axis + 2] - 1) } else { v }
+        };
         // Like Image Size, canvas-aware Keys sampling repeats only the outer canvas/content edge.
         // Interior taps read the surface's default pixel instead of stretching a small layer's ink.
         let keys_at = |x: i32, y: i32, c: usize| at(x.clamp(keys_rect.x0, keys_rect.x1 - 1), y.clamp(keys_rect.y0, keys_rect.y1 - 1), c);
@@ -1238,6 +1294,7 @@ fn warp(
                 match interp {
                     Interp::Nearest => {
                         let (ix, iy) = ((u + 0.5).floor() as i32, (v + 0.5).floor() as i32);
+                        let (ix, iy) = (on_edge(ix, 0), on_edge(iy, 1));
                         for (c, s) in acc.iter_mut().enumerate().take(n) {
                             *s = at(ix, iy, c);
                         }
@@ -1283,8 +1340,8 @@ fn warp(
                     // Canvas-aware Keys weights include interior transparency, so their coverage uses
                     // only the outer edge. Other direct samplers retain their content-edge coverage.
                     let (uc, vc) = (u + 0.5, v + 0.5);
-                    let cu = ((uc - edge.x0 as f64).min(edge.x1 as f64 - uc) / foot_u + 0.5).clamp(0.0, 1.0);
-                    let cv = ((vc - edge.y0 as f64).min(edge.y1 as f64 - vc) / foot_v + 0.5).clamp(0.0, 1.0);
+                    let cu = ((uc - edge[0]).min(edge[2] - uc) / foot_u + 0.5).clamp(0.0, 1.0);
+                    let cv = ((vc - edge[1]).min(edge[3] - vc) / foot_v + 0.5).clamp(0.0, 1.0);
                     for s in acc.iter_mut().take(n) {
                         *s *= cu * cv;
                     }

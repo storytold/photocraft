@@ -113,41 +113,7 @@ pub fn place_source_sampled(
         return Ok(crate::resample::translate_surface(src, e.round() as i32, f.round() as i32));
     }
     let h = crate::transform::Homography([a, c, e, b, d, f, 0.0, 0.0, 1.0]);
-    // Only scaled and moved: the reference application draws the placement in its box snapped
-    // out to whole pixels and nothing past it (a kernel's overshoot beyond the edge is dropped).
-    if near(b, 0.0)
-        && near(c, 0.0)
-        && let Some(clip) = snapped_box(src_rect, t.m)
-    {
-        return crate::transform::warp_surface_in_canvas_clipped(src, src_rect, &h, interpolation, src_rect, clip);
-    }
     crate::transform::warp_surface_in_canvas(src, src_rect, &h, interpolation, src_rect)
-}
-
-/// The box `src_rect` lands in under the affine map `m` (`[a, b, c, d, e, f]`: `x' = a x + c y +
-/// e`, `y' = b x + d y + f`), snapped out to whole pixels: the bounds of all four mapped corners,
-/// so a skew too small for the axis-aligned test still moves the box as far as it moves the
-/// placement and no pixel the placement covers is clipped. Edges within 1e-6 px of a pixel
-/// boundary stay on it, so rounding noise in the stored placement does not add a row. `None` when
-/// it is empty, not finite, or has an edge past the `i32` range (the caller then draws the
-/// placement unclipped).
-fn snapped_box(src_rect: Rect, m: [f64; 6]) -> Option<Rect> {
-    const SNAP: f64 = 1e-6;
-    let [a, b, c, d, e, f] = m;
-    let (x0, y0, x1, y1) = (f64::from(src_rect.x0), f64::from(src_rect.y0), f64::from(src_rect.x1), f64::from(src_rect.y1));
-    let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| (a * x + c * y + e, b * x + d * y + f));
-    if corners.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
-        return None;
-    }
-    let lo = |v: [f64; 4]| (v.into_iter().fold(f64::INFINITY, f64::min) + SNAP).floor();
-    let hi = |v: [f64; 4]| (v.into_iter().fold(f64::NEG_INFINITY, f64::max) - SNAP).ceil();
-    let (xs, ys) = (corners.map(|p| p.0), corners.map(|p| p.1));
-    let r = [lo(xs), lo(ys), hi(xs), hi(ys)];
-    let limit = f64::from(i32::MAX);
-    if r.iter().any(|v| !v.is_finite() || v.abs() > limit) || r[2] <= r[0] || r[3] <= r[1] {
-        return None;
-    }
-    Some(Rect::new(r[0] as i32, r[1] as i32, r[2] as i32, r[3] as i32))
 }
 
 /// [`place_source`] through a projective map `h` (source → document; Distort, Perspective): the
@@ -1526,27 +1492,77 @@ mod tests {
 
     /// A skew under the axis-aligned test's tolerance still moves a placement far from the origin
     /// (here 0.9 px across a source a billion pixels down): the snapped box follows it, so the
-    /// clip drops none of the column the placement covers and the edge is drawn as the unclipped
-    /// resample draws it.
+    /// clip drops none of the column the skew moves the placement into.
     #[test]
     fn a_tiny_skew_far_from_the_origin_keeps_its_edge_column() {
         let mut src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
         let r = Rect::new(0, 1_000_000_000, 40, 1_000_000_040);
         src.fill_rect(r, &[1.0, 1.0, 1.0, 1.0]);
-        // x' = 0.5 x + 9e-10 y + 0.4 lands in 1.3..21.3; y' = 0.5 y - 500000000.3 in -0.3..19.7.
-        let [a, b, c, d, e, f] = [0.5, 0.0, 9e-10, 0.5, 0.4, -500_000_000.3];
-        let t = photocraft_geom::Affine { m: [a, b, c, d, e, f] };
+        // x' = 0.5 x + 9e-10 y + 1 lands in 1.9..21.9 (1..21 without the skew); y' = 0.5 y -
+        // 500000000.3 in -0.3..19.7.
+        let t = photocraft_geom::Affine { m: [0.5, 0.0, 9e-10, 0.5, 1.0, -500_000_000.3] };
         let placed = place_source_sampled(&src, r, &t, None, Interp::Bilinear).unwrap();
-        let h = crate::transform::Homography([a, c, e, b, d, f, 0.0, 0.0, 1.0]);
-        let unclipped = crate::transform::warp_surface_in_canvas(&src, r, &h, Interp::Bilinear, r).unwrap();
-        for y in 5..15 {
-            let want = unclipped.pixel(21, y);
-            assert!(want[3] > 0.05, "row {y}: the placement covers part of column 21 ({want:?})");
-            let got = placed.pixel(21, y);
-            // Not to the bit: the clip changes the tiles, and source rows a billion pixels down
-            // round differently per tile centre.
-            let off = got.iter().zip(&want).map(|(g, w)| (g - w).abs()).fold(0.0f32, f32::max);
-            assert!(off < 1e-4, "row {y}: column 21 drawn as the unclipped resample draws it ({got:?}, want {want:?})");
+        assert_eq!(placed.covered_bounds(), Rect::new(2, 0, 22, 20));
+    }
+
+    /// An edge that lands on half a pixel rounds up, which puts the last pixel's centre exactly on the
+    /// source's edge. Every sampler fills that pixel; Nearest used to read past the source there.
+    #[test]
+    fn a_placement_ending_on_half_a_pixel_fills_its_last_pixel() {
+        let mut src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+        let r = Rect::new(0, 0, 2, 2);
+        src.fill_rect(r, &[0.8, 0.6, 0.4, 1.0]);
+        for scale in [0.5, -0.5] {
+            let start = if scale < 0.0 { 1.5 } else { 0.5 };
+            let t = photocraft_geom::Affine { m: [scale, 0.0, 0.0, scale, start, start] };
+            for interp in [Interp::Nearest, Interp::Bilinear, Interp::Bicubic, Interp::BicubicSmoother, Interp::BicubicSharper, Interp::BicubicAutomatic] {
+                let placed = place_source_sampled(&src, r, &t, None, interp).unwrap();
+                assert_eq!(placed.covered_bounds(), Rect::new(1, 1, 2, 2), "{interp:?}, scale {scale}");
+            }
+        }
+    }
+
+    /// Multiplying a whole homography by a number leaves the map as it was, so the placement too:
+    /// the skew small enough to ignore is not judged by the matrix's own size.
+    #[test]
+    fn a_homography_times_a_constant_places_the_same_box() {
+        let mut src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+        let r = Rect::new(0, 0, 40, 40);
+        src.fill_rect(r, &[0.8, 0.6, 0.4, 1.0]);
+        let map = [0.5, 8e-10, 0.3, 0.0, 0.5, 0.3, 0.0, 0.0, 1.0];
+        for times in [1.0, 10.0, -10.0, 0.1] {
+            let h = crate::transform::Homography(map.map(|v| v * times));
+            let placed = crate::transform::warp_surface_in_canvas(&src, r, &h, Interp::Bilinear, r).unwrap();
+            assert_eq!(placed.covered_bounds(), Rect::new(0, 0, 20, 20), "times {times}");
+            assert!(placed.pixel(19, 19)[3] > 0.99, "times {times}: the edge is faded");
+        }
+    }
+
+    /// A shrunk opaque source ends on the lines its corners span, turned or in perspective. The
+    /// reduction before the warp rounds the source out to whole pixels, and measuring the outline
+    /// from there drew a placement up to a pixel past its corners.
+    #[test]
+    fn a_shrunk_placement_ends_on_its_own_edges() {
+        let mut src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+        let quads = [[[20.0, 24.0], [150.0, 10.0], [146.0, 190.0], [22.0, 176.0]], [[60.0, 10.0], [170.0, 40.0], [130.0, 190.0], [20.0, 160.0]]];
+        // Sizes that leave a different part of a reduced pixel over.
+        for (w, h) in [(301, 402), (303, 405), (305, 407), (307, 411)] {
+            let r = Rect::new(0, 0, w, h);
+            src.fill_rect(r, &[0.8, 0.6, 0.4, 1.0]);
+            for quad in quads {
+                let map = crate::transform::Homography::rect_to_quad([0.0, 0.0, f64::from(w), f64::from(h)], quad).unwrap();
+                for interp in [Interp::Bicubic, Interp::BicubicSmoother, Interp::BicubicSharper, Interp::BicubicAutomatic] {
+                    let out = crate::transform::warp_surface_in_canvas(&src, r, &map, interp, r).unwrap();
+                    let bounds = out.content_bounds();
+                    let drawn: f64 =
+                        (bounds.y0..bounds.y1).flat_map(|y| (bounds.x0..bounds.x1).map(move |x| (x, y))).map(|(x, y)| f64::from(out.pixel(x, y)[3])).sum();
+                    let turn = |i: usize| (quad[i], quad[(i + 1) % 4]);
+                    let area = (0..4).map(turn).map(|(p, q)| p[0] * q[1] - q[0] * p[1]).sum::<f64>().abs() / 2.0;
+                    let outline = (0..4).map(turn).map(|(p, q)| (q[0] - p[0]).hypot(q[1] - p[1])).sum::<f64>();
+                    let past = (drawn - area) / outline;
+                    assert!(past.abs() < 0.05, "{interp:?}, {w} x {h} in {quad:?}: drawn {past:.3} px past its edges");
+                }
+            }
         }
     }
 
