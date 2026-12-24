@@ -8,11 +8,11 @@ use craft::text::ui::DocUnit;
 use craft::text::ui::character::{StyleAttribute, TextStyleOptions};
 use craft::theme::variant::Tone;
 use craft::ui::contract::{Bind, Props as _, Show as _};
-use craft::ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
+use craft::ui::dialog::{Alert, ButtonPlace, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
 use craft::ui::list::ListRow;
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::form_dialogs::{FormDialog, SectionList};
-use craft::ui::runtime::env::Label;
+use craft::ui::runtime::env::{Env, Label};
 use photocraft_doc::text_styles::{CharacterStyleDef, StyleAttrs};
 use photocraft_doc::{DocId, TextStyles};
 use photocraft_engine::type_styles_cmds::edited_styles;
@@ -113,6 +113,8 @@ pub(crate) struct CharacterStyleOptions {
     fonts: Option<FontSourceState>,
     /// The Color row's swatch was pressed, until [`take`] opens the picker.
     pick_color: bool,
+    /// The alerts of numbers typed outside their range and of text that is no size, until [`take`] opens them.
+    alerts: Vec<Alert<'static>>,
     /// Why the last edit was refused, until [`take`] shows it in the status line.
     refusal: Option<String>,
 }
@@ -213,7 +215,7 @@ impl StackDialog for CharacterStyleOptions {
     }
 
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<Answer>> {
-        let CharacterStyleOptions { styles, opening, pending, page, unit, fonts, pick_color, refusal, .. } = self;
+        let CharacterStyleOptions { styles, opening, pending, page, unit, fonts, pick_color, alerts, refusal, .. } = self;
         let title = Label::from(tl!("Character Style Options"));
         let shown = FormDialog::new(title.clone(), Bind::bound(pending))
             .opening(opening.clone())
@@ -234,13 +236,18 @@ impl StackDialog for CharacterStyleOptions {
                         let entry = entry(styles, pending);
                         let (values, char_style) = option_values(&entry, false, shown_page.rows());
                         let (families, faces) = (crate::type_tool::families(), crate::type_tool::styles(&char_style.font_family));
-                        let mut editor =
-                            TextStyleOptions::new(title.clone(), &values, shown_page.rows(), &families, &faces).unit(*unit).page(shown_page.title());
+                        let mut editor = TextStyleOptions::new(title.clone(), &values, shown_page.rows(), &families, &faces)
+                            .unit(*unit)
+                            .page(shown_page.title())
+                            .checked_entries();
                         if let Some(fonts) = fonts.as_mut() {
                             editor = editor.font_picker(fonts.source());
                         }
                         let mut out = editor.show(ui);
                         *pick_color |= out.requests.take_color().is_some();
+                        let env = Env::of(ui);
+                        alerts.extend(out.out_of_range.iter().map(|range| Alert::range(title.clone(), range, &env)));
+                        alerts.extend(out.invalid_size.iter().map(|range| Alert::restored(title.clone(), range, &env)));
                         for event in &out.edits {
                             if let EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } = event {
                                 edits.extend(edit_of(&entry, false, after));
@@ -339,6 +346,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, id: u32) -> Result<DialogId, String>
         unit: crate::type_tool::doc_unit(app),
         fonts: None,
         pick_color: false,
+        alerts: Vec::new(),
         refusal: None,
     };
     Ok(app.framework.dialogs.open(dialog))
@@ -359,14 +367,18 @@ pub(crate) fn check(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
-/// Stores what the pass changed in the font picker, opens the colour picker the Color row asked for and runs the
+/// Stores what the pass changed in the font picker, opens the alerts of the entries the pass committed, opens the colour picker the Color row asked for and runs the
 /// answer of a finished dialog.
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     if let Some(open) = app.framework.dialogs.get_mut::<CharacterStyleOptions>() {
         let (style, fonts, refusal) = (open.style(), open.fonts.take(), open.refusal.take());
         let pick_color = std::mem::take(&mut open.pick_color);
+        let alerts = std::mem::take(&mut open.alerts);
         if let Some(fonts) = fonts {
             crate::type_tool::finish_font_state(app, fonts);
+        }
+        for alert in alerts {
+            let _ = crate::dialogs::alerts::show(app, alert);
         }
         let picker = if pick_color { color_picker::open(app, color_picker::Kind::Character, style).err() } else { None };
         if let Some(error) = refusal.or(picker) {

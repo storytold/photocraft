@@ -1749,3 +1749,5 @@ mod save_copy_extension_case_tests;
 mod character_style_options_basic_tests;
 #[cfg(test)]
 mod character_style_options_dialog_tests;
+#[cfg(test)]
+mod character_style_options_values_tests;
