@@ -90,6 +90,11 @@ struct Rig {
 impl Rig {
     /// Three documents, the first one floating and the others in the tabs, with the option set to `docking`.
     fn new(how: Move, docking: bool) -> Self {
+        Self::floating(how, docking, false)
+    }
+
+    /// [`Rig::new`], or with a second view of the first document floating and its first one in the tabs.
+    fn floating(how: Move, docking: bool, second_view: bool) -> Self {
         let desktop = Rc::new(RefCell::new(Desktop { events: HashMap::new(), window: None, place: opens_at(), modifiers: Modifiers::NONE, time: 0.0 }));
         let shared = Rc::clone(&desktop);
         egui::Context::set_immediate_viewport_renderer(move |ctx, viewport| Desktop::render(&shared, ctx, viewport));
@@ -107,7 +112,14 @@ impl Rig {
             app.run("prefs.set", json!({"path": "workspace.enableFloatingDocumentWindowDocking", "value": docking})).unwrap();
             app.sync_views();
             let first = app.session.documents()[0].doc.id;
-            assert!(app.ui.document_windows.float(&ViewKey::first(first), opens_at()).is_some(), "the document floats");
+            let mut key = ViewKey::first(first);
+            if second_view {
+                app.session.set_active(0);
+                crate::menus::invoke(&mut app, &cc.egui_ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
+                key = crate::canvas::document_windows::active_key(&app).expect("the new view is active");
+                assert_ne!(key, ViewKey::first(first), "a second view opened");
+            }
+            assert!(app.ui.document_windows.float(&key, opens_at()).is_some(), "the document floats");
             app
         });
         let mut rig = Self { h, desktop, down: Rc::default(), pointer: Rc::default(), command: Rc::default() };
@@ -262,5 +274,22 @@ fn ctrl_pressed_or_let_go_while_over_the_tabs_changes_the_outcome() {
         rig.button(how, false);
         rig.steps(3);
         assert!(rig.floats(), "{how:?}: let go without Ctrl it keeps floating");
+    }
+}
+
+/// A second view of a document whose first view is in the tabs docks beside it: no tab that was not dropped moves.
+#[test]
+fn a_second_view_docks_beside_its_documents_tab() {
+    for how in [Move::TitleBar, Move::Os] {
+        let mut rig = Rig::floating(how, true, true);
+        assert_eq!(rig.tabs(), ["Floating", "B", "C"], "{how:?}: the first view is a tab");
+        rig.button(how, true);
+        rig.steps(1);
+        let tabs = rig.over_tabs();
+        rig.drag_to(tabs);
+        rig.button(how, false);
+        rig.steps(3);
+        assert!(!rig.floats(), "{how:?}: it docks");
+        assert_eq!(rig.tabs(), ["Floating", "Floating", "B", "C"], "{how:?}: beside the first view");
     }
 }

@@ -1296,9 +1296,12 @@ fn command_held(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
 }
 
 /// Docks the floating window `id` into the main window's tabs, its documents behind the ones there: the tabs follow the
-/// document order, so they move to its end (#26018).
+/// document order, so they move to its end (#26018). A document with another view in the tabs keeps its place: its views
+/// stay side by side, and moving it would move a tab that was not dropped.
 fn dock_last(app: &mut PhotocraftApp, id: u64) {
-    let views = app.ui.document_windows.floating.iter().find(|(group, _)| group.id == id).map(|(group, _)| group.documents.clone()).unwrap_or_default();
+    let windows = &app.ui.document_windows;
+    let mut views = windows.floating.iter().find(|(group, _)| group.id == id).map(|(group, _)| group.documents.clone()).unwrap_or_default();
+    views.retain(|key| !windows.docked.iter().any(|group| group.documents.iter().any(|docked| docked.doc == key.doc)));
     close_window(app, id);
     let last = app.session.documents().len().saturating_sub(1);
     for key in views {
