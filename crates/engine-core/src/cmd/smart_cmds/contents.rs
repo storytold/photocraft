@@ -622,6 +622,11 @@ pub(super) fn replace_contents(s: &mut Session, p: &Value) -> Result<Value> {
 /// ambient path read (#8061).
 pub fn replace_contents_from_bytes(s: &mut Session, p: &Value, file_name: &str, bytes: Vec<u8>) -> Result<Value> {
     let fit = Fit::from_params("layer.smartObjects.replaceContents", p)?;
+    // Without `layer` the active object is the target: refuse an ambiguous selection before any edit, as the
+    // command's own precondition does (the workspace-read path calls this without it).
+    if crate::commands::explicit_layer(s, p)?.is_none() {
+        super::one_selected_for_replace(s).map_err(EngineError::Other)?;
+    }
     let id = layer_param(s, p)?;
     replace_contents_fit(s, id, file_name, bytes, fit)
 }
