@@ -173,7 +173,14 @@ fn apply_mask(s: &mut Session, p: &Value) -> Result<Value> {
                 None
             }
         };
-        let mask = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.mask.take().ok_or_else(|| other("the layer has no layer mask"))?;
+        let layer = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+        let mask = layer.mask.take().ok_or_else(|| other("the layer has no layer mask"))?;
+        // Apply accepts the layer's own image-pixel lock alone. Let paint_surface enforce
+        // inherited locks and the usual editing restrictions on the edit's working copy.
+        let pixel_lock_only = layer.locks == (photocraft_doc::Locks { pixels: true, ..Default::default() });
+        if pixel_lock_only {
+            layer.locks.pixels = false;
+        }
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
         let r = surf.content_bounds();
         if !r.is_empty() {
@@ -189,6 +196,9 @@ fn apply_mask(s: &mut Session, p: &Value) -> Result<Value> {
             }
             write_rgba(surf, r, &px);
             surf.prune();
+        }
+        if pixel_lock_only {
+            doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.locks.pixels = true;
         }
         Ok(Value::Null)
     })
@@ -1470,6 +1480,9 @@ mod export_clipping_tests;
 mod global_light_background_only_tests;
 #[cfg(test)]
 mod global_light_new_document_default_tests;
+#[cfg(test)]
+#[path = "layer_mask_apply_pixel_lock_tests.rs"]
+mod layer_mask_apply_pixel_lock_tests;
 #[cfg(test)]
 #[path = "scale_effects_multi_select_tests.rs"]
 mod scale_effects_multi_select_tests;
