@@ -77,6 +77,7 @@ mod render;
 pub mod render2;
 pub mod resample;
 pub mod retouch;
+pub mod scale_axes;
 pub mod scancrop;
 pub mod seam;
 pub mod segment;
@@ -1941,6 +1942,8 @@ mod selected_alpha_tests {
 
 #[cfg(test)]
 mod custom_zero_matrix_tests;
+#[cfg(test)]
+mod filter_gallery_graphic_pen_tests;
 #[cfg(test)]
 mod paint_bucket_alpha_edge_tests;
 #[cfg(test)]
