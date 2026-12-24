@@ -2,7 +2,7 @@
 //! names from the Save Options, while RAW Develop stays open.
 //!
 //! Each raw is developed as RAW Develop's Open develops it (the raw-stage settings in the develop, the rest as one
-//! Camera Raw step), then converted to the chosen colour space and depth, fitted to the chosen size, given the chosen
+//! Camera Raw step), then fitted to the chosen size, converted to the chosen colour space and depth, given the chosen
 //! resolution and written with PhotoCraft's writer for the format. Output Sharpening is the develop's sharpening for the
 //! medium, as Preferences › Raw Defaults applies it on open. A file is never written over: a name that is taken is a
 //! per-file error and the other files are still written. The command runs as a background job where the session has
@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use craft::imaging::save_images::{NameInput, SaveDepth, SaveDestination, SaveFormat, SaveImagesOptions, SaveMetadata, SharpenAmount, SharpenFor};
 use photocraft_algo::camera_raw::CameraRaw;
+use photocraft_color::convert::{linear_to_srgb, srgb_to_linear};
 use photocraft_io::raw::{Demosaic, RawTuning};
 
 use super::{EngineError, Result, Session, Value, json};
@@ -211,17 +212,49 @@ fn develop(prefs: &Preferences, input: &RawSaveInput, bytes: &[u8], options: &Sa
         scratch.execute("filter.cameraRaw", Value::Object(params))?;
     }
     ctx.check()?;
-    scratch.execute("edit.convertToProfile", json!({"profile": profile_id(options.space), "intent": intent_id(options.intent)}))?;
-    scratch.execute(if options.bits() == SaveDepth::Bits8 { "image.mode.bits8" } else { "image.mode.bits16" }, json!({}))?;
+    finish(&mut scratch, options)?;
+    Ok(scratch)
+}
+
+/// The developed photo in `scratch` fitted to the chosen size, then converted to the chosen colour space and depth.
+/// The size comes first, so neither the colour space nor 8 bits per channel changes how pixels blend.
+fn finish(scratch: &mut Session, options: &SaveImagesOptions) -> Result<()> {
     let size = scratch.active().map(|state| state.doc.size).ok_or(EngineError::NoDocument)?;
     let (width, height) = options.fitted(size.width, size.height);
     if (width, height) != (size.width, size.height) {
-        scratch.execute("image.imageSize", json!({"width": width, "height": height, "resample": "bicubic"}))?;
+        resize(scratch, width, height)?;
     }
+    scratch.execute("edit.convertToProfile", json!({"profile": profile_id(options.space), "intent": intent_id(options.intent)}))?;
+    scratch.execute(if options.bits() == SaveDepth::Bits8 { "image.mode.bits8" } else { "image.mode.bits16" }, json!({}))?;
     if let Some(state) = scratch.active_mut() {
         Arc::make_mut(state.doc_mut()).resolution_dpi = options.resolution as f32;
     }
-    Ok(scratch)
+    Ok(())
+}
+
+/// The tone curve a photo is resized in, measured in the reference application (#28745). Blending the values as they
+/// are stored would darken fine detail, by an amount that depends on the document's profile.
+const RESIZE_GAMMA: f32 = 1.84;
+
+/// Resizes the photo in `scratch` by bicubic interpolation in the [`RESIZE_GAMMA`] curve, at 16 bits per channel.
+fn resize(scratch: &mut Session, width: u32, height: u32) -> Result<()> {
+    scratch.execute("image.mode.bits16", json!({}))?;
+    let gamma = scratch.active().map(|state| crate::lens_cmds::encoding_gamma(&state.doc)).ok_or(EngineError::NoDocument)?;
+    // 0 stands for the sRGB curve, which is not a plain power.
+    map_photo(scratch, |v| if gamma > 0.0 { v.powf(gamma / RESIZE_GAMMA) } else { srgb_to_linear(v).powf(1.0 / RESIZE_GAMMA) });
+    scratch.execute("image.imageSize", json!({"width": width, "height": height, "resample": "bicubic"}))?;
+    map_photo(scratch, |v| if gamma > 0.0 { v.powf(RESIZE_GAMMA / gamma) } else { linear_to_srgb(v.powf(RESIZE_GAMMA)) });
+    Ok(())
+}
+
+/// Applies `curve` to every colour sample of the photo in `scratch`; transparency stays as it is.
+fn map_photo(scratch: &mut Session, curve: impl Fn(f32) -> f32) {
+    let Some(state) = scratch.active_mut() else { return };
+    for layer in &mut Arc::make_mut(state.doc_mut()).layers {
+        if let Some(surface) = layer.surface_mut() {
+            surface.map_color(|v| curve(v.max(0.0)));
+        }
+    }
 }
 
 /// The file's bytes in the chosen format, and a note when Limit File Size could not be met (the smallest JPEG is
@@ -388,3 +421,7 @@ pub(super) fn raw_save_images(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "raw_save_images_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "raw_save_images_resize_tests.rs"]
+mod resize_tests;
