@@ -1,0 +1,222 @@
+//! #31209: once the tool preset picker, the tool icon's right-click menu or the workspace switcher closes, the keys are
+//! the canvas's again (or the edited text's), not the button's the popup opened from. Driven with pointer and key events.
+
+use craft::ui::canvas::MomentaryCommands;
+use craft::ui::runtime::overlay;
+use egui::accesskit::Role;
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use photocraft_doc::{LayerContent, LayerId};
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::input::shortcut_dispatch::tests::app_harness;
+use crate::state::Tool;
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+const SWITCHER: &str = "Choose a Workspace";
+
+fn harness(tool: Tool) -> H {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    app.ui.tool = tool;
+    app_harness(app)
+}
+
+/// The options bar's tool icon: the highest node named after the tool (the toolbar's button for it is lower).
+fn tool_icon(h: &H, tool: Tool) -> Pos2 {
+    h.query_all_by_label(tool.label()).map(|n| n.rect()).min_by(|a, b| a.top().total_cmp(&b.top())).expect("the options bar's tool icon").center()
+}
+
+fn click(h: &mut H, at: Pos2, button: PointerButton) {
+    h.hover_at(at);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(4);
+}
+
+fn key(h: &mut H, key: Key) {
+    h.key_press(key);
+    h.run_steps(4);
+}
+
+fn popup_open(h: &H) -> bool {
+    h.state().ui.tool_preset_picker || !overlay::open_popups(&h.ctx).is_empty()
+}
+
+/// A popup of the bar that hands its keys back.
+#[derive(Clone, Copy, Debug)]
+enum Popup {
+    Picker,
+    ToolMenu,
+    Switcher,
+}
+
+/// How a popup is closed.
+#[derive(Clone, Copy, Debug)]
+enum Close {
+    Escape,
+    Enter,
+    Button,
+}
+
+fn press_opener(h: &mut H, popup: Popup, tool: Tool) {
+    let (at, button) = match popup {
+        Popup::Picker => (tool_icon(h, tool), PointerButton::Primary),
+        Popup::ToolMenu => (tool_icon(h, tool), PointerButton::Secondary),
+        Popup::Switcher => (h.get_by_role_and_label(Role::Button, SWITCHER).rect().center(), PointerButton::Primary),
+    };
+    click(h, at, button);
+}
+
+/// Opens `popup` with the pointer and closes it.
+fn open_and_close(h: &mut H, popup: Popup, close: Close, tool: Tool) {
+    press_opener(h, popup, tool);
+    assert!(popup_open(h), "{popup:?} opens");
+    match close {
+        Close::Escape => key(h, Key::Escape),
+        Close::Enter => key(h, Key::Enter),
+        Close::Button => press_opener(h, popup, tool),
+    }
+    assert!(!popup_open(h), "{popup:?} closes by {close:?}");
+}
+
+const CLOSINGS: [(Popup, Close); 6] = [
+    (Popup::Picker, Close::Escape),
+    (Popup::Picker, Close::Enter),
+    (Popup::Picker, Close::Button),
+    (Popup::ToolMenu, Close::Escape),
+    (Popup::Switcher, Close::Escape),
+    (Popup::Switcher, Close::Button),
+];
+
+/// The Crop tool with a crop dragged on the canvas and not committed.
+fn cropping() -> H {
+    let mut h = harness(Tool::Crop);
+    let from = h.ctx.content_rect().center() - vec2(60.0, 50.0);
+    h.hover_at(from);
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    for step in 1..=4 {
+        h.event(Event::PointerMoved(from + vec2(30.0, 25.0) * step as f32));
+        h.run_steps(1);
+    }
+    h.event(Event::PointerButton { pos: from + vec2(120.0, 100.0), button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(4);
+    assert!(crop_live(&h), "the drag starts a crop");
+    h
+}
+
+fn crop_live(h: &H) -> bool {
+    crate::crop_ui::bar::commits_shown(h.state())
+}
+
+fn width(h: &H) -> u32 {
+    h.state().session.active().unwrap().doc.size.width
+}
+
+#[test]
+fn enter_commits_the_crop_after_a_popup_closes() {
+    for (popup, close) in CLOSINGS {
+        let mut h = cropping();
+        let before = width(&h);
+        open_and_close(&mut h, popup, close, Tool::Crop);
+        assert!(crop_live(&h), "{popup:?} {close:?} leaves the crop live");
+        key(&mut h, Key::Enter);
+        assert!(!popup_open(&h) && !crop_live(&h), "{popup:?} {close:?}: Enter ends the crop");
+        assert!(width(&h) < before, "{popup:?} {close:?}: and commits it");
+    }
+}
+
+#[test]
+fn escape_cancels_the_crop_after_a_popup_closes() {
+    for popup in [Popup::Picker, Popup::ToolMenu, Popup::Switcher] {
+        let mut h = cropping();
+        let before = width(&h);
+        open_and_close(&mut h, popup, Close::Escape, Tool::Crop);
+        assert!(crop_live(&h), "{popup:?}: closing it leaves the crop live");
+        key(&mut h, Key::Escape);
+        assert!(!crop_live(&h), "{popup:?}: Escape cancels the crop");
+        assert_eq!(width(&h), before);
+    }
+}
+
+#[test]
+fn space_holds_the_hand_after_a_popup_closes() {
+    for (popup, close) in CLOSINGS {
+        let mut h = harness(Tool::Brush);
+        open_and_close(&mut h, popup, close, Tool::Brush);
+        // The pointer stays where it closed the popup: over the canvas Space is the hand's whatever has the focus.
+        h.key_down(Key::Space);
+        h.run_steps(4);
+        assert_eq!(h.state().canvas_tools.momentary.held(), Some(MomentaryCommands::Hand), "{popup:?} {close:?}");
+        h.key_up(Key::Space);
+        h.run_steps(4);
+        assert!(!popup_open(&h), "{popup:?} {close:?}: Space opens nothing");
+    }
+}
+
+#[test]
+fn typing_goes_on_in_the_edited_text_after_a_popup_closes() {
+    let _ = photocraft_text::shared();
+    for popup in [Popup::Picker, Popup::ToolMenu, Popup::Switcher] {
+        let mut h = harness(Tool::Type);
+        let at = h.ctx.content_rect().center();
+        click(&mut h, at, PointerButton::Primary);
+        h.event(Event::Text("ab".into()));
+        h.run_steps(4);
+        assert_eq!(edited_text(&h).as_deref(), Some("ab"), "a click on the canvas starts the text");
+        open_and_close(&mut h, popup, Close::Escape, Tool::Type);
+        h.event(Event::Text("XY".into()));
+        h.run_steps(4);
+        assert_eq!(edited_text(&h).as_deref(), Some("abXY"), "{popup:?}");
+    }
+}
+
+fn edited_text(h: &H) -> Option<String> {
+    let layer = LayerId(h.state().ui.text_edit.as_ref()?.layer);
+    match &h.state().session.active()?.doc.layer(layer)?.content {
+        LayerContent::Text(text) => Some(text.text.clone()),
+        _ => None,
+    }
+}
+
+/// The dialog a row opens returns the focus to the button too.
+#[test]
+fn enter_does_not_reopen_the_switcher_after_its_dialog_is_cancelled() {
+    let mut h = harness(Tool::Brush);
+    press_opener(&mut h, Popup::Switcher, Tool::Brush);
+    let row = h.get_by_label("New Workspace…").rect().center();
+    click(&mut h, row, PointerButton::Primary);
+    assert!(h.state().dialog_open(), "the row opens its dialog");
+    key(&mut h, Key::Escape);
+    assert!(!h.state().dialog_open());
+    key(&mut h, Key::Enter);
+    assert!(!popup_open(&h), "Enter opens nothing");
+}
+
+/// A button focused without the pointer keeps the focus when its popup closes, so the bar stays usable by keyboard.
+#[test]
+fn a_popup_opened_with_the_keyboard_returns_the_focus_to_its_button() {
+    for name in [Tool::Brush.label(), SWITCHER] {
+        for open in [Key::Enter, Key::Space] {
+            let mut h = harness(Tool::Brush);
+            let focused = |h: &H| h.query_all_by_label(name).any(|n| n.accesskit_node().is_focused() && n.rect().top() < 100.0);
+            h.query_all_by_label(name).min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).expect("the bar's button").focus();
+            h.run_steps(4);
+            assert!(focused(&h), "{name} takes the focus");
+            for _ in 0..2 {
+                key(&mut h, open);
+                assert!(popup_open(&h), "{open:?} opens {name}");
+                key(&mut h, Key::Escape);
+                assert!(!popup_open(&h) && focused(&h), "Escape closes it and leaves the focus on {name}");
+            }
+        }
+    }
+}

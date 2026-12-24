@@ -1472,6 +1472,9 @@ mod options_bar_preset_picker_row_tooltip_tests;
 mod options_bar_preset_picker_tests;
 
 #[cfg(test)]
+mod options_bar_popup_focus_tests;
+
+#[cfg(test)]
 mod type_options_style_wheel_tests;
 
 #[cfg(test)]

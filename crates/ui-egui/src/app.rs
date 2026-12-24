@@ -376,6 +376,8 @@ impl eframe::App for PhotocraftApp {
         native_menu::poll(self, ctx);
         // Arrows on Layers panel rows a click focused move the layers, as on the canvas.
         crate::panels::layers_arrows_to_tool(self, ctx, raw_input);
+        // The options bar's buttons give the keys back once their popups close, before this frame's keys (#31209).
+        crate::panels::options_bar::hand_back_popup_focus(self, ctx, raw_input);
         // The open tool preset picker's keys, before its list's key focus takes them (#19790).
         crate::panels::options_bar::tool_preset_picker_keys(self, ctx, raw_input);
         // The press that may close a list of the Warp bar, before the list takes it (#27757).
