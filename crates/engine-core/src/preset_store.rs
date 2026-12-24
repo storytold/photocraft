@@ -268,8 +268,8 @@ impl PresetBackend for DirBackend {
 
 // ------------------------------------------------------------------ tips
 
-/// Content hash of a tip (32 hex digits); the tip file's name.
-fn tip_hash(t: &GrayTile) -> String {
+/// Content hash of a tip (32 hex digits); the tip file's name and the [`StoredTile::key`] of a stored tip.
+pub fn tip_hash(t: &GrayTile) -> String {
     let mut h = blake3::Hasher::new();
     h.update(&t.width.to_le_bytes());
     h.update(&t.height.to_le_bytes());
@@ -985,8 +985,9 @@ fn load_actions(backend: &dyn PresetBackend, warnings: &mut Vec<String>) -> Opti
     match ActionsFile::from_json(text) {
         Ok(file) => {
             let (mut list, merged) = ActionList::load(file);
-            crate::actions_cmds::name_id_calls(&mut list, &merged.ids);
-            Some((list, merged.ids))
+            crate::actions_cmds::name_id_calls(&mut list, &merged.id_rows);
+            let keys = merged.id_rows.iter().filter_map(|(id, row)| Some((id.clone(), crate::actions_cmds::play_shortcut_id(list.actions(), *row)?))).collect();
+            Some((list, keys))
         }
         Err(ActionsFileError::Version(version)) => {
             warnings.push(format!("actions: {ACTIONS_FILE} skipped: unsupported version {version}"));
@@ -1634,13 +1635,15 @@ impl PresetStoreExt for Session {
         // The list stays shared (`make_mut` is taken at the first write) when the store changes nothing.
         // A user may have selected a brush while the store was loading. Capture the live tip
         // after copy-on-write so its source follows the entry through the merge and sort.
-        let live_source = self.tools.current_preset.as_ref().filter(|_| self.tools.pending_preset_entry.is_none()).and_then(|name| {
+        let mut live_source = self.tools.current_preset.as_ref().filter(|_| self.tools.pending_preset_entry.is_none()).and_then(|name| {
             Arc::make_mut(&mut *self.tools.presets)
                 .iter()
                 .filter(|p| p.name.eq_ignore_ascii_case(name))
                 .nth(self.tools.current_preset_occurrence)
                 .map(|p| p.brush.tip.source())
         });
+        // The presets set aside for the other tools and the ones the shell follows go through the merge the same way.
+        let mut noted_sources = crate::brush_preset_cmds::noted_sources(self);
         let hidden: HashSet<String> = hidden_builtins.iter().map(|h| h.to_ascii_lowercase()).collect();
         let hide = |p: &BrushPreset| p.builtin && hidden.contains(&p.name.to_ascii_lowercase());
         if self.tools.presets.iter().any(hide) {
@@ -1662,7 +1665,11 @@ impl PresetStoreExt for Session {
         for p in presets {
             match by_name.get(&p.name.to_ascii_lowercase()) {
                 Some(&i) if self.tools.presets[i].builtin && !kept_factory.contains(p.name.to_ascii_lowercase().as_str()) && self.tools.presets[i] != p => {
-                    std::sync::Arc::make_mut(&mut *self.tools.presets)[i] = p
+                    // The saved version of a default brush takes its place, also for what was picked from it.
+                    let lib = std::sync::Arc::make_mut(&mut *self.tools.presets);
+                    let (old, new) = (lib[i].brush.tip.source(), p.brush.tip.source());
+                    noted_sources.iter_mut().chain([&mut live_source]).filter(|s| **s == Some(old)).for_each(|s| *s = Some(new));
+                    lib[i] = p
                 }
                 Some(_) if !p.builtin => {
                     // User presets may intentionally share a name. Preserve each saved entry;
@@ -1690,6 +1697,7 @@ impl PresetStoreExt for Session {
         if !live_entries.is_empty() {
             Arc::make_mut(&mut *self.tools.presets).extend(live_entries);
         }
+        crate::brush_preset_cmds::follow_noted(self, noted_sources);
         if let Some(source) = live_source {
             let occurrence = self
                 .tools
@@ -1730,10 +1738,27 @@ impl PresetStoreExt for Session {
             let ActionsFile { actions, sets, .. } = disk.to_file();
             let list = &mut self.actions_mut().list;
             let live_count = list.actions().len();
-            // A name the session already has is left out: the session's wins. Names are checked
-            // against a set (`ActionList::push` scans the whole list for every action).
-            let mut names: HashSet<String> = list.actions().iter().map(|a| a.name.clone()).collect();
-            let keep: Vec<bool> = actions.iter().map(|a| !a.name.trim().is_empty() && names.insert(a.name.clone())).collect();
+            // An action the session already has (as many of one name and set as it holds) is left
+            // out: the session's wins. Names may repeat (#26172), so they are counted per set.
+            let mut held: HashMap<(String, Option<String>), usize> = HashMap::new();
+            for a in list.actions() {
+                *held.entry((a.name.clone(), a.set.clone())).or_default() += 1;
+            }
+            let keep: Vec<bool> = actions
+                .iter()
+                .map(|a| {
+                    if a.name.trim().is_empty() {
+                        return false;
+                    }
+                    match held.get_mut(&(a.name.clone(), a.set.clone())) {
+                        Some(count) if *count > 0 => {
+                            *count -= 1;
+                            false
+                        }
+                        _ => true,
+                    }
+                })
+                .collect();
             let kept = actions.into_iter().zip(&keep).filter(|(_, keep)| **keep).map(|(a, _)| a).collect();
             let sets = sets.iter().map(|set| set.trim()).filter(|set| !set.is_empty()).map(str::to_owned).collect();
             // Also marks the list changed: it differs from the file even when nothing was added.

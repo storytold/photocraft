@@ -103,25 +103,30 @@ fn command_clicks_with_nothing_pending_pick_and_place_no_corner() {
     assert_eq!(quad(&app), None, "four clicks make no quad");
 }
 
-/// With a quad ⌘ goes to the quad, not to the Move tool, even off the quad, where the quad turns. Clicked
-/// corners and ⌘⌥ were not measured and keep the tool's behaviour.
+/// With a quad ⌘ goes to the quad, not to the Move tool, even off the quad, where a drag turns the quad as it does
+/// without ⌘ (#11801). Clicked corners and ⌘⌥ were not measured and keep the tool's behaviour.
 #[test]
 fn command_stays_with_a_quad_clicked_corners_and_the_alt_box() {
     let (mut app, _, mover) = app();
     let before = bounds(&app, mover);
     drag(&mut app, [150.0, 100.0], [250.0, 200.0], Modifiers::NONE);
-    quad(&app).expect("a quad");
+    let drawn = quad(&app).expect("a quad");
     let history = steps(&app);
     let hover = tool_event_response(&mut app, ToolEvent::Move { x: 60.0, y: 60.0, pressure: 1.0 }, Modifiers::COMMAND).cursor;
     assert_ne!(hover, move_cursor(), "no Move cursor during a session");
     drag(&mut app, [60.0, 60.0], [110.0, 90.0], Modifiers::COMMAND);
     assert_eq!(bounds(&app, mover), before, "a drag off the quad leaves the layer");
     assert_eq!(steps(&app), history);
-    let drawn = quad(&app).expect("the quad turns, it stays");
+    let turned = quad(&app).expect("the quad stays");
+    assert_ne!(turned, drawn, "the drag off the quad turns it");
+    let (mut plain, _, _) = self::app();
+    drag(&mut plain, [150.0, 100.0], [250.0, 200.0], Modifiers::NONE);
+    drag(&mut plain, [60.0, 60.0], [110.0, 90.0], Modifiers::NONE);
+    assert_eq!(Some(turned), quad(&plain), "⌘ turns it as a plain drag off the quad does");
     drag(&mut app, [250.0, 200.0], [270.0, 230.0], Modifiers::COMMAND);
     let moved = quad(&app).expect("the quad stays");
-    assert_ne!(moved[2], drawn[2], "the corner handle takes the drag");
-    assert_eq!(moved[0], drawn[0]);
+    assert_ne!(moved[2], turned[2], "the corner handle takes the drag");
+    assert_eq!(moved[0], turned[0]);
     assert_eq!(bounds(&app, mover), before);
 
     let (mut app, _, mover) = self::app();

@@ -18,6 +18,7 @@ use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 
 use crate::brush::{BrushSettings, MaskMode, Pattern, TipShape};
 use crate::dynamics::{DabGenerator, grid_cell, pencil_pressure_floor_applies, pencil_pressure_minimum};
+use crate::reduced_tip::ReducedTip;
 use crate::retouch::{Footprint, alpha_index, over_native};
 use crate::rng::hash2;
 use crate::tile::{Mips, PatternImage};
@@ -171,15 +172,27 @@ pub fn grid_square(x: f64, y: f64, diameter: f32) -> [f64; 4] {
     [f64::from(cx) - h, f64::from(cy) - h, f64::from(cx) + h, f64::from(cy) + h]
 }
 
+/// The Eraser's Block edge at 33.33 % zoom as the reference measures it: 47 document pixels, not 16 / zoom = 48 (#21054).
+/// The fraction, too small to change a pixel, marks the measured case: [`block_square`] places this edge in its own way,
+/// and an ordinary edge of 47 pixels must not match it.
+pub const BLOCK_EDGE_AT_ONE_THIRD: f32 = 47.0 + 1.0 / 1024.0;
+
+/// The Eraser's Block edge at 66.67 % zoom: half a pixel under 16 / zoom = 24, so that rounding each edge gives 23 or 24
+/// pixels by the pointer's sub-pixel position, as the reference measures (#21054).
+pub const BLOCK_EDGE_AT_TWO_THIRDS: f32 = 23.5;
+
 /// The whole-pixel square `[x0, y0, x1, y1]` the Eraser's Block covers with the pointer at
 /// (`x`, `y`), for a block `edge` of 16 screen pixels in document pixels (`16 / zoom`, not
 /// rounded): the 16 screen pixels from 7 before the pointer's to 8 after it, so its edges lie
 /// `7 / 16` of the edge before the pointer and `9 / 16` after it, each rounded to the nearest
 /// pixel edge on its own (#17667). Its width then follows the pointer's sub-pixel position where
 /// `edge` is not whole (5 or 6 pixels at 300 %). Never less than one pixel.
+///
+/// [`BLOCK_EDGE_AT_ONE_THIRD`] has its own measured place: 23 pixels on each side of the pixel under the middle of
+/// the pointer's screen pixel, which is 1.5 document pixels after (`x`, `y`) (#21054).
 pub fn block_square(x: f64, y: f64, edge: f32) -> [f64; 4] {
     let e = if edge.is_finite() { f64::from(edge).clamp(1.0, 100_000.0) } else { 1.0 };
-    let (before, after) = (e * 7.0 / 16.0, e * 9.0 / 16.0);
+    let (before, after) = if edge == BLOCK_EDGE_AT_ONE_THIRD { (22.0, 25.0) } else { (e * 7.0 / 16.0, e * 9.0 / 16.0) };
     let span = |v: f64| {
         let lo = grid_cell(v - before, 0.0);
         (lo, grid_cell(v + after, 0.0).max(lo + 1.0))
@@ -206,17 +219,26 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Apply Wet Edges at the nearest-dab depth (0 at the centre, 1 at the rim). `hardness` is the plain round tip's
-/// ([`BrushContext::wet_hardness`]), and `None` keeps the profile of the other tips. The measured hard and soft
-/// curves are the ends; a hardness between them blends the two, so no step of Size or Hardness jumps.
+/// Apply Wet Edges. `measured` brushes ([`BrushContext::wet_hardness`]) follow a tone curve on the dry coverage
+/// (#17439): one and a half times the paint up to half coverage, then easing down to 59 % where the tip covers
+/// fully. The dark rim is where the coverage passes one half, so size and hardness shape it through the dry
+/// stroke alone. The other brushes keep their gain by the nearest-dab radius `rn` (0 at the centre, 1 at the rim).
 #[inline]
-fn wet_coverage(coverage: f32, rn: f32, hardness: Option<f32>) -> f32 {
-    let Some(hardness) = hardness else { return coverage * (0.5 + 0.5 * smoothstep(0.5, 1.0, rn)) };
-    let r = rn.clamp(0.0, 1.0);
-    let hard = 0.59 + 0.14 * smoothstep(0.8, 1.0, r);
-    let r2 = r * r;
-    let soft = (0.59 + 0.3 * r2 + 2.5 * r2 * r2).min(1.5);
-    (coverage * (soft + (hard - soft) * hardness)).min(1.0)
+fn wet_coverage(coverage: f32, rn: f32, measured: bool) -> f32 {
+    if !measured {
+        return wet_depth_gain(coverage, rn);
+    }
+    if coverage <= 0.5 {
+        return 1.5 * coverage;
+    }
+    let t = 2.0 * coverage.min(1.0) - 1.0;
+    0.75 - 0.16 * t * t
+}
+
+/// The Wet Edges gain by the radius of the dab, for the brushes whose Wet Edges were not measured (and for Color
+/// Replacement with Anti-alias off on those, whose tip coverage is forced to full, #13160).
+fn wet_depth_gain(coverage: f32, rn: f32) -> f32 {
+    coverage * (0.5 + 0.5 * smoothstep(0.5, 1.0, rn))
 }
 
 /// Combine brush coverage `v` with a mask value `t` (texture/dual tip) at `depth`.
@@ -382,7 +404,8 @@ pub(crate) fn rect_around(d: &Dab, reach: f32) -> Rect {
     Rect::new(cx.saturating_sub(rr), cy.saturating_sub(rr), cx.saturating_add(rr).saturating_add(1), cy.saturating_add(rr).saturating_add(1))
 }
 
-/// Shared renderer eligibility; cursor metadata must not guess a different painted path.
+/// Whether a dab at the tip's defined size or above takes the measured hot spot. Below that size
+/// [`ReducedTip`] does; the cursor covers both through [`sampled_dab_measured`].
 pub(crate) fn sampled_pixel_hotspot_applies(
     b: &BrushSettings,
     binary: bool,
@@ -393,14 +416,14 @@ pub(crate) fn sampled_pixel_hotspot_applies(
 ) -> bool {
     // Only binary, static native/enlarged primary tips were measured. Pressure and effectful
     // Shape Dynamics keep the legacy mapping as size or pose changes; an enabled but inert
-    // section remains static. The cursor shares this eligibility.
+    // section remains static.
     sampled_dab_measured(b, binary, d, dual, pixel_hotspot) && dimensions.is_some_and(|(w, h)| 2.0 * d.radius >= w.max(h) as f32)
 }
 
 /// The tip and dab conditions the reference's sampled-tip mapping was measured under, whatever
 /// the dab's size against the tip: [`sampled_pixel_hotspot_applies`] for native and enlarged
-/// sizes, the half-size filter (#18235) for exactly half.
-fn sampled_dab_measured(b: &BrushSettings, binary: bool, d: &Dab, dual: bool, pixel_hotspot: bool) -> bool {
+/// sizes, [`ReducedTip`] (#18235, #19087) below.
+pub(crate) fn sampled_dab_measured(b: &BrushSettings, binary: bool, d: &Dab, dual: bool, pixel_hotspot: bool) -> bool {
     pixel_hotspot
         && binary
         && !dual
@@ -458,29 +481,22 @@ impl BrushContext {
         sampled_pixel_hotspot_applies(&self.brush, m.binary, m.levels.first().map(|(w, h, _)| (*w, *h)), d, dual, self.pixel_hotspot)
     }
 
-    /// A binary tip drawn at exactly half its size, under the same conditions as the pixel
-    /// hotspot: the reference's half-size filter (#18235, [`Mips::half`]). Other reduced sizes
-    /// were not measured and keep the mip pyramid.
-    fn uses_half_tip(&self, m: &Mips, d: &Dab, dual: bool) -> bool {
-        m.half.is_some()
-            && sampled_dab_measured(&self.brush, m.binary, d, dual, self.pixel_hotspot)
-            && m.levels.first().is_some_and(|(w, h, _)| (4.0 * d.radius - *w.max(h) as f32).abs() < 1e-3)
+    /// The measured mapping of a binary tip drawn below its defined size (#18235, #19087), under
+    /// the same conditions as the pixel hotspot. Other tips and poses keep the mip pyramid.
+    fn reduced_tip(&self, m: &Mips, d: &Dab, dual: bool) -> Option<ReducedTip> {
+        if !sampled_dab_measured(&self.brush, m.binary, d, dual, self.pixel_hotspot) {
+            return None;
+        }
+        ReducedTip::new(m, 2.0 * d.radius)
     }
 
-    /// The tip-to-texel mapping of a sampled dab: `(half, tw, th, inv_scale, hot_x, hot_y)`, the
-    /// texel grid's size, texels per document pixel and the hotspot in texels. With `half` the
-    /// grid is [`Mips::half`], with the source's pixel hotspot `floor(w / 2) + 0.5` mapped onto it
-    /// (half-grid texel `j` is centred on source pixel `2j`).
-    fn sampled_mapping(&self, m: &Mips, d: &Dab, dual: bool) -> (bool, f32, f32, f32, f32, f32) {
+    /// The tip-to-texel mapping of a sampled dab: `(tw, th, inv_scale, hot_x, hot_y)`, the tip's
+    /// size, texels per document pixel and the hotspot in texels.
+    fn sampled_mapping(&self, m: &Mips, d: &Dab, dual: bool) -> (f32, f32, f32, f32, f32) {
         let (w0, h0, _) = &m.levels[0];
         let (tw, th) = (*w0 as f32, *h0 as f32);
-        let inv_scale = tw.max(th) / (2.0 * d.radius);
-        if let Some((hw, hh, _)) = m.half.as_ref().filter(|_| self.uses_half_tip(m, d, dual)) {
-            let hot = |s: f32| ((s / 2.0).floor() + 0.5) * 0.5 + 0.25;
-            return (true, *hw as f32, *hh as f32, inv_scale * 0.5, hot(tw), hot(th));
-        }
         let (hot_x, hot_y) = self.sampled_hotspot(m, d, dual);
-        (false, tw, th, inv_scale, hot_x, hot_y)
+        (tw, th, tw.max(th) / (2.0 * d.radius), hot_x, hot_y)
     }
 
     fn sampled_hotspot(&self, m: &Mips, d: &Dab, dual: bool) -> (f32, f32) {
@@ -489,9 +505,8 @@ impl BrushContext {
         if self.uses_pixel_hotspot(m, d, dual) { sampled_pixel_hotspot(*w as f32, *h as f32) } else { (x, y) }
     }
 
-    /// The hardness the Wet Edges profile follows: #17316 measured a plain round brush at full flow and opacity,
-    /// with no size dynamics, hard at 30 and 60 px and soft at 60 px. The profile is in radii, so every size of
-    /// that brush takes it. `None` for any other brush.
+    /// The tip's hardness for a brush whose Wet Edges were measured: a plain round brush at full flow and opacity,
+    /// with no size dynamics, at 30 and 60 px (#17316, #17439). `None` for any other brush.
     #[inline]
     fn wet_hardness(&self) -> Option<f32> {
         let b = &self.brush;
@@ -555,11 +570,11 @@ impl BrushContext {
             crate::tip_reach(d.radius, hardness).max(d.radius)
         };
         let mips = if dual { self.dual_tip.as_deref() } else { self.tip.as_deref() };
-        let reach = if let Some(m) = mips.filter(|m| self.uses_half_tip(m, d, dual)) {
-            // The half grid's bilinear support reaches half a texel past it on each side.
-            let (_, tw, th, inv_scale, hx, hy) = self.sampled_mapping(m, d, dual);
-            reach.max((hx.max(tw - hx).max(hy.max(th - hy)) + 0.5) / inv_scale)
-        } else if let Some(m) = mips.filter(|m| self.uses_pixel_hotspot(m, d, dual)) {
+        if let Some(tip) = mips.and_then(|m| self.reduced_tip(m, d, dual)) {
+            let [x0, y0, x1, y1] = tip.bounds((d.center.x, d.center.y));
+            return Rect::new(x0, y0, x1, y1);
+        }
+        let reach = if let Some(m) = mips.filter(|m| self.uses_pixel_hotspot(m, d, dual)) {
             // Bilinear sampling reaches half a source texel beyond the tile. With an enlarged
             // small source, that fringe plus the pixel hotspot can exceed the centered square.
             // This path is axis-aligned and unprojected; all other tips keep their old bound.
@@ -601,7 +616,7 @@ impl BrushContext {
         let r = d.radius;
         let ro = d.roundness.max(0.5 / r).min(1.0);
         // |u| and |v| in the dab's pixels (`px`, `py` of `rasterize_into` within [-1, size + 1]).
-        let (_, tw, th, inv_scale, hx, hy) = self.sampled_mapping(m, d, dual);
+        let (tw, th, inv_scale, hx, hy) = self.sampled_mapping(m, d, dual);
         let (u, v) = ((hx.max(tw - hx) + 1.0) / inv_scale, (hy.max(th - hy) + 1.0) * ro / inv_scale);
         let (sn, cs) = d.angle.sin_cos();
         let (rx, ry) = (u * cs.abs() + v * sn.abs(), u * sn.abs() + v * cs.abs());
@@ -623,6 +638,16 @@ impl BrushContext {
         if let Some(dp) = depth.as_deref_mut() {
             dp.clear();
             dp.resize(w * h, 0.0);
+        }
+        if let Some(fine) = d.fine.filter(|_| !dual && w > 0) {
+            for (yy, row) in out.chunks_exact_mut(w).enumerate() {
+                let dy = f64::from(rect.y0) + yy as f64 + 0.5 - d.center.y;
+                for (xx, dst) in row.iter_mut().enumerate() {
+                    let dx = f64::from(rect.x0) + xx as f64 + 0.5 - d.center.x;
+                    *dst = fine.falloff(dx.hypot(dy) as f32) * d.alpha;
+                }
+            }
+            return;
         }
         let b = &self.brush;
         let (hardness, mips) = if dual { (b.dual_brush.hardness, self.dual_tip.as_deref()) } else { (b.hardness, self.tip.as_deref()) };
@@ -674,12 +699,13 @@ impl BrushContext {
         let reach = if aliased || mips.is_some() { rm } else { profile.reach().max(rm) };
         let reach2 = (reach + 0.5) * (reach + 0.5);
         // Sampled-tip mapping.
-        let (level, half, inv_scale, tw, th, hot_x, hot_y) = match mips {
+        let reduced = mips.and_then(|m| self.reduced_tip(m, d, dual));
+        let (level, inv_scale, tw, th, hot_x, hot_y) = match mips {
             Some(m) => {
-                let (half, tw, th, inv_scale, hot_x, hot_y) = self.sampled_mapping(m, d, dual);
-                (m.level_for(2.0 * r * ro.max(0.25)), half, inv_scale, tw, th, hot_x, hot_y)
+                let (tw, th, inv_scale, hot_x, hot_y) = self.sampled_mapping(m, d, dual);
+                (m.level_for(2.0 * r * ro.max(0.25)), inv_scale, tw, th, hot_x, hot_y)
             }
-            None => (0, false, 1.0, 1.0, 1.0, 0.5, 0.5),
+            None => (0, 1.0, 1.0, 1.0, 0.5, 0.5),
         };
         // A tip a few pixels across takes each pixel's covered area (a 4×4 grid inside it):
         // sampling only the pixel centre made a tiny dab's total coverage swing with its sub-pixel
@@ -737,7 +763,7 @@ impl BrushContext {
             reach2,
             small_reach2,
             level,
-            half,
+            reduced,
             inv_scale,
             tw,
             th,
@@ -796,7 +822,10 @@ impl BrushContext {
 
     /// The dab's strength at each pixel it covers once its own tip edge is forced to full coverage
     /// (the `mods` map of [`Footprint`], #13160): the per-tip Texture combine and the Wet Edges
-    /// factor at the dab's depth, times the dab's alpha. `None` when the brush carries neither
+    /// factor at the dab's depth, times the dab's alpha. A brush with measured Wet Edges
+    /// ([`wet_hardness`](Self::wet_hardness)) takes the coverage curve of [`wet_coverage`] on the dab's own
+    /// coverage, never below one half: the strength of Anti-alias on inside the tip, and the ring's peak on
+    /// every pixel further out, so the edge stays hard. `None` when the brush carries neither
     /// modulation — then the value the dab leaves at a fully covered pixel is just its alpha.
     fn dab_modulations(&self, d: &Dab, rect: Rect) -> Option<Vec<f32>> {
         let b = &self.brush;
@@ -814,7 +843,7 @@ impl BrushContext {
         self.rasterize_into(d, false, rect, &mut scratch, Some(&mut depth));
         let w = rect.width() as usize;
         let mut mods = vec![0.0f32; scratch.len()];
-        let hardness = self.wet_hardness();
+        let measured = self.wet_hardness().is_some();
         for (i, (sc, dp)) in scratch.iter().zip(depth.iter()).enumerate() {
             if *sc <= 0.0 {
                 continue;
@@ -826,7 +855,12 @@ impl BrushContext {
                 val = texture_combine(b.texture.mode, 1.0, self.texture_at(rect.x0 + (i % w) as i32, rect.y0 + (i / w) as i32), d.depth);
             }
             if wet {
-                val = wet_coverage(val, 1.0 - *dp, hardness);
+                // A measured brush takes the same coverage curve as with Anti-alias on (the scratch holds the
+                // coverage times the alpha, which `mods` applies below). Below half coverage the curve fades
+                // with the tip's edge, which is forced here, so it stays at the ring's peak.
+                // The other brushes keep the gain by the radius at full coverage.
+                let coverage = if measured { (*sc / d.alpha).clamp(0.5, 1.0) } else { val };
+                val = wet_coverage(coverage, 1.0 - *dp, measured);
             }
             mods[i] = val * d.alpha;
         }
@@ -845,7 +879,7 @@ impl BrushContext {
     pub fn stroke_mask_wet(&self, c: f32, depth: Option<f32>, dual: Option<f32>, x: i32, y: i32) -> f32 {
         let b = &self.brush;
         let mut m = match depth {
-            Some(dp) => wet_coverage(c, 1.0 - dp, self.wet_hardness()),
+            Some(dp) => wet_coverage(c, 1.0 - dp, self.wet_hardness().is_some()),
             None => c,
         };
         if let Some(dv) = dual {
@@ -1493,6 +1527,16 @@ impl StrokeRenderer {
         // pixel and the stroke darkens its own rim when composited, not every dab's.
         let wet = self.ctx.brush.wet_edges;
         self.ctx.rasterize_into(dab, false, rect, &mut self.scratch, wet.then_some(&mut self.depth_scratch));
+        if dab.fine.is_some() && !rect.is_empty() {
+            // `accumulate` adds `v · (ceiling − c)`: the share that lifts `c` to this dab's own
+            // strength, so overlapping dabs leave the strongest one.
+            for (row, y) in self.scratch.chunks_exact_mut(rect.width() as usize).zip(rect.y0..) {
+                for (v, x) in row.iter_mut().zip(rect.x0..) {
+                    let room = dab.opacity - self.cov.get(x, y);
+                    *v = if room > 0.0 { (1.0 - (1.0 - *v) * dab.opacity / room).max(0.0) } else { 0.0 };
+                }
+            }
+        }
         let mut native = [0.0f32; 8];
         let col = match (self.per_dab_color, self.fmt) {
             (true, Some(fmt)) => {
@@ -1832,13 +1876,13 @@ impl StrokeRenderer {
                             continue;
                         }
                         if b.threshold_opacity {
-                            // A 50 % switch (#17557) on the dab and its opacity: all or nothing,
-                            // never a blend. The selection's coverage still scales the result as
-                            // at 100 %, so a feathered edge paints the same at 50 % as at 100 %.
-                            if m * opacity < 0.5 {
+                            // A 50 % switch (#17557) on coverage × opacity × selection: below 0.5
+                            // the pixel is left alone, from 0.5 up it takes the full colour, never
+                            // a blend.
+                            if k < 0.5 {
                                 continue;
                             }
-                            k = s.min(1.0);
+                            k = 1.0;
                         }
                         if b.mode == BlendMode::Dissolve {
                             k = if hash2(x, y, b.seed) < k { 1.0 } else { 0.0 };
@@ -2144,8 +2188,8 @@ struct GeneralTip<'a> {
     reach2: f32,
     small_reach2: f32,
     level: usize,
-    /// Sample [`Mips::half`] in its texels instead of `level` (see `BrushContext::sampled_mapping`).
-    half: bool,
+    /// The measured mapping below the tip's defined size, instead of `level`.
+    reduced: Option<ReducedTip>,
     inv_scale: f32,
     tw: f32,
     th: f32,
@@ -2177,7 +2221,8 @@ impl GeneralTip<'_> {
     #[inline(always)]
     fn sampled_run(self, dy: f32, w: usize) -> (usize, usize) {
         const SLACK: f64 = 0.05;
-        if self.full_scan || self.mips.is_none() || (self.aliased && self.ctx.brush.square) {
+        // A reduced dab's rectangle is already its footprint.
+        if self.full_scan || self.reduced.is_some() || self.mips.is_none() || (self.aliased && self.ctx.brush.square) {
             return (0, w);
         }
         let at = |dx: f32| {
@@ -2246,7 +2291,7 @@ impl GeneralTip<'_> {
             reach2,
             small_reach2,
             level,
-            half,
+            reduced,
             inv_scale,
             tw,
             th,
@@ -2257,7 +2302,7 @@ impl GeneralTip<'_> {
             ..
         } = self;
         let b = &ctx.brush;
-        let wet_hardness = if wet { ctx.wet_hardness() } else { None };
+        let wet_measured = wet && ctx.wet_hardness().is_some();
         let y = y0 + yy as i32;
         let dy = y as f32 + 0.5 - cy;
         let (first, end) = self.sampled_run(dy, row.len());
@@ -2322,12 +2367,16 @@ impl GeneralTip<'_> {
                     // A 32-bit aliased tip can have radius 0 (one pixel or none).
                     (val, dd / rm.max(0.5))
                 }
+                Some(m) if reduced.is_some() => {
+                    let Some(s) = reduced.and_then(|r| r.sample(m, dx, dy)) else { continue };
+                    (s, 1.0 - s)
+                }
                 Some(m) => {
                     let (px, py) = (u * inv_scale + hot_x, -(v / ro) * inv_scale + hot_y);
                     if px < -1.0 || py < -1.0 || px > tw + 1.0 || py > th + 1.0 {
                         continue;
                     }
-                    let s = if half { m.sample_half(px, py) } else { m.sample_clamped(level, px / tw, py / th) };
+                    let s = m.sample_clamped(level, px / tw, py / th);
                     let val = if aliased { if s >= 0.5 { 1.0 } else { 0.0 } } else { s };
                     (val, 1.0 - s)
                 }
@@ -2345,7 +2394,7 @@ impl GeneralTip<'_> {
                 val = texture_combine_for_tip(b.texture.mode, val, ctx.texture_at(x, y), d.depth, mips.is_some() || aliased || b.hardness >= 1.0);
             }
             if wet {
-                val = wet_coverage(val, rn, wet_hardness);
+                val = wet_coverage(val, rn, wet_measured);
             }
             if let Some(slot) = depth_row.as_deref_mut().and_then(|dp| dp.get_mut(xx)) {
                 *slot = (1.0 - rn).clamp(0.0, 1.0);

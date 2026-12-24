@@ -99,6 +99,57 @@ fn the_copy_goes_above_the_active_layer_on_the_board_or_on_top_of_the_board() {
     assert_eq!(ab(&s).layer(one).unwrap().children().unwrap().last().map(|l| l.id), Some(on_one));
 }
 
+/// Two artboards "Same", the lower at 0,0 and the upper at 300,100. `artboardId` picks either one; the name alone
+/// means the upper one, also in the step journaled for a pick by id, which holds no id.
+#[test]
+fn an_id_picks_one_of_several_artboards_of_a_name_and_the_name_means_the_topmost() {
+    let (mut s, [top, _, _]) = session();
+    let boards: Vec<(LayerId, Rect)> = ab(&s).artboards().into_iter().map(|(id, _, b)| (id, b.rect)).collect();
+    s.edit("rename", |doc, _| {
+        for (id, _) in &boards {
+            doc.layer_mut(*id).ok_or_else(|| crate::EngineError::Other("no board".into()))?.name = "Same".into();
+        }
+        Ok(())
+    })
+    .unwrap();
+    let [lower, upper] = boards[..] else { panic!("two boards") };
+    let source = super::layer_copy_cmds::shown_bounds(s.documents()[0].doc.layer(top).unwrap()).unwrap();
+    for (params, (id, rect)) in [(json!({"artboardId": lower.0.0}), lower), (json!({"artboardId": upper.0.0}), upper), (json!({"artboard": "Same"}), upper)] {
+        let copy = copy(&mut s, top, params.clone());
+        assert_eq!(ab(&s).artboard_of(copy), Some(id), "{params}");
+        let to = bounds(&s, copy);
+        assert_eq!((to.x0 - source.x0, to.y0 - source.y0), (rect.x0, rect.y0), "{params}: offset by that board's origin");
+        let step = &s.journal.last().unwrap().1;
+        assert_eq!((step.get("artboard"), step.get("artboardId")), (Some(&json!("Same")), None), "{params}");
+    }
+}
+
+/// The destination's tab moves while the copy runs as a job: the step still names the artboard picked by id.
+#[test]
+fn a_tab_moved_during_the_copy_keeps_the_artboards_name_in_the_step() {
+    let (mut s, [top, _, _]) = session();
+    s.execute("file.new", json!({"width": 20, "height": 20, "name": "spare"})).unwrap();
+    let (one, _) = board(&s, "AB One");
+    s.set_active(0);
+    let job = match s.start("layer.copyToDocument", json!({"document": 1, "layers": [top.0], "artboardId": one.0})).unwrap() {
+        crate::jobs::Started::Job(id) => id,
+        crate::jobs::Started::Done(v) => panic!("expected a background job, ran inline: {v}"),
+    };
+    assert_eq!(s.move_document(1, 2), Some(2));
+    let began = std::time::Instant::now();
+    let event = loop {
+        if let Some(e) = s.poll_jobs().into_iter().find(|e| e.id == job) {
+            break e;
+        }
+        assert!(began.elapsed() < std::time::Duration::from_secs(60), "the copy job did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    };
+    assert!(matches!(event.outcome, crate::jobs::JobOutcome::Done(_)), "{:?}", event.outcome);
+    let (id, step) = s.journal.last().unwrap();
+    assert_eq!(id, "layer.copyToDocument");
+    assert_eq!((step.get("artboard"), step.get("artboardId")), (Some(&json!("AB One")), None));
+}
+
 #[test]
 fn a_name_that_is_not_an_artboard_of_the_destination_is_an_error() {
     let (mut s, [top, _, _]) = session();
@@ -107,6 +158,11 @@ fn a_name_that_is_not_an_artboard_of_the_destination_is_an_error() {
     for artboard in [json!("Nope"), json!("Top"), json!(3), json!(["AB One"])] {
         let err = s.execute("layer.copyToDocument", json!({"document": 1, "layers": [top.0], "artboard": artboard}));
         assert!(err.is_err(), "{artboard}");
+    }
+    let inside = ab(&s).walk().into_iter().find(|(_, _, l)| l.name == "Inside").map(|(_, _, l)| l.id.0).unwrap();
+    for id in [json!(inside), json!(u64::MAX), json!(-1), json!("AB One")] {
+        let err = s.execute("layer.copyToDocument", json!({"document": 1, "layers": [top.0], "artboardId": id}));
+        assert!(err.is_err(), "{id}");
     }
     assert_eq!(ab(&s).layer_count(), count, "nothing is copied");
 }
@@ -176,25 +232,28 @@ fn a_copy_without_pixel_bounds_keeps_its_place_on_the_board() {
     assert_eq!((t.transform.m[4], t.transform.m[5]), (30.0 + f64::from(rect.x0), 20.0 + f64::from(rect.y0)), "offset by the board's origin only");
 }
 
-/// A linked mask that reaches past the layer's pixels moves with the copy: a board that would push it past the
+/// A mask that reaches past the layer's pixels moves with the copy, linked or not: a board that would push it past the
 /// coordinates a layer can have refuses the copy, and nothing is copied.
 #[test]
-fn a_linked_mask_past_the_coordinate_limit_refuses_the_copy() {
-    let (mut s, [top, _, _]) = session();
-    s.set_active(0);
-    s.edit("mask", |doc, _| {
-        let mut mask = photocraft_doc::LayerMask::reveal_all();
-        mask.surface.write_region(Rect::from_xywh(300, 130, 10, 10), &[0.0; 100]);
-        doc.layer_mut(top).ok_or_else(|| crate::EngineError::Other("no layer".into()))?.mask = Some(mask);
-        Ok(())
-    })
-    .unwrap();
-    s.set_active(1);
-    s.execute("layer.new.artboard", json!({"name": "Far", "rect": [2_147_483_500_i64, 0, 100, 100], "exactFit": true})).unwrap();
-    let count = ab(&s).layer_count();
-    s.set_active(0);
-    assert!(s.execute("layer.copyToDocument", json!({"document": 1, "layers": [top.0], "artboard": "Far"})).is_err());
-    assert_eq!(ab(&s).layer_count(), count, "nothing is copied");
+fn a_mask_past_the_coordinate_limit_refuses_the_copy() {
+    for linked in [true, false] {
+        let (mut s, [top, _, _]) = session();
+        s.set_active(0);
+        s.edit("mask", |doc, _| {
+            let mut mask = photocraft_doc::LayerMask::reveal_all();
+            mask.linked = linked;
+            mask.surface.write_region(Rect::from_xywh(300, 130, 10, 10), &[0.0; 100]);
+            doc.layer_mut(top).ok_or_else(|| crate::EngineError::Other("no layer".into()))?.mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+        s.set_active(1);
+        s.execute("layer.new.artboard", json!({"name": "Far", "rect": [2_147_483_500_i64, 0, 100, 100], "exactFit": true})).unwrap();
+        let count = ab(&s).layer_count();
+        s.set_active(0);
+        assert!(s.execute("layer.copyToDocument", json!({"document": 1, "layers": [top.0], "artboard": "Far"})).is_err(), "linked {linked}");
+        assert_eq!(ab(&s).layer_count(), count, "nothing is copied");
+    }
 }
 
 /// A copy with no pixel bounds measures nothing that could pass the coordinate limit: the source canvas it is placed by
@@ -239,8 +298,7 @@ fn canvas_with_the_active_layer_on_a_board_copies_into_that_board() {
     let id = copy(&mut s, low, json!({"centerOutside": true}));
     let to = bounds(&s, id);
     assert_eq!(ab(&s).artboard_of(id), Some(two));
-    let gap = |a: i32, b: i32| (a - b).abs();
-    assert!(rect.contains_rect(&to) && gap(to.x0 - rect.x0, rect.x1 - to.x1) <= 1 && gap(to.y0 - rect.y0, rect.y1 - to.y1) <= 1, "centred: {to:?} in {rect:?}");
+    assert_eq!(to, Rect::from_xywh(394, 170, 10, 10), "centred in {rect:?}, a pixel short to the right (#27139)");
 }
 
 /// The neighbours keep today's placement: a plain copy (a drag, no `centerOutside`) keeps its canvas coordinates, and
@@ -255,4 +313,65 @@ fn canvas_without_an_active_layer_on_a_board_keeps_the_canvas_place() {
     s.execute("layer.select", json!({"layer": two.0})).unwrap();
     let id = copy(&mut s, top, json!({"centerOutside": true}));
     assert_eq!((bounds(&s, id).x0, bounds(&s, id).y0), (175, 125), "the board itself active: canvas coordinates");
+}
+
+#[test]
+fn a_group_mask_cannot_hide_pixels_that_would_overflow_the_board_offset() {
+    let (mut s, [top, _, _]) = session();
+    s.set_active(0);
+    // Only the near patch shows. The original pixels at x = 175 still move with it.
+    let near = Rect::from_xywh(10, 10, 10, 10);
+    paint(&mut s, top, near);
+    let group = LayerId(s.execute("layer.groupLayers", json!({"layer": top.0})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("Clip group", |doc, _| {
+        let mut mask = photocraft_doc::LayerMask::hide_all();
+        mask.surface.fill_rect(near, &[1.0]);
+        doc.layer_mut(group).unwrap().mask = Some(mask);
+        Ok(())
+    })
+    .unwrap();
+    s.set_active(1);
+    s.execute("layer.new.artboard", json!({"name": "Far", "rect": [2_147_483_500_i64, 0, 100, 100], "exactFit": true})).unwrap();
+    let count = ab(&s).layer_count();
+    s.set_active(0);
+    let err = s.execute("layer.copyToDocument", json!({"document": 1, "layers": [group.0], "artboard": "Far", "centerOutside": true})).unwrap_err();
+    assert!(err.to_string().contains("outside the coordinates"), "{err}");
+    assert_eq!(ab(&s).layer_count(), count);
+}
+
+#[test]
+fn a_masked_fill_is_centred_on_the_destination_board_and_keeps_the_source_active() {
+    let (mut s, _) = session();
+    let (two, rect) = board(&s, "AB Two");
+    s.set_active(0);
+    s.execute("select.rect", json!({"x":250, "y":180, "width":40, "height":20})).unwrap();
+    let fill = LayerId(s.execute("layer.newFillLayer.solidColor", json!({"color":"#3366cc"})).unwrap()["layer"].as_u64().unwrap());
+    let id = copy(&mut s, fill, json!({"centerOutside":true, "activate":false, "artboard":"AB Two"}));
+    assert_eq!(s.active_index(), Some(0));
+    assert_eq!(ab(&s).artboard_of(id), Some(two));
+    let mask = ab(&s).layer(id).unwrap().mask.as_ref().unwrap().surface.content_bounds();
+    assert_eq!(mask.x0 - rect.x0, rect.x1 - mask.x1);
+    assert_eq!(mask.y0 - rect.y0, rect.y1 - mask.y1);
+}
+
+/// A hidden layer in a group has no say in where the group lands, but it moves with it: a board that would push it past
+/// the coordinates a layer can have refuses the copy.
+#[test]
+fn a_hidden_layer_past_the_coordinate_limit_refuses_its_groups_copy() {
+    let (mut s, [top, edge, _]) = session();
+    s.set_active(0);
+    paint(&mut s, edge, Rect::from_xywh(380, 40, 20, 20));
+    s.execute("layer.select", json!({"layers": [top.0, edge.0]})).unwrap();
+    let group = LayerId(s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("hide", |doc, _| {
+        doc.layer_mut(edge).ok_or_else(|| crate::EngineError::Other("no layer".into()))?.visible = false;
+        Ok(())
+    })
+    .unwrap();
+    s.set_active(1);
+    s.execute("layer.new.artboard", json!({"name": "Far", "rect": [2_147_483_500_i64, 0, 100, 100], "exactFit": true})).unwrap();
+    let count = ab(&s).layer_count();
+    s.set_active(0);
+    assert!(s.execute("layer.copyToDocument", json!({"document": 1, "layers": [group.0], "artboard": "Far"})).is_err());
+    assert_eq!(ab(&s).layer_count(), count, "nothing is copied");
 }

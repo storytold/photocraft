@@ -108,6 +108,15 @@ pub(crate) fn move_layers(doc: &mut Document, before: &Document, moves: &[(Layer
     refresh_moved_mockups(doc, &ids, false)
 }
 
+/// [`move_layers`] of one layer, for an edit that moves it as part of its step: a loose layer moved past the canvas grows
+/// it, as `layer.translate` does. Returns the canvas's shift for [`crate::artboard_cmds::follow_shift`].
+pub(crate) fn move_layer_fitting(doc: &mut Document, before: &Document, id: LayerId, dx: i32, dy: i32) -> Result<(i32, i32)> {
+    move_layers_wrapped(doc, before, &[(id, dx, dy)], None)?;
+    let shift = crate::artboard_cmds::fit_canvas_for_moved_layers(doc, &[id]);
+    refresh_moved_mockups(doc, &[id], doc.bounds() != before.bounds() || shift != (0, 0))?;
+    Ok(shift)
+}
+
 /// [`move_layers`]. `wrap` is the canvas when View › Pattern Preview is on: raster pixels and
 /// linked masks on those layers that leave it come back on the opposite edge. `dx`/`dy` stay raw.
 pub(crate) fn move_layers_wrapped(doc: &mut Document, before: &Document, moves: &[(LayerId, i32, i32)], wrap: Option<photocraft_geom::Rect>) -> Result<()> {
@@ -117,13 +126,16 @@ pub(crate) fn move_layers_wrapped(doc: &mut Document, before: &Document, moves: 
         }
         let locked = position_locked(doc, id);
         let free_background = background_moves_freely(doc, id);
+        let inks = moves_inks(doc, id);
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         if locked {
             return Err(EngineError::Other(format!("layer \"{}\" is position-locked", l.name)));
         }
         crate::commands::translate_layer_wrapped(before, l, dx, dy, wrap);
         crate::vector_cmds::translate_vectors_wrapped(before, l, dx as f64, dy as f64, wrap);
-        if free_background && wrap.is_none() {
+        if inks {
+            shift_inks(doc, before.bounds(), dx, dy, wrap);
+        } else if free_background && wrap.is_none() {
             fill_uncovered_white(l, before.bounds(), dx, dy);
         }
     }
@@ -229,7 +241,13 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
         Some("vectorMask") => MoveAim::VectorMask,
         _ => MoveAim::Layer,
     };
-    let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let before = st.doc.clone();
+    // The inks move with a Multichannel Background only while all of them are targeted: it stays locked otherwise.
+    if let Some(id) = split_move(&before, &roots, aim).1.into_iter().find(|&id| moves_inks(&before, id) && !background_moves(st, id)) {
+        let name = before.layer(id).map_or("", |l| l.name.as_str());
+        return Err(EngineError::Other(format!("layer \"{name}\" is position-locked")));
+    }
     let tile = wrap.then(|| before.bounds());
     // A whole number of canvases changes nothing only when every target is raster samples.
     // Text, shapes and the rest keep the raw delta, so they still move.
@@ -522,11 +540,14 @@ pub fn moved_wrapping(doc: &Document, ids: &[LayerId], dx: i32, dy: i32, aim: im
             continue;
         }
         shift_shown(doc, l, dx, dy, wrap);
-        if wrap.is_none() && background_moves_freely(doc, id) {
+        if moves_inks(doc, id) {
+            shift_inks(&mut out, doc.bounds(), dx, dy, wrap);
+        } else if wrap.is_none() && background_moves_freely(doc, id) {
             fill_uncovered_white(l, doc.bounds(), dx, dy);
         }
     }
     refresh_moved_mockups(&mut out, ids, false)?;
+    crate::smart_cmds::mockup::refresh_changed_calibration(doc, &mut out, &crate::jobs::JobCtx::new())?;
     Ok(out)
 }
 
@@ -550,7 +571,7 @@ pub(crate) fn validate_mockup_dependencies(doc: &Document, id: LayerId) -> Resul
     mockup_dependency_order(doc, &[id], false, true).map(|_| ())
 }
 
-fn mockup_dependency_order(doc: &Document, ids: &[LayerId], canvas_changed: bool, include_inactive: bool) -> Result<Vec<LayerId>> {
+pub(crate) fn mockup_dependency_order(doc: &Document, ids: &[LayerId], canvas_changed: bool, include_inactive: bool) -> Result<Vec<LayerId>> {
     use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
     let paths: Vec<_> = ids.iter().filter_map(|&id| doc.path_of(id)).collect();
@@ -611,15 +632,45 @@ fn mockup_dependency_order(doc: &Document, ids: &[LayerId], canvas_changed: bool
     Ok(ordered)
 }
 
-/// In Indexed Color and Bitmap documents the Move tool moves the Background, as the reference application does
-/// (#19857): its position lock doesn't hold it there. Lock all still does.
+/// In Indexed Color, Bitmap (#19857) and Multichannel (#25413) documents the Move tool moves the Background, as the
+/// reference application does: its position lock doesn't hold it there. Lock all still does.
 fn background_moves_freely(doc: &Document, id: LayerId) -> bool {
-    matches!(doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap) && doc.is_background(id)
+    use photocraft_color::ColorMode;
+    matches!(doc.mode, ColorMode::Indexed | ColorMode::Bitmap | ColorMode::Multichannel) && doc.is_background(id)
 }
 
-/// The layer `id` can't move: its own lock or one on a group around it, except the Background that
-/// [`background_moves_freely`].
-fn position_locked(doc: &Document, id: LayerId) -> bool {
+/// Whether moving `id` moves the ink channels: a Multichannel document's picture is its inks, and its Background row
+/// has no pixels of its own (#25413).
+pub fn moves_inks(doc: &Document, id: LayerId) -> bool {
+    doc.mode == photocraft_color::ColorMode::Multichannel && doc.is_background(id)
+}
+
+/// Whether the Move tool moves the Background `id` of `st` despite its position lock. In a Multichannel document only
+/// while the whole picture is the target: with one ink, an alpha channel or the Quick Mask targeted it stays refused.
+pub fn background_moves(st: &crate::DocState, id: LayerId) -> bool {
+    use crate::channel_cmds::ChannelTarget;
+    let whole_picture = || st.doc.quick_mask.is_none() && (st.channel_view.all_inks || st.channel_view.target == ChannelTarget::Composite);
+    background_moves_freely(&st.doc, id) && (!moves_inks(&st.doc, id) || whole_picture())
+}
+
+/// Moves every ink of a Multichannel document; the canvas the move uncovers holds no ink, so it shows white paper.
+/// Alpha channels stay.
+fn shift_inks(doc: &mut Document, canvas: photocraft_geom::Rect, dx: i32, dy: i32, wrap: Option<photocraft_geom::Rect>) {
+    for ink in crate::multichannel_cmds::inks_mut(doc) {
+        *ink = move_surface(ink, dx, dy, wrap);
+        // A plate stored as solid ink everywhere has ink beyond the canvas too.
+        if wrap.is_none() && ink.default_pixel().iter().any(|v| *v != 0.0) {
+            let none = vec![0.0; ink.channels()];
+            for strip in rect_minus(canvas, canvas.translate(dx, dy)) {
+                ink.fill_rect(strip, &none);
+            }
+        }
+    }
+}
+
+/// Whether the layer's own or inherited locks stop a Move. An Indexed Color, Bitmap or Multichannel
+/// Background can move despite its position lock, but Lock All still applies.
+pub fn position_locked(doc: &Document, id: LayerId) -> bool {
     let locks = move_locks(doc, id);
     locks.all || locks.position && !background_moves_freely(doc, id)
 }
@@ -666,8 +717,10 @@ pub fn wrapped_delta(dx: i32, dy: i32, tile: photocraft_geom::Rect) -> (i32, i32
 
 /// `photocraft_algo::resample::translate_surface` with the content scan cached per tile (a Move
 /// drag shifts the same layers every frame; scanning them each time cost more than the copy).
+/// The copy records what it was moved from (`Surface::shifted`), so the GPU compositor moves a
+/// layer's effect maps with it without reading its shape again (#22295).
 pub fn shift_surface(s: &photocraft_raster::Surface, dx: i32, dy: i32) -> photocraft_raster::Surface {
-    s.translated(dx, dy, photocraft_compose::bounds::content_bounds(s))
+    s.shifted(dx, dy, photocraft_compose::bounds::content_bounds)
 }
 
 /// [`crate::commands::translate_layer`] plus the vector side, without re-rendering anything.

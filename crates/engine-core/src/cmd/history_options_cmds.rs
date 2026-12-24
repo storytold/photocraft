@@ -164,21 +164,23 @@ pub(crate) fn delete_state(s: &mut Session, i: usize, current: usize) -> Result<
     }
     // The step that made the current state: the layers whose visibility it changed get it back.
     let changed = st.history.current_visibility().to_vec();
+    let samplers = st.history.current_color_sampler_change().cloned();
     let (mut d, layers) = st.history.drop_current().ok_or_else(|| EngineError::Other("the history can't step back right now".into()))?;
-    // As Undo does: Save As changes file identity outside history.
-    if d.name != st.doc.name {
-        std::sync::Arc::make_mut(&mut d).name.clone_from(&st.doc.name);
+    if let Some(change) = samplers {
+        st.color_samplers = change.before().to_vec();
     }
+    // As Undo does: Save As changes file identity outside history.
+    st.keep_file_identity(&mut d);
     if keep_visibility {
         crate::carry_visibility(&st.doc, &mut d, &changed);
     }
     let damage = crate::layer_multi_cmds::step_damage(&d, &st.doc);
-    *st.doc_mut() = d;
+    let view_only = std::sync::Arc::ptr_eq(&d, &st.doc);
+    let before = std::mem::replace(st.doc_mut(), d);
+    let keep_clean = st.keeps_clean(&before);
     crate::restore_target(st, layers);
-    st.revision += 1;
-    st.record_unknown_damage();
-    st.last_damage = damage;
-    st.record_damage();
+    crate::symmetry_cmds::restore_state_symmetry(st);
+    st.finish_history_move(view_only, keep_clean, damage);
     Ok(())
 }
 
@@ -378,5 +380,29 @@ mod tests {
         assert!(visible(&s, id) && (opacity(&s) - 1.0).abs() < 1e-6, "undo shows the layer again and restores its opacity");
         s.execute("edit.redo", json!({})).unwrap();
         assert!(!visible(&s, id) && (opacity(&s) - 0.5).abs() < 1e-6, "redo hides it again");
+    }
+
+    /// With History States = 1, a pinned visible source, and visibility-only history disabled,
+    /// recording a mixed visibility/opacity step followed by a non-visibility edit evicts the
+    /// intermediate state after the pinned source without losing its visibility metadata: Undo to
+    /// the pinned source restores the layer's visibility.
+    #[test]
+    fn limit_one_pinned_source_preserves_mixed_visibility_across_intermediate_eviction() {
+        let (mut s, id) = doc();
+        s.execute(CMD, json!({"makeLayerVisibilityChangesUndoable": false})).unwrap();
+        let st = s.active_mut().unwrap();
+        st.history.max_states = 1;
+        let current_row = st.history.past_len();
+        assert!(st.history.set_brush_source(current_row));
+        assert!(visible(&s, id));
+
+        s.execute("layer.setProps", json!({"layer": id, "visible": false, "opacity": 0.5})).unwrap();
+        assert!(!visible(&s, id));
+        s.execute("layer.renameLayer", json!({"layer": id, "name": "After"})).unwrap();
+        assert_eq!(entries(&s).len(), 2, "pinned source and current state stay");
+        assert!(!visible(&s, id));
+
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(visible(&s, id), "undo to pinned visible source restores layer visibility");
     }
 }

@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-/// The longest a text or file-list read waits for the clipboard's owner to send its data.
+/// The longest a text, SVG, or file-list read waits for the clipboard.
 pub(super) const LOAD_WAIT: Duration = Duration::from_secs(2);
 /// The longest a bitmap read waits: the transfer and the decoding of the image both happen within
 /// the read.
@@ -21,6 +21,11 @@ pub(super) const IMAGE_WAIT: Duration = Duration::from_secs(10);
 pub(super) const GONE: &str = "the clipboard's reader stopped";
 /// What a read says while an earlier one has no answer yet.
 pub(super) const BUSY: &str = "the clipboard's owner hasn't answered an earlier read";
+const WAIT_TIMEOUT: &str = "the clipboard's owner didn't send its data within ";
+
+pub(super) fn owner_has_not_answered(error: &str) -> bool {
+    error == BUSY || error.starts_with(WAIT_TIMEOUT)
+}
 
 /// A read of the OS clipboard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +33,8 @@ pub(super) enum Request {
     Files,
     Image,
     Text,
+    Svg,
+    HasSvg,
 }
 
 /// What a [`Request`] read: `None` when the clipboard holds nothing in that format.
@@ -35,6 +42,8 @@ pub(super) enum Answer {
     Files(Result<Option<Vec<PathBuf>>, String>),
     Image(Result<Option<(u32, u32, Vec<u8>)>, String>),
     Text(Result<Option<String>, String>),
+    Svg(Result<Option<Vec<u8>>, String>),
+    HasSvg(Result<bool, String>),
 }
 
 /// What a read says when it gets the answer to another request.
@@ -47,6 +56,8 @@ impl Answer {
             Request::Files => Self::Files(Err(why)),
             Request::Image => Self::Image(Err(why)),
             Request::Text => Self::Text(Err(why)),
+            Request::Svg => Self::Svg(Err(why)),
+            Request::HasSvg => Self::HasSvg(Err(why)),
         }
     }
 
@@ -70,14 +81,25 @@ impl Answer {
             _ => Err(MIXED.into()),
         }
     }
+
+    pub(super) fn svg(self) -> Result<Option<Vec<u8>>, String> {
+        match self {
+            Self::Svg(svg) => svg,
+            _ => Err(MIXED.into()),
+        }
+    }
+
+    pub(super) fn has_svg(self) -> bool {
+        matches!(self, Self::HasSvg(Ok(true)))
+    }
 }
 
 /// How long a read of `request` waits for the clipboard's owner: [`IMAGE_WAIT`] for a bitmap,
-/// [`LOAD_WAIT`] for text and file lists.
+/// [`LOAD_WAIT`] for text, SVG, and file lists.
 pub(super) fn wait_for(request: Request) -> Duration {
     match request {
         Request::Image => IMAGE_WAIT,
-        Request::Files | Request::Text => LOAD_WAIT,
+        Request::Files | Request::Text | Request::Svg | Request::HasSvg => LOAD_WAIT,
     }
 }
 
@@ -251,7 +273,7 @@ pub(super) fn forget_unanswered<R, A>(reads: &mut Option<Loads<R, A>>, retired: 
 fn wait_for_answer<A>(answer: &mpsc::Receiver<A>, wait: Duration) -> Result<A, String> {
     match answer.recv_timeout(wait) {
         Ok(answer) => Ok(answer),
-        Err(mpsc::RecvTimeoutError::Timeout) => Err(format!("the clipboard's owner didn't send its data within {} s", wait.as_secs())),
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(format!("{WAIT_TIMEOUT}{} s", wait.as_secs())),
         Err(mpsc::RecvTimeoutError::Disconnected) => Err(GONE.into()),
     }
 }
@@ -499,6 +521,8 @@ mod tests {
     fn text_and_file_lists_wait_2_s_and_bitmaps_10_s() {
         assert_eq!(wait_for(Request::Text), Duration::from_secs(2));
         assert_eq!(wait_for(Request::Files), Duration::from_secs(2));
+        assert_eq!(wait_for(Request::Svg), Duration::from_secs(2));
+        assert_eq!(wait_for(Request::HasSvg), Duration::from_secs(2));
         assert_eq!(wait_for(Request::Image), Duration::from_secs(10));
     }
 

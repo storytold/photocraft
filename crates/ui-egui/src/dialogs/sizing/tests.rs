@@ -273,6 +273,8 @@ fn a_reopened_step_records_the_same_kind_of_step() {
         (json!({"width": 200, "resample": "bicubic"}), 72, (200, 67)),
         (json!({"percent": 50, "resample": "bicubic"}), 72, (150, 50)),
         (json!({"width": 200, "height": 100, "resample": "bicubic"}), 72, (200, 100)),
+        (json!({"width": 100, "height": 300, "resample": "bicubic"}), 72, (100, 300)),
+        (json!({"width": 100, "percent": 100, "resample": "bicubic"}), 72, (100, 300)),
         (json!({"resolution": 144, "keepPrintSize": true, "resample": "bicubic"}), 72, (600, 200)),
         (json!({"resolution": 144, "keepPrintSize": true, "resample": "bicubic"}), 144, (600, 200)),
         (json!({"resolution": 144, "resample": "bicubic"}), 72, (300, 100)),

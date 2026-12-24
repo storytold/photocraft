@@ -1,4 +1,4 @@
-use super::rendering::{refresh_or_fail, refresh_or_fail_in};
+use super::rendering::{refresh_or_fail_in, unapplied_filter_names};
 use super::source::source_bytes;
 use super::{
     BlendMode, Document, EngineError, Layer, LayerContent, LayerId, LayerMask, Result, Session, SmartObject, Surface, Value, bad, json, layer_param, other,
@@ -42,10 +42,15 @@ pub(crate) fn filter_mask_surface(doc: &mut Document, id: LayerId) -> Result<&mu
 
 /// Re-renders smart object `id` after its filter mask was painted, filled or filtered, so the
 /// stroke shows (where the mask is black the smart filters don't). Part of the same history step.
+#[cfg(test)]
 pub(crate) fn refresh_after_filter_mask_edit(doc: &mut Document, id: LayerId) -> Result<()> {
+    refresh_after_filter_mask_edit_in(doc, id, &crate::jobs::JobCtx::new())
+}
+
+pub(crate) fn refresh_after_filter_mask_edit_in(doc: &mut Document, id: LayerId, ctx: &crate::jobs::JobCtx) -> Result<()> {
     if let Some(LayerContent::Smart(sm)) = doc.layer(id).map(|l| &l.content) {
         refuse_kept_filter(sm, None)?;
-        refresh_or_fail(doc, id)
+        refresh_or_fail_in(doc, id, ctx)
     } else {
         Ok(())
     }
@@ -130,6 +135,7 @@ fn edit_filters_excluding(s: &mut Session, p: &Value, label: &str, f: impl FnOnc
     let removed = f(&mut edited)?;
     if !edited.smart_filters.is_empty() {
         refuse_kept_filter(current, removed)?;
+        refuse_unrenderable_filters(&edited.smart_filters, edited.filters_enabled)?;
     }
     crate::jobs::edit_job(
         s,
@@ -168,6 +174,16 @@ fn refuse_kept_filter(sm: &SmartObject, removed: Option<usize>) -> Result<()> {
             removed.and_then(|i| sm.smart_filters.get(i)).is_some_and(|f| sm.filters_enabled && f.visible && crate::commands::find(&f.command).is_none());
         let advice = if removed_is_kept { "clear the smart filters instead" } else { "delete it first" };
         return Err(other(format!("the {name} smart filter is not supported, so changing the smart filters would lose its effect; {advice}")));
+    }
+    Ok(())
+}
+
+/// A re-render can never bring a skipped effect into the pixels. Refuse newly enabled or copied
+/// visible kept filters before changing the stack, instead of leaving later edits locked by the
+/// imported-effect protection in [`refuse_kept_filter`]. Hidden and disabled records stay editable.
+fn refuse_unrenderable_filters(filters: &[photocraft_doc::SmartFilter], enabled: bool) -> Result<()> {
+    if let Some(name) = unapplied_filter_names(filters, enabled).next() {
+        return Err(other(format!("the {name} smart filter is not supported, so PhotoCraft cannot render it when enabled")));
     }
     Ok(())
 }
@@ -393,6 +409,7 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
         Some(i) => (vec![src.smart_filters[i].clone()], None),
         None => (src.smart_filters.clone(), src.filter_mask.clone()),
     };
+    refuse_unrenderable_filters(&filters, dst.filters_enabled)?;
     let label = match (copy, index.is_some()) {
         (true, true) => "Copy Smart Filter",
         (true, false) => "Copy Smart Filters",

@@ -182,3 +182,47 @@ fn folder_mode_keeps_an_open_source_open() {
     assert_eq!(paths(&s), [Some(a.clone())]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The dialog's Folder mode sends the folder's listed images as an array with `"closeSources": false`: an open
+/// source stays open, as with a folder input, and the files are still corrected.
+#[test]
+fn close_sources_false_keeps_an_open_listed_source_open() {
+    let (dir, [a, b, _], out) = fixture("keep").unwrap();
+    let mut s = crate::session();
+    open(&mut s, &a).unwrap();
+
+    let r = s.execute(LENS_BATCH, json!({"input": [a, b], "output": out, "closeSources": false})).unwrap();
+
+    assert_eq!(r["files"].as_array().unwrap().len(), 2, "{r}");
+    assert_eq!(paths(&s), [Some(a.clone())], "the open source is kept");
+    assert!(std::path::Path::new(&out).join("a.png").is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `"closeSources": true` is the default for a list.
+#[test]
+fn close_sources_true_closes_an_open_listed_source() {
+    let (dir, [a, b, _], out) = fixture("close").unwrap();
+    let mut s = crate::session();
+    open(&mut s, &a).unwrap();
+
+    s.execute(LENS_BATCH, json!({"input": [a, b], "output": out, "closeSources": true})).unwrap();
+
+    assert!(s.documents().is_empty(), "{:?}", paths(&s));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A `closeSources` that is not a bool is refused before anything is written, and the open source stays.
+#[test]
+fn a_close_sources_that_is_not_a_bool_is_refused_before_writing() {
+    let (dir, [a, b, _], out) = fixture("badclose").unwrap();
+    let mut s = crate::session();
+    open(&mut s, &a).unwrap();
+    for bad in [json!("no"), json!(0), json!([false]), json!({"close": false})] {
+        let err = s.execute(LENS_BATCH, json!({"input": [a, b], "output": out, "closeSources": bad})).unwrap_err().to_string();
+        assert!(err.contains("closeSources"), "{err}");
+    }
+    assert!(!std::path::Path::new(&out).exists(), "nothing was written");
+    assert_eq!(paths(&s), [Some(a.clone())]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

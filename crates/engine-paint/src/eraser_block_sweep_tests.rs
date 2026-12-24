@@ -194,7 +194,7 @@ fn a_vertical_band_is_one_square_wide_and_has_no_gaps() {
 #[test]
 fn a_zoomed_out_square_over_a_hundred_pixels_still_ends_on_its_full_square() {
     let zoom = 0.08;
-    let size = crate::brush_cmds::block_size(zoom);
+    let size = crate::brush_cmds::block_size(zoom, 1.0);
     assert!(size > 100.0, "the square is the case under test: {size}");
     for end in [[701.0, 523.0], [655.0, 640.0], [300.0, 777.0]] {
         let mut s = crate::session();
@@ -229,7 +229,7 @@ fn swept_cells(a: [f64; 2], b: [f64; 2], size: f32, step: f64) -> std::collectio
 #[test]
 fn a_small_square_at_high_zoom_covers_what_a_fine_walk_covers() {
     let zoom = 8.0;
-    let size = crate::brush_cmds::block_size(zoom);
+    let size = crate::brush_cmds::block_size(zoom, 1.0);
     assert!(size <= 2.0, "the square is the case under test: {size}");
     let mut s = doc();
     s.execute("paint.pencil", json!({"erase": true, "block": true, "zoom": zoom, "points": [[100, 100], [110, 105]]})).unwrap();
@@ -238,4 +238,21 @@ fn a_small_square_at_high_zoom_covers_what_a_fine_walk_covers() {
     let missing: Vec<_> = want.difference(&got).collect();
     assert!(missing.is_empty(), "zoom {zoom}: pixels a finer walk erases are left: {missing:?}");
     assert!(alpha(&s, 101, 99) < 1.0, "zoom {zoom}: the pixel the first half-pixel dab covers is erased");
+}
+
+/// #21054: the 47 px square of 33.33 % zoom has a measured place of its own. A scaled display reaches the same edge at
+/// another zoom, where the square stays 7/16 of its edge before the pointer and 9/16 after it.
+#[test]
+fn a_47_pixel_square_at_another_zoom_keeps_the_ordinary_place() {
+    let measured = f64::from(photocraft_paint::BLOCK_EDGE_AT_ONE_THIRD);
+    for edge in [47.0, measured] {
+        let mut s = doc();
+        s.execute("paint.pencil", json!({"erase": true, "block": true, "zoom": 16.0 / edge, "displayScale": 1.5, "points": [[100, 100]]})).unwrap();
+        assert_eq!(row(&s, 100), Some((79, 125)), "edge {edge}");
+    }
+    // A plain square tip of 47 pixels is no measured case either.
+    assert_eq!(photocraft_paint::block_square(100.0, 100.0, 47.0), [79.0, 79.0, 126.0, 126.0]);
+    let mut s = doc();
+    s.execute("paint.pencil", json!({"erase": true, "block": true, "zoom": 1.0 / 3.0, "points": [[100, 100]]})).unwrap();
+    assert_eq!(row(&s, 100), Some((78, 124)), "33.33 % zoom");
 }

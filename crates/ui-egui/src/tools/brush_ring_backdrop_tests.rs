@@ -100,9 +100,13 @@ fn uniform_areas_cut_at_rec601_luma_102() {
     for (new, size, painting) in [(json!({}), 40.0, "normalTip"), (json!({}), 20.0, "fullSizeTip"), (json!({"depth": 16}), 80.0, "normalTip")] {
         let mut h = harness(new.clone(), size);
         h.state_mut().run("prefs.set", json!({"path": "cursors.painting", "value": painting})).unwrap();
-        for (color, want) in rows {
+        for (i, (color, want)) in rows.into_iter().enumerate() {
             fill(&mut h, None, color);
-            assert_eq!(tone(&mut h, 200.0, 150.0), want, "{color} with {new}, a {size} px tip, {painting}");
+            // Alternate pixels within the uniform color so each case has a fresh backdrop key.
+            let x = if i % 2 == 0 { 207.5 } else { 200.5 };
+            hover(&mut h, x, 150.5, Modifiers::NONE);
+            settle(&mut h);
+            assert_eq!(shown(&h), want, "{color} with {new}, a {size} px tip, {painting}");
         }
     }
 }
