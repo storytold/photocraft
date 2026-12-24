@@ -64,7 +64,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // or channel and Content-Aware Scale keep it hidden.
     let warp_greyed = t.content_aware.is_none() && warp_refusal(app).is_some();
     // A 32-bit document lists Bicubic greyed; the session opened at Bilinear in its place (#17881).
-    let unavailable = depth_unavailable_interpolations(app);
+    let unavailable = depth_unavailable_interpolations(app, t.target.as_ref());
     let out = {
         let mut bar = TransformBar::new(Label::from(tl!("Free Transform").to_string()), &t.session, Bind::bound(&mut settings))
             .units(x_text, y_text)

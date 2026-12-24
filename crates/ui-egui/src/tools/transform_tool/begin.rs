@@ -30,30 +30,41 @@ fn type_allow(typed: bool) -> BoxAllow {
 /// The session over the source frame `rect`: the stored settings, the interpolation default and the nudge pause.
 /// `warp_ok` is false where the content cannot warp (a lone mask or channel, several layers, a group, Content-Aware Scale).
 fn open_session(app: &PhotocraftApp, rect: [f64; 4], allow: BoxAllow, warp_ok: bool) -> TransformSession<SessionWarp> {
-    configured(app, TransformSession::new(frame_of(rect)), allow, warp_ok)
+    configured(app, TransformSession::new(frame_of(rect)), allow, warp_ok, None)
 }
 
 /// The Interpolation entries the active document's depth lists greyed (#17881): Bicubic, Smoother and Sharper on a
-/// 32-bit RGB document, as the reference does there. Type, shape and smart object layers, and other colour modes at 32 bit, keep every entry
-/// (not measured).
-pub(crate) fn depth_unavailable_interpolations(app: &PhotocraftApp) -> &'static [Interpolation] {
+/// 32-bit RGB or Grayscale document, as the reference does there. Type, shape and smart object layers keep every entry
+/// when the box moves the layer itself (not measured); a box over a targeted layer mask or alpha channel (`target`, the
+/// session's `target` value) is sampled by the document's rule whatever the active layer is.
+pub(crate) fn depth_unavailable_interpolations(app: &PhotocraftApp, target: Option<&serde_json::Value>) -> &'static [Interpolation] {
+    use photocraft_engine::channel_cmds::{Target, target_of};
+    let on_mask_or_channel = target.is_some_and(|t| matches!(target_of(&json!({ "target": t })), Target::Mask | Target::Alpha(_)));
     let limited = app.session.active().is_some_and(|st| {
-        st.doc.mode == photocraft_color::ColorMode::Rgb
+        matches!(st.doc.mode, photocraft_color::ColorMode::Rgb | photocraft_color::ColorMode::Grayscale)
             && st.doc.depth == photocraft_color::SampleType::F32
-            && st
-                .active_layer
-                .and_then(|id| st.doc.layer(id))
-                .is_none_or(|l| !matches!(l.content, LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_)))
+            && (on_mask_or_channel
+                || st
+                    .active_layer
+                    .and_then(|id| st.doc.layer(id))
+                    .is_none_or(|l| !matches!(l.content, LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_))))
     });
     if limited { &[Interpolation::Bicubic, Interpolation::BicubicSmoother, Interpolation::BicubicSharper] } else { &[] }
 }
 
 /// `session` with what [`open_session`] gives every session. A stored interpolation the document's depth cannot use
-/// opens as Bilinear for this session only; the stored choice stays for the next document (#17881).
-fn configured(app: &PhotocraftApp, session: TransformSession<SessionWarp>, allow: BoxAllow, warp_ok: bool) -> TransformSession<SessionWarp> {
+/// opens as Bilinear for this session only; the stored choice stays for the next document (#17881). `target` is the
+/// session's `target` value, when it has one.
+fn configured(
+    app: &PhotocraftApp,
+    session: TransformSession<SessionWarp>,
+    allow: BoxAllow,
+    warp_ok: bool,
+    target: Option<&serde_json::Value>,
+) -> TransformSession<SessionWarp> {
     let mut stored = settings(app);
     let default = default_interpolation(app);
-    if depth_unavailable_interpolations(app).contains(&stored.interpolation.unwrap_or(default)) {
+    if depth_unavailable_interpolations(app, target).contains(&stored.interpolation.unwrap_or(default)) {
         stored.interpolation = Some(Interpolation::Bilinear);
     }
     // Two same-way quarter turns read W and H -100 % at 0° instead of 180°, as the reference does (#19623).
@@ -68,7 +79,7 @@ pub(super) fn frame_empty_box(app: &mut PhotocraftApp, frame: Rect) {
     if t.layers.is_empty() && (old.width() <= 0.0 || old.height() <= 0.0) {
         // The new box refuses what the content still cannot do: a group does not warp.
         let allow = t.session.allows();
-        let session = configured(app, TransformSession::new(frame), allow, allow.warp).placement_menu(t.session.has_placement_menu());
+        let session = configured(app, TransformSession::new(frame), allow, allow.warp, t.target.as_ref()).placement_menu(t.session.has_placement_menu());
         if let Some(t) = app.ui.transform.as_mut() {
             t.session = session;
         }
@@ -87,7 +98,7 @@ fn placed_of(doc: &Document, layer: &photocraft_doc::Layer, b: photocraft_geom::
 
 /// The session over a smart object's own bounds, starting on the box its placement gives them.
 fn placed_session(app: &PhotocraftApp, source: [f64; 4], quad: [[f64; 2]; 4], allow: BoxAllow) -> TransformSession<SessionWarp> {
-    configured(app, TransformSession::with_state(frame_of(source), placed_state(quad)), allow, true)
+    configured(app, TransformSession::with_state(frame_of(source), placed_state(quad)), allow, true, None)
 }
 
 /// The "Don't show again" preference of the smart-filter notice.
@@ -875,7 +886,7 @@ fn begin_lone(
     // A lone mask or channel keeps the box: it does not warp.
     let transform = FreeTransform {
         warp_opening: None,
-        session: open_session(app, rect, BoxAllow::default(), false),
+        session: configured(app, TransformSession::new(frame_of(rect)), BoxAllow::default(), false, Some(&target)),
         id: session,
         layer,
         layers: Vec::new(),
