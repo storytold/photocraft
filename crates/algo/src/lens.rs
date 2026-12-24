@@ -327,7 +327,9 @@ fn remap_impl(src: &Surface, frame: Rect, out_area: Rect, edge: EdgeMode, map: &
         let t = tiles[k];
         let (tw, th) = (t.width() as usize, t.height() as usize);
         let samples: Vec<Option<Sample>> = (0..tw * th).map(|i| map(t.x0 as f64 + (i % tw) as f64 + 0.5, t.y0 as f64 + (i / tw) as f64 + 0.5)).collect();
-        // Source window: bbox of every sample, clamped to the frame.
+        // Source window: bbox of every sample, clamped to the frame. Edge extension repeats the border, so a tile whose
+        // samples all lie past it still reads the border pixels next to them (#30696).
+        let border = i32::from(matches!(edge, EdgeMode::Extension));
         let (mut bx0, mut by0, mut bx1, mut by1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
         for s in samples.iter().flatten() {
             for p in [s.p, s.pr, s.pb] {
@@ -341,9 +343,9 @@ fn remap_impl(src: &Surface, frame: Rect, out_area: Rect, edge: EdgeMode, map: &
         let win = if bx0 > bx1 {
             Rect::EMPTY
         } else {
-            let clamp_x = |v: f64| (v as i32).clamp(frame.x0, frame.x1);
-            let clamp_y = |v: f64| (v as i32).clamp(frame.y0, frame.y1);
-            Rect::new(clamp_x(bx0.floor() - 3.0), clamp_y(by0.floor() - 3.0), clamp_x(bx1.ceil() + 4.0), clamp_y(by1.ceil() + 4.0))
+            let start = |v: f64, from: i32, to: i32| (v.floor() as i32).saturating_sub(3).clamp(from, to - border);
+            let end = |v: f64, from: i32, to: i32| (v.ceil() as i32).saturating_add(4).clamp(from + border, to);
+            Rect::new(start(bx0, frame.x0, frame.x1), start(by0, frame.y0, frame.y1), end(bx1, frame.x0, frame.x1), end(by1, frame.y0, frame.y1))
         };
         let (ww, wh) = (win.width() as usize, win.height() as usize);
         let mut buf = if win.is_empty() { Vec::new() } else { src.read_region(win) };
@@ -598,3 +600,7 @@ mod shared_sample_tests;
 #[cfg(test)]
 #[path = "lens_auto_scale_tests.rs"]
 mod lens_auto_scale_tests;
+
+#[cfg(test)]
+#[path = "lens_edge_extension_tests.rs"]
+mod lens_edge_extension_tests;
