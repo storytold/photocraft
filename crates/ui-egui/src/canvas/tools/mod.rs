@@ -135,6 +135,9 @@ pub(crate) struct CanvasTools {
     /// Whether a zoom rectangle of the Zoom that the selected Hand's keys lend fills the view. Set at each pass with no
     /// gesture: a key that goes up or down during the drag changes nothing.
     lent_rectangle_fills: bool,
+    /// Whether the selected Hand's own zoom takes the other views along because Shift is held, as Zoom All Windows
+    /// does. Set with [`lent_rectangle_fills`](Self::lent_rectangle_fills), so the press decides for its whole drag.
+    hand_zooms_all: bool,
     /// The app context's frame loop for the canvas test driver (`canvas::testing`).
     #[cfg(test)]
     pub(crate) frames: Option<craft::ui::testing::Frames>,
@@ -174,6 +177,7 @@ impl Default for CanvasTools {
             rotation_before: HashMap::new(),
             zoom_before: None,
             lent_rectangle_fills: false,
+            hand_zooms_all: false,
             #[cfg(test)]
             frames: None,
             #[cfg(test)]
@@ -1058,6 +1062,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     // Another tile's pass shares the set, so the gesture can be on any canvas.
     if !tools.gesture_on.is_some_and(|(_, on)| ToolHost::in_gesture(&ctx, on.canvas_id())) {
         tools.lent_rectangle_fills = zoom_all && hand_zooms && tools.momentary.held().is_none() && !keys::held(&ctx).contains(&Key::Space);
+        tools.hand_zooms_all = hand_zooms && pointer::mods(&ctx).shift;
     }
     momentary_navigation.zoom_rectangle_fills = tools.lent_rectangle_fills;
     tools.momentary.set_options(momentary_navigation);
@@ -1222,7 +1227,9 @@ pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: 
     if let Some(pan) = response.pan {
         scroll_all_windows::follow(app, source, pan);
     }
-    zoom_all_windows::follow(app, &mut tools.zoom_before, source, response);
+    // Shift chooses it for the Hand's Ctrl and Alt only: with the Zoom tool it zooms the pressed view alone.
+    let zoom_all = app.ui.tool_options.zoom_all_windows || tools.hand_zooms_all;
+    zoom_all_windows::follow(app, &mut tools.zoom_before, source, response, zoom_all);
     // PLAN: the sheet sends `response.ignored_press` under Blur Gallery to the momentary Zoom (p01 §2.2 dialog row); the
     // framework gives a press no way to start a momentary tool, so the press stays ignored.
 }

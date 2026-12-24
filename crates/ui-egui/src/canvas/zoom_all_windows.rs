@@ -7,6 +7,8 @@
 //! - A scrub does the same live, from the zooms before it, and a cancelled one puts them back.
 //! - A zoom rectangle fills every view with its part of the document: the same share of the width and the height.
 //!
+//! With the option off, Shift held at a press of the selected Hand's own zoom (Ctrl or Alt) does the same.
+//!
 //! A view that would pass its smallest or largest zoom stops there. Documents in hidden tabs zoom too; the windows a
 //! full-screen mode puts away do not.
 //!
@@ -42,6 +44,10 @@ mod zoom_all_windows_drag_tests;
 #[path = "zoom_all_windows_marquee_tests.rs"]
 mod zoom_all_windows_marquee_tests;
 
+#[cfg(test)]
+#[path = "zoom_all_windows_shift_tests.rs"]
+mod zoom_all_windows_shift_tests;
+
 /// The zooms from before a scrub.
 pub(crate) struct Before {
     source: f32,
@@ -49,14 +55,14 @@ pub(crate) struct Before {
 }
 
 /// Zooms every other view as `response` says the press zoomed `source`, which still has its view from before this
-/// pass. `before` keeps the zooms a running scrub started from. Does nothing unless the Zoom tool's Zoom All Windows
-/// option is on.
-pub(crate) fn follow(app: &mut PhotocraftApp, before: &mut Option<Before>, source: Source, response: &ToolHostResponse) {
+/// pass. `before` keeps the zooms a running scrub started from. Zooms nothing unless `zoom_all`: the Zoom tool's Zoom All
+/// Windows option is on, or the press chose it with Shift.
+pub(crate) fn follow(app: &mut PhotocraftApp, before: &mut Option<Before>, source: Source, response: &ToolHostResponse, zoom_all: bool) {
     end_cancelled(app, before, response);
     if response.gesture == Some(GesturePhase::Begin) {
         *before = None;
     }
-    if let Some(zoom) = response.zoom.filter(|_| app.ui.tool_options.zoom_all_windows) {
+    if let Some(zoom) = response.zoom.filter(|_| zoom_all) {
         let next = response.view.map(|view| view.zoom * f64::from(app.ctx().pixels_per_point()));
         match zoom {
             ViewZoom::Scrub => {
