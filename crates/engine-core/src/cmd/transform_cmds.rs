@@ -999,7 +999,7 @@ fn apply_transform(
                 *c = warp_surface(c, src, h, photocraft_algo::warp::placement_interp(sampling, c.format()))?;
             }
             if let Some(m) = &mut sm.filter_mask {
-                m.surface = warp_gray(&m.surface, h, interp.other)?;
+                m.surface = warp_gray(&m.surface, h, sampling)?;
             }
         }
         _ => {
