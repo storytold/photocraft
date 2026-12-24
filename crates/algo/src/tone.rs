@@ -300,7 +300,7 @@ pub fn match_color(px: &mut [[f32; 4]], target: &LabStats, source: Option<&LabSt
 
 /// [`match_color`] with Color Intensity as a plain multiply of Lab a* and b*, for what the
 /// reference application was not measured in (#25759): a selection in the target or the source,
-/// and depths other than 8 bits. Neutralize goes by [`MatchColor::eight_bit_rgb`] in both.
+/// and anything but the composite pixels of an 8-bit RGB document. Neutralize goes by [`MatchColor::eight_bit_rgb`] in both.
 pub fn match_color_unmeasured(px: &mut [[f32; 4]], target: &LabStats, source: Option<&LabStats>, o: &MatchColor) {
     match_color_with(px, target, source, o, false);
 }

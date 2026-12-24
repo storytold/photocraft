@@ -176,13 +176,13 @@ fn match_color_from_another_document() {
 }
 
 /// #25759: the measured Color Intensity keeps a one-colour layer's colour (the layer's average
-/// tint is that colour); a selection or a 16-bit document keeps the plain Lab multiply, which
-/// greys it.
+/// tint is that colour); a selection, a 16-bit or CMYK document, or a colour-component target keeps
+/// the plain Lab multiply, which greys it.
 #[test]
-fn match_color_intensity_keeps_the_plain_multiply_with_a_selection_or_16_bits() {
+fn match_color_intensity_keeps_the_plain_multiply_where_it_was_not_measured() {
     let spread = |q: [f32; 4]| q[0].max(q[1]).max(q[2]) - q[0].min(q[1]).min(q[2]);
-    let run = |depth: u64, select: bool| {
-        let mut s = session(depth, "rgb");
+    let run = |depth: u64, mode: &str, select: bool| {
+        let mut s = session(depth, mode);
         paint(&mut s, |_, _| [0.9, 0.5, 0.1, 1.0]);
         if select {
             s.execute("select.all", json!({})).unwrap();
@@ -191,12 +191,17 @@ fn match_color_intensity_keeps_the_plain_multiply_with_a_selection_or_16_bits() 
         s.execute("image.adjustments.matchColor", json!({"intensity": 50})).unwrap();
         (spread(before), spread(rgba(&s, 5, 5)))
     };
-    let (before, measured) = run(8, false);
+    let (before, measured) = run(8, "rgb", false);
     assert!((measured - before).abs() < 2.0 / 255.0, "{before} -> {measured}");
-    for (depth, select) in [(8, true), (16, false)] {
-        let (before, after) = run(depth, select);
-        assert!(after < before * 0.75, "depth {depth}, selection {select}: {before} -> {after}");
+    for (depth, mode, select) in [(8, "rgb", true), (16, "rgb", false), (8, "cmyk", false)] {
+        let (before, after) = run(depth, mode, select);
+        assert!(after < before * 0.75, "{mode}, depth {depth}, selection {select}: {before} -> {after}");
     }
+    let mut s = session(8, "rgb");
+    paint(&mut s, |_, _| [0.9, 0.5, 0.1, 1.0]);
+    s.execute("image.adjustments.matchColor", json!({"intensity": 50, "target": {"color": 0}})).unwrap();
+    let red = rgba(&s, 5, 5)[0];
+    assert!(red < 0.85, "Red alone should move toward gray, got {red}");
 }
 
 #[test]

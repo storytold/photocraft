@@ -1295,16 +1295,18 @@ fn stats_pixels(doc: &Document, layer: Option<u64>, use_selection: bool) -> Resu
 
 fn match_color(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "image.adjustments.matchColor";
+    // The reference application was measured on the composite pixels of an 8-bit RGB document only
+    // (#25762, #25759). Other formats, and a colour-component target (explicit or from the Channels
+    // panel), keep the Lab path.
+    let eight_bit_rgb = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+        && matches!(crate::color_channels::target(s, p), Ok(None))
+        && s.active().is_some_and(|d| d.doc.mode == photocraft_color::ColorMode::Rgb && d.doc.depth == photocraft_color::SampleType::U8);
     let o = MatchColor {
         luminance: num(p, "luminance", 100.0).clamp(1.0, 200.0),
         intensity: num(p, "intensity", 100.0).clamp(1.0, 200.0),
         fade: num(p, "fade", 0.0).clamp(0.0, 100.0),
         neutralize: p.get("neutralize").and_then(Value::as_bool).unwrap_or(false),
-        // Neutralize's measured path is for the composite pixels of an 8-bit RGB document only (#25762).
-        // A colour-component target (explicit or from the Channels panel) keeps the Lab path too.
-        eight_bit_rgb: crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
-            && matches!(crate::color_channels::target(s, p), Ok(None))
-            && s.active().is_some_and(|d| d.doc.mode == photocraft_color::ColorMode::Rgb && d.doc.depth == photocraft_color::SampleType::U8),
+        eight_bit_rgb,
     };
     let mut source_sel = false;
     let source = match p.get("source").and_then(Value::as_i64) {
@@ -1322,10 +1324,9 @@ fn match_color(s: &mut Session, p: &Value) -> Result<Value> {
     // Target statistics: the layer itself, restricted to the selection when asked.
     let target_sel = p.get("useSelectionInTarget").and_then(Value::as_bool).unwrap_or(false);
     let sel = s.active().and_then(|d| d.doc.selection.clone());
-    // Color Intensity was measured on 8-bit documents without a selection (#25759); everything
-    // else keeps the plain Lab multiply.
-    let eight_bit = s.active().is_some_and(|d| d.doc.depth == photocraft_color::SampleType::U8);
-    let transfer = if eight_bit && sel.is_none() && !source_sel { tone::match_color } else { tone::match_color_unmeasured };
+    // Color Intensity was also measured without a selection only; everything else keeps the plain
+    // Lab multiply.
+    let transfer = if eight_bit_rgb && sel.is_none() && !source_sel { tone::match_color } else { tone::match_color_unmeasured };
     rgba_edit(s, "Match Color", p, |px, r| {
         let mask: Option<Vec<f32>> = sel.as_ref().filter(|_| target_sel).map(|sel| photocraft_algo::selection::mask_from_surface(Some(sel), r));
         let Some(target) = tone::lab_stats(px, mask.as_deref()) else {
