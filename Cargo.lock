@@ -7294,6 +7294,7 @@ dependencies = [
  "proptest",
  "rayon",
  "serde_json",
+ "siphasher",
  "thiserror 2.0.21",
  "ttf-parser",
  "winapi-util",

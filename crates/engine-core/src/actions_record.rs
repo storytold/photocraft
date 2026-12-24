@@ -369,6 +369,18 @@ pub(crate) fn tool_stroke(id: &str) -> bool {
     )
 }
 
+/// `params` without the PDF password a step opened or placed a file with. The journal feeds
+/// recorded actions and scripts, which are saved to disk and shared: a step that needs the
+/// password asks for it again on replay.
+pub(crate) fn without_secrets(id: &str, mut params: Value) -> Value {
+    if matches!(id, "file.openAs" | "file.placeEmbedded" | "file.placeLinked")
+        && let Some(object) = params.as_object_mut()
+    {
+        object.remove("password");
+    }
+    params
+}
+
 /// Visibility gestures name a layer for replay, since document-local ids change on another image.
 pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
     if s.recording.target.is_none() || id != "layer.setProps" || p.get("visible").is_none() {
