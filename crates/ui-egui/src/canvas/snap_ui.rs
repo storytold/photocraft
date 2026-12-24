@@ -153,7 +153,7 @@ fn skip_locked(app: &PhotocraftApp, idx: usize) -> bool {
 /// started, but is never pulled there (#28344), so they stay out of the targets that pull and the Move tool draws the
 /// lines of an exact match itself. `None` unless the Move tool drags one layer that is not a group, with no transform
 /// box open; a group and several layers are #28346. With View › Snap off (`snap_on` false) the marks are those measured
-/// for #28343: at 100 %, for a layer without a mask or effects that is not the Background.
+/// for #28343: at 100 %, for a layer without a mask or effects that is neither type nor the Background.
 pub(crate) fn start_marks(app: &PhotocraftApp, rect: [f64; 4], snap_on: bool) -> Option<SnapTargets> {
     if app.ui.tool != Tool::Move || app.ui.transform.is_some() {
         return None;
@@ -162,7 +162,11 @@ pub(crate) fn start_marks(app: &PhotocraftApp, rect: [f64; 4], snap_on: bool) ->
     let moved = move_targets(&st.doc, st.selected_layers());
     let [only] = moved.as_slice() else { return None };
     let layer = st.doc.layer(*only).filter(|l| !l.is_group())?;
-    let plain = layer.mask.is_none() && layer.vector_mask.is_none() && layer.effects.items.is_empty() && !st.doc.is_background(*only);
+    let plain = layer.mask.is_none()
+        && layer.vector_mask.is_none()
+        && layer.effects.items.is_empty()
+        && !matches!(layer.content, photocraft_doc::LayerContent::Text(_))
+        && !st.doc.is_background(*only);
     if !snap_on && !(plain && app.current_zoom() == 1.0) {
         return None;
     }
