@@ -917,7 +917,10 @@ differences that do not change what a step does.
   values are not written. On other shapes, and on a step without `Type`, `Intr` 4096 loads as the
   stops as they are, and is written for other shapes. A Make with `method` smooth and no `smoothness`
   is written with `gradientsInterpolationMethod` `Smoo` and without `Intr`, and loads back as that
-  (#27124; how the reference application records Smooth is not measured). A Noise gradient, any other
+  (#27124; how the reference application records Smooth is not measured). A Smooth Make with
+  foreground or background stops, or with different colours less than 1/96 of the ramp apart,
+  stays an unsupported step. The toolbox colours can change alpha before playback, and the bake
+  can miss a narrow band. Save Actions does not write these as Smooth. A Noise gradient, any other
   smoothness, Smooth with `Intr` or in a Set, any other interpolation, a transparency midpoint, a
   midpoint outside 5..95 %, transparency stops out of range or out of order, and a Set without
   transparency stops stay
