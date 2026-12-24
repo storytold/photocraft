@@ -376,6 +376,27 @@ fn texturize_by(win: &mut Win, kind: &str, scaling: f32, relief: f32, light: &st
     }
 }
 
+/// Texturizer filter: adds the lit slope of the texture to all three channels alike, so dark and
+/// light colours get the same relief. The added amount averages zero and grows with `relief`.
+fn texturize_added(win: &mut Win, kind: &str, scaling: f32, relief: f32, light: &str, invert: bool) {
+    /// Levels (0–1) added per unit of relief and of texture slope.
+    const GAIN: f32 = 0.145;
+    if relief <= 0.0 {
+        return;
+    }
+    let s = (scaling / 100.0).clamp(0.5, 2.0);
+    let (lx, ly) = light_dir(light);
+    let k = relief * GAIN * if invert { -1.0 } else { 1.0 };
+    for i in 0..win.c.len() {
+        let (x, y) = win.xy(i);
+        let (fx, fy) = (x as f32, y as f32);
+        let gx = (texture(kind, fx + 1.0, fy, s) - texture(kind, fx - 1.0, fy, s)) * 0.5;
+        let gy = (texture(kind, fx, fy + 1.0, s) - texture(kind, fx, fy - 1.0, s)) * 0.5;
+        let add = -(gx * lx + gy * ly) * k;
+        win.c[i] = map(win.c[i], |v| clamp01(v + add));
+    }
+}
+
 /// Closest and second-closest jittered cell points (distances and the closest point).
 fn voronoi(x: f32, y: f32, cell: f32, seed: u32) -> (f32, f32, (f32, f32)) {
     let (cx, cy) = ((x / cell).floor() as i32, (y / cell).floor() as i32);
@@ -1352,7 +1373,7 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
                 win.c[i] = mix(col, fg, border);
             }
         }
-        F::Texturizer => texturize(win, e.choice("texture"), g("scaling"), g("relief"), e.choice("light"), e.flag("invert")),
+        F::Texturizer => texturize_added(win, e.choice("texture"), g("scaling"), g("relief"), e.choice("light"), e.flag("invert")),
         _ => return false,
     }
     true
