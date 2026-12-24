@@ -12,7 +12,7 @@ use craft::behavior::geometry::{SnapAnchor, SnapKind, SnapOptions, SnapTarget, S
 use craft::behavior::kurbo::{Point, Rect, Vec2};
 use craft::draw::geometry::shape::BoxPixels;
 use craft::imaging::ui::select::SelectPhase;
-use craft::ui::canvas::Snap;
+use craft::ui::canvas::{Snap, ToolHost};
 use craft::ui::style::DataColor;
 use egui::Color32;
 use photocraft_doc::{DocId, Document, Layer, LayerContent, LayerId};
@@ -21,6 +21,7 @@ use photocraft_engine::snap::{PointTypeGuides, layer_rect, point_type_guides, st
 
 use crate::PhotocraftApp;
 use crate::app::doc_queries::MovingLayers;
+use crate::canvas::document_windows;
 use crate::state::Tool;
 
 /// What the cached targets were built from.
@@ -85,8 +86,8 @@ fn selection_moves(app: &PhotocraftApp, moving_pixels: bool) -> bool {
 }
 
 /// The layers a drag moves or resizes: they are not targets. The selected layers when the Move tool drags and,
-/// unless selected pixels float, what it moves whole (the layers linked to them and everything inside a group, so a
-/// group does not snap to its own layers' starting edges), the type layer being edited (a paragraph-box handle drag
+/// unless selected pixels float, what it moves whole (the layers linked to them and everything inside a group;
+/// where a group's layers started comes from [`start_boxes`] instead), the type layer being edited (a paragraph-box handle drag
 /// does not snap to the text it resizes, #6819), the layers of the open Free Transform and the shape layers the shape
 /// scale box or a corner widget is pressing, the empty frame the Frame tool moves (#13871) and the shape layer whose
 /// path a Path Selection drag moves (#19817). That drag also leaves locked layers out, through `skip_locked`.
@@ -162,6 +163,17 @@ enum StartDrag {
     Layers,
 }
 
+/// The zoom of the view a drag runs in: the front view's, or that of the active document's other view whose canvas has
+/// the gesture. A press that also brings a floating window forward drags in it while another view is still the front one.
+fn drag_zoom(app: &PhotocraftApp) -> f32 {
+    let views = app.session.active().map(|st| document_windows::views_of(app, st.doc.id)).filter(|views| views.len() > 1).unwrap_or_default();
+    let dragged = views
+        .into_iter()
+        .find(|key| document_windows::host_of(app, *key).is_some_and(|host| ToolHost::in_gesture(app.ctx(), host.canvas_id())))
+        .and_then(|key| document_windows::view_of(app, key));
+    dragged.map_or_else(|| app.current_zoom(), |view| view.zoom)
+}
+
 /// The [`StartDrag`] of a drag of the selected layers. `None` for a tool other than the Move tool, an open transform
 /// box, and what was not measured for a group or several layers: artboards, groups selected together with layers,
 /// layers that move along by a link only, and zooms other than 100 %.
@@ -179,7 +191,7 @@ fn start_drag(app: &PhotocraftApp) -> Option<StartDrag> {
         return Some(StartDrag::Layer(*only));
     }
     let measured = |id: &LayerId| selected.contains(id) && st.doc.layer(*id).is_some_and(|l| l.artboard().is_none());
-    if moved.is_empty() || app.current_zoom() != 1.0 || !moved.iter().all(measured) {
+    if moved.is_empty() || drag_zoom(app) != 1.0 || !moved.iter().all(measured) {
         return None;
     }
     let groups = moved.iter().filter(|id| is_group(id)).count();
@@ -254,7 +266,7 @@ pub(crate) fn start_marks(app: &PhotocraftApp, rect: [f64; 4], snap_on: bool) ->
         StartDrag::Layer(only) => {
             let measured = |l: &Layer| is_plain(l) && !matches!(l.content, LayerContent::Text(_));
             let plain = st.doc.layer(only).is_some_and(measured) && !st.doc.is_background(only);
-            if !snap_on && !(plain && app.current_zoom() == 1.0) {
+            if !snap_on && !(plain && drag_zoom(app) == 1.0) {
                 return None;
             }
             // With Snap on the dragged box's bottom draws no line on the start's top (#25408); with Snap off it does (#28343).
