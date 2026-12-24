@@ -156,8 +156,8 @@ impl GalleryFilter {
     }
 }
 
-/// Photoshop's default Neon Glow colour (a saturated sky blue).
-pub const NEON_DEFAULT: [f32; 4] = [0.0, 0.62, 1.0, 1.0];
+/// Photoshop's default Neon Glow colour: pure blue (0, 0, 255), the same colour the gallery's Glow Color swatch starts with.
+pub const NEON_DEFAULT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
 /// One effect layer of the gallery: a filter with its values. Choice values are indices into
 /// the filter's choice list; bools are 0/1. Colours are straight sRGB RGBA, 0–1.

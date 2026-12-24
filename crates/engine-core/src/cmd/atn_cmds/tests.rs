@@ -4540,8 +4540,8 @@ fn gallery_effect_enumerations_save_with_photoshops_type_ids() {
 }
 
 /// Neon Glow recorded without `Clr ` glows in Photoshop's default colour, blue (0, 0, 255) per
-/// the event reference, not PhotoCraft's own default: the step loads with that colour and saves
-/// it back, loading again as the same step (#10592).
+/// the event reference, which is also PhotoCraft's own default: the step loads with that colour and
+/// saves it back, loading again as the same step (#10592).
 #[test]
 fn gallery_neon_glow_without_a_colour_loads_photoshops_blue() {
     let (id, p) = gallery_params(gallery_step("GEfc", "NGlw", desc("null")));
