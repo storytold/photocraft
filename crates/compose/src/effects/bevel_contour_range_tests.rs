@@ -237,7 +237,8 @@ fn range_follows_the_style_and_technique() {
         ),
         (
             "emboss, Linear 20 %",
-            (BevelStyle::Emboss, BevelTechnique::Smooth, Contour::Linear, 0.2, 2),
+            // Up to 6 levels off at Range 100 % too: the blur of an even width, not Range.
+            (BevelStyle::Emboss, BevelTechnique::Smooth, Contour::Linear, 0.2, 6),
             [G, G, G, G, G, G, grey(139), grey(157), grey(169), grey(175), [255, 175, 95], [255, 169, 82], [255, 157, 59], [255, 139, 23], O, O],
         ),
     ];
