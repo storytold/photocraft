@@ -1888,16 +1888,29 @@ fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
 
 // ---------- specs ----------
 
-/// Crop needs a selected, visible, pixel-unlocked layer, including inherited state.
+/// Crop needs a selected, visible, pixel-unlocked layer, including inherited state, that can hold a photo (#29951).
 fn crop_ready(s: &Session) -> Result<()> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    if st.doc.mode == ColorMode::Indexed {
-        return Err(EngineError::Other("not available for Indexed Color documents".into()));
+    let refused = match (st.doc.mode, st.doc.depth) {
+        (ColorMode::Indexed, _) => "not available for Indexed Color documents",
+        (ColorMode::Bitmap, _) => "not available for Bitmap documents",
+        (ColorMode::Multichannel, _) => "not available for Multichannel documents",
+        (_, SampleType::F32) => "not available for documents with 32 bits per channel",
+        _ => "",
+    };
+    if !refused.is_empty() {
+        return Err(EngineError::Other(refused.into()));
     }
     let id = st.active_layer.ok_or_else(|| EngineError::Other("no layer selected".into()))?;
     let path = st.doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
     if !st.doc.shown_at(&path) {
         return Err(EngineError::Other("the selected layer is hidden".into()));
+    }
+    match st.doc.layer(id).map(|l| &l.content) {
+        // An artboard was not measured.
+        Some(LayerContent::Group(group)) if group.artboard.is_none() => return Err(EngineError::Other("the selected layer is a group".into())),
+        Some(LayerContent::Adjustment(_)) => return Err(EngineError::Other("the selected layer is an adjustment layer".into())),
+        _ => {}
     }
     crate::commands::check_pixels_unlocked(&st.doc, id)
 }
@@ -1941,6 +1954,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod crop_straighten_enabled_tests;
 #[cfg(test)]
 mod hdr_ghost_exposure_tests;
 #[cfg(test)]
