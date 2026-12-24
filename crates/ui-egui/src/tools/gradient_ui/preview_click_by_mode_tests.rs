@@ -65,9 +65,14 @@ fn a_press_and_release_in_one_frame_closes_the_open_presets() {
     let at = h.get_by_label("Gradient picker").rect().center();
     h.event(Event::PointerMoved(at));
     h.run_steps(1);
-    for pressed in [true, false] {
-        h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
-    }
+    // Both in one frame's raw input (`event` would give each a frame of its own). The app's runtime takes one press a
+    // pass, so it hands egui the release later.
+    h.input_mut().events.extend([true, false].map(|pressed| Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }));
     h.run_steps(4);
     assert!(!presets_shown(&h), "the presets closed and stay closed");
     assert!(!editor_shown(&h), "the editor stays closed");
