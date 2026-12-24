@@ -1385,6 +1385,9 @@ fn remove_location_keeps_the_rest_of_the_metadata() {
             }
         }
     }
+    // `--in-place` writes the copy over the photo itself.
+    ok(bin().arg("run").arg(&photo).args(["--in-place", "--remove-location", "--out"]).arg(&photo));
+    assert!(info(&photo)["gps"].as_object().unwrap().is_empty());
 }
 
 fn assert_flat_export_image(ext: &str, default: &photocraft_codecs::Image, none: &photocraft_codecs::Image, scrub: &photocraft_codecs::Image, p3: &[u8]) {

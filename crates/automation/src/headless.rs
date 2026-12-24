@@ -296,6 +296,12 @@ impl Headless {
         self.saved_source_of(requested).is_some_and(|target| target == source)
     }
 
+    /// Whether a save to `requested` would replace the file of the document at `index`.
+    fn is_own_file(&self, index: usize, requested: &str) -> bool {
+        let state = &self.session.documents()[index];
+        state.path.as_deref() == Some(requested) || self.sources.get(&state.doc.id.0).is_some_and(|source| self.replaces_source(requested, source))
+    }
+
     /// The index of the open document read from `source`, if one is open.
     fn open_index_of(&self, source: &Path) -> Option<usize> {
         self.session.documents().iter().position(|d| self.sources.get(&d.doc.id.0).is_some_and(|s| s == source))
@@ -445,9 +451,19 @@ impl Headless {
         })
     }
 
-    /// Save (`.pcraft` or any export format by extension). With no path,
-    /// saves to the document's own path.
+    /// Save (`.pcraft` or any export format by extension). With no path, saves to the document's own
+    /// path. A save without the location is a copy, so it needs another path.
     pub fn save(&mut self, index: Option<usize>, path: Option<&Path>, format: Option<&str>, opts: &ExportOptions) -> Result<Value, AutomationError> {
+        let i = self.doc_index(index)?;
+        if opts.remove_location && path.is_none_or(|p| self.is_own_file(i, &p.to_string_lossy())) {
+            return Err(AutomationError::BadRequest("a save without the location is a copy: pass another `path` than the document's own file".into()));
+        }
+        self.save_in_place(Some(i), path, format, opts)
+    }
+
+    /// [`Self::save`] that may also write the copy without the location over the document's own file,
+    /// as the command line's `--in-place` asks.
+    pub fn save_in_place(&mut self, index: Option<usize>, path: Option<&Path>, format: Option<&str>, opts: &ExportOptions) -> Result<Value, AutomationError> {
         let i = self.doc_index(index)?;
         // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
         self.session.own_mask_overlay(i);
@@ -478,9 +494,7 @@ impl Headless {
         let target_text = target.to_str().ok_or_else(|| AutomationError::BadRequest("automation paths must be valid UTF-8".into()))?;
         let effective =
             format.map(|f| f.trim_start_matches('.').to_ascii_lowercase()).or_else(|| target.extension().map(|ext| ext.to_string_lossy().to_ascii_lowercase()));
-        if file_cmds::mockup_export_loses_editability(&doc, effective.as_deref())
-            && (stored_path.as_deref() == Some(target_text) || self.sources.get(&doc.id.0).is_some_and(|source| self.replaces_source(target_text, source)))
-        {
+        if file_cmds::mockup_export_loses_editability(&doc, effective.as_deref()) && self.is_own_file(i, target_text) {
             return Err(AutomationError::BadRequest("Export the mockup to a different file to preserve the editable original.".into()));
         }
         // Headless edits and saves often run back to back, before the idle pool drains.

@@ -124,5 +124,16 @@ fn a_save_without_the_location_leaves_the_document_its_own_file() {
     assert!(std::path::Path::new(&share).exists());
     let st = h.session.active().unwrap();
     assert_eq!((st.path.as_deref(), st.is_dirty()), (Some(own.as_str()), true));
+
+    // Its own file, named or left out, keeps the location unless the caller asks for a save in place.
+    let respelt = dir.join(".").join("own.psd");
+    let before = std::fs::read(&own).unwrap();
+    for path in [None, Some(std::path::Path::new(&own)), Some(respelt.as_path())] {
+        let error = h.save(None, path, None, &without_location).unwrap_err().to_string();
+        assert!(error.contains("another `path`"), "{path:?}: {error}");
+    }
+    assert_eq!(std::fs::read(&own).unwrap(), before);
+    h.save_in_place(None, Some(std::path::Path::new(&own)), None, &without_location).unwrap();
+    assert_ne!(std::fs::read(&own).unwrap(), before);
     std::fs::remove_dir_all(dir).unwrap();
 }
