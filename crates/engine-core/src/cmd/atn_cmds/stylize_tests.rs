@@ -318,9 +318,6 @@ fn exports_materialize_native_defaults_and_reject_unrepresentable_settings() {
         if fixture.code == "Msc " {
             expected = desc("null").with("ClSz", px(10.0));
         }
-        if fixture.code == "TrcC" {
-            expected = desc("null").with("Lvl ", D::Integer(128)).with("Edg ", enm("CntE", "Lwr "));
-        }
         assert_eq!(item.descriptor, Some(expected), "{}", fixture.id);
         for (key, value) in [
             ("seed", json!(1)),
@@ -438,7 +435,12 @@ fn native_and_measured_defaults_stay_distinct_through_playback() {
     assert!(matches!(crate::filters::params_for("filter.pixelate.mosaic",measured),Some(FilterParams::Mosaic{cell_size}) if cell_size==2.0));
     let trace = load_items(vec![code_item("TrcC", desc("null"))]);
     let measured = &trace.actions().list.actions()[0].steps[0].params;
-    assert!(matches!(crate::filters_ext::params_for("filter.stylize.traceContour", &json!({})), Some(FilterParams::TraceContour { upper: false, .. })));
+    // Trace Contour starts with Upper everywhere, also in the dialog, where Lower stays the first entry (#32263).
+    assert!(matches!(crate::filters_ext::params_for("filter.stylize.traceContour", &json!({})), Some(FilterParams::TraceContour { upper: true, .. })));
+    let schema = crate::param_schema::of(crate::commands::find("filter.stylize.traceContour").unwrap()).unwrap();
+    let edge = schema.param("edge").unwrap();
+    assert_eq!(edge.default(), Some(&crate::param_schema::DefaultValue::Str("upper".into())));
+    assert_eq!(edge.kinds, [crate::param_schema::Kind::Choice(vec!["lower".into(), "upper".into()])]);
     assert!(matches!(crate::filters_ext::params_for("filter.stylize.traceContour", measured), Some(FilterParams::TraceContour { upper: true, .. })));
     for id in ["filter.pixelate.mosaic", "filter.stylize.traceContour"] {
         let item = export_item(id, &json!({}), "Group D").unwrap();

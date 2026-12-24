@@ -186,7 +186,6 @@ pub(super) fn to(id: &str, p: &Value) -> Option<Descriptor> {
         // Imports materialize Photoshop's defaults. Native commands retain their own defaults.
         let default = match (id, *param) {
             ("filter.pixelate.mosaic", "cellSize") => json!(10),
-            ("filter.stylize.traceContour", "edge") => json!("lower"),
             _ => kind.default(),
         };
         let mut value = p.get(param).filter(|v| !v.is_null()).unwrap_or(&default).clone();
