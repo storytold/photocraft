@@ -1474,6 +1474,13 @@ fn relative_matrix(p: &Value, rect: [f64; 4]) -> Result<Option<Homography>> {
     Ok(Some(Homography([a, c, e, b, d, f, 0.0, 0.0, 1.0])))
 }
 
+/// Whether the relative form `p` only scales: Transform Again repeats that about the same point
+/// (#28319). What it does after a rotation or a move given as numbers is not measured.
+fn only_scales(p: &Value) -> bool {
+    let set = |k: &str, neutral: f64| p.get(k).and_then(Value::as_f64).is_some_and(|v| v != neutral);
+    (set("scaleX", 100.0) || set("scaleY", 100.0)) && !["rotate", "dx", "dy"].into_iter().any(|k| set(k, 0.0))
+}
+
 fn quad_param(p: &Value) -> Option<[[f64; 2]; 4]> {
     let a = p.get("quad")?.as_array()?;
     if a.len() != 4 {
@@ -1573,6 +1580,7 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
             [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64]
         }
     };
+    let mut percent_scale = false;
     let h = if let Some(q) = quad_param(p) {
         Homography::rect_to_quad(rect, q).ok_or_else(|| bad("degenerate quad"))?
     } else if let Some(m) = p.get("matrix").and_then(Value::as_array) {
@@ -1583,6 +1591,7 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
         // Affine [a b c d e f] maps (x, y) → (a·x + c·y + e, b·x + d·y + f).
         Homography([v[0], v[2], v[4], v[1], v[3], v[5], 0.0, 0.0, 1.0])
     } else if let Some(m) = relative_matrix(p, rect)? {
+        percent_scale = only_scales(p);
         m
     } else {
         return Err(bad("pass `quad` (where the rect's corners go), `matrix`, or `scaleX`/`scaleY`/`rotate`/`dx`/`dy`"));
@@ -1593,6 +1602,7 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
     let m = h.0;
     let affine =
         (m[6].abs() < 1e-12 && m[7].abs() < 1e-12).then(|| Affine { m: [m[0] / m[8], m[3] / m[8], m[1] / m[8], m[4] / m[8], m[2] / m[8], m[5] / m[8]] });
+    let percent_scale = affine.filter(|_| percent_scale).map(|affine| affine.m);
     let interp = p.get("interpolation").and_then(Value::as_str).map(Interp::parse_all);
     // With no method named, General › Image Interpolation decides, as the options bar's menu starts.
     let default = Interp::parse_all(s.prefs().general.image_interpolation.name());
@@ -1602,11 +1612,14 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
     let background = s.tools.background;
     // A background job when started with `Session::start` (#1015): the warp of a large layer runs
     // on a worker with progress, and can be cancelled.
-    crate::jobs::edit_job(
+    crate::jobs::edit_job_then(
         s,
         step_name,
         move |doc, _, ctx| ctx.stage(0.0, 1.0, "Transforming", |ctl| transform_doc(doc, id, &ids, &p, lone, &h, affine, (interp, default), background, ctl)),
-        move |()| json!({"rect": rect, "layers": layers}),
+        move |s, ()| {
+            crate::edit_cmds::remember_percent_scale(s, percent_scale);
+            Ok(json!({"rect": rect, "layers": layers}))
+        },
     )
 }
 
