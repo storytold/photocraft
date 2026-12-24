@@ -97,6 +97,6 @@ fn a_one_path_button_takes_the_target_path() {
     let rows = vec![PathRef::Saved(0), PathRef::Saved(2)];
     apply(&mut app, PathsEvent::SelectSeveral(rows.clone()));
     apply(&mut app, PathsEvent::footer(PathsFooterButton::Load, rows, Default::default()));
-    let selection = app.session.active().unwrap().doc.selection.as_ref().expect("a selection");
-    assert!(selection.bounds().x0 >= 99, "the selection is C's square: {:?}", selection.bounds());
+    let bounds = app.run("document.inspect", json!({})).unwrap()["selectionBounds"].clone();
+    assert_eq!(bounds, json!([100, 100, 50, 50]), "the selection is C's square");
 }
