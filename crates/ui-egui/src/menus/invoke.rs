@@ -69,6 +69,8 @@ fn keeps_box_drag(id: &str) -> bool {
         photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND,
         "view.darkenInterface",
         "view.lightenInterface",
+        // Only how the Warp grid is drawn, and a refused call must not apply the box either.
+        "edit.transform.toggleWarpGuides",
         "updates.status",
     ];
     VIEW.contains(&id) || ["window.panel.", "window.toggle.", "type.panels."].iter().any(|prefix| id.starts_with(prefix))
@@ -1429,6 +1431,12 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             crate::transform_tool::begin_warp(app, ctx)?;
             Ok(transform_reply(app))
         })()),
+        "edit.transform.toggleWarpGuides" => Some(if super::enable_rules::disabled(app, id) {
+            Err(tl!("Toggle Guides needs an open Warp grid: a Cylinder warp, Warp over type and a Warp being applied have none").into())
+        } else {
+            app.ui.tool_options.warp_guides.toggle();
+            Ok(json!({"showGuides": app.ui.tool_options.warp_guides.show}))
+        }),
         "edit.transform.splitWarpCrosswise"
         | "edit.transform.splitWarpHorizontally"
         | "edit.transform.splitWarpVertically"
@@ -1534,9 +1542,15 @@ fn invoke_window_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
             Some(Ok(Value::Null))
         }
         "window.nextDocument" | "window.previousDocument" => Some((|| {
-            let count = app.session.documents().len();
             let active = app.session.active_index().ok_or("no document open")?;
-            let next = if id == "window.nextDocument" { (active + 1) % count } else { (active + count - 1) % count };
+            let current = app.session.active().ok_or("no document open")?.doc.id;
+            // Step through the documents in the order they opened, which dragging a tab does not change (#27775).
+            let order = app.session.document_opening_order();
+            let count = order.len();
+            let opened = order.iter().position(|&open| open == current).ok_or("no document open")?;
+            let step = if id == "window.nextDocument" { 1 } else { count - 1 };
+            let target = *order.get((opened + step) % count).ok_or("no such document")?;
+            let next = app.session.documents().iter().position(|st| st.doc.id == target).ok_or("no such document")?;
             if next != active {
                 app.run("document.activate", json!({"document": next}))?;
                 crate::canvas::document_windows::request_raise(app, ctx, false);
