@@ -49,19 +49,31 @@ pub(crate) fn empty_or_board_at(app: &mut PhotocraftApp, p: [f64; 2]) -> bool {
     hits.first().is_none_or(|top| top["layer"].as_u64().and_then(|id| st.doc.layer(photocraft_doc::LayerId(id))).is_some_and(|l| l.artboard().is_some()))
 }
 
+impl LayerBox {
+    /// The pointer is at `p`, where the end corner follows it. With `reposition` the start corner takes the same
+    /// step, so the box moves and keeps its size.
+    fn follow(&mut self, p: [f64; 2], reposition: bool) {
+        if reposition {
+            self.start[0] += p[0] - self.end[0];
+            self.start[1] += p[1] - self.end[1];
+        }
+        self.end = p;
+    }
+}
+
 /// The pointer moved to document point `p` while a marquee is dragged (unsnapped, unconstrained):
-/// true when a marquee is running.
-pub(crate) fn drag_to(app: &mut PhotocraftApp, p: [f64; 2]) -> bool {
+/// true when a marquee is running. With `reposition` (Space held) the whole box moves (#28545).
+pub(crate) fn drag_to(app: &mut PhotocraftApp, p: [f64; 2], reposition: bool) -> bool {
     let Some(b) = app.layer_box.as_mut() else { return false };
-    b.end = p;
+    b.follow(p, reposition);
     true
 }
 
-/// The button came up at document point `p`: selects the layers the box touches. True when a
-/// marquee was running.
-pub(crate) fn release(app: &mut PhotocraftApp, p: [f64; 2]) -> bool {
-    let Some(b) = app.layer_box.take() else { return false };
-    let b = LayerBox { end: p, ..b };
+/// The button came up at document point `p`: selects the layers the box touches, after a last [`drag_to`] step.
+/// True when a marquee was running.
+pub(crate) fn release(app: &mut PhotocraftApp, p: [f64; 2], reposition: bool) -> bool {
+    let Some(mut b) = app.layer_box.take() else { return false };
+    b.follow(p, reposition);
     let (w, h) = (b.end[0] - b.start[0], b.end[1] - b.start[1]);
     if w == 0.0 && h == 0.0 && !b.add {
         // A pasteboard click clears the layer target. With Auto-Select the same goes for
@@ -241,3 +253,7 @@ mod tests {
 #[cfg(test)]
 #[path = "move_marquee_readout_tests.rs"]
 mod move_marquee_readout_tests;
+
+#[cfg(test)]
+#[path = "move_marquee_space_tests.rs"]
+mod move_marquee_space_tests;
