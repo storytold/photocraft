@@ -113,6 +113,8 @@ pub fn parse_asset_name(name: &str, dpi: f64) -> Vec<AssetSpec> {
                 _ => continue,
             }
         };
+        // A `?` that is no size belongs to the name, and not every system takes it in one (#29970).
+        let stem_part = stem_part.replace('?', "_");
         out.push(AssetSpec { file: format!("{stem_part}.{out_ext}"), format, quality, scale, width, height });
     }
     out
