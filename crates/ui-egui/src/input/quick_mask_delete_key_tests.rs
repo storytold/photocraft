@@ -390,3 +390,21 @@ fn undoing_the_exit_ends_the_panels_target_on_a_mask_shown_since() {
     assert!(doc(&h).quick_mask.is_some());
     assert!(!h.state().ui.mask_target && !h.state().layer_mask_targeted());
 }
+
+/// A History jump forward over a deletion, the end of Quick Mask and a second entry leaves the second session's row active
+/// when the user had made the first one active again: the jump passes the states with no Quick Mask between them.
+#[test]
+fn a_forward_history_jump_over_two_sessions_keeps_the_second_row_active() {
+    let mut h = in_quick_mask();
+    tap(&mut h, Key::Delete, Modifiers::NONE);
+    h.state_mut().run("channel.target", json!({"channel": "quickMask"})).unwrap();
+    tap(&mut h, Key::Q, Modifiers::NONE);
+    tap(&mut h, Key::Q, Modifiers::NONE);
+    assert_eq!(row(&h, Row::QuickMask), (true, true));
+    let last = history(&h).len() - 1;
+    h.state_mut().run("history.selectState", json!({"state": 0})).unwrap();
+    h.state_mut().run("history.selectState", json!({"state": last})).unwrap();
+    assert!(doc(&h).quick_mask.is_some());
+    assert_eq!((row(&h, Row::QuickMask), row(&h, Row::Composite).0), ((true, true), false));
+    assert!(fill_changes_mask(&mut h));
+}
