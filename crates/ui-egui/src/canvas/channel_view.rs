@@ -329,6 +329,11 @@ fn render_with_source(
         }
         _ => {}
     }
+    if shown_mask.is_none()
+        && let Some(picture) = LoneAlpha::of(doc, v)
+    {
+        return Some(picture.px(r, factor));
+    }
     let colors = color_count(doc);
     let vis = v.visible_colors(colors);
     let (w, h) = (r.width().div_ceil(factor), r.height().div_ceil(factor));
@@ -473,6 +478,65 @@ fn render_with_source(
     Some(out.into_iter().map(|p| Color32::from_rgba_premultiplied(q(p[0]), q(p[1]), q(p[2]), q(p[3]))).collect())
 }
 
+/// What the view of a Multichannel document draws whose only channel is an alpha channel (#28416).
+/// The composite prints that channel as black ink, so this picture is opaque and covers it.
+enum LoneAlpha<'a> {
+    /// The alpha channel alone: its grayscale picture.
+    Gray(&'a AlphaChannel),
+    /// In Quick Mask: the alpha channel's own overlay on white, and the Quick Mask's over that.
+    Overlays { alpha: &'a AlphaChannel, quick: &'a AlphaChannel },
+}
+
+impl<'a> LoneAlpha<'a> {
+    /// `None` for every other document, and where the alpha channel's eye is off: that shows the
+    /// Quick Mask alone or the plain composite.
+    fn of(doc: &'a Document, v: &ChannelView) -> Option<Self> {
+        let [alpha] = doc.channels.as_slice() else { return None };
+        if doc.mode != ColorMode::Multichannel || alpha.spot.is_some() {
+            return None;
+        }
+        let shown = v.alpha_shown(0);
+        match doc.quick_mask.as_ref().filter(|_| !v.quick_mask_hidden) {
+            // An opened document's alpha eye starts off while the composite shows the channel. Only
+            // targeting the channel hides the colour channels, so an eye off with those hidden was
+            // switched off.
+            Some(quick) if shown || v.visible_colors(color_count(doc)) > 0 => Some(Self::Overlays { alpha, quick }),
+            None if shown => Some(Self::Gray(alpha)),
+            _ => None,
+        }
+    }
+
+    fn px(&self, r: Rect, factor: u32) -> Vec<Color32> {
+        match self {
+            Self::Gray(alpha) => mask_px(&alpha.surface, r, factor, |x| Color32::from_gray(q(x))),
+            Self::Overlays { alpha, quick } => {
+                let (alpha_rgb, quick_rgb) = (alpha.color.to_rgb(), quick.color.to_rgb());
+                let over = |under: [f32; 3], rgb: [f32; 3], a: f32| std::array::from_fn(|j| rgb[j] * a + under[j] * (1.0 - a));
+                sample(&alpha.surface, r, factor)
+                    .into_iter()
+                    .zip(sample(&quick.surface, r, factor))
+                    .map(|(x, m)| {
+                        let a = (alpha.saved_overlay_coverage(x.clamp(0.0, 1.0)) * alpha.opacity).clamp(0.0, 1.0);
+                        let b = (quick.overlay_coverage(m.clamp(0.0, 1.0)) * quick.opacity).clamp(0.0, 1.0);
+                        let [red, green, blue] = over(over([1.0; 3], alpha_rgb, a), quick_rgb, b);
+                        Color32::from_rgb(q(red), q(green), q(blue))
+                    })
+                    .collect()
+            }
+        }
+    }
+
+    /// Part of the view's key: entering Quick Mask, or deleting the last ink, changes every pixel
+    /// although the view itself can stay the same.
+    fn key(doc: &Document, v: &ChannelView) -> u64 {
+        match LoneAlpha::of(doc, v) {
+            None => 0,
+            Some(LoneAlpha::Gray(_)) => 1 << 61,
+            Some(LoneAlpha::Overlays { .. }) => 1 << 62,
+        }
+    }
+}
+
 /// `r` of a one-channel surface sampled every `factor` px, mapped to colours row by row (in
 /// parallel off the web).
 pub(crate) fn mask_px(s: &Surface, r: Rect, factor: u32, color: impl Fn(f32) -> Color32 + Sync) -> Vec<Color32> {
@@ -535,6 +599,7 @@ impl Overlay {
         let inks = prints_inks(doc, &view);
         let (screen, screen_key) = if inks { (Screen::of(app, doc, display), Screen::key(app, doc, display)) } else { (Screen::default(), 0) };
         let key = view_key(&view, look) ^ screen_key.rotate_left(17);
+        let key = key ^ LoneAlpha::key(doc, &view);
         Some(Overlay { view, look, active: st.active_layer, screen, key })
     }
 
@@ -544,6 +609,10 @@ impl Overlay {
         render_with_source(doc, &self.view, r, factor, self.look, self.active, CompositeSource { screen: &self.screen })
     }
 }
+
+#[cfg(test)]
+#[path = "channel_view_alpha_only_tests.rs"]
+mod alpha_only_tests;
 
 #[cfg(test)]
 mod tests;
