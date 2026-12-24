@@ -34,6 +34,8 @@ mod quick_mask_multichannel_target_tests;
 mod tests;
 
 #[cfg(test)]
+mod alpha_target_quick_mask_eye_tests;
+#[cfg(test)]
 mod calculations_new_document_tests;
 
 // ---------------------------------------------------------------------------------------------

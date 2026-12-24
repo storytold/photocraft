@@ -609,7 +609,17 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
         let keep_ink_visibility = st.doc.mode == ColorMode::Multichannel && st.doc.quick_mask.is_some();
         let ink_visibility = if show_inks { st.doc.channels.iter().map(|channel| channel.spot.is_some()).collect() } else { Vec::new() };
         let icon = if t == ChannelTarget::Composite { st.active_layer } else { None };
+        // In Quick Mask an alpha channel is shown alone. A spot channel and a Multichannel document
+        // keep the Quick Mask eye as it is: neither was measured (#28367).
+        let hide_quick_mask = st.doc.quick_mask.is_some()
+            && st.doc.mode != ColorMode::Multichannel
+            && matches!(t, ChannelTarget::Alpha(i) if st.doc.channels.get(i).is_some_and(|c| c.spot.is_none()));
         let v = &mut st.channel_view;
+        v.leave_alpha_target();
+        if hide_quick_mask && !v.quick_mask_hidden {
+            v.quick_mask_hidden = true;
+            v.quick_mask_hidden_by_alpha = true;
+        }
         v.target = first_ink.map_or(t, ChannelTarget::Alpha);
         v.all_inks = first_ink.is_some();
         v.selected_colors.clear();

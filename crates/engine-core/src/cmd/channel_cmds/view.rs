@@ -44,6 +44,10 @@ pub struct ChannelView {
     /// `all_inks` as it was when Quick Mask was entered, so leaving it gives every ink back (#19850).
     #[serde(skip)]
     pub all_inks_before_quick_mask: bool,
+    /// Targeting an alpha channel turned the Quick Mask eye off (#28367): it comes back on when that
+    /// channel stops being the target. An eye turned off by hand stays off.
+    #[serde(skip)]
+    pub quick_mask_hidden_by_alpha: bool,
     /// ⌥-click view of the active layer's mask (#196); see [`crate::mask_view_cmds`].
     pub layer_mask: Option<crate::mask_view_cmds::LayerMaskView>,
     /// The adjustment layer whose own icon, not its mask, is the Layers panel's target (the
@@ -103,11 +107,22 @@ impl ChannelView {
             && (doc.quick_mask.is_none() || self.quick_mask_hidden)
             && self.shown_layer_mask(doc).is_none()
     }
+    /// The targeted alpha channel is about to stop being the target: the Quick Mask eye it turned
+    /// off comes back on (#28367).
+    pub(super) fn leave_alpha_target(&mut self) {
+        let hidden = std::mem::take(&mut self.quick_mask_hidden_by_alpha);
+        if hidden && matches!(self.target, ChannelTarget::Alpha(_)) {
+            self.quick_mask_hidden = false;
+        }
+    }
     /// Delete Channel removed alpha channel `i`: drop its eye and shift the later indices. A
     /// deleted target leaves the composite with every colour channel shown.
     pub(crate) fn remove_alpha(&mut self, i: usize) {
         if i < self.alpha_visible.len() {
             self.alpha_visible.remove(i);
+        }
+        if self.target == ChannelTarget::Alpha(i) {
+            self.leave_alpha_target();
         }
         self.target = match self.target {
             ChannelTarget::Alpha(t) if t == i => {
@@ -181,7 +196,10 @@ pub(crate) fn fix_view(st: &mut DocState) {
             v.before_quick_mask = None;
         }
         match v.target {
-            ChannelTarget::Alpha(i) if i >= n => v.target = ChannelTarget::Composite,
+            ChannelTarget::Alpha(i) if i >= n => {
+                v.leave_alpha_target();
+                v.target = ChannelTarget::Composite;
+            }
             ChannelTarget::Color(k) if k >= colors || colors < 2 => v.target = ChannelTarget::Composite,
             ChannelTarget::LayerMask if missing_layer_mask => {
                 v.target = ChannelTarget::Composite;
