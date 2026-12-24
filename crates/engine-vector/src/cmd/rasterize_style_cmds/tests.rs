@@ -272,21 +272,23 @@ fn layer_style_guard_stops_at_the_compositor_render_cap() {
     assert_eq!(u64::from(32768u32) * u64::from(32768u32), photocraft_compose::MAX_RENDER_PIXELS);
     let cap = photocraft_geom::Rect::new(0, 0, 32768, 32768);
     let over = photocraft_geom::Rect::new(0, 0, 32768, 32769);
-    // On 32-bit targets the limit is the dense budget, below the cap, so even the cap is refused.
+    // On 32-bit targets one render buffer at the cap is past what can be allocated, so it is refused.
     if cfg!(target_pointer_width = "64") {
         assert!(check_render_area(cap, fmt).is_ok());
     } else {
-        assert!(check_render_area(cap, fmt).is_err(), "the dense budget is below the cap on 32-bit");
+        assert!(check_render_area(cap, fmt).is_err(), "a buffer at the cap cannot be allocated on 32-bit");
     }
     let err = check_render_area(over, fmt).unwrap_err().to_string();
     assert!(err.contains("Rasterize Layer Style"), "{err}");
     assert!(err.contains("working memory"), "{err}");
     // A 20000 x 20000 document is past the old 8 GiB dense budget but under the cap; on 32-bit
-    // targets the dense budget refuses it.
+    // targets its render buffer alone is too large to allocate.
     let big = photocraft_geom::Rect::new(0, 0, 20000, 20000);
     if cfg!(target_pointer_width = "64") {
         assert!(check_render_area(big, fmt).is_ok());
     } else {
-        assert!(check_render_area(big, fmt).is_err(), "the dense budget refuses it on 32-bit");
+        assert!(check_render_area(big, fmt).is_err(), "one buffer past isize::MAX bytes cannot be allocated on 32-bit");
     }
+    // 9000 x 9000 px keeps each buffer below one allocation's limit even on 32-bit targets.
+    assert!(check_render_area(photocraft_geom::Rect::new(0, 0, 9000, 9000), fmt).is_ok());
 }

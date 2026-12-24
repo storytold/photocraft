@@ -38,13 +38,23 @@ fn render_area(doc: &photocraft_doc::Document, l: &Layer) -> photocraft_geom::Re
 
 /// Refuse an area the compositor cannot render: past its pixel cap the render returns an empty
 /// buffer, which used to reach the region length assert (#25695). Up to the cap it returns a full
-/// buffer, so every size the compositor still renders keeps baking. On 32-bit targets the dense
-/// budget stays the limit, where such a buffer cannot be allocated.
+/// buffer, so every size the compositor still renders keeps baking. On 32-bit targets, where a
+/// buffer past `isize::MAX` bytes cannot be allocated, each of the two buffers the bake holds (the
+/// render at 16 bytes a pixel and the converted data at 4 bytes a channel) must also fit one
+/// allocation, and both together must fit what the allocator can still give (on the web, the
+/// module's free linear memory).
 fn check_render_area(area: photocraft_geom::Rect, fmt: photocraft_color::PixelFormat) -> Result<()> {
-    if !area.is_empty() {
-        let bytes = 16 + 4 * fmt.channels() as u64;
-        let limit = if cfg!(target_pointer_width = "64") { photocraft_compose::MAX_RENDER_PIXELS * bytes } else { crate::allocation::MAX_DENSE_BYTES };
-        crate::allocation::check_dense_within(area, bytes, limit, "Rasterize Layer Style")?;
+    const PURPOSE: &str = "Rasterize Layer Style";
+    if area.is_empty() {
+        return Ok(());
+    }
+    let channel_bytes = 4 * fmt.channels() as u64;
+    let bytes = 16 + channel_bytes;
+    crate::allocation::check_dense_within(area, bytes, photocraft_compose::MAX_RENDER_PIXELS * bytes, PURPOSE)?;
+    if cfg!(target_pointer_width = "32") {
+        crate::allocation::check_dense_within(area, 16.max(channel_bytes), isize::MAX as u64, PURPOSE)?;
+        let px = u64::from(area.width()) * u64::from(area.height());
+        photocraft_engine_core::memory_gate::ensure("rasterize the layer style", px * bytes)?;
     }
     Ok(())
 }
