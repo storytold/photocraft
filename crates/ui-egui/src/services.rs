@@ -657,6 +657,9 @@ pub struct Services {
     /// File access used only by control/MCP requests. Interactive dialogs keep
     /// using `file_dialog` and `write` with the user's authority.
     pub automation_read: Option<AutomationReadFn>,
+    /// How often [`Self::set_automation`] installed the automation services: a reader that was
+    /// refused a read learns that the authority may answer differently now.
+    pub automation_generation: u64,
     pub automation_import: Option<AutomationImportFn>,
     pub automation_write: Option<AutomationWriteFn>,
     pub automation_open_pcraft: Option<AutomationOpenPcraftFn>,
@@ -809,6 +812,7 @@ pub struct Services {
 impl Services {
     /// Install the automation services (see [`AutomationServices`]).
     pub fn set_automation(&mut self, a: AutomationServices) {
+        self.automation_generation = self.automation_generation.wrapping_add(1);
         self.automation_read = a.read;
         self.automation_write = a.write;
         self.automation_open_pcraft = a.open_pcraft;

@@ -927,12 +927,17 @@ fn preferences_may_grant_ambient_paths(id: &str, params: &Value) -> bool {
     if id != "prefs.set" {
         return false;
     }
-    let direct = params.get("path").and_then(Value::as_str).is_some_and(preference_uses_ambient_filesystem);
-    let batch = params.get("values").and_then(Value::as_object).is_some_and(|values| values.keys().any(|path| preference_uses_ambient_filesystem(path)));
+    let direct = params.get("path").and_then(Value::as_str).is_some_and(|path| preference_uses_ambient_filesystem(path, params.get("value")));
+    let batch = params
+        .get("values")
+        .and_then(Value::as_object)
+        .is_some_and(|values| values.iter().any(|(path, value)| preference_uses_ambient_filesystem(path, Some(value))));
     direct || batch
 }
 
-fn preference_uses_ambient_filesystem(path: &str) -> bool {
+/// Whether setting the preference at `path` to `value` (`None` when the request gives none) may grant ambient file
+/// access.
+fn preference_uses_ambient_filesystem(path: &str, value: Option<&Value>) -> bool {
     // The engine skips empty segments (`.scriptEvents.enabled` sets `scriptEvents.enabled`), so
     // judge the first non-empty one; no segment at all is the whole-preferences update.
     let mut segments = path.split('.').filter(|segment| !segment.is_empty());
@@ -940,9 +945,17 @@ fn preference_uses_ambient_filesystem(path: &str) -> bool {
     // File Handling's LUT folder (#6558) is listed from disk; the rest of that section is not.
     // Integrations' automation roots are what this policy grants (applied at once): an agent must
     // not widen its own file access.
+    // General's Auto-Update Open File-based Documents (#25927) makes the desktop read open documents' files
+    // again with its own file access, which a direct `file.revert` of the same document would not get: an
+    // agent must not switch it on (the setting stays saved after it disconnects). A whole-section update
+    // replaces the section, and a field it leaves out takes its default (off), so it is judged by its value:
+    // only an object that names the key can set it. Any other value (an array fills the fields in order) is
+    // refused rather than reasoned about.
     let key = segments.next();
+    let general_section_leaves_it = value.and_then(Value::as_object).is_some_and(|section| !section.contains_key("autoUpdateOpenDocuments"));
     matches!(section, "colorSettings" | "scriptEvents" | "historyLog" | "plugIns" | "scratchDisks")
         || (section == "fileHandling" && key.is_none_or(|key| key == "lutFolder"))
+        || (section == "general" && key.map_or(!general_section_leaves_it, |key| key == "autoUpdateOpenDocuments"))
         || (section == "integrations" && key.is_none_or(|key| matches!(key, "readRoot" | "writeRoot")))
 }
 
