@@ -54,6 +54,30 @@ pub fn full(s: &Session, p: &Pattern) -> std::result::Result<Pattern, String> {
     Ok(f)
 }
 
+/// The longest side of a brush texture tile made from a library pattern.
+const BRUSH_TILE_SIDE: u32 = 256;
+
+/// A grayscale tile of the library pattern `p` for a brush's texture: luminance, sampled so the longer side is at
+/// most 256 px (a pattern file can declare a padded source of any size).
+pub fn brush_tile(p: &Pattern) -> photocraft_paint::tile::GrayTile {
+    let (w, h) = (p.width.max(1), p.height.max(1));
+    let format = p.surface.format();
+    let step = (w.max(h) as f32 / BRUSH_TILE_SIDE as f32).max(1.0);
+    let (tw, th) = (((w as f32 / step) as u32).max(1), ((h as f32 / step) as u32).max(1));
+    photocraft_paint::tile::GrayTile::from_fn(tw, th, |x, y| {
+        let (sx, sy) = (((x as f32 * step) as u32).min(w - 1), ((y as f32 * step) as u32).min(h - 1));
+        let px = p.surface.read_region(photocraft_geom::Rect::from_xywh(sx as i32, sy as i32, 1, 1));
+        let [r, g, b, _] = photocraft_raster::to_rgba(&format, &px);
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    })
+}
+
+/// [`brush_tile`] of the library pattern `p` with its full pixels, or of the preview the library holds when the
+/// preset store can't give them.
+pub fn library_brush_tile(s: &Session, p: &Pattern) -> photocraft_paint::tile::GrayTile {
+    brush_tile(full(s, p).as_ref().unwrap_or(p))
+}
+
 /// The library pattern `key` names (the panel's selection or the first for an empty key).
 fn library_pattern<'a>(s: &'a Session, key: &str) -> Option<&'a Pattern> {
     if key.is_empty() {
@@ -766,6 +790,8 @@ fn brush_texture(s: &mut Session, p: &Value) -> Result<Value> {
     let tile = photocraft_paint::GrayTile::from_f32(pat.width, pat.height, &lum);
     let t = &mut s.tools.brush.texture;
     t.pattern = photocraft_paint::Pattern::Tile(tile);
+    // Not the tile that `brush_tile` makes from the library: a remembered id would put that one in its place.
+    t.pattern_id = None;
     t.enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(true);
     if let Some(sc) = p.get("scale").and_then(Value::as_f64) {
         t.scale = (sc as f32 / 100.0).clamp(0.01, 10.0);
