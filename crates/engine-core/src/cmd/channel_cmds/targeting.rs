@@ -726,7 +726,12 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
         let keep_ink_visibility = st.doc.mode == ColorMode::Multichannel && st.doc.quick_mask.is_some();
         let ink_visibility = if show_inks { st.doc.channels.iter().map(|channel| channel.spot.is_some()).collect() } else { Vec::new() };
         let icon = if t == ChannelTarget::Composite { st.active_layer } else { None };
+        let hide_quick_mask = super::view::hides_quick_mask(&st.doc, t);
         let v = &mut st.channel_view;
+        v.leave_alpha_target();
+        if hide_quick_mask {
+            v.hide_quick_mask_for_alpha();
+        }
         v.target = first_ink.map_or(t, ChannelTarget::Alpha);
         v.all_inks = first_ink.is_some();
         v.joint_alpha = None;
