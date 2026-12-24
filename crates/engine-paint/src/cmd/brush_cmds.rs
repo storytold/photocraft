@@ -736,7 +736,7 @@ fn pencil_gray_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
 ///   the document's grey space ([`pencil_gray_in_doc`]), as the reference paints it (RGB 0,200,0
 ///   writes 153 with the default Dot Gain 20 % profile).
 /// - In Quick Mask of an 8-bit Multichannel document (#28476) the foreground's grey in the working
-///   gray space, on a whole level.
+///   gray space, on a whole level. A scripted polygon fill was not measured and keeps its colour.
 /// - In an 8- or 16-bit RGB document (#17637), a non-group layer mask (pixel or adjustment layer),
 ///   an alpha channel, or Quick Mask takes the flat reference grey level ([`mask_rgb_gray`]).
 /// - A single native RGB8 colour channel (#17643) takes that same grey; channel writeback
@@ -757,7 +757,7 @@ fn mask_gray_in_doc(s: &Session, p: &Value, mut brush: BrushSettings) -> BrushSe
         return brush;
     }
     let target = target_of(p);
-    if st.doc.mode == ColorMode::Multichannel && target == Target::QuickMask && st.doc.depth == SampleType::U8 {
+    if st.doc.mode == ColorMode::Multichannel && target == Target::QuickMask && st.doc.depth == SampleType::U8 && !flag(p, "fill", false) {
         brush.color = working_gray_level(s, brush.color).unwrap_or(brush.color);
     } else if st.doc.mode == ColorMode::Grayscale && target == Target::Mask {
         brush.color = pencil_gray_in_doc(s, brush.color);
