@@ -145,6 +145,8 @@ struct LayersFacts<'a> {
     foreign_drag: bool,
     picked: Option<crate::smart_ui::FilterDrag>,
     no_thumbnails: bool,
+    /// [`PhotoLayers::pixel_stretch`].
+    pixel_stretch: u32,
     /// The Layer Style dialog's live preview document, by address (it is replaced, never changed in place): the
     /// panel's Opacity, Fill and blending badge follow it (#14861).
     live: Option<usize>,
@@ -191,6 +193,7 @@ pub(crate) fn model(
         foreign_drag,
         picked,
         no_thumbnails: no_thumbnails(app),
+        pixel_stretch: app.ui.view.display_aspect().to_bits(),
         live: crate::layer_style::live_document(app, st.doc.id).map(|d| Arc::as_ptr(&d) as usize),
     };
     craft::ui::runtime::derived::derived(app.ctx(), model_id(), &facts, || Some(Tracked::new(PhotoLayers::new(app, st, filter, foreign_drag, picked))))
@@ -275,6 +278,8 @@ pub(crate) struct PhotoLayers {
     picked: Option<crate::smart_ui::FilterDrag>,
     /// The rows show no thumbnails: each layer's kind glyph stands in for its thumbnail (#23461).
     no_thumbnails: bool,
+    /// The bits of the view's horizontal pixel stretch (`ViewOptions::display_aspect`), which pixel layers' thumbnails take.
+    pixel_stretch: u32,
     /// The Layer Style dialog's live preview of the document while Preview is on: the panel's Opacity, Fill and
     /// blending badge follow it before OK (#14861).
     #[plain_data(assume = "the document is replaced, never changed in place, while an Arc to it is shared")]
@@ -326,6 +331,7 @@ impl PhotoLayers {
             foreign_drag,
             picked,
             no_thumbnails: no_thumbnails(app),
+            pixel_stretch: app.ui.view.display_aspect().to_bits(),
             live: crate::layer_style::live_document(app, st.doc.id),
         }
     }
@@ -832,8 +838,16 @@ impl LayerTree for PhotoLayers {
             // The masks show the whole canvas.
             _ => doc.bounds(),
         };
-        Some(crate::app::thumb_aspect_of(shown))
+        let stretch = self.layer(&key.layer).map_or(1.0, |l| thumb_stretch(l, key, f32::from_bits(self.pixel_stretch)));
+        Some(crate::app::thumb_aspect_of(shown, stretch))
     }
+}
+
+/// The horizontal stretch of the thumbnail `key` of `layer` under the view's pixel stretch `view`: a pixel layer's own
+/// picture of the whole document takes it (#27931); masks, other layer kinds and Layer Bounds stay square-pixelled.
+fn thumb_stretch(layer: &Layer, key: &LayerThumb<LayerId>, view: f32) -> f32 {
+    let pixels = key.kind == LayerThumbKind::Pixels && key.contents != ThumbContents::LayerBounds && matches!(layer.content, LayerContent::Raster(_));
+    if pixels { view } else { 1.0 }
 }
 
 /// Whether the Layers panel shows no thumbnails (No Thumbnails).
@@ -1435,10 +1449,10 @@ impl LayerThumbDisplay {
         Some(Self { canvas: canvas? })
     }
 
-    fn render(&self, surface: &Surface, frame: Rect, request: &ThumbRequest, paper: &ThumbPaper) -> egui::ColorImage {
+    fn render(&self, surface: &Surface, frame: Rect, stretch: f32, request: &ThumbRequest, paper: &ThumbPaper) -> egui::ColorImage {
         let format = surface.format();
         let mut pixel = [0.0; 4];
-        let (w, h, px) = reduced(frame, request.side, |x, y| {
+        let (w, h, px) = reduced(frame, request.side, stretch, |x, y| {
             surface.read_pixel(x, y, &mut pixel[..format.channels()]);
             photocraft_raster::to_rgba(&format, &pixel)
         });
@@ -1531,11 +1545,13 @@ const THUMB_SAMPLES: u32 = 4;
 /// Document area `frame` reduced to a picture `side` pixels on its longer side, at `thumb_image`'s size: each texel
 /// the premultiplied average of up to [`THUMB_SAMPLES`]² pixels spread evenly over its part of the frame, so fine
 /// detail stays legible instead of aliasing to whichever pixel sits at the texel's centre (#12055); a texel spanning
-/// one pixel or less reads the one at its centre. `read` gives the straight RGBA of the pixel at document `(x, y)`; the result is straight RGBA, by rows.
-fn reduced(frame: Rect, side: u32, mut read: impl FnMut(i32, i32) -> [f32; 4]) -> (usize, usize, Vec<[f32; 4]>) {
+/// one pixel or less reads the one at its centre. `stretch` scales the picture's width against its height (the view's
+/// pixel aspect). `read` gives the straight RGBA of the pixel at document `(x, y)`; the result is straight RGBA, by rows.
+fn reduced(frame: Rect, side: u32, stretch: f32, mut read: impl FnMut(i32, i32) -> [f32; 4]) -> (usize, usize, Vec<[f32; 4]>) {
     let (fw, fh) = (i64::from(frame.width().max(1)), i64::from(frame.height().max(1)));
-    let scale = f64::from(side.max(1)) / fw.max(fh) as f64;
-    let (w, h) = (((fw as f64 * scale).round() as i64).max(1), ((fh as f64 * scale).round() as i64).max(1));
+    let wide = fw as f64 * f64::from(stretch);
+    let scale = f64::from(side.max(1)) / wide.max(fh as f64);
+    let (w, h) = (((wide * scale).round() as i64).max(1), ((fh as f64 * scale).round() as i64).max(1));
     // Samples per texel along each axis: the pixels a texel spans, at most THUMB_SAMPLES.
     let n = ((fw + w - 1) / w).max((fh + h - 1) / h).clamp(1, i64::from(THUMB_SAMPLES));
     // The document coordinates of the samples along an axis `len` pixels long from `origin`, `n` per texel of `count`.
@@ -1577,8 +1593,8 @@ fn reduced(frame: Rect, side: u32, mut read: impl FnMut(i32, i32) -> [f32; 4]) -
 }
 
 /// [`reduced`] as a picture.
-fn reduced_image(frame: Rect, side: u32, read: impl FnMut(i32, i32) -> [f32; 4]) -> egui::ColorImage {
-    let (w, h, px) = reduced(frame, side, read);
+fn reduced_image(frame: Rect, side: u32, stretch: f32, read: impl FnMut(i32, i32) -> [f32; 4]) -> egui::ColorImage {
+    let (w, h, px) = reduced(frame, side, stretch, read);
     let pixels = px.into_iter().map(|c| {
         let [r, g, b, a] = rgba8(c);
         egui::Color32::from_rgba_unmultiplied(r, g, b, a)
@@ -1618,7 +1634,8 @@ impl ThumbSource<LayerThumb<LayerId>> for PhotoThumbs<'_> {
             return revision;
         }
         let display = l.surface().and_then(|surface| self.display_for(surface)).map(|display| display.canvas.key);
-        Revision::of(&(revision.get(), display, self.paper.revision(), request.pixels_per_point.to_bits()))
+        let stretch = thumb_stretch(l, key, self.app.ui.view.display_aspect()).to_bits();
+        Revision::of(&(revision.get(), display, self.paper.revision(), request.pixels_per_point.to_bits(), stretch))
     }
 
     fn render(&self, key: &LayerThumb<LayerId>, request: &ThumbRequest) -> ThumbRender {
@@ -1642,7 +1659,7 @@ impl PhotoThumbs<'_> {
         let size = |r: photocraft_geom::Rect| craft::behavior::PixelSize::new(r.width().max(1), r.height().max(1));
         let gray = |surface: &photocraft_raster::Surface| {
             let mut v = [0.0f32; 1];
-            reduced_image(canvas, request.side, |x, y| {
+            reduced_image(canvas, request.side, 1.0, |x, y| {
                 surface.read_pixel(x, y, &mut v);
                 let g = v[0].clamp(0.0, 1.0);
                 [g, g, g, 1.0]
@@ -1687,12 +1704,13 @@ impl PhotoThumbs<'_> {
                         Some(place) if key.kind == LayerThumbKind::FrameContent => place,
                         _ => crate::app::layer_thumb_frame(l, area, key.contents == ThumbContents::LayerBounds),
                     };
+                    let stretch = thumb_stretch(l, key, self.app.ui.view.display_aspect());
                     if let Some(display) = self.display_for(surface) {
-                        return ThumbRender::Ready(display.render(surface, frame, request, &self.paper));
+                        return ThumbRender::Ready(display.render(surface, frame, stretch, request, &self.paper));
                     }
                     let n = surface.channels();
                     let mut px = [0.0f32; 8];
-                    ThumbRender::Ready(reduced_image(frame, request.side, |x, y| {
+                    ThumbRender::Ready(reduced_image(frame, request.side, stretch, |x, y| {
                         let Some(px) = px.get_mut(..n) else { return [0.0; 4] };
                         surface.read_pixel(x, y, px);
                         photocraft_raster::to_rgba(&surface.format(), px)
