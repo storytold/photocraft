@@ -36,11 +36,15 @@ fn app() -> Box<PhotocraftApp> {
 }
 
 fn drag(app: &mut PhotocraftApp, from: [f64; 2], by: [f64; 2]) {
+    drag_with(app, from, by, Modifiers::NONE);
+}
+
+fn drag_with(app: &mut PhotocraftApp, from: [f64; 2], by: [f64; 2], mods: Modifiers) {
     let to = [from[0] + by[0], from[1] + by[1]];
-    testing::press(app, from, Modifiers::NONE);
-    testing::move_to(app, [from[0] + by[0] / 2.0, from[1] + by[1] / 2.0], Modifiers::NONE);
-    testing::move_to(app, to, Modifiers::NONE);
-    testing::release(app, to, Modifiers::NONE);
+    testing::press(app, from, mods);
+    testing::move_to(app, [from[0] + by[0] / 2.0, from[1] + by[1] / 2.0], mods);
+    testing::move_to(app, to, mods);
+    testing::release(app, to, mods);
 }
 
 fn pointer(app: &mut PhotocraftApp, at: [f64; 2]) -> Cursor {
@@ -88,4 +92,40 @@ fn a_click_on_the_line_past_the_layers_pixels_keeps_it_selected() {
     testing::click(&mut app, [400.0, 312.0], Modifiers::NONE);
     assert_eq!(app.session.active().unwrap().selected_layers(), selected);
     assert!(app.ui.transform.is_none());
+}
+
+#[test]
+fn a_shift_drag_from_the_right_or_bottom_line_moves_the_layer() {
+    for (at, by) in [([400.0, 312.0], [40.0, 0.0]), ([250.0, 350.0], [0.0, 40.0])] {
+        let mut app = app();
+        drag_with(&mut app, at, by, Modifiers::SHIFT);
+        assert!(app.ui.transform.is_none(), "{at:?}: no session opens");
+        let moved = frame(&app).expect("the layer stays selected");
+        assert_eq!([moved.x0, moved.y0, moved.width(), moved.height()], [200.0 + by[0], 200.0 + by[1], SIZE[0], SIZE[1]], "{at:?}");
+    }
+}
+
+#[test]
+fn an_alt_drag_from_the_right_or_bottom_line_duplicates_and_moves_the_layer() {
+    for (at, by) in [([400.0, 312.0], [40.0, 0.0]), ([250.0, 350.0], [0.0, 40.0])] {
+        let mut app = app();
+        let layers = app.session.active().unwrap().doc.layers.len();
+        drag_with(&mut app, at, by, Modifiers::ALT);
+        assert!(app.ui.transform.is_none(), "{at:?}: no session opens");
+        assert_eq!(app.session.active().unwrap().doc.layers.len(), layers + 1, "{at:?}: the copy is added");
+        let moved = frame(&app).expect("the copy is selected");
+        assert_eq!([moved.x0, moved.y0, moved.width(), moved.height()], [200.0 + by[0], 200.0 + by[1], SIZE[0], SIZE[1]], "{at:?}");
+    }
+}
+
+#[test]
+fn a_command_drag_from_the_right_or_bottom_line_with_auto_select_off_moves_the_layer() {
+    for (at, by) in [([400.0, 312.0], [40.0, 0.0]), ([250.0, 350.0], [0.0, 40.0])] {
+        let mut app = app();
+        app.ui.tool_options.move_auto_select = false;
+        drag_with(&mut app, at, by, Modifiers::COMMAND);
+        assert!(app.ui.transform.is_none(), "{at:?}: no session opens");
+        let moved = frame(&app).expect("the layer stays selected");
+        assert_eq!([moved.x0, moved.y0, moved.width(), moved.height()], [200.0 + by[0], 200.0 + by[1], SIZE[0], SIZE[1]], "{at:?}");
+    }
 }

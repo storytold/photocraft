@@ -320,12 +320,12 @@ struct MeasuredBands {
     handle: f32,
 }
 
-/// Whether the document point `at` lies on a side's line of the controls' box in the measured view. A drag from there
-/// moves the layers the box frames (measured, #28324), though the pixel under it is past their right or bottom edge.
-pub(crate) fn on_edge_line(app: &mut PhotocraftApp, [x, y]: [f64; 2]) -> bool {
-    let Some(view) = super::document_display::active_view(app) else { return false };
+/// Whether the document point `at` lies on a side's line of the controls' box as the canvas `view` the press came from
+/// shows it (the box only has the measured zones in the measured view). A drag from there moves the layers the box
+/// frames (measured, #28324), though the pixel under it is past their right or bottom edge.
+pub(crate) fn on_edge_line(app: &mut PhotocraftApp, view: &craft::behavior::CanvasView, [x, y]: [f64; 2]) -> bool {
     let Some(bounds) = framed(app, true) else { return false };
-    if measured_bands(&view, bounds, app.ctx().pixels_per_point()).is_none() {
+    if measured_bands(view, bounds, app.ctx().pixels_per_point()).is_none() {
         return false;
     }
     let (_, state) = pressed_box_start(app, bounds, true);
