@@ -23,7 +23,7 @@ use photocraft_doc::{DocId, LayerContent, LayerId};
 use photocraft_geom::warp::{Warp, WarpStyle};
 
 use super::in_place::InPlaceSource;
-use super::options_bar::transforms_smart_object;
+use super::options_bar::{shows_smart_object_bar, transforms_smart_object};
 use super::{ClipSource, OpenPreview, begin, cancel, commit, warp};
 use crate::PhotocraftApp;
 use crate::state::{FreeTransform, SessionWarp, WarpGuideOptions, WarpGuideShow};
@@ -344,10 +344,10 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
     mark.take_after(ui.ctx())
 }
 
-/// Whether the preview shows the moving pixels with hard edges: Nearest Neighbor, except on a lone smart object,
-/// whose preview is the same for every method (#28340).
+/// Whether the preview shows the moving pixels with hard edges: Nearest Neighbor, except where a smart object's bar
+/// has no Interpolation menu, whose preview is the same for every method (#28340).
 fn preview_nearest(app: &PhotocraftApp, t: &FreeTransform) -> bool {
-    t.session.interpolation() == Interpolation::NearestNeighbor && !transforms_smart_object(app, t)
+    t.session.interpolation() == Interpolation::NearestNeighbor && !shows_smart_object_bar(app, t)
 }
 
 /// The layers over the moving one, drawn over its pixels.

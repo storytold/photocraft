@@ -58,7 +58,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // the bar writes it back after its show (#12501).
     let mut guides = app.ui.tool_options.warp_guides;
     let mut guide_alert: Option<RangeAlert> = None;
-    let smart_object = transforms_smart_object(app, &t);
+    let smart_object_bar = shows_smart_object_bar(app, &t);
     // Several layers or a group keep the warp switch greyed in its place, as the reference does (#18499); a lone mask
     // or channel and Content-Aware Scale keep it hidden.
     let warp_greyed = t.content_aware.is_none() && warp_refusal(app).is_some();
@@ -78,8 +78,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             groups.size = true;
             bar = bar.groups(groups).extra(BarSlot::new(|ui| crate::cas_transform::fields(app, ui, &t)));
         }
-        let mode = t.session.current_mode();
-        if smart_object && matches!(mode, TransformMode::Free | TransformMode::Skew | TransformMode::Distort | TransformMode::Perspective) {
+        if smart_object_bar {
             // A smart object has no skew fields and no Interpolation menu in Free Transform, Skew, Distort and Perspective;
             // a greyed Anti-alias box follows the angle instead (#17883, #25394). The handles still skew it.
             let mut groups = TransformGroups::ALL;
@@ -357,6 +356,13 @@ pub(super) fn transforms_smart_object(app: &PhotocraftApp, t: &crate::state::Fre
             .active()
             .and_then(|st| st.doc.layer(photocraft_doc::LayerId(t.layer)))
             .is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Smart(_)))
+}
+
+/// Whether the bar is a lone smart object's, without the Interpolation menu: Free Transform, Skew, Distort and Perspective.
+/// Scale, Rotate and Warp show the menu there too.
+pub(super) fn shows_smart_object_bar(app: &PhotocraftApp, t: &crate::state::FreeTransform) -> bool {
+    transforms_smart_object(app, t)
+        && matches!(t.session.current_mode(), TransformMode::Free | TransformMode::Skew | TransformMode::Distort | TransformMode::Perspective)
 }
 
 fn ruler_texts(app: &PhotocraftApp) -> (RulerText, RulerText) {

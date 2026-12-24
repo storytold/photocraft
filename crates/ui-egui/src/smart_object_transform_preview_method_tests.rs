@@ -1,6 +1,6 @@
 //! #28340: Free Transform previews a lone smart object the same way whatever Interpolation entry was last picked on a
 //! pixel layer and whatever Preferences › General › Image Interpolation says. Pixel layers, and a pixel layer moved
-//! together with a smart object, keep following the pick.
+//! together with a smart object, keep following the pick, as does a smart object in Scale, whose bar has the menu.
 
 use craft::draw::ui::transform::Interpolation;
 use egui::{Pos2, TextureFilter};
@@ -61,13 +61,18 @@ fn striped(app: &mut PhotocraftApp) -> u64 {
     app.session.active().unwrap().active_layer.unwrap().0
 }
 
-/// Opens Free Transform with `pick` last picked and `preference` set, and turns the box by 30°.
+/// [`turned_in`] Free Transform.
 fn turned(moving: Moving, pick: Option<Interpolation>, preference: Pref) -> AppHarness {
+    turned_in("edit.freeTransform", moving, pick, preference)
+}
+
+/// Opens the box from `command` with `pick` last picked and `preference` set, and turns the box by 30°.
+fn turned_in(command: &str, moving: Moving, pick: Option<Interpolation>, preference: Pref) -> AppHarness {
     let mut h = harness(moving);
     h.state_mut().ui.tool_options.transform.interpolation = pick;
     h.state_mut().session.edit_prefs(|p| p.general.image_interpolation = preference);
     let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    crate::menus::invoke(h.state_mut(), &ctx, command, json!({})).unwrap();
     h.run_steps(4);
     let t = h.state_mut().ui.transform.as_mut().expect("an open box");
     assert_eq!(t.layers.len(), if moving == Moving::Both { 2 } else { 0 }, "{moving:?}: the box holds what the case names");
@@ -139,5 +144,14 @@ fn pixel_layers_and_mixed_boxes_keep_following_the_pick() {
             assert_eq!(on_canvas(&h).1, filter, "canvas, {moving:?}, {pick:?}");
             assert_eq!(in_navigator(&h).1, filter, "Navigator, {moving:?}, {pick:?}");
         }
+    }
+}
+
+#[test]
+fn a_smart_object_in_scale_follows_the_menu_its_bar_shows() {
+    for (pick, filter) in [(Interpolation::NearestNeighbor, TextureFilter::Nearest), (Interpolation::Bilinear, TextureFilter::Linear)] {
+        let h = turned_in("edit.transform.scale", Moving::Smart, Some(pick), Pref::BicubicAutomatic);
+        assert_eq!(on_canvas(&h).1, filter, "canvas, {pick:?}");
+        assert_eq!(in_navigator(&h).1, filter, "Navigator, {pick:?}");
     }
 }
