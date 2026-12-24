@@ -126,13 +126,13 @@ fn a_scripted_change_shows_and_other_themes_keep_their_row_colour() {
     assert_eq!(rows("blue"), default);
 }
 
-/// The dropdown is the first row after the themes.
+/// The dropdown is the first row after the themes, above the canvas grid.
 #[test]
 fn the_row_comes_right_after_the_themes() {
     let (_, files) = app_with_store();
     let h = window(&files);
     let (texts, _) = painted(&h);
     let top = |name: &str| texts.iter().find(|(text, _)| text.trim_end_matches(':') == name).map(|(_, at)| at.top());
-    let (Some(theme), Some(row), Some(canvas)) = (top("Pro Light Gray"), top("Highlight Color"), top("Canvas color")) else { panic!("{texts:?}") };
+    let (Some(theme), Some(row), Some(canvas)) = (top("Pro Light Gray"), top("Highlight Color"), top("Standard Screen Mode")) else { panic!("{texts:?}") };
     assert!(theme < row && row < canvas, "{theme} {row} {canvas}");
 }

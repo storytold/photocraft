@@ -1,4 +1,4 @@
-//! #25946: Preferences › Interface › Canvas Color lists Select Custom Color… under a separator. It opens the Color
+//! #25946: Preferences › Interface › Standard Screen Mode's colour list has Select Custom Color… under a separator. It opens the Color
 //! Picker at the remembered custom colour; OK sets Custom with the picked colour and Cancel changes nothing. The
 //! separate custom colour row is gone, and the remembered colour starts at #6090c0.
 use egui::accesskit::Role;
@@ -10,7 +10,7 @@ use crate::PhotocraftApp;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-const PICKER: &str = "Color Picker (Custom Canvas Color)";
+const PICKER: &str = "Color Picker (Standard Screen Mode Canvas Color)";
 const ENTRIES: [&str; 7] = ["Default", "Black", "Dark Gray", "Medium Gray", "Light Gray", "Custom", "Select Custom Color…"];
 
 /// Preferences open on the Interface page, after `values` were saved.
@@ -35,11 +35,11 @@ fn draft(h: &H) -> Value {
     h.state().framework.dialogs.open_dialogs().into_iter().find(|dialog| dialog.key.as_deref() == Some("preferences")).unwrap().fields.unwrap()["values"]["interface"].clone()
 }
 
-/// Opens the Canvas Color dropdown and returns its entries' labels, top to bottom.
+/// Opens the Standard Screen Mode colour dropdown and returns its entries' labels, top to bottom.
 fn open_dropdown(h: &mut H) -> Vec<String> {
-    h.get_by_role_and_label(Role::ComboBox, "Canvas Color").scroll_to_me();
+    h.get_by_role_and_label(Role::ComboBox, "Standard Screen Mode color").scroll_to_me();
     h.run_steps(4);
-    h.get_by_role_and_label(Role::ComboBox, "Canvas Color").click();
+    h.get_by_role_and_label(Role::ComboBox, "Standard Screen Mode color").click();
     h.run_steps(4);
     let mut options: Vec<_> = h.query_all_by_role(Role::ListBoxOption).map(|n| (n.rect().top(), n.accesskit_node().label().unwrap_or_default())).collect();
     options.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -64,9 +64,9 @@ fn the_dropdown_lists_select_custom_color_last_and_the_separate_custom_row_is_go
     let mut h = harness(json!({}));
     let labels = open_dropdown(&mut h);
     assert_eq!(labels, ENTRIES, "the entries, in the measured order");
-    let selects = h.query_all_by_role(Role::ComboBox).filter(|n| n.accesskit_node().label().is_some_and(|l| l.to_lowercase().contains("canvas color"))).count();
+    let selects = h.query_all_by_role(Role::ComboBox).filter(|n| n.accesskit_node().label().is_some_and(|l| l == "Standard Screen Mode color")).count();
     let names: Vec<_> = h.query_all_by_role(Role::ComboBox).filter_map(|n| n.accesskit_node().label()).collect();
-    assert_eq!(selects, 1, "one canvas colour control on the page: {names:?}");
+    assert_eq!(selects, 1, "one colour control for the Standard slot: {names:?}");
     assert!(
         h.query_all_by_label_contains("Canvas Custom Color").next().is_none() && h.query_all_by_label_contains("Canvas custom color").next().is_none(),
         "no separate custom colour row"
