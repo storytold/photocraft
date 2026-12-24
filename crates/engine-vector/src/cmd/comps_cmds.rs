@@ -491,10 +491,12 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
     let part = |text: &str| if ext == "png" { sanitize(text).replace(' ', "-") } else { sanitize(text) };
     // The per-type options of the dialog (#13949), shared with Artboards to Files' Export Options: without any, the files
     // are written as before. `quality` keeps this command's clamping instead of the shared range check: a number outside
-    // 0..12 is clamped by the encoder (99 writes 12). Anything else is an error that writes nothing.
+    // 0..12 is clamped by the encoder (99 writes 12). `preserveArtboard` is Artboards to Files' alone and is ignored
+    // here, whatever its value. Anything else is an error that writes nothing.
     let mut checked = p.clone();
     if let Some(params) = checked.as_object_mut() {
         params.remove("quality");
+        params.remove("preserveArtboard");
     }
     let (mut save, options) = artboard_cmds::export_options::parse(s, &checked, cmd)?;
     save.quality = match p.get("quality") {
