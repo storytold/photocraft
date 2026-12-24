@@ -320,7 +320,10 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         "color" => settings(app, (colours(app), super::color::panel_key(app))),
         "swatches" => settings(app, (colours(app), super::swatches_ui::panel_key(app))),
         "gradients" => settings(app, (colours(app), super::preset_browser::panel_key(app, id))),
-        "patterns" | "styles" | "shapes" | "toolPresets" => settings(app, super::preset_browser::panel_key(app, id)),
+        "patterns" | "styles" | "shapes" => settings(app, super::preset_browser::panel_key(app, id)),
+        // The panel menu lists the saved sets, which follow the files on disk without a command (#28404). Asked for in
+        // every pass that shows the panel, they also keep the frame scheduled in which they are read again.
+        "toolPresets" => settings(app, (super::preset_browser::panel_key(app, id), super::preset_panels::tool_preset_sets::listed(app))),
         // With a gradient fill layer selected, the editor shows that layer's Properties.
         "gradientEditor" => version(app, colours(app)),
         _ => version(app, ()),
