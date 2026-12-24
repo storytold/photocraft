@@ -163,11 +163,11 @@ fn a_mode_change_converts_the_kept_gradient() {
     }
 }
 
-/// So does a fill that keeps no gradient, as Layer > New Fill Layer makes it (#28532).
+/// So does a fill that keeps no gradient, as Layer > New Fill Layer makes it with the Classic method (#28532).
 #[test]
 fn a_mode_change_converts_a_fill_without_a_kept_gradient() {
     let mut s = session("cmyk", 16, fogra39());
-    let made = s.execute("layer.newFillLayer.gradient", json!({"from": "#ff0000", "to": "#0000ff", "angle": 0, "dither": false})).unwrap();
+    let made = s.execute("layer.newFillLayer.gradient", json!({"from": "#ff0000", "to": "#0000ff", "angle": 0, "dither": false, "method": "classic"})).unwrap();
     let id = LayerId(made["layer"].as_u64().unwrap());
     let Fill::Gradient { stops, interpolation: None, .. } = fill(doc(&s), id) else { panic!("a gradient is kept") };
     let space = CmykSpace::for_profile(fogra39().as_ref());
@@ -300,11 +300,11 @@ fn an_edit_of_the_angle_keeps_a_ramp_stored_in_inks() {
 }
 
 /// Classic chosen before Smoothness 100 reaches the same inks as both at once, also on a layer made
-/// by Layer > New Fill Layer, which has no method.
+/// by Layer > New Fill Layer with Classic, which keeps no gradient.
 #[test]
 fn classic_then_smoothness_is_the_same_as_both_at_once() {
     let create = json!({"from": [0, 2], "to": [800, 2], "stops": [[0, "#000000"], [1, "#ffffff"]], "dither": false});
-    let menu = json!({"from": "#000000", "to": "#ffffff", "angle": 0, "dither": false});
+    let menu = json!({"from": "#000000", "to": "#ffffff", "angle": 0, "dither": false, "method": "classic"});
     for (command, params) in [(CREATE, create), ("layer.newFillLayer.gradient", menu)] {
         let [once, twice] = [false, true].map(|apart| {
             let mut s = session("cmyk", 16, fogra39());
