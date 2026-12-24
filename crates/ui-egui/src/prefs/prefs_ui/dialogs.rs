@@ -24,7 +24,7 @@ use craft::ui::runtime::requests::ColorRequest;
 use photocraft_engine::prefs::{GuidesGridAndSlices, SECTIONS, TransparencyAndGamut, Workspace};
 use serde_json::{Value, json};
 
-use super::custom_rows::{PrefsCustom, RangeNotice};
+use super::custom_rows::{COLUMN_WIDTH, PRINT_RESOLUTION, PrefsCustom, RangeNotice};
 use super::fields::{PrefPages, rules};
 use crate::PhotocraftApp;
 use crate::color_picker_ui::PickWindow;
@@ -44,11 +44,12 @@ impl PreferencesModel for PageColumns<'_> {
         if let Some(page) = pages.iter_mut().find(|page| page.id == "unitsAndRulers") {
             page.arrangement = PageArrangement::Two;
             // Each group goes to the column that is shorter so far, the first on a tie, so the columns' groups take
-            // turns: the group of the resolutions moves up between the first column's two.
-            if let Some(at) = page.groups.iter().position(|group| group.rows.iter().any(|row| row.key == super::custom_rows::PRINT_RESOLUTION))
-                && at == 2
+            // turns: the group of the resolutions comes before Column Size.
+            let of = |key: &str| page.groups.iter().position(|group| group.rows.iter().any(|row| row.key == key));
+            if let (Some(column), Some(resolutions)) = (of(COLUMN_WIDTH), of(PRINT_RESOLUTION))
+                && column < resolutions
             {
-                page.groups.swap(1, 2);
+                page.groups.swap(column, resolutions);
             }
         }
         pages
@@ -485,6 +486,10 @@ pub(crate) fn preference_pages(lang: craft::i18n::Lang) -> Vec<PageInfo> {
                     .search_words([Word::plain("AI Integrations")])
             }
             // Cursors draws its own rows, so Search needs their words to find it by a setting (#19430).
+            // Search also finds Units & Rulers by its groups and by the names its rows had before (#26003).
+            StandardPage::UnitsAndRulers => page.info().search_words(
+                ["Column Size", "New Document Preset Resolutions", "Point/Pica Size", "Type units", "Column width", "Point size"].map(Word::plain),
+            ),
             StandardPage::Cursors => page.info().search_words(super::custom_rows::CURSORS_SEARCH_WORDS.iter().copied()),
             _ => page.info(),
         })
