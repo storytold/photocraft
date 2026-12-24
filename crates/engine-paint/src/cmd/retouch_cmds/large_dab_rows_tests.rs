@@ -112,6 +112,14 @@ fn a_large_cmyk_dab_converts_every_row_through_the_callers_profile() {
                     })
                 });
                 entered.wait();
+                // Releases the workers when the closure ends, also when an assertion panics.
+                struct Release<'a>(&'a AtomicBool);
+                impl Drop for Release<'_> {
+                    fn drop(&mut self) {
+                        self.0.store(true, Ordering::Release);
+                    }
+                }
+                let _release = Release(&done);
                 pool.install(|| {
                     with_cmyk_space(caller, || {
                         for (index, (x, y, timed)) in laid.into_iter().enumerate() {
@@ -122,7 +130,6 @@ fn a_large_cmyk_dab_converts_every_row_through_the_callers_profile() {
                         }
                     })
                 });
-                done.store(true, Ordering::Release);
             });
             assert_ne!(whole, before, "{name}: the dabs change pixels");
             assert!(whole == cut, "{name}: a large CMYK dab differs from its pieces, caller profile set: {}", caller.is_some());
