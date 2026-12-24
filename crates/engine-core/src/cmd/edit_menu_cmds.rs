@@ -274,7 +274,13 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                 custom_shapes: if want("customShapes") { s.edit_state.custom_shapes.clone() } else { Vec::new() },
                 tool_presets: if want("tools") {
                     let builtins = crate::presets::tools::builtin();
-                    s.presets().tool_presets.iter().filter(|preset| bool_or(p, "includeBuiltins", false) || !builtins.contains(preset)).cloned().collect()
+                    let all = &s.presets().tool_presets;
+                    // Import tells the presets of one name and tool apart by their order (#28405), so an unchanged
+                    // built-in goes into the file when another preset has its name and tool.
+                    let shared = |preset: &crate::presets::tools::ToolPreset| {
+                        all.iter().filter(|other| other.name == preset.name && other.tool.eq_ignore_ascii_case(&preset.tool)).count() > 1
+                    };
+                    all.iter().filter(|preset| bool_or(p, "includeBuiltins", false) || !builtins.contains(preset) || shared(preset)).cloned().collect()
                 } else {
                     Vec::new()
                 },
@@ -298,7 +304,13 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad(cmd, "too many tool presets"));
             }
             if want("tools") {
+                // Presets may share a name (#28405): the nth incoming row of a name and tool replaces the nth one
+                // there, and the rest are added.
+                let mut replaced = vec![false; tools.len()];
+                let mut added: Vec<crate::presets::tools::ToolPreset> = Vec::new();
                 for mut preset in file.tool_presets {
+                    // A preset an older build saved under a numbered name has its real name back before its slot is chosen.
+                    crate::presets::tools::take_real_name(&mut preset);
                     // Exact empty names are valid for tool presets (#19126); keep whitespace-only
                     // and otherwise malformed imported names on the ordinary validation path.
                     if !preset.name.is_empty() {
@@ -307,15 +319,24 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                     if preset.tool.trim().is_empty() || !preset.options.is_object() {
                         return Err(bad(cmd, "tool presets require a non-empty tool and an options object"));
                     }
-                    if let Some(old) = tools.iter_mut().find(|old| old.name == preset.name && old.tool.eq_ignore_ascii_case(&preset.tool)) {
+                    let slot = tools
+                        .iter_mut()
+                        .zip(&mut replaced)
+                        .find(|(old, replaced)| !**replaced && old.name == preset.name && old.tool.eq_ignore_ascii_case(&preset.tool));
+                    if let Some((old, replaced)) = slot {
                         *old = preset;
-                    } else if tools.iter().any(|old| old.name == preset.name) {
-                        return Err(bad(cmd, "a preset of that name belongs to another tool; rename it before importing"));
-                    } else if tools.len() < crate::presets::tools::MAX_PRESETS {
-                        crate::presets::tools::insert(&mut tools, preset, s.presets().tool_presets_sorted);
+                        *replaced = true;
+                    } else if preset.name.is_empty() && tools.iter().chain(&added).any(|old| old.name.is_empty()) {
+                        // The saved list keeps one empty name only (`presets::tools::load`).
+                        return Err(bad(cmd, "only one tool preset can have an empty name; rename it before importing"));
+                    } else if tools.len() + added.len() < crate::presets::tools::MAX_PRESETS {
+                        added.push(preset);
                     } else {
                         return Err(bad(cmd, "too many tool presets"));
                     }
+                }
+                for preset in added {
+                    crate::presets::tools::insert(&mut tools, preset, s.presets().tool_presets_sorted);
                 }
             }
             let (mut nb, mut ns) = (0, 0);

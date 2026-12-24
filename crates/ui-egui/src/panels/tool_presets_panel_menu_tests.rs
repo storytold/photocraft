@@ -76,7 +76,7 @@ fn names(app: &PhotocraftApp) -> Vec<String> {
 }
 
 fn select(app: &mut PhotocraftApp, name: &str) {
-    app.ui.presets_ui.selected.insert("toolPresets".into(), name.into());
+    crate::panels::preset_panels::tool_presets::remember_selection(app, name);
 }
 
 /// The open Tool Preset Name dialog, after a pass of the dialog host.
@@ -243,7 +243,7 @@ fn tool_presets_menu_uses_the_footer_filter_and_cannot_delete_a_hidden_selection
     let ctx = app.ctx().clone();
     app.ui.tool = Tool::Brush;
     app.session.presets_mut().tool_presets = vec![ToolPreset { name: "Crop fixture".into(), tool: "crop".into(), options: json!({}) }];
-    app.ui.presets_ui.selected.insert(TOOL_PRESETS.id.into(), "Crop fixture".into());
+    crate::panels::preset_panels::tool_presets::remember_selection(&mut app, "Crop fixture");
 
     let delete = CommandRef::from(ToolPresetsCommand::Delete);
     let show_all = CommandRef::from(ToolPresetsCommand::ShowAll);
@@ -288,7 +288,7 @@ fn tool_presets_menu_keeps_cached_states_until_the_language_changes() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.ui.tool = Tool::Brush;
     app.session.presets_mut().tool_presets = vec![ToolPreset { name: "Brush fixture".into(), tool: "brush".into(), options: json!({}) }];
-    app.ui.presets_ui.selected.insert(TOOL_PRESETS.id.into(), "Brush fixture".into());
+    crate::panels::preset_panels::tool_presets::remember_selection(&mut app, "Brush fixture");
     remember_current_tool_only(&mut app, true);
 
     let french =
@@ -377,7 +377,7 @@ fn enabling_sort_clears_only_tool_preset_selection_and_disabling_preserves_selec
         ToolPreset { name: "A Brush".into(), tool: "brush".into(), options: json!({}) },
         ToolPreset { name: "Z Crop".into(), tool: "crop".into(), options: json!({}) },
     ];
-    app.ui.presets_ui.selected.insert(TOOL_PRESETS.id.into(), "Z Crop".into());
+    crate::panels::preset_panels::tool_presets::remember_selection(&mut app, "Z Crop");
     app.ui.presets_ui.selected.insert("patterns".into(), "keep this panel".into());
     let ctx = app.ctx().clone();
     let sort = CommandRef::from(ToolPresetsCommand::SortByTool);
@@ -389,7 +389,7 @@ fn enabling_sort_clears_only_tool_preset_selection_and_disabling_preserves_selec
     let sorted_order: Vec<_> = app.session.presets().tool_presets.iter().map(|p| p.name.clone()).collect();
     assert_eq!(sorted_order, ["Z Crop", "A Brush"]);
 
-    app.ui.presets_ui.selected.insert(TOOL_PRESETS.id.into(), "A Brush".into());
+    crate::panels::preset_panels::tool_presets::remember_selection(&mut app, "A Brush");
     assert!(crate::panels::registry::run_fired(&mut app, &ctx, &sort));
     assert!(!app.session.presets().tool_presets_sorted);
     assert_eq!(app.ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some("A Brush"));
@@ -437,5 +437,105 @@ fn the_docked_panel_menu_rows_are_live() -> Result<(), String> {
     let at = h.get_by_label("Sort by Tool").rect().center();
     click_at(&mut h, at);
     assert!(h.state().session.presets().tool_presets_sorted, "a click on Sort by Tool turns it on");
+    Ok(())
+}
+
+#[test]
+fn convert_one_menu_uses_the_selected_duplicate_row() -> Result<(), String> {
+    let mut app = app(Services::default())?;
+    app.session.presets_mut().tool_presets = vec![
+        ToolPreset { name: "Ink".into(), tool: "brush".into(), options: json!({"brush": {"size": 20.0}}) },
+        ToolPreset { name: "Ink".into(), tool: "brush".into(), options: json!({"brush": {"size": 80.0}}) },
+    ];
+    crate::panels::preset_panels::tool_presets::pick(&mut app, r#"tool-row:["Ink",1]"#);
+    fire(&mut app, ToolPresetsCommand::ConvertOne);
+    assert_eq!(app.session.tools.presets.last().unwrap().brush.size, 80.0);
+    Ok(())
+}
+
+#[test]
+fn external_edit_follows_the_selected_duplicate_or_clears_ambiguous_rows() -> Result<(), String> {
+    use crate::panels::preset_panels::tool_presets as rows;
+    let mut h = open_panel(Services::default())?;
+    let app = h.state_mut();
+    let first = ToolPreset { name: "Ink".into(), tool: "brush".into(), options: json!({"size": 10}) };
+    let second = ToolPreset { name: "Ink".into(), tool: "brush".into(), options: json!({"size": 80}) };
+    app.session.presets_mut().tool_presets = vec![first.clone(), second.clone()];
+    rows::remember_selection(app, &rows::row_key("Ink", 1));
+    app.run("tool.presets.edit", json!({"action": "delete", "preset": "Ink", "occurrence": 0}))?;
+    assert!(!rows::selection_is_current(app), "a menu must not act before reconciliation");
+    rows::reconcile_selection(app);
+    assert_eq!(app.ui.presets_ui.selected.get("toolPresets"), Some(&rows::row_key("Ink", 0)));
+    assert_eq!(app.session.presets().tool_presets, vec![second.clone()]);
+    app.run("tool.presets.edit", json!({"action": "rename", "preset": "Ink", "occurrence": 0, "name": "Other"}))?;
+    rows::reconcile_selection(app);
+    assert!(!app.ui.presets_ui.selected.contains_key("toolPresets"), "an externally changed row is no longer provable");
+
+    app.session.presets_mut().tool_presets = vec![first.clone(), first];
+    rows::remember_selection(app, &rows::row_key("Ink", 1));
+    app.run("tool.presets.edit", json!({"action": "delete", "preset": "Ink", "occurrence": 0}))?;
+    rows::reconcile_selection(app);
+    assert!(!app.ui.presets_ui.selected.contains_key("toolPresets"), "identical rows are ambiguous after mutation");
+    h.run_steps(2);
+    Ok(())
+}
+
+#[test]
+fn delayed_duplicate_actions_check_the_ordered_library() -> Result<(), String> {
+    use crate::panels::preset_panels::tool_presets as rows;
+    let key = rows::row_key("Print Size", 1);
+    let preset = ToolPreset { name: "Print Size".into(), tool: "crop".into(), options: json!({"width": 100}) };
+    for rename in [false, true] {
+        for change in [false, true] {
+            let mut app = app(Services::default())?;
+            app.ui.tool = Tool::Crop;
+            app.session.presets_mut().tool_presets = vec![preset.clone(); 3];
+            app.session.presets_mut().tool_presets_sorted = false;
+            select(&mut app, &key);
+            fire(&mut app, if rename { ToolPresetsCommand::Rename } else { ToolPresetsCommand::Delete });
+            let name_id = if rename { Some(name_dialog(&mut app).expect("rename opens")) } else { None };
+            let question = if rename { None } else { Some(crate::dialogs::alerts::prompt_tagged::<PendingToolPresetDelete>(&app).expect("delete opens")) };
+            if change {
+                app.run("tool.presets.edit", json!({"action": "delete", "preset": "Print Size", "occurrence": 0}))?;
+            } else {
+                app.run("tool.presets.save", json!({"path": "fixture.preset", "listOnly": true}))?;
+                app.run("tool.presets.list", json!({}))?;
+            }
+            if let Some(id) = name_id {
+                let ctx = app.ctx().clone();
+                app.framework.dialogs.set_json_field(&ctx, id, "name", json!("Renamed"))?;
+                crate::dialogs::testing::confirm(&mut app, id)?;
+            } else if let Some(question) = question {
+                let ctx = app.ctx().clone();
+                crate::dialogs::confirm(&mut app, &ctx, question)?;
+            }
+            let names = names(&app);
+            if change {
+                assert_eq!(names, vec!["Print Size"; 2], "a shifted identical row is not mutated");
+            } else if rename {
+                assert_eq!(names, vec!["Print Size", "Print Size", "Renamed"]);
+            } else {
+                assert_eq!(names, vec!["Print Size"; 2]);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn dialog_snapshot_rejects_distinct_duplicate_reordering_and_replacement() -> Result<(), String> {
+    use crate::panels::preset_panels::tool_presets as rows;
+    let mut app = app(Services::default())?;
+    app.session.presets_mut().tool_presets = vec![
+        ToolPreset { name: "Ink".into(), tool: "brush".into(), options: json!({"size": 20}) },
+        ToolPreset { name: "Ink".into(), tool: "brush".into(), options: json!({"size": 80}) },
+    ];
+    let snapshot = rows::dialog_snapshot(&app);
+    assert!(rows::dialog_matches(&app, &snapshot));
+    app.session.presets_mut().tool_presets.swap(0, 1);
+    assert!(!rows::dialog_matches(&app, &snapshot));
+    app.session.presets_mut().tool_presets.swap(0, 1);
+    app.session.presets_mut().tool_presets[1].options = json!({"size": 90});
+    assert!(!rows::dialog_matches(&app, &snapshot));
     Ok(())
 }

@@ -103,16 +103,13 @@ pub(crate) fn run_ok(app: &mut PhotocraftApp, ctx: &egui::Context, result: Param
         }
         return;
     }
-    let Some(reply) = crate::panels::preset_panels::run(app, COMMAND, json!({ "remove": remove })) else { return };
+    if crate::panels::preset_panels::run(app, COMMAND, json!({ "remove": remove })).is_none() {
+        return;
+    }
     // The new brush presets show in the Brushes panel (#19841).
     if let Err(error) = crate::panels::panel_docking::show_panel(app, "brushes", Some(true)) {
         alerts::report_error(app, error);
     }
-    // A removed tool preset is no longer selected.
-    let id = crate::panels::preset_browser::TOOL_PRESETS.id;
-    if let Some(selected) = app.ui.presets_ui.selected.get(id)
-        && reply["removed"].as_array().is_some_and(|gone| gone.iter().any(|name| name.as_str() == Some(selected)))
-    {
-        app.ui.presets_ui.selected.remove(id);
-    }
+    // A removed tool preset is no longer selected; another row of its name stays selected.
+    crate::panels::preset_panels::tool_presets::reconcile_selection(app);
 }

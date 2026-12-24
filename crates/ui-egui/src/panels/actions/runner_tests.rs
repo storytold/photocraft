@@ -2277,6 +2277,47 @@ fn deferred_tool_preset_leaves_its_next_brush_step_live_after_a_step_by_step_edi
 }
 
 #[test]
+fn deferred_duplicate_tool_preset_matches_the_recorded_occurrence() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("actions.setPlayback", json!({"performance": "step", "seconds": 1, "singleState": true})).unwrap();
+    app.ui.tool = Tool::Brush;
+    app.ui.brush_tool = Tool::Brush;
+    app.ui.tool_brushes.push((Tool::Eraser, photocraft_engine::BrushSettings { size: 12.0, ..Default::default() }));
+    app.session.tools.tool_presets.push((format!("{:?}", Tool::Eraser), "Chalk".into(), 0));
+    use photocraft_engine::presets::{PresetsExt, tools::ToolPreset};
+    for size in [31.0, 73.0] {
+        app.session.presets_mut().tool_presets.push(ToolPreset {
+            name: "Shared Eraser".into(),
+            tool: "eraser".into(),
+            options: json!({"brush": {"size": size}}),
+        });
+    }
+    app.run("tools.setBrush", json!({"brush": {"size": 12.0}})).unwrap();
+    add_action(
+        &mut app,
+        new_action(
+            "Second eraser preset then brush",
+            vec![
+                ("tool.presets.select".into(), json!({"preset": "Shared Eraser", "occurrence": 1, "deferBrush": true})),
+                ("tools.setBrush".into(), json!({"brush": {"size": 73.0}})),
+            ],
+        ),
+    );
+
+    let first = play(&mut app, &json!({"action": "Second eraser preset then brush"})).unwrap();
+    assert_eq!(first["ran"], 1, "the duplicate preset selection is shown before its brush step: {first}");
+    assert!(first.get("failed").is_none(), "{first}");
+    assert_eq!(app.ui.tool, Tool::Eraser);
+    assert_eq!(app.session.tools.brush.size, 12.0, "the matching second occurrence defers its brush patch");
+
+    app.paused_playbacks.timer.as_mut().expect("Step by Step waits before the brush step").due = web_time::Instant::now();
+    let ctx = app.ctx().clone();
+    ctx.run_ui(Default::default(), |ui| playback::tick(&mut app, ui.ctx())).drop_without_applying_deltas();
+    assert_eq!(app.session.tools.brush.size, 73.0, "the recorded brush step applies the selected duplicate's patch");
+}
+
+#[test]
 fn a_nested_action_keeps_the_typed_path_refusal_in_headless_and_shell_reports() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     add_action(&mut app, new_action("Child", vec![("file.open".into(), json!({"path": "blocked.png"}))]));

@@ -147,6 +147,39 @@ fn the_menu_of_a_preset_that_does_not_apply_acts_on_that_preset() {
     assert_eq!(selected(&h).as_deref(), Some(PEN), "the other preset stays selected");
 }
 
+/// Right-clicking a Gradient preset applies its gradient, which is a write to the presets but no change of the list.
+#[test]
+fn the_menu_works_on_a_gradient_preset_whose_right_click_changes_the_gradient() {
+    let mut h = panel();
+    let presets = h.state_mut().session.presets_mut();
+    let mut gradient = presets.gradient.clone();
+    gradient.name = "Row menu ramp".into();
+    let options = json!({"gradient": gradient});
+    presets.tool_presets.push(ToolPreset { name: "Row menu gradient".into(), tool: "gradient".into(), options });
+    h.run_steps(4);
+    right_click(&mut h, "Row menu gradient");
+    assert_eq!(h.state().session.presets().gradient, gradient, "the right-click applies it");
+    choose(&mut h, "Rename Tool Preset…");
+    assert_eq!(dialog_name(&h).as_deref(), Some("Row menu gradient"));
+}
+
+/// The middle one of three presets of a name has its menu open when the first is deleted from outside.
+#[test]
+fn a_menu_opened_before_the_rows_moved_acts_on_none_of_them() {
+    let mut h = panel();
+    let ink = |tool: &str| ToolPreset { name: "Ink".into(), tool: tool.into(), options: json!({}) };
+    h.state_mut().session.presets_mut().tool_presets = vec![ink("brush"), ink("eraser"), ink("pen")];
+    h.run_steps(4);
+    right_click(&mut h, "Ink, Eraser");
+    let item = h.get_by_role_and_label(Role::MenuItem, "Rename Tool Preset…").rect().center();
+    h.state_mut().run("tool.presets.edit", json!({"action": "delete", "preset": "Ink", "occurrence": 0})).unwrap();
+    h.run_steps(2);
+    click(&mut h, item, PointerButton::Primary);
+    h.run_steps(4);
+    assert_eq!(dialog_name(&h), None, "the menu was opened on another row");
+    assert_eq!(h.state().session.presets().tool_presets, [ink("eraser"), ink("pen")]);
+}
+
 #[test]
 fn convert_from_the_row_menu_adds_the_brush_preset() {
     let mut h = panel();

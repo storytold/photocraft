@@ -29,7 +29,6 @@ use photocraft_engine::pattern_cmds::PatternLibrary;
 use photocraft_engine::presets::PresetsExt;
 use photocraft_engine::presets::shapes::ShapePreset;
 use photocraft_engine::presets::styles::StylePreset;
-use photocraft_engine::presets::tools::ToolPreset;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
@@ -1474,10 +1473,20 @@ pub(crate) fn tool_preset_row_items(presets: &[(String, String)], key: &PresetKe
     entries
 }
 
+/// Says why a pick in the tool preset picker's row menu did nothing: the presets changed after the menu opened.
+pub(crate) fn report_stale_tool_preset(app: &mut PhotocraftApp) {
+    crate::dialogs::alerts::report_error(app, tl!("The tool preset changed. Select it again."));
+}
+
 /// Runs the row `command` of the row menu of the preset `name` ([`tool_preset_row_items`]). Rename, Delete and Convert
 /// act on `name` itself: the right-click that opened the menu selects the row only when its preset could be applied, so
 /// the selected preset can be another one.
 pub(crate) fn tool_preset_row_run(app: &mut PhotocraftApp, ctx: &egui::Context, name: &str, command: &str) {
+    // `name` is the browser's row key, which stands for one of several presets of a name.
+    if tool_presets::row_index(app, name).is_none() {
+        report_stale_tool_preset(app);
+        return;
+    }
     let is = |known: ToolPresetsCommand| CommandRef::from(known).id == command;
     if is(ToolPresetsCommand::New) {
         let _ = tool_presets_run(app, ctx, &CommandRef::from(ToolPresetsCommand::New));
@@ -1485,7 +1494,7 @@ pub(crate) fn tool_preset_row_run(app: &mut PhotocraftApp, ctx: &egui::Context, 
         open_tool_preset_name(app, name);
     } else if is(ToolPresetsCommand::Delete) {
         ask_to_delete_tool_preset(app, name);
-    } else if command == CONVERT_TO_BRUSH_PRESET && run(app, "tool.presets.convert", json!({"preset": name})).is_some() {
+    } else if command == CONVERT_TO_BRUSH_PRESET && run(app, "tool.presets.convert", tool_presets::row_params(name)).is_some() {
         // The new brush preset shows in the Brushes panel.
         let _ = crate::panels::panel_docking::show_panel(app, "brushes", Some(true));
     }
@@ -1495,8 +1504,23 @@ pub(crate) fn tool_preset_row_run(app: &mut PhotocraftApp, ctx: &egui::Context, 
 /// Window › Tool Presets: a click applies the preset's tool and options, and so does the right-click that opens its
 /// menu. Current Tool Only lists the current tool's presets.
 pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    tool_presets::reconcile_selection(app);
+    // A key that now stands for another preset gets a different one for a pass, so an open inline rename ends as for a
+    // deleted row instead of renaming the row that took its place.
+    let real = super::region_versions::real_pass(ui);
+    let moved = if real { tool_presets::take_moved_rows(app) } else { Default::default() };
+    let changes = tool_presets::rows_changes(app);
     let only = current_tool_only(app);
-    let presets = tool_presets::listed(app);
+    let mut presets = tool_presets::listed(app);
+    for (key, _) in presets.iter_mut().filter(|(key, _)| moved.contains(key)) {
+        *key = tool_presets::moved_row_key(key);
+    }
+    // The row the right-click menu is open on, as the list was then. A new right-click starts anew.
+    let kept = app.ui.presets_ui.tool_row_menu.take().filter(|_| !ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary)));
+    // While a menu is open the rows are asked for in every pass, which tells when it has closed.
+    let menu_open = kept.is_some();
+    let menu = std::cell::RefCell::new(kept);
+    let menu_seen = std::cell::Cell::new(!real || !moved.is_empty());
     let source = PresetSource::new(presets.as_slice(), PresetFns::new(tool_preset_rows));
     // The footer's closure is `Fn`, so the check box's value goes through a cell.
     let flag = std::cell::Cell::new(only);
@@ -1517,15 +1541,37 @@ pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         leading: Some(Box::new(leading)),
         list_style: Some(list_style),
         list_columns: Some(tool_presets_columns(style, &Env::of(ui))),
-        row_items: Some(Box::new(|key: &PresetKey| tool_preset_row_items(&presets, key))),
+        row_items: Some(Box::new(|key: &PresetKey| {
+            if let PresetKey::Item(name) = key {
+                menu_seen.set(true);
+                tool_presets::observe_menu(&mut menu.borrow_mut(), name, changes);
+            }
+            tool_preset_row_items(&presets, key)
+        })),
         row_menu: PresetRowMenu::Host,
-        host_version: Some(version.finish()),
+        host_version: (!menu_open).then(|| version.finish()),
         // A right-click below the rows opens nothing, as in the reference application (#19815).
         row_menu_needs_row: true,
         ..Look::default()
     };
     let panel = ui.max_rect();
-    let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, TOOL_PRESETS, &source, look);
+    let (mut events, keys) = show(&mut app.ui.presets_ui, zone, ui, TOOL_PRESETS, &source, look);
+    let menu = menu.into_inner().filter(|_| menu_seen.get());
+    if !moved.is_empty() {
+        // What the user picked was aimed at the rows before the change.
+        events.retain(|event| matches!(event, PresetEvent::Footer(PresetFooterEvent::New)));
+        ui.ctx().request_repaint();
+    }
+    let picked = events.iter().find_map(|event| match event {
+        PresetEvent::Menu { target: PresetKey::Item(name), .. } => Some(name),
+        _ => None,
+    });
+    let stale = picked.is_some_and(|name| menu.as_ref().is_none_or(|(target, then)| target != name || *then != changes));
+    app.ui.presets_ui.tool_row_menu = menu.filter(|_| picked.is_none());
+    if stale {
+        events.retain(|event| !matches!(event, PresetEvent::Menu { .. }));
+        report_stale_tool_preset(app);
+    }
     keys_to_canvas_after_click(ui, panel);
     remember_current_tool_only(app, flag.get());
     apply(app, ui.ctx(), TOOL_PRESETS, &[], &keys, events);
@@ -1595,32 +1641,34 @@ pub(crate) fn tool_preset_rows(presets: &&[(String, String)], _: &Env) -> Vec<Pr
                 cx.with_draw(|draw| draw.icon(rect.shrink(rect.height() * 0.18), &IconSpec::svg(icon.clone())));
             });
             // The preset browser draws list thumbnails from their preview face.
-            let row = PresetRow::item(PresetKey::Item(name.clone()), name.clone(), 0).preview_face(ThumbAspect::SQUARE, face);
+            let display = tool_presets::row_parts(name).0;
+            let row = PresetRow::item(PresetKey::Item(name.clone()), display.clone(), 0).preview_face(ThumbAspect::SQUARE, face);
             match kind {
-                Some(tool) => row.accessible_name(if name.is_empty() {
+                Some(tool) => row.accessible_name(if display.is_empty() {
                     tl!(tool.label()).to_string()
                 } else {
-                    crate::i18n::fmt(tl!("{preset}, {tool}"), &[("preset", name), ("tool", tl!(tool.label()))])
+                    crate::i18n::fmt(tl!("{preset}, {tool}"), &[("preset", &display), ("tool", tl!(tool.label()))])
                 }),
-                None if name.is_empty() => row.accessible_name(tool.clone()),
+                None if display.is_empty() => row.accessible_name(tool.clone()),
                 None => row,
             }
-            .tooltip(name.clone())
+            .tooltip(display)
         })
         .collect()
 }
 
-struct PendingToolPresetDelete(ToolPreset);
+struct PendingToolPresetDelete(String, Value);
 
 fn ask_to_delete_tool_preset(app: &mut PhotocraftApp, name: &str) {
-    let Some(preset) = app.session.presets().tool_presets.iter().find(|preset| preset.name == name).cloned() else { return };
-    let question = crate::i18n::fmt(tl!("Delete the tool preset \"{name}\"?"), &[("name", name)]);
+    let Some(index) = tool_presets::row_index(app, name) else { return };
+    let preset = &app.session.presets().tool_presets[index];
+    let question = crate::i18n::fmt(tl!("Delete the tool preset \"{name}\"?"), &[("name", &preset.name)]);
     let prompt = StandardPrompt::custom(question)
         .title(tl!("Delete Tool Preset").to_owned())
         .icon(craft::behavior::IconId::new("warning"))
         .button(PromptChoice::Proceed, tl!("OK").to_owned())
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
-        .tag(PendingToolPresetDelete(preset));
+        .tag(PendingToolPresetDelete(name.to_owned(), tool_presets::dialog_snapshot(app)));
     // One question at a time: with another one open, say why nothing happened rather than drop the request.
     if crate::dialogs::alerts::open_prompt(app, prompt).is_err() {
         crate::dialogs::alerts::report_error(app, tl!("Answer the open question first, then delete the tool preset again."));
@@ -1629,13 +1677,13 @@ fn ask_to_delete_tool_preset(app: &mut PhotocraftApp, name: &str) {
 
 /// Handles the hosted prompt even if the Tool Presets panel is no longer being drawn.
 pub(crate) fn answer_tool_preset_delete(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
-    let Some(PendingToolPresetDelete(preset)) = answer.take_tag::<PendingToolPresetDelete>() else { return false };
+    let Some(PendingToolPresetDelete(key, preset)) = answer.take_tag::<PendingToolPresetDelete>() else { return false };
     if answer.choice == PromptChoice::Proceed {
-        if !app.session.presets().tool_presets.contains(&preset) {
+        if !tool_presets::dialog_matches(app, &preset) {
             crate::dialogs::alerts::report_error(app, tl!("The tool preset changed. Select it again to delete it."));
-        } else if run(app, "tool.presets.edit", json!({"action": "delete", "preset": preset.name})).is_some()
+        } else if run(app, "tool.presets.edit", merged(json!({"action": "delete"}), tool_presets::row_params(&key))).is_some()
             // A row menu can delete another preset than the selected one, whose highlight stays.
-            && app.ui.presets_ui.selected.get(TOOL_PRESETS.id) == Some(&preset.name)
+            && app.ui.presets_ui.selected.get(TOOL_PRESETS.id) == Some(&key)
         {
             app.ui.presets_ui.selected.remove(TOOL_PRESETS.id);
         }
@@ -1743,6 +1791,9 @@ pub(crate) enum ToolPresetsCommand {
 /// The selected tool preset when the panel lists it: Rename and Delete act on it alone, so a preset that Current Tool
 /// Only hides is never renamed or deleted unseen.
 fn visible_tool_preset(app: &PhotocraftApp) -> Option<String> {
+    if !tool_presets::selection_is_current(app) {
+        return None;
+    }
     let selected = app.ui.presets_ui.selected.get(TOOL_PRESETS.id)?;
     tool_presets::listed(app).iter().any(|(name, _)| name == selected).then(|| selected.clone())
 }
@@ -1966,7 +2017,7 @@ pub(crate) fn tool_presets_run(app: &mut PhotocraftApp, ctx: &egui::Context, cmd
         ToolPresetsCommand::ConvertOne => {
             // The picker stays as it is; the panel menu reveals the new brush preset, as its row menu does.
             if let Some(name) = visible_tool_preset(app)
-                && run(app, "tool.presets.convert", json!({"preset": name})).is_some()
+                && run(app, "tool.presets.convert", tool_presets::row_params(&name)).is_some()
                 && !app.ui.tool_preset_picker
             {
                 let _ = crate::panels::panel_docking::show_panel(app, "brushes", Some(true));
@@ -2000,11 +2051,19 @@ pub(crate) const TOOL_PRESET_NAME_FAMILY: crate::dialogs::params::ParamFamily = 
 /// Rename Tool Preset…: the Tool Preset Name dialog over the preset `name`, its name selected.
 fn open_tool_preset_name(app: &mut PhotocraftApp, name: &str) {
     use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind};
-    let current = name.to_owned();
-    crate::dialogs::params::open_param_unsaved(app, TOOL_PRESET_NAME, DialogFields::new(), json!({"preset": name}), move |fields: &mut DialogFields| {
-        let rows = vec![Param::new("name", tl!("Name:"), ParamKind::text(current.clone())).select_on_focus()];
-        ParamDialog::command(TOOL_PRESET_NAME, tl!("Tool Preset Name"), rows).values(Bind::bound(fields))
-    });
+    let Some(index) = tool_presets::row_index(app, name) else { return };
+    let current = app.session.presets().tool_presets[index].name.clone();
+    let snapshot = tool_presets::dialog_snapshot(app);
+    crate::dialogs::params::open_param_unsaved(
+        app,
+        TOOL_PRESET_NAME,
+        DialogFields::new(),
+        json!({"key": name, "snapshot": snapshot}),
+        move |fields: &mut DialogFields| {
+            let rows = vec![Param::new("name", tl!("Name:"), ParamKind::text(current.clone())).select_on_focus()];
+            ParamDialog::command(TOOL_PRESET_NAME, tl!("Tool Preset Name"), rows).values(Bind::bound(fields))
+        },
+    );
 }
 
 /// Tags the alert an empty Tool Preset Name opens.
@@ -2037,13 +2096,17 @@ pub(crate) fn answer_tool_preset_name_alert(_app: &mut PhotocraftApp, _ctx: &egu
 /// OK: renames the preset the dialog opened on (the engine cuts a long name), and the selection follows it.
 fn run_tool_preset_name(app: &mut PhotocraftApp, _ctx: &egui::Context, result: craft::ui::patterns::form_dialogs::ParamResult) {
     let captured = crate::dialogs::params::captured(app, TOOL_PRESET_NAME);
-    let Some(preset) = captured["preset"].as_str().map(str::to_owned) else { return };
+    let Some(preset) = captured["key"].as_str().map(str::to_owned) else { return };
+    if !captured.get("snapshot").is_some_and(|snapshot| tool_presets::dialog_matches(app, snapshot)) {
+        crate::dialogs::alerts::report_error(app, tl!("The tool preset changed. Select it again to rename it."));
+        return;
+    }
     let name = result.fields.text("name").unwrap_or_default().to_owned();
-    let Some(reply) = run(app, "tool.presets.edit", json!({"action": "rename", "preset": preset, "name": name})) else { return };
+    let Some(reply) = run(app, "tool.presets.edit", merged(json!({"action": "rename", "name": name}), tool_presets::row_params(&preset))) else { return };
     if let Some(renamed) = reply["name"].as_str()
         && app.ui.presets_ui.selected.get(TOOL_PRESETS.id) == Some(&preset)
     {
-        app.ui.presets_ui.selected.insert(TOOL_PRESETS.id.into(), renamed.to_owned());
+        tool_presets::remember_selection(app, &tool_presets::renamed_row_key(&preset, renamed));
     }
 }
 
@@ -2160,7 +2223,10 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
     };
     match event {
         PresetEvent::Rename { key: PresetKey::Item(key), text, .. } => {
-            let mut params = merged(json!({"action": "rename", "name": text}), item_ref(panel, key, true));
+            let mut params = merged(
+                json!({"action": "rename", "name": text}),
+                if panel.id == TOOL_PRESETS.id { tool_presets::row_params(key) } else { item_ref(panel, key, true) },
+            );
             if panel.id == TOOL_PRESETS.id {
                 params["allowEmptyName"] = json!(true);
             }
@@ -2466,9 +2532,7 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
             Act::MoveFolder { from, before } => app.ui.presets_ui.move_group(panel.id, names, &from, before.as_deref()),
             Act::CustomShapeTool => crate::tool_memory::select(app, Tool::CustomShape),
             Act::ToolPreset(name) => {
-                if tool_presets::select(app, &name) {
-                    app.ui.presets_ui.selected.insert(panel.id.into(), name);
-                }
+                tool_presets::select_row(app, &name);
             }
             Act::ConfirmToolPresetDelete(name) => ask_to_delete_tool_preset(app, &name),
             Act::Rename(name) => PresetBrowser::request_rename(ctx, browser_id(panel), &PresetKey::Item(name)),
@@ -2695,6 +2759,15 @@ fn moved_key(item_key: &str, dest: &str) -> String {
 fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event: &PresetEvent<PresetKey>, reply: &Value, rows: &[PresetKey]) {
     // A new shape is the last of its group; its name may be shared (a defined custom shape's), so it has its own key.
     let new_shape = (panel.id == SHAPES.id && matches!(event, PresetEvent::Footer(PresetFooterEvent::New))).then(|| new_shape_key(app, reply)).flatten();
+    if panel.id == TOOL_PRESETS.id
+        && let PresetEvent::Rename { key: PresetKey::Item(key), .. } = event
+        && app.ui.presets_ui.selected.get(panel.id) == Some(key)
+    {
+        if let Some(name) = reply["name"].as_str() {
+            tool_presets::remember_selection(app, &tool_presets::renamed_row_key(key, name));
+        }
+        return;
+    }
     let ui = &mut app.ui.presets_ui;
     if panel.id == GRADIENTS.id
         && let Some(selection) = &mut ui.gradient_selection
