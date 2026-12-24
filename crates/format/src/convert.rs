@@ -820,7 +820,7 @@ impl Loader<'_> {
                 let mut n = 2;
                 loop {
                     let candidate = format!("{}#{n}", p.id);
-                    if !emitted.contains_key(&candidate) && !stored_ids.contains(&candidate.as_str()) {
+                    if !emitted.contains_key(&candidate) && !stored_ids.contains(candidate.as_str()) {
                         pattern.id = candidate;
                         break;
                     }
