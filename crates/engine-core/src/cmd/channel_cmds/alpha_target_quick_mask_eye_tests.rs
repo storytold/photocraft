@@ -131,3 +131,22 @@ fn a_quick_mask_hidden_by_hand_stays_hidden() {
     click(&mut s, "red");
     assert_eq!(shown(&s), ["Red"]);
 }
+
+/// The eye turned on and off again over the alpha channel is the user's choice, so it stays off.
+#[test]
+fn a_quick_mask_hidden_by_hand_over_an_alpha_channel_stays_hidden() {
+    for leave in ["red", "delete"] {
+        let mut s = quick_mask();
+        click(&mut s, "Alpha 1");
+        for visible in [true, false] {
+            s.execute("channel.setVisible", json!({"channel": "quickMask", "visible": visible})).unwrap();
+            assert_eq!(quick_eye(&s), visible);
+        }
+        if leave == "delete" {
+            s.execute("channel.delete", json!({"channel": "Alpha 1"})).unwrap();
+        } else {
+            click(&mut s, leave);
+        }
+        assert!(!quick_eye(&s), "{leave}");
+    }
+}
