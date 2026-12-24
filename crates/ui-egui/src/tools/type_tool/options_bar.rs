@@ -12,7 +12,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         character.size = Some(size);
     }
     let paragraph = values::bar_paragraph_values(app);
-    let families = fonts::families();
+    let families = fonts::families_unless_scanning();
     let styles = values::style_names(app, &character);
     let methods = values::anti_alias_methods();
     let mut font_state = fonts::font_state(app);
