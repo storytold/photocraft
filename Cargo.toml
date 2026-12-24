@@ -430,6 +430,8 @@ hayro-postscript = { git = "https://github.com/storytold/craft-libs", rev = "18c
 linesweeper = { git = "https://github.com/storytold/craft-libs", rev = "18c809f306b35852556d4098e705a3f295d3d49e" }
 vello_common = { git = "https://github.com/storytold/craft-libs", rev = "18c809f306b35852556d4098e705a3f295d3d49e" }
 vello_cpu = { git = "https://github.com/storytold/craft-libs", rev = "18c809f306b35852556d4098e705a3f295d3d49e" }
+simplecss = { git = "https://github.com/storytold/craft-libs", rev = "1430790fcf7683af28e034cd1adf26eb92b8bb52" }
+usvg = { git = "https://github.com/storytold/craft-libs", rev = "1430790fcf7683af28e034cd1adf26eb92b8bb52" }
 ecolor = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
 emath = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
 epaint = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }

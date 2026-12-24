@@ -956,6 +956,9 @@ by ID or label, and `onto` is accepted for `anchor`.
 - `window.panel.move {panel, anchor, zone?, before?, group?, placement?}` moves a panel into the
   target group. `zone` is `tab` (default), `center`, `left`, `right`, `top`, `bottom`, `above`
   or `below`; `before` reorders tabs by panel ID; `group: true` moves the panel's whole group.
+  `placement: {"Edge":"Start"}` or `"End"` puts a panel in a dock column at that side of the documents. While a split
+  stands between that edge and the dock beside it, the same placement makes another split there, not a column. A split
+  stands there when an earlier version saved one, and after `zone: "left"` or `"right"` with the documents as `anchor`.
 - `window.panel.float {panel, x?, y?, width?, height?, group?, column?}` detaches a panel (at
   400, 140 and 300x400 by default) or its group.
 - `window.panel.dock {panel, anchor?, zone?, before?, group?, side?}` returns a floating panel to
@@ -965,7 +968,8 @@ by ID or label, and `onto` is accepted for `anchor`.
   `window.panel.closeOthers` close its group or the group's other panels.
 - `window.panel.minimize {panel, minimized?}` minimizes the panel's group to its tab strip, or restores it.
 - `window.panel.iconic {panel, iconic?}` collapses the column holding the panel, docked or floating, to icons,
-  or expands it; without `iconic` it toggles. The Toolbar never collapses. `window.panel.<id>` on a panel in a
+  or expands it; without `iconic` it toggles. The Toolbar never collapses. A hidden panel is an error, and so is a
+  panel in a split of the docked tree (not in a dock column or a floating window). `window.panel.<id>` on a panel in a
   collapsed column opens or closes its flyout and leaves the layout as it is. Brush Settings, Paragraph Styles and
   Character Styles are the exception: without `show`, the command hides the one that is in front, as choosing its
   Window menu entry does. `{show:false}` closes only its flyout.
