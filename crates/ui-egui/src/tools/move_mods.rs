@@ -161,7 +161,8 @@ pub(crate) fn arrow_key(app: &mut PhotocraftApp, direction: egui::Vec2, mods: Mo
 /// ← / → with a painting tool: turn the brush tip 1° (⇧ 15°), as Photoshop does; → turns it
 /// clockwise. Only plain or ⇧ arrows (⌥ kerns type, ⌘ moves). Returns true when a key was used.
 fn brush_arrow_keys(app: &mut PhotocraftApp, direction: egui::Vec2, mods: Mods) -> bool {
-    if !app.ui.tool.is_brushlike() || app.ui.text_edit.is_some() || mods.alt || mods.cmd || mods.ctrl {
+    if !app.ui.tool.is_brushlike() || app.ui.text_edit.is_some() || mods.alt || mods.cmd || mods.ctrl || !app.session.prefs().tools.arrow_keys_rotate_brush_tip
+    {
         return false;
     }
     let sign = if direction.x < 0.0 {
@@ -258,6 +259,9 @@ fn selection_arrow_keys(app: &mut PhotocraftApp, direction: egui::Vec2, mods: Mo
     true
 }
 
+#[cfg(test)]
+#[path = "arrow_rotate_pref_tests.rs"]
+mod arrow_rotate_pref_tests;
 #[cfg(test)]
 mod tests;
 

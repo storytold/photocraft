@@ -233,7 +233,7 @@ fn a_targeted_vector_mask_yields_to_alpha_quick_mask_and_explicit_targets() {
 fn backslash_toggles_the_rubylith() {
     let (s, masked, shape) = dotted();
     let mut h = harness(s, 1.0, 290.0);
-    let doc = h.state().session.active().unwrap().doc.clone();
+    let opened = h.state().session.active().unwrap().doc.clone();
     h.key_press(egui::Key::Backslash);
     h.run_steps(2);
     assert_eq!(mask_view(h.state()), json!({"layer": masked, "mode": "overlay"}), "\\ shows the overlay");
@@ -243,6 +243,9 @@ fn backslash_toggles_the_rubylith() {
     // Layer Mask Display Options: opaque green over what the mask hides instead.
     h.state_mut().run("channel.options", json!({"channel": "mask", "color": "#00ff00", "opacity": 100})).unwrap();
     assert_eq!(canvas_px(h.state()).unwrap()[50 * 200 + 50], egui::Color32::from_rgb(0, 255, 0));
+    // The options are the document's own now (#20334), written into it outside history.
+    let doc = h.state().session.active().unwrap().doc.clone();
+    assert_eq!((doc.layers.clone(), doc.selection.clone()), (opened.layers.clone(), opened.selection.clone()), "no edit");
     h.key_press(egui::Key::Backslash);
     h.run_steps(2);
     assert_eq!(mask_view(h.state()), serde_json::Value::Null, "\\ again hides it");
@@ -357,8 +360,12 @@ fn a_new_adjustment_or_fill_layer_shows_its_settings_until_the_mask_thumbnail_is
         assert_eq!(app.ui.properties_layer, Some(id), "{command}: Properties shows the layer, not its mask");
         // Clicking the row (not a thumbnail) keeps the settings.
         click_row(&mut app, &ctx, id, None);
-        assert!(app.ui.mask_target);
-        assert_eq!(app.ui.properties_layer, Some(id), "{command}: a row click keeps the settings");
+        // A Solid Color name targets its fill content; the other rows keep their mask.
+        let solid = command == "layer.newFillLayer.solidColor";
+        assert_eq!(app.ui.mask_target, !solid, "{command}: a row click targets the mask, except a Solid Color name targets its fill");
+        // Targeting the fill clears the marker (the mask is no longer targeted, so Properties shows the layer).
+        let settings = (!solid).then_some(id);
+        assert_eq!(app.ui.properties_layer, settings, "{command}: a row click keeps the settings");
         // The mask thumbnail switches Properties to the mask.
         click_row(&mut app, &ctx, id, Some(LayerPart::LayerMask));
         assert!(app.ui.mask_target);

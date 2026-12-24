@@ -57,7 +57,9 @@ fn first_stroke_makes_a_masked_adjustment_layer_in_one_history_state() {
     assert_eq!(order, vec![bg, l.id]);
     // Black outside the dab, white at its centre.
     assert_eq!(mask_at(&s, 10, 10), 0.0);
-    assert_eq!(mask_at(&s, 680, 450), 0.0);
+    // (The soft tip's faint tail reaches ~85 px; the 8-bit dither is salted by the stroke's seed,
+    // so a pixel inside the tail may round to 1 level.)
+    assert_eq!(mask_at(&s, 700, 450), 0.0);
     assert!(mask_at(&s, 600, 450) >= 250.0, "centre {}", mask_at(&s, 600, 450));
     // The mask is the target, white over black.
     assert!(st.channel_view.target == crate::channel_cmds::ChannelTarget::LayerMask);
@@ -121,17 +123,23 @@ fn inside_an_active_group_the_layer_goes_into_the_group() {
 
 #[test]
 fn starting_values_are_read_back_from_the_new_layer() {
+    let _seeds = super::adjustment_brush_clarity_grain_entries_tests::hold_seeds();
     for e in ENTRIES.iter().filter(|e| enabled_in(e.kind, ColorMode::Rgb, SampleType::U8)) {
         let mut s = doc();
         s.execute(CMD, dab(e.kind)).unwrap();
         let LayerContent::Adjustment(adj) = &active(&s).content else { panic!("{}: an adjustment layer", e.kind) };
         // The entry id and the layer's own label differ for "colorVibrance" (the Vibrance layer),
         // so that one entry pins the measured starting values instead of the two labels.
-        assert_eq!(*adj, starting_adjustment(e.kind, ColorMode::Rgb).unwrap(), "{}", e.kind);
+        let mut start = starting_adjustment(e.kind, ColorMode::Rgb).unwrap();
+        // The seed is each layer's own (#25442).
+        if let (Adjustment::Grain { seed: start, .. }, Adjustment::Grain { seed, .. }) = (&mut start, adj) {
+            *start = *seed;
+        }
+        assert_eq!(*adj, start, "{}", e.kind);
         if e.kind != "colorVibrance" {
             assert_eq!(adj.label(), e.label, "{}", e.kind);
         } else {
-            assert_eq!(*adj, Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0 }, "{}", e.kind);
+            assert_eq!(*adj, Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: false }, "{}", e.kind);
         }
     }
 }
@@ -222,17 +230,30 @@ fn subtract_paints_black_and_swaps_the_colours() {
 #[test]
 fn entries_grey_out_per_mode_and_depth() {
     let off = |mode, depth| -> Vec<&str> { ENTRIES.iter().map(|e| e.kind).filter(|k| !enabled_in(k, mode, depth)).collect() };
-    let missing = ["light", "clarityDehaze", "grain"];
-    let with = |more: &[&'static str]| -> Vec<&'static str> { ENTRIES.iter().map(|e| e.kind).filter(|k| missing.contains(k) || more.contains(k)).collect() };
-    assert_eq!(off(ColorMode::Rgb, SampleType::U8), with(&[]));
-    assert_eq!(off(ColorMode::Rgb, SampleType::U16), with(&[]));
-    assert_eq!(off(ColorMode::Rgb, SampleType::F32), with(&["colorVibrance", "invert", "posterize", "threshold", "gradientMap"]));
+    let with = |kinds: &[&'static str]| -> Vec<&'static str> { ENTRIES.iter().map(|e| e.kind).filter(|k| kinds.contains(k)).collect() };
+    assert_eq!(off(ColorMode::Rgb, SampleType::U8), with(&["light"]));
+    assert_eq!(off(ColorMode::Rgb, SampleType::U16), with(&["light"]));
+    assert_eq!(off(ColorMode::Rgb, SampleType::F32), with(&["colorVibrance", "clarityDehaze", "grain", "invert", "posterize", "threshold", "gradientMap"]));
     assert_eq!(
         off(ColorMode::Grayscale, SampleType::U8),
-        with(&["colorVibrance", "hueSaturation", "colorBalance", "blackWhite", "photoFilter", "channelMixer", "colorLookup", "selectiveColor"])
+        with(&[
+            "colorVibrance",
+            "clarityDehaze",
+            "grain",
+            "hueSaturation",
+            "colorBalance",
+            "blackWhite",
+            "photoFilter",
+            "channelMixer",
+            "colorLookup",
+            "selectiveColor"
+        ])
     );
-    assert_eq!(off(ColorMode::Cmyk, SampleType::U8), with(&["colorVibrance", "exposure", "blackWhite"]));
-    assert_eq!(off(ColorMode::Lab, SampleType::U8), with(&["colorVibrance", "exposure", "blackWhite", "channelMixer", "selectiveColor"]));
+    assert_eq!(off(ColorMode::Cmyk, SampleType::U8), with(&["colorVibrance", "clarityDehaze", "grain", "exposure", "blackWhite"]));
+    assert_eq!(
+        off(ColorMode::Lab, SampleType::U8),
+        with(&["colorVibrance", "clarityDehaze", "grain", "exposure", "blackWhite", "channelMixer", "selectiveColor"])
+    );
 }
 
 #[test]
@@ -282,7 +303,7 @@ fn bad_params_are_errors_not_panics() {
         json!({"kind": "levels", "points": [[f64::MAX, 1.0]]}),
         json!({"kind": "levels", "points": [[1e30, -1e30]]}),
         json!({"kind": "light", "points": [[10, 10]]}),
-        json!({"kind": "grain", "points": [[10, 10]]}),
+        json!({"kind": "grain", "points": "x"}),
         json!({"kind": "nope", "points": [[10, 10]]}),
         json!({"kind": 7, "points": [[10, 10]]}),
         json!({"kind": "levels", "subtract": "yes", "points": [[10, 10]]}),

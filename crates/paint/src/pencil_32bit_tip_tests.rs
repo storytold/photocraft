@@ -165,6 +165,8 @@ fn other_tips_keep_their_size_in_32_bit() {
     let cases = [
         (BrushSettings { aliased: false, ..pencil(9.0) }, at),
         (pencil(9.0), Dab { roundness: 0.5, ..at }),
+        // A 3 px tip is forced square at any roundness (#17758); that must not make it count as round.
+        (pencil(3.0), Dab { roundness: 0.5, ..Dab::round(Point::new(499.4, 299.4), 1.5, 1.0) }),
         (pencil(9.0), Dab { angle: 0.3, ..at }),
         (BrushSettings { square: true, ..pencil(9.0) }, at),
     ];

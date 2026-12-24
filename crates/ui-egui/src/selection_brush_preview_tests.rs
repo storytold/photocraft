@@ -96,6 +96,88 @@ fn during_the_drag_the_canvas_shows_the_selection_the_release_commits() {
     }
 }
 
+#[test]
+fn a_connected_click_reaches_the_endpoint_in_preview_and_commit_at_each_zoom() {
+    let start = (100.0, 550.0);
+    let endpoint = (500.0, 550.0);
+    let edge = Rect::new(535, 540, 555, 561);
+    for zoom in [0.5, 2.0 / 3.0, 0.75, 13.0 / 15.0, 0.9] {
+        let mut app = app(800, 600, 100.0, 1.0, 1.0);
+        testing::window(&mut app, egui::vec2(1200.0, 900.0));
+        testing::shown(&mut app);
+        let view = &mut app.ui.views[0];
+        (view.zoom, view.center) = (zoom, [400.0, 300.0]);
+        view.clear_pending();
+        testing::shown(&mut app);
+        let view = testing::view(&app).expect("the canvas is shown");
+        assert!((view.zoom * f64::from(app.ctx().pixels_per_point()) - f64::from(zoom)).abs() < 1e-6, "shown zoom {zoom}");
+        for (x, y) in [start, endpoint] {
+            assert!(view.rect.contains(testing::to_screen(&app, [x, y])), "({x}, {y}) is visible at zoom {zoom}");
+        }
+        down(&mut app, start, Modifiers::NONE);
+        up(&mut app, start, Modifiers::NONE);
+        let steps = app.session.active().unwrap().history.past_len();
+
+        down(&mut app, endpoint, Modifiers::SHIFT);
+        assert!(crate::canvas::paint_tool::stroking(&app).is_some_and(|stroke| stroke.line), "connected stroke at zoom {zoom}");
+        // The tool host's each_pass runs before press. Paint the held stroke on the next pass.
+        testing::frame(&mut app);
+        let preview = live(&app, doc_id(&app)).unwrap_or_else(|| panic!("preview at the connected click at zoom {zoom}"));
+        let shown = preview.selection().to_interleaved(edge);
+        assert!((preview.selection().content_bounds().x1 - 552).abs() <= 1, "preview at zoom {zoom}");
+
+        // The release drifts one screen pixel from the press: still a click, so the endpoint stays.
+        // A real mouse moves there first, and the move must not add a third point either.
+        let drifted = (endpoint.0 + 1.0 / f64::from(zoom), endpoint.1);
+        move_to(&mut app, drifted, Modifiers::SHIFT);
+        assert_eq!(crate::canvas::paint_tool::stroking(&app).map(|stroke| stroke.points.len()), Some(2), "still two points at zoom {zoom}");
+        up(&mut app, drifted, Modifiers::SHIFT);
+        let state = app.session.active().unwrap();
+        let selection = state.doc.selection.as_ref().unwrap();
+        assert_eq!(state.history.past_len(), steps + 1, "one selection edit at zoom {zoom}");
+        assert!((selection.content_bounds().x1 - 552).abs() <= 1, "commit at zoom {zoom}");
+        assert_eq!(selection.to_interleaved(edge), shown, "preview and commit agree at zoom {zoom}");
+    }
+}
+
+#[test]
+fn a_diagonal_release_inside_click_slop_keeps_the_connected_endpoint() {
+    let mut app = app(800, 600, 100.0, 1.0, 1.0);
+    testing::window(&mut app, egui::vec2(1200.0, 900.0));
+    testing::click(&mut app, [100.0, 350.0], Modifiers::NONE);
+    let steps = app.session.active().unwrap().history.past_len();
+
+    down(&mut app, (500.0, 350.0), Modifiers::SHIFT);
+    testing::frame(&mut app);
+    let stroke = crate::canvas::paint_tool::stroking(&app).expect("a held Selection Brush stroke");
+    assert!(stroke.line);
+    assert_eq!(stroke.points.len(), 2, "the next event is the release of a connected click");
+    let [x, y, _] = stroke.points[1];
+    let shown = preview_image(&app, 1);
+    assert!(shown != committed_image(&app, 1), "the preview extends the selection");
+
+    let slop = craft::ui::testing::input::slop(app.ctx());
+    let press = testing::to_screen(&app, [x, y]);
+    let pos = press + egui::Vec2::splat(slop * 0.6);
+    let delta = pos - press;
+    assert!(delta.length() < slop && delta.x.abs() + delta.y.abs() > slop);
+
+    // Send only button-up. The usual release helper also queues a move, which the brush would paint first.
+    let mut frames = app.canvas_tools.frames.take().expect("the running canvas fixture");
+    let ctx = app.ctx().clone();
+    app.framework_before_input(&ctx);
+    let release = egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::SHIFT };
+    frames.frame_without_input(vec![release], |ui| {
+        egui::CentralPanel::default().show(ui, |ui| testing::document_area(&mut app, ui));
+    });
+    app.canvas_tools.frames = Some(frames);
+
+    assert_eq!(app.last_stroke_end.map(|(_, [x, y, _])| [x, y]), Some([x, y]), "the next connected click starts at this press");
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1);
+    assert!(live(&app, doc_id(&app)).is_none(), "the preview ends with the click");
+    assert!(shown == committed_image(&app, 1), "the connected click commits its preview");
+}
+
 /// A floating piece drops before the stroke commits, moving the selection: the preview starts from
 /// the moved selection too, also after the piece moves during the drag, so the release changes
 /// nothing it showed.

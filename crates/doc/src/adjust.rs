@@ -197,9 +197,20 @@ impl HueRange {
     }
 }
 
+/// A Vibrance saved before Use Legacy existed used the older method (#18837).
+fn legacy_vibrance() -> bool {
+    true
+}
+
 fn default_hue_ranges() -> [HueRange; 6] {
     HueRange::defaults()
 }
+
+/// Hue/Saturation's Colorize hue / saturation / lightness while it was never set (what Photoshop
+/// writes into `hue2`'s colorize slot).
+pub const HUE_SATURATION_COLORIZE_DEFAULTS: [f32; 3] = [30.0, 25.0, 0.0];
+/// Hue/Saturation's master hue / saturation / lightness while it was never set.
+pub const HUE_SATURATION_MASTER_DEFAULTS: [f32; 3] = [0.0; 3];
 
 /// A gradient as Photoshop's Gradient Editor holds it (#8351): a few colour stops, a midpoint
 /// on each segment, Smoothness and the interpolation method, which renderers bake into dense
@@ -260,8 +271,21 @@ pub enum Adjustment {
     Vibrance {
         vibrance: f32,
         saturation: f32,
+        /// Color Temperature, −100..100 (0 = none) (#18836). Documents saved before this field load it as 0.
+        #[serde(default)]
+        temperature: f32,
+        /// Color Tint, −100..100 (positive toward magenta) (#18836). Loads as 0 when absent.
+        #[serde(default)]
+        tint: f32,
+        /// Use Legacy (#18837): Vibrance and Saturation use the older method of the reference
+        /// application (also Image › Adjustments › Vibrance's) instead of its current one. New
+        /// layers start with it off; documents saved before this field load it on, so they keep
+        /// their look.
+        #[serde(default = "legacy_vibrance")]
+        use_legacy: bool,
     },
-    /// Master hue / saturation / lightness (or the Colorize colour) plus six hue ranges.
+    /// The active hue / saturation / lightness (master, or the Colorize colour when `colorize`)
+    /// plus six hue ranges.
     HueSaturation {
         hue: f32,
         saturation: f32,
@@ -269,6 +293,12 @@ pub enum Adjustment {
         colorize: bool,
         #[serde(default = "default_hue_ranges")]
         ranges: [HueRange; 6],
+        /// The other hue / saturation / lightness set, kept while it is not shown: the Colorize
+        /// values when `colorize` is off, the master values when it is on (PSD `hue2` stores
+        /// both). `None` is that set at its defaults (colorize 30 / 25 / 0, master 0 / 0 / 0);
+        /// files from before the field load as `None`. Rendering reads only the active set.
+        #[serde(default)]
+        inactive: Option<[f32; 3]>,
     },
     ColorBalance {
         shadows: [f32; 3],
@@ -344,6 +374,35 @@ pub enum Adjustment {
         relative: bool,
         adjustments: [[f32; 4]; 9],
     },
+    /// Clarity and Dehaze (#22746), each -100..=100 (0 = none). Clarity raises (or, negative,
+    /// lowers) local contrast in the midtones; Dehaze removes (or, negative, adds) haze. Unlike
+    /// the other kinds a pixel's result reads other pixels: Clarity its neighbours, so the
+    /// compositor renders a margin around every tile, and Dehaze the whole image's brightest
+    /// colour (`photocraft_compose::adjust::spatial_reach`).
+    ClarityDehaze {
+        clarity: f32,
+        dehaze: f32,
+    },
+    /// Monochrome film grain over what is below (#1748), keyed to the document pixel grid.
+    /// Amount, Size and Roughness run from 0 to 100; Size scales with the canvas.
+    Grain {
+        #[serde(default = "grain_default_amount")]
+        amount: f32,
+        #[serde(default = "grain_default_size")]
+        size: f32,
+        #[serde(default = "grain_default_roughness")]
+        roughness: f32,
+        /// An unassigned seed renders as 0. An explicit 0 remains assigned.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<i32>,
+    },
+    /// RAW Develop as an adjustment layer (#1755): the RAW Develop Filter's settings, applied to
+    /// the composite below and editable later. Boxed: the settings are far larger than any other
+    /// adjustment's.
+    RawDevelop {
+        #[plain_data(assume = "craft-imaging's RAW Develop settings: numbers, point curves as vectors and a fieldless enum")]
+        settings: Box<craft::imaging::raw::RawDevelopSettings>,
+    },
     /// A PSD adjustment we can't evaluate yet; preserved raw for round-trip, shared between
     /// document snapshots (#4535).
     Unsupported {
@@ -374,12 +433,25 @@ impl Adjustment {
             Adjustment::Threshold { .. } => "Threshold",
             Adjustment::GradientMap { .. } => "Gradient Map",
             Adjustment::SelectiveColor { .. } => "Selective Color",
+            Adjustment::ClarityDehaze { .. } => "Clarity and dehaze",
+            Adjustment::Grain { .. } => "Grain",
+            Adjustment::RawDevelop { .. } => "RAW Develop",
             Adjustment::Unsupported { .. } => "Adjustment",
         }
     }
 
+    /// The name a new adjustment layer of this kind takes ("Color and vibrance 1") and the
+    /// history state that makes it ("New Color and vibrance Layer"): the reference application
+    /// calls the Vibrance layer Color and vibrance; every other kind uses [`Self::label`] (#17622).
+    pub fn layer_label(&self) -> &str {
+        match self {
+            Adjustment::Vibrance { .. } => "Color and vibrance",
+            other => other.label(),
+        }
+    }
+
     pub fn default_hue_saturation() -> Self {
-        Adjustment::HueSaturation { hue: 0.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges: HueRange::defaults() }
+        Adjustment::HueSaturation { hue: 0.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges: HueRange::defaults(), inactive: None }
     }
 
     pub fn identity_curves() -> Self {
@@ -390,6 +462,28 @@ impl Adjustment {
     pub fn identity_levels() -> Self {
         Adjustment::Levels { master: LevelsChannel::default(), per_channel: Default::default(), space: ToneSpace::Rgb, black: LevelsChannel::default() }
     }
+
+    /// A new Grain layer's settings ([`GRAIN_DEFAULTS`]).
+    pub fn default_grain() -> Self {
+        let (amount, size, roughness) = GRAIN_DEFAULTS;
+        Adjustment::Grain { amount, size, roughness, seed: None }
+    }
+}
+
+/// A new Grain layer's Amount, Size and Roughness (percent); also what a `.pcraft`
+/// Grain record without the field reads.
+pub const GRAIN_DEFAULTS: (f32, f32, f32) = (0.0, 25.0, 50.0);
+
+fn grain_default_amount() -> f32 {
+    GRAIN_DEFAULTS.0
+}
+
+fn grain_default_size() -> f32 {
+    GRAIN_DEFAULTS.1
+}
+
+fn grain_default_roughness() -> f32 {
+    GRAIN_DEFAULTS.2
 }
 
 #[cfg(test)]
@@ -418,11 +512,14 @@ mod tests {
     #[test]
     fn old_files_get_neutral_new_fields() {
         let a: Adjustment = serde_json::from_str(r#"{"HueSaturation":{"hue":1.0,"saturation":2.0,"lightness":3.0,"colorize":false}}"#).unwrap();
-        assert!(matches!(a, Adjustment::HueSaturation { ranges, .. } if ranges == HueRange::defaults()));
+        assert!(matches!(&a, Adjustment::HueSaturation { ranges, .. } if *ranges == HueRange::defaults()));
+        assert!(matches!(&a, Adjustment::HueSaturation { inactive: None, .. }), "no second H/S/L set: that set is at its defaults");
         let c: Adjustment = serde_json::from_str(r#"{"Curves":{"master":[],"per_channel":[[],[],[]]}}"#).unwrap();
         assert!(matches!(c, Adjustment::Curves { space: ToneSpace::Rgb, pencil: false, .. }));
         let g: Adjustment = serde_json::from_str(r#"{"GradientMap":{"stops":[],"reverse":true}}"#).unwrap();
         assert!(matches!(g, Adjustment::GradientMap { dither: false, .. }));
+        let grain: Adjustment = serde_json::from_str(r#"{"Grain":{}}"#).unwrap();
+        assert_eq!(grain, Adjustment::default_grain());
     }
 
     #[test]

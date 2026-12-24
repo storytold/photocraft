@@ -1,6 +1,7 @@
 //! Bounded reads from the repeating document tile used by Pattern Preview.
 
 use super::clone::apply_clone_coverage;
+use super::pattern_stamp;
 use super::{BlendMode, BrushSettings, Document, LayerId, PixelFormat, Rect, Region, Result, SampleLayers, Stroke, StrokePoint, Surface, alpha_index, bad};
 
 /// At most four disjoint rectangles in the document tile. Projecting the dirty area separately
@@ -35,6 +36,7 @@ pub(super) fn stroke(
     selection: Option<&Surface>,
     lock: bool,
     mode: BlendMode,
+    behind: bool,
     cmd: &str,
     paint_format: PixelFormat,
     mut paint: impl FnMut(&Surface, Rect) -> Result<Region>,
@@ -44,7 +46,7 @@ pub(super) fn stroke(
     renderer.finish();
     let before = target.clone();
     let bounds = renderer.bounds();
-    Composite { target, before: &before, tile: pre.bounds(), opacity: stroke.brush.opacity, selection, lock, mode, cmd, paint_format }.draw(
+    Composite { target, before: &before, tile: pre.bounds(), opacity: stroke.brush.opacity, selection, lock, mode, behind, cmd, paint_format }.draw(
         bounds,
         &stroke.brush,
         &stroke.points,
@@ -63,6 +65,7 @@ pub(super) struct Composite<'a> {
     pub selection: Option<&'a Surface>,
     pub lock: bool,
     pub mode: BlendMode,
+    pub behind: bool,
     /// The command an over-budget stroke's error names.
     pub cmd: &'a str,
     /// The sampled native channels, including temporary coverage for opaque pixel layers.
@@ -132,7 +135,21 @@ impl Composite<'_> {
                         }
                     }
                     self.target.write_region(dst, &self.before.read_region(dst));
-                    apply_clone_coverage(self.target, dst, &stroke.coverage, self.opacity, self.selection, self.lock, &stroke.paint, self.mode);
+                    if self.behind {
+                        pattern_stamp::lay_coverage(
+                            self.target,
+                            dst,
+                            &stroke.coverage,
+                            self.opacity,
+                            self.selection,
+                            self.lock,
+                            &stroke.paint,
+                            self.mode,
+                            true,
+                        );
+                    } else {
+                        apply_clone_coverage(self.target, dst, &stroke.coverage, self.opacity, self.selection, self.lock, &stroke.paint, self.mode);
+                    }
                     damage = damage.union(&dst);
                     x = x1;
                 }

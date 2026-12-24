@@ -1,6 +1,10 @@
 //! #15527: the Home screen uses the framework's Home layout, with Home and Learn in a left rail beside the content,
 //! the community links at the bottom of that rail and the PhotoCraft title above the page.
 use crate::PhotocraftApp;
+use crate::theme::AppTheme;
+use craft::theme::{Rgba, contrast_ratio};
+use craft::ui::style::{StyleCx, SurroundLook};
+use egui::{Color32, Shape};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
@@ -43,6 +47,55 @@ fn home_and_the_links_sit_in_a_rail_left_of_the_content_at_desktop_width() {
     assert!(title.bottom() <= hint.top(), "the title is above the page");
 }
 
+/// The fill Home stands on: the topmost plain rectangle over most of the window (the theme's dot pattern is a textured
+/// one over it).
+fn room_fill(h: &H) -> Color32 {
+    fn find(shape: &Shape, window: egui::Vec2) -> Option<Color32> {
+        match shape {
+            Shape::Vec(shapes) => shapes.iter().rev().find_map(|shape| find(shape, window)),
+            Shape::Rect(r) if r.brush.is_none() && r.fill.is_opaque() && r.rect.width() > window.x / 2.0 && r.rect.height() > window.y / 2.0 => Some(r.fill),
+            _ => None,
+        }
+    }
+    let window = h.ctx.content_rect().size();
+    h.output().shapes.iter().rev().find_map(|clipped| find(&clipped.shape, window)).expect("Home fills its room")
+}
+
+/// #25943: the darker pasteboard greys do not reach Home, whose rail links and drop hint are drawn straight on its
+/// fill and would fall below 4.5:1 contrast on them in the light brightnesses.
+#[test]
+fn home_text_keeps_its_contrast_where_the_pasteboard_is_darker() {
+    // Each brightness, and whether its Home grey differs from its pasteboard (the medium one's are the same).
+    let themes = [
+        (AppTheme::pro(), "dark", "craft.pro", true),
+        (AppTheme::pro_medium(), "dark", "craft.artcraft", false),
+        (AppTheme::pro_light_gray(), "light", "craft.pro-light-gray", true),
+        (AppTheme::pro_light(), "light", "craft.pro", true),
+    ];
+    for (theme, mode, id, own_grey) in themes {
+        let mut h = harness();
+        h.state_mut()
+            .run("prefs.set", serde_json::json!({"values": {"interface.appearanceMode": mode, "interface.darkTheme": id, "interface.lightTheme": id}}))
+            .expect("pick the brightness theme");
+        // The app's frame hook is what hands the picked theme to the runtime.
+        let ctx = h.ctx.clone();
+        for _ in 0..4 {
+            h.state_mut().framework_before_input(&ctx);
+            h.step();
+        }
+        let fill = room_fill(&h);
+        let (pasteboard, inks) = StyleCx::with_root(&h.ctx, |cx| (SurroundLook::of(cx.tokens).fill, [cx.tokens.color.text.normal, cx.tokens.color.text.muted]));
+        assert_eq!(pasteboard, theme.tokens().canvas, "{theme:?} is the theme on screen");
+        for ink in inks {
+            let ratio = contrast_ratio(ink, Rgba::from(fill));
+            assert!(ratio >= 4.5, "{id} {mode}: {ink:?} on Home's {fill:?} is {ratio:.2}:1");
+        }
+        if own_grey {
+            assert!(fill.r() > pasteboard.r(), "{id} {mode}: Home {fill:?} must stay lighter than the pasteboard {pasteboard:?}");
+        }
+    }
+}
+
 /// The width of the first recent card on a Home screen `width` points wide, with six recent files.
 fn card_width(width: f32) -> f32 {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
@@ -56,7 +109,8 @@ fn card_width(width: f32) -> f32 {
         .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| super::start_screen(app, ui), app);
     PhotocraftApp::setup_context(&h.ctx, Default::default());
     h.run_steps(4);
-    rect(&h, "card-6.png").width()
+    // A card is named for the file without its extension, then its age and type.
+    h.query_all_by_label_contains("card-6, ").next().expect("card-6 is shown").rect().width()
 }
 
 /// #16172: the recent cards keep one size, as many to a row as fit, as before the framework move; they do not grow

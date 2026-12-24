@@ -23,6 +23,55 @@ fn active_bounds(s: &Session) -> Rect {
     st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds()
 }
 
+#[test]
+fn point_layout_waits_for_the_requested_glyph_policy() {
+    let mut engine = photocraft_text::TextEngine::new();
+    let text = photocraft_doc::TextLayer { text: "Hello".into(), ..Default::default() };
+    for requested in [false, true] {
+        engine.fonts.set_missing_glyph_protection(!requested);
+        assert!(point_layout_for_policy(&mut engine, &text, 72.0, requested).is_none());
+        engine.fonts.set_missing_glyph_protection(requested);
+        assert!(point_layout_for_policy(&mut engine, &text, 72.0, requested).is_some());
+    }
+}
+
+#[test]
+fn arbitrary_rotation_uses_the_stored_sampler_when_a_smart_filter_cannot_render() {
+    let red = [1., 0., 0., 1.];
+    let blue = [0., 0., 1., 1.];
+    let mut s = session();
+    let layer = s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let id = LayerId(layer["layer"].as_u64().unwrap());
+    s.edit("set up a cached Smart Object", |doc, _| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("smart") };
+        sm.interpolation = Some(Interp::Nearest);
+        sm.smart_filters.push(photocraft_doc::SmartFilter {
+            command: photocraft_io::smart_map::UNSUPPORTED_FILTER.into(),
+            params: json!({"name": "Unsupported test filter"}),
+            blend: photocraft_color::BlendMode::Normal,
+            opacity: 1.0,
+            visible: true,
+        });
+        let cache = sm.cache.as_mut().unwrap();
+        let b = cache.content_bounds();
+        let right_half = Rect::new((b.x0 + b.x1) / 2, b.y0, b.x1, b.y1);
+        cache.fill_rect(right_half, &photocraft_raster::from_rgba(&cache.format(), blue));
+        Ok(())
+    })
+    .unwrap();
+
+    s.execute("image.rotation.arbitrary", json!({"angle": 17, "interpolation": "bicubic"})).unwrap();
+    let st = s.active().unwrap();
+    let LayerContent::Smart(sm) = &st.doc.layer(id).unwrap().content else { panic!("smart") };
+    assert_eq!(sm.sampling(), Interp::Nearest);
+    assert!(crate::smart_cmds::source_box(&st.doc, sm).is_some(), "the source is still available");
+    let cache = sm.cache.as_ref().unwrap();
+    let b = cache.content_bounds();
+    let visible: Vec<_> = (b.y0..b.y1).flat_map(|y| (b.x0..b.x1).map(move |x| cache.rgba(x, y))).filter(|px| px[3] > 0.).collect();
+    assert!(visible.contains(&red) && visible.contains(&blue), "both cached colors survive the turn");
+    assert!(visible.iter().all(|px| *px == red || *px == blue), "the rotation must not blend cached pixels");
+}
+
 // ---- Memory budget (#3773, #7807). Tests run with a 20 MB budget (2²⁰ px of 32-bit CMYK with
 // alpha), so nothing here comes near the real one. ----
 
@@ -131,6 +180,35 @@ fn a_scale_past_the_pixel_budget_is_refused_and_changes_nothing() {
     // Within the budget the same stretch still works, nothing clipped.
     s.execute("edit.transform", stretch(1e4)).unwrap();
     assert_eq!(active_bounds(&s), Rect::new(0, 2, 10_000, 10));
+}
+
+/// #7278 review: a type layer whose font is missing warps its pixels, so that warp is priced
+/// too, and one past the budget is refused before anything changes.
+#[test]
+fn a_missing_font_type_layer_past_the_pixel_budget_is_refused_and_changes_nothing() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    let r = s.execute("type.create", json!({"x": 2, "y": 10, "text": "Hi", "size": 8, "font": "NoSuchFamily7278"})).unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    s.edit("psd pixels", |doc, _| {
+        let LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content else { panic!() };
+        let mut c = Surface::new(t.cache.as_ref().unwrap().format());
+        c.fill_rect(Rect::new(10, 2, 11, 10), &[1.0, 0.0, 0.0, 1.0]);
+        t.cache = Some(c);
+        t.cache_from_file = Some(true);
+        Ok(())
+    })
+    .unwrap();
+    let st = s.active().unwrap();
+    let (before, revision, steps) = (st.doc.clone(), st.revision, st.history.past_len());
+    // About 1000000 x 8 px of 8-bit RGBA output: past the 20 MB test budget.
+    let mut p = stretch(1e6);
+    p["layer"] = json!(id.0);
+    let err = s.execute("edit.transform", p).unwrap_err().to_string();
+    assert!(err.starts_with("too large to transform: the transformed layer") && err.ends_with("the document was not changed"), "{err}");
+    let st = s.active().unwrap();
+    assert!(st.doc == before, "the document is untouched");
+    assert_eq!((st.revision, st.history.past_len()), (revision, steps));
 }
 
 #[test]
@@ -310,6 +388,295 @@ fn type_layers_transform_as_vectors() {
     assert!(s.execute("edit.transform", json!({"layer": id, "quad": [[0, 0], [10, 0], [12, 10], [-2, 10]]})).is_err());
 }
 
+/// #7659 review: the saved type record of a missing-font layer keeps what the file wrote (its
+/// layout and ink boxes, measured with the real font); only its transform follows.
+#[test]
+fn a_missing_font_type_record_keeps_its_descriptors_through_a_transform() {
+    let mut s = session();
+    let r = s.execute("type.create", json!({"x": 10, "y": 50, "text": "Hi", "size": 20, "font": "NoSuchFamily7278"})).unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    // The record a PSD brings: boxes from the real font, unlike the fallback face's.
+    s.edit("psd record", |doc, _| {
+        let dpi = doc.resolution_dpi;
+        let LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content else { panic!() };
+        t.psd_raw = photocraft_text::psd::build_tysh(t, dpi, Some([-3.0, -61.0, 517.0, 19.0])).map(std::sync::Arc::new);
+        t.cache_from_file = Some(true);
+        Ok(())
+    })
+    .unwrap();
+    let before = {
+        let LayerContent::Text(t) = &s.active().unwrap().doc.layer(id).unwrap().content else { panic!() };
+        photocraft_text::psd::parse_tysh(t.psd_raw.as_ref().unwrap()).unwrap()
+    };
+    s.execute("edit.transform", json!({"layer": id.0, "matrix": [1, 0, 0, 1, 25, 5]})).unwrap();
+    let LayerContent::Text(t) = &s.active().unwrap().doc.layer(id).unwrap().content else { panic!("still a type layer") };
+    let after = photocraft_text::psd::parse_tysh(t.psd_raw.as_ref().unwrap()).unwrap();
+    assert_eq!(after.transform.m, t.transform.m, "the transform follows");
+    assert!(after.text == before.text && after.warp == before.warp && after.bounds == before.bounds, "the descriptors are the file's");
+}
+
+/// #7659 review: the warp of a missing-font type layer's pixels stops when the transform is
+/// cancelled, as a raster layer's does.
+#[test]
+fn a_cancelled_transform_stops_the_missing_font_pixel_warp() {
+    let mut s = session();
+    let r = s.execute("type.create", json!({"x": 10, "y": 50, "text": "Hi", "size": 20, "font": "NoSuchFamily7278"})).unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    s.edit("psd pixels", |doc, _| {
+        let LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content else { panic!() };
+        let mut c = Surface::new(t.cache.as_ref().unwrap().format());
+        c.fill_rect(Rect::new(20, 30, 40, 40), &[1.0, 0.0, 0.0, 1.0]);
+        t.cache = Some(c);
+        t.cache_from_file = Some(true);
+        Ok(())
+    })
+    .unwrap();
+    let mut l = s.active().unwrap().doc.layer(id).unwrap().clone();
+    let a = Affine { m: [1.0, 0.0, 0.0, 1.0, 25.0, 5.0] };
+    let h = Homography([1.0, 0.0, 25.0, 0.0, 1.0, 5.0, 0.0, 0.0, 1.0]);
+    let (cancel, progress) = (|| true, |_: f32| {});
+    let ctl = Interrupt::new(&cancel, &progress);
+    let r = transform_layer_with(None, Locks::default(), &mut l, &h, Some(a), Interp::Bilinear, &ctl);
+    assert!(matches!(r, Err(EngineError::Cancelled)), "{r:?}");
+}
+
+/// #7278: a type layer whose font is missing keeps the pixels it shows through a transform,
+/// as Photoshop does, instead of being set again in a substitute font. It stays a type layer.
+#[test]
+fn a_type_layer_with_a_missing_font_transforms_its_pixels() {
+    let mut s = session();
+    let r = s.execute("type.create", json!({"x": 10, "y": 50, "text": "Hi", "size": 20, "font": "NoSuchFamily7278"})).unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    // The pixels a PSD brings, set in the real font: a block the fallback face would never draw.
+    s.edit("psd pixels", |doc, _| {
+        let LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content else { panic!() };
+        let mut c = Surface::new(t.cache.as_ref().unwrap().format());
+        c.fill_rect(Rect::new(20, 30, 40, 40), &[1.0, 0.0, 0.0, 1.0]);
+        t.cache = Some(c);
+        t.cache_from_file = Some(true);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("edit.transform", json!({"layer": id.0, "matrix": [1, 0, 0, 1, 25, 5]})).unwrap();
+    let st = s.active().unwrap();
+    let LayerContent::Text(t) = &st.doc.layer(id).unwrap().content else { panic!("still a type layer") };
+    assert!((t.transform.m[4] - 35.0).abs() < 1e-9 && (t.transform.m[5] - 55.0).abs() < 1e-9, "{:?}", t.transform);
+    let c = t.cache.as_ref().unwrap();
+    assert_eq!(c.content_bounds(), Rect::new(45, 35, 65, 45));
+    assert!(c.pixel(55, 40)[0] > 0.99);
+    let saved = photocraft_text::psd::parse_tysh(t.psd_raw.as_ref().unwrap()).unwrap().transform;
+    assert!((saved.m[4] - 35.0).abs() < 1e-9 && (saved.m[5] - 55.0).abs() < 1e-9, "the saved TySh follows: {saved:?}");
+}
+
+/// PhotoCraft's own fallback render is redrawn at the transformed size, including after a
+/// native save and reopen. Resampling the old pixels would keep the old glyph rasterization.
+#[test]
+fn native_fallback_text_redraws_at_its_transformed_size() {
+    let mut s = session();
+    let r = s.execute("type.create", json!({"x": 8, "y": 24, "text": "SALE", "size": 12, "font": "NoSuchFamily22433"})).unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    let doc = &s.active().unwrap().doc;
+    let bytes = photocraft_format::save_to_bytes(doc, &photocraft_format::SaveOptions::default()).unwrap();
+    let reopened = photocraft_format::load_from_bytes(&bytes).unwrap();
+    let LayerContent::Text(t) = &reopened.layer(id).unwrap().content else { panic!("still type after reopening") };
+    let old = t.cache.clone().unwrap();
+    assert!(!old.content_bounds().is_empty(), "the original fallback rendered");
+    let h = Homography([2.25, 0.0, 0.5, 0.0, 2.25, 0.25, 0.0, 0.0, 1.0]);
+    let stretched = warp_surface(&old, old.content_bounds(), &h, Interp::Bilinear).unwrap();
+    s.add_document(reopened, None);
+    let st = s.active().unwrap();
+    let (before, revision, steps) = (st.doc.clone(), st.revision, st.history.past_len());
+    let err = s.execute("edit.transform", json!({"layer": id.0, "matrix": [1e9, 0, 0, 1e9, 0, 0]})).unwrap_err().to_string();
+    assert!(err.starts_with("too large to transform: the transformed layer"), "{err}");
+    let st = s.active().unwrap();
+    assert!(st.doc == before, "the oversized redraw leaves the original text and pixels in place");
+    assert_eq!((st.revision, st.history.past_len()), (revision, steps));
+
+    s.execute("edit.transform", json!({"layer": id.0, "matrix": [2.25, 0, 0, 2.25, 0.5, 0.25]})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    let LayerContent::Text(t) = &doc.layer(id).unwrap().content else { panic!("still type after transforming") };
+    let mut rerendered = t.clone();
+    crate::type_cmds::refresh(doc, &mut rerendered);
+    assert_ne!(rerendered.cache.as_ref(), Some(&stretched), "fixture distinguishes a redraw from stretching the old pixels");
+    assert_eq!(t.cache, rerendered.cache);
+}
+
+#[test]
+fn a_fallback_text_redraw_past_the_renderer_limit_does_not_change_the_document() {
+    let mut s = session();
+    let r = s.execute("type.create", json!({"x": 8, "y": 24, "text": "SALE", "size": 30, "font": "NoSuchFamily22433"})).unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    let mut scales = [0.0; 2];
+    s.edit("use a smaller fallback cache", |doc, _| {
+        let LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content else { panic!("still type") };
+        let cached = t.cache.as_mut().unwrap();
+        let bounds = cached.content_bounds();
+        assert_eq!(t.cache_from_file, Some(false));
+        // Retain a small cache whose warp fits the command budget, while the actual laid-out
+        // text's proposed redraw exceeds the renderer's 256 Mi pixel cap.
+        scales = [20_000.0 / f64::from(bounds.width()), 20_000.0 / f64::from(bounds.height())];
+        let mut small = Surface::new(cached.format());
+        small.fill_rect(Rect::new(0, 0, 1, 1), &[0.0, 0.0, 0.0, 1.0]);
+        *cached = small;
+        Ok(())
+    })
+    .unwrap();
+    let st = s.active().unwrap();
+    let (before, revision, steps) = (st.doc.clone(), st.revision, st.history.past_len());
+    let err = s.execute("edit.transform", json!({"layer": id.0, "matrix": [scales[0], 0, 0, scales[1], 0, 0]})).unwrap_err().to_string();
+    assert!(err.contains("beyond the text rendering limit") && err.contains("the document was not changed"), "{err}");
+    let st = s.active().unwrap();
+    assert!(st.doc == before);
+    assert_eq!((st.revision, st.history.past_len()), (revision, steps));
+}
+
+/// A small native cache whose stored model still has its original text bounds.
+fn fallback_text_smart_object(s: &mut Session, from_file: bool) -> (LayerId, Surface, [f64; 2]) {
+    let r = s.execute("type.create", json!({"x": 8, "y": 24, "text": "SALE", "size": 30, "font": "NoSuchFamily22433"})).unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    let scales = s
+        .edit("use a smaller fallback cache", |doc, _| {
+            let LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content else { panic!("still type") };
+            let cached = t.cache.as_mut().unwrap();
+            let bounds = cached.content_bounds();
+            assert_eq!(t.cache_from_file, Some(false));
+            let scales = [20_000.0 / f64::from(bounds.width()), 20_000.0 / f64::from(bounds.height())];
+            let mut small = Surface::new(cached.format());
+            small.fill_rect(Rect::new(0, 0, 1, 1), &[1.0, 0.0, 0.0, 1.0]);
+            *cached = small;
+            t.cache_from_file = Some(from_file);
+            Ok(scales)
+        })
+        .unwrap();
+    let r = s.execute("layer.smartObjects.convertToSmartObject", json!({"layer": id.0})).unwrap();
+    let smart_id = LayerId(r["layer"].as_u64().unwrap());
+    let LayerContent::Smart(sm) = &s.active().unwrap().doc.layer(smart_id).unwrap().content else { panic!("a smart object") };
+    let photocraft_doc::SmartSource::Embedded { bytes, .. } = &sm.source else { panic!("native embedded source") };
+    let source = photocraft_format::load_from_bytes(bytes).unwrap();
+    let LayerContent::Text(t) = &source.layers[0].content else { panic!("the embedded text layer") };
+    let cache = t.cache.clone().unwrap();
+    assert_eq!(t.cache_from_file, Some(from_file));
+    assert_eq!(cache.content_bounds(), Rect::new(0, 0, 1, 1));
+    (smart_id, cache, scales)
+}
+
+fn place_fallback_text_smart_object(s: &mut Session, id: LayerId, h: Homography) {
+    // Set placement without rendering the enclosing Smart Object first.
+    s.edit("place fallback smart object", |doc, _| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("a smart object") };
+        crate::smart_cmds::set_placement(sm, h);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn converting_smart_object_layers_refuses_an_oversized_fallback_redraw() {
+    let mut s = session();
+    let (id, _, [sx, sy]) = fallback_text_smart_object(&mut s, false);
+    place_fallback_text_smart_object(&mut s, id, Homography([sx, 0.0, 0.0, 0.0, sy, 0.0, 0.0, 0.0, 1.0]));
+    let st = s.active().unwrap();
+    let (before, revision, steps) = (st.doc.clone(), st.revision, st.history.past_len());
+    let err = s.execute("layer.smartObjects.convertToLayers", json!({"layer": id.0})).unwrap_err().to_string();
+    assert!(err.contains("beyond the text rendering limit") && err.contains("the document was not changed"), "{err}");
+    let st = s.active().unwrap();
+    assert!(st.doc == before);
+    assert_eq!((st.revision, st.history.past_len()), (revision, steps));
+}
+
+#[test]
+fn converting_smart_object_layers_redraws_local_type_and_keeps_file_pixels() {
+    let h = Homography([2.25, 0.0, 0.5, 0.0, 2.25, 0.25, 0.0, 0.0, 1.0]);
+    for from_file in [false, true] {
+        let mut s = session();
+        let (id, original, _) = fallback_text_smart_object(&mut s, from_file);
+        place_fallback_text_smart_object(&mut s, id, h);
+        let r = s.execute("layer.smartObjects.convertToLayers", json!({"layer": id.0})).unwrap();
+        let doc = &s.active().unwrap().doc;
+        let id = LayerId(r["layer"].as_u64().unwrap());
+        let LayerContent::Text(t) = &doc.layer(id).unwrap().content else { panic!("the restored text layer") };
+        let warped = warp_surface(&original, original.content_bounds(), &h, Interp::Bicubic).unwrap();
+        assert_eq!(t.cache_from_file, Some(from_file));
+        if from_file {
+            assert_eq!(t.cache.as_ref(), Some(&warped));
+        } else {
+            let mut rendered = t.clone();
+            crate::type_cmds::refresh(doc, &mut rendered);
+            assert!(!rendered.cache.as_ref().unwrap().content_bounds().is_empty());
+            assert_ne!(rendered.cache.as_ref(), Some(&warped));
+            assert_eq!(t.cache, rendered.cache);
+        }
+    }
+}
+
+/// A `Txt2` block whose one text object, `text`, is drawn in a frame anchored at `point` with
+/// the frame-to-text-space `matrix` (as Photoshop keeps a point text's position, #1317).
+fn txt2_with_point_frame(text: &str, point: [f64; 2], matrix: [f64; 6]) -> Vec<u8> {
+    let [x, y] = point;
+    let m = matrix.map(|v| format!("{v:.5}")).join(" ");
+    let mut v =
+        format!("\n\n/98 << /0 14 >> /0 << /8 << /0 [ << /0 << /0 [ {x:.5} {y:.5} ] /2 << /2 [ {m} ] >> >> >> ] >> >> /1 << /1 [ << /0 << /0 (").into_bytes();
+    v.extend_from_slice(&[0xfe, 0xff]);
+    v.extend(format!("{text}\r").encode_utf16().flat_map(u16::to_be_bytes));
+    let len = text.encode_utf16().count() + 1;
+    v.extend_from_slice(
+        format!(") /6 << /0 [ << /0 << /0 << /0 (\u{fe}\u{ff}) /6 << /0 0 /11 1 >> >> >> /1 {len} >> ] >> >> /1 << /2 [ << /6 [ << /10 0 >> ] >> ] >> >> ] >>")
+            .as_bytes(),
+    );
+    v
+}
+
+/// #7659 review (CodeRabbit): a Photoshop type layer whose position lives partly in its `Txt2`
+/// frame opens with the frame folded into its transform, so its model transform differs from
+/// the one in its `TySh`. Transformed with its font missing, the record keeps that frame, so it
+/// must take the change, not the model transform: reopened, the frame is applied again and the
+/// type must land where its kept pixels are.
+#[test]
+fn a_missing_font_type_layer_with_a_txt2_frame_reopens_on_its_transformed_pixels() {
+    let mut s = session();
+    let r = s.execute("type.create", json!({"x": 10, "y": 50, "text": "Hi", "size": 20, "font": "NoSuchFamily7278"})).unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    // As Photoshop saves it: the transform far away, the anchor (100, 50) only in the frame.
+    s.edit("psd record", |doc, _| {
+        let dpi = doc.resolution_dpi;
+        let LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content else { panic!() };
+        let mut file = t.clone();
+        file.transform = Affine::translate(-1000.0, -2000.0);
+        let tysh = photocraft_text::psd::build_tysh(&file, dpi, Some([1100.0, 1980.0, 1160.0, 2050.0])).expect("a type record");
+        t.psd_raw = Some(std::sync::Arc::new(photocraft_text::psd::set_text_index(&tysh, 0).unwrap()));
+        let mut c = Surface::new(t.cache.as_ref().unwrap().format());
+        c.fill_rect(Rect::new(20, 30, 40, 40), &[1.0, 0.0, 0.0, 1.0]);
+        t.cache = Some(c);
+        t.cache_from_file = Some(true);
+        let txt2 = txt2_with_point_frame("Hi", [1000.0, 2100.0], [1.0, 0.0, 0.0, 1.0, 100.0, -50.0]);
+        doc.metadata.psd_global_blocks.push((*b"8BIM", *b"Txt2", std::sync::Arc::new(txt2)));
+        Ok(())
+    })
+    .unwrap();
+    let reopen = |doc: &Document| {
+        let bytes = photocraft_io::export(doc, "x.psd", &photocraft_io::ExportOptions::default()).unwrap().bytes;
+        photocraft_io::import("x.psd", &bytes).unwrap().document
+    };
+    let text_of = |doc: &Document| {
+        doc.layers.iter().find_map(|l| if let LayerContent::Text(t) = &l.content { Some((l.id, t.clone())) } else { None }).expect("a type layer")
+    };
+    let opened = reopen(&s.active().unwrap().doc);
+    let (id, t) = text_of(&opened);
+    let raw = photocraft_text::psd::parse_tysh(t.psd_raw.as_ref().unwrap()).unwrap().transform;
+    let at = |t: &photocraft_doc::TextLayer| t.transform.apply(photocraft_geom::Point::new(0.0, 0.0));
+    assert!(crate::canvas_geom::keeps_own_pixels(&t), "the font is missing and the file's pixels are kept");
+    assert!((at(&t).x - 100.0).abs() < 1e-6 && (at(&t).y - 50.0).abs() < 1e-6, "opened at the frame's anchor: {:?}", t.transform);
+    assert_ne!(raw.m, t.transform.m, "the model transform has the frame folded in, the TySh's has not");
+    s.add_document(opened, None);
+    s.execute("edit.transform", json!({"layer": id.0, "matrix": [1, 0, 0, 1, 25, 5]})).unwrap();
+    let (_, moved) = text_of(&s.active().unwrap().doc);
+    assert_eq!(moved.cache.as_ref().unwrap().content_bounds(), Rect::new(45, 35, 65, 45), "the pixels moved");
+    let (_, back) = text_of(&reopen(&s.active().unwrap().doc));
+    assert_eq!(back.cache.as_ref().unwrap().content_bounds(), Rect::new(45, 35, 65, 45), "the pixels are kept");
+    let p = at(&back);
+    assert!((p.x - 125.0).abs() < 1e-6 && (p.y - 55.0).abs() < 1e-6, "reopened with the pixels, at (125, 55): {p:?} ({:?})", back.transform);
+}
+
 #[test]
 fn shapes_move_and_transform_as_vectors() {
     let mut s = crate::session();
@@ -337,6 +704,29 @@ fn shapes_move_and_transform_as_vectors() {
     let LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("still a shape layer") };
     assert!(sh.path.subpaths[0].knots.len() > 4, "{}", sh.path.subpaths[0].knots.len());
     assert!(!active_bounds(&s).is_empty());
+}
+
+/// #21860: a shape moves whole, so transforming or warping it leaves the selection where it is,
+/// as the reference application's Transform Path does; the selection still follows pixels.
+#[test]
+fn transforming_a_shape_leaves_the_selection() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
+    s.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 20], "fill": "#ff0000"})).unwrap();
+    s.execute("select.rect", json!({"x": 100, "y": 100, "width": 50, "height": 50})).unwrap();
+    let selection = |s: &Session| s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+    let before = (active_bounds(&s), selection(&s));
+    s.execute("edit.transform", json!({"matrix": [2, 0, 0, 2, 0, 0]})).unwrap();
+    assert_ne!(active_bounds(&s), before.0, "the shape scales");
+    assert_eq!(selection(&s), before.1, "the selection stays");
+    s.execute("edit.transform.warp", json!({"style": "arc", "bend": 50})).unwrap();
+    assert_eq!(selection(&s), before.1, "a warp leaves it too");
+
+    let mut s = session();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 10, "height": 10})).unwrap();
+    let before = selection(&s);
+    s.execute("edit.transform", json!({"matrix": [2, 0, 0, 2, 0, 0]})).unwrap();
+    assert!(selection(&s).width() > before.width(), "a pixel layer's selection scales with its pixels");
 }
 
 /// A gradient fill layer whose mask (a selection when it was made) frames the gradient over
@@ -559,9 +949,11 @@ fn transform_targets_fail_gracefully() {
     assert!(s.execute("edit.transform", json!({"matrix": m, "target": "mask"})).is_err(), "no mask");
     assert!(s.execute("edit.transform", json!({"matrix": m, "target": {"channel": 9}})).is_err());
     assert!(s.execute("edit.transform", json!({"matrix": m, "target": "quickMask"})).is_err());
-    // Unknown target shapes fall back to the pixels.
-    s.execute("edit.transform", json!({"matrix": m, "target": 7})).unwrap();
-    s.execute("edit.transform", json!({"matrix": m, "target": {"channel": "x"}})).unwrap();
+    // Unknown target shapes are parameter errors, not the pixels (#26493).
+    for target in [json!(7), json!({"channel": "x"})] {
+        let err = s.execute("edit.transform", json!({"matrix": m, "target": target})).unwrap_err();
+        assert_eq!(err.automation_code(), crate::error::AutomationErrorCode::InvalidParameters, "{err}");
+    }
     // Selections that miss the mask entirely transform nothing, without panicking.
     let mut s = masked(&[Rect::new(10, 10, 20, 20)], false);
     s.execute("select.rect", json!({"x": 80, "y": 80, "width": 5, "height": 5})).unwrap();
@@ -585,12 +977,18 @@ fn a_selection_does_not_narrow_a_type_layers_frame() {
     s.execute("file.new", json!({"width": 200, "height": 120})).unwrap();
     s.execute("type.create", json!({"x": 20, "y": 60, "text": "Hello", "size": 36})).unwrap();
     let whole = active_bounds(&s);
+    // A point type layer's frame is its text box (#20036).
+    let text_box = {
+        let st = s.active().unwrap();
+        transform_frame(&st.doc, st.doc.layer(st.active_layer.unwrap()).unwrap())
+    };
     s.execute("select.rect", json!({"x": whole.x0, "y": whole.y0, "width": whole.width() / 2, "height": whole.height()})).unwrap();
     let st = s.active().unwrap();
     let l = st.doc.layer(st.active_layer.unwrap()).unwrap();
     assert_eq!(transform_bounds(&st.doc, l), whole, "the frame is the whole type layer");
     // Corners of the frame moved 10 px right: a pure translation of the whole text.
-    let q = [[whole.x0 + 10, whole.y0], [whole.x1 + 10, whole.y0], [whole.x1 + 10, whole.y1], [whole.x0 + 10, whole.y1]];
+    let b = text_box;
+    let q = [[b.x0 + 10, b.y0], [b.x1 + 10, b.y0], [b.x1 + 10, b.y1], [b.x0 + 10, b.y1]];
     s.execute("edit.transform", json!({"quad": q})).unwrap();
     let moved = active_bounds(&s);
     assert!(moved.x0.abs_diff(whole.x0 + 10) <= 1 && moved.width().abs_diff(whole.width()) <= 1, "{whole:?} -> {moved:?}");
@@ -627,8 +1025,10 @@ fn the_frame_is_the_selections_own_bounds() {
     s.execute("file.new", json!({"width": 200, "height": 120})).unwrap();
     s.execute("type.create", json!({"x": 20, "y": 60, "text": "Hello", "size": 36})).unwrap();
     let whole = active_bounds(&s);
+    // A point type layer's frame is its text box (#20036).
+    let text_box = frame(&s).0;
     s.execute("select.rect", json!({"x": whole.x0, "y": whole.y0, "width": whole.width() / 2, "height": whole.height()})).unwrap();
-    assert_eq!(frame(&s), (whole, whole), "type moves whole");
+    assert_eq!(frame(&s), (text_box, whole), "type moves whole");
 }
 
 #[test]
@@ -884,4 +1284,235 @@ fn step_name_transform_path_is_the_only_name_taken() {
         assert!(s.execute("edit.transform", wrong).is_err(), "{bad_name}");
     }
     assert_eq!(s.active().unwrap().history.past_len(), steps, "a refused name changes nothing");
+}
+
+// ---- The box frames what a layer mask shows (#12724) ----
+
+/// The active layer's Free Transform box.
+fn active_frame(s: &Session) -> Rect {
+    let st = s.active().unwrap();
+    transform_frame(&st.doc, st.doc.layer(st.active_layer.unwrap()).unwrap())
+}
+
+#[test]
+fn the_box_frames_only_what_a_painted_mask_shows() {
+    let content = active_bounds(&masked(&[], true));
+    let s = masked(&[Rect::new(0, 0, 20, 100)], true);
+    let frame = active_frame(&s);
+    assert!(!frame.is_empty() && frame.intersect(&content) == frame, "the box lies over the pixels: {frame:?} in {content:?}");
+    assert!(frame.x0 >= 20 && frame.width() < content.width(), "the hidden left part is left out: {frame:?}");
+    assert_eq!((frame.y0, frame.y1, frame.x1), (content.y0, content.y1, content.x1), "the shown part keeps its edges");
+}
+
+#[test]
+fn the_box_frames_a_mask_made_from_a_selection() {
+    let mut s = session();
+    let content = active_bounds(&s);
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 15, "height": 100})).unwrap();
+    s.execute("layer.layerMask.revealSelection", json!({})).unwrap();
+    assert!(s.active().unwrap().doc.selection.is_none(), "the mask takes the selection, so it doesn't frame the box");
+    let frame = active_frame(&s);
+    assert!(!frame.is_empty() && frame.x1 <= 15 && frame.width() < content.width(), "only the revealed part is framed: {frame:?} of {content:?}");
+}
+
+#[test]
+fn an_unlinked_disabled_or_all_hiding_mask_leaves_the_box_on_the_pixels() {
+    let content = active_bounds(&masked(&[], true));
+    assert_eq!(active_frame(&masked(&[Rect::new(0, 0, 20, 100)], false)), content, "an unlinked mask stays put while the pixels move");
+    let mut off = masked(&[Rect::new(0, 0, 20, 100)], true);
+    off.edit("disable", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().mask.as_mut().unwrap().enabled = false;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(active_frame(&off), content, "a disabled mask hides nothing");
+    assert_eq!(active_frame(&masked(&[Rect::new(0, 0, 100, 100)], true)), content, "a layer whose mask hides it all still gets a box");
+}
+
+#[test]
+fn flip_horizontal_mirrors_a_masked_layer_about_what_shows() {
+    let mut s = masked(&[Rect::new(0, 0, 20, 100)], true);
+    let (shown, pixels) = (active_frame(&s), active_bounds(&s));
+    s.execute("edit.transform.flipHorizontal", json!({})).unwrap();
+    assert_eq!(active_frame(&s), shown, "the visible part flips in place");
+    assert!(active_bounds(&s).x0 > pixels.x0, "the hidden pixels swing out past the shown ones: {:?} from {pixels:?}", active_bounds(&s));
+}
+
+#[test]
+fn targeted_linked_mask_with_selection_transforms_mask_alone() {
+    let mut s = masked(&[Rect::new(10, 10, 20, 20)], true);
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 10, "height": 10})).unwrap();
+    s.execute("edit.transform", json!({"matrix": [1, 0, 0, 1, 0, 40], "target": "mask"})).unwrap();
+    assert_eq!(active_bounds(&s), Rect::new(10, 10, 30, 20), "layer pixels stay put");
+    assert!(mask_at(&s, 15, 55) < 0.01, "selected mask region moved");
+    assert!(mask_at(&s, 15, 15) > 0.99, "vacated mask region reads as default");
+    assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(10, 50, 20, 60));
+}
+
+/// A selection over nothing but the mask's default value still has pixels to move.
+#[test]
+fn a_selection_of_default_mask_pixels_transforms_them() {
+    let mut s = masked(&[Rect::new(10, 10, 20, 20)], true);
+    s.execute("select.rect", json!({"x": 40, "y": 10, "width": 10, "height": 10})).unwrap();
+    s.execute("edit.transform", json!({"dx": -30, "dy": 0, "target": "mask"})).unwrap();
+    assert!(mask_at(&s, 15, 15) > 0.99, "the revealed pixels moved over the hidden ones");
+}
+
+#[test]
+fn adjustment_layer_linked_mask_is_lone_target() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 80, "height": 80, "background": "white"})).unwrap();
+    s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("paint mask", |doc, _| {
+        let m = doc.layer_mut(id).unwrap().mask.as_mut().unwrap();
+        assert!(m.linked, "adjustment masks start linked");
+        m.surface.fill_rect(Rect::new(10, 10, 30, 30), &[0.0]);
+        Ok(())
+    })
+    .unwrap();
+    assert!(lone_target(&s.active().unwrap().doc, Some(id), &json!({"target": "mask"})).unwrap().is_some());
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    assert!(lone_target(&s.active().unwrap().doc, Some(id), &json!({"target": "mask"})).unwrap().is_some());
+    s.execute("edit.transform", json!({"matrix": [1, 0, 0, 1, 30, 0], "target": "mask"})).unwrap();
+    assert!(mask_at(&s, 45, 15) < 0.01, "selected adjustment mask moved");
+    assert!(mask_at(&s, 15, 15) > 0.99, "vacated adjustment mask reads as default");
+    assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(40, 10, 60, 30));
+}
+
+/// An adjustment layer selected or linked with a pixel layer transforms with it: its linked mask is
+/// a target of its own only when the layer is on its own.
+#[test]
+fn an_adjustment_mask_moves_with_the_layers_selected_or_linked_with_it() {
+    for linked in [false, true] {
+        let mut s = session_depth(8);
+        let pixels = s.active().unwrap().active_layer.unwrap();
+        let before = active_bounds(&s);
+        s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+        let adjustment = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.select", json!({"layer": pixels.0})).unwrap();
+        s.execute("layer.select", json!({"layer": adjustment.0, "mode": "add"})).unwrap();
+        if linked {
+            s.execute("layer.linkLayers", json!({})).unwrap();
+            s.execute("layer.select", json!({"layer": adjustment.0})).unwrap();
+        }
+        assert_eq!(s.active().unwrap().active_layer, Some(adjustment));
+        s.execute("edit.transform", json!({"dx": 7, "dy": 0, "target": "mask"})).unwrap();
+        let after = s.active().unwrap().doc.layer(pixels).unwrap().surface().unwrap().content_bounds();
+        assert_eq!(after.x0, before.x0 + 7, "linked {linked}: the pixel layer moves too");
+    }
+}
+
+/// Measured on the reference application: a selection limits a transform to the targeted mask, also when the
+/// layer has a linked vector mask; without a selection both masks move with the layer.
+#[test]
+fn a_selected_mask_moves_without_its_linked_vector_mask() {
+    let mut s = masked(&[Rect::new(10, 10, 20, 20)], true);
+    s.execute("layer.vectorMask.revealAll", json!({})).unwrap();
+    let alone = |s: &Session| {
+        let st = s.active().unwrap();
+        lone_target(&st.doc, st.active_layer, &json!({"target": "mask"})).unwrap().is_some()
+    };
+    assert!(!alone(&s));
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 10, "height": 10})).unwrap();
+    assert!(alone(&s));
+}
+
+/// The layer mask and the linked vector mask of an adjustment layer stay in line.
+#[test]
+fn an_adjustment_mask_moves_with_its_linked_vector_mask() {
+    let mut s = session_depth(8);
+    s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    s.execute("layer.vectorMask.revealAll", json!({})).unwrap();
+    let adjustment = |s: &Session| {
+        let st = s.active().unwrap();
+        st.doc.layer(st.active_layer.unwrap()).unwrap().vector_mask.clone().unwrap()
+    };
+    let square = photocraft_doc::vector::Path::new(vec![photocraft_doc::vector::Subpath::polygon(&[(10.0, 10.0), (40.0, 10.0), (40.0, 40.0), (10.0, 40.0)])]);
+    s.edit("path", |doc, active| {
+        let layer = doc.layer_mut(active.unwrap()).unwrap();
+        layer.vector_mask.as_mut().unwrap().path = square;
+        layer.mask.as_mut().unwrap().surface.fill_rect(Rect::new(10, 10, 40, 40), &[0.0]);
+        Ok(())
+    })
+    .unwrap();
+    assert!(adjustment(&s).linked);
+    let before = adjustment(&s).path.control_bounds().unwrap();
+    s.execute("edit.transform", json!({"dx": 7, "dy": 0, "target": "mask"})).unwrap();
+    assert!((adjustment(&s).path.control_bounds().unwrap().0 - before.0 - 7.0).abs() < 1e-6);
+}
+
+#[test]
+fn position_lock_refuses_a_lone_linked_mask_but_not_an_unlinked_one() {
+    let lock = |s: &mut Session, id: LayerId| {
+        s.edit("lock", |doc, _| {
+            doc.layer_mut(id).unwrap().locks.position = true;
+            Ok(())
+        })
+        .unwrap();
+    };
+    let mut s = masked(&[Rect::new(10, 10, 20, 20)], true);
+    let id = s.active().unwrap().active_layer.unwrap();
+    lock(&mut s, id);
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 10, "height": 10})).unwrap();
+    let before = mask_at(&s, 15, 15);
+    assert!(s.execute("edit.transform", json!({"matrix": [1, 0, 0, 1, 0, 40], "target": "mask"})).is_err(), "selected linked mask of a locked layer");
+    assert_eq!(mask_at(&s, 15, 15), before, "a refused transform changes nothing");
+
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 80, "height": 80, "background": "white"})).unwrap();
+    s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    lock(&mut s, id);
+    assert!(s.execute("edit.transform", json!({"matrix": [1, 0, 0, 1, 30, 0], "target": "mask"})).is_err(), "adjustment layer's mask, no selection");
+}
+
+/// The active layer's pixels inside its content bounds.
+fn active_pixels(s: &Session) -> (Rect, Vec<f32>) {
+    let st = s.active().unwrap();
+    let surf = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+    let b = surf.content_bounds();
+    (b, surf.read_region(b))
+}
+
+#[test]
+fn the_bicubic_variants_scale_integer_pixels_with_their_own_filters() {
+    // 32-bit RGB draws every smooth method as Bilinear (`transform_float_bilinear_tests`).
+    for depth in [8, 16] {
+        let run = |interp: &str| {
+            let mut s = session_depth(depth);
+            s.execute("edit.transform", json!({"scaleX": 173, "scaleY": 61, "reference": "center", "interpolation": interp})).unwrap();
+            active_pixels(&s)
+        };
+        let bicubic = run("bicubic");
+        let (smoother, sharper, automatic) = (run("bicubicSmoother"), run("bicubicSharper"), run("bicubicAutomatic"));
+        assert_ne!(smoother, bicubic, "{depth}");
+        assert_ne!(sharper, bicubic, "{depth}");
+        assert_ne!(smoother, sharper, "{depth}");
+        // Automatic: Smoother along x (grows), Sharper along y (shrinks), so neither alone.
+        assert_ne!(automatic, smoother, "{depth}");
+        assert_ne!(automatic, sharper, "{depth}");
+        // 20 × 10 px at 173 % × 61 % about the centre of (10, 10)–(30, 20): each edge rounded.
+        assert_eq!(smoother.0, Rect::new(3, 12, 37, 18), "{depth}");
+    }
+}
+
+#[test]
+fn a_layer_mask_scales_with_the_layers_filter() {
+    let run = |interp: &str| {
+        let mut s = session();
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+        s.edit("mask", |doc, active| {
+            let l = doc.layer_mut(active.unwrap()).unwrap();
+            let m = l.mask.as_mut().unwrap();
+            m.surface.fill_rect(Rect::new(0, 0, 50, 100), &[0.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("edit.transform", json!({"scaleX": 150, "scaleY": 150, "reference": "center", "interpolation": interp})).unwrap();
+        let st = s.active().unwrap();
+        let m = &st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().unwrap().surface;
+        m.read_region(Rect::new(0, 0, 100, 100))
+    };
+    assert_ne!(run("bicubicSmoother"), run("bicubic"));
 }

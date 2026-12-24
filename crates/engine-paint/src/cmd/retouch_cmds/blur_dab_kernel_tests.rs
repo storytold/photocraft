@@ -161,14 +161,11 @@ fn the_default_tip_blurs_visibly() {
     assert!(got[0] >= 25 && got[1] <= 232, "{got:?}");
 }
 
-/// Sharpen shares `DabTool::Focus`. These rows were read on main before this change.
+/// Sharpen shares `DabTool::Focus`. This row was read on main before this change. Sharpen with
+/// Protect Detail off has its own 3x3 dab since #12939 (`sharpen_dab_kernel_tests.rs`).
 #[test]
 fn sharpen_is_unchanged() {
-    let cases = [
-        (json!([[400, 300]]), json!({"strength": 100, "protectDetail": false}), [105, 104, 99, 76, 231, 208, 203, 202]),
-        (json!([[400, 300]]), json!({"strength": 50, "protectDetail": true}), [96, 94, 92, 92, 194, 194, 194, 193]),
-        (json!([[400, 100], [400, 500]]), json!({"strength": 50, "protectDetail": false, "spacing": 25}), [101, 101, 99, 81, 220, 202, 199, 198]),
-    ];
+    let cases = [(json!([[400, 300]]), json!({"strength": 50, "protectDetail": true}), [96, 94, 92, 92, 194, 194, 194, 193])];
     let got: Vec<Vec<i32>> = cases
         .iter()
         .map(|(points, extra, _)| {

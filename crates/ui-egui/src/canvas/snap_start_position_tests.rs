@@ -108,6 +108,8 @@ fn the_start_position_lines_up_under_a_drag() {
     assert_eq!(bottom.span, Some((lo.min(M[0]), hi.max(M[2]))));
     let centre = h_line(&lines, (M[1] + M[3]) / 2.0).expect("a line at the start box's centre");
     assert_eq!(centre.kind, SnapKind::LayerCenter);
+    let (live_centre, start_centre) = (lo.midpoint(hi), M[0].midpoint(M[2]));
+    assert_eq!(centre.span, Some((live_centre, start_centre)), "between the live and start centres only");
     assert!(lines.iter().all(|l| l.along == Axis::X), "the x drag lands past every vertical target: {lines:?}");
     // Two more Move samples, then the pointer back at the press point: the start box stays the box
     // at the press, so the coincident box lines up with its own press edges and the release commits

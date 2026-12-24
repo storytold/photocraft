@@ -1,16 +1,21 @@
 //! A stroked shape layer split into its fill and its vector stroke (rasterised over the canvas),
-//! for shapes with clipped layers: Photoshop draws the stroke above the clipped layers. Cached
-//! per shape state, so tiles (and the GPU's textures) reuse one rasterisation.
+//! so layer Fill can scale the interior and the stroke can draw above clipped layers. Cached by
+//! shape, format and colour profile so tiles and GPU textures can reuse the rasterisation.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use photocraft_color::{PixelFormat, SampleType};
+use crate::pattern::{PREPARED_PATTERN_BYTES, PatternSpace, PreparedPatterns};
+use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::vector::ShapeLayer;
-use photocraft_doc::{Layer, LayerContent};
+use photocraft_doc::{Fill, Layer, LayerContent, LayerId, Pattern};
 use photocraft_geom::{Rect, TileCoord};
 use photocraft_raster::Surface;
+use photocraft_vector::{CompiledShape, DEFAULT_TOLERANCE};
+
+use crate::content::{surface_to_buffer_with, surface_to_scratch_with};
+use crate::{Buffer, BufferAlloc, Ctx};
 
 /// (fill, stroke), last use, and the shape's pixels the stroke was fitted to (kept alive so
 /// their tile addresses, part of the key, can't be reused).
@@ -88,11 +93,286 @@ pub fn purge_cache() -> usize {
 /// (Photoshop's rendering, `sh.cache`) reach past our fill, the part the fill doesn't explain is
 /// stroke: the stroke follows Photoshop's coverage (psd-tools double-stroke-effects).
 pub fn split(sh: &ShapeLayer, canvas: Rect, depth: SampleType) -> Option<(Surface, Surface)> {
+    split_with_patterns(sh, canvas, depth, &[], PatternSpace::Mode(ColorMode::Rgb))
+}
+
+type CmykShapeSlot = Arc<OnceLock<CompiledSplit>>;
+
+/// Prepared native CMYK shapes shared by the tiles and bands of one document render.
+#[derive(Default)]
+pub(crate) struct RenderCmykShapes(Mutex<HashMap<usize, CmykShapeSlot>>);
+
+impl RenderCmykShapes {
+    /// Only document layers reach this path. Their addresses are stable throughout the render.
+    pub(crate) fn split(&self, sh: &ShapeLayer, canvas: Rect, rect: Rect, depth: SampleType, patterns: &PreparedPatterns) -> (Surface, Surface) {
+        let key = std::ptr::from_ref(sh) as usize;
+        let slot = self.0.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_default().clone();
+        let compiled = slot.get_or_init(|| {
+            let generation = photocraft_raster::spill::read_error_generation();
+            let compiled = CompiledSplit::new(sh, canvas, patterns);
+            let transient = matches!(sh.stroke.as_ref().map(|s| &s.paint), Some(Fill::Pattern { id, name, .. }) if !patterns.retains(id, name));
+            if transient || !stroke_readable(sh, patterns.source(), generation) {
+                // Current bands may share the conversion. Later bands must reacquire
+                // uncached pixels or retry a failed scratch read.
+                self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+            }
+            compiled
+        });
+        let fmt = PixelFormat::CMYKA8.with_sample(depth);
+        let clip = rect.intersect(&canvas);
+        let mut parts = compiled.render(fmt, clip);
+        // Keep the full canvas as the gradient and feather frame, but only read this tile
+        // from the layer's cache. No full-canvas split is needed even for oversized shapes.
+        if !clip.is_empty()
+            && let Some(cache) = fitting_cache(sh, fmt)
+        {
+            fit_stroke_rect(&mut parts.0, &mut parts.1, cache, clip, depth == SampleType::F32, compiled.cached_pattern);
+        }
+        parts
+    }
+}
+
+/// Feather coverage planes kept by one projected render; a shape past it is compiled per read.
+const PROJECTED_FEATHER_BUDGET: usize = 256 << 20;
+
+/// A projected shape by layer and, for a feathered one, the area its coverage was blurred over.
+type ProjectedKey = (LayerId, Option<Rect>);
+
+#[derive(Default)]
+struct ProjectedSlots {
+    /// Each with the bytes of its feather plane.
+    slots: HashMap<ProjectedKey, (CmykShapeSlot, usize)>,
+    /// Bytes of the feather planes in `slots`.
+    feather_bytes: usize,
+}
+
+impl ProjectedSlots {
+    /// Drop `slot` if it is still kept, and give its feather plane's bytes back.
+    fn forget(&mut self, slot: &CmykShapeSlot) {
+        let mut freed = 0;
+        self.slots.retain(|_, (kept, bytes)| {
+            let drop = Arc::ptr_eq(kept, slot);
+            freed += if drop { *bytes } else { 0 };
+            !drop
+        });
+        self.feather_bytes = self.feather_bytes.saturating_sub(freed);
+    }
+}
+
+/// Prepared Mode-converted stroked shapes and frame strokes shared across the tiles and bands of
+/// one projected render.
+#[derive(Default)]
+pub(crate) struct RenderProjectedShapes {
+    shapes: Mutex<ProjectedSlots>,
+    frames: Mutex<HashMap<LayerId, Arc<OnceLock<CompiledShape>>>>,
+}
+
+impl RenderProjectedShapes {
+    /// Let go of the feathered shapes compiled for the previous band.
+    pub(crate) fn release_band(&self) {
+        let mut state = self.shapes.lock().unwrap_or_else(|e| e.into_inner());
+        state.slots.retain(|(_, area), _| area.is_none());
+        state.feather_bytes = 0;
+    }
+
+    /// The slot for a shape over `clip`, and the area to blur its feather over: the band (or
+    /// `clip`, when that lies outside it) and what the blur reads around it, so a small selection
+    /// on a large canvas never builds a canvas-sized plane.
+    fn slot(&self, id: LayerId, sh: &ShapeLayer, clip: Rect, cx: &Ctx) -> (CmykShapeSlot, Rect) {
+        let sigma = photocraft_vector::feather::feather_sigma(sh.feather);
+        if sigma <= 0.0 {
+            let mut state = self.shapes.lock().unwrap_or_else(|e| e.into_inner());
+            return (state.slots.entry((id, None)).or_default().0.clone(), cx.canvas);
+        }
+        let band = cx.fx_clip.lock().unwrap_or_else(|e| e.into_inner()).filter(|band| band.contains_rect(&clip)).unwrap_or(clip);
+        // Align Edges can move the path by up to a pixel.
+        let reach = i32::try_from(photocraft_vector::feather::reach(sigma)).unwrap_or(i32::MAX).saturating_add(1);
+        let area = band.inflate(reach).intersect(&cx.canvas);
+        let plane = photocraft_vector::feather::path_area(&sh.path, sigma).inflate(1).intersect(&area);
+        let bytes = (plane.width() as usize).saturating_mul(plane.height() as usize).saturating_mul(std::mem::size_of::<f32>());
+        let mut state = self.shapes.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (id, Some(area));
+        if let Some((slot, _)) = state.slots.get(&key) {
+            return (slot.clone(), area);
+        }
+        let slot = CmykShapeSlot::default();
+        let held = state.feather_bytes.saturating_add(bytes);
+        if held <= PROJECTED_FEATHER_BUDGET {
+            state.feather_bytes = held;
+            state.slots.insert(key, (slot.clone(), bytes));
+        }
+        (slot, area)
+    }
+
+    /// Split a stroked shape over `rect` using its Mode-converted fill and stroke metadata,
+    /// rasterizing only `rect ∩ canvas` so huge sparse canvases stay selection-bounded.
+    pub(crate) fn split_with<A: BufferAlloc>(
+        &self,
+        id: LayerId,
+        sh: &ShapeLayer,
+        rect: Rect,
+        mask: Option<&[f32]>,
+        cx: &Ctx,
+        alloc: &A,
+    ) -> Result<(Buffer, Buffer), A::Error> {
+        let converted = alloc.shape(id).unwrap_or((sh.fill.as_ref(), sh.stroke.as_ref()));
+        let clip = rect.intersect(&cx.canvas);
+        if clip.is_empty() {
+            return Ok((alloc.filled(rect, [0.0; 4])?, alloc.filled(rect, [0.0; 4])?));
+        }
+        let pattern_stroke = match converted.1.map(|stroke| &stroke.paint) {
+            Some(Fill::Pattern { id, name, .. }) => Some((id, name)),
+            _ => None,
+        };
+        let (slot, area) = self.slot(id, sh, clip, cx);
+        let compiled = slot.get_or_init(|| {
+            let generation = photocraft_raster::spill::read_error_generation();
+            let projected = ShapeLayer {
+                path: sh.path.clone(),
+                fill: converted.0.cloned(),
+                stroke: converted.1.cloned(),
+                live: sh.live.clone(),
+                cache: None,
+                psd_raw: None,
+                use_aligned_rendering: sh.use_aligned_rendering,
+                density: sh.density,
+                feather: sh.feather,
+            };
+            let compiled = CompiledSplit::new_over(&projected, area, cx.canvas, cx.patterns);
+            // As in `RenderCmykShapes::split`: an uncached or unreadable pattern is not retained.
+            if pattern_stroke.is_some_and(|(id, name)| !cx.patterns.retains(id, name)) || !stroke_readable(sh, cx.patterns.source(), generation) {
+                self.shapes.lock().unwrap_or_else(|e| e.into_inner()).forget(&slot);
+            }
+            compiled
+        });
+        let fmt = PixelFormat::RGBA8.with_sample(cx.depth);
+        let mut fill = alloc.filled(clip, [0.0; 4])?;
+        let mut stroke = alloc.filled(clip, [0.0; 4])?;
+        compiled.fill.render(fmt, clip).read_rgba_into(clip, &mut fill.px);
+        if pattern_stroke.is_some() {
+            // The pattern is sampled in the document's own mode and converted per pixel, as
+            // pattern fills are; the conversion does the depth rounding.
+            compiled.stroke.render(fmt.with_sample(SampleType::F32), clip).read_rgba_into(clip, &mut stroke.px);
+            cx.patterns.project_buffer(&mut stroke.px);
+        } else {
+            compiled.stroke.render(fmt, clip).read_rgba_into(clip, &mut stroke.px);
+        }
+        if let Some(cache) = &sh.cache {
+            let cropped = mask.filter(|_| clip != rect).map(|mask| crop_coverage(mask, rect, clip, alloc)).transpose()?;
+            let cached = surface_to_scratch_with(cache, clip, cropped.as_deref().or(mask), alloc)?;
+            fit_samples(&mut fill.px, &mut stroke.px, &cached.px, cx.depth == SampleType::F32, compiled.cached_pattern);
+        }
+        if clip == rect {
+            return Ok((fill, stroke));
+        }
+        Ok((place_in(&fill, rect, alloc)?, place_in(&stroke, rect, alloc)?))
+    }
+
+    /// A frame's stroke over `rect ∩ canvas`, compiled once per render. `None` outside the canvas.
+    fn frame_stroke<A: BufferAlloc>(&self, id: LayerId, shape: &ShapeLayer, rect: Rect, cx: &Ctx, alloc: &A) -> Result<Option<Buffer>, A::Error> {
+        let clip = rect.intersect(&cx.canvas);
+        if clip.is_empty() {
+            return Ok(None);
+        }
+        let slot = self.frames.lock().unwrap_or_else(|e| e.into_inner()).entry(id).or_default().clone();
+        let compiled = slot.get_or_init(|| CompiledShape::new(shape, DEFAULT_TOLERANCE, cx.canvas));
+        let mut buffer = alloc.filled(rect, [0.0; 4])?;
+        compiled.render(PixelFormat::RGBA8.with_sample(cx.depth), clip).read_rgba_into(rect, &mut buffer.px);
+        Ok(Some(buffer))
+    }
+}
+
+/// Runs `copy(from, to, len)` for every row of `inner` between a buffer over it and one over `outer`.
+fn for_rows(inner: Rect, outer: Rect, mut copy: impl FnMut(usize, usize, usize)) {
+    let (iw, ow) = (inner.width() as usize, outer.width() as usize);
+    for y in 0..inner.height() as usize {
+        copy(y * iw, ((inner.y0 - outer.y0) as usize + y) * ow + (inner.x0 - outer.x0) as usize, iw);
+    }
+}
+
+/// The part of `mask` (over `rect`) that covers `clip`, which lies inside `rect`.
+fn crop_coverage<A: BufferAlloc>(mask: &[f32], rect: Rect, clip: Rect, alloc: &A) -> Result<Vec<f32>, A::Error> {
+    let mut out = alloc.scalar_filled(clip, 1.0)?;
+    for_rows(clip, rect, |inner, outer, n| {
+        if let (Some(to), Some(from)) = (out.get_mut(inner..inner + n), mask.get(outer..outer + n)) {
+            to.copy_from_slice(from);
+        }
+    });
+    Ok(out)
+}
+
+/// `part`, which lies inside `rect`, in a transparent buffer over `rect`.
+fn place_in<A: BufferAlloc>(part: &Buffer, rect: Rect, alloc: &A) -> Result<Buffer, A::Error> {
+    let mut out = alloc.filled(rect, [0.0; 4])?;
+    for_rows(part.rect, rect, |inner, outer, n| {
+        if let (Some(to), Some(from)) = (out.px.get_mut(outer..outer + n), part.px.get(inner..inner + n)) {
+            to.copy_from_slice(from);
+        }
+    });
+    Ok(out)
+}
+
+fn stroke_readable(sh: &ShapeLayer, patterns: &[Pattern], generation: u64) -> bool {
+    let Some(Fill::Pattern { id, name, .. }) = sh.stroke.as_ref().map(|s| &s.paint) else { return true };
+    photocraft_raster::spill::check_since(generation).is_ok()
+        && photocraft_doc::pattern::find(patterns, id, name).is_none_or(|p| p.surface.scratch_health().is_ok())
+}
+
+struct CompiledSplit {
+    fill: CompiledShape,
+    stroke: CompiledShape,
+    cached_pattern: bool,
+}
+
+impl CompiledSplit {
+    fn new(sh: &ShapeLayer, canvas: Rect, patterns: &PreparedPatterns) -> Self {
+        Self::new_over(sh, canvas, canvas, patterns)
+    }
+
+    /// [`Self::new`] with a feather's coverage built over `coverage` only; gradients and patterns
+    /// still lay out in `canvas`.
+    fn new_over(sh: &ShapeLayer, coverage: Rect, canvas: Rect, patterns: &PreparedPatterns) -> Self {
+        // Fit the whole shape (the stroke's outer edge) to pixels once, never each part
+        // to its own bounds. Compiling also builds any feather plane before tiling.
+        let aligned = photocraft_vector::align_edges::aligned_shape(sh, DEFAULT_TOLERANCE);
+        // `None` also means the whole shape is already aligned: neither part may realign alone.
+        let base = aligned.as_ref().unwrap_or(sh);
+        let fill = ShapeLayer { stroke: None, cache: None, use_aligned_rendering: false, ..base.clone() };
+        let stroke = ShapeLayer { fill: None, cache: None, use_aligned_rendering: false, ..base.clone() };
+        Self {
+            fill: CompiledShape::with_frames(&fill, DEFAULT_TOLERANCE, coverage, canvas),
+            // A combined cache cannot tell us the stroke colour or alpha over an opaque fill.
+            stroke: CompiledShape::with_paints(&stroke, DEFAULT_TOLERANCE, canvas, canvas, &|paint, bounds| {
+                let Fill::Pattern { id, name, .. } = paint else { return None };
+                crate::shape_paint::place_pattern(patterns.get(id, name)?, paint, bounds, canvas)
+            }),
+            cached_pattern: matches!(&sh.fill, Some(Fill::Pattern { .. })),
+        }
+    }
+
+    fn render(&self, fmt: PixelFormat, clip: Rect) -> (Surface, Surface) {
+        (self.fill.render(fmt, clip), self.stroke.render(fmt, clip))
+    }
+}
+
+fn fitting_cache(sh: &ShapeLayer, fmt: PixelFormat) -> Option<&Surface> {
+    sh.cache.as_ref().filter(|cache| fmt.mode != ColorMode::Cmyk || (cache.format().mode == fmt.mode && cache.format().alpha))
+}
+
+/// [`split`] with the document's pattern paints for vector strokes.
+pub fn split_with_patterns(sh: &ShapeLayer, canvas: Rect, depth: SampleType, patterns: &[Pattern], space: PatternSpace) -> Option<(Surface, Surface)> {
+    let fmt = PixelFormat::RGBA8.with_sample(depth);
     let generation = photocraft_raster::spill::read_error_generation();
-    sh.stroke.as_ref()?;
+    let stroke = sh.stroke.as_ref()?;
     let mut h = std::collections::hash_map::DefaultHasher::new();
+    if let Fill::Pattern { id, name, .. } = &stroke.paint {
+        // Imported patterns can share an id across documents without sharing pixels.
+        space.hash(&mut h);
+        photocraft_doc::pattern::find(patterns, id, name).map(|p| (p.width, p.height, p.surface.generation())).hash(&mut h);
+    }
     (canvas.x0, canvas.y0, canvas.x1, canvas.y1).hash(&mut h);
-    depth.hash(&mut h);
+    fmt.hash(&mut h);
+    photocraft_color::convert::active_cmyk_space().map(|space| space.id).hash(&mut h);
     format!("{:?}{:?}{:?}{:?}", sh.path, sh.fill, sh.stroke, sh.live).hash(&mut h);
     (sh.density.to_bits(), sh.feather.to_bits()).hash(&mut h);
     // Align Edges moves both parts at render time without touching the path.
@@ -107,18 +387,16 @@ pub fn split(sh: &ShapeLayer, canvas: Rect, depth: SampleType) -> Option<(Surfac
     if let Some(parts) = get(cache(), key) {
         return Some(parts);
     }
-    let fmt = PixelFormat::RGBA8.with_sample(depth);
-    // Align Edges fits the whole shape (the stroke's outer edge) to pixels: both parts take that
-    // one transform, never each their own bounds.
-    let aligned = photocraft_vector::align_edges::aligned_shape(sh, photocraft_vector::DEFAULT_TOLERANCE);
-    let base = aligned.as_ref().unwrap_or(sh);
-    let fill_only = ShapeLayer { stroke: None, cache: None, ..base.clone() };
-    let stroke_only = ShapeLayer { fill: None, cache: None, ..base.clone() };
-    let mut parts = (photocraft_vector::render_shape(&fill_only, fmt, canvas), photocraft_vector::render_shape(&stroke_only, fmt, canvas));
-    if let Some(cache) = &sh.cache {
-        fit_stroke(&parts.0, &mut parts.1, cache, canvas);
+    let prepared = PreparedPatterns::new(patterns, PREPARED_PATTERN_BYTES).in_space(space);
+    let compiled = CompiledSplit::new(sh, canvas, &prepared);
+    let mut parts = compiled.render(fmt, canvas);
+    if let Some(cache) = fitting_cache(sh, fmt) {
+        fit_stroke(&mut parts, cache, canvas, compiled.cached_pattern);
     }
-    if photocraft_raster::spill::check_since(generation).is_err() || sh.cache.as_ref().is_some_and(|c| c.scratch_health().is_err()) {
+    if photocraft_raster::spill::check_since(generation).is_err()
+        || sh.cache.as_ref().is_some_and(|c| c.scratch_health().is_err())
+        || !stroke_readable(sh, patterns, generation)
+    {
         return Some(parts);
     }
     insert(cache(), key, &parts, sh.cache.as_ref());
@@ -145,6 +423,17 @@ pub fn frame_stroke(layer: &Layer, canvas: Rect, depth: SampleType) -> Option<Su
     split(&frame_shape(layer)?, canvas, depth).map(|(_, stroke)| stroke)
 }
 
+/// Frame stroke read into a buffer over `rect`. Projected renders rasterize only `rect ∩ canvas`
+/// directly into an RGBA buffer without invoking `alloc.surface` (which converts document sources).
+pub(crate) fn frame_stroke_buffer_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &Ctx, alloc: &A) -> Result<Option<Buffer>, A::Error> {
+    if alloc.render_mode().is_some() {
+        let Some(shape) = frame_shape(layer) else { return Ok(None) };
+        return cx.projected_shapes.frame_stroke(layer.id, &shape, rect, cx, alloc);
+    }
+    let Some(stroke) = frame_stroke(layer, cx.canvas, cx.depth) else { return Ok(None) };
+    Ok(Some(surface_to_buffer_with(&stroke, rect, alloc)?))
+}
+
 /// Fits the stroke part to the shape's own pixels: where they reach past the fill, the stroke
 /// covers what the fill doesn't (`(pixels - fill) / (1 - fill)`), in the pixels' colour where we
 /// drew no stroke, and elsewhere in the colour that, drawn over the fill, gives back the pixels'
@@ -152,7 +441,8 @@ pub fn frame_stroke(layer: &Layer, canvas: Rect, depth: SampleType) -> Option<Su
 /// than ours (shapes snapped to whole pixels with a stroke thinner than a pixel): the fitted
 /// stroke is then mostly the file's fill, and an edge drawn in the stroke's full colour is far
 /// too dark.
-fn fit_stroke(fill: &Surface, stroke: &mut Surface, cache: &Surface, canvas: Rect) {
+fn fit_stroke(parts: &mut (Surface, Surface), cache: &Surface, canvas: Rect, cached_pattern: bool) {
+    let (fill, stroke) = parts;
     // Where either has pixels (the stroke may reach past the shape's pixels, and vice versa).
     let (cb, sb) = (crate::bounds::content_bounds(cache), crate::bounds::content_bounds(stroke));
     let r = if cb.is_empty() {
@@ -181,49 +471,95 @@ fn fit_stroke(fill: &Surface, stroke: &mut Surface, cache: &Surface, canvas: Rec
         for c in coords {
             let r = c.rect().intersect(&whole);
             if !r.is_empty() {
-                fit_stroke_rect(fill, stroke, cache, r, float);
+                fit_stroke_rect(fill, stroke, cache, r, float, cached_pattern);
             }
         }
     } else {
         for t in whole.tiles() {
             let r = t.rect().intersect(&whole);
             if !r.is_empty() {
-                fit_stroke_rect(fill, stroke, cache, r, float);
+                fit_stroke_rect(fill, stroke, cache, r, float, cached_pattern);
             }
         }
     }
 }
 
 /// [`fit_stroke`] over one rectangle.
-fn fit_stroke_rect(fill: &Surface, stroke: &mut Surface, cache: &Surface, r: Rect, float: bool) {
+fn fit_stroke_rect(fill: &mut Surface, stroke: &mut Surface, cache: &Surface, r: Rect, float: bool, cached_pattern: bool) {
+    if stroke.format().mode == ColorMode::Cmyk {
+        let (mut f, mut s, mut c) = (Vec::new(), Vec::new(), Vec::new());
+        fill.read_region_into(r, &mut f);
+        stroke.read_region_into(r, &mut s);
+        cache.read_region_into(r, &mut c);
+        fit_samples(f.as_chunks_mut::<5>().0, s.as_chunks_mut::<5>().0, c.as_chunks::<5>().0, float, cached_pattern);
+        if cached_pattern {
+            fill.write_region(r, &f);
+        }
+        stroke.write_region(r, &s);
+        return;
+    }
     let n = r.width() as usize * r.height() as usize;
     let (mut f, mut s, mut c) = (vec![[0.0f32; 4]; n], vec![[0.0f32; 4]; n], vec![[0.0f32; 4]; n]);
     fill.read_rgba_into(r, &mut f);
     stroke.read_rgba_into(r, &mut s);
     cache.read_rgba_into(r, &mut c);
-    let mut out = Vec::with_capacity(n * 4);
-    for ((fp, sp), cp) in f.iter().zip(&s).zip(&c) {
-        let mut p = *sp;
-        if fp[3] < 1.0 - 1e-3 {
-            let a = ((cp[3] - fp[3]) / (1.0 - fp[3])).clamp(0.0, 1.0);
-            p = if sp[3] <= 0.0 {
-                [cp[0], cp[1], cp[2], a]
-            } else if a > 1e-3 {
-                // Normal over the fill: a·p + f·(1 - a)·fill = pixels (premultiplied).
-                let k = fp[3] * (1.0 - a);
-                let un = |i: usize| {
-                    let v = (cp[3] * cp[i] - k * fp[i]) / a;
-                    // Float RGB retains HDR values; integer samples use the normalized range.
-                    if float { v } else { v.clamp(0.0, 1.0) }
-                };
-                [un(0), un(1), un(2), a]
-            } else {
-                [sp[0], sp[1], sp[2], a]
-            };
-        }
-        out.extend_from_slice(&p);
+    fit_samples(&mut f, &mut s, &c, float, cached_pattern);
+    if cached_pattern {
+        fill.write_region(r, f.as_flattened());
     }
-    stroke.write_region(r, &out);
+    stroke.write_region(r, s.as_flattened());
+}
+
+fn fit_samples<const N: usize>(fill: &mut [[f32; N]], stroke: &mut [[f32; N]], cache: &[[f32; N]], float: bool, cached_pattern: bool) {
+    for ((fp, sp), cp) in fill.iter_mut().zip(stroke).zip(cache) {
+        if cached_pattern {
+            *fp = recover_pattern_fill(sp, *cp, float);
+        } else {
+            *sp = fit_sample(*fp, *sp, *cp, float);
+        }
+    }
+}
+
+/// A shape's pattern fill may only be available in its combined pixel cache. Outside the vector stroke
+/// the cache is the fill. Where they overlap, use the vector stroke's estimated coverage and
+/// undo source-over to recover the visible pattern beneath it.
+fn recover_pattern_fill<const N: usize>(stroke: &mut [f32; N], cache: [f32; N], hdr: bool) -> [f32; N] {
+    let alpha = N - 1;
+    let sa = stroke[alpha];
+    if sa <= 0.0 {
+        return cache;
+    }
+    let under = cache[alpha] - sa;
+    if under <= 0.0 {
+        *stroke = cache;
+        return [0.0; N];
+    }
+    let mut fill = cache;
+    for i in 0..alpha {
+        let value = (cache[alpha] * cache[i] - sa * stroke[i]) / under;
+        fill[i] = if hdr { value } else { value.clamp(0.0, 1.0) };
+    }
+    fill[alpha] = under / (1.0 - sa);
+    fill
+}
+
+/// Recover the stroke channels and coverage from a cached source-over pixel.
+fn fit_sample<const N: usize>(fill: [f32; N], mut stroke: [f32; N], cache: [f32; N], hdr: bool) -> [f32; N] {
+    let alpha = N - 1;
+    if fill[alpha] < 1.0 - 1e-3 {
+        let a = ((cache[alpha] - fill[alpha]) / (1.0 - fill[alpha])).clamp(0.0, 1.0);
+        if stroke[alpha] <= 0.0 {
+            stroke = cache;
+        } else if a > 1e-3 {
+            let k = fill[alpha] * (1.0 - a);
+            for i in 0..alpha {
+                let value = (cache[alpha] * cache[i] - k * fill[i]) / a;
+                stroke[i] = if hdr { value } else { value.clamp(0.0, 1.0) };
+            }
+        }
+        stroke[alpha] = a;
+    }
+    stroke
 }
 
 #[cfg(test)]
@@ -394,4 +730,38 @@ mod tests {
         let (fill, _) = split(&ShapeLayer { use_aligned_rendering: false, ..sh.clone() }, canvas, SampleType::U8).unwrap();
         assert_eq!([alpha(&fill, 9), alpha(&fill, 10), alpha(&fill, 29), alpha(&fill, 30)], [0.0, 1.0, 1.0, 0.0]);
     }
+
+    /// Align Edges on a shape whose stroke already ends on whole pixels (a 1 px stroke around
+    /// 10.5..30.5 reaches 10..31): nothing moves, so the fill must not snap to its own bounds.
+    #[test]
+    fn align_edges_leaves_both_parts_in_place_when_the_whole_shape_is_already_aligned() {
+        let canvas = Rect::new(0, 0, 48, 48);
+        let sh = ShapeLayer {
+            path: photocraft_vector::shapes::rect(10.5, 10.5, 20.0, 20.0),
+            fill: Some(Fill::Solid(Color::BLACK)),
+            stroke: Some(ShapeStroke { width: 1.0, ..Default::default() }),
+            use_aligned_rendering: true,
+            ..Default::default()
+        };
+        let alpha = |s: &Surface, x| photocraft_raster::to_rgba(&s.format(), &s.pixel(x, 20))[3];
+        let aligned = split(&sh, canvas, SampleType::U8).unwrap();
+        let stored = split(&ShapeLayer { use_aligned_rendering: false, ..sh.clone() }, canvas, SampleType::U8).unwrap();
+        for x in [9, 10, 11, 29, 30, 31] {
+            assert!((alpha(&aligned.0, x) - alpha(&stored.0, x)).abs() < 0.01, "fill moved at column {x}");
+            assert!((alpha(&aligned.1, x) - alpha(&stored.1, x)).abs() < 0.01, "stroke moved at column {x}");
+        }
+    }
+}
+
+/// A plane that is not kept takes no room in the feather budget, however often it is compiled.
+#[cfg(test)]
+#[test]
+fn a_forgotten_projected_shape_gives_its_feather_budget_back() {
+    let mut state = ProjectedSlots { feather_bytes: 30, ..Default::default() };
+    let (gone, kept) = (CmykShapeSlot::default(), CmykShapeSlot::default());
+    state.slots.insert((LayerId(1), None), (gone.clone(), 10));
+    state.slots.insert((LayerId(2), None), (kept, 20));
+    state.forget(&gone);
+    state.forget(&gone);
+    assert_eq!((state.slots.len(), state.feather_bytes), (1, 20));
 }

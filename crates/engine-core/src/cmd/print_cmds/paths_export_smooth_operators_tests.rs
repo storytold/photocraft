@@ -1,8 +1,7 @@
 //! Paths to Illustrator: a segment's operator follows the anchor it ends on. `c` / `l` when that
 //! knot is smooth, `C` / `L` when it is a corner; the closing segment ends on the first knot.
 
-use super::paths_export_path_blocks_tests::{body, doc_with};
-use super::*;
+use super::paths_export_path_blocks_tests::{body, doc_with, paths_to_ai};
 use photocraft_doc::{Knot, Subpath};
 use photocraft_geom::Point;
 

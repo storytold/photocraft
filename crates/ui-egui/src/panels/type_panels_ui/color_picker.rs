@@ -8,7 +8,8 @@ use photocraft_doc::{Color, DocId, Document};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::{PhotocraftApp, color_picker_ui, panel_docking};
+use crate::color_picker_ui::{self, PickerDomain};
+use crate::{PhotocraftApp, panel_docking};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -45,7 +46,19 @@ pub(crate) struct Target {
     kind: Kind,
     id: u32,
     color: Srgba,
+    domain: PickerDomain,
     dialog: DialogId,
+}
+
+impl Target {
+    fn color_params(&self, color: Srgba) -> serde_json::Value {
+        let [r, g, b] = color.to_rgb_array();
+        let value = match self.domain {
+            PickerDomain::Legacy => json!(color_picker_ui::hex([r, g, b])),
+            PickerDomain::Float32 | PickerDomain::BoundedFloat32 => json!(Color::rgba(r, g, b, self.color.a)),
+        };
+        json!({"id": self.id, "attrs": {"color": value}})
+    }
 }
 
 pub(crate) struct Preview {
@@ -79,22 +92,31 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: Kind, id: u32) -> Result<Dialo
         return Err("close the current dialog before opening a text style color picker".into());
     }
     let st = app.session.active().ok_or("no active document")?;
-    let rgb = color(&st.doc, kind, id)?.to_rgb();
+    let original = color(&st.doc, kind, id)?;
+    let rgb = original.to_rgb();
     if !rgb.iter().all(|v| v.is_finite()) {
         return Err("invalid text style color".into());
     }
     let (document, revision) = (st.doc.id, st.revision);
     // Style colors use encoded RGB, just like the existing compact style picker.
-    let color = Srgba::from_rgb_array(rgb);
+    let domain = PickerDomain::for_document(&st.doc);
+    let mut color = Srgba::from_rgb_array(rgb);
+    if domain == PickerDomain::Float32 {
+        color.a = original.alpha;
+    }
     panel_docking::show_panel(app, kind.panel(), Some(true))?;
     app.ui.type_panels.options = Some((kind.paragraph(), id));
     // The instance keeps two style pickers apart: the host replaces a dialog only by one of the same instance. No
     // screen eyedropper button, as in the reference application (#17017).
-    let picker = ColorPickerDialog::new(format!("textStyle.{}.{id}", kind.name()), tl!("Color Picker (Text Color)"), color)
+    let mut picker = ColorPickerDialog::new(format!("textStyle.{}.{id}", kind.name()), tl!("Color Picker (Text Color)"), color)
         .eyedropper(false)
         .instance((kind.name(), id));
-    let dialog = app.framework.dialogs.open(picker);
-    app.ui.type_panels.color_target = Some(Target { document, revision, kind, id, color, dialog });
+    // In a Lab document every Color Picker opens on `L:` and keeps the Lab values it shows (#19716, #19720).
+    if crate::color_picker_ui::lab_document(app) {
+        picker = picker.focus_lab_lightness().lab_values_as_shown();
+    }
+    let dialog = crate::dialogs::system_color_picker::open(app, domain.configure(picker), None);
+    app.ui.type_panels.color_target = Some(Target { document, revision, kind, id, color, domain, dialog });
     Ok(dialog)
 }
 
@@ -114,11 +136,10 @@ pub(crate) fn answered(app: &mut PhotocraftApp, result: DialogResult<ColorPicker
     app.text_style_preview = None;
     let (DialogResult::Ok(answer), Some(t)) = (result, target) else { return };
     // A no-op OK runs no command, so a precise imported colour is not quantised.
-    if !valid(app, &t) || answer.picked.color.same_rgb8(t.color) {
+    if !valid(app, &t) || t.domain.same_rgb(answer.picked.color, t.color) {
         return;
     }
-    let hex = color_picker_ui::hex(answer.picked.color.to_rgb_array());
-    if let Err(error) = app.run(t.kind.command(), json!({"id": t.id, "attrs": {"color": hex}})) {
+    if let Err(error) = app.run(t.kind.command(), t.color_params(answer.picked.color)) {
         app.ui.status = error;
         app.ui.status_error = true;
     }
@@ -136,6 +157,11 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     }
 }
 
+/// What the canvas shows of the preview, for its version (`region_versions::canvas`): the open picker's colour.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<color_picker_ui::ShownKey> {
+    color_picker_ui::shown_key(app, app.ui.type_panels.color_target.as_ref()?.dialog)
+}
+
 /// CPU and GPU canvases use the same isolated document; unchanged frames reuse its Arc.
 pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u64)> {
     let t = app.ui.type_panels.color_target.clone()?;
@@ -144,16 +170,15 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     if st.doc.id != t.document {
         return None;
     }
-    if picked.color.same_rgb8(t.color) {
+    if t.domain.same_rgb(picked.color, t.color) {
         app.text_style_preview = None;
         return None;
     }
-    let hex = color_picker_ui::hex(picked.color.to_rgb_array());
-    let key = (egui::Id::unique((t.document.0, t.revision, t.dialog.value(), t.kind.paragraph(), t.id, &hex)).value() & ((1 << 60) - 1)) | (1 << 60);
+    let params = t.color_params(picked.color);
+    let encoded_color = params["attrs"]["color"].to_string();
+    let key = (egui::Id::unique((t.document.0, t.revision, t.dialog.value(), t.kind.paragraph(), t.id, encoded_color)).value() & ((1 << 60) - 1)) | (1 << 60);
     if app.text_style_preview.as_ref().map(|p| p.key) != Some(key) {
-        let shown = photocraft_engine::type_styles_cmds::preview_options(&st.doc, &json!({"id": t.id, "attrs": {"color": hex}}), t.kind.paragraph())
-            .map(Arc::new)
-            .map_err(|e| e.to_string());
+        let shown = photocraft_engine::type_styles_cmds::preview_options(&st.doc, &params, t.kind.paragraph()).map(Arc::new).map_err(|e| e.to_string());
         if let Err(error) = &shown {
             app.ui.status = error.clone();
             app.ui.status_error = true;

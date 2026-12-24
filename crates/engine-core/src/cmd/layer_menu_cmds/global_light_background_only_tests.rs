@@ -72,13 +72,12 @@ fn a_lone_non_background_layer_keeps_global_light() {
     assert_runs(s, "a lone layer");
 }
 
+/// With no document open, Global Light sets the new-document default instead (#14682).
 #[test]
-fn no_document_is_unchanged() {
+fn no_document_is_not_refused() {
     let mut s = crate::session();
-    assert!(!s.is_enabled(GLOBAL_LIGHT));
-    let why = super::global_light_enabled(&s).unwrap_err();
-    assert_eq!(why, "no document open");
-    assert!(s.execute(GLOBAL_LIGHT, json!({})).is_err());
+    assert!(s.is_enabled(GLOBAL_LIGHT));
+    assert!(s.execute(GLOBAL_LIGHT, json!({})).is_ok());
 }
 
 /// The reason stays the one English text for scripts and automation; the app translates it by that text (§16).

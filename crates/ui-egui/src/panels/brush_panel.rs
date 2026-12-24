@@ -24,6 +24,7 @@ use serde_json::{Map, Value, json};
 use crate::PhotocraftApp;
 
 pub(crate) mod brushes;
+pub(crate) mod export;
 
 pub use crate::brush_preview::{preview_pixels, preview_sig};
 pub use photocraft_engine::brush_cmds::brush_patch;
@@ -47,6 +48,33 @@ pub const SECTIONS: [(&str, bool); 13] = [
 
 /// The final five entries are switches, not sections with a properties pane.
 pub(super) const CHECKBOX_ONLY_START: usize = 8;
+
+/// Whether Brush Settings page `i` is live for `tool`, with `eraser_mode` the Eraser's Mode.
+///
+/// The Mixer Brush greys Dual Brush, Color Dynamics, Noise and Wet Edges (name dimmed, check box
+/// greyed, not clickable). The Eraser in Pencil mode greys Color Dynamics, Wet Edges and Build-up,
+/// and in Block mode, which erases a fixed square, every page (#25421). Other tools keep every page
+/// live. Stored flags are unchanged either way.
+pub(super) fn section_usable(tool: crate::state::Tool, eraser_mode: &str, i: usize) -> bool {
+    use crate::state::Tool;
+    match (tool, eraser_mode) {
+        (Tool::MixerBrush, _) => !matches!(i, 4 | 5 | 8 | 9),
+        (Tool::Eraser, "pencil") => !matches!(i, 5 | 9 | 10),
+        (Tool::Eraser, "block") => false,
+        _ => true,
+    }
+}
+
+/// Whether Brush Settings page `i` shows its box clear whatever its stored flag: Build-up in the
+/// Eraser's Pencil mode, and every page in its Block mode (#25421). The flag itself is kept, so
+/// the Brush mode shows it again.
+pub(super) fn section_cleared(tool: crate::state::Tool, eraser_mode: &str, i: usize) -> bool {
+    match (tool, eraser_mode) {
+        (crate::state::Tool::Eraser, "pencil") => i == 10,
+        (crate::state::Tool::Eraser, "block") => true,
+        _ => false,
+    }
+}
 
 /// The enable flag behind section `i` (None for Brush Tip Shape).
 pub fn section_flag(b: &mut BrushSettings, i: usize) -> Option<&mut bool> {
@@ -122,7 +150,8 @@ pub const UNGROUPED: &str = photocraft_engine::brush_key_cmds::UNGROUPED;
 
 /// A fresh "Brush N" name.
 pub(crate) fn new_preset_name(presets: &[paint::BrushPreset]) -> String {
-    (1..).map(|n| format!("Brush {n}")).find(|n| !presets.iter().any(|p| &p.name == n)).unwrap_or_else(|| "Brush".into())
+    // The same case-insensitive lookup saving uses: "Brush 1" next to "brush 1" would replace it.
+    (1..).map(|n| format!("Brush {n}")).find(|n| paint::presets::find(presets, n).is_none()).unwrap_or_else(|| "Brush".into())
 }
 
 pub(crate) fn run_or_status(app: &mut PhotocraftApp, id: &str, p: Value) {
@@ -187,7 +216,7 @@ pub fn copy_texture_to_other_tools(app: &mut PhotocraftApp) {
 /// The rows of the Brush Settings panel menu that are the panel's own; the dock adds Close and
 /// the group rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, CommandSet)]
-#[command(prefix = "brushSettingsPanel", scope = "app")]
+#[command(prefix = "brushSettingsPanel")]
 pub(crate) enum BrushSettingsCommand {
     /// Open the New Brush Preset dialog.
     #[command(label = "New Brush Preset…")]
@@ -254,6 +283,14 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
 }
 
 #[cfg(test)]
+mod brushes_delete_key_tests;
+#[cfg(test)]
 mod brushes_drop_group_tests;
+#[cfg(test)]
+mod brushes_inline_rename_tests;
+#[cfg(test)]
+mod brushes_search_group_tests;
+#[cfg(test)]
+mod brushes_view_remembered_tests;
 #[cfg(test)]
 mod tests;

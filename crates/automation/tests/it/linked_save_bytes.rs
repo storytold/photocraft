@@ -11,6 +11,7 @@ fn a_linked_smart_object_is_not_read_into_the_bytes() {
     let smart = SmartObject {
         contents_id: SmartContentsId::fresh(),
         source: SmartSource::Linked { path: linked.to_string_lossy().into_owned() },
+        source_size: None,
         transform: photocraft_geom::Affine::IDENTITY,
         smart_filters: vec![],
         cache: Some(photocraft_raster::Surface::new(doc.pixel_format())),
@@ -19,8 +20,10 @@ fn a_linked_smart_object_is_not_read_into_the_bytes() {
         filter_mask: None,
         warp: None,
         stack_mode: None,
+        interpolation: Default::default(),
         perspective: None,
         vector_preview: None,
+        svgz_as_vector: false,
     };
     doc.layers.push(Layer::new("Linked", LayerContent::Smart(smart)));
     let (bytes, warnings) = files::save_bytes(&doc, "out.psd", None, &Default::default()).unwrap();

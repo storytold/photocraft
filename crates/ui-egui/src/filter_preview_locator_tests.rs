@@ -187,7 +187,9 @@ fn a_tool_gesture_begun_before_the_dialog_still_ends_under_it() {
     pointer(&mut h, json!([{"kind": "up", "x": 220, "y": 200}]));
     assert!(!crate::canvas::testing::in_gesture(h.state()), "the release reached the Brush");
     assert_eq!(edits(&h).1, before.1 + 1, "the stroke is one history step");
-    assert!(painted(&h, 175..185, 195..205), "the moves under the dialog reached the stroke");
+    let points = journal_points(h.state(), "paint.stroke");
+    assert!(points.contains(&[180.0, 200.0]) && points.contains(&[220.0, 200.0]), "the moves under the dialog reached the stroke: {points:?}");
+    assert!(painted(&h, 135..145, 95..105), "the stroke painted");
     assert!(near(centre(&h), [200.0, 150.0]), "the stroke's moves and release are not locator presses: {:?}", centre(&h));
 }
 
@@ -216,4 +218,70 @@ fn a_crop_drag_begun_before_the_dialog_still_ends_under_it() {
     let (x, y) = extent(&h);
     assert!(x > 150.0 && y > 110.0, "the moves under the dialog reached the frame: {x}, {y}");
     assert!(near(centre(&h), [200.0, 150.0]), "the drag's moves and release are not locator presses: {:?}", centre(&h));
+}
+
+// Releasing Radius immediately must still show the quick preview and refine
+// the value the user actually selected. Only the native worker has two stages.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn smart_sharpen_refines_both_a_quick_edit_and_a_released_slider() {
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+
+    let mut h = harness(Some(SMART_SHARPEN), 0.0);
+    h.state_mut().preview_test_area_multiplier = 100;
+    h.state_mut().background_jobs = true;
+    let before = edits(&h);
+    // A generous bound on frames, so a hang fails instead of running forever on a slow machine.
+    const STEP_LIMIT: u32 = 120_000;
+    let wait = |h: &mut Harness<'static, Box<PhotocraftApp>>, radius: f64, fast: bool| {
+        // Wait on the published preview, not the clock: the bound only stops a hang.
+        for _ in 0..STEP_LIMIT {
+            if let Some(preview) = &h.state().filter_preview
+                && preview.key.params["radius"].as_f64() == Some(radius)
+                && preview.result.is_some()
+            {
+                assert_eq!(preview.fast, fast, "unexpected first result for Radius {radius}");
+                return;
+            }
+            h.run_steps(1);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("no preview for Radius {radius}");
+    };
+    crate::canvas::testing::control(h.state_mut(), "ui.dialog.set", json!({"dialog":"top", "field":"radius", "value":16}));
+    wait(&mut h, 16.0, true);
+
+    let slider = h
+        .get_all_by_role(egui::accesskit::Role::Slider)
+        .find(|node| node.accesskit_node().label().is_some_and(|name| name.starts_with("Radius")))
+        .expect("the Radius slider")
+        .rect();
+    let start = slider.center();
+    let at = slider.left_center() + vec2(slider.width() * 0.93, 0.0);
+    move_to(&mut h, start);
+    button(&mut h, start, true);
+    move_to(&mut h, at);
+    let radius = h.state().framework.dialogs.get::<HostedParamDialog>().unwrap().fields().number("radius").unwrap();
+    assert!(radius > 16.0, "dragging the slider moved Radius into its wide range");
+    button(&mut h, at, false);
+    wait(&mut h, radius, true);
+    let mut steps = 0;
+    while h
+        .state()
+        .filter_preview
+        .as_ref()
+        .is_none_or(|preview| preview.fast || preview.result.is_none() || preview.key.params["radius"].as_f64() != Some(radius))
+    {
+        steps += 1;
+        assert!(steps < STEP_LIMIT, "the released slider did not get its exact result");
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(edits(&h), before);
+}
+
+/// The points of the last committed `cmd`, as `[x, y]`.
+fn journal_points(app: &PhotocraftApp, cmd: &str) -> Vec<[f64; 2]> {
+    let (_, p) = app.session.journal.iter().rev().find(|(id, _)| id == cmd).cloned().expect("a committed stroke");
+    p["points"].as_array().unwrap().iter().map(|q| [q[0].as_f64().unwrap(), q[1].as_f64().unwrap()]).collect()
 }

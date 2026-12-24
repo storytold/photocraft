@@ -21,7 +21,7 @@
 //! the control channel. The Pen path being drawn is not in the document: its edits go to the pen
 //! draft through `vector_ui::replace_draft`.
 
-use craft::draw::ui::pen::{BezierTool, EditPath, KnotRef, PathSelection, PathTool};
+use craft::draw::ui::pen::{BezierTool, EditPath, EditSubpath, KnotRef, PathSelection, PathTool};
 use craft::keymap::Mods;
 use photocraft_doc::vector::Path;
 use photocraft_doc::{LayerContent, LayerId, Locks};
@@ -61,7 +61,8 @@ impl PathRef {
             PathRef::TypePath(id) => json!({"name": "layer", "layer": id, "typePath": true}),
             PathRef::Saved(i) => {
                 let name = app.session.active().and_then(|st| st.doc.paths.get(i)).map(|p| p.name.clone()).unwrap_or_default();
-                json!({"name": name})
+                // A bare "layer" is the active layer's path to the engine (#21546).
+                if name == "layer" { json!({"name": name, "saved": true}) } else { json!({"name": name}) }
             }
             // Never sent: edits to the Pen path being drawn don't go through the engine.
             PathRef::Pen => json!({}),
@@ -130,12 +131,19 @@ pub struct DirectSelection {
     /// and targeting another path starts at the first Escape again.
     #[serde(skip)]
     pub(crate) escape_hidden: Option<usize>,
+    /// The tool whose first Escape set `escape_hidden`: another tool starts at the first Escape again.
+    #[serde(skip)]
+    pub(crate) escape_tool: Option<Tool>,
     /// Path Selection only: the target path's [`crate::path_components::SelectionSignature`] when
     /// the selection was made — a structural identity that survives history revisions (a click
     /// activates the layer, colours change, components move), so the component selection lives
     /// until the path's structure changes (#10854).
     #[serde(skip)]
     pub(crate) signature: Option<crate::path_components::SelectionSignature>,
+    /// The components were selected by the Path Selection a shape tool lends while ⌘/Ctrl is held
+    /// ([`lends_path_selection`]): they last for that press only.
+    #[serde(skip)]
+    pub(crate) lent: bool,
 }
 
 /// The cached structural check for one document revision. Type Paths are generated only when
@@ -156,6 +164,8 @@ pub(crate) struct Owner {
     revision: u64,
     layer: Option<photocraft_doc::LayerId>,
     selected_path: Option<String>,
+    /// The target is a saved path, which can share its name with the layer's own path.
+    saved: bool,
     vector_mask: bool,
     tool: Tool,
     validation: std::cell::RefCell<SelectionValidation>,
@@ -164,8 +174,8 @@ pub(crate) struct Owner {
 impl PartialEq for Owner {
     fn eq(&self, other: &Self) -> bool {
         self.source.ptr_eq(&other.source)
-            && (self.document, self.revision, self.layer, &self.selected_path, self.vector_mask, self.tool)
-                == (other.document, other.revision, other.layer, &other.selected_path, other.vector_mask, other.tool)
+            && (self.document, self.revision, self.layer, &self.selected_path, self.saved, self.vector_mask, self.tool)
+                == (other.document, other.revision, other.layer, &other.selected_path, other.saved, other.vector_mask, other.tool)
     }
 }
 
@@ -178,6 +188,7 @@ impl Owner {
             revision: st.revision,
             layer: st.active_layer,
             selected_path: app.ui.selected_path.clone(),
+            saved: app.ui.selected_path_saved,
             vector_mask: app.ui.vector_mask_target || st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::VectorMask,
             tool: app.ui.tool,
             validation: Default::default(),
@@ -199,6 +210,7 @@ impl Owner {
                 && st.active_layer == self.layer
                 && (app.ui.vector_mask_target || st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::VectorMask) == self.vector_mask
         }) && app.ui.selected_path == self.selected_path
+            && app.ui.selected_path_saved == self.saved
     }
 
     fn valid(&self, app: &PhotocraftApp) -> bool {
@@ -243,11 +255,12 @@ pub(crate) fn path_of<'a>(app: &'a PhotocraftApp, target: &PathRef) -> Option<st
 /// the component partition are what the stored indices address. Valid while the target path still
 /// exists on the same document and carries the same signature.
 fn component_selection_matches(app: &PhotocraftApp, ds: &DirectSelection) -> bool {
-    if ds.editing.is_some() || app.ui.tool != Tool::PathSelection {
+    let selects = |tool: Tool| tool == Tool::PathSelection || (ds.lent && crate::vector_ui::is_shape_tool(tool));
+    if ds.editing.is_some() || !selects(app.ui.tool) {
         return false;
     }
     let (Some(owner), Some(target), Some(sig)) = (ds.owner.as_ref(), ds.target.as_ref(), ds.signature.as_ref()) else { return false };
-    if owner.tool != Tool::PathSelection {
+    if owner.tool != app.ui.tool {
         return false;
     }
     let Some(st) = app.session.active() else { return false };
@@ -271,8 +284,27 @@ fn component_selection_matches(app: &PhotocraftApp, ds: &DirectSelection) -> boo
     matches
 }
 
+/// The saved path whose handles the current tool's first Escape hid, while it stays targeted.
+pub(crate) fn escape_hidden_path(app: &PhotocraftApp) -> Option<usize> {
+    let index = app.ui.direct_selection.escape_hidden?;
+    if app.ui.direct_selection.escape_tool != Some(app.ui.tool) {
+        return None;
+    }
+    let path = app.session.active()?.doc.paths.get(index)?;
+    (app.ui.selected_path.as_deref() == Some(path.name.as_str())).then_some(index)
+}
+
+/// Drop the first Escape's hidden handles once its saved path is no longer targeted.
+pub(crate) fn clear_stale_escape(app: &mut PhotocraftApp) {
+    app.ui.direct_selection.escape_hidden = escape_hidden_path(app);
+    if app.ui.direct_selection.escape_hidden.is_none() {
+        app.ui.direct_selection.escape_tool = None;
+    }
+}
+
 /// Clear stale anchors and gestures. True when a gesture was running and is cancelled with them.
 pub(crate) fn cancel_stale(app: &mut PhotocraftApp) -> bool {
+    clear_stale_escape(app);
     let ds = &app.ui.direct_selection;
     // A running gesture is held to the owner it began on, a selection to its own: a marquee begun with nothing
     // selected has a gesture and no selection yet.
@@ -302,6 +334,12 @@ pub(crate) fn editing(app: &PhotocraftApp) -> bool {
     app.ui.direct_selection.editing.is_some()
 }
 
+/// Whether a press of `tool` with `mods` held is Path Selection's: a shape tool with ⌘/Ctrl, alone or with ⌥ (#25464).
+/// ⇧ or the Mac's Control as well was not measured, so the press stays the shape tool's.
+pub(crate) fn lends_path_selection(tool: Tool, mods: Mods) -> bool {
+    crate::vector_ui::is_shape_tool(tool) && mods.cmd && !mods.shift && !mods.ctrl
+}
+
 /// The overlay's path tool for `tool` with `mods` held. ⌘/Ctrl makes the Freeform Pen Direct
 /// Selection (the Pen's table resolves it); the Freeform Pen has no other overlay. Path Selection
 /// with ⌘/Ctrl alone is Direct Selection too (#13284; with ⌥ or ⇧ too the reference was not
@@ -325,6 +363,25 @@ pub(crate) fn path_tool(tool: Tool, mods: Mods) -> Option<PathTool> {
 /// component it belongs to (#13284), so the component's anchors are not Direct Selection's.
 pub(crate) fn selection(app: &PhotocraftApp, bezier: BezierTool) -> PathSelection {
     let ds = &app.ui.direct_selection;
+    // Delete Anchor Point's first Esc hides the targeted path's handles while keeping its outline.
+    if bezier == BezierTool::DeleteAnchor
+        && let Some(index) = escape_hidden_path(app)
+    {
+        return PathSelection::new(Some(PathRef::Saved(index).key()), Vec::new(), None).shown(Some(Vec::new()));
+    }
+    // ⌘ on a Pen path being drawn, or Direct Selection picked while it is open and with no selection of its own: its
+    // last anchor is the one selected, as it is drawn, so the handles drawn on it take a drag (under ⌘ a press on them
+    // was a press off the path, which ended it; under Direct Selection it did nothing). An anchor picked on the draft
+    // stays selected, and so does Direct Selection's own selection of another path.
+    let own = still_valid(app, ds) && ds.target.is_some();
+    if bezier == BezierTool::Direct
+        && (app.ui.tool != Tool::DirectSelection || !own)
+        && let Some(pen) = drafted(app)
+        && ds.target != Some(PathRef::Pen)
+    {
+        let last = pen.draft.knots.len() - 1;
+        return PathSelection::new(Some(PathRef::Pen.key()), vec![KnotRef::new(0, last)], None);
+    }
     if !still_valid(app, ds) {
         return PathSelection::new(None, Vec::new(), None);
     }
@@ -369,12 +426,22 @@ pub(crate) fn edit_paths(app: &PhotocraftApp, bezier: BezierTool) -> (Vec<EditPa
         _ => active_paths(app).into_iter().take(1).collect(),
     };
     front.retain(|(r, _)| (draft_shown || *r != PathRef::Pen) && writable(app, r));
+    let stood_for = front.iter().any(|(r, _)| *r == PathRef::Pen).then(|| drafted_subpath(app)).flatten();
     let (mut paths, mut refs) = (Vec::new(), Vec::new());
     for (r, path) in front.into_iter().rev() {
-        let edit = match (r, drafted(app)) {
+        let mut edit = match (r, drafted(app)) {
             (PathRef::Pen, Some(pen)) => EditPath::new(r.key(), vec![pen.draft.clone()]).copies(false),
             _ => crate::vector_ui::edit_path(&path, r.key()),
         };
+        // The draft stands for the subpath it carries on or writes as it is drawn: that subpath shows once, as the
+        // draft, so a drag of the draft does not leave the subpath's old outline beside it. An empty subpath keeps
+        // the indices of the others, which the path's edits name.
+        if let Some((target, index)) = stood_for
+            && target == r
+            && let Some(sub) = edit.subpaths.get_mut(index)
+        {
+            *sub = EditSubpath::default();
+        }
         paths.push(edit);
         refs.push(r);
     }
@@ -394,6 +461,19 @@ pub(crate) fn ignores(app: &PhotocraftApp, r: &PathRef) -> bool {
         return true;
     }
     false
+}
+
+/// The path and subpath of the active document that the Pen path being drawn stands for: the one it carries on
+/// (#6593), or the live Work Path's or shape layer's subpath it writes as it is drawn (#12890, #12909).
+fn drafted_subpath(app: &PhotocraftApp) -> Option<(PathRef, usize)> {
+    let r = drafted(app)?.resumes.as_ref()?;
+    let st = app.session.active().filter(|st| st.doc.id.0 == r.doc)?;
+    let target = match (r.layer, r.path.as_str()) {
+        (Some(id), _) => PathRef::Layer(id),
+        (None, "work") => PathRef::Work,
+        (None, name) => PathRef::Saved(st.doc.paths.iter().position(|p| p.name == name)?),
+    };
+    Some((target, r.index))
 }
 
 /// The Pen path being drawn, when it is on the active document and has an anchor.
@@ -510,13 +590,22 @@ mod tests;
 mod nudge_history_tests;
 
 #[cfg(test)]
+mod enter_key_tests;
+
+#[cfg(test)]
 mod convert_point_history_tests;
 
 #[cfg(test)]
 mod convert_point_shift_tests;
 
 #[cfg(test)]
+mod handle_shift_lock_tests;
+
+#[cfg(test)]
 mod convert_point_targeted_path_tests;
+
+#[cfg(test)]
+mod convert_point_escape_tests;
 
 #[cfg(test)]
 mod convert_point_drag_segment_tests;
@@ -538,6 +627,9 @@ mod convert_point_delete_key_tests;
 
 #[cfg(test)]
 mod free_transform_points_tests;
+
+#[cfg(test)]
+mod free_transform_points_paths_tests;
 
 #[cfg(test)]
 mod anchor_snap_guides_only_tests;

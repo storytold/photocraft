@@ -1,9 +1,11 @@
 //! The Character panel's Language select (#17957): it sits below the OpenType row, lists its languages in alphabetical
 //! order, shows the selected layers' language (mixed where they differ), and a pick sets the language of every
 //! selected type layer in one history step, or the Type tool's option without one when no type layer is selected.
+//! #20244: the list has the reference application's 59 languages, and new text starts in the interface language's
+//! language.
 
 use egui::accesskit::Role;
-use egui::vec2;
+use egui::{Modifiers, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_doc::LayerId;
@@ -11,6 +13,8 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::app::framework::BuildApp;
+use crate::canvas::testing::{ToolEvent, tool_event};
+use crate::i18n::{Lang, fixture_lang, with_language};
 
 const SELECT: &str = "Language";
 
@@ -125,4 +129,75 @@ fn without_a_type_layer_a_pick_sets_the_tool_option_without_a_history_step() {
     assert_eq!(h.state().ui.tool_options.type_style_defaults.get("language"), Some(&Value::from("ca")), "the Type tool's language option");
     assert_eq!(history(h.state()), steps, "no history step");
     assert_eq!(shown(&h), "Catalan", "the select shows the tool's option");
+}
+
+/// The primary subtag of a BCP 47 tag or an interface language code (`de` of `de-CH-1901`).
+fn primary(tag: &str) -> &str {
+    tag.split('-').next().unwrap_or(tag)
+}
+
+/// A Type tool click on an empty spot of the canvas with the interface in `lang`; the id of the text it starts.
+fn click_new_text(app: &mut PhotocraftApp, lang: Lang) -> LayerId {
+    app.ui.extras.rulers = false;
+    with_language(lang, || {
+        tool_event(app, ToolEvent::Down { x: 300.0, y: 150.0, pressure: 1.0 }, Modifiers::NONE);
+        tool_event(app, ToolEvent::Up { x: 300.0, y: 150.0 }, Modifiers::NONE);
+    });
+    LayerId(app.ui.text_edit.as_ref().expect("the click starts new text").layer)
+}
+
+#[test]
+fn the_list_has_the_reference_applications_59_languages() {
+    let entries = super::super::values::language_entries();
+    assert_eq!(entries.len(), 59, "the reference application lists 59 languages");
+    let tags: std::collections::HashSet<&str> = entries.iter().map(|(tag, _)| tag.as_str()).collect();
+    let names: std::collections::HashSet<&str> = entries.iter().map(|(_, name)| name.as_str()).collect();
+    assert_eq!((tags.len(), names.len()), (59, 59), "no language is listed twice: {entries:?}");
+    for variants in ["de", "en"] {
+        let n = entries.iter().filter(|(tag, _)| primary(tag) == variants).count();
+        assert!(n > 2, "several {variants} variants: {entries:?}");
+    }
+    assert_eq!(entries.first().map(|(_, name)| name.as_str()), Some("Arabic"), "from Arabic");
+    assert_eq!(entries.last().map(|(_, name)| name.as_str()), Some("Vietnamese"), "to Vietnamese");
+}
+
+#[test]
+fn new_text_takes_the_interface_languages_language_and_a_layer_without_one_keeps_none() {
+    for lang in [Lang::EN, fixture_lang("de", ""), fixture_lang("fr", ""), fixture_lang("ja", "")] {
+        let code = lang.code();
+        let mut app = app();
+        let existing = type_layer(&mut app, 500, None);
+        let made = click_new_text(&mut app, lang);
+        assert_ne!(made, existing, "{code}: the click starts a new layer");
+        let new = languages(&app, made);
+        assert!(
+            !new.is_empty() && new.iter().all(|l| l.as_deref().is_some_and(|tag| primary(tag).eq_ignore_ascii_case(primary(code)))),
+            "{code}: the new text is in the interface's language: {new:?}"
+        );
+        assert!(languages(&app, existing).iter().all(Option::is_none), "{code}: the layer that set no language still sets none");
+    }
+}
+
+#[test]
+fn the_tools_own_language_wins_over_the_interface_language() {
+    let mut app = app();
+    crate::type_tool::apply_defaults(&mut app, &json!({"language": "ca"}));
+    let made = click_new_text(&mut app, fixture_lang("de", ""));
+    assert!(languages(&app, made).iter().all(|l| l.as_deref() == Some("ca")), "the tool's Catalan, not German");
+}
+
+#[test]
+fn the_interface_language_reads_as_its_listed_variant() {
+    use super::super::values::locale_language;
+    for (code, tag) in [("en", "en-US"), ("de", "de-DE"), ("pt-br", "pt-BR"), ("zh-hant", "zh-Hant"), ("sr-latn", "sr"), ("nb", "nb")] {
+        assert_eq!(locale_language(code), Some(tag), "{code}");
+    }
+    assert_eq!(locale_language("az"), None, "a language the list does not have");
+}
+
+#[test]
+fn without_a_type_layer_the_select_shows_the_interface_language() {
+    let _english = crate::i18n::language_scope(Lang::EN);
+    let h = harness(app());
+    assert_eq!(shown(&h), "English (US)", "new text's language");
 }

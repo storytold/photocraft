@@ -75,6 +75,8 @@ fn run_panic_hunt_shard(shard: usize) {
         json!({"points": [[1e9, -1e9], [0.5, 0.5]], "subtractPoints": [[-1e9, 1e9], [2, 2]], "order": ["+", "-", "x", 5], "localized": true, "range": 0}),
         json!({"points": [[3, 3]], "subtractPoints": [[3]], "order": {}, "fuzziness": -1}),
         json!({"subtractPoints": "none", "order": ["-"], "labMinimum": [0, 0, 0], "labMaximum": [100, 0, 0]}),
+        // Offsets at the ends of the 32-bit range: a move there used to overflow in the bounds code.
+        json!({"dx": i32::MAX, "dy": i32::MIN}),
     ];
     let mut bad: Vec<String> = Vec::new();
     for (idx, spec) in command_specs().iter().enumerate() {
@@ -131,4 +133,20 @@ fn contained_panics_count_and_graceful_errors_do_not() {
         assert!(s.execute("layer.delete", json!({"layer": 999999})).is_err());
     });
     assert!(graceful);
+}
+
+/// #17734: All Layers on a canvas over the renderer's pixel cap (2^30) gets no region and fills
+/// nothing; at 16 bits it once panicked on the empty render.
+#[test]
+fn an_all_layers_bucket_on_a_canvas_too_large_to_render_fills_nothing() {
+    for depth in [8, 16] {
+        let finished = run_counted(|| {
+            let mut s = Session::new();
+            s.execute("file.new", json!({"width": 300000, "height": 4000, "depth": depth, "background": "transparent"})).unwrap();
+            s.execute("layer.new.layer", json!({})).unwrap();
+            let out = s.execute("paint.bucket", json!({"x": 1, "y": 1, "sampleAllLayers": true, "antiAlias": false})).unwrap();
+            assert_eq!(out["filled"], false);
+        });
+        assert!(finished, "depth {depth}");
+    }
 }

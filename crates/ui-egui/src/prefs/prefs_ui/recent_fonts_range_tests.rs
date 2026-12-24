@@ -44,10 +44,10 @@ fn words(language: &str) -> Words {
 }
 
 fn field<'a>(h: &'a H, language: &str) -> egui_kittest::Node<'a> {
-    let label = words(language).get(Word::keyed("setting.type.recentFonts", "Recent fonts"));
+    let label = words(language).get(Word::keyed("setting.type.recentFonts", "Number of Recent Fonts to Display"));
     h.query_all_by_role(Role::SpinButton)
         .find(|node| node.accesskit_node().label().is_some_and(|name| name.trim_end_matches(':') == label.as_ref()))
-        .expect("the Recent fonts number field")
+        .expect("the Number of Recent Fonts to Display field")
 }
 
 fn type_and_tab(h: &mut H, language: &str, text: &str) {

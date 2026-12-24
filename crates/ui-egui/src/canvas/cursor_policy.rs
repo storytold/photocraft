@@ -7,7 +7,7 @@ use craft::keymap::Mods;
 use photocraft_engine::prefs::PaintingCursor as PaintingPref;
 
 use super::PhotocraftApp;
-use crate::state::Tool;
+use crate::state::{QuickSelectionMode, Tool};
 
 /// Whether an aliased (Pencil) dab of `size` pixels is round rather than its whole square. The dab
 /// fills the pixels whose centres lie within its radius of the grid centre
@@ -21,12 +21,12 @@ pub(crate) fn pencil_tip_is_round(size: f32) -> bool {
 
 /// Whether a brush-tip circle draws its centre mark.
 /// Clone Stamp and Healing Brush stay an empty circle until Option is held, the source-point
-/// cursor (the Healing Brush's ⌥ with Normal Brush Tip shows the sample target instead,
-/// [`source_target`]). Other brushes follow Preferences › Cursors › Show Crosshair in Brush Tip, as
+/// cursor (their ⌥ with Normal Brush Tip shows the sample target instead, [`source_target`]). Other brushes follow Preferences › Cursors › Show Crosshair in Brush Tip, as
 /// in Photoshop; the Background Eraser and the Color Replacement tool (#11934) always show their
 /// sampling hotspot, and the Remove tool its centre + (#12550).
 pub(crate) fn brush_tip_centre(tool: Tool, option: bool, show_crosshair: bool) -> bool {
-    if matches!(tool, Tool::QuickSelection | Tool::SelectionBrush) {
+    // Selection Brush has its own marks; Quick Selection's sign replaces the centre mark where it shows one.
+    if tool == Tool::SelectionBrush {
         return false;
     }
     if matches!(tool, Tool::CloneStamp | Tool::Healing) {
@@ -35,10 +35,10 @@ pub(crate) fn brush_tip_centre(tool: Tool, option: bool, show_crosshair: bool) -
     show_crosshair || matches!(tool, Tool::BackgroundEraser | Tool::ColorReplacement | Tool::Remove)
 }
 
-/// The mark at the centre of Quick Selection's ring with `mods` held: a "−" while ⌥ would subtract
-/// from a selection (#16822). ⇧ alone and no selection keep the plain ring, as in the reference;
-/// ⇧⌥, Control+⌥ (the brush-resize drag) and the options bar's mode were not measured and keep it
-/// too. The Selection Brush's ring always has a mark: "+", or "−" while ⌥ subtracts, with or
+/// The mark at the centre of Quick Selection's ring with `mods` held (#28278): over a document with a
+/// selection "+" for ⇧ and "−" for ⌥ or ⇧⌥; otherwise the options bar's mode, plain for New. With
+/// nothing selected the keys change nothing. Control was not measured: Control+⌥ is the brush-resize
+/// drag, so with it only the mode shows. The Selection Brush's ring always has a mark: "+", or "−" while ⌥ subtracts, with or
 /// without a selection; ⇧ doesn't change it (#20339). On the bar's Subtract the marks swap, as a
 /// stroke does: ⌥ then adds (#16848). `None` for any other tool.
 pub(crate) fn quick_selection_badge(app: &PhotocraftApp, mods: Mods) -> Option<CursorBadge> {
@@ -46,15 +46,32 @@ pub(crate) fn quick_selection_badge(app: &PhotocraftApp, mods: Mods) -> Option<C
         let subtract = crate::retouch_ui::selection_brush_subtracts(app) != mods.alt;
         return Some(if subtract { CursorBadge::Subtract } else { CursorBadge::Add });
     }
-    (app.ui.tool == Tool::QuickSelection && mods.alt && !mods.shift && !mods.ctrl && super::tool_feedback::has_selection(app)).then_some(CursorBadge::Subtract)
+    if app.ui.tool != Tool::QuickSelection {
+        return None;
+    }
+    if (mods.alt || mods.shift) && !mods.ctrl && super::tool_feedback::has_selection(app) {
+        return Some(if mods.alt { CursorBadge::Subtract } else { CursorBadge::Add });
+    }
+    match app.ui.tool_options.quick_selection_mode {
+        QuickSelectionMode::New => None,
+        QuickSelectionMode::Add => Some(CursorBadge::Add),
+        QuickSelectionMode::Subtract => Some(CursorBadge::Subtract),
+    }
 }
 
 /// Whether the brush cursor is the reference's fixed sample target (a small circle with a cross
-/// through the hotspot) at any tip size: the Healing Brush's ⌥, the source point, with Painting
-/// Cursors = Normal Brush Tip (#12113). The other Painting Cursors settings were not measured and
-/// keep the tip with its centre mark ([`brush_tip_centre`]); Caps Lock keeps the precise crosshair.
-pub(crate) fn source_target(tool: Tool, option: bool, painting: PaintingPref, caps_lock: bool) -> bool {
-    tool == Tool::Healing && option && painting == PaintingPref::NormalTip && !caps_lock
+/// through the hotspot) at any tip size: ⌥ with Painting Cursors = Normal Brush Tip, for the Healing
+/// Brush (#12113), the Clone Stamp (#12610) and the Spot Healing Brush (#12561, whose ⌥-click only
+/// alerts). `resize` is Ctrl+⌥, the brush resize drag's chord: the Clone Stamp and the Spot Healing
+/// Brush keep their tip for it. The other Painting Cursors settings were not measured and keep the
+/// tip with its centre mark ([`brush_tip_centre`]); Caps Lock keeps the precise crosshair.
+pub(crate) fn source_target(tool: Tool, option: bool, resize: bool, painting: PaintingPref, caps_lock: bool) -> bool {
+    let sampler = match tool {
+        Tool::Healing => true,
+        Tool::CloneStamp | Tool::SpotHealing => !resize,
+        _ => false,
+    };
+    sampler && option && painting == PaintingPref::NormalTip && !caps_lock
 }
 
 /// The sample target [`source_target`] and the Mixer Brush's ⌥ load show.
@@ -126,21 +143,83 @@ pub(crate) const MAGIC_ERASER_HOTSPOT: egui::Vec2 = egui::vec2(4.6, 18.4);
 /// where a press would land on a component (`path_components::over_component`). ⌘ keeps the light
 /// one; Precise Other Cursors (or Caps Lock, `precise`) the crosshair. `mods` and `at` are the
 /// press's while a drag runs, so the arrow does not flicker under an ⌥-drag: the components move
-/// away from the pointer only on release.
+/// away from the pointer only on release. Lent to a shape tool by ⌘/Ctrl
+/// (`direct_select::lends_path_selection`) it is the solid arrow everywhere (#25464).
 pub(crate) fn path_selection_cursor(app: &PhotocraftApp, mods: Mods, at: Option<[f64; 2]>, precise: bool) -> Cursor {
     if precise {
         return Cursor::Painted(PaintedCursor::Crosshair);
     }
-    let over = mods.alt && !mods.cmd && at.is_some_and(|at| crate::path_components::over_component(app, at));
-    Cursor::Painted(PaintedCursor::arrow(!over))
+    let solid = crate::vector_ui::is_shape_tool(app.ui.tool) || (mods.alt && !mods.cmd && at.is_some_and(|at| crate::path_components::over_component(app, at)));
+    Cursor::Painted(PaintedCursor::arrow(!solid))
+}
+
+/// The selected live gradient stop's Alt sampler uses the standard pipette hotspot, with the normal precise override.
+pub(crate) fn gradient_stop_cursor(precise: bool) -> Cursor {
+    if precise {
+        return PaintedCursor::Crosshair.into();
+    }
+    PaintedCursor::tool(craft::behavior::IconId::new("eyedropper"), egui::vec2(2.0, 22.0), None).into()
+}
+
+/// A selected stop's Alt cursor also covers its overlay part, which otherwise wins over the tool cursor.
+/// The caller has positively identified the active document's primary live-gradient canvas.
+pub(crate) fn gradient_stop_hover_cursor(ui: &egui::Ui, bounds: photocraft_geom::Rect) {
+    use craft::behavior::CursorPriority;
+    use craft::ui::canvas::canvas_space;
+    use craft::ui::runtime::{cursor, env::Env, pointer};
+
+    if pointer::mods(ui.ctx()) != Mods::ALT {
+        return;
+    }
+    let env = Env::of(ui);
+    let Some(space) = canvas_space(&env.view()) else { return };
+    // Space keeps the normal momentary Hand/Zoom cursor, even over a stop.
+    if space.space_held() {
+        return;
+    }
+    let Some(at) = ui
+        .input(|input| input.pointer.hover_pos())
+        .filter(|at| space.view.rect.contains(*at) && ui.ctx().layer_id_at(*at).is_none_or(|layer| layer == ui.layer_id()))
+    else {
+        return;
+    };
+    let doc = space.view.to_doc(at);
+    if (f64::from(bounds.x0)..f64::from(bounds.x1)).contains(&doc.x) && (f64::from(bounds.y0)..f64::from(bounds.y1)).contains(&doc.y) {
+        // Same part priority, requested after the overlay: a live drag still has its higher Drag priority.
+        cursor::request_within(
+            ui.ctx(),
+            gradient_stop_cursor(space.precise()),
+            CursorPriority::Part,
+            cursor::CursorRegion::new(ui.layer_id(), space.view.rect),
+        );
+    }
+}
+
+/// Direct Selection's own pointer off the path overlay's parts (#13220): its hollow arrow, Path Selection's solid one
+/// while Ctrl/Cmd is held (the reference draws it over a segment), and the crosshair for Precise Other Cursors (or Caps
+/// Lock, `precise`). Shift and Ctrl+Alt were not measured, so they keep the hollow arrow.
+pub(crate) fn direct_selection_cursor(mods: Mods, precise: bool) -> Cursor {
+    if precise {
+        return Cursor::Painted(PaintedCursor::Crosshair);
+    }
+    Cursor::Painted(PaintedCursor::arrow(!mods.cmd))
 }
 
 /// Tools on which holding ⌥ (Alt) switches to the Eyedropper: a click or drag sets the
 /// foreground colour, as with the Eyedropper itself (#417, the Background Eraser #11906, the Color
-/// Replacement tool #11914).
+/// Replacement tool #11914, the Magic Eraser #11998).
 pub(crate) fn alt_samples(tool: Tool, mods: craft::keymap::Mods) -> bool {
     // Control+Alt is the brush-resize drag (`brush_resize`), not sampling.
-    mods.alt && !mods.ctrl && matches!(tool, Tool::Brush | Tool::Pencil | Tool::Gradient | Tool::PaintBucket | Tool::BackgroundEraser | Tool::ColorReplacement)
+    mods.alt
+        && !mods.ctrl
+        && matches!(tool, Tool::Brush | Tool::Pencil | Tool::Gradient | Tool::PaintBucket | Tool::BackgroundEraser | Tool::ColorReplacement | Tool::MagicEraser)
+}
+
+/// Whether ⌥ is the Adjustment Brush's Eyedropper stand-in: only while its "Choose an object"
+/// button is on (#20043), so a ⌥ press with the button off stays today's stroke. Control+Alt stays
+/// the brush-resize drag, as in [`alt_samples`].
+pub(crate) fn adjustment_brush_alt_samples(app: &PhotocraftApp, mods: Mods) -> bool {
+    mods.alt && !mods.ctrl && crate::adjustment_brush::choosing(app, app.ui.tool)
 }
 
 /// Whether the Eyedropper can be `tool`'s ⌥ stand-in.
@@ -150,25 +229,132 @@ pub(crate) fn alt_eyedropper(tool: Tool) -> bool {
 
 /// Shape tools whose Alt Eyedropper also updates the tool's Fill.
 pub(super) fn shape_alt_sets_fill(tool: Tool) -> bool {
-    matches!(tool, Tool::Triangle | Tool::CustomShape | Tool::Rectangle | Tool::EllipseShape | Tool::Polygon | Tool::Star)
+    matches!(tool, Tool::Triangle | Tool::CustomShape | Tool::Rectangle | Tool::EllipseShape | Tool::Polygon | Tool::Star | Tool::Line)
 }
 
 /// Whether an Alt press samples the foreground and Fill for a shape tool. Sampling requires Shape
 /// mode, no active shape layer, and a sampleable pixel. The Star keeps Shift+Alt for drawing a
-/// constrained shape from the centre. Control+Alt is excluded, as in [`alt_samples`].
+/// constrained shape from the centre; the Line tool's Shift+Alt was not measured and keeps drawing (#13245).
+/// Control+Alt is excluded, as in [`alt_samples`], and so is ⌘/Ctrl with ⌥, which is Path Selection's press (#25464).
 pub(crate) fn shape_alt_samples(app: &mut PhotocraftApp, mods: Mods, x: f64, y: f64) -> bool {
+    shape_alt_eyedropper(app, mods) && super::sampling::eyedropper_color(app, [x, y]).is_some()
+}
+
+/// Whether an Alt press at document point `at` would sample ([`shape_alt_samples`]), for the pointer before the press
+/// (#28276): it only reads the document, as hovering must run no command. With ⌘ the Move stand-in has the pointer.
+pub(super) fn shape_alt_hover_samples(app: &mut PhotocraftApp, mods: Mods, at: [f64; 2]) -> bool {
+    !mods.cmd && shape_alt_eyedropper(app, mods) && super::hover_sample::eyedropper_finds_color(app, at)
+}
+
+/// The conditions of [`shape_alt_samples`] that don't depend on the point.
+fn shape_alt_eyedropper(app: &PhotocraftApp, mods: Mods) -> bool {
     mods.alt
         && !mods.ctrl
-        && (!mods.shift || app.ui.tool != Tool::Star)
+        && !crate::direct_select::lends_path_selection(app.ui.tool, mods)
+        && (!mods.shift || !matches!(app.ui.tool, Tool::Star | Tool::Line))
         && shape_alt_sets_fill(app.ui.tool)
         && app.ui.tool_options.shape_mode == craft::draw::ui::VectorMode::Shape
         && crate::vector_ui::active_shape_path(app).is_none()
-        && super::sampling::eyedropper_color(app, [x, y]).is_some()
 }
 
 /// Whether ⌥ loads the Mixer Brush with paint from the canvas instead of painting.
 pub(crate) fn alt_loads_mixer(tool: Tool, mods: craft::keymap::Mods) -> bool {
     mods.alt && !mods.ctrl && tool == Tool::MixerBrush
+}
+
+/// Whether `tool` would paint the content of the active, shown type layer (#16815, #28274), in any mode and depth.
+/// Its mask, an alpha channel and Quick Mask keep each tool's own rule. The Gradient keeps its crosshair; the painting
+/// tools not listed here were not measured and keep their cursor, except the Brush and the Paint Bucket, which the last
+/// rule of [`paint_cursor_blocked`] covers.
+fn type_layer_blocks(app: &PhotocraftApp, tool: Tool) -> bool {
+    let measured = matches!(
+        tool,
+        Tool::Pencil
+            | Tool::Eraser
+            | Tool::CloneStamp
+            | Tool::PatternStamp
+            | Tool::Healing
+            | Tool::SpotHealing
+            | Tool::Remove
+            | Tool::MixerBrush
+            | Tool::HistoryBrush
+            | Tool::BackgroundEraser
+            | Tool::MagicEraser
+            | Tool::ColorReplacement
+            | Tool::Blur
+            | Tool::Smudge
+            | Tool::Dodge
+    );
+    let shown_type = || {
+        let state = app.session.active()?;
+        let path = state.doc.layers.index().path(state.active_layer?)?;
+        let layer = state.doc.layer_at(path)?;
+        Some(matches!(layer.content, photocraft_doc::LayerContent::Text(_)) && state.doc.shown_at(path))
+    };
+    measured && shown_type() == Some(true) && crate::brush_refusal::pixels_target(&super::paint_target(app))
+}
+
+/// An 8-bit RGB document: where the #19627 not-allowed targets were measured.
+fn rgb8(state: &photocraft_engine::DocState) -> bool {
+    state.doc.mode == photocraft_doc::ColorMode::Rgb && state.doc.depth == photocraft_color::SampleType::U8
+}
+
+/// Whether a lock keeps `tool` from painting the pixels of the active pixel layer (#28277), in any mode and depth: Lock
+/// All on the layer or a group around it, also while hidden, for every painting tool; Lock Image Pixels on the shown
+/// layer or a group around it (an artboard's was not measured) for the tools measured with it. The Gradient makes a
+/// layer of its own there and keeps its crosshair. Lock Transparent Pixels and Lock Position block no tool. The Color
+/// Replacement tool has its own rule in [`paint_cursor_blocked`].
+pub(crate) fn lock_blocks(app: &PhotocraftApp, tool: Tool) -> bool {
+    let all_blocks = matches!(
+        tool,
+        Tool::Brush
+            | Tool::Pencil
+            | Tool::Eraser
+            | Tool::PaintBucket
+            | Tool::Gradient
+            | Tool::CloneStamp
+            | Tool::PatternStamp
+            | Tool::Healing
+            | Tool::SpotHealing
+            | Tool::Remove
+            | Tool::MixerBrush
+            | Tool::HistoryBrush
+            | Tool::ArtHistoryBrush
+            | Tool::BackgroundEraser
+            | Tool::MagicEraser
+            | Tool::Blur
+            | Tool::Sharpen
+            | Tool::Smudge
+            | Tool::Dodge
+            | Tool::Burn
+            | Tool::Sponge
+    );
+    if !all_blocks {
+        return false;
+    }
+    let pixels_blocks = matches!(tool, Tool::Brush | Tool::Pencil | Tool::PaintBucket | Tool::Dodge | Tool::CloneStamp);
+    let Some(state) = app.session.active() else { return false };
+    let Some(path) = state.active_layer.and_then(|id| state.doc.layers.index().path(id)) else { return false };
+    if !state.doc.layer_at(path).is_some_and(|layer| matches!(layer.content, photocraft_doc::LayerContent::Raster(_))) {
+        return false;
+    }
+    let (all, pixels) = all_and_pixel_locks(&state.doc, path);
+    (all || (pixels_blocks && pixels && state.doc.shown_at(path))) && crate::brush_refusal::pixels_target(&super::paint_target(app))
+}
+
+/// Whether Lock All, and whether Lock Image Pixels, is on the layer at `path` or a group around it. An artboard counts
+/// for Lock All only.
+fn all_and_pixel_locks(doc: &photocraft_doc::Document, path: &[usize]) -> (bool, bool) {
+    let chain = (1..=path.len()).filter_map(|n| doc.layer_at(path.get(..n)?));
+    chain.fold((false, false), |(all, pixels), l| (all || l.locks.all, pixels || (l.locks.pixels && l.artboard().is_none())))
+}
+
+/// Whether `tool` would paint the pixels of the active group or artboard (#13090), shown, hidden or locked, in any
+/// mode and depth. A targeted mask, an alpha channel and Quick Mask keep each tool's own rule. The Gradient keeps its
+/// crosshair, and the Adjustment Brush paints a new layer's mask.
+pub(super) fn group_blocks(app: &PhotocraftApp, tool: Tool) -> bool {
+    let paints = (tool.is_brushlike() && tool != Tool::AdjustmentBrush) || matches!(tool, Tool::PaintBucket | Tool::MagicEraser | Tool::RedEye);
+    paints && crate::brush_refusal::group_pixels_targeted(app)
 }
 
 /// Whether the painting tool shows the not-allowed cursor for its current target. The Color
@@ -178,8 +364,14 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
     use photocraft_doc::LayerContent;
 
     let tool = app.ui.tool;
+    // A group has no pixels of its own (#13090): the press is refused, so the cursor says so first.
+    if group_blocks(app, tool) || lock_blocks(app, tool) {
+        return true;
+    }
     // These tools need a raster layer when painting the content of a Smart Object or fill layer
-    // (#19625). A mask is a different target and keeps each tool's existing cursor rule.
+    // (#19625), in every mode and depth (#28282). A mask is a different target and keeps each tool's
+    // existing cursor rule. The Remove tool has another cursor there, not drawn yet. The Brush keeps its tip where its
+    // press paints a new layer above a Smart Object (Create new layer when brushing).
     if matches!(
         tool,
         Tool::Brush
@@ -187,23 +379,41 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
             | Tool::Eraser
             | Tool::PaintBucket
             | Tool::CloneStamp
+            | Tool::PatternStamp
             | Tool::HistoryBrush
+            | Tool::ArtHistoryBrush
             | Tool::Blur
+            | Tool::Sharpen
             | Tool::Dodge
+            | Tool::Burn
+            | Tool::Sponge
             | Tool::Smudge
             | Tool::SpotHealing
+            | Tool::Healing
             | Tool::MixerBrush
             | Tool::BackgroundEraser
             | Tool::MagicEraser
             | Tool::ColorReplacement
     ) && let Some(state) = app.session.active()
-        && state.doc.mode == photocraft_doc::ColorMode::Rgb
-        && state.doc.depth == photocraft_color::SampleType::U8
         && let Some(path) = state.active_layer.and_then(|id| state.doc.layers.index().path(id))
         && state.doc.layer_at(path).is_some_and(|layer| matches!(layer.content, LayerContent::Smart(_) | LayerContent::Fill(_)))
         && state.doc.shown_at(path)
         && state.selected_layers().len() == 1
         && super::paint_target(app).as_str() == Some("pixels")
+        && !crate::dialogs::rasterize_prompt::press_paints_new_layer(app, tool)
+    {
+        return true;
+    }
+    // The press asks to rasterize a type layer (#28274), so the cursor says so first.
+    if type_layer_blocks(app, tool) {
+        return true;
+    }
+    // The Dodge, Burn, Sponge and Blur tools refuse Indexed Color and Bitmap documents with an alert
+    // (#12686); the cursor says so before the press (#12817), also with Alt held (Dodge and Burn swap,
+    // Blur becomes Sharpen: all refused). The Sharpen and Smudge tools' cursor was not measured.
+    // Any other mode goes on to the rules below.
+    if matches!(tool, Tool::Dodge | Tool::Burn | Tool::Sponge | Tool::Blur)
+        && app.session.active().is_some_and(|state| matches!(state.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap))
     {
         return true;
     }
@@ -242,12 +452,12 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
     }
     // The Background Eraser refuses a layer mask (#18097), an adjustment layer's mask, an alpha
     // channel alone and Quick Mask (#19627), and the composite of a 32-bit document (#18097), and
-    // shows the not-allowed cursor over all of them. The #19627 targets were measured in RGB
-    // documents only; in other modes they keep the tip, as do colour channels.
+    // shows the not-allowed cursor over all of them. The #19627 targets were measured in 8-bit RGB
+    // documents only; in other modes and depths they keep the tip (#20162), as do colour channels.
     if tool == Tool::BackgroundEraser {
         let Some(state) = app.session.active() else { return false };
         let target = super::paint_target(app);
-        let single = if state.doc.mode == photocraft_doc::ColorMode::Rgb {
+        let single = if rgb8(state) {
             matches!(target.as_str(), Some("mask" | "quickMask")) || target.get("channel").is_some()
         } else {
             target.as_str() == Some("mask") && !crate::adjustment_layer_active(state)
@@ -256,12 +466,12 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
         return single || wide;
     }
     // The Magic Eraser refuses a pixel, adjustment or fill layer's mask, an alpha channel alone and
-    // Quick Mask (#19627): the not-allowed cursor instead of its icon. That was measured in RGB
-    // documents; other modes, a group's mask, a smart filter mask, a vector mask and colour channels
-    // were not and keep the icon.
+    // Quick Mask (#19627): the not-allowed cursor instead of its icon. That was measured in 8-bit RGB
+    // documents; other modes and depths (#20162), a group's mask, a smart filter mask, a vector mask
+    // and colour channels were not and keep the icon.
     if tool == Tool::MagicEraser {
         let Some(state) = app.session.active() else { return false };
-        if state.doc.mode != photocraft_doc::ColorMode::Rgb {
+        if !rgb8(state) {
             return false;
         }
         let target = super::paint_target(app);
@@ -279,7 +489,7 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
     let Some(path) = state.active_layer.and_then(|id| state.doc.layers.index().path(id)) else { return false };
     let Some(layer) = state.doc.layer_at(path) else { return false };
     // The Color Replacement tool's refused targets, measured in RGB documents (#17784): a pixel,
-    // adjustment or fill (#19627) layer's mask, an alpha channel, the Quick Mask, one colour channel alone and a
+    // adjustment or fill (#19627, 8-bit only: #20162) layer's mask, an alpha channel, the Quick Mask, one colour channel alone and a
     // smart object. Two colour channels, a group's mask, a disabled mask and a hidden or locked
     // layer were not measured and keep the tip; a vector-mask-only layer paints its pixels.
     if tool == Tool::ColorReplacement && state.doc.mode == photocraft_doc::ColorMode::Rgb {
@@ -291,7 +501,8 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
             Some("mask") => {
                 settled
                     && layer.mask.as_ref().is_some_and(|m| m.enabled)
-                    && matches!(layer.content, LayerContent::Raster(_) | LayerContent::Adjustment(_) | LayerContent::Fill(_))
+                    && (matches!(layer.content, LayerContent::Raster(_) | LayerContent::Adjustment(_))
+                        || matches!(layer.content, LayerContent::Fill(_)) && rgb8(state))
             }
             Some(name) => settled && name == "pixels" && matches!(layer.content, LayerContent::Smart(_)),
             None if target.get("channel").is_some() => true,
@@ -305,19 +516,14 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
         // #17788: Lock All on the layer or anything around it, also on a hidden layer, and Lock
         // Image Pixels on the shown layer or a group around it (an artboard's was not measured).
         // The active group or artboard itself counts as the layer.
-        let chain = (1..=path.len()).filter_map(|n| state.doc.layer_at(path.get(..n)?));
-        let (all, pixels) = chain.fold((false, false), |(all, pixels), l| (all || l.locks.all, pixels || (l.locks.pixels && l.artboard().is_none())));
+        let (all, pixels) = all_and_pixel_locks(&state.doc, path);
         return (all || (pixels && state.doc.shown_at(path))) && crate::brush_refusal::pixels_target(&super::paint_target(app));
     }
     if tool == Tool::MixerBrush {
         // #11957 checks the active layer's own Lock All for the Mixer Brush.
         return layer.locks.all;
     }
-    let blocked = match &layer.content {
-        LayerContent::Raster(_) => state.doc.locks_at(path).all,
-        LayerContent::Text(_) => matches!(tool, Tool::Brush | Tool::PaintBucket),
-        _ => false,
-    };
+    let blocked = matches!(layer.content, LayerContent::Text(_)) && matches!(tool, Tool::Brush | Tool::PaintBucket);
     blocked && state.doc.shown_at(path) && crate::brush_refusal::pixels_target(&super::paint_target(app))
 }
 
@@ -329,7 +535,7 @@ mod tests {
     #[test]
     fn brush_tip_centre_rule() {
         let rows = [
-            (Tool::QuickSelection, true, true, false),
+            (Tool::QuickSelection, true, true, true),
             (Tool::CloneStamp, false, false, false),
             (Tool::CloneStamp, true, false, true),
             (Tool::CloneStamp, false, true, true),
@@ -354,8 +560,16 @@ mod tests {
 mod color_replacement_cursor_tests;
 
 #[cfg(test)]
+#[path = "../clone_stamp_alt_cursor_tests.rs"]
+mod clone_stamp_alt_cursor_tests;
+
+#[cfg(test)]
 #[path = "../healing_alt_cursor_tests.rs"]
 mod healing_alt_cursor_tests;
+
+#[cfg(test)]
+#[path = "../small_tip_cursor_tests.rs"]
+mod small_tip_cursor_tests;
 
 #[cfg(test)]
 #[path = "paint_bucket_cursor_tests.rs"]
@@ -370,16 +584,36 @@ mod marquee_outline_drag_cursor_tests;
 mod quick_selection_cursor_tests;
 
 #[cfg(test)]
+#[path = "../quick_selection_show_crosshair_tests.rs"]
+mod quick_selection_show_crosshair_tests;
+
+#[cfg(test)]
 #[path = "object_selection_cursor_tests.rs"]
 mod object_selection_cursor_tests;
+
+#[cfg(test)]
+#[path = "neutral_cursor_tests.rs"]
+mod neutral_cursor_tests;
+
+#[cfg(test)]
+#[path = "group_cursor_tests.rs"]
+mod group_cursor_tests;
 
 #[cfg(test)]
 #[path = "smart_fill_cursor_tests.rs"]
 mod smart_fill_cursor_tests;
 
 #[cfg(test)]
+#[path = "type_layer_cursor_tests.rs"]
+mod type_layer_cursor_tests;
+
+#[cfg(test)]
 #[path = "rectangle_alt_eyedropper_tests.rs"]
 mod rectangle_alt_eyedropper_tests;
+
+#[cfg(test)]
+#[path = "shape_alt_hover_cursor_tests.rs"]
+mod shape_alt_hover_cursor_tests;
 
 #[cfg(test)]
 #[path = "ellipse_alt_eyedropper_tests.rs"]
@@ -388,6 +622,10 @@ mod ellipse_alt_eyedropper_tests;
 #[cfg(test)]
 #[path = "polygon_alt_eyedropper_tests.rs"]
 mod polygon_alt_eyedropper_tests;
+
+#[cfg(test)]
+#[path = "../spot_healing_alt_cursor_tests.rs"]
+mod spot_healing_alt_cursor_tests;
 
 #[cfg(test)]
 #[path = "triangle_alt_eyedropper_tests.rs"]
@@ -422,6 +660,10 @@ mod color_replacement_pixel_lock_cursor_tests;
 mod art_history_mode_cursor_tests;
 
 #[cfg(test)]
+#[path = "toning_mode_cursor_tests.rs"]
+mod toning_mode_cursor_tests;
+
+#[cfg(test)]
 #[path = "background_eraser_target_cursor_tests.rs"]
 mod background_eraser_target_cursor_tests;
 
@@ -444,3 +686,15 @@ mod marquee_mode_badge_no_selection_tests;
 #[cfg(test)]
 #[path = "history_brush_source_cursor_tests.rs"]
 mod history_brush_source_cursor_tests;
+
+#[cfg(test)]
+#[path = "caps_lock_other_cursors_tests.rs"]
+mod caps_lock_other_cursors_tests;
+
+#[cfg(test)]
+#[path = "line_alt_eyedropper_tests.rs"]
+mod line_alt_eyedropper_tests;
+
+#[cfg(test)]
+#[path = "../magic_eraser_alt_eyedropper_tests.rs"]
+mod magic_eraser_alt_eyedropper_tests;

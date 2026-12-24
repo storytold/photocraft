@@ -15,6 +15,16 @@ const COMMAND: &str = "layer.frame.convert";
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 fn dialog(text: bool) -> (H, DialogId, LayerId) {
+    dialog_with(text, false)
+}
+
+/// `selected`: a selection smaller than the layer is active, which narrows its transform box.
+fn dialog_with(text: bool, selected: bool) -> (H, DialogId, LayerId) {
+    dialog_for(text, selected, [200, 60, 80, 60])
+}
+
+/// `rect`: the shape's rectangle, when the dialog is for a shape.
+fn dialog_for(text: bool, selected: bool, rect: [i32; 4]) -> (H, DialogId, LayerId) {
     let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
@@ -24,8 +34,11 @@ fn dialog(text: bool) -> (H, DialogId, LayerId) {
             app.run("type.create", json!({"x": 100, "y": 100, "text": "Text", "size": 28})).unwrap();
             app.run("layer.setProps", json!({"name": "Text"})).unwrap();
         } else {
-            app.run("shape.create", json!({"kind": "rect", "rect": [200, 60, 80, 60], "fill": "#e07020"})).unwrap();
+            app.run("shape.create", json!({"kind": "rect", "rect": rect, "fill": "#e07020"})).unwrap();
             app.run("layer.setProps", json!({"name": "Rect"})).unwrap();
+        }
+        if selected {
+            app.run("select.rect", json!({"x": 210, "y": 70, "width": 30, "height": 20})).unwrap();
         }
         app
     });
@@ -62,13 +75,146 @@ fn rect_dialog_opens_with_its_name_size_and_plain_fields() {
 }
 
 #[test]
-fn text_dialog_uses_the_existing_transform_bounds() {
+fn text_dialog_uses_the_outline_the_frame_is_sized_from() {
     let (h, id, layer) = dialog(true);
     let st = h.state().session.active().unwrap();
-    let bounds = photocraft_engine::transform_cmds::transform_frame(&st.doc, st.doc.layer(layer).unwrap());
+    let layer = st.doc.layer(layer).unwrap();
+    // The frame is sized from the glyph outline, so the defaults are the outline's size, not the
+    // text box Free Transform frames: OK with them leaves the outline as it is (#20036).
+    let (w, h_) = photocraft_engine::frame_cmds::convert_size(&st.doc, layer).unwrap();
+    let text_box = photocraft_engine::transform_cmds::transform_frame(&st.doc, layer);
+    assert!(f64::from(text_box.height()) > h_, "the text box is taller than the outline");
     assert_eq!(fields(h.state(), id).text("name"), Some("Text"));
-    assert_eq!(fields(h.state(), id).number("width"), Some(f64::from(bounds.width().max(1))));
-    assert_eq!(fields(h.state(), id).number("height"), Some(f64::from(bounds.height().max(1))));
+    assert_eq!(fields(h.state(), id).number("width"), Some(w.round().max(1.0)));
+    assert_eq!(fields(h.state(), id).number("height"), Some(h_.round().max(1.0)));
+}
+
+/// #19453: OK with the opening Width and Height converts exactly as no size does, with a selection
+/// narrowing the layer's transform box and for type, whose glyph outline is not whole pixels.
+#[test]
+fn ok_with_the_defaults_converts_as_no_size_does() {
+    for (text, selected) in [(false, true), (true, false), (true, true)] {
+        let (mut h, _, layer) = dialog_with(text, selected);
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(4);
+        assert!(h.state().framework.dialogs.is_empty());
+        let from_dialog = frame(h.state(), layer).frame.as_ref().expect("converted").transform.m;
+        h.state_mut().session.undo();
+        h.state_mut().run(COMMAND, json!({"layer": layer.0})).unwrap();
+        let no_size = frame(h.state(), layer).frame.as_ref().unwrap().transform.m;
+        assert_eq!(from_dialog, no_size, "text {text}, selection {selected}");
+    }
+}
+
+/// #19453: an outline outside the range the fields take (their 4..32000 clamp) shows the clamped
+/// size, and OK with it unchanged still converts as no size does: the frame is neither resized nor moved.
+#[test]
+fn ok_with_defaults_converts_as_no_size_does_for_outlines_outside_the_field_range() {
+    for rect in [[200, 60, 2, 2], [0, 0, 40_000, 40_000]] {
+        let (mut h, id, layer) = dialog_for(false, false, rect);
+        let shown = fields(h.state(), id).number("width").unwrap();
+        assert_ne!(shown, f64::from(rect[2]), "the field clamps the outline's size {rect:?}");
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(4);
+        assert!(h.state().framework.dialogs.is_empty());
+        let from_dialog = frame(h.state(), layer).frame.as_ref().expect("converted").transform.m;
+        h.state_mut().session.undo();
+        h.state_mut().run(COMMAND, json!({"layer": layer.0})).unwrap();
+        let no_size = frame(h.state(), layer).frame.as_ref().unwrap().transform.m;
+        assert_eq!(from_dialog, no_size, "rect {rect:?}");
+    }
+}
+
+/// A dialog that opens on recorded params (an action step's dialog) sends its Width and Height as
+/// they are, even when they are the outline's whole pixels: only the menu's own defaults drop.
+#[test]
+fn ok_on_recorded_sizes_sends_them_unchanged() {
+    let (mut h, menu_dialog, layer) = dialog(true);
+    let (width, height) = {
+        let fields = fields(h.state(), menu_dialog);
+        // Recorded sizes are whole numbers; the fields ignore a float seed.
+        (fields.number("width").unwrap() as i64, fields.number("height").unwrap() as i64)
+    };
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(4);
+    assert!(h.state().framework.dialogs.is_empty());
+    let recorded = json!({"layer": layer.0, "name": "Text", "width": width, "height": height});
+    let fixed = recorded.as_object().unwrap().clone();
+    crate::filter_dialog::open_with_spec(h.state_mut(), COMMAND, "Add Frame to Layer", r#"{"name":text,"width":1..300000=100,"height":1..300000=100}"#, fixed);
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(4);
+    assert!(h.state().framework.dialogs.is_empty());
+    let from_dialog = frame(h.state(), layer).frame.as_ref().expect("converted").transform.m;
+    h.state_mut().session.undo();
+    h.state_mut().run(COMMAND, recorded).unwrap();
+    let sized = frame(h.state(), layer).frame.as_ref().unwrap().transform.m;
+    h.state_mut().session.undo();
+    h.state_mut().run(COMMAND, json!({"layer": layer.0})).unwrap();
+    let no_size = frame(h.state(), layer).frame.as_ref().unwrap().transform.m;
+    assert_ne!(sized, no_size, "the type outline is not whole pixels, so the recorded size differs from none");
+    assert_eq!(from_dialog, sized, "the recorded Width and Height reach the command");
+}
+
+/// A recorded step that kept no Width or Height (OK on the defaults drops them) opens on the layer's
+/// size, not the generic fields' 100 × 100; a step that kept its size opens on it.
+#[test]
+fn recorded_step_without_a_size_opens_on_the_layers_size() {
+    let (mut h, menu_dialog, layer) = dialog(false);
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(4);
+    assert!(h.state().framework.dialogs.is_empty());
+    let _ = menu_dialog;
+    for (step, want) in
+        [(json!({"layer": layer.0, "name": "Rect"}), (80.0, 60.0)), (json!({"layer": layer.0, "name": "Rect", "width": 50, "height": 40}), (50.0, 40.0))]
+    {
+        let id = crate::panels::actions::open_recorded_editor(h.state_mut(), COMMAND, &step).unwrap();
+        h.run_steps(4);
+        assert_eq!(fields(h.state(), id).number("width"), Some(want.0), "{step}");
+        assert_eq!(fields(h.state(), id).number("height"), Some(want.1), "{step}");
+    }
+}
+
+/// A step that names its layer opens on that layer's size, not the active layer's.
+#[test]
+fn recorded_step_naming_a_layer_opens_on_that_layers_size() {
+    let (mut h, _, _) = dialog(false);
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(4);
+    h.state_mut().run("layer.new.layer", json!({"name": "Other"})).unwrap();
+    for layer in [json!("Rect"), json!({"name": "Rect"})] {
+        let step = json!({"layer": layer, "name": "Framed"});
+        let id = crate::panels::actions::open_recorded_editor(h.state_mut(), COMMAND, &step).unwrap();
+        h.run_steps(4);
+        let size = (fields(h.state(), id).number("width"), fields(h.state(), id).number("height"));
+        assert_eq!(size, (Some(80.0), Some(60.0)), "{step}");
+    }
+}
+
+/// #19453: the Width the step editor filled in itself is sent only once changed; the Height the step
+/// recorded is always sent.
+#[test]
+fn recorded_step_editor_sends_a_filled_in_size_only_when_changed() {
+    let (mut h, _, layer) = dialog(true);
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(4);
+    let step = json!({"layer": layer.0, "name": "Text", "height": 40});
+    let id = crate::panels::actions::open_recorded_editor(h.state_mut(), COMMAND, &step).unwrap();
+    h.run_steps(4);
+    let answer = |h: &H| {
+        let mut params = crate::filter_dialog::command_params(COMMAND, fields(h.state(), id));
+        crate::menus::drop_unchanged_frame_size(COMMAND, &crate::dialogs::params::captured(h.state(), COMMAND), &mut params);
+        params
+    };
+    let unchanged = answer(&h);
+    assert!(unchanged.get("width").is_none(), "{unchanged}");
+    assert_eq!(unchanged["height"].as_f64(), Some(40.0), "{unchanged}");
+    // The field takes whole numbers only.
+    let width = fields(h.state(), id).number("width").unwrap() as i64 + 10;
+    set(h.state_mut(), id, "width", json!(width)).unwrap();
+    h.run_steps(2);
+    let changed = answer(&h);
+    assert_eq!(changed["width"].as_f64(), Some(width as f64), "{changed}");
 }
 
 #[test]
@@ -215,6 +361,40 @@ fn frame_from_layers_menu_and_named_row_requests_open_before_a_single_confirmed_
 }
 
 #[test]
+fn frame_from_layers_checks_the_target_before_opening_the_dialog() {
+    const FROM_LAYERS: &str = "layer.new.frameFromLayers";
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    PhotocraftApp::setup_context(&ctx, Default::default());
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Pixel layer"})).unwrap();
+    let pixels = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.new.group", json!({"name": "Group"})).unwrap();
+    let group = app.session.active().unwrap().active_layer.unwrap();
+    let frame = app.run("layer.new.frame", json!({"x": 4, "y": 4, "width": 20, "height": 20})).unwrap()["layer"].as_u64().unwrap();
+    let before = history(&app);
+
+    app.session.set_active_layer(Some(pixels));
+    for (target, expected) in [(group.0, "a group can't be framed"), (frame, "the layer is already a frame")] {
+        let err = crate::menus::invoke(&mut app, &ctx, FROM_LAYERS, json!({"layer": target})).unwrap_err();
+        assert!(err.contains(expected), "{err}");
+        assert!(app.framework.dialogs.is_empty());
+        assert_eq!(app.session.active().unwrap().selected_layers(), &[pixels]);
+        assert_eq!(history(&app), before);
+    }
+
+    app.session.set_active_layer(Some(group));
+    let err = crate::menus::invoke(&mut app, &ctx, FROM_LAYERS, json!({})).unwrap_err();
+    assert!(err.contains("a group can't be framed"), "{err}");
+    assert!(app.framework.dialogs.is_empty());
+
+    let reply = crate::menus::invoke(&mut app, &ctx, FROM_LAYERS, json!({"layer": pixels.0})).unwrap();
+    assert_eq!(reply["dialog"], top(&app).value().to_string());
+    assert_eq!(app.session.active().unwrap().selected_layers(), &[group]);
+    assert_eq!(history(&app), before);
+}
+
+#[test]
 fn frame_dialog_refuses_another_document_and_accepts_the_original_again() {
     for command in [COMMAND, "layer.new.frameFromLayers"] {
         for pointer in [false, true] {
@@ -251,5 +431,39 @@ fn frame_dialog_refuses_another_document_and_accepts_the_original_again() {
             assert!(h.state().framework.dialogs.is_empty());
             assert_eq!(history(h.state()), before + 1, "returning to the original document can still confirm once");
         }
+    }
+}
+
+/// #21724: Frame from Layers confirmed at the size it opened with records no size, so the step
+/// fits the layers it plays on and saves to .atn; a size the user typed is still recorded.
+#[test]
+fn frame_from_layers_records_its_size_only_when_changed() {
+    use photocraft_engine::actions_cmds::ActionsExt;
+
+    const FROM_LAYERS: &str = "layer.new.frameFromLayers";
+    for changed in [false, true] {
+        let (mut h, id, _) = dialog(false);
+        let ctx = h.ctx.clone();
+        crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+        h.state_mut().run("layer.rasterize.shape", json!({})).unwrap();
+        h.state_mut().run("actions.record", json!({})).unwrap();
+        let (_, action) = h.state().session.recording.target.unwrap();
+        crate::menus::invoke(h.state_mut(), &ctx, FROM_LAYERS, json!({})).unwrap();
+        h.run_steps(3);
+        if changed {
+            let id = top(h.state());
+            set(h.state_mut(), id, "width", json!(160)).unwrap();
+        }
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(4);
+        h.state_mut().run("actions.stop", json!({})).unwrap();
+        let action = h.state().session.actions().list.action(action).unwrap();
+        let step = action.steps.iter().find(|step| step.command == FROM_LAYERS).unwrap();
+        if changed {
+            assert_eq!(step.params["width"].as_f64(), Some(160.0), "{}", step.params);
+            continue;
+        }
+        assert!(step.params.get("width").is_none() && step.params.get("height").is_none(), "{}", step.params);
+        photocraft_engine::atn_cmds::export("Set", &[action], &[], false).expect("the step saves to .atn");
     }
 }

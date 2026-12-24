@@ -137,8 +137,8 @@ impl Desktop {
                 app.ui.views[idx].pending.clear();
             }
             let docs: [_; 2] = [app.session.documents()[0].doc.id, app.session.documents()[1].doc.id];
-            ids.0 = app.ui.document_windows.float(&docs[0], Rect::from_min_size(pos2(80.0, 80.0), vec2(650.0, 500.0))).unwrap();
-            ids.1 = app.ui.document_windows.float(&docs[1], Rect::from_min_size(pos2(760.0, 80.0), vec2(650.0, 500.0))).unwrap();
+            ids.0 = app.ui.document_windows.float(&crate::state::ViewKey::first(docs[0]), Rect::from_min_size(pos2(80.0, 80.0), vec2(650.0, 500.0))).unwrap();
+            ids.1 = app.ui.document_windows.float(&crate::state::ViewKey::first(docs[1]), Rect::from_min_size(pos2(760.0, 80.0), vec2(650.0, 500.0))).unwrap();
             app
         });
         let mut result = Self { h, host, a: ids.0, b: ids.1 };
@@ -159,7 +159,7 @@ impl Desktop {
         self.host.borrow().windows.iter().find(|(_, (name, _))| name.contains(if b { "Source B" } else { "Source A" })).map(|(&id, _)| id).unwrap()
     }
     fn at(&self, b: bool, point: [f64; 2]) -> Pos2 {
-        let host = CanvasHost { idx: if b { 1 } else { 0 }, window: Some(if b { self.b } else { self.a }) };
+        let host = CanvasHost { idx: if b { 1 } else { 0 }, window: Some(if b { self.b } else { self.a }), view: 0 };
         let view = ToolHost::shown_space(&self.h.ctx, host.canvas_id()).unwrap().view;
         let at = view.to_screen(Point::new(point[0], point[1]));
         assert!(view.rect.contains(at));
@@ -196,23 +196,24 @@ fn inactive_floating_click_uses_its_own_document_layer_and_zoom_for_all_options(
     let before = saved(desktop.h.state());
     for source in SampleSource::ALL {
         for size in SampleSize::ALL {
+            // Alt picks the destination swatch for the same document sample.
+            let state = &desktop.h.state().session.documents()[1];
+            let expected = photocraft_engine::sample_cmds::sample_color_at(
+                &state.doc,
+                state.active_layer,
+                150.0,
+                150.0,
+                size.pixels(),
+                Some(0.5),
+                photocraft_engine::sample_cmds::SampleLayers::parse(source.id()).unwrap(),
+            );
+            assert!(expected[3] > 0.0);
             for alt in [false, true] {
                 let app = desktop.h.state_mut();
                 app.ui.tool_options.eyedropper.source = source;
                 app.ui.tool_options.eyedropper.size = size;
                 app.run("tools.setColors", json!({"foreground":"#112233","background":"#334455"})).unwrap();
                 let untouched = if alt { app.session.tools.foreground } else { app.session.tools.background };
-                let state = &app.session.documents()[1];
-                let expected = photocraft_engine::sample_cmds::sample_color_at(
-                    &state.doc,
-                    state.active_layer,
-                    150.0,
-                    150.0,
-                    size.pixels(),
-                    Some(0.5),
-                    photocraft_engine::sample_cmds::SampleLayers::parse(source.id()).unwrap(),
-                );
-                assert!(expected[3] > 0.0);
                 desktop.click(true, [150.0, 150.0], if alt { Modifiers::ALT } else { Modifiers::NONE });
                 let app = desktop.h.state();
                 let actual = if alt { app.session.tools.background } else { app.session.tools.foreground };
@@ -279,12 +280,41 @@ fn a_press_after_an_eyedropper_sample_in_the_focused_window_edits_that_windows_d
     desktop.h.state_mut().ui.tool_options.eyedropper.source = SampleSource::All;
     desktop.click(true, [250.0, 200.0], Modifiers::NONE);
     assert_eq!(desktop.h.state().session.active_index(), Some(0), "the sample leaves A active");
-    // Shift skips the scoped sample: the press places a colour sampler, which belongs to the window's document.
+    // The first Shift press activates the inactive document without editing either document.
+    desktop.click(true, [150.0, 150.0], Modifiers::SHIFT);
+    let app = desktop.h.state();
+    let samplers: Vec<usize> = app.session.documents().iter().map(|state| state.color_samplers.len()).collect();
+    assert_eq!(samplers, [0, 0], "activation adds no colour sampler");
+    assert_eq!(app.session.active_index(), Some(1), "the focused window's document is active for its next press");
     desktop.click(true, [150.0, 150.0], Modifiers::SHIFT);
     let app = desktop.h.state();
     let samplers: Vec<usize> = app.session.documents().iter().map(|state| state.color_samplers.len()).collect();
     assert_eq!(samplers, [0, 1], "the colour sampler lands in B, never in A");
-    assert_eq!(app.session.active_index(), Some(1), "the focused window's document is active for its next press");
+}
+
+pub(crate) fn verify_inactive_floating_drag() {
+    let mut desktop = Desktop::new();
+    desktop.h.state_mut().ui.tool_options.eyedropper.source = SampleSource::Current;
+    let before = saved(desktop.h.state());
+    let from = desktop.at(true, [350.0, 150.0]);
+    let to = desktop.at(true, [150.0, 150.0]);
+    let b = desktop.viewport(true);
+    let old = desktop.h.state().session.tools.foreground;
+    desktop.event(true, Event::PointerMoved(from));
+    // The OS focuses the window with the press, as in `Desktop::click`: a hover alone never focuses it.
+    desktop.host.borrow_mut().focused = Some(b);
+    desktop.event(true, Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    assert_eq!(desktop.h.state().session.tools.foreground, old);
+    assert_eq!(desktop.h.state().session.active_index(), Some(0), "press does not activate B");
+    desktop.steps(2);
+    assert_eq!(desktop.h.state().session.active_index(), Some(0), "OS focus during the hold does not activate B");
+    desktop.event(true, Event::PointerMoved(to));
+    near(desktop.h.state().session.tools.foreground, [20.0 / 255.0, 180.0 / 255.0, 200.0 / 255.0]);
+    assert_eq!(desktop.h.state().session.active_index(), Some(0), "drag does not activate B");
+    desktop.event(true, Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    desktop.steps(2);
+    assert_eq!(desktop.h.state().session.active_index(), Some(0));
+    assert_eq!(saved(desktop.h.state()), before);
 }
 
 #[test]
@@ -366,4 +396,65 @@ fn a_key_from_b_keeps_its_document_when_focus_changes_before_the_drain() {
     assert_eq!(app.session.documents()[0].history.past_len(), before[0].1);
     assert_ne!(app.session.documents()[1].doc.layers.len(), before[1].0.layers.len(), "B's queued edit still applies to B");
     assert_eq!(app.session.documents()[1].history.past_len(), before[1].1 + 1);
+}
+
+#[test]
+fn first_brush_stroke_follows_focus_between_floating_documents() {
+    let mut desktop = Desktop::new();
+    desktop.h.state_mut().ui.tool = Tool::Brush;
+    desktop.steps(2);
+
+    for b in [true, false] {
+        let index = usize::from(b);
+        let before = saved(desktop.h.state());
+        let from = desktop.at(b, [160.0, 180.0]);
+        let to = desktop.at(b, [230.0, 180.0]);
+        desktop.event(b, Event::PointerMoved(from));
+        assert_eq!(desktop.h.state().session.active_index(), Some(1 - index), "hover leaves the previous window active");
+
+        let viewport = desktop.viewport(b);
+        desktop.host.borrow_mut().focused = Some(viewport);
+        desktop.event(b, Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        let live_target = desktop.h.state().live_stroke.as_ref().map(|stroke| stroke.doc);
+        desktop.event(b, Event::PointerMoved(to));
+        desktop.event(b, Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        desktop.steps(2);
+
+        let after = saved(desktop.h.state());
+        assert_eq!(desktop.h.state().session.active_index(), Some(index));
+        assert_eq!(live_target, Some(before[index].0), "the press previews in the clicked window; A/B state before {before:?}, after release {after:?}");
+        assert_eq!(after[1 - index], before[1 - index], "the previous window stays untouched");
+        assert_eq!(after[index].2, before[index].2 + 1, "one stroke in the clicked window's History");
+    }
+}
+
+#[test]
+fn first_right_erase_follows_focus_between_floating_documents() {
+    let mut desktop = Desktop::new();
+    desktop.h.state_mut().ui.tool = Tool::Eraser;
+    desktop.h.state_mut().run("prefs.set", json!({"path": "tools.rightClickWithPaintingTools", "value": "erase"})).unwrap();
+    desktop.steps(2);
+
+    for b in [true, false] {
+        let index = usize::from(b);
+        let before = saved(desktop.h.state());
+        let from = desktop.at(b, [160.0, 180.0]);
+        let to = desktop.at(b, [230.0, 180.0]);
+        desktop.event(b, Event::PointerMoved(from));
+        assert_eq!(desktop.h.state().session.active_index(), Some(1 - index), "hover leaves the previous window active");
+
+        let viewport = desktop.viewport(b);
+        desktop.host.borrow_mut().focused = Some(viewport);
+        desktop.event(b, Event::PointerButton { pos: from, button: PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE });
+        let live_target = desktop.h.state().live_stroke.as_ref().map(|stroke| stroke.doc);
+        desktop.event(b, Event::PointerMoved(to));
+        desktop.event(b, Event::PointerButton { pos: to, button: PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE });
+        desktop.steps(2);
+
+        let after = saved(desktop.h.state());
+        assert_eq!(desktop.h.state().session.active_index(), Some(index));
+        assert_eq!(live_target, Some(before[index].0), "the right press erases in the clicked window; A/B state before {before:?}, after release {after:?}");
+        assert_eq!(after[1 - index], before[1 - index], "the previous window stays untouched");
+        assert_eq!(after[index].2, before[index].2 + 1, "one erase in the clicked window's History");
+    }
 }

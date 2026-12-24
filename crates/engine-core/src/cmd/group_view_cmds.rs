@@ -44,14 +44,51 @@ fn set_all(layers: &mut [Layer], expanded: bool) -> usize {
     n
 }
 
+/// Whether any group but `skip`, at any depth, is closed: the arrow menu then offers Open Other Groups.
+/// Frames are one row that stays closed, so they are not counted.
+fn other_closed(layers: &[Layer], skip: LayerId) -> bool {
+    layers.iter().any(|l| match &l.content {
+        LayerContent::Group(_) if l.frame.is_some() => false,
+        LayerContent::Group(g) => (l.id != skip && !g.expanded) || other_closed(&g.children, skip),
+        _ => false,
+    })
+}
+
+/// Sets every group but `skip` to `expanded`, nested ones too (also those inside `skip`); `skip` keeps its state.
+/// Frames are left alone: the panel shows a frame as one row, and an open frame would let its hidden child take
+/// the selection ([`crate::layer_multi_cmds::deletion_neighbours`]).
+fn set_others(layers: &mut [Layer], skip: LayerId, expanded: bool) -> usize {
+    let mut n = 0;
+    for l in layers {
+        let id = l.id;
+        if l.frame.is_some() {
+            continue;
+        }
+        if let LayerContent::Group(g) = &mut l.content {
+            if id != skip {
+                g.expanded = expanded;
+                n += 1;
+            }
+            n += set_others(&mut g.children, skip, expanded);
+        }
+    }
+    n
+}
+
 /// `{"layer":id?,"expanded":bool?,"all":bool?}`: open or close a group (no `expanded`: toggle).
 /// With `all`, every group in the document takes the new state (Photoshop's ⌥-click on a
 /// disclosure triangle); without a layer, `all` toggles from "any group open". Without a layer,
 /// closing every group is the panel's Collapse All Groups: one `Collapse All Groups` history
-/// step (#17363); the row-addressed form and a single toggle stay view changes.
+/// step (#17363); the row-addressed form and a single toggle stay view changes. With `others`,
+/// every group but the layer takes the new state, the arrow menu's Open Other Groups / Close All
+/// Other Groups (#17358); without `expanded` they open when any of them is closed. A view change.
 fn set_expanded(s: &mut Session, p: &Value) -> Result<Value> {
     let want = opt_bool(p, "expanded")?;
     let all = opt_bool(p, "all")?.unwrap_or(false);
+    let others = opt_bool(p, "others")?.unwrap_or(false);
+    if all && others {
+        return Err(bad("`all` and `others` cannot be combined"));
+    }
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let layer = match p.get("layer") {
         None | Some(Value::Null) if all => None,
@@ -65,6 +102,13 @@ fn set_expanded(s: &mut Session, p: &Value) -> Result<Value> {
         },
         None => st.doc.walk().iter().any(|(_, _, l)| matches!(&l.content, LayerContent::Group(g) if g.expanded)),
     };
+    if others {
+        let id = layer.ok_or_else(|| bad("no layer"))?;
+        let expanded = want.unwrap_or_else(|| other_closed(&st.doc.layers, id));
+        let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+        let changed = set_others(&mut Arc::make_mut(st.doc_mut()).layers, id, expanded);
+        return Ok(json!({"expanded": expanded, "groups": changed}));
+    }
     let expanded = want.unwrap_or(!current);
     if all && layer.is_none() && !expanded && current {
         // The panel's Collapse All Groups, unlike any other use of this command: one history
@@ -126,7 +170,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Expand/Collapse Group",
         menu: &[],
         shortcut: None,
-        params: r##"{"layer":id?,"expanded":bool?,"all":bool?} (no expanded: toggle; all: every group; the layer-less close-all is the panel's Collapse All Groups, one undo step; a single or row-addressed toggle is not)"##,
+        params: r##"{"layer":id?,"expanded":bool?,"all":bool?,"others":bool?} (no expanded: toggle; all: every group; others: every group but the layer, no expanded: open when one of them is closed; the layer-less close-all is the panel's Collapse All Groups, one undo step; a single or row-addressed toggle is not)"##,
         enabled: has_group,
         run: set_expanded,
         journal: false,
@@ -143,8 +187,7 @@ mod tests {
         s.execute("layer.new.layer", json!({"name": "deep"})).unwrap();
         let inner = s.execute("layer.groupLayers", json!({"name": "inner"})).unwrap()["layer"].as_u64().unwrap();
         let outer = s.execute("layer.groupLayers", json!({"layer": inner, "name": "outer"})).unwrap()["layer"].as_u64().unwrap();
-        // Group Layers creates collapsed groups; the tests start from both open.
-        assert!(!expanded(&s, inner) && !expanded(&s, outer));
+        // The tests start from both open.
         s.execute(ID, json!({"all": true, "expanded": true})).unwrap();
         (s, inner, outer)
     }
@@ -184,6 +227,27 @@ mod tests {
     }
 
     #[test]
+    fn others_leaves_frames_closed() {
+        let (mut s, inner, outer) = session();
+        let pixels = s.execute("layer.new.layer", json!({"name": "framed"})).unwrap()["layer"].as_u64().unwrap();
+        // A frame takes a layer with ink: an empty one has nothing to crop its smart object to.
+        s.edit("ink", |doc, _| {
+            let fmt = doc.pixel_format();
+            let surface = doc.layer_mut(LayerId(pixels)).and_then(Layer::surface_mut).ok_or(EngineError::NoLayer(LayerId(pixels)))?;
+            surface.fill_rect(photocraft_geom::Rect::new(0, 0, 8, 8), &photocraft_raster::from_rgba(&fmt, [0.2, 0.4, 0.8, 1.0]));
+            Ok(())
+        })
+        .unwrap();
+        let frame = s.execute("layer.new.frame", json!({"x": 0, "y": 0, "width": 8, "height": 8, "layer": pixels})).unwrap()["layer"].as_u64().unwrap();
+        assert!(!expanded(&s, frame), "a frame starts as one closed row");
+        s.execute(ID, json!({"layer": inner, "others": true, "expanded": true})).unwrap();
+        assert!(expanded(&s, outer) && !expanded(&s, frame), "Open Other Groups opens groups, not frames");
+        // With every real group open, the closed frame does not make the toggle open again.
+        assert_eq!(s.execute(ID, json!({"layer": outer, "others": true})).unwrap()["expanded"], false);
+        assert!(!expanded(&s, inner) && !expanded(&s, frame));
+    }
+
+    #[test]
     fn bad_params_fail_gracefully() {
         let (mut s, _, _) = session();
         let bg = s.active().unwrap().doc.layers[0].id.0;
@@ -194,6 +258,9 @@ mod tests {
             json!({"layer": -1}),
             json!({"expanded": "yes", "all": true}),
             json!({"all": 3}),
+            json!({"layer": bg, "others": true}),
+            json!({"others": 1}),
+            json!({"all": true, "others": true}),
         ] {
             assert!(s.execute(ID, p.clone()).is_err(), "{p}");
         }

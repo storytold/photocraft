@@ -45,7 +45,11 @@ mod brush_pressure_size_default_tests;
 #[cfg(test)]
 mod brush_selected_areas_channel_tests;
 #[cfg(test)]
+mod clear_soft_selection_tests;
+#[cfg(test)]
 mod eraser_gray_background_tests;
+#[cfg(test)]
+mod fill_mask_channel_refusals_tests;
 #[cfg(test)]
 mod fill_quick_mask_refusals_tests;
 #[cfg(test)]
@@ -60,6 +64,8 @@ mod fill_script_random_fill_tests;
 mod fill_script_spiral_tests;
 #[cfg(test)]
 mod fill_script_symmetry_tests;
+#[cfg(test)]
+mod mixer_alt_click_history_tests;
 #[cfg(test)]
 mod mixer_indexed_bitmap_tests;
 #[cfg(test)]

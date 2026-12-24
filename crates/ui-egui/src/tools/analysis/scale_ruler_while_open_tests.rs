@@ -85,7 +85,7 @@ fn an_exposed_drag_updates_only_pixel_length_and_ok_restores_the_tool() {
     assert!(h.query_all_by_role(Role::Label).any(|n| n.accesskit_node().value().or_else(|| n.accesskit_node().label()).as_deref() == Some(NOTE)));
     let primary = CanvasHost::primary(h.state(), 0);
     assert!(scale_ruler_on(h.state(), primary));
-    assert!(!scale_ruler_on(h.state(), CanvasHost { idx: 0, window: Some(99) }));
+    assert!(!scale_ruler_on(h.state(), CanvasHost { idx: 0, window: Some(99), view: 0 }));
     // Let the canvas settle past the lifetime of any registration made when the form opened.
     h.run_steps(4);
     let span = points(&h);

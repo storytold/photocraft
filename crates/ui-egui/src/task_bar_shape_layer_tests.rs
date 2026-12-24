@@ -235,7 +235,7 @@ fn fill_and_stroke_edit_the_layer_as_the_options_bar_does() {
     };
     let before = history(&h);
     let ctx = h.ctx.clone();
-    super::apply(h.state_mut(), &ctx, &t, [0.0; 4], &gradients, vec![super::Change::Fill(set(blue.clone())), super::Change::Stroke(set(blue))]);
+    super::apply(h.state_mut(), &ctx, &t, [0.0; 4], &gradients, [None; 2], vec![super::Change::Fill(set(blue.clone())), super::Change::Stroke(set(blue))]);
     let sh = layer(&h);
     assert_eq!(crate::shape_paint_ui::color_of(sh.fill.as_ref().unwrap()), Some([0.0, 0.0, 1.0, 1.0]), "the fill is blue");
     let stroke = sh.stroke.expect("a stroke was added");
@@ -243,7 +243,7 @@ fn fill_and_stroke_edit_the_layer_as_the_options_bar_does() {
     assert!(stroke.width > 0.0, "the stroke shows: {}", stroke.width);
     assert_eq!(history(&h), before + 2, "one step per change");
     let t = super::target(h.state()).unwrap();
-    super::apply(h.state_mut(), &ctx, &t, [0.0; 4], &gradients, vec![super::Change::Stroke(set(craft::color_ui::ui::Paint::None))]);
+    super::apply(h.state_mut(), &ctx, &t, [0.0; 4], &gradients, [None; 2], vec![super::Change::Stroke(set(craft::color_ui::ui::Paint::None))]);
     assert!(layer(&h).stroke.is_none(), "No Color removes the stroke");
 }
 
@@ -262,7 +262,7 @@ fn stroke_width_cell_edits_the_layer() {
     let before = history(&h);
     let t = super::target(h.state()).unwrap();
     let width = set(ShapeChange::StrokeWidth(0.0), ShapeChange::StrokeWidth(5.0));
-    super::apply(h.state_mut(), &ctx, &t, [0.0; 4], &gradients, vec![super::Change::Cells(width)]);
+    super::apply(h.state_mut(), &ctx, &t, [0.0; 4], &gradients, [None; 2], vec![super::Change::Cells(width)]);
     assert_eq!(stroke(&h).map(|s| s.width), Some(5.0), "the width cell gives the shape a 5 px stroke");
     assert_eq!(history(&h), before + 1, "one step");
 }

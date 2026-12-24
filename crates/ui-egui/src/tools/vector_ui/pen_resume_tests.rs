@@ -121,12 +121,13 @@ fn pen_undo_after_a_close_drag_gives_back_the_first_anchor_unchanged() {
     let mut app = app();
     app.ui.tool = Tool::Pen;
     three_anchors(&mut app);
-    // Dragging from the first anchor pulls out its handles in the closed path only.
+    // Dragging from the first anchor pulls out its in handle, which shapes the closing segment, in the closed path only
+    // (craft-libs#7447: the first segment keeps its shape).
     testing::press(&mut app, [20.0, 20.0], egui::Modifiers::NONE);
     testing::move_to(&mut app, [20.0, 60.0], egui::Modifiers::NONE);
     testing::release(&mut app, [20.0, 60.0], egui::Modifiers::NONE);
     let first = app.session.active().unwrap().doc.work_path.as_ref().unwrap().subpaths[0].knots[0];
-    assert!(first.smooth && first.out_ctrl.y > 20.0, "the close-drag shaped the closed path: {first:?}");
+    assert!(first.in_ctrl != first.anchor, "the close-drag shaped the closing segment: {first:?}");
 
     // Undo takes the "Close Path" step back: the path is open again with its first anchor untouched (#12890).
     menu(&mut app, "edit.undo");
@@ -367,7 +368,8 @@ fn a_refused_pen_redo_keeps_the_path_claimed_by_its_document() {
     let owner = app.ui.pen_doc;
     assert!(app.ui.pen.is_some() && owner.is_some());
     app.automation_input = true;
-    app.services.automation_command = Some(Box::new(|id, _| if id == "edit.redo" { Err("denied".into()) } else { Ok(()) }));
+    app.services.automation_command =
+        Some(Box::new(|id, _| if id == "edit.redo" { Err(photocraft_engine::EngineError::Other("denied".into())) } else { Ok(()) }));
     assert!(pen_finish_on_redo(&mut app).is_err());
     assert!(app.ui.pen.is_some());
     assert_eq!(app.ui.pen_doc, owner, "the path given back still belongs to its document");

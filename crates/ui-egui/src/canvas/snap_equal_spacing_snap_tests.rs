@@ -125,3 +125,29 @@ fn the_drag_start_position_is_no_neighbour_for_equal_spacing() {
     drag(&mut app, [400.0, 150.0], [256.0, 0.0]);
     assert_eq!(bounds_of(&app, "B").x0, 606);
 }
+
+#[test]
+fn stationary_point_type_layers_are_neighbours_for_equal_spacing() {
+    // Two upright point-type layers in a row, B (60 x 40) beside them: B is pulled to where it makes the gap between
+    // their glyph boxes again, as it is beside two raster layers.
+    let mut app = document(&[]);
+    let mut glyphs = Vec::new();
+    for x in [100, 400] {
+        let created = app.run("type.create", json!({"x": x, "y": 300, "text": "Hxg", "font": "Inter", "size": 60})).unwrap();
+        let id = photocraft_doc::LayerId(created["layer"].as_u64().unwrap());
+        let st = app.session.active().unwrap();
+        let guides = photocraft_engine::snap::point_type_guides(&st.doc, st.doc.layer(id).unwrap()).expect("upright point type");
+        glyphs.push(guides.glyphs.map(f64::round));
+    }
+    app.run("layer.new.layer", json!({"name": "B"})).unwrap();
+    app.run("select.rect", json!({"x": 700, "y": 600, "width": 60, "height": 40})).unwrap();
+    app.run("edit.fill", json!({"color": "#3366ff"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.sync_views();
+    let (first, second) = (glyphs[0], glyphs[1]);
+    let equal = second[2] + (second[0] - first[2]);
+    // B's top 5 px below the glyph tops, so it lies across the row without lining up with an edge of either text.
+    let top = first[1] + 5.0;
+    drag(&mut app, [730.0, 620.0], [equal + 5.0 - 700.0, top - 600.0]);
+    assert_eq!(f64::from(bounds_of(&app, "B").x0), equal, "released 5 px past the equal gap");
+}

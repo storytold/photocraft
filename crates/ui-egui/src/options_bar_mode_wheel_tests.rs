@@ -104,14 +104,9 @@ fn the_paint_bucket_mode_dropdown_has_behind_and_clear() {
     assert_eq!(h.state().ui.tool_options.bucket_blend_mode, BlendMode::Darken);
 }
 
-/// Behind chosen on a pixel layer is the bucket's stored mode, so the Mode control keeps
-/// reading Behind after a switch to the Background — greyed in its dropdown menu there
-/// (#12531), as the Brush's Clear and the Pattern Stamp's Behind do with theirs — until a
-/// bucket click on the Background turns it off (#11897's rule, pinned for the click in
-/// `paint_bucket_behind_turns_off_on_the_background`). Switching layers alone clears
-/// nothing, so returning to a pixel layer finds Behind still chosen.
+/// #17738 shows Normal on the RGB/8 Background while Behind stays stored for the pixel layer.
 #[test]
-fn the_paint_bucket_mode_still_reads_behind_on_the_background_until_a_click() {
+fn the_paint_bucket_shows_normal_on_the_background_and_keeps_behind_stored() {
     let mut h = harness(Tool::PaintBucket);
     let background = h.state().session.active().unwrap().active_layer.unwrap();
     h.state_mut().run("layer.new.layer", json!({})).unwrap();
@@ -124,7 +119,7 @@ fn the_paint_bucket_mode_still_reads_behind_on_the_background_until_a_click() {
     h.state_mut().session.active_mut().unwrap().set_active_layer(Some(background));
     h.run_steps(4);
     assert!(h.state().ui.tool_options.bucket_behind, "switching to the Background alone does not clear Behind");
-    assert!(combo(&h, "Behind").is_some(), "Mode still reads Behind on the Background");
+    assert!(combo(&h, "Normal").is_some(), "Mode reads Normal on the Background");
     h.state_mut().session.active_mut().unwrap().set_active_layer(Some(pixel));
     h.run_steps(4);
     assert!(h.state().ui.tool_options.bucket_behind, "Behind survives the round trip to the Background");

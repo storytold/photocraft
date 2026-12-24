@@ -32,8 +32,9 @@ fn ring(h: &mut Harness<'static, Box<PhotocraftApp>>, painting: &str, size: f32,
     }
 }
 
-/// The outer widths measured in the reference application at 100 % zoom: size, hardness, Normal, Full Size.
-const MEASURED: [(f32, f32, f32, f32); 4] = [(40.0, 1.0, 41.0, 43.0), (40.0, 0.0, 31.0, 63.0), (20.0, 0.0, 15.0, 33.0), (20.0, 0.5, 19.0, 27.0)];
+/// The outer widths measured in the reference application at 100 % zoom: size, hardness, Normal, Full Size. The soft
+/// 40 px Full Size ring is 65 px wide; an earlier capture was clipped at 63 px (#25431).
+const MEASURED: [(f32, f32, f32, f32); 4] = [(40.0, 1.0, 41.0, 43.0), (40.0, 0.0, 31.0, 65.0), (20.0, 0.0, 15.0, 33.0), (20.0, 0.5, 19.0, 27.0)];
 
 /// Measured at 400 % and scaled back to 100 %: a ring narrower than the crosshair's reach shows the crosshair, a
 /// rule of its own that the 20 px soft Normal ring falls under at 100 %.
@@ -82,11 +83,11 @@ fn shaped_tips_keep_the_traced_outline() {
         (rings(false), rings(true))
     };
     let (normal, full) = traced(&brush);
-    match &super::build(&brush).outline {
+    match &super::build(&brush, None).outline {
         BrushTipOutline::Traced { normal: n, full: f, .. } => assert_eq!((n.rings(), f.rings()), (&normal[..], &full[..])),
         other => panic!("a flattened, turned tip is traced: {other:?}"),
     }
     brush.roundness = 1.0;
     brush.angle = 0.0;
-    assert!(matches!(super::build(&brush).outline, BrushTipOutline::Round { .. }), "a plain round tip is two circles");
+    assert!(matches!(super::build(&brush, None).outline, BrushTipOutline::Round { .. }), "a plain round tip is two circles");
 }

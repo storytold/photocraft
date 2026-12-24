@@ -66,15 +66,20 @@ fn merge_tool_colors(base: &Value, ours: &Value, theirs: &mut Value) -> bool {
         // Local RGB changes carry their corresponding CMYK association.
         // If the remote RGB changed but only local inks changed,
         // retain the complete remote selection.
-        let (rgb, inks) = if local_rgb != old_rgb {
-            (local_rgb, local_inks)
+        let (rgb, inks, source) = if local_rgb != old_rgb {
+            (local_rgb, local_inks, ours)
         } else if remote_rgb != old_rgb {
-            (remote_rgb, remote_inks)
-        } else if local_inks != old_inks {
-            (local_rgb, local_inks)
+            (remote_rgb, remote_inks, &remote)
+        } else if local_inks != old_inks || ours["cmykProfiles"][key] != base["cmykProfiles"][key] {
+            (local_rgb, local_inks, ours)
         } else {
-            (remote_rgb, remote_inks)
+            (remote_rgb, remote_inks, &remote)
         };
+        if let Some(profile) = source["cmykProfiles"].get(key) {
+            theirs["cmykProfiles"][key] = profile.clone();
+        } else if let Some(profiles) = theirs.get_mut("cmykProfiles").and_then(Value::as_object_mut) {
+            profiles.remove(key);
+        }
 
         if let Some(colors) = theirs.as_object_mut() {
             colors.insert(key.to_owned(), rgb.clone());

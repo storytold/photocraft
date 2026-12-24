@@ -12,8 +12,8 @@ use crate::AutomationServices;
 
 /// Brings the agent link in line with the saved agent settings and the launcher's switch: the link
 /// starts, moves or stops its control server, and does nothing while neither changed. With the
-/// suite's `AI-MCP` flag the launcher's switch alone lets agents in; without it a Control Port
-/// saved before the switch (`connect_agents`). While the server runs, agent requests get the
+/// suite's `AI-MCP` flag the launcher's switch alone lets agents in; without it Let Agents Connect
+/// on the Agents page (`connect_agents`, also set by a Control Port saved before the switch). While the server runs, agent requests get the
 /// automation policy over the folders chosen; a folder that can't be used is named on the page.
 pub(super) fn sync_agent_link(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let integrations = app.session.prefs().integrations.clone();

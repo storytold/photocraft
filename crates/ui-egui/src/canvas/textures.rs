@@ -131,12 +131,23 @@ pub(crate) fn damage_since(
         } else {
             r.union(&c.relayout)
         };
-        return Some(if r.is_empty() { r } else { r.inflate(effect_reach(&st.doc.layers)) });
+        return Some(if r.is_empty() { r } else { r.inflate(stroke_reach(&st.doc)) });
     }
     // `seen` is within the span the document's damage covers.
     let in_span = seen.0 >= damage_from && seen.0 < now.0;
     if seen.1 == now.1 ^ display_key && in_span {
         return last_damage;
+    }
+    // A Move drag's release when the canvas last showed one of its previews: only what differs
+    // from that preview (`move_ui::drop_damage`). Without this the whole canvas recomposited
+    // (2.6 GP over 17 s on a storyboard).
+    if seen.0 + 1 == now.0
+        && now.1 == 0
+        && crate::move_ui::is_preview_key(seen.1 ^ display_key)
+        && let Some(st) = app.session.documents().get(idx)
+        && let Some(r) = crate::move_ui::drop_damage(app, st.doc.id, now.0, seen.1 ^ display_key, last_damage, effect_reach(&st.doc.layers))
+    {
+        return Some(r);
     }
     // A canvas can miss several revisions between passes. Use their accumulated engine damage
     // only when the preview and display key stayed the same; an unknown span forces a full read.
@@ -229,7 +240,13 @@ pub(crate) fn damage_since(
     }
     let l = live_stroke(app, idx).filter(|l| seen.0 == now.0 && l.display_key() == now.1)?;
     let r = l.since(seen.1 ^ display_key)?;
-    Some(if r.is_empty() { r } else { r.inflate(effect_reach(&l.doc().layers)) })
+    Some(if r.is_empty() { r } else { r.inflate(stroke_reach(l.doc())) })
+}
+
+/// How far beyond a brush stroke's dabs the composite of `doc` can change: the [`effect_reach`],
+/// and what the filter layers read past them.
+fn stroke_reach(doc: &Document) -> i32 {
+    effect_reach(&doc.layers).saturating_add(photocraft_compose::filter_layer::spread(doc))
 }
 
 /// Document `doc`'s canvas caches showed a preview that the edit just committed reproduces
@@ -259,18 +276,26 @@ pub(crate) fn shown_as_document(app: &mut PhotocraftApp, doc: photocraft_doc::Do
 }
 
 /// How far beyond an edit's damage rect the composite can change: layer effects (shadows, glows,
-/// strokes, …) on the edited layer and on the groups around it reach that far.
+/// strokes, …) on the edited layer and on the groups around it reach that far, and so does a
+/// feathered layer mask: its blur carries a dab painted into the mask past the dab's rect (#11351).
+/// The spatial adjustment layers (Clarity and Dehaze) above it reach their summed reach further.
 pub(crate) fn effect_reach(layers: &[photocraft_doc::Layer]) -> i32 {
+    effects_only_reach(layers).saturating_add(photocraft_compose::spatial_reach_in(layers))
+}
+
+fn effects_only_reach(layers: &[photocraft_doc::Layer]) -> i32 {
     layers
         .iter()
         .filter(|l| l.visible)
         .map(|l| {
-            let own = if photocraft_compose::effects::has_effects(l) { photocraft_compose::effects::margin(l) } else { 0 };
+            // Effects are drawn from the masked layer, so they reach past the feather's halo.
+            let own = (if photocraft_compose::effects::has_effects(l) { photocraft_compose::effects::bounds_margin(l) } else { 0 })
+                .saturating_add(photocraft_compose::masks::pixel_feather_reach(l));
             let inner = match &l.content {
-                LayerContent::Group(g) => effect_reach(&g.children),
+                LayerContent::Group(g) => effects_only_reach(&g.children),
                 _ => 0,
             };
-            own + inner
+            own.saturating_add(inner)
         })
         .max()
         .unwrap_or(0)
@@ -279,7 +304,8 @@ pub(crate) fn effect_reach(layers: &[photocraft_doc::Layer]) -> i32 {
 /// GPU path: make sure document `idx` is current in the GPU canvas. Edits draw their damage;
 /// unchanged lower-stack composites can be reused by the compositor inside that region.
 /// Returns false if there is no GPU canvas. `live` is the gradient a tool proposes this pass.
-pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, visible: DRect, live: LiveProposal<'_>) -> bool {
+/// `scale` is the view's physical pixels per document pixel, for a deferred redraw's first reduced picture.
+pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, visible: DRect, live: LiveProposal<'_>, scale: f32) -> bool {
     let Some(gpu) = app.gpu.clone() else { return false };
     let Some((revision, last_damage, id)) =
         app.session.documents().get(idx).map(|st| {
@@ -374,6 +400,8 @@ pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usiz
     gpu_budget(app, &gpu, idx, partial, visible);
     app.perf.stage.damage_ms += crate::gpu_canvas::now_ms() - budget_start;
     let defer = crate::background_redraw::enabled(app);
+    // A CPU fallback's cached composites stay within what Memory Usage leaves, as kept redraws do.
+    gpu.cpu_prefix().set_budget(crate::background_redraw::prefix_budget(app, id));
     let r = gpu.refresh_with(id.0, &doc, if partial { damage } else { None }, display.as_deref(), defer);
     app.perf.gpu_layer_fit = gpu.layer_fit();
     if r.kind == "lost" || r.kind == crate::gpu_canvas::REFRESH_OVER_BUDGET {
@@ -388,7 +416,7 @@ pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usiz
     if r.kind == crate::gpu_canvas::REFRESH_DEFERRED {
         // Composited off the UI thread, the visible part first (#4024).
         let region = if partial { damage.unwrap_or(doc.bounds()) } else { doc.bounds() };
-        crate::background_redraw::start(app, ctx, &gpu, doc.clone(), display.clone(), visible, region, r.fallback.clone(), r.gpu_attempt_ms);
+        crate::background_redraw::start(app, ctx, &gpu, doc.clone(), display.clone(), visible, scale, region, r.fallback.clone(), r.gpu_attempt_ms);
     } else if partial {
         // The edit drew its damage; blocks of a running redraw still to come follow the edit.
         crate::background_redraw::restart(app, ctx, &gpu, doc.clone(), display.clone(), visible);

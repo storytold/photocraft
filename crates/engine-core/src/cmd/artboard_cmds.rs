@@ -76,7 +76,12 @@ fn has_active_artboard(s: &Session) -> std::result::Result<(), String> {
 fn has_plain_group(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
     let id = d.active_layer.ok_or("no active layer")?;
-    group_source(&d.doc, id).map(|_| ()).map_err(str::to_string)
+    group_source(&d.doc, id).map_err(str::to_string)?;
+    // More than one group selected greys it, as in the reference application (#14560).
+    if d.selected_layers().iter().filter(|s| d.doc.layer(**s).is_some_and(Layer::is_group)).count() > 1 {
+        return Err("select only one layer group".into());
+    }
+    Ok(())
 }
 
 /// Where Artboard from Group takes group `id` from: `None` for a top-level group, or the index of
@@ -103,10 +108,23 @@ fn has_free_layers(s: &Session) -> std::result::Result<(), String> {
     if sel.is_empty() {
         return Err("select one or more layers".into());
     }
-    if sel.iter().any(|id| d.doc.artboard_of(*id).is_some()) {
-        return Err("the selection is already in an artboard".into());
+    // Layers inside an artboard move out into the new board (#14573); an artboard itself can't go into one.
+    if sel.iter().any(|id| d.doc.layer(*id).is_some_and(|l| l.artboard().is_some())) {
+        return Err("an artboard is selected".into());
+    }
+    // Layers in two different artboards weren't measured: refused, as before.
+    if boards_of(&d.doc, sel).len() > 1 {
+        return Err("the selection is in more than one artboard".into());
     }
     Ok(())
+}
+
+/// The distinct artboards holding `ids`.
+fn boards_of(doc: &photocraft_doc::Document, ids: &[LayerId]) -> Vec<LayerId> {
+    let mut boards: Vec<LayerId> = ids.iter().filter_map(|id| doc.artboard_of(*id)).collect();
+    boards.sort_by_key(|b| b.0);
+    boards.dedup();
+    boards
 }
 
 fn preset_size(name: &str) -> Option<(u32, u32)> {
@@ -206,6 +224,45 @@ pub(crate) fn place_copy(doc: &mut Document, id: LayerId) -> Result<(i32, i32)> 
     Ok(fit_canvas(doc))
 }
 
+/// What `l` shows, for [`duplicate_shifts`]: a group's hidden layers don't count, as a hidden layer beside it doesn't.
+/// Fill and adjustment layers have no extent of their own. A shape counts with what it draws past the canvas too, which
+/// shows once the canvas grows.
+fn shown_extent(l: &Layer, doc: &Document, paints: &photocraft_compose::shape_paint::ShapePaints<'_>) -> Option<Rect> {
+    match &l.content {
+        LayerContent::Fill(_) | LayerContent::Adjustment(_) => None,
+        LayerContent::Group(g) => {
+            let r = crate::layer_copy_cmds::shown_children(&g.children).filter_map(|c| shown_extent(c, doc, paints)).fold(Rect::EMPTY, |a, b| a.union(&b));
+            (!r.is_empty()).then_some(r)
+        }
+        _ => crate::damage::align_bounds_with(l, doc, paints, doc.pixel_format().sample),
+    }
+}
+
+/// How far each of `boards`, the rectangles of artboards duplicated from another document, moves to its place in `dest`,
+/// as measured in the reference application (#28103). In a document without artboards each lands a [`GAP`] right of
+/// where it was in the source, at the same height. In one with artboards they keep their places relative to each other
+/// and land a [`GAP`] right of everything shown there, the boards and the visible layers beside them, centred on it
+/// vertically. The Background doesn't count: it fills the canvas (not measured outside a board).
+pub(crate) fn duplicate_shifts(dest: &Document, boards: &[Rect]) -> Result<Vec<(i32, i32)>> {
+    let no_room = |_| EngineError::Other("no room for the copied artboards in the destination document".into());
+    let paints = photocraft_compose::shape_paint::ShapePaints::new(dest);
+    let there = crate::layer_copy_cmds::shown_children(&dest.layers)
+        .filter(|l| l.artboard().is_none() && !dest.is_background(l.id))
+        .filter_map(|l| shown_extent(l, dest, &paints));
+    let mut there_boards = dest.artboards().into_iter().map(|b| b.2.rect).peekable();
+    // In i64: a board can lie at either end of the coordinates (#931).
+    let gap = i64::from(GAP);
+    if there_boards.peek().is_none() {
+        return boards.iter().map(|b| Ok((i32::try_from(i64::from(b.x1) - i64::from(b.x0) + gap).map_err(no_room)?, 0))).collect();
+    }
+    let there = there_boards.chain(there).fold(Rect::EMPTY, |a, b| a.union(&b));
+    let all = boards.iter().fold(Rect::EMPTY, |a, b| a.union(b));
+    let dx = i64::from(there.x1) + gap - i64::from(all.x0);
+    let dy = (i64::from(there.y0) + i64::from(there.y1) - i64::from(all.y0) - i64::from(all.y1)).div_euclid(2);
+    let shift = (i32::try_from(dx).map_err(no_room)?, i32::try_from(dy).map_err(no_room)?);
+    Ok(vec![shift; boards.len()])
+}
+
 /// Record a Duplicate's `inPlace` only when a copy (the selection after it) is an artboard: for
 /// any other layer it changes nothing, and Photoshop's Duplicate can't express it, so a recorded
 /// Alt-drag copy of a plain layer must stay exportable to .atn (#7200).
@@ -231,23 +288,67 @@ pub(crate) fn recorded_duplicate(s: &Session, mut p: Value) -> Value {
 /// Artboard tool draws or places (`layer.new.artboard` with `exactFit`).
 #[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
 pub(crate) fn fit_canvas_for_new_board(doc: &mut Document) -> (i32, i32) {
+    grow_canvas_by_steps(doc, &[], false)
+}
+
+/// [`fit_canvas`] for artboards duplicated from another document (#28103): past an edge the canvas grows by whole old
+/// canvas widths or heights until the board is on it, one more when the board ends exactly on such a step (400 wide with
+/// a board ending at 710 gives 800, at 800 gives 1200, at 1500 gives 1600).
+#[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
+pub(crate) fn fit_canvas_for_duplicated_boards(doc: &mut Document) -> (i32, i32) {
+    grow_canvas_by_steps(doc, &[], true)
+}
+
+/// After a move in a document with artboards, grow the canvas over the moved top-level pixel
+/// layers (pixel layers and smart objects outside every board), as the reference application's
+/// Auto-size Canvas does (#23473): a layer moved past an edge grows the canvas the way
+/// [`fit_canvas_for_new_board`] does for a board (800 x 600, a layer moved to 1100-1300 gives
+/// 1600 x 600), so it is not cut off at the old edge. Moving it back keeps the larger canvas.
+/// Layers inside a board are clipped by it and never grow the canvas; a document without
+/// artboards keeps its canvas.
+#[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
+pub(crate) fn fit_canvas_for_moved_layers(doc: &mut Document, ids: &[LayerId]) -> (i32, i32) {
+    if doc.artboards().is_empty() {
+        return (0, 0);
+    }
+    let canvas = doc.bounds();
+    let loose: Vec<Rect> = doc
+        .layers
+        .iter()
+        .filter(|l| ids.contains(&l.id) && !doc.is_background(l.id) && matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_)))
+        .filter_map(crate::layer_multi_cmds::layer_bounds)
+        .collect();
+    if loose.iter().all(|r| canvas.contains_rect(r)) {
+        return (0, 0);
+    }
+    grow_canvas_by_steps(doc, &loose, false)
+}
+
+/// [`fit_canvas_for_new_board`]'s growth over every board and the `extra` rects; with `whole_steps`,
+/// [`fit_canvas_for_duplicated_boards`]'s.
+fn grow_canvas_by_steps(doc: &mut Document, extra: &[Rect], whole_steps: bool) -> (i32, i32) {
     let max = i64::from(crate::document_preset_cmds::MAX_DIMENSION);
-    let boards: Vec<Rect> = doc.artboards().iter().map(|b| b.2.rect).collect();
+    let boards: Vec<Rect> = doc.artboards().iter().map(|b| b.2.rect).chain(extra.iter().copied()).collect();
     // How far the canvas grows before and after its `len` on one axis, or `None` past the limit.
     let grow = |edges: &dyn Fn(&Rect) -> (i32, i32), len: u32| {
         let len = i64::from(len);
         let (lo, hi) = boards.iter().map(edges).fold((0, len), |(lo, hi), (a, b)| (lo.min(i64::from(a)), hi.max(i64::from(b))));
-        let before = if lo < 0 { len.max(-lo) } else { 0 };
-        let after = if hi > len { len.max(hi - len) } else { 0 };
+        // The growth on a side a board passes by `over`.
+        let growth = |over: i64| match over {
+            ..=0 => 0,
+            _ if whole_steps => (over / len.max(1) + 1) * len,
+            _ => len.max(over),
+        };
+        let (before, after) = (growth(-lo), growth(hi - len));
         let total = u32::try_from(before + len + after).ok().filter(|t| i64::from(*t) <= max)?;
         Some((i32::try_from(before).ok()?, total))
     };
     let (Some((sx, w)), Some((sy, h))) = (grow(&|r| (r.x0, r.x1), doc.size.width), grow(&|r| (r.y0, r.y1), doc.size.height)) else {
-        return fit_canvas(doc);
+        return fit_canvas_over(doc, extra);
     };
     // `translate_doc` checks before it moves anything, so a refusal leaves the document as is.
     if (sx, sy) != (0, 0) && crate::image_cmds::translate_doc(doc, "artboard", sx, sy).is_err() {
-        return fit_canvas(doc);
+        return fit_canvas_over(doc, extra);
     }
     let size = Size::new(w, h);
     if size != doc.size {
@@ -272,8 +373,14 @@ mod from_group_canvas_growth_tests;
 /// caller passes it on.
 #[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
 pub(crate) fn fit_canvas(doc: &mut Document) -> (i32, i32) {
+    fit_canvas_over(doc, &[])
+}
+
+/// [`fit_canvas`]'s exact growth over every board and the `extra` rects (moved loose layers,
+/// when growing by whole canvas steps would pass the largest canvas).
+fn fit_canvas_over(doc: &mut Document, extra: &[Rect]) -> (i32, i32) {
     let max = i64::from(crate::document_preset_cmds::MAX_DIMENSION);
-    let boards: Vec<Rect> = doc.artboards().iter().map(|b| b.2.rect).collect();
+    let boards: Vec<Rect> = doc.artboards().iter().map(|b| b.2.rect).chain(extra.iter().copied()).collect();
     // The canvas and every board, per axis (`lo` ≤ 0 is the canvas origin or a board past it).
     let span = |edges: &dyn Fn(&Rect) -> (i32, i32), len: u32| {
         boards.iter().map(edges).fold((0, i64::from(len)), |(lo, hi), (a, b)| (lo.min(i64::from(a)), hi.max(i64::from(b))))
@@ -298,14 +405,15 @@ pub(crate) fn fit_canvas(doc: &mut Document) -> (i32, i32) {
 
 /// Keep the Color Sampler points and the painting symmetry on their pixels after an edit shifted
 /// the document by `(dx, dy)` to show a board past the origin ([`fit_canvas`]), as Canvas Size's
-/// sampler map does (#9302). The samplers are view state, no history step; the symmetry moves with
-/// the edit's step, so Undo puts it back. The canvas only grew, so every point stays on it. Call
+/// sampler map does (#9302). Both move with the edit's step, so Undo puts them back. The canvas only grew, so every point stays on it. Call
 /// right after the edit that shifted the document.
 pub(crate) fn follow_shift(s: &mut Session, (dx, dy): (i32, i32)) {
     let Some(st) = s.active_mut().filter(|_| (dx, dy) != (0, 0)) else { return };
+    let samplers = st.color_samplers.clone();
     for p in &mut st.color_samplers {
         *p = [p[0] + f64::from(dx), p[1] + f64::from(dy)];
     }
+    st.note_moved_samplers(&samplers);
     let a = photocraft_geom::Affine::translate(f64::from(dx), f64::from(dy));
     let before = st.symmetry.clone();
     st.symmetry = st.symmetry.take().and_then(|sym| sym.transform(&a));
@@ -314,9 +422,29 @@ pub(crate) fn follow_shift(s: &mut Session, (dx, dy): (i32, i32)) {
 }
 
 fn next_artboard_name(doc: &Document) -> String {
-    let names: Vec<&str> = doc.artboards().into_iter().map(|b| b.1).collect();
-    // `names.len() + 1` candidates always include a free one.
-    (1..=names.len() + 1).map(|n| format!("Artboard {n}")).find(|n| !names.contains(&n.as_str())).unwrap_or_else(|| "Artboard".into())
+    let highest = doc
+        .artboards()
+        .into_iter()
+        .filter_map(|(_, name, _)| name.strip_prefix("Artboard "))
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|digit| digit.is_ascii_digit()))
+        .map(|digits| digits.trim_start_matches('0'))
+        .max_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)))
+        .unwrap_or_default();
+    // Names come from the document and can contain more digits than a fixed-size integer.
+    let prefix = highest.trim_end_matches('9');
+    let zeros = "0".repeat(highest.len() - prefix.len());
+    match prefix.as_bytes().split_last() {
+        Some((last, rest)) => format!("Artboard {}{}{zeros}", &prefix[..rest.len()], char::from(*last + 1)),
+        None => format!("Artboard 1{zeros}"),
+    }
+}
+
+/// Dialog defaults for a new artboard: the next numbered name and the topmost board's size,
+/// falling back to the canvas when the document has no boards.
+pub fn new_artboard_dialog_defaults(doc: &Document) -> (String, i64, i64) {
+    let name = next_artboard_name(doc);
+    let (width, height) = doc.artboards().last().map(|(_, _, board)| (board.rect.width(), board.rect.height())).unwrap_or((doc.size.width, doc.size.height));
+    (name, i64::from(width), i64::from(height))
 }
 
 /// File › New with Artboards (#9086): one board over the whole canvas, its background the
@@ -389,7 +517,11 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
         set_artboard(&mut g, Artboard { rect, background, preset });
         // Only the first board takes the Background in (decided before the board exists).
         let take = take_background && doc.artboards().is_empty() && doc.background().is_some();
-        let id = doc.insert_above(None, g);
+        // Right above the active layer, or above the artboard holding it, since artboards stay
+        // top-level (#25786). Any other nested layer, or none, keeps the top of the stack.
+        // `insert_new` steps past layers clipped to the anchor, so their clipping group stays whole.
+        let above = active.and_then(|a| doc.artboard_of(a).or_else(|| (doc.path_of(a)?.len() == 1).then_some(a)));
+        let id = crate::layer_place::insert_new(doc, above, g, crate::layer_place::Place::Above);
         if take {
             move_background_into(doc, id, rect);
         }
@@ -441,6 +573,17 @@ fn artboard_from_group(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let canvas = d.doc.bounds();
     let background = if apply_background { background_param(p, cmd)?.unwrap_or_default() } else { ArtboardBackground::White };
+    // A layer that is not there is an error, as for other layer commands.
+    if d.doc.layer(id).is_none() {
+        return Err(EngineError::NoLayer(id));
+    }
+    // Run directly (a script, a recorded action) on a layer that is not a group, or on an artboard,
+    // it does nothing: no history step and no error, so playback goes on (#14560). A nested group
+    // moves out to the top level (#14559), or is refused when hidden or fully locked.
+    if !is_plain_group(&d.doc, id) {
+        return Ok(json!({}));
+    }
+    let others = selected_with_group(s, &d.doc, id);
     let (rect, shift) = s.edit("Artboard From Layer Group", |doc, active| {
         // A nested group moves out to the top level, directly above its top-level ancestor. Clip
         // groups follow it as they follow `layer.moveTo`: layers clipped to the group stay behind,
@@ -453,23 +596,51 @@ fn artboard_from_group(s: &mut Session, p: &Value) -> Result<Value> {
             doc.layers.insert((top + 1 + clipped).min(doc.layers.len()), g);
             crate::clip_group::settle(doc, &[id], &before, false);
         }
-        let topmost = doc.artboards().last().map(|b| b.2.rect);
-        let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+        let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+        let visible = l.visible;
         // A hidden group keeps today's measure (not measured in the reference).
-        let bounds = if l.visible { shown_children_bounds(l) } else { crate::layer_multi_cmds::layer_bounds(l) };
-        // A group without bounds covers the canvas, or once there are boards, takes the slot
+        let own = if visible { shown_children_bounds(l) } else { crate::layer_multi_cmds::layer_bounds(l) };
+        // The board covers the visible bounds of every selected layer it takes in (#14560, #14553).
+        let bounds = others
+            .iter()
+            .filter_map(|o| doc.layer(*o).filter(|l| l.visible).and_then(shown_children_bounds))
+            .fold(own, |acc, r| Some(acc.map_or(r, |a| a.union(&r))));
+        let topmost = doc.artboards().last().map(|b| b.2.rect);
+        // Nothing to cover: the board covers the canvas, or once there are boards, takes the slot
         // right of the topmost one (#14558). A hidden group keeps the canvas (not measured).
         let rect = match (bounds, topmost) {
             (Some(r), _) => r,
-            (None, Some(board)) if l.visible => {
+            (None, Some(board)) if visible => {
                 right_of(board).ok_or_else(|| bad(cmd, format!("no room for an artboard right of the topmost one (its right edge is x = {})", board.x1)))?
             }
             (None, _) => canvas,
         };
+        // The other selected layers move in, those above the group over its layers and those below
+        // under them, keeping their order.
+        // Positions are read before any removal shifts them.
+        let root_at = |o: LayerId| doc.path_of(o).and_then(|path| path.first().copied()).ok_or(EngineError::NoLayer(o));
+        let group_at = root_at(id)?;
+        let at: Vec<usize> = others.iter().map(|o| root_at(*o)).collect::<Result<_>>()?;
+        // Their clip groups, read before they leave the root, so a moved clipped layer that lands on
+        // the group's own layers is released (as `layer.moveTo` releases it).
+        let clips = crate::clip_group::Before::read(doc, &others);
+        let (mut below, mut above) = (Vec::new(), Vec::new());
+        for (o, at) in others.iter().zip(at) {
+            let layer = doc.remove(*o).ok_or(EngineError::NoLayer(*o))?;
+            if at < group_at { below.push(layer) } else { above.push(layer) }
+        }
+        let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+        if let Some(children) = l.children_mut() {
+            children.splice(0..0, below);
+            children.extend(above);
+        }
         set_artboard(l, Artboard { rect, background, preset });
         // As in the reference application, the new artboard is Normal at 100 % whatever the group had.
         l.blend = photocraft_color::BlendMode::Normal;
         l.opacity = 1.0;
+        if !others.is_empty() {
+            crate::clip_group::settle(doc, &others, &clips, false);
+        }
         let shift = fit_canvas_for_new_board(doc);
         *active = Some(id);
         Ok((rect, shift))
@@ -477,6 +648,41 @@ fn artboard_from_group(s: &mut Session, p: &Value) -> Result<Value> {
     follow_shift(s, shift);
     crate::layer_multi_cmds::set_selection(s, vec![id], Some(id), Some(id))?;
     Ok(json!({"layer": id.0, "rect": [rect.x0, rect.y0, rect.width(), rect.height()]}))
+}
+
+/// Is `id` a layer group that is not an artboard, at the top level or nested (#14559): the layer
+/// Artboard from Group converts?
+fn is_plain_group(doc: &Document, id: LayerId) -> bool {
+    doc.layer(id).is_some_and(|l| l.is_group() && l.artboard().is_none())
+}
+
+/// Does Artboard from Group, called directly with `p`, leave the document alone (its layer is not
+/// a group it can convert: a no-op, an error when no layer has that id, or a hidden or fully locked
+/// nested group it refuses)? `Session::dispatch`
+/// then leaves a floating selection floating: no drop and no History step (#14560).
+pub(crate) fn from_group_does_nothing(s: &Session, p: &Value) -> bool {
+    p.is_object() && s.active().is_some_and(|d| crate::commands::layer_param(s, p).is_ok_and(|id| group_source(&d.doc, id).is_err()))
+}
+
+/// The selected layers Artboard from Group takes in with the group `id` (#14560), bottom to top:
+/// the other selections at the document root when `id` is selected, leaving out the Background.
+/// A selected layer inside an unselected group stays in it. With another group selected, an
+/// artboard included (not measured in the reference), it takes none in, as before.
+fn selected_with_group(s: &Session, doc: &Document, id: LayerId) -> Vec<LayerId> {
+    let sel = crate::layer_multi_cmds::selected(s);
+    // A hidden group keeps today's behaviour: it takes none in (they would vanish with it).
+    if !sel.contains(&id) || !doc.layer(id).is_some_and(|l| l.visible) {
+        return Vec::new();
+    }
+    // Checked on the whole selection, before `top_level` drops a subgroup inside a selected layer.
+    if sel.iter().any(|o| *o != id && doc.layer(*o).is_some_and(Layer::is_group)) {
+        return Vec::new();
+    }
+    let others: Vec<LayerId> = crate::layer_multi_cmds::top_level(doc, &sel).into_iter().filter(|o| *o != id).collect();
+    let others: Vec<LayerId> = others.into_iter().filter(|o| doc.layers.iter().any(|t| t.id == *o) && !doc.is_background(*o)).collect();
+    let mut ordered: Vec<(Vec<usize>, LayerId)> = others.into_iter().filter_map(|o| Some((doc.path_of(o)?, o))).collect();
+    ordered.sort();
+    ordered.into_iter().map(|(_, o)| o).collect()
 }
 
 /// A board the size of `board`, [`GAP`] right of it at the same top; `None` past the 32-bit range
@@ -543,22 +749,60 @@ fn artboard_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
     // left or top rounding up as in the reference application (#14568); 0 or none keeps their
     // bounds on that axis (#9087). As the dialog's fields do, a size outside 4..=32000 px is
     // clamped to it (#14577).
-    let size = [int(p, "width"), int(p, "height")].map(|v| v.filter(|v| *v != 0).map(|v| v.clamp(FROM_LAYERS_MIN, FROM_LAYERS_MAX)));
+    let mut size = [int(p, "width"), int(p, "height")].map(|v| v.filter(|v| *v != 0).map(|v| v.clamp(FROM_LAYERS_MIN, FROM_LAYERS_MAX)));
+    // A preset decides the size and its name is stored on the board; none, empty or Custom stores no name.
+    let preset = match p.get("preset") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(name)) if name.is_empty() || name.eq_ignore_ascii_case("custom") => String::new(),
+        Some(Value::String(name)) => {
+            let (canonical, w, h) =
+                PRESETS.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(name)).ok_or_else(|| bad(cmd, format!("unknown preset `{name}`")))?;
+            size = [Some(i64::from(*w)), Some(i64::from(*h))];
+            (*canonical).to_string()
+        }
+        Some(_) => return Err(bad(cmd, "preset must be text")),
+    };
     let (gid, rect, shift) = s.edit("New Artboard From Layers", |doc, active| {
         let ids = crate::layer_multi_cmds::top_level(doc, &sel);
-        if ids.is_empty() || ids.iter().any(|id| doc.artboard_of(*id).is_some()) {
-            return Err(EngineError::Other("select layers that are not in an artboard".into()));
+        if ids.is_empty() || ids.iter().any(|id| doc.layer(*id).is_some_and(|l| l.artboard().is_some())) || boards_of(doc, &ids).len() > 1 {
+            return Err(EngineError::Other("select layers that are not artboards, in at most one artboard".into()));
         }
+        // Layers taken out of an artboard (#14573): the new board goes where the topmost selected layer's top-level
+        // layer is, above the old board when that layer stays (Photoshop's measured stacks). Otherwise on top, as before.
+        let nested = ids.iter().any(|id| doc.artboard_of(*id).is_some());
+        let top_index = |doc: &photocraft_doc::Document, id: &LayerId| doc.path_of(*id).and_then(|p| p.first().copied());
+        let anchor = ids.iter().filter_map(|id| top_index(doc, id)).max();
+        let removed_below = |anchor: usize| ids.iter().filter(|id| doc.path_of(**id).is_some_and(|p| p.len() == 1 && p[0] < anchor)).count();
+        let place = anchor.filter(|_| nested).map(|a| {
+            let anchor_moves = doc.layers.get(a).is_some_and(|l| ids.contains(&l.id));
+            a - removed_below(a) + usize::from(!anchor_moves)
+        });
+        let clips = crate::clip_group::Before::read(doc, &ids);
         let mut children = Vec::with_capacity(ids.len());
         for id in &ids {
             children.push(doc.remove(*id).ok_or(EngineError::NoLayer(*id))?);
         }
+        // The layers left clipped to a base that moved into the board are released (clip groups, rule 3).
+        crate::clip_group::settle(doc, &[], &clips, false);
         let [x, y, w, h] = xywh(union_bounds(&children, canvas));
         let (bw, bh) = (size[0].unwrap_or(w), size[1].unwrap_or(h));
         let rect = board_rect(cmd, [centred(x, w, bw), centred(y, h, bh), bw, bh])?;
         let mut g = Layer::group(name.unwrap_or_else(|| next_artboard_name(doc)), children);
-        set_artboard(&mut g, Artboard { rect, background, preset: String::new() });
-        let gid = doc.insert_above(None, g);
+        set_artboard(&mut g, Artboard { rect, background, preset });
+        let gid = match place.filter(|i| *i <= doc.layers.len()) {
+            Some(mut i) => {
+                // Past the clipped layers above the slot, so their clipping mask stays whole.
+                while doc.layers.get(i).is_some_and(|above| above.clipped) {
+                    i += 1;
+                }
+                let id = g.id;
+                doc.layers.insert(i, g);
+                id
+            }
+            None => doc.insert_above(None, g),
+        };
+        // The moved layers now sit in the board: one clipped to a base that stayed behind is released (clip groups).
+        crate::clip_group::settle(doc, &ids, &clips, false);
         crate::layer_multi_cmds::check_group_depth(doc, "Artboard from Layers")?;
         let shift = fit_canvas(doc);
         *active = Some(gid);
@@ -575,6 +819,19 @@ fn artboard_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
 /// Changing X/Y moves the board with its contents; changing W/H resizes it from the top left.
 fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "layer.artboard.set";
+    let move_contents = p.get("moveContents").and_then(Value::as_bool).unwrap_or(true);
+    // The Artboard tool's drag and a position edit in Properties share this command (#25455).
+    let step = match p.get("historyName") {
+        None | Some(Value::Null) => "Edit Artboard",
+        Some(v) if v == "Move" => {
+            let other_edits = ["layers", "rect", "width", "height", "preset", "background", "color", "name"];
+            if !move_contents || (p["x"].is_null() && p["y"].is_null()) || other_edits.iter().any(|key| p.get(*key).is_some()) {
+                return Err(bad(cmd, "`historyName` \"Move\" takes only a position change with contents"));
+            }
+            "Move"
+        }
+        Some(_) => return Err(bad(cmd, "`historyName` must be \"Move\" or null")),
+    };
     if p.get("layers").is_some() {
         return set_backgrounds(s, p);
     }
@@ -590,7 +847,6 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
     let rect = rect_param(p, base, cmd)?;
     let background = background_param(p, cmd)?;
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
-    let move_contents = p.get("moveContents").and_then(Value::as_bool).unwrap_or(true);
     // The offset between two in-range edges can need 33 bits (#931); layers move by i32 only.
     let (dx, dy) = (i64::from(rect.x0) - i64::from(old.rect.x0), i64::from(rect.y0) - i64::from(old.rect.y0));
     let (dx, dy) = match (i32::try_from(dx), i32::try_from(dy)) {
@@ -605,7 +861,7 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
             ));
         }
     };
-    let shift = s.edit("Edit Artboard", |doc, _| {
+    let shift = s.edit(step, |doc, _| {
         if move_contents && (dx, dy) != (0, 0) {
             let snapshot = doc.clone();
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
@@ -1236,10 +1492,10 @@ fn artboards_to_files(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The scratch state an export starts from. Building artboards copies their pixels (and the
-/// PNG-8 and PDF paths flatten them), as Render Video's PNG frames are flattened, before the
-/// encoder's own scratch check sees them, and a tile that fails to read gives placeholder pixels:
-/// [`ScratchGuard::check`] refuses them before a file is written, as the export pipeline does for
-/// a document it reads itself.
+/// PNG-8 and PDF paths flatten them), as Render Video's PNG frames are flattened and a Generate
+/// Image Assets asset is built from a copy (#15259), before the encoder's own scratch check sees
+/// them, and a tile that fails to read gives placeholder pixels: [`ScratchGuard::check`] refuses
+/// them before a file is written, as the export pipeline does for a document it reads itself.
 pub(crate) struct ScratchGuard<'a> {
     doc: &'a Document,
     generation: u64,
@@ -1301,12 +1557,12 @@ fn rgb_copy(one: &Document) -> Result<Document> {
 /// `one` flattened over white as a JPEG, for a PDF page. A board past the compositor's render
 /// limit is refused before it is flattened (the flatten would be empty).
 fn jpeg_page(one: &Document, quality: Option<f64>, cmd: &str) -> Result<Vec<u8>> {
-    Ok(jpeg_page_masked(one, quality, false, false, cmd)?.0)
+    Ok(jpeg_page_masked(one, quality.into(), false, false, cmd)?.0)
 }
 
 /// [`jpeg_page`], or with `zip` the page's exact 8-bit RGB samples as a zlib stream (#13651), and,
 /// when `masked`, the page's [`soft_mask`] taken from the composite before it goes over white.
-fn jpeg_page_masked(one: &Document, quality: Option<f64>, zip: bool, masked: bool, cmd: &str) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
+fn jpeg_page_masked(one: &Document, save: crate::file_cmds::SaveOpts, zip: bool, masked: bool, cmd: &str) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
     crate::file_cmds::check_flattenable(one, cmd)?;
     let composite = photocraft_compose::flatten(one);
     let mask = if masked { soft_mask(&composite.px)? } else { None };
@@ -1324,7 +1580,7 @@ fn jpeg_page_masked(one: &Document, quality: Option<f64>, zip: bool, masked: boo
         return Ok((data, mask));
     }
     flat.layers.push(Layer::new("Background", LayerContent::Raster(surf)));
-    Ok((encode(&flat, "page.jpg", quality)?.0, mask))
+    Ok((encode(&flat, "page.jpg", save)?.0, mask))
 }
 
 /// A minimal PDF with one page per image: (width px, height px, dpi, JPEG bytes or a zlib
@@ -1479,7 +1735,20 @@ fn artboards_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
         None => stem(&path),
     };
     let path = if !per_artboard && path.is_empty() { join(&dir, &format!("{}.pdf", sanitize(&prefix))) } else { path };
-    let quality = f64_param(p, "quality").or(Some(10.0));
+    // The folder the files go to must exist: it is checked before any page is made, and no folder is created (#13657).
+    // A bare file name (no folder) writes to the working directory as before.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // The writer's own (native) parent of a file it writes: a `\` is part of a file name off Windows.
+        let file = if per_artboard { join(&dir, "page.pdf") } else { path.clone() };
+        let destination = std::path::Path::new(&file).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        if !destination.is_empty() && matches!(std::path::Path::new(&destination).try_exists(), Ok(false)) {
+            return Err(EngineError::Other(format!("Destination does not exist: {destination}")));
+        }
+    }
+    let quality = f64_param(p, "quality").or(Some(8.0));
+    // Quality 12 writes the colour at full resolution; every other quality keeps the codec's 2x2 (#13652).
+    let save = crate::file_cmds::SaveOpts { quality, jpeg_chroma_subsampling: quality.is_some_and(|q| q >= 12.0).then_some(false), ..Default::default() };
     let zip = match p.get("encoding") {
         None | Some(Value::Null) => false,
         Some(v) => match v.as_str() {
@@ -1505,7 +1774,7 @@ fn artboards_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
         // shows the board, so its visibility is read from the source.
         let visible = doc.layer(id).is_some_and(|l| l.visible);
         let masked = !background && visible && drop_white_fill(&mut one);
-        let (jpeg, mask) = jpeg_page_masked(&one, quality, zip, masked, cmd)?;
+        let (jpeg, mask) = jpeg_page_masked(&one, save, zip, masked, cmd)?;
         pages.push((one.size.width, one.size.height, doc.resolution_dpi, jpeg, mask));
         names.push(one.name);
     }
@@ -1596,7 +1865,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.new.artboardFromLayers",
             "Artboard from Layers…",
             &["Layer", "New"],
-            r##"{"name":text,"background":"white|black|transparent|custom"="white","color":color,"width":px=0,"height":px=0} (the selected layers; name: empty gives Artboard N; color: for custom; width, height: the board's size centred on the layers, 4..32000 px, a size outside is clamped to it, 0 keeps their bounds) → {layer, rect}"##,
+            r##"{"name":text,"preset":text?,"background":"white|black|transparent|custom"="white","color":color,"width":px=0,"height":px=0} (the selected layers; name: empty gives Artboard N; preset: a name of the Artboard presets, which sets the size and is stored on the board, empty or Custom stores none, an unknown name is an error; color: for custom; width, height: the board's size centred on the layers, 4..32000 px, a size outside is clamped to it, 0 keeps their bounds) → {layer, rect}"##,
             has_free_layers,
             artboard_from_layers
         ),
@@ -1604,7 +1873,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.artboard.set",
             "Edit Artboard",
             &[],
-            r##"{"layer":id? (default: the active artboard),"layers":[id,…]? (set only the background on all listed artboards),"x":px?,"y":px?,"width":px?,"height":px?,"rect":[x,y,w,h]? (takes precedence over x, y, width and height),"preset":str?,"background":"white|black|transparent|custom|other"?,"color":…?,"name":str?,"moveContents":bool=true,"recordedPreset":str?,"recordedRect":[top,left,bottom,right]?,"recordedColor":[r,g,b]?,"guideIDs":[int,…]?,"changeSizes":int?,"changeBackground":int?,"backgroundTypeOmitted":bool?} → {layer, rect} or {layers} (recorded fields preserve imported action data and do not resize or move the artboard)"##,
+            r##"{"layer":id? (default: the active artboard),"layers":[id,…]? (set only the background on all listed artboards),"x":px?,"y":px?,"width":px?,"height":px?,"rect":[x,y,w,h]? (takes precedence over x, y, width and height),"preset":str?,"background":"white|black|transparent|custom|other"?,"color":…?,"name":str?,"moveContents":bool=true,"historyName":"Move"? (x/y only, moving one board with its contents),"recordedPreset":str?,"recordedRect":[top,left,bottom,right]?,"recordedColor":[r,g,b]?,"guideIDs":[int,…]?,"changeSizes":int?,"changeBackground":int?,"backgroundTypeOmitted":bool?} → {layer, rect} or {layers} (recorded fields preserve imported action data and do not resize or move the artboard)"##,
             has_active_artboard,
             set_props
         ),
@@ -1636,7 +1905,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.export.artboardsToPdf",
             "Artboards to PDF…",
             &["File", "Export"],
-            r##"{"path":str? (.pdf; an explicit path wins for multiPage; with perArtboard supplies dir/prefix defaults),"mode":"multiPage|perArtboard"="multiPage" (Multi-Page Document: one file at "path", else "<dir>/<prefix>.pdf" with portable filename characters; Document Per Artboard: one single-page file per board, "<dir>/<prefix><artboard name>.pdf", spaces kept, characters a file name can't hold become "_", a name an earlier board already took, ignoring case, gets "-2", "-3"…),"dir":folder? (required nonempty when path omitted; else folder of path),"prefix":str=file name of "path" without ".pdf", else the document name,"content":"overlapping|artboard"="overlapping" (Include Overlapping Areas: a board's page also shows the visible boards above it where they overlap it; artboard: Artboard Content Only),"artboards":[id]?,"quality":0..12=10,"includeBackground":bool=true (false: a white board's fill is left out and the page gets a soft mask, so it is transparent where the board's layers have no pixels; an empty board, other fills and documents other than 8-bit RGB keep it),"reversePageOrder":bool=false (the default page order the other way round),"encoding":"jpeg|zip"="jpeg" (zip: lossless Flate pages, quality ignored)} → {path (multi-page), pages, files} (one raster page per board, bottom artboard of the Layers panel first)"##,
+            r##"{"path":str? (.pdf; an explicit path wins for multiPage; with perArtboard supplies dir/prefix defaults),"mode":"multiPage|perArtboard"="multiPage" (Multi-Page Document: one file at "path", else "<dir>/<prefix>.pdf" with portable filename characters; Document Per Artboard: one single-page file per board, "<dir>/<prefix><artboard name>.pdf", spaces kept, characters a file name can't hold become "_", a name an earlier board already took, ignoring case, gets "-2", "-3"…),"dir":folder? (required nonempty when path omitted; else folder of path; the folder written to must exist, it is not created),"prefix":str=file name of "path" without ".pdf", else the document name,"content":"overlapping|artboard"="overlapping" (Include Overlapping Areas: a board's page also shows the visible boards above it where they overlap it; artboard: Artboard Content Only),"artboards":[id]?,"quality":0..12=8 (quality 12 writes the colour without chroma subsampling),"includeBackground":bool=true (false: a white board's fill is left out and the page gets a soft mask, so it is transparent where the board's layers have no pixels; an empty board, other fills and documents other than 8-bit RGB keep it),"reversePageOrder":bool=false (the default page order the other way round),"encoding":"jpeg|zip"="jpeg" (zip: lossless Flate pages, quality ignored)} → {path (multi-page), pages, files} (one raster page per board, bottom artboard of the Layers panel first)"##,
             export_artboards,
             artboards_to_pdf
         ),
@@ -1670,10 +1939,17 @@ mod include_background_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/include_name_tests.rs"]
 mod include_name_tests;
+#[cfg(test)]
+#[path = "artboard_cmds/new_artboard_stack_position_tests.rs"]
+mod new_artboard_stack_position_tests;
 
 #[cfg(test)]
 #[path = "artboard_cmds/from_layers_history_name_tests.rs"]
 mod from_layers_history_name_tests;
+
+#[cfg(test)]
+#[path = "artboard_cmds/from_layers_nested_tests.rs"]
+mod from_layers_nested_tests;
 
 #[cfg(test)]
 #[path = "artboard_cmds/from_layers_size_range_tests.rs"]
@@ -1682,6 +1958,10 @@ mod from_layers_size_range_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/from_group_hidden_bounds_tests.rs"]
 mod from_group_hidden_bounds_tests;
+
+#[cfg(test)]
+#[path = "artboard_cmds/from_group_selection_tests.rs"]
+mod from_group_selection_tests;
 
 #[cfg(test)]
 #[path = "artboard_cmds/from_group_nested_tests.rs"]
@@ -1694,6 +1974,9 @@ mod from_group_empty_placement_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/overlapping_areas_tests.rs"]
 mod overlapping_areas_tests;
+#[cfg(test)]
+#[path = "artboard_cmds/pdf_destination_tests.rs"]
+mod pdf_destination_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/pdf_document_per_artboard_tests.rs"]
 mod pdf_document_per_artboard_tests;
@@ -1710,6 +1993,9 @@ mod from_group_history_name_tests;
 mod pdf_page_order_tests;
 
 #[cfg(test)]
+#[path = "artboard_cmds/pdf_quality_tests.rs"]
+mod pdf_quality_tests;
+#[cfg(test)]
 #[path = "artboard_cmds/pdf_reverse_page_order_tests.rs"]
 mod pdf_reverse_page_order_tests;
 #[cfg(test)]
@@ -1718,3 +2004,7 @@ mod pdf_zip_encoding_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "artboard_cmds/new_artboard_defaults_tests.rs"]
+mod new_artboard_defaults_tests;

@@ -26,17 +26,17 @@ fn commands_follow_the_measured_sequence_in_both_directions() {
     assert!(s.documents().is_empty(), "brush keys still work without a document");
 }
 
-/// Fractional and integer sizes between entries snap to the next entry in the requested direction.
+/// Round fractional sizes to whole pixels before stepping in the requested direction.
 #[test]
 fn intermediate_sizes_snap_in_the_keys_direction() {
     for (size, smaller, larger) in [
         (1.25, 1.0, 2.0),
-        (9.5, 9.0, 10.0),
+        (9.5, 9.0, 15.0),
         (10.5, 10.0, 15.0),
         (12.0, 10.0, 15.0),
         (27.0, 25.0, 30.0),
         (32.0, 30.0, 35.0),
-        (49.5, 45.0, 50.0),
+        (49.5, 45.0, 60.0),
         (55.0, 50.0, 60.0),
         (99.0, 90.0, 100.0),
         (100.5, 100.0, 125.0),
@@ -85,6 +85,6 @@ fn commands_reach_and_hold_the_one_pixel_minimum() {
     }
     s.execute("tools.increaseBrushSize", Value::Null).unwrap();
     assert_eq!(s.tools.brush.size, 2.0);
-    assert_eq!(size_step(0.5, true), 1.0, "a subpixel brush grows to the first entry");
+    assert_eq!(size_step(0.5, true), 2.0, "0.5 rounds to 1 px before stepping up");
     assert_eq!(size_step(0.5, false), 1.0, "the bracket-key minimum remains 1 px");
 }

@@ -17,7 +17,8 @@
 //! [`SmartObject::smart_filters`](photocraft_doc::SmartObject). Filters PhotoCraft implements map
 //! to their command id and dialog parameters; any other filter becomes a
 //! [`UNSUPPORTED_FILTER`] entry that keeps its descriptor verbatim (hex in `params.psd`), so it is
-//! listed, can be hidden, reordered or deleted, and is written back unchanged.
+//! listed and written back unchanged. While its imported effect is visible, only removing the
+//! filter can allow the stack to be rendered again.
 //!
 //! Camera Raw and Displace keep their whole item as a template next to the editable settings
 //! (Displace's carries the embedded displacement map, see `displace_map.rs`); so does Perspective

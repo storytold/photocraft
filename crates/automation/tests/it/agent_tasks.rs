@@ -341,13 +341,69 @@ async fn agent_play_refuses_a_recorded_file_open() {
         })
         .unwrap();
     let (c, server) = connect_headless(headless).await;
-    let played = run(&c, "actions.play", json!({"action": "Open"})).await;
+    let args = json!({"id": "actions.play", "params": {"action": "Open"}});
+    let reply = c.call_tool(CallToolRequestParams::new("command_run").with_arguments(args.as_object().unwrap().clone())).await.expect("call_tool transport");
+    assert_eq!(reply.is_error, Some(true), "{}", text(&reply));
+    let error = reply.structured_content.expect("a structured path refusal");
+    assert_eq!(error["code"], "path_not_authorized");
+    let played = &error["partialResult"];
     assert_eq!(played["ran"], 0, "{played}");
     assert_eq!(played["failed"]["step"], 0, "{played}");
     assert_eq!(played["failed"]["id"], "file.open", "{played}");
+    assert_eq!(played["failed"]["errorCode"], "path_not_authorized", "{played}");
     assert!(played["failed"]["error"].as_str().unwrap_or("").contains("disabled"), "{played}");
     let session = tool(&c, "session_list", json!({})).await;
     assert!(session["documents"].as_array().is_some_and(|d| d.is_empty()), "{session}");
+    shutdown(c, server).await;
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_play_reports_an_unknown_recorded_file_command() {
+    use photocraft_engine::actions_cmds::{Action, ActionStep};
+
+    let dir = tmp("actions-unknown-file-command");
+    let workspace = AuthorizedWorkspace::new(Some(&dir), Some(&dir)).expect("test workspace");
+    let mut headless = photocraft_automation::Headless::with_workspace(workspace);
+    let command = "file.noSuchRecordedCommand";
+    headless
+        .session
+        .actions_mut()
+        .list
+        .push(Action { name: "Unknown".into(), steps: vec![ActionStep::new(command, json!({}))], ..Default::default() })
+        .unwrap();
+    let (c, server) = connect_headless(headless).await;
+    let played = run(&c, "actions.play", json!({"action": "Unknown"})).await;
+    assert_eq!(played["ran"], 0, "{played}");
+    assert_eq!(played["failed"]["id"], command, "{played}");
+    assert_eq!(played["failed"]["errorCode"], "unknown_command", "{played}");
+    shutdown(c, server).await;
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_play_keeps_no_document_codes_across_nested_actions() {
+    use photocraft_engine::actions_cmds::{Action, ActionStep};
+
+    let dir = tmp("actions-nested-no-document");
+    let workspace = AuthorizedWorkspace::new(Some(&dir), Some(&dir)).expect("test workspace");
+    let mut headless = photocraft_automation::Headless::with_workspace(workspace);
+    let actions = &mut headless.session.actions_mut().list;
+    actions
+        .push(Action {
+            name: "Type".into(),
+            steps: vec![ActionStep::new("type.create", json!({"xPercent": 50, "yPercent": 50, "text": "Title"}))],
+            ..Default::default()
+        })
+        .unwrap();
+    actions.push(Action { name: "Outer".into(), steps: vec![ActionStep::new("actions.play", json!({"action": "Type"}))], ..Default::default() }).unwrap();
+    let (c, server) = connect_headless(headless).await;
+    let played = run(&c, "actions.play", json!({"action": "Outer"})).await;
+    let failed = &played["failed"];
+    assert_eq!(played["ran"], 0, "{played}");
+    assert_eq!(failed["errorCode"], "no_document", "{played}");
+    assert_eq!(failed["result"]["failed"]["id"], "type.create", "{played}");
+    assert_eq!(failed["result"]["failed"]["errorCode"], "no_document", "{played}");
     shutdown(c, server).await;
     std::fs::remove_dir_all(dir).unwrap();
 }

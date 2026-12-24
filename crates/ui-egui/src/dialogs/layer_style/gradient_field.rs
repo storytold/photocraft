@@ -81,11 +81,16 @@ pub(super) fn stops_to_json(stops: &GradientStops) -> (Value, Value) {
 pub(super) fn same(a: &GradientStops, b: &GradientStops) -> bool {
     let near = |x: f32, y: f32| (x - y).abs() < 1e-5;
     a.color.len() == b.color.len()
-        && a.opacity.len() == b.opacity.len()
         && a.color.iter().zip(&b.color).all(|(x, y)| {
             near(x.location, y.location) && near(x.color.r, y.color.r) && near(x.color.g, y.color.g) && near(x.color.b, y.color.b) && near(x.color.a, y.color.a)
         })
-        && a.opacity.iter().zip(&b.opacity).all(|(x, y)| near(x.location, y.location) && near(x.opacity, y.opacity))
+        && same_opacity(a, b)
+}
+
+/// Whether `a` and `b` hold the same transparency stops, whatever their colour stops.
+pub(super) fn same_opacity(a: &GradientStops, b: &GradientStops) -> bool {
+    let near = |x: f32, y: f32| (x - y).abs() < 1e-5;
+    a.opacity.len() == b.opacity.len() && a.opacity.iter().zip(&b.opacity).all(|(x, y)| near(x.location, y.location) && near(x.opacity, y.opacity))
 }
 
 /// The framework's gradient for a document gradient's colour and transparency stops.

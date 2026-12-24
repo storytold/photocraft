@@ -14,7 +14,7 @@ use photocraft_color::{Color, ColorMode};
 use photocraft_doc::{DocId, Document, Fill, LayerContent, LayerId};
 use serde_json::{Value, json};
 
-use crate::color_picker_ui::{PickTarget, hex, inks_model, inks_of, rgb_hex, same_inks};
+use crate::color_picker_ui::{PickTarget, PickerDomain, inks_model, inks_of, same_inks};
 use crate::{PhotocraftApp, color_picker_ui};
 
 const COMMAND: &str = "shape.edit";
@@ -54,6 +54,7 @@ pub(crate) struct ShapeTarget {
     pub(crate) layer: Option<LayerId>,
     /// The document of `layer`.
     pub(crate) document: Option<DocId>,
+    pub(crate) domain: PickerDomain,
     /// Also set the next shape's colour (the options bar's popover).
     pub(crate) tool: bool,
     /// Opened from a layer thumbnail: edits a solid fill only.
@@ -63,6 +64,17 @@ pub(crate) struct ShapeTarget {
     /// The paint was solid when the picker opened: OK on its colour changes nothing. A paint that is not
     /// solid yet changes on OK even with the colour it opened on.
     pub(crate) solid: bool,
+}
+
+/// The stop and exact paint a Properties picker opened on.
+#[derive(Clone, Debug)]
+pub(crate) struct GradientStopTarget {
+    pub(crate) document: DocId,
+    pub(crate) layer: LayerId,
+    pub(crate) which: Paint,
+    pub(crate) index: usize,
+    paint: Fill,
+    rgb: [f32; 3],
 }
 
 /// The paint `which` of shape layer `layer`: `Some(None)` when the shape has none (No Color),
@@ -75,6 +87,38 @@ fn paint_of(doc: &Document, layer: LayerId, which: Paint) -> Option<Option<Fill>
         }),
         _ => None,
     }
+}
+
+pub(crate) fn open_gradient_stop(app: &mut PhotocraftApp, layer: LayerId, which: Paint, index: usize) -> Option<DialogId> {
+    let st = app.session.active()?;
+    let paint = paint_of(&st.doc, layer, which)??;
+    let view = photocraft_engine::gradient_fill_cmds::source_view(&paint);
+    let Fill::Gradient { mut stops, .. } = view else { return None };
+    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let color = stops.get(index)?.1;
+    let rgb = color.to_rgb();
+    let target = GradientStopTarget { document: st.doc.id, layer, which, index, paint, rgb };
+    let title = color_picker_ui::title_for(tl!("Stop Color"));
+    Some(color_picker_ui::open_for(app, &title, Srgba::from_rgb_array(rgb), None, PickTarget::ShapeGradientStop(target)))
+}
+
+pub(crate) fn confirm_gradient_stop(app: &mut PhotocraftApp, target: &GradientStopTarget, picked: &PickedColor) -> Result<Value, String> {
+    let rgb = picked.color.to_rgb_array();
+    let Some(st) = app.session.active().filter(|st| st.doc.id == target.document) else { return Ok(Value::Null) };
+    // The system picker hands the opening colour back rounded to 8 bits: OK on it is no edit either. A finer
+    // pick (the built-in picker) that rounds to the same hex still is one.
+    let eight_bit = rgb.iter().all(|c| (c * 255.0 - (c * 255.0).round()).abs() < 1e-3);
+    let unchanged = rgb == target.rgb || (eight_bit && color_picker_ui::hex(rgb) == color_picker_ui::hex(target.rgb));
+    if unchanged || paint_of(&st.doc, target.layer, target.which).flatten().as_ref() != Some(&target.paint) {
+        return Ok(Value::Null);
+    }
+    app.run(
+        COMMAND,
+        json!({
+            "layer": target.layer.0,
+            "gradientStop": {"paint": target.which.key(), "index": target.index, "color": rgb}
+        }),
+    )
 }
 
 /// The solid fill colour of shape layer `layer`, if it has one (not a gradient, pattern or none).
@@ -94,8 +138,16 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
     let st = app.session.active()?;
     let layer = st.active_layer?;
     let color = solid_fill(&st.doc, layer)?;
-    let target =
-        ShapeTarget { which: Paint::Fill, layer: Some(layer), document: Some(st.doc.id), tool: false, thumbnail: true, alpha: color.alpha, solid: true };
+    let target = ShapeTarget {
+        which: Paint::Fill,
+        layer: Some(layer),
+        document: Some(st.doc.id),
+        domain: PickerDomain::for_document(&st.doc),
+        tool: false,
+        thumbnail: true,
+        alpha: color.alpha,
+        solid: true,
+    };
     let start = Srgba::from_rgb_array(color.to_rgb());
     let kept = (color.mode == ColorMode::Cmyk).then(|| inks_model(color.c));
     Some(color_picker_ui::open_for(app, "Color Picker (Solid Color)", start, kept, PickTarget::Shape(target)))
@@ -120,7 +172,8 @@ pub(crate) fn open_paint(app: &mut PhotocraftApp, which: Paint, layer: Option<La
         }
         document = Some(st.doc.id);
     }
-    let target = ShapeTarget { which, layer, document, tool, thumbnail: false, alpha: clamp_alpha(start.alpha), solid: solid || layer.is_none() };
+    let domain = app.session.active().map_or(PickerDomain::Legacy, |st| PickerDomain::for_document(&st.doc));
+    let target = ShapeTarget { which, layer, document, domain, tool, thumbnail: false, alpha: clamp_alpha(start.alpha), solid: solid || layer.is_none() };
     let label = match which {
         Paint::Fill => "Color Picker (Fill Color)",
         Paint::Stroke => "Color Picker (Stroke Color)",
@@ -128,7 +181,10 @@ pub(crate) fn open_paint(app: &mut PhotocraftApp, which: Paint, layer: Option<La
     let kept = if start.mode == ColorMode::Cmyk {
         Some(inks_model(start.c))
     } else if layer.is_none() {
-        app.session.tools.picked_role_cmyk(usize::from(which == Paint::Stroke)).map(inks_model)
+        // The tool's own colour's inks (#6695), not the foreground's or background's.
+        let o = &app.ui.tool_options;
+        let inks = if which == Paint::Stroke { o.shape_stroke_cmyk } else { o.shape_fill_cmyk };
+        inks.map(inks_model)
     } else {
         None
     };
@@ -202,7 +258,7 @@ fn edit_paint(app: &mut PhotocraftApp, t: &ShapeTarget, layer: LayerId, color: C
         if color.mode == ColorMode::Cmyk {
             original.mode == ColorMode::Cmyk && same_inks(original.c, color.c)
         } else {
-            hex(original.to_rgb()) == hex(color.to_rgb())
+            t.domain.same_rgb(Srgba::from_rgb_array(original.to_rgb()), Srgba::from_rgb_array(color.to_rgb()))
         }
     });
     if t.solid && same {
@@ -229,6 +285,12 @@ fn edit_paint(app: &mut PhotocraftApp, t: &ShapeTarget, layer: LayerId, color: C
     app.run(COMMAND, p)
 }
 
+/// What the canvas shows of the preview, for its version (`region_versions::canvas`): the open picker's colour.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<color_picker_ui::ShownKey> {
+    let (dialog, _) = color_picker_ui::find(app, |t| matches!(t, PickTarget::Shape(_)))?;
+    color_picker_ui::shown_key(app, dialog)
+}
+
 /// The canvas preview while the picker is open: the document with the shape re-rendered in the
 /// picked colour, cached per dialog, revision and colour.
 pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u64)> {
@@ -242,7 +304,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     };
     // OK on the opening colour changes a paint that isn't solid yet (No Color, a gradient), so
     // that one previews too.
-    if t.solid && opening.is_some_and(|o| rgb_hex(o.color) == rgb_hex(current.color) && inks_of(&o) == inks_of(&current)) {
+    if t.solid && opening.is_some_and(|o| t.domain.same_rgb(o.color, current.color) && inks_of(&o) == inks_of(&current)) {
         return None;
     }
     let layer = target(app, &t, Some(idx)).ok()??;

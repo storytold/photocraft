@@ -109,6 +109,7 @@ fn select_partial(s: &mut Session) {
 
 #[test]
 fn example_invert_matches_builtin_invert_and_round_trips_the_registry() {
+    let _serial = serial();
     // One test owns the example plug-in's id (the registry is process-wide).
     let r = crate::session().execute("plugin.install", json!({"data": b64(INVERT)})).unwrap();
     assert_eq!(r["id"], INVERT_ID);
@@ -162,6 +163,7 @@ fn example_invert_matches_builtin_invert_and_round_trips_the_registry() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn installing_a_file_that_is_not_wasm_names_what_it_is() {
+    let _serial = serial();
     // #10362: the Plug-ins > Install Plug-in dialog pointed at an old Photoshop plug-in (.8bt, a
     // native Windows module) failed with a message that said nothing about that file. `path` goes
     // through `registry::load_file`, so this is the exact user path.
@@ -178,6 +180,7 @@ fn installing_a_file_that_is_not_wasm_names_what_it_is() {
 
 #[test]
 fn params_are_validated_and_passed() {
+    let _serial = serial();
     let bytes = wat_plugin("test.cmds.grey", r#"{"amount":{"type":"number","min":0,"max":1,"default":1}}"#, GREY);
     crate::session().execute("plugin.install", json!({"data": b64(&bytes)})).unwrap();
     let list = crate::session().execute("plugin.list", json!({})).unwrap();
@@ -203,6 +206,7 @@ fn params_are_validated_and_passed() {
 /// the command's own keys alone.
 #[test]
 fn preview_scales_the_plugin_pixel_params() {
+    let _serial = serial();
     let id = "test.cmds.px";
     let params = concat!(
         r#"{"amount":{"type":"number","min":0,"max":100,"default":12,"unit":"px"},"#,
@@ -256,6 +260,7 @@ fn preview_scales_the_plugin_pixel_params() {
 
 #[test]
 fn locked_layers_refuse_plugin_filters() {
+    let _serial = serial();
     // Like built-in filters: locked pixels (or Lock All) refuse the run with no undo step.
     let id = "test.cmds.locks";
     crate::session().execute("plugin.install", json!({"data": b64(&wat_plugin(id, "{}", GREY))})).unwrap();
@@ -306,6 +311,7 @@ fn locked_layers_refuse_plugin_filters() {
 
 #[test]
 fn hostile_plugins_fail_without_touching_the_document() {
+    let _serial = serial();
     for (id, body) in [
         ("test.cmds.trap", "unreachable"),
         ("test.cmds.spin", "(loop $l (br $l)) (i32.const 0)"),
@@ -326,6 +332,7 @@ fn hostile_plugins_fail_without_touching_the_document() {
 
 #[test]
 fn bad_params_are_errors_not_panics() {
+    let _serial = serial();
     let mut s = doc(8);
     for (cmd, p) in [
         ("plugin.install", json!({})),
@@ -395,6 +402,7 @@ fn reloading_a_folder_ends_the_panel_of_every_plug_in_it_replaced() {
 
 #[test]
 fn bitmap_documents_refuse_plugin_filters_but_keep_plugin_management() {
+    let _serial = serial();
     // #10484: Photoshop 2025 refuses its filter plug-in modules (Solarize, Clouds, Average) on a
     // Bitmap document and runs them on a Grayscale one. Installing, listing and removing stay.
     let id = "test.cmds.bitmap";
@@ -415,4 +423,132 @@ fn bitmap_documents_refuse_plugin_filters_but_keep_plugin_management() {
     let list = s.execute("plugin.list", json!({})).unwrap();
     assert!(list["plugins"].as_array().unwrap().iter().any(|p| p["id"] == id));
     s.execute("plugin.remove", json!({"id": id})).unwrap();
+}
+
+/// Plug-in tests that install or remove share the process-wide registry and `USER_DIR`: one at a time.
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn with_user_dir(ids: &[&str], body: impl FnOnce(&std::path::Path)) {
+    let _guard = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let plugins_dir = dir.path().join("Plugins");
+    set_user_dir(Some(plugins_dir.clone()));
+    struct Reset<'a>(&'a [&'a str]);
+    impl Drop for Reset<'_> {
+        fn drop(&mut self) {
+            set_user_dir(None);
+            for id in self.0 {
+                registry::remove(id);
+            }
+        }
+    }
+    let _reset = Reset(ids);
+    body(&plugins_dir);
+}
+
+/// #24159: plug-ins installed via `plugin.install` (by file path or base64 `data`) are saved in
+/// the user plug-in folder, survive removing the original file and restarting, update on replace,
+/// and stop reloading once removed with `plugin.remove`.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn installed_plugins_persist_in_user_dir_and_reload_after_restart() {
+    let from_path_id = "test.persist.from_path";
+    let from_data_id = "test.persist.from_data";
+    with_user_dir(&[from_path_id, from_data_id], |plugins_dir| {
+        // Empty / missing Plugins folder is a quiet no-op and does not create the folder.
+        let missing_dir = plugins_dir.with_file_name("MissingPlugins");
+        let initial = load_dir(&missing_dir);
+        assert!(initial.loaded.is_empty() && initial.failed.is_empty());
+        assert!(!missing_dir.exists());
+
+        let src_dir = tempfile::tempdir().unwrap();
+        let src_path = src_dir.path().join("sample.wasm");
+        let v1_bytes = wat_plugin(from_path_id, "{}", GREY);
+        std::fs::write(&src_path, &v1_bytes).unwrap();
+        let data_bytes = wat_plugin(from_data_id, "{}", GREY);
+
+        let mut s = crate::session();
+        let r = s.execute("plugin.install", json!({"path": src_path.to_str().unwrap()})).unwrap();
+        assert_eq!(r["source"], src_path.to_str().unwrap());
+        s.execute("plugin.install", json!({"data": b64(&data_bytes)})).unwrap();
+        assert!(stored_path(plugins_dir, from_path_id).is_file());
+        assert!(stored_path(plugins_dir, from_data_id).is_file());
+
+        // Delete the original source file and clear the in-memory registry to simulate a restart.
+        drop(src_dir);
+        assert!(registry::remove(from_path_id));
+        assert!(registry::remove(from_data_id));
+        assert!(registry::get(from_path_id).is_none());
+        assert!(registry::get(from_data_id).is_none());
+
+        let reloaded = load_user_dir();
+        assert!(reloaded.loaded.iter().any(|id| id == from_path_id), "{reloaded:?}");
+        assert!(reloaded.loaded.iter().any(|id| id == from_data_id), "{reloaded:?}");
+        assert!(registry::get(from_path_id).is_some());
+        assert!(registry::get(from_data_id).is_some());
+
+        // Reloaded plug-ins actually run on a document.
+        let mut d = doc(16);
+        d.execute("plugin.run", json!({"id": from_path_id})).unwrap();
+        assert!((pixels(&d)[0] - 0.5).abs() < 1e-4);
+
+        // `replace: false` fails without overwriting the persisted module.
+        let v2_bytes = wat_plugin(from_path_id, r#"{"amount":{"type":"number","min":0,"max":1,"default":1}}"#, GREY);
+        assert!(s.execute("plugin.install", json!({"data": b64(&v2_bytes), "replace": false})).is_err());
+        assert_eq!(std::fs::read(stored_path(plugins_dir, from_path_id)).unwrap(), v1_bytes);
+
+        // `replace: true` updates the persisted module so the next launch loads the new version.
+        s.execute("plugin.install", json!({"data": b64(&v2_bytes)})).unwrap();
+        assert_eq!(std::fs::read(stored_path(plugins_dir, from_path_id)).unwrap(), v2_bytes);
+        registry::remove(from_path_id);
+        load_user_dir();
+        assert!(!registry::get(from_path_id).unwrap().manifest().params.is_empty());
+
+        // Removing a plug-in deletes its persisted file so it does not come back on restart.
+        s.execute("plugin.remove", json!({"id": from_path_id})).unwrap();
+        assert!(!stored_path(plugins_dir, from_path_id).exists());
+        registry::remove(from_data_id);
+        let after_remove = load_user_dir();
+        assert!(!after_remove.loaded.iter().any(|id| id == from_path_id));
+        assert!(after_remove.loaded.iter().any(|id| id == from_data_id));
+        assert!(registry::get(from_path_id).is_none());
+        assert!(registry::get(from_data_id).is_some());
+    });
+}
+
+/// #24159: reserved Windows device names and case-differing IDs get safe, distinct stored names,
+/// and a corrupt `.wasm` file in the folder does not block valid plug-ins from reloading.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn user_dir_handles_reserved_ids_case_collisions_and_corrupt_files() {
+    let ids = ["CON", "test.Persist.Case", "test.persist.case"];
+    with_user_dir(&ids, |plugins_dir| {
+        let mut s = crate::session();
+        for id in ids {
+            s.execute("plugin.install", json!({"data": b64(&wat_plugin(id, "{}", GREY))})).unwrap();
+        }
+        let con_path = stored_path(plugins_dir, "CON");
+        let upper_path = stored_path(plugins_dir, "test.Persist.Case");
+        let lower_path = stored_path(plugins_dir, "test.persist.case");
+        assert!(con_path.file_name().unwrap().to_string_lossy().starts_with("plugin-"));
+        assert_ne!(
+            upper_path.file_name().unwrap().to_string_lossy().to_ascii_lowercase(),
+            lower_path.file_name().unwrap().to_string_lossy().to_ascii_lowercase(),
+            "case-differing IDs must not collide on case-insensitive filesystems"
+        );
+        std::fs::write(plugins_dir.join("broken.wasm"), b"not wasm").unwrap();
+
+        for id in ids {
+            registry::remove(id);
+        }
+        let report = load_user_dir();
+        assert!(report.failed.iter().any(|(f, _)| f.ends_with("broken.wasm")), "{report:?}");
+        for id in ids {
+            assert!(registry::get(id).is_some(), "{id} should still reload");
+        }
+    });
 }

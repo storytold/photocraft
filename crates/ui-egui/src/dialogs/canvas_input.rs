@@ -34,12 +34,17 @@ use crate::state::Tool;
 pub(crate) enum DialogPick {
     /// A Levels or Curves point picker, or the Properties panel's armed one.
     TonePicker(TonePicker),
+    /// The Vibrance Properties' White balance eyedropper (#18838).
+    WhiteBalance,
     /// A ⌘-click on the image with Curves open adds a point.
     CurvesPoint,
     /// The Color Picker's eyedropper.
     Color,
     /// A parameter dialog's eyedropper toggle.
     ParamDropper,
+    /// Edit › Fill open: a click on the image picks the Foreground colour with the Eyedropper, which the toolbar and the
+    /// options bar show as current meanwhile ([`shown_tool`], #14654).
+    FillForeground,
     /// Color Range's sampling.
     ColorRange,
     /// A drag on the image moves the selected shadow's angle and distance.
@@ -48,10 +53,14 @@ pub(crate) enum DialogPick {
     SatinDrag,
     /// A drag on the image moves the selected Gradient Overlay's offset.
     GradientDrag,
+    /// A drag on the image moves the selected Pattern Overlay's phase (#14966).
+    PatternOverlayDrag,
     /// A drag on the image moves the Pattern Fill phase (`pattern_fill_ui`'s gesture).
     PatternPhase,
     /// A click on the image moves a filter preview's view to the point.
     Locator,
+    /// Type › Match Font… is open: a drag moves or resizes its box (`match_font_ui`).
+    MatchFontBox,
 }
 
 /// The pipette's tip, at the bottom left of its 24-unit icon box.
@@ -63,7 +72,12 @@ const PIPETTE_HOTSPOT: egui::Vec2 = egui::vec2(2.0, 22.0);
 pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
     let dialogs = &app.framework.dialogs;
     let Some(top) = dialogs.stack().top() else {
-        return super::layer_picker::armed(app).map(|(_, picker)| DialogPick::TonePicker(picker));
+        if super::match_font_ui::is_open(app) {
+            return Some(DialogPick::MatchFontBox);
+        }
+        return super::layer_picker::armed(app)
+            .map(|(_, picker)| DialogPick::TonePicker(picker))
+            .or_else(|| super::layer_picker::white_balance_armed(app).map(|_| DialogPick::WhiteBalance));
     };
     if let Some(open) = super::adjust_dialog::open_value(app).filter(|open| open.id == top) {
         let dialog = super::adjust_dialog::hosted(app, top)?;
@@ -84,7 +98,11 @@ pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
         if draft.drags_satin() {
             return Some(DialogPick::SatinDrag);
         }
-        return draft.drags_gradient().then_some(DialogPick::GradientDrag);
+        if draft.drags_gradient() {
+            return Some(DialogPick::GradientDrag);
+        }
+        // Measured under the Hand tool only (#14966); with another tool a drag keeps doing what it did before.
+        return (draft.drags_pattern() && app.ui.tool == Tool::Hand).then_some(DialogPick::PatternOverlayDrag);
     }
     if let Some((dropper, _)) = app.dialog_dropper.as_ref().filter(|(dropper, _)| *dropper == top) {
         if dialogs.get_by_id::<ColorPickerDialog>(*dropper).is_some() {
@@ -94,12 +112,30 @@ pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
             return Some(DialogPick::ParamDropper);
         }
     }
+    // Fill and Stroke both use the Eyedropper to pick the Foreground while on top.
+    if dialogs.get_by_id::<HostedParamDialog>(top).and_then(|dialog| dialog.key()).is_some_and(|key| super::fill_ui::owns(key) || super::stroke_ui::owns(key)) {
+        return Some(DialogPick::FillForeground);
+    }
     // PLAN: `pattern_fill_ui::drag_target(app)` takes the hosted dialog (dialogs-w60), not the base's field map.
     // The phase drag belongs to the Pattern Fill dialog while it is the top: a dialog opened above it takes the canvas.
     if dialogs.get_by_id::<PatternFillDialog>(top).is_some() && super::pattern_fill_ui::drag_target(app).is_some() {
         return Some(DialogPick::PatternPhase);
     }
     super::filter_preview_ui::locator(app).is_some().then_some(DialogPick::Locator)
+}
+
+/// The tool the toolbar and the options bar show as current: the Eyedropper while Fill or Stroke is open, since a click on the
+/// image then picks the Foreground colour with it (#14654), and while Replace Color is open, whose droppers sample the
+/// image (#26058); otherwise the selected tool. The selected tool itself stays as it is, so work in progress with it (a
+/// path being drawn with the Pen, a lasso outline) is not ended by the dialog, and shows again once it closes.
+pub(crate) fn shown_tool(app: &PhotocraftApp) -> Tool {
+    if armed(app) == Some(DialogPick::FillForeground) || replace_color_open(app) { Tool::Eyedropper } else { app.ui.tool }
+}
+
+/// Whether Replace Color is open, also under a dialog it opened (the Result swatch's Color Picker).
+fn replace_color_open(app: &PhotocraftApp) -> bool {
+    let dialogs = &app.framework.dialogs;
+    dialogs.stack().ids().any(|id| dialogs.get_by_id::<HostedParamDialog>(id).and_then(|dialog| dialog.key()) == Some(crate::filter_dialog::REPLACE_COLOR))
 }
 
 /// Records that the dialog `dialog` asked for a screen sample under the request `key`: the next presses on the image
@@ -162,6 +198,13 @@ pub(crate) fn dropper_tool(app: &mut PhotocraftApp) {
     crate::tool_memory::ended_by_tool(app);
 }
 
+/// Is the armed dropper the foreground or background Color Picker's (not a dialog's, like Fill's)?
+pub(crate) fn tool_color_picker(app: &PhotocraftApp) -> bool {
+    app.dialog_dropper
+        .as_ref()
+        .is_some_and(|(dialog, _)| matches!(crate::color_picker_ui::target(app, *dialog), Some(PickTarget::Foreground | PickTarget::Background)))
+}
+
 /// The Color Picker keeps its canvas open. Renew the app's extra button from the dialog pass, even while the canvas
 /// replays. The sampler joins it to the same canvas only while the Picker is the top modal.
 fn pass_pasteboard_secondary(app: &PhotocraftApp) {
@@ -171,7 +214,7 @@ fn pass_pasteboard_secondary(app: &PhotocraftApp) {
         && let Some(idx) = app.session.active_index()
     {
         let host = CanvasHost::primary(app, idx);
-        if host.window.is_none() && crate::canvas::active_view(app).is_some() {
+        if crate::canvas::active_view(app).is_some() {
             pass_tool_gesture(app.ctx(), host.canvas_id(), CanvasGesture::press(PointerButton::Secondary));
         }
     }
@@ -279,10 +322,34 @@ pub(crate) fn pick_pasteboard(app: &mut PhotocraftApp, at: [f64; 2], pasteboard:
 pub(crate) fn pick_color(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
     let Some((id, key)) = app.dialog_dropper.clone() else { return false };
     let options = app.ui.tool_options.eyedropper;
+    if let Some((gray, rgb)) = crate::canvas::sampling::multichannel_ink_gray(app, at, options.size) {
+        use craft::color_ui::ui::PickedColor;
+        use craft::theme::ModelValues;
+
+        let Some(picker) = app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(id) else { return false };
+        let alpha = picker.current().map_or(1.0, |picked| picked.color.a);
+        let color = Srgba::from_rgb_array(rgb).with_alpha(alpha);
+        // The framework's Gray model stores ink percentage, so white is 0% and black is 100%.
+        picker.set_color(PickedColor::in_model(color, ModelValues::new("gray", &[(1.0 - gray) * 100.0])));
+        return true;
+    }
     // The foreground and background pickers sample with the Eyedropper's Sample Size and Sample, as the tool itself
     // (#16746); the other pickers sample every layer, the composite when the native read has nothing.
     let toolbar = matches!(crate::color_picker_ui::target(app, id), Some(PickTarget::Foreground | PickTarget::Background));
     let source = if toolbar { options.source } else { craft::color_ui::ui::SampleSource::All };
+    // A Lab document's pixel is taken as its stored L, a and b, without rounding it through 8-bit RGB first (#19720).
+    if crate::color_picker_ui::lab_document(app)
+        && let Some(lab) = crate::canvas::sampling::native_lab(app, at, options.size, source)
+    {
+        use craft::color_ui::ui::PickedColor;
+        use craft::theme::{ColorModel as _, LabModel, ModelValues};
+
+        let Some(picker) = app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(id) else { return false };
+        let alpha = picker.current().map_or(1.0, |picked| picked.color.a);
+        let values = ModelValues::new("lab", &lab);
+        picker.set_color(PickedColor::in_model(LabModel.to_srgb(&values.values).with_alpha(alpha), values));
+        return true;
+    }
     let native = crate::canvas::sampling::native_color(app, at, options.size, source);
     let fallback = |app: &mut PhotocraftApp| {
         if toolbar { crate::canvas::sampling::sample_color(app, at, options.size, source).map(Srgba::from_rgb_array) } else { sampled(app, at) }
@@ -290,8 +357,17 @@ pub(crate) fn pick_color(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
     let Some(color) = native.map(|(rgb, _)| Srgba::from_rgb_array(rgb)).or_else(|| fallback(app)) else {
         return true;
     };
+    let sampled_profile = if toolbar && native.is_some() { crate::color_picker_ui::document_converter(app) } else { None };
     let Some(picker) = app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(id) else { return false };
     if let Some((_, inks)) = native {
+        if let Some(profile) = sampled_profile
+            && app.tool_picker_converters.get(&id).is_none_or(|old| !old.profile().same_bytes(profile.profile()))
+        {
+            // The dialog exposes its converter as a builder. Keep the opening colour, requests and live state.
+            let dialog = std::mem::replace(picker, ColorPickerDialog::foreground(color));
+            *picker = dialog.cmyk(&profile);
+            app.tool_picker_converters.insert(id, profile);
+        }
         picker.set_color(craft::color_ui::ui::PickedColor::cmyk(color, inks.map(|v| v * 100.0)));
     } else {
         picker.requests().answer_eyedropper(key, color);
@@ -304,6 +380,11 @@ pub(crate) fn pick_color(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
 #[path = "color_picker_pasteboard_sample_tests.rs"]
 mod color_picker_pasteboard_sample_tests;
 
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "color_picker_canvas_right_click_tests.rs"]
+mod color_picker_canvas_right_click_tests;
+
 /// A press at `at` with a parameter dialog's eyedropper armed. Replace Color keeps its click order in the dialog
 /// (`mods` add or subtract a sample), every other dialog takes the colour under its request key.
 pub(crate) fn pick_dropper(app: &mut PhotocraftApp, at: [f64; 2], mods: Mods) -> bool {
@@ -315,6 +396,23 @@ pub(crate) fn pick_dropper(app: &mut PhotocraftApp, at: [f64; 2], mods: Mods) ->
     let Some(color) = sampled(app, at) else { return true };
     let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return false };
     dialog.answer_eyedropper(key, color);
+    true
+}
+
+/// A press at `at` with Fill open: the Foreground colour becomes what the Eyedropper picks there, with its Sample Size
+/// and Sample. An Alt press is not taken (the reference application's Alt-click there was not measured), and a point
+/// off the image or over transparency changes nothing but is still the dialog's press.
+pub(crate) fn pick_fill_foreground(app: &mut PhotocraftApp, at: [f64; 2], mods: Mods) -> bool {
+    if mods.alt {
+        return false;
+    }
+    let options = app.ui.tool_options.eyedropper;
+    // The Eyedropper's pick, whatever tool is selected: a targeted mask gives its value, as with the tool itself.
+    if let Some([r, g, b]) = crate::canvas::sampling::pick_for(app, at, options.size, options.source, true)
+        && let Err(e) = app.run("tools.setColors", serde_json::json!({ "foreground": [r, g, b, 1.0] }))
+    {
+        crate::notices::error(app, e);
+    }
     true
 }
 
@@ -371,6 +469,20 @@ pub(crate) fn drag_gradient(app: &mut PhotocraftApp, _start: [f64; 2], total: [f
     true
 }
 
+/// A drag step with a Pattern Overlay page selected in Layer Style (#14966). `start` is true on the press, `total` the
+/// pointer's travel since it in document pixels; the draft adds the travel to the phase, linked with the layer or not
+/// (the maths lives in craft-libs). `false` when no Pattern Overlay page is selected; `true` when the page took the step,
+/// even if nothing changed.
+pub(crate) fn drag_pattern(app: &mut PhotocraftApp, start: bool, total: [f64; 2]) -> bool {
+    let Some(dialog) = app.framework.dialogs.get_mut::<HostedLayerStyle>() else { return false };
+    let draft = dialog.draft_mut();
+    if !draft.drags_pattern() {
+        return false;
+    }
+    draft.drag_pattern(start, total);
+    true
+}
+
 /// A press at `at` with a filter preview's locator armed: the preview's view centres on the point.
 pub(crate) fn locate(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
     super::filter_preview_ui::centre_on(app, at);
@@ -379,7 +491,7 @@ pub(crate) fn locate(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
 
 /// The end of a gesture of `pick`: a Layer Style drag ends. The other picks have nothing to end.
 pub(crate) fn release(app: &mut PhotocraftApp, pick: DialogPick) {
-    if matches!(pick, DialogPick::ShadowDrag | DialogPick::SatinDrag | DialogPick::GradientDrag)
+    if matches!(pick, DialogPick::ShadowDrag | DialogPick::SatinDrag | DialogPick::GradientDrag | DialogPick::PatternOverlayDrag)
         && let Some(dialog) = app.framework.dialogs.get_mut::<HostedLayerStyle>()
     {
         dialog.draft_mut().end_drag();
@@ -397,13 +509,21 @@ fn held(app: &PhotocraftApp) -> Mods {
 pub(crate) fn cursor(app: &PhotocraftApp, pick: DialogPick) -> Cursor {
     let pipette = |badge| Cursor::Painted(PaintedCursor::tool(IconId::new("eyedropper"), PIPETTE_HOTSPOT, badge));
     match pick {
-        DialogPick::TonePicker(_) | DialogPick::Color | DialogPick::ParamDropper => pipette(None),
+        DialogPick::TonePicker(_) | DialogPick::WhiteBalance | DialogPick::Color | DialogPick::ParamDropper | DialogPick::FillForeground => pipette(None),
         DialogPick::ColorRange => {
             let badge = app.framework.dialogs.get::<HostedColorRange>().and_then(|dialog| dialog.tool().with_mods(held(app)).badge());
             pipette(badge)
         }
         DialogPick::CurvesPoint => pipette(None),
-        DialogPick::ShadowDrag | DialogPick::SatinDrag | DialogPick::GradientDrag | DialogPick::PatternPhase => Cursor::System(CursorIcon::Move),
+        DialogPick::ShadowDrag | DialogPick::SatinDrag | DialogPick::GradientDrag | DialogPick::PatternOverlayDrag | DialogPick::PatternPhase => {
+            Cursor::System(CursorIcon::Move)
+        }
         DialogPick::Locator => Cursor::Painted(PaintedCursor::Locator),
+        // `match_font_ui::cursor` gives the box's own pointer where the pointer is known.
+        DialogPick::MatchFontBox => Cursor::System(CursorIcon::Default),
     }
 }
+
+#[cfg(test)]
+#[path = "color_picker_multichannel_sample_tests.rs"]
+mod color_picker_multichannel_sample_tests;

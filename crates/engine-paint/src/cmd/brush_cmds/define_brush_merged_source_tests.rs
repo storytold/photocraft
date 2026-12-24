@@ -174,7 +174,7 @@ fn a_hidden_black_source_over_white_or_transparency_is_empty_and_does_not_replac
             let doc = s.active().unwrap().doc.clone();
             let history = s.active().unwrap().history.past_len();
             let err = s.execute(command, json!({"name": "Kept"})).unwrap_err();
-            assert!(err.to_string().contains("contain no paint"), "{err}");
+            assert_eq!(err.to_string(), EMPTY_BRUSH_AREA);
             assert_eq!(*s.tools.brush, brush);
             assert_eq!(*s.tools.presets, presets);
             assert_eq!(s.tools.current_preset, current);

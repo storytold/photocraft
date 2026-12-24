@@ -65,6 +65,41 @@ fn any_other_command_drops_it_and_undo_puts_it_back() {
     assert!(alpha(&st.doc, id, 12, 12) == 0.0 && alpha(&st.doc, id, 35, 20) == 1.0);
 }
 
+/// Copy Fill and Paste Fill act on a shape layer's fill. Refused (on the pixel layer, as from the
+/// shape tools' canvas menu, #13705), they leave a floating piece where it is. Paste Fill on a
+/// shape layer it names goes through: the piece drops first, as before any other command, so the
+/// move isn't lost when the fill change moves the document on.
+#[test]
+fn the_fill_rows_keep_a_floating_piece_only_when_refused() {
+    let (mut s, id) = session();
+    let fill = |s: &Session, layer: u64| match &s.active().unwrap().doc.layer(LayerId(layer)).unwrap().content {
+        photocraft_doc::LayerContent::Shape(shape) => shape.fill.clone(),
+        _ => panic!("layer {layer} is not a shape layer"),
+    };
+    let red = s.execute("shape.create", json!({"kind": "rect", "rect": [50, 5, 10, 10], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("path.style.copyFill", json!({})).unwrap();
+    let green = s.execute("shape.create", json!({"kind": "rect", "rect": [50, 40, 10, 10], "fill": "#00ff00"})).unwrap()["layer"].as_u64().unwrap();
+    assert_ne!(fill(&s, green), fill(&s, red));
+    s.execute("layer.select", json!({"layer": id.0})).unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    s.execute("select.float", json!({"dx": 15, "dy": 0})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    for cmd in ["path.style.copyFill", "path.style.pasteFill"] {
+        assert!(s.execute(cmd, json!({})).is_err(), "{cmd} is refused on the pixel layer");
+        let st = s.active().unwrap();
+        assert_eq!(floating(st).map(|f| (f.layer, f.offset)), Some((id, (15, 0))), "{cmd} leaves the piece floating");
+        assert_eq!((st.history.past_len(), alpha(&st.doc, id, 12, 12)), (steps, 1.0), "{cmd} drops nothing");
+    }
+    // Paste Fill named a shape layer goes through, so the piece drops into the pixel layer first.
+    s.execute("path.style.pasteFill", json!({"layer": green})).unwrap();
+    let st = s.active().unwrap();
+    assert!(floating(st).is_none());
+    assert_eq!(st.history.past_len(), steps + 2, "the Move, then the Paste Fill");
+    assert!(alpha(&st.doc, id, 12, 12) == 0.0 && alpha(&st.doc, id, 27, 12) == 1.0, "the piece landed where it was shown");
+    assert_eq!(st.active_layer, Some(id));
+    assert_eq!(fill(&s, green), fill(&s, red), "the named shape layer took the copied fill");
+}
+
 /// The History panel's Step Backward / Step Forward treat a floating piece like Edit › Undo /
 /// Redo: no Move step is recorded and the redo states survive.
 #[test]
@@ -163,6 +198,38 @@ fn copy_floats_a_duplicate_and_leaves_the_original() {
     s.execute("select.drop", json!({})).unwrap();
     let doc = &s.active().unwrap().doc;
     assert!(alpha(doc, id, 12, 12) == 1.0 && alpha(doc, id, 42, 12) == 1.0, "dropped: both");
+}
+
+#[test]
+fn a_floating_copy_back_at_its_origin_looks_the_same_before_and_after_drop() {
+    for depth in [8, 16, 32] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 80, "height": 60, "background": "transparent", "depth": depth})).unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        s.edit("paint", |doc, _| {
+            doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(10, 10, 30, 30), &[1.0, 0.0, 0.0, 0.5]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+        let sample = json!({"x": 20, "y": 20});
+        let original = s.execute("document.sampleColor", sample.clone()).unwrap();
+        let original_alpha = alpha(&s.active().unwrap().doc, id, 20, 20);
+        s.execute("select.float", json!({"dx": 30, "dy": 10, "copy": true})).unwrap();
+
+        let st = s.active().unwrap();
+        let moved = displayed(st, (0, 0)).unwrap();
+        assert_eq!(alpha(&moved, id, 50, 30), original_alpha, "{depth}-bit: the moved copy is visible");
+        let shown = displayed(st, (-30, -10)).unwrap();
+        assert_eq!(alpha(&shown, id, 20, 20), original_alpha, "{depth}-bit: preview at effective zero offset");
+        assert_eq!(alpha(&shown, id, 50, 30), 0.0, "{depth}-bit: the preview copy came back");
+
+        s.execute("select.float", json!({"dx": -30, "dy": -10})).unwrap();
+        let shown = displayed(s.active().unwrap(), (0, 0)).unwrap();
+        assert_eq!(alpha(&shown, id, 20, 20), original_alpha, "{depth}-bit: the copy returned");
+        assert_eq!(s.execute("document.sampleColor", sample).unwrap(), original, "{depth}-bit: an implicit drop leaves the same pixels");
+        assert!(floating(s.active().unwrap()).is_none(), "{depth}-bit: the sample command dropped the copy");
+    }
 }
 
 #[test]
@@ -469,6 +536,26 @@ fn nudging_away_and_back_keeps_the_moved_pixels_selection() {
     assert_eq!(st.history.past_len(), steps, "and adds no step");
 }
 
+/// The outline is built per piece tile: a fully opaque tile becomes one shared solid tile, a soft
+/// tile keeps each pixel's alpha, and a tile with nothing in it is left out (as `prune` did).
+#[test]
+fn the_outline_shares_solid_tiles_and_keeps_soft_ones_exact() {
+    use photocraft_geom::{TILE_SIZE, TileCoord};
+    let t = TILE_SIZE;
+    let mut piece = Surface::new(PixelFormat::RGBA8);
+    piece.fill_rect(Rect::new(0, 0, 2 * t, t), &[1.0, 0.0, 0.0, 1.0]);
+    piece.write_pixel(2 * t + 3, 4, &[0.0, 1.0, 0.0, 0.5]);
+    piece.fill_rect(Rect::new(0, t, 1, t + 1), &[0.0, 0.0, 0.0, 0.0]);
+    let o = piece_outline(&piece, photocraft_color::SampleType::U8).unwrap();
+    let (a, b) = (o.tile(TileCoord::new(0, 0)).unwrap(), o.tile(TileCoord::new(1, 0)).unwrap());
+    assert!(Arc::ptr_eq(a, b), "opaque tiles share one solid tile");
+    assert!((o.pixel(5, 5)[0] - 1.0).abs() < 1e-6);
+    assert!((o.pixel(2 * t + 3, 4)[0] - 0.5).abs() < 0.01, "a soft pixel keeps its alpha");
+    assert_eq!(o.pixel(2 * t + 4, 4)[0], 0.0);
+    assert!(o.tile(TileCoord::new(0, 1)).is_none(), "a transparent tile is left out");
+    assert_eq!(o.content_bounds(), Rect::new(0, 0, 2 * t + 4, t));
+}
+
 /// #9332: each frame of a floating-mask drag reads the moved piece a tile at a time, with the
 /// same result as reading its whole area into one buffer first.
 #[test]
@@ -542,4 +629,51 @@ fn a_command_refused_for_the_colour_mode_leaves_the_piece_floating() {
     assert_eq!(floating(st).map(|f| f.offset), Some((5, 0)), "the piece still floats");
     assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(5, 5, 15, 15));
     assert_eq!(st.history.past_len(), steps, "no History step");
+}
+
+#[test]
+fn float_with_the_mask_target_works_on_adjustment_layer() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 80, "height": 60, "background": "white"})).unwrap();
+    s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("paint mask", |doc, _| {
+        let m = doc.layer_mut(id).unwrap().mask.as_mut().unwrap();
+        m.surface.fill_rect(Rect::new(10, 10, 30, 30), &[0.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    assert!(s.is_enabled_with("select.float", &json!({"target": "mask"})), "mask float is enabled on adjustment layer");
+    assert!(!s.is_enabled("select.float"), "pixel float stays disabled without mask target");
+    let mask_at = |s: &Session, x, y| s.active().unwrap().doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(x, y, 0);
+    // Copy-float moves a duplicate of the selected mask patch and moves the selection with it.
+    s.execute("select.float", json!({"dx": 25, "dy": 0, "copy": true, "target": "mask"})).unwrap();
+    s.execute("select.drop", json!({})).unwrap();
+    assert_eq!(mask_at(&s, 15, 15), 0.0, "original mask patch stays");
+    assert_eq!(mask_at(&s, 40, 15), 0.0, "copied mask patch landed");
+    assert_eq!(mask_at(&s, 70, 15), 1.0, "untouched mask stays white");
+    assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(35, 10, 55, 30));
+    // Cut-float moves the selected mask patch and fills the vacated hole with the background colour.
+    s.tools.background = [0.5, 0.5, 0.5, 1.0];
+    s.execute("select.float", json!({"dx": 0, "dy": 20, "copy": false, "target": "mask"})).unwrap();
+    s.execute("select.drop", json!({})).unwrap();
+    assert!((mask_at(&s, 40, 15) - 0.5).abs() < 0.01, "vacated hole takes background colour");
+    assert_eq!(mask_at(&s, 40, 35), 0.0, "cut mask patch moved");
+    // A locked adjustment layer still refuses mask float.
+    s.edit("lock", |doc, _| {
+        doc.layer_mut(id).unwrap().locks.all = true;
+        Ok(())
+    })
+    .unwrap();
+    assert!(!s.is_enabled_with("select.float", &json!({"target": "mask"})));
+    // An adjustment layer without a mask refuses mask float.
+    s.edit("drop mask", |doc, _| {
+        let l = doc.layer_mut(id).unwrap();
+        l.locks.all = false;
+        l.mask = None;
+        Ok(())
+    })
+    .unwrap();
+    assert!(!s.is_enabled_with("select.float", &json!({"target": "mask"})));
 }

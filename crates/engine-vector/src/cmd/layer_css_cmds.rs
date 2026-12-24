@@ -44,7 +44,8 @@ fn bad(message: impl Into<String>) -> EngineError {
 /// Deepest group nesting followed; deeper layers are left out rather than recursing without end.
 const MAX_DEPTH: usize = 256;
 
-fn enabled(s: &Session) -> std::result::Result<(), String> {
+/// Also Copy SVG's (#18300).
+pub(crate) fn enabled(s: &Session) -> std::result::Result<(), String> {
     let st = s.active().ok_or("no document open")?;
     let ids = st.selected_layers();
     if ids.is_empty() {
@@ -82,7 +83,7 @@ fn enabled(s: &Session) -> std::result::Result<(), String> {
     }
     // Photoshop greys Copy CSS out for a fill layer without a shape (measured), and for an
     // adjustment layer, which has nothing to place either.
-    if has_css(selected) { Ok(()) } else { Err("no selected layer has CSS".into()) }
+    if has_css(selected) { Ok(()) } else { Err("the selected layer has nothing to place".into()) }
 }
 
 /// Whether a layer can have a rule (one with nothing to place still gets none).

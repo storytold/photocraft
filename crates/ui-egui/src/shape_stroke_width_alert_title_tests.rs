@@ -66,7 +66,8 @@ fn stroke_width_alert_uses_the_application_title_and_keeps_the_clamped_width() {
 fn geometry_alerts_still_name_the_field() {
     for (tool, field, typed) in [
         (Tool::Rectangle, "Radius", "-1"),
-        (Tool::Line, "Weight", "0"),
+        // Line Weight takes 0..1000 since craft-libs #3023 (measured), so 0 is in range: 1001 is not.
+        (Tool::Line, "Weight", "1001"),
         (Tool::Polygon, "Sides", "101"),
         (Tool::Star, "Sides", "25"),
         (Tool::Star, "Sides", "1000"),

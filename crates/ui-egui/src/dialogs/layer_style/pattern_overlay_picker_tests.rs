@@ -30,7 +30,7 @@ fn renamed(builtins: &mut Vec<photocraft_doc::Pattern>, name: &str) -> photocraf
 /// An app with a Pattern Overlay layer and a library of our own: "Basics" holds the first three patterns, "Cloth" the
 /// next two, and `Unfiled` belongs to no folder. The overlay command copies the pattern it uses into the document, so
 /// `Unfiled` is a pattern of the document and of the library at once.
-fn app_with_patterns() -> Box<PhotocraftApp> {
+pub(super) fn app_with_patterns() -> Box<PhotocraftApp> {
     let mut app = app_with_layer(16);
     let mut builtins = photocraft_engine::pattern_cmds::builtin();
     let tiles: Vec<photocraft_doc::Pattern> = TILES.into_iter().map(|name| renamed(&mut builtins, name)).collect();
@@ -220,4 +220,23 @@ fn ok_applies_the_pattern_the_field_picked() {
         panic!("the layer keeps its pattern overlay");
     };
     assert_eq!(shown, &picked, "OK applies the picked pattern");
+}
+
+/// The built-in folders and patterns are drawn translated while the rows still key on the stored folder name and
+/// the pattern's id; (#18473).
+#[test]
+fn built_in_folders_and_patterns_are_drawn_translated_but_keyed_by_their_stored_names() {
+    let mut app = app_with_layer(16);
+    let builtins = photocraft_engine::pattern_cmds::builtin();
+    let dots = builtins.iter().find(|p| p.name == "Dots").expect("the built-in Dots").id.clone();
+    app.session.patterns.items.clear();
+    for pattern in builtins {
+        app.session.patterns.upsert(pattern);
+    }
+    app.session.presets_mut().pattern_groups = photocraft_engine::presets::patterns::builtin_groups();
+    let french = crate::i18n::fixture_lang("fr", "\tGeometric\tGéométrique\n\tDots\tPoints\n");
+    let shown = crate::i18n::with_language(french, || rows(&app));
+    assert!(groups(&shown).contains(&"Géométrique".to_string()));
+    assert!(shown.iter().any(|row| !row.is_group() && row.label == "Points" && row.key == dots));
+    assert!(shown.iter().any(|row| row.is_group() && row.key == "folder/0/Geometric"));
 }

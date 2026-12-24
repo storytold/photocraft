@@ -1,0 +1,136 @@
+//! #7321: with Path Selection, Copy copies the selected path components and Paste adds them to the
+//! shape layer's path, in place, instead of making a new shape layer.
+
+use egui::{Key, Modifiers};
+use photocraft_doc::{LayerContent, LayerId, Path};
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::direct_select::PathRef;
+use crate::state::Tool;
+
+fn app() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    app
+}
+
+fn layers(app: &PhotocraftApp) -> usize {
+    app.session.active().unwrap().doc.layers.len()
+}
+
+fn shape_path(app: &PhotocraftApp, id: u64) -> Path {
+    let st = app.session.active().unwrap();
+    let LayerContent::Shape(sh) = &st.doc.layer(LayerId(id)).unwrap().content else { panic!("shape") };
+    sh.path.clone()
+}
+
+fn invoke(app: &mut PhotocraftApp, id: &str) {
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(app, &ctx, id, json!({})).unwrap();
+}
+
+#[test]
+fn copy_and_paste_add_the_component_to_the_shape_layer() {
+    let mut app = app();
+    let id = app.run("shape.create", json!({"kind": "rect", "rect": [100, 300, 200, 200], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::PathSelection;
+    crate::path_components::press(&mut app, [100.0, 400.0], false);
+    assert!(matches!(crate::path_components::selected(&app), Some((PathRef::Layer(l), ..)) if l == id), "the rectangle is selected");
+    let (n, before) = (layers(&app), shape_path(&app, id));
+    crate::canvas::testing::key(&mut app, Key::C, Modifiers::COMMAND);
+    crate::canvas::testing::key(&mut app, Key::V, Modifiers::COMMAND);
+    assert_eq!(layers(&app), n, "no new layer");
+    let after = shape_path(&app, id);
+    assert_eq!(after.components().len(), before.components().len() + 1, "one more component");
+    assert_eq!(after.subpaths.last().map(|s| &s.knots), before.subpaths.first().map(|s| &s.knots), "pasted in place");
+    let (r, _, heads) = crate::path_components::selected(&app).expect("the pasted component is selected");
+    assert_eq!((r, heads), (PathRef::Layer(id), vec![before.subpaths.len()]));
+    assert!(app.session.undo());
+    assert_eq!(shape_path(&app, id), before, "one History step");
+}
+
+#[test]
+fn paste_in_place_adds_the_copied_components_not_older_pixels() {
+    let mut app = app();
+    let id = app.run("shape.create", json!({"kind": "rect", "rect": [100, 300, 200, 200], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap();
+    app.sync_views();
+    let background = app.session.active().unwrap().doc.layers[0].id;
+    app.session.select_layer(background).unwrap();
+    invoke(&mut app, "edit.copy");
+    app.session.select_layer(LayerId(id)).unwrap();
+    app.ui.tool = Tool::PathSelection;
+    crate::path_components::press(&mut app, [100.0, 400.0], false);
+    let (n, before) = (layers(&app), shape_path(&app, id));
+    invoke(&mut app, "edit.copy");
+    invoke(&mut app, "edit.pasteSpecial.pasteInPlace");
+    assert_eq!(layers(&app), n, "the older pixels are not pasted as a layer");
+    let after = shape_path(&app, id);
+    assert_eq!(after.components().len(), before.components().len() + 1, "one more component");
+    assert_eq!(after.subpaths.last().map(|s| &s.knots), before.subpaths.first().map(|s| &s.knots), "pasted in place");
+}
+
+#[test]
+fn pixels_copied_after_the_components_paste_as_pixels() {
+    let mut app = app();
+    let id = app.run("shape.create", json!({"kind": "rect", "rect": [100, 300, 200, 200], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::PathSelection;
+    crate::path_components::press(&mut app, [100.0, 400.0], false);
+    invoke(&mut app, "edit.copy");
+    let before = shape_path(&app, id);
+    app.ui.tool = Tool::Move;
+    let background = app.session.active().unwrap().doc.layers[0].id;
+    app.session.select_layer(background).unwrap();
+    invoke(&mut app, "edit.copy");
+    let n = layers(&app);
+    invoke(&mut app, "edit.paste");
+    assert!(layers(&app) > n, "the pixels paste as a layer");
+    assert_eq!(shape_path(&app, id), before, "the shape keeps its components");
+}
+
+#[test]
+fn an_image_copied_elsewhere_before_the_components_does_not_win_paste() {
+    let image = Some((4, 4, vec![200u8; 4 * 4 * 4]));
+    let services = crate::Services { clipboard_get_image: Some(Box::new(move || Ok(image.clone()))), ..Default::default() };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    let id = app.run("shape.create", json!({"kind": "rect", "rect": [100, 300, 200, 200], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::PathSelection;
+    crate::path_components::press(&mut app, [100.0, 400.0], false);
+    let (n, before) = (layers(&app), shape_path(&app, id));
+    invoke(&mut app, "edit.copy");
+    invoke(&mut app, "edit.paste");
+    assert_eq!(layers(&app), n, "the older image is not pasted");
+    assert!(shape_path(&app, id).components().len() > before.components().len(), "the components are pasted");
+}
+
+#[test]
+fn a_locked_shape_layer_refuses_the_components_instead_of_the_work_path_taking_them() {
+    let mut app = app();
+    let id = app.run("shape.create", json!({"kind": "rect", "rect": [100, 300, 200, 200], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::PathSelection;
+    crate::path_components::press(&mut app, [100.0, 400.0], false);
+    invoke(&mut app, "edit.copy");
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    let before = shape_path(&app, id);
+    let ctx = app.ctx().clone();
+    assert!(crate::menus::invoke(&mut app, &ctx, "edit.paste", json!({})).is_err(), "Paste is refused");
+    assert!(app.session.active().unwrap().doc.work_path.is_none(), "no Work Path is made");
+    assert_eq!(shape_path(&app, id), before);
+}
+
+#[test]
+fn copied_components_alone_enable_purge_clipboard_in_the_menu() {
+    let mut app = app();
+    let purge = |app: &PhotocraftApp| crate::menus::menu_rows(app).into_iter().find(|r| r.command.id == "edit.purge.clipboard").map(|r| r.enabled);
+    assert_eq!(purge(&app), Some(false), "nothing is copied yet");
+    let empty = crate::menus::facts::key(&app);
+    // Only the component clipboard changes, as when Copy leaves every other menu input as it was.
+    app.session.path_clipboard = Some((Path::default(), app.session.clipboard.revision()));
+    assert_ne!(crate::menus::facts::key(&app), empty, "copied components change the menu state");
+    assert_eq!(purge(&app), Some(true));
+}

@@ -79,6 +79,28 @@ fn a_layer_mask_target_change_inside_quick_mask_keeps_the_pairs_apart() {
 }
 
 #[test]
+fn default_colors_in_quick_mask_are_independent_of_the_target() {
+    let mut s = session_with_colors();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("channel.new", json!({"name": "Alpha 1"})).unwrap();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    quick_mask(&mut s, true);
+    assert_eq!(pair(&s), ToolState::MASK_COLORS, "fresh Quick Mask uses white on black");
+
+    for channel in ["composite", "Alpha 1", "mask"] {
+        s.execute("channel.target", json!({"channel": channel})).unwrap();
+        assert!(s.tools.quick_mask_on);
+        assert_eq!(s.tools.mask_targeted, channel == "mask");
+        let outside = s.tools.outer_pair().0;
+        s.execute("tools.setColors", json!({"foreground": GREEN, "background": BLUE})).unwrap();
+        s.execute("tools.defaultColors", json!({})).unwrap();
+        assert_eq!(pair(&s), ToolState::PIXEL_COLORS, "Quick Mask reset with {channel} targeted");
+        assert_eq!(s.tools.outer_pair().0, outside, "reset leaves the saved outside pair alone");
+    }
+}
+
+#[test]
 fn the_stored_pair_is_the_one_outside_quick_mask() {
     let mut s = session_with_colors();
     quick_mask(&mut s, true);

@@ -1,5 +1,37 @@
 use super::{Arc, Document, History, LayerId, LayerTarget, channel_cmds, float_cmds, history_cmds, symmetry_cmds};
 
+/// The ⌥-click solo state: the layer shown alone and every layer's visibility before.
+pub type ShowOnly = (LayerId, Vec<(LayerId, bool)>);
+
+/// A history step that renamed the layer the saved solo state names (`extra_cmds::retarget_show_only_in_step`).
+#[derive(Debug, Clone, craft_ui_macros::PlainData)]
+pub(crate) struct SoloStep {
+    /// The ids of the history states the step started from and made.
+    pub start: u64,
+    pub end: u64,
+    /// The saved solo state before the step and the one it left.
+    pub before: Option<ShowOnly>,
+    pub after: Option<ShowOnly>,
+    /// The id the step renamed, and the one it gave.
+    pub from: LayerId,
+    pub to: LayerId,
+    /// Whether the layer was visible before the step (under `from`) and right after it (under `to`), so undo and redo
+    /// can tell a later, unrecorded visibility change from the step's own.
+    pub shown: (Option<bool>, Option<bool>),
+}
+
+/// One opening of a document. A file opened again, or in another session, can have the same document and layer ids;
+/// this is never handed out twice in a process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft_ui_macros::PlainData)]
+pub struct Opening(u64);
+
+impl Opening {
+    fn next() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
 /// Per-document editing state. Plain data: the session holds each in a `Tracked`, whose revision moves with every
 /// write, view state included.
 #[derive(Clone, Debug, craft_ui_macros::PlainData)]
@@ -10,6 +42,9 @@ pub struct DocState {
     /// Anchor of range selection (the last plainly or command-clicked layer).
     pub layer_anchor: Option<LayerId>,
     pub path: Option<String>,
+    /// Original filename supplied when this document was admitted from bytes, when it has no path.
+    /// Transient session metadata, not part of the document or its history.
+    pub source_filename: Option<String>,
     /// An Affinity document (or its preview) must not acquire the native source as its Save path.
     pub source_read_only: bool,
     /// Counts the edit steps: save state ([`Self::is_dirty`]) and damage measure from it. Views key on the `Tracked`
@@ -29,11 +64,14 @@ pub struct DocState {
     damage_log: std::collections::VecDeque<(u64, u64, Option<photocraft_geom::Rect>)>,
     /// Coalescing key of the latest history step (see [`Session::execute`]'s `coalesce` param).
     pub coalesce: Option<String>,
+    /// The open type editing session's changes inside its one history state, for Undo and Redo
+    /// while it is open (`type.editStep`, #16374). Not history.
+    pub type_steps: crate::type_edit_steps::TypeSteps,
     /// Channels panel: targeted channel and eye toggles (view state, not history).
     pub channel_view: channel_cmds::ChannelView,
     /// The channel views undo brings back, by the step they belong to: the ids of the history
-    /// states New Channel or Calculations started from and made (#14683), and the view a step left when redo brings it back. View state, not history.
-    pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView, Option<channel_cmds::ChannelView>)>,
+    /// states New Channel or Calculations started from and made (#14683), and the change to the view redo makes again. View state, not history.
+    pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView, Option<channel_cmds::RedoView>)>,
     /// The painting symmetry of the history states a step that changed it started from or made:
     /// Delete Path of the symmetry's source (#17384), New Symmetry Path and Transform Path of the
     /// symmetry (#17381), a canvas or artboard edit that moved it, and an action's single state.
@@ -42,10 +80,14 @@ pub struct DocState {
     /// The history state the latest [`crate::Session::edit`] started from (the current one when it
     /// coalesced or recorded no state), for [`symmetry_cmds::edit_moved`].
     pub(crate) edit_from: Option<u64>,
-    /// Select › Isolate Layers: the Layers panel lists only these layers (empty = off; view state).
+    /// Select › Isolate Layers and the Layers panel filter's Selected type (#10882): the layers selected when it was
+    /// turned on and those made since (#27799), which that type lists (empty = off; view state).
     pub isolated_layers: Vec<LayerId>,
     /// Painting symmetry preset or sampled path (tool state, not document pixels).
     pub symmetry: Option<symmetry_cmds::PaintingSymmetry>,
+    /// The layers that left [`Self::isolated_layers`] because the document no longer held them: an undo or redo that
+    /// brings one back lists it again. View state, not history.
+    pub(crate) isolated_removed: Vec<LayerId>,
     /// The symmetry Symmetry Off last turned off, which Last Used Symmetry brings back (#17379).
     /// Tool state, like `symmetry`.
     pub last_symmetry: Option<symmetry_cmds::PaintingSymmetry>,
@@ -53,18 +95,30 @@ pub struct DocState {
     /// history; Last Used Symmetry shows the axis again.
     pub symmetry_hidden: bool,
     /// Layers panel: layers whose effects list is collapsed under their row (the fx triangle;
-    /// view state, not history). Effects lists start open.
+    /// view state, not history). A file opens with every list collapsed; new effects follow the
+    /// Expand New Effects panel option.
     pub fx_collapsed: Vec<LayerId>,
     /// ⌥-click on a layer's eye (`layer.showOnly`): the layer shown alone and every layer's
     /// visibility before, so the next ⌥-click restores it (view state, not history).
-    pub show_only: Option<(LayerId, Vec<(LayerId, bool)>)>,
+    pub show_only: Option<ShowOnly>,
+    /// The saved solo state undo and redo bring back across a conversion that renames the layer it names
+    /// (`extra_cmds::retarget_show_only_in_step`): the ids of the history states the step started from and made, the
+    /// state before it and the one it left, and the layer id it renamed. View state, not history.
+    pub(crate) undo_show_only: Vec<SoloStep>,
     /// A floating selection (`select.float`): the cut piece and where it floats, until dropped
     /// (view state: the document is unchanged until `select.drop`).
     pub floating: Option<float_cmds::Floating>,
     /// Color Sampler points (`view.colorSamplers.*`, #1046): numbered sample positions in document
-    /// pixel coordinates. Per-document view state: discarded when the document closes, never saved
-    /// to `.pcraft` or PSD, and not a history step.
+    /// pixel coordinates. Per-document view state, discarded when the document closes.
+    /// Sampler commands record changes to this list in History.
     pub color_samplers: Vec<[f64; 2]>,
+    /// Layer Mask Display Options (`channel.options {"channel":"mask"}`): this document's rubylith
+    /// colour and opacity, for all its layer masks. Not history: undo leaves it.
+    pub mask_overlay: photocraft_doc::MaskOverlay,
+    /// Whether the document holds [`Self::mask_overlay`] itself: its file had it, or a value was
+    /// confirmed in it or in another document since it opened. `Session::sync_mask_overlays` then
+    /// writes it into the document, so a save keeps it. Until then the document is left as opened.
+    pub mask_overlay_own: bool,
     /// History panel snapshots, oldest first (`history.newSnapshot`, #2966): the first (id 0) is
     /// the document as opened (unless History Options › Automatically Create First Snapshot is
     /// off). Kept for the session only, as in Photoshop: not history states,
@@ -94,6 +148,25 @@ pub struct DocState {
     /// type layer keeps such a name although it looks like a copy's ("Title copy 2"), while a
     /// name Duplicate Layer made still follows the text (#9023). Kept for the session only.
     pub(crate) typed_names: std::collections::HashMap<LayerId, String>,
+    /// Type layers that still carry the Type tool's provisional "Layer N" name (`type.create`'s
+    /// `provisionalName`): text edits leave it alone, even when the text happens to read the same,
+    /// until a `type.edit` with `name` (the first commit) replaces it (#12047). Kept for the session only.
+    pub(crate) provisional_names: std::collections::HashSet<LayerId>,
+    /// The provisional "Layer N" name each such layer was given, kept after the first commit has
+    /// named it: Undo can bring the name back (the commit's rename can be a state of its own), and
+    /// a layer that reads it again follows its text at the next edit like an automatic name
+    /// (#12047). Kept for the session only.
+    pub(crate) provisional_given: std::collections::HashMap<LayerId, String>,
+    /// The id the Background had when Layer > New > Layer from Background turned it into a layer with a new id
+    /// (#12621). The next Layer > New > Background from Layer gives the new Background that id, so a History Brush
+    /// source from before both steps finds the Background again (#17804). Kept for the session only.
+    pub(crate) former_background: Option<LayerId>,
+    /// Which opening of the document this is.
+    pub opening: Opening,
+    /// The new id Layer > New > Layer from Background gave the layer whose old id is
+    /// [`Self::former_background`]: the Art History Brush (not measured) still finds that layer
+    /// under its old id in a source from before the step, as before #12621. Kept for the session only.
+    pub(crate) layer_from_background: Option<LayerId>,
     /// The count of steps whose damage was not empty: pixel thumbnails (the Channels panel's composite and colour
     /// rows) change only when it moves, so a selection-only or view-only step keeps them. Written only by
     /// `Session::dispatch` and the job apply path.
@@ -128,17 +201,52 @@ impl std::ops::Deref for DocState {
 }
 
 impl DocState {
+    /// The id layer `id` had as the Background, when Layer > New > Layer from Background gave it its
+    /// id (#12621) and no layer holds the old id now.
+    pub fn id_before_layer_from_background(&self, id: LayerId) -> Option<LayerId> {
+        self.former_background.filter(|old| self.layer_from_background == Some(id) && self.doc.layer(*old).is_none())
+    }
+
+    /// The mode or selected-channel text a document tab shows, with the sample depth when applicable.
+    /// The desktop supplies its own text for temporary views such as Quick Mask or a crop preview.
+    pub fn tab_mode_and_depth(&self) -> String {
+        use crate::channel_cmds::ChannelTarget;
+        use photocraft_doc::ColorMode;
+
+        let mode = self.doc.mode;
+        match mode {
+            ColorMode::Indexed => return "Index".into(),
+            ColorMode::Bitmap => return "Bitmap".into(),
+            _ => {}
+        }
+        let multichannel = mode == ColorMode::Multichannel;
+        let named_layer = self.active_layer.and_then(|id| self.doc.layer(id)).is_some_and(|layer| !self.doc.is_background(layer.id));
+        // A composite Multichannel title names the first ink. Outside Multichannel, a Background
+        // title names the document mode, as does a selection of more than one colour component.
+        let channel = match self.channel_view.target {
+            ChannelTarget::Composite if multichannel => self.doc.channels.iter().find(|channel| channel.spot.is_some()).map(|channel| channel.name.as_str()),
+            _ if !named_layer && !multichannel => None,
+            ChannelTarget::Alpha(index) => self.doc.channels.get(index).map(|channel| channel.name.as_str()),
+            ChannelTarget::Color(index) if self.channel_view.selected_colors.iter().all(|&color| color == index) => {
+                channel_cmds::color_names(mode).get(index).copied()
+            }
+            _ => None,
+        };
+        format!("{}/{}", channel.unwrap_or(mode.short_name()), self.doc.depth.bits())
+    }
+
     /// Trim the history to its budget, counting the tiles only History panel snapshots hold
     /// against it too (#4530). Returns how many states were dropped.
     pub fn trim_history(&mut self) -> usize {
-        let snaps: Vec<&Document> = self.snapshots.iter().map(|s| &*s.doc).collect();
+        let snaps: Vec<&Document> = self.snapshots.iter().map(|s| &*s.doc).chain(self.type_steps.documents().map(|d| &**d)).collect();
         self.history.trim_with(&self.inputs.doc, &snaps)
     }
 
     /// Pixel bytes of the document, the tiles only its history holds and the tiles only its
-    /// History panel snapshots hold; embedded smart object contents count too.
+    /// History panel snapshots and open type edit's steps hold; embedded smart object contents
+    /// count too.
     pub fn memory_bytes(&self) -> usize {
-        let snaps: Vec<&Document> = self.snapshots.iter().map(|s| &*s.doc).collect();
+        let snaps: Vec<&Document> = self.snapshots.iter().map(|s| &*s.doc).chain(self.type_steps.documents().map(|d| &**d)).collect();
         self.history.pixel_bytes(&self.inputs.doc).saturating_add(self.history.extra_bytes(&self.inputs.doc, &snaps))
     }
 
@@ -152,6 +260,8 @@ impl DocState {
             alpha_visible: (0..doc.channels.len()).map(|i| photocraft_compose::multichannel::is_overprint_spot(&doc, i)).collect(),
             ..Default::default()
         };
+        let mask_overlay = doc.mask_overlay.unwrap_or_default();
+        let mask_overlay_own = doc.mask_overlay.is_some();
         let doc = Arc::new(doc);
         // Photoshop's first snapshot: the document as opened, named after it, so the History
         // panel's top row can always bring it back (#2966). It is also the History Brush's default
@@ -165,6 +275,7 @@ impl DocState {
             history,
             layer_anchor: active_layer,
             path,
+            source_filename: None,
             source_read_only: false,
             revision: 1,
             saved_revision: 1,
@@ -173,18 +284,23 @@ impl DocState {
             damage_span: None,
             damage_log: Default::default(),
             coalesce: None,
+            type_steps: Default::default(),
             channel_view,
             undo_channel_views: Vec::new(),
             state_symmetry: Vec::new(),
             edit_from: None,
             isolated_layers: Vec::new(),
+            isolated_removed: Vec::new(),
             symmetry,
             last_symmetry: None,
             symmetry_hidden: false,
             fx_collapsed: Vec::new(),
             show_only: None,
+            undo_show_only: Vec::new(),
             floating: None,
             color_samplers: Vec::new(),
+            mask_overlay,
+            mask_overlay_own,
             snapshots: vec![first],
             snapshots_generation: next_snapshots_generation(),
             next_snapshot: 1,
@@ -195,6 +311,11 @@ impl DocState {
             // `add_document` clears it when Automatically Create First Snapshot is off.
             open_snapshot: Some(0),
             typed_names: Default::default(),
+            provisional_names: Default::default(),
+            provisional_given: Default::default(),
+            former_background: None,
+            opening: Opening::next(),
+            layer_from_background: None,
             pixel_revision: 0,
         }
     }
@@ -230,11 +351,13 @@ impl DocState {
     pub fn active_layer(&self) -> Option<LayerId> {
         self.inputs.active_layer
     }
-    /// Set the active layer and invalidate the held ordered selection.
+    /// Set the active layer and invalidate the held ordered selection. Another layer starts on its mask, not on an
+    /// adjustment layer's icon (#18822).
     pub fn set_active_layer(&mut self, active: Option<LayerId>) {
         if self.inputs.active_layer != active {
             self.selected_cache.0.take();
             self.inputs.active_layer = active;
+            self.channel_view.adjustment_icon = None;
         }
     }
     /// The raw selection in selection order.
@@ -368,6 +491,17 @@ impl DocState {
         self.last_damage = Some(photocraft_geom::Rect::EMPTY);
         self.record_damage();
     }
+    /// The next revision after a move to another history state. `view_only`: the two states share
+    /// one document (a step that edited only the Color Samplers), so only the view moved.
+    pub(crate) fn finish_history_move(&mut self, view_only: bool, keep_clean: bool, damage: Option<photocraft_geom::Rect>) {
+        if view_only {
+            self.bump_view_revision(!self.is_dirty());
+        } else {
+            self.bump_revision(keep_clean);
+            self.last_damage = damage;
+            self.record_damage();
+        }
+    }
     /// The targeted layers, as history stores them with each state.
     pub(crate) fn layer_target(&self) -> LayerTarget {
         LayerTarget { active: self.active_layer, selected: self.selected_layers.clone() }
@@ -377,6 +511,15 @@ impl DocState {
 fn next_snapshots_generation() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A brush preset the shell refers to by name and occurrence, kept on that preset while the library is edited.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FollowedPreset {
+    /// The name and occurrence it was noted under.
+    pub noted: (String, usize),
+    /// Its name and occurrence now; `None` once the preset is gone.
+    pub now: Option<(String, usize)>,
 }
 
 /// App-wide tool state that commands read (foreground colour, brush…).
@@ -400,6 +543,20 @@ pub struct ToolState {
     /// preset stays "the current brush" so `brush.presets.update` can overwrite it); cleared when
     /// the brush is reset or the preset is gone.
     pub current_preset: Option<String>,
+    /// The presets the other tools' brushes were picked from, by tool (the shell's name for it):
+    /// a tool switch puts `current_preset` aside here and takes the incoming tool's back (#9014).
+    /// Renames and deletes keep them in step with the library like `current_preset`
+    /// ([`Self::rename_preset_refs`], [`Self::forget_missing_presets`]). Each is the tool, the
+    /// preset's name and which of the presets of that name it is, as `current_preset_occurrence`.
+    pub tool_presets: Vec<(String, String, usize)>,
+    /// The presets of the shell's recently used brushes: library edits keep the ones that share a name on their own
+    /// preset, as `tool_presets`, and the shell takes the result over.
+    pub followed_presets: Vec<FollowedPreset>,
+    /// Which case-insensitive name match was picked. Commands given only a name pick the first.
+    pub current_preset_occurrence: usize,
+    /// The remembered group (None for a factory brush) and occurrence within it,
+    /// waiting for the asynchronously loaded library.
+    pub pending_preset_entry: Option<(Option<String>, usize)>,
     /// Bumped whenever `brush` or `current_preset` changes ([`ToolState::brush_changed`]). The
     /// last-brush persistence watches it instead of comparing the brush itself, so an unchanged
     /// brush costs a counter compare per frame, not a clone and serialise.
@@ -424,6 +581,10 @@ pub struct ToolState {
     /// and the alternate pair used while targeting masks.
     /// Each association also records its RGB stand-in.
     pub cmyk_roles: CmykRoles,
+    /// The model values the current foreground (0) and background (1) were picked as, with their RGB: black keeps its
+    /// hue and saturation across a reopen of the picker while its RGB is unchanged (#19690), and a colour picked in a
+    /// Lab document keeps its L, a and b (#19720).
+    pub model_roles: [Option<RoleValues>; 2],
     /// The active document is in Quick Mask ([`ToolState::quick_mask`]).
     pub quick_mask_on: bool,
     /// The pair Quick Mask put aside, with its CMYK roles: the Quick Mask pair outside Quick
@@ -433,6 +594,18 @@ pub struct ToolState {
     /// or renaming those presets doesn't lower it, and is not saved to settings (#18228).
     pub sampled_brushes: u32,
 }
+
+/// The colour model a role's kept values ([`ToolState::model_roles`]) are in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoleModel {
+    /// H 0..360, S and B 0..100.
+    Hsb,
+    /// L 0..100, a and b -128..127.
+    Lab,
+}
+
+/// A role's RGB, and the model and values it was picked as ([`ToolState::model_roles`]).
+pub type RoleValues = ([f32; 3], RoleModel, [f32; 3]);
 
 /// Native CMYK inks associated with each color role.
 pub type CmykRoles = [CmykPair; 2];
@@ -471,6 +644,18 @@ impl ToolState {
     /// Clear an association when its colour is explicitly replaced.
     pub fn clear_role_cmyk(&mut self, role: usize) {
         self.cmyk_roles[0][role] = None;
+    }
+
+    /// Store the `model` values the current foreground (0) or background (1) was picked as.
+    pub fn remember_role_model(&mut self, role: usize, model: RoleModel, values: [f32; 3]) {
+        let color = if role == 0 { self.foreground } else { self.background };
+        self.model_roles[role] = Some(([color[0], color[1], color[2]], model, values));
+    }
+
+    /// The model and values a role was picked as, only while its RGB still matches.
+    pub fn picked_role_model(&self, role: usize) -> Option<(RoleModel, [f32; 3])> {
+        let color = if role == 0 { self.foreground } else { self.background };
+        self.model_roles[role].filter(|(rgb, ..)| *rgb == [color[0], color[1], color[2]]).map(|(_, model, values)| (model, values))
     }
 
     /// Resolve an explicitly supplied RGB colour only when its native inks
@@ -515,6 +700,31 @@ impl ToolState {
         self.brush_rev = self.brush_rev.wrapping_add(1);
     }
 
+    /// Preset `old` is now called `new`: the current brush and the other tools' brushes picked
+    /// from it follow the new name.
+    pub fn rename_preset_refs(&mut self, old: &str, new: &str) {
+        for (_, name, _) in self.tool_presets.iter_mut().filter(|(_, n, _)| n.eq_ignore_ascii_case(old)) {
+            *name = new.to_string();
+        }
+        if self.current_preset.as_ref().is_some_and(|c| c.eq_ignore_ascii_case(old)) {
+            self.current_preset = Some(new.to_string());
+            self.brush_changed();
+        }
+    }
+
+    /// After presets were deleted: a brush picked from one no longer comes from a preset, so a
+    /// later preset of the same name is not taken for it.
+    pub fn forget_missing_presets(&mut self) {
+        let presets = &self.presets;
+        let exists = |n: &str| presets.iter().any(|p| p.name.eq_ignore_ascii_case(n));
+        self.tool_presets.retain(|(_, n, _)| exists(n));
+        if self.current_preset.as_deref().is_some_and(|c| !exists(c)) {
+            self.current_preset = None;
+            // The remembered brush names the preset it was picked from: the name went away.
+            self.brush_changed();
+        }
+    }
+
     /// Whether the current target uses the shared mask and regular-alpha swatches.
     pub fn mask_swatches_active(&self) -> bool {
         self.mask_targeted || self.alpha_swatches
@@ -535,13 +745,14 @@ impl ToolState {
         if self.mask_swatches_active() == was_mask_swatches {
             return;
         }
-        // In Quick Mask the pixel or mask pair is the one Quick Mask put aside.
+        // In Quick Mask the pixel or mask pair is the one Quick Mask put aside; the current pair stays, with its values.
         if self.quick_mask_on {
             let (pair, roles) = &mut self.quick_mask_aside;
             std::mem::swap(&mut self.other_colors, pair);
             std::mem::swap(&mut self.cmyk_roles[1], roles);
             return;
         }
+        self.model_roles = [None; 2];
         self.cmyk_roles.swap(0, 1);
         let [fg, bg] = std::mem::replace(&mut self.other_colors, [self.foreground, self.background]);
         self.foreground = fg;
@@ -557,6 +768,7 @@ impl ToolState {
             return false;
         }
         self.quick_mask_on = on;
+        self.model_roles = [None; 2];
         let (pair, roles) = &mut self.quick_mask_aside;
         std::mem::swap(&mut self.foreground, &mut pair[0]);
         std::mem::swap(&mut self.background, &mut pair[1]);
@@ -586,6 +798,10 @@ impl Default for ToolState {
             mixer: Default::default(),
             brush_gesture: None,
             current_preset: None,
+            tool_presets: Vec::new(),
+            followed_presets: Vec::new(),
+            current_preset_occurrence: 0,
+            pending_preset_entry: None,
             brush_rev: 0,
             brush_saved_rev: 0,
             mask_targeted: false,
@@ -593,6 +809,7 @@ impl Default for ToolState {
             other_colors: Self::MASK_COLORS,
             cmyk_picks: Vec::new(),
             cmyk_roles: [[None; 2]; 2],
+            model_roles: [None; 2],
             quick_mask_on: false,
             quick_mask_aside: (Self::MASK_COLORS, [None; 2]),
             sampled_brushes: 0,
@@ -615,6 +832,18 @@ pub struct CopiedStyle {
     /// The colour mode it was copied in: Blend If's channel ranges and the channel restrictions
     /// only carry over to a document in the same mode.
     pub mode: photocraft_color::ColorMode,
+    /// The patterns its effects use (texture, pattern overlay, pattern stroke): Paste Layer Style
+    /// adds the ones the target document lacks, so the effects there still find them.
+    pub patterns: Vec<photocraft_doc::Pattern>,
+}
+
+/// Copy Shape Attributes (#18487): a shape layer's fill and stroke, each `None` when it had none (pasting that
+/// clears the target's), and the document patterns they refer to, which a paste into another document brings along.
+#[derive(Clone, Debug)]
+pub struct CopiedShapeAttributes {
+    pub fill: Option<photocraft_doc::Fill>,
+    pub stroke: Option<photocraft_doc::ShapeStroke>,
+    pub patterns: Vec<photocraft_doc::Pattern>,
 }
 
 /// The commands whose [`Session::precheck`] is complete: it accepts what `execute` does (Free
@@ -767,6 +996,32 @@ mod cmyk_same_rgb_diagnostic_tests {
 
         assert_eq!(s.tools.picked_role_cmyk(0), None);
         assert_eq!(s.tools.picked_role_cmyk(1), None);
+    }
+
+    #[test]
+    fn a_colour_picked_as_hsb_replaces_the_inks_it_was_picked_as() {
+        let mut s = crate::session();
+        s.execute("tools.setColors", json!({"foreground": "#000000", "foregroundCmyk": [0.0, 0.0, 0.0, 1.0]})).unwrap();
+        s.execute("tools.setColors", json!({"backgroundCmyk": [0.0, 0.0, 0.0, 1.0], "background": "#000000"})).unwrap();
+        s.execute("tools.setColors", json!({"foregroundHsb": [220.0, 100.0, 0.0], "backgroundLab": [0.0, 0.0, 0.0]})).unwrap();
+        assert_eq!(s.tools.picked_role_cmyk(0), None, "the HSB pick replaces the foreground's inks");
+        assert_eq!(s.tools.picked_role_cmyk(1), None, "the Lab pick replaces the background's inks");
+        assert!(s.tools.picked_role_model(0).is_some());
+    }
+
+    #[test]
+    fn a_mask_target_change_in_quick_mask_keeps_the_current_pairs_model() {
+        let mut s = crate::session();
+        // Each command syncs Quick Mask with the active document, so it is entered on one.
+        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+        assert!(s.tools.quick_mask_on);
+        s.execute("tools.setColors", json!({"foreground": "#000000", "foregroundHsb": [220.0, 100.0, 0.0]})).unwrap();
+        let before = s.tools.picked_role_model(0);
+        assert!(before.is_some());
+        assert!(s.tools.target_mask(true));
+        assert_eq!(s.tools.foreground, [0.0, 0.0, 0.0, 1.0], "Quick Mask keeps the current pair");
+        assert_eq!(s.tools.picked_role_model(0), before, "and the model it was picked in");
     }
 
     #[test]

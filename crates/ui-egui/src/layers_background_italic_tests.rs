@@ -49,7 +49,7 @@ fn layer_from_background_returns_the_name_to_upright_even_if_the_name_is_retaine
     app.run("file.new", json!({"width": 32, "height": 24})).unwrap();
     let id = app.session.active().unwrap().doc.background().unwrap().id;
     assert!(row(&app, id).italic);
-    app.run("layer.new.layerFromBackground", json!({"name": "Background"})).unwrap();
+    let id = LayerId(app.run("layer.new.layerFromBackground", json!({"name": "Background"})).unwrap()["layer"].as_u64().unwrap());
     let info = row(&app, id);
     assert_eq!(info.name, "Background");
     assert!(!info.background);

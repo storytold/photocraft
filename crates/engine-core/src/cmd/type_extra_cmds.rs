@@ -7,17 +7,21 @@
 //! so the PSD `TySh` data (and with it warp, anti-aliasing and the OpenType flags) is regenerated
 //! and the layer saves as editable text.
 
-use photocraft_doc::text::{AntiAlias, FontFeature, Orientation, TextAlign, TextShape, TextWarp};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use photocraft_doc::text::{AntiAlias, FontFeature, Orientation, ParagraphRun, TextAlign, TextShape, TextWarp};
+use photocraft_doc::text_styles::{CharacterStyleDef, ParagraphStyleDef};
 use photocraft_doc::vector::{Knot, Path, PathOp, Subpath};
-use photocraft_doc::{Affine, Document, Fill, Layer, LayerContent, LayerId, ShapeLayer, TextLayer};
+use photocraft_doc::{Affine, Document, Fill, Layer, LayerContent, LayerId, ShapeLayer, TextLayer, TextStyles};
 use photocraft_geom::Point;
 use photocraft_text::render::PathEl;
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, explicit_layer, layer_param};
 use crate::type_cmds::{
-    check_text_unlocked, format_targets, has_format_target, is_auto_named, layer_name, refresh_at, replace_text, style_paragraphs, style_range, typed_name,
-    with_text_targets,
+    apply_char_props, check_text_unlocked, format_targets, has_format_target, is_auto_named, is_restored_provisional, layer_name, refresh_at, replace_text,
+    style_range, typed_name, with_text_targets,
 };
 use crate::{EngineError, Result, Session};
 
@@ -45,7 +49,7 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
 
-fn active_text(s: &Session) -> std::result::Result<&TextLayer, String> {
+pub(crate) fn active_text(s: &Session) -> std::result::Result<&TextLayer, String> {
     let d = s.active().ok_or("no document open")?;
     match d.active_layer.and_then(|id| d.doc.layer(id)).map(|l| &l.content) {
         Some(LayerContent::Text(t)) => Ok(t),
@@ -57,58 +61,197 @@ fn has_text(s: &Session) -> std::result::Result<(), String> {
     active_text(s).map(|_| ())
 }
 
-fn has_point_text(s: &Session) -> std::result::Result<(), String> {
-    match active_text(s)?.shape {
-        TextShape::Point => Ok(()),
-        TextShape::Box { .. } => Err("the type layer is already paragraph text".into()),
-        TextShape::Path { .. } | TextShape::Area { .. } => Err("release the type layer from its path first".into()),
+/// Why a type layer of this shape cannot become paragraph text, if it cannot.
+fn paragraph_refusal(shape: &TextShape) -> Option<&'static str> {
+    match shape {
+        TextShape::Point => None,
+        TextShape::Box { .. } => Some("the type layer is already paragraph text"),
+        TextShape::Path { .. } | TextShape::Area { .. } => Some("release the type layer from its path first"),
     }
 }
 
-fn has_box_text(s: &Session) -> std::result::Result<(), String> {
-    match active_text(s)?.shape {
-        TextShape::Box { .. } => Ok(()),
-        TextShape::Point => Err("the type layer is already point text".into()),
-        TextShape::Path { .. } => Err("the type layer is path text".into()),
-        TextShape::Area { .. } => Err("the type layer is area type; release it from its path first".into()),
+/// Why a type layer of this shape cannot become point text, if it cannot.
+fn point_refusal(shape: &TextShape) -> Option<&'static str> {
+    match shape {
+        TextShape::Box { .. } => None,
+        TextShape::Point => Some("the type layer is already point text"),
+        TextShape::Path { .. } => Some("the type layer is path text"),
+        TextShape::Area { .. } => Some("the type layer is area type; release it from its path first"),
     }
 }
 
-fn any_text(s: &Session) -> std::result::Result<(), String> {
+/// The type layers a convert command changes (#27881): the one `"layer"` names, else every selected
+/// type layer whose shape `refusal` lets through. Selected layers of other kinds are left alone.
+fn convert_targets(s: &Session, p: &Value, refusal: impl Fn(&TextShape) -> Option<&'static str>) -> std::result::Result<Vec<LayerId>, String> {
     let d = s.active().ok_or("no document open")?;
-    if d.doc.walk().iter().any(|(_, _, l)| matches!(l.content, LayerContent::Text(_))) { Ok(()) } else { Err("the document has no type layers".into()) }
+    let named = explicit_layer(s, p).map_err(|e| e.to_string())?;
+    if let Some(id) = named.filter(|id| d.doc.layer(*id).is_none()) {
+        return Err(format!("no such layer {}", id.0));
+    }
+    let ids = named.map_or_else(|| d.selected_layers().to_vec(), |id| vec![id]);
+    let mut why = if named.is_some() { "the named layer is not a type layer" } else { "no type layer is selected" };
+    let mut targets = Vec::new();
+    for id in ids {
+        let Some(LayerContent::Text(t)) = d.doc.layer(id).map(|l| &l.content) else { continue };
+        match refusal(&t.shape) {
+            None => targets.push(id),
+            Some(reason) => why = reason,
+        }
+    }
+    if targets.is_empty() { Err(why.into()) } else { Ok(targets) }
 }
 
-fn has_defaults(s: &Session) -> std::result::Result<(), String> {
-    has_format_target(s)?;
-    s.type_defaults.as_ref().map(|_| ()).ok_or_else(|| "no default type styles have been saved".into())
+/// Rasterize Type Layer refuses only the layer's own Lock All: inside a locked group it stays available, as in the
+/// reference application (#27912).
+fn check_rasterizable(doc: &Document, id: LayerId) -> Result<()> {
+    if doc.layer(id).is_some_and(|l| l.locks.all) { check_text_unlocked(doc, id) } else { Ok(()) }
+}
+
+/// The [`convert_targets`] of a command that changes them: one that `check` finds locked refuses them all, as running
+/// the command does (#27912).
+fn unlocked_targets(
+    s: &Session,
+    p: &Value,
+    refusal: impl Fn(&TextShape) -> Option<&'static str>,
+    check: impl Fn(&Document, LayerId) -> Result<()>,
+) -> std::result::Result<Vec<LayerId>, String> {
+    let ids = convert_targets(s, p, refusal)?;
+    let doc = &s.active().ok_or("no document open")?.doc;
+    ids.iter().try_for_each(|id| check(doc, *id)).map_err(|e| e.to_string())?;
+    Ok(ids)
+}
+
+/// Whether the convert command `command` can run now, with these params. `None` for other commands.
+fn convert_enabled(s: &Session, command: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    let targets = match command {
+        "type.convertToShape" => unlocked_targets(s, p, |_| None, check_text_unlocked),
+        "type.rasterizeTypeLayer" => unlocked_targets(s, p, |_| None, check_rasterizable),
+        "type.convertToParagraphText" => unlocked_targets(s, p, paragraph_refusal, check_text_unlocked),
+        "type.convertToPointText" => unlocked_targets(s, p, point_refusal, check_text_unlocked),
+        "type.togglePointParagraph" => {
+            toggles_to_paragraph(s, p).and_then(|to| unlocked_targets(s, p, if to { paragraph_refusal } else { point_refusal }, check_text_unlocked))
+        }
+        _ => return None,
+    };
+    Some(targets.map(|_| ()))
+}
+
+/// [`convert_enabled`] for the menu, which names no layer: the selected type layers decide.
+fn selected_convert_enabled(s: &Session, command: &str) -> std::result::Result<(), String> {
+    convert_enabled(s, command, &Value::Null).unwrap_or(Ok(()))
+}
+
+/// Create Work Path takes the outlines of one type layer: with several selected it is unavailable,
+/// as in the reference application (#27881).
+fn work_path_target(s: &Session, p: &Value) -> std::result::Result<LayerId, String> {
+    match convert_targets(s, p, |_| None)?.as_slice() {
+        [id] => Ok(*id),
+        _ => Err("select only one type layer".into()),
+    }
+}
+
+/// Whether Convert Point and Paragraph Text turns point text into paragraph text now (`Some(true)`)
+/// or paragraph text into point text (`Some(false)`). The active layer decides; when it is neither,
+/// the lowest selected layer that is. `None` with no such layer selected.
+pub fn converts_to_paragraph(s: &Session) -> Option<bool> {
+    toggles_to_paragraph(s, &Value::Null).ok()
+}
+
+fn toggles_to_paragraph(s: &Session, p: &Value) -> std::result::Result<bool, String> {
+    let ids = convert_targets(s, p, |shape| point_refusal(shape).and(paragraph_refusal(shape)))?;
+    let d = s.active().ok_or("no document open")?;
+    let id = d.active_layer.filter(|id| ids.contains(id)).or_else(|| ids.first().copied());
+    match id.and_then(|id| d.doc.layer(id)).map(|l| &l.content) {
+        Some(LayerContent::Text(t)) => Ok(t.shape == TextShape::Point),
+        _ => Err("no type layer is selected".into()),
+    }
+}
+
+/// The paragraph layers `type.convertToPointText`, or `type.togglePointParagraph` when it goes that
+/// way, turns into point text with these params.
+pub fn point_text_targets(s: &Session, id: &str, p: &Value) -> Vec<LayerId> {
+    if id == "type.togglePointParagraph" && toggles_to_paragraph(s, p) != Ok(false) {
+        return Vec::new();
+    }
+    unlocked_targets(s, p, point_refusal, check_text_unlocked).unwrap_or_default()
+}
+
+/// The precondition of a convert command that names its `"layer"`: that layer alone decides, also
+/// while it is one of several selected ones (#27881).
+pub(crate) fn named_convert_enabled(id: &str, s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    p.get("layer").filter(|l| !l.is_null())?;
+    match id {
+        "type.createWorkPath" => Some(work_path_target(s, p).map(|_| ())),
+        _ => convert_enabled(s, id, p),
+    }
 }
 
 // ---------- helpers ----------
+
+/// What decides whether a type layer's name follows an edit of its text.
+struct Naming {
+    typed: Option<String>,
+    /// The Type tool's provisional "Layer N" stays until the commit names the layer (#12047).
+    provisional: bool,
+    given: Option<String>,
+}
+
+impl Naming {
+    fn of(s: &Session, id: LayerId) -> Self {
+        Self {
+            typed: typed_name(s, id),
+            provisional: s.active().is_some_and(|d| d.provisional_names.contains(&id)),
+            given: s.active().and_then(|d| d.provisional_given.get(&id)).cloned(),
+        }
+    }
+}
+
+/// Edits one type layer inside a history step and re-renders it.
+fn edit_text<R>(doc: &mut Document, id: LayerId, naming: &Naming, f: impl FnOnce(&mut TextLayer, f32) -> Result<R>) -> Result<R> {
+    let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
+    let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+    let typed = naming.typed.as_deref();
+    let auto_named = !naming.provisional && (is_auto_named(l, typed) || is_restored_provisional(l, naming.given.as_deref(), typed));
+    let LayerContent::Text(t) = &mut l.content else {
+        return Err(EngineError::Other(format!("layer {} is {} {} layer, not a type layer", id.0, l.content.article(), l.content.kind_name())));
+    };
+    // Only a text change renames: a style or layout edit keeps a copy's "Title copy" (#9023).
+    let old_text = auto_named.then(|| t.text.clone());
+    let r = f(t, dpi)?;
+    refresh_at(dpi, format, t);
+    let name = old_text.is_some_and(|old| old != t.text).then(|| layer_name(&t.text));
+    if let Some(n) = name {
+        l.name = n;
+    }
+    Ok(r)
+}
 
 /// Edits a type layer as one history step and re-renders it. `f` gets the document's resolution
 /// (dpi).
 pub fn with_text<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&mut TextLayer, f32) -> Result<R>) -> Result<R> {
     let id = layer_param(s, p)?;
     check_text_unlocked(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
-    let typed = typed_name(s, id);
-    s.edit(label, |doc, _| {
-        let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
-        let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        let auto_named = is_auto_named(l, typed.as_deref());
-        let LayerContent::Text(t) = &mut l.content else {
-            return Err(EngineError::Other(format!("layer {} is {} {} layer, not a type layer", id.0, l.content.article(), l.content.kind_name())));
-        };
-        // Only a text change renames: a style or layout edit keeps a copy's "Title copy" (#9023).
-        let old_text = auto_named.then(|| t.text.clone());
-        let r = f(t, dpi)?;
-        refresh_at(dpi, format, t);
-        let name = old_text.is_some_and(|old| old != t.text).then(|| layer_name(&t.text));
-        if let Some(n) = name {
-            l.name = n;
-        }
-        Ok(r)
-    })
+    let naming = Naming::of(s, id);
+    s.edit(label, |doc, _| edit_text(doc, id, &naming, f))
+}
+
+/// [`with_text`] over several type layers as one history step: all of them change or none does.
+fn with_texts<R>(s: &mut Session, ids: &[LayerId], label: &str, f: impl Fn(&mut TextLayer, f32) -> Result<R>) -> Result<Vec<R>> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    for id in ids {
+        check_text_unlocked(doc, *id)?;
+    }
+    let naming: Vec<Naming> = ids.iter().map(|id| Naming::of(s, *id)).collect();
+    s.edit(label, |doc, _| ids.iter().zip(&naming).map(|(id, naming)| edit_text(doc, *id, naming, &f)).collect())
+}
+
+/// The layer a convert result names first: the active one when it was converted, else the lowest.
+fn lead_index(s: &Session, ids: &[LayerId]) -> usize {
+    s.active().and_then(|d| d.active_layer).and_then(|active| ids.iter().position(|id| *id == active)).unwrap_or(0)
+}
+
+fn id_list(ids: &[LayerId]) -> Vec<u64> {
+    ids.iter().map(|id| id.0).collect()
 }
 
 fn layout(doc: &Document, t: &TextLayer) -> photocraft_text::TextLayout {
@@ -170,7 +313,9 @@ fn set_aa(s: &mut Session, p: &Value, aa: AntiAlias) -> Result<Value> {
 }
 
 fn set_orientation(s: &mut Session, p: &Value, o: Orientation) -> Result<Value> {
-    with_text_targets(s, p, "Change Text Orientation", |t, _| {
+    // Named after the result, as in the reference (#12048).
+    let label = if o == Orientation::Vertical { "Vertical Orientation" } else { "Horizontal Orientation" };
+    with_text_targets(s, p, label, |t, _| {
         t.orientation = o;
         Ok(())
     })?;
@@ -179,84 +324,154 @@ fn set_orientation(s: &mut Session, p: &Value, o: Orientation) -> Result<Value> 
 
 // ---------- point ⇄ paragraph ----------
 
-fn to_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
-    let r = with_text(s, p, "Convert to Paragraph Text", |t, dpi| {
-        let l = layout_at(dpi, t);
-        let size_px = t.char_runs().iter().map(|r| r.style.size_pt).fold(t.size_pt, f32::max) * dpi / 72.0;
-        let ps = t.paragraph_runs().first().map(|p| p.style.clone()).unwrap_or_default();
-        let indents = (ps.start_indent_pt + ps.end_indent_pt).max(0.0) * dpi / 72.0;
-        if l.vertical {
-            // Line space: u along the columns, v across them (first column centred on v = 0).
-            let [u0, v0, u1, v1] = l.line_bounds().unwrap_or([0.0, -size_px / 2.0, size_px, size_px / 2.0]);
-            let height = (u1 - u0).max(1.0) + indents + (size_px * 0.5).max(4.0);
-            let width = (v1 - v0).max(1.0) + size_px * 0.5;
-            let y = match ps.align {
-                TextAlign::Center | TextAlign::JustifyCenter => -height / 2.0,
-                TextAlign::Right | TextAlign::JustifyRight => -height,
-                _ => 0.0,
-            };
-            // The box's right edge is the first column's right edge, so the columns stay put.
-            let x = -v0 - width;
-            t.shape = TextShape::Box { x: 0.0, y: 0.0, width, height };
-            t.transform = then_translate(&t.transform, f64::from(x), f64::from(y));
-            return Ok(json!([x, y, width, height]));
-        }
-        let [x0, y0, x1, y1] = l.bounds().unwrap_or([0.0, -t.size_pt, t.size_pt, 0.0]);
-        // A little slack so no line re-wraps; the box keeps the text where it was.
-        let width = (x1 - x0).max(1.0) + indents + (size_px * 0.5).max(4.0);
-        let text_height = (y1 - y0).max(1.0);
-        let probe_height = text_height + size_px * 0.5;
-        let x = match ps.align {
-            TextAlign::Center | TextAlign::JustifyCenter => -width / 2.0,
-            TextAlign::Right | TextAlign::JustifyRight => -width,
+/// The widest full line advance plus the indents that the box layouter deducts from it.
+fn widest_indented_line(l: &photocraft_text::TextLayout, text: &str, paragraphs: &[ParagraphRun]) -> f32 {
+    let ranges = photocraft_text::layout::split_paragraphs(text);
+    let run_starts: Vec<_> = paragraphs
+        .iter()
+        .scan(0usize, |end, run| {
+            let start = *end;
+            *end = end.saturating_add(run.len);
+            Some(start)
+        })
+        .collect();
+    let k = l.px_per_pt;
+    // The layouter emits all runs of a line before advancing to the next line.
+    l.clusters
+        .chunk_by(|a, b| a.line == b.line)
+        .filter_map(|clusters| {
+            let index = clusters.first()?.line;
+            let line = l.lines.get(index)?;
+            // A style run can span more than one paragraph. Match the style by its byte offset.
+            let paragraph_start = ranges.get(line.paragraph)?.start;
+            let run = run_starts.partition_point(|&start| start <= paragraph_start).saturating_sub(1);
+            let style = &paragraphs.get(run)?.style;
+            let first = index.checked_sub(1).and_then(|prev| l.lines.get(prev)).is_none_or(|prev| prev.paragraph != line.paragraph);
+            let first_indent = if first { style.first_line_indent_pt * k } else { 0.0 };
+            let indents = (style.start_indent_pt * k + style.end_indent_pt * k + first_indent).max(0.0);
+            let advance = clusters.iter().map(|c| c.advance).sum::<f32>();
+            Some(advance + indents)
+        })
+        .fold(0.0, f32::max)
+}
+
+/// Turns point text into paragraph text in a box that holds it as it stands; returns the box in the text space it had.
+pub(crate) fn point_to_box(t: &mut TextLayer, dpi: f32) -> Value {
+    let l = layout_at(dpi, t);
+    let size_px = t.char_runs().iter().map(|r| r.style.size_pt).fold(t.size_pt, f32::max) * dpi / 72.0;
+    let paragraphs = t.paragraph_runs();
+    let ps = paragraphs.first().map(|p| p.style.clone()).unwrap_or_default();
+    let indents = (ps.start_indent_pt + ps.end_indent_pt).max(0.0) * dpi / 72.0;
+    if l.vertical {
+        // Line space: u along the columns, v across them (first column centred on v = 0).
+        let [u0, v0, u1, v1] = l.line_bounds().unwrap_or([0.0, -size_px / 2.0, size_px, size_px / 2.0]);
+        let height = (u1 - u0).max(1.0) + indents + (size_px * 0.5).max(4.0);
+        let width = (v1 - v0).max(1.0) + size_px * 0.5;
+        let y = match ps.align {
+            TextAlign::Center | TextAlign::JustifyCenter => -height / 2.0,
+            TextAlign::Right | TextAlign::JustifyRight => -height,
             _ => 0.0,
         };
-        let mut probe = t.clone();
-        probe.shape = TextShape::Box { x, y: y0, width, height: probe_height };
-        // Box text puts the first baseline at the box top plus the ascender height: measure it and
-        // shift the box so that baseline stays at the point-text anchor (y = 0).
-        let boxed = layout_at(dpi, &probe);
-        let b0 = boxed.lines.first().map_or(0.0, |ln| ln.baseline);
-        let mut height = text_height;
-        if t.text.is_empty() || l.lines.is_empty() {
-            height = probe_height;
-        } else if l.lines.len() == 1 {
-            // A single line still gets its leading. Across multiple lines the bounds already
-            // account for the laid-out baseline spacing.
-            let leading = l
-                .glyphs
-                .iter()
-                .map(|glyph| {
-                    let style = &l.styles[glyph.style as usize];
-                    style.leading_pt.map_or(ps.auto_leading * l.faces[glyph.face as usize].size_px, |points| points * l.px_per_pt)
-                })
-                .fold(0.0, f32::max);
-            height = height.max(leading);
-        }
-        // The box uses ascender placement; keep every baseline that fit the original probe.
-        height = height.max(boxed.lines.last().map_or(0.0, |ln| ln.baseline - y0));
-        let y = y0 - b0;
+        // The box's right edge is the first column's right edge, so the columns stay put.
+        let x = -v0 - width;
         t.shape = TextShape::Box { x: 0.0, y: 0.0, width, height };
         t.transform = then_translate(&t.transform, f64::from(x), f64::from(y));
-        Ok(json!([x, y, width, height]))
-    })?;
-    Ok(json!({"box": r}))
+        return json!([x, y, width, height]);
+    }
+    let [x0, y0, x1, y1] = l.bounds().unwrap_or([0.0, -t.size_pt, t.size_pt, 0.0]);
+    // Alignment bounds trim trailing whitespace. Reserve its advance for later typing (#9945)
+    // where widening the shared frame leaves each paragraph at its original horizontal anchor.
+    let full_width = if matches!(ps.align, TextAlign::Left | TextAlign::Center | TextAlign::Right) && paragraphs.iter().all(|p| p.style.align == ps.align) {
+        widest_indented_line(&l, &t.text, &paragraphs)
+    } else {
+        0.0
+    };
+    // Keep the existing width floor and some slack for typing.
+    let width = ((x1 - x0).max(1.0) + indents).max(full_width) + (size_px * 0.5).max(4.0);
+    let text_height = (y1 - y0).max(1.0);
+    let probe_height = text_height + size_px * 0.5;
+    let x = match ps.align {
+        TextAlign::Center | TextAlign::JustifyCenter => -width / 2.0,
+        TextAlign::Right | TextAlign::JustifyRight => -width,
+        _ => 0.0,
+    };
+    let mut probe = t.clone();
+    probe.shape = TextShape::Box { x, y: y0, width, height: probe_height };
+    // Box text puts the first baseline at the box top plus the ascender height: measure it and
+    // shift the box so that baseline stays at the point-text anchor (y = 0).
+    let boxed = layout_at(dpi, &probe);
+    let b0 = boxed.lines.first().map_or(0.0, |ln| ln.baseline);
+    let mut height = text_height;
+    if t.text.is_empty() || l.lines.is_empty() {
+        height = probe_height;
+    } else if l.lines.len() == 1 {
+        // A single line still gets its leading. Across multiple lines the bounds already
+        // account for the laid-out baseline spacing.
+        let leading = l
+            .glyphs
+            .iter()
+            .map(|glyph| {
+                let style = &l.styles[glyph.style as usize];
+                style.leading_pt.map_or(ps.auto_leading * l.faces[glyph.face as usize].size_px, |points| points * l.px_per_pt)
+            })
+            .fold(0.0, f32::max);
+        height = height.max(leading);
+    }
+    // The box uses ascender placement; keep every baseline that fit the original probe.
+    height = height.max(boxed.lines.last().map_or(0.0, |ln| ln.baseline - y0));
+    let y = y0 - b0;
+    t.shape = TextShape::Box { x: 0.0, y: 0.0, width, height };
+    t.transform = then_translate(&t.transform, f64::from(x), f64::from(y));
+    json!([x, y, width, height])
+}
+
+fn to_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
+    let ids = convert_targets(s, p, paragraph_refusal).map_err(EngineError::Other)?;
+    let boxes = with_texts(s, &ids, "Convert to Paragraph Text", |t, dpi| Ok(point_to_box(t, dpi)))?;
+    Ok(json!({"box": boxes.get(lead_index(s, &ids)), "layers": id_list(&ids)}))
 }
 
 fn to_point(s: &mut Session, p: &Value) -> Result<Value> {
-    let r = with_text(s, p, "Convert to Point Text", |t, dpi| {
+    let ids = convert_targets(s, p, point_refusal).map_err(EngineError::Other)?;
+    let counts = with_texts(s, &ids, "Convert to Point Text", |t, dpi| {
         let TextShape::Box { x, y, width, height } = t.shape else { return Err(EngineError::Other("already point text".into())) };
+        // Dynamic Text ends with its box. The lines of a drawn block end with it too: only the breaks typed into the
+        // text stay. A layout that is not drawn has the lines of ordinary type.
+        let dynamic = photocraft_text::TextEngine::fits_block(t);
+        if t.dynamic.is_some() {
+            crate::type_dynamic_cmds::turn_off(t, dpi);
+        }
         let l = layout_at(dpi, t);
         // Vertical type: columns run along the box height.
         let (x, width) = if l.vertical { (y, height) } else { (x, width) };
         let baseline = l.lines.first().map_or(0.0, |ln| ln.baseline);
         // A hard return at every soft wrap: when the wrap falls on a space, replace that space so
         // the text length is unchanged (#18340); otherwise insert a return (not measured for
-        // mid-word / after-hyphen wraps keeps today's insert).
-        let mut breaks: Vec<usize> = l.lines.windows(2).filter(|w| w[0].paragraph == w[1].paragraph).map(|w| w[1].range.start).collect();
-        // Lines a box overflows are dropped from the layout; keep their text after a break.
+        // mid-word / after-hyphen wraps keeps today's insert). Collected from this layout, before the hidden text is
+        // dropped: every wrap sits before the first hidden byte, so the deletion moves none of them. Offsets are
+        // moved back to a character boundary, since a shaped cluster (ß as SS) can end inside a character.
+        let boundary = |text: &str, mut at: usize| {
+            at = at.min(text.len());
+            while !text.is_char_boundary(at) {
+                at -= 1;
+            }
+            at
+        };
+        let mut breaks: Vec<usize> =
+            l.lines.windows(2).filter(|w| !dynamic && w[0].paragraph == w[1].paragraph).map(|w| boundary(&t.text, w[1].range.start)).collect();
         breaks.sort_unstable();
         breaks.dedup();
+        // Lines the box hides are dropped (#18341); automation and OK follow this path. Vertical type was not
+        // measured there and keeps every character, as before.
+        let dropped = if !l.vertical && !dynamic && l.overflows(&t.text) {
+            let end = boundary(&t.text, l.lines.last().map_or(0, |ln| ln.range.end));
+            let gone = t.text[end..].chars().count();
+            replace_text(t, end, t.text.len(), "");
+            gone
+        } else {
+            0
+        };
+        let l = layout_at(dpi, t);
         for at in breaks.iter().rev() {
             if *at > 0 && t.text.as_bytes().get(*at - 1) == Some(&b' ') {
                 replace_text(t, *at - 1, *at, "\n");
@@ -273,9 +488,15 @@ fn to_point(s: &mut Session, p: &Value) -> Result<Value> {
         // `baseline` is in line space (it already includes the box edge).
         let (tx, ty) = l.to_text(ax, baseline);
         t.transform = then_translate(&t.transform, f64::from(tx), f64::from(ty));
-        Ok(breaks.len())
+        Ok((breaks.len(), dropped))
     })?;
-    Ok(json!({"inserted": r}))
+    let (inserted, dropped) = counts.iter().fold((0, 0), |(a, b), (inserted, dropped)| (a + inserted, b + dropped));
+    Ok(json!({"inserted": inserted, "dropped": dropped, "layers": id_list(&ids)}))
+}
+
+/// Point text to paragraph text and paragraph text to point text, so one key does both (#11645).
+fn toggle_point_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
+    if toggles_to_paragraph(s, p).map_err(EngineError::Other)? { to_paragraph(s, p) } else { to_point(s, p) }
 }
 
 // ---------- outlines → paths ----------
@@ -338,15 +559,19 @@ fn contours(els: &[PathEl]) -> Vec<Vec<Knot>> {
     out
 }
 
-/// The type layer's glyph outlines as a document-space path. Within each glyph, contours wound
-/// like its largest contour combine and the others (counters such as the hole in "o") subtract,
-/// which reproduces the nonzero fill under Photoshop's per-subpath path operations.
+/// The type layer's glyph outlines, then its underlines and strikethroughs, as a document-space
+/// path. Within each glyph, contours wound like its largest contour combine and the others (counters
+/// such as the hole in "o") subtract, which reproduces the nonzero fill under per-subpath path
+/// operations.
 pub fn text_path(doc: &Document, t: &TextLayer) -> Path {
     let l = layout(doc, t);
     let warp = photocraft_text::render::layout_deform(&l, t);
     let mut subpaths = Vec::new();
-    for glyph in photocraft_text::render::outlines(&l, &t.transform, warp.as_ref()) {
-        let cs = contours(&glyph);
+    let glyphs = photocraft_text::render::outlines(&l, &t.transform, warp.as_ref());
+    // The lines come last, so no glyph's counter cuts a hole into them.
+    let lines = photocraft_text::render::decoration_outlines(&l, &t.transform, warp.as_ref());
+    for outline in glyphs.into_iter().chain(lines) {
+        let cs = contours(&outline);
         let Some(outer) = cs.iter().map(|k| signed_area(k)).max_by(|a, b| a.abs().total_cmp(&b.abs())) else { continue };
         let (fills, holes): (Vec<_>, Vec<_>) = cs.into_iter().partition(|k| signed_area(k).signum() == outer.signum());
         subpaths.extend(fills.into_iter().map(|knots| Subpath { closed: true, knots, op: PathOp::Combine }));
@@ -356,33 +581,44 @@ pub fn text_path(doc: &Document, t: &TextLayer) -> Path {
 }
 
 fn create_work_path(s: &mut Session, p: &Value) -> Result<Value> {
-    let id = layer_param(s, p)?;
+    let id = work_path_target(s, p).map_err(EngineError::Other)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let Some(LayerContent::Text(t)) = d.doc.layer(id).map(|l| &l.content) else { return Err(EngineError::Other("not a type layer".into())) };
     let path = text_path(&d.doc, t);
     let n = path.subpaths.len();
     s.edit("Create Work Path", |doc, _| {
         doc.work_path = Some(path);
+        // The reference application drops the selection with this command (#28144).
+        doc.selection = None;
         Ok(())
     })?;
     Ok(json!({"subpaths": n}))
 }
 
+fn rasterize_type_layer(s: &mut Session, p: &Value) -> Result<Value> {
+    let ids = unlocked_targets(s, p, |_| None, check_rasterizable).map_err(EngineError::Other)?;
+    crate::type_cmds::rasterize_type_layers(s, &ids)?;
+    Ok(json!({"layer": ids.get(lead_index(s, &ids)).map(|id| id.0), "layers": id_list(&ids)}))
+}
+
 fn convert_to_shape(s: &mut Session, p: &Value) -> Result<Value> {
-    let id = layer_param(s, p)?;
+    let ids = unlocked_targets(s, p, |_| None, check_text_unlocked).map_err(EngineError::Other)?;
     let n = s.edit("Convert to Shape", |doc, _| {
         let snapshot = doc.clone();
-        let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        let LayerContent::Text(t) = &l.content else { return Err(EngineError::Other("not a type layer".into())) };
-        let color = t.char_runs().first().map_or(t.color, |r| r.style.color);
-        let mut sh = ShapeLayer { path: text_path(&snapshot, t), fill: Some(Fill::Solid(color)), ..Default::default() };
-        crate::vector_cmds::refresh_shape(&snapshot, &mut sh);
-        let n = sh.path.subpaths.len();
-        l.content = LayerContent::Shape(sh);
-        l.psd_blocks.retain(|(k, _)| k != b"TySh");
+        let mut n = 0;
+        for &id in &ids {
+            let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+            let LayerContent::Text(t) = &l.content else { return Err(EngineError::Other("not a type layer".into())) };
+            let color = t.char_runs().first().map_or(t.color, |r| r.style.color);
+            let mut sh = ShapeLayer { path: text_path(&snapshot, t), fill: Some(Fill::Solid(color)), ..Default::default() };
+            crate::vector_cmds::refresh_shape(&snapshot, &mut sh);
+            n += sh.path.subpaths.len();
+            l.content = LayerContent::Shape(sh);
+            l.psd_blocks.retain(|(k, _)| k != b"TySh");
+        }
         Ok(n)
     })?;
-    Ok(json!({"layer": id.0, "subpaths": n}))
+    Ok(json!({"layer": ids.get(lead_index(s, &ids)).map(|id| id.0), "layers": id_list(&ids), "subpaths": n}))
 }
 
 // ---------- type on a path ----------
@@ -391,21 +627,35 @@ fn convert_to_shape(s: &mut Session, p: &Value) -> Result<Value> {
 /// layout walk millions of segments).
 const MAX_TYPE_PATH_KNOTS: usize = 100_000;
 
-/// The subpath `type.attachToPath` follows, in document space: the work path (default) or a
-/// shape layer's path (`"shape":id`), subpath `"subpath"` (default 0).
-fn path_source(doc: &Document, p: &Value) -> Result<Subpath> {
-    let bad = |m: &str| EngineError::BadParams { cmd: "type.attachToPath".into(), msg: m.into() };
-    let path = match p.get("shape") {
-        None | Some(Value::Null) => doc.work_path.as_ref().ok_or_else(|| bad("the document has no work path; draw a path or pass \"shape\":layerId"))?,
-        Some(v) => {
+/// The path a type command follows or fills, in document space: the work path (default), a shape
+/// layer's path (`"shape":id`) or a saved path from the Paths panel (`"path":name`).
+pub fn type_path_source<'a>(doc: &'a Document, p: &Value, cmd: &str) -> Result<&'a Path> {
+    let bad = |m: &str| EngineError::BadParams { cmd: cmd.into(), msg: m.into() };
+    let shape = p.get("shape").filter(|v| !v.is_null());
+    let saved = p.get("path").filter(|v| !v.is_null());
+    match (shape, saved) {
+        (Some(_), Some(_)) => Err(bad("pass \"shape\" or \"path\", not both")),
+        (None, None) => doc.work_path.as_ref().ok_or_else(|| bad("the document has no work path; draw a path or pass \"shape\":layerId or \"path\":name")),
+        (Some(v), None) => {
             let id = v.as_u64().ok_or_else(|| bad("\"shape\" must be a layer id"))?;
             match doc.layer(LayerId(id)).map(|l| &l.content) {
-                Some(LayerContent::Shape(sh)) => &sh.path,
-                Some(_) => return Err(bad("\"shape\" is not a shape layer")),
-                None => return Err(EngineError::NoLayer(LayerId(id))),
+                Some(LayerContent::Shape(sh)) => Ok(&sh.path),
+                Some(_) => Err(bad("\"shape\" is not a shape layer")),
+                None => Err(EngineError::NoLayer(LayerId(id))),
             }
         }
-    };
+        (None, Some(v)) => {
+            let name = v.as_str().ok_or_else(|| bad("\"path\" must be a saved path's name"))?;
+            doc.paths.iter().find(|n| n.name == name).map(|n| &n.path).ok_or_else(|| bad(&format!("no saved path named `{name}`")))
+        }
+    }
+}
+
+/// The subpath `type.attachToPath` follows: [`type_path_source`]'s path, subpath `"subpath"`
+/// (default 0).
+fn path_source(doc: &Document, p: &Value) -> Result<Subpath> {
+    let bad = |m: &str| EngineError::BadParams { cmd: "type.attachToPath".into(), msg: m.into() };
+    let path = type_path_source(doc, p, "type.attachToPath")?;
     let index = match p.get("subpath") {
         None | Some(Value::Null) => 0,
         Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad("\"subpath\" must be a non-negative index"))?,
@@ -465,26 +715,35 @@ fn attach_to_path(s: &mut Session, p: &Value) -> Result<Value> {
                 photocraft_text::warp::arc_length_at(&path, flip, q.x, q.y).ok_or_else(|| bad("the path has no length"))? as f32
             }
         };
-        t.shape = TextShape::Path { path, start, end: None, flip };
+        t.shape = TextShape::Path { path, start, end: None, flip, lower_half: false };
         Ok(start)
     })?;
     Ok(json!({"layer": id.0, "start": start, "flip": flip}))
 }
 
-/// Type on a path's own path in document space (#9114): what the Direct Selection tool shows and
-/// edits, as Photoshop's Type Path. `None` unless `t` is type on a path.
+/// The type layer's own path in document space: what the Direct Selection tool shows and edits, as
+/// the reference application's Type Path. Type on a path follows it (#9114); area type wraps inside
+/// it, every subpath with its operation (#12313). `None` for point and paragraph text.
 pub fn type_path(t: &TextLayer) -> Option<Path> {
-    let TextShape::Path { path, .. } = &t.shape else { return None };
+    let path = match &t.shape {
+        TextShape::Path { path, .. } => path,
+        TextShape::Area { path } => return Some(path.transform(&t.transform)),
+        _ => return None,
+    };
     let map = |q: Point| t.transform.apply(q);
     let knots = path.knots.iter().map(|k| Knot { anchor: map(k.anchor), in_ctrl: map(k.in_ctrl), out_ctrl: map(k.out_ctrl), smooth: k.smooth }).collect();
     Some(Path::new(vec![Subpath { closed: path.closed, knots, op: path.op }]))
 }
 
-/// Puts an edited [`type_path`] back into `t` (its text space), keeping where the type starts and
-/// which side it runs on. It must still be one subpath with two or more points.
+/// Puts an edited [`type_path`] back into `t` (its text space). Type on a path keeps where the type
+/// starts and which side it runs on, and must still be one subpath with two or more points; area
+/// type must still enclose an area, and its text wraps again inside the edited path.
 pub fn set_type_path(t: &mut TextLayer, edited: &Path) -> Result<()> {
-    let TextShape::Path { start, end, flip, .. } = &t.shape else { return Err(EngineError::Other("the type layer is not on a path".into())) };
-    let (start, end, flip) = (*start, *end, *flip);
+    if matches!(t.shape, TextShape::Area { .. }) {
+        return set_area_path(t, edited);
+    }
+    let TextShape::Path { start, end, flip, lower_half, .. } = &t.shape else { return Err(EngineError::Other("the type layer is not on a path".into())) };
+    let (start, end, flip, lower_half) = (*start, *end, *flip, *lower_half);
     let [sub] = edited.subpaths.as_slice() else { return Err(EngineError::Other("type on a path follows one path".into())) };
     if sub.knots.len() < 2 {
         return Err(EngineError::Other("type on a path needs a path of two or more points".into()));
@@ -499,7 +758,32 @@ pub fn set_type_path(t: &mut TextLayer, edited: &Path) -> Result<()> {
     if !knots.iter().all(|k| [k.anchor, k.in_ctrl, k.out_ctrl].iter().all(|q| q.x.is_finite() && q.y.is_finite())) {
         return Err(EngineError::Other("the path cannot be mapped into the type layer".into()));
     }
-    t.shape = TextShape::Path { path: Subpath { closed: sub.closed, knots, op: sub.op }, start, end, flip };
+    t.shape = TextShape::Path { path: Subpath { closed: sub.closed, knots, op: sub.op }, start, end, flip, lower_half };
+    Ok(())
+}
+
+/// [`set_type_path`] for area type (#12313): the edited path, mapped into text space, replaces the
+/// one the text wraps inside, within the limits `type.fillPath` sets. An edit that leaves no area
+/// (the path dragged flat, its last closed subpath opened) is refused, so the text never loses its
+/// area.
+fn set_area_path(t: &mut TextLayer, edited: &Path) -> Result<()> {
+    let knots = edited.subpaths.iter().fold(0usize, |n, s| n.saturating_add(s.knots.len()));
+    if knots > photocraft_text::area::MAX_AREA_KNOTS {
+        return Err(EngineError::Other("the type path has too many anchor points".into()));
+    }
+    let inv = t.transform.inverse().ok_or_else(|| EngineError::Other("the type layer's transform cannot be inverted".into()))?;
+    let path = edited.transform(&inv);
+    if !path.subpaths.iter().flat_map(|s| s.knots.iter()).all(|k| [k.anchor, k.in_ctrl, k.out_ctrl].iter().all(|q| q.x.is_finite() && q.y.is_finite())) {
+        return Err(EngineError::Other("the path cannot be mapped into the type layer".into()));
+    }
+    let area = photocraft_text::area::AreaShape::new(&path, t.orientation == Orientation::Vertical);
+    if area.is_none() && path.subpaths.iter().any(|s| !s.knots.is_empty()) && photocraft_text::area::path_bounds(&path).is_none() {
+        return Err(EngineError::Other("the type path has a point beyond the largest coordinate area type allows (10,000,000 px)".into()));
+    }
+    if !area.is_some_and(|a| a.encloses_area()) {
+        return Err(EngineError::Other("area type needs a closed path that encloses an area".into()));
+    }
+    t.shape = TextShape::Area { path };
     Ok(())
 }
 
@@ -543,6 +827,7 @@ fn set_path_placement(s: &mut Session, p: &Value) -> Result<Value> {
         })
         .transpose()?;
     let flip = p.get("flip").map(|v| v.as_bool().ok_or_else(|| bad("flip must be a boolean"))).transpose()?;
+    let lower_half = p.get("lowerHalf").map(|v| v.as_bool().ok_or_else(|| bad("lowerHalf must be a boolean"))).transpose()?;
     let id = layer_param(s, p)?;
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let locks = doc.effective_locks(id);
@@ -550,7 +835,8 @@ fn set_path_placement(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Other("the type layer's position is locked".into()));
     }
     with_text(s, p, "Set Path Placement", |t, _| {
-        let TextShape::Path { path, start: current_start, end: current_end, flip: current_flip } = &mut t.shape else {
+        let vertical = t.orientation == photocraft_doc::text::Orientation::Vertical;
+        let TextShape::Path { path, start: current_start, end: current_end, flip: current_flip, lower_half: current_lower_half } = &mut t.shape else {
             return Err(EngineError::Other("the type layer is not path text".into()));
         };
         let mut new_end = end.unwrap_or(*current_end);
@@ -603,7 +889,18 @@ fn set_path_placement(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(flip) = flip {
             *current_flip = flip;
         }
-        Ok(json!({"start": *current_start, "end": *current_end, "flip": *current_flip}))
+        if let Some(lower_half) = lower_half {
+            *current_lower_half = lower_half;
+        }
+        let mut result = json!({"start": *current_start, "end": *current_end, "flip": *current_flip, "lowerHalf": *current_lower_half});
+        // Kept in the layer, but the lines after the first stay on the first line's run until the type is horizontal
+        // and the path closed.
+        if *current_lower_half && vertical {
+            result["note"] = json!("lowerHalf is saved but has no effect on vertical type");
+        } else if *current_lower_half && !path.closed {
+            result["note"] = json!("lowerHalf is saved but has no effect on an open path");
+        }
+        Ok(result)
     })
 }
 
@@ -743,17 +1040,83 @@ impl NumeralsStyle {
     }
 }
 
+/// OpenType tags of Type › OpenType's Japanese glyph forms (`jp78`, `expt`, `trad`): at most one
+/// is on per run.
+pub const JAPANESE_FORM_TAGS: [&str; 3] = ["jp78", "expt", "trad"];
+
+/// The Japanese glyph form of a run: the default form or one of the three Type › OpenType rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JapaneseForm {
+    Default,
+    Jp78,
+    Expert,
+    Traditional,
+}
+
+impl JapaneseForm {
+    /// The three menu rows, in menu order.
+    pub const ROWS: [Self; 3] = [Self::Jp78, Self::Expert, Self::Traditional];
+
+    /// Command-id suffix after `type.openType.` (`default` is not a row).
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Jp78 => "japanese78",
+            Self::Expert => "japaneseExpert",
+            Self::Traditional => "japaneseTraditional",
+        }
+    }
+
+    /// The OpenType tag this form turns on; `None` for the default form.
+    pub const fn tag(self) -> Option<&'static str> {
+        match self {
+            Self::Default => None,
+            Self::Jp78 => Some("jp78"),
+            Self::Expert => Some("expt"),
+            Self::Traditional => Some("trad"),
+        }
+    }
+
+    /// The row for a `type.openType.*` suffix (`japanese78`, `japaneseExpert`, `japaneseTraditional`).
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ROWS.into_iter().find(|f| f.id() == id)
+    }
+}
+
+/// The Japanese glyph form of a character style: the first of [`JAPANESE_FORM_TAGS`] that is on.
+pub fn japanese_form_of(st: &photocraft_doc::text::CharStyle) -> JapaneseForm {
+    JapaneseForm::ROWS.into_iter().find(|f| f.tag().is_some_and(|tag| feature_on(st, tag))).unwrap_or(JapaneseForm::Default)
+}
+
+/// Japanese glyph form at character `ci` of `t` (same run pick as [`feature_on_at`]).
+pub fn japanese_form_at(t: &TextLayer, ci: usize) -> JapaneseForm {
+    style_at(t, ci).map_or(JapaneseForm::Default, |st| japanese_form_of(&st))
+}
+
+/// Whether a Japanese glyph-form row is available for `st`: the run's language is Japanese and its
+/// font has the form's feature (`has_feature(style, tag)`, a font lookup). As measured, a Latin
+/// font with Japanese as the language and a Japanese font with another language both grey it.
+pub fn japanese_form_available(
+    st: &photocraft_doc::text::CharStyle,
+    form: JapaneseForm,
+    has_feature: impl FnOnce(&photocraft_doc::text::CharStyle, &str) -> bool,
+) -> bool {
+    let japanese = photocraft_text::cjk::locale_script(st.language.as_deref()) == Some(photocraft_text::cjk::CjkScript::Japanese);
+    japanese && form.tag().is_some_and(|tag| has_feature(st, tag))
+}
+
 /// Is the OpenType toggle `tag` on for a character style? (`liga`/`dlig` have dedicated fields.)
+/// The toggle is the style's first entry for the tag, on at 1; a character's own alternate follows it.
 pub fn feature_on(st: &photocraft_doc::text::CharStyle, tag: &str) -> bool {
     match tag {
         "liga" => st.ligatures,
         "dlig" => st.discretionary_ligatures,
-        _ => st.features.iter().any(|f| f.tag == tag && f.value > 0),
+        _ => st.features.iter().find(|f| f.tag == tag).is_some_and(|f| f.value == 1),
     }
 }
 
 /// The character style at character `ci` of `t`: its run's, or past the end the last run's.
-fn style_at(t: &TextLayer, ci: usize) -> Option<photocraft_doc::text::CharStyle> {
+pub fn style_at(t: &TextLayer, ci: usize) -> Option<photocraft_doc::text::CharStyle> {
     let at = byte_index(&t.text, ci);
     let mut end = 0usize;
     let mut last = None;
@@ -787,6 +1150,13 @@ fn set_feature(st: &mut photocraft_doc::text::CharStyle, tag: &str, on: bool) {
         "liga" => st.ligatures = on,
         "dlig" => st.discretionary_ligatures = on,
         _ => {
+            // A character's own alternate from a PSD follows the flag (`feature_on`) as a later
+            // entry; Photoshop keeps it apart from the flag, so only the flag changes.
+            let first = st.features.iter().position(|f| f.tag == tag);
+            if let Some(i) = first.filter(|&i| st.features[i + 1..].iter().any(|f| f.tag == tag)) {
+                st.features[i].value = u16::from(on);
+                return;
+            }
             st.features.retain(|f| f.tag != tag);
             if on {
                 st.features.push(FontFeature { tag: tag.into(), value: 1 });
@@ -810,12 +1180,12 @@ fn set_numerals(s: &mut Session, p: &Value, style: NumeralsStyle) -> Result<Valu
     Ok(json!({"numerals": style.id()}))
 }
 
-fn toggle_opentype(s: &mut Session, p: &Value, tag: &'static str) -> Result<Value> {
+/// The type layer and character a toggle's default direction reads: the active layer among the
+/// targets (else the first one) at the range start on a single layer, else at the first character.
+fn representative_start<'s>(s: &'s Session, p: &Value) -> Result<(Option<&'s TextLayer>, usize)> {
     let ids = format_targets(s, p)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let representative = st.active_layer.filter(|id| ids.contains(id)).or_else(|| ids.first().copied());
-    // The toggle direction follows the style where the edit starts: the range start on a single
-    // layer, else the first character.
     let start_char = if p.get("layers").is_none() || p.get("layer").is_some() {
         p.get("range").and_then(Value::as_array).filter(|r| r.len() == 2).map_or(0, |r| {
             let a = r.first().and_then(Value::as_u64).unwrap_or(0);
@@ -825,13 +1195,209 @@ fn toggle_opentype(s: &mut Session, p: &Value, tag: &'static str) -> Result<Valu
     } else {
         0
     };
-    let cur = representative.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(&l.content, LayerContent::Text(t) if feature_on_at(t, start_char, tag)));
+    let text = representative.and_then(|id| st.doc.layer(id)).and_then(|l| match &l.content {
+        LayerContent::Text(t) => Some(t),
+        _ => None,
+    });
+    Ok((text, start_char))
+}
+
+fn apply_japanese_form(st: &mut photocraft_doc::text::CharStyle, form: JapaneseForm) {
+    for tag in JAPANESE_FORM_TAGS {
+        set_feature(st, tag, form.tag() == Some(tag));
+    }
+}
+
+/// Type › OpenType › Japanese 78 / Expert / Traditional: one either-or value per run. Choosing the
+/// form the edit starts on goes back to the default form; `"on": false` clears the form only where
+/// it is set.
+fn set_japanese_form(s: &mut Session, p: &Value, form: JapaneseForm) -> Result<Value> {
+    let (t, start_char) = representative_start(s, p)?;
+    let cur = t.is_some_and(|t| japanese_form_at(t, start_char) == form);
+    let on = p.get("on").and_then(Value::as_bool).unwrap_or(!cur);
+    with_text_targets(s, p, "Change OpenType Feature", |t, (a, b)| {
+        style_range(t, a.min(b), a.max(b), &|st| {
+            if on {
+                apply_japanese_form(st, form);
+            } else if japanese_form_of(st) == form {
+                apply_japanese_form(st, JapaneseForm::Default);
+            }
+        });
+        Ok(())
+    })?;
+    Ok(json!({"japaneseForm": if on { form.id() } else { JapaneseForm::Default.id() }, "on": on}))
+}
+
+fn toggle_opentype(s: &mut Session, p: &Value, tag: &'static str) -> Result<Value> {
+    // The toggle direction follows the style where the edit starts.
+    let (t, start_char) = representative_start(s, p)?;
+    let cur = t.is_some_and(|t| feature_on_at(t, start_char, tag));
     let on = p.get("on").and_then(Value::as_bool).unwrap_or(!cur);
     with_text_targets(s, p, "Change OpenType Feature", |t, (a, b)| {
         style_range(t, a.min(b), a.max(b), &|st| set_feature(st, tag, on));
         Ok(())
     })?;
     Ok(json!({"feature": tag, "on": on}))
+}
+
+/// The tag of the Kana row: the font's horizontal kana alternates (#18312).
+pub const KANA_FEATURE_TAG: &str = "hkna";
+
+/// The tag of the Roman Italics row: the font's own italic forms for the Latin letters (#18312).
+pub const ROMAN_ITALIC_FEATURE_TAG: &str = "ital";
+
+/// The Proportional Metrics row: shown greyed and checked, as measured (#18312).
+pub const PROPORTIONAL_METRICS_COMMAND: &str = "type.openType.proportionalMetrics";
+
+/// Does a run's text language read as Japanese? The Character panel's language tags are BCP 47, so
+/// plain `ja` and every region subtag (`ja-JP`) count; other languages, and a run with no language
+/// set, do not.
+pub fn language_is_japanese(language: Option<&str>) -> bool {
+    language.is_some_and(|tag| tag.split(['-', '_']).next().is_some_and(|primary| primary.eq_ignore_ascii_case("ja")))
+}
+
+/// The first run of `t` overlapping bytes `a..b` whose text language is Japanese (#18312).
+fn japanese_run(t: &TextLayer, a: usize, b: usize) -> Option<photocraft_doc::text::CharStyle> {
+    let (a, b) = (a.min(b), a.max(b));
+    let mut at = 0usize;
+    for run in t.char_runs() {
+        let (rs, re) = (at, at + run.len);
+        at = re;
+        if rs < b && re > a && language_is_japanese(run.style.language.as_deref()) {
+            return Some(run.style);
+        }
+    }
+    None
+}
+
+/// Does the face `style` selects have the OpenType feature `tag`?
+fn face_has_feature(style: &photocraft_doc::text::CharStyle, tag: &str) -> bool {
+    photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).fonts.style_has_feature(style, tag)
+}
+
+/// Does a run of `t` over bytes `a..b` offer the Japanese OpenType toggle `tag`: its text language is
+/// Japanese and its font has the feature, the rule of the reference application's Japanese rows (#18312)?
+fn japanese_run_offers_bytes(t: &TextLayer, a: usize, b: usize, tag: &str) -> bool {
+    let (a, b) = (a.min(b), a.max(b));
+    let mut at = 0usize;
+    t.char_runs().into_iter().any(|run| {
+        let (rs, re) = (at, at + run.len);
+        at = re;
+        rs < b && re > a && language_is_japanese(run.style.language.as_deref()) && face_has_feature(&run.style, tag)
+    })
+}
+
+/// Does a run of `t` over characters `a..b` offer the Japanese OpenType toggle `tag` (Japanese text
+/// in a font that has the feature)? The Type menu uses this for an inline edit's selection (#18312).
+pub fn japanese_run_offers(t: &TextLayer, a: usize, b: usize, tag: &str) -> bool {
+    let (a, b) = (a.min(b), a.max(b));
+    japanese_run_offers_bytes(t, byte_index(&t.text, a), byte_index(&t.text, b), tag)
+}
+
+/// Is the Japanese OpenType toggle `tag` on in the first Japanese run over characters `a..b` of
+/// `t` — the same run `toggle_japanese_feature` reads for its direction and writes? `None` when
+/// that range holds no Japanese run. The menu's Kana and Roman Italics checkmarks use this so the
+/// row and the command agree on a mixed-language selection (#18312 review).
+pub fn japanese_feature_state(t: &TextLayer, a: usize, b: usize, tag: &str) -> Option<bool> {
+    let (a, b) = (a.min(b), a.max(b));
+    japanese_run(t, byte_index(&t.text, a), byte_index(&t.text, b)).map(|style| feature_on(&style, tag))
+}
+
+/// Kana and Roman Italics need a Japanese run in a font that has the row's feature, like the
+/// Japanese form rows of the reference application (#18312). This is the parameterless rule the
+/// menus and `command.list` show: it holds as soon as any layer the command would target has such
+/// a run, because the write itself only touches the Japanese runs of that target set.
+fn has_japanese_format_target(s: &Session, tag: &str) -> std::result::Result<(), String> {
+    japanese_format_target(s, tag, &Value::Null)
+}
+
+/// The precondition of Kana and Roman Italics for a call that lists its `"layers"`: judged on those
+/// layers, which are the ones the command writes, not on the selection (#18312 review). A call
+/// naming one `"layer"` is judged with that layer active (`explicit_layer_enabled`). `None` for
+/// other commands and calls.
+pub(crate) fn japanese_feature_enabled_with(id: &str, s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    let tag = match id {
+        "type.openType.kana" => KANA_FEATURE_TAG,
+        "type.openType.romanItalics" => ROMAN_ITALIC_FEATURE_TAG,
+        _ => return None,
+    };
+    (p.get("layers").is_some() && p.get("layer").is_none()).then(|| japanese_format_target(s, tag, p))
+}
+
+/// [`has_japanese_format_target`] over the layers `p` targets, each over its whole text.
+fn japanese_format_target(s: &Session, tag: &str, p: &Value) -> std::result::Result<(), String> {
+    let ids = format_targets(s, p).map_err(|e| e.to_string())?;
+    let st = s.active().ok_or("no document open".to_string())?;
+    let texts = || ids.iter().filter_map(|id| st.doc.layer(*id)).filter_map(|l| if let LayerContent::Text(t) = &l.content { Some(t) } else { None });
+    if texts().any(|t| japanese_run_offers_bytes(t, 0, t.text.len(), tag)) {
+        Ok(())
+    } else if texts().any(|t| japanese_run(t, 0, t.text.len()).is_some()) {
+        Err(format!("the font of the targeted Japanese text has no {tag} feature"))
+    } else {
+        Err("no targeted run has Japanese as its text language".into())
+    }
+}
+
+/// The byte range [`with_text_targets`] styles for these parameters.
+fn feature_byte_range(t: &TextLayer, p: &Value) -> (usize, usize) {
+    if p.get("layers").is_some() && p.get("layer").is_none() {
+        return (0, t.text.len());
+    }
+    match p.get("range").and_then(Value::as_array).filter(|r| r.len() == 2) {
+        Some(r) => {
+            let a = r.first().and_then(Value::as_u64).unwrap_or(0) as usize;
+            let b = r.get(1).and_then(Value::as_u64).unwrap_or(a as u64) as usize;
+            let (a, b) = (a.min(b), a.max(b));
+            (byte_index(&t.text, a), byte_index(&t.text, b))
+        }
+        None => (0, t.text.len()),
+    }
+}
+
+/// Is the Japanese OpenType toggle `tag` on in the run a Kana / Roman Italics call with params `p`
+/// reads for its direction: the first Japanese run, in target order, of the range each target is
+/// written over? `None` when the targets hold no Japanese run there. The Type menu's checkmark
+/// reads this with the params its click sends, so the row shows what the click turns off (#18312).
+pub fn japanese_feature_current(s: &Session, p: &Value, tag: &str) -> Result<Option<bool>> {
+    let ids = format_targets(s, p)?;
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    Ok(ids.iter().find_map(|id| {
+        st.doc.layer(*id).and_then(|l| match &l.content {
+            LayerContent::Text(t) => {
+                let (a, b) = feature_byte_range(t, p);
+                japanese_run(t, a, b).map(|style| feature_on(&style, tag))
+            }
+            _ => None,
+        })
+    }))
+}
+
+/// The Japanese toggles: `hkna` / `ital` go on the Japanese runs of the target only, so a layer or
+/// selection that also holds another language keeps its own forms (#18312). The toggle direction
+/// reads the first Japanese run the write would touch.
+fn toggle_japanese_feature(s: &mut Session, p: &Value, tag: &'static str) -> Result<Value> {
+    let cur = japanese_feature_current(s, p, tag)?;
+    let on = p.get("on").and_then(Value::as_bool).unwrap_or_else(|| !cur.unwrap_or(false));
+    with_text_targets(s, p, "Change OpenType Feature", |t, (a, b)| {
+        style_range(t, a.min(b), a.max(b), &|style| {
+            if language_is_japanese(style.language.as_deref()) {
+                set_feature(style, tag, on);
+            }
+        });
+        Ok(())
+    })?;
+    Ok(json!({"feature": tag, "on": on}))
+}
+
+/// Proportional Metrics is greyed in every state the issue measured, including a Japanese OpenType
+/// font that has `palt`; when it ever becomes enabled was not measured, so it never is (#18312).
+/// The text itself is always set proportionally, which is why the row also reads checked.
+fn proportional_metrics_enabled(_s: &Session) -> std::result::Result<(), String> {
+    Err("proportional metrics is always on".into())
+}
+
+fn proportional_metrics(_s: &mut Session, _p: &Value) -> Result<Value> {
+    Err(EngineError::Other("proportional metrics is always on: the row is greyed".into()))
 }
 
 // ---------- lorem ipsum / update / fonts / defaults ----------
@@ -887,16 +1453,17 @@ fn update_all(s: &mut Session) -> Result<Value> {
         // An identical render keeps its existing PSD block, including imported metadata.
         // A missing block can still be restored even if its pixels were already current.
         if text.cache != refreshed.cache || (text.psd_raw.is_none() && refreshed.psd_raw.is_some()) {
-            changes.push((id, refreshed.cache, refreshed.psd_raw));
+            changes.push((id, refreshed.cache, refreshed.cache_from_file, refreshed.psd_raw));
         }
         count += 1;
     }
     photocraft_raster::spill::check_since(generation).and_then(|()| doc.scratch_health()).map_err(EngineError::Other)?;
     if !changes.is_empty() {
         s.edit("Update All Text Layers", |doc, _| {
-            for (id, cache, psd_raw) in changes {
+            for (id, cache, cache_from_file, psd_raw) in changes {
                 if let Some(Layer { content: LayerContent::Text(text), .. }) = doc.layer_mut(id) {
                     text.cache = cache;
+                    text.cache_from_file = cache_from_file;
                     text.psd_raw = psd_raw;
                 }
             }
@@ -909,18 +1476,52 @@ fn update_all(s: &mut Session) -> Result<Value> {
 /// Whether the font database cannot supply `style`'s font: the rule of the missing-font warnings,
 /// which the type controls' bracketed font names follow too.
 pub fn style_font_missing(fonts: &mut photocraft_text::FontDb, style: &photocraft_doc::text::CharStyle) -> bool {
-    if style.font_family.is_empty() || fonts.has_family(&style.font_family) {
-        return false;
+    missing_font_name(fonts, style).is_some()
+}
+
+/// The name the missing-font reports give `style`'s font, or `None` when the font database
+/// supplies it ([`style_font_missing`]): its family, or its family and face when the family is
+/// installed without the face the file stored (#10142), as the reference application lists a
+/// missing face by its full name.
+pub fn missing_font_name(fonts: &mut photocraft_text::FontDb, style: &photocraft_doc::text::CharStyle) -> Option<String> {
+    if style.font_family.is_empty() {
+        return None;
+    }
+    if fonts.has_family(&style.font_family) {
+        if !face_missing(fonts, style) {
+            return None;
+        }
+        // Not `font_style`: that label is informational and can name a face that is installed.
+        let face = photocraft_text::fonts::fallback_style(f32::from(style.weight), style.italic);
+        return Some(format!("{} {face}", style.font_family));
     }
     // Match layout's choice: an exact PostScript face wins over the import-time family guess;
     // a heuristic family is usable only when the stored family is unavailable.
     if let Some(ps) = &style.postscript_name {
         let resolved = fonts.resolve_postscript(ps);
         if resolved.exact || fonts.has_family(&resolved.family) {
-            return false;
+            return None;
         }
     }
-    true
+    Some(style.font_family.clone())
+}
+
+/// Whether `style`'s installed family lacks the face its PostScript name stores, so layout draws
+/// the text in another face of the family (an imported "Montserrat-Black" where only Montserrat
+/// Regular is installed). Only a PostScript name of the stored family counts: a name that
+/// belongs to another family, or a style without one, keeps the family's own face.
+fn face_missing(fonts: &mut photocraft_text::FontDb, style: &photocraft_doc::text::CharStyle) -> bool {
+    let Some(ps) = style.postscript_name.as_deref() else {
+        return false;
+    };
+    let key = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
+    let guessed = key(&photocraft_text::fonts::guess_from_postscript(ps).family);
+    let family = key(&style.font_family);
+    // The guess drops a vendor tag that ends the name's family part ("GillSansMT-Bold" gives
+    // "Gill Sans"), while the installed family keeps it ("Gill Sans MT").
+    let of_family =
+        guessed == family || (["mt", "ps", "psmt"].iter().any(|tag| family.strip_prefix(guessed.as_str()) == Some(*tag)) && key(ps).starts_with(&family));
+    of_family && !fonts.family_draws_face(&style.font_family, ps, style.weight, style.italic) && !fonts.resolve_postscript(ps).exact
 }
 
 /// The document's type layers, inside groups too.
@@ -941,7 +1542,7 @@ pub fn has_type_layers(doc: &Document) -> bool {
     doc.walk().iter().any(|(_, _, l)| matches!(l.content, LayerContent::Text(_)))
 }
 
-/// Font families used by type layers that the font database cannot supply. A document without
+/// Fonts used by type layers that the font database cannot supply ([`missing_font_name`]). A document without
 /// type returns at once, without touching the shared text engine: the shell asks this on the UI
 /// thread for every file it opens, and waiting there for the font scan froze the window on the
 /// first open after launch (#7332).
@@ -954,28 +1555,73 @@ pub fn missing_fonts(doc: &Document) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for t in layers {
         for r in t.char_runs() {
-            if style_font_missing(&mut engine.fonts, &r.style) && !out.contains(&r.style.font_family) {
-                out.push(r.style.font_family);
+            if let Some(name) = missing_font_name(&mut engine.fonts, &r.style)
+                && !out.contains(&name)
+            {
+                out.push(name);
             }
         }
     }
     out
 }
 
-/// Font families used by a type layer that the font database cannot supply.
+/// The missing faces of `doc`'s type layers as `(family, style)`, sorted by family and then style, without repeats:
+/// the rows of Manage Missing Fonts (#18322). The style is the run's style name, empty when the run has none.
+pub fn missing_faces(doc: &Document) -> Vec<(String, String)> {
+    let layers = type_layers(doc);
+    if layers.is_empty() {
+        return Vec::new();
+    }
+    let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+    let mut out: Vec<(String, String)> = Vec::new();
+    for t in layers {
+        for r in t.char_runs() {
+            if style_font_missing(&mut engine.fonts, &r.style) {
+                out.push((r.style.font_family, r.style.font_style));
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Fonts used by a type layer that the font database cannot supply ([`missing_font_name`]).
 pub fn missing_fonts_in_layer(t: &TextLayer) -> Vec<String> {
     let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
     let mut out: Vec<String> = Vec::new();
     for r in t.char_runs() {
-        if style_font_missing(&mut engine.fonts, &r.style) && !out.contains(&r.style.font_family) {
-            out.push(r.style.font_family);
+        if let Some(name) = missing_font_name(&mut engine.fonts, &r.style)
+            && !out.contains(&name)
+        {
+            out.push(name);
         }
     }
     out
 }
 
-/// The type layers of `doc`, inside groups too, that use a font family the font database cannot
-/// supply; `None` while the installed-font scan still runs. Unlike [`missing_fonts`] it never waits
+/// The runs of `t` whose font the font database cannot supply, as `(start, end)` character offsets (the unit
+/// `type.edit`'s `runs` take), in text order. Empty text with a missing font gives `(0, 0)`.
+pub fn missing_font_ranges(t: &TextLayer) -> Vec<(usize, usize)> {
+    let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+    let mut out = Vec::new();
+    // A run's `len` counts bytes: its character offset follows from the characters of the runs before it.
+    let (mut byte, mut chars) = (0usize, 0usize);
+    for r in t.char_runs() {
+        let count = t.text.get(byte..byte + r.len).map_or(0, |run| run.chars().count());
+        // Empty text still has one zero-length run carrying the family: it is the layer's missing font, and
+        // `type.edit` restyles it with the range `(0, 0)`.
+        if (count > 0 || t.text.is_empty()) && style_font_missing(&mut engine.fonts, &r.style) {
+            out.push((chars, chars + count));
+        }
+        byte += r.len;
+        chars += count;
+    }
+    out
+}
+
+/// The type layers of `doc`, inside groups too, that use a font (a family, or a face of an
+/// installed family) the font database cannot supply; `None` while the installed-font scan still runs. Unlike [`missing_fonts`] it never waits
 /// for that scan, so the UI can ask on its own thread (#18326).
 pub fn try_layers_with_missing_fonts(doc: &Document) -> Option<Vec<LayerId>> {
     let layers: Vec<(LayerId, &TextLayer)> = doc
@@ -993,12 +1639,12 @@ pub fn try_layers_with_missing_fonts(doc: &Document) -> Option<Vec<LayerId>> {
     Some(layers.into_iter().filter(|(_, t)| t.char_runs().into_iter().any(|r| style_font_missing(&mut engine.fonts, &r.style))).map(|(id, _)| id).collect())
 }
 
-/// Warnings for missing font families in `doc`.
+/// Warnings for missing fonts (families, or faces of installed families) in `doc`.
 pub fn missing_font_warnings(doc: &Document) -> Vec<String> {
     fonts_to_warnings(missing_fonts(doc))
 }
 
-/// Warnings for missing font families in `layer`.
+/// Warnings for missing fonts (families, or faces of installed families) in `layer`.
 pub fn missing_font_warnings_for_layer(t: &TextLayer) -> Vec<String> {
     fonts_to_warnings(missing_fonts_in_layer(t))
 }
@@ -1007,26 +1653,64 @@ fn fonts_to_warnings(fonts: Vec<String>) -> Vec<String> {
     fonts.into_iter().map(|font| format!("font '{font}' is not installed; text may render using a fallback face")).collect()
 }
 
-/// Replace missing families per `map` (missing → installed; unmapped ones → the default family).
-fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, all: bool) -> Result<Value> {
+/// One face's choice of `type.resolveMissingFonts`'s `faces`: the runs set in `family` with the style `style` take
+/// the family `to` (#18322).
+struct FaceChoice {
+    family: String,
+    style: String,
+    to: String,
+}
+
+/// The `faces` list of `type.resolveMissingFonts`: `[{"family", "style"?, "to"}]`; entries without a family or a
+/// target are left out.
+fn face_choices(p: &Value) -> Vec<FaceChoice> {
+    let Some(list) = p.get("faces").and_then(Value::as_array) else { return Vec::new() };
+    list.iter()
+        .filter_map(|face| {
+            let text = |key: &str| face.get(key).and_then(Value::as_str).map(str::to_owned);
+            Some(FaceChoice { family: text("family")?, style: text("style").unwrap_or_default(), to: text("to").filter(|to| !to.is_empty())? })
+        })
+        .collect()
+}
+
+/// Replace missing fonts per `faces` (a missing face, by family and style → an installed family), then per `map` (the
+/// name [`missing_font_name`] reports → an installed family); with `all`, the ones left → the default family.
+fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, faces: &[FaceChoice], all: bool) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let missing = missing_fonts(&d.doc);
-    let pick = |f: &str| -> Option<String> {
-        if !missing.iter().any(|m| m == f) {
+    // `name` is the run's missing font as [`missing_font_name`] reports it: its family, or its family and face.
+    let pick_face = |name: &str, family: &str, style: &str| -> Option<String> {
+        if !missing.iter().any(|m| m == name) {
             return None;
         }
-        map.get(f).and_then(Value::as_str).map(str::to_string).or_else(|| all.then(|| photocraft_text::fonts::DEFAULT_FAMILY.to_string()))
+        faces
+            .iter()
+            .find(|c| c.family == family && c.style == style)
+            .map(|c| c.to.clone())
+            .or_else(|| map.get(name).and_then(Value::as_str).map(str::to_string))
+            .or_else(|| all.then(|| photocraft_text::fonts::DEFAULT_FAMILY.to_string()))
     };
     let ids: Vec<LayerId> = d.doc.walk().into_iter().filter(|(_, _, l)| matches!(l.content, LayerContent::Text(_))).map(|(_, _, l)| l.id).collect();
     if missing.is_empty() {
         return Ok(json!({"missing": [], "replaced": 0}));
     }
-    // A map that names none of the missing families replaces nothing, and that adds no History state (#18324).
-    if !missing.iter().any(|f| pick(f).is_some()) {
+    // A map that names none of the missing families replaces nothing, and that adds no History state (#18324); so do
+    // face choices that name no missing face (#18322).
+    let picks_any = {
+        let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+        type_layers(&d.doc)
+            .into_iter()
+            .flat_map(|t| t.char_runs())
+            .any(|r| missing_font_name(&mut engine.fonts, &r.style).is_some_and(|name| pick_face(&name, &r.style.font_family, &r.style.font_style).is_some()))
+    };
+    if !picks_any {
         return Ok(json!({"missing": missing, "replaced": 0}));
     }
     // The state is named after what ran: the fonts of a map, or all of them (#18324).
     let name = if all { "Replace All Missing Fonts" } else { "Replace Fonts" };
+    // Choosing a face clears the old weight axis. Clear the italic and slant axes too so
+    // they cannot override the replacement's upright face.
+    let regular = json!({"fontStyle": "Regular", "variations": {"ital": null, "slnt": null}});
     let mut n = 0;
     s.edit(name, |doc, _| {
         let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
@@ -1038,13 +1722,15 @@ fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, all: boo
                 for r in runs {
                     let missing_run = {
                         let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
-                        style_font_missing(&mut engine.fonts, &r.style)
+                        missing_font_name(&mut engine.fonts, &r.style)
                     };
-                    if missing_run && let Some(to) = pick(&r.style.font_family) {
-                        style_range(t, at, at + r.len, &|st| {
-                            st.font_family = to.clone();
-                            st.postscript_name = None;
-                        });
+                    if let Some(font) = missing_run
+                        && let Some(to) = pick_face(&font, &r.style.font_family, &r.style.font_style)
+                    {
+                        let mut style = r.style;
+                        style.font_family = to;
+                        apply_char_props(&mut style, &regular);
+                        style_range(t, at, at + r.len, &|st| st.clone_from(&style));
                         changed = true;
                     }
                     at += r.len;
@@ -1061,30 +1747,132 @@ fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, all: boo
 }
 
 fn resolve_missing(s: &mut Session, p: &Value) -> Result<Value> {
+    let download = match p.get("download") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(EngineError::Other("\"download\" is true or false".into())),
+    };
+    if download {
+        if p.get("map").is_some_and(|m| !m.is_null()) || p.get("faces").is_some_and(|f| !f.is_null()) {
+            return Err(EngineError::Other("\"download\" does not go with \"map\" or \"faces\"".into()));
+        }
+        return font_download::download_missing(s, p);
+    }
+    if p.get("families").is_some_and(|f| !f.is_null()) {
+        return Err(EngineError::Other("\"families\" goes with \"download\": true".into()));
+    }
+    let faces = face_choices(p);
     match p.get("map").and_then(Value::as_object) {
-        Some(m) => replace_fonts(s, &m.clone(), false),
-        None => Ok(json!({"missing": missing_fonts(&s.active().ok_or(EngineError::NoDocument)?.doc)})),
+        Some(m) => replace_fonts(s, &m.clone(), &faces, false),
+        None if p.get("faces").is_some() => replace_fonts(s, &serde_json::Map::new(), &faces, false),
+        None => {
+            let missing = missing_fonts(&s.active().ok_or(EngineError::NoDocument)?.doc);
+            // The query form never replaces, so the reply always carries `replaced: 0` and its shape
+            // does not depend on the document contents (#18323).
+            Ok(json!({"missing": missing, "replaced": 0}))
+        }
     }
 }
 
+/// Type › Save Default Type Styles (#27923): the document's named character and paragraph styles become the set
+/// Load adds, replacing the earlier one. The active layer and its own formatting play no part, and a document
+/// without named styles leaves an empty set.
 fn save_defaults(s: &mut Session) -> Result<Value> {
-    let t = active_text(s).map_err(EngineError::Other)?;
-    let c = t.char_runs().first().map(|r| r.style.clone()).unwrap_or_default();
-    let pp = t.paragraph_runs().first().map(|r| r.style.clone()).unwrap_or_default();
-    let out = json!({"font": c.font_family, "size": c.size_pt});
-    s.type_defaults = Some((c, pp));
+    let styles = &s.active().ok_or(EngineError::NoDocument)?.doc.text_styles;
+    let saved = TextStyles { character: styles.character.clone(), paragraph: styles.paragraph.clone(), ..Default::default() };
+    let out = json!({"saved": true, "characterStyles": saved.character.len(), "paragraphStyles": saved.paragraph.len()});
+    s.default_type_styles = saved;
     Ok(out)
 }
 
-fn load_defaults(s: &mut Session, p: &Value) -> Result<Value> {
-    let (c, pp) = s.type_defaults.clone().ok_or(EngineError::Other("no default type styles have been saved".into()))?;
-    with_text_targets(s, p, "Load Default Type Styles", |t, _| {
-        let n = t.text.len();
-        style_range(t, 0, n, &|st| *st = c.clone());
-        style_paragraphs(t, 0, n, &|st| *st = pp.clone());
-        Ok(())
-    })?;
-    Ok(json!({"font": c.font_family, "size": c.size_pt}))
+/// Type › Load Default Type Styles (#27923): adds the saved styles to the document's two style lists. No layer
+/// changes and there is no history state. A style whose name the document already has stays as it is and is
+/// listed under `skipped`; when nothing is added, `reason` says why. The added styles also go into every stored
+/// state (history, an open text edit's steps, the boundary of a playing action), except into a state that has a
+/// style of that name: it keeps its own, which its text may use.
+fn load_defaults(s: &mut Session) -> Result<Value> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let saved = &s.default_type_styles;
+    let reply = |added: (usize, usize), skipped: (&[&str], &[&str]), reason: Option<&str>| {
+        let mut out = json!({
+            "loaded": added != (0, 0),
+            "characterStyles": added.0,
+            "paragraphStyles": added.1,
+            "skipped": {"character": skipped.0, "paragraph": skipped.1},
+        });
+        if let Some(reason) = reason {
+            out["reason"] = json!(reason);
+        }
+        out
+    };
+    if saved.character.is_empty() && saved.paragraph.is_empty() {
+        return Ok(reply((0, 0), (&[], &[]), Some("noSavedStyles")));
+    }
+    // As in the reference application, a document without type takes no styles. The hidden layer an open Type Mask
+    // works on is no type layer of the document.
+    if !doc.walk().iter().any(|(_, _, l)| matches!(l.content, LayerContent::Text(_)) && Some(l.id) != s.type_mask_layer) {
+        return Ok(reply((0, 0), (&[], &[]), Some("noTypeLayer")));
+    }
+    let own = &doc.text_styles;
+    let chars_kept: Vec<&str> = saved.character.iter().map(|d| d.name.as_str()).filter(|n| own.character.iter().any(|o| o.name == *n)).collect();
+    let paras_kept: Vec<&str> = saved.paragraph.iter().map(|d| d.name.as_str()).filter(|n| own.paragraph.iter().any(|o| o.name == *n)).collect();
+    let added = (saved.character.len() - chars_kept.len(), saved.paragraph.len() - paras_kept.len());
+    let out = reply(added, (&chars_kept, &paras_kept), (added == (0, 0)).then_some("allNamesExist"));
+    if added == (0, 0) {
+        return Ok(out);
+    }
+    // What the load adds is the saved styles whose names the document lacks. Every stored state gets exactly these, not
+    // the whole saved set: a style the load skipped must not turn up in a state that lacks it.
+    let accepted = TextStyles {
+        character: saved.character.iter().filter(|d| own.character.iter().all(|o| o.name != d.name)).cloned().collect(),
+        paragraph: saved.paragraph.iter().filter(|d| own.paragraph.iter().all(|o| o.name != d.name)).cloned().collect(),
+        ..Default::default()
+    };
+    // An unrecorded edit ends a run of coalesced steps; a text edit in progress goes on as one state.
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let (id, run) = (st.doc.id, st.coalesce.clone());
+    let before = st.doc.clone();
+    // The load has no step of its own, so no step may take it back: every state Undo, Redo and a cancelled text edit
+    // can return to gets the styles too, and so does the boundary an action's one state takes back to. They are all
+    // made before anything changes, so an error leaves no half load. A state that has a style of an added name
+    // keeps its own, which text in that state may use. States that share a document go on sharing it.
+    let mut with_styles: HashMap<*const Document, Arc<Document>> = HashMap::new();
+    for doc in st.history.documents().chain(st.type_steps.documents()).chain(crate::action_history::documents(s, id)) {
+        if !Arc::ptr_eq(doc, &before) && !with_styles.contains_key(&Arc::as_ptr(doc)) {
+            let mut new = Document::clone(doc);
+            add_new_styles(&mut new.text_styles, &accepted)?;
+            with_styles.insert(Arc::as_ptr(doc), Arc::new(new));
+        }
+    }
+    s.edit_with("Load Default Type Styles", false, |doc, _| add_new_styles(&mut doc.text_styles, &accepted))?;
+    if let Some(st) = s.active_mut() {
+        st.coalesce = run;
+        with_styles.insert(Arc::as_ptr(&before), st.doc.clone());
+        st.history.replace_documents(|doc| with_styles.get(&Arc::as_ptr(doc)).cloned());
+        st.type_steps.replace_documents(|doc| with_styles.get(&Arc::as_ptr(doc)).cloned());
+    }
+    crate::action_history::replace_documents(s, id, |doc| with_styles.get(&Arc::as_ptr(doc)).cloned());
+    Ok(out)
+}
+
+/// Adds the styles of `from` whose names `to` lacks, under fresh ids.
+fn add_new_styles(to: &mut TextStyles, from: &TextStyles) -> Result<()> {
+    let full = || EngineError::Other("no free text style id".into());
+    let had = to.character.len();
+    for def in &from.character {
+        if to.character.iter().take(had).all(|o| o.name != def.name) {
+            let id = to.next_char_id().ok_or_else(full)?;
+            to.character.push(CharacterStyleDef { id, ..def.clone() });
+        }
+    }
+    let had = to.paragraph.len();
+    for def in &from.paragraph {
+        if to.paragraph.iter().take(had).all(|o| o.name != def.name) {
+            let id = to.next_para_id().ok_or_else(full)?;
+            to.paragraph.push(ParagraphStyleDef { id, ..def.clone() });
+        }
+    }
+    Ok(())
 }
 
 // ---------- Reset Character ----------
@@ -1099,11 +1887,21 @@ fn reset_character(s: &mut Session, p: &Value) -> Result<Value> {
     let size = match p.get("size") {
         None | Some(Value::Null) => photocraft_doc::text::CharStyle::default().size_pt,
         Some(v) => match v.as_f64() {
-            Some(pt) if pt.is_finite() && (crate::type_cmds::TYPE_SIZE_MIN_PT..=crate::type_cmds::TYPE_SIZE_MAX_PT).contains(&pt) => pt as f32,
+            Some(pt) if crate::type_cmds::type_size_in_range(pt) => pt as f32,
             _ => return Err(bad(format!("size must be between {} and {} pt", crate::type_cmds::TYPE_SIZE_MIN_PT, crate::type_cmds::TYPE_SIZE_MAX_PT))),
         },
     };
+    let as_shown = p.get("metricsAsShown").and_then(Value::as_bool) == Some(true);
     let ids = with_text_targets(s, p, "Set Type Style", |t, _| {
+        // A shown size at the field's floor, on a layer scaled up, converts below it: keep the floor (#12053).
+        let size = if as_shown { (size / t.shown_scale()).max(crate::type_cmds::TYPE_SIZE_MIN_PT as f32) } else { size };
+        if !(size.is_finite() && (crate::type_cmds::TYPE_SIZE_MIN_PT as f32..=crate::type_cmds::TYPE_SIZE_MAX_PT as f32).contains(&size)) {
+            return Err(bad(format!(
+                "the shown size converts to {size} pt on a scaled layer, outside {} to {} pt",
+                crate::type_cmds::TYPE_SIZE_MIN_PT,
+                crate::type_cmds::TYPE_SIZE_MAX_PT
+            )));
+        }
         let n = t.text.len();
         style_range(t, 0, n, &|st| {
             *st = photocraft_doc::text::CharStyle { size_pt: size, language: st.language.clone(), ..Default::default() };
@@ -1133,9 +1931,12 @@ pub fn specs() -> Vec<CommandSpec> {
         };
     }
     const LP: &str = r##"{"layer":id?}"##;
+    const CP: &str = r##"{"layer":id?} (no layer: every selected type layer it applies to)"##;
     const FP: &str = r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (an inline edit's selection; the setting applies to the whole layer)}"##;
     const NP: &str = r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all)}"##;
     const OT: &str = r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"on":bool? (default: toggle representative),"range":[startChar,endChar]? (single layer; default all)}"##;
+    const PM: &str = "{} (no parameters; the row is greyed and its metrics are fixed)";
+    const JP: &str = r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"on":bool? (default: this form unless the representative already has it, then the default form; one Japanese form per run),"range":[startChar,endChar]? (single layer; default all)}"##;
     // One toggle per stylistic set; a run fn can't capture, so each indexes the tag table itself.
     macro_rules! stylistic_sets {
         ($($n:literal),* $(,)?) => {
@@ -1171,6 +1972,29 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("type.openType.ornaments", "Ornaments", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(s, p, "ornm")),
         spec!("type.openType.ordinals", "Ordinals", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(s, p, "ordn")),
         spec!("type.openType.fractions", "Fractions", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(s, p, "frac")),
+        spec!("type.openType.justificationAlternates", "Justification Alternates", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(
+            s, p, "jalt"
+        )),
+        spec!("type.openType.proportionalMetrics", "Proportional Metrics", &["Type", "OpenType"], PM, proportional_metrics_enabled, proportional_metrics),
+        spec!("type.openType.kana", "Kana", &["Type", "OpenType"], OT, |s| has_japanese_format_target(s, KANA_FEATURE_TAG), |s, p| toggle_japanese_feature(
+            s,
+            p,
+            KANA_FEATURE_TAG
+        )),
+        spec!("type.openType.romanItalics", "Roman Italics", &["Type", "OpenType"], OT, |s| has_japanese_format_target(s, ROMAN_ITALIC_FEATURE_TAG), |s, p| {
+            toggle_japanese_feature(s, p, ROMAN_ITALIC_FEATURE_TAG)
+        }),
+        spec!("type.openType.japanese78", "Japanese 78", &["Type", "OpenType"], JP, has_format_target, |s, p| set_japanese_form(s, p, JapaneseForm::Jp78)),
+        spec!("type.openType.japaneseExpert", "Japanese Expert", &["Type", "OpenType"], JP, has_format_target, |s, p| set_japanese_form(
+            s,
+            p,
+            JapaneseForm::Expert
+        )),
+        spec!("type.openType.japaneseTraditional", "Japanese Traditional", &["Type", "OpenType"], JP, has_format_target, |s, p| set_japanese_form(
+            s,
+            p,
+            JapaneseForm::Traditional
+        )),
         spec!("type.openType.numerals.default", "Default", &["Type", "OpenType", "Numerals"], NP, has_format_target, |s, p| set_numerals(
             s,
             p,
@@ -1206,11 +2030,33 @@ pub fn specs() -> Vec<CommandSpec> {
             p,
             NumeralsStyle::TabularOldstyle
         )),
-        spec!("type.createWorkPath", "Create Work Path", &["Type"], LP, has_text, create_work_path),
-        spec!("type.convertToShape", "Convert to Shape", &["Type"], LP, has_text, convert_to_shape),
-        spec!("type.rasterizeTypeLayer", "Rasterize Type Layer", &["Type"], LP, has_text, |s, p| s.execute("type.rasterize", p.clone())),
-        spec!("type.convertToParagraphText", "Convert to Paragraph Text", &["Type"], LP, has_point_text, to_paragraph),
-        spec!("type.convertToPointText", "Convert to Point Text", &["Type"], LP, has_box_text, to_point),
+        spec!("type.createWorkPath", "Create Work Path", &["Type"], LP, |s| work_path_target(s, &Value::Null).map(|_| ()), create_work_path),
+        spec!("type.convertToShape", "Convert to Shape", &["Type"], CP, |s| selected_convert_enabled(s, "type.convertToShape"), convert_to_shape),
+        spec!(
+            "type.rasterizeTypeLayer",
+            "Rasterize Type Layer",
+            &["Type"],
+            CP,
+            |s| selected_convert_enabled(s, "type.rasterizeTypeLayer"),
+            rasterize_type_layer
+        ),
+        spec!(
+            "type.convertToParagraphText",
+            "Convert to Paragraph Text",
+            &["Type"],
+            CP,
+            |s| selected_convert_enabled(s, "type.convertToParagraphText"),
+            to_paragraph
+        ),
+        spec!("type.convertToPointText", "Convert to Point Text", &["Type"], CP, |s| selected_convert_enabled(s, "type.convertToPointText"), to_point),
+        spec!(
+            "type.togglePointParagraph",
+            "Toggle Point/Paragraph Text",
+            &[],
+            CP,
+            |s| selected_convert_enabled(s, "type.togglePointParagraph"),
+            toggle_point_paragraph
+        ),
         spec!(
             "type.warpText",
             "Warp Text…",
@@ -1223,7 +2069,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.attachToPath",
             "Type on a Path",
             &[],
-            r##"{"layer":id? (default active Type layer),"shape":layerId? (a shape layer; default the work path),"subpath":index=0,"start":px=0 (offset along the path),"at":[x,y]? (instead of "start": begin where the path passes nearest this document point, as a Type tool click does),"flip":bool=false (run along the path the other way, on its other side)}"##,
+            r##"{"layer":id? (default active Type layer),"shape":layerId? (a shape layer; default the work path),"path":name? (a saved path in the Paths panel, instead of "shape"),"subpath":index=0,"start":px=0 (offset along the path),"at":[x,y]? (instead of "start": begin where the path passes nearest this document point, as a Type tool click does),"flip":bool=false (run along the path the other way, on its other side)}"##,
             has_text,
             attach_to_path
         ),
@@ -1231,23 +2077,25 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.setPathPlacement",
             "Set Path Placement",
             &[],
-            r##"{"layer":id? (default active Type layer),"start":finite f32 arc-length pixels?,"end":finite f32 arc-length pixels|null?,"flip":bool?}. Updates existing path text; omitted values are preserved. Offsets are text-space pixels in the current travel direction. end:null clears the limit and restores legacy placement; an explicit end must be at least start. Position-locked and fully locked layers are rejected."##,
+            r##"{"layer":id? (default active Type layer),"start":finite f32 arc-length pixels?,"end":finite f32 arc-length pixels|null?,"flip":bool?,"lowerHalf":bool? (on a closed path of horizontal type, the lines after the first run upright along the half opposite the start; the result carries a note when it is set on vertical type or an open path, where it has no effect)}. Updates existing path text; omitted values are preserved. Offsets are text-space pixels in the current travel direction. end:null clears the limit and restores legacy placement; an explicit end must be at least start. Position-locked and fully locked layers are rejected."##,
             is_path_placement_text,
             set_path_placement
         ),
         spec!("type.detachFromPath", "Release Type from Path", &[], LP, is_path_text, detach_from_path),
         spec!("type.updateAllTextLayers", "Update All Text Layers", &["Type"], "{}", has_doc, |s, _| update_all(s)),
-        spec!("type.replaceAllMissingFonts", "Replace All Missing Fonts", &["Type"], "{} (with the default family)", any_text, |s, _| replace_fonts(
+        // Kept for automation and recorded actions; the Type menu reaches it through Manage Missing Fonts (#18322).
+        spec!("type.replaceAllMissingFonts", "Replace All Missing Fonts", &[], "{} (with the default family)", has_doc, |s, _| replace_fonts(
             s,
             &serde_json::Map::new(),
+            &[],
             true
         )),
         spec!(
             "type.resolveMissingFonts",
-            "Resolve Missing Fonts…",
+            "Manage Missing Fonts",
             &["Type"],
-            r##"{"map":{"Missing Family":"Installed Family"}?} (no map: list the missing families)"##,
-            any_text,
+            r##"{"map":{"Missing Font":"Installed Family"}?,"faces":[{"family":str,"style":str?,"to":str}…]? (a missing face, by family and style, to an installed family; wins over map),"download":bool=false (install the missing families the suite's font store lists, redraw the type layers that use them and say what it left out; fails when font downloads are off, which the user turns on and this never does; not with map or faces),"families":[name,…]? (only with download: true, else an error; installs only these of the missing families, ignoring case)} (no map, faces or download: list the missing fonts, each a family or a family and face; map keys are the listed names)"##,
+            has_doc,
             resolve_missing
         ),
         spec!(
@@ -1262,16 +2110,23 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.saveDefaultTypeStyles",
             "Save Default Type Styles",
             &["Type"],
-            "{} (from the active type layer; new type layers start from them)",
-            has_text,
+            "{} (every named character and paragraph style of the document; replaces the set saved before)",
+            has_doc,
             |s, _| save_defaults(s)
         ),
-        spec!("type.loadDefaultTypeStyles", "Load Default Type Styles", &["Type"], FP, has_defaults, load_defaults),
+        spec!(
+            "type.loadDefaultTypeStyles",
+            "Load Default Type Styles",
+            &["Type"],
+            "{} (adds the saved styles to the document's style lists; no layer and no history state changes; styles whose name the document has are listed in `skipped`)",
+            has_doc,
+            |s, _| load_defaults(s)
+        ),
         spec!(
             "type.resetCharacter",
             "Reset Character",
             &[],
-            r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"size":pt? (0.1..=1296, the Type tool's size option; default 12)} (every character setting back to its default; Sharp anti-aliasing as a second state when it changes)"##,
+            r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"size":pt? (0.01..=1296, the Type tool's size option; default 12),"metricsAsShown":bool=false (size is as shown, after each layer's transform scale)} (every character setting back to its default; Sharp anti-aliasing as a second state when it changes)"##,
             has_format_target,
             reset_character
         ),
@@ -1281,20 +2136,48 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+#[path = "type_work_path_selection_tests.rs"]
+mod type_work_path_selection_tests;
+
+#[cfg(test)]
 #[path = "type_convert_paragraph_box_tests.rs"]
 mod type_convert_paragraph_box_tests;
+
+#[cfg(test)]
+#[path = "type_convert_locked_layer_tests.rs"]
+mod type_convert_locked_layer_tests;
+
+#[cfg(test)]
+#[path = "type_convert_selected_layers_tests.rs"]
+mod type_convert_selected_layers_tests;
 
 #[cfg(test)]
 #[path = "type_convert_point_wrap_tests.rs"]
 mod type_convert_point_wrap_tests;
 
 #[cfg(test)]
+#[path = "type_convert_point_overflow_tests.rs"]
+mod type_convert_point_overflow_tests;
+
+#[cfg(test)]
 #[path = "type_extra_cmds/tests.rs"]
 mod tests;
 
 #[cfg(test)]
+#[path = "type_extra_cmds/saved_path_tests.rs"]
+mod saved_path_tests;
+
+#[cfg(test)]
+#[path = "type_convert_decoration_tests.rs"]
+mod type_convert_decoration_tests;
+
+#[cfg(test)]
 #[path = "type_reset_character_tests.rs"]
 mod type_reset_character_tests;
+
+#[cfg(test)]
+#[path = "type_opentype_justification_alternates_tests.rs"]
+mod type_opentype_justification_alternates_tests;
 
 #[cfg(test)]
 #[path = "type_update_all_layers_tests.rs"]
@@ -1309,5 +2192,40 @@ mod anti_alias_history_tests;
 mod missing_fonts_history_tests;
 
 #[cfg(test)]
+#[path = "type_missing_fonts_style_tests.rs"]
+mod missing_fonts_style_tests;
+
+#[cfg(test)]
+#[path = "type_missing_face_tests.rs"]
+mod missing_face_tests;
+
+#[cfg(test)]
 #[path = "type_paste_lorem_selection_tests.rs"]
 mod type_paste_lorem_selection_tests;
+
+#[cfg(test)]
+#[path = "type_opentype_kana_italics_tests.rs"]
+mod type_opentype_kana_italics_tests;
+
+#[cfg(test)]
+#[path = "type_opentype_japanese_forms_tests.rs"]
+mod type_opentype_japanese_forms_tests;
+
+#[cfg(test)]
+#[path = "type_default_styles_enabled_tests.rs"]
+mod default_styles_enabled_tests;
+
+#[cfg(test)]
+#[path = "type_default_styles_named_tests.rs"]
+mod default_styles_named_tests;
+
+#[cfg(test)]
+#[path = "type_missing_fonts_enabled_tests.rs"]
+mod missing_fonts_enabled_tests;
+
+#[path = "type_font_download.rs"]
+mod font_download;
+
+#[cfg(test)]
+#[path = "type_missing_fonts_download_tests.rs"]
+mod missing_fonts_download_tests;

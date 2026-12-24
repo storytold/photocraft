@@ -60,6 +60,20 @@ fn a_primary_drag_started_on_the_pasteboard_resamples_on_the_image() {
 }
 
 #[test]
+fn a_primary_drag_from_the_image_samples_the_pasteboard_and_then_the_image_again() {
+    let mut app = open_picker(json!({"interface.canvasColor": "custom", "interface.canvasCustomColor": "#526474"}));
+    let image = [8.0, PASTEBOARD[1]];
+    testing::clear_of_dialogs(&mut app, PASTEBOARD);
+    testing::press(&mut app, image, Modifiers::NONE);
+    assert_eq!(picker_color(&mut app), "#ffffff", "the press samples the white image");
+    testing::move_to(&mut app, PASTEBOARD, Modifiers::NONE);
+    assert_eq!(picker_color(&mut app), "#526474", "the held pointer samples the pasteboard");
+    testing::move_to(&mut app, image, Modifiers::NONE);
+    assert_eq!(picker_color(&mut app), "#ffffff", "the held pointer returns to image sampling");
+    testing::release(&mut app, image, Modifiers::NONE);
+}
+
+#[test]
 fn secondary_pasteboard_press_samples_the_custom_fill_and_image_press_opens_the_menu() {
     let mut app = open_picker(json!({"interface.canvasColor": "custom", "interface.canvasCustomColor": "#526474"}));
     testing::clear_of_dialogs(&mut app, PASTEBOARD);

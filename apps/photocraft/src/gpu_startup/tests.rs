@@ -1,7 +1,6 @@
 use super::*;
 use GpuBackend::*;
 
-const NVIDIA: u32 = 0x10de;
 const AMD: u32 = 0x1002;
 const WARP: u32 = 0x1414;
 
@@ -146,7 +145,129 @@ fn safe_gpu_forces_the_cpu_for_one_launch() {
 }
 
 fn cand(vendor: u32, device_type: wgpu::DeviceType, backend: wgpu::Backend) -> Candidate {
-    Candidate { vendor, device_type, backend, surface_ok: true, wanted: false }
+    Candidate { vendor, device: 0, device_type, backend, surface_ok: true, wanted: false, nvk_gm108: false }
+}
+
+#[test]
+fn nvk_gm108_detection_is_specific_to_the_nvk_vulkan_device() {
+    use wgpu::Backend as B;
+    assert!(nvk_gm108(NVIDIA, B::Vulkan, "NVIDIA GeForce 840M (NVK GM108)", "NVK", ""));
+    assert!(nvk_gm108(NVIDIA, B::Vulkan, "NVIDIA GeForce 840M (GM108)", "Mesa", "NVK 26.1.6"));
+    assert!(!nvk_gm108(NVIDIA, B::Gl, "NVIDIA GeForce 840M (NVK GM108)", "NVK", ""));
+    assert!(!nvk_gm108(INTEL, B::Vulkan, "Intel GM108 (NVK)", "NVK", ""));
+    assert!(!nvk_gm108(NVIDIA, B::Vulkan, "NVIDIA GeForce 840M (GM108)", "NVIDIA", ""));
+    assert!(!nvk_gm108(NVIDIA, B::Vulkan, "NVIDIA GeForce GTX 1060 (NVK GP106)", "NVK", ""));
+}
+
+#[test]
+fn linux_auto_nvk_workaround_probes_only_eligible_launches_and_requires_detection() {
+    let auto = plan(Auto, None, None, false, Os::Other);
+    assert!(linux_auto_nvk_workaround(&auto, Os::Other, None, true, || true));
+    assert!(!linux_auto_nvk_workaround(&auto, Os::Other, None, true, || false));
+    for (p, os, wanted, linux) in [
+        (plan(Auto, None, Some("vulkan"), false, Os::Other), Os::Other, None, true),
+        (plan(Auto, None, None, false, Os::Other), Os::Other, Some("nvidia"), true),
+        (plan(Auto, None, None, false, Os::Windows), Os::Windows, None, true),
+        (plan(Auto, None, None, false, Os::Other), Os::Other, None, false),
+        (plan(Vulkan, None, None, false, Os::Other), Os::Other, None, true),
+        (plan(Auto, None, None, true, Os::Other), Os::Other, None, true),
+    ] {
+        assert!(!linux_auto_nvk_workaround(&p, os, wanted, linux, || panic!("ineligible launch must not probe Vulkan")));
+    }
+}
+
+#[test]
+fn linux_auto_nvk_fallback_avoids_the_same_nvidia_gpu_across_backends() {
+    use wgpu::{Backend as B, DeviceType as T, PowerPreference as P};
+    let mut nvk = cand(NVIDIA, T::DiscreteGpu, B::Vulkan);
+    nvk.device = 0x1340;
+    nvk.nvk_gm108 = true;
+    let mut same_nvidia_gl = cand(NVIDIA, T::DiscreteGpu, B::Gl);
+    same_nvidia_gl.device = 0x1340;
+    let intel_gl = cand(INTEL, T::IntegratedGpu, B::Gl);
+    let adapters = [nvk, same_nvidia_gl, intel_gl];
+    assert_eq!(
+        pick_with_nvk_workaround(&adapters, Auto, Os::Other, true, P::HighPerformance),
+        Some((2, true)),
+        "do not fall back to Nouveau/OpenGL on the same physical GM108"
+    );
+
+    let mut other_nvidia = cand(NVIDIA, T::DiscreteGpu, B::Gl);
+    other_nvidia.device = 0x1f08;
+    assert_eq!(
+        pick_with_nvk_workaround(&[nvk, other_nvidia, intel_gl], Auto, Os::Other, true, P::HighPerformance),
+        Some((1, true)),
+        "a distinct NVIDIA device is a valid fallback"
+    );
+
+    let mut unknown_nvk = nvk;
+    unknown_nvk.device = 0;
+    let mut unknown_nvidia_gl = same_nvidia_gl;
+    unknown_nvidia_gl.device = 0;
+    assert_eq!(
+        pick_with_nvk_workaround(&[unknown_nvk, unknown_nvidia_gl, intel_gl], Auto, Os::Other, true, P::HighPerformance),
+        Some((2, true)),
+        "unknown PCI identity must not select another NVIDIA backend"
+    );
+
+    assert_eq!(
+        pick_with_nvk_workaround(&[nvk, same_nvidia_gl], Auto, Os::Other, true, P::HighPerformance),
+        Some((0, false)),
+        "if no different physical adapter can present, keep NVK"
+    );
+}
+
+#[test]
+fn disabled_nvk_workaround_preserves_existing_selector_ranking() {
+    use wgpu::{Backend as B, DeviceType as T, PowerPreference as P};
+    let adapters = [cand(INTEL, T::IntegratedGpu, B::Vulkan), cand(NVIDIA, T::DiscreteGpu, B::Vulkan)];
+    assert_eq!(pick(&adapters, Auto, Os::Other), Some(1));
+    assert_eq!(
+        pick_with_nvk_workaround(&adapters, Auto, Os::Other, false, P::LowPower),
+        Some((1, false)),
+        "without detected NVK/GM108 hardware, keep the existing selector ranking"
+    );
+}
+
+#[test]
+fn linux_auto_honors_power_preference_without_changing_unaffected_selection() {
+    use wgpu::{Backend as B, DeviceType as T, PowerPreference as P};
+    let intel = cand(INTEL, T::IntegratedGpu, B::Gl);
+    let nvidia = cand(NVIDIA, T::DiscreteGpu, B::Vulkan);
+    let adapters = [intel, nvidia];
+    assert_eq!(pick(&adapters, Auto, Os::Other), Some(1), "public default remains high-performance");
+    assert_eq!(pick_with_power(&adapters, P::LowPower), Some(0));
+    assert_eq!(pick_with_power(&adapters, P::HighPerformance), Some(1));
+    assert_eq!(pick_with_power(&adapters, P::None), Some(0), "none preserves adapter enumeration order");
+
+    let mut affected = nvidia;
+    affected.nvk_gm108 = true;
+    let affected_adapters = [intel, affected];
+    assert_eq!(pick_with_nvk_workaround(&affected_adapters, Auto, Os::Other, true, P::HighPerformance), Some((0, true)));
+    assert_eq!(
+        pick_with_nvk_workaround(&affected_adapters, Auto, Os::Other, true, P::LowPower),
+        Some((0, false)),
+        "low-power preference already chooses Intel; no workaround is needed"
+    );
+    assert_eq!(pick_with_nvk_workaround(&[affected, intel], Auto, Os::Other, true, P::None), Some((1, true)), "none starts from the first enumerated adapter");
+}
+
+#[test]
+fn power_order_matches_wgpu_native_ordering() {
+    use wgpu::{DeviceType as T, PowerPreference as P};
+    assert_eq!(power_order(T::DiscreteGpu, P::HighPerformance), 1);
+    assert_eq!(power_order(T::IntegratedGpu, P::HighPerformance), 2);
+    assert_eq!(power_order(T::Other, P::HighPerformance), 3);
+    assert_eq!(power_order(T::VirtualGpu, P::HighPerformance), 4);
+    assert_eq!(power_order(T::Cpu, P::HighPerformance), 5);
+    assert_eq!(power_order(T::IntegratedGpu, P::LowPower), 1);
+    assert_eq!(power_order(T::DiscreteGpu, P::LowPower), 2);
+    assert_eq!(power_order(T::Other, P::LowPower), 3);
+    assert_eq!(power_order(T::VirtualGpu, P::LowPower), 4);
+    assert_eq!(power_order(T::Cpu, P::LowPower), 5);
+    for ty in [T::DiscreteGpu, T::IntegratedGpu, T::Other, T::VirtualGpu, T::Cpu] {
+        assert_eq!(power_order(ty, P::None), 0);
+    }
 }
 
 #[test]
@@ -265,20 +386,38 @@ fn qualcomm_on_windows_defaults_to_dx12() {
     assert_eq!(adreno[pick(&adreno, Auto, Os::Other).unwrap()].backend, B::Vulkan);
 }
 
+/// On Windows the AMD Vulkan driver blocked the UI thread for seconds in the swapchain acquire
+/// when the window was resized (Radeon 780M); DX12 on the same machine didn't.
+#[test]
+fn amd_on_windows_defaults_to_dx12() {
+    use wgpu::{Backend as B, DeviceType as T};
+    let radeon = [cand(AMD, T::IntegratedGpu, B::Vulkan), cand(AMD, T::IntegratedGpu, B::Dx12)];
+    let i = pick(&radeon, Auto, Os::Windows).unwrap();
+    assert_eq!(radeon[i].backend, B::Dx12);
+    assert_eq!(dx12_default_applied(&radeon, i, Os::Windows, false), Some("AMD"));
+    // Only Vulkan offered: still Vulkan, and no note.
+    assert_eq!(pick(&radeon[..1], Auto, Os::Windows), Some(0));
+    // Elsewhere Vulkan stays first.
+    assert_eq!(radeon[pick(&radeon, Auto, Os::Other).unwrap()].backend, B::Vulkan);
+}
+
 /// #4: an instance with Vulkan loads the Intel Vulkan driver, which crashed at startup, before
 /// the selector picks Intel's DX12 adapter. With an Intel adapter in the DX12 list, `auto` on
-/// Windows creates the instance without Vulkan.
+/// Windows creates the instance without Vulkan. #15304: it also leaves OpenGL out whenever DX12
+/// lists an adapter (see `auto_on_windows_starts_no_opengl_when_directx_12_has_an_adapter`).
 #[test]
 fn auto_on_windows_with_an_intel_adapter_leaves_vulkan_out_of_the_instance() {
     use wgpu::{Backend as B, DeviceType as T};
     let auto = plan(Auto, None, None, false, Os::Windows);
-    let dx12_gl = Some(wgpu::Backends::DX12 | wgpu::Backends::GL);
-    assert_eq!(windows_auto_backends(&auto, Os::Windows, || vec![INTEL, WARP]), dx12_gl);
+    let dx12_only = Some(wgpu::Backends::DX12);
+    assert_eq!(windows_auto_backends(&auto, Os::Windows, || vec![INTEL, WARP]), dx12_only);
     // Intel iGPU + discrete GPU: the discrete GPU is then used on DX12.
-    assert_eq!(windows_auto_backends(&auto, Os::Windows, || vec![NVIDIA, INTEL, WARP]), dx12_gl);
-    // No Intel adapter: egui's default backends, Vulkan included.
-    assert_eq!(windows_auto_backends(&auto, Os::Windows, || vec![NVIDIA, WARP]), None);
-    assert_eq!(windows_auto_backends(&auto, Os::Windows, || vec![AMD]), None);
+    assert_eq!(windows_auto_backends(&auto, Os::Windows, || vec![NVIDIA, INTEL, WARP]), dx12_only);
+    // No Intel adapter: Vulkan stays (as in egui's default), OpenGL goes (#15304).
+    assert_eq!(windows_auto_backends(&auto, Os::Windows, || vec![NVIDIA, WARP]), Some(wgpu::Backends::DX12 | wgpu::Backends::VULKAN));
+    assert_eq!(windows_auto_backends(&auto, Os::Windows, || vec![AMD]), Some(wgpu::Backends::DX12 | wgpu::Backends::VULKAN));
+    // DX12 lists no adapter at all (no Direct3D 12 runtime: Windows 7, a DX12-less GPU;
+    // #5191, #1788): egui's default backends, OpenGL included.
     assert_eq!(windows_auto_backends(&auto, Os::Windows, Vec::new), None);
     // `WGPU_BACKEND`, `--safe-gpu`, a chosen backend, a crash fallback and other platforms
     // don't list the DX12 adapters at all.
@@ -303,6 +442,17 @@ fn auto_on_windows_with_an_intel_adapter_leaves_vulkan_out_of_the_instance() {
     assert_eq!(dx12_default_applied(&listed, i, Os::Windows, false), None);
 }
 
+/// `windows_auto_backends`' answer for a capability-filtered DX12 vendor list.
+fn backends_for(filtered: &[u32]) -> Option<wgpu::Backends> {
+    if filtered.is_empty() {
+        None
+    } else if filtered.contains(&INTEL) {
+        Some(wgpu::Backends::DX12)
+    } else {
+        Some(wgpu::Backends::DX12 | wgpu::Backends::VULKAN)
+    }
+}
+
 /// Ruling Intel out requires reading every adapter, including software and Qualcomm entries.
 /// An empty successful enumeration also rules Intel out.
 #[test]
@@ -314,9 +464,9 @@ fn dxgi_scan_rules_out_intel_only_after_all_adapters_are_read() {
         read.set(read.get() + 1);
         Ok::<_, &str>(vendor)
     });
-    assert_eq!(has_intel_vendor(scan), Ok(false));
+    assert_eq!(scan_vendors(scan), Ok(vendors.to_vec()));
     assert_eq!(read.get(), vendors.len());
-    assert_eq!(has_intel_vendor(std::iter::empty::<Result<u32, &str>>()), Ok(false));
+    assert_eq!(scan_vendors(std::iter::empty::<Result<u32, &str>>()), Ok(Vec::new()));
 }
 
 /// Intel triggers the original probe regardless of adapter ordering. Once found, later
@@ -326,7 +476,7 @@ fn dxgi_scan_finds_intel_alone_or_after_a_discrete_adapter() {
     for vendors in [vec![INTEL], vec![NVIDIA, INTEL], vec![AMD, WARP, INTEL]] {
         let scan = vendors.iter().copied().map(Ok::<_, &str>);
         let after_intel = std::iter::from_fn(|| -> Option<Result<u32, &str>> { panic!("no adapter should be queried after Intel is found") });
-        assert_eq!(has_intel_vendor(scan.chain(after_intel)), Ok(true), "vendors: {vendors:?}");
+        assert!(scan_vendors(scan.chain(after_intel)).unwrap().contains(&INTEL), "vendors: {vendors:?}");
     }
 }
 
@@ -335,22 +485,24 @@ fn dxgi_scan_finds_intel_alone_or_after_a_discrete_adapter() {
 #[test]
 fn dxgi_scan_preserves_errors_instead_of_returning_a_partial_list() {
     for error in ["adapter enumeration", "adapter description"] {
-        assert_eq!(has_intel_vendor([Err(error)]), Err(error));
+        assert_eq!(scan_vendors([Err(error)]), Err(error));
         let scan = [Ok(NVIDIA), Err(error)].into_iter();
         let after_error = std::iter::from_fn(|| -> Option<Result<u32, &str>> { panic!("no adapter should be queried after a detection error") });
-        assert_eq!(has_intel_vendor(scan.chain(after_error)), Err(error));
+        assert_eq!(scan_vendors(scan.chain(after_error)), Err(error));
     }
 }
 
-/// The non-Intel fast path must never initialize D3D12 or override the automatic backends.
+/// The non-Intel fast path must never initialize D3D12; it keeps Vulkan and drops OpenGL (#15304),
+/// except when DXGI lists no adapter at all.
 #[test]
 fn complete_non_intel_scan_skips_the_d3d12_probe() {
     let auto = plan(Auto, None, None, false, Os::Windows);
     for vendors in [vec![], vec![NVIDIA], vec![AMD, WARP], vec![QUALCOMM_DXGI]] {
-        let scan = has_intel_vendor(vendors.iter().copied().map(Ok::<_, &str>));
+        let scan = scan_vendors(vendors.iter().copied().map(Ok::<_, &str>));
         let selected =
             windows_auto_backends(&auto, Os::Windows, || dx12_vendors_after_scan(scan, || panic!("a complete non-Intel scan must skip D3D12 initialization")));
-        assert_eq!(selected, None, "vendors: {vendors:?}");
+        let expected = (!vendors.is_empty()).then_some(wgpu::Backends::DX12 | wgpu::Backends::VULKAN);
+        assert_eq!(selected, expected, "vendors: {vendors:?}");
     }
 }
 
@@ -366,7 +518,7 @@ fn intel_scan_keeps_the_original_d3d12_capability_filter() {
         for filtered in [vec![INTEL, WARP], vec![NVIDIA, WARP], vec![]] {
             let calls = Cell::new(0);
             let selected = windows_auto_backends(&auto, Os::Windows, || {
-                let scan = has_intel_vendor(raw.iter().copied().map(Ok::<_, &str>));
+                let scan = scan_vendors(raw.iter().copied().map(Ok::<_, &str>));
                 let found = dx12_vendors_after_scan(scan, || {
                     calls.set(calls.get() + 1);
                     filtered.clone()
@@ -375,7 +527,7 @@ fn intel_scan_keeps_the_original_d3d12_capability_filter() {
                 found
             });
             assert_eq!(calls.get(), 1, "raw DXGI vendors: {raw:?}");
-            let expected = filtered.contains(&INTEL).then_some(wgpu::Backends::DX12 | wgpu::Backends::GL);
+            let expected = backends_for(&filtered);
             assert_eq!(selected, expected, "raw DXGI vendors: {raw:?}; filtered: {filtered:?}");
         }
     }
@@ -389,21 +541,21 @@ fn detection_errors_keep_the_original_probe_and_its_backend_decision() {
     let auto = plan(Auto, None, None, false, Os::Windows);
     let scans = [
         Err("DXGI factory"),
-        has_intel_vendor([Err("adapter enumeration")]),
-        has_intel_vendor([Ok(NVIDIA), Err("adapter enumeration")]),
-        has_intel_vendor([Ok(AMD), Err("adapter description")]),
+        scan_vendors([Err("adapter enumeration")]),
+        scan_vendors([Ok(NVIDIA), Err("adapter enumeration")]),
+        scan_vendors([Ok(AMD), Err("adapter description")]),
     ];
     for scan in scans {
         for filtered in [vec![INTEL], vec![NVIDIA], vec![]] {
             let calls = Cell::new(0);
             let selected = windows_auto_backends(&auto, Os::Windows, || {
-                dx12_vendors_after_scan(scan, || {
+                dx12_vendors_after_scan(scan.clone(), || {
                     calls.set(calls.get() + 1);
                     filtered.clone()
                 })
             });
             assert_eq!(calls.get(), 1, "scan: {scan:?}; filtered: {filtered:?}");
-            let expected = filtered.contains(&INTEL).then_some(wgpu::Backends::DX12 | wgpu::Backends::GL);
+            let expected = backends_for(&filtered);
             assert_eq!(selected, expected, "scan: {scan:?}; filtered: {filtered:?}");
         }
     }
@@ -435,6 +587,60 @@ fn native_dxgi_adapter_descriptor_matches_the_sdk_layout() {
     assert_eq!(align_of::<DXGI_ADAPTER_DESC1>(), alignment);
     assert_eq!(offset_of!(DXGI_ADAPTER_DESC1, AdapterLuid), luid);
     assert_eq!(offset_of!(DXGI_ADAPTER_DESC1, flags), flags);
+}
+
+/// #15304, #9219 (as in vectorcraft#4150 and gfx-rs/wgpu#10504): wgpu's OpenGL backend keeps a
+/// hidden window on a thread that pumps no messages. A system keyboard-layout switch through its
+/// hotkey (Ctrl+Shift+<n>) runs its activation inside our process and blocks on notifying that
+/// window: while the native Save As dialog is up, the blocked thread is the dialog's own modal
+/// pump, and PhotoCraft stops answering entirely (a taskbar switch activates it in explorer.exe
+/// instead, which is why that path doesn't freeze the app). With any Direct3D 12 adapter listed,
+/// `auto` on Windows must not start OpenGL at all; OpenGL stays only where DX12 lists no adapter
+/// at all, which means no Direct3D 12 runtime: Windows 10 and later list WARP even on old
+/// GPUs and in VMs (#5191, #1788).
+#[test]
+fn auto_on_windows_starts_no_opengl_when_directx_12_has_an_adapter() {
+    let auto = plan(Auto, None, None, false, Os::Windows);
+    for vendors in [vec![INTEL, WARP], vec![NVIDIA, INTEL, WARP], vec![NVIDIA, WARP], vec![QUALCOMM_DXGI, WARP]] {
+        let got = windows_auto_backends(&auto, Os::Windows, || vendors.clone()).expect("a DX12 adapter was listed, so a backend set is picked");
+        assert!(!got.contains(wgpu::Backends::GL), "{vendors:x?}: no OpenGL hidden window ({got:?})");
+    }
+    // No DX12 adapter at all (Windows 7, DX12-less GPU): the default with OpenGL stays.
+    // Guard: unchanged behaviour, this passes before and after the fix.
+    assert_eq!(windows_auto_backends(&auto, Os::Windows, Vec::new), None);
+}
+
+/// #15304 changes only the `auto` instance: everything that asked for OpenGL by name still gets
+/// it, and the other platforms keep egui's default.
+#[test]
+fn an_explicit_opengl_choice_still_gets_it() {
+    // The preference set to OpenGL still gets the GL backend.
+    assert_eq!(backends(&plan(Gl, None, None, false, Os::Windows), Os::Windows), Some(wgpu::Backends::GL));
+    // `WGPU_BACKEND` overrides the backends itself and skips the DX12 listing.
+    let env = plan(Auto, None, Some("gl"), false, Os::Windows);
+    assert_eq!(backends(&env, Os::Windows), None);
+    assert_eq!(windows_auto_backends(&env, Os::Windows, || panic!("DX12 adapters listed")), None);
+    // `--safe-gpu` on Windows already drew with WARP (DX12), and Linux keeps its GL|Vulkan pair.
+    assert_eq!(backends(&plan(Auto, None, None, true, Os::Windows), Os::Windows), Some(wgpu::Backends::DX12));
+    assert_eq!(backends(&plan(Auto, None, None, true, Os::Other), Os::Other), Some(wgpu::Backends::GL | wgpu::Backends::VULKAN));
+    // Other platforms' `auto`: untouched defaults.
+    assert_eq!(windows_auto_backends(&plan(Auto, None, None, false, Os::Other), Os::Other, Vec::new), None);
+    assert_eq!(windows_auto_backends(&plan(Auto, None, None, false, Os::Mac), Os::Mac, Vec::new), None);
+}
+
+/// The wiring of #15304: what `configure` actually puts into the window's instance descriptor.
+/// Only checked on Windows, where the DX12 adapter listing runs for real (it always lists at
+/// least WARP there).
+#[test]
+fn configure_gives_the_auto_window_no_opengl_on_windows() {
+    if !cfg!(windows) {
+        return;
+    }
+    let mut setup = egui_wgpu::WgpuSetup::without_display_handle();
+    let plan = plan(Auto, None, None, false, Os::Windows);
+    configure(&mut setup, &plan, Os::Windows, None, Arc::new(Mutex::new(None)), Arc::default());
+    let egui_wgpu::WgpuSetup::CreateNew(create) = &setup else { panic!("a new instance") };
+    assert!(!create.instance_descriptor.backends.contains(wgpu::Backends::GL), "{:?}", create.instance_descriptor.backends);
 }
 
 #[test]
@@ -710,11 +916,16 @@ fn intel_macs_skip_the_indirect_validation_shaders() {
     for (os, intel) in [(Os::Mac, false), (Os::Windows, true), (Os::Other, true), (Os::Other, false)] {
         assert!(!skips_indirect_validation(os, intel), "{os:?} intel={intel}");
     }
-    for (os, safe_gpu) in [(Os::Windows, false), (Os::Other, true), (Os::Other, false)] {
+    for (os, launch_plan) in [
+        (Os::Windows, plan(Auto, None, None, false, Os::Windows)),
+        (Os::Other, plan(Auto, None, None, true, Os::Other)),
+        // Avoid a real Vulkan hardware probe in this flags-only test.
+        (Os::Other, plan(Gl, None, None, false, Os::Other)),
+    ] {
         let mut setup = egui_wgpu::WgpuSetup::without_display_handle();
         let egui_wgpu::WgpuSetup::CreateNew(before) = &setup else { panic!("a new instance") };
         let before = before.instance_descriptor.flags;
-        configure(&mut setup, &plan(Auto, None, None, safe_gpu, os), os, None, Arc::new(Mutex::new(None)), Arc::default());
+        configure(&mut setup, &launch_plan, os, None, Arc::new(Mutex::new(None)), Arc::default());
         let egui_wgpu::WgpuSetup::CreateNew(create) = &setup else { panic!("a new instance") };
         assert_eq!(create.instance_descriptor.flags, before, "{os:?}: flags untouched");
     }

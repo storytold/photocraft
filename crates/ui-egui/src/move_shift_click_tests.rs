@@ -72,8 +72,10 @@ impl Fixture {
 
     fn convert_background(&mut self) {
         self.select(&[self.background]);
-        self.app.run("layer.new.layerFromBackground", json!({})).unwrap();
-        assert!(!self.app.session.active().unwrap().doc.is_background(self.background));
+        let converted = self.app.run("layer.new.layerFromBackground", json!({})).unwrap();
+        // The converted layer has a new id (#12621).
+        assert!(self.app.session.active().unwrap().doc.background().is_none());
+        self.background = LayerId(converted["layer"].as_u64().unwrap());
     }
 }
 
@@ -155,6 +157,23 @@ fn dragging_a_selected_layer_moves_the_whole_selection() {
     f.assert_selected(&[a, b]);
     assert_eq!(f.bounds()[1], before[1].translate(6, 2));
     assert_eq!(f.bounds()[2], before[2].translate(6, 2));
+}
+
+/// #21860: with a selection, a lone shape layer moves whole and the selection goes with it, as in
+/// the reference application.
+#[test]
+fn dragging_a_lone_shape_takes_the_selection_along() {
+    let mut f = Fixture::new();
+    let shape = LayerId(f.app.run("shape.create", json!({"kind": "rect", "rect": [10, 35, 10, 10], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap());
+    f.app.run("select.rect", json!({"x": 50, "y": 30, "width": 10, "height": 10})).unwrap();
+    let state = |f: &Fixture| {
+        let doc = &f.app.session.active().unwrap().doc;
+        (photocraft_engine::transform_cmds::transform_frame(doc, doc.layer(shape).unwrap()), doc.selection.as_ref().unwrap().content_bounds())
+    };
+    let before = state(&f);
+    f.gesture([15.0, 40.0], [21.0, 42.0], Modifiers::NONE);
+    f.assert_selected(&[shape]);
+    assert_eq!(state(&f), (before.0.translate(6, 2), before.1.translate(6, 2)));
 }
 
 #[test]

@@ -63,6 +63,30 @@ fn a_refused_destination_keeps_the_dialog_open_with_its_values() {
     assert!(!missing.exists(), "no folder is created");
 }
 
+/// #13969: Layers to Files' OK refuses the same way, before anything is written; an unsaved document opens it with an
+/// empty Destination.
+#[test]
+fn layers_to_files_refuses_a_destination_and_stays_open() {
+    let (mut app, ctx) = app();
+    app.run("layer.new.layer", json!({"name": "Top"})).unwrap();
+    let reply = crate::menus::invoke(&mut app, &ctx, "file.export.layersToFiles", json!({})).unwrap();
+    let want = reply["dialog"].as_str().unwrap().to_owned();
+    let dialog = app.framework.dialogs.open_dialogs().into_iter().map(|d| d.id).find(|d| d.value().to_string() == want).unwrap();
+    assert_eq!(field(&app, dialog, "dir"), Some(json!("")), "an unsaved document has no destination yet");
+    let parent = tempfile::tempdir().unwrap();
+    let missing = parent.path().join("nosuchdir");
+    set(&mut app, &ctx, dialog, "prefix", json!("trial"));
+    for (dir, message) in [(json!(""), "Please specify destination."), (json!(missing), "Destination does not exist.")] {
+        set(&mut app, &ctx, dialog, "dir", dir.clone());
+        press_ok(&mut app, &ctx, dialog);
+        assert!(is_open(&app, dialog), "{message}: the dialog stays open");
+        assert_eq!(field(&app, dialog, "prefix"), Some(json!("trial")), "{message}: its values are kept");
+        assert!(alert_text(&app).contains(message), "{message}: {}", alert_text(&app));
+        let _ = app.framework.dialogs.take::<HostedAlert>();
+    }
+    assert!(!missing.exists(), "no folder is created");
+}
+
 #[test]
 fn a_finished_run_says_so() {
     let (mut app, ctx) = app();

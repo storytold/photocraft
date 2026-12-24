@@ -1,7 +1,9 @@
 //! Progress and cancellation for calls that wait. Render Video runs on the existing blocking
 //! worker; other long commands run as engine jobs that the server polls ([`Waiter`]): the headless
 //! session's own, or the app's over the bridge.
-use super::{Arc, AutomationError, BridgeClient, CallToolResult, PhotocraftMcp, PoisonError, Value, fail, json, no_backend, ok_json};
+use super::{Arc, AutomationError, BridgeClient, CallToolResult, PhotocraftMcp, PoisonError, Value, fail_coded, json, no_backend, ok_json};
+use crate::AutomationErrorCode;
+use crate::bridge::app_reply_error;
 use crate::headless::JobPoll;
 use crate::live::Target;
 use photocraft_engine::jobs::{JobId, Started};
@@ -41,7 +43,7 @@ impl PhotocraftMcp {
         };
         match result {
             Some(Ok(value)) => ok_json(&value),
-            Some(Err(error)) => fail(error),
+            Some(Err(error)) => fail_coded(&error, error.code()),
             None => no_backend(),
         }
     }
@@ -246,8 +248,8 @@ impl PhotocraftMcp {
                     // The same results the app's own waited reply gives.
                     return match state {
                         Some("done") => Ok(entry.get("result").cloned().unwrap_or(Value::Null)),
-                        Some("failed") => Err(AutomationError::App(Some(text("error")).filter(|e| !e.is_empty()).unwrap_or_else(|| "unknown error".into()))),
-                        Some("cancelled") => Err(AutomationError::App("cancelled".into())),
+                        Some("failed") => Err(app_reply_error(entry, None, "unknown error")),
+                        Some("cancelled") => Err(app_reply_error(entry, Some(AutomationErrorCode::Cancelled), "cancelled")),
                         _ => Err(AutomationError::Bridge(format!("job {job} ({id}) has an unknown state: {entry}"))),
                     };
                 }

@@ -11,6 +11,9 @@ use serde_json::json;
 use super::define_pattern_dialog::thumbnail;
 use crate::{PhotocraftApp, Services};
 
+#[path = "../define_pattern_empty_alert_tests.rs"]
+mod define_pattern_empty_alert_tests;
+
 fn source(depth: SampleType) -> Box<PhotocraftApp> {
     let mut doc = Document::new("Tile.jpg", Size::new(8, 4), ColorMode::Rgb, depth);
     let mut pixels = Layer::raster("Tile", doc.pixel_format());
@@ -171,7 +174,9 @@ fn confirmed_name_does_not_replace_the_next_documents_default() {
     assert!(h.state().framework.dialogs.stack().is_empty());
 
     let mut next = Document::new("Other.jpg", Size::new(8, 4), ColorMode::Rgb, SampleType::U8);
-    next.layers.push(Layer::raster("Other tile", next.pixel_format()));
+    let mut other = Layer::raster("Other tile", next.pixel_format());
+    other.surface_mut().unwrap().fill_rect(next.bounds(), &[0.0, 0.0, 1.0, 1.0]);
+    next.layers.push(other);
     h.state_mut().session.add_document(next, None);
     super::filter_dialog::open(h.state_mut(), "edit.definePattern").unwrap();
     h.run_steps(4);

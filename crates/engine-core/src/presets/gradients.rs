@@ -3,17 +3,18 @@
 //!
 //! A preset has colour stops (a fixed colour, or the live foreground/background colour, as in
 //! Photoshop's "Foreground to Background") and transparency stops, both at `0..=1`. Midpoints are
-//! always 50 %. Built-in colours are our own.
+//! centred in the editor. Imported GRD midpoints are retained for re-export. Built-in colours are our own.
 
 use crate::presets::PresetsExt;
 use crate::presets::presets_changed;
-use photocraft_doc::{Color, Fill, Layer, LayerContent};
+use photocraft_doc::effects::GradientInterpolation;
+use photocraft_doc::{BlendMode, Color, Document, Effect, Fill, Gradient, Knockout, Layer, LayerContent, LayerId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Group, Named, always, bad, edit_groups, find, group_index, req_str, str_param, unique_name};
+use super::{Group, Named, always, bad, edit_groups, find_item, group_index, req_str, str_param, unique_name};
 use crate::commands::CommandSpec;
-use crate::{Result, Session};
+use crate::{EngineError, Result, Session};
 
 /// A stop colour: fixed, or the current foreground/background colour.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
@@ -27,11 +28,21 @@ pub enum StopColor {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct GradientPreset {
     pub name: String,
+    /// Folder path below the group or subgroup that holds the preset, outermost first: the deeper folders of an
+    /// imported `.grd`, which the panel does not draw (it shows one level of subgroups) but an export writes again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folder: Vec<String>,
     /// Colour stops `(location 0..1, colour)`, sorted by location.
     pub stops: Vec<(f32, StopColor)>,
     /// Transparency stops `(location, opacity 0..1)`; empty = opaque.
     #[serde(default)]
     pub opacity: Vec<(f32, f32)>,
+    /// Imported midpoint for each sorted colour stop. Missing values are centred.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub color_midpoints: Vec<f32>,
+    /// Imported midpoint for each sorted opacity stop. Missing values are centred.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opacity_midpoints: Vec<f32>,
 }
 
 impl Named for GradientPreset {
@@ -71,14 +82,15 @@ fn sample<V: Copy>(stops: &[(f32, V)], t: f32, mix: impl Fn(V, V, f32) -> V) -> 
     if t <= first.0 {
         return Some(first.1);
     }
-    for w in stops.windows(2) {
-        let ((t0, a), (t1, b)) = (w[0], w[1]);
-        if t <= t1 {
-            let u = if t1 > t0 { (t - t0) / (t1 - t0) } else { 1.0 };
-            return Some(mix(a, b, u));
-        }
+    // Sorted stops: bisect rather than rescan them for every generated position.
+    let j = stops.partition_point(|s| s.0 < t);
+    // j == 0 for a NaN position (no stop compares below it): the last stop, as a scan gave.
+    if j >= stops.len() || j == 0 {
+        return stops.last().map(|s| s.1);
     }
-    stops.last().map(|s| s.1)
+    let ((t0, a), (t1, b)) = (stops[j - 1], stops[j]);
+    let u = if t1 > t0 { (t - t0) / (t1 - t0) } else { 1.0 };
+    Some(mix(a, b, u))
 }
 
 impl GradientPreset {
@@ -86,12 +98,22 @@ impl GradientPreset {
         let n = colors.len().max(2) - 1;
         GradientPreset {
             name: name.into(),
+            folder: Vec::new(),
             stops: colors.iter().enumerate().map(|(i, c)| (i as f32 / n as f32, StopColor::Rgb(hex(c)))).collect(),
             opacity: Vec::new(),
+            color_midpoints: Vec::new(),
+            opacity_midpoints: Vec::new(),
         }
     }
     pub fn foreground_to_background() -> Self {
-        GradientPreset { name: "Foreground to Background".into(), stops: vec![(0.0, StopColor::Foreground), (1.0, StopColor::Background)], opacity: Vec::new() }
+        GradientPreset {
+            name: "Foreground to Background".into(),
+            folder: Vec::new(),
+            stops: vec![(0.0, StopColor::Foreground), (1.0, StopColor::Background)],
+            opacity: Vec::new(),
+            color_midpoints: Vec::new(),
+            opacity_midpoints: Vec::new(),
+        }
     }
 
     /// RGBA stops for painting: colour and transparency stops merged (see [`apply_opacity`]).
@@ -174,7 +196,8 @@ impl GradientPreset {
             return Err(bad(cmd, "a gradient needs at least 2 colour stops"));
         }
         stops.sort_by(|a, b| a.0.total_cmp(&b.0));
-        GradientPreset { name: name.into(), stops, opacity: Vec::new() }.with_transparency(p, cmd)
+        GradientPreset { name: name.into(), folder: Vec::new(), stops, opacity: Vec::new(), color_midpoints: Vec::new(), opacity_midpoints: Vec::new() }
+            .with_transparency(p, cmd)
     }
 
     /// This gradient with its transparency stops replaced by explicit `"transparency"` stops,
@@ -182,6 +205,7 @@ impl GradientPreset {
     pub fn with_transparency(mut self, p: &Value, cmd: &str) -> Result<Self> {
         if let Some(opacity) = transparency_param(p, cmd)? {
             self.opacity = opacity;
+            self.opacity_midpoints.clear();
         }
         Ok(self)
     }
@@ -218,6 +242,11 @@ pub fn apply_opacity(cs: Stops, opacity: &[(f32, f32)]) -> Stops {
 /// Explicit `"transparency":[[location 0..1, opacity 0..100], …]` as sorted `(location,
 /// opacity 0..1)` stops (`[]` = opaque); `None` when `p` has none.
 pub fn transparency_param(p: &Value, cmd: &str) -> Result<Option<Vec<(f32, f32)>>> {
+    transparency_param_preserving(p, cmd, &[])
+}
+
+/// Keep existing opacity values when an edit sends their unchanged percentages back.
+pub(crate) fn transparency_param_preserving(p: &Value, cmd: &str, existing: &[(f32, f32)]) -> Result<Option<Vec<(f32, f32)>>> {
     let Some(v) = p.get("transparency") else { return Ok(None) };
     let arr = v.as_array().ok_or_else(|| bad(cmd, "`transparency` is [[location, opacity %], …]"))?;
     if arr.len() > 1024 {
@@ -228,9 +257,16 @@ pub fn transparency_param(p: &Value, cmd: &str) -> Result<Option<Vec<(f32, f32)>
         let pair = s.as_array().filter(|a| a.len() == 2).ok_or_else(|| bad(cmd, "an opacity stop is [location 0..1, opacity 0..100]"))?;
         let f = |i: usize| pair.get(i).and_then(Value::as_f64).map(|v| v as f32).filter(|v| v.is_finite());
         let (Some(t), Some(o)) = (f(0), f(1)) else { return Err(bad(cmd, "opacity stops are numbers")) };
-        stops.push((t.clamp(0.0, 1.0), (o / 100.0).clamp(0.0, 1.0)));
+        stops.push((t.clamp(0.0, 1.0), o));
     }
     stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (index, (location, opacity)) in stops.iter_mut().enumerate() {
+        // Encoding as a percentage and dividing again can move a sampled value by one bit.
+        *opacity = match existing.get(index) {
+            Some((old_location, old_opacity)) if location == old_location && *opacity == old_opacity * 100.0 => *old_opacity,
+            _ => (*opacity / 100.0).clamp(0.0, 1.0),
+        };
+    }
     Ok(Some(stops))
 }
 
@@ -266,7 +302,14 @@ fn hsl(h: f32, s: f32, l: f32) -> [f32; 3] {
 
 fn from_rgbs(name: String, colors: &[[f32; 3]]) -> GradientPreset {
     let n = colors.len().max(2) - 1;
-    GradientPreset { name, stops: colors.iter().enumerate().map(|(i, c)| (i as f32 / n as f32, StopColor::Rgb(*c))).collect(), opacity: Vec::new() }
+    GradientPreset {
+        name,
+        folder: Vec::new(),
+        stops: colors.iter().enumerate().map(|(i, c)| (i as f32 / n as f32, StopColor::Rgb(*c))).collect(),
+        opacity: Vec::new(),
+        color_midpoints: Vec::new(),
+        opacity_midpoints: Vec::new(),
+    }
 }
 
 /// One family's `count` presets. `seed` keeps the first few hand-authored (tests pin a few of
@@ -372,8 +415,11 @@ fn pastels_family(count: usize) -> Vec<GradientPreset> {
 pub fn builtin() -> Vec<Group<GradientPreset>> {
     let fg_transparent = GradientPreset {
         name: "Foreground to Transparent".into(),
+        folder: Vec::new(),
         stops: vec![(0.0, StopColor::Foreground), (1.0, StopColor::Foreground)],
         opacity: vec![(0.0, 1.0), (1.0, 0.0)],
+        color_midpoints: Vec::new(),
+        opacity_midpoints: Vec::new(),
     };
     vec![
         Group::new("Basics", vec![GradientPreset::foreground_to_background(), fg_transparent, GradientPreset::new("Black, White", &["#000000", "#ffffff"])]),
@@ -508,6 +554,172 @@ pub fn builtin() -> Vec<Group<GradientPreset>> {
     ]
 }
 
+/// The Legacy Gradients group (#17550): older-style gradients in eleven subgroups, in the measured order and
+/// sizes. Colours and names are our own work in the themes the subgroup names describe; nothing is taken from
+/// another product's preset files. Noise Samples are Solid ramps until Noise gradients exist.
+pub fn legacy() -> Group<GradientPreset> {
+    fn sub(name: &str, items: Vec<GradientPreset>) -> Group<GradientPreset> {
+        Group::new(name, items)
+    }
+    fn ramp(name: &str, colors: &[&str]) -> GradientPreset {
+        GradientPreset::new(name, colors)
+    }
+    fn spectrum(name: &str, sat: f32, light: f32, hues: &[f32]) -> GradientPreset {
+        from_rgbs(name.into(), &hues.iter().map(|&h| hsl(h, sat, light)).collect::<Vec<_>>())
+    }
+    let fg_transparent = GradientPreset {
+        name: "Foreground to Transparent".into(),
+        stops: vec![(0.0, StopColor::Foreground), (1.0, StopColor::Foreground)],
+        opacity: vec![(0.0, 1.0), (1.0, 0.0)],
+        folder: Vec::new(),
+        color_midpoints: Vec::new(),
+        opacity_midpoints: Vec::new(),
+    };
+    let legacy_default = {
+        let mut items = vec![
+            GradientPreset::foreground_to_background(),
+            fg_transparent,
+            ramp("Black, White", &["#000000", "#ffffff"]),
+            ramp("Spectrum", &["#ff0000", "#ff8000", "#ffff00", "#00c853", "#2962ff", "#8e24aa"]),
+            ramp("Chrome", &["#5a5a5a", "#d9d9d9", "#8a8a8a", "#f2f2f2", "#6e6e6e"]),
+            ramp("Copper", &["#4a2110", "#b87333", "#e8a06a", "#f7d9b8", "#8c4a26"]),
+            ramp("Neutral Density", &["#101010", "#3d3d3d", "#6e6e6e", "#a3a3a3", "#d9d9d9"]),
+            GradientPreset {
+                name: "Transparent Rainbow".into(),
+                stops: vec![
+                    (0.0, StopColor::Rgb(hex("#ff0000"))),
+                    (0.25, StopColor::Rgb(hex("#ffff00"))),
+                    (0.5, StopColor::Rgb(hex("#00c853"))),
+                    (0.75, StopColor::Rgb(hex("#2962ff"))),
+                    (1.0, StopColor::Rgb(hex("#8e24aa"))),
+                ],
+                opacity: vec![(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)],
+                folder: Vec::new(),
+                color_midpoints: Vec::new(),
+                opacity_midpoints: Vec::new(),
+            },
+            GradientPreset {
+                name: "Transparent Stripes".into(),
+                stops: vec![(0.0, StopColor::Rgb(hex("#263238"))), (1.0, StopColor::Rgb(hex("#90a4ae")))],
+                opacity: vec![(0.0, 1.0), (0.25, 0.0), (0.5, 1.0), (0.75, 0.0), (1.0, 1.0)],
+                folder: Vec::new(),
+                color_midpoints: Vec::new(),
+                opacity_midpoints: Vec::new(),
+            },
+        ];
+        for (name, colors) in [
+            ("Blue to Teal", &["#0d47a1", "#26a69a"][..]),
+            ("Magenta to Orange", &["#ad1457", "#fb8c00"][..]),
+            ("Forest", &["#1b5e20", "#9ccc65"][..]),
+            ("Sunset", &["#e65100", "#fbc02d", "#fff59d"][..]),
+            ("Plum", &["#4a148c", "#ba68c8"][..]),
+            ("Slate", &["#263238", "#78909c"][..]),
+            ("Rose", &["#880e4f", "#f48fb1"][..]),
+        ] {
+            items.push(ramp(name, colors));
+        }
+        items
+    };
+    let toning: Vec<GradientPreset> = (0..38)
+        .map(|i| {
+            let t = i as f32 / 37.0;
+            let hue = 18.0 + 30.0 * t;
+            let sat = 0.25 + 0.35 * (((i * 7) % 5) as f32 / 4.0);
+            let stops = match i % 4 {
+                0 => vec![hsl(hue, sat, 0.14), hsl(hue + 6.0, sat * 0.8, 0.45), hsl(hue + 10.0, sat * 0.5, 0.78)],
+                1 => vec![hsl(hue, sat * 0.6, 0.85), hsl(hue + 4.0, sat, 0.5), hsl(hue + 8.0, sat * 1.1, 0.2)],
+                2 => vec![hsl(hue - 4.0, sat, 0.25), hsl(hue + 2.0, sat * 0.7, 0.62)],
+                _ => vec![hsl(hue, sat * 0.5, 0.92), hsl(hue + 6.0, sat, 0.55), hsl(hue + 12.0, sat * 0.8, 0.3), hsl(hue + 16.0, sat * 0.6, 0.12)],
+            };
+            from_rgbs(format!("Toning_{:02}", i + 1), &stops)
+        })
+        .collect();
+    let noise: Vec<GradientPreset> = (0..11)
+        .map(|i| {
+            // Solid fallback (#17550): jittered multi-stop ramps until Noise gradients exist.
+            let hue = (i as f32 * 47.0) % 360.0;
+            let stops: Vec<[f32; 3]> = (0..6)
+                .map(|k| {
+                    let jitter = (((i * 31 + k * 57) % 10) as f32) / 10.0;
+                    hsl(hue + 24.0 * k as f32, 0.3 + 0.4 * jitter, 0.15 + 0.7 * (((i * 13 + k * 29) % 10) as f32 / 9.0))
+                })
+                .collect();
+            from_rgbs(format!("Noise_{:02}", i + 1), &stops)
+        })
+        .collect();
+    let simple: Vec<GradientPreset> = (0..14)
+        .map(|i| {
+            let h = i as f32 * 26.0;
+            from_rgbs(format!("Simple_{:02}", i + 1), &[hsl(h, 0.65, 0.3), hsl(h + 40.0, 0.55, 0.68)])
+        })
+        .collect();
+    let mut group = Group::new("Legacy Gradients", Vec::new());
+    group.subgroups = vec![
+        sub("Legacy Default Gradients", legacy_default),
+        sub(
+            "Color Harmonies 1",
+            family("Harmony", 16, 350.0, 710.0, &[&["#7a1f1f", "#e0a458"], &["#1f3a5f", "#4fa3e0"], &["#14532d", "#86c98a"], &["#4a1f5f", "#c77dff"]]),
+        ),
+        sub(
+            "Color Harmonies 2",
+            family("Harmony", 13, 180.0, 540.0, &[&["#0b3d5c", "#38b6a5"], &["#5c1f1f", "#e08a4f"], &["#2d2a5f", "#7d8ae0"], &["#5f431f", "#e0c34f"]]),
+        ),
+        sub(
+            "Metals",
+            vec![
+                ramp("Gold", &["#4d3200", "#b8860b", "#f2d06b", "#fff3b0", "#8a5a00"]),
+                ramp("Copper", &["#3d1c0a", "#b87333", "#e8a06a", "#f7d9b8", "#7a3c1e"]),
+                ramp("Silver", &["#3a3a3a", "#9a9a9a", "#e8e8e8", "#ffffff", "#6e6e6e"]),
+                ramp("Chrome", &["#2e3440", "#8a94a6", "#e8edf2", "#ffffff", "#59616e"]),
+                ramp("Bronze", &["#33200d", "#8c5a2b", "#c98d4b", "#eed3a8", "#5e3c1a"]),
+            ],
+        ),
+        sub(
+            "Neutral Density",
+            gray_family(16, &[&["#0a0a0a", "#2e2e2e", "#555555", "#808080", "#b0b0b0", "#d9d9d9", "#f5f5f5"]])
+                .into_iter()
+                .map(|mut p| {
+                    p.name = p.name.replace("Gray", "Neutral Density");
+                    p
+                })
+                .collect(),
+        ),
+        sub("Noise Samples", noise),
+        sub("Pastels", pastels_family(8)),
+        sub("Photographic Toning", toning),
+        sub("Simple", simple),
+        sub(
+            "Special Effects",
+            vec![
+                ramp("Electric", &["#0033cc", "#00cfff", "#7CFC00", "#d4ff00"]),
+                ramp("Solar Flare", &["#4a0e00", "#e65100", "#ff9800", "#ffd54f", "#fff8e1"]),
+                ramp("Deep Sea", &["#001219", "#005f73", "#0a9396", "#94d2bd", "#e9d8a6"]),
+                ramp("Ultraviolet", &["#10002b", "#3c096c", "#7b2cbf", "#c77dff", "#e0aaff"]),
+                ramp("Aurora", &["#051923", "#0b3d5c", "#00f5d4", "#00bbf9", "#9b5de5"]),
+            ],
+        ),
+        sub(
+            "Spectrums",
+            vec![
+                spectrum("Spectrum", 0.95, 0.5, &[0.0, 60.0, 120.0, 180.0, 240.0, 300.0]),
+                spectrum("Warm Spectrum", 0.9, 0.55, &[345.0, 15.0, 45.0, 75.0, 105.0]),
+                spectrum("Cool Spectrum", 0.85, 0.5, &[160.0, 200.0, 240.0, 280.0, 320.0]),
+                spectrum("Pastel Spectrum", 0.45, 0.78, &[0.0, 60.0, 120.0, 180.0, 240.0, 300.0]),
+            ],
+        ),
+    ];
+    debug_assert_eq!(group.subgroups.iter().map(|g| g.items.len()).collect::<Vec<_>>(), vec![16, 16, 13, 5, 16, 11, 8, 38, 14, 5, 4]);
+    group
+}
+
+fn append_legacy(s: &mut Session, _: &Value) -> Result<Value> {
+    s.presets_mut().gradients.push(legacy());
+    presets_changed(s);
+    Ok(
+        json!({"group": "Legacy Gradients", "groups": s.presets().gradients.len(), "presets": s.presets().gradients.iter().map(Group::item_count).sum::<usize>()}),
+    )
+}
+
 // ------------------------------------------------------------------ commands
 
 /// RGBA stops `(location, colour)` ready to paint.
@@ -524,13 +736,7 @@ pub const STOP: &str = "gradient.presets.stop";
 /// Gradient for the Gradient tool: `"gradient": preset name`, else explicit `"stops"`, else the
 /// current gradient (Gradients panel selection); explicit `"transparency"` stops replace its
 /// own. `None` when the caller gave `colors` (the legacy evenly spaced form `paint.gradient`
-/// handles itself).
-pub fn tool_stops(s: &Session, p: &Value) -> Result<Option<Stops>> {
-    Ok(tool_preset(s, p)?.map(|g| g.resolve(s.tools.foreground, s.tools.background)))
-}
-
-/// The same gradient as [`tool_stops`] with its colour and opacity stops kept apart, for the
-/// interpolation `method`, which treats the two differently.
+/// handles itself). Colour and opacity stops are kept apart: [`apply_opacity`] merges them.
 pub fn tool_fill_stops(s: &Session, p: &Value) -> Result<Option<FillStops>> {
     Ok(tool_preset(s, p)?.map(|g| g.fill_stops(s.tools.foreground, s.tools.background)))
 }
@@ -541,8 +747,8 @@ fn tool_preset(s: &Session, p: &Value) -> Result<Option<GradientPreset>> {
         return Ok(None);
     }
     Ok(Some(if let Some(name) = str_param(p, "gradient") {
-        let (gi, ii) = find(&s.presets().gradients, name, None).ok_or_else(|| bad(CMD, format!("no gradient preset \"{name}\"")))?;
-        s.presets().gradients[gi].items[ii].clone().with_transparency(p, CMD)?
+        let preset = find_item(&s.presets().gradients, name, None).ok_or_else(|| bad(CMD, format!("no gradient preset \"{name}\"")))?;
+        preset.clone().with_transparency(p, CMD)?
     } else if p.get("stops").is_some() {
         GradientPreset::from_params("Custom", p, CMD)?
     } else {
@@ -553,9 +759,10 @@ fn tool_preset(s: &Session, p: &Value) -> Result<Option<GradientPreset>> {
 /// The preset named by `"preset"` (else the current gradient), or explicit `"stops"`.
 fn preset_param(s: &Session, p: &Value, cmd: &str) -> Result<GradientPreset> {
     if let Some(name) = str_param(p, "preset") {
-        let (gi, ii) = find(&s.presets().gradients, name, str_param(p, "group"))
+        let preset = super::find_param_loc(&s.presets().gradients, name, p)
+            .map(|loc| loc.item(&s.presets().gradients))
             .ok_or_else(|| bad(cmd, format!("no gradient preset \"{name}\" (see gradient.presets.list)")))?;
-        return Ok(s.presets().gradients[gi].items[ii].clone());
+        return Ok(preset.clone());
     }
     if p.get("stops").is_some() {
         return GradientPreset::from_params(str_param(p, "name").unwrap_or("Custom"), p, cmd);
@@ -564,9 +771,48 @@ fn preset_param(s: &Session, p: &Value, cmd: &str) -> Result<GradientPreset> {
 }
 
 fn list(s: &mut Session, _: &Value) -> Result<Value> {
-    let groups: Vec<Value> =
-        s.presets().gradients.iter().map(|g| json!({"name": g.name, "presets": g.items.iter().map(GradientPreset::to_json).collect::<Vec<_>>()})).collect();
+    fn group_json(g: &Group<GradientPreset>) -> Value {
+        json!({
+            "name": g.name,
+            "presets": g.items.iter().map(GradientPreset::to_json).collect::<Vec<_>>(),
+            "subgroups": g.subgroups.iter().map(|sg| json!({"name": sg.name, "presets": sg.items.iter().map(GradientPreset::to_json).collect::<Vec<_>>()})).collect::<Vec<_>>(),
+        })
+    }
+    let groups: Vec<Value> = s.presets().gradients.iter().map(group_json).collect();
     Ok(json!({"groups": groups, "current": s.presets().gradient.to_json()}))
+}
+
+/// What a click on a gradient preset does to the active layer (#17722).
+enum Click {
+    /// Only the Gradient tool's gradient changes.
+    ToolOnly,
+    /// A new clipped Gradient Fill layer above the active pixel layer or group.
+    NewFill(photocraft_doc::LayerId),
+    /// The active Gradient Fill layer takes the gradient.
+    Replace(photocraft_doc::LayerId),
+}
+
+/// The click's effect by the active layer. A Background, shape, type or fully locked layer takes
+/// nothing; an adjustment, smart object or other fill keeps the tool-only behaviour.
+fn click_target(s: &Session) -> Click {
+    let Some(d) = s.active() else { return Click::ToolOnly };
+    let Some(id) = d.active_layer else { return Click::ToolOnly };
+    let Some(layer) = d.doc.layer(id) else { return Click::ToolOnly };
+    if d.doc.is_background(id) || d.doc.effective_locks(id).all {
+        return Click::ToolOnly;
+    }
+    match &layer.content {
+        LayerContent::Raster(_) | LayerContent::Group(_) => Click::NewFill(id),
+        LayerContent::Fill(Fill::Gradient { .. }) => Click::Replace(id),
+        _ => Click::ToolOnly,
+    }
+}
+
+/// Whether the active document's format is one the click was specified for (#17722): not 32-bit,
+/// Lab or Indexed. Those keep the behaviour from before (see [`select_unmeasured`]).
+fn click_measured(s: &Session) -> bool {
+    use photocraft_doc::{ColorMode, SampleType};
+    s.active().is_none_or(|d| d.doc.depth != SampleType::F32 && !matches!(d.doc.mode, ColorMode::Lab | ColorMode::Indexed))
 }
 
 fn active_gradient_fill(s: &Session) -> Option<photocraft_doc::LayerId> {
@@ -575,15 +821,30 @@ fn active_gradient_fill(s: &Session) -> Option<photocraft_doc::LayerId> {
     matches!(d.doc.layer(id)?.content, LayerContent::Fill(Fill::Gradient { .. })).then_some(id)
 }
 
+/// A preset applied to a Gradient Fill obeys its pixel lock before the tool preset can change.
+/// Lock All keeps the existing tool-only behaviour; `applyToLayer: false` never checks the layer.
+fn gradient_fill_target(s: &Session, apply: bool) -> Result<Option<photocraft_doc::LayerId>> {
+    if !apply {
+        return Ok(None);
+    }
+    let Some(id) = active_gradient_fill(s) else { return Ok(None) };
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    if doc.effective_locks(id).all {
+        return Ok(None);
+    }
+    crate::commands::check_pixels_unlocked(doc, id)?;
+    Ok(Some(id))
+}
+
 fn active_shape(s: &Session) -> Option<photocraft_doc::LayerId> {
     let d = s.active()?;
     let id = d.active_layer?;
     matches!(d.doc.layer(id)?.content, LayerContent::Shape(_)).then_some(id)
 }
 
-fn select(s: &mut Session, p: &Value) -> Result<Value> {
-    let g = preset_param(s, p, CMD_SELECT)?;
-    let apply = p.get("applyToLayer").and_then(Value::as_bool).unwrap_or(true);
+/// A click in a document format the issue did not measure: as before, a selected shape takes the
+/// gradient, a selected Gradient Fill layer is changed, and any other layer leaves only the tool.
+fn select_unmeasured(s: &mut Session, g: GradientPreset, apply: bool, gradient_fill: Option<photocraft_doc::LayerId>) -> Result<Value> {
     let shape = active_shape(s).filter(|_| apply);
     // A locked shape refuses before anything changes, the Gradient tool's gradient included.
     if let (Some(id), Some(d)) = (shape, s.active()) {
@@ -595,27 +856,13 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
     s.presets_mut().gradient = g.clone();
     presets_changed(s);
     let mut out = json!({"current": g.to_json()});
-    // Clicking a preset with a shape layer selected fills the shape with it (Photoshop, #5568);
-    // a gradient fill keeps its angle, style, scale and reverse.
+    // A gradient fill keeps its angle, style, scale and reverse (#5568).
     if let Some(id) = shape {
-        let (stops_new, opacity_new) = g.fill_stops(s.tools.foreground, s.tools.background);
-        crate::vector_cmds::with_shape(s, id, "Edit Shape", |sh, _| {
-            let (angle, scale, style, reverse) = match &sh.fill {
-                Some(Fill::Gradient { angle, scale, style, reverse, .. }) => (*angle, *scale, *style, *reverse),
-                _ => (90.0, 1.0, photocraft_doc::GradientStyle::Linear, false),
-            };
-            let mut fill = Fill::gradient(stops_new, angle, scale, style, reverse);
-            if let Fill::Gradient { opacity_stops, .. } = &mut fill {
-                *opacity_stops = opacity_new;
-            }
-            sh.fill = Some(fill);
-            Ok(())
-        })?;
+        apply_shape_preset(s, id, &g, "Edit Shape")?;
         out["layer"] = json!(id.0);
         return Ok(out);
     }
-    // Clicking a preset with a Gradient Fill layer selected changes that layer (Photoshop).
-    if apply && let Some(id) = active_gradient_fill(s) {
+    if apply && let Some(id) = gradient_fill {
         let (stops_new, opacity_new) = g.fill_stops(s.tools.foreground, s.tools.background);
         s.edit("Change Gradient Fill", |doc, _| {
             let mode = doc.mode;
@@ -635,6 +882,102 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(out)
 }
 
+fn select(s: &mut Session, p: &Value) -> Result<Value> {
+    let g = preset_param(s, p, CMD_SELECT)?;
+    let apply = p.get("applyToLayer").and_then(Value::as_bool).unwrap_or(true);
+    let gradient_fill = gradient_fill_target(s, apply)?;
+    if !click_measured(s) {
+        return select_unmeasured(s, g, apply, gradient_fill);
+    }
+    let click = if apply { click_target(s) } else { Click::ToolOnly };
+    s.presets_mut().gradient = g.clone();
+    presets_changed(s);
+    let mut out = json!({"current": g.to_json()});
+    let (stops_new, opacity_new) = g.fill_stops(s.tools.foreground, s.tools.background);
+    match click {
+        Click::ToolOnly => {}
+        // A click with a pixel layer or group active adds a clipped Gradient Fill layer above it.
+        Click::NewFill(anchor) => {
+            let default_mask = crate::commands::layer_panel_option(s, "useDefaultMasksOnFillLayers", true);
+            let id = s.edit("New Gradient Fill Layer", |doc, active| {
+                let fill = Fill::Gradient {
+                    aspect_ratio: 1.0,
+                    stops: stops_new,
+                    angle: 90.0,
+                    scale: 1.0,
+                    style: photocraft_doc::GradientStyle::Linear,
+                    reverse: false,
+                    opacity_stops: opacity_new,
+                    midpoints: Vec::new(),
+                    offset: (0.0, 0.0),
+                    dither: true,
+                    align: false,
+                    interpolation: None,
+                };
+                let fill = crate::gradient_fill_cmds::default_method_in_mode(fill, doc.mode);
+                let mut layer = Layer::new(doc.next_layer_name("Gradient Fill"), LayerContent::Fill(fill));
+                layer.clipped = true;
+                crate::commands::mask_new_layer(doc, &mut layer, &json!({}), CMD_SELECT, default_mask)?;
+                let id = crate::layer_place::insert_new(doc, Some(anchor), layer, crate::layer_place::Place::Above);
+                *active = Some(id);
+                Ok(id)
+            })?;
+            out["layer"] = json!(id.0);
+        }
+        // A click with a Gradient Fill layer active changes that layer.
+        Click::Replace(id) => {
+            s.edit("Change gradient preset", |doc, _| {
+                let mode = doc.mode;
+                if let Some(l) = doc.layer_mut(id)
+                    && let LayerContent::Fill(Fill::Gradient { stops, opacity_stops, midpoints, interpolation, .. }) = &mut l.content
+                {
+                    *stops = stops_new.into_iter().map(|(t, c)| (t, c.in_mode(mode))).collect();
+                    *opacity_stops = opacity_new;
+                    midpoints.clear();
+                    // A preset replaces the gradient, Photoshop's interpolation with it (#13557).
+                    *interpolation = None;
+                }
+                Ok(())
+            })?;
+            out["layer"] = json!(id.0);
+        }
+    }
+    Ok(out)
+}
+
+fn apply_shape_preset(s: &mut Session, id: LayerId, preset: &GradientPreset, history: &str) -> Result<()> {
+    let (stops, opacity) = preset.fill_stops(s.tools.foreground, s.tools.background);
+    crate::vector_cmds::with_shape(s, id, history, |shape, _| {
+        let (angle, scale, style, reverse, ratio) = match &shape.fill {
+            Some(Fill::Gradient { angle, scale, style, reverse, aspect_ratio, .. }) => (*angle, *scale, *style, *reverse, *aspect_ratio),
+            _ => (90.0, 1.0, photocraft_doc::GradientStyle::Linear, false, 1.0),
+        };
+        let mut fill = Fill::gradient(stops, angle, scale, style, reverse);
+        if let Fill::Gradient { opacity_stops, aspect_ratio, .. } = &mut fill {
+            *opacity_stops = opacity;
+            *aspect_ratio = ratio;
+        }
+        shape.fill = Some(fill);
+        Ok(())
+    })
+}
+
+fn replace_gradient_fill_preset(s: &mut Session, id: LayerId, preset: &GradientPreset, history: &str) -> Result<()> {
+    let (stops_new, opacity_new) = preset.fill_stops(s.tools.foreground, s.tools.background);
+    s.edit(history, |doc, _| {
+        let mode = doc.mode;
+        if let Some(layer) = doc.layer_mut(id)
+            && let LayerContent::Fill(Fill::Gradient { stops, opacity_stops, midpoints, interpolation, .. }) = &mut layer.content
+        {
+            *stops = stops_new.into_iter().map(|(t, c)| (t, c.in_mode(mode))).collect();
+            *opacity_stops = opacity_new;
+            midpoints.clear();
+            *interpolation = None;
+        }
+        Ok(())
+    })
+}
+
 /// A preset stop colour: `"#rrggbb"`, `"foreground"` or `"background"`.
 fn stop_color_param(v: &Value, cmd: &str) -> Result<StopColor> {
     let s = v.as_str().ok_or_else(|| bad(cmd, "a stop colour is \"#rrggbb\", \"foreground\" or \"background\""))?;
@@ -646,10 +989,14 @@ fn stop_color_param(v: &Value, cmd: &str) -> Result<StopColor> {
     }
 }
 
+fn same_stop_locations<T>(before: &[(f32, T)], after: &[(f32, T)]) -> bool {
+    before.iter().map(|stop| stop.0.to_bits()).eq(after.iter().map(|stop| stop.0.to_bits()))
+}
+
 /// Applies a `gradient.presets.stop` edit to the Gradient tool's current gradient: the
 /// `gradient.fill.stop` grammar (add|move|delete|color and the opacity kind) without a `layer`.
-/// Midpoints are rejected — presets keep them at the centre; edit a Gradient Fill layer to move
-/// them. Pure, so the editor previews a drag with exactly what the command commits.
+/// The editor centres midpoints and cannot edit them. Preserve imported values while their stop
+/// positions stay the same. Pure, so the editor previews exactly what the command commits.
 pub fn apply_preset_stop(g: &GradientPreset, p: &Value, fg: [f32; 4], bg: [f32; 4], cmd: &str) -> Result<GradientPreset> {
     let mut out = g.clone();
     let action = p.get("action").and_then(Value::as_str).ok_or_else(|| bad(cmd, "missing `action` (add|move|delete|color|set|opacity)"))?;
@@ -659,7 +1006,14 @@ pub fn apply_preset_stop(g: &GradientPreset, p: &Value, fg: [f32; 4], bg: [f32; 
         if p.get("stops").and_then(Value::as_array).is_some_and(|a| a.len() > 1024) {
             return Err(bad(cmd, "too many colour stops (max 1024)"));
         }
-        return GradientPreset::from_params(&g.name, p, cmd);
+        let mut replacement = GradientPreset::from_params(&g.name, p, cmd)?;
+        if same_stop_locations(&g.stops, &replacement.stops) {
+            replacement.color_midpoints.clone_from(&g.color_midpoints);
+        }
+        if same_stop_locations(&g.opacity, &replacement.opacity) {
+            replacement.opacity_midpoints.clone_from(&g.opacity_midpoints);
+        }
+        return Ok(replacement);
     }
     if action == "midpoint" {
         return Err(bad(cmd, "preset gradients keep midpoints at the centre (edit a Gradient Fill layer to move them)"));
@@ -687,7 +1041,7 @@ pub fn apply_preset_stop(g: &GradientPreset, p: &Value, fg: [f32; 4], bg: [f32; 
         os.sort_by(|a, b| a.0.total_cmp(&b.0));
         let opacity =
             || p.get("opacity").and_then(Value::as_f64).map(|v| (v as f32 / 100.0).clamp(0.0, 1.0)).ok_or_else(|| bad(cmd, "missing `opacity` (0..100)"));
-        match action {
+        let topology_changed = match action {
             "add" => {
                 let t = location()?;
                 let a = match p.get("opacity") {
@@ -695,10 +1049,14 @@ pub fn apply_preset_stop(g: &GradientPreset, p: &Value, fg: [f32; 4], bg: [f32; 
                     None => sample(&ramp, t, lerp4).map_or(1.0, |c| c[3]),
                 };
                 os.push((t, a));
+                true
             }
             "move" => {
                 let (i, t) = (index()?, location()?);
-                os.get_mut(i).ok_or_else(|| bad(cmd, format!("no opacity stop {i}")))?.0 = t;
+                let slot = os.get_mut(i).ok_or_else(|| bad(cmd, format!("no opacity stop {i}")))?;
+                let moved = !slot.0.total_cmp(&t).is_eq();
+                slot.0 = t;
+                moved
             }
             "delete" => {
                 let i = index()?;
@@ -709,28 +1067,34 @@ pub fn apply_preset_stop(g: &GradientPreset, p: &Value, fg: [f32; 4], bg: [f32; 
                     return Err(bad(cmd, "a gradient keeps at least 2 opacity stops"));
                 }
                 os.remove(i);
+                true
             }
             "opacity" => {
                 let (i, a) = (index()?, opacity()?);
                 os.get_mut(i).ok_or_else(|| bad(cmd, format!("no opacity stop {i}")))?.1 = a;
+                false
             }
             o => return Err(bad(cmd, format!("unknown action `{o}` for opacity stops (add|move|delete|opacity)"))),
-        }
+        };
         os.sort_by(|a, b| a.0.total_cmp(&b.0));
         if os.len() > 1024 {
             return Err(bad(cmd, "too many opacity stops (max 1024)"));
         }
-        // Fully opaque again (the materialized ends left after edits, say): store as no opacity
-        // stops, like `fill_stops` reads them, instead of pinning explicit 100 % ends.
-        if os.iter().all(|o| (o.1 - 1.0).abs() < 1e-6) {
+        // Fully opaque stops normally collapse to an empty list. Keep explicit imported stops
+        // and their midpoints while the stop positions stay the same.
+        let keeps_imported_stops = !topology_changed && !out.opacity.is_empty() && !out.opacity_midpoints.is_empty();
+        if !keeps_imported_stops && os.iter().all(|o| (o.1 - 1.0).abs() < 1e-6) {
             os.clear();
+        }
+        if topology_changed || os.is_empty() {
+            out.opacity_midpoints.clear();
         }
         out.opacity = os;
         return Ok(out);
     }
     let mut stops = out.stops.clone();
     stops.sort_by(|a, b| a.0.total_cmp(&b.0));
-    match action {
+    let topology_changed = match action {
         "add" => {
             let t = location()?;
             // A new stop takes the colour the gradient has there (Photoshop), unless given.
@@ -742,10 +1106,14 @@ pub fn apply_preset_stop(g: &GradientPreset, p: &Value, fg: [f32; 4], bg: [f32; 
             if stops.len() > 1024 {
                 return Err(bad(cmd, "too many colour stops (max 1024)"));
             }
+            true
         }
         "move" => {
             let (i, t) = (index()?, location()?);
-            stops.get_mut(i).ok_or_else(|| bad(cmd, format!("no colour stop {i}")))?.0 = t;
+            let slot = stops.get_mut(i).ok_or_else(|| bad(cmd, format!("no colour stop {i}")))?;
+            let moved = !slot.0.total_cmp(&t).is_eq();
+            slot.0 = t;
+            moved
         }
         "delete" => {
             let i = index()?;
@@ -756,14 +1124,19 @@ pub fn apply_preset_stop(g: &GradientPreset, p: &Value, fg: [f32; 4], bg: [f32; 
                 return Err(bad(cmd, "a gradient keeps at least 2 colour stops"));
             }
             stops.remove(i);
+            true
         }
         "color" => {
             let (i, c) = (index()?, p.get("color").ok_or_else(|| bad(cmd, "missing `color`")).and_then(|v| stop_color_param(v, cmd))?);
             stops.get_mut(i).ok_or_else(|| bad(cmd, format!("no colour stop {i}")))?.1 = c;
+            false
         }
         o => return Err(bad(cmd, format!("unknown action `{o}` (add|move|delete|color)"))),
-    }
+    };
     stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if topology_changed {
+        out.color_midpoints.clear();
+    }
     out.stops = stops;
     Ok(out)
 }
@@ -778,6 +1151,66 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
 fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "gradient.presets.apply";
     let g = preset_param(s, p, CMD)?;
+    let target = match (p.get("layer"), p.get("at")) {
+        (Some(_), Some(_)) => return Err(bad(CMD, "use either layer or at for a canvas drop")),
+        (Some(value), None) => Some(value.as_u64().map(LayerId).ok_or_else(|| bad(CMD, "layer must be a layer ID"))?),
+        (None, Some(at)) => {
+            let point = at.as_array().filter(|xy| xy.len() == 2).ok_or_else(|| bad(CMD, "at must be [x, y]"))?;
+            let pixel =
+                |coord: &Value| coord.as_i64().and_then(|n| i32::try_from(n).ok()).ok_or_else(|| bad(CMD, "at must contain integer document coordinates"));
+            let (x, y) = (pixel(&point[0])?, pixel(&point[1])?);
+            let doc = &s.active().ok_or(crate::EngineError::NoDocument)?.doc;
+            if !doc.bounds().contains(x, y) {
+                return Ok(json!({"layer": null}));
+            }
+            gradient_drop_target(doc, x, y)
+        }
+        (None, None) => None,
+    };
+    let mut drop_raster = None;
+    if let Some(id) = target {
+        let doc = &s.active().ok_or(crate::EngineError::NoDocument)?.doc;
+        let layer = doc.layer(id).ok_or(crate::EngineError::NoLayer(id))?;
+        match &layer.content {
+            LayerContent::Shape(_) => {
+                let locks = doc.effective_locks(id);
+                if locks.all || locks.pixels {
+                    return Err(bad(CMD, "the drop target shape is locked"));
+                }
+                apply_shape_preset(s, id, &g, "Set Shape Layer Fill")?;
+                return Ok(json!({"layer": id.0, "preset": g.name}));
+            }
+            LayerContent::Fill(fill) => {
+                if doc.effective_locks(id).all {
+                    return Err(bad(CMD, "the drop target fill is locked"));
+                }
+                if matches!(fill, Fill::Gradient { .. }) {
+                    replace_gradient_fill_preset(s, id, &g, "Change gradient preset")?;
+                } else {
+                    let (stops, opacity) = g.fill_stops(s.tools.foreground, s.tools.background);
+                    s.edit("Change gradient preset", |doc, _| {
+                        let mut fill = Fill::gradient(stops, 90.0, 1.0, photocraft_doc::GradientStyle::Linear, false).in_mode(doc.mode);
+                        if let Fill::Gradient { opacity_stops, .. } = &mut fill {
+                            *opacity_stops = opacity;
+                        }
+                        let layer = doc.layer_mut(id).ok_or(crate::EngineError::NoLayer(id))?;
+                        layer.content = LayerContent::Fill(fill);
+                        Ok(())
+                    })?;
+                }
+                return Ok(json!({"layer": id.0, "preset": g.name}));
+            }
+            LayerContent::Text(_) => {
+                if doc.effective_locks(id).all {
+                    return Err(bad(CMD, "the drop target text layer is locked"));
+                }
+                apply_text_overlay(s, id, &g)?;
+                return Ok(json!({"layer": id.0, "preset": g.name}));
+            }
+            LayerContent::Raster(_) => drop_raster = Some((id, !doc.is_background(id) && !doc.effective_locks(id).all)),
+            _ => {}
+        }
+    }
     let stops = g.doc_stops(s.tools.foreground, s.tools.background);
     let angle = crate::gradient_fill_cmds::angle_param(CMD, p, 90.0)?;
     let scale = crate::gradient_fill_cmds::clamp_scale(p.get("scale").and_then(Value::as_f64).unwrap_or(100.0) as f32 / 100.0);
@@ -786,17 +1219,123 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     let id = s.edit("New Gradient Fill Layer", |doc, active| {
         let fill = Fill::gradient(stops, angle, scale, style, reverse).in_mode(doc.mode);
         let layer = Layer::new(doc.next_layer_name("Gradient Fill"), LayerContent::Fill(fill));
-        let id = crate::layer_place::insert_new(doc, *active, layer, crate::layer_place::Place::Auto);
+        let (anchor, place) = if let Some((target, clipped)) = drop_raster {
+            let anchor = if clipped { target } else { unclipped_drop_anchor(doc, target, &layer) };
+            (Some(anchor), crate::layer_place::Place::Above)
+        } else {
+            (*active, crate::layer_place::Place::Auto)
+        };
+        let id = crate::layer_place::insert_new(doc, anchor, layer, place);
+        if let Some((_, clipped)) = drop_raster
+            && let Some(layer) = doc.layer_mut(id)
+        {
+            layer.clipped = clipped;
+        }
         *active = Some(id);
         Ok(id)
     })?;
     Ok(json!({"layer": id.0, "preset": g.name}))
 }
 
+/// An unclipped insert must go past the clipped rows above its slot to preserve their base.
+fn unclipped_drop_anchor(doc: &Document, target: LayerId, layer: &Layer) -> LayerId {
+    let (parent, slot) = crate::layer_place::insertion_point(doc, Some(target), layer, crate::layer_place::Place::Above);
+    let siblings = if parent.is_empty() { doc.layers.as_slice() } else { doc.layer_at(&parent).and_then(Layer::children).unwrap_or_default() };
+    siblings.iter().skip(slot).take_while(|above| above.clipped).last().map_or(target, |above| above.id)
+}
+
+/// Find the uppermost visible content at the drop point, including the interior of type bounds.
+fn gradient_drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Option<LayerId> {
+    let canvas = doc.bounds();
+    let at = photocraft_geom::Rect::from_xywh(x, y, 1, 1);
+    let rendered_alpha = |layer: &Layer| photocraft_compose::render_layer_in(doc, layer, at).get(x, y)[3];
+    let mask_covers = |layer: &Layer| {
+        photocraft_compose::masks::combined_mask(layer, canvas)
+            .map_or_else(|| layer.mask.as_ref().is_none_or(|mask| mask.value(x, y) > 0.0), |mask| mask.sample_channel(x, y, 0) > 0.0)
+    };
+    doc.walk().into_iter().rev().find_map(|(path, _, layer)| {
+        if !(1..=path.len())
+            .all(|depth| doc.layer_at(&path[..depth]).is_some_and(|ancestor| ancestor.visible && ancestor.opacity > 0.0 && mask_covers(ancestor)))
+        {
+            return None;
+        }
+        let board = path.first().and_then(|i| doc.layers.get(*i)).and_then(|top| top.artboard());
+        if board.is_some_and(|board| !board.rect.contains(x, y)) {
+            return None;
+        }
+        if layer.artboard().is_some() {
+            return Some(layer.id);
+        }
+        let hit = match &layer.content {
+            LayerContent::Group(_) => false,
+            // Not measured (#17723): an adjustment under the pointer stops the search, so `apply`
+            // keeps the earlier insert above the active layer instead of editing a layer below.
+            LayerContent::Adjustment(_) => true,
+            LayerContent::Text(text) => text.cache.as_ref().is_some_and(|surface| photocraft_compose::bounds::content_bounds(surface).contains(x, y)),
+            LayerContent::Fill(fill @ Fill::Gradient { .. }) => {
+                let frame = photocraft_compose::fill_frame(layer, canvas);
+                photocraft_compose::gradient_fill::render(fill, at, frame).first().is_some_and(|rgba| rgba[3] > 0.0)
+            }
+            LayerContent::Fill(_) => rendered_alpha(layer) > 0.0,
+            // Effects can still paint at the drop point when Normal raster pixels have zero Fill.
+            LayerContent::Raster(_) if layer.fill_opacity <= 0.0 && layer.blend == BlendMode::Normal && layer.advanced.knockout == Knockout::None => {
+                photocraft_compose::effects::has_effects(layer) && rendered_alpha(layer) > 0.0
+            }
+            _ => layer.surface().is_some_and(|surface| {
+                let mut pixel = [[0.0; 4]; 1];
+                surface.read_rgba_into(at, &mut pixel);
+                pixel[0][3] > 0.0
+            }),
+        };
+        if !hit {
+            return None;
+        }
+        if layer.clipped
+            && let Some((siblings, index, _)) = photocraft_compose::siblings_of(doc, layer.id)
+            && let Some(base) = siblings[..index].iter().rev().find(|sibling| !sibling.clipped)
+            && rendered_alpha(base) <= 0.0
+        {
+            return None;
+        }
+        Some(layer.id)
+    })
+}
+
+fn apply_text_overlay(s: &mut Session, id: LayerId, preset: &GradientPreset) -> Result<()> {
+    let (stops, opacity) = preset.fill_stops(s.tools.foreground, s.tools.background);
+    s.edit("Gradient Overlay", |doc, _| {
+        let mode = doc.mode;
+        let stops = stops.into_iter().map(|(t, color)| (t, color.in_mode(mode))).collect();
+        let mut source = GradientInterpolation::new("smooth", 100.0, stops);
+        source.opacity_stops = opacity;
+        let gradient = Gradient {
+            stops: photocraft_io::gradient_bake::bake_interpolation(&source),
+            opacity_stops: photocraft_io::gradient_bake::bake_interpolation_opacity(&source).unwrap_or_default(),
+            ..Gradient::default()
+        };
+        let target = doc.layer_mut(id).ok_or(crate::EngineError::NoLayer(id))?;
+        target.effects.enabled = true;
+        let overlay = Effect::GradientOverlay {
+            common: photocraft_doc::FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+            gradient,
+            dither: false,
+            interpolation: Some(source),
+        };
+        let items = &mut target.effects.items;
+        if let Some(existing) = items.iter_mut().find(|effect| matches!(effect, Effect::GradientOverlay { .. })) {
+            *existing = overlay;
+        } else {
+            items.push(overlay);
+        }
+        Ok(())
+    })
+}
+
 fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "gradient.presets.new";
     let mut g = if p.get("stops").is_some() { GradientPreset::from_params("", p, CMD)? } else { s.presets().gradient.clone() };
     g.name = unique_name(&s.presets().gradients, str_param(p, "name").unwrap_or("Custom"));
+    g.folder.clear();
     let gi = group_index(&mut s.presets_mut().gradients, str_param(p, "group"));
     s.presets_mut().gradients[gi].items.push(g.clone());
     let group = s.presets().gradients[gi].name.clone();
@@ -851,7 +1390,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: leak(format!(
-                r##"{{"preset":name?,"group":name? (qualifies the preset),{stops},"name":string?=Custom (for explicit stops),"applyToLayer":bool=true (also recolours a selected Gradient Fill layer or fills a selected shape)}} (preset wins over explicit stops; omitting both uses the current gradient; stops may also be evenly spaced colour strings) → {{current,layer?}}"##
+                r##"{{"preset":name?,"group":name? (qualifies the preset),"presetPath":[names]? (exact row path),{stops},"name":string?=Custom (for explicit stops),"applyToLayer":bool=true (also adds a clipped Gradient Fill layer above a selected pixel layer or group, or recolours a selected Gradient Fill layer)}} (preset wins over explicit stops; omitting both uses the current gradient; stops may also be evenly spaced colour strings) → {{current,layer?}}"##
             )),
             enabled: always,
             run: select,
@@ -874,9 +1413,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Gradient Fill Layer from Preset",
             menu: &[],
             shortcut: None,
-            params: leak(format!(
-                r##"{{"preset":name?=current|{stops},"angle":deg=90,"style":"linear|radial|angle|reflected|diamond"="linear","scale":1..1000=100,"reverse":bool}} → {{layer}}"##
-            )),
+            params: r##"{"preset":name?=current,"group":name?,"presetPath":[names]? (exact row path),"name":name? (inline gradient name),"stops":[[t,color],…]?,"transparency":[[t,opacity 0..100],…]?,"angle":deg=90,"style":"linear|radial|angle|reflected|diamond"="linear","scale":1..1000=100,"reverse":bool,"layer":id?,"at":[x,y]? (canvas drop)} → {layer}"##,
             enabled: super::has_doc,
             run: apply,
             journal: true,
@@ -911,9 +1448,31 @@ pub fn specs() -> Vec<CommandSpec> {
             run: reset,
             journal: true,
         },
+        CommandSpec {
+            id: "gradient.presets.appendLegacy",
+            label: "Append Legacy Gradients",
+            menu: &[],
+            shortcut: None,
+            params: r##"{} → {"group","groups","presets"}"##,
+            enabled: always,
+            run: append_legacy,
+            journal: true,
+        },
     ]
 }
 
 #[cfg(test)]
 #[path = "gradient_default_groups_tests.rs"]
 mod gradient_default_groups_tests;
+
+#[cfg(test)]
+#[path = "gradient_panel_click_tests.rs"]
+mod gradient_panel_click_tests;
+
+#[cfg(test)]
+#[path = "gradient_panel_drop_tests.rs"]
+mod gradient_panel_drop_tests;
+
+#[cfg(test)]
+#[path = "gradient_legacy_tests.rs"]
+mod gradient_legacy_tests;

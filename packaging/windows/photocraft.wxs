@@ -11,8 +11,8 @@
     <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of PhotoCraft is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
-    <!-- MSI caches this icon using its Id as the filename. Advertised shortcuts to an
-         .exe need an .exe icon identifier (ICE50), even when the source is an ICO. -->
+    <!-- The Add/Remove Programs icon. MSI caches it under %WINDIR%\Installer\{ProductCode}, using
+         its Id as the filename, so no shortcut takes its icon from here (see StartMenuShortcut). -->
     <Icon Id="PhotocraftIcon.exe" SourceFile="$(var.IconPath)" />
     <Property Id="ARPPRODUCTICON" Value="PhotocraftIcon.exe" />
     <Property Id="ARPURLINFOABOUT" Value="https://getartcraft.com/apps/photocraft" />
@@ -69,7 +69,12 @@
     <ComponentGroup Id="PhotocraftFiles" Directory="INSTALLFOLDER">
       <Component Id="PhotocraftApp" Guid="A6DE41B7-A80F-4C59-A17E-BB68065BF67E">
         <File Id="PhotocraftExe" Source="$(var.BinDir)\photocraft.exe" KeyPath="yes">
-          <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="PhotoCraft" Description="PhotoCraft image editor" WorkingDirectory="INSTALLFOLDER" Advertise="yes" Icon="PhotocraftIcon.exe" IconIndex="0" />
+          <!-- A plain shortcut to photocraft.exe, with the icon embedded in the exe (apps/photocraft/build.rs).
+               An advertised shortcut names the package by its ProductCode and takes its icon from
+               %WINDIR%\Installer\{ProductCode}. Every update is a major upgrade with a new ProductCode,
+               so a copy of it on the desktop or taskbar stopped opening after an update ("The parameter
+               is incorrect"). The exe's path stays the same across updates, so a copy keeps working. -->
+          <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="PhotoCraft" Description="PhotoCraft image editor" WorkingDirectory="INSTALLFOLDER" Advertise="no" />
         </File>
 
         <!-- .pcraft: PhotoCraft's own format; PhotoCraft is its default app. -->

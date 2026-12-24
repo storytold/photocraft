@@ -3,7 +3,7 @@
 
 use serde_json::json;
 
-use super::builtin;
+use super::{builtin, sample};
 
 #[test]
 fn default_gradient_library_has_twelve_reference_groups() {
@@ -78,4 +78,17 @@ fn gradient_presets_list_returns_the_default_library() {
     assert!(s.execute("gradient.presets.select", json!({"preset": "Iridescent_22"})).is_ok());
     assert!(s.execute("gradient.presets.select", json!({"preset": "Off white_01"})).is_ok());
     assert!(s.execute("gradient.presets.select", json!({"preset": "Blue 01"})).is_err());
+}
+
+/// The NaN-position sampling check lives here, in the one test module `gradients.rs` declares.
+mod sample_tests {
+    use super::sample;
+
+    #[test]
+    fn a_nan_position_takes_the_last_stop_instead_of_panicking() {
+        let stops = [(0.0f32, 1.0f32), (0.5, 2.0), (1.0, 3.0)];
+        let lerp = |a: f32, b: f32, u: f32| a + (b - a) * u;
+        assert_eq!(sample(&stops, f32::NAN, lerp), Some(3.0));
+        assert_eq!(sample(&stops, 0.25, lerp), Some(1.5));
+    }
 }
