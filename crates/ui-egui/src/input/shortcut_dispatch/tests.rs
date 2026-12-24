@@ -1431,6 +1431,10 @@ fn legacy_channel_keys_follow_cmyk_lab_and_grayscale() {
         let pressed: Vec<&str> = keys.iter().map(|(key, _)| *key).collect();
         let fired = legacy_channel_fired(true, mode, json!({}), &pressed);
         for ((key, want), log) in keys.iter().zip(&fired) {
+            // A Mac keeps ⌘` for itself (`legacy_channel_keys_mac_tests`).
+            if cfg!(target_os = "macos") && *key == "Cmd+`" {
+                continue;
+            }
             assert_eq!(log, &[want.to_string()], "{mode} {key} with the box on");
         }
     }
