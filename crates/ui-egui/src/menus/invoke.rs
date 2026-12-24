@@ -1351,6 +1351,8 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             let enabled = *slot;
             if id == "view.rulers" {
                 crate::prefs_ui::remember_rulers(app, enabled);
+            } else {
+                crate::guide_select::lock_changed(app, enabled);
             }
             Some(Ok(json!(enabled)))
         }
