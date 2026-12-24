@@ -1445,9 +1445,10 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
         crate::brush_mode_menu::commit_pencil_switch(app, leaving, picked, recorded);
         crate::dialogs::canvas_input::tool_chosen(app);
     }
-    crate::tool_memory::ended_by_tool(app);
-    // A second letter in the same frame must not bring the comparison back.
+    // Before the highlight is asked about: a comparison this ends hands the held letter the tool from before it, not
+    // its Hand or Zoom. It also keeps a second letter in the same frame from bringing the comparison back.
     crate::canvas::compare_split::settle(app);
+    crate::tool_memory::ended_by_tool(app);
 }
 
 /// Runs the press of a command that is not a tool key: the framework's command sources first, else PhotoCraft's own

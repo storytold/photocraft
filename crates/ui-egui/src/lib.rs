@@ -2056,6 +2056,9 @@ mod clone_source_temporary_overlay_tests;
 mod view_compare_split_mode_tests;
 
 #[cfg(test)]
+mod view_compare_task_bar_tests;
+
+#[cfg(test)]
 mod view_compare_views_tests;
 
 #[cfg(test)]

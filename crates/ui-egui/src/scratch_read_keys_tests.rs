@@ -100,6 +100,15 @@ fn the_selection_outline_follows_a_scratch_read_error_transition() {
     holds_then_moves("selection outline", || crate::canvas::outline::SurfaceMask::new(selection, selection.generation(), size).revision());
 }
 
+/// The opened image of a comparison: the canvas runs again, which ends the mode or draws the picture anew.
+#[test]
+fn the_comparison_follows_a_scratch_read_error_transition() {
+    let mut app = app();
+    app.run("select.deselect", json!({})).unwrap();
+    crate::canvas::compare_split::command(&mut app, &json!({"on": true})).unwrap();
+    holds_then_moves("comparison", || crate::canvas::compare_split::canvas_key(&app));
+}
+
 #[test]
 fn the_navigator_picture_draws_again_after_a_scratch_read_error_transition() {
     let mut app = app();

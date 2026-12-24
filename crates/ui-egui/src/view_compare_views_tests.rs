@@ -286,6 +286,7 @@ fn a_view_set_through_the_preferences_starts_its_line_at_the_centre() {
 
 #[test]
 fn inspection_reports_no_task_bar_while_comparing() {
+    // No bar of the edit tools: the comparison's own bar is the only one reported.
     let mut h = harness(None);
     h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [100, 100, 120, 80], "fill": "#0000ff"})).unwrap();
     h.state_mut().ui.panels.context_task_bar = true;
@@ -300,9 +301,10 @@ fn inspection_reports_no_task_bar_while_comparing() {
     assert_eq!(task_bar(&mut h)["visible"], true, "the shape's bar shows before the comparison");
     compare(&mut h, json!({})).unwrap();
     assert!(on(h.state()));
+    h.run_steps(4);
     let bar = task_bar(&mut h);
-    assert_eq!(bar["visible"], false, "the comparison draws none: {bar}");
-    assert!(bar["rect"].is_null());
+    assert_eq!(bar["visible"], true, "the comparison's own bar is the one reported: {bar}");
+    assert!(matches!(h.state().ui.task_bar_track.context, crate::state::TaskBarContext::Compare { .. }), "not the shape's bar");
     compare(&mut h, json!({})).unwrap();
     assert!(!on(h.state()));
     h.run_steps(6);
