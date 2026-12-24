@@ -53,6 +53,25 @@ fn paste_outside_is_named_paste_outside() {
     one_step_named("edit.pasteSpecial.pasteOutside", "Paste Outside");
 }
 
+/// Whole layers copied without a selection (#29650) are pasted by the layer path, which names its step "Paste"; Paste
+/// Into and Paste Outside leave that name alone.
+#[test]
+fn whole_layers_pasted_into_a_selection_stay_paste() {
+    for command in ["edit.pasteSpecial.pasteInto", "edit.pasteSpecial.pasteOutside"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 40, "height": 30, "background": "white"})).unwrap();
+        s.execute("layer.new.group", json!({"name": "Group"})).unwrap();
+        s.execute("edit.copy", json!({})).unwrap();
+        assert!(s.clipboard.as_ref().is_some_and(|c| c.layers.is_some()), "{command}: whole layers copied");
+        s.execute("select.rect", json!({"x": 20, "y": 10, "width": 8, "height": 8})).unwrap();
+        let past = s.active().unwrap().history.past_len();
+        s.execute(command, json!({})).unwrap_or_else(|e| panic!("{command}: {e}"));
+        let history = &s.active().unwrap().history;
+        assert_eq!(history.past_len(), past + 1, "{command}: one step");
+        assert_eq!(history.entries().last().map(|e| e.as_str()), Some("Paste"), "{command}");
+    }
+}
+
 #[test]
 fn plain_paste_stays_paste() {
     one_step_named("edit.paste", "Paste");
