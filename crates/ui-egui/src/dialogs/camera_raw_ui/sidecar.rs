@@ -392,6 +392,12 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
         return Stored::Skipped;
     }
     let Some(path) = raw.path.as_deref() else { return Stored::Skipped };
+    // A raw that let its develop go, whose file is no longer the one that joined the dialog: what would be written is
+    // the other photograph's now. Nothing is, and the caller keeps the raw where its changes are.
+    if let Err(error) = super::resident::same_file_beside(app, raw) {
+        crate::notices::error(app, error);
+        return Stored::Skipped;
+    }
     let failed = |app: &mut PhotocraftApp, name: &str, error: &str| {
         crate::notices::error(app, crate::i18n::fmt(tl!("Could not write {name}: {error}"), &[("name", name), ("error", error)]));
         Stored::Failed

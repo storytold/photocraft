@@ -53,6 +53,7 @@ mod filmstrip;
 mod menu;
 mod open;
 pub(crate) mod proxy;
+pub(crate) mod resident;
 mod save_images;
 mod sidecar;
 
@@ -739,22 +740,41 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
     // A raw queued by an open (`queue_open_dialog`) shows its dialog on the next pass; the shelf keeps it as the
     // filmstrip's tile while it is shown. The workspace can't add a tile once it is open, so it waits for raws
     // still opening in the background: raws opened together share one filmstrip (#23540).
-    if app.raw.is_none()
-        && !app.raw_shelf.is_empty()
-        && !raw_still_opening(app)
-        && let Err(e) = filmstrip::open_held(app, ctx, 0)
-    {
-        // The document stays open, developed with the defaults.
-        let held = app.raw_shelf.remove(0);
-        if held.raw.trash {
-            filmstrip::report_dropped_marks(app, vec![held.raw.clone()], filmstrip::Dropped::NotShown);
+    if app.raw.is_none() && !app.raw_shelf.is_empty() && !raw_still_opening(app) {
+        // The dialog opens on the first raw that can be shown. One that let its develop go and can't be developed
+        // again now (its file is away) keeps its place when it holds an edit or a mark, and the next one is tried:
+        // a review that returns after a failed Open loses nothing to it.
+        let mut at = 0;
+        while at < app.raw_shelf.len() {
+            if resident::stalled(app, at) {
+                at += 1;
+                continue;
+            }
+            let seen = resident::at_path(app, at);
+            let Err(e) = filmstrip::open_held(app, ctx, at) else { break };
+            if resident::stall(app, at, seen) {
+                // Said where it stays when another raw shows, or none does.
+                crate::notices::error(app, e.clone());
+                app.ui.status = e;
+                app.ui.status_error = true;
+                at += 1;
+                continue;
+            }
+            // The document stays open, developed with the defaults.
+            let held = app.raw_shelf.remove(at);
+            // Without its develop it has nothing to show as a document.
+            resident::close_released(app, held.raw.document);
+            if held.raw.trash {
+                filmstrip::report_dropped_marks(app, vec![held.raw.clone()], filmstrip::Dropped::NotShown);
+            }
+            // No dialog is left to list the marks of a failed Open: their files stay.
+            if app.raw_shelf.is_empty() {
+                filmstrip::drop_marks(app);
+            }
+            app.ui.status = e;
+            app.ui.status_error = true;
+            break;
         }
-        // No dialog is left to list the marks of a failed Open: their files stay.
-        if app.raw_shelf.is_empty() {
-            filmstrip::drop_marks(app);
-        }
-        app.ui.status = e;
-        app.ui.status_error = true;
     }
     let events = hosted_mut(app).map(Hosted::take_events).unwrap_or_default();
     for event in events {
@@ -921,3 +941,7 @@ mod save_images_tests;
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod contract_tests;
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod resident_tests;

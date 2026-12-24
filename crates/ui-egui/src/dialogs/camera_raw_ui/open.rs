@@ -122,6 +122,9 @@ pub fn queue_open_dialog(
         original_from_sidecar: false,
     };
     super::filmstrip::tell_of_mark(app, document, name, path, raw.file.as_ref());
+    // The raws that joined before, beyond the few the dialog keeps developed, let their pixels go. This one keeps
+    // its own until the next joins or the dialog shows: what its open still does (a script event) finds them.
+    super::resident::trim(app);
     let held = super::filmstrip::HeldRaw::new(app, raw);
     app.raw_shelf.push(held);
     Ok(())
@@ -163,8 +166,10 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
     let kept = kept.map(|kept| super::filmstrip::resume_settings(app, &mut raw, kept)).transpose()?;
     let index = document_index(app, raw.document).ok_or("the raw document was closed")?;
     app.session.set_active(index);
-    let (layer, surf, _) = crate::distort_ui::active_pixels(app)?;
     attach_decode(&mut raw);
+    // A filmstrip raw whose develop was let go is developed again, as its open developed it.
+    super::resident::restore(app, &raw)?;
+    let (layer, surf, _) = crate::distort_ui::active_pixels(app)?;
     if let Some((params, original)) = kept {
         return open_raw_pixels(app, ctx, layer, surf, params, RawStart { raw, original: Some(original), auto_tone: false });
     }
@@ -303,7 +308,17 @@ pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: 
         (None, Some(p)) => Some(photocraft_engine::jobs::OpenSource::Path(p.clone())),
         _ => None,
     };
-    let Some(source) = source.filter(|_| tuning != as_opened) else {
+    // A filmstrip raw whose develop was let go has no pixels to apply the settings to: it is developed from its file.
+    let released = super::resident::released(app, raw.document);
+    if released && source.is_none() {
+        return Err("the raw file is not available to develop".into());
+    }
+    // Its thumbnail and settings are the opened photograph's: another file at its path is not developed with them.
+    super::resident::same_file_beside(app, raw)?;
+    // The develop reads it from a handle that is still that file, wherever it runs.
+    #[cfg(not(target_arch = "wasm32"))]
+    let joined = released.then(|| raw.file.clone());
+    let Some(source) = source.filter(|_| tuning != as_opened || released) else {
         let defaults = app.session.prefs().raw_defaults.clone();
         return finish_open_raw(app, index, params.clone(), None, raw, &defaults);
     };
@@ -315,7 +330,11 @@ pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: 
             photocraft_engine::jobs::OpenSource::Bytes(b) => b,
             #[cfg(not(target_arch = "wasm32"))]
             photocraft_engine::jobs::OpenSource::Path(p) => {
-                std::sync::Arc::new(read_raw_file(&p).map_err(|e| photocraft_engine::EngineError::Other(format!("{p}: {e}")))?)
+                let read = match &joined {
+                    Some(joined) => super::resident::read_joined(&name, &p, joined.as_ref()),
+                    None => read_raw_file(&p).map_err(|e| format!("{p}: {e}")),
+                };
+                std::sync::Arc::new(read.map_err(photocraft_engine::EngineError::Other)?)
             }
             #[cfg(target_arch = "wasm32")]
             photocraft_engine::jobs::OpenSource::Path(p) => return Err(photocraft_engine::EngineError::Other(format!("{p}: cannot read files here"))),
@@ -743,8 +762,13 @@ const MAX_RAW_REREAD_BYTES: u64 = 2 << 30;
 /// stops one byte past the cap.
 #[cfg(not(target_arch = "wasm32"))]
 fn read_raw_file(path: &str) -> std::io::Result<Vec<u8>> {
+    read_raw_handle(&std::fs::File::open(path)?)
+}
+
+/// [`read_raw_file`] of an opened file.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn read_raw_handle(mut file: &std::fs::File) -> std::io::Result<Vec<u8>> {
     use std::io::{Error, ErrorKind, Read};
-    let file = std::fs::File::open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(Error::new(ErrorKind::InvalidInput, "not a regular file"));
@@ -755,7 +779,7 @@ fn read_raw_file(path: &str) -> std::io::Result<Vec<u8>> {
     let expected = usize::try_from(metadata.len()).map_err(|_| Error::new(ErrorKind::InvalidData, "file is too large"))?;
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(expected).map_err(|_| Error::new(ErrorKind::OutOfMemory, "cannot reserve RAW read buffer"))?;
-    file.take(MAX_RAW_REREAD_BYTES + 1).read_to_end(&mut bytes)?;
+    Read::by_ref(&mut file).take(MAX_RAW_REREAD_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_RAW_REREAD_BYTES {
         return Err(Error::new(ErrorKind::InvalidData, "file is too large"));
     }

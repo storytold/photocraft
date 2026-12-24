@@ -691,6 +691,8 @@ pub struct PhotocraftApp {
     /// Raws just opened interactively, waiting in the open-time Camera Raw dialog (shown on the
     /// next frame, which has the egui context); several share it in a filmstrip.
     pub(crate) raw_shelf: Vec<camera_raw_ui::HeldRaw>,
+    /// Which of those raws hold their default develop, and what the others kept of theirs.
+    pub(crate) raw_pixels: camera_raw_ui::resident::Pixels,
     /// The open-time re-develops (or their Camera Raw steps) running in the background, one per
     /// raw being opened.
     pub(crate) raw_redevelop: Vec<camera_raw_ui::Redevelop>,

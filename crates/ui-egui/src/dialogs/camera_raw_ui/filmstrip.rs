@@ -19,6 +19,8 @@ const THUMB_SIDE: usize = 240;
 
 /// A raw waiting in the open-time dialog: opened (developed with the defaults) and reviewed
 /// before Open keeps it.
+/// Its document keeps the developed pixels only while it is among the few the dialog holds developed
+/// (`super::resident`); the thumbnail here is made before they go.
 pub struct HeldRaw {
     pub raw: RawOpen,
     /// Its settings and the settings it started from (its sidecar's, or the defaults) once it
@@ -34,7 +36,7 @@ pub struct HeldRaw {
 }
 
 /// A raw's default develop at thumbnail size: straight RGBA, `w`×`h`.
-struct ThumbPixels {
+pub(super) struct ThumbPixels {
     px: Vec<[f32; 4]>,
     w: usize,
     h: usize,
@@ -42,9 +44,16 @@ struct ThumbPixels {
 
 impl HeldRaw {
     pub(super) fn new(app: &PhotocraftApp, raw: RawOpen) -> Self {
-        let px = super::open::document_index(app, raw.document).and_then(|i| thumbnail_pixels(app, i));
+        // A raw whose develop was let go has no pixels to read: the thumbnail made from them was kept.
+        let px = super::resident::thumbnail(app, raw.document)
+            .unwrap_or_else(|| super::open::document_index(app, raw.document).and_then(|i| thumbnail_pixels(app, i)).map(std::sync::Arc::new));
         let thumb = px.as_ref().and_then(|t| thumb_image(app, raw.document, &t.px, t.w, t.h));
-        HeldRaw { raw, kept: None, thumb, thumb_px: px.map(std::sync::Arc::new), tex: None }
+        HeldRaw { raw, kept: None, thumb, thumb_px: px, tex: None }
+    }
+
+    /// Its default develop at thumbnail size, when it had pixels to make one from.
+    pub(super) fn thumbnail(&self) -> Option<std::sync::Arc<ThumbPixels>> {
+        self.thumb_px.clone()
     }
 }
 
@@ -57,7 +66,7 @@ fn thumb_image(app: &PhotocraftApp, document: photocraft_doc::DocId, px: &[[f32;
 
 /// The pixels of a filmstrip thumbnail of document `index` (a just-developed raw: its first pixel
 /// layer), straight RGBA, with their width and height.
-fn thumbnail_pixels(app: &PhotocraftApp, index: usize) -> Option<ThumbPixels> {
+pub(super) fn thumbnail_pixels(app: &PhotocraftApp, index: usize) -> Option<ThumbPixels> {
     let doc = &app.session.documents().get(index)?.doc;
     let surf = doc.layers.iter().find_map(|l| l.surface())?;
     let area = doc.bounds();
@@ -180,7 +189,13 @@ pub(super) fn sync_pictures(app: &mut PhotocraftApp, ctx: &egui::Context) {
 pub(super) fn open_held(app: &mut PhotocraftApp, ctx: &egui::Context, i: usize) -> Result<(), String> {
     let held = app.raw_shelf.get(i).ok_or("no raw file at that place in the filmstrip")?;
     let (raw, kept) = (held.raw.clone(), held.kept.clone());
-    open_raw_with(app, ctx, raw, kept)
+    let document = raw.document;
+    let shown = open_raw_with(app, ctx, raw, kept);
+    if shown.is_ok() {
+        super::resident::shown(app, document);
+    }
+    super::resident::trim(app);
+    shown
 }
 
 /// Shows raw `to` of the filmstrip; the one being left keeps its settings, and its thumbnail
@@ -379,9 +394,17 @@ fn default_auto_settings(app: &PhotocraftApp, raw: &RawOpen) -> Option<CameraRaw
     if !app.session.prefs().raw_defaults.apply_auto_tone {
         return None;
     }
-    let st = app.session.documents().get(super::open::document_index(app, raw.document)?)?;
-    let surf = st.doc.layers.iter().find_map(|l| l.surface())?;
-    let (area, w, h) = super::convert::preview_area(st.doc.bounds(), surf).ok()?;
+    // A raw whose develop was let go was asked while it had its pixels.
+    if let Some(auto) = super::resident::auto(app, raw.document) {
+        return auto;
+    }
+    auto_settings(&app.session.documents().get(super::open::document_index(app, raw.document)?)?.doc)
+}
+
+/// What Auto gives the raw developed into `doc`.
+pub(super) fn auto_settings(doc: &photocraft_doc::Document) -> Option<CameraRaw> {
+    let surf = doc.layers.iter().find_map(|l| l.surface())?;
+    let (area, w, h) = super::convert::preview_area(doc.bounds(), surf).ok()?;
     let (proxy, ..) = super::convert::box_proxy(surf, area, w, h);
     let mut p = CameraRaw::default();
     // From the proxy the dialog would use, so showing a raw doesn't change what Auto gives it.
@@ -1237,6 +1260,13 @@ fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<
 fn marks_changed(raw: &RawOpen) -> bool {
     let shown = |marks: &photocraft_io::camera_raw_xmp::Marks| (marks.rating.min(5), marks.label.as_deref().and_then(RawLabel::from_xmp));
     shown(&raw.marks) != shown(&raw.read_marks)
+}
+
+/// Whether `held` has something of the user's that only its place in the filmstrip keeps: an edit, a changed rating or
+/// label, a delete mark, or a sidecar write that is not settled.
+pub(super) fn holds_changes(held: &HeldRaw) -> bool {
+    let edited = has_done_edits(&held.raw, held.kept.as_ref().map(|(current, original)| (current, original)));
+    edited || held.raw.trash || marks_changed(&held.raw) || held.raw.sidecar_saved.is_some() || held.raw.unconfirmed.is_some()
 }
 
 fn has_done_edits(raw: &RawOpen, settings: Option<(&CameraRaw, &CameraRaw)>) -> bool {
