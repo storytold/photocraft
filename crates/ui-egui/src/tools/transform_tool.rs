@@ -663,6 +663,9 @@ mod smart_object_bar_tests;
 mod smart_object_mode_bar_tests;
 
 #[cfg(test)]
+mod distorted_box_fields_tests;
+
+#[cfg(test)]
 mod bar_mode_key_tests;
 
 #[cfg(test)]
