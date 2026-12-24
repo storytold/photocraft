@@ -1,5 +1,7 @@
 //! #28406: a tool preset set whose file is damaged or gone is refused in plain words that name it, without the id of
 //! the command that refused it, and the list stays as it was.
+// The scripted file service, real files and jobs that run in the background are the desktop's.
+#![cfg(not(target_arch = "wasm32"))]
 
 use craft::host::{Picked, ScriptedFiles};
 use photocraft_engine::presets::PresetsExt;
@@ -111,11 +113,7 @@ fn a_running_job_refuses_a_set_without_the_command() {
         let gate = Arc::new(AtomicBool::new(false));
         let open = gate.clone();
         let work = move |ctx: &photocraft_engine::jobs::JobCtx| {
-            // Bounded, so a target that runs the work inline (wasm) ends the job instead of hanging the test.
-            for _ in 0..10_000 {
-                if open.load(Ordering::Relaxed) {
-                    break;
-                }
+            while !open.load(Ordering::Relaxed) {
                 ctx.check()?;
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
