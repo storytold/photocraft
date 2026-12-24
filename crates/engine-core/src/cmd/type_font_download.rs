@@ -163,16 +163,16 @@ mod new_fonts {
         s.stale_type_layers = s.refresh_type_layers(&layers);
     }
 
-    /// The type layers of every open document (and of its first History snapshot, the document as
-    /// opened) that use one of `families` and show our own layout.
+    /// The type layers of every open document (and of the document as opened, which its first History
+    /// snapshot shows) that use one of `families` and show our own layout.
     fn pick(s: &Session, families: &[String]) -> Vec<TypeLayerRef> {
         let mut layers: Vec<TypeLayerRef> = Vec::new();
         for st in s.documents() {
-            let first = st.snapshots().iter().find(|snap| snap.id == 0).map(|snap| &snap.doc);
+            let opened = st.opened_document();
             // While it still is the open document, a layer picked there is picked in the snapshot
             // too (without checking it twice).
-            let shared = first.is_some_and(|f| Arc::ptr_eq(f, &st.doc));
-            let first = first.filter(|_| !shared);
+            let shared = Arc::ptr_eq(opened, &st.doc);
+            let first = (!shared).then_some(opened);
             for (doc, first_snapshot) in std::iter::once((&st.doc, false)).chain(first.map(|d| (d, true))) {
                 for (_, _, l) in doc.walk() {
                     if let LayerContent::Text(t) = &l.content
