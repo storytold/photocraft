@@ -147,6 +147,11 @@ pub(super) fn duplicate_channel(s: &mut Session, p: &Value) -> Result<Value> {
             // Photoshop makes a multichannel document; ours is grayscale with the channel as pixels.
             let doc = gray_document(&ch.name, &src.doc, &read_plane(&ch.surface, area));
             let i = s.add_document(doc, None);
+            if let Some(st) = s.active_mut() {
+                st.history.set_current_label("Duplicate Channel");
+                // The copy has never been saved; closing it must ask before discarding it.
+                st.saved_revision = 0;
+            }
             Ok(json!({ "document": i }))
         }
         _ => {
