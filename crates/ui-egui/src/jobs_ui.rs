@@ -1189,6 +1189,14 @@ pub(crate) fn after_open(
     {
         st.source_filename = Some(source_filename);
     }
+    // A `.pcraft` that opened read-only is damaged, or holds another format (Affinity, Krita).
+    // Save suggests another name for either: the file must stay as it is.
+    if std::path::Path::new(name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case(photocraft_format::EXTENSION))
+        && let Some(st) = app.session.document_mut(document)
+        && st.source_read_only
+    {
+        st.source_filename = Some(crate::open_prompt::recovered_name(name));
+    }
     if let Some(p) = path {
         app.opened_from(p);
     }
