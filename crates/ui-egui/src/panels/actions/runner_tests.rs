@@ -2656,3 +2656,24 @@ fn a_recorded_folder_copy_keeps_the_layers_the_command_keeps() {
     assert_eq!((seen[1].1, seen[2]), (false, (layers, true)));
     assert_eq!(app.session.active().unwrap().doc.layers.len(), layers, "the open document keeps its layers");
 }
+
+/// #31830: a preset step whose shape was deleted still plays, and the end of the Play says so, also when the step is
+/// in a called action and another action of the set plays after it.
+#[test]
+fn a_played_preset_step_reports_its_missing_shape_at_the_end() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("tool.presets.new", json!({"name": "Old", "tool": "customShape", "options": {"customShape": {"name": "Gone"}}})).unwrap();
+    let first = app.session.actions().list.actions().len();
+    add_action(&mut app, new_action("Parent", vec![("actions.play".into(), json!({"action": "Child"}))]));
+    add_action(&mut app, new_action("Last", vec![("tools.swapColors".into(), json!({}))]));
+    add_action(&mut app, new_action("Child", vec![("tool.presets.select".into(), json!({"preset": "Old"}))]));
+
+    let played = runner::play_targets(&mut app, &[first, first + 1], 0, 0).unwrap().unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    report_play(&mut app, &played);
+    assert!(app.ui.status.contains("Gone"), "{:?}, {played}", app.ui.status);
+
+    let played = runner::play_targets(&mut app, &[first + 1], 0, 0).unwrap().unwrap();
+    report_play(&mut app, &played);
+    assert!(!app.ui.status.contains("Gone"), "the next Play reports only its own steps: {:?}", app.ui.status);
+}

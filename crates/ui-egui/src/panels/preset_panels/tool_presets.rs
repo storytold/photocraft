@@ -178,9 +178,8 @@ fn run_selection_with_action_brush(app: &mut PhotocraftApp, params: Value, defer
         && let Some(stored) = reply["options"].get(CUSTOM_SHAPE).filter(|shape| !shape.is_null())
         && let Err(warning) = apply_custom_shape(app, stored)
     {
-        // The rest of the preset is applied, so this is a notice, not a failed command.
-        app.ui.status.clone_from(&warning);
-        app.ui.status_error = false;
+        // The rest of the preset is applied, so this is a notice, not a failed command. Whoever shows the reply (a
+        // command's side results, an action's report) puts it in the status bar.
         reply["warning"] = json!(warning);
     }
     Ok(reply)

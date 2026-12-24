@@ -27,10 +27,13 @@ pub(crate) fn play_targets(app: &mut PhotocraftApp, targets: &[usize], from: usi
     // A new Play ends a Step by Step or Pause For playback that is waiting for its next step.
     playback::stop(app);
     let (mut last, mut ran) = (None, before);
+    let mut warning: Option<String> = None;
     for (n, &i) in targets.iter().enumerate() {
         let name = app.session.actions().list.action(i).map(PlayRef::of);
         let params = if n == 0 && from > 0 { json!({"action": i, "from": from}) } else { json!({"action": i}) };
         let mut v = app.run("actions.play", params)?;
+        carry_warning(app, &mut v, warning.take());
+        warning = v["warning"].as_str().map(str::to_owned);
         ran = ran.saturating_add(v.get("ran").and_then(Value::as_u64).unwrap_or(0));
         let failed = v.get("failed").is_some_and(Value::is_object) || v.get("stopped").is_some_and(Value::is_object);
         let paused = v.get("paused").filter(|p| p.is_object()).and_then(waiting_dialog).cloned();
@@ -83,6 +86,17 @@ pub(crate) fn token_of(app: &PhotocraftApp, dialog: DialogId) -> Option<u64> {
     paused_token(app, &json!(dialog.value()))
 }
 
+/// Puts `warning`, from an earlier part of the same Play, into its result `v`, or keeps it for the rest of the Play when
+/// `v` is paused. A warning `v` has itself stays.
+fn carry_warning(app: &mut PhotocraftApp, v: &mut Value, warning: Option<String>) {
+    let Some(warning) = warning else { return };
+    if v.get("paused").is_some_and(Value::is_object) {
+        app.paused_playbacks.warning.get_or_insert(warning);
+    } else if v.get("warning").is_none() {
+        v["warning"] = Value::String(warning);
+    }
+}
+
 /// Replay edits synchronously, with view steps handled by the shell in the same order.
 /// Engine steps keep the headless action semantics (no dialogs or background jobs).
 pub(crate) fn play(app: &mut PhotocraftApp, params: &Value) -> photocraft_engine::Result<Value> {
@@ -90,7 +104,11 @@ pub(crate) fn play(app: &mut PhotocraftApp, params: &Value) -> photocraft_engine
     // A new Play ends a Step by Step or Pause For playback that is waiting for its next step (none
     // waits while a playback runs its steps, so a Play Action step never ends its own).
     playback::stop(app);
-    play_owned(app, params, None, &[], &mut PlaybackBudget::new())
+    app.paused_playbacks.warning = None;
+    let mut played = play_owned(app, params, None, &[], &mut PlaybackBudget::new())?;
+    let warning = app.paused_playbacks.warning.take();
+    carry_warning(app, &mut played, warning);
+    Ok(played)
 }
 
 /// A Conditional step: test its condition as the engine does, then play the branch it picks
@@ -647,7 +665,11 @@ impl ActionRunner for ShellRunner<'_> {
             // Headless action playback retains the engine's session-only semantics.
             "tool.presets.select" => {
                 let defer_brush = p.get("deferBrush") == Some(&Value::Bool(true)) && matching_next_tool_preset_brush_step(app, action, i, &p);
-                crate::preset_panels::tool_presets::select_for_action(app, p.clone(), defer_brush)
+                let selected = crate::preset_panels::tool_presets::select_for_action(app, p.clone(), defer_brush);
+                if let Some(warning) = selected.as_ref().ok().and_then(|reply| reply["warning"].as_str()) {
+                    app.paused_playbacks.warning = Some(warning.to_owned());
+                }
+                selected
             }
             // The same successful-command rule as `run_command`, which these steps bypass.
             _ => {
@@ -903,6 +925,12 @@ pub(crate) fn report_play(app: &mut PhotocraftApp, v: &Value) {
         return;
     }
     let Some(failed) = v.get("failed").filter(|f| f.is_object()) else {
+        // Every step ran, but one of them could not do all it recorded: say that instead of the count.
+        if let Some(warning) = v.get("warning").and_then(Value::as_str) {
+            app.ui.status = warning.to_owned();
+            app.ui.status_error = true;
+            return;
+        }
         let ran = v.get("ran").and_then(Value::as_u64).unwrap_or(0);
         app.ui.status = crate::i18n::trn(crate::i18n::current(), ran, "Played {n} step", "Played {n} steps");
         app.ui.status_error = false;
@@ -1138,6 +1166,8 @@ pub(crate) struct PausedPlaybacks {
     pub(super) paused: std::collections::HashMap<u64, PausedPlayback>,
     /// The Step by Step or Pause For playback waiting for its next step ([`playback::tick`]).
     pub(super) timer: Option<playback::Timer>,
+    /// What a step of the Play that is running or paused could not do, though the step succeeded; shown at its end.
+    warning: Option<String>,
 }
 
 impl PausedPlaybacks {
@@ -1443,6 +1473,10 @@ pub fn resume(app: &mut PhotocraftApp, token: u64) -> Result<(), String> {
     app.session.authorize = gate;
     let journal_from = app.session.journal.len();
     let mut played = play_owned(app, &params, owner, inner, &mut PlaybackBudget::new()).map_err(|error| error.to_string());
+    let warning = app.paused_playbacks.warning.take();
+    if let Ok(v) = &mut played {
+        carry_warning(app, v, warning);
+    }
     // The steps played after the pause run outside `PhotocraftApp::run`, so the dialogs they skipped
     // are updated here, as for a step played before it (#14209). A failed step journaled nothing.
     crate::filter_dialog::remember_runs(app, journal_from);
@@ -1475,7 +1509,11 @@ pub fn resume(app: &mut PhotocraftApp, token: u64) -> Result<(), String> {
         let list = app.session.actions().list.actions();
         let rest: Vec<usize> = paused.then.iter().map_while(|then| list.iter().position(|a| a == then)).collect();
         match play_targets(app, &rest, 0, ran) {
-            Ok(Some(r)) => played = Ok(r),
+            Ok(Some(mut r)) => {
+                let warning = v["warning"].as_str().map(str::to_owned);
+                carry_warning(app, &mut r, warning);
+                played = Ok(r);
+            }
             Ok(None) => {}
             Err(e) => played = Err(e),
         }
