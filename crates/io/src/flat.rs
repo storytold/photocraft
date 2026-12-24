@@ -514,10 +514,10 @@ pub(crate) fn apply_flat_format(r: &mut ImportResult, bytes: &[u8], format: Opti
         tga_alpha_to_channel(&mut r.document)?;
     }
     // OpenEXR and Radiance HDR hold linear, scene-referred values (Rec. 709 primaries unless
-    // stated otherwise, and an OpenEXR `Y` is linear luminance): tag them linear sRGB or linear
-    // gray so they display and convert correctly.
+    // stated otherwise, and an OpenEXR `Y` is linear luminance), and so does a portable float map
+    // (#31002): tag them linear sRGB or linear gray so they display and convert correctly.
     let d = &mut r.document;
-    if d.icc_profile.is_none() && matches!(format, Some(Format::OpenExr | Format::Hdr)) {
+    if d.icc_profile.is_none() && format.is_some_and(|format| holds_linear_light(format, d.depth == SampleType::F32)) {
         d.icc_profile = match d.mode {
             ColorMode::Rgb => Some(craft_cms::Builtin::LinearSrgb.profile().to_bytes()),
             ColorMode::Grayscale => Some(craft_cms::builtin::linear_gray().to_bytes()),
@@ -535,6 +535,12 @@ pub(crate) fn apply_flat_format(r: &mut ImportResult, bytes: &[u8], format: Opti
         }
     }
     Ok(())
+}
+
+/// Whether a file of `format` holds linear light: OpenEXR, Radiance HDR, and Netpbm with `float` samples, which is a
+/// portable float map (#30972).
+fn holds_linear_light(format: Format, float: bool) -> bool {
+    matches!(format, Format::OpenExr | Format::Hdr) || (format == Format::Pnm && float)
 }
 
 /// A PQ or HLG image, which the decoder turned into linear light, on primaries
@@ -2328,8 +2334,10 @@ fn contact_value(prop: &str, el: &craft_xml::El) -> craft_xml::El {
 /// band of rows gets what the whole image would (and the same warnings).
 fn prepare_flat(mut img: Image, format: Format, warnings: &mut Vec<String>) -> Result<Image, IoError> {
     use craft_cms::{Builtin, Intent};
-    if img.layout().has_alpha() && !format.caps().alpha {
-        // Flattened over white, as saving a transparent document without transparency does.
+    let float = img.sample_type().is_float();
+    if img.layout().has_alpha() && (!format.caps().alpha || (format == Format::Pnm && float)) {
+        // Flattened over white, as saving a transparent document without transparency does. Netpbm
+        // holds alpha in its integer variants only (#30974).
         img = matte_over_white(&img)?;
         warnings.push(format!("transparency composited over white for {format:?}"));
     }
@@ -2337,9 +2345,8 @@ fn prepare_flat(mut img: Image, format: Format, warnings: &mut Vec<String>) -> R
         img = cmyk_image_to_srgb(&img)?;
         warnings.push(format!("CMYK converted to sRGB for {format:?} through the document's colour profile"));
     }
-    if matches!(format, Format::OpenExr | Format::Hdr) {
-        // OpenEXR and Radiance HDR store linear light (read back as linear sRGB or linear gray,
-        // see [`import_flat`]).
+    if holds_linear_light(format, float) {
+        // Read back as linear sRGB or linear gray, see [`import_flat`].
         if let Some(linear) = convert_rgb(&img, Builtin::LinearSrgb.profile(), Intent::RelativeColorimetric, false, CSample::F32)? {
             img = linear;
         } else if let Some(linear) = convert_gray(&img, craft_cms::builtin::linear_gray(), CSample::F32)? {
@@ -3841,6 +3848,10 @@ mod png_stream_tests;
 
 #[cfg(test)]
 mod jpeg_stream_tests;
+
+#[cfg(test)]
+#[path = "pfm_linear_values_tests.rs"]
+mod pfm_linear_values_tests;
 
 #[cfg(test)]
 mod bilevel_tiff_tests {
