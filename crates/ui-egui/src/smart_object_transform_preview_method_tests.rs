@@ -88,6 +88,7 @@ fn meshes<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Mesh>) {
     match shape {
         egui::Shape::Mesh(mesh) => out.push(mesh),
         egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| meshes(s, out)),
+        egui::Shape::PaintChunk(shapes) => shapes.iter().for_each(|s| meshes(&s.shape, out)),
         _ => {}
     }
 }
