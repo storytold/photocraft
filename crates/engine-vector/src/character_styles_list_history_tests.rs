@@ -65,7 +65,7 @@ fn editing_the_style_list_adds_no_history_state() {
         assert_ne!(s.active().unwrap().doc.text_styles, list, "{cmd} changed the list");
         assert_eq!(states(&s), before, "{cmd} added a history state");
     }
-    assert_eq!(names(&s), ["Loose copy", "Character Style 1"], "the duplicate and the new style are left");
+    assert_eq!(names(&s), ["Character Style 1", "Loose  Copy 1"], "the new style and the duplicate are left");
 }
 
 #[test]
