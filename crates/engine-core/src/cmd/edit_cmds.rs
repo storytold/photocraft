@@ -969,13 +969,21 @@ fn layer_via(s: &mut Session, cut: bool) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let id = active_id(s)?;
     let has_sel = d.doc.selection.is_some();
-    if !has_sel && !cut && crate::layer_multi_cmds::multi(s, &Value::Null) {
+    let several = !cut && crate::layer_multi_cmds::multi(s, &Value::Null);
+    let label = if cut {
+        "Layer Via Cut"
+    } else if several || d.doc.layer(id).is_some_and(|l| l.is_group() && l.artboard().is_none() && l.frame.is_none()) {
+        "Duplicate Layer"
+    } else {
+        "Layer Via Copy"
+    };
+    if !has_sel && several {
         // No selection, several layers selected: copy every one of them (Photoshop, #2777).
-        return crate::layer_multi_cmds::duplicate_selected(s, true, "Layer Via Copy");
+        return crate::layer_multi_cmds::duplicate_selected(s, true, label);
     }
     if !has_sel && !cut {
         // No selection: Layer via Copy duplicates the whole layer (Photoshop).
-        let nid = s.edit("Layer Via Copy", |doc, active| {
+        let nid = s.edit(label, |doc, active| {
             let src = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
             let mut dup = src.duplicate();
             dup.name = doc.copy_name(&src.name);
@@ -994,7 +1002,6 @@ fn layer_via(s: &mut Session, cut: bool) -> Result<Value> {
         return Err(EngineError::Other("Could not complete the command: the selected area is empty".into()));
     }
     let bg = s.tools.background;
-    let label = if cut { "Layer Via Cut" } else { "Layer Via Copy" };
     let nid = s.edit(label, |doc, active| {
         if cut {
             clear_selected(doc, id, bg)?;
@@ -1672,3 +1679,7 @@ mod layer_new_special_modes_tests;
 #[cfg(test)]
 #[path = "edit_paste_special_history_tests.rs"]
 mod edit_paste_special_history_tests;
+
+#[cfg(test)]
+#[path = "layer_via_copy_history_tests.rs"]
+mod layer_via_copy_history_tests;
