@@ -813,6 +813,8 @@ mod stack_cache;
 mod unpack;
 
 #[cfg(test)]
+mod convert_generative_shift_tests;
+#[cfg(test)]
 mod convert_opacity_tests;
 #[cfg(test)]
 mod document_wide_enabled_tests;
