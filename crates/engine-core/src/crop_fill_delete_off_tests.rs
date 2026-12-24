@@ -188,3 +188,56 @@ fn an_unusable_active_layer_leaves_the_fill_to_layer_0() {
         }
     }
 }
+
+/// An active layer whose look wasn't measured is filled together with Layer 0, as with the
+/// Background with Delete Cropped Pixels on, so Layer 0's hidden pixels don't make a plain crop.
+#[test]
+fn a_translucent_active_layer_is_filled_together_with_layer_0() {
+    for (frame, area) in [(grown(), STRIP), (turned(), CORNER)] {
+        let what = frame.to_string();
+        let (mut s, bg, active) = blocks(|l| l.opacity = 0.5);
+        s.edit("Hidden", |doc, _| {
+            let teal = from_rgba(&doc.pixel_format(), TEAL);
+            doc.background_mut().unwrap().surface_mut().unwrap().fill_rect(Rect::new(80, 0, 90, 60), &teal);
+            Ok(())
+        })
+        .unwrap();
+        let before = doc(&s).clone();
+        let past = s.active().unwrap().history.past_len();
+        crop(&mut s, &frame, false, true);
+        let d = doc(&s);
+        assert_layer_0(d, bg, &what);
+        for id in [bg, active] {
+            assert!(pixels(d, id, area).iter().all(|px| px[3] > 0.9), "{what}: both layers are synthesised");
+        }
+        assert_one_step(&mut s, past, &before, &what);
+    }
+}
+
+/// A strip too far from the active layer's pixels to sample within the memory limit doesn't refuse
+/// the crop: the active layer stays transparent there and Layer 0 takes the fill.
+#[test]
+fn a_strip_too_far_from_the_active_pixels_goes_to_layer_0() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 400, "background": "white"})).unwrap();
+    let (bg, id) = s
+        .edit("Low", |doc, active| {
+            let fmt = doc.pixel_format();
+            let mut layer = Layer::raster("Low", fmt);
+            layer.surface_mut().unwrap().fill_rect(Rect::new(0, 380, 40, 400), &from_rgba(&fmt, TEAL));
+            let id = layer.id;
+            doc.layers.push(layer);
+            *active = Some(id);
+            Ok((doc.background().unwrap().id, id))
+        })
+        .unwrap();
+    let r = Rect::new(0, -10, 40, 400);
+    let plain = cropped(&mut s, &json!({"x": r.x0, "y": r.y0, "width": r.width(), "height": r.height()}), false, false);
+    assert_layer_0(&plain, bg, "plain crop");
+    for (cap, own) in [(super::MAX_WIDENED_SAMPLE_BYTES, true), (0, false)] {
+        let mut d = plain.clone();
+        assert!(super::fill_uncovered_within(&mut d, Some(id), &super::Coverage::crop(r, 40, 400), Some(bg), cap).unwrap(), "cap {cap}");
+        let filled = |id| pixels(&d, id, Rect::new(0, 0, 40, 10)).iter().all(|px| px[3] > 0.9);
+        assert_eq!((filled(id), filled(bg)), (own, !own), "cap {cap}");
+    }
+}
