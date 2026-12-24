@@ -252,6 +252,19 @@ fn bad_option_values_are_errors_that_write_nothing() {
     }
 }
 
+/// Preserve Artboard is an option of Artboards to Files: this command doesn't take it, so an artboard stays one.
+#[test]
+fn preserve_artboard_is_not_an_option_here() {
+    let mut s = session();
+    s.execute("layer.new.artboard", json!({"rect": [0, 0, 32, 24]})).unwrap();
+    s.execute("layerComp.new", json!({"name": "Board"})).unwrap();
+    let dir = out_dir();
+    let r = s.execute("file.export.layerCompsToFiles", json!({"dir": dir.0.to_string_lossy(), "format": "psd", "preserveArtboard": false})).unwrap();
+    let last = r["files"].as_array().unwrap().last().unwrap().as_str().unwrap();
+    let doc = photocraft_io::import("x.psd", &std::fs::read(last).unwrap()).unwrap().document;
+    assert!(doc.layers.iter().any(|l| l.artboard().is_some()));
+}
+
 /// What a run warns, for `format` with `options`, over `s`.
 fn warnings_of(mut s: Session, format: &str, options: Value) -> Vec<String> {
     let dir = out_dir();

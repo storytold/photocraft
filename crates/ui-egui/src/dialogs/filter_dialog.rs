@@ -1504,8 +1504,11 @@ pub fn open_smart_edit_with_spec(app: &mut PhotocraftApp, command: &str, label: 
 
 /// The export-to-files options of `command`'s dialog values `map`, as [`command_params`] sends them.
 fn export_to_files_params(command: &str, map: &mut Map<String, Value>) {
-    // The exports to files take the JPEG quality only for a JPEG (a quality would make a WebP lossy).
-    if matches!(command, "file.export.layersToFiles" | "file.export.layerCompsToFiles") && map.get("format").and_then(Value::as_str) != Some("jpg") {
+    // The exports to files take the JPEG quality only for a JPEG (a quality would make a WebP lossy); Layer Comps to
+    // Files also for a PDF, whose JPEG encoding takes it (#13949).
+    let format = map.get("format").and_then(Value::as_str);
+    let takes_quality = format == Some("jpg") || (command == "file.export.layerCompsToFiles" && format == Some("pdf"));
+    if matches!(command, "file.export.layersToFiles" | "file.export.layerCompsToFiles") && !takes_quality {
         map.remove("quality");
     }
     // Layer Comps to Files sends the chosen file type's options only, its quality among them (#13949).
@@ -2208,7 +2211,7 @@ pub(super) fn finish(
         app.session.active().is_some_and(|st| app.filter_preview.as_ref().is_some_and(|p| p.key.doc == st.doc.id) && app.session.job_on(st.doc.id).is_some());
     settle_preview(app, &cmd, &params, outcome.is_ok() && running);
     // A finished Layer Comps to Files says so (#13953); scripts get the reply and no alert. What a file could not hold
-    // (a PNG-8 not interlaced, a profile a PDF with JPEG encoding drops) is reported as well (#13949).
+    // (a PNG-8 not interlaced, spot plates a PDF with JPEG encoding leaves out) is reported as well (#13949).
     if let Ok(r) = &outcome
         && cmd == "file.export.layerCompsToFiles"
     {

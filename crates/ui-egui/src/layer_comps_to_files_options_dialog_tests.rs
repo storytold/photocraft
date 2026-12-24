@@ -267,6 +267,23 @@ fn the_options_reach_the_written_file() {
     assert!(!written(t.path()).windows(4).any(|w| w == b"iCCP"));
 }
 
+/// The editor of a recorded step has the command's plain params, no type rows: a PDF's quality reaches the command, and a
+/// type without one sends none.
+#[test]
+fn a_recorded_steps_quality_is_kept_for_a_pdf() {
+    use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue};
+    let sent = |format: &str| {
+        let fields = DialogFields::from_pairs([
+            ("format", FieldValue::Text(format.into())),
+            ("encoding", FieldValue::Text("jpeg".into())),
+            ("quality", FieldValue::Number(3.0)),
+        ]);
+        crate::filter_dialog::command_params(COMPS, &fields)
+    };
+    assert_eq!(sent("pdf")["quality"].as_f64(), Some(3.0));
+    assert!(sent("png24").get("quality").is_none());
+}
+
 /// Types `text` into the shown Quality row's number field and commits it with Tab; a range alert a value past an end
 /// opens is closed.
 fn type_quality(h: &mut H, text: &str) {

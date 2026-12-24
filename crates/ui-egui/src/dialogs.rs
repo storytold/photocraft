@@ -899,7 +899,8 @@ pub fn open_command_dialog(app: &mut PhotocraftApp, command: &str, label: &str) 
 
 /// Preference entries the engine reads itself, by key: the engine has no settings store, so they cannot move.
 /// Contact Sheet II keeps its folder and font there (#13695); every Color fill keeps the Fill dialog's colour (#17471).
-/// Layer Comps to Files keeps its JPEG quality there, a row the dialog's own memory skips (#13954).
+/// Layer Comps to Files left its JPEG quality there in earlier versions (#13954). The entry is no longer read, and it stays:
+/// moved, it would replace what the dialog itself remembers.
 /// Conditional Mode Change keeps only the last converting dialog run here (#13680).
 const ENGINE_READ: &[&str] = &[
     "ui.layersPanelOptions",
