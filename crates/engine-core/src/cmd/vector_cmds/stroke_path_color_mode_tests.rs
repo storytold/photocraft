@@ -43,7 +43,7 @@ fn stroke_path_refuses_tools_in_32_bit_and_bitmap_documents() {
         (ColorMode::Bitmap, SampleType::U8, "spotHealingBrush", "spot healing brush", BITMAP),
     ];
     for (mode, depth, tool, name, why) in cases {
-        for target in [None, Some(json!("pixels")), Some(Value::Null)] {
+        for target in [None, Some(json!("pixels")), Some(Value::Null), Some(json!({}))] {
             let mut s = session(mode, depth);
             let before = steps(&s);
             let err = stroke(&mut s, tool, target).unwrap_err();

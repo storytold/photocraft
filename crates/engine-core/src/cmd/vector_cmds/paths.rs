@@ -824,10 +824,11 @@ fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::P
 fn stroke_tool_refusal(s: &Session, p: &Value) -> Option<String> {
     use photocraft_color::{ColorMode, SampleType};
     let tool = p.get("tool").and_then(Value::as_str).unwrap_or("brush");
-    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || p.get("target").is_some_and(Value::is_object) {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
         return None;
     }
-    // A colour target the command would paint on, or one that is invalid, is the command's to judge.
+    // A colour target the command would paint on, or one that is invalid, is the command's to judge. An object
+    // target that names no channel (`{}`) paints layer pixels, so it is refused like a missing one.
     if crate::color_channels::target(s, p).map_or(true, |c| c.is_some()) {
         return None;
     }
