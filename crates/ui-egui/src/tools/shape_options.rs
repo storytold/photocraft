@@ -318,7 +318,7 @@ enum LineField {
 
 impl LineField {
     fn id(self) -> egui::Id {
-        egui::Id::new(match self {
+        egui::Id::unique(match self {
             LineField::Weight => "line-weight-unit",
             LineField::W => "line-w-unit",
             LineField::H => "line-h-unit",
