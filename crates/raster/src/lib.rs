@@ -148,6 +148,9 @@ impl Tile {
     }
 
     fn filled(format: &PixelFormat, pixel: &[u8]) -> Self {
+        Tile::from_vec(Tile::filled_bytes(format, pixel))
+    }
+    fn filled_bytes(format: &PixelFormat, pixel: &[u8]) -> Vec<u8> {
         let row_len = TILE_SIZE as usize * format.bytes_per_pixel();
         let mut data = scratch::take_exact(row_len * TILE_SIZE as usize, 0u8);
         if pixel.iter().any(|&b| b != 0) {
@@ -161,7 +164,7 @@ impl Tile {
                 out.copy_from_slice(&row);
             }
         }
-        Tile::from_vec(data)
+        data
     }
     fn from_vec(data: Vec<u8>) -> Self {
         Tile { cell: spill::Cell::new(data) }
@@ -1471,6 +1474,14 @@ impl Surface {
     /// A tile filled with the default pixel (what a missing tile reads as), allocated fallibly.
     pub fn try_default_tile(&self) -> Result<Tile, AllocationError> {
         Tile::try_filled(&self.format, &self.default_pixel)
+    }
+
+    /// A new tile whose bytes, the default pixel at first, `fill` writes before the tile exists: it
+    /// can't move to the scratch disk, or share its storage, while it is being filled.
+    pub fn filled_tile(&self, fill: impl FnOnce(&mut [u8])) -> Arc<Tile> {
+        let mut data = Tile::filled_bytes(&self.format, &self.default_pixel);
+        fill(&mut data);
+        Arc::new(Tile::from_vec(data))
     }
 
     /// A tile of this surface's format filled with `px` (normalised channel values). Sharing one
