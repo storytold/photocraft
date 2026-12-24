@@ -695,6 +695,7 @@ pub(crate) fn upgrade(value: &mut Value) {
     upgrade_eyedropper(o);
     upgrade_magnetic(o);
     upgrade_transform(o);
+    upgrade_selection_edges(o);
     if let Some(v) = o.remove("pen_rubber_band").filter(Value::is_boolean) {
         put(o, &["path_options"], "rubberBand", v);
     }
@@ -837,6 +838,22 @@ fn upgrade_magnetic(o: &mut Map<String, Value>) {
     }
 }
 
+/// The marquees and lassos shared one Feather, and one Anti-alias with the Magic Wand and the fill tools: each tool
+/// starts from the value it showed. A tool preset then applies only its own tool's.
+fn upgrade_selection_edges(o: &mut Map<String, Value>) {
+    if let Some(v) = o.remove("feather").filter(Value::is_number) {
+        for tool in Tool::ALL.into_iter().filter(|tool| ToolOptions::has_feather(*tool)) {
+            put(o, &["selection_feather"], tool.id(), v.clone());
+        }
+    }
+    if let Some(v) = o.remove("anti_alias").filter(Value::is_boolean) {
+        for tool in Tool::ALL.into_iter().filter(|tool| ToolOptions::has_selection_anti_alias(*tool)) {
+            put(o, &["selection_anti_aliases"], tool.id(), v.clone());
+        }
+        put(o, &[], "shared_anti_alias", v);
+    }
+}
+
 fn upgrade_transform(o: &mut Map<String, Value>) {
     for (old, key) in [("transform_reference_point", "showReferencePoint"), ("transform_relative_position", "relativePosition")] {
         if let Some(v) = o.remove(old).filter(Value::is_boolean) {
@@ -871,10 +888,14 @@ pub(crate) fn style_range(style: &str) -> std::ops::RangeInclusive<f32> {
 /// takes the default.
 pub(crate) fn sanitize(o: &mut ToolOptions) {
     o.selection_modes.retain(|id, mode| Tool::from_id(id).is_some_and(ToolOptions::has_selection_mode) && (1..=3).contains(mode));
+    o.selection_feather.retain(|id, _| Tool::from_id(id).is_some_and(ToolOptions::has_feather));
+    o.selection_anti_aliases.retain(|id, _| Tool::from_id(id).is_some_and(ToolOptions::has_selection_anti_alias));
     let d = ToolOptions::default();
     let fit = |v: &mut f32, lo: f32, hi: f32, def: f32| *v = if v.is_nan() { def } else { v.clamp(lo, hi) };
     fit(&mut o.tolerance, 0.0, 255.0, d.tolerance);
-    fit(&mut o.feather, 0.0, 1000.0, d.feather);
+    for feather in o.selection_feather.values_mut() {
+        fit(feather, 0.0, 1000.0, 0.0);
+    }
     fit(&mut o.fill_opacity, 1.0, 100.0, d.fill_opacity);
     fit(&mut o.type_size, 0.1, 1296.0, d.type_size);
     fit(&mut o.pattern_stamp_scale, 1.0, 1000.0, d.pattern_stamp_scale);

@@ -84,8 +84,8 @@ fn empty_ellipse_drags_warn_once_and_keep_one_history_state() {
             for feather in [0.0, 3.0] {
                 for (width, height) in [(1.0, 1.0), (1.0, 4.0), (4.0, 1.0)] {
                     let mut app = app(depth);
-                    app.ui.tool_options.anti_alias = anti_alias;
-                    app.ui.tool_options.feather = feather;
+                    app.ui.tool_options.set_selection_anti_alias(Tool::EllipseMarquee, anti_alias);
+                    app.ui.tool_options.set_feather(Tool::EllipseMarquee, feather);
                     let before = history(&app).0;
                     empty_drag(&mut app, width, height, Modifiers::NONE);
                     assert!(no_selection(&app), "clipped {width}x{height}, AA={anti_alias}, feather={feather}, depth={depth}");
@@ -104,7 +104,7 @@ fn on_canvas_one_pixel_drags_warn() {
     for anti_alias in [false, true] {
         for (width, height) in [(0.8, 0.8), (0.8, 3.0), (3.0, 0.8)] {
             let mut app = app(8);
-            app.ui.tool_options.anti_alias = anti_alias;
+            app.ui.tool_options.set_selection_anti_alias(Tool::EllipseMarquee, anti_alias);
             let before = history(&app).0;
             drag(&mut app, width, height, Modifiers::NONE);
             let (command, params) = app.session.journal.last().unwrap();

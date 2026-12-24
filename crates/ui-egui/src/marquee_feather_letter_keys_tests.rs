@@ -13,8 +13,16 @@ fn harness(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
     app.ui.tool = tool;
-    app.ui.tool_options.feather = 7.0;
+    for tool in Tool::ALL {
+        app.ui.tool_options.set_feather(tool, 7.0);
+    }
     app_harness(app)
+}
+
+/// Every tool with a Feather still has the harness's.
+fn feather_unchanged(h: &Harness<'_, Box<PhotocraftApp>>) -> bool {
+    let options = &h.state().ui.tool_options;
+    Tool::ALL.into_iter().filter(|tool| crate::state::ToolOptions::has_feather(*tool)).all(|tool| options.feather(tool) == 7.0)
 }
 
 /// Clicks a spin button whose name starts with `label` in the options bar, and selects its text.
@@ -62,7 +70,7 @@ fn a_letter_no_unit_holds_picks_its_tool_and_keeps_feather() {
         type_text(&mut h, typed);
         h.run_steps(4);
         assert_eq!(h.state().ui.tool, Tool::PathSelection, "{tool:?}, typed {typed}");
-        assert_eq!(h.state().ui.tool_options.feather, 7.0, "{tool:?}, typed {typed}: Feather unchanged");
+        assert!(feather_unchanged(&h), "{tool:?}, typed {typed}: Feather unchanged");
         assert!(h.state().session.active().unwrap().doc.selection.is_some(), "the abandoned draft's Escape deselects nothing");
     }
 }
@@ -74,7 +82,7 @@ fn unit_letters_stay_text_and_commit() {
     type_text(&mut h, "12px");
     key(&mut h, Key::Enter, Modifiers::NONE);
     assert_eq!(h.state().ui.tool, Tool::RectMarquee);
-    assert_eq!(h.state().ui.tool_options.feather, 12.0);
+    assert_eq!(h.state().ui.tool_options.feather(Tool::RectMarquee), 12.0);
 }
 
 #[test]
@@ -122,7 +130,7 @@ fn shift_and_a_shared_letter_step_its_tools_from_the_field() {
         type_shifted(&mut h, 'q');
         h.run_steps(4);
         assert_eq!(h.state().ui.tool, want);
-        assert_eq!(h.state().ui.tool_options.feather, 7.0, "Feather unchanged");
+        assert!(feather_unchanged(&h), "Feather unchanged");
     }
 }
 
@@ -137,7 +145,7 @@ fn without_the_shift_preference_a_shared_letter_cycles_from_the_field() {
         type_text(&mut h, "q");
         h.run_steps(4);
         assert_eq!(h.state().ui.tool, want);
-        assert_eq!(h.state().ui.tool_options.feather, 7.0, "Feather unchanged");
+        assert!(feather_unchanged(&h), "Feather unchanged");
     }
 }
 

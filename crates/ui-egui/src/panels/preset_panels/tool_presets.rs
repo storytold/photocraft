@@ -202,15 +202,15 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
         if old_pen_preset {
             c.remove("pen_path_mode_op");
         }
-        let sample_all = tool.and_then(crate::tool_reset::sample_all_key);
         for (key, mut value) in o {
             let field = key.as_str();
             if field == ZOOM_RESIZES_WINDOWS {
                 continue;
             }
-            if field == "sample_all" && tool.is_some() {
-                let (Some(sample_key), Some(map)) = (&sample_all, value.as_object_mut()) else { continue };
-                map.retain(|name, _| name == sample_key);
+            if let Some(tool) = tool.filter(|_| crate::tool_reset::PER_TOOL_FIELDS.contains(&field)) {
+                let own = crate::tool_reset::own_entry(&app.ui.tool_options, tool, field);
+                let (Some((own, _)), Some(map)) = (own, value.as_object_mut()) else { continue };
+                map.retain(|name, _| *name == own);
             } else if NOT_IN_PRESETS.contains(&field) || keys.is_some_and(|keys| !keys.contains(&field)) {
                 continue;
             }
@@ -262,11 +262,11 @@ pub(crate) fn new_params(app: &PhotocraftApp, tool: Tool) -> Value {
     if let Some(transform) = own.get_mut("transform").and_then(Value::as_object_mut) {
         transform.insert("showReferencePoint".into(), json!(app.session.prefs().tools.show_reference_point));
     }
-    // Sample All Layers is each tool's own (#5524): store `tool`'s alone.
-    if let Some(k) = crate::tool_reset::sample_all_key(tool)
-        && let Some(v) = all.get("sample_all").and_then(|m| m.get(&k))
-    {
-        own.insert("sample_all".into(), json!({ k: v }));
+    // Sample All Layers (#5524), Feather and Anti-alias are each tool's own: store `tool`'s alone.
+    for field in crate::tool_reset::PER_TOOL_FIELDS {
+        if let Some((k, v)) = crate::tool_reset::own_entry(&app.ui.tool_options, tool, field) {
+            own.insert(field.into(), json!({ k: v }));
+        }
     }
     // Resize Windows to Fit is Preferences › Zoom Resizes Windows (#18192).
     if tool == Tool::Zoom {
@@ -383,20 +383,20 @@ mod tests {
     fn new_tool_preset_stores_only_its_tools_options() {
         let mut app = app();
         app.ui.tool = Tool::RectMarquee;
-        app.ui.tool_options.feather = 5.0;
+        app.ui.tool_options.set_feather(Tool::RectMarquee, 5.0);
         let p = new_params(&app, Tool::RectMarquee);
         let r = app.run("tool.presets.new", p).unwrap();
         let name = r["name"].as_str().unwrap().to_string();
         let stored = app.session.presets().tool_presets.iter().find(|t| t.name == name).unwrap().options["toolOptions"].as_object().unwrap().clone();
-        assert_eq!(stored["feather"], json!(5.0));
+        assert_eq!(stored["selection_feather"], json!({"rectMarquee": 5.0}));
         assert!(stored.keys().all(|k| !k.starts_with("crop") && !k.starts_with("move")), "{stored:?}");
         let mut flipped = serde_json::to_value(&app.ui.tool_options).unwrap();
         flip_bools(&mut flipped);
-        flipped["feather"] = json!(0.0);
+        flipped["selection_feather"] = json!({"rectMarquee": 1.0, "lasso": 2.0});
         *app.ui.tool_options = serde_json::from_value(flipped.clone()).unwrap();
         select(&mut app, &name);
         let after = serde_json::to_value(&app.ui.tool_options).unwrap();
-        assert_eq!(after["feather"], json!(5.0));
+        assert_eq!(after["selection_feather"], json!({"rectMarquee": 5.0, "lasso": 2.0}), "the Lasso's Feather is not this preset's");
         for (key, value) in flipped.as_object().unwrap().iter().filter(|(key, _)| !stored.contains_key(*key)) {
             assert_eq!(&after[key], value, "{key} is not this preset's option");
         }

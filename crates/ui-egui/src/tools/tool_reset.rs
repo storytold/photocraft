@@ -11,9 +11,9 @@
 //!
 //! What a tool's options are: [`ToolOptions`] is one struct, not one per tool, and a few fields
 //! are shared by the tools that show them (Tolerance, Anti-alias and Contiguous by the Magic Wand,
-//! Paint Bucket and Magic Eraser; Feather by the marquees and lassos; Strength by Blur, Sharpen and
-//! Smudge). Resetting one of those tools resets the shared field too. Sample All Layers is kept per
-//! tool, as in Photoshop, so resetting a tool resets only its own.
+//! Paint Bucket and Magic Eraser; Strength by Blur, Sharpen and Smudge). Resetting one of those
+//! tools resets the shared field too. Sample All Layers and the marquees' and lassos' Feather and
+//! Anti-alias are kept per tool, so resetting a tool resets only its own.
 //! [`reset_options`] lists the fields of each tool. The selection tools also go back to New
 //! Selection, and the painting tools (the ones with a brush in the options bar) get their starting
 //! brush (`paint_mouse::fresh_brush`: the Brush tool's 13 px soft round, the default brush for the
@@ -215,6 +215,12 @@ pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
     if ToolOptions::has_selection_mode(tool) {
         o.set_selection_mode(tool, 0);
     }
+    if ToolOptions::has_feather(tool) {
+        o.set_feather(tool, 0.0);
+    }
+    if ToolOptions::has_selection_anti_alias(tool) {
+        o.set_selection_anti_alias(tool, true);
+    }
     let keys = option_keys(tool);
     let kept = kept_by_reset_tool(tool);
     if keys.is_empty() {
@@ -268,6 +274,20 @@ pub fn sample_all_key(tool: Tool) -> Option<String> {
     m.into_iter().find(|(k, v)| b.get(k) != Some(v)).map(|(k, _)| k)
 }
 
+/// The fields that hold one entry per tool: a preset stores and applies its own tool's alone.
+pub(crate) const PER_TOOL_FIELDS: [&str; 3] = ["sample_all", "selection_feather", "selection_anti_aliases"];
+
+/// The name of `tool`'s own entry in `field`, one of [`PER_TOOL_FIELDS`], and its value now; `None`
+/// for a tool without that option.
+pub(crate) fn own_entry(o: &ToolOptions, tool: Tool, field: &str) -> Option<(String, Value)> {
+    match field {
+        "sample_all" => Some((sample_all_key(tool)?, json!(o.sample_all.get(tool)))),
+        "selection_feather" => ToolOptions::has_feather(tool).then(|| (tool.id().to_owned(), json!(o.feather(tool)))),
+        "selection_anti_aliases" => ToolOptions::has_selection_anti_alias(tool).then(|| (tool.id().to_owned(), json!(o.selection_anti_alias(tool)))),
+        _ => None,
+    }
+}
+
 /// The [`ToolOptions`] fields `tool` shows, by their serialized names: what Reset Tool resets
 /// (less [`kept_by_reset_tool`]) and what a tool preset made with + stores (#7356).
 pub fn option_keys(tool: Tool) -> &'static [&'static str] {
@@ -276,6 +296,10 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         // The one Align Edges checkbox goes by the reference application's script name.
         (align_edges) => {
             "useAlignedRendering"
+        };
+        // Its stored name; [`ToolOptions::anti_alias`] says why.
+        (anti_alias) => {
+            "shared_anti_alias"
         };
         ($f:ident) => {
             stringify!($f)
@@ -299,12 +323,11 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             warp_guides
         ),
         Tool::RectMarquee | Tool::EllipseMarquee => {
-            reset!(feather, anti_alias, marquee_style, marquee_width, marquee_height, marquee_ratio, marquee_size, marquee_unit, marquee_height_unit)
+            reset!(marquee_style, marquee_width, marquee_height, marquee_ratio, marquee_size, marquee_unit, marquee_height_unit)
         }
-        // The single-pixel marquees are never anti-aliased: Feather is their only option.
-        Tool::SingleRowMarquee | Tool::SingleColumnMarquee => reset!(feather),
-        Tool::Lasso | Tool::PolygonLasso => reset!(feather, anti_alias),
-        Tool::MagneticLasso => reset!(feather, anti_alias, magnetic),
+        // Feather and Anti-alias are the tool's own entries (`PER_TOOL_FIELDS`); these have no other option.
+        Tool::SingleRowMarquee | Tool::SingleColumnMarquee | Tool::Lasso | Tool::PolygonLasso => &[],
+        Tool::MagneticLasso => reset!(magnetic),
         Tool::MagicWand => reset!(tolerance, anti_alias, contiguous, magic_wand_sample_size),
         Tool::QuickSelection => reset!(enhance_edge, quick_selection_mode),
         // Reset Tool restoring the Overlay Options Opacity is measured (0 back to 32 %); whether it
@@ -522,7 +545,7 @@ mod tests {
                 option_keys(tool)
                     .iter()
                     .copied()
-                    .chain(sample_all_key(tool).map(|_| "sample_all"))
+                    .chain(PER_TOOL_FIELDS.into_iter().filter(move |field| own_entry(&ToolOptions::default(), tool, field).is_some()))
                     .chain(ToolOptions::has_selection_mode(tool).then_some("selection_modes"))
             })
             .collect();
@@ -551,18 +574,18 @@ mod tests {
         let mut app = app();
         let ctx = app.ctx().clone();
         app.ui.tool_options.move_auto_select = false;
-        app.ui.tool_options.feather = 12.0;
+        app.ui.tool_options.set_feather(Tool::RectMarquee, 12.0);
         app.ui.tool = Tool::Move;
         crate::menus::invoke(&mut app, &ctx, RESET, json!({})).unwrap();
         assert!(app.ui.tool_options.move_auto_select, "Move › Auto-Select is back to its default");
-        assert_eq!(app.ui.tool_options.feather, 12.0, "the marquee's Feather is not the Move tool's");
+        assert_eq!(app.ui.tool_options.feather(Tool::RectMarquee), 12.0, "the marquee's Feather is not the Move tool's");
 
         app.ui.tool_options.move_auto_select = false;
         let r = crate::menus::invoke(&mut app, &ctx, RESET_ALL, json!({})).unwrap();
         let dialog = r["dialog"].as_str().expect("the id is a decimal string").to_string();
-        assert_eq!(app.ui.tool_options.feather, 12.0, "nothing changes before OK");
+        assert_eq!(app.ui.tool_options.feather(Tool::RectMarquee), 12.0, "nothing changes before OK");
         assert_eq!(answer_dialog(&mut app, &ctx, "ui.dialog.cancel", &dialog)["ok"], true);
-        assert_eq!(app.ui.tool_options.feather, 12.0, "Cancel keeps the options");
+        assert_eq!(app.ui.tool_options.feather(Tool::RectMarquee), 12.0, "Cancel keeps the options");
         assert!(!app.dialog_open());
 
         let dialog = crate::menus::invoke(&mut app, &ctx, RESET_ALL, json!({})).unwrap()["dialog"].as_str().unwrap().to_string();

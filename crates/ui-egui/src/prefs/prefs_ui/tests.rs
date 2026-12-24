@@ -1120,14 +1120,14 @@ fn restart_cases() -> Vec<Case> {
             seed: None,
             set: Box::new(|app, ctx| {
                 app.ui.tool_options.move_auto_select = false;
-                app.ui.tool_options.feather = 12.0;
+                app.ui.tool_options.set_feather(crate::state::Tool::RectMarquee, 12.0);
                 app.ui.tool_options.transform.interpolation = Some(Interpolation::NearestNeighbor);
                 crate::tool_memory::persist(app, ctx);
             }),
             check: Box::new(|app, _, stored| {
                 assert_eq!(stored["toolOptions"]["transform"]["interpolation"], "nearestNeighbor");
                 assert!(!app.ui.tool_options.move_auto_select);
-                assert_eq!(app.ui.tool_options.feather, 12.0);
+                assert_eq!(app.ui.tool_options.feather(crate::state::Tool::RectMarquee), 12.0);
                 assert_eq!(app.ui.tool_options.transform.interpolation, Some(Interpolation::NearestNeighbor));
                 assert_eq!(app.ui.tool_options.tolerance, crate::state::ToolOptions::default().tolerance, "only what differs is stored");
             }),
@@ -1291,13 +1291,13 @@ fn damaged_cases() -> (Vec<Loaded>, Vec<Case>) {
     for bad in [json!("FutureTool"), json!(42), json!({}), json!([])] {
         cases.push(loaded("selected tool", json!({"selectedTool": bad, "toolOptions": {"feather": 12.0}}), |app| {
             assert_eq!(app.ui.tool, Tool::Move);
-            assert_eq!(app.ui.tool_options.feather, 12.0);
+            assert_eq!(app.ui.tool_options.feather(crate::state::Tool::RectMarquee), 12.0);
         }));
     }
     for bad in [json!("Pencil"), json!(42), json!({"B": "Pencil"})] {
         cases.push(loaded("group tools", json!({"groupTools": bad, "toolOptions": {"feather": 12.0}}), |app| {
             assert_eq!(app.ui.group_tools, [Tool::Move]);
-            assert_eq!(app.ui.tool_options.feather, 12.0);
+            assert_eq!(app.ui.tool_options.feather(crate::state::Tool::RectMarquee), 12.0);
         }));
     }
     cases.push(loaded("group tools that partly read back", json!({"groupTools": ["FutureTool", "Pencil", 7, {}, "PaintBucket", "Pencil"]}), |app| {
@@ -1314,7 +1314,7 @@ fn damaged_cases() -> (Vec<Loaded>, Vec<Case>) {
         move |app| {
             let o = &app.ui.tool_options;
             let d = d();
-            assert_eq!((o.feather, o.tolerance, o.polygon_sides, o.eyedropper.size), (1000.0, 0.0, 3, d.eyedropper.size));
+            assert_eq!((o.feather(Tool::Lasso), o.tolerance, o.polygon_sides, o.eyedropper.size), (1000.0, 0.0, 3, d.eyedropper.size));
             assert_eq!((o.crop.guide_orientation, o.fill_opacity, o.magnetic.width), (d.crop.guide_orientation, 1.0, 256.0));
             let ratio_top = *craft::ui::bars::ConstraintFields::RATIO_RANGE.end() as f32;
             assert_eq!((o.pattern_stamp_angle, o.marquee_width), (-180.0, ratio_top), "a ratio is cut to the Fixed Ratio top");
@@ -1323,7 +1323,11 @@ fn damaged_cases() -> (Vec<Loaded>, Vec<Case>) {
         },
     ));
     cases.push(loaded("tool options: a good value is left alone", json!({"toolOptions": {"feather": 12.5}}), move |app| {
-        assert_eq!(*app.ui.tool_options, crate::state::ToolOptions { feather: 12.5, ..d() });
+        let mut want = d();
+        for tool in Tool::ALL {
+            want.set_feather(tool, 12.5);
+        }
+        assert_eq!(*app.ui.tool_options, want);
         let mut def = d();
         crate::tool_memory::sanitize(&mut def);
         assert_eq!(def, d(), "in-range defaults never change");
@@ -1331,7 +1335,7 @@ fn damaged_cases() -> (Vec<Loaded>, Vec<Case>) {
     for (bad, tolerance) in [(json!("junk"), 32.0), (json!({"move_auto_select": "no", "feather": 1e300, "tolerance": 5.0, "unknown": 1}), 5.0)] {
         cases.push(loaded("tool options of the wrong type", json!({"toolOptions": bad}), move |app| {
             let o = &app.ui.tool_options;
-            assert!(o.move_auto_select && o.feather == 0.0);
+            assert!(o.move_auto_select && o.feather(Tool::RectMarquee) == 0.0);
             assert_eq!(o.tolerance, tolerance);
         }));
     }
@@ -1374,7 +1378,7 @@ fn damaged_cases() -> (Vec<Loaded>, Vec<Case>) {
             |app| {
                 assert_eq!(app.session.tools.foreground, [0.0, 0.0, 0.0, 1.0]);
                 assert_eq!(app.session.tools.background, [0.2, 0.4, 0.6, 1.0]);
-                assert_eq!(app.ui.tool_options.feather, 12.0);
+                assert_eq!(app.ui.tool_options.feather(crate::state::Tool::RectMarquee), 12.0);
             },
         ));
     }
@@ -1617,7 +1621,7 @@ fn reset_tools_clear_the_remembered_options_and_brushes() {
     let (mut app, store) = app_with_store();
     let ctx = egui::Context::default();
     tick(&mut app, &ctx);
-    app.ui.tool_options.feather = 12.0;
+    app.ui.tool_options.set_feather(crate::state::Tool::RectMarquee, 12.0);
     app.ui.tool_options.strength = 80.0;
     app.session.tools.brush.size = 77.0;
     app.session.tools.brush_changed();
@@ -1640,7 +1644,7 @@ fn reset_tools_clear_the_remembered_options_and_brushes() {
     tick(&mut app, &ctx);
     let saved = stored(&store);
     assert!(saved["toolOptions"].get("strength").is_none(), "the Smudge's Strength is forgotten");
-    assert_eq!(saved["toolOptions"]["feather"], json!(12.0), "the marquee's Feather is not the Smudge's");
+    assert_eq!(saved["toolOptions"]["selection_feather"]["rectMarquee"], json!(12.0), "the marquee's Feather is not the Smudge's");
     assert!(saved["toolBrushes"]["brushes"].get("Eraser").is_some());
 
     crate::menus::invoke(&mut app, &ctx, crate::tool_reset::RESET_ALL, json!({"confirmed": true})).unwrap();

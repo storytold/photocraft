@@ -88,7 +88,7 @@ fn flow(h: &Bar) -> f32 {
 }
 
 fn feather(h: &Bar) -> f32 {
-    h.state().ui.tool_options.feather
+    h.state().ui.tool_options.feather(Tool::RectMarquee)
 }
 
 fn history(h: &Bar) -> usize {
