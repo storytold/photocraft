@@ -240,7 +240,9 @@ fn add_custom_defaults(values: &mut Value) {
         *values = json!({});
     }
     let Some(object) = values.as_object_mut() else { return };
-    let cell = |c: &Value| c.as_i64().or_else(|| c.as_f64().filter(|n| n.fract() == 0.0).map(|n| n as i64));
+    // `i64::MAX as f64` is 2^63, one past the last integer, so the range leaves its end out.
+    let whole = |n: &f64| n.fract() == 0.0 && (i64::MIN as f64..i64::MAX as f64).contains(n);
+    let cell = |c: &Value| c.as_i64().or_else(|| c.as_f64().filter(whole).map(|n| n as i64));
     let kernel = object.get("kernel").and_then(Value::as_array).filter(|a| a.len() == 25).and_then(|a| a.iter().map(cell).collect::<Option<Vec<_>>>());
     let kernel = kernel.unwrap_or_else(|| (0..25).map(|i| i64::from(i == 12)).collect());
     object.insert("kernel".into(), json!(kernel));
