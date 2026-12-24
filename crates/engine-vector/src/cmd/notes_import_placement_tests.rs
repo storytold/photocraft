@@ -2,6 +2,9 @@
 //! canvas height over the source height, keeps their sizes, clamps nothing, and reports when an
 //! icon's top-left lands outside the canvas.
 
+use photocraft_color::{ColorMode, SampleType};
+use photocraft_doc::Size;
+
 use super::*;
 
 /// The issue's three notes on a 600 × 400 source page: icon top-left (92, 90), (292, 190) and
@@ -77,13 +80,13 @@ fn an_import_reports_outside_and_keeps_the_history_step() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 1200, "height": 1600})).unwrap();
     let before = s.active().unwrap().history.past_len();
-    let r = import_notes_from(&mut s, "notes.pcraft", &bytes, "").unwrap();
+    let r = import_notes_from(&mut s, "notes.pcraft", &bytes).unwrap();
     assert_eq!(r["imported"], json!(3));
     assert_eq!(r["outside"], json!(true));
     assert_eq!(s.active().unwrap().history.past_len(), before + 1);
     assert_eq!(s.active().unwrap().doc.notes[2].position, [2328.0, 1480.0]);
     s.execute("file.new", json!({"width": 300, "height": 200})).unwrap();
-    let r = import_notes_from(&mut s, "notes.pcraft", &bytes, "").unwrap();
+    let r = import_notes_from(&mut s, "notes.pcraft", &bytes).unwrap();
     assert_eq!(r["outside"], json!(false));
 }
 
@@ -94,7 +97,7 @@ fn pdf_with_popup() -> Vec<u8> {
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Annots [4 0 R] >>",
-        b"<< /Type /Annot /Subtype /Text /Rect [100 700 112 712] /Contents (hi) /T (Ana) /Popup << /Rect [120 650 180 710] >> >>",
+        b"<< /Type /Annot /Subtype /Text /Rect [100 700 112 712] /Contents (hi) /T (Ana) /M (D:20010101000000Z) /Popup << /Rect [120 650 180 710] >> >>",
     ];
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
@@ -119,30 +122,56 @@ fn pdf_with_popup() -> Vec<u8> {
 fn a_pdf_popup_keeps_its_size_in_canvas_pixels() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 900, "height": 1200})).unwrap();
-    import_notes_from(&mut s, "notes.pdf", &pdf_with_popup(), "").unwrap();
+    import_notes_from(&mut s, "notes.pdf", &pdf_with_popup()).unwrap();
     let n = &s.active().unwrap().doc.notes[0];
     // 1200 px / 800 pt = 1.5 px per point.
     assert_eq!(n.position, [150.0, 132.0]);
     assert_eq!((n.popup[2] - n.popup[0], n.popup[3] - n.popup[1]), (90.0, 90.0), "60 pt popup is 90 px");
 }
 
-/// CodeRabbit and davidmann4 on #14798: a PDF's notes take the import time the caller passes (the
-/// desktop's local clock, the web's browser clock), whatever date they had in the file. An empty
-/// time (one chrono could not represent) leaves them their own.
+/// #11796: a PDF's notes take the time of the import, whatever date they had in the file.
 #[test]
-fn pdf_notes_take_the_callers_import_time() {
+fn pdf_notes_take_the_import_time() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 900, "height": 1200})).unwrap();
-    import_notes_from(&mut s, "notes.pdf", &pdf_with_popup(), "D:20261114120000+00'00'").unwrap();
-    assert_eq!(s.active().unwrap().doc.notes[0].modified, "D:20261114120000+00'00'");
-    let own = Note { modified: "D:20250101000000Z".into(), ..Default::default() };
-    assert_eq!(pdf_notes_for_canvas(vec![own], "", 1.0)[0].modified, "D:20250101000000Z");
+    let day = || chrono::Local::now().format("D:%Y%m%d").to_string();
+    let before = day();
+    import_notes_from(&mut s, "notes.pdf", &pdf_with_popup()).unwrap();
+    let modified = &s.active().unwrap().doc.notes[0].modified;
+    assert!(modified.starts_with(&before) || modified.starts_with(&day()), "{modified}");
 }
 
-/// The web shell's import time: the browser clock's seconds as a UTC PDF date.
+/// #11796: notes saved into a PDF come back from it, at their pixel positions, as one
+/// "Import Notes" step; one left on the pasteboard stays there and is reported.
 #[test]
-fn the_utc_import_time_is_a_pdf_date() {
-    assert_eq!(super::pdf_date_utc(1_763_121_600), "D:20251114120000+00'00'");
+fn notes_saved_as_pdf_import_into_an_empty_document() {
+    let mut d = Document::new("src", Size::new(600, 400), ColorMode::Rgb, SampleType::U8);
+    d.resolution_dpi = 300.0;
+    let note = |text: &str, x: f64, y: f64| Note {
+        text: text.into(),
+        author: "Zoë".into(),
+        color: photocraft_color::Color::rgb(0.2, 0.6, 1.0),
+        position: [x, y],
+        popup: [x + 8.0, y + 10.0, x + 248.0, y + 150.0],
+        ..Default::default()
+    };
+    d.notes = vec![note("first\rline ✓", 92.0, 90.0), note("pasteboard", -40.0, 380.0)];
+    let bytes = photocraft_io::export(&d, "notes.pdf", &photocraft_io::ExportOptions::default()).unwrap().bytes;
+
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 600, "height": 400})).unwrap();
+    let before = s.active().unwrap().history.past_len();
+    let r = import_notes_from(&mut s, "notes.pdf", &bytes).unwrap();
+    assert_eq!(r["outside"], json!(true));
+    let a = s.active().unwrap();
+    assert_eq!(a.history.past_len(), before + 1);
+    assert_eq!(a.doc.notes.len(), 2);
+    for (got, want) in a.doc.notes.iter().zip(&d.notes) {
+        assert_eq!((&got.text, &got.author), (&want.text, &want.author));
+        assert!(got.color.to_rgb().iter().zip(want.color.to_rgb()).all(|(g, w)| (g - w).abs() < 1.0 / 255.0), "{:?}", got.color);
+        assert!(got.position.iter().zip(want.position).all(|(g, w)| (g - w).abs() < 1.0), "{:?} vs {:?}", got.position, want.position);
+        assert!(got.popup.iter().zip(want.popup).all(|(g, w)| (g - w).abs() < 1.0), "{:?} vs {:?}", got.popup, want.popup);
+    }
 }
 
 /// CodeRabbit on #14798: only a header at the very start (or, in a file named .pdf, within the
