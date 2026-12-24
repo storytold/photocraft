@@ -5,8 +5,11 @@
 //!
 //! - **Windows**: winit turns `WM_POINTER` pen and touch input into `WindowEvent::Touch` with a
 //!   normalised force (`POINTER_PEN_INFO::pressure / 1024`); egui-winit forwards it as
-//!   `egui::Event::Touch { force }` alongside the emulated pointer. The runtime's pen source reads
-//!   it and gives each pointer move its [`PointerSample`]. winit drops the pen's tilt and
+//!   `egui::Event::Touch { force }` alongside the emulated pointer, with the newest pressure of a
+//!   pen message for every coalesced frame in it. The desktop app's pointer message hook
+//!   (`craft-tablet`) queues one reading per coalesced frame in the [`StylusFeed`], and the runtime
+//!   gives each pointer move of a pass its own [`PointerSample`] (#13590); a touch's force is the
+//!   pressure only of a contact with no pen readings. winit drops the pen's tilt and
 //!   rotation, so those stay 0, and reports pressure 0 (a tap lighter than the pen's first
 //!   pressure level, a stroke's last moves as the pen lifts) as no force, which the runtime reads
 //!   as pressure 0 at a pen's press and as the contact's last force after it (#21432), never as a
@@ -277,7 +280,14 @@ impl Stylus {
                     app.last_stroke_end = None;
                     true
                 }
-                _ => false,
+                // A letter held since the eraser end was down gives back this tool, not the Eraser (#27037).
+                Some(t) => {
+                    if let Some(s) = app.ui.spring.as_mut().filter(|s| s.previous == Tool::Eraser) {
+                        s.previous = t;
+                    }
+                    false
+                }
+                None => false,
             },
             _ => false,
         }

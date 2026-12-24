@@ -39,6 +39,30 @@ fn app_with(files: Arc<ScriptedFiles>) -> (Box<PhotocraftApp>, Arc<ScriptedFiles
     (app, files, written)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn selected_native_file_paths_can_reach_a_bounded_reader_without_preloading() {
+    let (mut app, files, _) = app();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("small.abr");
+    std::fs::write(&path, b"small selected file").unwrap();
+    let received = Rc::new(RefCell::new(None::<String>));
+    let captured = received.clone();
+    app.pick_file_filtered_with_path(&["abr"], move |_, file| {
+        match file {
+            crate::file_dialog::PickedFile::Path(path) => *captured.borrow_mut() = Some(path),
+            crate::file_dialog::PickedFile::Contents(_, _) => panic!("a native selection keeps its path"),
+        }
+        Ok(json!(null))
+    })
+    .unwrap();
+    answer(&files, chose(&path.to_string_lossy()));
+    // If the picker reads the file before calling us, this removal makes the regression fail.
+    std::fs::remove_file(&path).unwrap();
+    app.poll_file_dialog();
+    assert_eq!(received.borrow().as_deref(), Some(path.to_string_lossy().as_ref()));
+}
+
 #[test]
 fn the_save_pickers_identify_save_as_and_save_a_copy() {
     use craft::host::target::Os;
@@ -1228,6 +1252,22 @@ fn saving_over_the_file_of_another_open_document_detaches_it() {
     assert_eq!(*written.borrow(), [a.clone(), a]);
 }
 
+/// A Save a Copy the user approved over the document's own file plays back: its step says so (#17197).
+#[test]
+fn a_recorded_copy_over_the_own_file_replays() {
+    let (mut app, files, written) = app();
+    let own = joined("/pics", "a.psd");
+    app.save_as(Some(own.clone())).unwrap();
+    let ctx = egui::Context::default();
+    menus::invoke(&mut app, &ctx, "file.saveACopy", json!({})).unwrap();
+    answer(&files, chose(&own));
+    app.poll_file_dialog();
+    let (command, step) = app.session.journal.last().cloned().unwrap();
+    assert_eq!(command, "file.saveACopy");
+    app.replay_save(&command, &step).unwrap();
+    assert_eq!(written.borrow().len(), 3, "Save As, the copy and its replay");
+}
+
 #[test]
 fn cancelling_multi_layer_quick_export_writes_nothing() {
     let (mut app, files, written) = app();
@@ -1374,6 +1414,23 @@ fn changed_by_another_app(disk: &Disk, path: &str) {
 /// The changed-on-disk question of a Save, when one is open.
 fn disk_prompt(app: &PhotocraftApp) -> Option<DialogId> {
     crate::dialogs::alerts::prompt_tagged::<crate::disk_change_prompt::HeldSave>(app)
+}
+
+/// A replayed Save a Copy approved over the document's own file is this app's write: the next Save
+/// does not ask about it, and the document stays unsaved.
+#[test]
+fn an_approved_replayed_copy_over_the_own_file_is_no_outside_change() {
+    let (mut app, _files, written) = app();
+    let ctx = app.ctx().clone();
+    let disk = on_disk(&mut app);
+    changed_by_another_app(&disk, "/pics/a.psd");
+    app.opened_from("/pics/a.psd");
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.replay_save("file.saveACopy", &json!({"path": "/pics/a.psd", "overwrite": true})).unwrap();
+    assert!(app.has_unsaved_work(), "a copy leaves the document unsaved");
+    menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+    assert!(disk_prompt(&app).is_none());
+    assert_eq!(*written.borrow(), ["/pics/a.psd", "/pics/a.psd"]);
 }
 
 #[test]

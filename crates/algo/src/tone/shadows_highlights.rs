@@ -249,6 +249,12 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
         return;
     }
     let (sa, ha) = (p.shadow_amount, p.highlight_amount);
+    // Black Clip, White Clip and Color act only with a Shadows or Highlights amount, as in the
+    // reference (#26552): without one, Midtone alone changes the image, and nothing else does.
+    let amounts = sa > 0.0 || ha > 0.0;
+    if !amounts && p.midtone == 0.0 {
+        return;
+    }
     let lum: Vec<f32> = px.iter().map(|q| (q[0].max(q[1]).max(q[2]) + luma([q[0], q[1], q[2]])) / 2.0).collect();
     let ls = (sa > 0.0).then(|| neighbourhood(&lum, w, h, p.shadow_radius));
     let share_neighbourhood = ls.is_some() && (p.highlight_radius - p.shadow_radius).abs() < 1e-3;
@@ -279,9 +285,12 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
             *out = midtone(luma(adj).clamp(0.0, 1.0));
         }
     });
-    clip_levels(&mut y2, px, p.black_clip, p.white_clip);
-    let positive_color = p.color >= 0.0;
-    let color_gain = if positive_color { interp(&COLOR_UP, p.color) } else { interp(&COLOR_DOWN, -p.color) };
+    if amounts {
+        clip_levels(&mut y2, px, p.black_clip, p.white_clip);
+    }
+    let color = if amounts { p.color } else { 0.0 };
+    let positive_color = color >= 0.0;
+    let color_gain = if positive_color { interp(&COLOR_UP, color) } else { interp(&COLOR_DOWN, -color) };
     par_rows(px, w, 1, |y, row| {
         for (x, q) in row.iter_mut().enumerate() {
             if q[3] <= 0.0 {
@@ -467,3 +476,7 @@ mod tests {
         assert!(m0[0] > 0.999 && (m0[18] - 0.5).abs() < 0.03 && m0[60] < 0.02, "{} {}", m0[18], m0[60]);
     }
 }
+
+#[cfg(test)]
+#[path = "shadows_highlights_clip_gate_tests.rs"]
+mod clip_gate_tests;

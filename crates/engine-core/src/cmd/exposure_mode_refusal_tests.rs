@@ -66,9 +66,10 @@ fn rgb_and_grayscale_documents_keep_exposure_at_every_depth() {
 }
 
 #[test]
-fn the_exposure_adjustment_layer_and_other_adjustments_are_unchanged() {
+fn other_adjustments_are_unchanged_and_the_exposure_layer_follows_its_own_check() {
     let s = new_doc("cmyk", 8);
-    assert!(s.is_enabled("layer.newAdjustmentLayer.exposure"), "the adjustment layer is not this item");
+    // The Exposure adjustment layer is refused in CMYK by its own check (#25639), not by this one.
+    assert!(!s.is_enabled("layer.newAdjustmentLayer.exposure"), "the adjustment layer is refused in CMYK too");
     assert!(s.is_enabled("image.adjustments.levels"), "other adjustments are not this item");
 }
 

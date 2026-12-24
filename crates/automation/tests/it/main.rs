@@ -6,6 +6,7 @@ mod agent_tasks_more;
 mod bridge;
 mod bridge_token;
 mod gpu_backend;
+mod ignore_rotation;
 mod inactive_save;
 mod krita;
 mod layered_save_dirty;

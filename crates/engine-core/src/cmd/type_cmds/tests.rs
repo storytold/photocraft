@@ -68,6 +68,7 @@ fn the_default_family_face_keeps_its_subfamily_without_a_postscript_name() {
         axes: Vec::new(),
         font_axes: Vec::new(),
         instances: Vec::new(),
+        instance_postscript_names: Vec::new(),
     };
 
     keep_family_face(&mut style, Some(face));
@@ -537,6 +538,10 @@ fn a_name_the_previous_rule_gave_still_follows_the_text() {
     // As a document saved before the rule changed has them.
     s.execute("layer.renameLayer", json!({"layer": multi, "name": "Hello"})).unwrap();
     s.execute("layer.renameLayer", json!({"layer": long, "name": "x".repeat(40)})).unwrap();
+    // A reopened document has no record of typed names: only the names decide.
+    if let Some(d) = s.active_mut() {
+        d.typed_names.clear();
+    }
     for id in [multi, long] {
         let l = s.active().unwrap().doc.layer(LayerId(id)).unwrap();
         assert!(is_auto_named(l, None), "layer {id}: {} was its text's name", l.name);
@@ -606,15 +611,18 @@ fn the_new_auto_names_and_their_copies_are_recognised() {
     assert!(!auto_named(&s, second, Some("My Brand")), "a name the user typed is kept");
     s.execute("type.edit", json!({"layer": second, "text": "Fine"})).unwrap();
     assert_eq!(layer_name_of(&s, second), "My Brand");
-    // The Type tool's flow: "Layer N" while the text is edited, the text's name from the commit.
-    let tool =
-        s.execute("type.create", json!({"x": 0, "y": 80, "text": "Lorem Ipsum", "name": "Layer 3", "coalesce": "k"})).unwrap()["layer"].as_u64().unwrap();
+    // The Type tool's flow (`provisionalName`, pointer.rs): "Layer N" while the text is edited, the
+    // text's name from the commit.
+    let tool = s.execute("type.create", json!({"x": 0, "y": 80, "text": "Lorem Ipsum", "name": "Layer 3", "provisionalName": true, "coalesce": "k"})).unwrap()
+        ["layer"]
+        .as_u64()
+        .unwrap();
     assert!(!auto_named(&s, tool, Some("Layer 3")), "the generic name is not one its text gave it");
     s.execute("type.edit", json!({"layer": tool, "replace": {"start": 0, "end": 11, "text": "Hi\nthere"}, "coalesce": "k"})).unwrap();
     assert_eq!(layer_name_of(&s, tool), "Layer 3", "it keeps \"Layer N\" while the text is edited");
     s.execute("type.edit", json!({"layer": tool, "name": layer_name("Hi\nthere"), "coalesce": "k"})).unwrap();
     assert_eq!(layer_name_of(&s, tool), "Hithere", "the commit names it after all its lines");
-    assert!(auto_named(&s, tool, Some("Hithere")), "and from then on it follows its text");
+    assert!(auto_named(&s, tool, typed_name(&s, LayerId(tool)).as_deref()), "and from then on it follows its text");
     s.execute("type.edit", json!({"layer": tool, "text": "Later", "coalesce": "k"})).unwrap();
     assert_eq!(layer_name_of(&s, tool), "Later");
 }
