@@ -239,12 +239,18 @@ pub(super) fn path_delete(s: &mut Session, p: &Value) -> Result<Value> {
         crate::symmetry_cmds::path_deleted(s, symmetry);
         return Ok(Value::Null);
     }
+    const DELETE_SELECTION: &str = "Delete Selection";
+    let label = match p.get("historyName") {
+        None | Some(Value::Null) => "Delete Path",
+        Some(v) if v.as_str() == Some(DELETE_SELECTION) => DELETE_SELECTION,
+        Some(_) => return Err(bad("path.delete", "`historyName` must be \"Delete Selection\"")),
+    };
     // Deleting the path that painting symmetry mirrors across leaves symmetry off (#17384). The
     // work path answers to "work", "" and "Work Path", while symmetry stores it as "work".
     let deleted = name.as_deref().unwrap_or("work");
     let source = if is_work(Some(deleted)) { "work" } else { deleted };
     let symmetry = crate::symmetry_cmds::symmetry_before_path_delete(s, source);
-    s.edit("Delete Path", |doc, _| {
+    s.edit(label, |doc, _| {
         if is_work(name.as_deref()) {
             return doc.work_path.take().map(|_| ()).ok_or_else(|| EngineError::Other("no work path".into()));
         }
