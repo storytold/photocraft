@@ -94,6 +94,18 @@ fn reset_of_an_unchanged_layer_goes_to_the_defaults() {
 }
 
 #[test]
+fn reset_of_a_replaced_adjustment_goes_to_its_own_defaults() {
+    let (mut h, id) = properties(json!({"vibrance": 30}));
+    h.state_mut().run("layer.replaceAdjustment", json!({"layer": id.0, "kind": "brightnessContrast"})).unwrap();
+    h.run_steps(4);
+    h.state_mut().run("layer.setAdjustment", json!({"layer": id.0, "brightness": 40})).unwrap();
+    h.run_steps(4);
+    assert!(matches!(adjustment(&h, id), Adjustment::BrightnessContrast { brightness, .. } if brightness == 40.0));
+    reset(&mut h);
+    assert!(matches!(adjustment(&h, id), Adjustment::BrightnessContrast { brightness, .. } if brightness == 0.0), "not the Vibrance the panel found");
+}
+
+#[test]
 fn reset_goes_to_the_defaults_when_the_found_values_were_all_zero() {
     let (mut h, id) = properties(json!({"useLegacy": true}));
     assert!(disabled(&h), "Use Legacy alone leaves nothing to reset");

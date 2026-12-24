@@ -73,8 +73,12 @@ fn vibrance_set(adj: &Adjustment) -> bool {
 }
 
 /// The settings the first Reset of a Vibrance layer returns to (#28971): those the panel found, while the layer
-/// differs from them and one of their values is set. `None` for every other Reset, which goes to the defaults.
+/// differs from them and one of their values is set, while the layer still is a Vibrance (a layer replaced by another
+/// kind keeps its id and the record). `None` for every other Reset, which goes to the defaults.
 pub(crate) fn vibrance_found<'a>(app: &'a PhotocraftApp, id: LayerId, adj: &Adjustment) -> Option<&'a Adjustment> {
+    if !matches!(adj, Adjustment::Vibrance { .. }) {
+        return None;
+    }
     let doc = app.session.active()?.doc.id;
     let p = app.adjust_previous.as_ref().filter(|p| p.doc == doc && p.layer == id && p.hidden == app.properties_hidden)?;
     (p.found != *adj && vibrance_set(&p.found)).then_some(&p.found)
