@@ -824,17 +824,15 @@ fn draw(
         if stop.load(Ordering::Relaxed) {
             return;
         }
+        let piece = |&block: &usize| Piece::Block {
+            block,
+            texels: crate::gpu_canvas::display_texels(format, display, &photocraft_compose::render_cached(doc, blocks[block], prefix)),
+        };
         // Never reached in the browser ([`enabled`]); it only has to build there, without rayon.
         #[cfg(not(target_arch = "wasm32"))]
-        let batch = batch.par_iter();
+        let pieces: Vec<Piece> = if photocraft_compose::multithreaded() { batch.par_iter().map(piece).collect() } else { batch.iter().map(piece).collect() };
         #[cfg(target_arch = "wasm32")]
-        let batch = batch.iter();
-        let pieces: Vec<Piece> = batch
-            .map(|&block| Piece::Block {
-                block,
-                texels: crate::gpu_canvas::display_texels(format, display, &photocraft_compose::render_cached(doc, blocks[block], prefix)),
-            })
-            .collect();
+        let pieces: Vec<Piece> = batch.iter().map(piece).collect();
         for p in pieces {
             if stop.load(Ordering::Relaxed) || tx.send(p).is_err() {
                 return;

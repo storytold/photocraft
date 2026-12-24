@@ -109,7 +109,7 @@ impl RenderCmykShapes {
         let slot = self.0.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_default().clone();
         let compiled = slot.get_or_init(|| {
             let generation = photocraft_raster::spill::read_error_generation();
-            let compiled = CompiledSplit::new(sh, canvas, patterns);
+            let compiled = crate::par::nested(|| CompiledSplit::new(sh, canvas, patterns));
             let transient = matches!(sh.stroke.as_ref().map(|s| &s.paint), Some(Fill::Pattern { id, name, .. }) if !patterns.retains(id, name));
             if transient || !stroke_readable(sh, patterns.source(), generation) {
                 // Current bands may share the conversion. Later bands must reacquire
@@ -238,7 +238,7 @@ impl RenderProjectedShapes {
                 density: sh.density,
                 feather: sh.feather,
             };
-            let compiled = CompiledSplit::new_over(&projected, area, cx.canvas, cx.patterns);
+            let compiled = crate::par::nested(|| CompiledSplit::new_over(&projected, area, cx.canvas, cx.patterns));
             // As in `RenderCmykShapes::split`: an uncached or unreadable pattern is not retained.
             if pattern_stroke.is_some_and(|(id, name)| !cx.patterns.retains(id, name)) || !stroke_readable(sh, cx.patterns.source(), generation) {
                 self.shapes.lock().unwrap_or_else(|e| e.into_inner()).forget(&slot);
@@ -248,14 +248,14 @@ impl RenderProjectedShapes {
         let fmt = PixelFormat::RGBA8.with_sample(cx.depth);
         let mut fill = alloc.filled(clip, [0.0; 4])?;
         let mut stroke = alloc.filled(clip, [0.0; 4])?;
-        compiled.fill.render(fmt, clip).read_rgba_into(clip, &mut fill.px);
+        crate::par::nested(|| compiled.fill.render(fmt, clip)).read_rgba_into(clip, &mut fill.px);
         if pattern_stroke.is_some() {
             // The pattern is sampled in the document's own mode and converted per pixel, as
             // pattern fills are; the conversion does the depth rounding.
-            compiled.stroke.render(fmt.with_sample(SampleType::F32), clip).read_rgba_into(clip, &mut stroke.px);
+            crate::par::nested(|| compiled.stroke.render(fmt.with_sample(SampleType::F32), clip)).read_rgba_into(clip, &mut stroke.px);
             cx.patterns.project_buffer(&mut stroke.px);
         } else {
-            compiled.stroke.render(fmt, clip).read_rgba_into(clip, &mut stroke.px);
+            crate::par::nested(|| compiled.stroke.render(fmt, clip)).read_rgba_into(clip, &mut stroke.px);
         }
         if let Some(cache) = &sh.cache {
             let cropped = mask.filter(|_| clip != rect).map(|mask| crop_coverage(mask, rect, clip, alloc)).transpose()?;
@@ -275,9 +275,9 @@ impl RenderProjectedShapes {
             return Ok(None);
         }
         let slot = self.frames.lock().unwrap_or_else(|e| e.into_inner()).entry(id).or_default().clone();
-        let compiled = slot.get_or_init(|| CompiledShape::new(shape, DEFAULT_TOLERANCE, cx.canvas));
+        let compiled = slot.get_or_init(|| crate::par::nested(|| CompiledShape::new(shape, DEFAULT_TOLERANCE, cx.canvas)));
         let mut buffer = alloc.filled(rect, [0.0; 4])?;
-        compiled.render(PixelFormat::RGBA8.with_sample(cx.depth), clip).read_rgba_into(rect, &mut buffer.px);
+        crate::par::nested(|| compiled.render(PixelFormat::RGBA8.with_sample(cx.depth), clip)).read_rgba_into(rect, &mut buffer.px);
         Ok(Some(buffer))
     }
 }
@@ -351,7 +351,7 @@ impl CompiledSplit {
     }
 
     fn render(&self, fmt: PixelFormat, clip: Rect) -> (Surface, Surface) {
-        (self.fill.render(fmt, clip), self.stroke.render(fmt, clip))
+        crate::par::nested(|| (self.fill.render(fmt, clip), self.stroke.render(fmt, clip)))
     }
 }
 
@@ -388,7 +388,7 @@ pub fn split_with_patterns(sh: &ShapeLayer, canvas: Rect, depth: SampleType, pat
         return Some(parts);
     }
     let prepared = PreparedPatterns::new(patterns, PREPARED_PATTERN_BYTES).in_space(space);
-    let compiled = CompiledSplit::new(sh, canvas, &prepared);
+    let compiled = crate::par::nested(|| CompiledSplit::new(sh, canvas, &prepared));
     let mut parts = compiled.render(fmt, canvas);
     if let Some(cache) = fitting_cache(sh, fmt) {
         fit_stroke(&mut parts, cache, canvas, compiled.cached_pattern);
