@@ -82,7 +82,9 @@ fn the_centre_on_a_start_edge_ends_the_line_at_the_layers_centre() {
 #[test]
 fn the_centre_on_the_starts_centre_runs_between_the_two_where_the_boxes_overlap() {
     assert_line([667, 400], Axis::X, 460.0, (675.0, 742.0));
+    assert_line([533, 400], Axis::X, 460.0, (608.0, 675.0));
     assert_line([600, 437], Axis::Y, 675.0, (460.0, 497.0));
+    assert_line([600, 363], Axis::Y, 675.0, (423.0, 460.0));
 }
 
 #[test]
