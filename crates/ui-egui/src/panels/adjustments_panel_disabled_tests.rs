@@ -1,6 +1,7 @@
 //! The Adjustments panel greys each button whose command can't run now, and follows the document (#26481, #27419).
 
 use craft::imaging::ui::adjust::AdjustmentKind;
+use craft::layers::ui::tree::LayerTree;
 use egui::accesskit::Role;
 use egui::vec2;
 use egui_kittest::Harness;
@@ -95,4 +96,29 @@ fn a_greyed_button_says_why_and_adds_no_layer() {
     h.get_by_role_and_label(Role::Button, "Levels").click();
     h.run_steps(4);
     assert_eq!(layers(&h), before + 1, "Levels is live in Grayscale");
+}
+
+/// An open transform box greys every kind, as it greys the Layer menu; the panel's buttons and the Layers panel's
+/// new-adjustment menu both tell to finish it first.
+#[test]
+fn an_open_transform_box_greys_every_kind_and_says_why() {
+    let mut h = panel(photocraft_engine::Session::new());
+    run(&mut h, &[(NEW, json!({"width": 16, "height": 16})), ("layer.new.layer", json!({})), ("edit.fill", json!({"color": "#b04020"}))]);
+    assert!(greyed(&h).is_empty(), "RGB takes every kind");
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(h.state().ui.transform.is_some(), "Free Transform opens a box");
+
+    let why = crate::transform_tool::COMMIT_FIRST;
+    assert_eq!(greyed(&h).len(), AdjustmentKind::ALL.len());
+    for button in h.get_all_by_role(Role::Button) {
+        assert_eq!(button.accesskit_node().description().as_deref(), Some(why));
+    }
+    let app = h.state();
+    let tree = super::layers_tree::PhotoLayers::new(app, app.session.active().unwrap(), &Default::default(), false, None);
+    let menu = tree.footer().adjustment_menu;
+    for entry in menu.iter().filter(|e| e.value().is_some()) {
+        assert_eq!(entry.why_disabled().map(|l| l.as_str()), Some(why), "{:?}", entry.value());
+    }
 }

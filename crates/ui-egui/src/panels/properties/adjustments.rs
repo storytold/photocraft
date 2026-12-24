@@ -12,13 +12,13 @@ use crate::PhotocraftApp;
 /// click, so a rerun pass of the frame adds no second layer.
 ///
 /// A kind whose command can't run now is greyed, as in the Layer menu and the Layers panel's new-adjustment
-/// menu, and says the command's reason when it gives one (#26481, #27419).
+/// menu, and says why (#26481, #27419).
 pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let disabled: Vec<(AdjustmentKind, Option<Label>)> = AdjustmentKind::ALL
         .into_iter()
         .filter_map(|kind| {
             let id = command(kind);
-            (!crate::menus::is_enabled(app, &id)).then(|| (kind, app.session.disabled_reason(&id).map(|why| tl!(&why).to_string().into())))
+            (!crate::menus::is_enabled(app, &id)).then(|| (kind, Some(tl!(&crate::shortcut_dispatch::disabled_reason(app, &id)).to_string().into())))
         })
         .collect();
     let shown = AdjustmentsPanel::new(tl!("Adjustments")).glyphs(GlyphRole::ToolRail).disabled(&disabled).show(ui);
