@@ -34,7 +34,7 @@ use egui::Ui;
 use photocraft_color::ColorMode;
 use photocraft_doc::Document;
 use photocraft_engine::color_cmds::{ColorExt as _, embedded_profile};
-use photocraft_engine::file_cmds::{PdfParams, PdfRequest, same_profile};
+use photocraft_engine::file_cmds::{PdfColor, PdfParams, PdfRequest, same_profile};
 use photocraft_io::{PdfXStandard, millimetres_to_points, pdf_page_size, pdf_saves, pdf_x_trim_box};
 use serde_json::{Value, json};
 
@@ -141,6 +141,8 @@ struct Facts {
     /// one, as the canvas shows it), and its mode.
     source: Arc<Profile>,
     mode: ColorMode,
+    /// The Color Settings the save converts with.
+    color: PdfColor,
     /// The document carries a profile of its own (rather than reading as the working space).
     embedded: bool,
     /// Whether a plain PDF, and a PDF/X, can hold a document of this mode.
@@ -228,7 +230,12 @@ impl Facts {
             Some(_) => PdfParams { standard: work.standard, profile: spec.clone(), bleed_mm: work.bleed_mm.clamp(0.0, MAX_BLEED_MM), convert },
         };
         let id = work.standard.map_or("none", PdfXStandard::id).to_owned();
-        Some(Answer { params, output: chosen.map(|c| c.profile.clone()), remembered: (id, spec.unwrap_or_default(), work.bleed_mm, !work.keep_colour) })
+        Some(Answer {
+            params,
+            output: chosen.map(|c| c.profile.clone()),
+            color: self.color.clone(),
+            remembered: (id, spec.unwrap_or_default(), work.bleed_mm, !work.keep_colour),
+        })
     }
 }
 
@@ -238,6 +245,7 @@ pub struct Answer {
     params: PdfParams,
     /// The output profile as the dialog showed it.
     output: Option<Arc<Profile>>,
+    color: PdfColor,
     remembered: Remembered,
 }
 
@@ -573,6 +581,7 @@ fn dialog(app: &PhotocraftApp, doc: &Document, needs_plates: bool) -> PdfOptions
         candidates: candidates(app, doc),
         source: app.session.color().document_profile(doc),
         mode: doc.mode,
+        color: PdfColor::of(app.session.color()),
         embedded: embedded_profile(doc).is_some(),
         saves: (pdf_saves(doc, false), pdf_saves(doc, true)),
         spots: doc.channels.iter().filter(|ch| ch.spot.is_some()).map(|ch| ch.name.clone()).collect(),
@@ -619,7 +628,9 @@ pub fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 
 /// Save PDF: writes the parked save with the answer and journals it.
 fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedSave, answer: Answer) {
-    let Answer { params, output, remembered } = answer;
+    let Answer { params, output, color, remembered } = answer;
+    // First, so a save that fails leaves the choices to the next dialog.
+    set_saved_value(ctx, &LAST_ANSWER, Some(remembered));
     let mut settings = save.settings(app);
     let mut step = save.step();
     params.record(&mut step);
@@ -637,7 +648,7 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedSave, answer
     // The document may have been closed meanwhile; the write below reports that.
     let doc = copy_of.clone().or_else(|| app.session.documents().iter().find(|d| d.doc.id == id).map(|d| d.doc.clone()));
     if let (Some(doc), Some(output)) = (doc, output) {
-        let request = PdfRequest::resolve_shown(app.session.color(), &params, output);
+        let request = PdfRequest::resolve_shown(app.session.color(), &params, output, color);
         match request.and_then(|request| request.map(|r| r.options_for(&doc)).transpose()) {
             Ok(Some(options)) => settings.pdf = options,
             Ok(None) => {}
@@ -666,10 +677,8 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedSave, answer
             }
             Err(error) => return failed(app, &error),
         }
-        set_saved_value(ctx, &LAST_ANSWER, Some(remembered));
         return;
     }
-    set_saved_value(ctx, &LAST_ANSWER, Some(remembered));
     // Decided again: a save meanwhile can have given the document a layered file, which a flat PDF
     // doesn't replace.
     let copy = copy || app.with_document(id, |app| app.saves_copy(&path, None)).unwrap_or(copy);

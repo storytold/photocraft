@@ -339,11 +339,16 @@ fn a_copy_is_refused_while_a_save_writes_the_same_file() {
     assert!(h.state().saving());
     crate::menus::invoke(h.state_mut(), &ctx, "file.saveACopy", json!({})).unwrap();
     h.run_steps(3);
-    assert!(open(&h));
+    set(&mut h, "pdfOutputProfile", json!("working-cmyk"));
+    set(&mut h, "pdfStandard", json!("x4-2008"));
     press(&mut h, Key::Enter);
     let refused = h.state().ui.status_error;
     drop(release);
     assert!(writes.borrow().is_empty() && refused, "nothing written, and the status says why");
+    // The refused choices are what the next dialog opens on.
+    crate::pdf_options_ui::park(h.state_mut(), "again.pdf".into(), "file.saveAs", Default::default()).unwrap();
+    h.run_steps(2);
+    assert_eq!(fields(&h)["pdfStandard"], json!("x4-2008"));
 }
 
 /// The control API opens the dialog only for a path that is written as PDF: a PNG would drop the
@@ -394,18 +399,19 @@ fn plates_asked_for_rule_out_pdf_x() {
     assert_eq!(h.state().session.journal.last().unwrap().1["pdfSpotPlates"], json!(true));
 }
 
-/// The file gets the output profile the dialog showed, also when its name stands for another one
-/// by the time of Save PDF.
+/// The file gets the output profile and the working space the dialog opened on, also when their
+/// names stand for others by the time of Save PDF.
 #[test]
 fn the_profile_shown_is_the_one_written() {
     for command in ["file.saveAs", "file.saveACopy"] {
         let dir = tempfile::tempdir().unwrap();
         let (mut h, _writes) = pdf_app_with("shown.pdf", |app| v2_working_cmyk(app, dir.path()));
-        let shown = h.state().session.color().working(photocraft_doc::ColorMode::Cmyk);
+        let working = |mode| h.state().session.color().working(mode).to_bytes();
+        let (shown, rgb) = (working(photocraft_doc::ColorMode::Cmyk), working(photocraft_doc::ColorMode::Rgb));
         let seen: Rc<RefCell<Vec<bool>>> = Rc::default();
         let exported = seen.clone();
         h.state_mut().services.export = Some(Box::new(move |_, _, settings| {
-            exported.borrow_mut().push(settings.pdf.x.as_ref().is_some_and(|x| x.profile == shown.to_bytes()));
+            exported.borrow_mut().push(settings.pdf.x.as_ref().is_some_and(|x| x.profile == shown && x.source.as_ref() == Some(&rgb)));
             Ok((b"null".to_vec(), Vec::new()))
         }));
         let ctx = h.ctx.clone();
@@ -413,7 +419,7 @@ fn the_profile_shown_is_the_one_written() {
         h.run_steps(3);
         set(&mut h, "pdfOutputProfile", json!("working-cmyk"));
         set(&mut h, "pdfStandard", json!("x4-2008"));
-        h.state_mut().run("edit.colorSettings", json!({"workingCmyk": "coated-cmyk"})).unwrap();
+        h.state_mut().run("edit.colorSettings", json!({"workingCmyk": "coated-cmyk", "workingRgb": "adobe-rgb-compat"})).unwrap();
         press(&mut h, Key::Enter);
         assert_eq!(seen.borrow().as_slice(), [true], "{command}");
     }

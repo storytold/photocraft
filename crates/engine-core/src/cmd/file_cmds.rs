@@ -82,9 +82,9 @@ pub(crate) use save::encode;
 use save::save_a_copy;
 pub use save::save_doc;
 pub use save::{
-    PdfParams, PdfRequest, dds_param, dpx_bits_param, flatten_copy, jpeg_format_param, jpeg_quality, maximize_compatibility_param, names_a_profile_file,
-    pcraft_full_composite_param, pdf_params, pdf_spot_plates_param, same_profile, tga_bits_param, tiff_bool_param, tiff_compression_param,
-    tiff_would_write_layers,
+    PdfColor, PdfParams, PdfRequest, dds_param, dpx_bits_param, flatten_copy, jpeg_format_param, jpeg_quality, maximize_compatibility_param,
+    names_a_profile_file, pcraft_full_composite_param, pdf_params, pdf_spot_plates_param, same_profile, tga_bits_param, tiff_bool_param,
+    tiff_compression_param, tiff_would_write_layers,
 };
 
 mod batch_naming;

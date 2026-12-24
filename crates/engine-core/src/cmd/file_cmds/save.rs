@@ -388,6 +388,22 @@ pub struct PdfRequest {
     convert: bool,
 }
 
+/// What a PDF/X save takes from Color Settings besides its output profile, as it was when a dialog
+/// opened.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PdfColor {
+    /// What an untagged RGB document's colour is read in.
+    rgb: Arc<craft_cms::Profile>,
+    intent: craft_cms::Intent,
+    bpc: bool,
+}
+
+impl PdfColor {
+    pub fn of(color: &crate::color_cmds::ColorState) -> Self {
+        PdfColor { rgb: color.working(ColorMode::Rgb), intent: color.settings.intent(), bpc: color.settings.bpc }
+    }
+}
+
 /// A working space of Color Settings as a save may use it.
 #[derive(Clone, Debug)]
 enum WorkingSpace {
@@ -424,10 +440,19 @@ impl PdfRequest {
         Self::resolve_for(color, params, crate::jobs::authorization_installed(), None)
     }
 
-    /// [`Self::resolve`] with the output profile the user was shown: the file or the working space
-    /// `params` name may hold another one by now.
-    pub fn resolve_shown(color: &crate::color_cmds::ColorState, params: &PdfParams, output: Arc<craft_cms::Profile>) -> Result<Option<Self>> {
-        Self::resolve_for(color, params, crate::jobs::authorization_installed(), Some(output))
+    /// [`Self::resolve`] with the output profile and the Color Settings the user was shown: the file
+    /// or the working space `params` name may hold another profile by now.
+    pub fn resolve_shown(color: &crate::color_cmds::ColorState, params: &PdfParams, output: Arc<craft_cms::Profile>, shown: PdfColor) -> Result<Option<Self>> {
+        let request = Self::resolve_for(color, params, crate::jobs::authorization_installed(), Some(output))?;
+        Ok(request.map(|request| PdfRequest {
+            rgb: match request.rgb {
+                WorkingSpace::Profile(_) => WorkingSpace::Profile(shown.rgb),
+                ungranted => ungranted,
+            },
+            intent: shown.intent,
+            bpc: shown.bpc,
+            ..request
+        }))
     }
 
     /// [`Self::resolve`] for a save an automation client asked for. A profile named by its file is
