@@ -22,8 +22,8 @@ use super::document_display::CanvasHost;
 use super::PhotocraftApp;
 use super::paint_mouse::{SecondaryUse, clears, secondary_takes, sync_tool_brush};
 use super::strokes::{
-    HOLD_REPEAT_MS, begin_live_stroke, feed_live_stroke, live_stroke, live_stroke_busy, paint_target, rebase_live_stroke, snap_aliased_tip, stroke_params,
-    stroke_wants_time, strokes_live, tap_at_peak_pressure,
+    HOLD_REPEAT_MS, begin_live_stroke, feed_live_stroke, live_stroke, live_stroke_busy, paint_target, rebase_live_stroke, snap_aliased_tip, snap_press_tip,
+    stroke_params, stroke_wants_time, strokes_live, tap_at_peak_pressure,
 };
 use super::tools::{FamilyTool, ToolScope};
 use crate::state::Tool;
@@ -450,19 +450,19 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     let erase = secondary == SecondaryUse::Erase || tool == Tool::Eraser || (clear && (tool != Tool::Pencil || app.held_erase));
     // A 1 px pencil line depends on the pixels, not where inside the pixel the click landed
     // (#4071). Snap both ends of the stroke to the aliased tip's grid.
-    let (x, y) = snap_aliased_tip(app, tool, at[0], at[1]);
     // ⇧-click connects to the last endpoint, including its pen pressure (#2827), so the renderer
     // interpolates size and opacity across the segment. A "Choose an object" press is no stroke: it
     // takes no anchor, so a ⇧-click stays the click and never becomes a rectangle (#17620).
     let connects = crate::stroke_constraint::connects(tool) && !crate::adjustment_brush::choosing(app, tool);
-    let from = if mods.shift && connects {
-        super::strokes::previous_stroke_end(app, tool).map(|p| {
-            let (sx, sy) = snap_aliased_tip(app, tool, p[0], p[1]);
-            [sx, sy, p[2]]
-        })
-    } else {
-        None
-    };
+    let previous = if mods.shift && connects { super::strokes::previous_stroke_end(app, tool) } else { None };
+    // An Eraser that erases to history paints with the session brush, not a stylus eraser's borrowed tip: it
+    // snaps with that size, though the tool is still the Eraser here.
+    let history = tool == Tool::Eraser && crate::eraser_ui::planned_drag_tool(app, tool, mods.alt, previous.is_some()) == Some(Tool::HistoryBrush);
+    let (x, y) = snap_press_tip(app, tool, history, at[0], at[1]);
+    let from = previous.map(|p| {
+        let (sx, sy) = snap_press_tip(app, tool, history, p[0], p[1]);
+        [sx, sy, p[2]]
+    });
     // A Background Eraser drag starts at its own press. Only a confirmed ⇧-click connects to the
     // previous stroke, so the live stroke never paints a tentative connecting segment.
     let from = if tool == Tool::BackgroundEraser {
