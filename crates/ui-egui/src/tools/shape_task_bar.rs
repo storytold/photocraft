@@ -15,14 +15,14 @@
 
 use craft::behavior::kurbo::Point;
 use craft::behavior::overlay::{Align, Side};
-use craft::behavior::{EditEvent, IconId};
+use craft::behavior::{ColumnWidth, EditEvent, IconId};
 use craft::color_ui::ui::{Paint, PaintChip, PaintChipOutput};
 use craft::draw::ui::shape::{ShapeChange, ShapePaint, ShapeWords, StrokeCells};
 use craft::ui::buttons::IconButton;
 use craft::ui::canvas_controls::{TaskBar, TaskBarHang};
 use craft::ui::contract::{Bind, LabelScheme, PopupKind, Props as _, Show as _, ShowContainer as _, clicked};
 use craft::ui::form::{Field, FieldGroup};
-use craft::ui::layout_components::Row;
+use craft::ui::layout_components::{Grid, Row};
 use craft::ui::popover::Popover;
 use craft::ui::runtime::env::{Env, Label, UnitKind};
 use craft::ui::text::{NumberField, RangeAlert};
@@ -264,20 +264,31 @@ fn corner_radius(ui: &mut egui::Ui, words: &ShapeWords, radii: [f64; 4], open: &
     }
     let all = radii.iter().all(|r| (r - radii[0]).abs() < f64::EPSILON).then_some(radii[0]);
     // The reference's order: Top Left, Top Right, Bottom Left, Bottom Right; the radii order is TL, TR, BR, BL.
-    let corners = [(&words.top_left, 0), (&words.top_right, 1), (&words.bottom_left, 3), (&words.bottom_right, 2)];
+    let rows = [
+        (&words.corner_radius, all, None),
+        (&words.top_left, Some(radii[0]), Some(0)),
+        (&words.top_right, Some(radii[1]), Some(1)),
+        (&words.bottom_left, Some(radii[3]), Some(3)),
+        (&words.bottom_right, Some(radii[2]), Some(2)),
+    ];
     let _ = Popover::new(words.corner_radius.clone(), Bind::bound(open)).opened_by(&button).show(ui, |ui, _| {
-        FieldGroup::new(words.corner_radius.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| {
-            let mut field = |ui: &mut egui::Ui, caption: &Label, value: Option<f64>, corner: Option<usize>| {
+        radius_fields(ui, &words.corner_radius, &rows, run);
+    });
+}
+
+/// The popover's fields, one per row: the caption, the radius and the corner it sets (`None`: every corner).
+fn radius_fields(ui: &mut egui::Ui, name: &Label, rows: &[(&Label, Option<f64>, Option<usize>)], run: &mut Run) {
+    FieldGroup::new(name.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| {
+        // A group caps its captions at half its width, and the popover is only as wide as the group: a caption wider
+        // than its field would wrap (#29094). In a grid's cell the captions still share one column, with no cap.
+        Grid::new(&[ColumnWidth::Content]).show(ui, |ui, _| {
+            for &(caption, value, corner) in rows {
                 let events = Field::new(caption.clone())
                     .id_salt(("shape-task-bar-radius", corner))
                     .show(ui, |ui, _| NumberField::new(caption.clone(), Bind::given(value)).unit_kind(UnitKind::Pixels).show(ui).edit.events)
                     .inner
                     .unwrap_or_default();
                 run.changes.extend(events.into_iter().map(|event| Change::Radius(corner, event)));
-            };
-            field(ui, &words.corner_radius, all, None);
-            for (caption, index) in corners {
-                field(ui, caption, radii.get(index).copied(), Some(index));
             }
         });
     });
@@ -411,6 +422,10 @@ fn report(app: &mut PhotocraftApp, result: Result<(), String>) {
 #[cfg(test)]
 #[path = "../task_bar_shape_layer_tests.rs"]
 mod task_bar_shape_layer_tests;
+
+#[cfg(test)]
+#[path = "../task_bar_corner_radius_label_tests.rs"]
+mod task_bar_corner_radius_label_tests;
 
 #[cfg(test)]
 #[path = "../task_bar_shape_layer_selection_tests.rs"]
