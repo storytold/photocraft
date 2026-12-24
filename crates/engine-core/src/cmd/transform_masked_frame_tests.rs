@@ -93,3 +93,16 @@ fn the_box_still_spans_the_hidden_pixels_after_a_crop() {
         assert!(frame.width() >= PIXELS.width() && frame.height() >= PIXELS.height(), "none of the pixels are left out: {frame:?}");
     }
 }
+
+/// Frame from Layers sizes the frame by what the mask shows, as measured, not by the box.
+#[test]
+fn a_frame_from_a_masked_layer_takes_the_size_of_the_shown_part() {
+    let mut s = masked_layer();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let st = s.active().unwrap();
+    assert_eq!(shown_frame(&st.doc, st.doc.layer(id).unwrap()), Rect::new(150, 75, 300, 225));
+    let r = s.execute("layer.new.frameFromLayers", json!({})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    let frame = doc.layer(LayerId(r["layer"].as_u64().unwrap())).unwrap().frame.as_ref().unwrap().bounds();
+    assert_eq!(frame, Rect::new(150, 75, 300, 225));
+}

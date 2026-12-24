@@ -214,7 +214,7 @@ fn whole_frame_size(fields: &mut craft::ui::patterns::form_dialogs::DialogFields
 /// sizes the frame from, not the layer's content bounds (#19453), which a selection or stroke widens.
 fn frame_convert_size(doc: &photocraft_doc::Document, layer: &photocraft_doc::Layer) -> (i64, i64) {
     let (w, h) = photocraft_engine::frame_cmds::convert_size(doc, layer).unwrap_or_else(|| {
-        let b = photocraft_engine::transform_cmds::content_frame(doc, layer);
+        let b = photocraft_engine::transform_cmds::shown_frame(doc, layer);
         (f64::from(b.width()), f64::from(b.height()))
     });
     // The fields take whole pixels from 1 to 300000; a float would not seed them.

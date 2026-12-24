@@ -15,7 +15,6 @@ use craft::ui::layout_components::{Grid, Row};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::sections::Section;
-use photocraft_algo::transform::Homography;
 use photocraft_doc::{Layer, LayerContent, LayerId, LiveShape};
 use photocraft_engine::prefs::Unit;
 use photocraft_geom::Interpolation;
@@ -563,19 +562,6 @@ fn changed_type_box(app: &PhotocraftApp, layer: &Layer) -> Option<[f64; 4]> {
     Some([lo(xs), lo(ys), hi(xs), hi(ys)])
 }
 
-/// The corners of `bounds` where a box that opened on the rect `frame` and now has the corners `quad` takes them.
-/// `None` for a box without area, and for a perspective that puts a corner behind its horizon.
-fn carried(bounds: photocraft_geom::Rect, frame: [f64; 4], quad: [Point; 4]) -> Option<[Point; 4]> {
-    let [x0, y0, x1, y1] = [bounds.x0, bounds.y0, bounds.x1, bounds.y1].map(f64::from);
-    if [x0, y0, x1, y1] == frame {
-        return Some(quad);
-    }
-    let map = Homography::rect_to_quad(frame, quad.map(|p| [p.x, p.y]))?;
-    let front = map.front_side(frame);
-    let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
-    corners.iter().all(|&(x, y)| map.w(x, y) * front > 0.0).then(|| corners.map(|(x, y)| Point::from(map.apply(x, y))))
-}
-
 /// The bounds of a changed Free Transform box on this pixel layer or smart object alone, in whole pixels (#17888):
 /// they follow a running drag, and in Warp mode stay those of the box it was entered from. `None` for any other layer,
 /// for a box not changed yet, and for one that moves something else: a mask, a path, the selection's outline or the
@@ -593,11 +579,7 @@ fn changed_pixel_box(app: &PhotocraftApp, layer: &Layer) -> Option<[f64; 4]> {
     if !whole || t.layer != layer.id.0 || !alone || t.selection || t.target.is_some() || t.path.is_some() || t.content_aware.is_some() {
         return None;
     }
-    let mut quad = t.changed_quad()?;
-    // The box frames only what a pixel layer's mask shows; the values are the whole layer's, as before the change.
-    if let LayerContent::Raster(surface) = &layer.content {
-        quad = carried(app.known_painted_bounds(layer, surface), t.rect_array(), quad).unwrap_or(quad);
-    }
+    let quad = t.changed_quad()?;
     let (xs, ys) = (quad.map(|p| p.x), quad.map(|p| p.y));
     let lo = |v: [f64; 4]| v.into_iter().fold(f64::INFINITY, f64::min);
     let hi = |v: [f64; 4]| v.into_iter().fold(f64::NEG_INFINITY, f64::max);
