@@ -12,8 +12,8 @@ fn invoke(app: &mut PhotocraftApp, id: &str, params: Value) -> Result<Value, Str
 }
 
 /// The wrong New Workspace fields, each with a value.
-fn wrong_fields() -> [(&'static str, Value); 4] {
-    [("keyboardShortcuts", json!("x")), ("menus", json!(1)), ("toolbar", json!(null)), ("panels", json!(true))]
+fn wrong_fields() -> [(&'static str, Value); 6] {
+    [("name", json!(42)), ("name", json!(null)), ("keyboardShortcuts", json!("x")), ("menus", json!(1)), ("toolbar", json!(null)), ("panels", json!(true))]
 }
 
 fn with_field(field: &str, value: Value) -> Value {
@@ -29,6 +29,15 @@ fn new_workspace_refuses_wrong_params_and_saves_nothing() {
         let error = invoke(&mut app, "window.workspace.newWorkspace", with_field(field, value)).unwrap_err();
         assert!(error.contains(field), "{error}");
         assert!(app.workspaces.set.saved.is_empty(), "{field}");
+    }
+}
+
+#[test]
+fn delete_workspace_refuses_a_name_that_is_not_a_string() {
+    let mut app = app();
+    for name in [json!(42), json!(null)] {
+        let error = invoke(&mut app, "window.workspace.deleteWorkspace", json!({"name": name})).unwrap_err();
+        assert!(error.contains("name"), "{error}");
     }
 }
 

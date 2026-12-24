@@ -964,7 +964,8 @@ by ID or label, and `onto` is accepted for `anchor`.
   - `window.workspace.resetWorkspace` returns the current workspace to its saved layout.
   - `window.workspace.lockWorkspace` toggles Lock Workspace and replies `{locked}`.
 
-  Without `name`, `newWorkspace` and `deleteWorkspace` open their dialogs. The last four also run as
+  Without `name`, `newWorkspace` and `deleteWorkspace` open their dialogs; a `name` that is not a string (`null`
+  included) is an error. The last four also run as
   `workspace.new`, `workspace.delete`, `workspace.reset` and `workspace.lock`; those ids always reply `null`
   and show a refusal only as the status message, so use the ids above to read the result.
 

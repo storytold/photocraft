@@ -440,11 +440,20 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceComm
     Ok(if command == WorkspaceCommands::Lock { json!({"locked": app.workspaces.set.locked}) } else { json!({"workspace": app.workspaces.set.current}) })
 }
 
-/// Refuses a New Workspace field it does not know, and a capture flag that is not a boolean.
+/// Refuses a `name` that is there but is not a string: read as missing, it would open the command's dialog.
+fn check_name_type(params: &Value) -> Result<(), String> {
+    match params.get("name") {
+        Some(name) if !name.is_string() => Err("`name` must be a string".into()),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses a New Workspace field it does not know, a `name` that is not a string and a capture flag that is not a
+/// boolean.
 fn check_new_params(params: &Value) -> Result<(), String> {
     for (key, value) in params.as_object().into_iter().flatten() {
         match key.as_str() {
-            "name" => {}
+            "name" => check_name_type(params)?,
             "keyboardShortcuts" | "menus" | "toolbar" if value.is_boolean() => {}
             "keyboardShortcuts" | "menus" | "toolbar" => return Err(format!("`{key}` must be true or false")),
             _ => return Err(format!("unknown field `{key}`")),
@@ -457,9 +466,12 @@ fn check_new_params(params: &Value) -> Result<(), String> {
 /// Delete with a `name` param act on it at once (the control protocol's form); without one they ask.
 pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> Option<Result<Value, String>> {
     let parsed = WorkspaceCommands::from_ref(command)?;
-    if parsed == WorkspaceCommands::New
-        && let Err(message) = check_new_params(&command.params)
-    {
+    let checked = match parsed {
+        WorkspaceCommands::New => check_new_params(&command.params),
+        WorkspaceCommands::Delete => check_name_type(&command.params),
+        _ => Ok(()),
+    };
+    if let Err(message) = checked {
         return Some(Err(message));
     }
     let name = command.params.get("name").and_then(Value::as_str).map(str::to_owned);
