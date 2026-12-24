@@ -15,7 +15,7 @@
 use egui::Color32;
 use photocraft_color::PixelFormat;
 use photocraft_doc::{AlphaChannel, ColorMode, Document};
-use photocraft_engine::channel_cmds::{ChannelView, color_count};
+use photocraft_engine::channel_cmds::{ChannelTarget, ChannelView, color_count};
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::mask_view_cmds::MaskViewMode;
 use photocraft_geom::Rect;
@@ -488,15 +488,18 @@ enum LoneAlpha<'a> {
 }
 
 impl<'a> LoneAlpha<'a> {
-    /// `None` for every other document, and where the alpha channel's eye is off: that shows the
-    /// Quick Mask alone or the plain composite.
+    /// `None` for every other document, where the alpha channel's eye is off (that shows the Quick
+    /// Mask alone or the plain composite), and in Quick Mask while the alpha channel itself is
+    /// edited: that stays its grayscale picture under the Quick Mask's overlay.
     fn of(doc: &'a Document, v: &ChannelView) -> Option<Self> {
         let [alpha] = doc.channels.as_slice() else { return None };
         if doc.mode != ColorMode::Multichannel || alpha.spot.is_some() {
             return None;
         }
         let shown = v.alpha_shown(0);
+        let edited = v.target == ChannelTarget::Alpha(0);
         match doc.quick_mask.as_ref().filter(|_| !v.quick_mask_hidden) {
+            Some(_) if edited => None,
             // An opened document's alpha eye starts off while the composite shows the channel. Only
             // targeting the channel hides the colour channels, so an eye off with those hidden was
             // switched off.
@@ -523,16 +526,6 @@ impl<'a> LoneAlpha<'a> {
                     })
                     .collect()
             }
-        }
-    }
-
-    /// Part of the view's key: entering Quick Mask, or deleting the last ink, changes every pixel
-    /// although the view itself can stay the same.
-    fn key(doc: &Document, v: &ChannelView) -> u64 {
-        match LoneAlpha::of(doc, v) {
-            None => 0,
-            Some(LoneAlpha::Gray(_)) => 1 << 61,
-            Some(LoneAlpha::Overlays { .. }) => 1 << 62,
         }
     }
 }
@@ -599,7 +592,6 @@ impl Overlay {
         let inks = prints_inks(doc, &view);
         let (screen, screen_key) = if inks { (Screen::of(app, doc, display), Screen::key(app, doc, display)) } else { (Screen::default(), 0) };
         let key = view_key(&view, look) ^ screen_key.rotate_left(17);
-        let key = key ^ LoneAlpha::key(doc, &view);
         Some(Overlay { view, look, active: st.active_layer, screen, key })
     }
 

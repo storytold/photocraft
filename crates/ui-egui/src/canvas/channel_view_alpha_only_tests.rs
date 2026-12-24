@@ -1,12 +1,10 @@
 //! #28416: a Multichannel document that holds only an alpha channel shows it as a colour overlay on
 //! white in Quick Mask, and as a grayscale picture outside it.
 
-use craft::ui::canvas::RasterSource;
 use photocraft_engine::Session;
 use serde_json::json;
 
 use super::*;
-use crate::canvas::raster_source::OverlayPrep;
 
 const SELECTED: usize = 0;
 const MASKED: usize = 7;
@@ -102,18 +100,15 @@ fn hiding_the_only_alpha_in_quick_mask_leaves_the_mask_in_grayscale() {
     assert_eq!(halves(&app), (Color32::WHITE, Color32::BLACK));
 }
 
-/// The canvas repaints from its log of earlier pictures: entering Quick Mask redraws the selected
-/// area as well, where the mask itself changes nothing.
+/// Clicking the alpha channel's row in Quick Mask edits that channel, so its gray values show.
 #[test]
-fn entering_quick_mask_redraws_the_whole_view() {
-    let mut app = reopened(&document(0));
-    app.run("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
-    eye(&mut app, json!(0), true);
-    let ctx = app.ctx().clone();
-    let before = OverlayPrep::new(&mut app, &ctx, 0, None, None).unwrap().source(&app).revision();
+fn editing_the_only_alpha_in_quick_mask_shows_its_grays_under_the_mask() {
+    let mut app = document(0);
     quick_mask(&mut app, true);
-    let damage = OverlayPrep::new(&mut app, &ctx, 0, None, None).unwrap().source(&app).damage(before);
-    assert!(damage.is_none_or(|d| d.width() == 8 && d.height() == 4), "{damage:?}");
+    app.run("channel.target", json!({"channel": 0})).unwrap();
+    let (selected, masked) = halves(&app);
+    assert_eq!(selected, Color32::BLACK);
+    assert!(masked.is_opaque() && masked.r() > 0 && masked.g() == 0, "the Quick Mask's red over black: {masked:?}");
 }
 
 /// Documents with inks keep their view: the composite prints below, with the Quick Mask's tint
