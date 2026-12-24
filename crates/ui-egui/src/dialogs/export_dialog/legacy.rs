@@ -45,6 +45,9 @@ pub(super) struct Values {
     /// None follows Image Size; Reset removes the independent canvas size.
     pub canvas: Option<[u32; 2]>,
     pub smaller_file: bool,
+    /// The document's mode or depth has no Indexed Color conversion (16-bit Grayscale, for one).
+    #[serde(skip)]
+    pub no_palette_mode: bool,
 }
 
 // Keep the existing saved options shape; only an absolute canvas needs its source dimensions.
@@ -58,7 +61,18 @@ struct RememberedValues {
 
 impl Values {
     fn palette_available(&self) -> bool {
-        self.options.format == "png" && !self.options.embed_profile && self.options.metadata == ExportMetadata::None
+        self.mode_allows_palette() && self.options.format == "png" && !self.options.embed_profile && self.options.metadata == ExportMetadata::None
+    }
+
+    /// Convert to sRGB makes the exported copy RGB, which always converts.
+    fn mode_allows_palette(&self) -> bool {
+        !self.no_palette_mode || self.options.profile == ExportProfile::Srgb
+    }
+
+    /// Whether the exported file is larger than its format allows (ICO).
+    fn over_format_limit(&self, source: PixelSize) -> bool {
+        let size = self.canvas_size(source);
+        dialog_formats().iter().find(|f| f.id == self.options.format).and_then(|f| f.max_side).is_some_and(|max| size.width > max || size.height > max)
     }
 
     fn indexed_png(&self) -> bool {
@@ -382,15 +396,36 @@ fn number(ui: &mut egui::Ui, label: String, value: f64, range: std::ops::RangeIn
     edited.filter(|v| v.is_finite()).map(f64::round).filter(|v| *v != value)
 }
 
-fn scale_number(ui: &mut egui::Ui, value: f64) -> Option<f64> {
+/// The greatest Scale whose output keeps both sides within the pixel limit.
+pub(super) fn max_scale(source: PixelSize) -> f64 {
+    let long = f64::from(source.width.max(source.height).max(1));
+    ((MAX_PX / long * 100_000.0).floor() / 1000.0).clamp(1.0, EXPORT_MAX_SCALE)
+}
+
+/// The range of an edited side, as the normal Export As dialog has it: 1 to 7500 percent of its
+/// source side `own` within the pixel limit and, constrained, no more than keeps the side linked to
+/// it (`other`) within its own.
+pub(super) fn side_range(own: u32, other: u32, lock: bool) -> std::ops::RangeInclusive<f64> {
+    let max_side = |side: u32| (f64::from(side.max(1)) * EXPORT_MAX_SCALE / 100.0).floor().clamp(1.0, MAX_PX);
+    let min = (f64::from(own.max(1)) / 100.0).round().max(1.0);
+    let mut max = max_side(own);
+    if lock {
+        let linked = max_side(other) as u64 * u64::from(own.max(1)) / u64::from(other.max(1));
+        max = max.min(linked as f64);
+    }
+    min..=max.max(min)
+}
+
+fn format_limit_note(ui: &mut egui::Ui) {
+    let words = Env::of(ui).words::<ExportWords>();
+    Text::new(words.ico_limit.clone()).show(ui);
+}
+
+fn scale_number(ui: &mut egui::Ui, value: f64, max: f64) -> Option<f64> {
     let label = tl!("Scale").to_string();
     let mut edited = Some(value);
     Field::new(label.clone()).show(ui, |ui, _| {
-        NumberField::new(label.clone(), Bind::bound(&mut edited))
-            .unit_kind(craft::ui::runtime::env::UnitKind::Percent)
-            .range(1.0..=EXPORT_MAX_SCALE)
-            .step(1.0)
-            .show(ui);
+        NumberField::new(label.clone(), Bind::bound(&mut edited)).unit_kind(craft::ui::runtime::env::UnitKind::Percent).range(1.0..=max).step(1.0).show(ui);
     });
     edited.filter(|v| v.is_finite() && *v != value)
 }
@@ -437,6 +472,8 @@ fn output_controls(ui: &mut egui::Ui, values: &mut Values, defaults: ExportForma
                 .show(ui);
             if available {
                 values.smaller_file = smaller;
+            } else if !values.mode_allows_palette() {
+                Text::new(tl!("Smaller File is not available for this color mode and bit depth. Turn on Convert to sRGB to use it.").to_string()).show(ui);
             } else {
                 Text::new(tl!("Smaller File requires Metadata: None and Embed Color Profile off.").to_string()).show(ui);
             }
@@ -444,33 +481,40 @@ fn output_controls(ui: &mut egui::Ui, values: &mut Values, defaults: ExportForma
     });
 }
 
+/// The height that keeps the source's proportions at `width`.
+fn linked_height(source: PixelSize, width: f64) -> u32 {
+    (f64::from(source.height) * width / f64::from(source.width.max(1))).round().clamp(1.0, MAX_PX) as u32
+}
+
 fn image_controls(ui: &mut egui::Ui, values: &mut Values, source: PixelSize) {
     FieldGroup::new(tl!("Image Size").to_string()).sizing(Sizing::Content).show(ui, |ui, _| {
+        let lock = values.options.lock_aspect;
         let size = values.options.output_size(source);
-        if let Some(w) = number(ui, tl!("Width").to_string(), f64::from(size.width), 1.0..=MAX_PX) {
-            let h = if values.options.lock_aspect {
-                (f64::from(source.height) * w / f64::from(source.width.max(1))).round().clamp(1.0, MAX_PX) as u32
-            } else {
-                size.height
-            };
+        if let Some(w) = number(ui, tl!("Width").to_string(), f64::from(size.width), side_range(source.width, source.height, lock)) {
+            let h = if lock { linked_height(source, w) } else { size.height };
             values.options.size = DialogSize::pixels(w as u32, h);
         }
         let size = values.options.output_size(source);
-        if let Some(h) = number(ui, tl!("Height").to_string(), f64::from(size.height), 1.0..=MAX_PX) {
-            let w = if values.options.lock_aspect {
-                (f64::from(source.width) * h / f64::from(source.height.max(1))).round().clamp(1.0, MAX_PX) as u32
-            } else {
-                size.width
-            };
+        if let Some(h) = number(ui, tl!("Height").to_string(), f64::from(size.height), side_range(source.height, source.width, lock)) {
+            let w = if lock { (f64::from(source.width) * h / f64::from(source.height.max(1))).round().clamp(1.0, MAX_PX) as u32 } else { size.width };
             values.options.size = DialogSize::pixels(w, h as u32);
         }
         Checkbox::new(Bind::bound(&mut values.options.lock_aspect)).label(tl!("Constrain proportions").to_string()).show(ui);
+        if values.options.lock_aspect
+            && !lock
+            && let DialogSize::Pixels { width, .. } = values.options.size
+        {
+            // Constrained again: the height follows the width, within the range Width now has.
+            let range = side_range(source.width, source.height, true);
+            let width = f64::from(width).clamp(*range.start(), *range.end());
+            values.options.size = DialogSize::pixels(width as u32, linked_height(source, width));
+        }
         // Keep the requested percentage; rounding the output dimensions must not rewrite it.
         let percent = match values.options.size {
             DialogSize::Scale(percent) => percent,
             _ => f64::from(values.options.output_size(source).width) / f64::from(source.width.max(1)) * 100.0,
         };
-        if let Some(scale) = scale_number(ui, percent) {
+        if let Some(scale) = scale_number(ui, percent, max_scale(source)) {
             values.options.size = DialogSize::Scale(scale);
         }
         let words = Env::of(ui).words::<SizingWords>();
@@ -486,6 +530,9 @@ fn image_controls(ui: &mut egui::Ui, values: &mut Values, source: PixelSize) {
         Field::new(tl!("Resample").to_string()).show(ui, |ui, _| {
             Select::new(tl!("Resample").to_string(), Bind::bound(&mut values.options.resample), &entries).show(ui);
         });
+        if values.canvas.is_none() && values.over_format_limit(source) {
+            format_limit_note(ui);
+        }
     });
 }
 
@@ -501,6 +548,9 @@ fn canvas_controls(ui: &mut egui::Ui, values: &mut Values, source: PixelSize) {
         }
         if clicked(&Button::new(tl!("Reset").to_string()).show(ui)) {
             values.canvas = None;
+        }
+        if values.canvas.is_some() && values.over_format_limit(source) {
+            format_limit_note(ui);
         }
     });
 }
@@ -539,6 +589,8 @@ fn preview_controls(ui: &mut egui::Ui, preview: Option<&ExportPreview>, view: &m
         let caption = match preview.and_then(|p| p.estimate) {
             Some(SizeEstimate::Exact(bytes)) => env.units().file_size(bytes),
             Some(SizeEstimate::Proxy(bytes)) => env.words::<ExportWords>().estimate.fill(&[("size", env.units().file_size(bytes).as_str())]),
+            // Answered without a size: the preview failed, or the size cannot be told.
+            None if preview.is_some() => env.words::<ExportWords>().no_estimate.as_str().to_owned(),
             _ => tl!("Calculating file size…").to_string(),
         };
         Text::new(caption).show(ui);
@@ -554,7 +606,9 @@ pub(super) fn open(app: &mut PhotocraftApp, stem: String, source: PixelSize, are
     let mut options = ExportOptions::default();
     options.quality = defaults.jpeg_quality;
     options.lossless = defaults.webp_lossless;
-    let dialog = HostedLegacyExportAs::new(app.ctx(), stem, source, options, defaults);
+    let mut dialog = HostedLegacyExportAs::new(app.ctx(), stem, source, options, defaults);
+    dialog.values.no_palette_mode = !app.session.is_enabled("image.mode.indexedColor");
+    dialog.opening.no_palette_mode = dialog.values.no_palette_mode;
     let id = app.framework.dialogs.open(dialog);
     app.export_open = Some(ExportOpen {
         legacy: true,

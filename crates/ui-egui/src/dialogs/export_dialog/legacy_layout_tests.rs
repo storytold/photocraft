@@ -53,6 +53,8 @@ fn harness_with_files(doc: Document, enabled: bool, gpu: bool, files: Arc<craft:
     let mut h = builder.build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), services);
+        // The tests type `13.5`: not the machine's own number region.
+        app.framework.use_number_region("en-US");
         app.session.add_document(doc, None);
         app.run("prefs.set", json!({"path": "interface.language", "value": "en"})).unwrap();
         app.run("prefs.set", json!({"path": "export.useLegacyExportAs", "value": enabled})).unwrap();
@@ -237,7 +239,7 @@ fn old_compact_settings_keep_options_but_not_an_unqualified_canvas() {
     options.embed_profile = false;
     options.metadata = ExportMetadata::None;
     // The old saved shape has all three settings but no source size.
-    let legacy = legacy::Values { options, canvas: Some([40, 24]), smaller_file: true };
+    let legacy = legacy::Values { options, canvas: Some([40, 24]), smaller_file: true, no_palette_mode: false };
     craft::ui::runtime::memory::set_saved_value(&h.ctx, &key, Some(legacy));
     invoke(&mut h, COMMAND);
     assert_eq!(fields(&h)["smallerFile"], true, "other remembered settings survive the migration");
@@ -450,7 +452,7 @@ fn compact_replay_keeps_optional_canvas_and_palette_settings_without_destination
     options.metadata = ExportMetadata::None;
     options.embed_profile = false;
     let mut fields = settings_from(&options, PixelSize::new(32, 20));
-    let legacy = legacy::Values { options: options.clone(), canvas: Some([40, 24]), smaller_file: true };
+    let legacy = legacy::Values { options: options.clone(), canvas: Some([40, 24]), smaller_file: true, no_palette_mode: false };
     legacy.augment(&mut fields);
     fields.insert("path".into(), json!("owned-output.png"));
     fields.insert("layer".into(), json!(42));
@@ -479,6 +481,8 @@ fn constrained_repeated_pixel_edits_always_use_the_source_aspect_ratio() {
     click(&mut h, Role::CheckBox, "Constrain proportions");
     number(&mut h, "Width", "16");
     assert_eq!(fields(&h)["size"], json!(DialogSize::pixels(16, 20)), "unlocked edits keep the other dimension");
+    click(&mut h, Role::CheckBox, "Constrain proportions");
+    assert_eq!(fields(&h)["size"], json!(DialogSize::pixels(16, 10)), "constrained again, the height follows the width");
 }
 
 #[test]
@@ -824,5 +828,70 @@ fn the_size_caption_uses_the_locales_file_size_units() {
         let node = shown.accesskit_node();
         let text = node.label().or_else(|| node.value()).unwrap();
         assert_eq!(text != "1,2 MB", approximate, "only an estimate is marked as one: {text}");
+    }
+    h.state_mut().export_open.as_mut().unwrap().work = None;
+    let failed = ExportPreview::new(revision, PreviewState::Failed("fixture".into()));
+    h.state_mut().framework.dialogs.get_mut::<legacy::HostedLegacyExportAs>().unwrap().set_preview(failed);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Calculating").is_none(), "a failed preview is not still being measured");
+}
+
+#[test]
+fn the_ico_limit_is_shown_before_export_for_the_size_the_file_gets() {
+    let (mut h, _) = harness(document(), true);
+    invoke(&mut h, COMMAND);
+    click(&mut h, Role::ComboBox, "Format");
+    h.get_by_role_and_label(Role::ListBoxOption, "ICO").click();
+    h.run_steps(4);
+    let warned = |h: &H| h.query_by_label_contains("ICO is limited").is_some();
+    assert!(!warned(&h));
+    number(&mut h, "Width", "320");
+    assert!(warned(&h), "the image is too large");
+    number(&mut h, "Canvas Width", "32");
+    number(&mut h, "Canvas Height", "32");
+    assert!(!warned(&h), "the canvas is the size of the file");
+    number(&mut h, "Canvas Width", "300");
+    assert!(warned(&h), "the canvas is too large");
+}
+
+#[test]
+fn smaller_file_follows_what_the_document_can_be_converted_to() {
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 32, "height": 20, "mode": "grayscale", "depth": 16, "background": "white", "name": "gray16"})).unwrap();
+    let source = (*session.active().unwrap().doc).clone();
+    assert_eq!((source.mode, source.depth), (ColorMode::Grayscale, SampleType::U16));
+    let (mut h, writes) = harness(source, true);
+    invoke(&mut h, COMMAND);
+    allow_smaller_file(&mut h);
+    click(&mut h, Role::CheckBox, "Smaller File");
+    assert_eq!(fields(&h)["smallerFile"], true, "Convert to sRGB makes the copy RGB");
+    click(&mut h, Role::CheckBox, "Convert to sRGB");
+    assert_eq!(fields(&h)["smallerFile"], false);
+    assert!(h.query_by_label_contains("not available for this color mode").is_some());
+    click(&mut h, Role::Button, "Export");
+    h.run_steps(8);
+    let bytes = writes.borrow();
+    assert_eq!(bytes.len(), 1, "{}", h.state().ui.status);
+    assert!(photocraft_codecs::png_palette(&bytes[0]).unwrap().is_none());
+}
+
+#[test]
+fn sizes_stay_within_what_the_export_can_write() {
+    let (mut h, _) = harness(document(), true);
+    invoke(&mut h, COMMAND);
+    number(&mut h, "Width", "3000");
+    let size: DialogSize = serde_json::from_value(fields(&h)["size"].clone()).unwrap();
+    let DialogSize::Pixels { width, height, .. } = size else { panic!("{size:?}") };
+    assert!(f64::from(width) <= 32.0 * EXPORT_MAX_SCALE / 100.0, "{width}");
+    assert_eq!(u64::from(width) * 20, u64::from(height) * 32, "the proportions are kept");
+    // A large or long source reaches the pixel limit before the greatest scale.
+    for source in [PixelSize::new(10_000, 40), PixelSize::new(100, 10_000), PixelSize::new(32, 20)] {
+        let mut options = ExportOptions::default();
+        options.size = DialogSize::Scale(legacy::max_scale(source));
+        let made = options.output_size(source);
+        assert!(f64::from(made.width.max(made.height)) <= MAX_PX);
+        assert!(made.width > source.width, "the scale applies instead of falling back to 100 percent");
+        let widest = *legacy::side_range(source.width, source.height, true).end();
+        assert!(widest * f64::from(source.height) / f64::from(source.width) <= MAX_PX);
     }
 }

@@ -809,7 +809,7 @@ fn export_document(doc: &Document, f: &Map<String, Value>, max_side: Option<u32>
     {
         let current = session.active().ok_or("export failed")?;
         if u64::from(current.doc.size.width).saturating_mul(u64::from(current.doc.size.height)) > photocraft_compose::MAX_RENDER_PIXELS {
-            return Err("image is too large for indexed PNG conversion; choose a smaller image size".into());
+            return Err(tl!("image is too large for indexed PNG conversion; choose a smaller image size").to_string());
         }
         crate::app::ensure_memory_to_save(&current.doc, "export.png", &settings(f))?;
         // Reuse the existing bounded Indexed Color conversion, with its existing quantizer defaults.
@@ -831,7 +831,7 @@ fn legacy_canvas(f: &Map<String, Value>) -> Result<Option<(f64, f64)>, String> {
             // The same full-canvas limit as the compositor/flatten commands, before the new
             // canvas can reach an encoder or the indexed conversion's full RGBA working buffer.
             if (width as u64).saturating_mul(height as u64) > photocraft_compose::MAX_RENDER_PIXELS {
-                return Err("export canvas exceeds the render limit; choose a smaller canvas".into());
+                return Err(tl!("export canvas exceeds the render limit; choose a smaller canvas").to_string());
             }
             Ok(Some((width, height)))
         }
