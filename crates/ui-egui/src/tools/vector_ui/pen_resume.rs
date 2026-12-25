@@ -174,6 +174,9 @@ pub(crate) struct InterruptedPen {
     /// The commit made a History step, which carrying the path on takes back. One anchor, or a path the document
     /// already holds, makes none.
     committed: bool,
+    /// The draft was drawing live into its document (#12752): its anchors are in the path already, so the switch had
+    /// nothing to commit, yet the path waits for a press in the document as one the switch committed does.
+    live: bool,
 }
 
 impl InterruptedPen {
@@ -197,14 +200,16 @@ fn active_opening(app: &PhotocraftApp) -> Option<(DocId, u64)> {
 /// remember the path for [`resume_interrupted`].
 pub(super) fn remember_interrupted(app: &mut PhotocraftApp, draft: PenPath, before: &Weak<Document>) {
     let Some((document, source)) = active_opening(app) else { return };
-    let interrupted = InterruptedPen { draft, document, source, state: history_state(app, false), committed: !is_current(app, before) };
+    let live = draft.live_path || draft.live_layer;
+    let interrupted = InterruptedPen { draft, document, source, state: history_state(app, false), committed: !is_current(app, before), live };
     app.interrupted_pens.retain(|p| p.document != document);
     app.interrupted_pens.push(interrupted);
 }
 
 /// Before a canvas pass on the active document: gives the Curvature Pen back the path a switch to another document
 /// interrupted there. A path the switch committed stays in the document, where a save finds it, until a press
-/// (`pressed`) carries it on; a draft the document holds or never held changes nothing there and comes back at once.
+/// (`pressed`) carries it on, as does a path drawn live into its document; a draft the document holds or never held
+/// changes nothing there and comes back at once.
 /// When the draft can't come back (the document changed meanwhile, or the press was not known here: [`join_interrupted`]),
 /// the press adds to the path instead of replacing it. Another tool ends the path, as it ends one being drawn.
 pub(crate) fn resume_interrupted(app: &mut PhotocraftApp, pressed: bool) {
@@ -236,10 +241,10 @@ pub(crate) fn resume_interrupted(app: &mut PhotocraftApp, pressed: bool) {
         }
         return;
     }
-    if !pressed && app.interrupted_pens.get(i).is_some_and(|p| p.committed) {
+    if !pressed && app.interrupted_pens.get(i).is_some_and(|p| p.committed || p.live) {
         return;
     }
-    let InterruptedPen { mut draft, state, committed, .. } = app.interrupted_pens.remove(i);
+    let InterruptedPen { mut draft, state, committed, live, .. } = app.interrupted_pens.remove(i);
     // Another path picked in the Paths panel since is where the press draws.
     if picked_elsewhere(app, &draft) {
         return;
@@ -255,7 +260,7 @@ pub(crate) fn resume_interrupted(app: &mut PhotocraftApp, pressed: bool) {
             return;
         }
     }
-    select_path_of(app, &draft, committed);
+    select_path_of(app, &draft, committed || live);
 }
 
 /// The Pen starts a new draft (`host::ensure_draft`) while a path a switch interrupted waits in the active document: a
@@ -265,12 +270,12 @@ pub(crate) fn resume_interrupted(app: &mut PhotocraftApp, pressed: bool) {
 pub(super) fn join_interrupted(app: &mut PhotocraftApp) {
     let active = active_opening(app);
     let Some(i) = app.interrupted_pens.iter().position(|p| Some((p.document, p.source)) == active) else { return };
-    let InterruptedPen { draft, committed, .. } = app.interrupted_pens.remove(i);
+    let InterruptedPen { draft, committed, live, .. } = app.interrupted_pens.remove(i);
     // Another path picked in the Paths panel since is where the press draws.
     if picked_elsewhere(app, &draft) {
         return;
     }
-    select_path_of(app, &draft, committed);
+    select_path_of(app, &draft, committed || live);
 }
 
 /// Takes the switch's commit back and gives the Pen its path. The layers stay selected as they are now. `false` when the
@@ -308,7 +313,7 @@ pub(super) fn end_interrupted(app: &mut PhotocraftApp) -> bool {
     let active = active_opening(app);
     let Some(i) = app.interrupted_pens.iter().position(|p| Some((p.document, p.source)) == active) else { return false };
     let interrupted = app.interrupted_pens.remove(i);
-    app.ui.selected_path.is_none() && select_path_of(app, &interrupted.draft, interrupted.committed)
+    app.ui.selected_path.is_none() && select_path_of(app, &interrupted.draft, interrupted.committed || interrupted.live)
 }
 
 /// The document path `draft` goes into, as the Paths panel calls it; `None` for a shape layer or a vector mask.

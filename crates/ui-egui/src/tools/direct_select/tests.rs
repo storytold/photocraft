@@ -236,7 +236,9 @@ fn the_curvature_pen_edits_the_active_path_until_it_draws_its_own() {
     assert_eq!(draft_len(&app), Some(2));
     drag(&mut app, [170.0, 170.0], [180.0, 160.0], Modifiers::NONE);
     assert_eq!(app.ui.pen.as_ref().and_then(|p| p.triples().get(1).map(|k| k[0])), Some([180.0, 160.0]));
-    assert_eq!(work(&app), before);
+    // Nothing is selected in the Paths panel, so the new path took the old one's place with its first anchor (#12752).
+    assert_ne!(work(&app), before);
+    assert_eq!((work(&app).subpaths.len(), anchor(&app, 1)), (1, Point::new(180.0, 160.0)));
 }
 
 #[test]
