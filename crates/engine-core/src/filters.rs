@@ -49,6 +49,27 @@ fn preserve(p: &Value) -> Preserve {
     if s(p, "preserve", "squareness") == "roundness" { Preserve::Roundness } else { Preserve::Squareness }
 }
 
+/// The radius Minimum runs with: up to 500 (#30894), and at least 0.2, or 1 for Squareness, which counts whole pixels (#30889).
+fn minimum_radius(p: &Value) -> f64 {
+    let smallest = if preserve(p) == Preserve::Squareness { 1.0 } else { 0.2 };
+    p.get("radius").and_then(Value::as_f64).unwrap_or(1.0).clamp(smallest, 500.0)
+}
+
+/// Puts the radius that Minimum runs with in `params`, the stored settings of a smart filter or a filter layer, in place of one
+/// out of range (#30894).
+/// Any other filter, and a radius that is not a number, is left as it is.
+pub(crate) fn store_run_radius(id: &str, params: &mut Value) {
+    if id != "filter.other.minimum" {
+        return;
+    }
+    let used = minimum_radius(params);
+    if let Value::Object(m) = params
+        && m.get("radius").and_then(Value::as_f64).is_some_and(|asked| asked != used)
+    {
+        m.insert("radius".into(), json!(used));
+    }
+}
+
 /// Maximum with Squareness works on whole pixels, so a new radius below 1 is taken as 1 rather than
 /// doing nothing (#30774). This is for params about to run or be stored, not for [`params_for`]: a
 /// stored record (`old`) that keeps its radius and Squareness renders as it did.
@@ -165,7 +186,7 @@ fn plain_params(id: &str, p: &Value) -> Option<FilterParams> {
         "filter.noise.dustAndScratches" => {
             FilterParams::DustAndScratches { radius: f(p, "radius", 1.0).clamp(1.0, 500.0), threshold: f(p, "threshold", 0.0).clamp(0.0, 255.0) }
         }
-        "filter.other.minimum" => FilterParams::Minimum { radius: f(p, "radius", 1.0).clamp(0.2, 500.0), preserve: preserve(p) },
+        "filter.other.minimum" => FilterParams::Minimum { radius: minimum_radius(p) as f32, preserve: preserve(p) },
         "filter.other.maximum" => FilterParams::Maximum { radius: f(p, "radius", 1.0).clamp(0.2, 500.0), preserve: preserve(p) },
         "filter.other.offset" => FilterParams::Offset { horizontal: i(p, "horizontal", 0), vertical: i(p, "vertical", 0), undefined: undefined(p) },
         "filter.pixelate.mosaic" => FilterParams::Mosaic { cell_size: f(p, "cellSize", 10.0).clamp(2.0, 200.0) },
@@ -613,6 +634,8 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     if let Value::Object(m) = &mut params {
         m.remove("__kind");
     }
+    // A new smart filter holds the radius that runs, not one out of range (#30894).
+    store_run_radius(id, &mut params);
     if requires_pixels(id) {
         empty_layer_refusal(s, p)?;
     }
