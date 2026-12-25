@@ -787,9 +787,11 @@ pub struct PhotocraftApp {
     pub(crate) color_picker_preview: Option<color_picker_preview::Preview>,
     /// The brush tip last drawn for the cursor, with the key it was built for (`brush_cursor`).
     pub(crate) brush_tip: Option<(brush_cursor::TipKey, craft::ui::canvas_controls::brush::BrushTip)>,
-    /// The pixel cell of the Pencil, or the Eraser in Pencil or Block mode, when this pass's cursor hides the pointer
-    /// for it: the canvas shows it in the pointer's place (`brush_feedback::show_tip_cell`).
-    pub(crate) tip_cell: Option<tools::brush_feedback::TipCellOutline>,
+    /// The footprint of the Pencil, or the Eraser in Pencil or Block mode, when this pass's cursor leaves it to the
+    /// canvas (`brush_feedback::show_tip_cell`).
+    pub(crate) tip_cell: Option<tools::brush_feedback::TipFootprint>,
+    /// The pixels the aliased tip fills, with the brush they were traced for (`brush_cursor`).
+    pub(crate) aliased_outline: Option<brush_cursor::AliasedOutline>,
     /// What the brush ring last read under the pointer and the look it gave, and the read still running
     /// (`brush_cursor::ring_tone`).
     pub(crate) ring_backdrop: brush_cursor::RingBackdrop,
