@@ -725,6 +725,29 @@ fn inverse_mapping_refines_curved_mesh_near_edges() {
 }
 
 #[test]
+fn outside_click_projects_onto_the_sloping_mesh_edge() {
+    let base = BezierMesh::identity([0.0, 0.0, 120.0, 120.0], 1, 1);
+    let horizontal = base.map_points(|[x, y]| [x + y, y]);
+    let vertical = base.map_points(|[x, y]| [x, x + y]);
+    // Move along the normal to each edge. The nearest point stays at the same
+    // fraction of the edge, between coarse grid samples.
+    let f = 0.47;
+    let cases = [
+        (&horizontal, 0.0, f, [-36.0, 36.0]),
+        (&horizontal, 1.0, f, [36.0, -36.0]),
+        (&vertical, f, 0.0, [36.0, -36.0]),
+        (&vertical, f, 1.0, [-36.0, 36.0]),
+        // The unconstrained step crosses both bounds, but the nearest point is not the corner.
+        (&horizontal, 0.0, 0.87, [-36.0, 36.0]),
+    ];
+    for (mesh, s, t, normal) in cases {
+        let [x, y] = mesh.eval(s, t);
+        let (u, v) = mesh.param_at([x + normal[0], y + normal[1]]);
+        assert!((u - s).abs() < 1e-7 && (v - t).abs() < 1e-7, "expected ({s}, {t}), got ({u}, {v})");
+    }
+}
+
+#[test]
 fn clicked_split_near_edge_does_not_snap_to_boundary() {
     let mut mesh = BezierMesh::identity(B, 2, 2);
     let (u, v) = mesh.param_at(mesh.eval(0.99, 0.99));

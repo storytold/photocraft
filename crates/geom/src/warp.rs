@@ -897,8 +897,14 @@ impl BezierMesh {
                 break;
             }
             let (ex, ey) = (p[0] - q[0], p[1] - q[1]);
-            s = (s + (d * ex - b * ey) / det).clamp(0.0, 1.0);
-            t = (t + (a * ey - c * ex) / det).clamp(0.0, 1.0);
+            let u = s + (d * ex - b * ey) / det;
+            let v = t + (a * ey - c * ex) / det;
+            // Clamping a step across a sloping edge loses motion along that edge.
+            // Project the overshoot onto the edge tangent in document space.
+            let (du, dv) = (u - u.clamp(0.0, 1.0), v - v.clamp(0.0, 1.0));
+            let dot = a * b + c * d;
+            s = (u + dv * (dot / (a * a + c * c))).clamp(0.0, 1.0);
+            t = (v + du * (dot / (b * b + d * d))).clamp(0.0, 1.0);
         }
         (s, t)
     }
