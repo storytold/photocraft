@@ -132,8 +132,8 @@ fn save_is_greyed_and_its_key_quiet_until_something_changes() {
     assert!(enabled(h.state()));
 }
 
-/// A drawing the Pen has open is written by Save, though it does not mark the document as changed: Save stays available
-/// and its key writes the file.
+/// The Curvature Pen's anchors are steps of the document as they are placed (#12752), so Save is available from the first
+/// anchor and its key writes the file.
 #[test]
 fn save_stays_available_while_a_pen_drawing_the_document_lacks_is_open() {
     use crate::canvas::testing;
@@ -147,13 +147,12 @@ fn save_stays_available_while_a_pen_drawing_the_document_lacks_is_open() {
         app.ui.tool_options.vector_mode = mode;
         assert!(!enabled(&app), "{mode:?}: nothing drawn yet");
 
-        // One anchor is no path yet.
         testing::click(&mut app, [10.0, 30.0], Modifiers::NONE);
-        assert!(!enabled(&app), "{mode:?}: one anchor");
+        assert!(enabled(&app), "{mode:?}: the first anchor is a step");
         for at in [[25.0, 15.0], [40.0, 30.0]] {
             testing::click(&mut app, at, Modifiers::NONE);
         }
-        assert!(!app.session.active().unwrap().is_dirty(), "{mode:?}: the drawing is not in the document");
+        assert!(app.session.active().unwrap().is_dirty(), "{mode:?}: the drawing is in the document");
         assert!(enabled(&app), "{mode:?}: Save writes the drawing");
 
         testing::key(&mut app, Key::S, Modifiers::COMMAND);

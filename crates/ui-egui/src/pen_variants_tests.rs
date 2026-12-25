@@ -82,7 +82,7 @@ fn curvature_pen_clicks_make_a_smooth_path_through_every_point() {
     for p in pts {
         click(&mut app, p[0], p[1]);
     }
-    assert!(app.session.active().unwrap().doc.work_path.is_none(), "clicks are not History steps");
+    assert_eq!(work_path(&app).subpaths[0].knots.len(), 4, "the Work Path takes each click (#12752)");
     // Dragging an existing point moves it.
     tool_event(&mut app, ToolEvent::Down { x: 260.0, y: 60.0, pressure: 1.0 }, Modifiers::NONE);
     tool_event(&mut app, ToolEvent::Move { x: 250.0, y: 70.0, pressure: 1.0 }, Modifiers::NONE);
@@ -222,7 +222,7 @@ fn the_pen_carries_on_an_open_path_from_either_end() {
 
 /// #10726: after another tool, the Curvature Pen carries an open path on as in Photoshop: a click on
 /// its endpoint selects it, and the next click continues the path from there. The subpath is
-/// extended in one History step, its segments keep their shape, and the new anchors take smooth
+/// extended, one History step per click (#12752), its segments keep their shape, and the new anchors take smooth
 /// curvature handles.
 #[test]
 fn the_curvature_pen_carries_on_an_open_path() {
@@ -251,7 +251,7 @@ fn the_curvature_pen_carries_on_an_open_path() {
     let knots = &work.subpaths[0].knots;
     let anchors: Vec<[f64; 2]> = knots.iter().map(|k| [k.anchor.x, k.anchor.y]).collect();
     assert_eq!(anchors, [[20.0, 20.0], [80.0, 20.0], [80.0, 80.0], [140.0, 120.0], [200.0, 80.0]]);
-    assert_eq!(steps(&app), at + 1, "one History step");
+    assert_eq!(steps(&app), at + 3, "the click on the endpoint and the two anchors");
     // The Pen's straight segments keep their shape: the first knots are as they were, and the
     // endpoint keeps its incoming handle.
     assert_eq!((knots[0], knots[1]), (before[0], before[1]));
@@ -384,7 +384,8 @@ fn an_endpoint_on_another_path_than_the_pen_draws_on_starts_a_new_one() {
     assert!(crate::direct_select::selected_open_end(&app).is_some(), "the shape's endpoint is selected");
     click(&mut app, 140.0, 150.0);
     let pen = app.ui.pen.as_ref().expect("a new path");
-    assert!(pen.resumes.is_none() && pen.draft.knots.len() == 1, "{pen:?}");
+    // The new path is the Work Path at once (#12752): the draft stands for its own subpath, not a carried-on one.
+    assert!(pen.kept == 0 && pen.draft.knots.len() == 1, "{pen:?}");
 }
 
 /// #6593 review: carrying on a subpath keeps its path operation, and a draft whose subpath changed
