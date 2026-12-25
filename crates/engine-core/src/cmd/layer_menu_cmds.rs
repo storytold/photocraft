@@ -1130,29 +1130,34 @@ fn layer_document_in_bands(doc: &Document, id: LayerId, band_rows: i32) -> Resul
     let clip = clipping_stack(doc, id);
     let alone = clip.is_none().then(|| export_base(l));
     let layers = clip.unwrap_or_else(|| alone.iter().cloned().collect());
+    let mut tmp = doc.clone();
+    tmp.layers = layers.into();
+    let stack: Vec<_> = tmp.layers.iter().map(|l| l.id).collect();
+    tmp.mark_from_artboard(doc, stack);
+    tmp.selection = None;
+    // The exporter's own check sees only the finished layer: a scratch read that failed here
+    // would be blank pixels in the file, or make the layer look empty, which an export of several
+    // layers skips.
+    let scratch = crate::artboard_cmds::ScratchGuard::new(&tmp)?;
     let canvas = doc.bounds();
     // Only where the layer can draw (a clipping group: where its base draws). The whole canvas of a
     // storyboard over 2^30 px is more than one render holds: it came back empty, and the layer was
     // reported empty.
     // A Multichannel document's picture is its channels, printed as the backdrop under every layer
     // across the canvas (its Background row is left transparent): all of it is there.
-    let area = if doc.mode == ColorMode::Multichannel { canvas } else { export_bounds(&layers[0], canvas).unwrap_or(canvas).intersect(&canvas) };
+    let area = if doc.mode == ColorMode::Multichannel { canvas } else { export_bounds(&tmp.layers[0], canvas).unwrap_or(canvas).intersect(&canvas) };
     // A layer that can't draw anything is empty whatever its bounds (a Solid Color fill with no opacity covers the
     // canvas): said so before the size check, so Export As of several layers skips it, as it did. In a clipping group
     // the clipped layers can still draw inside a base that doesn't (Blend Clipped Layers as Group off), so the group
     // is empty only when none of its layers draws.
     // A Multichannel document's channels are printed whatever its layers draw.
-    if area.is_empty() || (doc.mode != ColorMode::Multichannel && layers.iter().all(draws_nothing)) {
+    if area.is_empty() || (doc.mode != ColorMode::Multichannel && tmp.layers.iter().all(draws_nothing)) {
+        scratch.check()?;
         return Err(other(EMPTY_LAYER));
     }
     if u64::from(area.width()) * u64::from(area.height()) > photocraft_compose::MAX_RENDER_PIXELS {
         return Err(other(format!("the layer covers {} × {} px, more than one image can hold", area.width(), area.height())));
     }
-    let mut tmp = doc.clone();
-    tmp.layers = layers.into();
-    let stack: Vec<_> = tmp.layers.iter().map(|l| l.id).collect();
-    tmp.mark_from_artboard(doc, stack);
-    tmp.selection = None;
     let (dx, dy) = (area.x0.saturating_neg(), area.y0.saturating_neg());
     // #14990: the area a group's children never painted is empty, and the reference application
     // stores it as 255,255,255,0 - all of it, including the pixels right against a child's edge,
@@ -1179,7 +1184,7 @@ fn layer_document_in_bands(doc: &Document, id: LayerId, band_rows: i32) -> Resul
             }
         }
         if let Some(reach) = &whiten {
-            never_painted_to_white(&mut band.px, r, reach);
+            never_painted_to_white(&mut band.px, r, reach, purpose)?;
         }
         let mut raw = crate::allocation::filled(band.px.len().saturating_mul(n), 0.0f32, purpose)?;
         let mut enc = [0.0f32; 8];
@@ -1194,11 +1199,13 @@ fn layer_document_in_bands(doc: &Document, id: LayerId, band_rows: i32) -> Resul
         photocraft_compose::RenderBandsError::Sink(e) => e,
     })?;
     if b.is_empty() {
+        scratch.check()?;
         return Err(other(EMPTY_LAYER));
     }
     if b != area {
         surf = cropped(&surf, b.translate(dx, dy), purpose)?;
     }
+    scratch.check()?;
     let mut out = Document::new(l.name.clone(), photocraft_doc::Size::new(b.width(), b.height()), doc.mode, doc.depth);
     out.resolution_dpi = doc.resolution_dpi;
     out.icc_profile = doc.icc_profile.clone();
@@ -1255,9 +1262,9 @@ fn painted_reach(group: &Layer, area: Rect) -> Vec<Rect> {
 /// covers. The boxes are rasterised into one bit per pixel before the pixels are visited (#14968
 /// review), so a clear pixel costs one bit read instead of a scan of every box: a 4096 × 4096 group
 /// with 1000 children would otherwise ask whether ~16 million clear pixels lie in each box.
-fn never_painted_to_white(px: &mut [[f32; 4]], b: Rect, reach: &[Rect]) {
+fn never_painted_to_white(px: &mut [[f32; 4]], b: Rect, reach: &[Rect], purpose: &str) -> Result<()> {
     let (bw, bh) = (b.width() as usize, b.height() as usize);
-    let mut covered = vec![0u8; bw.saturating_mul(bh) / 8 + 1];
+    let mut covered = crate::allocation::filled(bw.saturating_mul(bh) / 8 + 1, 0u8, purpose)?;
     for r in reach {
         let r = r.intersect(&b);
         if r.is_empty() {
@@ -1287,6 +1294,7 @@ fn never_painted_to_white(px: &mut [[f32; 4]], b: Rect, reach: &[Rect]) {
             *q = [1.0, 1.0, 1.0, 0.0];
         }
     }
+    Ok(())
 }
 
 /// `l` as an export draws it at the bottom of its stack: shown, unclipped, in Normal (Pass
