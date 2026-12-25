@@ -98,7 +98,8 @@ pub fn rebake(mut edited: Fill, before: &Fill, original: &Fill) -> Fill {
 }
 
 /// `f` with its colours in the model of `doc`'s mode, as a fill layer of a document in that mode holds them
-/// ([`Fill::in_mode`]). A kept gradient whose render stops are still it baked is baked again:
+/// ([`Fill::in_mode`]); the one exception is the profile path below, where the kept and baked stops stay
+/// RGB. A kept gradient whose render stops are still it baked is baked again:
 /// - Smooth keeps its own stops in the model they were given in, as the reference application's
 ///   gradient does, and converts their bake once: its curve comes from the stops' RGB colours,
 ///   and a CMYK document renders it converted (an RGB red stop renders as that red painted).
