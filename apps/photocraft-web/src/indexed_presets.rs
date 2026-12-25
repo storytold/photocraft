@@ -10,14 +10,14 @@ use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Blob, Event, EventTarget, IdbDatabase, IdbRequest, IdbTransactionMode};
 
-use crate::preset_bridge::{ActionKeys, Batch, Bridge, MAX_RECORDS, WriteError, record_limit};
+use crate::preset_bridge::{ActionKeys, Batch, Bridge, Files, MAX_RECORDS, WriteError, fits_total, record_limit};
 use photocraft_engine::preset_store::{ACTIONS_FILE, MAX_ACTIONS_BYTES, MAX_STORE_BYTES};
 
 const DATABASE: &str = "photocraft.presets";
-const FILES: &str = "files";
-const TIMEOUT_MS: f64 = 10_000.0;
+pub const FILES: &str = "files";
+pub const TIMEOUT_MS: f64 = 10_000.0;
 
-fn js(e: JsValue) -> String {
+pub fn js(e: JsValue) -> String {
     if let Some(exception) = e.dyn_ref::<web_sys::DomException>() {
         format!("{}: {}", exception.name(), exception.message())
     } else {
@@ -47,12 +47,12 @@ impl Drop for Listeners {
     }
 }
 
-struct Pending {
-    promise: Promise,
+pub struct Pending {
+    pub promise: Promise,
     _listeners: Listeners,
 }
 
-fn request(request: &IdbRequest) -> Pending {
+pub fn request(request: &IdbRequest) -> Pending {
     let mut listeners = Listeners::new();
     let promise = Promise::new(&mut |resolve, reject| {
         let req = request.clone();
@@ -80,13 +80,13 @@ fn request(request: &IdbRequest) -> Pending {
 }
 
 /// A single deadline bounds the whole startup read, not ten seconds per record.
-async fn before(promise: &Promise, deadline: f64) -> Result<JsValue, String> {
+pub async fn before(promise: &Promise, deadline: f64) -> Result<JsValue, String> {
     let window = web_sys::window().ok_or("no window")?;
     let mut timer = None;
     let mut callback = None;
     let timeout = Promise::new(&mut |_, reject| {
         let cb = Closure::<dyn FnMut()>::new(move || {
-            let _ = reject.call1(&JsValue::NULL, &JsValue::from_str("browser preset storage timed out"));
+            let _ = reject.call1(&JsValue::NULL, &JsValue::from_str("browser storage timed out"));
         });
         timer = Some(window.set_timeout_with_callback_and_timeout_and_arguments_0(
             cb.as_ref().unchecked_ref(),
@@ -101,10 +101,10 @@ async fn before(promise: &Promise, deadline: f64) -> Result<JsValue, String> {
     result
 }
 
-async fn open(deadline: f64) -> Result<IdbDatabase, String> {
+pub async fn open(database: &str, version: u32, deadline: f64) -> Result<IdbDatabase, String> {
     let factory = web_sys::window().ok_or("no window")?.indexed_db().map_err(js)?.ok_or("IndexedDB unavailable")?;
     // Version 2 excludes old tabs that could still overwrite the paired Actions record with a Blob.
-    let req = factory.open_with_u32(DATABASE, 2).map_err(js)?;
+    let req = factory.open_with_u32(database, version).map_err(js)?;
     let mut upgrade = Listeners::new();
     let upgrade_req = req.clone();
     upgrade
@@ -146,7 +146,7 @@ async fn open(deadline: f64) -> Result<IdbDatabase, String> {
 
 pub async fn load() -> Result<(IdbDatabase, Bridge, Vec<String>), String> {
     let deadline = js_sys::Date::now() + TIMEOUT_MS;
-    let db = open(deadline).await?;
+    let db = open(DATABASE, 2, deadline).await?;
     let result = read(&db, deadline).await;
     match result {
         Ok((bridge, warnings)) => Ok((db, bridge, warnings)),
@@ -383,6 +383,114 @@ pub async fn write(db: &IdbDatabase, batch: &Batch) -> Result<(), WriteError> {
             let message = format!("Preset commit could not be confirmed: {error}");
             let message = if matches!(batch, Batch::Actions(_)) { format!("{message}. Reopen the page before saving Actions again.") } else { message };
             Err(WriteError::Uncertain(message))
+        }
+    }
+}
+
+fn queue_files(store: &web_sys::IdbObjectStore, files: &Files) -> Result<(), String> {
+    for (name, bytes) in files {
+        let key = JsValue::from_str(name);
+        if let Some(bytes) = bytes {
+            store.put_with_key(blob(bytes)?.as_ref(), &key).map_err(js)?;
+        } else {
+            store.delete(&key).map_err(js)?;
+        }
+    }
+    Ok(())
+}
+
+/// Writes plain preset-style records (no Actions pair): the recovery store (#6615) uses this.
+pub async fn write_files(db: &IdbDatabase, files: &Files) -> Result<(), String> {
+    write_capped(db, files, None).await
+}
+
+/// A files write with a limit on the whole store. With `cap = Some((max, message))`, a write that
+/// stores anything first has the transaction read every stored record's size, and queues the
+/// writes synchronously only if they keep the store within `max` bytes ([`fits_total`]); otherwise
+/// the transaction is aborted with `message` without writing anything. The check and the commit
+/// are one transaction, so tabs sharing the database cannot each pass a private check and together
+/// exceed the cap, and a quota error on any record aborts the whole batch so the previous pair
+/// stays intact.
+pub async fn write_capped(db: &IdbDatabase, files: &Files, cap: Option<(u64, &str)>) -> Result<(), String> {
+    let tx = db.transaction_with_str_and_mode(FILES, IdbTransactionMode::Readwrite).map_err(js)?;
+    let store = tx.object_store(FILES).map_err(js)?;
+    let mut check = Listeners::new();
+    let check_error: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let queued = (|| -> Result<(), String> {
+        if let Some((max, message)) = cap
+            && files.values().any(Option::is_some)
+        {
+            let keys_req = store.get_all_keys().map_err(js)?;
+            let values_req = store.get_all().map_err(js)?;
+            let read_values = values_req.clone();
+            let store = store.clone();
+            let tx = tx.clone();
+            let files = files.clone();
+            let check_error = check_error.clone();
+            let message = message.to_string();
+            // Requests on one transaction complete in FIFO order, so `keys_req` is ready when
+            // `values_req` succeeds. Check the cap and queue writes synchronously while `tx` is
+            // active so an over-cap batch is never queued or committed.
+            check
+                .add(&values_req, "success", move |_| {
+                    let outcome = (|| -> Result<(), String> {
+                        let keys = Array::from(&keys_req.result().map_err(js)?);
+                        let values = Array::from(&read_values.result().map_err(js)?);
+                        let stored =
+                            keys.iter().zip(values.iter()).filter_map(|(k, v)| Some((k.as_string()?, v.dyn_ref::<Blob>().map_or(0, |b| b.size() as u64))));
+                        if !fits_total(stored, &files, max) {
+                            return Err(message.clone());
+                        }
+                        queue_files(&store, &files)
+                    })();
+                    if let Err(err) = outcome {
+                        if let Ok(mut slot) = check_error.try_borrow_mut() {
+                            *slot = Some(err);
+                        }
+                        let _ = tx.abort();
+                    }
+                })
+                .map_err(js)?;
+        } else {
+            queue_files(&store, files)?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = queued {
+        let _ = tx.abort();
+        return Err(e);
+    }
+    let mut listeners = Listeners::new();
+    let terminal = Rc::new(Cell::new(None));
+    let promise = Promise::new(&mut |resolve, reject| {
+        let completed = terminal.clone();
+        if let Err(e) = listeners.add(&tx, "complete", move |_| {
+            completed.set(Some(true));
+            let _ = resolve.call0(&JsValue::NULL);
+        }) {
+            let _ = reject.call1(&JsValue::NULL, &e);
+        }
+        let aborted = terminal.clone();
+        let tx_for_error = tx.clone();
+        let failed: Function = reject.clone();
+        if let Err(e) = listeners.add(&tx, "abort", move |_| {
+            aborted.set(Some(false));
+            let e = tx_for_error.error().map(JsValue::from).unwrap_or_else(|| JsValue::from_str("storage transaction aborted"));
+            let _ = failed.call1(&JsValue::NULL, &e);
+        }) {
+            let _ = reject.call1(&JsValue::NULL, &e);
+        }
+    });
+    let outcome = before(&promise, js_sys::Date::now() + TIMEOUT_MS).await;
+    if let Some(err) = check_error.try_borrow_mut().ok().and_then(|mut slot| slot.take()) {
+        return Err(err);
+    }
+    match terminal.get() {
+        Some(true) => Ok(()),
+        Some(false) => Err(outcome.err().unwrap_or_else(|| "storage transaction aborted".into())),
+        None => {
+            let _ = tx.abort();
+            Err(outcome.err().unwrap_or_else(|| "storage transaction timed out".into()))
         }
     }
 }
