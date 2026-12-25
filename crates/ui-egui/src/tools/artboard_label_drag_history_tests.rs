@@ -66,3 +66,73 @@ fn editing_board_properties_keeps_the_edit_label() {
         assert_eq!(history.undo_label(), Some("Edit Artboard"));
     }
 }
+
+/// With two boards selected, a click on one's label keeps both selected, a drag of it moves both in one "Move" step and
+/// keeps the selection, and an ⌥-drag moves a copy of each instead. No board has a handle to resize it (#33193).
+#[test]
+fn dragging_one_of_two_selected_boards_moves_both() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "transparent"})).unwrap();
+    let ids = [[50, 50, 200, 200], [400, 120, 100, 100]].map(|rect| {
+        let params = json!({"rect": rect});
+        app.run("layer.new.artboard", params).unwrap()["layer"].as_u64().unwrap()
+    });
+    app.run("layer.select", json!({"layers": ids})).unwrap();
+    app.sync_views();
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    app.ui.tool = Tool::Artboard;
+    testing::shown(&mut app);
+
+    let rect = |app: &PhotocraftApp, id: LayerId| app.session.active().unwrap().doc.layer(id).unwrap().artboard().unwrap().rect;
+    let boards = |app: &PhotocraftApp| ids.map(|id| rect(app, LayerId(id)));
+    let selected = |app: &PhotocraftApp| {
+        let mut ids = app.session.active().unwrap().selected_layers().to_vec();
+        ids.sort_unstable();
+        ids
+    };
+    let history = |app: &PhotocraftApp| {
+        let history = &app.session.active().unwrap().history;
+        (history.past_len(), history.undo_label().map(str::to_owned))
+    };
+    let drag = |app: &mut PhotocraftApp, [x, y]: [f64; 2], by: f64, mods: Modifiers| {
+        tool_event(app, ToolEvent::Down { x, y, pressure: 1.0 }, mods);
+        tool_event(app, ToolEvent::Move { x: x + by / 2.0, y: y + by / 2.0, pressure: 1.0 }, mods);
+        tool_event(app, ToolEvent::Move { x: x + by, y: y + by, pressure: 1.0 }, mods);
+        tool_event(app, ToolEvent::Up { x: x + by, y: y + by }, mods);
+    };
+    let zoom = testing::view(&app).unwrap().zoom;
+    let label = |app: &PhotocraftApp, i: usize| [f64::from(boards(app)[i].x0) + 8.0 / zoom, f64::from(boards(app)[i].y0) - 10.0 / zoom];
+    let (before, start) = (boards(&app), history(&app).0);
+
+    // Label 1 first: a press on it right after a click on it would be the second of a double click, the name's own.
+    for i in [1, 0] {
+        let at = label(&app, i);
+        drag(&mut app, at, 0.0, Modifiers::NONE);
+        assert_eq!((selected(&app), history(&app).0), (ids.map(LayerId).to_vec(), start), "a click on label {i}");
+    }
+    let at = label(&app, 1);
+    drag(&mut app, at, 20.0, Modifiers::NONE);
+    let moved = before.map(|r| r.translate(20, 20));
+    assert_eq!((boards(&app), selected(&app)), (moved, ids.map(LayerId).to_vec()));
+    assert_eq!(history(&app), (start + 1, Some("Move".to_owned())));
+
+    let at = label(&app, 1);
+    drag(&mut app, at, 40.0, Modifiers::ALT);
+    assert_eq!(boards(&app), moved, "the originals stay");
+    let mut copies: Vec<_> = selected(&app).into_iter().map(|id| rect(&app, id)).collect();
+    copies.sort_unstable_by_key(|r| r.x0);
+    assert_eq!(copies, moved.map(|r| r.translate(40, 40)), "a copy of each moved");
+    assert_eq!(history(&app), (start + 2, Some("Move".to_owned())));
+
+    // Where one selected board has its right handle.
+    app.run("edit.undo", json!({})).unwrap();
+    app.run("layer.select", json!({"layers": ids})).unwrap();
+    for i in [0, 1] {
+        let r = boards(&app)[i];
+        drag(&mut app, [f64::from(r.x1), f64::from(r.y0 + r.y1) / 2.0], 20.0, Modifiers::NONE);
+        assert_eq!(boards(&app)[i].width(), r.width(), "board {i} is not resized");
+        app.run("layer.select", json!({"layers": ids})).unwrap();
+        app.ui.tool = Tool::Artboard;
+    }
+}
