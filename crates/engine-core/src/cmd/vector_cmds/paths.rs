@@ -239,12 +239,18 @@ pub(super) fn path_delete(s: &mut Session, p: &Value) -> Result<Value> {
         crate::symmetry_cmds::path_deleted(s, symmetry);
         return Ok(Value::Null);
     }
+    const DELETE_SELECTION: &str = "Delete Selection";
+    let label = match p.get("historyName") {
+        None | Some(Value::Null) => "Delete Path",
+        Some(v) if v.as_str() == Some(DELETE_SELECTION) => DELETE_SELECTION,
+        Some(_) => return Err(bad("path.delete", "`historyName` must be \"Delete Selection\"")),
+    };
     // Deleting the path that painting symmetry mirrors across leaves symmetry off (#17384). The
     // work path answers to "work", "" and "Work Path", while symmetry stores it as "work".
     let deleted = name.as_deref().unwrap_or("work");
     let source = if is_work(Some(deleted)) { "work" } else { deleted };
     let symmetry = crate::symmetry_cmds::symmetry_before_path_delete(s, source);
-    s.edit("Delete Path", |doc, _| {
+    s.edit(label, |doc, _| {
         if is_work(name.as_deref()) {
             return doc.work_path.take().map(|_| ()).ok_or_else(|| EngineError::Other("no work path".into()));
         }
@@ -695,6 +701,11 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
             let mask = sel::mask_from_surface(Some(selection), area);
             cov.iter_mut().zip(&mask).for_each(|(c, m)| *c *= m);
         }
+        // A Bitmap document holds black or white only, as Edit > Fill keeps it (#17475): opacity is an on/off threshold
+        // at 50 %, Dissolve keeps its odds per pixel, and each pixel the fill paints is snapped to black or white
+        // (#29262). Pixels the fill does not paint, including ones outside the path or the selection, are not touched.
+        let bitmap = doc.mode == photocraft_color::ColorMode::Bitmap;
+        let opacity = if bitmap && mode != BlendMode::Dissolve { if opacity >= 0.5 { 1.0 } else { 0.0 } } else { opacity };
         let locks = doc.effective_locks(id);
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         if locks.pixels || locks.all {
@@ -702,27 +713,54 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let lock = locks.transparency;
         let surf = l.surface_mut().ok_or_else(|| EngineError::Other("Fill Path needs a pixel layer".into()))?;
-        paint_coverage(surf, area, &cov, src, opacity, mode, lock);
+        paint_coverage(surf, area, &cov, src, CoverageBlend { opacity, mode, lock_alpha: lock, bitmap });
         Ok(())
     })?;
     Ok(Value::Null)
 }
 
-/// Composites `src` × coverage onto a surface over `area` (any pixel format).
-fn paint_coverage(surf: &mut photocraft_raster::Surface, area: Rect, cov: &[f32], src: [f32; 4], opacity: f32, mode: BlendMode, lock_alpha: bool) {
+/// How [`paint_coverage`] blends: the opacity and blend mode, whether the alpha is locked, and whether the document is Bitmap.
+#[derive(Clone, Copy)]
+struct CoverageBlend {
+    opacity: f32,
+    mode: BlendMode,
+    lock_alpha: bool,
+    bitmap: bool,
+}
+
+/// Composites `src` × coverage onto a surface over `area` (any pixel format). With `bitmap` (a Bitmap document) Dissolve
+/// is resolved per pixel, as Edit > Fill does: the pixel is painted whole or left, with `src` alpha × coverage × opacity
+/// as the odds. Every pixel that is painted is then snapped to black or white; the others are left as they are.
+fn paint_coverage(surf: &mut photocraft_raster::Surface, area: Rect, cov: &[f32], src: [f32; 4], blend: CoverageBlend) {
+    let CoverageBlend { opacity, mode, lock_alpha, bitmap } = blend;
     let fmt = surf.format();
     let ch = fmt.channels();
+    let width = area.width().max(1) as usize;
     let mut vals = surf.read_region(area);
-    for (px, c) in vals.chunks_exact_mut(ch).zip(cov) {
+    for (i, (px, c)) in vals.chunks_exact_mut(ch).zip(cov).enumerate() {
         if *c <= 0.0 {
             continue;
         }
+        let (mut alpha, mut opacity, mut mode) = (src[3] * c, opacity, mode);
+        if bitmap && mode == BlendMode::Dissolve {
+            let (x, y) = (area.x0 + (i % width) as i32, area.y0 + (i / width) as i32);
+            if !photocraft_color::dissolve_paints(x, y, alpha * opacity) {
+                continue;
+            }
+            (alpha, opacity, mode) = (1.0, 1.0, BlendMode::Normal);
+        }
+        if bitmap && alpha * opacity <= 0.0 {
+            continue;
+        }
         let dst = photocraft_raster::to_rgba(&fmt, px);
-        let mut out = photocraft_compose::psblend::composite(mode, dst, [src[0], src[1], src[2], src[3] * c], opacity);
+        let mut out = photocraft_compose::psblend::composite(mode, dst, [src[0], src[1], src[2], alpha], opacity);
         if lock_alpha {
             out[3] = dst[3];
         }
         photocraft_raster::from_rgba_into(&fmt, out, px);
+        if bitmap {
+            px[0] = if px[0] >= 0.5 { 1.0 } else { 0.0 };
+        }
     }
     surf.write_region(area, &vals);
     surf.prune();
