@@ -129,9 +129,10 @@ fn dragging_one_of_two_selected_boards_moves_both() {
     app.run("edit.undo", json!({})).unwrap();
     app.run("layer.select", json!({"layers": ids})).unwrap();
     for i in [0, 1] {
-        let r = boards(&app)[i];
-        drag(&mut app, [f64::from(r.x1), f64::from(r.y0 + r.y1) / 2.0], 20.0, Modifiers::NONE);
-        assert_eq!(boards(&app)[i].width(), r.width(), "board {i} is not resized");
+        let before = boards(&app);
+        let r = before[i];
+        drag(&mut app, [f64::from(r.x1) - 1.0, f64::from(r.y0 + r.y1) / 2.0], 20.0, Modifiers::NONE);
+        assert_eq!(boards(&app), before.map(|r| r.translate(20, 20)), "from the edge of board {i}");
         app.run("layer.select", json!({"layers": ids})).unwrap();
         app.ui.tool = Tool::Artboard;
     }

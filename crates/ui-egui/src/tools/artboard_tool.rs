@@ -110,7 +110,7 @@ fn report(app: &mut PhotocraftApp, r: Result<Value, String>) {
 pub(crate) struct Boards {
     /// Every board, in document order.
     pub(crate) items: Vec<ArtboardItem>,
-    /// The selected boards' indices, the active board first.
+    /// The selected boards' indices, the active board first when it is one of them.
     pub(crate) selected: Vec<usize>,
     /// The layer of each item.
     pub(crate) ids: Vec<LayerId>,
@@ -412,8 +412,8 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
                 if (dx, dy) == (0, 0) {
                     continue;
                 }
-                // Several boards are the selected layers: they move as the Move tool moves those, in one "Move" step
-                // that keeps the selection (#33193).
+                // Several boards are selected layers: the whole layer selection moves, in one "Move" step that keeps
+                // it (#33193).
                 let [index] = indices[..] else {
                     let moved = if copy { copy_boards(app, None, dx, dy) } else { move_selected(app, dx, dy) };
                     report(app, moved);
@@ -441,7 +441,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
                 let Some(&index) = indices.first() else { continue };
                 let Some(id) = id_of(index) else { continue };
                 // A click on one of several selected boards keeps them all selected (#33193).
-                if active_board(app).map(|b| b.0) == Some(id) || (boards.selected.len() > 1 && boards.selected.contains(&index)) {
+                if boards.selected.contains(&index) {
                     continue;
                 }
                 app.run("layer.select", json!({"layer": id.0}))
@@ -463,7 +463,7 @@ fn move_selected(app: &mut PhotocraftApp, dx: i64, dy: i64) -> Result<Value, Str
 }
 
 /// An ⌥-drag of a board's label by `dx`, `dy`: a copy of the board `one` (its id and edges) and its contents lands at the
-/// dropped place, above the original, which stays where it was; with `None` a copy of every selected board (#33193). The
+/// dropped place, above the original, which stays where it was; with `None` a copy of every selected layer (#33193). The
 /// copies are selected, and the copy and its move are one history state named "Move", as with the Move tool's ⌥-drag
 /// (#25457).
 fn copy_boards(app: &mut PhotocraftApp, one: Option<(LayerId, [i64; 4])>, dx: i64, dy: i64) -> Result<Value, String> {
