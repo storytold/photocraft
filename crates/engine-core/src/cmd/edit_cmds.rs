@@ -750,7 +750,8 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     let surf = if moved.format() == target { moved } else { moved.convert(target) };
     // Paste in Place names its step after itself, as the reference does (#29685).
     let id = s.edit(if in_place { "Paste in Place" } else { "Paste" }, |doc, active| {
-        let mut l = Layer::raster(doc.next_layer_name("Layer"), target);
+        let mut l = Layer::raster("", target);
+        l.name_automatically(doc.next_layer_name("Layer"));
         *crate::pixels_mut(&mut l)? = surf;
         let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::AutoEditable);
         if let Some(b) = board {
@@ -954,7 +955,8 @@ fn new_from_clipboard(s: &mut Session) -> Result<Value> {
     if let Some(r) = clip.resolution.filter(|r| r.is_finite() && *r > 0.0) {
         doc.resolution_dpi = r;
     }
-    let mut l = Layer::raster(doc.next_layer_name("Layer"), target);
+    let mut l = Layer::raster("", target);
+    l.name_automatically(doc.next_layer_name("Layer"));
     *crate::pixels_mut(&mut l)? = if moved.format() == target { moved } else { moved.convert(target) };
     doc.layers.push(l);
     doc.metadata.xmp = Some(crate::file_cmds::starting_xmp(&doc).into());
@@ -1000,7 +1002,8 @@ fn layer_via(s: &mut Session, cut: bool) -> Result<Value> {
         if cut {
             clear_selected(doc, id, bg)?;
         }
-        let mut l = Layer::raster(doc.next_layer_name("Layer"), clip.surface.format());
+        let mut l = Layer::raster("", clip.surface.format());
+        l.name_automatically(doc.next_layer_name("Layer"));
         *crate::pixels_mut(&mut l)? = clip.surface;
         let nid = crate::layer_place::insert_new(doc, Some(id), l, crate::layer_place::Place::Above);
         *active = Some(nid);

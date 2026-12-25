@@ -119,8 +119,12 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         // anchor for placement until the new layer becomes active.
         *active = top.or(*active);
         let place = crate::layer_place::new_plain_layer(doc, *active, below, earlier_footer);
-        let name = name.clone().unwrap_or_else(|| doc.next_layer_suggestion());
-        let mut layer = Layer::raster(name, doc.pixel_format());
+        let suggested = doc.next_layer_suggestion();
+        let mut layer = Layer::raster(name.as_ref().unwrap_or(&suggested), doc.pixel_format());
+        // The dialog sends the name in its field, also when it is the suggested one.
+        if layer.name == suggested {
+            layer.name_automatically(suggested);
+        }
         layer.blend = mode;
         layer.opacity = opacity;
         layer.label = label;

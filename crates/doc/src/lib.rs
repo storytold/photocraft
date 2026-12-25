@@ -907,6 +907,27 @@ impl Layer {
     pub fn raster(name: impl Into<String>, format: PixelFormat) -> Self {
         Self::new(name, LayerContent::Raster(Surface::new(format)))
     }
+
+    /// Gives a pixel layer a name nobody typed. Its PSD block `lnsr` says so, by which a command that renames layers later
+    /// knows the names it may change.
+    pub fn name_automatically(&mut self, name: impl Into<String>) {
+        self.name = name.into();
+        self.psd_blocks.retain(|(key, _)| key != b"lnsr");
+        self.psd_blocks.push((*b"lnsr", Arc::new(b"layr".to_vec())));
+    }
+
+    /// Gives the layer a name its user typed. If it is a new one, a pixel layer then has no `lnsr`. For other layers nobody
+    /// measured what a PSD holds, so they keep what they have.
+    pub fn rename(&mut self, name: impl Into<String>) {
+        let name = name.into();
+        if name == self.name {
+            return;
+        }
+        self.name = name;
+        if matches!(self.content, LayerContent::Raster(_)) {
+            self.psd_blocks.retain(|(key, _)| key != b"lnsr");
+        }
+    }
     pub fn group(name: impl Into<String>, children: Vec<Layer>) -> Self {
         let mut l = Self::new(name, LayerContent::Group(Group { children, expanded: true, artboard: None, frame_stroke: None }));
         l.blend = BlendMode::PassThrough;
