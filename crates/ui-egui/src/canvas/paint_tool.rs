@@ -204,12 +204,15 @@ fn brush_doc_point(app: &PhotocraftApp, cx: &ToolContext<'_>, pointer: &ToolPoin
 
 /// `at` on the guide within View › Snap To's reach for a Pencil point, as in the reference application (#33047).
 /// Guides only: the grid and the other targets were not measured, nor were the other painting tools.
-fn guide_snapped(cx: &ToolContext<'_>, tool: Tool, at: [f64; 2]) -> [f64; 2] {
-    if tool != Tool::Pencil {
-        return at;
-    }
+///
+/// A guide runs along a pixel boundary, where a drag's pieces could fall into the pixel on either side: a point on it
+/// takes the aliased tip's grid, as the press does.
+fn guide_snapped(app: &PhotocraftApp, cx: &ToolContext<'_>, tool: Tool, at: [f64; 2]) -> [f64; 2] {
+    let Some(st) = app.session.active().filter(|_| tool == Tool::Pencil) else { return at };
     let p = cx.snap_to(Point::new(at[0], at[1]), SnapKinds::only(SnapKind::Guide));
-    [p.x, p.y]
+    let (x, y) = snap_aliased_tip(app, tool, p.x, p.y);
+    let guides = &st.doc.guides;
+    [if guides.vertical.contains(&p.x) { x } else { p.x }, if guides.horizontal.contains(&p.y) { y } else { p.y }]
 }
 
 /// Ends the running stroke without a commit.
@@ -459,7 +462,7 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     let erase = secondary == SecondaryUse::Erase || tool == Tool::Eraser || (clear && (tool != Tool::Pencil || app.held_erase));
     // A 1 px pencil line depends on the pixels, not where inside the pixel the click landed
     // (#4071). Snap both ends of the stroke to the aliased tip's grid.
-    let at = guide_snapped(cx, tool, at);
+    let at = guide_snapped(app, cx, tool, at);
     let (x, y) = snap_aliased_tip(app, tool, at[0], at[1]);
     // ⇧-click connects to the last endpoint, including its pen pressure (#2827), so the renderer
     // interpolates size and opacity across the segment. A "Choose an object" press is no stroke: it
@@ -597,7 +600,7 @@ impl CanvasTool for PaintTool<'_> {
             state.discard_background_connection_on_drag(pointer.pos, cx.slop);
             let Some(stroke) = state.stroke.as_mut() else { return };
             let Some(at) = brush_doc_point(app, cx, pointer, stroke.tool, stroke.pen) else { return };
-            let at = guide_snapped(cx, stroke.tool, at);
+            let at = guide_snapped(app, cx, stroke.tool, at);
             let now_ms = pointer.time * 1000.0;
             app.stylus.record_pointer(now_ms, Some(pointer.sample));
             stroke.track(pointer.mods);
@@ -669,7 +672,7 @@ impl CanvasTool for PaintTool<'_> {
                 tap_at_peak_pressure(app, &mut stroke);
             }
             if let Some(at) = at {
-                let at = guide_snapped(cx, stroke.tool, at);
+                let at = guide_snapped(app, cx, stroke.tool, at);
                 let last = stroke.points.last().map_or(stroke.start, |p| [p[0], p[1]]);
                 let zoom = app.point_zoom();
                 let start = stroke.constraint_start();

@@ -38,6 +38,7 @@ fn pencil_points_near_a_guide_paint_on_it_only_with_snap_on() {
 
     press(&mut app, [94.5, 40.5], NONE);
     move_to(&mut app, [94.5, 50.5], NONE);
+    move_to(&mut app, [100.0, 55.5], NONE);
     release(&mut app, [94.5, 60.5], NONE);
     assert!((40..=60).all(|y| columns(&app, y) == [100]), "a drag beside the guide paints one line on it");
 
