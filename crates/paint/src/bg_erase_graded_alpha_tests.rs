@@ -16,6 +16,8 @@ const SAMPLE: [i32; 3] = [200, 40, 40];
 
 /// Allowed deviation from the measured alpha ("within 8 levels").
 const LEVELS: i32 = 8;
+/// The Lab distance (#33262) is accepted within four levels of the measured alpha.
+const LAB_LEVELS: i32 = 4;
 
 fn rgb(c: [i32; 3]) -> [f32; 4] {
     [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0]
@@ -195,7 +197,8 @@ fn in_lab_the_distance_is_the_largest_change_of_one_channel() {
             apply_background_eraser(&mut s, &stroke, &bs, None).unwrap();
             for (i, (d, want)) in rows.iter().enumerate() {
                 let got = (s.rgba(100 * i as i32 + 50, 30)[3] * 255.0).round() as i32;
-                assert_near(got, *want, &format!("{sample:?} Tolerance {}, protect {}, {d:?}", bs.tolerance, bs.protect_foreground));
+                let what = format!("{sample:?} Tolerance {}, protect {}, {d:?}", bs.tolerance, bs.protect_foreground);
+                assert!((got - want).abs() <= LAB_LEVELS, "{what}: got alpha {got}, measured {want}");
             }
         };
         let once = |tolerance| BgEraseSettings { sampling: Sampling::Once, limits: Limits::Discontiguous, tolerance, ..Default::default() };
