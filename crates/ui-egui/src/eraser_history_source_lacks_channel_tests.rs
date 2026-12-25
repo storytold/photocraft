@@ -25,25 +25,25 @@ enum Case {
     QuickMask,
 }
 
-fn set_source(app: &mut PhotocraftApp) {
+/// Makes the current state the history source and returns its row.
+fn set_source(app: &mut PhotocraftApp) -> usize {
     let row = app.session.active().unwrap().history.past_len();
     app.run("history.setSource", json!({"state": row})).unwrap();
+    row
 }
 
 /// A 64x64 document with the case's target at grey 64, which its history source lacks. The Eraser has a hard 15 px
-/// brush and the background is white.
-fn app(case: Case, stored: bool) -> Box<PhotocraftApp> {
+/// brush and the background is white. Also returns the source's row.
+fn app(case: Case, stored: bool) -> (Box<PhotocraftApp>, usize) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 64, "height": 64, "background": "white"})).unwrap();
-    if matches!(case, Case::MaskOfAMissingLayer) {
-        set_source(&mut app);
-    }
+    let mut source = set_source(&mut app);
     app.run("layer.new.layer", json!({})).unwrap();
     if matches!(case, Case::SecondAlpha) {
         app.run("channel.new", json!({"name": "First"})).unwrap();
     }
     if !matches!(case, Case::MaskOfAMissingLayer) {
-        set_source(&mut app);
+        source = set_source(&mut app);
     }
     let (command, target, view) = match case {
         Case::MaskOfAHeldLayer | Case::MaskOfAMissingLayer => ("layer.layerMask.revealAll", json!("mask"), ChannelTarget::LayerMask),
@@ -69,7 +69,7 @@ fn app(case: Case, stored: bool) -> Box<PhotocraftApp> {
     app.sync_views();
     app.ui.views[0].zoom = 1.0;
     app.ui.views[0].clear_pending();
-    app
+    (app, source)
 }
 
 fn harness(app: Box<PhotocraftApp>) -> H {
@@ -130,8 +130,16 @@ fn a_source_without_the_target_greys_the_box_erases_on_a_click_and_alerts_with_a
     ] {
         for stored in [true, false] {
             let name = format!("{case:?}, stored={stored}");
-            let mut h = harness(app(case, stored));
+            let (app, source) = app(case, stored);
+            let mut h = harness(app);
             assert_eq!(checkbox(&h), (false, false), "{name}: greyed and empty");
+            // The current state has the target: available, with the stored choice.
+            set_source(h.state_mut());
+            h.run_steps(4);
+            assert_eq!(checkbox(&h), (true, stored), "{name}: the source has it now");
+            h.state_mut().run("history.setSource", json!({"state": source})).unwrap();
+            h.run_steps(4);
+            assert_eq!(checkbox(&h), (false, false), "{name}: greyed again");
             let app = h.state_mut();
             let before = steps(app);
             click(app, Modifiers::ALT);
@@ -144,10 +152,6 @@ fn a_source_without_the_target_greys_the_box_erases_on_a_click_and_alerts_with_a
             click(app, Modifiers::NONE);
             assert_eq!((level(app), steps(app)), (255, (before.0 + 1, "Eraser".to_owned())), "{name}");
             assert!(alerts(app).is_empty(), "{name}");
-            // The state just made has the target: available again, with the stored choice.
-            set_source(app);
-            h.run_steps(4);
-            assert_eq!(checkbox(&h), (true, stored), "{name}: the source has it now");
         }
     }
 }
