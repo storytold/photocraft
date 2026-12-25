@@ -146,6 +146,11 @@ fn none_locked(s: &Session, ids: &[LayerId]) -> std::result::Result<(), String> 
 pub(crate) fn lock_all(s: &Session, ids: &[LayerId]) -> Result<()> {
     none_locked(s, ids).map_err(other)
 }
+/// Edit Smart Filter's [`lock_all`] refusal, for the layer the call names or the active one: asked
+/// before a floating selection drops, so a refused edit leaves it floating (#31333).
+pub(crate) fn filter_edit_refusal(s: &Session, p: &Value) -> Result<()> {
+    lock_all(s, &[layer_param(s, p)?])
+}
 /// The enabled side of [`none_locked`], for the layers `targets` resolves without params; a
 /// target that does not resolve leaves the refusal to the selection check before it.
 fn targets_unlocked(s: &Session, targets: impl Fn(&Session, &Value) -> Result<Vec<LayerId>>) -> std::result::Result<(), String> {
@@ -834,6 +839,8 @@ mod document_wide_enabled_tests;
 mod edit_history_name_tests;
 #[cfg(test)]
 mod export_contents_enabled_tests;
+#[cfg(test)]
+mod filter_edit_lock_all_tests;
 #[cfg(test)]
 mod history_names_tests;
 #[cfg(test)]
