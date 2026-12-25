@@ -146,6 +146,23 @@ fn colours_that_cross_in_a_channel_give_valid_ends() {
     }
 }
 
+/// A channel that is almost the same in both colours keeps its own ends and doesn't hold back the other two.
+#[test]
+fn a_channel_with_hardly_any_gap_leaves_the_others_stretched() {
+    let (dark, light) = ([20, 25, 45], [200, 210, 46]);
+    let halves = [vec![dark, light], vec![[100, 100, 40], [100, 100, 250]]];
+    let found = ends(&image(SampleType::U8, &halves), Rect::new(0, 0, 40, 120));
+    assert_eq!(stretched(dark, &found)[..2], [0, 0], "{found:?}");
+    assert_eq!(stretched(light, &found)[..2], [255, 255], "{found:?}");
+    assert_eq!(found[2].map(f32::round), [40.0, 250.0], "blue keeps its own ends");
+    // The same where the clip leaves blue one level, although the two colours differ in it.
+    let mut s = image(SampleType::U8, &[vec![[20, 20, 100]; 17], vec![[20, 20, 100]; 17]]);
+    s.fill_rect(Rect::new(0, 0, 35, 1), &[200.0 / 255.0, 200.0 / 255.0, 200.0 / 255.0, 1.0]);
+    s.fill_rect(Rect::new(0, 1, 30, 2), &[1.0, 1.0, 100.0 / 255.0, 1.0]);
+    let found = ends(&s, AREA);
+    assert!(found[..2].iter().all(|[black, white]| *black > 0.0 && *white < 255.0), "red and green are stretched: {found:?}");
+}
+
 #[test]
 fn the_other_algorithms_keep_their_ends_on_the_same_image() {
     let s = image(SampleType::U8, &strips());

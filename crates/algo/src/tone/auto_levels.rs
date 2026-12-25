@@ -124,11 +124,13 @@ fn median(histogram: &[u64; 256]) -> f32 {
 
 /// The input black and white of each channel (0..=1) for Find Dark & Light Colors.
 ///
-/// The image's darkest and lightest colours (by luma, after the clip share every algorithm leaves out) become
-/// neutral: each channel's ends lie on the straight line between the two. That line is lengthened at each end until
-/// it holds the clipped ends of every channel, by one factor for all three, so no channel is cut and both colours
-/// stay neutral, unless an end would lie outside 0..=255: it stops there, and that colour keeps a slight cast. A
-/// channel in which the lighter colour isn't the brighter one has no such line and keeps its own clipped ends.
+/// The image's darkest and lightest colours (the mean colours of the darkest and the lightest luma level, after the clip
+/// share every algorithm leaves out) become neutral: each channel's ends lie on the straight line between the two. That
+/// line is lengthened at each end until it holds the clipped ends of every channel, by one factor for all three, so no
+/// channel is cut and both colours stay neutral. They keep a cast where an end would lie outside 0..=255 and stops
+/// there, and where a channel has no such line: the lighter colour isn't the brighter one in it, or only barely, or the
+/// clip leaves it a single level. Such a channel keeps its own ends, as the factor that fits it would leave the other
+/// channels hardly stretched.
 ///
 /// Derived from the one document measured in the reference application, within 2 levels there.
 fn dark_light(surface: &Surface, area: Rect, histograms: &[[u64; 256]; 3], ctl: &Interrupt<'_>) -> Result<[(f32, f32); 3], Error> {
@@ -153,16 +155,22 @@ fn dark_light(surface: &Surface, area: Rect, histograms: &[[u64; 256]; 3], ctl: 
     // Colours of one brightness, or none: nothing to stretch, or only what the channels show by themselves.
     let ends = clipped_bins(&lumas.map(|(count, _)| count)).and_then(|(low, high)| Some((colour(low)?, colour(high)?)));
     let Some((dark, light)) = ends else { return Ok(own.map(at_least_two_levels)) };
+    // Whether a channel follows the line: its range spans at most `MAX_FACTOR` times the gap of the two colours.
+    const MAX_FACTOR: f32 = 4.;
+    let mut follows = [false; 3];
     let (mut below, mut above) = (1f32, 1f32);
-    for (((black, white), dark), light) in own.iter().zip(dark).zip(light) {
-        if light > dark {
-            below = below.max((light - black * 255.) / (light - dark));
-            above = above.max((white * 255. - dark) / (light - dark));
+    for (((follows, channel), dark), light) in follows.iter_mut().zip(histograms).zip(dark).zip(light) {
+        let Some((black, white)) = clipped_bins(channel).map(|(low, high)| (low as f32, high as f32)) else { continue };
+        let gap = light - dark;
+        *follows = gap > 0. && white - black <= MAX_FACTOR * gap;
+        if *follows {
+            below = below.max((light - black) / gap);
+            above = above.max((white - dark) / gap);
         }
     }
     let mut ends = own;
-    for ((end, dark), light) in ends.iter_mut().zip(dark).zip(light) {
-        if light > dark {
+    for (((end, follows), dark), light) in ends.iter_mut().zip(follows).zip(dark).zip(light) {
+        if follows {
             let level = |v: f32| v.round().clamp(0., 255.) / 255.;
             *end = (level(light - below * (light - dark)), level(dark + above * (light - dark)));
         }
