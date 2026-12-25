@@ -342,12 +342,17 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
         {
             // `shape.create` gives every component the operation, so a shape of several components
             // that can't be made one (its parts intersect or exclude) would change: refuse it.
-            let outline = match as_one_component(&outline, outline.fill_rule) {
+            // The component is filled with the layer's rule, so the holes are joined and checked under it.
+            let rule = app.session.active().and_then(|st| match &st.doc.layer(id)?.content {
+                photocraft_doc::LayerContent::Shape(sh) => Some(sh.path.fill_rule),
+                _ => None,
+            });
+            let outline = match as_one_component(&outline, rule.unwrap_or(outline.fill_rule)) {
                 Some(one) => one,
                 None if outline.subpaths.len() <= 1 => outline,
                 None => {
                     let why = if press_op.is_some() {
-                        tl!("This custom shape can't be added to a shape layer with a path operation: start the drag without Shift or Alt")
+                        tl!("This custom shape can't be added to a shape layer with a path operation: choose New Layer and start the drag without Shift or Alt")
                     } else {
                         tl!("This custom shape can't be added to a shape layer with a path operation: choose New Layer")
                     };
@@ -356,10 +361,12 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
                 }
             };
             let path = photocraft_engine::vector_cmds::path_json(&outline);
-            match app.run(
-                "shape.create",
-                json!({"kind": "path", "path": path, "addTo": id.0, "op": op, "useAlignedRendering": app.ui.tool_options.align_edges, "historyName": history}),
-            ) {
+            let mut p = json!({"kind": "path", "path": path, "addTo": id.0, "op": op, "historyName": history});
+            // A press changes the path operation, not the existing layer's Align Edges.
+            if press_op.is_none() {
+                p["useAlignedRendering"] = json!(app.ui.tool_options.align_edges);
+            }
+            match app.run("shape.create", p) {
                 Ok(_) => {
                     // A join edits the existing layer: a placement record naming it must not keep a box round the combined path.
                     let doc = app.session.active().map(|st| st.doc.id);

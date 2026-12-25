@@ -226,10 +226,12 @@ fn a_shape_with_a_hole_takes_the_press_operation_as_one_component() {
     ] {
         let mut app = app();
         app.ui.presets_ui.custom_shape = "Ring".into();
+        app.ui.tool_options.align_edges = true;
         let (target, layers, history) = (active(&app), count(&app), past(&app));
         drag(&mut app, [450.0, 330.0], [550.0, 430.0], press, Modifiers::NONE);
         assert_eq!((active(&app), count(&app), past(&app)), (target, layers, history + 1), "{op:?} edits the layer in one step");
         assert_eq!(shape(&app).path.subpaths[1].op, op);
+        assert!(!shape(&app).use_aligned_rendering, "the layer keeps its own Align Edges");
         let got = [(420.0, 350.0), (459.0, 380.0), (500.0, 380.0), (500.0, 421.0)].map(|(x, y)| covered(&mut app, x, y));
         assert_eq!(got, want, "{op:?}");
     }
