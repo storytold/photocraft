@@ -3,7 +3,8 @@
 
 use std::collections::BTreeMap;
 
-use craft::ui::patterns::preferences::SettingRule;
+use craft::ui::contract::LeastWidth;
+use craft::ui::patterns::preferences::{RuleKind, SettingRule};
 use craft::ui::runtime::env::Word;
 use photocraft_engine::prefs::{self, SECTIONS};
 use serde::{Deserialize, Serialize};
@@ -383,6 +384,9 @@ pub(super) const QUIET_MODE: &str = "notifications.quietMode";
 pub(super) const RICH_TOOLTIPS: &str = "notifications.richTooltips";
 /// The Haptic Response box's requirement line (#25897); no setting behind it.
 pub(super) const HAPTIC_REQUIREMENTS: &str = "enhancedControls.hapticRequirements";
+pub(super) const SAVE_IN_BACKGROUND: &str = "fileHandling.saveInBackground";
+pub(super) const AUTOSAVE: &str = "fileHandling.autosave";
+pub(super) const AUTOSAVE_MINUTES: &str = "fileHandling.autosaveMinutes";
 /// Tools › Enable Gestures (#18997), which edits [`TOUCH_GESTURES`].
 pub(super) const ENABLE_GESTURES: &str = "tools.enableGestures";
 /// The setting Enable Gestures shows.
@@ -647,6 +651,14 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     if cfg!(target_arch = "wasm32") {
         tweak(&mut rules, "performance.lowLatencyDrawing", |r| r.hidden());
     }
+    tweak(&mut rules, "performance.multithreadedCompositing", |r| {
+        r.label("Multithreaded compositing")
+            .help("Combines the layers on several processor cores at once, which is usually faster. Switch it off if images look wrong. Applies at once.")
+    });
+    // The web build composites on one thread anyway.
+    if cfg!(target_arch = "wasm32") {
+        tweak(&mut rules, "performance.multithreadedCompositing", |r| r.hidden());
+    }
     tweak(&mut rules, "performance.foregroundCompositeCaching", |r| {
         r.label("Foreground Composite Caching").help("Reuse rendered layers above the edited layer to speed up GPU compositing. Applies at once.")
     });
@@ -677,6 +689,13 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, TYPE_ENGINE_NOTE, |r| r.label("Text Engine").group("Text Engine").custom_rows());
     page_tooltips(&mut rules);
 
+    // Preferences › History Log (#25940): one group the app draws whole, titled by the History Log check box, with the
+    // destination radios, Choose… and the path, and Edit Log Items inside it.
+    use super::custom_rows::{HISTORY_LOG_DESTINATION, HISTORY_LOG_DETAIL, HISTORY_LOG_ENABLED, HISTORY_LOG_FILE};
+    tweak(&mut rules, HISTORY_LOG_ENABLED, |r| r.label("History Log").custom_rows());
+    for key in [HISTORY_LOG_DESTINATION, HISTORY_LOG_FILE, HISTORY_LOG_DETAIL] {
+        tweak(&mut rules, key, |r| r.hidden());
+    }
     // Rows the app draws itself (`PrefsCustom`).
     tweak(&mut rules, "scratchDisks.disks", |r| r.group("Scratch Disks").custom_rows());
     tweak(&mut rules, "scratchDisks.sizeLimitMb", |r| r.group("Scratch Disks"));
@@ -693,6 +712,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     for path in [super::custom_rows::HISTORY_STATES, super::custom_rows::CACHE_LEVELS] {
         tweak(&mut rules, path, |r| r.custom());
     }
+    // Autosave needs background saving, and the interval needs autosave (#25906): the rows draw their disabled state.
+    tweak(&mut rules, SAVE_IN_BACKGROUND, |r| r.custom_rows());
+    tweak(&mut rules, AUTOSAVE, |r| r.custom_rows());
+    tweak(&mut rules, AUTOSAVE_MINUTES, |r| r.custom());
     for path in ["guidesGridAndSlices.gridlineEvery", "guidesGridAndSlices.subdivisions"] {
         tweak(&mut rules, path, |r| r.custom());
     }
@@ -808,6 +831,12 @@ fn general_page(rules: &mut BTreeMap<String, SettingRule>) {
         tweak(rules, stored, |r| r.hidden().keep_on_reset());
         tweak(rules, shown, |r| r.label(label).group(TOOLS_OPTIONS_GROUP).second_column());
     }
+    // Every dropdown of the page has the reference application's measured width (#26366).
+    for (path, rule) in rules.iter_mut() {
+        if path.starts_with("general.") && matches!(rule.kind, Some(RuleKind::Choice(_))) {
+            rule.choice_width = Some(LeastWidth::Points(250));
+        }
+    }
 }
 
 /// Preferences › Plugins: Enable Generator in its own group, the plug-in folder rows in a group after it (#25976).
@@ -922,7 +951,7 @@ fn file_handling_page(rules: &mut BTreeMap<String, SettingRule>) {
     tweak(rules, LOWERCASE_EXTENSION, |r| r.hidden());
     row(rules, "saveInBackground", &|r| r.label("Save in Background").group(SAVING));
     row(rules, "autosave", &|r| r.label("Automatically Save Recovery Information Every").group(SAVING));
-    row(rules, "autosaveMinutes", &|r| r.label("Recovery Interval").minutes(&craft::platform::autosave::INTERVAL_CHOICES_MINUTES).group(SAVING));
+    row(rules, "autosaveMinutes", &|r| r.label("Recovery Interval").group(SAVING));
     row(rules, "doNotAppendCopy", &|r| r.group(SAVING));
     row(rules, "ignoreExifProfileTag", &|r| r.label("Ignore EXIF Profile Tag").group(COMPATIBILITY));
     row(rules, "ignoreRotationMetadata", &|r| r.label("Ignore Rotation Metadata").group(COMPATIBILITY));
@@ -1010,7 +1039,15 @@ fn performance_page(rules: &mut BTreeMap<String, SettingRule>) {
     {
         tweak(rules, &format!("performance.{key}"), |r| r.label(label));
     }
-    for key in ["lowResolutionPreviews", "lowLatencyDrawing", "linuxDisplayServer", "gpuMemoryMb", "effectCacheMb", "foregroundCompositeCaching"] {
+    for key in [
+        "lowResolutionPreviews",
+        "lowLatencyDrawing",
+        "linuxDisplayServer",
+        "gpuMemoryMb",
+        "effectCacheMb",
+        "multithreadedCompositing",
+        "foregroundCompositeCaching",
+    ] {
         tweak(rules, &format!("performance.{key}"), |r| r.untitled_group(OTHERS));
     }
     // Each row the window draws from its rule gets its [`PERFORMANCE_HELP`] tip.
@@ -1067,6 +1104,22 @@ const TOOLS_HELP: [(&str, &str); 22] = [
     ("nudgeBundlePauseMs", "The longest pause between two nudges that still joins them into one History step."),
 ];
 
+/// English hover text of the General rows the window draws, which the search's results panel shows under their labels
+/// (#25898).
+const GENERAL_HELP: [(&str, &str); 11] = [
+    ("colorPicker", "Which color picker opens when you click a color: the system's or PhotoCraft's own."),
+    ("imageInterpolation", "How Image Size and transforms work out new pixels, unless you choose another way there."),
+    ("autoShowHomeScreen", "Shows the Home screen whenever no document is open."),
+    ("skipTransformWhenPlacing", "Places a file at once, without the transform box to size and turn it first."),
+    ("useLegacyFreeTransform", "Dragging a corner handle scales freely, and Shift keeps the proportions; off, it is the other way round."),
+    ("beepWhenDone", "Plays a sound when a long operation ends."),
+    ("exportClipboard", "Copied pixels can be pasted into other apps too."),
+    ("resizeImageDuringPlace", "Fits a placed image that is larger than the document to the document's size."),
+    ("alwaysCreateSmartObjectsWhenPlacing", "Placed files become Smart Objects; off, they become pixel layers."),
+    ("createNewLayerWhenBrushing", "Painting on a Smart Object or type layer goes into a new layer above it; off, PhotoCraft asks to rasterize it."),
+    ("automaticallyCheckUpdates", "Looks for a newer release once each time PhotoCraft starts."),
+];
+
 /// English hover text of the Workspace rows the window draws.
 const WORKSPACE_HELP: [(&str, &str); 7] = [
     ("autoCollapseIconPanels", "Closes expanded icon panels when you click outside them."),
@@ -1084,7 +1137,12 @@ const WORKSPACE_HELP: [(&str, &str); 7] = [
 /// A rule's help is the control's translated hover text and accessible description. Rows the app
 /// draws itself (such as Pressure Curve) put their tips on their own controls.
 fn page_tooltips(rules: &mut BTreeMap<String, SettingRule>) {
-    for (section, rows) in [("tools", TOOLS_HELP.as_slice()), ("workspace", WORKSPACE_HELP.as_slice()), ("interface", INTERFACE_HELP.as_slice())] {
+    for (section, rows) in [
+        ("general", GENERAL_HELP.as_slice()),
+        ("tools", TOOLS_HELP.as_slice()),
+        ("workspace", WORKSPACE_HELP.as_slice()),
+        ("interface", INTERFACE_HELP.as_slice()),
+    ] {
         for (key, text) in rows {
             tweak(rules, &format!("{section}.{key}"), |r| r.help(*text));
         }

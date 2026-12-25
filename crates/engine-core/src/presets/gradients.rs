@@ -741,6 +741,25 @@ pub fn tool_fill_stops(s: &Session, p: &Value) -> Result<Option<FillStops>> {
     Ok(tool_preset(s, p)?.map(|g| g.fill_stops(s.tools.foreground, s.tools.background)))
 }
 
+/// Which of [`tool_fill_stops`]' colour stops, in their order, are the live foreground (`Some(0)`) or
+/// background (`Some(1)`), whose picked inks a CMYK document keeps (#28532); `None` for a fixed colour.
+pub fn tool_stop_roles(s: &Session, p: &Value) -> Result<Vec<Option<usize>>> {
+    if let Some(colors) = p.get("colors").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+        return Ok(vec![None; colors.len()]);
+    }
+    let mut stops = tool_preset(s, p)?.map(|g| g.stops).unwrap_or_default();
+    if stops.is_empty() {
+        return Ok(vec![Some(0), Some(1)]);
+    }
+    stops.sort_by(|a, b| a.0.clamp(0.0, 1.0).total_cmp(&b.0.clamp(0.0, 1.0)));
+    let role = |c: StopColor| match c {
+        StopColor::Foreground => Some(0),
+        StopColor::Background => Some(1),
+        StopColor::Rgb(_) => None,
+    };
+    Ok(stops.into_iter().map(|(_, c)| role(c)).collect())
+}
+
 fn tool_preset(s: &Session, p: &Value) -> Result<Option<GradientPreset>> {
     const CMD: &str = "paint.gradient";
     if p.get("colors").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {

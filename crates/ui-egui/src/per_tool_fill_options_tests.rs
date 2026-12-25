@@ -90,7 +90,7 @@ fn a_change_in_one_tools_bar_reaches_only_its_own_clicks_reset_and_restart() {
         let mut want = defaults;
         want[i] = CHANGED;
         assert_eq!(all_clicked(app), want, "{tool:?} changed");
-        assert!(app.ui.tool_options.anti_alias, "{tool:?}: the marquees and lassos keep their Anti-alias");
+        assert!(app.ui.tool_options.selection_anti_alias(Tool::Lasso), "{tool:?}: the marquees and lassos keep their Anti-alias");
 
         let ctx = app.ctx().clone();
         crate::tool_memory::persist(app, &ctx);
@@ -110,7 +110,7 @@ fn a_change_in_one_tools_bar_reaches_only_its_own_clicks_reset_and_restart() {
 #[test]
 fn older_shared_settings_load_into_every_tool() {
     let mut app = restarted(json!({"tolerance": 5.0, "contiguous": false, "anti_alias": false}));
-    assert!(!app.ui.tool_options.anti_alias, "the marquees and lassos");
+    assert!(!app.ui.tool_options.selection_anti_alias(Tool::Lasso), "the marquees and lassos");
     assert_eq!(all_clicked(&mut app), [CHANGED; 3]);
 }
 
@@ -124,5 +124,5 @@ fn an_older_tool_preset_changes_only_its_own_tool() {
     app.run("tool.presets.new", json!({"name": "Old Bucket", "tool": Tool::PaintBucket.id(), "options": options})).unwrap();
     crate::preset_panels::tool_presets::select(&mut app, "Old Bucket");
     assert_eq!(all_clicked(&mut app), want);
-    assert!(app.ui.tool_options.anti_alias, "the marquees and lassos keep their Anti-alias");
+    assert!(app.ui.tool_options.selection_anti_alias(Tool::Lasso), "the marquees and lassos keep their Anti-alias");
 }

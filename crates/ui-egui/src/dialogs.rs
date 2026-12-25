@@ -793,6 +793,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     crate::prefs_ui::take_presets,
     save_formats_customize::take,
     crate::prefs_ui::take_window,
+    crate::prefs_ui::take_scratch_launch,
     crate::prefs_ui::take_customize_toolbar,
     crate::layers_panel_ui::take,
     crate::slice_ui::take,
@@ -1119,6 +1120,8 @@ mod calculations_preview_tests;
 #[cfg(test)]
 mod new_brush_include_color_row_tests;
 #[cfg(test)]
+mod new_brush_include_pattern_tests;
+#[cfg(test)]
 mod new_brush_remember_tests;
 
 #[cfg(test)]
@@ -1240,6 +1243,10 @@ pub(crate) mod mode_change_vibrance;
 pub(crate) mod move_background_prompt;
 #[cfg(test)]
 mod new_brush_empty_name_tests;
+#[cfg(test)]
+mod new_brush_name_counter_tests;
+#[cfg(test)]
+mod new_brush_name_spaces_tests;
 #[cfg(test)]
 mod new_brush_sampled_name_tests;
 pub mod new_doc_ui;

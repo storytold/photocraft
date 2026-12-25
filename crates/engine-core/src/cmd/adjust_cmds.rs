@@ -1382,9 +1382,10 @@ fn sample_points(p: &Value) -> std::result::Result<Vec<(f32, f32)>, String> {
 type Sample = (Vec<[f32; 4]>, Option<Vec<f32>>);
 
 /// `layer` of `doc` drawn alone, for reading its colours. A 32-bit document's samples are linear,
-/// which only a render that knows the document can tell.
+/// and a Light layer in it draws only in 8 and 16-bit RGB: only a render that knows the document
+/// can tell.
 pub(crate) fn layer_alone(doc: &Document, layer: &photocraft_doc::Layer, area: photocraft_geom::Rect) -> photocraft_compose::Buffer {
-    if doc.depth == photocraft_color::SampleType::F32 {
+    if doc.depth == photocraft_color::SampleType::F32 || crate::adjust_params::holds_light_layer(std::slice::from_ref(layer)) {
         photocraft_compose::render_layer_in(doc, layer, area)
     } else {
         photocraft_compose::render_layer(layer, area)

@@ -1081,8 +1081,8 @@ pub fn document_profile(doc: &Document) -> Arc<Profile> {
 /// sRGB tone curve (sGray), through `craft-cms` (relative colorimetric with black point
 /// compensation), returned as equal R, G and B so the pixel conversion keeps it: RGB 0,200,0
 /// becomes gray 172, as the reference paints it (173, measured), not its Rec.601 luma 117 (#11940).
-/// The reference's swatch conversion doesn't follow the document's Dot Gain curve (that gives 153),
-/// so pixel conversions such as Image › Mode › Grayscale keep using the document's profile. Other
+/// Pixel conversions such as Image › Mode › Grayscale use the document's profile instead (153 with Dot
+/// Gain 20 %), and so does the Eraser on locked pixels ([`eraser_swatch_in_doc`], #28504). Other
 /// modes, and a failed conversion, keep the colour. So do Grayscale documents outside the default
 /// gray working space, which #11940 did not measure: a Working Gray other than Dot Gain 20 %, or a
 /// document tagged with a gray profile other than that one. An 8-bit Monotone document (one ink)
@@ -1095,7 +1095,36 @@ pub fn swatch_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
     if s.color().settings.working_gray != default_gray.id() || document_profile(&st.doc).content_hash() != default_gray.profile().content_hash() {
         return c;
     }
-    swatch_to_gray(target, c).unwrap_or(c)
+    swatch_to_gray(&working_profile(ColorMode::Rgb), target.profile(), c).unwrap_or(c)
+}
+
+/// The background colour as the Eraser paints it where it can't remove opacity (the Background, a layer with locked
+/// transparency). In an 8-bit Grayscale document (#28504), and an 8-bit Duotone document with one or two inks
+/// (#28503), that is the colour's gray in the document's gray profile (Working Gray when untagged): RGB 0,200,0 becomes
+/// 171 with Gray Gamma 2.2 and 153 with Dot Gain 20 %, whatever the inks (measured). Every other document, including
+/// the unmeasured three and four inks and deeper Grayscale and Duotone, takes [`swatch_in_doc`], as Edit › Fill does.
+/// So does an automation session whose working space here is a profile file, which it may not read (see
+/// [`ColorState::working_reads_file`]).
+pub fn eraser_swatch_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
+    s.active()
+        .filter(|st| {
+            let measured_mode = match st.doc.mode {
+                ColorMode::Grayscale => true,
+                ColorMode::Duotone => st.doc.duotone.as_ref().is_some_and(|d| matches!(d.inks.len(), 1 | 2)),
+                _ => false,
+            };
+            measured_mode && st.doc.depth == SampleType::U8
+        })
+        .and_then(|st| {
+            let embedded = embedded_profile(&st.doc);
+            let reads_file = |mode| s.authorize.is_some() && s.color().working_reads_file(None, mode);
+            if reads_file(ColorMode::Rgb) || (embedded.is_none() && reads_file(ColorMode::Grayscale)) {
+                return None;
+            }
+            let gray = embedded.unwrap_or_else(|| s.color().working(ColorMode::Grayscale));
+            swatch_to_gray(&s.color().working(ColorMode::Rgb), &gray, c)
+        })
+        .unwrap_or_else(|| swatch_in_doc(s, c))
 }
 
 /// A swatch colour's gray with the sRGB tone curve (sGray), the conversion [`swatch_in_doc`] makes in a Grayscale
@@ -1104,14 +1133,14 @@ pub fn swatch_sgray(s: &Session, c: [f32; 4]) -> Option<[f32; 4]> {
     if s.color().settings.working_gray != Builtin::DotGain20Compat.id() {
         return None;
     }
-    swatch_to_gray(Builtin::SGray, c)
+    swatch_to_gray(&working_profile(ColorMode::Rgb), Builtin::SGray.profile(), c)
 }
 
-/// A swatch colour converted to the gray profile `target` (relative colorimetric with black point compensation), as
-/// equal R, G and B; None when the conversion fails.
-fn swatch_to_gray(target: Builtin, c: [f32; 4]) -> Option<[f32; 4]> {
+/// A swatch colour of the RGB space `rgb` converted to the gray profile `target` (relative colorimetric with black
+/// point compensation), as equal R, G and B; None when the conversion fails.
+fn swatch_to_gray(rgb: &Arc<Profile>, target: &Profile, c: [f32; 4]) -> Option<[f32; 4]> {
     let opts = craft_cms::TransformOptions { intent: Intent::RelativeColorimetric, bpc: true, ..Default::default() };
-    let t = craft_cms::cached(&working_profile(ColorMode::Rgb), &Arc::new(target.profile().clone()), opts).ok()?;
+    let t = craft_cms::cached(rgb, &Arc::new(target.clone()), opts).ok()?;
     let mut out = [0.0f32; 16];
     t.eval(&[c[0], c[1], c[2]], &mut out).ok()?;
     let g = out[0];
@@ -1320,7 +1349,7 @@ fn convert_gradient(
     cc: &mut dyn FnMut(&mut Color),
 ) {
     let Some(source) = source else {
-        stops.iter_mut().for_each(|s| cc(&mut s.1));
+        convert_plain_stops(stops, from, separation, cc);
         return;
     };
     let baked = photocraft_io::gradient_bake::interpolation_matches(source, stops, opacity);
@@ -1330,6 +1359,15 @@ fn convert_gradient(
     } else {
         stops.iter_mut().for_each(|s| cc(&mut s.1));
     }
+}
+
+/// Converts the stops of a gradient that keeps no other. Leaving a CMYK document they can be RGB (a fill
+/// layer at Smoothness 0, #28532): `separation` brings those into its inks first, as the compositor does.
+fn convert_plain_stops(stops: &mut [(f32, Color)], from: ColorMode, separation: Option<&Separation>, cc: &mut dyn FnMut(&mut Color)) {
+    if let Some(Separation(space)) = separation {
+        with_cmyk_space(space.as_ref(), || stops.iter_mut().filter(|s| s.1.mode != from).for_each(|s| s.1 = s.1.in_mode(from)));
+    }
+    stops.iter_mut().for_each(|s| cc(&mut s.1));
 }
 
 /// The retained-source conversion order shared by Mode and bounded native brush projection.
@@ -1463,6 +1501,7 @@ pub fn convert_document_from(doc: &mut Document, untagged: &Profile, dst: &Profi
     // Leaving Indexed / Duotone: the palette and inks no longer apply.
     doc.color_table = None;
     doc.duotone = None;
+    crate::adjust_params::fit_light_layers(doc);
     Ok(())
 }
 
@@ -1653,9 +1692,11 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
             } else if matches!(mode, ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab) && crate::image_cmds::has_rgb8_vibrance(doc) {
                 crate::image_cmds::discard_mode_vibrance(doc, active);
             }
-            convert_document_from(doc, &untagged, &dst, intent, bpc)
+            let lost = crate::adjust_params::light_loss(doc, mode);
+            convert_document_from(doc, &untagged, &dst, intent, bpc)?;
+            Ok(lost)
         };
-        crate::jobs::edit_job(s, label, edit, |()| reply)
+        crate::jobs::edit_job(s, label, edit, |lost| crate::adjust_params::with_warnings(reply, lost))
     }
 }
 
@@ -2008,6 +2049,7 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
     // Other adjustment kinds, source/destination modes and depths retain existing behavior,
     // even with `discard`.
     let discard_measured_adjustments = discard_adjustments && doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8 && dst.color_space == ColorSpace::Gray;
+    let mut lost = Vec::new();
     s.edit("Convert to Profile", |doc, active| {
         // The destination is never Indexed: a transparent Exact Index layer is freed of its Indexed-only locks.
         clear_indexed_only_locks(doc, ColorMode::Rgb);
@@ -2044,15 +2086,14 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
             // the same colours with other bytes (another name, another date) is replaced, as the
             // conversion would have, so the reply's profile is the document's.
             doc.icc_profile = Some(dst.to_bytes());
-            Ok(())
-        } else if dither {
-            profile_dither::convert(doc, &untagged, &dst, intent, bpc)
-        } else {
-            convert_document_from(doc, &untagged, &dst, intent, bpc)
+            return Ok(());
         }
+        lost = space_mode(dst.color_space).map(|to| crate::adjust_params::light_loss(doc, to)).unwrap_or_default();
+        if dither { profile_dither::convert(doc, &untagged, &dst, intent, bpc) } else { convert_document_from(doc, &untagged, &dst, intent, bpc) }
     })?;
     let d = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    Ok(json!({ "profile": dst.description, "mode": format!("{:?}", d.mode), "intent": intent.id(), "bpc": bpc, "converted": true }))
+    let result = json!({ "profile": dst.description, "mode": format!("{:?}", d.mode), "intent": intent.id(), "bpc": bpc, "converted": true });
+    Ok(crate::adjust_params::with_warnings(result, lost))
 }
 
 fn profile_info(s: &mut Session, p: &Value) -> Result<Value> {

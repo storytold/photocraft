@@ -1714,7 +1714,22 @@ fn is_vibrance(layer: &Layer) -> bool {
 }
 
 fn has_vibrance(layers: &[Layer]) -> bool {
-    layers.iter().any(|layer| is_vibrance(layer) || layer.children().is_some_and(has_vibrance))
+    has_layer(layers, is_vibrance)
+}
+
+fn has_layer(layers: &[Layer], test: fn(&Layer) -> bool) -> bool {
+    layers.iter().any(|layer| test(layer) || layer.children().is_some_and(|children| has_layer(children, test)))
+}
+
+fn is_light(layer: &Layer) -> bool {
+    matches!(layer.content, LayerContent::Adjustment(Adjustment::Light { .. }))
+}
+
+/// The layers of `doc` a 32-bit document does not hold, whose look is merged into the pixels: Light
+/// layers (#6543), and in an 8-bit document Vibrance layers.
+fn merged_for_float(doc: &Document) -> Option<fn(&Layer) -> bool> {
+    let test: fn(&Layer) -> bool = if has_rgb8_vibrance(doc) { |l| is_vibrance(l) || is_light(l) } else { is_light };
+    has_layer(&doc.layers, test).then_some(test)
 }
 
 /// 32 Bits/Channel still merges a Vibrance layer in a group: discarding it there was not measured (#28452).
@@ -1732,16 +1747,20 @@ pub fn mode_change_warns_about_vibrance(doc: &Document, command: &str) -> bool {
 }
 
 pub(crate) fn discard_mode_vibrance(doc: &mut Document, active: &mut Option<LayerId>) {
-    fn discard(layers: &mut Vec<Layer>) {
+    discard_layers(doc, active, is_vibrance);
+}
+
+fn discard_layers(doc: &mut Document, active: &mut Option<LayerId>, test: fn(&Layer) -> bool) {
+    fn discard(layers: &mut Vec<Layer>, test: fn(&Layer) -> bool) {
         layers.retain_mut(|layer| {
             if let Some(children) = layer.children_mut() {
-                discard(children);
+                discard(children, test);
             }
-            !is_vibrance(layer)
+            !test(layer)
         });
     }
     let parent = active.and_then(|id| doc.path_of(id)).and_then(|path| doc.layer_at(path.split_last()?.1)).map(|layer| layer.id);
-    discard(&mut doc.layers);
+    discard(&mut doc.layers, test);
     // No other layer becomes active, so the Adjustment Brush doesn't paint into one (#28451). In a
     // group, which was not measured, the group does.
     if active.is_some_and(|id| doc.layer(id).is_none()) {
@@ -1754,16 +1773,16 @@ pub(crate) fn mode_change_flatten(p: &Value, command: &str) -> Result<bool> {
         .map_or(Ok(false), |value| value.as_bool().ok_or_else(|| EngineError::BadParams { cmd: command.into(), msg: "`flatten` must be true or false".into() }))
 }
 
-fn visible_vibrance(layer: &Layer) -> bool {
-    layer.visible && (is_vibrance(layer) || layer.children().is_some_and(|children| children.iter().any(visible_vibrance)))
+fn visible_merged(layer: &Layer, test: fn(&Layer) -> bool) -> bool {
+    layer.visible && (test(layer) || layer.children().is_some_and(|children| children.iter().any(|child| visible_merged(child, test))))
 }
 
-fn isolated_vibrance_scope(layer: &Layer) -> bool {
+fn isolated_merge_scope(layer: &Layer) -> bool {
     layer.blend != BlendMode::PassThrough && layer.frame.is_none() && matches!(&layer.content, LayerContent::Group(group) if group.artboard.is_none())
 }
 
 /// Include a whole clipping chain with its base, as the compositor does.
-fn vibrance_backdrop_end(layers: &[Layer]) -> usize {
+fn merged_backdrop_end(layers: &[Layer], test: fn(&Layer) -> bool) -> usize {
     let mut end = 0;
     let mut start = 0;
     while let Some(base) = layers.get(start) {
@@ -1771,7 +1790,7 @@ fn vibrance_backdrop_end(layers: &[Layer]) -> usize {
         while !base.clipped && layers.get(next).is_some_and(|layer| layer.clipped) {
             next += 1;
         }
-        if base.visible && layers[start..next].iter().any(|layer| !isolated_vibrance_scope(layer) && visible_vibrance(layer)) {
+        if base.visible && layers[start..next].iter().any(|layer| !isolated_merge_scope(layer) && visible_merged(layer, test)) {
             end = next;
         }
         start = next;
@@ -1797,7 +1816,7 @@ fn contains_layer(layer: &Layer, id: LayerId) -> bool {
     layer.id == id || layer.children().is_some_and(|children| children.iter().any(|child| contains_layer(child, id)))
 }
 
-fn render_vibrance_backdrop(doc: &Document, layers: &[Layer], isolated: bool) -> Result<Surface> {
+fn render_merged_backdrop(doc: &Document, layers: &[Layer], isolated: bool) -> Result<Surface> {
     let mut source = doc.clone();
     source.layers = if isolated {
         let mut group = Layer::group("", layers.to_vec());
@@ -1809,7 +1828,7 @@ fn render_vibrance_backdrop(doc: &Document, layers: &[Layer], isolated: bool) ->
     crate::color_cmds::prepare_profile_smart_layers(&mut source, false)?;
     let area = crate::pixels::layer_composite_bounds_uncropped(&source);
     if u64::from(area.width()) * u64::from(area.height()) > photocraft_compose::MAX_RENDER_PIXELS {
-        return Err(EngineError::BadParams { cmd: "image.mode.bits32".into(), msg: "the Vibrance backdrop is too large to merge".into() });
+        return Err(EngineError::BadParams { cmd: "image.mode.bits32".into(), msg: "the backdrop of a Vibrance or Light layer is too large to merge".into() });
     }
 
     // Avoid a second 8-bit quantization. change_depth still decodes the original encoded
@@ -1817,7 +1836,7 @@ fn render_vibrance_backdrop(doc: &Document, layers: &[Layer], isolated: bool) ->
     let mut pixels = Surface::new(PixelFormat::RGBA32F);
     photocraft_compose::try_render_bands(&source, area, 0, |band| pixels.try_write_region(band.rect, band.px.as_flattened())).map_err(|error| {
         let (photocraft_compose::RenderBandsError::Allocation(error) | photocraft_compose::RenderBandsError::Sink(error)) = error;
-        EngineError::Other(format!("could not merge the Vibrance backdrop: {error}"))
+        EngineError::Other(format!("could not merge the backdrop of a Vibrance or Light layer: {error}"))
     })?;
     pixels.prune();
     Ok(pixels)
@@ -1825,10 +1844,10 @@ fn render_vibrance_backdrop(doc: &Document, layers: &[Layer], isolated: bool) ->
 
 /// Bake the affected backdrop in the original compositing scope. Pass-through groups can
 /// change layers below them. An isolated group can be merged inside its own children instead.
-fn merge_mode_vibrance(doc: &Document, layers: &mut Vec<Layer>, active: &mut Option<LayerId>, isolated: bool) -> Result<()> {
-    let end = vibrance_backdrop_end(layers);
+fn merge_for_float(doc: &Document, layers: &mut Vec<Layer>, active: &mut Option<LayerId>, test: fn(&Layer) -> bool, isolated: bool) -> Result<()> {
+    let end = merged_backdrop_end(layers, test);
     if end > 0 {
-        let pixels = render_vibrance_backdrop(doc, &layers[..end], isolated)?;
+        let pixels = render_merged_backdrop(doc, &layers[..end], isolated)?;
         if !pixels.content_bounds().is_empty() {
             let replaces_active = active.is_some_and(|id| layers[..end].iter().any(|layer| contains_layer(layer, id)));
             let mut merged = Layer::new("Merged", LayerContent::Raster(pixels));
@@ -1853,9 +1872,9 @@ fn merge_mode_vibrance(doc: &Document, layers: &mut Vec<Layer>, active: &mut Opt
         }
     }
 
-    for layer in layers.iter_mut().filter(|layer| isolated_vibrance_scope(layer) && visible_vibrance(layer)) {
+    for layer in layers.iter_mut().filter(|layer| isolated_merge_scope(layer) && visible_merged(layer, test)) {
         if let Some(children) = layer.children_mut() {
-            merge_mode_vibrance(doc, children, active, true)?;
+            merge_for_float(doc, children, active, test, true)?;
         }
     }
     Ok(())
@@ -1875,22 +1894,28 @@ fn convert_depth(s: &mut Session, depth: SampleType, p: &Value) -> Result<Value>
     // Named after the menu item, e.g. "16 Bits/Channel", as the reference application does.
     let p = p.clone();
     let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
-        if depth == SampleType::F32 && has_rgb8_vibrance(doc) {
+        let mut merged = None;
+        if depth == SampleType::F32 && merged_for_float(doc).is_some() {
             if mode_change_flatten(&p, "image.mode.bits32")? {
                 crate::color_cmds::flatten_for_conversion(doc, active, "image.mode.bits32")?;
-            } else if p.get("flatten").is_some() && !vibrance_in_group(&doc.layers) {
+            } else if p.get("flatten").is_some() && has_rgb8_vibrance(doc) && !vibrance_in_group(&doc.layers) {
                 discard_mode_vibrance(doc, active);
-            } else {
+            }
+            // Light layers are merged also after the Vibrance layers were discarded.
+            if let Some(test) = merged_for_float(doc) {
+                merged = crate::adjust_params::light_merged(doc);
                 let mut layers = doc.layers.to_vec();
-                merge_mode_vibrance(doc, &mut layers, active, false)?;
+                merge_for_float(doc, &mut layers, active, test, false)?;
                 doc.layers = layers.into();
-                discard_mode_vibrance(doc, active);
+                discard_layers(doc, active, test);
             }
         }
         change_depth_with(doc, depth, &working);
-        Ok(())
+        Ok(merged)
     };
-    crate::jobs::edit_job(s, &format!("{} Bits/Channel", depth.bits()), edit, |()| Value::Null)
+    crate::jobs::edit_job(s, &format!("{} Bits/Channel", depth.bits()), edit, |merged| {
+        crate::adjust_params::with_warnings(Value::Null, merged.into_iter().collect())
+    })
 }
 
 enum DepthTone {
@@ -2161,6 +2186,7 @@ fn change_depth_with(doc: &mut Document, depth: SampleType, working: &craft_cms:
         doc.icc_profile = Some(icc);
     }
     doc.depth = depth;
+    crate::adjust_params::fit_light_layers(doc);
 }
 
 /// Image → Duplicate.

@@ -127,11 +127,10 @@ fn rebake_with(mut edited: Fill, before: &Fill, original: &Fill, bake_opacity: B
 /// would drop it; [`gradient_bake::interpolation_matches`] compares each baked colour in the stored
 /// stop's mode.
 ///
-/// A CMYK document with its own profile follows [`through_document_inks`] for the Smooth, Perceptual
-/// and Linear methods, whose stops it keeps in RGB, unless the gradient's colours are inks already (see
-/// there). Classic blends ink by ink and is a separate matter (#28532); it, Stripes, a gradient whose
-/// method is unknown, a fill without a method and every other document are converted as above. `before`
-/// is the layer's fill that `f` is an edit of.
+/// A CMYK document with its own profile follows [`through_document_inks`] for the Smooth, Perceptual,
+/// Linear and Classic methods and for a fill that keeps no gradient (Classic at Smoothness 0), whose
+/// stops it keeps in RGB. Stripes, stops given in inks and a fill already stored in inks are converted
+/// as above. `before` is the layer's fill that `f` is an edit of.
 pub fn fill_in_mode(f: Fill, before: Option<&Fill>, doc: &Document) -> Fill {
     match photocraft_compose::cmyk_space(doc) {
         Some(space) => through_document_inks(f, before, &space),
@@ -142,55 +141,67 @@ pub fn fill_in_mode(f: Fill, before: Option<&Fill>, doc: &Document) -> Fill {
 /// A gradient fill in a CMYK document whose own profile is `space` (#28530). The reference
 /// application takes the stop colours to the document's inks and back, blends them there and
 /// separates each pixel with the document's profile. So the kept stops become the RGB colours the
-/// document can print, and their bake stays RGB: the compositor separates it with the profile.
+/// document can print, and their bake stays RGB: the compositor separates it with the profile. For
+/// the Classic method it separates the two stops and blends their inks instead (#28532).
 ///
 /// RGB stops read the same with and without the profile, for editors, thumbnails and files. A
 /// profile's two tables don't invert each other exactly, so a colour `before` already holds is
 /// kept: editing a fill again doesn't move its stops.
 ///
-/// A gradient whose colours are inks already ([`holds_inks`]) was stored with the built-in conversion;
-/// reading those inks as RGB and separating them with the profile would move them, so it stays on
-/// [`converted`].
+/// A fill that keeps no gradient has its own stops made printable and kept in RGB too, so a later
+/// Smoothness or method starts from RGB stops. A fill whose stops are inks (given so, or stored
+/// before the document had its profile) keeps them.
 fn through_document_inks(mut f: Fill, before: Option<&Fill>, space: &Arc<CmykSpace>) -> Fill {
-    if let Fill::Gradient { stops, opacity_stops, interpolation: Some(src), .. } = &mut f
-        && !matches!(gradient_bake::interpolation_method(src), None | Some(gradient_bake::Method::Classic | gradient_bake::Method::Stripes))
-        && !holds_inks(src, before)
-        && gradient_bake::interpolation_matches(src, stops, opacity_stops)
+    let rgb = |stops: &[(f32, Color)]| stops.iter().all(|(_, c)| c.mode != ColorMode::Cmyk);
+    if let Fill::Gradient { stops, opacity_stops, interpolation, .. } = &mut f
+        && rgb(stops)
     {
-        let held = before.map(source_view);
-        let held: Vec<(f32, [f32; 3])> = match &held {
-            Some(Fill::Gradient { stops, .. }) => stops.iter().map(|(t, c)| (*t, c.to_rgb())).collect(),
-            _ => Vec::new(),
-        };
-        for (t, c) in &mut src.stops {
-            let rgb = c.to_rgb();
-            // The stop at the same location, else the closest colour: two stops can differ by less than a level.
-            let kept = held.iter().filter(|h| same_level(h.1, rgb)).min_by(|a, b| {
-                let rank = |h: &(f32, [f32; 3])| (h.0 != *t, h.1.iter().zip(rgb).map(|(a, b)| (a - b).abs()).sum::<f32>());
-                let (a, b) = (rank(a), rank(b));
-                a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
-            });
-            let [r, g, b] = kept.map_or_else(|| printed(rgb, space), |h| h.1);
-            *c = Color::rgba(r, g, b, c.alpha);
+        match interpolation {
+            None => {
+                print_stops(stops, before, space);
+                return f;
+            }
+            Some(src)
+                if !matches!(gradient_bake::interpolation_method(src), None | Some(gradient_bake::Method::Stripes))
+                    // Stops given in inks (from a file) were not measured (#28532): an edit keeps their inks.
+                    && rgb(&src.stops)
+                    && gradient_bake::interpolation_matches(src, stops, opacity_stops) =>
+            {
+                print_stops(&mut src.stops, before, space);
+                *stops = gradient_bake::bake_interpolation(src);
+                return f;
+            }
+            Some(_) => {}
         }
-        *stops = gradient_bake::bake_interpolation(src);
-        return f;
     }
     converted(f, ColorMode::Cmyk)
 }
 
-/// Whether a gradient's colours are the document's inks already: a kept stop of `src` in CMYK (a CMYK file's
-/// gradient, or one converted to CMYK), or kept RGB stops that `before` renders from CMYK stops (made before the
-/// document had its profile, with the built-in conversion). Neither is separated again: the profile would take
-/// other inks for the same colours.
-fn holds_inks(src: &GradientInterpolation, before: Option<&Fill>) -> bool {
-    let cmyk = |c: &(f32, Color)| c.1.mode == ColorMode::Cmyk;
-    src.stops.iter().any(cmyk) || matches!(before, Some(Fill::Gradient { stops, interpolation: Some(_), .. }) if stops.iter().any(cmyk))
+/// `stops` as the RGB colours `space` can print. A colour `before` holds, in its editors' view, is kept.
+fn print_stops(stops: &mut [(f32, Color)], before: Option<&Fill>, space: &Arc<CmykSpace>) {
+    let held = before.map(source_view);
+    let held: Vec<(f32, [f32; 3])> = match &held {
+        Some(Fill::Gradient { stops, .. }) => stops.iter().map(|(t, c)| (*t, c.to_rgb())).collect(),
+        _ => Vec::new(),
+    };
+    for (t, c) in stops {
+        let rgb = c.to_rgb();
+        // The stop at the same location, else the closest colour: two stops can differ by less than a level.
+        let kept = held.iter().filter(|h| sent_back(h.1, rgb)).min_by(|a, b| {
+            let rank = |h: &(f32, [f32; 3])| (h.0 != *t, h.1.iter().zip(rgb).map(|(a, b)| (a - b).abs()).sum::<f32>());
+            let (a, b) = (rank(a), rank(b));
+            a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+        });
+        let [r, g, b] = kept.map_or_else(|| printed(rgb, space), |h| h.1);
+        *c = Color::rgba(r, g, b, c.alpha);
+    }
 }
 
-/// Whether two colours are the same in the 8-bit levels the editors show and send back.
-fn same_level(a: [f32; 3], b: [f32; 3]) -> bool {
-    a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 0.51 / 255.0)
+/// Whether `sent` is the colour `held` as an edit sends it back: unchanged, or in the 8-bit levels the
+/// editors show. Any other colour is a new one, however close.
+fn sent_back(held: [f32; 3], sent: [f32; 3]) -> bool {
+    let same = |held: [f32; 3]| held.iter().zip(sent).all(|(a, b)| (a - b).abs() <= 1e-5);
+    same(held) || same(held.map(|v| (v * 255.0).round() / 255.0))
 }
 
 /// The just noticeable difference between two Lab colours.

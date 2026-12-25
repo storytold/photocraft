@@ -766,6 +766,9 @@ pub struct Services {
     pub shader_compiler: Option<String>,
     /// Photoshop's live keyboard shortcut set, imported once at first launch (`kys_import`).
     pub photoshop_shortcuts: Option<PhotoshopShortcutsFn>,
+    /// Whether Ctrl+Alt was held as the window was created, which opens Scratch Disk Preferences (#25984); `None`
+    /// where the held keys can't be read.
+    pub scratch_disk_keys_held: Option<bool>,
     /// The native window is connected directly to a Wayland compositor.
     pub is_wayland: bool,
     /// On Wayland, the shell command that starts this install under XWayland, where native file

@@ -41,6 +41,7 @@ mod crash_guard;
 mod cursor;
 mod gpu_startup;
 mod launch_args;
+mod launch_keys;
 mod launch_profile;
 #[cfg(target_os = "macos")]
 mod mac_window;
@@ -813,6 +814,7 @@ fn main() -> eframe::Result {
                 cc.winit_window().cloned(),
             );
             services.preset_store = presets;
+            services.scratch_disk_keys_held = launch_keys::ctrl_alt_held(cc);
             #[cfg(target_os = "linux")]
             {
                 use eframe::wgpu::rwh::{HasDisplayHandle, RawDisplayHandle};

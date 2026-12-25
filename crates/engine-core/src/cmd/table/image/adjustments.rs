@@ -9,6 +9,11 @@ pub fn specs() -> Vec<CommandSpec> {
     // Levels/Curves channel keys follow the document: red/green/blue (RGB), gray (Grayscale),
     // cyan/magenta/yellow/black (CMYK), lightness/a/b (Lab); see `adjust_params`.
     const ADJ: &[(&str, &str, &str)] = &[
+        (
+            "light",
+            "Light…",
+            r##"{"exposure":-5..5=0,"contrast":-100..100=0,"highlights":-100..100=0,"shadows":-100..100=0,"whites":-100..100=0,"blacks":-100..100=0} (exposure in stops; all but exposure, blacks and a negative whites follow the image below the layer; 8 and 16-bit RGB: in 32-bit RGB, Grayscale, CMYK and Lab a Brightness/Contrast layer with this contrast is made; an adjustment layer only, no Image > Adjustments command)"##,
+        ),
         ("brightnessContrast", "Brightness/Contrast…", r##"{"brightness":-150..150=0,"contrast":-50..100=0,"legacy":bool=false}"##),
         (
             "grain",
@@ -80,10 +85,10 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"clarity":-100..100=0,"dehaze":-100..100=0} (clarity: midtone local contrast, negative softens; dehaze: removes haze, negative adds it; an adjustment layer only, no Image > Adjustments command)"##,
         ),
     ];
-    /// Kinds that exist only as an adjustment layer: Clarity and Dehaze (#22746) reads the pixels
+    /// Kinds that exist only as an adjustment layer: Light (#6543), Clarity and Dehaze (#22746) reads the pixels
     /// around each pixel, which the tile-by-tile destructive path does not give it, and Filter › Noise
     /// adds grain to pixels.
-    const LAYER_ONLY: &[&str] = &["clarityDehaze", "grain"];
+    const LAYER_ONLY: &[&str] = &["light", "clarityDehaze", "grain"];
     /// Composed layer options (`path`, `opacity`, `name`, `mode`, `clipToPrevious`, `layerColor`) belong immediately
     /// after the adjustment's input object. Notes after that object (`(stops …)`) must not come first:
     /// the schema reader would treat the options as prose and reject `opacity` as unknown (#15255).
@@ -114,7 +119,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             params: with_new_layer_options(params),
             enabled: match kind {
-                "brightnessContrast" | "levels" | "curves" => |s| {
+                "light" | "brightnessContrast" | "levels" | "curves" => |s| {
                     has_doc(s)?;
                     match doc_mode(s) {
                         ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
@@ -232,8 +237,12 @@ pub fn specs() -> Vec<CommandSpec> {
                 {
                     *preserve_luminosity = last;
                 }
-                let warnings = crate::adjust_params::warnings(&kind, p);
-                let result = new_adjustment(s, adj, p, &format!("layer.newAdjustmentLayer.{kind}"))?;
+                let mut warnings = crate::adjust_params::warnings(&kind, p);
+                let label = adj.layer_label().to_string();
+                if let Some(st) = s.active() {
+                    warnings.extend(crate::adjust_params::fit_light(&mut adj, st.doc.mode, st.doc.depth));
+                }
+                let result = new_adjustment(s, adj, &label, p, &format!("layer.newAdjustmentLayer.{kind}"))?;
                 Ok(crate::adjust_params::with_warnings(result, warnings))
             },
             journal: true,
@@ -435,7 +444,8 @@ pub fn specs() -> Vec<CommandSpec> {
         run: |s, p| {
             let adj = crate::adjust_params::from_command_params("rawDevelop", p, None, doc_mode(s))?;
             let warnings = crate::adjust_params::warnings("rawDevelop", p);
-            let result = new_adjustment(s, adj, p, "layer.newAdjustmentLayer.rawDevelop")?;
+            let label = adj.layer_label().to_string();
+            let result = new_adjustment(s, adj, &label, p, "layer.newAdjustmentLayer.rawDevelop")?;
             Ok(crate::adjust_params::with_warnings(result, warnings))
         },
         journal: true,

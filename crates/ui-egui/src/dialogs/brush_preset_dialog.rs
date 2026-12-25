@@ -61,14 +61,22 @@ fn same_tip(a: &BrushSettings, b: &BrushSettings) -> bool {
     }
 }
 
-/// The name the dialog suggests, as the reference does (#19843, #20184): the tip's own name and the
-/// first free number, so OK never overwrites a preset. A round tip also has the brush's size in px
+/// The name the dialog suggests, as the reference does (#19843, #20184): the tip's own name and one
+/// above the highest number in use for it, so names only repeat when the user types one in use. Gaps are
+/// not filled: with only "... 2" left it is "... 3" (#28228). A round tip also has the brush's size in px
 /// ("Hard Round 40 1"), a sampled one does not ("Chalk 1", #28227). It comes from the brush's tip,
 /// whether or not the brush was picked from a preset, so saving again suggests "Hard Round 40 2" (#20457).
 pub fn suggested_name(presets: &[BrushPreset], brush: &BrushSettings) -> String {
     let tip = tip_name(presets, brush);
     let size = if matches!(*brush.tip, TipShape::Round) { format!(" {}", brush.size.round() as i64) } else { String::new() };
-    first_available_name(presets, (1..=presets.len().saturating_add(1)).map(|n| fit_brush_name(tip, &format!("{size} {n}"))))
+    let numbered = |n: u64| fit_brush_name(tip, &format!("{size} {n}"));
+    // A preset counts when it has the very name suggested for its number, so a tip name cut to the limit counts too.
+    let number = |name: &str| name.rsplit(' ').next()?.parse().ok().filter(|&n| taken([name], &numbered(n)));
+    match presets.iter().filter_map(|p| number(&p.name)).max().unwrap_or(0).checked_add(1) {
+        Some(next) => numbered(next),
+        // The highest number there is was typed by hand: any free one.
+        None => first_available_name(presets, (1..).map(numbered)),
+    }
 }
 
 /// An overlong Define Brush Preset default can come from the document's name. Keep the dialog's
@@ -108,7 +116,7 @@ fn without_numbers(preset: &str, size: f32) -> &str {
 
 /// Whether `name` is one of `names`, as presets compare names.
 fn taken<'a>(names: impl IntoIterator<Item = &'a str>, name: &str) -> bool {
-    names.into_iter().any(|n| n.eq_ignore_ascii_case(name.trim()))
+    names.into_iter().any(|n| n.eq_ignore_ascii_case(name))
 }
 
 /// Whether the dialog offers Include Color with `tool` (#28229). The reference application has it for the Brush, the
@@ -130,8 +138,9 @@ fn offers_color(tool: Tool) -> bool {
     )
 }
 
-fn preset_names(app: &PhotocraftApp) -> Vec<String> {
-    app.session.tools.presets.iter().map(|p| p.name.clone()).collect()
+/// The pattern Include Pattern keeps: the Pattern Stamp's, while that is the tool.
+fn current_pattern(app: &PhotocraftApp) -> Option<String> {
+    (app.ui.tool == Tool::PatternStamp).then(|| crate::retouch_ui::pattern_stamp_pattern_id(app)).flatten()
 }
 
 /// How the checkbox `key` opens: as the last OK left it, with any tool and after a restart, else as on a fresh profile.
@@ -152,9 +161,10 @@ fn remember_boxes(app: &mut PhotocraftApp, confirmed: &DialogFields) {
 /// may be ahead of the tool's by a frame). Returns the dialog's id.
 pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId {
     let tools = &app.session.tools;
-    let names = preset_names(app);
     let with_color = offers_color(app.ui.tool);
     let [capture_size, tool_settings, color] = BOXES.map(|(key, _)| opens_with(app, key));
+    // The Pattern Stamp has Include Pattern in its place (#28230), as long as there is a pattern to keep.
+    let with_pattern = current_pattern(app).is_some();
     let shown: BrushSettings = brush.unwrap_or(&tools.brush).clone();
     // Both tip name and size come from the shown brush: the Brush Settings panel's copy can be
     // ahead of the tool's brush by a frame.
@@ -167,7 +177,7 @@ pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId 
         // Before the first pass opens the values the name is the suggestion.
         let typed = if fields.contains("name") { name(fields).to_string() } else { suggested.trim().to_string() };
         // OK stays clickable without a name: `check` then says that one is needed (#28231).
-        let why = if typed.trim().is_empty() { None } else { problem(&names, &typed) };
+        let why = if typed.trim().is_empty() { None } else { problem(&typed) };
         let tip = shown.clone();
         let mut rows = vec![
             Param::custom("tip", tl!("Tip"), move |ui, _fields, _cx| tip_row(ui, &tip)),
@@ -180,6 +190,10 @@ pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId 
             // Hidden, it keeps its state.
             let color = Param::new("color", tl!("Include Color"), ParamKind::bool(color));
             rows.push(color.under_row("toolSettings").visible_when("toolSettings", true));
+        }
+        if with_pattern {
+            let pattern = Param::new("pattern", tl!("Include Pattern"), ParamKind::bool(false));
+            rows.push(pattern.under_row("toolSettings").visible_when("toolSettings", true));
         }
         let mut dialog = ParamDialog::command(KEY, tl!("New Brush"), rows).values(Bind::bound(fields)).ok_enabled(why.is_none());
         if let Some(why) = why {
@@ -216,18 +230,17 @@ fn on(f: &DialogFields, key: &str) -> bool {
     f.bool(key).unwrap_or(false)
 }
 
+/// The typed name, spaces around it included (#28232); empty for one of only spaces.
 fn name(f: &DialogFields) -> &str {
-    f.text("name").unwrap_or("").trim()
+    f.text("name").filter(|n| !n.trim().is_empty()).unwrap_or("")
 }
 
-/// Why OK is refused, if it is.
-fn problem(names: &[String], typed: &str) -> Option<&'static str> {
+/// Why OK is refused, if it is. A name in use is fine: OK adds another preset of that name (#28233).
+fn problem(typed: &str) -> Option<&'static str> {
     if typed.trim().is_empty() {
         Some(tl!("Enter a name for the brush preset"))
     } else if !brush_name_fits(typed) {
         Some(tl!(BRUSH_NAME_TOO_LONG))
-    } else if taken(names.iter().map(String::as_str), typed) {
-        Some(tl!("A brush preset with this name already exists"))
     } else {
         None
     }
@@ -245,7 +258,7 @@ fn pending_brush(app: &PhotocraftApp) -> Result<BrushSettings, String> {
 /// the boxes and the supplied brush for a correction. The form closes only once the preset can be saved.
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
     let typed = name(&result.fields);
-    if let Some(why) = problem(&preset_names(app), typed) {
+    if let Some(why) = problem(typed) {
         if typed.is_empty() {
             super::alerts::show(app, Alert::new(tl!("New Brush"), why));
         }
@@ -260,7 +273,7 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
 /// once the preset it came from is gone.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let f = &result.fields;
-    if let Some(why) = problem(&preset_names(app), name(f)) {
+    if let Some(why) = problem(name(f)) {
         return super::alerts::report(app, Err(why.into()));
     }
     let tool_settings = on(f, "toolSettings");
@@ -269,7 +282,14 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
         "captureSize": on(f, "captureSize"),
         "toolSettings": tool_settings,
         "color": tool_settings && on(f, "color"),
+        "newPreset": true,
     });
+    if tool_settings
+        && on(f, "pattern")
+        && let Some(pattern) = current_pattern(app)
+    {
+        p["pattern"] = json!(pattern);
+    }
     let mut brush = params::captured(app, KEY)["brush"].clone();
     // A brush that can't be merged is left to the save to report.
     if let Ok(pending) = pending_brush(app)

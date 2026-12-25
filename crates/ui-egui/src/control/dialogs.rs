@@ -357,6 +357,11 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
     {
         return Some(command);
     }
+    // Scratch Disk Preferences has no dialog key, so it is judged here, before the key is read, as the preference
+    // change its OK runs.
+    if let Some(command) = crate::prefs_ui::scratch_launch_command(app, id) {
+        return Some(command);
+    }
     let key = key_of(app, id)?;
     let fields = fields_of(app, id);
     match key.as_str() {
@@ -369,6 +374,10 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
 /// The command a hosted parameter dialog stands for, with its values: the dialog's key, when the key is a command (an
 /// engine command or a shell one such as `file.save`). Automation is judged for it when the dialog is confirmed.
 pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(String, Value)> {
+    // Scratch Disk Preferences is judged as the preference change its OK runs.
+    if let Some(command) = crate::prefs_ui::scratch_launch_command(app, id) {
+        return Some(command);
+    }
     // Load Character Styles' question reads the picked file when it is answered; Cancel reads nothing.
     if !answers_cancel(app, id)
         && let Some(command) = crate::type_panels_ui::character_styles_load::held_command(app, id)

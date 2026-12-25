@@ -367,9 +367,11 @@ pub struct ToolOptions {
     pub magic_eraser_tolerance: f32,
     pub magic_eraser_contiguous: bool,
     pub magic_eraser_anti_alias: bool,
-    /// Anti-alias of the marquees, the lassos and Outline Fill, which share it. Stored under its own
-    /// key, so an older file's `anti_alias` (shared with the three tools above) is told apart.
-    #[serde(rename = "selection_anti_alias")]
+    /// Anti-alias of Outline Fill, and of the selections of the tools whose bars don't offer it (Patch,
+    /// Content-Aware Move). The marquees and lassos have their own ([`Self::selection_anti_alias`]).
+    /// Stored under a new key, so the `anti_alias` or `selection_anti_alias` of an older file is known
+    /// to be from when the marquees and lassos shared it.
+    #[serde(rename = "shared_anti_alias")]
     pub anti_alias: bool,
     /// Sample All Layers, kept per tool as in Photoshop (#5524). Stored under a new key, so the
     /// single shared `sample_all_layers` of older preferences is ignored on load.
@@ -377,6 +379,12 @@ pub struct ToolOptions {
     /// Non-default selection operations by stable tool ID. Missing entries start in New mode.
     #[plain_data(assume = "a map of owned tool names and integers has no interior mutability")]
     pub(crate) selection_modes: BTreeMap<String, u8>,
+    /// The marquees' and lassos' own Feather by stable tool ID. Missing entries are 0 px.
+    #[plain_data(assume = "a map of owned tool names and numbers has no interior mutability")]
+    pub(crate) selection_feather: BTreeMap<String, f32>,
+    /// The marquees' and lassos' own Anti-alias by stable tool ID. Missing entries are on.
+    #[plain_data(assume = "a map of owned tool names and booleans has no interior mutability")]
+    pub(crate) selection_anti_aliases: BTreeMap<String, bool>,
     /// Object Selection › Object Finder: hovering highlights the object a click selects (#4087).
     pub object_finder: bool,
     /// Object Selection › gear › Object Subtract; stored only, today's subtract behaviour is unchanged (#12857).
@@ -439,7 +447,6 @@ pub struct ToolOptions {
     /// adjustment layer sets it once and a pick in the dropdown sticks.
     #[serde(skip)]
     pub adjustment_brush_followed: Option<u64>,
-    pub feather: f32,
     /// linear | radial | angle | reflected | diamond
     pub gradient_style: String,
     pub gradient_reverse: bool,
@@ -1049,6 +1056,44 @@ impl ToolOptions {
         }
     }
 
+    /// Tools whose options bars offer Feather.
+    pub(crate) fn has_feather(tool: Tool) -> bool {
+        matches!(tool, Tool::SingleRowMarquee | Tool::SingleColumnMarquee) || Self::has_selection_anti_alias(tool)
+    }
+
+    /// Tools that keep an Anti-alias of their own. The single-line marquees are never anti-aliased.
+    pub(crate) fn has_selection_anti_alias(tool: Tool) -> bool {
+        matches!(tool, Tool::RectMarquee | Tool::EllipseMarquee | Tool::Lasso | Tool::PolygonLasso | Tool::MagneticLasso)
+    }
+
+    /// The tool's Feather in px; 0 for a tool without the field.
+    pub(crate) fn feather(&self, tool: Tool) -> f32 {
+        if Self::has_feather(tool) { self.selection_feather.get(tool.id()).copied().unwrap_or_default() } else { 0.0 }
+    }
+
+    pub(crate) fn set_feather(&mut self, tool: Tool, feather: f32) {
+        if feather == 0.0 || !Self::has_feather(tool) {
+            self.selection_feather.remove(tool.id());
+        } else {
+            self.selection_feather.insert(tool.id().into(), feather);
+        }
+    }
+
+    /// The tool's Anti-alias: its own for the marquees and lassos, else the shared one.
+    pub(crate) fn selection_anti_alias(&self, tool: Tool) -> bool {
+        if Self::has_selection_anti_alias(tool) { self.selection_anti_aliases.get(tool.id()).copied().unwrap_or(true) } else { self.anti_alias }
+    }
+
+    pub(crate) fn set_selection_anti_alias(&mut self, tool: Tool, on: bool) {
+        if !Self::has_selection_anti_alias(tool) {
+            self.anti_alias = on;
+        } else if on {
+            self.selection_anti_aliases.remove(tool.id());
+        } else {
+            self.selection_anti_aliases.insert(tool.id().into(), false);
+        }
+    }
+
     /// The unit Fixed Size's Height shows: its own, else (settings from before #18145) Width's.
     pub fn marquee_height_unit(&self) -> &str {
         self.marquee_height_unit.as_deref().unwrap_or(&self.marquee_unit)
@@ -1070,6 +1115,8 @@ impl Default for ToolOptions {
             anti_alias: true,
             sample_all: SampleAllLayers::default(),
             selection_modes: BTreeMap::new(),
+            selection_feather: BTreeMap::new(),
+            selection_anti_aliases: BTreeMap::new(),
             object_finder: true,
             object_subtract: true,
             object_finder_mode: ObjectFinderMode::Auto,
@@ -1092,7 +1139,6 @@ impl Default for ToolOptions {
             adjustment_brush_overlay: false,
             adjustment_brush_choose_object: false,
             adjustment_brush_followed: None,
-            feather: 0.0,
             gradient_style: "linear".into(),
             gradient_reverse: false,
             gradient_dither: true,

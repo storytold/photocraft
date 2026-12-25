@@ -412,6 +412,11 @@ impl PhotocraftApp {
     /// open in name order ([`natural_cmp`]: `File_2` before `File_10`), and their tabs keep that
     /// order however long each takes to open in the background (#3248). Returns how many opened.
     pub fn open_paths(&mut self, paths: &[String]) -> usize {
+        // They open once the scratch disks are settled (`prefs_ui::startup::recovery`).
+        if crate::prefs_ui::scratch_launch_waiting(self) {
+            self.prefs_rt.held_launch_files.push(paths.to_vec());
+            return 0;
+        }
         let mut paths: Vec<String> = paths.iter().map(|p| absolute(p)).collect();
         paths.sort_by(|a, b| natural_cmp(a, b));
         self.open_paths_in_order(&paths)
