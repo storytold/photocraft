@@ -115,6 +115,21 @@ fn the_document_asked_about_is_shown_over_an_opening_files_card() {
     assert_eq!(h.state().jobs.focus, Some(JobId(42)));
 }
 
+/// A file opened while the question was up has its card in front: the earlier card does not take its place.
+#[test]
+fn dont_save_keeps_the_card_of_a_file_opened_meanwhile() {
+    let tab = |job| crate::jobs_ui::OpenTab { job, name: "opening.psd".into(), path: None, error_source: None, slot: None, order: None };
+    let (mut h, _, second) = close_first(true, |app| {
+        app.jobs.opens.push(tab(JobId(42)));
+        app.jobs.focus = Some(JobId(42));
+    });
+    h.state_mut().jobs.opens.push(tab(JobId(43)));
+    h.state_mut().jobs.focus = Some(JobId(43));
+    answer(&mut h, "dontSave");
+    assert_eq!(active(&h), Some(second));
+    assert_eq!(h.state().jobs.focus, Some(JobId(43)));
+}
+
 /// The open ended while the question was up: there is no card to give back.
 #[test]
 fn dont_save_does_not_bring_back_the_card_of_an_open_that_ended() {
@@ -254,33 +269,37 @@ fn waiting_remove_strokes_in_the_active_document_stay() {
 /// The Notes bar reloads over an Author typed and not committed once another document is active.
 #[test]
 fn a_notes_author_draft_in_the_active_document_stays() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    for _ in 0..2 {
-        app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
-    }
-    app.session.set_active(0);
-    app.run("layer.new.layer", json!({})).unwrap();
-    app.session.set_active(1);
-    app.run("notes.add", json!({"x": 20, "y": 20, "author": "Ann", "color": [1.0, 0.5, 0.75]})).unwrap();
-    let second = app.session.documents()[1].doc.id;
-    app.ui.tool = Tool::Note;
-    app.ui.analysis.note_selected = Some(0);
-    crate::analysis::show_note_options(&mut app, 0);
-    app.ui.analysis.note_author = "Draft".into();
-    testing::frame(&mut app);
-    assert_eq!(app.ui.analysis.note_author, "Draft", "the bar keeps the draft");
+    // The draft stays in the bar's field when another tool is selected meanwhile.
+    for tool_at_close in [Tool::Note, Tool::RectMarquee] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        for _ in 0..2 {
+            app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+        }
+        app.session.set_active(0);
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.session.set_active(1);
+        app.run("notes.add", json!({"x": 20, "y": 20, "author": "Ann", "color": [1.0, 0.5, 0.75]})).unwrap();
+        let second = app.session.documents()[1].doc.id;
+        app.ui.tool = Tool::Note;
+        app.ui.analysis.note_selected = Some(0);
+        crate::analysis::show_note_options(&mut app, 0);
+        app.ui.analysis.note_author = "Draft".into();
+        testing::frame(&mut app);
+        assert_eq!(app.ui.analysis.note_author, "Draft", "the bar keeps the draft");
+        app.ui.tool = tool_at_close;
 
-    let ctx = app.ctx().clone();
-    crate::menus::invoke(&mut app, &ctx, "file.close", json!({"document": 0})).unwrap();
-    for _ in 0..3 {
-        testing::frame(&mut app);
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, "file.close", json!({"document": 0})).unwrap();
+        for _ in 0..3 {
+            testing::frame(&mut app);
+        }
+        give(&mut app, "cancel");
+        for _ in 0..3 {
+            testing::frame(&mut app);
+        }
+        assert_eq!(app.session.active().map(|d| d.doc.id), Some(second), "{tool_at_close:?}");
+        assert_eq!(app.ui.analysis.note_author, "Draft", "{tool_at_close:?}");
     }
-    give(&mut app, "cancel");
-    for _ in 0..3 {
-        testing::frame(&mut app);
-    }
-    assert_eq!(app.session.active().map(|d| d.doc.id), Some(second));
-    assert_eq!(app.ui.analysis.note_author, "Draft");
 }
 
 /// While the active document floats, the main window shows another tab, and Don't Save gives that one back too.

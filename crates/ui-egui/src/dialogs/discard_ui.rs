@@ -274,9 +274,12 @@ fn show_original(app: &mut PhotocraftApp, doc: DocId) {
     if app.session.active().is_none_or(|d| d.doc.id != doc) {
         return;
     }
+    // `ask` took the card away, so a card in front now is a newer one (a file opened while the question was up).
+    let newer = app.jobs.focus;
     show_tab(app, active);
-    // The card that was in front comes back, unless its open has ended meanwhile.
-    if let Some(job) = focus.filter(|job| app.jobs.opens.iter().any(|open| open.job == *job)) {
+    // The card that was in front comes back, unless its open has ended meanwhile or a newer card is in front.
+    let earlier = focus.filter(|job| app.jobs.opens.iter().any(|open| open.job == *job));
+    if let Some(job) = newer.or(earlier) {
         app.jobs.focus = Some(job);
     }
     if let Some(tab) = tab
