@@ -20,6 +20,17 @@ use crate::{EngineError, Result, Session};
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
+/// The enabled check of `select.focusArea`: a document that is not in Bitmap or Indexed Color mode (#27013). The
+/// reference application greys the command in both; Duotone and Multichannel are not measured and stay enabled.
+fn has_focus_area_mode(s: &Session) -> std::result::Result<(), String> {
+    use photocraft_color::ColorMode;
+    has_doc(s)?;
+    match s.active().map(|d| d.doc.mode) {
+        Some(ColorMode::Bitmap) => Err("not available in Bitmap mode".into()),
+        Some(ColorMode::Indexed) => Err("not available in Indexed Color mode".into()),
+        _ => Ok(()),
+    }
+}
 fn has_selection_or_mask(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or_else(|| "no document open".to_string())?;
     if d.doc.selection.is_some() {
@@ -1470,12 +1481,14 @@ pub fn specs() -> Vec<CommandSpec> {
             "Focus Area…",
             ["Select"],
             r##"{"range":0..1=0.5,"noise":0..1=0,"sampleAllLayers":bool=true,"mode":"replace|add|subtract|intersect"="replace"}"##,
-            has_doc,
+            has_focus_area_mode,
             focus_area
         ),
     ]
 }
 
+#[cfg(test)]
+mod focus_area_modes_tests;
 #[cfg(test)]
 mod object_hard_edge_tests;
 #[cfg(test)]
