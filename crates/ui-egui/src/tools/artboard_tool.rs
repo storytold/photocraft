@@ -43,7 +43,8 @@ pub(crate) mod bar;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ArtboardToolUi {
-    /// Add New Artboard's placing mode: a click on empty canvas puts a board there (#11386).
+    /// Add New Artboard's placing mode: a click on empty canvas puts one board there and ends
+    /// the mode (#11386, #33160).
     pub adding: bool,
     /// The size of the next board, with no board selected.
     pub width: u32,
@@ -396,7 +397,11 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
                 if !preset.is_empty() && active_board(app).is_none() {
                     params["preset"] = json!(preset);
                 }
-                app.run("layer.new.artboard", bar::with_background(app, params))
+                let placed = app.run("layer.new.artboard", bar::with_background(app, params));
+                if placed.is_ok() {
+                    app.ui.artboard_tool.adding = false;
+                }
+                placed
             }
             ArtboardEvent::Move { indices, event, copy, .. } => {
                 let Some(by) = finished(&event) else { continue };
