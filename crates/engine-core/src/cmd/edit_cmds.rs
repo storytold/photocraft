@@ -1014,7 +1014,15 @@ fn layer_via(s: &mut Session, cut: bool) -> Result<Value> {
         if cut {
             clear_selected(doc, id, bg)?;
         }
+        let source = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         let mut l = Layer::raster(doc.next_layer_name("Layer"), clip.surface.format());
+        if has_sel {
+            l.opacity = source.opacity;
+            l.blend = source.blend;
+        }
+        if !cut {
+            l.effects = source.effects.clone();
+        }
         *crate::pixels_mut(&mut l)? = clip.surface;
         let nid = crate::layer_place::insert_new(doc, Some(id), l, crate::layer_place::Place::Above);
         *active = Some(nid);
@@ -1697,3 +1705,7 @@ mod layer_new_special_modes_tests;
 #[cfg(test)]
 #[path = "edit_paste_special_history_tests.rs"]
 mod edit_paste_special_history_tests;
+
+#[cfg(test)]
+#[path = "layer_via_appearance_tests.rs"]
+mod layer_via_appearance_tests;
