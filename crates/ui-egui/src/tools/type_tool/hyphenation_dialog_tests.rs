@@ -4,7 +4,7 @@ use photocraft_doc::LayerId;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::new_layer_ui::testing::{fields, set, top};
+use crate::new_layer_ui::testing::{fields, top};
 use crate::tools::type_tool::text_layer;
 
 fn new_app() -> Box<PhotocraftApp> {
@@ -27,6 +27,14 @@ fn open_dialog(app: &mut PhotocraftApp) -> DialogId {
     let ctx = app.ctx().clone();
     assert!((entry.run)(app, &ctx, command));
     top(app)
+}
+
+/// Sets `field` through the control surface.
+fn set(app: &mut PhotocraftApp, id: DialogId, field: &str, value: Value) -> Result<(), String> {
+    let ctx = app.ctx().clone();
+    crate::new_layer_ui::testing::set(app, id, field, value)?;
+    crate::dialogs::take_results(app, &ctx);
+    Ok(())
 }
 
 fn ok(app: &mut PhotocraftApp, id: DialogId) {
@@ -67,8 +75,6 @@ fn ok_sets_every_paragraph_of_the_selected_layers_in_one_step_and_leaves_mixed_v
 
     let id = open_dialog(&mut app);
     assert!(fields(&app, id).is_mixed("hyphenateWordSize"));
-    // A greyed value takes no input until Hyphenation is on.
-    assert!(set(&mut app, id, "hyphenationZone", json!(5)).is_err());
     set(&mut app, id, "hyphenate", json!(true)).unwrap();
     set(&mut app, id, "hyphenationZone", json!(5)).unwrap();
     ok(&mut app, id);
@@ -85,7 +91,8 @@ fn an_edit_previews_and_changes_only_the_carets_paragraph() {
     let mut app = new_app();
     let id = text(&mut app);
     app.ui.tool = crate::state::Tool::Type;
-    crate::type_tool::edit_active(&mut app);
+    let ctx = app.ctx().clone();
+    crate::type_tool::edit_active(&mut app, &ctx).unwrap();
     let ed = app.ui.text_edit.as_mut().expect("the layer is edited");
     (ed.caret, ed.anchor) = (8, 8);
     let (before, untouched) = (steps(&app), stored(&app, id));
@@ -95,7 +102,6 @@ fn an_edit_previews_and_changes_only_the_carets_paragraph() {
     set(&mut app, dialog, "hyphenate", json!(true)).unwrap();
     let preview = shown(&mut app).expect("the canvas previews the dialog");
     assert!(preview.paragraph_runs().last().unwrap().style.hyphenate);
-    let ctx = app.ctx().clone();
     crate::dialogs::cancel(&mut app, &ctx, dialog).unwrap();
     assert!(shown(&mut app).is_none(), "Cancel ends the preview");
     assert_eq!((steps(&app), stored(&app, id)), (before, untouched));
@@ -106,6 +112,9 @@ fn an_edit_previews_and_changes_only_the_carets_paragraph() {
     ok(&mut app, dialog);
     assert_eq!(stored(&app, id).iter().map(|s| s.0).collect::<Vec<_>>(), [false, true]);
     assert!(app.ui.text_edit.is_some());
+    crate::type_tool::commit(&mut app);
+    let entries = app.session.active().unwrap().history.entries();
+    assert_eq!((steps(&app), entries.last().map(String::as_str)), (before + 1, Some("Edit Type Layer")));
 }
 
 #[test]

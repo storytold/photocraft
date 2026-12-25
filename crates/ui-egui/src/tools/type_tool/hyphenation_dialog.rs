@@ -9,8 +9,8 @@
 //! OK. With only layers selected it is greyed, as in the reference application.
 
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::Bind;
-use craft::ui::dialog::{ButtonPlace, DialogId};
+use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::ui::dialog::{ButtonPlace, DialogId, StackDialog as _};
 use craft::ui::menu::PanelRow;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::commands::{CommandRef, CommandSet as _, CommandState};
@@ -169,10 +169,13 @@ fn rows(fields: &DialogFields, mixed_head: bool) -> Vec<Param> {
     let defaults = ParagraphStyle::default();
     rows.extend(LIMITS.iter().map(|limit| {
         let [lo, hi] = limit.range;
-        Param::new(limit.key, (limit.label)(), ParamKind::number(Some(lo), Some(hi), limit.shown(&defaults), 1.0, 0))
+        let row = Param::new(limit.key, (limit.label)(), ParamKind::number(Some(lo), Some(hi), limit.shown(&defaults), 1.0, 0))
             .unit(limit.unit)
             .whole_only()
-            .tooltip((limit.tip)())
+            .scrub_by_label()
+            .tooltip((limit.tip)());
+        // The range alert names the unit only where another one could be typed.
+        if limit.unit == UnitKind::Picas { row } else { row.alert_without_unit() }
     }));
     rows.push(
         Param::new(CAPITALIZED, tl!("Hyphenate Capitalized Words"), ParamKind::bool(defaults.hyphenate_capitalized))
@@ -234,6 +237,8 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
     }
     target.extend(props);
     let outcome = app.run("type.setStyle", Value::Object(target));
+    // While text is edited, this is part of the edit's one history state.
+    super::name_edit_history(app);
     alerts::report(app, outcome);
 }
 
