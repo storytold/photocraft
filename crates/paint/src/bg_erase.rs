@@ -66,6 +66,7 @@ impl Default for BgEraseSettings {
 /// decrease (#11901). Changes in the same direction count like the largest of them; changes in
 /// opposite directions add up, as the reference application measures them (a red-to-green edge is
 /// about twice as far as one channel alone). One channel (Gray) gives the absolute difference.
+/// Measured in RGB; the match in Lab goes by [`sample_dist`].
 fn dist(a: &[f32], b: &[f32]) -> f32 {
     let (up, down) = a.iter().zip(b).fold((0.0f32, 0.0f32), |(up, down), (x, y)| {
         let diff = x - y;
