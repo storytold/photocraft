@@ -21,6 +21,8 @@ enum Kind {
     GradientFill,
     Artboard,
     Group,
+    /// An ellipse: a top-level rectangle frame has a bar of its own, which would hide the mask bar anyway.
+    Frame,
     SmartObject,
 }
 
@@ -40,6 +42,7 @@ fn harness(kind: Kind) -> (AppHarness, LayerId) {
         Kind::GradientFill => ("layer.newFillLayer.gradient", json!({})),
         Kind::Artboard => ("layer.new.artboardFromLayers", json!({})),
         Kind::Group => ("layer.groupLayers", json!({})),
+        Kind::Frame => ("layer.new.frame", json!({"x": 100, "y": 100, "width": 200, "height": 150, "shape": "ellipse"})),
         Kind::SmartObject => ("layer.smartObjects.convertToSmartObject", json!({})),
     };
     app.run(command, params).unwrap();
@@ -172,7 +175,7 @@ fn with_the_content_targeted_there_is_no_bar() {
 /// Not measured in the reference, so these keep having no mask bar.
 #[test]
 fn other_kinds_have_no_mask_bar() {
-    for kind in [Kind::SolidFill, Kind::GradientFill, Kind::SmartObject] {
+    for kind in [Kind::SolidFill, Kind::GradientFill, Kind::Frame, Kind::SmartObject] {
         let (mut h, _) = harness(kind);
         run(&mut h, "layer.layerMask.revealAll", json!({}));
         assert!(h.state().ui.mask_target && h.state().layer_mask_targeted(), "{kind:?}: the mask is targeted");
