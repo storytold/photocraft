@@ -88,3 +88,37 @@ fn it_needs_a_smart_object_with_filters_and_no_filter_mask() {
     s.execute("layer.new.layer", json!({})).unwrap();
     assert!(!s.is_enabled(ADD), "not a smart object");
 }
+
+/// A visible filter this build can't render keeps its effect only in the cached pixels, so a new render would lose it.
+#[test]
+fn a_filter_that_cannot_be_rendered_greys_it() {
+    let mut s = unmasked();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let set = |s: &mut Session, edit: fn(&mut photocraft_doc::SmartFilter)| {
+        s.edit("Filter", |doc, _| {
+            let LayerContent::Smart(smart) = &mut doc.layer_mut(id).unwrap().content else { panic!("a smart object") };
+            edit(&mut smart.smart_filters[0]);
+            Ok(())
+        })
+        .unwrap();
+    };
+    set(&mut s, |filter| filter.command = "filter.unknown".into());
+    assert!(!s.is_enabled(ADD));
+    let error = s.execute(ADD, json!({})).unwrap_err().to_string();
+    assert!(error.contains("is not supported"), "{error}");
+    set(&mut s, |filter| filter.visible = false);
+    assert!(s.is_enabled(ADD), "a hidden one has no effect to lose");
+}
+
+#[test]
+fn a_named_layer_gets_the_mask_instead_of_the_active_one() {
+    let mut s = unmasked();
+    let named = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.duplicate", json!({})).unwrap();
+    let active = s.active().unwrap().active_layer.unwrap();
+    assert_ne!(named, active);
+    s.execute(ADD, json!({"layer": named.0})).unwrap();
+    assert!(smart(&s).filter_mask.is_none(), "the active layer keeps none");
+    s.execute("layer.select", json!({"layer": named.0})).unwrap();
+    assert!(smart(&s).filter_mask.is_some());
+}

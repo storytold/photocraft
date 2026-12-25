@@ -597,6 +597,11 @@ pub fn target_layer_mask(s: &mut Session) {
     target(s, ChannelTarget::LayerMask);
 }
 
+/// Target the layers and show every colour channel, as clicking the composite row does.
+pub fn target_composite(s: &mut Session) {
+    target(s, ChannelTarget::Composite);
+}
+
 /// Make `t` the edit target and show it the way Photoshop does when its row is clicked.
 pub(super) fn target(s: &mut Session, t: ChannelTarget) {
     if let Some(st) = s.active_mut() {

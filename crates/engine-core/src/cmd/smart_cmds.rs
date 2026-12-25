@@ -433,7 +433,10 @@ fn has_filter_mask(s: &Session) -> std::result::Result<(), String> {
 }
 fn lacks_filter_mask(s: &Session) -> std::result::Result<(), String> {
     has_smart_filters(s)?;
-    if has_filter_mask(s).is_ok() { Err("the smart object already has a filter mask".into()) } else { Ok(()) }
+    if has_filter_mask(s).is_ok() {
+        return Err("the smart object already has a filter mask".into());
+    }
+    filters::refuse_kept_filter(active_smart(s)?, None).map_err(|e| e.to_string())
 }
 fn convertible(s: &Session) -> std::result::Result<(), String> {
     let mode = s.active().ok_or("no document open")?.doc.mode;

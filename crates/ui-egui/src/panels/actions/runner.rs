@@ -666,6 +666,9 @@ impl ActionRunner for ShellRunner<'_> {
                 {
                     app.last_pencil_auto_erase = None;
                 }
+                if let Ok(reply) = &r {
+                    app.target_added_filter_mask(id, reply);
+                }
                 // A Canvas Size step that runs without its dialog sets the colour the dialog opens on, as the same
                 // run from `PhotocraftApp::run` does (CodeRabbit on #16146).
                 if id == "image.canvasSize" && r.is_ok() {

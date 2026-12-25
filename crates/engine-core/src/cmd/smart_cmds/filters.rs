@@ -185,7 +185,7 @@ fn refresh_mockup_consumers(doc: &mut Document, id: LayerId, ctx: &crate::jobs::
 }
 
 /// A visible filter this build cannot re-render keeps its effect only in cached pixels.
-fn refuse_kept_filter(sm: &SmartObject, removed: Option<usize>) -> Result<()> {
+pub(super) fn refuse_kept_filter(sm: &SmartObject, removed: Option<usize>) -> Result<()> {
     let kept = |index: usize, f: &photocraft_doc::SmartFilter| {
         sm.filters_enabled && f.visible && Some(index) != removed && crate::commands::find(&f.command).is_none()
     };

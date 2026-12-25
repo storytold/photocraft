@@ -45,14 +45,47 @@ fn the_slot_follows_the_filter_mask_and_a_new_mask_is_the_edit_target() {
     assert_eq!(slot(&app), (ADD.into(), true));
 }
 
-/// With background jobs the mask is the target only once the edit has landed, and not after a cancel.
-#[test]
-fn a_background_job_targets_the_mask_when_it_lands() {
+/// A 32 × 24 document whose active layer is a blurred smart object without a filter mask.
+fn unmasked() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 32, "height": 24})).unwrap();
     app.run("layer.newFillLayer.solidColor", json!({"color": "#ff0000"})).unwrap();
     app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     app.run("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap();
+    app
+}
+
+/// A colour or alpha channel targeted in the Channels panel gives way to the new mask.
+#[test]
+fn a_new_mask_takes_over_from_a_targeted_channel() {
+    for channel in ["red", "Alpha 1"] {
+        let mut app = unmasked();
+        app.run("channel.new", json!({})).unwrap();
+        app.run("channel.target", json!({"channel": channel})).unwrap();
+        let steps = app.session.active().unwrap().history.past_len();
+        choose(&mut app, ADD);
+        assert!(app.filter_mask_targeted(), "{channel}");
+        let st = app.session.active().unwrap();
+        assert_eq!(st.channel_view.visible_colors(3), 3, "{channel}: the picture is shown again");
+        assert_eq!(st.history.past_len(), steps + 1, "{channel}");
+    }
+}
+
+#[test]
+fn a_step_of_an_action_targets_the_new_mask_too() {
+    use craft::automation::actions::{Action, ActionStep};
+    use photocraft_engine::actions_cmds::ActionsExt as _;
+    let mut app = unmasked();
+    app.session.actions_mut().list.push(Action::new("Mask", vec![ActionStep::new(ADD, json!({}))])).unwrap();
+    let played = app.run("actions.play", json!({"action": "Mask"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert!(app.filter_mask_targeted());
+}
+
+/// With background jobs the mask is the target only once the edit has landed, and not after a cancel.
+#[test]
+fn a_background_job_targets_the_mask_when_it_lands() {
+    let mut app = unmasked();
     app.background_jobs = true;
 
     let started = app.run(ADD, json!({})).unwrap();
