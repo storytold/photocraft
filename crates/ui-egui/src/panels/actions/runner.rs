@@ -213,6 +213,12 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     if id == "file.automate.batch" {
         crate::menus::view_cmds::dialogs::batch_recorded_values(&mut values);
     }
+    // The command takes the library shape of a step that names a built-in one as well (#31907).
+    if id == crate::filter_dialog::rows::SHAPE_BLUR
+        && let Some(object) = values.as_object_mut().filter(|object| crate::filter_dialog::rows::holds_library_shape(object))
+    {
+        object.remove("shape");
+    }
     let seeded = crate::menus::seed_frame_size(app, id, &mut values);
     let dialog = open_step_editor(app, id, &values)?;
     if let Some(seeded) = seeded {

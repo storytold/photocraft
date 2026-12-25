@@ -174,7 +174,10 @@ fn a_smart_filter_keeps_its_library_shape_until_another_one_is_chosen() {
 fn the_editor_of_a_recorded_step_keeps_its_library_shape() {
     let mut h = app(false);
     let step = json!({"radius": 8, "shapeId": "test-wedge", "shapeName": "Wedge", "shapeOriginType": 9});
-    let id = crate::panels::actions::open_recorded_editor(h.state_mut(), COMMAND, &step).unwrap();
+    // The command prefers the library shape, and so does the editor.
+    let mut both = step.clone();
+    both["shape"] = json!("square");
+    let id = crate::panels::actions::open_recorded_editor(h.state_mut(), COMMAND, &both).unwrap();
     h.run_steps(4);
     set(&mut h, id, &json!({"radius": 12}));
     let mut wanted = step.as_object().cloned().unwrap();
