@@ -841,7 +841,11 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) => edit_history_name(s, id, p),
         // Path Selection's drag of the whole shape (#13290).
         Some(v) if v.as_str() == Some(super::paths::DRAG_PATHS) => super::paths::DRAG_PATHS,
-        Some(_) => return Err(bad(CMD, "`stepName` must be \"Drag Paths\"")),
+        // The Curvature Pen's clicks on the shape layer it is drawing (#12752).
+        Some(v) => super::paths::PEN_STEP_NAMES
+            .into_iter()
+            .find(|&n| v.as_str() == Some(n))
+            .ok_or_else(|| bad(CMD, format!("`stepName` must be \"Drag Paths\" or a Pen step name: \"{}\"", super::paths::PEN_STEP_NAMES.join("\", \""))))?,
     };
     with_shape(s, id, label, |sh, layer| {
         if let Some(v) = p.get("path") {

@@ -345,14 +345,23 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
     cancel_stale_pen(app);
     let before = app.ui.pen.as_ref().map(|p| p.draft.clone());
     let events = state.pen.take_events();
+    let presses = craft::ui::runtime::pointer::press_state(app.ctx());
+    // The Curvature Pen's press on an anchor of its draft reports the draft as it was: every other press changes it.
+    let grabbed =
+        presses.press.is_some() && events.iter().any(|e| matches!(e, PenEvent::Edit(EditEvent::Update { value, .. }) if before.as_ref() == Some(value)));
     apply_pen(app, events);
+    if grabbed && let Some(pen) = app.ui.pen.as_mut().filter(|p| p.curvature && (p.live_layer || p.live_path)) {
+        pen.pressed_anchor = true;
+    }
     // A live shape layer takes the draft's anchors once a press is over (a release, or a key that changed the draft):
     // a drag's updates make no History steps of their own (#12909).
-    let presses = craft::ui::runtime::pointer::press_state(app.ctx());
     let changed = app.ui.pen.as_ref().map(|p| &p.draft) != before.as_ref();
     if presses.buttons.is_empty() && (changed || presses.release.is_some()) {
         pen::sync_live_layer_from_draft(app);
         pen::sync_live_path_from_draft(app);
+        if let Some(pen) = app.ui.pen.as_mut() {
+            pen.pressed_anchor = false;
+        }
     }
     end_for_other_tool(app);
     if presses.press.is_some() {

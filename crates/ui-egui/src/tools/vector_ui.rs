@@ -136,6 +136,9 @@ pub struct PenPath {
     /// A live draft follows its path only onto a state it minted itself, or one whose successor is waiting to be
     /// redone; anything else the document moved to is a step from elsewhere and makes the draft stale.
     pub(crate) live_steps: Vec<u64>,
+    /// The press now down is the Curvature Pen's on an anchor of the live draft: released without a change it is still
+    /// a "Drag Anchor Point" step (#12752).
+    pub(crate) pressed_anchor: bool,
 }
 
 /// The subpath a Pen path carries on: where it is and what it was when drawing resumed. The
@@ -266,6 +269,9 @@ mod curvature_delete_key_tests;
 
 #[cfg(test)]
 mod curvature_ctrl_drag_tests;
+
+#[cfg(test)]
+mod curvature_history_tests;
 
 #[cfg(test)]
 mod shape_properties_tests;
