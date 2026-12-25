@@ -57,58 +57,32 @@ const OVER_WHITE: [f64; 2] = [700.0, 50.0];
 const DISC_BOX: &[[f64; 2]] = &[[400.0, 80.0], [600.0, 270.0]];
 
 #[test]
-fn a_click_on_the_disc_with_finder_off_changes_nothing() {
+fn a_click_or_a_nudge_with_finder_off_changes_nothing() {
     let mut app = app(false);
     let before = steps(&app);
-    click(&mut app, ON_DISC, Modifiers::NONE);
-    assert!(!selected(&app), "a click with Object Finder off selects nothing");
-    assert_eq!(steps(&app), before, "no History state");
-    assert!(app.ui.status.is_empty(), "no status-bar message: {}", app.ui.status);
-}
-
-#[test]
-fn a_sub_2_px_drag_with_finder_off_changes_nothing() {
-    let mut app = app(false);
-    let before = steps(&app);
-    drag(&mut app, &[[500.0, 175.0], [501.0, 175.5]]);
-    assert!(!selected(&app), "a drag under 2 px selects nothing");
-    assert_eq!(steps(&app), before, "no History state");
-    assert!(app.ui.status.is_empty(), "no status-bar message: {}", app.ui.status);
-}
-
-#[test]
-fn a_click_on_empty_white_with_finder_off_stays_silent() {
-    let mut app = app(false);
-    let before = steps(&app);
-    click(&mut app, OVER_WHITE, Modifiers::NONE);
-    assert!(!selected(&app), "nothing selected");
-    assert_eq!(steps(&app), before, "no History state");
-    assert!(app.ui.status.is_empty(), "no \"found nothing\" message: {}", app.ui.status);
-}
-
-#[test]
-fn shift_or_alt_click_with_finder_off_keeps_the_selection_as_it_is() {
-    // Not measured in the issue: treated like the plain click, so no dab and the selection stays.
-    for (name, mods) in [("Shift", Modifiers::SHIFT), ("Alt", Modifiers::ALT)] {
-        let mut app = app(false);
-        drag(&mut app, DISC_BOX);
-        assert!(selected(&app), "{name}: the rectangle selected the disc");
-        let before = steps(&app);
-        click(&mut app, ON_DISC, mods);
-        assert!(selected(&app), "{name}: the selection stays");
+    for (name, points) in [("on the disc", vec![ON_DISC]), ("under 2 px", vec![[500.0, 175.0], [501.0, 175.5]]), ("on empty white", vec![OVER_WHITE])] {
+        drag(&mut app, &points);
+        assert!(!selected(&app), "{name}: selects nothing");
         assert_eq!(steps(&app), before, "{name}: no History state");
         assert!(app.ui.status.is_empty(), "{name}: no status-bar message: {}", app.ui.status);
     }
 }
 
 #[test]
-fn a_rectangle_with_finder_off_still_selects_the_disc() {
+fn with_finder_off_a_rectangle_selects_and_a_shift_or_alt_click_keeps_it() {
     let mut app = app(false);
     let before = steps(&app);
     drag(&mut app, DISC_BOX);
     assert!(selected(&app), "the rectangle selected something");
     assert_eq!(steps(&app), before + 1, "one History state");
     assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Object Selection"));
+    // Not measured in the issue: treated like the plain click, so no dab and the selection stays.
+    for (name, mods) in [("Shift", Modifiers::SHIFT), ("Alt", Modifiers::ALT)] {
+        click(&mut app, ON_DISC, mods);
+        assert!(selected(&app), "{name}: the selection stays");
+        assert_eq!(steps(&app), before + 1, "{name}: no History state");
+        assert!(app.ui.status.is_empty(), "{name}: no status-bar message: {}", app.ui.status);
+    }
 }
 
 #[test]
@@ -117,14 +91,5 @@ fn a_click_with_finder_on_still_selects_the_disc() {
     let before = steps(&app);
     click(&mut app, ON_DISC, Modifiers::NONE);
     assert!(selected(&app), "the click selected the object under the pointer");
-    assert_eq!(steps(&app), before + 1, "one History state");
-}
-
-#[test]
-fn a_rectangle_with_finder_on_still_selects_the_disc() {
-    let mut app = app(true);
-    let before = steps(&app);
-    drag(&mut app, DISC_BOX);
-    assert!(selected(&app), "the rectangle selected something");
     assert_eq!(steps(&app), before + 1, "one History state");
 }

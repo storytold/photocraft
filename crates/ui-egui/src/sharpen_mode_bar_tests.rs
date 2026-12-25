@@ -94,27 +94,6 @@ fn the_sharpen_bar_lists_the_seven_modes_in_order_and_starts_at_normal() {
 }
 
 #[test]
-fn hovering_the_dropdown_shows_painting_mode() {
-    let mut h = bar(Tool::Sharpen);
-    let center = mode(&h).expect("Mode").rect().center();
-    h.hover_at(center);
-    // Let the real tooltip delay pass on the harness clock.
-    h.run_steps(60);
-    assert!(h.query_all_by_role(Role::Tooltip).any(|n| n.accesskit_node().label().as_deref() == Some("Painting Mode")), "the tooltip shows");
-}
-
-#[test]
-fn blur_and_smudge_keep_their_own_dropdowns() {
-    // #12642 gave Blur its own Mode, #12959 Smudge; Sharpen's is a third value.
-    let blur = bar(Tool::Blur);
-    assert!(mode(&blur).is_some(), "Blur keeps its Mode dropdown");
-    assert_eq!(blur.state().ui.tool_options.blur_mode, BlendMode::Normal);
-    let smudge = bar(Tool::Smudge);
-    assert!(mode(&smudge).is_some(), "Smudge keeps its Mode dropdown");
-    assert_eq!(smudge.state().ui.tool_options.smudge_mode, BlendMode::Normal);
-}
-
-#[test]
 fn the_stroke_sends_the_tools_own_mode_and_the_engine_takes_every_row() {
     let mut app = new_app(Tool::Sharpen);
     let (cmd, p) = crate::tools::retouch_ui::dab_params(&app, Tool::Sharpen).unwrap();

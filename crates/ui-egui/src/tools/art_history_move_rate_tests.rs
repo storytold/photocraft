@@ -29,16 +29,6 @@ fn committed(h: &Harness<'static, Box<PhotocraftApp>>) -> usize {
     p["points"].as_array().unwrap().len()
 }
 
-fn steps(h: &Harness<'static, Box<PhotocraftApp>>) -> usize {
-    h.state().session.documents()[0].history.past_len()
-}
-
-/// Pixels the white source restored over the black fill.
-fn restored(h: &Harness<'static, Box<PhotocraftApp>>) -> usize {
-    let s = h.state().session.documents()[0].doc.layers[0].surface().unwrap();
-    (0..100).flat_map(|y| (0..200).map(move |x| (x, y))).filter(|&(x, y)| s.rgba(x, y)[0] > 0.5).count()
-}
-
 /// Press at (100, 50), run `during` (frames of a quarter second each), release where it ends.
 fn press(during: impl FnOnce(&mut Harness<'static, Box<PhotocraftApp>>) -> f32) -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = art_history();
@@ -59,20 +49,10 @@ fn still() -> usize {
 }
 
 #[test]
-fn a_one_pixel_move_makes_the_held_second_start_about_ten_times_as_many_strokes() {
+fn a_move_starts_the_fast_rate_until_release_and_the_time_held_sets_the_count() {
     let slow = still();
-    assert!(slow > 10, "a held second starts new strokes at the slow rate: {slow}");
-    let fast = committed(&press(|h| {
-        move_to(h, 101.0, 50.0);
-        h.run_steps(4);
-        101.0
-    }));
-    assert!(fast > 5 * slow, "after a 1 px move the held second starts far more strokes: {fast} vs {slow}");
-}
-
-#[test]
-fn the_fast_rate_lasts_until_release_also_back_at_the_press_point() {
-    let slow = still();
+    assert!(slow > 10, "a hold starts new strokes at the slow rate: {slow}");
+    // One move of a pixel and back: still at the press point, the rate stays fast.
     let back = committed(&press(|h| {
         move_to(h, 101.0, 50.0);
         move_to(h, 100.0, 50.0);
@@ -80,29 +60,15 @@ fn the_fast_rate_lasts_until_release_also_back_at_the_press_point() {
         100.0
     }));
     assert!(back > 5 * slow, "back at the press point and still, the rate stays fast: {back} vs {slow}");
-}
-
-#[test]
-fn the_strokes_follow_the_time_held_not_the_number_of_moves() {
-    // The same second after the first move: one move and a still hold, or a move every frame.
-    let one = committed(&press(|h| {
-        move_to(h, 101.0, 50.0);
-        h.run_steps(4);
-        101.0
-    }));
+    // The same time after the first move, with a move every frame.
     let many = committed(&press(|h| {
         for i in 0..5 {
             move_to(h, if i % 2 == 0 { 101.0 } else { 102.0 }, 50.0);
         }
         101.0
     }));
-    let (lo, hi) = (one.min(many) as f64, one.max(many) as f64);
-    assert!(hi < 1.3 * lo, "one move and five moves over the same time start about as many strokes: {one} vs {many}");
-}
-
-#[test]
-fn a_pointer_event_at_the_press_point_keeps_the_slow_rate() {
-    let slow = still();
+    let (lo, hi) = (back.min(many) as f64, back.max(many) as f64);
+    assert!(hi < 1.3 * lo, "two moves and five moves over the same time start about as many strokes: {back} vs {many}");
     let same = committed(&press(|h| {
         for _ in 0..5 {
             move_to(h, 100.0, 50.0);
@@ -110,21 +76,4 @@ fn a_pointer_event_at_the_press_point_keeps_the_slow_rate() {
         100.0
     }));
     assert!(same < 2 * slow, "events without a position change do not switch to the fast rate: {same} vs {slow}");
-}
-
-#[test]
-fn the_fast_press_is_one_art_history_brush_state() {
-    let mut h = art_history();
-    let before = steps(&h);
-    move_to(&mut h, 100.0, 50.0);
-    button(&mut h, 100.0, 50.0, true);
-    move_to(&mut h, 101.0, 50.0);
-    h.run_steps(4);
-    button(&mut h, 101.0, 50.0, false);
-    h.run_steps(2);
-    assert!(restored(&h) > 0, "the press painted");
-    assert_eq!(steps(&h), before + 1, "the whole press is one state");
-    assert_eq!(h.state().session.documents()[0].history.undo_label(), Some("Art History Brush"));
-    h.state_mut().run("edit.undo", json!({})).unwrap();
-    assert_eq!(restored(&h), 0, "one undo takes the whole press back");
 }

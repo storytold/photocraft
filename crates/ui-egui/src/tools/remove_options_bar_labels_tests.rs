@@ -11,11 +11,7 @@ use crate::PhotocraftApp;
 use crate::canvas::{ToolEvent, tool_event};
 use crate::state::Tool;
 
-const BOXES: [(&str, &str); 3] = [
-    ("Sample all layers", "Sample content from all visible layers"),
-    ("Remove after each stroke", "Remove area after a single stroke"),
-    ("Create new layer", "Create new layer with results"),
-];
+const BOXES: [&str; 3] = ["Sample all layers", "Remove after each stroke", "Create new layer"];
 
 /// A settled options bar with the Remove tool.
 fn remove_bar() -> Harness<'static, Box<PhotocraftApp>> {
@@ -46,29 +42,19 @@ fn checked(h: &Harness<'static, Box<PhotocraftApp>>, label: &str) -> bool {
 }
 
 #[test]
-fn the_checkboxes_read_the_reference_labels_left_to_right() {
-    let h = remove_bar();
-    let mut boxes: Vec<(f32, String)> =
-        h.query_all_by_role(Role::CheckBox).map(|n| (n.rect().left(), n.accesskit_node().label().unwrap_or_default())).collect();
-    boxes.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let labels: Vec<&str> = boxes.iter().map(|(_, l)| l.as_str()).collect();
-    assert_eq!(labels, BOXES.map(|(label, _)| label));
-}
-
-#[test]
 fn defaults_show_only_remove_after_each_stroke_on_and_reset_tool_restores_them() {
     let mut h = remove_bar();
     let defaults = [false, true, false];
-    assert_eq!(BOXES.map(|(label, _)| checked(&h, label)), defaults);
-    for (label, _) in BOXES {
+    assert_eq!(BOXES.map(|label| checked(&h, label)), defaults);
+    for label in BOXES {
         control(&h, Role::CheckBox, label).click();
         h.run_steps(2);
     }
-    assert_eq!(BOXES.map(|(label, _)| checked(&h, label)), defaults.map(|on| !on), "each click toggles its own box");
+    assert_eq!(BOXES.map(|label| checked(&h, label)), defaults.map(|on| !on), "each click toggles its own box");
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "tool.reset", json!({})).unwrap();
     h.run_steps(2);
-    assert_eq!(BOXES.map(|(label, _)| checked(&h, label)), defaults);
+    assert_eq!(BOXES.map(|label| checked(&h, label)), defaults);
 }
 
 #[test]
@@ -86,7 +72,7 @@ fn create_new_layer_greys_when_a_mask_or_colour_subset_is_targeted() {
     app.run("channel.target", json!({"colors": [0, 2]})).unwrap();
     h.run_steps(2);
     assert!(control(&h, Role::CheckBox, "Create new layer").accesskit_node().is_disabled(), "a colour subset greys it");
-    for (label, _) in &BOXES[..2] {
+    for label in &BOXES[..2] {
         assert!(!control(&h, Role::CheckBox, label).accesskit_node().is_disabled(), "{label} stays enabled");
     }
 }

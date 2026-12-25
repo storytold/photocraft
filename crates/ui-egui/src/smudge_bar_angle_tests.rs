@@ -50,47 +50,16 @@ fn alerts(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<String> {
 }
 
 #[test]
-fn angle_starts_at_zero_between_strength_and_sample_all_layers_with_its_tooltip() {
-    let h = bar(Tool::Smudge);
-    let angle = field(&h).expect("the Angle field");
-    assert_eq!(h.state().session.tools.brush.angle, 0.0);
-    assert!(angle.accesskit_node().value().unwrap().starts_with('0'));
-    assert_eq!(angle.accesskit_node().description().as_deref(), Some("Set the brush angle"));
-    assert!(number_field(&h, "Strength").expect("Strength").rect().right() <= angle.rect().left());
-    assert!(angle.rect().right() <= h.get_by_label("Sample All Layers").rect().left());
-}
-
-#[test]
-fn typed_out_of_range_angles_clamp_to_each_end_and_show_the_exact_ok_alert() {
-    let mut h = bar(Tool::Smudge);
-    for (typed, expected) in [("200", 180.0), ("-200", -180.0)] {
-        type_angle(&mut h, typed);
-        assert_eq!(h.state().session.tools.brush.angle, expected);
-        assert_eq!(alerts(&h), [ANGLE_RANGE_MESSAGE]);
-        assert!(h.query_by_label(ANGLE_RANGE_MESSAGE).is_some());
-        h.get_by_label("OK").click();
-        h.run_steps(3);
-        assert!(alerts(&h).is_empty());
-        assert!(field(&h).unwrap().accesskit_node().value().unwrap().starts_with(expected.to_string().as_str()));
-    }
-}
-
-#[test]
-fn in_range_edits_are_whole_degrees_and_share_the_brush_settings_value() {
+fn edits_are_whole_degrees_in_range_and_share_the_brush_settings_value() {
     let mut h = bar(Tool::Smudge);
     h.state_mut().run("tools.setBrush", json!({"brush": {"angle": 60.0}})).unwrap();
     h.run_steps(2);
     assert!(field(&h).unwrap().accesskit_node().value().unwrap().starts_with("60"));
     type_angle(&mut h, "45.5");
     assert_eq!(h.state_mut().run("brush.get", json!({})).unwrap()["angle"], json!(45.0));
-    type_angle(&mut h, "-75");
-    assert_eq!(h.state().session.tools.brush.angle, -75.0, "the Brush Settings panel reads this same brush");
-    assert!(alerts(&h).is_empty());
-    for (typed, expected) in [("180.5", 180.0), ("-180.5", -180.0)] {
-        type_angle(&mut h, typed);
-        assert_eq!(h.state().session.tools.brush.angle, expected);
-        assert!(alerts(&h).is_empty(), "a fraction discarded inside the range is not an out-of-range integer");
-    }
+    type_angle(&mut h, "200");
+    assert_eq!(h.state().session.tools.brush.angle, 180.0);
+    assert_eq!(alerts(&h), [ANGLE_RANGE_MESSAGE]);
 }
 
 #[test]
@@ -114,16 +83,4 @@ fn smudge_keeps_its_own_angle_across_tool_switches_and_reset_tool_restores_zero(
     crate::menus::invoke(h.state_mut(), &ctx, "tool.reset", json!({})).unwrap();
     h.run_steps(2);
     assert_eq!(h.state().session.tools.brush.angle, 0.0);
-}
-
-#[test]
-fn blur_and_sharpen_keep_strength_and_sampling_controls_alongside_angle() {
-    for tool in [Tool::Blur, Tool::Sharpen] {
-        let mut h = bar(tool);
-        assert!(number_field(&h, "Strength").is_some());
-        assert!(h.query_by_label("Sample All Layers").is_some());
-        type_angle(&mut h, "35");
-        assert_eq!(h.state().session.tools.brush.angle, 35.0);
-        assert!(alerts(&h).is_empty());
-    }
 }

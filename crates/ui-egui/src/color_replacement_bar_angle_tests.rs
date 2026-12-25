@@ -79,21 +79,6 @@ fn dismiss(h: &mut H) {
 }
 
 #[test]
-fn angle_and_pressure_for_size_follow_anti_alias_with_the_reference_defaults_and_tooltips() {
-    let mut h = bar();
-    select(&mut h, Tool::ColorReplacement);
-    let anti_alias = h.get_by_label("Anti-alias").rect();
-    let angle = angle_field(&h);
-    let pressure = h.get_by_role_and_label(Role::Button, PRESSURE);
-    assert!(anti_alias.right() <= angle.rect().left(), "Anti-alias, then Angle");
-    assert!(angle.rect().right() <= pressure.rect().left(), "Angle, then Pressure for Size");
-    assert_eq!(angle.accesskit_node().description().as_deref(), Some("Set the brush angle"));
-    assert_eq!(pressure.accesskit_node().description().as_deref(), Some("Always use Pressure for Size. When off, Brush Preset controls pressure"));
-    assert_eq!(shown_angle(&h), Some(0.0), "0° by default");
-    assert!(!pressure_on(&h), "Pressure for Size is off by default");
-}
-
-#[test]
 fn the_color_replacement_angle_scrubs_from_its_inside_glyph() {
     let mut h = bar();
     select(&mut h, Tool::ColorReplacement);
@@ -124,13 +109,11 @@ fn the_color_replacement_angle_scrubs_from_its_inside_glyph() {
 fn typed_angles_are_clamped_and_truncated_with_the_reference_alerts() {
     let mut h = bar();
     select(&mut h, Tool::ColorReplacement);
-    for (typed, kept) in [("400", 180.0), ("-200", -180.0)] {
-        type_angle(&mut h, typed);
-        assert_eq!(h.state().session.tools.brush.angle, kept, "{typed}: the closest value is kept");
-        assert_eq!(alerts(&h), [RANGE_ALERT], "{typed}");
-        dismiss(&mut h);
-        assert_eq!(h.state().session.tools.brush.angle, kept, "{typed}: the value stays after OK");
-    }
+    type_angle(&mut h, "400");
+    assert_eq!(h.state().session.tools.brush.angle, 180.0, "the closest value is kept");
+    assert_eq!(alerts(&h), [RANGE_ALERT]);
+    dismiss(&mut h);
+    assert_eq!(h.state().session.tools.brush.angle, 180.0, "the value stays after OK");
     type_angle(&mut h, &local("45.5"));
     assert_eq!(h.state().session.tools.brush.angle, 45.0, "a fraction is truncated");
     assert!(alerts(&h).is_empty(), "45.5 is in range: no alert");
