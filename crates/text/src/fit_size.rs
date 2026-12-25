@@ -14,7 +14,7 @@ pub enum FitTo {
     /// The drawn letters are at most this wide, in whole document pixels as the layer's bounds count them.
     Width(f32),
     /// Every line is inside the layer's text box, descenders included, and no word is broken. Letters
-    /// drawn away from their line (baseline shift, vertical scale) have to be inside as well.
+    /// drawn away from their line (baseline shift, vertical scale, warp) have to be inside as well.
     Box,
 }
 
@@ -28,6 +28,8 @@ pub struct FitSize {
 
 /// Sizes between the two limits are tried in steps of 1/100 pt, the precision of the size field.
 const STEPS_PER_PT: f32 = 100.0;
+/// Sizes tried between the limits when the smallest does not fit, each a fixed share of the one before.
+const SCAN_SIZES: i32 = 40;
 /// How far a line may reach past its box and still fit (px): rounding, not a visible overhang.
 const BOX_EPS: f32 = 0.05;
 /// How far letters may reach past the sides of the box their lines start from, as a share of the type size:
@@ -49,12 +51,24 @@ impl TextEngine {
         if fits(max) {
             return FitSize { size_pt: max, fits: true };
         }
+        let steps = |size: f32| (size * STEPS_PER_PT).round() as u32;
+        let (mut best, mut low, mut high) = (min, steps(min), steps(max));
         if !fits(min) {
-            return FitSize { size_pt: min, fits: false };
+            // A shift in points can carry small letters out of a box that larger ones, whose lines
+            // start further in, stay inside of: look for such a size from the top.
+            let ratio = (min / max).powf(1.0 / SCAN_SIZES as f32);
+            let found = (1..SCAN_SIZES).find_map(|i| {
+                let size = steps(max * ratio.powi(i)) as f32 / STEPS_PER_PT;
+                let ok = size > min && fits(size);
+                if !ok {
+                    high = steps(size);
+                }
+                ok.then_some(size)
+            });
+            let Some(size) = found else { return FitSize { size_pt: min, fits: false } };
+            (best, low) = (size, steps(size));
         }
-        // Text only grows with its size, so halve the steps between a size that fits and one that does not.
-        let (mut low, mut high) = ((min * STEPS_PER_PT).floor() as u32, (max * STEPS_PER_PT).ceil() as u32);
-        let mut best = min;
+        // From a size that fits on, text only grows out of its limits: halve the steps up to one that does not.
         while high.saturating_sub(low) > 1 {
             let middle = low + (high - low) / 2;
             let size = middle as f32 / STEPS_PER_PT;
@@ -69,11 +83,9 @@ impl TextEngine {
 
     fn fits(&mut self, layer: &TextLayer, dpi: f32, to: FitTo) -> bool {
         let laid = self.layout(layer, dpi);
+        let warp = render::layout_deform(&laid, layer);
         match to {
-            FitTo::Width(width) => {
-                let warp = render::layout_deform(&laid, layer);
-                render::ink_width(&laid, &layer.transform, warp.as_ref()).is_some_and(|ink| ink <= f64::from(width))
-            }
+            FitTo::Width(width) => render::ink_width(&laid, &layer.transform, warp.as_ref()).is_some_and(|ink| ink <= f64::from(width)),
             FitTo::Box => {
                 let TextShape::Box { x, y, width, height } = layer.shape else { return false };
                 if laid.breaks_word || laid.overflows(&layer.text) {
@@ -84,7 +96,7 @@ impl TextEngine {
                 if x0 < x - BOX_EPS || x1 > right + BOX_EPS || y1 > bottom + BOX_EPS {
                     return false;
                 }
-                let Some(ink) = render::drawn_bounds(&laid, &Affine::IDENTITY, None) else { return true };
+                let Some(ink) = render::drawn_bounds(&laid, &Affine::IDENTITY, warp.as_ref()) else { return true };
                 let [x0, y0, x1, y1] = ink.map(|v| v as f32);
                 let over = OVERHANG * layer.size_pt * laid.px_per_pt;
                 // Lines stack down from the box's top, columns left from its right edge: nothing passes the far side.

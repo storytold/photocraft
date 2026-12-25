@@ -203,6 +203,27 @@ fn a_box_holds_the_letters_where_they_are_drawn() {
     }
 }
 
+/// Two points of shift lift a tiny letter out of the box, but not a large one.
+#[test]
+fn a_size_that_fits_is_found_when_the_smallest_does_not() {
+    let mut s = session();
+    let lifted = s.execute("type.create", json!({"text": "A", "box": [20, 20, 500, 100], "fitBox": true, "baselineShift": 2})).unwrap();
+    let plain = s.execute("type.create", json!({"text": "A", "box": [20, 20, 500, 100], "fitBox": true})).unwrap();
+    assert_eq!(lifted["fit"], plain["fit"]);
+    assert_eq!(lifted["fit"]["fits"], true);
+}
+
+#[test]
+fn a_box_holds_warped_letters() {
+    let mut s = session();
+    let plain = s.execute("type.create", json!({"text": HEADLINE, "box": [20, 20, 500, 120], "fitBox": true})).unwrap();
+    s.execute("type.warpText", json!({"style": "arcLower", "bend": 60})).unwrap();
+    let warped = s.execute("type.setStyle", json!({"fitBox": true})).unwrap();
+    assert_eq!(warped["fit"]["fits"], true, "{warped}");
+    assert!(warped["bounds"][3].as_i64().unwrap() <= 140, "{warped}");
+    assert!(warped["fit"]["size"].as_f64() < plain["fit"]["size"].as_f64(), "{warped}");
+}
+
 #[test]
 fn transparent_text_has_no_width_to_fit() {
     let mut s = session();
