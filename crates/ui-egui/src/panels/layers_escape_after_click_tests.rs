@@ -194,7 +194,8 @@ fn a_click_below_the_rows_still_deselects_all_layers() {
     assert_eq!((names(&h), steps(&h)), (Vec::new(), n), "Escape after that changes nothing");
 }
 
-/// Not measured, so unchanged: rows reached with Tab, here out of a name edit, keep their Escape.
+/// Not measured, so unchanged: rows reached with Tab, here out of a name edit, keep their Escape. Tab on
+/// the lowest layer selects the Background (#28444).
 #[test]
 fn escape_on_rows_reached_with_tab_still_clears_the_selection() {
     let mut h = window();
@@ -206,7 +207,7 @@ fn escape_on_rows_reached_with_tab_still_clears_the_selection() {
     assert!(h.ctx.text_edit_focused(), "the name edit is open");
     press(&mut h, Key::Tab);
     assert_eq!(h.ctx.memory(|m| m.focused()), rows, "Tab ends the edit on the rows");
-    assert_eq!(names(&h), ["A"], "Tab keeps the selection");
+    assert_eq!(names(&h), ["Background"], "Tab selects the Background below A");
     press(&mut h, Key::Escape);
     assert_eq!(names(&h), Vec::<String>::new());
 }
