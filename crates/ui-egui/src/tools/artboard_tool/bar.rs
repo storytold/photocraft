@@ -225,15 +225,16 @@ fn proposed(event: &EditEvent<Size>) -> Option<Size> {
     }
 }
 
-/// Applies what the bar reported: sizes edit the board (`board`) or the tool's option, a background goes to
-/// [`set_background`], and a colour request opens the picker.
+/// Applies what the bar reported: with a `board` shown, a size goes to every selected board (#33254), else to the
+/// tool's option; a background goes to [`set_background`], and a colour request opens the picker.
 pub(crate) fn route(app: &mut PhotocraftApp, board: Option<LayerId>, size: EditEvents<Size>, background: Option<Shown>, pick_color: Option<ColorRequest>) {
     for event in &size {
         let Some(value) = proposed(event) else { continue };
         let (w, h) = (value.width.round(), value.height.round());
         match board {
             Some(id) => {
-                let mut params = json!({"layer": id.0, "width": w, "height": h});
+                let boards: Vec<u64> = selected_boards(app).iter().map(|b| b.0).collect();
+                let mut params = json!({"layers": boards, "width": w, "height": h});
                 // PLAN: assumed `crate::history_keys::coalesce` (tl.P12); one key per gesture and board.
                 if let Some(key) = crate::history_keys::coalesce(&format!("artboard-tool-wh-{}", id.0), event) {
                     params["coalesce"] = json!(key);
