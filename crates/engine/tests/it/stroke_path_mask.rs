@@ -114,7 +114,9 @@ fn a_fill_flag_leaves_the_inside_of_the_path_alone() {
         s.execute("path.set", json!({"path": triangle})).unwrap();
         let mut params = json!({"tool": "brush", "size": 4});
         params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let before = mask(&s);
         s.execute("path.stroke", params).unwrap();
+        assert_ne!(mask(&s), before, "the path was stroked");
         mask(&s)
     });
     assert_eq!(flagged, plain);
