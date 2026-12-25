@@ -235,7 +235,7 @@ pub fn samples_mask(app: &PhotocraftApp, source: SampleSource) -> bool {
     eyedropper_mask_source(app, source).is_some()
 }
 
-/// The pasteboard's colour as the canvas draws it (#11755): the canvas colour of the active document's slot in
+/// The pasteboard's plain fill (#11755), without the pattern, shadow and border line the canvas draws over it: the canvas colour of the active document's slot in
 /// Preferences › Interface (`prefs_ui::pasteboard_slot`), else black in Full Screen Mode and the theme's canvas surface otherwise (`document_display::pasteboard_color`).
 pub fn pasteboard_rgb(app: &PhotocraftApp) -> [f32; 3] {
     let color = match crate::prefs_ui::pasteboard_color(app) {
