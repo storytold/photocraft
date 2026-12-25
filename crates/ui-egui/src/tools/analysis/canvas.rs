@@ -670,11 +670,19 @@ enum CountEvent {
     Remove { group: usize, index: usize },
 }
 
-/// The Count tool's state: the marker a drag holds and the events not yet drained.
+/// What a held press of the Count tool does at its release.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CountHeld {
+    /// Adds a marker on the release pixel (#33359).
+    Add,
+    /// Moves the marker, which was at `from` at the press, to the release pixel.
+    Move { group: usize, index: usize, from: [f64; 2] },
+}
+
+/// The Count tool's state: what the held press does and the events not yet drained.
 #[derive(Debug, Default)]
 pub(crate) struct CountTool {
-    /// The marker being dragged: group, index and where the marker was at the press.
-    moving: Option<(usize, usize, [f64; 2])>,
+    held: Option<CountHeld>,
     events: Vec<CountEvent>,
 }
 
@@ -711,7 +719,9 @@ impl CountPass<'_> {
 
 impl CanvasTool for CountPass<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
-        let Some(at) = doc_at(cx, pointer.pos) else { return ToolAction::Ignored };
+        if doc_at(cx, pointer.pos).is_none() {
+            return ToolAction::Ignored;
+        }
         match Self::hit(self.scope, cx, pointer.pos) {
             Some((group, index)) if pointer.mods.alt => {
                 self.state.events.push(CountEvent::Remove { group, index });
@@ -721,14 +731,13 @@ impl CanvasTool for CountPass<'_> {
                 let marker =
                     self.scope.with_app(|app| app.session.active().and_then(|st| st.doc.measurement.count_groups.get(group)?.points.get(index).copied()));
                 let Some(marker) = marker else { return ToolAction::Ignored };
-                self.state.moving = Some((group, index, marker));
+                self.state.held = Some(CountHeld::Move { group, index, from: marker });
                 ToolAction::Claimed
             }
+            None if pointer.mods.alt => ToolAction::Done,
             None => {
-                if !pointer.mods.alt {
-                    self.state.events.push(CountEvent::Add { at: pixel_centre(at) });
-                }
-                ToolAction::Done
+                self.state.held = Some(CountHeld::Add);
+                ToolAction::Claimed
             }
         }
     }
@@ -736,20 +745,26 @@ impl CanvasTool for CountPass<'_> {
     fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        let Some((group, index, from)) = self.state.moving.take() else { return };
-        // A plain click on a marker re-centres it on the clicked pixel too; a marker already there moves nothing.
-        if let Some(to) = doc_at(cx, pointer.pos).map(pixel_centre).filter(|to| *to != from) {
-            self.state.events.push(CountEvent::Move { group, index, to });
+        let (Some(held), Some(to)) = (self.state.held.take(), doc_at(cx, pointer.pos).map(pixel_centre)) else { return };
+        match held {
+            CountHeld::Add => self.state.events.push(CountEvent::Add { at: to }),
+            // A plain click on a marker re-centres it on the clicked pixel too; a marker already there moves nothing.
+            CountHeld::Move { group, index, from } if to != from => self.state.events.push(CountEvent::Move { group, index, to }),
+            CountHeld::Move { .. } => {}
         }
     }
 
     fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {
-        self.state.moving = None;
+        self.state.held = None;
     }
 
     fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
 
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        // A held add stays one, whatever marker or modifier it meets on the way.
+        if self.state.held == Some(CountHeld::Add) {
+            return PaintedCursor::badged(CursorIcon::Default, CursorBadge::Count(CountMark::Add)).into();
+        }
         let hit = cx.pointer.as_ref().and_then(|p| Self::hit(self.scope, cx, p.pos));
         match (hit, cx.mods.alt) {
             (Some(_), true) => PaintedCursor::badged(CursorIcon::Default, CursorBadge::Count(CountMark::Delete)).into(),
