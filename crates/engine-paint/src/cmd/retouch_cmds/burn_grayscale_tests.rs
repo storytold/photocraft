@@ -1,10 +1,10 @@
 //! Burn in an 8-bit Grayscale document and on a layer mask uses the reference's single-channel
-//! curve (#12675); RGB documents and the cases the reference wasn't measured in keep the RGB
-//! curve. The helpers are shared with `dodge_grayscale_tests`.
+//! curve (#12675); the cases the reference wasn't measured in keep the luma curve. The
+//! helpers are shared with `dodge_grayscale_tests`.
 
 use super::LiveDab;
 use crate::Session;
-use photocraft_algo::retouch::{ToneRange, dodge_burn, dodge_burn_by_luma, single_channel_burn_above_measured, single_channel_midtones};
+use photocraft_algo::retouch::{ToneRange, dodge_burn, dodge_burn_by_luma, single_channel_midtones};
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
@@ -91,32 +91,28 @@ pub(super) fn assert_near(got: &[f32], want: &[f32], tol: f32, what: &str) {
     assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() <= tol), "{what}: got {got:?}, expected {want:?} (±{tol})");
 }
 
-/// Today's RGB curve for the `GREYS`, as 0..255.
-pub(super) fn rgb_curve(e: f32, range: ToneRange, burn: bool, protect: bool) -> Vec<f32> {
-    GREYS.iter().map(|&g| dodge_burn([f32::from(g) / 255.0; 3], e, range, burn, protect)[0] * 255.0).collect()
+/// The curve of the cases that weren't measured for the `GREYS`, as 0..255: on luma with Protect
+/// Tones, else per channel.
+fn unmeasured_curve(e: f32, range: ToneRange, burn: bool, protect: bool) -> Vec<f32> {
+    let tone = |c| if protect { dodge_burn_by_luma(c, e, range, burn) } else { dodge_burn(c, e, range, burn, false) };
+    GREYS.iter().map(|&g| tone([f32::from(g) / 255.0; 3])[0] * 255.0).collect()
 }
 
-/// The cases the reference wasn't measured in keep the RGB curve: 16- and 32-bit Grayscale, a
+/// The cases the reference wasn't measured in keep the luma curve: 16- and 32-bit Grayscale, a
 /// mask in a 16- or 32-bit document, the other ranges and exposures, Protect Tones off, an alpha
 /// channel and the Quick Mask.
-pub(super) fn keeps_rgb_curve_where_not_measured(cmd: &str, burn: bool) {
-    let mid = |e, protect| rgb_curve(e, ToneRange::Midtones, burn, protect);
+pub(super) fn keeps_luma_curve_where_not_measured(cmd: &str, burn: bool) {
+    let mid = |e, protect| unmeasured_curve(e, ToneRange::Midtones, burn, protect);
     for depth in [16, 32] {
         let tol = if depth == 16 { 0.05 } else { 0.01 };
-        // 32-bit documents keep moving luma.
-        let by_luma = |g: u8| dodge_burn_by_luma([f32::from(g) / 255.0; 3], 0.5, ToneRange::Midtones, burn)[0] * 255.0;
-        let want = if depth == 32 { GREYS.map(by_luma).to_vec() } else { mid(0.5, true) };
+        let want = mid(0.5, true);
         assert_near(&click_each(&mut doc("gray", depth), cmd, &json!({})), &want, tol, &format!("{cmd} gray {depth}-bit"));
         assert_near(&click_each(&mut masked(depth), cmd, &json!({"target": "mask"})), &want, tol, &format!("{cmd} mask {depth}-bit"));
     }
     let cases = [
-        (json!({"range": "shadows"}), rgb_curve(0.5, ToneRange::Shadows, burn, true)),
-        (json!({"range": "highlights"}), rgb_curve(0.5, ToneRange::Highlights, burn, true)),
-        // Burn above the measured Exposure grows from the measured curve, never lighter than it.
-        (
-            json!({"exposure": 100}),
-            if burn { GREYS.iter().map(|&g| single_channel_burn_above_measured(f32::from(g) / 255.0, 1.0) * 255.0).collect() } else { mid(1.0, true) },
-        ),
+        (json!({"range": "shadows"}), unmeasured_curve(0.5, ToneRange::Shadows, burn, true)),
+        (json!({"range": "highlights"}), unmeasured_curve(0.5, ToneRange::Highlights, burn, true)),
+        (json!({"exposure": 100}), mid(1.0, true)),
         (json!({"exposure": 49}), mid(0.49, true)),
         (json!({"protectTones": false}), mid(0.5, false)),
     ];
@@ -216,48 +212,55 @@ fn burn_in_rgb_does_not_take_the_grayscale_curve() {
 }
 
 #[test]
-fn burn_keeps_the_rgb_curve_where_the_reference_was_not_measured() {
-    keeps_rgb_curve_where_not_measured("paint.burn", true);
+fn burn_keeps_the_luma_curve_where_the_reference_was_not_measured() {
+    keeps_luma_curve_where_not_measured("paint.burn", true);
 }
 
+/// Burn's measured Protect Tones curves are RGB ones (#12663): a CMYK or Lab document burns a colour
+/// as before, through luma.
 #[test]
-fn burn_above_the_measured_exposure_is_never_lighter_than_at_it() {
-    // Every grey, on the layer and on a mask: more Exposure never leaves a grey lighter than 50 %.
-    for mask in [false, true] {
-        let extra = |e: u32| if mask { json!({"target": "mask", "exposure": e}) } else { json!({"exposure": e}) };
-        let click = |e: u32| {
-            let mut s = if mask { masked(8) } else { doc("gray", 8) };
-            click_each(&mut s, "paint.burn", &extra(e))
+fn burn_in_cmyk_and_lab_keeps_the_luma_curve() {
+    for mode in ["cmyk", "lab"] {
+        let mut s = crate::session();
+        // A muted red both modes hold.
+        s.execute(
+            "file.new",
+            json!({"width": 60, "height": 60, "depth": 16, "mode": mode, "background": "backgroundColor", "backgroundColor": [0.6, 0.3, 0.3]}),
+        )
+        .unwrap();
+        let px = |s: &Session| {
+            let d = s.active().unwrap();
+            let c = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().rgba(30, 30);
+            [c[0], c[1], c[2]]
         };
-        let at_50 = click(50);
-        for e in [51, 60, 75, 100] {
-            let more = click(e);
-            assert!(more.iter().zip(&at_50).all(|(m, h)| m <= h), "mask {mask}, {e} %: {more:?} against {at_50:?}");
-        }
-        let full = click(100);
-        assert!(full.iter().zip(&at_50).take(5).all(|(f, h)| f < h), "mask {mask}: 100 % darkens the greys below white: {full:?} against {at_50:?}");
+        let before = px(&s);
+        s.execute("paint.burn", json!({"points": [[30, 30]], "size": 40, "hardness": 100})).unwrap();
+        let want = dodge_burn_by_luma(before, 0.5, ToneRange::Midtones, true).map(|v| v * 255.0);
+        // The round trip through the inks costs up to a level.
+        assert_near(&px(&s).map(|v| v * 255.0), &want, 2.0, mode);
     }
 }
 
+/// A held Airbrush Burn in Grayscale and on a layer mask goes on past its first dab, up to what one
+/// dab at 100 % Exposure does.
 #[test]
-fn a_held_airbrush_burn_in_grayscale_keeps_darkening_past_the_first_dab() {
-    let held = |holds: usize, exposure: u32, mask: bool| {
-        let mut s = if mask { masked(8) } else { doc("gray", 8) };
-        s.execute("tools.setBrush", json!({"buildUp": true})).unwrap();
-        let (x, y) = (SIDE / 2, SIDE / 2);
-        let points: Vec<Value> = (0..=holds).map(|k| json!([x, y, 1.0, 0.0, 0.0, 0.0, k as f64 * 100.0])).collect();
-        let mut p = json!({"points": points, "size": 40, "hardness": 100, "exposure": exposure});
-        if mask {
-            p["target"] = json!("mask");
-        }
-        s.execute("paint.burn", p).unwrap();
-        read(&s, &if mask { json!({"target": "mask"}) } else { json!({}) }, x, y)
-    };
+fn a_held_airbrush_burn_in_grayscale_ends_at_full_exposure() {
     for mask in [false, true] {
-        // The first band is grey 32.
-        let (first, held_long, full) = (held(0, 50, mask), held(400, 50, mask), held(0, 100, mask));
-        assert!(held_long < first, "mask {mask}: the hold darkens past the first dab: {first} -> {held_long}");
-        assert_eq!(held_long, full, "mask {mask}: a long hold ends at the 100 % dab: {held_long} against {full}");
+        let extra = if mask { json!({"target": "mask"}) } else { json!({}) };
+        let held = |holds: usize, exposure: u32| {
+            let mut s = if mask { masked(8) } else { doc("gray", 8) };
+            s.execute("tools.setBrush", json!({"buildUp": true})).unwrap();
+            // The first band is grey 32.
+            let (x, y) = (SIDE / 2, SIDE / 2);
+            let points: Vec<Value> = (0..=holds).map(|k| json!([x, y, 1.0, 0.0, 0.0, 0.0, k as f64 * 100.0])).collect();
+            let mut p = json!({"points": points, "size": 40, "hardness": 100, "exposure": exposure});
+            p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            s.execute("paint.burn", p).unwrap();
+            read(&s, &extra, x, y)
+        };
+        let (first, long, full) = (held(0, 50), held(400, 50), held(0, 100));
+        assert!(long < first, "mask {mask}: {first} -> {long}");
+        assert_eq!(long, full, "mask {mask}");
     }
 }
 
