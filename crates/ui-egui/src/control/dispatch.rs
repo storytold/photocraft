@@ -262,7 +262,7 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
     if req.method == "engine.execute" && photocraft_engine::commands::find(id).is_some() {
         return run_waiting_command(app, wait, |app| {
             // These bypass `menus::invoke`: apply a live Type box first unless only its view changes.
-            if id != photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND {
+            if !crate::menus::invoke::keeps_box_drag(id) {
                 crate::type_box_preview::end_drag(app);
             }
             let revealed = (id == "layer.select").then(|| crate::layer_reveal::mark(app));
