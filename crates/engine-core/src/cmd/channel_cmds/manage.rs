@@ -354,12 +354,24 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     };
     match r {
-        ChanRef::Alpha(i) if i < doc.channels.len() => {
-            s.edit("Channel Options", |doc, _| {
+        ChanRef::Alpha(i) => {
+            let current = doc.channels.get(i).ok_or_else(|| bad(cmd, "unknown channel"))?;
+            let mut updated = current.clone();
+            apply(&mut updated)?;
+            // Alpha options and conversions always record a step. Only a spot-to-spot edit can be a no-op.
+            let label = if current.spot.is_some() && updated.spot.is_some() {
+                if current.name == updated.name && current.spot == updated.spot {
+                    return Ok(list(s));
+                }
+                "Spot Channel Options"
+            } else {
+                "Channel Options"
+            };
+            let before = (current.spot.is_none(), current.indicates);
+            s.edit(label, |doc, _| {
                 let area = doc.bounds();
-                let ch = &mut doc.channels[i];
-                let before = (ch.spot.is_none(), ch.indicates);
-                apply(ch)?;
+                let ch = doc.channels.get_mut(i).ok_or_else(|| bad(cmd, "unknown channel"))?;
+                *ch = updated;
                 // The plane stores the gray it shows, so switching which areas it marks inverts
                 // it and the saved selection stays (#17641).
                 // A spot channel stores ink density and its thumbnail and ink read it the other way
