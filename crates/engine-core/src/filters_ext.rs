@@ -328,13 +328,21 @@ fn displace(p: &Value) -> FilterParams {
 
 /// Filter › Distort › Shear parameters: the listed curve points, or one bend from `amount`.
 fn shear(p: &Value) -> FilterParams {
-    FilterParams::Shear {
-        points: list::<[f32; 2]>(p, "points").unwrap_or_else(|| {
+    let given = p.get("points").and_then(Value::as_array).map_or(0, Vec::len);
+    let points = match list::<[f32; 2]>(p, "points") {
+        // Only a filter saved before broken entries were refused has some (#31938). It keeps its look: offsets end at the
+        // edge of the grid, and a pair that is left alone moves the whole image.
+        Some(points) if points.len() < given || points.iter().flatten().any(|v| !v.is_finite()) => match points[..] {
+            [[_, offset]] => vec![[0.0, offset.clamp(-1.0, 1.0)], [1.0, offset.clamp(-1.0, 1.0)]],
+            _ => points.into_iter().map(|[position, offset]| [position, offset.clamp(-1.0, 1.0)]).collect(),
+        },
+        Some(points) => points,
+        None => {
             let a = f(p, "amount", 0.0).clamp(-100.0, 100.0) / 100.0;
             vec![[0.0, 0.0], [0.5, a], [1.0, 0.0]]
-        }),
-        undefined: undefined(p, "wrap"),
-    }
+        }
+    };
+    FilterParams::Shear { points, undefined: undefined(p, "wrap") }
 }
 
 /// Filter › Render › Lens Flare parameters.
