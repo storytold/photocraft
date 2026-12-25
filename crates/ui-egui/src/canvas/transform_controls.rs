@@ -302,34 +302,69 @@ pub(crate) fn begin_controls(app: &mut PhotocraftApp, ctx: &egui::Context) -> Co
 /// The Move tool's transform box in the accessibility tree.
 const CONTROLS_LABEL: &str = "Transform controls";
 
-/// The view the controls were measured in: 100% zoom in screen pixels, upright, with square pixels.
-fn measured_view(view: &craft::behavior::CanvasView, pixels_per_point: f32) -> bool {
-    (view.zoom * f64::from(pixels_per_point) - 1.0).abs() < 1e-6 && view.rotation == 0.0 && view.aspect == 1.0
+/// The measured zones, in screen points. They keep their size in screen pixels at every zoom (#28325), so the distances
+/// divide by the display scale, not the document zoom. Boxes too small on screen for them keep their original zones:
+/// opposing 23.5-pixel outer reaches must fit without overlapping: every side of the drawn box `state` (a turned smart
+/// object's placed quad, not its upright frame) must be longer than 47 screen pixels. Rotated views were not measured.
+/// Half-pixel boundaries treat opposite sides symmetrically: outside the box, integer offsets 0..=7
+/// belong to the corner, 1..=10 beside it to the edge, 11..=23 to rotation, and 24 and beyond to Move.
+/// The line itself and the inside are Move's, except within 11 pixels of a corner or middle handle (#28324).
+fn measured_bands(view: &craft::behavior::CanvasView, state: &BoxState, pixels_per_point: f32) -> Option<MeasuredBands> {
+    let scale = view.zoom * f64::from(pixels_per_point);
+    let quad = state.quad;
+    let fits = (0..4).all(|i| quad[i].distance(quad[(i + 1) % 4]) * scale > 47.0);
+    let measured = view.rotation == 0.0 && view.aspect == 1.0 && pixels_per_point.is_finite() && pixels_per_point > 0.0;
+    (measured && fits).then(|| {
+        let [line, edge, corner, rotate, handle] = [LINE, 10.5, 7.5, 23.5, 11.0].map(|pixels| pixels / pixels_per_point);
+        MeasuredBands { line, edge, corner, rotate, handle }
+    })
 }
 
-/// The measured 100%-zoom zones, in screen points. Smaller boxes keep their original zones:
-/// opposing 23.5-pixel outer reaches must fit without overlapping. Other zooms and rotated views
-/// were not measured. Pixel distances divide by the display scale, not the document zoom.
-/// Half-pixel boundaries treat opposite sides symmetrically: integer offsets 0..=7 belong to
-/// the corner, 8..=10 to the edge, 11..=23 to rotation, and 24 and beyond to Move.
-fn measured_bands(view: &craft::behavior::CanvasView, start: kurbo::Rect, pixels_per_point: f32) -> Option<[f32; 4]> {
-    (measured_view(view, pixels_per_point) && start.width() > 47.0 && start.height() > 47.0 && pixels_per_point.is_finite() && pixels_per_point > 0.0)
-        .then(|| [10.5, 10.5, 7.5, 23.5].map(|pixels| pixels / pixels_per_point))
+/// How far off a side's line, in screen pixels, a press still is on it.
+const LINE: f32 = 0.5;
+
+/// The zones of [`measured_bands`], in screen points from the box.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MeasuredBands {
+    /// Where an edge's zone starts, outside its line.
+    line: f32,
+    /// Where an edge's zone ends and the rotation's starts.
+    edge: f32,
+    /// Half the side of a corner's square.
+    corner: f32,
+    /// Where the rotation's zone ends.
+    rotate: f32,
+    /// How far inside the box a corner or middle handle takes a press.
+    handle: f32,
+}
+
+/// Whether the document point `at` lies on a side's line of the controls' box, where [`measured_bands`] apply. A drag from there
+/// moves the layers the box frames (measured, #28324), though the pixel under it is past their right or bottom edge.
+/// `view` is the pressed canvas's: another view of the document has its own zoom and rotation.
+pub(crate) fn on_edge_line(app: &mut PhotocraftApp, view: &craft::behavior::CanvasView, [x, y]: [f64; 2]) -> bool {
+    let Some(bounds) = framed(app, true) else { return false };
+    let (_, state) = pressed_box_start(app, bounds, true);
+    let Some(bands) = measured_bands(view, &state, app.ctx().pixels_per_point()) else { return false };
+    let [a, b, c, d] = state.quad;
+    let reach = (f64::from(bands.line) / view.zoom).powi(2);
+    [(a, b), (b, c), (c, d), (d, a)]
+        .into_iter()
+        .any(|(from, to)| kurbo::ParamCurveNearest::nearest(&kurbo::Line::new(from, to), kurbo::Point::new(x, y), 1e-6).distance_sq <= reach)
 }
 
 /// The Move tool's controls box: `start` and `state` from [`box_start`], with the measured zones
-/// ([`measured_bands`]) sized on the frame's on-canvas `bounds`.
+/// ([`measured_bands`]) sized on the drawn box `state`.
 fn controls_box(
     app: &PhotocraftApp,
     start: kurbo::Rect,
     state: BoxState,
-    bounds: kurbo::Rect,
     view: &craft::behavior::CanvasView,
     pixels_per_point: f32,
     id: egui::Id,
 ) -> TransformBox<'static> {
     let settings = crate::transform_tool::settings(app);
     let rules = BoxRules::in_mode(TransformMode::Free).with_scale(settings.scale_rule()).with_aspect_linked(settings.aspect_linked);
+    let bands = measured_bands(view, &state, pixels_per_point);
     let control = TransformBox::new(CONTROLS_LABEL, Bind::given(state), start, 0.0)
         .rules(rules)
         .rotate_zone(RotateZone::Band)
@@ -337,15 +372,15 @@ fn controls_box(
         .inside_moves(false)
         .session_arrows(false)
         .id(id);
-    if let Some([inside, outside, corner, rotate]) = measured_bands(view, bounds, pixels_per_point) {
-        control.control_bands(inside, outside, corner, rotate)
+    if let Some(MeasuredBands { line, edge, corner, rotate, handle }) = bands {
+        control.control_bands(-line, edge, corner, rotate).control_handles(handle)
     } else {
         control
     }
 }
 
-/// Move › Show Transform Controls over the canvas body `rect`: a `TransformBox` on [`frame`] whose inside and outside
-/// (past the corner rotate bands) and arrow keys stay the Move tool's. With the Show Reference Point preference on, its
+/// Move › Show Transform Controls over the canvas body `rect`: a `TransformBox` on [`frame`] whose inside (except
+/// within the handles' reach), outside (past the rotate bands) and arrow keys stay the Move tool's. With the Show Reference Point preference on, its
 /// centre is the reference point: a drag there moves the point in a Free Transform session, not the layer (measured,
 /// #18161). Off, no point is drawn and a drag there moves the layer (measured, #25467). Its first `Begin`, or a still
 /// click on a corner, on an edge or in the rotate band, runs [`begin_controls`]; once a session starts, this pass's box
@@ -365,10 +400,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect,
     let pressed = craft::ui::runtime::pointer::held_press_in(ui.ctx(), id).is_some();
     let layer = framed(app, pressed).map(|bounds| {
         let (start, state) = pressed_box_start(app, bounds, pressed);
-        (bounds, start, state)
+        (start, state)
     });
     // Only the existing layer frame participates in Move tool input and Free Transform handoff.
-    if let Some(start) = quick_mask_frame(app, idx, layer.as_ref().map(|(_, _, state)| state)) {
+    if let Some(start) = quick_mask_frame(app, idx, layer.as_ref().map(|(_, state)| state)) {
         let settings = crate::transform_tool::settings(app);
         let rules = BoxRules::in_mode(TransformMode::Free).with_scale(settings.scale_rule()).with_aspect_linked(settings.aspect_linked);
         TransformBox::new(CONTROLS_LABEL, Bind::given(BoxState::from_rect(start)), start, 0.0)
@@ -381,11 +416,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect,
             .id_salt("quick-mask-transform-controls")
             .show_at(ui, rect);
     }
-    let Some((bounds, start, state)) = layer else { return };
+    let Some((start, state)) = layer else { return };
     let Some(space) = craft::ui::canvas::canvas_space(&craft::ui::runtime::env::Env::of(ui).view()) else { return };
     // The rules a new session starts with (`TransformSession::box_rules` in Free mode), so the drag reads the same
     // before and after the hand-off.
-    let out = controls_box(app, start, state, bounds, &space.view, ui.ctx().pixels_per_point(), id).show_at(ui, rect);
+    let out = controls_box(app, start, state, &space.view, ui.ctx().pixels_per_point(), id).show_at(ui, rect);
     if ignore_press {
         return;
     }
@@ -422,6 +457,14 @@ mod hit_zone_tests;
 #[cfg(test)]
 #[path = "transform_controls_zone_tests.rs"]
 mod transform_controls_zone_tests;
+
+#[cfg(test)]
+#[path = "transform_controls_inside_edge_tests.rs"]
+mod transform_controls_inside_edge_tests;
+
+#[cfg(test)]
+#[path = "transform_controls_zoomed_band_tests.rs"]
+mod transform_controls_zoomed_band_tests;
 
 #[cfg(test)]
 #[path = "transform_controls_click_tests.rs"]

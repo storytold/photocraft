@@ -78,9 +78,10 @@ fn automatic_size(zoom: f32, dpi: f32) -> f32 {
     (50.0 / zoom * 72.0 / dpi).round().clamp(1.0, photocraft_engine::type_cmds::TYPE_SIZE_MAX_PT) as f32
 }
 
-/// A display fallback that leaves a selected/existing type layer's properties authoritative.
+/// A display fallback that leaves a selected/existing type layer's properties authoritative, unless a preset chosen
+/// since then describes the next text (#31404).
 pub(crate) fn new_type_size(app: &PhotocraftApp) -> Option<f32> {
-    if target(app).is_some() {
+    if target(app).is_some() && !super::chosen_preset::in_force(app) {
         return None;
     }
     creation_size(app)

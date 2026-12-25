@@ -22,6 +22,7 @@ use photocraft_engine::snap::{PointTypeGuides, layer_rect, point_type_guides, st
 
 use crate::PhotocraftApp;
 use crate::app::doc_queries::MovingLayers;
+use crate::canvas::rulers::GuideKinds;
 use crate::state::Tool;
 
 /// What the cached targets were built from.
@@ -48,6 +49,8 @@ struct Key {
     guide_rule: (Option<LayerId>, bool),
     /// Selected pixels move, which snap to no other layer (see [`Scope::floating`]).
     floating: bool,
+    /// Which kinds of guide are targets: the View › Show flags change them without a document edit (#26787).
+    guide_kinds: GuideKinds,
 }
 
 /// The last built targets, kept at `PhotocraftApp::snap_cache`.
@@ -156,22 +159,29 @@ fn skip_locked(app: &PhotocraftApp, idx: usize) -> bool {
 /// The box a Move-tool drag started from, `rect`, as targets that only mark: a single layer lines up with where it
 /// started, but is never pulled there (#28344), so they stay out of the targets that pull and the Move tool draws the
 /// lines of an exact match itself. `None` unless the Move tool drags one layer that is not a group, with no transform
-/// box open; a group and several layers are #28346. With View › Snap off (`snap_on` false) the marks are those measured
-/// for #28343: at 100 %, for a layer without a mask or effects that is neither type nor the Background.
-pub(crate) fn start_marks(app: &PhotocraftApp, rect: [f64; 4], snap_on: bool) -> Option<SnapTargets> {
+/// box open; a group and several layers are #28346. An artboard does count: its start box is the board's rectangle, and
+/// the start boxes of its layers are no targets (#28348). With View › Snap off (`snap_on` false) the marks are those
+/// measured for #28343: at 100 %, for a layer without a mask or effects that is neither type nor the Background. A
+/// board's are measured under the same conditions only, with Snap on as well. `zoom` is the zoom of the canvas the drag
+/// runs on, in the unit of [`PhotocraftApp::current_zoom`] (1 is 100 %): a second window of the document has its own.
+pub(crate) fn start_marks(app: &PhotocraftApp, rect: [f64; 4], snap_on: bool, zoom: f32) -> Option<SnapTargets> {
     if app.ui.tool != Tool::Move || app.ui.transform.is_some() {
         return None;
     }
     let st = app.session.active()?;
     let moved = move_targets(&st.doc, st.selected_layers());
     let [only] = moved.as_slice() else { return None };
-    let layer = st.doc.layer(*only).filter(|l| !l.is_group())?;
+    let layer = st.doc.layer(*only)?;
+    let board = layer.artboard().is_some();
+    if layer.is_group() && !board {
+        return None;
+    }
     let plain = layer.mask.is_none()
         && layer.vector_mask.is_none()
         && layer.effects.items.is_empty()
         && !matches!(layer.content, photocraft_doc::LayerContent::Text(_))
         && !st.doc.is_background(*only);
-    if !snap_on && !(plain && app.current_zoom() == 1.0) {
+    if (board || !snap_on) && !(plain && zoom == 1.0) {
         return None;
     }
     let [x0, y0, x1, y1] = rect;
@@ -209,7 +219,7 @@ pub(crate) fn options(app: &PhotocraftApp, doc: Option<DocId>) -> SnapOptions {
     let show = app.document_show(doc);
     let mut o = SnapOptions::default();
     o.on = app.document_snap(doc);
-    o.guides = st.guides && show.guides && app.ui.view.shows(show.canvas_guides);
+    o.guides = st.guides && GuideKinds::shown(app, doc).any();
     o.grid = st.grid && app.grid_visible(doc);
     o.layers = st.layers;
     o.document_bounds = st.document_bounds;
@@ -300,8 +310,8 @@ fn add_point_type_targets(targets: &mut SnapTargets, geometry: PointTypeGuides, 
     }
 }
 
-/// What `build` does besides the document's own targets: the preferences that decide which guides are drawn,
-/// equal-spacing pulls, the slices' edges, and leaving out layers locked with Lock All or, for floating pixels,
+/// What `build` does besides the document's own targets: the preferences and the kinds that decide which guides are
+/// drawn, equal-spacing pulls, the slices' edges, and leaving out layers locked with Lock All or, for floating pixels,
 /// every layer but the canvas and the boards.
 #[derive(Clone, Copy)]
 struct BuildFlags<'a> {
@@ -310,6 +320,7 @@ struct BuildFlags<'a> {
     slices: bool,
     skip_locked: bool,
     floating: bool,
+    guide_kinds: GuideKinds,
 }
 
 fn build(
@@ -317,7 +328,7 @@ fn build(
     options: &SnapOptions,
     exclude: &[LayerId],
     grid: (Point, Vec2),
-    BuildFlags { prefs, equal_gaps, slices, skip_locked, floating }: BuildFlags<'_>,
+    BuildFlags { prefs, equal_gaps, slices, skip_locked, floating, guide_kinds }: BuildFlags<'_>,
 ) -> SnapTargets {
     let doc = &st.doc;
     let bounds = Rect::new(0.0, 0.0, doc.size.width as f64, doc.size.height as f64);
@@ -326,7 +337,7 @@ fn build(
     let mut t = SnapTargets::new().reach_past_spans().with_document(options, bounds, [], Some(grid));
     if options.on && options.guides {
         // The drawn guides, each over the length it is drawn with (#27081).
-        for guide in crate::rulers::drawn_guides(doc, st.active_layer, prefs) {
+        for guide in crate::rulers::drawn_guides(doc, st.active_layer, guide_kinds, prefs) {
             let mut target = SnapTarget::new(guide.along, guide.position, SnapKind::Guide);
             target.pull_extent = guide.extent;
             t.add(target);
@@ -421,6 +432,7 @@ fn targets_with_options(
     let slices = app.session.active_index() == Some(idx) && snaps_to_slices(app);
     let skip_locked = path_drag || skip_locked(app, idx);
     let prefs = &app.session.prefs().guides_grid_and_slices;
+    let guide_kinds = GuideKinds::shown(app, Some(st.doc.id));
     let key = Key {
         doc: st.doc.id,
         revision: st.revision,
@@ -434,6 +446,7 @@ fn targets_with_options(
         skip_locked,
         guide_rule: (st.active_layer.and_then(|id| st.doc.artboard_of(id)), prefs.show_inactive_artboard_guides),
         floating,
+        guide_kinds,
     };
     let mut cache = app.snap_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(c) = cache.as_ref().filter(|c| c.key == key) {
@@ -447,7 +460,7 @@ fn targets_with_options(
     } else {
         exclude
     };
-    let targets = Arc::new(build(st, &options, exclude, grid, BuildFlags { prefs, equal_gaps, slices, skip_locked, floating }));
+    let targets = Arc::new(build(st, &options, exclude, grid, BuildFlags { prefs, equal_gaps, slices, skip_locked, floating, guide_kinds }));
     *cache = Some(SnapCache { key, targets: targets.clone() });
     targets
 }
@@ -602,6 +615,9 @@ mod snap_slices_drawing_tests;
 #[cfg(test)]
 #[path = "snap_slices_target_tests.rs"]
 mod snap_slices_target_tests;
+#[cfg(test)]
+#[path = "snap_start_position_artboard_tests.rs"]
+mod snap_start_position_artboard_tests;
 #[cfg(test)]
 #[path = "snap_start_position_centre_line_length_tests.rs"]
 mod snap_start_position_centre_line_length_tests;

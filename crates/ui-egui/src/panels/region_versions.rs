@@ -2,7 +2,7 @@
 //! a slot, and PhotoCraft's views a panel body or the document area, while its version holds and no input reaches it:
 //! the frame adds its last run again instead of running every control in it. The title and options bars are the shell's
 //! versioned slots ([`title_bar`], [`options_bar`]); the status bar ([`status_bar`]) is a `MemoView` at the bottom of
-//! the document area, or the shell's status slot in n-up layouts; each panel body and the document area is a `MemoView`
+//! the document area, or part of the canvas in n-up layouts, where each pane has its own; each panel body and the document area is a `MemoView`
 //! whose key is its version. A version covers the app data its region shows that
 //! can change while no input reaches the region: the preferences and the active document in every version
 //! (`settings`); the active layer, the targets and the tool in the versions of the regions that may show them
@@ -274,6 +274,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 // The Perspective Crop quad is drawn, reshaped and dropped without a command (#27203).
                 crate::perspective_crop_ui::info_hint(app),
                 crate::perspective_crop_ui::info_values(app).map(|values| (values.angle.to_bits(), values.size.map(|size| size.map(f64::to_bits)))),
+                // The colour cells empty at an Eyedropper press and fill at its release, without a move (#27175).
+                super::info::eyedropper_samples(app),
             );
             // A drag that carries a colour sampler moves its row without a document edit.
             let samplers: Vec<_> = crate::analysis::canvas::live_samplers(app).iter().flatten().map(|v| v.to_bits()).collect();
@@ -506,8 +508,10 @@ fn histograms(app: &PhotocraftApp) -> [Option<u64>; 2] {
 
 /// The caret and selection of the type being edited: the type members show the values there, and a click, a drag or an
 /// arrow key on the canvas moves them without a command.
-fn text_target(app: &PhotocraftApp) -> Option<(u64, Option<u64>, usize, usize)> {
-    app.ui.text_edit.as_ref().map(|edit| (edit.layer, edit.document, edit.caret, edit.anchor))
+/// A type tool preset in force takes the values over from the selected type (#31404).
+fn text_target(app: &PhotocraftApp) -> impl Hash + '_ {
+    let edit = app.ui.text_edit.as_ref().map(|edit| (edit.layer, edit.document, edit.caret, edit.anchor));
+    (edit, crate::type_tool::chosen_preset::in_force(app))
 }
 
 /// The foreground and background colours, for the bars and panels that show them.
@@ -597,9 +601,11 @@ pub(crate) fn show_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, show: fn(&
         .show(ui);
 }
 
-/// The dock's document group includes the status bar, but its memoized tabs and canvas do not.
+/// The dock's document group holds the version of the single status bar, which shows only where no panes do. In the
+/// n-up and Tile layouts the panes' bars are inside the memoized tabs and canvas, so their version is part of
+/// [`canvas`] instead.
 pub(crate) fn canvas_dock(app: &PhotocraftApp) -> u64 {
-    let status = (super::status_bar::shown(app) && !super::status_bar::uses_shell_slot(app)).then(|| status_bar(app));
+    let status = (super::status_bar::shown(app) && !crate::canvas::document_area::panes_show(app)).then(|| status_bar(app));
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (canvas(app), status).hash(&mut hasher);
     hasher.finish()
@@ -695,6 +701,8 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
     let gpu = app.gpu.as_ref().map(|gpu| gpu.canvas_budget());
     // The arranged panes' status bars show the item picked in any status bar's menu, the window's own included.
     let status_item = MemoKey::of(&super::chrome_ui::status_item(&ui.chrome));
+    // One of those bars also shows the status message and the running jobs, as the window's single bar does.
+    let pane_status = (super::status_bar::shown(app) && crate::canvas::document_area::panes_show(app)).then(|| status_bar(app));
     // The canvas shows a stroke at once, so its version never waits with the panels' (`finish_stroke`).
     version_at(
         app,
@@ -702,7 +710,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         (
             documents,
             views,
-            (windows, ui.tool_options.revision(), tools, picker, shape_picker_frame, app.session.prefs().artboard_names_hidden, status_item),
+            (windows, ui.tool_options.revision(), tools, picker, shape_picker_frame, app.session.prefs().artboard_names_hidden, status_item, pane_status),
             sessions,
             editing,
             previews(app),

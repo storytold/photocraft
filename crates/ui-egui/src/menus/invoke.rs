@@ -861,6 +861,11 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             }
         });
     }
+    // New Guides From Shape shows the kinds of guide it added; a refusal keeps the engine's error, so automation tells
+    // a bad request from a fault.
+    if id == "view.newGuidesFromShape" {
+        return crate::canvas::rulers::run_adding_guides(app, id, params);
+    }
     if let Some(up) = crate::move_hover::boundary_command(id) {
         return boundary_step(app, ctx, &params, up).map_err(EngineError::Other);
     }
@@ -1473,22 +1478,21 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         // View › Show › Guides masters Canvas Guides and Artboard Guides (#18533).
         "view.show.guides" => {
             app.sync_document_show();
-            let canvas_only = super::view_cmds::canvas_guides_only(app);
+            let held = super::view_cmds::held_guide_kinds(app);
             let show = app.ui.view.show;
             let (canvas, artboard) = (show.canvas_guides, show.artboard_guides);
-            let (next_canvas, next_artboard) = if canvas_only {
-                (!canvas, artboard)
-            } else {
-                match (canvas, artboard) {
+            let (next_canvas, next_artboard) = match (held.canvas, held.artboard) {
+                (true, false) => (!canvas, artboard),
+                (false, true) => (canvas, !artboard),
+                _ => match (canvas, artboard) {
                     (true, true) => (false, false),
                     (false, false) => (true, false),
                     (true, false) => (true, true),
                     (false, true) => (true, false),
-                }
+                },
             };
             app.set_show_guide_kinds(next_canvas, next_artboard);
-            let shown = next_canvas || (!canvas_only && next_artboard);
-            app.ui.extras.guides = shown;
+            let shown = super::view_cmds::checked(app, id) == Some(true);
             if shown {
                 app.ui.view.extras = true;
             }
