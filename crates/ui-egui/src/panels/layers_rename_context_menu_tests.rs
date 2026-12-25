@@ -19,8 +19,10 @@ fn text(h: &H) -> Option<String> {
     field(h).map(|(text, _)| text)
 }
 
-/// Picks `label` in the name field's right-click menu.
+/// Picks `label` in the name field's right-click menu, well after any other click: egui counts presses of any button
+/// into one click run, and a second press of a run selects the word under it, which disables Select All.
 fn pick(h: &mut H, label: &str) {
+    h.run_steps(60);
     let at = field(h).expect("the name field is open").1;
     right_click(h, at);
     let item = menu_item(h, label).unwrap_or_else(|| panic!("the text menu has {label}"));
