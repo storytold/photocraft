@@ -181,6 +181,14 @@ pub(crate) fn settle(app: &mut PhotocraftApp) {
     }
 }
 
+/// Ends the mode as soon as command `id` switched documents: switching back before the next frame must not bring the
+/// comparison back.
+pub(crate) fn settle_after(app: &mut PhotocraftApp, id: &str) {
+    if id == "document.activate" {
+        settle(app);
+    }
+}
+
 /// The regions that ran before the change show it in the next pass, and assistive technology hears `message`.
 fn changed(app: &mut PhotocraftApp, message: &str) {
     app.commands_run += 1;
@@ -371,8 +379,10 @@ impl RasterSource for BeforePicture {
     }
 }
 
-/// The canvas of the compared document this pass.
+/// A canvas this pass.
 pub(crate) struct CompareCanvas<'a> {
+    /// The document's index in the session when this is its own canvas, not another view of it.
+    pub own: Option<usize>,
     pub rect: Rect,
     pub view: &'a CanvasView,
     pub output: Option<u32>,
@@ -382,8 +392,11 @@ pub(crate) struct CompareCanvas<'a> {
 }
 
 /// The opened image left of the line, and the line, over the picture of the active document's own canvas. `frame` gives
-/// the display the canvas picture's grid and edge.
+/// the display the canvas picture's grid and edge. Draws nothing on any other canvas.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareCanvas<'_>, frame: impl for<'d> Fn(RasterDisplay<'d>) -> RasterDisplay<'d>) {
+    if canvas.own.is_none() || app.session.active_index() != canvas.own {
+        return;
+    }
     let Some(compare) = shown(app).copied() else { return };
     let Some(state) = app.session.active() else { return };
     let position = compare.position.unwrap_or_else(|| image_centre(canvas.view, state.doc.size));

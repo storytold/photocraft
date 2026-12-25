@@ -587,11 +587,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             }
         }
         pasteboards(app, ui, body.rect, idx, border, label.clone());
-        if primary && app.session.active_index() == Some(idx) {
-            let canvas = super::compare_split::CompareCanvas { rect: body.rect, view: &space.view, output, label: &label, grid: checker.is_some() };
-            let frame = Frame { checker: checker.as_ref(), edge: border == PageBorder::Line, mapping: None, pattern, region: None, region_fill: None };
-            super::compare_split::show(app, ui, &canvas, |display| frame.apply(display));
-        }
+        let own = primary.then_some(idx);
+        let compare = super::compare_split::CompareCanvas { own, rect: body.rect, view: &space.view, output, label: &label, grid: checker.is_some() };
+        let frame = Frame { checker: checker.as_ref(), edge: border == PageBorder::Line, mapping: None, pattern, region: None, region_fill: None };
+        super::compare_split::show(app, ui, &compare, |display| frame.apply(display));
         let ruler = ruler_guide(&body.env);
         super::rulers::guide_pointer(ui.ctx(), &space.view, ruler);
         guides = super::rulers::show(app, ui, host, ruler);
