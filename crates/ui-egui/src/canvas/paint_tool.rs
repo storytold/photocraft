@@ -537,6 +537,7 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     // interpolates size and opacity across the segment. A "Choose an object" press is no stroke: it
     // takes no anchor, so a ⇧-click stays the click and never becomes a rectangle (#17620).
     let connects = crate::stroke_constraint::connects(tool) && !crate::adjustment_brush::choosing(app, tool);
+    crate::eraser_ui::track_history_press(app, mods.alt);
     let previous = if mods.shift && connects { super::strokes::previous_stroke_end(app, tool) } else { None };
     // An Eraser that erases to history paints with the session brush, not a stylus eraser's borrowed tip: it
     // snaps with that size, though the tool is still the Eraser here.

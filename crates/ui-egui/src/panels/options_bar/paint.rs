@@ -273,8 +273,8 @@ fn apply_values(app: &mut PhotocraftApp, tool: Tool, brush: &mut BrushSettings, 
     }
     m.sample_all_layers = after.mixer.sample_all_layers;
     m.solid_colors_only = after.mixer.solid_colors_only;
+    crate::eraser_ui::set_erase_to_history(app, after.erase_to_history);
     let o = &mut app.ui.tool_options;
-    o.erase_to_history = after.erase_to_history;
     if o.pencil_auto_erase != after.auto_erase {
         o.pencil_auto_erase = after.auto_erase;
         app.last_pencil_auto_erase = None;

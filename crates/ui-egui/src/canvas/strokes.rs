@@ -970,8 +970,14 @@ fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
     }
     // Where the next ⇧-click line starts: where the live stroke's paint ended, as the commit takes its pixels.
     let live_smoothing = app.live_stroke.as_ref().map(|l| l.smoothing.clone());
+    let mut history_changed = false;
     if connects && app.session.active().is_some() {
-        set_stroke_end(app, &d, live_smoothing.as_ref());
+        history_changed = crate::eraser_ui::history_changed_since_press(app, &d);
+        if history_changed {
+            app.last_stroke_end = None;
+        } else {
+            set_stroke_end(app, &d, live_smoothing.as_ref());
+        }
         app.pencil_auto_erase_chain = None;
     }
     if d.tool == Tool::MixerBrush {
@@ -1008,8 +1014,12 @@ fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
         let (background, from_live) = commit_brush_stroke(app, &d, new_layer.as_ref().map(|(key, _)| key.as_str()));
         crate::rasterize_prompt::name_brush_new_layer_step(app, new_layer);
         // A commit that rendered the stroke again used the session's Smoothing, which changed during the drag: the
-        // paint ends where that leaves it.
-        if !from_live && crate::stroke_constraint::connects(d.tool) && live_smoothing.is_some_and(|smoothing| smoothing != app.session.tools.brush.smoothing) {
+        // paint ends where that leaves it, unless the stroke changed Erase to History: it keeps no end.
+        if !from_live
+            && !history_changed
+            && crate::stroke_constraint::connects(d.tool)
+            && live_smoothing.is_some_and(|smoothing| smoothing != app.session.tools.brush.smoothing)
+        {
             set_stroke_end(app, &d, None);
         }
         if let (Some(mut chain), Some(background)) = (d.pencil_auto_erase_chain, background) {
@@ -1302,6 +1312,10 @@ pub(crate) fn set_eraser_mode(app: &mut PhotocraftApp, mode: &str) {
 #[cfg(test)]
 #[path = "eraser_shift_click_mode_change_tests.rs"]
 mod eraser_shift_click_mode_change_tests;
+
+#[cfg(test)]
+#[path = "eraser_shift_click_history_change_tests.rs"]
+mod eraser_shift_click_history_change_tests;
 
 #[cfg(test)]
 #[cfg(test)]
