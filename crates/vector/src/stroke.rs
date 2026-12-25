@@ -407,6 +407,9 @@ fn dash_polyline_budgeted(pl: &Polyline, pattern: &[f64], offset: f64, steps_lef
     }
     let mut out = Vec::new();
     let mut cur: Option<Polyline> = if idx.is_multiple_of(2) { Some(Polyline { pts: vec![pts[0]], knot: vec![true], closed: false }) } else { None };
+    // An interior vertex can revisit the start. Track gaps along the path instead of comparing endpoints.
+    let mut leading_gap = false;
+    let mut trailing_gap = false;
     'walk: for (wi, w) in pts.windows(2).enumerate() {
         let (a, b) = (w[0], w[1]);
         let b_knot = knot_at(wi + 1);
@@ -419,6 +422,7 @@ fn dash_polyline_budgeted(pl: &Polyline, pattern: &[f64], offset: f64, steps_lef
                 // patterns; commands reject such patterns before mutating the document) or
                 // dashes below the coordinates' precision: keep the dashes made so far and draw
                 // the rest of the line solid rather than dropping the whole stroke (#5195).
+                trailing_gap = false;
                 let here = if pos > 0.0 { add(a, mul(sub(b, a), pos / seg)) } else { a };
                 let rest = cur.get_or_insert_with(|| Polyline { pts: vec![here], knot: vec![true], closed: false });
                 for (j, p) in pts.iter().enumerate().skip(wi + 1) {
@@ -435,6 +439,10 @@ fn dash_polyline_budgeted(pl: &Polyline, pattern: &[f64], offset: f64, steps_lef
             if let Some(c) = cur.as_mut() {
                 c.pts.push(p);
                 c.knot.push(!at_end || b_knot);
+                trailing_gap = false;
+            } else if step > 0.0 {
+                leading_gap |= out.is_empty();
+                trailing_gap = true;
             }
             if left <= 1e-12 {
                 idx = (idx + 1) % pat.len();
@@ -455,17 +463,14 @@ fn dash_polyline_budgeted(pl: &Polyline, pattern: &[f64], offset: f64, steps_lef
     {
         out.push(c);
     }
-    if pl.closed {
+    if pl.closed && !leading_gap && !trailing_gap {
         // A dash that crosses the closing vertex has a join there, not two caps.
         // Preserve knot flags when stitching the tail onto the first dash.
-        let seam = pl.pts.first().copied();
-        let wraps = out.first().and_then(|d| d.pts.first()).copied() == seam && out.last().and_then(|d| d.pts.last()).copied() == seam;
-        if wraps && out.len() == 1 {
+        if out.len() == 1 {
             if let Some(dash) = out.first_mut() {
                 dash.closed = true;
             }
-        } else if wraps
-            && out.len() > 1
+        } else if out.len() > 1
             && let Some(mut tail) = out.pop()
             && let Some(first) = out.first_mut()
         {
@@ -521,6 +526,26 @@ mod tests {
         let full = dash_polyline(&square, &[80.0, 2.0], 0.0);
         assert_eq!(full.len(), 1);
         assert!(full[0].closed);
+        // The last on interval ends exactly at the seam, before the next gap starts.
+        let exact = dash_polyline(&square, &[8.0, 8.0], 0.0);
+        assert_eq!(exact[0].pts, [(0.0, 8.0), (0.0, 0.0), (8.0, 0.0)]);
+    }
+
+    #[test]
+    fn revisiting_the_start_inside_a_dashed_path_keeps_the_caps() {
+        // Two loops of length 40 and 32 share the same corner.
+        let pl = line(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0), (-8.0, 0.0), (-8.0, -8.0), (0.0, -8.0)], true);
+        let first = dash_polyline(&pl, &[40.0, 40.0], 0.0);
+        assert_eq!(first, [line(&pl.pts[..5], false)], "the second loop is a gap");
+        let second = dash_polyline(&pl, &[32.0, 40.0], 32.0);
+        assert_eq!(second, [line(&[(0.0, 0.0), (-8.0, 0.0), (-8.0, -8.0), (0.0, -8.0), (0.0, 0.0)], false)], "the first loop is a gap");
+        let separate = dash_polyline(&pl, &[8.0, 24.0, 8.0, 40.0], 0.0);
+        assert_eq!(separate.len(), 2, "the two ends of the first loop are separate dashes");
+
+        // With no budget left the solid fallback covers both sides, even at a gap offset.
+        let mut budget = 0;
+        let solid = dash_polyline_budgeted(&pl, &[32.0, 40.0], 32.0, &mut budget);
+        assert!(solid[0].closed);
     }
 
     #[test]
