@@ -110,6 +110,16 @@ fn a_brush_pose_that_sets_the_pressure_needs_no_pen() {
     });
     assert_eq!(warnings(&h), 0);
     let tools = &mut h.state_mut().session.tools;
+    tools.brush.pose.enabled = false;
+    tools.brush_changed();
+    h.run_steps(3);
+    assert_eq!(warnings(&h), 1, "without the pose the control needs a pen again");
+    let tools = &mut h.state_mut().session.tools;
+    tools.brush.pose.enabled = true;
+    tools.brush_changed();
+    h.run_steps(3);
+    assert_eq!(warnings(&h), 0);
+    let tools = &mut h.state_mut().session.tools;
     tools.brush.pose.override_pressure = false;
     tools.brush_changed();
     h.run_steps(3);

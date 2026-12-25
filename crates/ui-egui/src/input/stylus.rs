@@ -230,8 +230,9 @@ impl Stylus {
         self.pose = sample.map(PenSample::of_pointer);
         if let Some(p) = self.pose {
             self.peak = self.peak.max(p.pressure);
-            // Automation's simulated pen reaches the app only here; a mouse reads as full pressure with no tilt.
-            if p.pressure < 1.0 || p.tilt_x != 0.0 || p.tilt_y != 0.0 || p.rotation != 0.0 {
+            // Automation's simulated pen reaches the app only here; a mouse reads as full pressure with no tilt and
+            // no rotation report, so a pen also shows by saying whether it reports rotation (a zero reading included).
+            if p.pressure < 1.0 || p.tilt_x != 0.0 || p.tilt_y != 0.0 || p.rotation != 0.0 || p.rotation_available.is_some() {
                 self.feed.seen.store(true, Ordering::Relaxed);
             }
         }
