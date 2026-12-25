@@ -46,6 +46,12 @@ fn brush_escape_keeps_the_selection_and_adds_no_history_state() {
     assert_eq!(history(&h), steps, "no Deselect state");
     escape(&mut h);
     assert_eq!(selection_bounds(&h), Some(SELECTED), "a second Escape changes nothing either");
+    // #33404: the Blur tool too.
+    h.state_mut().ui.tool = Tool::Blur;
+    h.run_steps(2);
+    escape(&mut h);
+    assert_eq!(selection_bounds(&h), Some(SELECTED), "Blur keeps the selection");
+    assert_eq!(history(&h), steps, "Blur adds no Deselect state");
     assert!(!h.state().ui.status_error, "no error: {}", h.state().ui.status);
 }
 
