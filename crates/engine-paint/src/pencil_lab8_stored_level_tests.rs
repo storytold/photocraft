@@ -157,6 +157,7 @@ fn a_deeper_document_keeps_the_exact_colour() {
         );
         clicked(&mut s, click(rgb, true));
         assert!(samples(&s, 12).iter().zip(&exact).all(|(got, want)| (got - want).abs() < 1e-4));
-        assert_eq!(clicked(&mut s, click(rgb, true)) == [255, 0, 0], toggles, "the second click with {rgb:?}");
+        let expected = if toggles { [255, 0, 0] } else { lab(&exact) };
+        assert_eq!(clicked(&mut s, click(rgb, true)), expected, "the second click with {rgb:?}");
     }
 }

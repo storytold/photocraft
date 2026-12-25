@@ -571,7 +571,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
                 // Not in #11940: Pencil Auto Erase keeps the plain background colour.
                 auto_erase_background = Some(apply_auto_erase(
                     &mut brush,
-                    surf,
+                    (surf, sel.is_some()),
                     pts.first(),
                     fg,
                     bitmap_raw_bg.unwrap_or(auto_erase_bg),
@@ -716,17 +716,19 @@ fn erase_inks(
 /// layer would store it (its mode and depth) against the pixel, its alpha aside, so one level
 /// off paints the foreground. In a CMYK layer a foreground picked as CMYK is probed as the inks
 /// the stroke paints (#13060), not as its RGB stand-in converted back. An 8- or 16-bit Lab layer
-/// compares 8-bit levels (#28550, #32220).
+/// compares 8-bit levels (#28550, #32220); in 16 bit only for the strokes #32220 measured, so one with
+/// a selection (`selected`), in Behind or Clear mode, or started with a pen below full pressure keeps
+/// the exact match.
 fn apply_auto_erase(
     brush: &mut BrushSettings,
-    surf: &Surface,
+    (surf, selected): (&Surface, bool),
     start: Option<&StrokePoint>,
     fg: [f32; 4],
     bg: [f32; 4],
     bg_inks: Option<[f32; 4]>,
     background: Option<bool>,
 ) -> bool {
-    let background = background.unwrap_or_else(|| start.is_some_and(|point| matches_auto_erase_foreground(brush, surf, point, fg)));
+    let background = background.unwrap_or_else(|| start.is_some_and(|point| matches_auto_erase_foreground(brush, surf, selected, point, fg)));
     if background {
         brush.color = bg;
         brush.color_cmyk = bg_inks.map(|inks| ([bg[0], bg[1], bg[2]], inks));
@@ -734,7 +736,7 @@ fn apply_auto_erase(
     background
 }
 
-fn matches_auto_erase_foreground(brush: &BrushSettings, surf: &Surface, p0: &StrokePoint, fg: [f32; 4]) -> bool {
+fn matches_auto_erase_foreground(brush: &BrushSettings, surf: &Surface, selected: bool, p0: &StrokePoint, fg: [f32; 4]) -> bool {
     let c = surf.rgba(p0.x.floor() as i32, p0.y.floor() as i32);
     let format = surf.format();
     let mut px = photocraft_raster::from_rgba(&format, [fg[0], fg[1], fg[2], 1.0]);
@@ -751,8 +753,15 @@ fn matches_auto_erase_foreground(brush: &BrushSettings, surf: &Surface, p0: &Str
     // 128 of the 32768 steps share a level; the pixel's a and b are scaled a little differently from the foreground's
     // (255 / 256), so there too the Pencil's own pixel misses for some colours (#32220). Compared as stored: outside
     // sRGB two Lab colours can read as the same RGB.
+    // 16-bit strokes outside what was measured keep the exact match below (#32220). A mouse has full pressure.
+    let measured_16 = !selected && !brush.behind && !brush.erase && !(p0.pressure_present && p0.pressure < 1.0);
+    let levelled = match format.sample {
+        photocraft_color::SampleType::U8 => true,
+        photocraft_color::SampleType::U16 => measured_16,
+        photocraft_color::SampleType::F32 => false,
+    };
     if format.mode == photocraft_color::ColorMode::Lab
-        && format.sample != photocraft_color::SampleType::F32
+        && levelled
         && let [l, a, b, ..] = px[..]
     {
         // The 15-bit steps of a full sample: L x 327.68, (a + 128) x 128.
@@ -1341,7 +1350,7 @@ impl LiveStroke {
             let fg = bitmap_fg.unwrap_or_else(|| table.as_ref().map_or(fg, |t| table_color(t, fg)));
             Some(apply_auto_erase(
                 &mut brush,
-                surf,
+                (surf, sel.is_some()),
                 pts.first(),
                 fg,
                 bitmap_raw_bg.unwrap_or(auto_erase_bg),

@@ -46,3 +46,39 @@ fn about_one_8_bit_level_counts_as_the_foreground() {
     }
     assert!(paints_background(&neutral, [16448; 3], 0.5), "a half-transparent pixel compares by its own colour");
 }
+
+#[test]
+fn unmeasured_strokes_keep_the_exact_match() {
+    // L 50, a 0, b 0, and a pixel 64 steps lighter: the same 8-bit level, another 16-bit value.
+    let format = photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Lab, photocraft_color::SampleType::F32, true);
+    let color = photocraft_raster::to_rgba(&format, &[0.5, 128.0 / 255.0, 128.0 / 255.0, 1.0]);
+    for (case, selected, extra, pressure, background) in [
+        ("a mouse", false, json!({}), None, true),
+        ("a pen at full pressure", false, json!({}), Some(1.0), true),
+        ("a lighter pen", false, json!({}), Some(0.5), false),
+        ("a selection", true, json!({}), None, false),
+        ("Behind", false, json!({"mode": "behind"}), None, false),
+        ("Clear", false, json!({"mode": "clear"}), None, false),
+    ] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 16, "height": 16, "mode": "lab", "depth": 16, "background": "white"})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        s.execute("tools.setColors", json!({"foreground": color, "background": "#ffffff"})).unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        s.edit("start pixel", |doc, _| {
+            let bounds = doc.bounds();
+            let px = [16448.0 / 32768.0, 16384.0 / 32640.0, 16384.0 / 32640.0, 1.0];
+            doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(bounds, &px);
+            Ok(())
+        })
+        .unwrap();
+        if selected {
+            s.execute("select.all", json!({})).unwrap();
+        }
+        let point = pressure.map_or_else(|| json!([8, 8]), |v| json!([8, 8, v]));
+        let mut p = json!({"points": [point], "size": 3, "autoErase": true, "smoothing": 0.0});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        assert_eq!(LiveStroke::begin_with(&s, "paint.pencil", &p).unwrap().auto_erase_background, Some(background), "live, {case}");
+        assert_eq!(s.execute("paint.pencil", p).unwrap()["autoEraseBackground"], background, "committed, {case}");
+    }
+}
