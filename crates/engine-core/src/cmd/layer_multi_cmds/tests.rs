@@ -41,6 +41,18 @@ fn duplicates_are_numbered_not_stacked() {
     // Names that merely contain "copy" keep it.
     assert_eq!(doc.copy_name("Copywriting"), "Copywriting copy");
     assert_eq!(doc.copy_name("A copyedit"), "A copyedit copy");
+    // A numbered copy counts on although the lower numbers are free (#32914); one without a number does not.
+    for (source, copy) in [("Top copy 4", "Top copy 5"), ("A copy 02", "A copy 3"), ("B copy", "B copy 2"), ("Top", "Top copy")] {
+        s.execute("layer.new.layer", json!({"name": source})).unwrap();
+        s.execute("layer.duplicate", json!({})).unwrap();
+        assert_eq!(name(&s), copy);
+    }
+    // A number that leaves no room to count on starts over instead of failing.
+    assert_eq!(s.active().unwrap().doc.copy_name("C copy 18446744073709551615"), "C copy");
+    // The last number is still counted on to; once it is taken, the copy starts over.
+    assert_eq!(s.active().unwrap().doc.copy_name("C copy 18446744073709551614"), "C copy 18446744073709551615");
+    s.execute("layer.new.layer", json!({"name": "C copy 18446744073709551615"})).unwrap();
+    assert_eq!(s.active().unwrap().doc.copy_name("C copy 18446744073709551614"), "C copy");
 }
 
 fn session(depth: u32) -> Session {
