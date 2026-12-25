@@ -732,7 +732,7 @@ fn clone_source_errors_and_overlay() {
     assert!(s.execute("cloneSource.overlay", json!({"blend": "screen"})).is_err());
     let v: Value = s.execute("cloneSource.set", json!({"source": [1, 1], "width": 5000, "rotation": 270})).unwrap();
     assert_eq!(v["width"], json!(1000.0));
-    assert_eq!(v["rotation"], json!(-90.0));
+    assert_eq!(v["rotation"], json!(270.0));
 }
 
 fn shape_fill(s: &Session, id: LayerId) -> Option<Fill> {

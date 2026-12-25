@@ -42,6 +42,14 @@ struct Want {
     revision: u64,
     /// The preview's document, which holds the moving content.
     moving: Arc<Document>,
+    /// How the box reads its texels now ([`super::OpenPreview::bare`]): a composite that lays the layer's
+    /// opacity and fill on itself takes them without.
+    bare: bool,
+    /// Whether a composite has read the box's texels ([`super::OpenPreview::styled`]): without the layer's opacity and
+    /// fill, which it, or the canvas tinting the texels, lays on once.
+    composited: bool,
+    /// Whether the texels go back into the layer's place in the live document ([`super::preview::Flat::in_place`]).
+    in_place: bool,
 }
 
 impl Want {
@@ -52,13 +60,17 @@ impl Want {
             && self.revision == other.revision
             && Arc::ptr_eq(&self.live, &other.live)
             && Arc::ptr_eq(&self.moving, &other.moving)
+            && self.bare == other.bare
+            && self.composited == other.composited
+            && self.in_place == other.in_place
     }
 }
 
 /// Sets the moving type again at the open box's scale when the box is larger than its texels
 /// (see the module docs), in the background, and shows the result once it lands. Only a lone
 /// editable type layer with nothing composited onto its texels that would not scale with it: no
-/// mask, style, clipping group, adjustment over it or warp.
+/// mask, style, clipping group, adjustment over it or warp. A layer over it that blends with it
+/// does not stop it: the box composites the sharpened texels in the type's place (#27067).
 pub fn sharpen_type(app: &mut PhotocraftApp) {
     let max_side = max_side(app);
     let want = wanted(app, max_side);
@@ -145,7 +157,8 @@ fn wanted(app: &PhotocraftApp, max_side: usize) -> Option<Want> {
     let (Some(t), Some(pv), Some(st)) = (&app.ui.transform, app.transform_preview.as_ref(), app.session.active()) else { return None };
     if st.doc.id != pv.doc.id
         || !pv.ready()
-        || pv.styled.is_some()
+        // Styled for a layer over it that blends with it alone: the composite takes the texels at any size.
+        || (pv.styled.is_some() && crate::transform_fx::blends_with_backdrop(&st.doc, LayerId(t.layer)))
         || pv.clip.as_ref().is_some_and(super::clip::ClipPreview::grouped)
         || pv.several.is_some()
         || pv.other_texels.is_some()
@@ -183,7 +196,18 @@ fn wanted(app: &PhotocraftApp, max_side: usize) -> Option<Want> {
     if k < 2.0 || k <= density {
         return None;
     }
-    Some(Want { id, scale: k, area, live: st.doc.clone(), revision: st.revision, moving: pv.doc.clone() })
+    let in_place = super::has_uncovered_over(&st.doc, id);
+    Some(Want {
+        id,
+        scale: k,
+        area,
+        live: st.doc.clone(),
+        revision: st.revision,
+        moving: pv.doc.clone(),
+        bare: pv.bare,
+        composited: pv.styled.is_some(),
+        in_place,
+    })
 }
 
 /// The moving type set again at `want.scale`, its texels covering `want.area` scaled by it. Runs
@@ -219,7 +243,10 @@ fn render(want: &Want, max_side: usize, canceled: &dyn Fn() -> bool) -> Result<T
     let k = want.scale as i32;
     let a = want.area;
     let at = photocraft_geom::Rect::new(a.x0 * k, a.y0 * k, a.x1 * k, a.y1 * k);
-    let ((image, uv), _) = super::preview::moving_preview_image(&scaled, want.id, None, at, max_side, super::preview::Flat::box_phase(false, false), &[]);
+    // As the box reads its texels now: bare under a composite that lays the opacity and fill on itself, and still
+    // without them once that composite is gone, as the canvas tints the texels with them then.
+    let flat = super::preview::Flat::box_phase(want.bare, want.composited).in_place(want.in_place);
+    let ((image, uv), _) = super::preview::moving_preview_image(&scaled, want.id, None, at, max_side, flat, &[]);
     Ok((image, uv))
 }
 

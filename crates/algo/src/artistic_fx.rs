@@ -376,6 +376,27 @@ fn texturize_by(win: &mut Win, kind: &str, scaling: f32, relief: f32, light: &st
     }
 }
 
+/// Texturizer filter: adds the lit slope of the texture to all three channels alike, so dark and
+/// light colours get the same relief. The added amount averages zero and grows with `relief`.
+fn texturize_added(win: &mut Win, kind: &str, scaling: f32, relief: f32, light: &str, invert: bool) {
+    /// Levels (0–1) added per unit of relief and of texture slope.
+    const GAIN: f32 = 0.145;
+    if relief <= 0.0 {
+        return;
+    }
+    let s = (scaling / 100.0).clamp(0.5, 2.0);
+    let (lx, ly) = light_dir(light);
+    let k = relief * GAIN * if invert { -1.0 } else { 1.0 };
+    for i in 0..win.c.len() {
+        let (x, y) = win.xy(i);
+        let (fx, fy) = (x as f32, y as f32);
+        let gx = (texture(kind, fx + 1.0, fy, s) - texture(kind, fx - 1.0, fy, s)) * 0.5;
+        let gy = (texture(kind, fx, fy + 1.0, s) - texture(kind, fx, fy - 1.0, s)) * 0.5;
+        let add = -(gx * lx + gy * ly) * k;
+        win.c[i] = map(win.c[i], |v| clamp01(v + add));
+    }
+}
+
 /// Closest and second-closest jittered cell points (distances and the closest point).
 fn voronoi(x: f32, y: f32, cell: f32, seed: u32) -> (f32, f32, (f32, f32)) {
     let (cx, cy) = ((x / cell).floor() as i32, (y / cell).floor() as i32);
@@ -435,7 +456,10 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::SprayedStrokes => g("sprayRadius").ceil() as i32 + (g("strokeLength") / 2.0) as i32 + 3,
         F::SumiE => gs(g("strokeWidth") * 0.2) + (g("strokeWidth") / 2.0) as i32 + 2,
         F::Glass => (g("distortion") * 2.0).ceil() as i32 + 2,
-        F::OceanRipple => (g("rippleMagnitude") * 0.9).ceil() as i32 + 2,
+        F::OceanRipple => {
+            let (amplitude, drift) = ocean_ripple_shift(g("rippleMagnitude"));
+            (amplitude + drift).ceil() as i32 + 2
+        }
         F::BasRelief => gs(basrelief_sigma(e)) + 2,
         F::Charcoal => gs(1.0) + 2,
         F::Chrome => gs(1.0 + g("smoothness") * 0.4) + 2,
@@ -932,6 +956,12 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
     true
 }
 
+/// Ocean Ripple's noise amplitude and its drift, in pixels per axis. Both grow much faster than
+/// Ripple Magnitude: low values only bend the picture, high values tear it apart.
+fn ocean_ripple_shift(magnitude: f32) -> (f32, f32) {
+    (0.9 * magnitude + magnitude.powi(4) / 3200.0, magnitude * magnitude / 32.0)
+}
+
 /// Distort filters.
 fn apply_distort(e: &GalleryEffect, win: &mut Win) -> bool {
     let g = |k: &str| e.get(k);
@@ -971,13 +1001,14 @@ fn apply_distort(e: &GalleryEffect, win: &mut Win) -> bool {
         }
         F::OceanRipple => {
             let s = 2.0 + g("rippleSize") * 1.2;
-            let mag = g("rippleMagnitude") * 0.9;
+            // Reading from below and to the right moves the content up and to the left.
+            let (amplitude, drift) = ocean_ripple_shift(g("rippleMagnitude"));
             let src = Win { r: win.r, w, h, c: win.c.clone() };
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let (fx, fy) = (x as f32 / s, y as f32 / s);
-                let dx = (vnoise(fx, fy, 111) - 0.5) * 2.0 * mag;
-                let dy = (vnoise(fx, fy, 112) - 0.5) * 2.0 * mag;
+                let dx = (vnoise(fx, fy, 111) - 0.5) * 2.0 * amplitude + drift;
+                let dy = (vnoise(fx, fy, 112) - 0.5) * 2.0 * amplitude + drift;
                 win.c[i] = src.sample(x as f32 + 0.5 + dx, y as f32 + 0.5 + dy);
             }
         }
@@ -1064,10 +1095,16 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
                 .collect();
             line_blur(&mut n, 1, w, h, direction(e.choice("strokeDirection")), r);
             let sd = 0.2887 / ((2 * r + 1) as f32).sqrt();
+            // The tone where ink starts: below everything at Balance 0, mid grey from 50 up. Above
+            // 50 the mid tones are darkened instead, so that white stays paper and black stays ink.
+            let start = (2.0 * bal - 0.5).min(0.5);
+            let darken = (bal - 0.5).max(0.0) * 0.6;
             for i in 0..win.c.len() {
-                let z = (n[i] - 0.5) / sd;
-                let t = l[i] + z * 0.16;
-                win.c[i] = mix(bg, fg, smoothstep(bal + 0.04, bal - 0.04, t));
+                // Unblurred dots keep their even spread, so their ink follows the tone.
+                let noise = if r == 0 { n[i] - 0.5 } else { ((n[i] - 0.5) / sd).clamp(-2.5, 2.5) * 0.16 };
+                let v = clamp01(l[i]);
+                let t = v - darken * v * (1.0 - v) + noise;
+                win.c[i] = if t < start { fg } else { bg };
             }
         }
         F::HalftonePattern => {
@@ -1336,7 +1373,7 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
                 win.c[i] = mix(col, fg, border);
             }
         }
-        F::Texturizer => texturize(win, e.choice("texture"), g("scaling"), g("relief"), e.choice("light"), e.flag("invert")),
+        F::Texturizer => texturize_added(win, e.choice("texture"), g("scaling"), g("relief"), e.choice("light"), e.flag("invert")),
         _ => return false,
     }
     true
