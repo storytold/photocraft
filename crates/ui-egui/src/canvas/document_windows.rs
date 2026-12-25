@@ -1154,11 +1154,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         follow_os_window(app, ui.ctx(), id, output.response.id);
         // After the OS's report of this pass, which still has the window where it was.
-        if let Some(place) = resized_to
-            && let Some((_, rect)) = app.ui.document_windows.floating.iter_mut().find(|(group, _)| group.id == id)
-        {
-            *rect = place;
-        }
+        keep_resized_place(app, id, resized_to);
         if let Some((_, restore_minimized)) = raise.filter(|(window, _)| *window == id) {
             raise_window(ui.ctx(), output.response.id, restore_minimized);
         }
@@ -1531,6 +1527,15 @@ fn fitted_bottom(top: f32, bottom: f32, fitted: f32, owed: f32, row: f32) -> (f3
         owed += placed - wanted;
     }
     (placed, owed)
+}
+
+/// Keeps `place`, where a zoom or a fit has just put the floating window `id` ([`FitFillWindow::place`]).
+fn keep_resized_place(app: &mut PhotocraftApp, id: u64, place: Option<Rect>) {
+    if let Some(place) = place
+        && let Some((_, rect)) = app.ui.document_windows.floating.iter_mut().find(|(group, _)| group.id == id)
+    {
+        *rect = place;
+    }
 }
 
 /// Keeps the rect the floating window `window` is placed at (`DocumentWindow::first_placed`, the container `container`)
