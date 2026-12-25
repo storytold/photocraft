@@ -159,6 +159,10 @@ impl Session {
         if id == crate::adjust_cmds::SELECTIVE_COLOR_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::selective_color_refusal(self, &run_params)?;
         }
+        // Crop and Straighten Photos with several layers selected likewise (#29953).
+        if id == "file.automate.cropAndStraightenPhotos" && crate::float_cmds::drops_for(self, id) {
+            crate::photo_cmds::several_layers_refusal(self)?;
+        }
         // Threshold on an empty pixel layer likewise (#26665).
         if id == crate::adjust_cmds::THRESHOLD_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::threshold_refusal(self, &run_params)?;
