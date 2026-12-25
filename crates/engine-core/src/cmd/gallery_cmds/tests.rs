@@ -181,6 +181,7 @@ fn gallery_checks_the_document_before_editing_but_still_lists_effects() {
         }
         let doc = s.active().unwrap().doc.clone();
         let before = s.active().unwrap().history.past_len();
+        let journaled = s.journal.len();
         let cmd = "filter.filterGallery";
         let reason = s.disabled_reason(cmd).unwrap();
         assert!(reason.contains(why), "{reason}");
@@ -188,6 +189,7 @@ fn gallery_checks_the_document_before_editing_but_still_lists_effects() {
         assert!(err.to_string().contains(&reason));
         assert!(s.execute(cmd, json!({"list":true})).unwrap()["filters"].is_array());
         assert_eq!(s.active().unwrap().history.past_len(), before);
+        assert_eq!(s.journal.len(), journaled, "neither the refusal nor the query is a step to repeat");
         assert!(s.active().unwrap().doc == doc);
     }
 }

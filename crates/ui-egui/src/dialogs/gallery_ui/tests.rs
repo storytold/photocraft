@@ -2,7 +2,7 @@ use super::*;
 
 fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    app.session.execute("file.new", json!({"width": 90, "height": 60, "depth": 16})).unwrap();
+    app.session.execute("file.new", json!({"width": 90, "height": 60})).unwrap();
     app.session.execute("layer.new.layer", json!({})).unwrap();
     app.session
         .edit("paint", |doc, active| {
@@ -229,7 +229,7 @@ fn native_component_gallery_previews_match_commit_and_capture_the_target() {
 fn photo_app() -> Box<PhotocraftApp> {
     let (w, h) = (240, 160);
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    app.session.execute("file.new", json!({"width": w, "height": h, "depth": 16})).unwrap();
+    app.session.execute("file.new", json!({"width": w, "height": h})).unwrap();
     app.session.execute("layer.new.layer", json!({})).unwrap();
     app.session
         .edit("paint", |doc, active| {

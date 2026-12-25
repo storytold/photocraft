@@ -258,7 +258,7 @@ impl Session {
             return Err(why.into());
         }
         // A catalogue request reads no pixels, even if the current layer cannot be filtered.
-        if spec.id == "filter.filterGallery" && params.get("list").and_then(Value::as_bool) == Some(true) {
+        if crate::gallery_cmds::is_catalogue_query(spec.id, params) {
             return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
         }
         if let Some(why) = crate::gallery_cmds::mode_refusal(self, spec.id, params) {

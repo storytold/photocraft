@@ -137,6 +137,11 @@ pub fn catalogue() -> Value {
     json!({"categories": photocraft_algo::GALLERY_CATEGORIES, "filters": filters})
 }
 
+/// Whether the call only asks for the catalogue: it reads no pixels and edits nothing.
+pub(crate) fn is_catalogue_query(id: &str, p: &Value) -> bool {
+    id == "filter.filterGallery" && p.get("list").and_then(Value::as_bool) == Some(true)
+}
+
 /// Check a new gallery stack before the pixel-layer check can offer rasterization.
 /// Individual effects and existing smart filters keep their own rendering paths.
 pub(crate) fn mode_refusal(s: &Session, id: &str, p: &Value) -> Option<String> {
