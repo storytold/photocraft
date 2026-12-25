@@ -255,6 +255,8 @@ pub struct Session {
     /// Typed, one-shot destination brush for the desktop's deferred tool-preset preflight. This
     /// keeps loaded tile resources out of JSON command parameters.
     pub(crate) staged_tool_preset_brush_base: Option<(String, photocraft_paint::BrushSettings)>,
+    /// One native canvas drop, only for the matching Place Embedded dispatch.
+    staged_place: Option<(String, std::sync::Weak<Vec<u8>>)>,
     /// Log of executed commands (for action recording and debugging).
     pub journal: Vec<(String, Value)>,
     /// Text layer changed by the last journal entry, for folding Type tool keystrokes.

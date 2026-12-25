@@ -2425,3 +2425,48 @@ fn a_reversed_page_range_dropped_on_the_canvas_places_its_first_page() {
     let contents = smart_contents_aspects(&app);
     assert!(contents.len() == 1 && (contents[0] - 1.0).abs() < 0.1, "the layer holds square page 2 alone: {contents:?}");
 }
+
+/// #26774: all pages come from the same read, even when the original disappears while
+/// the user is positioning the first page.
+#[test]
+fn dropped_pdf_keeps_the_same_file_between_page_transforms() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("slides.PDF");
+    std::fs::write(&path, painted_pdf(&[(100, 60), (60, 100)])).unwrap();
+    let (mut app, _) = app_with(Vec::new());
+    app.run("file.new", json!({"width": 800, "height": 800, "depth": 8})).unwrap();
+    let ctx = app.ctx().clone();
+    app.background_jobs = true;
+    app.open_dropped(&ctx, vec![dropped(&path, Ok(Vec::new()))], DropTo::Canvas { at: None });
+    app.place_next_dropped(&ctx);
+    tick_until(&mut app, &ctx, |a| a.jobs.place.is_none() && a.transform_preparing.is_none());
+    assert!(app.ui.transform.is_some(), "{}", app.ui.status);
+    assert!(smart_layer_aspects(&app)[0] > 1.0);
+    std::fs::remove_file(&path).unwrap();
+    crate::transform_tool::commit(&mut app);
+    app.place_next_dropped(&ctx);
+    tick_until(&mut app, &ctx, |a| a.jobs.place.is_none() && a.transform_preparing.is_none());
+    assert!(app.ui.transform.is_some(), "{}", app.ui.status);
+    assert!(smart_layer_aspects(&app).iter().any(|a| *a < 1.0));
+    assert!(app.drop_places.is_empty());
+}
+
+/// Cancelling before the count lands discards the whole PDF, not just its first page.
+#[test]
+fn cancelling_a_dropped_pdf_before_placement_continues_with_the_next_file() {
+    let mut app = app_with_canvas();
+    app.background_jobs = true;
+    let ctx = app.ctx().clone();
+    let layers = layer_count(&app);
+    let pdf = dropped("pages.pdf", Ok(painted_pdf(&[(100, 60), (60, 100)])));
+    let next = dropped("next.png", Ok(png_bytes(2, 2)));
+    app.open_dropped(&ctx, vec![pdf, next], DropTo::Canvas { at: None });
+    app.place_next_dropped(&ctx);
+    let job = app.jobs.place.as_ref().unwrap().job;
+    assert!(crate::jobs_ui::cancel(&mut app, job));
+    tick_until(&mut app, &ctx, |a| a.jobs.place.is_none() && a.transform_preparing.is_none());
+    assert!(app.drop_places.is_empty());
+    assert_eq!(layer_count(&app), layers + 1);
+    let st = app.session.active().unwrap();
+    assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "next");
+}

@@ -233,6 +233,8 @@ pub struct JobsUi {
     /// The file being placed in the background, if any. One at a time: files dropped meanwhile
     /// wait in the app's drop queue.
     pub place: Option<PlaceJob>,
+    /// Present while the tracked place is reading a dropped PDF to find its pages.
+    pub(crate) pdf_drop: Option<crate::file_open::PendingPdf>,
     /// Content-Aware Fill settings waiting for their background fill: remembered when it is applied (#14254).
     pub(crate) caf_settings: Vec<(JobId, Value)>,
     /// The Data Sets as Files runs waiting for their background exports (#13768), one per job: each asks about a
@@ -316,7 +318,13 @@ pub(crate) fn place_in_background(app: &PhotocraftApp) -> bool {
 /// file read by the browser): like [`run`] for `file.placeEmbedded`, the result is
 /// `{"job": id, "pending": true}` and the layer lands when [`tick`] applies the job. `linked`
 /// makes it Place Linked to that path. Hand the result to [`track_place`].
-pub(crate) fn start_place_bytes(app: &mut PhotocraftApp, name: &str, bytes: Vec<u8>, linked: Option<String>, params: &Value) -> Result<Value, String> {
+pub(crate) fn start_place_bytes(
+    app: &mut PhotocraftApp,
+    name: &str,
+    bytes: impl Into<Arc<Vec<u8>>>,
+    linked: Option<String>,
+    params: &Value,
+) -> Result<Value, String> {
     if app.jobs.place.is_some() {
         return Err(tl!("A file is still being placed; try again when it has finished.").into());
     }
@@ -348,6 +356,13 @@ pub(crate) fn track_place(app: &mut PhotocraftApp, name: &str, started: &Value) 
 /// go on with the files dropped meanwhile.
 fn finish_place(app: &mut PhotocraftApp, ctx: &egui::Context, place: PlaceJob, outcome: JobOutcome) {
     app.sync_views();
+    if let Some(pending) = app.jobs.pdf_drop.take()
+        && matches!(outcome, JobOutcome::Done(_))
+    {
+        app.finish_pdf_drop(place.doc, &place.name, pending);
+        app.place_next_dropped(ctx);
+        return;
+    }
     match outcome {
         JobOutcome::Done(result) => {
             notices::io_result_warnings(app, &result, &place.name);
@@ -900,10 +915,12 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
             crate::filter_dialog::restore_batch_output(ctx, Some(output));
         }
     }
+    let counting_pages = app.jobs.pdf_drop.is_some() && app.jobs.place.as_ref().is_some_and(|p| p.job == e.id);
     // Preferences ▸ General ▸ Beep When Done (off by default): a finished operation beeps, like
     // the reference application's cue. Cancelling is the user's own action and stays silent.
     if matches!(e.outcome, JobOutcome::Done(_))
         && !cancelled_batch
+        && !counting_pages
         && !QUIET_JOBS.contains(&e.command.as_str())
         && !e.command.starts_with("channel.load.slot")
         && app.session.prefs().general.beep_when_done

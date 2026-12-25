@@ -503,7 +503,7 @@ pub fn place_label(linked: bool, smart: bool) -> &'static str {
 /// The decoding and resampling are a background job when the command was started with
 /// [`Session::start`] (see [`crate::jobs`]); inline otherwise. The layer is inserted by the apply
 /// step on the calling thread, as one undo step.
-pub fn place_bytes(s: &mut Session, name: &str, bytes: Vec<u8>, linked: Option<String>, p: &Value) -> Result<Value> {
+pub fn place_bytes(s: &mut Session, name: &str, bytes: impl Into<Arc<Vec<u8>>>, linked: Option<String>, p: &Value) -> Result<Value> {
     let input = PlaceInput::new(s, name, bytes, linked, p)?;
     place_input(s, input)
 }
@@ -557,8 +557,8 @@ pub(crate) struct PlaceInput {
 
 impl PlaceInput {
     /// The input of a place of `bytes` already read (named `name`; `linked`: Place Linked to that path).
-    pub(crate) fn new(s: &Session, name: &str, bytes: Vec<u8>, linked: Option<String>, p: &Value) -> Result<Self> {
-        Self::with_file(s, name, PlaceFile::Bytes(Arc::new(bytes)), linked, p)
+    pub(crate) fn new(s: &Session, name: &str, bytes: impl Into<Arc<Vec<u8>>>, linked: Option<String>, p: &Value) -> Result<Self> {
+        Self::with_file(s, name, PlaceFile::Bytes(bytes.into()), linked, p)
     }
 
     /// The input of a place of `file`, with the destination (canvas or frame), preferences and
@@ -793,6 +793,14 @@ fn place_slot(doc: &Document, active: Option<LayerId>) -> crate::layer_place::Pl
     if open_group && !doc.layers.iter().any(|l| l.artboard().is_some()) { crate::layer_place::Place::Above } else { crate::layer_place::Place::AutoEditable }
 }
 
+impl Session {
+    /// Reuse a dropped file already read to count its pages. The command still goes through
+    /// normal path admission and records the path and page, never the file contents.
+    pub fn stage_dropped_pdf(&mut self, path: &str, bytes: Option<&Arc<Vec<u8>>>) {
+        self.staged_place = bytes.map(|b| (path.to_owned(), Arc::downgrade(b)));
+    }
+}
+
 pub(super) fn place(s: &mut Session, p: &Value, linked: bool) -> Result<Value> {
     let cmd = if linked { "file.placeLinked" } else { "file.placeEmbedded" };
     if p.get("approveHighMemory").is_some_and(|v| !v.is_null() && !v.is_boolean()) {
@@ -808,7 +816,11 @@ pub(super) fn place(s: &mut Session, p: &Value, linked: bool) -> Result<Value> {
             path.clone()
         }
     });
-    // The file is read by the place itself, on the job's worker when it runs in the background.
-    let input = PlaceInput::with_file(s, &path, PlaceFile::Path(path.clone()), link, p)?;
+    let file = match s.staged_place.take() {
+        Some((name, bytes)) if !linked && name == path => bytes.upgrade().map(PlaceFile::Bytes),
+        _ => None,
+    }
+    .unwrap_or_else(|| PlaceFile::Path(path.clone()));
+    let input = PlaceInput::with_file(s, &path, file, link, p)?;
     place_input(s, input)
 }

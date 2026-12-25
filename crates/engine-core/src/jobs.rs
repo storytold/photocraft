@@ -1415,7 +1415,7 @@ impl Session {
     /// document is locked meanwhile, so this is refused while another job runs on it. On wasm (and
     /// in a [cooperative](Session::set_cooperative_jobs) session) it is not a worker's job but
     /// one [`Session::poll_jobs`] runs a slice of per call.
-    pub fn start_place_bytes(&mut self, name: &str, bytes: Vec<u8>, linked: Option<String>, params: Value) -> Result<Started> {
+    pub fn start_place_bytes(&mut self, name: &str, bytes: impl Into<Arc<Vec<u8>>>, linked: Option<String>, params: Value) -> Result<Started> {
         let input = crate::file_cmds::PlaceInput::new(self, name, bytes, linked, &params)?;
         let (command, label) = (input.command(), input.job_label());
         if let Some(conflict) = self.job_conflict(command, true) {
