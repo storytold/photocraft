@@ -26,9 +26,12 @@ pub struct ColorTable {
 impl ColorTable {
     /// Nearest palette index for an RGB colour in 0..=1 (squared distance, ties to the lower index).
     pub fn nearest(&self, c: [f32; 3]) -> usize {
+        // Compare in palette levels. Normalizing each entry independently can
+        // put two equidistant colors on opposite sides of a rounding error.
+        let c = c.map(|v| v * 255.0);
         let mut best = (f32::MAX, 0);
         for (i, e) in self.colors.iter().enumerate() {
-            let d: f32 = (0..3).map(|k| (c[k] - f32::from(e[k]) / 255.0).powi(2)).sum();
+            let d: f32 = (0..3).map(|k| (c[k] - f32::from(e[k])).powi(2)).sum();
             if d < best.0 {
                 best = (d, i);
             }
@@ -258,6 +261,19 @@ mod tests {
         assert_eq!(t.nearest([0.9, 0.1, 0.1]), 2);
         assert_eq!(t.nearest([0.6, 0.6, 0.6]), 1);
         assert_eq!(t.rgb(2), [1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn color_table_nearest_breaks_midpoint_ties_without_rounding_the_input() {
+        let table = ColorTable { colors: vec![[191, 0, 0], [64, 0, 0]], transparent: None };
+        // Half intensity is exactly 63.5 levels away from both entries.
+        assert_eq!(table.nearest([0.5, 0.0, 0.0]), 0);
+        assert_eq!(table.nearest([0.4999, 0.0, 0.0]), 1);
+        assert_eq!(table.nearest([0.5001, 0.0, 0.0]), 0);
+
+        let table = ColorTable { colors: vec![[64, 0, 0], [192, 0, 0]], transparent: None };
+        assert_eq!(table.nearest([128.0 / 255.0, 0.0, 0.0]), 0);
+        assert_eq!(table.nearest([128.25 / 255.0, 0.0, 0.0]), 1);
     }
 
     #[test]
