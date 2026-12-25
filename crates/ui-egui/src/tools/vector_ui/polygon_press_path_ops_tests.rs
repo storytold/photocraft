@@ -21,6 +21,8 @@ fn app() -> Box<PhotocraftApp> {
     app.sync_views();
     // View › Snap off: each box is the drag's own, not pulled onto Polygon 1's edges or centre.
     app.ui.extras.snap = false;
+    // The shape's contextual task bar (#29033) would take presses meant for the canvas.
+    app.ui.panels.context_task_bar = false;
     app.ui.tool = Tool::Polygon;
     app.ui.tool_options.polygon_sides = 5;
     drag(&mut app, [400.0, 300.0], [600.0, 400.0], Modifiers::NONE, Modifiers::NONE);

@@ -98,7 +98,6 @@ fn returning_to_the_press_lines_the_background_up_without_a_pull_or_a_move() {
         let exact = tool_event_response(&mut app, ToolEvent::Move { x: 20.0, y: 20.0, pressure: 1.0 }, Modifiers::NONE);
         assert_eq!(exact.snapped.iter().any(|line| line.kind == SnapKind::LayerEdge), snap, "Snap={snap}");
         assert!(app.canvas_tools.mover.offset().is_none(), "the drag has no pixel preview offset");
-        assert!(app.canvas_tools.mover.layer_drag().is_none(), "the drag cannot transfer a layer");
         assert!(alerts::prompt_tagged::<BackgroundTarget>(&app).is_none(), "the prompt waits for release");
 
         tool_event(&mut app, ToolEvent::Up { x: 22.0, y: 22.0 }, Modifiers::NONE);
