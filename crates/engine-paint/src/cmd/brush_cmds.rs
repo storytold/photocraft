@@ -132,10 +132,14 @@ pub(crate) fn check_coords(pts: &[StrokePoint], cmd: &str) -> Result<()> {
     Ok(())
 }
 
-/// Where a stroke can change pixels: the canvas plus any pixels the layer already holds past its
-/// edge (a moved layer keeps them, #5067). Dabs that reach neither are not rasterized.
+/// Where a stroke can change pixels: the box around the canvas and the layer's own bounds, which
+/// reach past the canvas on a moved layer (#5067). Paint ends at its edge, as in the reference
+/// application (#32204), so it takes the exact bounds: the tiles reach further than the pixels.
 fn paintable_area(canvas: Rect, surf: &Surface) -> Rect {
-    canvas.union(&surf.tile_bounds())
+    if canvas.contains_rect(&surf.tile_bounds()) {
+        return canvas;
+    }
+    canvas.union(&surf.covered_bounds())
 }
 
 /// Deep-merge `patch` into `base` (objects merge key by key; anything else replaces).

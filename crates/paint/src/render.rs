@@ -1468,9 +1468,9 @@ impl StrokeRenderer {
         self
     }
 
-    /// Only paint where a dab can reach inside `clip` (the target's paintable area): a dab whose
-    /// rectangle misses it is counted but not rasterized, and allocates no coverage tiles. Pixels
-    /// inside `clip` come out exactly as without it.
+    /// Only paint inside `clip` (the target's paintable area): a dab whose rectangle misses it is
+    /// counted but not rasterized, and allocates no coverage tiles; one that reaches over its edge
+    /// is composited up to that edge (#32204). Pixels inside `clip` come out exactly as without it.
     pub fn with_clip(mut self, clip: Rect) -> Self {
         self.clip = Some(clip);
         self
@@ -1507,9 +1507,9 @@ impl StrokeRenderer {
     pub fn dab_count(&self) -> usize {
         self.dabs_done
     }
-    /// Union of the dab rectangles so far.
+    /// Union of the dab rectangles so far, inside the [clip](Self::with_clip).
     pub fn bounds(&self) -> Rect {
-        self.cov.bounds
+        self.clip.map_or(self.cov.bounds, |c| self.cov.bounds.intersect(&c))
     }
 
     fn raster_pending(&mut self) {
