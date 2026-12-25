@@ -15,7 +15,6 @@ use serde_json::{Value, json};
 
 use super::{DirectSelection, Owner, PathRef, keep_after_command};
 use crate::PhotocraftApp;
-use crate::nudge_bundle::Seen;
 use crate::state::Tool;
 
 /// The pointer of one overlay pass in document pixels: where a primary press of the pass went
@@ -333,8 +332,8 @@ struct Release {
 }
 
 /// Runs the command a finished edit stands for. `dragged` is whether a pointer gesture made it:
-/// an arrow-key nudge (`Set`) keeps the command's own step name, or is Direct Selection's
-/// "Nudge Path" (`nudge`), and takes no ⇧ handle lock. With ⇧ held at the gesture's end
+/// an arrow-key nudge (`Set`) keeps the command's own step name, or is Direct Selection's and the
+/// Curvature Pen's "Nudge Path" (`nudge`), and takes no ⇧ handle lock. With ⇧ held at the gesture's end
 /// (`release`) the Convert Point tool's drags take its handle lock (#12739); every other edit is
 /// committed as it came.
 fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], tool: Tool, mods: Mods, dragged: bool, release: Release) {
@@ -379,11 +378,14 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
             command_ask(app, r, tool, "path.moveAnchors", json!({"anchors": anchors, "move": [by.x, by.y], "duplicate": true, "stepName": "Drag Path"}));
         }
         PathEdit::MoveCurvature { anchors, by, .. } if moved(by.x, by.y) => {
-            let mut params = json!({"anchors": ids(anchors), "move": [by.x, by.y], "curvature": true});
-            // An arrow-key nudge was not measured and keeps the command's own name (#12752).
-            if dragged {
-                params["stepName"] = json!("Drag Anchor Point");
+            let mut params = json!({"anchors": ids(anchors), "move": [by.x, by.y]});
+            // An arrow key moves the anchor with its handles; only a drag solves the curve again (#33420).
+            if !dragged {
+                nudge(app, r, tool, anchors, params);
+                return;
             }
+            params["curvature"] = json!(true);
+            params["stepName"] = json!("Drag Anchor Point");
             command(app, r, "path.moveAnchors", params);
         }
         PathEdit::MoveHandle { knot, side, to, alone, .. } => {
@@ -530,24 +532,14 @@ fn command_ask(app: &mut PhotocraftApp, r: PathRef, tool: Tool, id: &'static str
     command(app, r, id, params)
 }
 
-/// Direct Selection's arrow-key nudge of `anchors` (#13204): a "Nudge Path" step, and a run of
+/// Direct Selection's and the Curvature Pen's arrow-key nudge of `anchors` (#13204, #33420): a "Nudge Path" step, and a run of
 /// nudges of the same anchors is that one step, as the Move tool's nudges are (`nudge_bundle`).
 /// A pause, another anchor selection or any other edit in between starts a new step.
 fn nudge(app: &mut PhotocraftApp, r: PathRef, tool: Tool, anchors: &[KnotRef], mut params: Value) {
     params["stepName"] = json!("Nudge Path");
-    let (Some(pause), Some(st)) = (crate::nudge_bundle::pause(app), app.session.active()) else {
-        app.nudge_bundle.reset();
-        command_ask(app, r, tool, "path.moveAnchors", params);
-        return;
-    };
     let what = format!("anchors:{r:?}:{:?}", ids(anchors));
-    let run = app.nudge_bundle.join(&what, Seen::of(st), pause);
-    params["coalesce"] = json!(format!("nudge:{run}"));
-    let done = command_ask(app, r, tool, "path.moveAnchors", params).is_some();
-    match app.session.active().filter(|_| done) {
-        Some(st) => app.nudge_bundle.record(run, &what, Seen::of(st)),
-        None => app.nudge_bundle.reset(),
-    }
+    // Refused, or waiting for the live-shape question: `command_ask` told the user.
+    let _ = crate::nudge_bundle::path_step(app, &what, params, |app, params| command_ask(app, r, tool, "path.moveAnchors", params).ok_or(()));
 }
 
 /// Runs `id` on `r`. The selection stays off the live UI while its own command runs (`sync_views`

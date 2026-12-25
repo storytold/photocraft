@@ -317,6 +317,15 @@ impl CanvasTool for PenPass<'_> {
     }
     fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
         if self.pen.key(key, cx) {
+            if matches!(key, ToolKey::Nudge { .. }) {
+                self.scope.with_app(|app| {
+                    app.nudge_bundle.now = app.ctx().input(|i| i.time);
+                    // The Pen's own nudge was not measured and keeps its step name.
+                    if let Some(pen) = app.ui.pen.as_mut().filter(|p| p.curvature) {
+                        pen.nudged = true;
+                    }
+                });
+            }
             return true;
         }
         !self.pressed && matches!(key, ToolKey::Submit) && cx.mods == Mods::NONE && self.scope.with_app(deselect_idle_work_path)
@@ -377,6 +386,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
         pen::sync_live_path_from_draft(app);
         if let Some(pen) = app.ui.pen.as_mut() {
             pen.pressed_anchor = false;
+            pen.nudged = false;
         }
     }
     end_for_other_tool(app);

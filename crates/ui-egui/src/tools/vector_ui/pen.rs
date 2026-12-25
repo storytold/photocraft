@@ -446,6 +446,16 @@ fn run_beside_draft(app: &mut PhotocraftApp, id: &str, params: Value) -> Result<
     r
 }
 
+/// [`run_beside_draft`] for one edit of the live draft; an arrow key's joins the run of nudges (#33420).
+fn run_live_step(app: &mut PhotocraftApp, id: &str, params: Value) -> Result<Value, String> {
+    if app.ui.pen.as_ref().is_some_and(|p| p.nudged) {
+        // A press on the canvas ends the run, so another anchor needs no name of its own here.
+        crate::nudge_bundle::path_step(app, "pen draft", params, |app, params| run_beside_draft(app, id, params))
+    } else {
+        run_beside_draft(app, id, params)
+    }
+}
+
 /// The draft's first anchor makes its shape layer, with the options bar's fill and the open path's stroke. The draft
 /// then carries that layer's subpath (`resumes`, `live_layer`). A refused layer leaves the draft as before: the shape
 /// is made when the path is finished.
@@ -517,7 +527,7 @@ pub(super) fn sync_live_layer_from_draft(app: &mut PhotocraftApp) {
     // The Pen's steps keep the command's own name; the Curvature Pen's are measured (#12752).
     let label = both.filter(|_| pen.curvature).and_then(|(path, drawing)| curvature_step_name(pen, path, drawing));
     let Some(path) = with_resumed_subpath(&st.doc, r, &path_json(&drawn)) else { return };
-    match run_beside_draft(app, "shape.edit", json!({"layer": id, "path": path, "stepName": label})) {
+    match run_live_step(app, "shape.edit", json!({"layer": id, "path": path, "stepName": label})) {
         Ok(_) => follow_live_layer(app),
         Err(e) => {
             app.ui.status = e;
@@ -833,6 +843,9 @@ fn curvature_step_name(pen: &PenPath, path: &photocraft_doc::vector::Subpath, dr
         if pen.pressed_anchor {
             return Some("Drag Anchor Point");
         }
+        if pen.nudged {
+            return Some("Nudge Path");
+        }
         if now.iter().zip(was).all(|(a, b)| a.anchor == b.anchor) {
             return (now != was).then_some("Drag Direction Point");
         }
@@ -869,7 +882,7 @@ pub(super) fn sync_live_path_from_draft(app: &mut PhotocraftApp) {
     let name = if pen.curvature { curvature_step_name(pen, &path, drawing) } else { live_step_name(&path, drawing) };
     let Some(label) = name else { return };
     let Some(full) = with_resumed_subpath(&st.doc, r, &path_json(&drawn)) else { return };
-    match run_beside_draft(app, "path.set", json!({"name": r.path.clone(), "path": full, "historyName": label})) {
+    match run_live_step(app, "path.set", json!({"name": r.path.clone(), "path": full, "historyName": label})) {
         Ok(_) => {
             record_live_step(app);
             follow_live_layer(app);

@@ -158,3 +158,40 @@ fn a_path_carried_on_from_its_first_anchor_steps_anchor_by_anchor() {
     assert_eq!(added(&mut app, |a| click(a, last)), ["New Anchor Point"], "the next click carries on from the same end");
     assert_eq!(anchors(&app, 0), [ANCHORS[3], ANCHORS[2], ANCHORS[1], last]);
 }
+
+/// #33420: the arrow keys move the anchor pressed last with its handles and nothing else, in a path being drawn and in a
+/// finished one, and a run of presses is one step that one Undo takes back.
+#[test]
+fn arrow_keys_nudge_only_the_pressed_anchor_in_one_step() {
+    let nudge = |app: &mut PhotocraftApp| {
+        testing::key(app, Key::ArrowDown, Modifiers::NONE);
+        testing::key(app, Key::ArrowDown, Modifiers::SHIFT);
+    };
+    let moved = |path: &Path| {
+        let mut path = path.clone();
+        let k = &mut path.subpaths[0].knots[1];
+        for p in [&mut k.anchor, &mut k.in_ctrl, &mut k.out_ctrl] {
+            p.y += 11.0;
+        }
+        path
+    };
+    for finished in [false, true] {
+        let mut app = app(craft::draw::ui::VectorMode::Path);
+        draw(&mut app, &ANCHORS[..3]);
+        if finished {
+            testing::key(&mut app, Key::Escape, Modifiers::NONE);
+        }
+        pause(&mut app);
+        click(&mut app, ANCHORS[1]);
+        let before = work(&app);
+        assert_eq!(added(&mut app, nudge), ["Nudge Path"], "finished {finished}");
+        assert_eq!(work(&app), moved(&before), "finished {finished}");
+        menu(&mut app, "edit.undo");
+        assert_eq!(work(&app), before, "finished {finished}: one Undo takes back the run");
+    }
+
+    // In Shape mode the layer takes the run the same way.
+    let mut app = app(craft::draw::ui::VectorMode::Shape);
+    draw(&mut app, &ANCHORS[..3]);
+    assert_eq!(added(&mut app, nudge), ["Nudge Path"]);
+}
