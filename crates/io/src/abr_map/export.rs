@@ -217,7 +217,7 @@ impl AbrWriter {
 
         if p.captures.tool_settings {
             d = d.with("toolOptions", object(tool_options(b, flow)));
-        } else if (flow * 100.0).round() < 100.0 {
+        } else if writes_lone_flow(flow) {
             // The file has no other place for a strength. An object with only a Flow captures no tool
             // settings: the import turns it back into the Transfer dynamic (`faint_dynamic`).
             d = d.with("toolOptions", object(flow_option(flow)));
@@ -353,6 +353,12 @@ fn file_flow(b: &BrushSettings, base: f32) -> (f32, Dynamic) {
     (base, d)
 }
 
+/// Whether a preset without tool settings gets `toolOptions` for its `flow` alone: below 100 % once
+/// rounded to the file's whole percentage.
+fn writes_lone_flow(flow: f32) -> bool {
+    (flow * 100.0).round() < 100.0
+}
+
 /// The reverse of [`file_flow`] for a preset without tool settings, whose `toolOptions` hold only its
 /// `strength`: the Transfer flow dynamic that paints at that share of the tool's Flow, from the file's
 /// dynamic `d`. `None` when the export writes no strength beside a dynamic like `d`.
@@ -418,7 +424,8 @@ fn tool_options(b: &BrushSettings, flow: f32) -> Descriptor {
     d
 }
 
-/// The settings of `p` that change how it paints and that the file can't hold.
+/// The settings of `p` that change how it paints, or what picking it sets, and that the file can't
+/// hold.
 fn unsupported(p: &BrushPreset) -> Vec<&'static str> {
     let b = &p.brush;
     // Keeping the tool's size is the file's `useBrushSize`.
@@ -440,6 +447,10 @@ fn unsupported(p: &BrushPreset) -> Vec<&'static str> {
         (b.behind, "The Behind paint mode"),
         (tool_settings && !blend_has_id(b.mode), "The blend mode"),
         (tool_settings && mixer, "Some Mixer Brush options"),
+        // It paints the same, but picking it sets another Flow.
+        (tool_settings && (flow * 100.0).round() != (b.flow * 100.0).round(), "The captured Flow, changed by a faint flow curve,"),
+        // Our import reads a lone Flow as the strength; other readers take it as tool settings.
+        (!tool_settings && writes_lone_flow(flow), "Keeping the tool's settings in other applications and older versions, for a faint preset,"),
         // The file keeps these two among the tool settings.
         (!tool_settings && b.mixer != MixerSettings::default(), "Mixer Brush options, in a preset without tool settings,"),
         (!tool_settings && b.smoothing != Smoothing::default(), "Smoothing, in a preset without tool settings,"),

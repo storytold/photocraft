@@ -423,6 +423,20 @@ fn other_flow_curves_leave_the_flow_alone() {
     }
 }
 
+/// A faint curve folded into Flow changes what a preset with tool settings sets when picked, and gives
+/// one without them `toolOptions` that other readers take as tool settings: both are reported.
+#[test]
+fn what_a_faint_flow_changes_for_a_reader_is_reported() {
+    let curve = ResponseCurve::new(&[[0.0, 0.0], [1.0, 0.4]]);
+    let mut p = with_flow("Faint", Dynamic { curve, ..Dynamic::controlled(Control::PenPressure) });
+    p.brush.flow = 0.5;
+    let w = export(std::slice::from_ref(&p)).warnings;
+    assert!(w.len() == 1 && w[0].contains("captured Flow") && w[0].contains("\"Faint\""), "{w:?}");
+    p.captures.tool_settings = false;
+    let w = export(&[p]).warnings;
+    assert!(w.len() == 1 && w[0].contains("tool's settings") && w[0].contains("\"Faint\""), "{w:?}");
+}
+
 /// The file's one Flow is also the Mixer Brush's, whose dabs ignore the dynamic: that loss is reported.
 #[test]
 fn a_mixer_flow_lost_to_a_faint_flow_is_reported() {
