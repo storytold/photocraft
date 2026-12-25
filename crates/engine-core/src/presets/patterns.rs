@@ -215,7 +215,8 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: r##"{"pattern":id|name?=selected,"scale":1..1000=100,"angle":deg=0} → {layer}"##,
-            enabled: super::has_doc,
+            // The gate of the command it runs, so a refusal comes before a floating selection drops.
+            enabled: crate::pattern_cmds::new_fill_layer_enabled,
             run: apply,
             journal: true,
         },

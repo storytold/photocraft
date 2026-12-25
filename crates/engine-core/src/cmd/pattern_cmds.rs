@@ -752,8 +752,19 @@ fn is_default_layer_name(name: &str) -> bool {
     name.strip_prefix("Layer ").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// The modes the reference refuses a pattern fill layer in; Duotone and Multichannel are not measured and stay
+/// available (#25811).
+pub(crate) fn new_fill_layer_enabled(s: &Session) -> std::result::Result<(), String> {
+    match s.active().map(|st| st.doc.mode) {
+        Some(ColorMode::Bitmap) => Err("not available in Bitmap mode".into()),
+        Some(ColorMode::Indexed) => Err("not available in Indexed Color mode".into()),
+        _ => has_doc(s),
+    }
+}
+
 /// `layer.newFillLayer.pattern`: a Pattern Fill layer above the active one, masked as the Layers panel's Use Default Masks on Fill Layers option says.
 fn new_fill_layer(s: &mut Session, p: &Value) -> Result<Value> {
+    new_fill_layer_enabled(s).map_err(|why| EngineError::Disabled(crate::pattern_fill_cmds::CREATE.into(), why))?;
     let named = |k: &str| p.get(k).and_then(Value::as_str).is_some_and(|v| !v.is_empty());
     // Without a pattern the layer starts from the library's first one, not the Patterns panel's selection.
     let mut with_default = p.clone();
@@ -915,12 +926,12 @@ pub fn specs() -> Vec<CommandSpec> {
             run: export,
         },
         CommandSpec {
-            id: "layer.newFillLayer.pattern",
+            id: crate::pattern_fill_cmds::CREATE,
             label: "Pattern…",
             menu: &["Layer", "New Fill Layer"],
             shortcut: None,
             params: r##"{"pattern":id|name?=first library pattern,"patternName":name? (then `pattern` is an id; the name is used when no pattern has that id),"scale":1..1000=100,"angle":deg=0,"link":bool=true,"phase":[x,y]?,"path":"work"|saved path name|{…path}? (the active path: becomes the vector mask; else the selection is the layer mask)}"##,
-            enabled: has_doc,
+            enabled: new_fill_layer_enabled,
             journal: true,
             run: new_fill_layer,
         },
@@ -1102,6 +1113,10 @@ mod tests {
 #[cfg(test)]
 #[path = "pattern_fill_default_pattern_tests.rs"]
 mod pattern_fill_default_pattern_tests;
+
+#[cfg(test)]
+#[path = "pattern_fill_indexed_bitmap_tests.rs"]
+mod pattern_fill_indexed_bitmap_tests;
 
 #[cfg(test)]
 #[path = "../../../engine/src/cmd/pattern_cmds/define_empty_area_tests.rs"]
