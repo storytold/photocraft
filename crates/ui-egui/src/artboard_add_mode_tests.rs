@@ -76,6 +76,15 @@ fn with_no_board_the_click_uses_the_bars_tool_option_size() {
     click(&mut app, 40.0, 50.0);
     // The size the bar shows (the iPhone 8/7/6 default), not the canvas's 800 x 600.
     assert_eq!(boards(&app), vec![Rect::new(40, 50, 790, 1384)]);
+    // The first board takes the Background in, as a drawn one does, in the same step (#33188).
+    let doc = &app.session.active().unwrap().doc;
+    assert!(doc.background().is_none());
+    let kids: Vec<&str> = doc.layers.last().unwrap().children().unwrap().iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(kids, ["Layer 0"]);
+    assert_eq!(last_step(&app).as_deref(), Some("New Artboard"));
+    app.run("edit.undo", json!({})).unwrap();
+    assert!(app.session.active().unwrap().doc.background().is_some());
+    assert!(boards(&app).is_empty());
 }
 
 /// Every way off the Artboard tool turns the mode off: selecting another tool and coming back, and the Shift+V
