@@ -100,7 +100,8 @@ fn modifier_clicks_on_a_layer_thumbnail() {
             Modifiers::COMMAND,
             |h| {
                 assert_eq!(selection(h), Some((40, 20, 60, 40)));
-                assert!(h.state().ui.view.shows(h.state().ui.view.show.selection_edges));
+                assert!(crate::canvas::document_display::ants_shown(h.state(), 0, None).is_some());
+                assert!(!h.state().ui.view.extras);
             },
         ),
         ("Cmd on the Background is a plain click", none, "Background", Modifiers::COMMAND, |h| {
