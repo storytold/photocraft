@@ -38,6 +38,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 .filter_map(|k| p.get(*k).filter(|v| !v.is_null()).map(|v| ((*k).to_string(), v.clone())))
                 .collect();
             let (fg, bg) = (s.tools.foreground, s.tools.background);
+            let tones = crate::gradient_fill_cmds::DocTones::of(s);
             let id = s.edit("New Gradient Fill Layer", |doc, active| {
                 let mut fill =
                     Fill::gradient(vec![(0.0, Color::rgba(a[0], a[1], a[2], a[3])), (1.0, Color::rgba(b[0], b[1], b[2], b[3]))], angle, 1.0, style, reverse);
@@ -51,6 +52,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 // A gradient with Smoothness or a method keeps its own stops, converted and baked again; without
                 // either it gets the Smooth method, as one drawn with the Gradient tool does (#27124), unless
                 // Smooth can't hold its colours.
+                let fill = tones.fill(fill);
                 let chosen = rest.contains_key("method") || rest.contains_key("smoothness");
                 let fill = if chosen || !crate::gradient_fill_cmds::smooth_keeps_colours(&fill) {
                     crate::gradient_fill_cmds::fill_in_mode(fill, None, doc)

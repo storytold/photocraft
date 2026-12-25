@@ -33,6 +33,8 @@ fn gradient_uses_the_measured_half_opacity_step_only_on_deep_rgb_and_cmyk_pixels
     for (mode, depth, uses_step) in [("rgb", 8, false), ("rgb", 16, true), ("rgb", 32, true), ("cmyk", 8, false), ("cmyk", 16, true), ("gray", 16, false)] {
         // RGB 32-bit refuses Screen (#17531), so it takes Lighten there.
         let third = if (mode, depth) == ("rgb", 32) { BlendMode::Lighten } else { BlendMode::Screen };
+        // A gray, which Grayscale keeps: a colour takes its Edit > Fill tone there (#32934), and this is about the opacity.
+        let source = if mode == "gray" { [0.5, 0.5, 0.5, 1.0] } else { SOURCE };
         for blend in [BlendMode::Normal, BlendMode::Multiply, third] {
             for (percent, coverage) in [(50.0, if uses_step { 128.0 / 255.0 } else { 0.5 }), (23.5, 0.235)] {
                 let mut s = document(mode, depth);
@@ -43,7 +45,7 @@ fn gradient_uses_the_measured_half_opacity_step_only_on_deep_rgb_and_cmyk_pixels
                     (2.0, 3.0),
                     (9.0, 3.0),
                     GradientShape::Linear,
-                    &[(0.0, SOURCE), (1.0, SOURCE)],
+                    &[(0.0, source), (1.0, source)],
                     false,
                     coverage,
                     FillMode::Blend(blend),
@@ -53,7 +55,7 @@ fn gradient_uses_the_measured_half_opacity_step_only_on_deep_rgb_and_cmyk_pixels
                 );
                 s.execute(
                     "paint.gradient",
-                    json!({"from": [2, 3], "to": [9, 3], "colors": [SOURCE, SOURCE], "opacity": percent, "mode": blend.label(), "dither": false}),
+                    json!({"from": [2, 3], "to": [9, 3], "colors": [source, source], "opacity": percent, "mode": blend.label(), "dither": false}),
                 )
                 .unwrap();
 

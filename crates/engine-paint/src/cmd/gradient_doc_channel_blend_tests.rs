@@ -47,6 +47,43 @@ fn red_to_blue_runs_evenly_between_the_converted_greys() {
     }
 }
 
+/// #32934: the colours take the grays Edit > Fill paints them with, and the ramp between them is the reference
+/// application's.
+#[test]
+fn red_to_blue_has_the_measured_tones() {
+    const MEASURED: [f32; 11] = [129.0, 125.0, 121.0, 116.0, 111.0, 105.0, 99.0, 93.0, 86.0, 78.0, 71.0];
+    let filled = |depth: u32, hex: &str| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 8, "mode": "gray", "depth": depth, "background": "transparent"})).unwrap();
+        s.execute("edit.fill", json!({"contents": "color", "color": hex})).unwrap();
+        let st = s.active().unwrap();
+        st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().pixel(4, 4)[0] * 255.0
+    };
+    for depth in [8, 16] {
+        let level = |params: Value| {
+            let ramp = surface("gray", depth, params);
+            TENTHS.map(|x| ramp.pixel(x, 300)[0] * 255.0)
+        };
+        let got = level(json!({"colors": ["#ff0000", "#0000ff"], "method": "smooth"}));
+        assert!(got.iter().zip(MEASURED).all(|(g, m)| (g - m).abs() <= 2.0), "Gray {depth}: {got:?}, measured {MEASURED:?}");
+        // The ends are Edit > Fill's grays, in every method and also where the gradient fades out.
+        let (red, blue) = (filled(depth, "#ff0000"), filled(depth, "#0000ff"));
+        for method in ["smooth", "perceptual", "linear", "classic"] {
+            for fade in [json!(null), json!([[0, 100], [1, 50]])] {
+                let mut params = json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]], "method": method});
+                if !fade.is_null() {
+                    params["transparency"] = fade.clone();
+                }
+                let got = level(params);
+                assert!((got[0] - red).abs() <= 1.0 && (got[10] - blue).abs() <= 1.0, "Gray {depth}, {method}: {got:?}, Edit > Fill {red} and {blue}");
+                // Classic blends the two grays, also where it fades.
+                let middle = (red + blue) / 2.0;
+                assert!(method != "classic" || (got[5] - middle).abs() <= 1.5, "Gray {depth}, {fade}: {got:?}, halfway is {middle}");
+            }
+        }
+    }
+}
+
 #[test]
 fn gray_black_to_white_smooth_and_perceptual_follow_the_reference() {
     for depth in [8, 16] {

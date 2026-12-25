@@ -25,7 +25,9 @@ use crate::layer_place::{Place, insert_new};
 use crate::presets::gradients::{GradientPreset, transparency_param_preserving};
 use crate::{DocState, EngineError, Result, Session};
 
+mod doc_tones;
 mod source;
+pub use doc_tones::DocTones;
 pub use source::{fill_in_mode, rebake, source_view};
 
 pub const CREATE: &str = "gradient.fill.create";
@@ -445,6 +447,7 @@ pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
     let (from, to) = if style == GradientStyle::Angle { (pixel_centre(from), pixel_centre(to)) } else { (from, to) };
     let g = preset_param(s, p, CMD)?;
     let (stops, opacity_stops) = g.fill_stops(s.tools.foreground, s.tools.background);
+    let stops = DocTones::of(s).stops(stops);
     let reverse = p.get("reverse").and_then(Value::as_bool).unwrap_or(false);
     let dither = p.get("dither").and_then(Value::as_bool).unwrap_or(true);
     let opacity = num(p, "opacity").unwrap_or(100.0).clamp(0.0, 100.0) / 100.0;
@@ -471,7 +474,7 @@ pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
         align: false,
         interpolation: None,
     };
-    // Baked from the colours as given, then converted once for the document (`fill_in_mode`).
+    // Baked from the colours as given (in Grayscale from their tones), then converted once for the document (`fill_in_mode`).
     let fill = match source::method_param(CMD, p)? {
         Some(method) => with_method(fill, method),
         None => with_default_method(fill),
@@ -786,7 +789,7 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         let d = s.active().ok_or(EngineError::NoDocument)?;
         (d.doc.layer(id).cloned().ok_or(EngineError::NoLayer(id))?, d.doc.bounds())
     };
-    let new = apply_set(&layer, &fill, canvas, p, fg, bg)?;
+    let new = DocTones::of(s).edited(apply_set(&layer, &fill, canvas, p, fg, bg)?, &fill);
     let edited = new != fill;
     let new = stored_fill(s, &fill, new);
     // A midpoint's drag records a state even where it leaves the gradient as it was (#17495), and so does a colour
@@ -1070,7 +1073,7 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     let gesture = Gesture::of(STOP, p, &[Gesture::ChangeStopColor, Gesture::ChangeOpacityStopOpacity])?;
     let (fill, _) = gradient_of(s, id, STOP)?;
-    let new = apply_stop(&fill, p, s.tools.foreground, s.tools.background)?;
+    let new = DocTones::of(s).edited(apply_stop(&fill, p, s.tools.foreground, s.tools.background)?, &fill);
     let edited = new != fill;
     let new = stored_fill(s, &fill, new);
     if edited && new != fill {
