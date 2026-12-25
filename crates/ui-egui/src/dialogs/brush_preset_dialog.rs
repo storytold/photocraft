@@ -10,7 +10,7 @@ use craft::ui::primitives::textures::TextureCache;
 use craft::ui::runtime::env::Label;
 use egui::{Color32, pos2, vec2};
 use photocraft_paint::{BrushPreset, BrushSettings, TipShape};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::brush_panel::brushes::{BrushKey, current_key};
