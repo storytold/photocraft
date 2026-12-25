@@ -104,6 +104,8 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         || app.file_dialog_open()
         || app.save_options_open()
         || app.saving()
+        // The next document is held until an earlier save hears whether it lives in the file written.
+        || app.save_all.as_ref().and_then(|run| run.queue.first()).is_some_and(|&doc| app.other_files.holds(doc))
         || crate::dialogs::alerts::prompt_tagged::<crate::disk_change_prompt::HeldSave>(app).is_some()
     {
         // Nothing else may ask for a pass once the save is done (a format prompt's Cancel, a
@@ -135,7 +137,7 @@ fn judge(app: &mut PhotocraftApp, doc: DocId) {
     let st = &app.session.documents()[i];
     // The revision the save wrote, not the current one: "Save Document" script events run after
     // the write and may have edited the document since.
-    let (name, clean) = (st.doc.name.clone(), !st.is_dirty());
+    let (name, clean) = (st.doc.name.clone(), !st.is_dirty() || app.other_files.held_clean(doc, st.revision));
     let unconfirmed = app.services.write_unconfirmed;
     let Some(run) = app.save_all.as_mut() else { return };
     if clean {
@@ -263,14 +265,16 @@ fn finish(app: &mut PhotocraftApp) {
     }
     // A document closed since its save was written, so it counts.
     let kept = |app: &PhotocraftApp, (doc, revision): (DocId, Option<u64>)| {
-        index_of(app, doc).map(|i| &app.session.documents()[i]).is_none_or(|st| revision.map_or(!st.is_dirty(), |r| st.revision == r))
+        index_of(app, doc)
+            .map(|i| &app.session.documents()[i])
+            .is_none_or(|st| revision.map_or(!st.is_dirty() || app.other_files.held_clean(doc, st.revision), |r| st.revision == r))
     };
     let saved = run.saved.iter().filter(|&&saved| kept(app, saved)).count();
     run.unsaved.retain(|&(doc, _)| index_of(app, doc).is_some_and(|i| app.session.documents()[i].is_dirty()));
     for st in app.session.documents() {
         let id = st.doc.id;
         let downloaded = run.saved.contains(&(id, Some(st.revision)));
-        if st.is_dirty() && !downloaded && !run.unsaved.iter().any(|(doc, _)| *doc == id) {
+        if st.is_dirty() && !app.other_files.held_clean(id, st.revision) && !downloaded && !run.unsaved.iter().any(|(doc, _)| *doc == id) {
             run.unsaved.push((id, st.doc.name.clone()));
         }
     }

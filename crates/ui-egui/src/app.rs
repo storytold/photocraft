@@ -17,6 +17,7 @@ pub(crate) use files::ensure_memory_to_save;
 mod frame;
 pub(crate) mod framework;
 mod gpu;
+pub(crate) mod other_files;
 mod prefs;
 mod targets;
 pub(crate) mod thumbs;
@@ -271,6 +272,7 @@ impl PhotocraftApp {
             parked_save: None,
             save_dirs: HashMap::new(),
             disk_stamps: HashMap::new(),
+            other_files: Default::default(),
             held_opens: Default::default(),
             held_memory_prompts: Default::default(),
             prompt_order: Default::default(),

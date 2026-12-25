@@ -449,7 +449,8 @@ impl PhotocraftApp {
     pub(crate) fn show_if_open(&mut self, path: &str) -> bool {
         let canon = canonical(path);
         let same = |p: &str| same_file(p, path, canon.as_deref());
-        if let Some(i) = self.session.documents().iter().position(|d| d.path.as_deref().is_some_and(same)) {
+        // A document a save is still asking about has its file for this.
+        if let Some(i) = self.session.documents().iter().position(|d| d.path.as_deref().or_else(|| self.other_files.held_file(d.doc.id)).is_some_and(same)) {
             self.session.set_active(i);
             // A file opened next in the same set, with no frame in between, starts with this
             // document's View › Snap To targets (#19610).
