@@ -298,25 +298,6 @@ fn stepped_back(non_linear: bool) -> (History, Arc<Document>) {
 }
 
 #[test]
-fn a_step_made_after_skipped_states_has_the_state_it_was_made_from_as_its_parent() {
-    for non_linear in [false, true] {
-        let (mut h, mut cur) = stepped_back(non_linear);
-        edit(&mut h, &mut cur, "D", |d| d.name = format!("{}+d", d.name));
-        let last = h.entries().len() - 1;
-        // Open, A, [B, C], D: D follows A's row in the lineage, not C's.
-        let expected = if non_linear { 1 } else { last - 1 };
-        assert_eq!(h.row_parent(last), Some(expected), "non_linear={non_linear}");
-        assert_eq!(h.row_parent(0), None);
-        if non_linear {
-            assert_eq!(h.row_parent(3), Some(2), "C follows B, as listed");
-            // An edit from D itself is made from D.
-            edit(&mut h, &mut cur, "E", |d| d.name = format!("{}+e", d.name));
-            assert_eq!(h.row_parent(last + 1), Some(last));
-        }
-    }
-}
-
-#[test]
 fn non_linear_history_keeps_later_states_and_appends_the_new_step() {
     let (mut h, mut cur) = stepped_back(true);
     edit(&mut h, &mut cur, "D", |d| d.name = format!("{}+d", d.name));

@@ -86,9 +86,9 @@ pub fn snapshot_on_save(s: &mut Session) -> Option<u64> {
     let name = save_snapshot_name().unwrap_or_else(|| crate::history_cmds::next_snapshot_name(st));
     let id = st.next_snapshot;
     st.next_snapshot = id.saturating_add(1);
-    let (doc, layers, state) = (st.doc.clone(), st.layer_target(), Some(st.history.current_id()));
+    let (doc, layers) = (st.doc.clone(), st.layer_target());
     // Like the camera button: the document and its saved state are unchanged.
-    st.snapshots_mut().push(Snapshot { id, name, doc, layers, state });
+    st.snapshots_mut().push(Snapshot { id, name, doc, layers });
     st.save_snapshot = Some(id);
     // The snapshot's tiles count against the history budget.
     st.trim_history();

@@ -980,6 +980,7 @@ fn a_linked_fifo_is_not_read() {
         psd_raw: None,
         filters_enabled: true,
         filter_mask: None,
+        filter_mask_deleted: false,
         warp: None,
         stack_mode: None,
         interpolation: Default::default(),

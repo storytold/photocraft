@@ -77,8 +77,8 @@ pub enum MissingMask {
 /// The Eraser's availability rule on a group's mask, or with `filter` on a smart object's filter mask (#28514): what a
 /// source of this canvas size and colour mode lacks of layer `id`'s mask. A smart object that is not in the source
 /// reads as a missing mask, as measured. `None` when the source has the mask, for the mask of any other layer, and for
-/// a source whose filter mask was never painted, or whose deletion cannot be told from that because the states before
-/// it are gone ([`filter_mask_deleted`]): those keep the command's own handling.
+/// a source whose filter mask was never painted ([`photocraft_doc::SmartObject::filter_mask_deleted`]): it keeps the
+/// command's own handling.
 pub fn eraser_source_lacks_mask(st: &DocState, id: LayerId, filter: bool) -> Option<MissingMask> {
     if !filter && !matches!(st.doc.layer(id)?.content, LayerContent::Group(_)) {
         return None;
@@ -96,37 +96,10 @@ pub fn eraser_source_lacks_mask(st: &DocState, id: LayerId, filter: bool) -> Opt
     }
     let missing = match layer.map(|layer| &layer.content) {
         Some(LayerContent::Smart(smart)) if smart.filter_mask.is_some() => false,
-        Some(LayerContent::Smart(smart)) if !smart.smart_filters.is_empty() => filter_mask_deleted(st, id),
+        Some(LayerContent::Smart(smart)) if !smart.smart_filters.is_empty() => smart.filter_mask_deleted,
         _ => true,
     };
     missing.then_some(MissingMask::Mask)
-}
-
-/// Whether the filter mask that smart object `id` lacks in `source` was deleted. A filter mask is stored only once it
-/// is painted, so a deleted one and one never painted look the same in `source` itself: the states it was made from
-/// tell them apart. Those are the states before it on its own branch (`History::row_parent`): a
-/// state another branch of non-linear history left earlier in the list is not one of them. A snapshot stands where
-/// the history was when it was taken (`Snapshot::state`), also for a snapshot of the current
-/// layer. Unknown (`false`) once those states are gone, or for a snapshot an action folded away.
-fn filter_mask_deleted(st: &DocState, id: LayerId) -> bool {
-    let row = match history_source_cmds::source(st) {
-        Some(history_source_cmds::HistorySource::State(row)) => Some(row),
-        Some(history_source_cmds::HistorySource::Snapshot(snapshot)) => {
-            st.snapshots().iter().find(|snap| snap.id == snapshot).and_then(|snap| snap.state).and_then(|state| st.history.row_of(state))
-        }
-        None => None,
-    };
-    let mut at = row.and_then(|row| st.history.row_parent(row));
-    while let Some(row) = at {
-        let Some(doc) = st.history.row_doc(row, &st.doc) else { return false };
-        match doc.layer(id).map(|layer| &layer.content) {
-            Some(LayerContent::Smart(smart)) if smart.filter_mask.is_some() => return true,
-            Some(LayerContent::Smart(smart)) if !smart.smart_filters.is_empty() => {}
-            _ => return false,
-        }
-        at = st.history.row_parent(row);
-    }
-    false
 }
 
 /// Whether Fill › History has a source to paint from: the History panel's source, set, of this canvas size and of

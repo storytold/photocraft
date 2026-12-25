@@ -123,10 +123,6 @@ pub struct History {
     current_id: u64,
     /// The id the next state gets: never reused, so a discarded state's id names no other.
     next_id: u64,
-    /// `(state, parent)` for each step a non-linear [`History::record`] made after skipped later states: the
-    /// step was made from `parent`, not from the row above it. Every other state was made from the row above it
-    /// ([`History::row_parent`]). Ids are never reused, so an entry of a state that is gone names nothing.
-    branched_from: Vec<(u64, u64)>,
     /// The History Brush's source state, set in the History panel (`None`: the default).
     brush_source: Option<u64>,
     /// A snapshot-backed alias of a folded row. Clear History moves this with its row source;
@@ -271,7 +267,6 @@ impl History {
             cleared: None,
             current_id: 0,
             next_id: 1,
-            branched_from: Vec::new(),
             brush_source: None,
             brush_source_snapshot: None,
             kept_source: None,
@@ -369,12 +364,6 @@ impl History {
             // A state kept as the source (#12844) is now an ordinary earlier state: left marked, it
             // would be skipped by Step Forward once an Undo puts it back on the redo side.
             self.kept_source = None;
-            if moved > 0 {
-                // The new step sits after the skipped states but was made from `before`.
-                let held: HashSet<u64> = self.kept_ids().collect();
-                self.branched_from.retain(|(id, _)| held.contains(id));
-                self.branched_from.push((self.current_id, prev_id));
-            }
         } else {
             self.discard_later_states(color_samplers.as_ref());
         }
@@ -841,17 +830,6 @@ impl History {
     /// Visible History panel row ids in order, including the current and dimmed redo rows.
     pub fn row_ids(&self) -> impl Iterator<Item = u64> + '_ {
         self.undo.iter().map(|state| state.id).chain(std::iter::once(self.current_id)).chain(self.redo.iter().rev().map(|state| state.id))
-    }
-
-    /// The row of the state that row `i`'s step was made from: the row above it, unless it is a step a non-linear
-    /// record put after states it skipped (they are another branch, and not its past). `None` for the first row,
-    /// and when that state is gone.
-    pub fn row_parent(&self, i: usize) -> Option<usize> {
-        let id = self.row_id(i)?;
-        match self.branched_from.iter().find(|(state, _)| *state == id) {
-            Some((_, parent)) => self.row_of(*parent).filter(|row| *row < i),
-            None => i.checked_sub(1),
-        }
     }
 
     /// The ids of every state that can still come back: the rows, the states Clear History took
