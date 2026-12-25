@@ -159,6 +159,9 @@ jobs:
     # Tracks @main so suite-wide CI fixes reach every app without a PR in each repository.
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
+      # Every push to main runs its CI at once: no commit is superseded, so each has a result
+      # (the nightly signer needs one for its exact commit).
+      main-ci-interval-minutes: 0
       os: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && '["artcraft-k8s-main"]' || '["ubuntu-24.04"]' }}
       # On the cluster runners sccache uses the shared cluster cache, which main runs fill for
       # every app; PR runs on hosted runners can't reach it, so they leave it off.
@@ -300,6 +303,10 @@ jobs:
   # events skip the turn, so those jobs run as before.
   turn:
     uses: storytold/craft-common-actions/.github/workflows/main-ci-turn.yml@main
+    with:
+      # Every push to main runs its CI at once: no commit is superseded, so each has a result
+      # (the nightly signer needs one for its exact commit).
+      interval-minutes: 0
 
   # The same codecs without the optional decoder: HEIC must stay a clear "not in this build" error
   # for distributors who leave it out. Runs beside the gate and restores the gate's newest rolling
