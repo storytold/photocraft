@@ -1,7 +1,7 @@
 //! #11922: in a Lab document, Color mode keeps the pixel's L and takes the foreground's a and b.
 //! The setup is the issue's: red, green and pink stripes and the darker block (200,40,40), a blue
 //! foreground, a 40 px hard tip, one click on each. Hue, Saturation and Luminosity, and 16 bits, work
-//! in Lab too (#33307).
+//! in Lab too (#33307, on that issue's three patches).
 
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 
@@ -25,11 +25,15 @@ fn target() -> Surface {
 }
 
 fn click(s: &mut Surface, mode: ReplaceMode, x: f64) {
+    click_with(s, mode, x, BLUE);
+}
+
+fn click_with(s: &mut Surface, mode: ReplaceMode, x: f64, color: [f32; 4]) {
     let stroke = Stroke {
         brush: BrushSettings { size: 40.0, hardness: 1.0, spacing: 0.25, pressure_size: false, ..Default::default() },
         points: vec![StrokePoint::new(x, 50.0, 1.0)],
     };
-    let rs = ReplaceSettings { mode, color: BLUE, ..Default::default() };
+    let rs = ReplaceSettings { mode, color, ..Default::default() };
     apply_color_replacement(s, &stroke, &rs, None, false).unwrap();
 }
 
@@ -57,7 +61,8 @@ fn color_keeps_l_and_takes_the_foregrounds_a_and_b() {
 
 /// #33307: one click on each colour, as the reference application shows it in RGB. Some of its
 /// colours lie outside sRGB, where the clipping differs a little, so the Lab values are compared
-/// where they were read (8 bits) and the RGB ones at 16 bits.
+/// where they were read (8 bits) and the RGB ones at 16 bits, within 10 levels: the dark red channel
+/// of a blue on the edge of sRGB moves that far with 1.5 units of a.
 #[test]
 fn every_mode_blends_in_lab_as_measured() {
     use ReplaceMode::{Color, Hue, Luminosity, Saturation};
@@ -95,10 +100,19 @@ fn every_mode_blends_in_lab_as_measured() {
         for (mode, want) in rgb16 {
             let p = clicked(lab16, mode, c).rgba(50, 50);
             let got = [p[0] * 255.0, p[1] * 255.0, p[2] * 255.0];
-            if !near(got, want[i], 6.0) {
+            if !near(got, want[i], 10.0) {
                 wrong.push(format!("16 bits, {mode:?} on {c:?}: RGB {got:?}, expected {:?}", want[i]));
             }
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// White converts to an a a little off 0; Hue must not scale that up to the pixel's strength.
+#[test]
+fn hue_with_a_white_foreground_makes_the_pixel_neutral() {
+    let mut s = target();
+    click_with(&mut s, ReplaceMode::Hue, 50.5, [1.0; 4]);
+    let after = lab(&s, 50, 50);
+    assert!(after[1].abs() <= 1.0 && after[2].abs() <= 1.0, "{after:?}");
 }

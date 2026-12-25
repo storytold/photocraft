@@ -117,12 +117,14 @@ fn dist(a: &[f32; 4], b: [f32; 3]) -> f32 {
 /// - Color: the foreground's a and b;
 /// - Luminosity: the foreground's L.
 ///
-/// A neutral colour has no direction to scale, so it stays neutral.
+/// A neutral colour has no direction to scale: a neutral pixel stays neutral in Saturation, and a
+/// neutral foreground makes the pixel neutral in Hue. Neutral is anything below half a stored 8-bit
+/// step, as white converts to an a a little off 0.
 fn blend_lab(mode: ReplaceMode, px: [f32; 3], fg: [f32; 3]) -> [f32; 3] {
     let strength = |c: [f32; 3]| c[1].abs().max(c[2].abs());
     let at_strength = |c: [f32; 3], to: f32| {
         let from = strength(c);
-        let scale = if from > 0.0 { to / from } else { 0.0 };
+        let scale = if from >= 0.5 { to / from } else { 0.0 };
         [px[0], c[1] * scale, c[2] * scale]
     };
     match mode {
