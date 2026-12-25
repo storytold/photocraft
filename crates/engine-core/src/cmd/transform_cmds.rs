@@ -1553,6 +1553,14 @@ fn with_panel_target(s: &Session, p: &Value) -> Value {
     p
 }
 
+/// The parameter `key`, off when it is left out.
+fn flag(p: &Value, key: &str) -> Result<bool> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(v) => v.as_bool().ok_or_else(|| bad(format!("`{key}` must be true or false"))),
+    }
+}
+
 fn transform(s: &mut Session, p: &Value) -> Result<Value> {
     // The shape tools' bounding box, Transform Again and Edit › Transform's presets run this command and name the
     // step as the reference does. Passed in, not renamed after: the edit may land later as a job.
@@ -1563,10 +1571,8 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
             .find(|name| v.as_str() == Some(name))
             .ok_or_else(|| bad("`stepName` must be \"Transform Path\", \"Transform Again\", \"Flip Horizontal\", \"Flip Vertical\" or \"Rotate\""))?,
     };
-    let with_background = match p.get("withBackground") {
-        None | Some(Value::Null) => false,
-        Some(v) => v.as_bool().ok_or_else(|| bad("`withBackground` must be true or false"))?,
-    };
+    let with_background = flag(p, "withBackground")?;
+    flag(p, "keepRadii")?;
     let p = &with_panel_target(s, p);
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let many = layers_param(&st.doc, p)?;
@@ -1739,6 +1745,8 @@ fn transform_doc(
             check_budget(area, h, &format!("layer \"{}\"", l.name), surf.format())?;
         }
     }
+    // A size typed in Properties leaves the corners of a rectangle as they are (#31376).
+    let radii = if flag(p, "keepRadii")? { id.and_then(|id| doc.layer(id)).and_then(crate::vector_cmds::corner_radii) } else { None };
     let mut taken = Vec::new();
     for &id in ids {
         let group = group_locks(doc, id);
@@ -1755,6 +1763,9 @@ fn transform_doc(
             taken.extend(crate::smart_cmds::take_caches(std::slice::from_mut(l)));
         }
         apply_transform(doc_sel.map(|sel| Lift { sel, fill }), group, l, h, affine, LayerInterpolation { opaque, ..sampling }, ctl)?;
+    }
+    if let (Some(radii), Some(l)) = (radii, id.and_then(|id| doc.layer_mut(id))) {
+        crate::vector_cmds::set_corner_radii(l, radii);
     }
     if !h.is_identity() {
         // Type layers re-render from their new transform.
@@ -1779,7 +1790,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Free Transform",
         menu: &[],
         shortcut: None,
-        params: r##"{"layer":id?,"layers":[id,…]? (several layers moved by one box, one step; default with neither = the selected layers, as Photoshop's Free Transform with several selected; refused as locked when the Background is among several),"withBackground":bool=false (with neither `layer` nor `layers`, as Transform Again: a Background selected with other layers, or linked to the selected ones, becomes a normal layer and moves with them instead; the layers then move whole and the selection is dropped),"rect":[x0,y0,x1,y1]? (source frame; default = the layers' content ∩ selection, using each horizontal paragraph box),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"=Preferences › General › Image Interpolation, "bicubicAutomatic" out of the box (pixels, masks and channels: Smoother and Sharper use Image Size's filters; Automatic is Sharper along an axis that shrinks and Smoother along one that grows when the box keeps its axes, and Bicubic otherwise; 32-bit RGB draws every smooth method as Bilinear; a smart object draws every bicubic alike, and keeps its own method when none is named),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; the shape tools' bounding box sends Transform Path, Transform Again its own name, Edit › Transform's flips and rotations theirs; default "Free Transform"; any other value is refused),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target (a filter mask moves its smart object; an unlinked mask, an alpha channel or the Quick Mask transforms alone; a linked mask too with a selection or on an adjustment layer, else it moves with its layer)}"##,
+        params: r##"{"layer":id?,"layers":[id,…]? (several layers moved by one box, one step; default with neither = the selected layers, as Photoshop's Free Transform with several selected; refused as locked when the Background is among several),"withBackground":bool=false (with neither `layer` nor `layers`, as Transform Again: a Background selected with other layers, or linked to the selected ones, becomes a normal layer and moves with them instead; the layers then move whole and the selection is dropped),"rect":[x0,y0,x1,y1]? (source frame; default = the layers' content ∩ selection, using each horizontal paragraph box),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"=Preferences › General › Image Interpolation, "bicubicAutomatic" out of the box (pixels, masks and channels: Smoother and Sharper use Image Size's filters; Automatic is Sharper along an axis that shrinks and Smoother along one that grows when the box keeps its axes, and Bicubic otherwise; 32-bit RGB draws every smooth method as Bilinear; a smart object draws every bicubic alike, and keeps its own method when none is named),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; the shape tools' bounding box sends Transform Path, Transform Again its own name, Edit › Transform's flips and rotations theirs; default "Free Transform"; any other value is refused),"keepRadii":bool=false (a rectangle keeps its corner radii in px, as a size typed in Properties does; otherwise they scale with it),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target (a filter mask moves its smart object; an unlinked mask, an alpha channel or the Quick Mask transforms alone; a linked mask too with a selection or on an adjustment layer, else it moves with its layer)}"##,
         enabled: has_layer,
         journal: true,
         run: transform,

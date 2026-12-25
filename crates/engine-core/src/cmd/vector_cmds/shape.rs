@@ -502,6 +502,27 @@ pub fn transform_shape(sh: &mut ShapeLayer, a: &Affine) {
     sh.psd_raw = None;
 }
 
+/// The corner radii of a layer that is a live rectangle.
+pub(crate) fn corner_radii(layer: &Layer) -> Option<[f64; 4]> {
+    match &layer.content {
+        LayerContent::Shape(ShapeLayer { live: Some(LiveShape::Rect { radii, .. }), .. }) => Some(*radii),
+        _ => None,
+    }
+}
+
+/// Gives a layer that still is a live rectangle these corner radii and draws it anew. Radii that don't fit are limited in
+/// the drawing only.
+pub(crate) fn set_corner_radii(layer: &mut Layer, new: [f64; 4]) {
+    if let LayerContent::Shape(sh) = &mut layer.content
+        && let Some(live @ LiveShape::Rect { .. }) = &mut sh.live
+    {
+        if let LiveShape::Rect { radii, .. } = live {
+            *radii = new;
+        }
+        sh.path = vector::shapes::live_path(live);
+    }
+}
+
 /// Is every anchor and control point of `path` a finite point?
 fn finite_path(path: &Path) -> bool {
     path.subpaths.iter().flat_map(|s| &s.knots).all(|k| [k.anchor, k.in_ctrl, k.out_ctrl].iter().all(|p| p.x.is_finite() && p.y.is_finite()))
