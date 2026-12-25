@@ -158,7 +158,7 @@ impl Session {
             }
             Some((mut d, layers)) => {
                 if let Some(change) = samplers {
-                    st.color_samplers = change.before().to_vec();
+                    st.step_samplers(&change, false);
                 }
                 // Save As changes file identity outside history, just like the saved path.
                 st.keep_file_identity(&mut d);
@@ -213,8 +213,8 @@ impl Session {
         let doc = st.doc.clone();
         match step(&mut st.history, doc) {
             Some((mut d, layers)) => {
-                if let Some(change) = st.history.current_color_sampler_change() {
-                    st.color_samplers = change.after().to_vec();
+                if let Some(change) = st.history.current_color_sampler_change().cloned() {
+                    st.step_samplers(&change, true);
                 }
                 st.keep_file_identity(&mut d);
                 if keep_visibility {
@@ -241,11 +241,20 @@ impl Session {
 }
 
 impl DocState {
-    /// The edit that made the current state also moved or dropped Color Sampler points, `before`
-    /// it: its step keeps the lists on both sides, so Undo and Redo match the canvas they restore.
+    /// The edit that made the current state also moved Color Sampler points, `before` it, and kept every one of them: its
+    /// step keeps the lists on both sides, so Undo and Redo match the canvas they restore. An edit that may drop some
+    /// calls [`Self::note_dropped_samplers`].
     pub(crate) fn note_moved_samplers(&mut self, before: &[[f64; 2]]) {
-        if before != self.color_samplers {
-            self.history.add_current_color_samplers(photocraft_ops::ColorSamplerChange::new(before, &self.color_samplers));
+        let ids = self.sampler_ids();
+        self.note_dropped_samplers(before, &ids);
+    }
+
+    /// [`Self::note_moved_samplers`] for an edit that may have dropped some of the samplers `before_ids`.
+    pub(crate) fn note_dropped_samplers(&mut self, before: &[[f64; 2]], before_ids: &[u32]) {
+        let ids = self.sampler_ids();
+        // Another sampler can stand where a dropped one stood.
+        if before != self.color_samplers || before_ids != ids {
+            self.history.add_current_color_samplers(photocraft_ops::ColorSamplerChange::new(before, &self.color_samplers).with_ids(before_ids, &ids));
         }
     }
 }
@@ -253,16 +262,23 @@ impl DocState {
 impl Session {
     /// Replaces the active document's Color Sampler points with `points` as one history step
     /// `label`. The step keeps the lists on both sides, for Undo and Redo; no pixels change and a
-    /// clean document stays clean.
-    pub fn edit_color_samplers(&mut self, label: &str, points: Vec<[f64; 2]>) -> crate::Result<()> {
+    /// clean document stays clean. The points are the samplers there were, in their order, without the
+    /// one at index `dropped`, and any new ones after them.
+    pub fn edit_color_samplers(&mut self, label: &str, points: Vec<[f64; 2]>, dropped: Option<usize>) -> crate::Result<()> {
         crate::actions_cmds::before_action_edit(self);
         let st = self.active_mut().ok_or(crate::EngineError::NoDocument)?;
-        let change = photocraft_ops::ColorSamplerChange::new(&st.color_samplers, &points);
+        let (before, before_ids) = (st.color_samplers.clone(), st.sampler_ids());
+        let mut ids = before_ids.clone();
+        if let Some(i) = dropped.filter(|i| *i < ids.len()) {
+            ids.remove(i);
+        }
+        st.set_samplers(points, ids);
+        let ids = st.sampler_ids();
+        let change = photocraft_ops::ColorSamplerChange::new(&before, &st.color_samplers).with_ids(&before_ids, &ids);
         let layers = st.layer_target();
         let from = st.history.row_id(st.history.past_len());
         st.history.set_current_layers(layers.clone());
         st.history.record_with_color_samplers(label, st.doc.clone(), layers, Some(change));
-        st.color_samplers = points;
         st.trim_history();
         st.coalesce = None;
         crate::symmetry_cmds::state_made(st, from, st.symmetry.clone());
@@ -302,7 +318,7 @@ impl Session {
             return undone;
         };
         if let Some(change) = samplers {
-            st.color_samplers = change.before().to_vec();
+            st.step_samplers(&change, false);
         }
         st.keep_file_identity(&mut d);
         if keep_visibility {
@@ -437,8 +453,8 @@ mod color_sampler_step_tests {
         s.edit_prefs(|prefs| prefs.actions.create_single_history_state = true);
         let pinned = vec![[3.5, 4.5], [8.5, 9.5]];
         crate::action_history::begin(&mut s, "Pin colors");
-        s.edit_color_samplers("New Color Sampler", pinned[..1].to_vec()).unwrap();
-        s.edit_color_samplers("New Color Sampler", pinned.clone()).unwrap();
+        s.edit_color_samplers("New Color Sampler", pinned[..1].to_vec(), None).unwrap();
+        s.edit_color_samplers("New Color Sampler", pinned.clone(), None).unwrap();
         crate::action_history::finish(&mut s);
 
         assert_eq!(s.active().unwrap().history.undo_label(), Some("Action: Pin colors"));
@@ -453,7 +469,7 @@ mod color_sampler_step_tests {
     fn the_legacy_toggle_takes_a_sampler_step_back_and_forth() {
         let mut s = session();
         s.edit_prefs(|prefs| prefs.legacy_undo_keys = true);
-        s.edit_color_samplers("New Color Sampler", vec![[3.5, 4.5]]).unwrap();
+        s.edit_color_samplers("New Color Sampler", vec![[3.5, 4.5]], None).unwrap();
         assert!(s.legacy_toggle());
         assert!(samplers(&s).is_empty());
         assert!(s.legacy_toggle());
@@ -467,7 +483,7 @@ mod color_sampler_step_tests {
     fn stepping_over_a_sampler_step_after_a_save_keeps_the_document_clean() {
         let mut s = session();
         std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).file_encoding.source_images = Some(4);
-        s.edit_color_samplers("New Color Sampler", vec![[3.5, 4.5]]).unwrap();
+        s.edit_color_samplers("New Color Sampler", vec![[3.5, 4.5]], None).unwrap();
         s.active_mut().unwrap().saved_to("saved.gif".into());
         for step in [crate::Session::undo, crate::Session::redo] {
             assert!(step(&mut s));
@@ -484,8 +500,8 @@ mod color_sampler_step_tests {
         let mut s = session();
         std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).file_encoding.source_images = Some(4);
         let first = s.active().unwrap().history.past_len();
-        s.edit_color_samplers("New Color Sampler", vec![[3.5, 4.5]]).unwrap();
-        s.edit_color_samplers("New Color Sampler", vec![[3.5, 4.5], [8.5, 9.5]]).unwrap();
+        s.edit_color_samplers("New Color Sampler", vec![[3.5, 4.5]], None).unwrap();
+        s.edit_color_samplers("New Color Sampler", vec![[3.5, 4.5], [8.5, 9.5]], None).unwrap();
         s.active_mut().unwrap().saved_to("saved.gif".into());
         for (state, count) in [(first, 0), (first + 2, 2), (first + 1, 1)] {
             s.execute("history.selectState", json!({"state": state})).unwrap();
@@ -506,7 +522,7 @@ mod color_sampler_step_tests {
         let mut s = session();
         s.execute("history.options", json!({"allowNonLinearHistory": true})).unwrap();
         std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).file_encoding.source_images = Some(4);
-        s.edit_color_samplers("New Color Sampler", vec![[3.5, 4.5]]).unwrap();
+        s.edit_color_samplers("New Color Sampler", vec![[3.5, 4.5]], None).unwrap();
         s.active_mut().unwrap().saved_to("saved.gif".into());
         let current = s.active().unwrap().history.past_len();
         s.execute("history.deleteState", json!({"state": current})).unwrap();
@@ -524,7 +540,7 @@ mod color_sampler_step_tests {
             s.execute("paint.setSymmetry", json!({"mode": "vertical"})).unwrap();
             let vertical = s.active().unwrap().symmetry.clone();
             if sampler_step {
-                s.edit_color_samplers("New Color Sampler", vec![[3.5, 4.5]]).unwrap();
+                s.edit_color_samplers("New Color Sampler", vec![[3.5, 4.5]], None).unwrap();
             } else {
                 s.execute("layer.new.layer", json!({})).unwrap();
             }
