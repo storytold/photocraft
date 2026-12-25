@@ -78,8 +78,13 @@ pub struct Spooler {
 /// lists none of them, as it lists no printers there without a stand-in.
 pub type PrinterSource = std::sync::Arc<dyn Fn() -> Vec<craft_print::Printer> + Send + Sync>;
 
-/// File › Print on a session: the app's further route to the printer and the test stand-in for the
-/// system's printers (session slots of this module).
+/// A stand-in for the page a Windows printer driver prints on, installed with
+/// [`PrintExt::driver_page_source_mut`] (tests): the sheet of the named printer in points, with the
+/// given driver settings or its own. [`ask_driver_paper`] then asks no driver, on any OS.
+pub type DriverPageSource = std::sync::Arc<dyn Fn(&str, Option<&craft_print::rgb::DevMode>) -> Option<(f64, f64)> + Send + Sync>;
+
+/// File › Print on a session: the app's further route to the printer and the test stand-ins for the
+/// system's printers and their drivers (session slots of this module).
 pub trait PrintExt {
     /// A further route for File › Print when neither `lp` nor a CUPS server over IPP is reachable
     /// (the XDG Print portal in a Flatpak).
@@ -91,6 +96,10 @@ pub trait PrintExt {
     fn printer_source(&self) -> Option<&PrinterSource>;
     /// The printer source slot, to install one.
     fn printer_source_mut(&mut self) -> &mut Option<PrinterSource>;
+    /// The driver pages [`ask_driver_paper`] answers with in place of the drivers' (tests).
+    fn driver_page_source(&self) -> Option<&DriverPageSource>;
+    /// The driver page source slot, to install one.
+    fn driver_page_source_mut(&mut self) -> &mut Option<DriverPageSource>;
 }
 
 impl PrintExt for Session {
@@ -105,6 +114,12 @@ impl PrintExt for Session {
     }
     fn printer_source_mut(&mut self) -> &mut Option<PrinterSource> {
         self.slot_or_default_mut::<Option<PrinterSource>>()
+    }
+    fn driver_page_source(&self) -> Option<&DriverPageSource> {
+        self.slot_or_default::<Option<DriverPageSource>>().as_ref()
+    }
+    fn driver_page_source_mut(&mut self) -> &mut Option<DriverPageSource> {
+        self.slot_or_default_mut::<Option<DriverPageSource>>()
     }
 }
 
@@ -1723,6 +1738,64 @@ fn turned_paper(driver: (f64, f64), paper: (f64, f64)) -> bool {
     let near = |a: f64, b: f64| (a - b).abs() <= 2.0;
     let same = near(driver.0, paper.0) && near(driver.1, paper.1);
     !same && near(driver.0, paper.1) && near(driver.1, paper.0)
+}
+
+/// The layout paper of a printer driver's page, as the Print dialog's Paper and Orientation rows
+/// hold it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DriverPaper {
+    /// Portrait width and height in points: the named paper's ([`PAPERS`]), else the driver's own.
+    pub size: (f64, f64),
+    pub landscape: bool,
+    /// The driver's own portrait page, which `file.print` checks the layout against.
+    page: (f64, f64),
+}
+
+impl DriverPaper {
+    /// The paper of a driver page of `page` points; `None` for a page `file.print` takes no paper
+    /// of. The nearest named paper within 1 pt is meant: a driver's size is rounded to its device
+    /// pixels, while 4x6 and KG, the closest different papers but for 5x7 and 2L, are further
+    /// apart. 10 × 15 cm (283.46 × 425.20 pt) is no named paper and keeps its own size.
+    pub fn of_page((w, h): (f64, f64)) -> Option<Self> {
+        if !(w.is_finite() && h.is_finite() && w > 36.0 && h > 36.0) {
+            return None;
+        }
+        let (width, height) = (w.min(h), w.max(h));
+        let off = |p: &(&str, f64, f64)| (p.1 - width).abs().max((p.2 - height).abs());
+        let named = PAPERS.iter().filter(|p| off(p) <= 1.0).min_by(|a, b| off(a).total_cmp(&off(b)));
+        let round = |v: f64| (v * 100.0).round() / 100.0;
+        Some(Self { size: named.map_or((round(width), round(height)), |p| (p.1, p.2)), landscape: w > h, page: (width, height) })
+    }
+
+    /// Whether a layout on a paper of `size` points prints on this one, either way round:
+    /// `print_windows` turns the driver to the layout.
+    pub fn prints(&self, size: (f64, f64)) -> bool {
+        driver_paper_matches(self.page, (size.0.min(size.1), size.0.max(size.1)))
+    }
+}
+
+/// Asks the driver of `printer` for the paper it prints on, with the driver settings
+/// `printer_settings` (hex, as `printerSettings` holds them) or the printer's own. It is the page
+/// `print_windows` checks a layout against. The driver answers on a thread of its own, as a
+/// network printer's can take seconds; the answer is `None` when it gives no usable page. No
+/// driver is asked (`None` returned) off Windows, over a [`PrinterSource`] and with printing
+/// turned off.
+pub fn ask_driver_paper(s: &Session, printer: &str, printer_settings: Option<&str>) -> Option<std::sync::mpsc::Receiver<Option<DriverPaper>>> {
+    let settings = printer_settings.filter(|hex| !hex.is_empty()).and_then(|hex| craft_print::rgb::DevMode::from_hex(hex).ok());
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Some(source) = s.driver_page_source() {
+        let _ = tx.send(source(printer, settings.as_ref()).and_then(DriverPaper::of_page));
+        return Some(rx);
+    }
+    if !cfg!(windows) || s.printer_source().is_some() || printing_disabled() {
+        return None;
+    }
+    let printer = printer.to_string();
+    let ask = move || {
+        let page = with_spooler(|| craft_print::rgb::page(&printer, settings.as_ref()));
+        let _ = tx.send(page.ok().and_then(|page| DriverPaper::of_page(page.paper)));
+    };
+    std::thread::Builder::new().name("photocraft-driver-paper".into()).spawn(ask).ok().map(|_| rx)
 }
 
 /// The driver settings and page for printing a layout of `paper` points on `printer`: the given

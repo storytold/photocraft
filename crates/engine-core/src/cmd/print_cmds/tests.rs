@@ -508,6 +508,38 @@ fn a_layout_on_the_driver_paper_matches_it() {
     assert!(!driver_paper_matches(driver, layout(json!("a4"))));
 }
 
+/// The paper a driver's page stands for: a named paper at its own size when the driver means it (its
+/// pages are rounded to device pixels), any other size as the driver has it.
+#[test]
+fn a_driver_page_names_its_paper_or_keeps_its_size() {
+    let mm = |w: f64, h: f64| (w * 72.0 / 25.4, h * 72.0 / 25.4);
+    let paper = |page| DriverPaper::of_page(page).unwrap();
+    for (page, name) in [
+        (mm(101.6, 152.4), "4x6"),
+        ((287.8, 432.3), "4x6"),
+        (mm(102.0, 152.0), "kg"),
+        (mm(210.0, 297.0), "a4"),
+        ((595.2, 842.29), "a4"),
+        (mm(215.9, 279.4), "letter"),
+    ] {
+        let got = paper(page);
+        assert_eq!((Some(got.size), got.landscape), (paper_size(name), false), "{page:?} is {name}");
+        assert_eq!(paper((page.1, page.0)), DriverPaper { landscape: true, ..got }, "{page:?} turned");
+    }
+    for (w, h) in [mm(100.0, 150.0), mm(130.0, 130.0), mm(329.0, 483.0)] {
+        let got = paper((w, h));
+        assert!(PAPERS.iter().all(|p| (p.1, p.2) != got.size), "{w} x {h} is no named paper");
+        assert!((got.size.0 - w).abs() < 0.01 && (got.size.1 - h).abs() < 0.01, "{got:?}");
+        assert!(super::paper(&json!({"paper": [got.size.0, got.size.1]}), "file.print").is_ok(), "file.print takes it");
+    }
+    for page in [(0.0, 0.0), (-288.0, 432.0), (20.0, 432.0), (f64::NAN, 432.0), (288.0, f64::INFINITY)] {
+        assert_eq!(DriverPaper::of_page(page), None, "{page:?}");
+    }
+    assert!(paper((288.0, 432.0)).prints((432.0, 288.0)), "the driver is turned to the layout");
+    assert!(!paper(mm(100.0, 150.0)).prints((288.0, 432.0)), "10 x 15 cm is not 4 x 6 in");
+    assert!(!paper((287.8, 432.3)).prints((290.0, 432.0)), "the driver's page counts, not the paper named after it");
+}
+
 /// `file.print.page` takes an orientation and refuses any other value before asking a printer, so
 /// the error is the same with or without one.
 #[test]
