@@ -45,8 +45,14 @@ fn they_are_greyed_until_there_is_a_guide() {
 #[test]
 fn a_direct_run_without_guides_passes() {
     for id in CLEARING {
-        let mut s = session();
-        s.execute(id, json!({})).unwrap_or_else(|e| panic!("{id}: {e}"));
-        assert!(s.active().unwrap().doc.guides.vertical.is_empty());
+        for params in [json!({}), serde_json::Value::Null] {
+            let mut s = session();
+            s.execute(id, params).unwrap_or_else(|e| panic!("{id}: {e}"));
+            assert!(s.active().unwrap().doc.guides.vertical.is_empty());
+        }
     }
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    let why = s.disabled_reason_with(CLEARING[2], &json!({})).unwrap_or_default();
+    assert!(why.contains("artboard") && s.execute(CLEARING[2], json!({})).is_err(), "without an artboard: {why}");
 }

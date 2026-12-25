@@ -230,7 +230,7 @@ impl Session {
         }
         // Likewise the commands that clear guides in a document without any (#31240).
         if crate::guide_layout::CLEARING.contains(&spec.id) && params.is_object() && crate::guide_layout::has_guide(self).is_err() {
-            return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
+            return crate::guide_layout::may_clear_nothing(self, spec.id);
         }
         // Recorded Unlink can be repeated on a single, already-unlinked layer.
         // Keep the menu toggle's two-layer requirement when no state is supplied.

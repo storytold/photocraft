@@ -13,6 +13,16 @@ const COMMAND: &str = "view.newGuideLayout";
 /// action, they change nothing there, as before (`Session::precondition`).
 pub(crate) const CLEARING: [&str; 3] = ["view.clearGuides", "view.clearCanvasGuides", "view.clearSelectedArtboardGuides"];
 
+/// What a direct run of a [`CLEARING`] command still needs without guides.
+pub(crate) fn may_clear_nothing(s: &Session, id: &str) -> std::result::Result<(), String> {
+    if id == CLEARING[2] { crate::artboard_cmds::has_active_artboard(s) } else { s.active().map(|_| ()).ok_or_else(|| "no document open".into()) }
+}
+
+/// A run without parameters is a direct one too. The menu asks whether a [`CLEARING`] command is live without any.
+pub(crate) fn direct_params(_: &Session, id: &str, p: &Value) -> Option<Value> {
+    (p.is_null() && CLEARING.contains(&id)).then(|| Value::Object(Default::default()))
+}
+
 /// Whether the document has a guide to clear.
 pub(crate) fn has_guide(s: &Session) -> std::result::Result<(), String> {
     let guides = &s.active().ok_or("no document open")?.doc.guides;
