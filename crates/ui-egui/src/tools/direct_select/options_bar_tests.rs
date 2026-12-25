@@ -1,5 +1,5 @@
 //! #13219: Direct Selection's options bar is the Path Selection bar: the same controls in the same
-//! order but for Select:, the Path operations button included, instead of a hint. Its operations act on the
+//! order, Select: and the Path operations button included, instead of a hint. Its operations act on the
 //! components that have selected anchors.
 
 use egui::accesskit::Toggled;
@@ -56,7 +56,7 @@ fn open_path_operations(h: &mut Harness<'_, Box<PhotocraftApp>>) {
 /// Exclude Overlapping Shapes checked, the Path-mode default (#12905), here while the Pen is in Shape mode, which is the
 /// Pen's own setting. Both bars show Select: (#13272, #33164; the name predates it), and the bar has no hint text.
 #[test]
-fn the_bar_shows_path_operations_without_new_layer_or_select() {
+fn the_bar_shows_select_and_path_operations_without_new_layer() {
     let path_selection = bar(app(), Tool::PathSelection);
     assert!(path_selection.query_by_label("Select:").is_some());
     let mut app = app();
