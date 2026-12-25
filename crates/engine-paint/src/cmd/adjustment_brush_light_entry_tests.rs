@@ -5,7 +5,7 @@
 use photocraft_doc::{Adjustment, LayerContent};
 use serde_json::{Value, json};
 
-use super::adjustment_brush_cmds::{NEW_LAYER_LABEL, STROKE_LABEL, active_kind, offered_now};
+use super::adjustment_brush_cmds::{NEW_LAYER_LABEL, NO_MASK_ERROR, STROKE_LABEL, active_kind, offered_now};
 use crate::Session;
 
 const CMD: &str = "paint.adjustmentBrush";
@@ -84,8 +84,8 @@ fn an_active_brightness_contrast_layer_counts_as_light_in_every_document() {
     }
 }
 
-/// 8 and 16 bit RGB: a Light layer with the measured values; the next stroke paints into its mask. Over a
-/// Brightness/Contrast layer without a mask to paint into, too.
+/// 8 and 16 bit RGB: a Light layer with the measured values; the next stroke paints into its mask. A
+/// Brightness/Contrast layer counts as Light, so without a mask it refuses the stroke (#31669).
 #[test]
 fn in_8_and_16_bit_rgb_light_makes_a_light_layer_and_then_paints_into_it() {
     let light = Adjustment::Light { exposure: 0.0, contrast: 25.0, highlights: 15.0, shadows: 15.0, whites: 10.0, blacks: -10.0 };
@@ -99,6 +99,12 @@ fn in_8_and_16_bit_rgb_light_makes_a_light_layer_and_then_paints_into_it() {
                 assert!(active(&s).mask.is_none());
             }
             let (layers, states) = counts(&s);
+            if maskless {
+                let e = s.execute(CMD, dab(50, false)).unwrap_err().to_string();
+                assert!(e.contains(NO_MASK_ERROR), "{what}: {e}");
+                assert_eq!(counts(&s), (layers, states), "{what}: nothing changes");
+                continue;
+            }
             let r = s.execute(CMD, dab(50, false)).unwrap_or_else(|e| panic!("{what}: {e}"));
             assert_eq!(r["created"], json!(true), "{what}");
             assert_eq!(counts(&s), (layers + 1, states + 1), "{what}: one layer, one state");
