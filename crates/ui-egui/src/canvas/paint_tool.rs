@@ -709,7 +709,13 @@ impl CanvasTool for PaintTool<'_> {
             // key is one step, and the rest of the drag paints nothing (#20341). Escape during a mouse Brush
             // stroke keeps it too, as if the button were released there (#17608): pen strokes and Airbrush
             // (Build-up) were not measured and keep the discard, as do Mixer Brush and the other cancel reasons.
+            // An Art History Brush stroke is kept with a mouse and a pen (#31976).
             let keep_brush = app.stylus.feed.get().is_none() && !app.session.tools.brush.build_up;
+            let keeps = |stroke: &PaintStroke| match stroke.tool {
+                Tool::ArtHistoryBrush => true,
+                Tool::Brush => !stroke.pen && keep_brush,
+                _ => false,
+            };
             match state.stroke.take() {
                 Some(stroke) if reason == CancelReason::Escape && stroke.tool == Tool::SelectionBrush => {
                     state.background_connection = None;
@@ -720,8 +726,9 @@ impl CanvasTool for PaintTool<'_> {
                 // As `release` ends it. A Brush ⇧-click already holds its connecting point in the stroke's
                 // points (`background_connection` is only the Background Eraser's), and the live stroke stays
                 // for `finish`, whose commit reads its seed.
-                Some(mut stroke) if reason == CancelReason::Escape && stroke.tool == Tool::Brush && !stroke.pen && keep_brush => {
+                Some(mut stroke) if reason == CancelReason::Escape && keeps(&stroke) => {
                     state.background_connection = None;
+                    tap_at_peak_pressure(app, &mut stroke);
                     // The release adds the pointer's end point when the last move was too small for one.
                     if let Some([x, y]) = stroke.pointer_at {
                         let (x, y) = snap_aliased_tip(app, stroke.tool, x, y);
@@ -903,6 +910,9 @@ mod color_hud_pasteboard_tests;
 #[path = "../selection_brush_keys_tests.rs"]
 mod selection_brush_keys_tests;
 
+#[cfg(test)]
+#[path = "art_history_escape_keeps_stroke_tests.rs"]
+mod art_history_escape_keeps_stroke_tests;
 #[cfg(test)]
 #[path = "brush_escape_keeps_stroke_tests.rs"]
 mod brush_escape_keeps_stroke_tests;
