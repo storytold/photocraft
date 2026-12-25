@@ -253,7 +253,7 @@ pub(super) fn rename_channel(s: &mut Session, p: &Value) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let i = alpha_index(doc, p, "channel", cmd)?;
     let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "missing `name`"))?.to_string();
-    s.edit("Rename Channel", |doc, _| {
+    s.edit("Channel Options", |doc, _| {
         doc.channels[i].name = name;
         Ok(())
     })?;
