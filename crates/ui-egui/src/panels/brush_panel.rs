@@ -49,10 +49,18 @@ pub const SECTIONS: [(&str, bool); 13] = [
 /// The final five entries are switches, not sections with a properties pane.
 pub(super) const CHECKBOX_ONLY_START: usize = 8;
 
+/// Whether `tool` uses none of Brush Settings: the Move tool paints nothing (#27445), and Color Replacement and Spot
+/// Healing take only the size and tip values of their options bar (#28358). The whole panel is greyed: every check box
+/// clear, every value field and the stroke preview empty. The stored brush stays.
+pub(super) fn no_brush_settings(tool: crate::state::Tool) -> bool {
+    use crate::state::Tool;
+    matches!(tool, Tool::Move | Tool::ColorReplacement | Tool::SpotHealing)
+}
+
 /// Whether Brush Settings page `i` is live for `tool`, with `eraser_mode` the Eraser's Mode and `bitmap` whether the
 /// active document is in Bitmap mode. A greyed page's name is dimmed and its check box and lock take no input.
 ///
-/// - The Move tool greys every page (#27445).
+/// - The tools of [`no_brush_settings`] grey every page.
 /// - The Mixer Brush greys Dual Brush, Color Dynamics, Noise and Wet Edges.
 /// - The Eraser greys Color Dynamics and Wet Edges in Brush mode (#27445), Build-up too in Pencil mode, and every page
 ///   in Block mode, which erases a fixed square (#25421).
@@ -62,8 +70,11 @@ pub(super) const CHECKBOX_ONLY_START: usize = 8;
 /// Other tools keep every page live. Stored flags are unchanged either way.
 pub(super) fn section_usable(tool: crate::state::Tool, eraser_mode: &str, bitmap: bool, i: usize) -> bool {
     use crate::state::Tool;
+    if no_brush_settings(tool) {
+        return false;
+    }
     match (tool, eraser_mode) {
-        (Tool::Move, _) | (Tool::Eraser, "block") => false,
+        (Tool::Eraser, "block") => false,
         (Tool::MixerBrush, _) => !matches!(i, 4 | 5 | 8 | 9),
         (Tool::Eraser, "pencil") => !matches!(i, 5 | 9 | 10),
         (Tool::Eraser, _) => !matches!(i, 5 | 9),
@@ -75,13 +86,13 @@ pub(super) fn section_usable(tool: crate::state::Tool, eraser_mode: &str, bitmap
 }
 
 /// Whether Brush Settings page `i` shows its box clear whatever its stored flag: Build-up in the
-/// Eraser's Pencil mode, and every page in its Block mode (#25421) and with the Move tool (#27445).
+/// Eraser's Pencil mode, and every page in its Block mode (#25421) and with the tools of [`no_brush_settings`].
 /// The flag itself is kept, so a tool or mode that uses the page shows it again.
 pub(super) fn section_cleared(tool: crate::state::Tool, eraser_mode: &str, i: usize) -> bool {
     match (tool, eraser_mode) {
         (crate::state::Tool::Eraser, "pencil") => i == 10,
-        (crate::state::Tool::Eraser, "block") | (crate::state::Tool::Move, _) => true,
-        _ => false,
+        (crate::state::Tool::Eraser, "block") => true,
+        _ => no_brush_settings(tool),
     }
 }
 
