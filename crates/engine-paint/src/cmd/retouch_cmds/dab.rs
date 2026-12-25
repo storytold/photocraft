@@ -9,8 +9,8 @@ use super::{
 #[cfg(test)]
 use super::parse_brush;
 use photocraft_algo::retouch::{
-    SPONGE_SINGLE_CHANNEL_FLOW, alt_swap_tone_curve, local_blur3x3, local_sharpen3x3, luma, single_channel_midtones, sponge_chroma_gain, sponge_oklab_chroma,
-    sponge_rgb, sponge_single_channel, tone_curve,
+    SPONGE_SINGLE_CHANNEL_FLOW, alt_swap_tone_curve, dodge_burn_by_luma, local_blur3x3, local_sharpen3x3, luma, single_channel_midtones, sponge_chroma_gain,
+    sponge_oklab_chroma, sponge_rgb, sponge_single_channel, tone_curve,
 };
 use photocraft_color::{ColorMode, SampleType};
 
@@ -421,7 +421,7 @@ fn linear_midtones(v: f32, e: f32, burn: bool) -> f32 {
 }
 
 /// The Grayscale and layer-mask reference was measured at Exposure 50 % only (#12675, #12689);
-/// other exposures keep the RGB curve.
+/// other exposures keep the luma curve.
 const MEASURED_SINGLE_CHANNEL_EXPOSURE: f32 = 0.5;
 
 /// The 32-bit reference was measured at Exposure 50 % only (#12687, #12674); other exposures keep the
@@ -439,11 +439,19 @@ fn full_exposure(fmt: PixelFormat, range: ToneRange, burn: bool, protect: bool) 
     if fmt.sample == SampleType::F32 {
         Box::new(move |c| dodge_burn_float(c, 1.0, range, burn, protect))
     } else {
-        Box::new(move |c| dodge_burn(c, 1.0, range, burn, protect))
+        Box::new(move |c| dodge_burn_in(fmt.mode, c, 1.0, range, burn, protect))
     }
 }
 
-/// Dodge or Burn of a 32-bit colour with the curve the other bit depths use, except that light above
+/// Dodge or Burn of a colour of an 8- or 16-bit document in `mode`. Burn's Protect Tones curves
+/// were measured in RGB only (#12663): the other modes, layer masks and channels keep moving luma.
+#[inline]
+fn dodge_burn_in(mode: ColorMode, c: [f32; 3], e: f32, range: ToneRange, burn: bool, protect: bool) -> [f32; 3] {
+    if protect && mode != ColorMode::Rgb { dodge_burn_by_luma(c, e, range, burn) } else { dodge_burn(c, e, range, burn, protect) }
+}
+
+/// Dodge or Burn of a 32-bit colour with the gamma curve, moving luma for Protect Tones: the
+/// reference's Protect Tones curves for Burn (#12663) were measured in 8 bits only. Light above
 /// white isn't clipped: Protect Tones scales such a colour to its new luma without gamut
 /// compression, which would pull it back to 1.0 (#12687, #12674). Such a colour whose luma isn't
 /// positive (a negative channel outweighs it) can't be scaled by luma, so it takes the per-channel
@@ -459,7 +467,7 @@ fn dodge_burn_float(c: [f32; 3], e: f32, range: ToneRange, burn: bool, protect: 
         }
         return dodge_burn(c, e, range, burn, false);
     }
-    dodge_burn(c, e, range, burn, protect)
+    if protect { dodge_burn_by_luma(c, e, range, burn) } else { dodge_burn(c, e, range, burn, false) }
 }
 
 /// [`sponge`] for a float colour: one with a channel above white keeps it above white (the gamut
@@ -646,7 +654,7 @@ impl DabTool {
         match self.clone() {
             // An 8-bit Grayscale document or layer mask has its own default curve in the reference
             // (#12675, #12689). Other depths, ranges, exposures, Protect Tones off and the other
-            // single-channel targets weren't measured and keep the RGB curve.
+            // single-channel targets weren't measured and keep the luma curve.
             Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, single: true, .. }
                 if fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8 && (exposure - MEASURED_SINGLE_CHANNEL_EXPOSURE).abs() < 1e-4 =>
             {
@@ -693,7 +701,7 @@ impl DabTool {
                 if fmt.sample == SampleType::F32 {
                     build_up_stroke(fmt, limit, None, least, airbrush && !burn, move |c| dodge_burn_float(c, exposure, range, burn, protect))
                 } else {
-                    build_up_stroke(fmt, limit, None, least, airbrush && !burn, move |c| dodge_burn(c, exposure, range, burn, protect))
+                    build_up_stroke(fmt, limit, None, least, airbrush && !burn, move |c| dodge_burn_in(fmt.mode, c, exposure, range, burn, protect))
                 }
             }
             // A grey has no saturation, so an 8-bit Grayscale document or layer mask has its own
