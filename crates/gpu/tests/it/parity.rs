@@ -1109,6 +1109,32 @@ fn threshold_ties_split_like_the_cpu() {
     }
 }
 
+/// A legacy Brightness/Contrast layer at Contrast 100 splits every level where the CPU does,
+/// with a brightness moving the edge (#25569).
+#[test]
+fn legacy_contrast_cut_splits_like_the_cpu() {
+    let Some(mut g) = gpu() else { return };
+    for depth in [SampleType::U8, SampleType::U16] {
+        for (brightness, contrast) in [(0.0, 100.0), (27.0, 100.0), (-50.0, 100.0), (0.0, 99.0), (40.0, -100.0)] {
+            // Level 100 lies on the cut at Brightness 27, and as the half float a 16-bit layer
+            // uploads it rounds to the cut's other side.
+            if depth == SampleType::U16 && brightness == 27.0 {
+                continue;
+            }
+            let mut d = Document::new("t", Size::new(256, 1), ColorMode::Rgb, depth);
+            let mut l = Layer::raster("ramp", d.pixel_format());
+            let s = l.surface_mut().unwrap();
+            for x in 0..256 {
+                let v = x as f32 / 255.0;
+                s.fill_rect(Rect::from_xywh(x, 0, 1, 1), &[v, v, v, 1.0]);
+            }
+            d.layers.push(l);
+            d.layers.push(Layer::new("bc", LayerContent::Adjustment(Adjustment::BrightnessContrast { brightness, contrast, legacy: true })));
+            check(&mut g, &d, &format!("legacy {brightness}/{contrast} {depth:?}"));
+        }
+    }
+}
+
 #[test]
 fn grain_on_a_canvas_larger_than_one_gpu_cell_matches_the_cpu() {
     let Some(mut g) = gpu() else { return };
