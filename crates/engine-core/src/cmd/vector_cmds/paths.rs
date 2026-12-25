@@ -2,7 +2,13 @@ use super::params::{color, f64p, layer_id, op_from, parse_path, path_json};
 use super::shape::{map_path, map_shape, transform_shape, with_shape};
 use super::{
     Affine, BlendMode, ClippingPath, Color, Document, EngineError, LayerContent, LayerId, NamedPath, Path, Point, Rect, Result, SelectionMode, Session,
-    Subpath, Value, bad, json, parse_blend, sel, vector,
+    Subpath, Value, bad, json, sel, vector,
+};
+use photocraft_color::ColorMode;
+use photocraft_doc::ColorTable;
+
+use crate::pixel_fill::{
+    AlphaPaint, Blend, Source, alpha_paint_into, blend_into, fill_mode, keep_in_color_table, normal_is_threshold, snap_black_white, swatch_source,
 };
 
 // ---------------------------------------------------------------------------
@@ -663,17 +669,42 @@ pub(super) fn select_to_work_path(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "subpaths": subpaths, "knots": knots }))
 }
 
+/// How Fill Path takes Behind and Clear on the layer `id` (#29232): as Edit › Fill, except on a Background layer, where
+/// Behind is Normal and Clear takes the opaque pixels' alpha away.
+fn alpha_paint_on(doc: &Document, id: LayerId, p: &Value, paint: AlphaPaint) -> Result<Option<AlphaPaint>> {
+    let alpha = doc.layer(id).and_then(|l| l.surface()).is_none_or(|surf| surf.format().alpha);
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || normal_is_threshold(doc.mode) || !alpha {
+        return Err(bad("path.fill", "Behind and Clear need a layer with transparency; a mask, a channel and Indexed Color and Bitmap documents have none"));
+    }
+    if doc.is_background(id) {
+        return Ok((paint == AlphaPaint::Clear).then_some(paint));
+    }
+    if doc.effective_locks(id).transparency {
+        return Err(bad("path.fill", "Behind and Clear cannot change locked transparency"));
+    }
+    Ok(Some(paint))
+}
+
 pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.fill")?;
     let fg = s.tools.foreground;
     let c = p.get("color").and_then(color).unwrap_or(Color::rgba(fg[0], fg[1], fg[2], fg[3]));
     let rgb = c.to_rgb();
     let src = [rgb[0], rgb[1], rgb[2], c.alpha];
-    let opacity = (f64p(p, "opacity").unwrap_or(100.0) / 100.0).clamp(0.0, 1.0) as f32;
-    let mode = p.get("mode").and_then(Value::as_str).and_then(parse_blend).unwrap_or(BlendMode::Normal);
+    let (mode, alpha_paint) = fill_mode("path.fill", p, s.active().map(|st| st.doc.mode))?;
+    // Behind and Dissolve take the colour the way Edit › Fill does (#29232).
+    let swatch = swatch_source(s, p.get("color").and_then(color).is_some().then_some(src));
+    let percent = f64p(p, "opacity").unwrap_or(100.0);
+    // Dissolve takes whole percents, as in Edit › Fill (#17480).
+    let percent = if mode == BlendMode::Dissolve { percent.round() } else { percent };
+    let opacity = (percent / 100.0).clamp(0.0, 1.0) as f32;
     let feather = f64p(p, "feather").unwrap_or(0.0) as f32;
     let aa = p.get("antiAlias").and_then(Value::as_bool).unwrap_or(true);
     let id = layer_id(s, p)?;
+    let alpha_paint = match (alpha_paint, s.active()) {
+        (Some(paint), Some(st)) => alpha_paint_on(&st.doc, id, p, paint)?,
+        _ => None,
+    };
     s.edit("Fill Path", |doc, _| {
         let area = doc.bounds();
         let r = vector::fill_rasterizer(&path, vector::DEFAULT_TOLERANCE);
@@ -696,16 +727,48 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
             cov.iter_mut().zip(&mask).for_each(|(c, m)| *c *= m);
         }
         let locks = doc.effective_locks(id);
+        let colours = (doc.mode, doc.color_table.clone());
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         if locks.pixels || locks.all {
             return Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)));
         }
         let lock = locks.transparency;
         let surf = l.surface_mut().ok_or_else(|| EngineError::Other("Fill Path needs a pixel layer".into()))?;
-        paint_coverage(surf, area, &cov, src, opacity, mode, lock);
+        if let Some(paint) = alpha_paint {
+            alpha_paint_into(surf, area, &swatch, Some(&sel::mask_to_surface(&cov, area)), paint, opacity)?;
+            surf.prune();
+        } else if mode == BlendMode::Dissolve {
+            dissolve_coverage(surf, area, &cov, &swatch, opacity, lock, &colours)?;
+        } else {
+            paint_coverage(surf, area, &cov, src, opacity, mode, lock);
+        }
         Ok(())
     })?;
     Ok(Value::Null)
+}
+
+/// Dissolve as in Edit › Fill (#29232): coverage and opacity decide how many pixels take the colour, and those take all of
+/// it. An Indexed Color or Bitmap document (`colours`) keeps to its own colours.
+fn dissolve_coverage(
+    surf: &mut photocraft_raster::Surface,
+    area: Rect,
+    cov: &[f32],
+    source: &Source,
+    opacity: f32,
+    lock_alpha: bool,
+    (mode, table): &(ColorMode, Option<ColorTable>),
+) -> Result<()> {
+    let mask = sel::mask_to_surface(cov, area);
+    let before = surf.clone();
+    let blend = Blend { mode: BlendMode::Dissolve, opacity, keep_alpha: lock_alpha, restore: false, threshold: false, mask_target: false };
+    blend_into(surf, area, source, Some(&mask), blend)?;
+    match table {
+        _ if *mode == ColorMode::Bitmap => snap_black_white(surf, area, Some(&mask))?,
+        Some(table) if *mode == ColorMode::Indexed && !table.colors.is_empty() => keep_in_color_table(table, &before, surf, area, lock_alpha),
+        _ => {}
+    }
+    surf.prune();
+    Ok(())
 }
 
 /// Composites `src` × coverage onto a surface over `area` (any pixel format).
