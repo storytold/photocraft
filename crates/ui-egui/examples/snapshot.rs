@@ -62,7 +62,17 @@ fn arg(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
 }
 
+/// `PHOTOCRAFT_LOCALE=ru` previews the interface in that language: the example is built with the
+/// base crate's `testing` feature, which keeps "auto" from reading the system, so the variable is
+/// given to the test hook as the system's language list.
 fn main() {
+    match std::env::var("PHOTOCRAFT_LOCALE").ok().map(|tag| tag.trim().to_owned()).filter(|tag| !tag.is_empty()) {
+        Some(tag) => photocraft_ui_egui::i18n::with_system_tags(&[tag.as_str()], run),
+        None => run(),
+    }
+}
+
+fn run() {
     let args: Vec<String> = std::env::args().collect();
     let out = arg(&args, "--out").unwrap_or_else(|| "snapshot.png".into());
     let (w, h) = arg(&args, "--size")

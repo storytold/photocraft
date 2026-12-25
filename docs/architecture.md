@@ -138,6 +138,7 @@ photocraft/
 │  ├─ engine/                  photocraft-engine    Session: open docs, command registry + dispatch, jobs, events, view-models, preferences
 │  │  ── platform + frontends ──
 │  ├─ platform/                photocraft-platform  traits: file dialogs, clipboard, fonts, tablet input, menus, storage; native + web impls
+│  ├─ ui-base/                 photocraft-ui-base   interface translations (`tl!`, i18n catalogs) and the menu tree; needs neither the app nor its state
 │  ├─ ui-egui/                 photocraft-ui-egui   the (first) GUI shell: panels, dialogs, canvas widget, theme
 │  ├─ automation/              photocraft-automation  MCP server (rmcp) + JSON-RPC over the command registry
 │  └─ testkit/                 photocraft-testkit   golden images, perceptual diff, fixtures, PSD corpus helpers
@@ -165,7 +166,7 @@ photocraft/
 
 ```text
  L7  apps/*                         (binaries: wire everything together)
- L6  ui-egui · automation · platform
+ L6  ui-base · ui-egui · automation · platform
  L5  engine
  L4  tools · viewport · io · ml · plugins
  L3  compose · gpu · format
