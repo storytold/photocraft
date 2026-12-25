@@ -190,6 +190,15 @@ pub(crate) fn delete_anchors(app: &mut PhotocraftApp, path: PathRef, anchors: &[
     }
 }
 
+/// A Delete Anchor click on empty canvas hides the anchors of the selected saved path: its outline stays and it
+/// stays targeted (#12769).
+fn hide_anchors(app: &mut PhotocraftApp) {
+    if let Some((index, _)) = crate::vector_ui::selected_saved_path_index(app) {
+        let owner = Owner::current(app);
+        app.ui.direct_selection = DirectSelection { target: Some(PathRef::Saved(index)), shown: Some(Vec::new()), owner, ..Default::default() };
+    }
+}
+
 /// The tools measured with Delete pressed again after it removed an anchor (#33084).
 fn repeats_delete(tool: Tool) -> bool {
     matches!(tool, Tool::AddAnchorPoint | Tool::DirectSelection)
@@ -236,15 +245,6 @@ fn rest_of_subpaths(app: &PhotocraftApp, path: PathRef, deleted: &[[usize; 2]], 
     let anchors: Vec<[usize; 2]> =
         rest.iter().filter_map(|s| Some((*s, current.subpaths.get(*s)?))).flat_map(|(s, sub)| (0..sub.knots.len()).map(move |k| [s, k])).collect();
     (!anchors.is_empty()).then(|| DirectSelection { target: Some(path), anchors, shown: Some(rest), owner: Owner::current(app), ..Default::default() })
-}
-
-/// A Delete Anchor click on empty canvas hides the anchors of the selected saved path: its outline stays and it
-/// stays targeted (#12769).
-fn hide_anchors(app: &mut PhotocraftApp) {
-    if let Some((index, _)) = crate::vector_ui::selected_saved_path_index(app) {
-        let owner = Owner::current(app);
-        app.ui.direct_selection = DirectSelection { target: Some(PathRef::Saved(index)), shown: Some(Vec::new()), owner, ..Default::default() };
-    }
 }
 
 /// The path of `key` when this pass showed it.
