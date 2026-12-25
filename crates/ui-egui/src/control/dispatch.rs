@@ -581,8 +581,8 @@ struct ToolSet {
     layer_filter: Option<(craft::layers::ui::filter::LayerFilter, bool)>,
     pen_mode: Option<craft::draw::ui::shape::VectorMode>,
     pen_path_op: Option<String>,
-    marquee_style: Option<String>,
-    marquee_size: Option<[f32; 2]>,
+    /// The marquees `marqueeStyle` and `marqueeSize` set, each with its new options.
+    marquees: Vec<(Tool, crate::state::MarqueeOptions)>,
     /// Path Selection's Select: `"all"` (All Layers) or `"active"` (Active Layers), #13272.
     path_select_all_layers: Option<bool>,
 }
@@ -590,7 +590,6 @@ struct ToolSet {
 impl ToolSet {
     /// Validate the complete tool patch before applying any field; omitted settings are retained.
     fn parse(app: &PhotocraftApp, p: &Value) -> std::result::Result<Self, String> {
-        let (marquee_style, marquee_size) = marquee_params(app, p)?;
         Ok(Self {
             use_aligned_rendering: bool_field(p, "useAlignedRendering")?,
             gradient_blend: gradient_blend_param(app, p)?,
@@ -623,8 +622,7 @@ impl ToolSet {
             },
             pen_mode: pen_mode_param(p)?,
             pen_path_op: pen_path_op_param(p)?,
-            marquee_style,
-            marquee_size,
+            marquees: marquee_params(app, p)?,
             path_select_all_layers: match p.get("pathSelectLayers") {
                 None => None,
                 Some(v) => match v.as_str() {
@@ -717,11 +715,10 @@ impl ToolSet {
             }
         }
         let o = &mut app.ui.tool_options;
-        if let Some(style) = self.marquee_style {
-            o.set_marquee_style(&style);
-        }
-        if let Some([w, h]) = self.marquee_size {
-            (o.marquee_width, o.marquee_height) = (w, h);
+        for (tool, options) in self.marquees {
+            if let Some(marquee) = o.marquee_mut(tool) {
+                *marquee = options;
+            }
         }
         if let Some(all) = self.path_select_all_layers {
             o.path_select_all_layers = all;
@@ -793,12 +790,13 @@ fn pen_path_op_param(p: &Value) -> std::result::Result<Option<String>, String> {
 }
 
 /// The marquee's Style (`normal`, `fixedRatio`, `fixedSize`) and its Width and Height, which must fit the range the
-/// style (the new one, else the current one) gives them.
-fn marquee_params(app: &PhotocraftApp, p: &Value) -> std::result::Result<(Option<String>, Option<[f32; 2]>), String> {
+/// style (the new one, else the current one) gives them. They are the options of the marquee this request picks, else of
+/// the current one; with another tool they go to both marquees, which each keep their own.
+fn marquee_params(app: &PhotocraftApp, p: &Value) -> std::result::Result<Vec<(Tool, crate::state::MarqueeOptions)>, String> {
     let style = match p.get("marqueeStyle") {
         None => None,
         Some(v) => match v.as_str() {
-            Some(s @ ("normal" | "fixedRatio" | "fixedSize")) => Some(s.to_string()),
+            Some(s @ ("normal" | "fixedRatio" | "fixedSize")) => Some(s),
             _ => return Err("marqueeStyle must be normal, fixedRatio or fixedSize".into()),
         },
     };
@@ -806,20 +804,35 @@ fn marquee_params(app: &PhotocraftApp, p: &Value) -> std::result::Result<(Option
         None => None,
         Some(v) => {
             let numbers = v.as_array().filter(|a| a.len() == 2).and_then(|a| Some([a[0].as_f64()?, a[1].as_f64()?]));
-            let Some([w, h]) = numbers.filter(|n| n.iter().all(f32_range)) else {
+            let Some(size) = numbers.filter(|n| n.iter().all(f32_range)) else {
                 return Err("marqueeSize must be [width, height] of two finite numbers".into());
             };
-            let style_now = style.as_deref().unwrap_or(&app.ui.tool_options.marquee_style);
-            let range = crate::tool_memory::style_range(style_now);
-            if ![w, h].iter().all(|n| range.contains(&(*n as f32))) {
+            Some(size)
+        }
+    };
+    if style.is_none() && size.is_none() {
+        return Ok(Vec::new());
+    }
+    let picked = tool_param(p)?.unwrap_or(app.ui.tool);
+    let has_style = app.ui.tool_options.marquee(picked).is_some();
+    let mut marquees = Vec::new();
+    for tool in [Tool::RectMarquee, Tool::EllipseMarquee] {
+        let Some(mut options) = app.ui.tool_options.marquee(tool).filter(|_| tool == picked || !has_style).cloned() else { continue };
+        if let Some(style) = style {
+            options.set_style(style);
+        }
+        if let Some(size) = size {
+            let range = crate::tool_memory::style_range(&options.style);
+            if !size.iter().all(|n| range.contains(&(*n as f32))) {
                 return Err(format!("marqueeSize must be within {} and {} for this style", range.start(), range.end()));
             }
             // A ratio keeps 3 decimals, as the options bar's fields do.
-            let [w, h] = if style_now == "fixedSize" { [w, h] } else { [w, h].map(craft::ui::bars::ConstraintFields::ratio) };
-            Some([w as f32, h as f32])
+            let [w, h] = if options.style == "fixedSize" { size } else { size.map(craft::ui::bars::ConstraintFields::ratio) };
+            (options.width, options.height) = (w as f32, h as f32);
         }
-    };
-    Ok((style, size))
+        marquees.push((tool, options));
+    }
+    Ok(marquees)
 }
 
 /// The Gradient tool's Mode: a mode its list greys for the document or target is refused, as the list can't pick it (#26504).
