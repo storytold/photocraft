@@ -80,6 +80,22 @@ fn a_tapped_letter_commits_normal_and_a_held_one_keeps_the_mode() {
     }
 }
 
+/// The committed Normal changes the session brush, which the Move tool leaves with the Pencil: the saved last brush
+/// has to follow, or Behind comes back after a restart.
+#[test]
+fn the_committed_normal_is_saved_as_the_last_brush() {
+    let ctx = egui::Context::default();
+    let mut app = app(Item::Behind);
+    crate::last_brush::persist(&mut app, &ctx);
+    assert_eq!(app.session.prefs().last_brush["brush"]["behind"], json!(true));
+    open(&mut app, "image.mode.indexedColor");
+    crate::tool_memory::select(&mut app, Tool::Move);
+    assert_eq!(app.ui.brush_tool, Tool::Pencil, "the Move tool has no brush, so the Pencil keeps the session brush");
+    assert!(!app.session.tools.brush.behind);
+    crate::last_brush::persist(&mut app, &ctx);
+    assert_ne!(app.session.prefs().last_brush["brush"]["behind"], json!(true));
+}
+
 #[test]
 fn closing_the_active_indexed_document_commits_normal() {
     for (active, convert) in [(1, "image.mode.indexedColor"), (0, "image.mode.indexedColor"), (1, "image.mode.bitmap")] {

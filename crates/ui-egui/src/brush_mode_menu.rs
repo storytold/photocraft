@@ -323,16 +323,23 @@ pub(crate) fn commit_pencil_mode(app: &mut PhotocraftApp, leaving: Tool) {
 /// or, once another brush tool took that over, its own saved one.
 pub(crate) fn set_pencil_normal(app: &mut PhotocraftApp) {
     let clear = std::mem::take(&mut app.ui.tool_options.pencil_clear);
-    let brush = if app.ui.brush_tool == Tool::Pencil {
+    let session_brush = app.ui.brush_tool == Tool::Pencil;
+    let brush = if session_brush {
         Some(&mut *app.session.tools.brush)
     } else {
         app.ui.tool_brushes.iter_mut().find(|(tool, _)| *tool == Tool::Pencil).map(|(_, brush)| brush)
     };
+    let mut changed = false;
     if let Some(brush) = brush
         && (clear || brush.behind)
     {
         brush.behind = false;
         brush.mode = BlendMode::Normal;
+        changed = true;
+    }
+    // The session brush is saved as the last brush by its revision; the Pencil's own copy is compared by value.
+    if changed && session_brush {
+        app.session.tools.brush_changed();
     }
 }
 
