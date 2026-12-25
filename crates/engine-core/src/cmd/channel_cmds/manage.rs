@@ -416,21 +416,30 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
             })?;
         }
         ChanRef::QuickMask => {
-            // Quick Mask Options persist for the session; the live Quick Mask follows them.
-            let mut probe = AlphaChannel {
-                color: s.quick_mask_options.color,
-                opacity: s.quick_mask_options.opacity,
-                indicates: s.quick_mask_options.indicates,
-                ..AlphaChannel::new("Quick Mask", Surface::new(PixelFormat::GRAY8))
+            // Quick Mask Options persist for the session, and the live Quick Mask takes the same change. After an undo,
+            // or in another document, the two differ, so what `p` leaves out stays as each of them has it (#27469).
+            let change = |from: QuickMaskOptions| -> Result<QuickMaskOptions> {
+                let mut probe = AlphaChannel {
+                    color: from.color,
+                    opacity: from.opacity,
+                    indicates: from.indicates,
+                    ..AlphaChannel::new("Quick Mask", Surface::new(PixelFormat::GRAY8))
+                };
+                apply(&mut probe)?;
+                if probe.spot.is_some() {
+                    return Err(bad(cmd, "Quick Mask can't be a spot channel"));
+                }
+                Ok(QuickMaskOptions { color: probe.color, opacity: probe.opacity, indicates: probe.indicates })
             };
-            apply(&mut probe)?;
-            if probe.spot.is_some() {
-                return Err(bad(cmd, "Quick Mask can't be a spot channel"));
-            }
-            s.quick_mask_options = QuickMaskOptions { color: probe.color, opacity: probe.opacity, indicates: probe.indicates };
-            if let Some(mask) = s.active().and_then(|d| d.doc.quick_mask.as_ref()) {
-                let o = s.quick_mask_options;
-                let label = if p["indicates"].is_string() && mask.indicates != o.indicates { "Invert Quick Mask" } else { "Quick Mask Options" };
+            // The live mask's indication before the change, and its options after it.
+            let live = doc
+                .quick_mask
+                .as_ref()
+                .map(|q| change(QuickMaskOptions { color: q.color, opacity: q.opacity, indicates: q.indicates }).map(|o| (q.indicates, o)))
+                .transpose()?;
+            let session = change(s.quick_mask_options)?;
+            if let Some((was, o)) = live {
+                let label = if p["indicates"].is_string() && was != o.indicates { "Invert Quick Mask" } else { "Quick Mask Options" };
                 s.edit(label, |doc, _| {
                     let area = doc.bounds();
                     let fmt = channel_format(doc);
@@ -453,6 +462,8 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
                     Ok(())
                 })?;
             }
+            // Last: an edit that fails leaves the session's options alone too.
+            s.quick_mask_options = session;
         }
         ChanRef::LayerMask => {
             // Layer Mask Display Options: only the rubylith's colour and opacity, for every mask
