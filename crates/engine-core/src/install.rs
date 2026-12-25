@@ -225,6 +225,7 @@ pub fn register(install: &mut Install) {
     hooks.document_closing.push(|s, index| {
         if let Some(id) = s.docs.get(index).map(|d| d.doc.id) {
             s.presets_mut().clone.forget_doc(id);
+            s.slot_or_default_mut::<crate::presets::gradients::GivenPresets>().forget_doc(id);
         }
     });
     hooks.doc_id_reserved.push(|s, id| s.presets().clone.slots.iter().any(|slot| slot.document == Some(id)));

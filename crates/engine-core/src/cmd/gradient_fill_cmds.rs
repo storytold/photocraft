@@ -577,7 +577,7 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(id)
     })?;
     // Without a transparency of its own the drag still draws the preset.
-    if p.get("stops").is_none() {
+    if p.get("gradient").is_some_and(Value::is_string) || p.get("stops").is_none() {
         let named = json!({"gradient": p.get("gradient")});
         let preset = preset_param(s, &named, CREATE)?;
         crate::presets::gradients::note_given(s, id, &preset, None);

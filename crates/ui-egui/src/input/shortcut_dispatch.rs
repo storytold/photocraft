@@ -1294,10 +1294,11 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
         return;
     }
     // With the Gradient tool the Next Brush key steps the gradient layer's preset, not the brush (#32956).
-    if f.source == FireSource::Key && id == "tools.nextBrush" && app.ui.tool == Tool::Gradient {
+    const NEXT_PRESET: &str = "gradient.fill.nextPreset";
+    if f.source == FireSource::Key && (id == NEXT_PRESET || id == "tools.nextBrush" && app.ui.tool == Tool::Gradient) {
         // Not in the middle of a drag, whose release writes the layer.
         if !ctx.input(|input| input.pointer.primary_down()) {
-            dispatch(app, ctx, "gradient.fill.nextPreset");
+            dispatch(app, ctx, NEXT_PRESET);
         }
         return;
     }

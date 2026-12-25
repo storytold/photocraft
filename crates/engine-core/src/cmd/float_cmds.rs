@@ -472,8 +472,6 @@ fn keeps_floating(id: &str) -> bool {
             | "brush.mixer.sample"
             | "brush.mixer.load"
             | "brush.mixer.clean"
-            // Changes only a Gradient Fill layer, which has no pixels to float (#32956).
-            | "gradient.fill.nextPreset"
             // Hide Symmetry only hides the axis on the canvas (#17380).
             | "paint.symmetryHide"
             // AI Blend into Scene has no AI service to run it yet: it refuses and changes nothing (#19634).

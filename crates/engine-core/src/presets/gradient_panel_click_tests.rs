@@ -186,10 +186,12 @@ fn next_preset_steps_the_active_gradient_layer_only() {
     let tool = s.presets().gradient.clone();
     let order: Vec<String> = s.presets().gradients.iter().flat_map(|g| g.all_items()).map(|g| g.name.clone()).collect();
     assert_eq!(tool.name, order[0]);
+    let content = |s: &Session| s.active().unwrap().doc.layer(active(s)).unwrap().content.clone();
     for name in &order[1..5] {
-        let steps = past(&s);
+        let (steps, before) = (past(&s), content(&s));
         let r = s.execute("gradient.fill.nextPreset", json!({})).unwrap();
         assert_eq!(r["preset"], json!(name));
+        assert_ne!(content(&s), before, "the layer takes {name}");
         assert_eq!((past(&s), last_step(&s).as_deref()), (steps + 1, Some("Change gradient preset")));
     }
     assert_eq!(s.presets().gradient, tool);

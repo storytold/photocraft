@@ -989,6 +989,13 @@ fn replace_gradient_fill_preset(s: &mut Session, id: LayerId, preset: &GradientP
 #[derive(Default)]
 pub(crate) struct GivenPresets(Vec<GivenPreset>);
 
+impl GivenPresets {
+    /// A closed document's id can come back with the next open of its file.
+    pub(crate) fn forget_doc(&mut self, doc: DocId) {
+        self.0.retain(|given| given.doc != doc);
+    }
+}
+
 struct GivenPreset {
     doc: DocId,
     layer: LayerId,
@@ -1032,9 +1039,7 @@ fn given_preset<'a>(s: &'a Session, id: LayerId, held: &FillStops) -> Option<&'a
     let d = s.active()?;
     let history = &d.history;
     let now = history.row_of(history.current_id())?;
-    let oldest = history.row_ids().min()?;
-    // A state that fell off the start of the list still lies before the current one; one a new edit replaced does not.
-    let led_here = |state: u64| history.row_of(state).map_or(state < oldest, |row| row <= now);
+    let led_here = |state: u64| history.row_of(state).is_some_and(|row| row <= now);
     let given = s.slot_or_default::<GivenPresets>().0.iter().rev().find(|g| (g.doc, g.layer) == (d.doc.id, id) && led_here(g.state))?;
     same_ramp(&given.stops, held).then_some(given)
 }
@@ -1522,7 +1527,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: r##"{} → {"layer","preset"} or {"unchanged":true} (the active Gradient Fill layer takes the preset after its own; the Gradient tool's gradient stays)"##,
-            enabled: always,
+            enabled: super::has_doc,
             run: next_preset,
             journal: true,
         },
