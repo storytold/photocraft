@@ -39,6 +39,14 @@ fn type_mask(app: &mut PhotocraftApp, paragraph: bool) {
     assert!(app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask), "a mask session is open");
 }
 
+/// Makes all the typed text bold: a state of its own beside the session's first (#17904).
+fn toggle_bold(app: &mut PhotocraftApp) {
+    let states = app.session.active().unwrap().history.entries().len();
+    testing::key(app, egui::Key::A, Modifiers::COMMAND);
+    super::toggle_char_style(app, super::CharToggle::FauxBold);
+    assert_eq!(app.session.active().unwrap().history.entries().len(), states + 1, "the toggle is a state");
+}
+
 /// The states the History panel lists up to the current one (no snapshot or redo rows), by name.
 fn listed(app: &PhotocraftApp) -> Vec<String> {
     shown_rows(app).iter().filter(|r| matches!(r.key, HistoryKey::State(_)) && !r.redo).map(|r| r.label.as_str().to_string()).collect()
@@ -138,5 +146,79 @@ fn a_cancelled_type_mask_lists_no_row() {
         assert!(app.ui.text_edit.is_none(), "{what}: the session ended");
         assert_eq!(listed(&app), before, "{what}: no row");
         assert_eq!(app.session.active().unwrap().history.entries(), states, "{what}: no state");
+    }
+}
+
+/// #33252: a Type Mask cancelled, undone as a whole, or emptied and ended with Escape leaves
+/// nothing to redo, so Redo cannot bring its working layer back as a text layer. With the legacy
+/// undo shortcuts Undo is itself a redo after it, so it must not bring the layer back either.
+#[test]
+fn an_ended_type_mask_leaves_no_layer_to_redo() {
+    let both = ["cancel", "undo, cancel", "undo"].into_iter().flat_map(|end| [(false, end), (true, end)]);
+    for (legacy, end) in both.chain([(false, "empty"), (false, "row click")]) {
+        let what = format!("legacy={legacy}, {end}");
+        let mut app = new_app(Tool::HorizontalTypeMask);
+        app.session.edit_prefs(|prefs| prefs.legacy_undo_keys = legacy);
+        let before = app.session.active().unwrap().history.entries();
+        let layers = app.session.active().unwrap().doc.layers.len();
+        type_mask(&mut app, false);
+        match end {
+            // A character toggle is a state of its own, so the cancel takes back two.
+            "cancel" | "undo, cancel" => {
+                toggle_bold(&mut app);
+                if end == "undo, cancel" {
+                    app.run("edit.undo", json!({})).unwrap();
+                    assert!(app.ui.text_edit.is_some(), "{what}: only the toggle is undone");
+                }
+                cancel(&mut app);
+            }
+            "row click" => {
+                app.run("history.selectState", json!({"state": 0})).unwrap();
+                app.run("edit.redo", json!({})).unwrap();
+            }
+            "undo" => {
+                for _ in 0..10 {
+                    if app.ui.text_edit.is_some() {
+                        app.run("edit.undo", json!({})).unwrap();
+                    }
+                }
+            }
+            _ => {
+                testing::key(&mut app, egui::Key::A, Modifiers::COMMAND);
+                testing::key(&mut app, egui::Key::Backspace, Modifiers::NONE);
+                testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
+            }
+        }
+        assert!(app.ui.text_edit.is_none(), "{what}: the session ended");
+        assert_eq!(app.session.active().unwrap().history.entries(), before, "{what}: no new state");
+        assert!(!app.session.active().unwrap().history.can_redo(), "{what}: nothing to redo");
+        let _ = app.run("edit.redo", json!({}));
+        assert_eq!(app.session.active().unwrap().doc.layers.len(), layers, "{what}: Redo changes no layer");
+        if legacy {
+            let _ = app.run("edit.undo", json!({}));
+        }
+        let doc = app.session.active().unwrap().doc.clone();
+        assert!(!doc.walk().iter().any(|(_, _, l)| matches!(l.content, photocraft_doc::LayerContent::Text(_))), "{what}: no text layer");
+    }
+}
+
+/// #33252: a Cancel stops at another command's step, also after an Undo inside the edit: Canvas Size
+/// moves the working layer too, but it is not the mask's to take back.
+#[test]
+fn cancelling_a_type_mask_keeps_a_canvas_size_made_meanwhile() {
+    for undo in [false, true] {
+        let mut app = new_app(Tool::HorizontalTypeMask);
+        let layers = app.session.active().unwrap().doc.layers.len();
+        type_mask(&mut app, false);
+        app.run("image.canvasSize", json!({"width": 900, "height": 500})).unwrap();
+        toggle_bold(&mut app);
+        if undo {
+            app.run("edit.undo", json!({})).unwrap();
+        }
+        cancel(&mut app);
+        let st = app.session.active().unwrap();
+        assert_eq!((st.doc.size.width, st.doc.size.height), (900, 500), "undo={undo}: the new canvas size stays");
+        assert_eq!(st.doc.layers.len(), layers, "undo={undo}: no layer of the mask stays");
+        assert!(!st.history.can_redo(), "undo={undo}: nothing to redo");
     }
 }

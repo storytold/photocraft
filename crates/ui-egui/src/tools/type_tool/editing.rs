@@ -976,6 +976,28 @@ fn steps_history(id: &str) -> bool {
     )
 }
 
+/// A command that took the open Type Mask's working layer away (an Undo, a click on an earlier
+/// History state) has undone the whole session: it ends here, and no redo brings that layer back as
+/// a text layer (#33252).
+pub(crate) fn end_undone_mask(app: &mut PhotocraftApp) {
+    let Some(ed) = app.ui.text_edit.as_ref().filter(|ed| ed.mask && ed.created) else { return };
+    let Some(home) = edit_home(app, ed).and_then(|i| app.session.documents().get(i)) else { return };
+    let (doc, worker) = (home.doc.id, LayerId(ed.layer));
+    if home.doc.layer(worker).is_some() {
+        return;
+    }
+    crate::type_box_preview::discard(app);
+    crate::type_font_preview::clear(app);
+    crate::type_transform::reset(app);
+    app.ui.text_edit = None;
+    app.ui.text_edit_return_tool = None;
+    app.ui.type_mask_layer_changes = None;
+    app.ui.type_insertion_style = None;
+    if let Some(st) = app.session.document_mut(doc) {
+        st.history.discard_undone(|doc| doc.layer(worker).is_some());
+    }
+}
+
 /// Cancel the editing session: undo it back to where it started (removes a new layer).
 pub fn cancel(app: &mut PhotocraftApp) {
     app.ui.type_insertion_style = None;
@@ -1027,25 +1049,43 @@ fn cancel_mask(app: &mut PhotocraftApp, ed: &TextEdit) {
     }
 }
 
+/// Did the step from `before` to `after` change the canvas or a layer other than `layer`? Showing or
+/// hiding a layer need not be a step of its own, so a difference in visibility does not count.
+fn changes_more_than(before: &photocraft_doc::Document, after: &photocraft_doc::Document, layer: LayerId) -> bool {
+    let others = |doc: &photocraft_doc::Document| {
+        let rest = doc.walk().into_iter().filter(|(_, _, l)| l.id != layer);
+        // A group is compared by its layers, which the walk lists too.
+        rest.map(|(_, _, l)| (l.id, (!l.is_group()).then(|| photocraft_doc::Layer { visible: true, ..l.clone() }))).collect::<Vec<_>>()
+    };
+    before.size != after.size || others(before) != others(after)
+}
+
 /// Undo the session's history step, if it is still the latest. A Type Mask session can own more
 /// than one: its ⇧⌘ character toggles are steps of their own ([`session_step_key`]) after the
 /// "New Type Layer" step that made the working layer (#12089). They go newest first, back to the
 /// newest state without that layer; the states before the session don't have it, so they stay. A
-/// step that left the working layer as it was is another command's (a Properties edit of the layer
-/// that stayed active): the undo stops there, so Cancel keeps that edit, and [`cancel_mask`]
-/// deletes the working layer instead.
+/// step that left the working layer as it was, or changed more than it, is another command's (a
+/// Properties edit of the layer that stayed active, Canvas Size): the undo stops there, so Cancel
+/// keeps that edit, and [`cancel_mask`] deletes the working layer instead.
 fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit) {
     if ed.mask {
-        if !latest_step_matches(app, &ed.session) {
+        let layer = LayerId(ed.layer);
+        // The session leaves nothing to redo: its states hold the working layer (#33252). With any
+        // of them undone, no other command has recorded a step since, so what is left goes too.
+        let forget = |app: &mut PhotocraftApp| app.session.active_mut().is_some_and(|st| st.history.discard_undone(|doc| doc.layer(layer).is_some()));
+        let stepped_back = forget(app);
+        if !stepped_back && !latest_step_matches(app, &ed.session) {
             return;
         }
-        let layer = LayerId(ed.layer);
         let steps = app.session.active().map_or(0, |st| {
             let h = &st.history;
             let doc_at = |i: usize| if i == h.past_len() { Some(st.doc.clone()) } else { h.state(i) };
             let mut steps = 0;
             for after in (1..=h.past_len()).rev() {
                 let (Some(after_doc), Some(before_doc)) = (doc_at(after), doc_at(after - 1)) else { break };
+                if changes_more_than(&before_doc, &after_doc, layer) {
+                    break;
+                }
                 if text_layer(&before_doc, layer).is_none() {
                     // The step that made the working layer: the session's first.
                     steps += 1;
@@ -1059,10 +1099,12 @@ fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit) {
             steps
         });
         for _ in 0..steps {
-            if app.run("edit.undo", json!({})).is_err() {
+            // Not Undo: with the legacy undo shortcuts a second Undo is a redo.
+            if app.run("history.stepBackward", json!({})).is_err() {
                 break;
             }
         }
+        forget(app);
         return;
     }
     let coalesced = app.session.active().is_some_and(|s| s.coalesce.as_deref() == Some(ed.session.as_str()));

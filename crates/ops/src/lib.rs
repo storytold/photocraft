@@ -1013,6 +1013,22 @@ impl History {
         true
     }
 
+    /// Forget the undone states whose document `gone` names, so no redo brings them back: the redo
+    /// states and the one legacy ⌘Z took off the list. The other redo states stay; removing any ends
+    /// the legacy toggle, as every change to the list does. Returns whether there were any.
+    pub fn discard_undone(&mut self, gone: impl Fn(&Document) -> bool) -> bool {
+        let held = self.held_undone.as_ref().is_some_and(|state| gone(&state.doc));
+        if held {
+            self.changed();
+            self.end_legacy();
+        }
+        let mut found = held;
+        while let Some(j) = self.redo.iter().rev().position(|state| gone(&state.doc)) {
+            found |= self.remove_later(j);
+        }
+        found
+    }
+
     /// Step back like [`History::undo`] but drop the current document instead of making it
     /// redoable: the current state is deleted while the redo states (later states in the
     /// list) stay. Returns the document to make current and the layers it targeted.
