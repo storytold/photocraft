@@ -72,7 +72,7 @@ fn red_to_blue_has_the_measured_tones() {
             for fade in [json!(null), json!([[0, 100], [1, 50]])] {
                 let mut params = json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]], "method": method});
                 if !fade.is_null() {
-                    params["transparency"] = fade;
+                    params["transparency"] = fade.clone();
                 }
                 let got = level(params);
                 assert!((got[0] - red).abs() <= 1.0 && (got[10] - blue).abs() <= 1.0, "Gray {depth}, {method}: {got:?}, Edit > Fill {red} and {blue}");

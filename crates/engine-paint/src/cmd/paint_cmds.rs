@@ -694,19 +694,8 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     let method_param = p.get("method");
     let method = method_param.and_then(Value::as_str).and_then(photocraft_io::GradientMethod::from_name);
     let tones = GrayTones::new(s, target);
-    let blends_in_rgb = {
-        use photocraft_io::GradientMethod as M;
-        matches!(method, Some(M::Smooth | M::Perceptual | M::Linear))
-    };
-    let convert = |cs: gradients::Stops| {
-        if rgb32_mask {
-            rgb32_mask_convert_stops(s, cs, classic_tool)
-        } else if blends_in_rgb {
-            cs
-        } else {
-            GrayTones::stops(tones.as_ref(), cs)
-        }
-    };
+    let convert =
+        |cs: gradients::Stops| if rgb32_mask { rgb32_mask_convert_stops(s, cs, classic_tool) } else { GrayTones::pre_stops(tones.as_ref(), method, cs) };
     // A preset (`gradient`), explicit `stops`, or the current gradient (Gradients panel); the
     // legacy `colors` list spaces its colours evenly. Explicit `transparency` applies to all.
     let stops: Vec<(f32, [f32; 4])> = match gradients::tool_fill_stops(s, p)? {
@@ -740,8 +729,8 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     let stops = MaskGrey::pre_stops(mask_grey.as_ref(), stops);
     let mask_ramp = MaskGrey::is_ramp(mask_grey.as_ref());
     // Colours left here blend in RGB and take their tones after the bake; grays have theirs already.
-    let tones = tones.filter(|_| !stops.iter().all(|(_, c)| is_gray(*c)));
-    let (gray_channel, mut stops) = if tones.is_some() { (false, stops) } else { gray_channel_stops(s, classic_tool, target, mode, stops) };
+    let tones = GrayTones::left_for(tones, &stops);
+    let (gray_channel, mut stops) = gray_channel_stops(s, classic_tool && tones.is_none(), target, mode, stops);
     // Measured Classic Gradient tool on a Normal 32-bit Grayscale mask (#18672). Gradient mode
     // and non-Normal blends were not measured and keep today's Rec. 601 path.
     let gray32_mask_linear = target == crate::channel_cmds::Target::Mask
@@ -1131,6 +1120,17 @@ impl GrayTones {
         let gray = target == crate::channel_cmds::Target::Pixels
             && s.active().is_some_and(|st| st.doc.mode == ColorMode::Grayscale && matches!(st.doc.depth, SampleType::U8 | SampleType::U16));
         if gray { crate::color_cmds::SwatchGray::of(s).map(Self) } else { None }
+    }
+
+    /// `stops` before the method's bake: as their grays, except for the methods that blend colours in RGB.
+    fn pre_stops(tones: Option<&Self>, method: Option<photocraft_io::GradientMethod>, stops: gradients::Stops) -> gradients::Stops {
+        use photocraft_io::GradientMethod as M;
+        if matches!(method, Some(M::Smooth | M::Perceptual | M::Linear)) { stops } else { Self::stops(tones, stops) }
+    }
+
+    /// The tones a ramp of `stops` still has to take after its bake: `None` when they are all gray.
+    fn left_for(tones: Option<Self>, stops: &[(f32, [f32; 4])]) -> Option<Self> {
+        tones.filter(|_| !stops.iter().all(|(_, c)| is_gray(*c)))
     }
 
     /// Each colour as its gray; a gray keeps its level.

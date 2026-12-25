@@ -151,10 +151,11 @@ fn an_edit_keeps_the_tones_of_the_colours_a_gray_layer_has() {
     let create = json!({"from": [100, 300], "to": [700, 300], "stops": [[0, "#000000"], [1, "#ffffff"]], "dither": false});
     let id = LayerId(s.execute(CREATE, create).unwrap()["layer"].as_u64().unwrap());
     s.edit("As an older file has it", |doc, _| {
+        let mode = doc.mode;
         let layer = doc.layer_mut(id).unwrap();
         let LayerContent::Fill(Fill::Gradient { stops, interpolation: Some(src), .. }) = &mut layer.content else { panic!("a kept gradient") };
         src.stops = vec![(0.0, photocraft_color::Color::rgb(1.0, 0.0, 0.0)), (1.0, photocraft_color::Color::rgb(0.0, 0.0, 1.0))];
-        *stops = photocraft_io::gradient_bake::bake_interpolation(src).into_iter().map(|(t, c)| (t, c.in_mode(doc.mode))).collect();
+        *stops = photocraft_io::gradient_bake::bake_interpolation(src).into_iter().map(|(t, c)| (t, c.in_mode(mode))).collect();
         Ok(())
     })
     .unwrap();
