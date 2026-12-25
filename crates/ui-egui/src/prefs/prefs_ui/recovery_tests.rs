@@ -207,3 +207,46 @@ fn disabled_recovery_never_discovers_or_decodes_entries() {
     assert!(!app.session.has_jobs());
     assert!(app.session.documents().is_empty());
 }
+
+/// `bytes` of a font file with the family name `from` replaced by `to` (of the same length) in its name table.
+fn renamed(bytes: &[u8], from: &str, to: &str) -> Vec<u8> {
+    let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<u8>>();
+    let (from, to) = (utf16(from), utf16(to));
+    assert_eq!(from.len(), to.len());
+    let mut out = bytes.to_vec();
+    let mut at = 0;
+    while let Some(i) = out[at..].windows(from.len()).position(|w| w == from) {
+        out[at + i..at + i + to.len()].copy_from_slice(&to);
+        at += i + to.len();
+    }
+    out
+}
+
+/// A recovered document is read from its autosave, not from the file, but its type still finds the fonts in the
+/// `Document Fonts` folder beside the file, as after an ordinary open (#5464).
+#[test]
+fn a_recovered_document_has_the_fonts_beside_its_file() {
+    const FAMILY: &str = "Qzrec";
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join(photocraft_engine::document_fonts::FOLDER);
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("Folder.ttf"), renamed(&photocraft_text::fonts::INTER_REGULAR, "Inter", FAMILY)).unwrap();
+    let loaded = || photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).has_family(FAMILY);
+    assert!(!loaded());
+
+    let mut item = entry("fonts", document("Poster"));
+    item.path = Some(dir.path().join("poster.pcraft").to_string_lossy().into_owned());
+    let (services, _) = services(vec![item]);
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    let ctx = app.ctx().clone();
+    settle(&mut app, &ctx);
+    assert_eq!(app.session.documents().len(), 1, "the document is recovered");
+    let revision = app.session.documents()[0].revision;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !loaded() {
+        assert!(Instant::now() < deadline, "the fonts beside the recovered file are not loaded");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    frame(&mut app, &ctx);
+    assert_eq!(app.session.documents()[0].revision, revision, "loading the fonts changes nothing in the document");
+}
