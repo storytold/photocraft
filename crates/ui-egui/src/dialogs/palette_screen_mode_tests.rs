@@ -48,6 +48,8 @@ fn search_and_enter(app: &mut PhotocraftApp, ctx: &egui::Context, query: &str) {
     for _ in 0..2 {
         frame(app, ctx, vec![]);
     }
+    // The panel keeps its query, so a second search would be typed behind the first.
+    app.ui.palette.search = Default::default();
     crate::menus::invoke(app, ctx, "edit.search", json!({})).unwrap();
     frame(app, ctx, vec![]);
     frame(app, ctx, vec![]);
