@@ -913,7 +913,7 @@ struct CountGroupMarks {
     points: Vec<[f64; 2]>,
 }
 
-/// The style of the note cards' line work. The count markers have the same style but paint only in their group's colour.
+/// The note cards' style: the ink and halo of their lines and pencil.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub(crate) struct OverlayStyle {
@@ -926,6 +926,14 @@ pub(crate) struct OverlayStyle {
 fn overlay_style(cx: &StyleCx<'_>) -> OverlayStyle {
     let tokens = cx.tokens;
     OverlayStyle { metrics: Metrics::new(), ink: cx.color(tokens.color.overlay.stroke), halo: cx.color(tokens.color.overlay.halo) }
+}
+
+/// The count markers' style: empty, since a marker paints only in its group's colour.
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+pub(crate) struct CountMarksStyle {
+    #[style(metrics)]
+    metrics: Metrics,
 }
 
 /// The count markers of the visible groups, numbered in each group, the numbers in the group's colour at its Label Size. Paint only.
@@ -950,11 +958,11 @@ impl Component for CountMarks {
     const PARTS: bool = false;
     const STOPS: bool = false;
     const OVERLAYS: bool = false;
-    type Style = OverlayStyle;
+    type Style = CountMarksStyle;
     type Output = Response;
 
-    fn style(cx: &StyleCx<'_>, _: CountMarksStyleKey) -> OverlayStyle {
-        overlay_style(cx)
+    fn style(_: &StyleCx<'_>, _: CountMarksStyleKey) -> CountMarksStyle {
+        CountMarksStyle { metrics: Metrics::new() }
     }
 
     fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {

@@ -524,7 +524,7 @@ fn color_sampler_drag_error_reports_to_status_bar_without_dialog() {
 }
 
 /// The height and colour of every "1" painted on the canvas after `commands` ran on a new document, read from the
-/// frame's text shapes: the number beside each Count group's first marker.
+/// frame's text shapes, from left to right: the number beside each Count group's first marker.
 fn count_first_numbers(commands: &[(&str, serde_json::Value)]) -> Vec<(f32, egui::Color32)> {
     use crate::app::framework::BuildApp as _;
     use egui::epaint::Shape;
@@ -547,11 +547,12 @@ fn count_first_numbers(commands: &[(&str, serde_json::Value)]) -> Vec<(f32, egui
         match shape {
             Shape::Vec(v) => stack.extend(v.iter()),
             Shape::PaintChunk(v) => stack.extend(v.iter().map(|clipped| &clipped.shape)),
-            Shape::Text(t) if t.galley.text() == "1" => numbers.push((t.galley.size().y, t.galley.job.sections[0].format.color)),
+            Shape::Text(t) if t.galley.text() == "1" => numbers.push((t.pos.x, t.galley.size().y, t.galley.job.sections[0].format.color)),
             _ => {}
         }
     }
-    numbers
+    numbers.sort_by(|a, b| a.0.total_cmp(&b.0));
+    numbers.into_iter().map(|(_, height, color)| (height, color)).collect()
 }
 
 /// Label Size sets the size of the numbers beside the Count markers.
@@ -576,9 +577,8 @@ fn count_numbers_have_their_groups_colour() {
         ("count.setGroup", json!({"color": "#00ff00"})),
         ("count.add", json!({"x": 120, "y": 50})),
     ]);
-    let mut colors: Vec<_> = numbers.into_iter().map(|(_, color)| color.to_array()).collect();
-    colors.sort_unstable();
-    assert_eq!(colors, [[0, 255, 0, 255], [255, 0, 0, 255]]);
+    let colors: Vec<_> = numbers.into_iter().map(|(_, color)| color).collect();
+    assert_eq!(colors, [egui::Color32::from_rgb(255, 0, 0), egui::Color32::from_rgb(0, 255, 0)]);
 }
 
 /// A 300 x 200 document with two notes (the second without an author) and the Notes panel body in a harness,
