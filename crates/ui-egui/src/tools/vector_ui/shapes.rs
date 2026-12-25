@@ -360,6 +360,21 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
                     return;
                 }
             };
+            // `shape.create` addTo drops the path's inversion, so a press cannot join an inverted outline.
+            if press_op.is_some() && outline.inverted {
+                let why =
+                    tl!("This custom shape can't be added to a shape layer with a path operation: choose New Layer and start the drag without Shift or Alt");
+                report(app, why.into());
+                return;
+            }
+            // The first subpath is the component's start: a Join there would fold it into the layer's last
+            // component and drop the operation, so it takes the operation as `shape.presets.place` does.
+            let mut outline = outline;
+            if let Some(first) = outline.subpaths.first_mut()
+                && first.op == photocraft_doc::vector::PathOp::Join
+            {
+                first.op = photocraft_doc::vector::PathOp::Combine;
+            }
             let path = photocraft_engine::vector_cmds::path_json(&outline);
             let mut p = json!({"kind": "path", "path": path, "addTo": id.0, "op": op, "historyName": history});
             // A press changes the path operation, not the existing layer's Align Edges.
@@ -613,7 +628,11 @@ fn as_one_component(outline: &photocraft_doc::vector::Path, rule: photocraft_doc
     const SIDE: f64 = 128.0;
     let rect = photocraft_geom::Rect::from_xywh(0, 0, SIDE as u32, SIDE as u32);
     let cover = |p: &Path| photocraft_vector::path_coverage(&photocraft_engine::presets::shapes::fit(p, [0.0, 0.0, SIDE, SIDE], true), rect);
-    let same = cover(outline).iter().zip(cover(&joined)).all(|(a, b)| (a - b).abs() <= 0.5);
+    let (before, after) = (cover(outline), cover(&joined));
+    // No pixel may flip, and the area that differs (the sum of the coverage differences, so a piece
+    // that stays under half coverage everywhere still counts) stays within 0.1% of the sample.
+    let gap = before.iter().zip(&after).map(|(a, b)| (a - b).abs());
+    let same = gap.clone().all(|g| g <= 0.5) && gap.sum::<f32>() <= (SIDE * SIDE / 1000.0) as f32;
     same.then_some(joined)
 }
 
