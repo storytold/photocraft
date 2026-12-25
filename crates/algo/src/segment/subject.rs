@@ -31,7 +31,8 @@
 //!    the cut; otherwise they would teach it the shirt's colour and be fixed as background.
 //! 6. Holes are filled only when their colour fits the foreground model better than the
 //!    background's, so a patch of backdrop enclosed by the subject (between an arm and the
-//!    torso) stays open; specks still fill. Then the mask is re-cut at full resolution.
+//!    torso) stays open; specks still fill. Then the mask is re-cut at full resolution and
+//!    softened by one pixel, except along straight sides where the picture has a hard edge.
 //!
 //! Works well for a distinct object on a comparatively plain background; it is not a semantic
 //! segmenter. Nearby clutter and detached subject parts with the same geometry cannot be
@@ -98,7 +99,139 @@ pub fn select_subject_with(sampler: &dyn Sampler, canvas: Rect, ctl: &Interrupt)
     let (low, fg, bg) = backdrop_pass(&img, &low, ctl)?.unwrap_or((low, fg, bg));
     ctl.check()?;
     let low = super::fill_holes_by_model(&low, &img, &fg, &bg, 0.002, 0.05);
-    super::finish_region_with(sampler, canvas, step, &low, w, h, Some((&fg, &bg)), ctl)
+    let region = super::finish_region_with(sampler, canvas, step, &low, w, h, Some((&fg, &bg)), ctl)?;
+    Ok(region.and_then(|r| super::trim_region(crisp_straight_edges(sampler, canvas, r))))
+}
+
+/// Shortest straight side [`crisp_straight_edges`] looks at, and the length the outline must go
+/// on for past both its ends. A sloped or curved outline steps by one or two pixels at a time.
+const MIN_SIDE: usize = 4;
+
+/// A straight piece of a region's outline, in pixels of the region's box: it runs between the
+/// lines of pixels `across - 1` and `across`, over `start..end`.
+struct Side {
+    horizontal: bool,
+    across: usize,
+    start: usize,
+    end: usize,
+}
+
+/// Takes the one-pixel softening of [`super::finish_region_with`] back along straight horizontal
+/// and vertical sides where the picture itself steps from one colour to the other without a
+/// pixel in between, so the selection ends exactly at the object (#31679). Soft, sloped and
+/// curved outlines keep the softening.
+fn crisp_straight_edges(sampler: &dyn Sampler, canvas: Rect, mut region: Region) -> Region {
+    let (w, h) = (region.bbox.width() as usize, region.bbox.height() as usize);
+    let sides: Vec<Side> = straight_sides(&region.mask, w, h).into_iter().filter(|s| is_hard_step(sampler, canvas, region.bbox, s)).collect();
+    if sides.is_empty() {
+        return region;
+    }
+    // Per pixel: whether its top (1) and left (2) border lies on one of the sides.
+    let mut hard = vec![0u8; w * h];
+    for s in &sides {
+        for a in s.start..s.end {
+            if s.horizontal {
+                hard[s.across * w + a] |= 1;
+            } else {
+                hard[a * w + s.across] |= 2;
+            }
+        }
+    }
+    let selected = |mask: &[u8], x: usize, y: usize| mask[y * w + x] > 127;
+    // The softening mixed a pixel with its 3 x 3 neighbours: it goes where all of the outline
+    // among them lies on hard sides.
+    let only_hard = |mask: &[u8], x: usize, y: usize| {
+        let (x0, y0, x1, y1) = (x.saturating_sub(1), y.saturating_sub(1), (x + 1).min(w - 1), (y + 1).min(h - 1));
+        (y0..=y1).all(|ny| {
+            (x0..=x1).all(|nx| {
+                let v = selected(mask, nx, ny);
+                (ny == y0 || selected(mask, nx, ny - 1) == v || hard[ny * w + nx] & 1 != 0)
+                    && (nx == x0 || selected(mask, nx - 1, ny) == v || hard[ny * w + nx] & 2 != 0)
+            })
+        })
+    };
+    for s in &sides {
+        for a in s.start.saturating_sub(1)..(s.end + 1).min(if s.horizontal { w } else { h }) {
+            for b in [s.across - 1, s.across] {
+                let (x, y) = if s.horizontal { (a, b) } else { (b, a) };
+                if only_hard(&region.mask, x, y) {
+                    // Stays on its side of the middle, so later pixels see the same outline.
+                    region.mask[y * w + x] = if selected(&region.mask, x, y) { 255 } else { 0 };
+                }
+            }
+        }
+    }
+    region
+}
+
+/// The outline of `mask` (selected: above the middle) in horizontal and vertical sides of at
+/// least [`MIN_SIDE`] pixels that end at the box or at a corner whose other side is as long.
+fn straight_sides(mask: &[u8], w: usize, h: usize) -> Vec<Side> {
+    // The outline between a pixel and the one before it across the side: 0 for none, else which
+    // of the two is selected.
+    let step = |horizontal: bool, across: usize, along: usize| -> i8 {
+        let (x, y) = if horizontal { (along, across) } else { (across, along) };
+        let before = if horizontal { (y - 1) * w + x } else { y * w + x - 1 };
+        i8::from(mask[y * w + x] > 127) - i8::from(mask[before] > 127)
+    };
+    let mut sides = Vec::new();
+    for horizontal in [true, false] {
+        let (len, lines) = if horizontal { (w, h) } else { (h, w) };
+        // At `along`, an end of a side on line `across`: the outline goes on for MIN_SIDE pixels
+        // to one side of the line.
+        let corner = |across: usize, along: usize| {
+            if along == 0 || along == len {
+                return true;
+            }
+            let runs = |mut cells: std::ops::Range<usize>, first: usize| {
+                let d = step(!horizontal, along, first);
+                d != 0 && cells.all(|c| step(!horizontal, along, c) == d)
+            };
+            let after = across + MIN_SIDE <= lines && runs(across..across + MIN_SIDE, across);
+            let before = across >= MIN_SIDE && runs(across - MIN_SIDE..across, across - 1);
+            after != before
+        };
+        for across in 1..lines {
+            let mut start = 0;
+            while start < len {
+                let d = step(horizontal, across, start);
+                let mut end = start + 1;
+                while end < len && step(horizontal, across, end) == d {
+                    end += 1;
+                }
+                if d != 0 && end - start >= MIN_SIDE && corner(across, start) && corner(across, end) {
+                    sides.push(Side { horizontal, across, start, end });
+                }
+                start = end;
+            }
+        }
+    }
+    sides
+}
+
+/// Whether the picture changes colour at once all along `side`: the step from the last pixel
+/// outside to the first inside is at least ten times what the next pixel on either side adds.
+fn is_hard_step(sampler: &dyn Sampler, canvas: Rect, bbox: Rect, side: &Side) -> bool {
+    let (across, start, end) = (side.across as i32, side.start as i32, side.end as i32);
+    let strip = if side.horizontal {
+        Rect::new(bbox.x0 + start, bbox.y0 + across - 2, bbox.x0 + end, bbox.y0 + across + 2)
+    } else {
+        Rect::new(bbox.x0 + across - 2, bbox.y0 + start, bbox.x0 + across + 2, bbox.y0 + end)
+    }
+    .intersect(&canvas);
+    let img = sampler.rgb(strip);
+    // Beside the canvas border the line two pixels away repeats the nearest one.
+    let (first, last, at) = if side.horizontal { (strip.y0, strip.y1 - 1, bbox.y0 + across) } else { (strip.x0, strip.x1 - 1, bbox.x0 + across) };
+    let px = |along: usize, line: i32| {
+        let l = (line.clamp(first, last) - first) as usize;
+        if side.horizontal { img.px[l * img.w + along] } else { img.px[along * img.w + l] }
+    };
+    let diff = |a: [f32; 3], b: [f32; 3]| a.iter().zip(&b).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    (0..side.end - side.start).all(|a| {
+        let edge = diff(px(a, at - 1), px(a, at));
+        let beside = diff(px(a, at - 2), px(a, at - 1)).max(diff(px(a, at), px(a, at + 1)));
+        edge > 0.0 && beside * 10.0 <= edge
+    })
 }
 
 /// Step 5: GrabCut again with a background model that only knows the backdrop. A colour model
