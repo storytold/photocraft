@@ -1148,7 +1148,8 @@ pub fn output_area(params: &FilterParams, content: Rect, bounds: Rect, selection
 }
 
 /// Applies a filter to `area` of `surface`, mixing with the original by the
-/// selection coverage (channel 0 of `selection`). Returns the new surface.
+/// selection coverage (channel 0 of `selection`); Dust & Scratches takes any coverage as full.
+/// Returns the new surface.
 pub fn apply(surface: &Surface, params: &FilterParams, area: Rect, bounds: Rect, selection: Option<&Surface>) -> Surface {
     apply_tiled(surface, params, area, bounds, selection, auto_tile(params, bounds), None)
 }
@@ -1673,7 +1674,11 @@ fn apply_tiled_with_impl(
             return (*t, TileData::Samples(Vec::new()));
         };
         if let Some(sel) = selection {
-            mix_selection(&mut data, *t, sel, src, fmt.alpha);
+            if matches!(params, FilterParams::DustAndScratches { .. }) {
+                restore_unselected(&mut data, *t, sel, src);
+            } else {
+                mix_selection(&mut data, *t, sel, src, fmt.alpha);
+            }
         }
         tick();
         (*t, finish(data))
@@ -1885,6 +1890,23 @@ fn mix_selection(data: &mut [f32], t: Rect, sel: &Surface, orig: &Image, alpha: 
     }
 }
 
+/// The selection step of Dust & Scratches: any coverage takes the filtered pixel whole, because a
+/// partial mix would leave faded dust along a feathered edge. Pixels with none keep the original.
+fn restore_unselected(data: &mut [f32], t: Rect, sel: &Surface, orig: &Image) {
+    let w = t.width() as usize;
+    let mask = sel.read_region(t);
+    let sc = sel.channels().max(1);
+    for (i, px) in data.chunks_exact_mut(orig.ch.max(1)).enumerate() {
+        if mask.get(i * sc).is_some_and(|k| *k > 0.0) {
+            continue;
+        }
+        let (x, y) = (t.x0 + (i % w) as i32, t.y0 + (i / w) as i32);
+        for (c, v) in px.iter_mut().enumerate() {
+            *v = orig.get(x, y, c);
+        }
+    }
+}
+
 /// Bytes of float filter results held at once by [`apply_tiled`].
 const RESULT_BUDGET: usize = 256 << 20;
 
@@ -1971,6 +1993,8 @@ mod deinterlace_duplication_tests;
 mod filter_gallery_grain_stippled_tests;
 #[cfg(test)]
 mod filter_gallery_grain_sprinkles_tests;
+#[cfg(test)]
+mod dust_and_scratches_feather_tests;
 #[cfg(test)]
 mod filter_gallery_graphic_pen_tests;
 #[cfg(test)]
