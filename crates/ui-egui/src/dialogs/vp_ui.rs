@@ -26,7 +26,7 @@ use egui::{Color32, ColorImage};
 use photocraft_algo::vanishing::{Edge, PlaneCheck as AlgoCheck, Scene, VpPlane, clone_dabs_from, clone_source};
 use photocraft_doc::{DocId, Document, Layer, LayerContent, LayerId};
 use photocraft_engine::jobs::{JobEvent, JobId, JobOutcome};
-use photocraft_engine::vp_cmds::{MAX_CLONE_DABS, MAX_CLONE_STROKES, VP, copy_changed, over, paste_onto, visible_image};
+use photocraft_engine::vp_cmds::{MAX_CLONE_DABS, MAX_CLONE_STROKES, VP, copy_changed, keep_unselected, over, paste_onto, visible_image};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
@@ -177,6 +177,9 @@ struct StampState {
     work: Option<Surface>,
     /// The sampled image before the current stroke, retained across batches.
     source: Option<(usize, Surface)>,
+    /// With a selection: the sampled image with the whole current stroke on it. The dabs of its batches build up here,
+    /// so a soft selection edge mixes the stroke in once, as OK does.
+    stroke: Option<Surface>,
     /// The target layer's pixels as painted so far.
     out: Surface,
     /// The strokes painted, the last one possibly in part.
@@ -248,6 +251,7 @@ impl Preview {
         }
         let Some(sc) = self.scene.algo(&session.planes) else { return self.hide(&mut guard) };
         let canvas = self.inputs.canvas;
+        let selection = self.inputs.base.selection.as_ref();
         let key = Key { planes: session.planes.clone(), context };
         let stale = guard.as_ref().is_none_or(|s| s.key != key || !extends(&s.painted, &session.strokes));
         let mut area = Rect::EMPTY;
@@ -258,14 +262,14 @@ impl Preview {
             if let (Some((i, at, width)), Some(c)) = (context.paste, self.inputs.clip.as_ref())
                 && session.planes.get(i).is_some_and(|p| self.scene.check_plane(p) != PlaneCheck::Invalid)
             {
-                let _ = paste_onto(&sc, &mut out, i, &c.surface, c.rect, at, width);
+                let _ = paste_onto(&sc, &mut out, i, &c.surface, c.rect, at, width, selection);
             }
             let work = context.new_layer.then(|| {
                 let mut w = visible_image(&self.inputs.base);
                 over(&mut w, &out);
                 w
             });
-            *guard = Some(StampState { key, work, source: None, out, painted: Vec::new() });
+            *guard = Some(StampState { key, work, source: None, stroke: None, out, painted: Vec::new() });
         }
         let Some(st) = guard.as_mut() else { return false };
         let first = st.painted.len().saturating_sub(1);
@@ -277,20 +281,34 @@ impl Preview {
                 continue;
             }
             if st.source.as_ref().is_none_or(|(stroke, _)| *stroke != si) {
-                st.source = Some((si, st.work.as_ref().unwrap_or(&st.out).clone()));
+                let source = st.work.as_ref().unwrap_or(&st.out).clone();
+                st.stroke = selection.map(|_| source.clone());
+                st.source = Some((si, source));
             }
             let Some((_, source)) = st.source.as_ref() else { continue };
             let opacity = c.opacity as f32;
+            let mut dabs = |surface: &mut Surface| match st.stroke.as_mut() {
+                Some(stroke) => {
+                    let (_, a) = clone_dabs_from(&sc, stroke, source, c.source, *anchor, points, c.size, c.hardness, opacity, Some(canvas));
+                    let a = a.intersect(&canvas);
+                    if !a.is_empty() {
+                        surface.write_region(a, &stroke.read_region(a));
+                        keep_unselected(surface, source, a, selection);
+                    }
+                    a
+                }
+                None => clone_dabs_from(&sc, surface, source, c.source, *anchor, points, c.size, c.hardness, opacity, Some(canvas)).1,
+            };
             let changed = match st.work.as_mut() {
                 Some(work) => {
                     let before = work.clone();
-                    let (_, a) = clone_dabs_from(&sc, work, source, c.source, *anchor, points, c.size, c.hardness, opacity, Some(canvas));
+                    let a = dabs(work);
                     // As OK does: only the canvas (the dabs' boxes can span far off it).
                     let a = a.intersect(&canvas);
                     copy_changed(&mut st.out, &before, work, a);
                     a
                 }
-                None => clone_dabs_from(&sc, &mut st.out, source, c.source, *anchor, points, c.size, c.hardness, opacity, Some(canvas)).1,
+                None => dabs(&mut st.out),
             };
             area = union(area, changed);
         }
