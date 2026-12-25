@@ -151,8 +151,8 @@ fn an_alt_drag_outside_the_image_area_reads_no_window_colour() {
         app.session
             .edit("green sides", |doc, active| {
                 let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
-                for x in [0, 210] {
-                    surface.fill_rect(photocraft_geom::Rect::new(x, 0, x + 190, 300), &[0.0, 1.0, 0.0, 1.0]);
+                for (x0, x1) in [(0, 199), (202, 400)] {
+                    surface.fill_rect(photocraft_geom::Rect::new(x0, 0, x1, 300), &[0.0, 1.0, 0.0, 1.0]);
                 }
                 Ok(())
             })

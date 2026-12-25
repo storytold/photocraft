@@ -186,7 +186,7 @@ fn export_to_files_and_pdf() {
     let psd = photocraft_io::import("x.psd", &std::fs::read(r["files"][0].as_str().unwrap()).unwrap()).unwrap().document;
     assert_eq!(psd.artboards()[0].2.rect, Rect::new(0, 0, 10, 10));
     let pdf = join(&d, "boards.pdf");
-    let r = s.execute("file.export.artboardsToPdf", json!({"path": pdf})).unwrap();
+    let r = s.execute("file.export.artboardsToPdf", json!({"path": pdf, "includeIcc": false})).unwrap();
     assert_eq!(r["pages"], 2);
     let bytes = std::fs::read(&pdf).unwrap();
     assert!(bytes.starts_with(b"%PDF-1.4"));

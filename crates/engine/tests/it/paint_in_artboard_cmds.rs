@@ -148,7 +148,7 @@ mod pdf_include_background_tests {
     #[test]
     fn unticked_every_page_with_layers_is_masked_and_the_xref_still_points_at_objects() {
         let (mut s, [red, blue, empty]) = session(8);
-        let pdf = export(&mut s, "all", json!({"artboards": [red, blue, empty], "includeBackground": false}));
+        let pdf = export(&mut s, "all", json!({"artboards": [red, blue, empty], "includeBackground": false, "includeIcc": false}));
         let text = String::from_utf8_lossy(&pdf);
         assert_eq!(text.matches("/Type /Page ").count(), 3);
         // Red and Blue get a mask; the empty board was not measured and keeps today's white page.
