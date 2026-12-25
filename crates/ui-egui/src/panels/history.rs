@@ -80,7 +80,11 @@ pub(crate) fn current_key(app: &PhotocraftApp) -> Option<HistoryKey> {
     if let Some(id) = selected_snapshot(app) {
         return Some(HistoryKey::Snapshot(id));
     }
-    let st = app.session.active()?;
+    state_key(app, app.session.active()?)
+}
+
+/// The row of `st`'s current state (a Type Mask being typed holds the rows after it).
+fn state_key(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> Option<HistoryKey> {
     let row = st.history.past_len().checked_sub(crate::type_tool::typing_mask_rows(app, st))?;
     st.history.row_id(row).map(HistoryKey::State)
 }
@@ -141,6 +145,27 @@ pub(crate) fn file(app: &mut PhotocraftApp, before: HistoryMark) {
     if before != mark(app) && selected_snapshot(app).is_none() {
         app.ui.history_reveal = current_key(app);
     }
+}
+
+/// Where the history of every open document stands, by id: what [`moved_unseen`] compares across a
+/// job that can end in a document that is not in view.
+pub(crate) fn marks_all(app: &PhotocraftApp) -> Vec<(photocraft_doc::DocId, HistorySpot)> {
+    app.session.documents().iter().map(|st| (st.doc.id, history_spot(st))).collect()
+}
+
+/// The documents other than the active one whose history moved since `before` (taken with
+/// [`marks_all`]), with the row of their current state. A document that was not open then is left out.
+pub(crate) fn moved_unseen(app: &PhotocraftApp, before: &[(photocraft_doc::DocId, HistorySpot)]) -> Vec<(photocraft_doc::DocId, HistoryKey)> {
+    let shown = app.session.active().map(|st| st.doc.id);
+    app.session
+        .documents()
+        .iter()
+        .filter(|st| Some(st.doc.id) != shown)
+        .filter_map(|st| {
+            let (_, was) = before.iter().find(|(id, _)| *id == st.doc.id)?;
+            if *was == history_spot(st) { None } else { state_key(app, st).map(|key| (st.doc.id, key)) }
+        })
+        .collect()
 }
 
 /// The pending reveal, for the panel's draw. The first pass of a frame takes it, so a second pass in

@@ -1614,3 +1614,112 @@ fn asynchronous_place_completion_displays_result_warnings() {
     super::finish_place(&mut app, &egui::Context::default(), place, photocraft_engine::jobs::JobOutcome::Done(json!({"frame":1,"warnings":[warning]})));
     assert!(app.ui.notices.iter().any(|notice| notice.lines.iter().any(|line| line == warning)));
 }
+
+/// A Gradient Map run as a job warns in the window about a method it doesn't know, as the inline run does.
+#[test]
+fn a_gradient_map_job_shows_its_warning_when_it_lands() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.background_jobs = true;
+    let source = json!({"stops": [[0, "#000000"], [1, "#ff0000"]], "method": "no such method"});
+    let reply = app.run("image.adjustments.gradientMap", json!({"source": source})).unwrap();
+    assert_eq!(reply["pending"], true);
+    let ctx = app.ctx().clone();
+    let started = Instant::now();
+    while app.session.active_job().is_some() {
+        assert!(started.elapsed() < Duration::from_secs(60), "the job ends");
+        crate::jobs_ui::tick(&mut app, &ctx);
+    }
+    assert!(app.ui.notices.iter().any(|notice| format!("{:?}", notice.lines).contains("source.method")), "{:?}", app.ui.status);
+}
+
+/// A job that lands in a document the user switched away from still scrolls the Layers and History
+/// panels to what it added, once that document is shown again.
+#[test]
+fn a_job_that_lands_in_another_document_reveals_its_result_when_shown() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    // A pixel layer with content: Stamp Visible adds a layer above it instead of filling an empty one.
+    app.run("edit.fill", json!({"color": "#3366cc"})).unwrap();
+    app.background_jobs = true;
+    let ctx = app.ctx().clone();
+    let a = app.session.active_index().unwrap();
+    let a_layer = app.session.active().unwrap().active_layer;
+    let reply = app.run("layer.stampVisible", json!({})).unwrap();
+    assert_eq!(reply["pending"], true);
+    // The user opens another document and shows it while the job runs.
+    app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let b_doc = app.session.active().unwrap().doc.id;
+    // `active_job` looks at the document in view (B has no job), so wait on the job by its id.
+    let job = app.session.jobs().first().map(|j| j.id).expect("the stamp job is running");
+    let started = Instant::now();
+    while app.session.job(job).is_some() {
+        assert!(started.elapsed() < Duration::from_secs(60), "the job ends");
+        crate::jobs_ui::tick(&mut app, &ctx);
+    }
+    crate::jobs_ui::tick(&mut app, &ctx);
+    assert_eq!(app.session.active().unwrap().doc.id, b_doc);
+    assert!(app.pending_reveal.is_none() && app.ui.history_reveal.is_none(), "nothing for the document in view");
+    let _ = (crate::layer_reveal::take(&mut app), crate::panels::history::take(&mut app));
+    // Back to the first document: its new layer and history row come into view.
+    assert!(app.session.set_active(a));
+    crate::jobs_ui::tick(&mut app, &ctx);
+    let stamped = app.session.active().unwrap().active_layer;
+    assert_ne!(stamped, a_layer, "the job added a layer");
+    assert_eq!(app.pending_reveal.map(|(layer, _)| layer), stamped, "the Layers panel scrolls to the stamped layer");
+    assert_eq!(crate::panels::history::take(&mut app), crate::panels::history::current_key(&app), "History scrolls to the new state");
+    // Once only.
+    crate::jobs_ui::tick(&mut app, &ctx);
+    assert!(crate::panels::history::take(&mut app).is_none());
+}
+
+/// A document A whose Stamp Visible job landed while document B was in view, with the reveals of
+/// that job kept for A. Returns the app, A's index and A's active layer before the job.
+fn stamp_landed_while_another_document_is_shown() -> (Box<PhotocraftApp>, usize, Option<photocraft_doc::LayerId>) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#3366cc"})).unwrap();
+    app.background_jobs = true;
+    let ctx = app.ctx().clone();
+    let a = app.session.active_index().unwrap();
+    let a_layer = app.session.active().unwrap().active_layer;
+    assert_eq!(app.run("layer.stampVisible", json!({})).unwrap()["pending"], true);
+    app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let job = app.session.jobs().first().map(|j| j.id).expect("the stamp job is running");
+    let started = Instant::now();
+    while app.session.job(job).is_some() {
+        assert!(started.elapsed() < Duration::from_secs(60), "the job ends");
+        crate::jobs_ui::tick(&mut app, &ctx);
+    }
+    crate::jobs_ui::tick(&mut app, &ctx);
+    let _ = (crate::layer_reveal::take(&mut app), crate::panels::history::take(&mut app));
+    (app, a, a_layer)
+}
+
+/// What a job added to a document that is shown again is dropped when Undo took it away first.
+#[test]
+fn a_kept_reveal_is_dropped_when_undo_removed_its_target() {
+    let (mut app, a, _) = stamp_landed_while_another_document_is_shown();
+    let ctx = app.ctx().clone();
+    assert!(app.session.set_active(a));
+    app.session.execute("edit.undo", json!({})).unwrap();
+    crate::jobs_ui::tick(&mut app, &ctx);
+    assert!(app.pending_reveal.is_none(), "the stamped layer is gone");
+    assert!(app.ui.history_reveal.is_none(), "the stamped state is a redo row now");
+}
+
+/// A reveal filed by a command in the same frame stays when the kept one would replace it.
+#[test]
+fn a_kept_reveal_does_not_replace_one_a_command_filed() {
+    let (mut app, a, a_layer) = stamp_landed_while_another_document_is_shown();
+    let ctx = app.ctx().clone();
+    assert!(app.session.set_active(a));
+    let explicit = a_layer.expect("a layer");
+    app.pending_reveal = Some((explicit, craft::layers::ui::panel::Groups::Keep));
+    let row = crate::panels::history::current_key(&app);
+    app.ui.history_reveal = row;
+    crate::jobs_ui::tick(&mut app, &ctx);
+    assert_eq!(app.pending_reveal.map(|(layer, _)| layer), Some(explicit));
+}

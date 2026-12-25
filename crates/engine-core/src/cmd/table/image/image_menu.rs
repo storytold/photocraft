@@ -25,7 +25,7 @@ pub fn specs() -> Vec<CommandSpec> {
             if crate::adjust_cmds::adjust_as_smart_filter(s, "desaturate", "Desaturate", p)? {
                 return Ok(Value::Null);
             }
-            destructive_adjust(s, "Desaturate", desaturate_adjustment(), p)
+            destructive_adjust(s, "Desaturate", desaturate_adjustment(), p, Vec::new(), None)
         }
     )]
 }

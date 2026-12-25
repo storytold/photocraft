@@ -666,6 +666,9 @@ pub struct PhotocraftApp {
     pub(crate) color_range: Option<color_range_ui::Preview>,
     /// Image › Adjustments dialog preview through a temporary clipped adjustment layer.
     pub(crate) adjust_preview: Option<adjust_preview::AdjustPreview>,
+    /// The background job, and the dialog, an adjustment dialog's OK holds its CPU proxy preview (`filter_preview`) for,
+    /// until the job ends.
+    pub(crate) adjust_cpu_job: Option<(photocraft_engine::jobs::JobId, craft::ui::dialog::DialogId)>,
     /// The Properties panel's live adjustment-layer drag: its damage region and coverage
     /// (`adjust_preview::live_key`), and how fast its steps draw, which decides what a slow drag's canvas keeps while
     /// the pointer moves (`adjust_preview::live_shown`, #6978).

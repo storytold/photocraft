@@ -4,6 +4,7 @@ mod actions_duplicate;
 mod actions_panel_menu;
 mod actions_record_again;
 mod actions_single_history;
+mod adjustment_and_merge_jobs;
 mod affinity;
 mod align_edges;
 mod apply_image_scale_rounding;

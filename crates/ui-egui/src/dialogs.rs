@@ -493,6 +493,15 @@ pub(crate) mod params {
                     }
                 }
             });
+            // An adjustment's OK runs as a background job that keeps the stored preview on screen. With Preview
+            // unticked that preview is an old one the canvas no longer shows, so it goes.
+            if answer.is_ok()
+                && result.key.starts_with("image.adjustments.")
+                && dialog_mut(app, id).is_some_and(|dialog| !dialog.is_previewing())
+                && app.filter_preview.as_ref().is_some_and(|p| p.key.dialog == id)
+            {
+                app.filter_preview = None;
+            }
             if let Some(dialog) = dialog_mut(app, id) {
                 dialog.answer_ok(answer);
             }

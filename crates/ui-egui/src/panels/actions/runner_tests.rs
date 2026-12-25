@@ -2657,6 +2657,33 @@ fn a_recorded_folder_copy_keeps_the_layers_the_command_keeps() {
     assert_eq!(app.session.active().unwrap().doc.layers.len(), layers, "the open document keeps its layers");
 }
 
+/// An adjustment that runs as a background job still refuses a locked layer at OK: the dialog stays open with the
+/// reason, and an action paused at it stays paused and goes on once OK succeeds.
+#[test]
+fn a_locked_layer_keeps_the_adjustment_dialog_and_its_paused_action() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = true;
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let mut a = new_action("Dim", vec![("image.adjustments.levels".into(), json!({"outWhite": 120})), ("select.all".into(), json!({}))]);
+    a.dialogs.insert(0);
+    add_action(&mut app, a);
+    // Locked before the play: an edit while the action is paused would end it for that reason instead.
+    app.run("layer.lockLayers", json!({"pixels": true})).unwrap();
+    let v = play(&mut app, &json!({"action": "Dim"})).unwrap();
+    let dialog = v["paused"]["dialog"].as_u64().unwrap();
+    let refusal = answer_ok(&mut app, dialog).unwrap_err();
+    assert!(refusal.contains("is locked"), "{refusal}");
+    assert!(open_id(&app, dialog).is_some(), "the dialog stays open");
+    token(&app, dialog);
+    assert!(app.session.active_job().is_none(), "no job started");
+    assert!(app.session.active().unwrap().doc.selection.is_none());
+    app.run("layer.lockLayers", json!({"pixels": false})).unwrap();
+    answer_ok(&mut app, dialog).unwrap();
+    assert!(!app.dialog_open());
+    assert!(app.session.active().unwrap().doc.selection.is_some(), "the step after the dialog ran");
+}
+
 /// #31830: a preset step whose shape was deleted still plays, and the end of the Play says so, also when the step is
 /// in a called action and another action of the set plays after it.
 #[test]
