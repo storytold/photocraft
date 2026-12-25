@@ -448,7 +448,7 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::Underpainting => gs(0.5 + g("brushSize") * 0.4),
         F::Watercolor => kuwahara_reach(watercolor_radius(e)) + 2,
         F::AccentedEdges => gs(0.4 + g("smoothness") * 0.3) + gs(g("edgeWidth") * 0.5) + 2,
-        F::AngledStrokes => gs(0.8) + (g("strokeLength").max(3.0) / 2.0) as i32 + gs(1.0) + 3,
+        F::AngledStrokes => angled_stroke_half(e) + gs(1.0) + 2,
         F::Crosshatch => (g("strokeLength") / 3.0) as i32 + gs(1.0) + 2,
         F::DarkStrokes => 9,
         F::InkOutlines => (g("strokeLength") / 2.0) as i32 + 3,
@@ -535,6 +535,10 @@ fn daubs_radius(e: &GalleryEffect) -> usize {
     let wide = matches!(e.choice("brushType"), "wideSharp" | "wideBlurry");
     let r = e.get("brushSize") / 2.0 * if wide { 1.5 } else { 1.0 };
     r.max(1.0) as usize
+}
+/// Pixels an Angled Strokes stroke reaches to either side of its middle.
+fn angled_stroke_half(e: &GalleryEffect) -> i32 {
+    (e.get("strokeLength").max(3.0) / 2.0) as i32
 }
 fn plastic_sigma(e: &GalleryEffect) -> f32 {
     0.5 + e.get("smoothness") * 0.5 + (15.0 - e.get("detail")) * 0.2
@@ -833,6 +837,18 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
     true
 }
 
+/// The middle value of each channel along the diagonal `d`, `half` pixels to either side of a pixel. Flat areas, even gradients
+/// and straight edges stay as they are, and a corner that points across the diagonal takes the colour around it. `line` is scratch.
+fn diagonal_median(src: &Win, (x, y): (i32, i32), d: (i32, i32), half: i32, line: &mut [Vec<f32>; 3]) -> Px {
+    line.iter_mut().for_each(Vec::clear);
+    for t in -half..=half {
+        for (values, v) in line.iter_mut().zip(src.at(x + d.0 * t, y + d.1 * t)) {
+            values.push(v);
+        }
+    }
+    line.each_mut().map(|values| *values.select_nth_unstable_by(half as usize, f32::total_cmp).1)
+}
+
 /// Brush Strokes filters.
 fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
     let g = |k: &str| e.get(k);
@@ -851,21 +867,25 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
             }
         }
         F::AngledStrokes => {
-            // Light areas are painted in strokes going one way, dark areas the other way;
-            // Direction Balance moves the split (0: all down-right, 100: all up-right).
-            let len = g("strokeLength").max(3.0);
-            let bal = g("directionBalance") / 100.0;
-            let mut soft = win.c.clone();
-            blur3(&mut soft, w, h, 0.8);
-            let l: Vec<f32> = soft.iter().map(lum).collect();
-            let src = Win { r: win.r, w, h, c: soft };
+            // A stroke only shows where it meets an edge or a corner at an angle (#28533). Dark areas get strokes going down to
+            // the right, light ones up to the right. Direction Balance 0 puts the split above white, so all go down. At 100
+            // it is still above black, so both directions stay (#28535).
+            let half = angled_stroke_half(e);
+            let toward_down = 0.5 - g("directionBalance") / 100.0;
+            let split = 0.5 + toward_down * if toward_down > 0.0 { 1.2 } else { 0.5 };
+            let src = Win { r: win.r, w, h, c: win.c.clone() };
+            let mut line = [const { Vec::new() }; 3];
             for i in 0..win.c.len() {
-                let (x, y) = win.xy(i);
-                let k = smoothstep(1.0 - bal - 0.05, 1.0 - bal + 0.05, l[i]);
-                let (down, _) = paint_stroke(&src, x, y, (1, 1), len, 2.0, 83);
-                let (up, _) = paint_stroke(&src, x, y, (1, -1), len, 2.0, 84);
-                let n = (strokes(x, y, (1, 1), len * 0.5, 0.7, 85) - 0.5) * (1.0 - k) + (strokes(x, y, (1, -1), len * 0.5, 0.7, 86) - 0.5) * k;
-                win.c[i] = map(mix(down, up, k), |v| v + n * 0.1);
+                let at = win.xy(i);
+                let k = smoothstep(split - 0.05, split + 0.05, lum(&src.c[i]));
+                let mut stroke = |d| diagonal_median(&src, at, d, half, &mut line);
+                win.c[i] = if k <= 0.0 {
+                    stroke((1, 1))
+                } else if k >= 1.0 {
+                    stroke((1, -1))
+                } else {
+                    mix(stroke((1, 1)), stroke((1, -1)), k)
+                };
             }
             unsharp(win, 1.0, 0.2 + g("sharpness") / 10.0 * 2.3);
         }
