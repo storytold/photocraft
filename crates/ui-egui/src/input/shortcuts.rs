@@ -492,12 +492,12 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
     // Esc with no active operation leaves a full screen mode, else deselects (#2674), like ⌘D.
     // The key is never taken from a state that handles Esc itself: a gesture on the canvas (a
     // marquee being drawn, a Direct Selection drag on an anchor, whose release is still to come,
-    // #13072), inline type, the palette, the canvas menu, the brush picker, Rotate View, any dialog
+    // #13072), inline type, the Search panel's field, the canvas menu, the brush picker, Rotate View, any dialog
     // and any open popup (flyouts and menus included).
     let esc_taken = crate::canvas::tools::in_gesture(app)
         || crate::direct_select::editing(app)
         || app.ui.text_edit.is_some()
-        || app.ui.palette.open
+        || app.ui.palette.focused
         || app.ui.canvas_tool_menu.is_some()
         || app.ui.brush_picker.is_some()
         || app.ui.tool == Tool::RotateView

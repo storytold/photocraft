@@ -134,6 +134,12 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     version(app, (view, sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar(), hint))
 }
 
+/// The version of the docked Search panel: the query, the row the arrows reached and the commands last run; the rows'
+/// labels and enabled states follow what a command changes.
+pub(crate) fn search_panel(app: &PhotocraftApp) -> u64 {
+    version(app, crate::palette::shown(app))
+}
+
 /// The version of the status bar: the readout's values (the active document's, cached by its revision, and the tool's
 /// name), its item and the zoom of the active canvas, the status message, the render-path note, and the background
 /// redraw's and the job's progress. A command that changes none of them, such as one step of an opacity scrub, runs no
