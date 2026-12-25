@@ -40,6 +40,19 @@ fn grow_selects_the_whole_canvas() {
 }
 
 #[test]
+fn a_canvas_too_large_to_sample_is_refused_before_anything_is_read() {
+    let mut s = session();
+    s.execute("select.rect", json!({"x": 20, "y": 20, "width": 4, "height": 4})).unwrap();
+    s.edit("huge", |doc, _| {
+        doc.size = photocraft_geom::Size::new(300_000, 300_000);
+        Ok(())
+    })
+    .unwrap();
+    let error = s.execute("select.grow", json!({})).unwrap_err().to_string();
+    assert!(error.contains("too large"), "{error}");
+}
+
+#[test]
 fn similar_and_a_grow_over_all_layers_still_read_the_picture() {
     let (green, white) = (40 * 40, 60_000 - 40 * 40);
     for (command, params) in [("select.similar", json!({})), ("select.grow", json!({"sampleAllLayers": true}))] {
