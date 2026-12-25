@@ -269,8 +269,9 @@ fn parse_stroke(d: &Descriptor) -> StrokeFx {
             // A non-finite phase or angle would render as NaN and make the document unsavable: it reads as 0.
             let axis = |p: &Descriptor, k: &str| Some(f(p, k, 0.0)).filter(|v| v.is_finite()).unwrap_or(0.0);
             fill.phase = get_desc(d, "phase").map_or((0.0, 0.0), |p| (axis(p, "Hrzn"), axis(p, "Vrtc")));
-            // Angle under the Pattern Overlay's key (#14998).
-            fill.angle = axis(d, "Angl");
+            // Angle under the Pattern Overlay's key (#14998), clamped to ±360 as the Stroke command
+            // clamps `patternAngle`, so a style saved from the loaded stroke keeps the angle it shows.
+            fill.angle = axis(d, "Angl").clamp(-360.0, 360.0);
             FxPaint::Pattern { name: text("Nm  "), id: text("Idnt"), scale: pct(d, "Scl ", 1.0) }
         }
         _ => FxPaint::Color(color(d, "Clr ")),
