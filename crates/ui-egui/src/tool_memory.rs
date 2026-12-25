@@ -695,6 +695,7 @@ pub(crate) fn upgrade(value: &mut Value) {
     upgrade_eyedropper(o);
     upgrade_magnetic(o);
     upgrade_transform(o);
+    upgrade_tone(o);
     if let Some(v) = o.remove("pen_rubber_band").filter(Value::is_boolean) {
         put(o, &["path_options"], "rubberBand", v);
     }
@@ -837,6 +838,20 @@ fn upgrade_magnetic(o: &mut Map<String, Value>) {
     }
 }
 
+/// Dodge and Burn shared one Range, Exposure and Protect Tones; each has its own now (#33244).
+fn upgrade_tone(o: &mut Map<String, Value>) {
+    for (old, key, reads) in [
+        ("tone_range", "range", Value::is_string as fn(&Value) -> bool),
+        ("exposure", "exposure", Value::is_number),
+        ("protect_tones", "protect_tones", Value::is_boolean),
+    ] {
+        if let Some(v) = o.remove(old).filter(reads) {
+            put(o, &["dodge"], key, v.clone());
+            put(o, &["burn"], key, v);
+        }
+    }
+}
+
 fn upgrade_transform(o: &mut Map<String, Value>) {
     for (old, key) in [("transform_reference_point", "showReferencePoint"), ("transform_relative_position", "relativePosition")] {
         if let Some(v) = o.remove(old).filter(Value::is_boolean) {
@@ -887,7 +902,8 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     fit(&mut o.patch_diffusion, 1.0, 7.0, d.patch_diffusion);
     fit(&mut o.cam_structure, 1.0, 7.0, d.cam_structure);
     fit(&mut o.cam_color, 0.0, 10.0, d.cam_color);
-    fit(&mut o.exposure, 1.0, 100.0, d.exposure);
+    fit(&mut o.dodge.exposure, 1.0, 100.0, d.dodge.exposure);
+    fit(&mut o.burn.exposure, 1.0, 100.0, d.burn.exposure);
     fit(&mut o.strength, 1.0, 100.0, d.strength);
     fit(&mut o.stroke_width, 0.0, 288.0, d.stroke_width);
     fit(&mut o.corner_radius, *RADIUS_RANGE.start() as f32, *RADIUS_RANGE.end() as f32, d.corner_radius);
@@ -1031,6 +1047,10 @@ mod tests {
                 "magnetic_width": 30.0,
                 "transform_reference_point": true,
                 "pen_rubber_band": true,
+                "tone_range": "highlights",
+                "exposure": 20.0,
+                "protect_tones": false,
+                "burn": {"exposure": 30.0},
             }
         });
         let mut session = photocraft_engine::Session::new();
@@ -1049,6 +1069,9 @@ mod tests {
         assert_eq!(o.magnetic.width, 30.0);
         assert!(app.session.prefs().tools.show_reference_point);
         assert!(o.path_options.rubber_band);
+        // Dodge and Burn each take the values they shared (#33244).
+        assert_eq!((o.dodge.range.as_str(), o.dodge.exposure, o.dodge.protect_tones), ("highlights", 20.0, false));
+        assert_eq!((o.burn.range.as_str(), o.burn.exposure, o.burn.protect_tones), ("highlights", 30.0, false));
 
         // A save after any change writes the new keys only.
         app.ui.tool_options.tolerance = 1.0;

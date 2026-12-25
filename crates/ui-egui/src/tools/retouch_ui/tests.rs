@@ -111,11 +111,20 @@ fn alt_stroke_runs_the_opposite_tool() {
     for (tool, cmd) in [(Tool::Dodge, "paint.burn"), (Tool::Burn, "paint.dodge"), (Tool::Blur, "paint.sharpen"), (Tool::Sharpen, "paint.blur")] {
         let mut app = app();
         app.ui.tool = tool;
+        app.ui.tool_options.dodge.exposure = 20.0;
+        app.ui.tool_options.burn.exposure = 30.0;
         let m = egui::Modifiers::ALT;
         tool_event(&mut app, ToolEvent::Down { x: 10.0, y: 30.0, pressure: 1.0 }, m);
         tool_event(&mut app, ToolEvent::Move { x: 50.0, y: 30.0, pressure: 1.0 }, m);
         tool_event(&mut app, ToolEvent::Up { x: 50.0, y: 30.0 }, m);
         assert_eq!(app.session.journal.last().map(|(id, _)| id.as_str()), Some(cmd), "{tool:?} with ⌥");
+        // The stroke uses the options of the tool in hand (#33244).
+        let own = match tool {
+            Tool::Dodge => Some(20.0),
+            Tool::Burn => Some(30.0),
+            _ => None,
+        };
+        assert_eq!(app.session.journal.last().and_then(|(_, p)| p["exposure"].as_f64()), own, "{tool:?} with ⌥");
         assert_eq!(app.ui.tool, tool, "the selected tool stays {tool:?}");
     }
 }
