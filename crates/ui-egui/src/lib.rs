@@ -449,6 +449,8 @@ pub struct PhotocraftApp {
     standard_maximized: bool,
     /// History as the last stroke left it, which ends a Block Eraser's ⇧-click line once it moves (#28495).
     last_stroke_history: Option<canvas::strokes::StrokeHistory>,
+    /// Whether Tab shows the bars and panels in Full Screen Mode, as the shell's last pass had it (`view_cmds::chrome_hiding`).
+    full_screen_bars: bool,
     last_pencil_auto_erase: Option<canvas::strokes::PencilAutoEraseEndpoint>,
     /// Position and pen pressure at the last stroke's endpoint: ⇧-click interpolates from them (#178, #2827).
     last_stroke_end: Option<(DocId, [f64; 3])>,
@@ -1747,6 +1749,9 @@ mod screen_mode_shift_tab_full_screen_tests;
 
 #[cfg(test)]
 mod screen_mode_tab_reveal_layout_tests;
+
+#[cfg(test)]
+mod screen_mode_task_bar_full_screen_tests;
 
 #[cfg(test)]
 mod file_info_categories_tests;
