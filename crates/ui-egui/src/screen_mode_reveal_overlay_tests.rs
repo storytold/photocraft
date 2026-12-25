@@ -246,6 +246,69 @@ fn a_fit_between_the_docks_stands_with_overscroll_off() {
     assert_between_the_docks(&h, "passes later");
 }
 
+/// Hiding the panels and showing them again changes the docks' widths without moving the view: with Overscroll off, the
+/// clamp of the passes in between must not centre the fitted image on the whole canvas and leave it there.
+#[test]
+fn a_fit_stands_through_a_change_of_the_docks_with_overscroll_off() {
+    let mut h = wide_window(false);
+    run(&mut h, "ui.menu.invoke", json!({"id": "view.screenMode.fullScreenWithMenuBar"}));
+    rest(&mut h, on_canvas(), 0.2);
+    run(&mut h, "ui.menu.invoke", json!({"id": "view.fitOnScreen"}));
+    rest(&mut h, on_canvas(), 1.5);
+    assert_between_the_docks(&h, "after the fit");
+    let fitted = wide_image(&h).0;
+    for key in [Key::Tab, Key::Tab] {
+        h.key_press(key);
+        rest(&mut h, on_canvas(), 1.0);
+        let (edges, _, _) = wide_image(&h);
+        assert!((edges.0 - fitted.0).abs() < 1.0 && (edges.1 - fitted.1).abs() < 1.0, "the image stays where the fit put it: {edges:?} {fitted:?}");
+    }
+    assert_between_the_docks(&h, "with the panels back");
+}
+
+/// A fit asked in the pass that shows the panels again fitted around the docks of the pass before: it is made again
+/// between the docks that now show.
+#[test]
+fn a_fit_in_the_pass_that_changes_the_docks_is_made_again_between_them() {
+    let mut h = wide_window(true);
+    run(&mut h, "ui.menu.invoke", json!({"id": "view.screenMode.fullScreenWithMenuBar"}));
+    rest(&mut h, on_canvas(), 0.2);
+    h.key_press(Key::Tab);
+    rest(&mut h, on_canvas(), 1.0);
+    assert_eq!(wide_image(&h).2, (0.0, 0.0), "the docks are hidden");
+    h.state_mut().ui.views[0].place(craft::ui::canvas::ViewCommands::FitOnScreen);
+    h.key_press(Key::Tab);
+    rest(&mut h, on_canvas(), 1.5);
+    assert_between_the_docks(&h, "after the fit");
+}
+
+/// A view command queued after a fit that waits to be made again replaces it, in the pass that measures the docks as in
+/// the one that asked for both.
+#[test]
+fn a_later_view_command_replaces_a_fit_that_waits_for_the_docks() {
+    let mut h = wide_window(true);
+    run(&mut h, "ui.menu.invoke", json!({"id": "view.screenMode.fullScreenWithMenuBar"}));
+    rest(&mut h, on_canvas(), 0.5);
+    let zoom = |h: &AppHarness| h.state().ui.views[0].zoom;
+    h.state_mut().ui.views[0].place(craft::ui::canvas::ViewCommands::ActualPixels);
+    rest(&mut h, on_canvas(), 0.5);
+    let actual = zoom(&h);
+    for fit_in_pass_before in [false, true] {
+        h.state_mut().dock_model.clear_over_canvas();
+        let view = &mut h.state_mut().ui.views[0];
+        view.place(craft::ui::canvas::ViewCommands::FitOnScreen);
+        if fit_in_pass_before {
+            view.place(craft::ui::canvas::ViewCommands::ActualPixels);
+        }
+        h.run_steps(1);
+        if !fit_in_pass_before {
+            h.state_mut().ui.views[0].place(craft::ui::canvas::ViewCommands::ActualPixels);
+        }
+        rest(&mut h, on_canvas(), 1.0);
+        assert_eq!(zoom(&h), actual, "the later command stays (queued with the fit: {fit_in_pass_before})");
+    }
+}
+
 /// A fit asked in a pass that has not measured the docks yet (the first after the Home screen, which shows no dock area)
 /// is drawn before the dock area measures them: it is made again once it has.
 #[test]

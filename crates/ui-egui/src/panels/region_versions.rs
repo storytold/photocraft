@@ -682,6 +682,8 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
             editing,
             previews(app),
             (app.hover_layer, app.dialog_open(), app.jobs.focus, opening, crate::jobs_ui::batch_preview_key(app), display, gpu, app.redraw_landed),
+            // The canvas fits around the docks over it, measured after it is drawn: a pass that measured other rects shows it again.
+            app.dock_model.over_canvas_changed(),
         ),
     )
 }

@@ -326,10 +326,14 @@ pub(crate) struct DockModel {
     /// empty while the docks take their own room. The canvas rect then reaches under them: a drop or a hit test on the
     /// canvas skips these points, and the fit commands leave their width bare.
     over_canvas: Vec<egui::Rect>,
-    /// Whether [`Self::over_canvas`] was measured by a pass that laid the docks over the canvas. The canvas is drawn inside
-    /// the dock area, before it measures: until a pass has measured them (the first after a switch to Full Screen Mode
-    /// With Menu Bar or after the Home screen), the rects say nothing of the docks.
+    /// Whether [`Self::over_canvas`] was measured by a pass that laid the docks over the canvas.
     over_canvas_known: bool,
+    /// How many real dock passes have measured the docks. The canvas is drawn inside the dock area, before it measures:
+    /// it reads the rects of the pass before.
+    over_canvas_pass: u64,
+    /// The dock pass (as [`Self::over_canvas_pass`] counted it) whose end measured other rects than the ones the canvas
+    /// of that pass was drawn with.
+    over_canvas_changed: Option<u64>,
 }
 
 impl DockModel {
@@ -352,10 +356,16 @@ impl DockModel {
         (left, right)
     }
 
-    /// Whether the rects of the docks over the canvas were measured by a pass that laid them over it
-    /// ([`Self::covered_widths`] is then what the docks cover, not what they covered before the last switch).
-    pub(crate) fn over_canvas_known(&self) -> bool {
-        self.over_canvas_known
+    /// The dock pass the canvas drawn now is in: a fit made in it read the rects of the pass before.
+    pub(crate) fn over_canvas_pass(&self) -> u64 {
+        self.over_canvas_pass
+    }
+
+    /// The last dock pass whose end measured other rects (or a switch in or out of the docks over the canvas) than the
+    /// canvas of that pass was drawn with: a fit made in that pass fitted around the wrong docks. Also a version of
+    /// the rects, for what the canvas shows.
+    pub(crate) fn over_canvas_changed(&self) -> Option<u64> {
+        self.over_canvas_changed
     }
 
     /// Forgets the docks over the canvas: no dock area shows (the Home screen).
@@ -375,6 +385,8 @@ impl Default for DockModel {
             toolbar_extra: 0,
             over_canvas: Vec::new(),
             over_canvas_known: false,
+            over_canvas_pass: 0,
+            over_canvas_changed: None,
         }
     }
 }
@@ -926,11 +938,14 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     if !craft::ui::runtime::measure::active(&ctx) {
         let rects: Vec<egui::Rect> = if docks_over { output.columns.iter().map(|(_, rect)| *rect).collect() } else { Vec::new() };
         // The canvas inside the area was drawn with the rects of the pass before: a pass that measures others draws it again.
-        if app.dock_model.over_canvas != rects || app.dock_model.over_canvas_known != docks_over {
+        let model = &mut app.dock_model;
+        if model.over_canvas != rects || model.over_canvas_known != docks_over {
             ctx.request_repaint();
+            model.over_canvas_changed = Some(model.over_canvas_pass);
         }
-        app.dock_model.over_canvas = rects;
-        app.dock_model.over_canvas_known = docks_over;
+        model.over_canvas = rects;
+        model.over_canvas_known = docks_over;
+        model.over_canvas_pass += 1;
     }
     let DockAreaOutput { mut actions, requested, events, error, edit, window_files, .. } = output;
     if toolbar_extra > 0 {
