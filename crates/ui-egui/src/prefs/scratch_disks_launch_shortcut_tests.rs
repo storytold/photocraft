@@ -181,6 +181,32 @@ fn the_control_confirm_replies_with_the_policys_error_code() {
     assert!(!recovered.load(Ordering::Relaxed), "the start still waits");
 }
 
+/// A click an automation client injected on OK is judged when the answer is taken, after the window closed: the window
+/// opens again with the client's list and the start keeps waiting.
+#[test]
+fn an_injected_ok_the_policy_refuses_leaves_the_window_open() {
+    fn refuse(id: &str, _: &serde_json::Value) -> photocraft_engine::Result<()> {
+        if id == "prefs.set" { Err(photocraft_engine::EngineError::Other("scratch disks denied".into())) } else { Ok(()) }
+    }
+    let (mut h, recovered) = launch(Some(true));
+    let before = saved(&h);
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.services.automation_authorize = Some(refuse);
+    let id = app.top_dialog().expect("the window is open");
+    app.framework.dialogs.set_json_field(&ctx, id, "disks", json!([{"enabled": true, "path": "/scratch/charlie"}])).unwrap();
+    app.automation_input = true;
+    crate::dialogs::confirm(app, &ctx, id).unwrap();
+    app.automation_input = false;
+    assert!(crate::prefs_ui::scratch_launch_waiting(app));
+    let fields = app.framework.dialogs.open_dialogs().into_iter().find_map(|d| d.fields).expect("the window is open again");
+    assert_eq!(fields["disks"], json!([{"enabled": true, "path": "/scratch/charlie"}]));
+    h.run_steps(3);
+    assert!(open(&h));
+    assert_eq!(saved(&h), before);
+    assert!(!recovered.load(Ordering::Relaxed), "the start still waits");
+}
+
 #[test]
 fn the_page_mentions_the_keys_only_where_they_can_be_read() {
     for (held, shown) in [(Some(false), true), (None, false)] {

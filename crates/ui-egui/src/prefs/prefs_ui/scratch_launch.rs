@@ -71,9 +71,15 @@ impl StackDialog for ScratchLaunch {
 
 /// Opens the window over the start screen.
 pub(super) fn open(app: &mut PhotocraftApp) {
+    let disks = json!(app.session.prefs().scratch_disks.disks);
+    open_with(app, &disks);
+}
+
+/// Opens the window with `disks` as its list.
+fn open_with(app: &mut PhotocraftApp, disks: &Value) {
     forget_scratch_disk_selection(app.ctx());
     let mut draft = SettingsDraft::default();
-    draft.set(SCRATCH_DISKS, &app.session.prefs().scratch_disks.disks);
+    draft.set(SCRATCH_DISKS, disks);
     app.framework.dialogs.open(ScratchLaunch { draft });
 }
 
@@ -107,5 +113,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Err(error) = app.run("prefs.set", params(&disks)) {
         // A notice, as the status bar is not drawn over the start screen this window is for.
         crate::notices::error(app, crate::i18n::fmt(tl!("Preferences weren't saved: {error}"), &[("error", &error)]));
+        // A click an automation client injected closed the window before the policy judged the change: it opens again
+        // with the list the client gave, as it stays open for a control confirm, and the start keeps waiting.
+        if app.automation_input {
+            open_with(app, &Value::Array(disks));
+        }
     }
 }
