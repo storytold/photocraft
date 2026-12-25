@@ -812,7 +812,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
 
 /// The panels Shift+Tab shows in Full Screen Mode: every one but the toolbar, which stays hidden though it shares the
 /// left dock with the panel columns there (#28305). `None` while Shift+Tab shows nothing there, and while the pointer
-/// at the left edge reveals a toolbar that stands there alone. Kept in the model, since a new set runs the dock again.
+/// at the left edge reveals a toolbar that is docked there alone, in the one column of the start dock. Kept in the model, since a new set runs the dock again.
 fn all_but_toolbar(app: &mut PhotocraftApp, ui: &egui::Ui) -> Option<Arc<Tracked<BTreeSet<PanelKey>>>> {
     let shell = Env::of(ui).get::<ShellEntry>().0?;
     // Under the panels Tab shows, Shift+Tab hides the right dock and the toolbar stays.
@@ -820,11 +820,11 @@ fn all_but_toolbar(app: &mut PhotocraftApp, ui: &egui::Ui) -> Option<Arc<Tracked
         return None;
     }
     let layout = app.ui.docking.layout();
-    let columns = layout.dock_path(DockEdge::Start).and_then(|path| match node_at(layout.root.as_ref()?, &path)? {
-        Node::Dock { columns, .. } => Some(columns.len()),
-        _ => None,
-    });
-    if shell.edge_revealed(RevealEdge::Start) && columns == Some(1) {
+    // The toolbar never shares a column, so a start dock of one column holding it has the toolbar alone.
+    let toolbar_alone = matches!(layout.place(&TOOLBAR.to_owned()), Some(PanelPlace::Dock { ref path, .. })
+        if matches!(layout.root.as_ref().and_then(|root| node_at(root, path)),
+            Some(Node::Dock { side: DockEdge::Start, columns, .. }) if columns.len() == 1));
+    if shell.edge_revealed(RevealEdge::Start) && toolbar_alone {
         return None;
     }
     let keep: BTreeSet<PanelKey> = layout.panels().into_iter().filter(|panel| panel.as_str() != TOOLBAR).map(PanelKey::of).collect();
