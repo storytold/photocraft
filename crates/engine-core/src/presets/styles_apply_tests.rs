@@ -62,7 +62,12 @@ fn the_background_alone_takes_no_style() {
     let background = s.active().unwrap().doc.background().unwrap().id;
     s.execute("layer.select", json!({"layer": background.0})).unwrap();
     let (doc, states) = (s.active().unwrap().doc.clone(), s.active().unwrap().history.past_len());
-    for params in [json!({"preset": "Drop Shadow"}), json!({"preset": NONE}), json!({"preset": "Drop Shadow", "layer": background.0})] {
+    for params in [
+        json!({"preset": "Drop Shadow"}),
+        json!({"preset": NONE}),
+        json!({"preset": "Drop Shadow", "layer": background.0}),
+        json!({"preset": "Drop Shadow", "layers": [background.0, background.0]}),
+    ] {
         let error = s.execute("style.presets.apply", params).unwrap_err().to_string();
         assert!(error.contains("Background"), "{error}");
     }
@@ -72,4 +77,29 @@ fn the_background_alone_takes_no_style() {
     apply(&mut s, json!({"preset": "Drop Shadow", "layer": id.0}));
     apply(&mut s, json!({"preset": "Drop Shadow", "layers": [background.0, id.0]}));
     assert!(s.active().unwrap().doc.background().is_none());
+}
+
+#[test]
+fn a_refused_style_leaves_a_floating_selection_floating() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 16, "height": 16, "background": "white"})).unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 3, "dy": 0})).unwrap();
+    let states = s.active().unwrap().history.past_len();
+    s.execute("style.presets.apply", json!({"preset": "Drop Shadow"})).unwrap_err();
+    let st = s.active().unwrap();
+    assert!(crate::float_cmds::floating(st).is_some() && st.history.past_len() == states);
+}
+
+/// Edit > Presets > Migrate Presets reads the same kind of library.
+#[test]
+fn an_imported_library_gets_the_empty_style_of_today() {
+    let (mut s, id) = session();
+    let file = std::env::temp_dir().join(format!("pc-migrate-styles-{}.json", std::process::id()));
+    let old = json!({"name": NONE, "effects": [], "blend": null, "fill_opacity": null, "opacity": null});
+    std::fs::write(&file, json!({"presets": {"styles": [{"name": "Imported", "items": [old]}]}}).to_string()).unwrap();
+    s.execute("edit.presets.migratePresets", json!({"path": file.to_str().unwrap()})).unwrap();
+    let _ = std::fs::remove_file(&file);
+    apply(&mut s, json!({"preset": NONE, "group": "Imported"}));
+    assert_eq!(look(&s, id), (vec![], BlendMode::Normal, 100.0, 100.0));
 }

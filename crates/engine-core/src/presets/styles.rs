@@ -68,7 +68,7 @@ fn none_style() -> StylePreset {
 }
 
 /// The groups of a saved library. One saved before Default Style (None) held its blending gets the entry of today (#32109).
-pub(super) fn upgrade_saved(mut groups: Vec<Group<StylePreset>>) -> Vec<Group<StylePreset>> {
+pub(crate) fn upgrade_saved(mut groups: Vec<Group<StylePreset>>) -> Vec<Group<StylePreset>> {
     let none = none_style();
     let old = StylePreset { blend: None, fill_opacity: None, opacity: None, ..none.clone() };
     groups.iter_mut().flat_map(|group| &mut group.items).filter(|style| **style == old).for_each(|style| *style = none.clone());
@@ -240,6 +240,19 @@ fn apply_to_layer(l: &mut Layer, style: &StylePreset, effects: &[Effect], add: b
     }
 }
 
+/// The Background alone takes no style (#32106), also when it is named more than once. Among several layers, or with `add`, it
+/// still becomes a normal one. Asked before a floating selection drops, so that a refused style changes nothing.
+pub(crate) fn admit_apply(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != "style.presets.apply" || p.get("add").and_then(Value::as_bool) == Some(true) {
+        return Ok(());
+    }
+    let ids = targets(s, p);
+    if !ids.is_empty() && s.active().is_some_and(|d| ids.iter().all(|id| d.doc.is_background(*id))) {
+        return Err(bad(id, "the Background can't have a style; nothing was applied"));
+    }
+    Ok(())
+}
+
 fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "style.presets.apply";
     let style = find_style(s, p, CMD)?.clone();
@@ -247,10 +260,6 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = targets(s, p);
     if ids.is_empty() {
         return Err(bad(CMD, "no target layers"));
-    }
-    // The Background alone takes no style (#32106). Among several layers, or with `add`, it still becomes a normal one.
-    if !add && matches!(ids[..], [id] if s.active().is_some_and(|d| d.doc.is_background(id))) {
-        return Err(bad(CMD, "the Background can't have a style; nothing was applied"));
     }
     // Pattern overlays name their pattern; resolve to library patterns copied into the document.
     let (effects, pats) = resolve_style_effects(s, &style.effects)?;
