@@ -65,7 +65,13 @@ pub(super) fn apply_raw_conversions(app: &mut PhotocraftApp, index: usize, d: &p
 /// past the last row repeats that row, as a clamped edge; each source row is still read once,
 /// weighted by the block rows it stands for (a one-row domain read the same row `k` times, which
 /// is quadratic in its width).
-pub(super) fn box_average(surf: &photocraft_raster::Surface, area: Rect, k: usize) -> Vec<[f32; 4]> {
+fn box_average(surf: &photocraft_raster::Surface, area: Rect, k: usize) -> Vec<[f32; 4]> {
+    // Never asked to stop, it finishes: the fallback is not reached.
+    box_average_until(surf, area, k, &|| false).unwrap_or_default()
+}
+
+/// [`box_average`], asking `stop` before each source row: `None` when it ended early.
+pub(super) fn box_average_until(surf: &photocraft_raster::Surface, area: Rect, k: usize, stop: &dyn Fn() -> bool) -> Option<Vec<[f32; 4]>> {
     let (w, h) = (area.width() as usize, area.height() as usize);
     let (pw, ph) = (w.div_ceil(k), h.div_ceil(k));
     let mut proxy = vec![[0.0f32; 4]; pw * ph];
@@ -74,6 +80,9 @@ pub(super) fn box_average(surf: &photocraft_raster::Surface, area: Rect, k: usiz
         // f64: a weighted f32 sample near f32::MAX would overflow to infinity.
         let mut acc = vec![[0.0f64; 5]; pw];
         for sy in py * k..((py + 1) * k).min(h) {
+            if stop() {
+                return None;
+            }
             let weight = if sy == h - 1 { ((py + 1) * k - sy) as f64 } else { 1.0 };
             let y = area.y0 + sy as i32;
             surf.read_rgba_into(Rect::new(area.x0, y, area.x1, y + 1), &mut row);
@@ -89,7 +98,7 @@ pub(super) fn box_average(surf: &photocraft_raster::Surface, area: Rect, k: usiz
             proxy[py * pw + x] = [0, 1, 2, 3].map(|c| (a[c] / a[4]) as f32);
         }
     }
-    proxy
+    Some(proxy)
 }
 
 /// What the preview develops, and its size: the engine filter domain, including pixels outside the

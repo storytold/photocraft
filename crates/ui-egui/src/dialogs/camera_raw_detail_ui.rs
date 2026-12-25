@@ -53,7 +53,7 @@ type DetailResult = Result<(u64, Tile), String>;
 const MAX_TILES: usize = 8;
 
 /// The largest area one refinement develops: the engine's pipeline needs several float copies of it.
-const MAX_DEVELOP_PIXELS: u64 = 64_000_000;
+pub(crate) const MAX_DEVELOP_PIXELS: u64 = 64_000_000;
 
 /// The raw-stage sliders the open-time dialog applies by re-toning (see [`retone`]).
 fn raw_tone(params: &CameraRaw) -> photocraft_io::raw::Tone {
@@ -352,10 +352,15 @@ impl DetailPreview {
             if stale() {
                 return;
             }
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                if let Some(first) = first {
-                    first(&stale);
+            if let Some(first) = first {
+                // It only sharpens the preview sooner: the develop below runs even when it fails.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| first(&stale)));
+                // Newer settings may have replaced this develop while it ran.
+                if stale() {
+                    return;
                 }
+            }
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let Ok(base) = retone(&source, raw_curve.as_ref(), area, &params, &retoned, &stale) else { return None };
                 let base = base.as_ref().unwrap_or(&source);
                 let rest = if raw_curve.is_some() { without_raw_tone(&params) } else { params.clone() };

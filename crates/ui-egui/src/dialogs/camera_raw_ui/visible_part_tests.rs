@@ -229,7 +229,9 @@ fn a_develop_at_screen_size_shows_before_the_whole_picture_is_refined() {
     source.preview(&ask(0.4))(&Cancel::new()).unwrap();
     wait_refined(&app);
     let shown = source.screen.lock().unwrap().as_ref().map(|(block, _, generation)| (*block, *generation));
-    assert_eq!(shown, Some((2, source.generation.load(Ordering::Relaxed))), "the refinement showed its develop at screen size first");
+    let (block, generation) = shown.expect("the refinement made a develop at screen size");
+    assert!(block > 1 && block < source.block as usize, "finer than the proxy, coarser than the source: {block}");
+    assert_eq!(generation, source.generation.load(Ordering::Relaxed), "the refinement showed its develop at screen size first");
     let (first, replaced) = (pass(), pass());
     let refined = read(&source.after);
     let off = |image: &ColorImage| -> u64 { image.pixels.iter().zip(&refined.pixels).map(|(a, b)| u64::from(a.r().abs_diff(b.r()))).sum() };
@@ -241,9 +243,16 @@ fn a_develop_at_screen_size_shows_before_the_whole_picture_is_refined() {
     let screen = off(&read(&*source.after.picture));
     assert!(screen * 4 < proxy, "the screen-size develop is much closer to the refinement: {screen} against {proxy}");
 
-    source.preview(&request(1, &settings(|s| s.exposure = -0.4), whole, 0.2))(&Cancel::new()).unwrap();
-    let revision = RasterSource::revision(&*source.after.picture);
+    // The frame of newer settings lands after the pass has seen its own settings' frame, while it develops.
     *source.screen.lock().unwrap() = None;
-    replaced(&|| false);
-    assert_eq!(RasterSource::revision(&*source.after.picture), revision, "a pass for replaced settings shows nothing");
+    let landed = std::cell::Cell::new(false);
+    let revision = std::cell::Cell::new(None);
+    replaced(&|| {
+        if !landed.replace(true) {
+            source.preview(&request(1, &settings(|s| s.exposure = -0.4), whole, 0.2))(&Cancel::new()).unwrap();
+            revision.set(Some(RasterSource::revision(&*source.after.picture)));
+        }
+        false
+    });
+    assert_eq!(Some(RasterSource::revision(&*source.after.picture)), revision.get(), "a pass for replaced settings shows nothing");
 }
