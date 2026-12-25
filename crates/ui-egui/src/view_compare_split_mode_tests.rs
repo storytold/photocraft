@@ -277,7 +277,10 @@ fn picking_hand_again_does_not_bring_it_back() {
 #[test]
 fn only_a_close_of_its_own_document_that_is_allowed_ends_it() {
     let mut h = harness();
-    h.state_mut().run("file.new", json!({"width": 50, "height": 50})).unwrap();
+    // The other document closed is unchanged: one with unsaved work is shown for its question, which ends the mode.
+    for _ in 0..2 {
+        h.state_mut().run("file.new", json!({"width": 50, "height": 50})).unwrap();
+    }
     h.run_steps(4);
     invoke(&mut h, COMMAND, json!({})).unwrap();
 
@@ -288,7 +291,8 @@ fn only_a_close_of_its_own_document_that_is_allowed_ends_it() {
     assert!(on(h.state()), "a refused Close");
     h.state_mut().automation_input = false;
 
-    let _ = invoke(&mut h, "file.close", json!({"document": 0}));
+    invoke(&mut h, "file.close", json!({"document": 1})).unwrap();
+    assert_eq!(h.state().session.documents().len(), 2);
     assert!(on(h.state()), "another document's Close");
 }
 
