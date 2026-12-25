@@ -303,8 +303,14 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
                 _ => tol.0.min(tol.1),
             };
             if let Some(bb) = current_frame(app, layer.id)
-                && let Some(params) = transform_params(layer.id.0, bb, w, h, linked, tolerance)
+                && let Some(mut params) = transform_params(layer.id.0, bb, w, h, linked, tolerance)
             {
+                // A pixel layer's new size is the reference's "Resize" step (#31694); type layers and several selected
+                // layers were not measured and keep "Free Transform".
+                let alone = app.session.active().is_some_and(|d| d.selected_layers().len() <= 1);
+                if alone && matches!(layer.content, LayerContent::Raster(_)) {
+                    params["stepName"] = json!(photocraft_engine::transform_cmds::RESIZE);
+                }
                 run(app, "edit.transform", params);
             }
         }
@@ -1253,6 +1259,9 @@ mod path_components_properties_tests;
 #[cfg(test)]
 #[path = "properties_transform_live_tests.rs"]
 mod properties_transform_live_tests;
+#[cfg(test)]
+#[path = "transform_resize_history_tests.rs"]
+mod transform_resize_history_tests;
 
 #[cfg(test)]
 #[path = "properties_transform_units_menu_tests.rs"]
