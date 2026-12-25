@@ -1989,6 +1989,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.remove("set");
     }
     export_to_files_params(command, &mut map);
+    crate::dialogs::file_forms::nest_script_event(command, &mut map);
     if command == crate::menus::view_cmds::DATA_SETS {
         crate::menus::view_cmds::nest_data_sets_compatibility(&mut map);
     }
