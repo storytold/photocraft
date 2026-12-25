@@ -670,17 +670,22 @@ pub(super) fn fill_options() -> FillOptions {
 
 /// Leave the layer's transparent pixels out of `source`, the pixels a fill of `hole` may copy
 /// (#33098). Copied, they tear the hole open and pull the other copies towards the colour stored
-/// under them. `alpha` is the coverage channel of `data`, `None` without one. Nothing changes
-/// unless every usable pixel of `border`, just outside the selection's shape, is visible: at the
-/// layer's own edge, or around an object that stands alone, an opaque fill would add new content.
-/// Nor does it when the source has no transparent pixels.
-fn skip_transparent(ch: usize, data: &[f32], hole: &[bool], border: &[bool], source: &mut [bool], alpha: Option<usize>, opts: &mut FillOptions) {
-    let Some(alpha) = alpha.filter(|a| *a < ch) else { return };
-    let visible: Vec<bool> = data.chunks_exact(ch).map(|px| px[alpha] > 0.0 && px[alpha].is_finite()).collect();
-    let donor = |i: usize| source[i] && !hole[i];
-    let mut around = border.iter().enumerate().filter(|(i, b)| **b && donor(*i)).map(|(i, _)| visible[i]).peekable();
-    let surrounded = around.peek().is_some() && around.all(|v| v);
-    if !surrounded || (0..source.len()).all(|i| !donor(i) || visible[i]) {
+/// under them. `alpha` is the coverage channel of `data`, `None` without one.
+///
+/// Only where `shape` (the selection's shape, `hole` or an area around it) lies within the layer's
+/// visible pixels: at most an eighth of it and less than half of the usable pixels just outside it
+/// are transparent. Further over the layer's edge, or around an object that stands alone, an opaque
+/// fill would add content the layer never had. A source without transparent pixels stays as it is.
+fn skip_transparent(data: &Region, hole: &[bool], shape: &[bool], source: &mut [bool], alpha: Option<usize>, opts: &mut FillOptions) {
+    let Some(alpha) = alpha.filter(|a| *a < data.ch) else { return };
+    let (w, h) = (data.rect.width() as usize, data.rect.height() as usize);
+    let visible: Vec<bool> = data.data.chunks_exact(data.ch).map(|px| px[alpha] > 0.0 && px[alpha].is_finite()).collect();
+    let usable: Vec<bool> = source.iter().zip(hole).map(|(s, m)| *s && !*m).collect();
+    // How many pixels `m` marks, and how many of them are transparent.
+    let count = |m: &[bool]| m.iter().zip(&visible).filter(|(m, _)| **m).fold((0usize, 0usize), |(n, clear), (_, v)| (n + 1, clear + usize::from(!*v)));
+    let border: Vec<bool> = outer_ring(w, h, shape, 1).iter().zip(&usable).map(|(b, u)| *b && *u).collect();
+    let ((inside, inside_clear), (around, around_clear)) = (count(shape), count(&border));
+    if inside_clear * 8 > inside || around_clear * 2 >= around || count(&usable).1 == 0 {
         return;
     }
     source.iter_mut().zip(&visible).for_each(|(s, v)| *s &= *v);
@@ -818,7 +823,7 @@ fn land_at(
     if band.iter().any(|b| *b) {
         let mut allowed: Vec<bool> = avoid.iter().map(|o| !*o).collect();
         let mut opts = FillOptions { color_adaptation: if color == 0 { color_level("default") } else { color_amount(color) }, ..fill_options() };
-        skip_transparent(n, &buf.data, &band, &outer_ring(w, h, selected, 1), &mut allowed, alpha, &mut opts);
+        skip_transparent(&buf, &band, selected, &mut allowed, alpha, &mut opts);
         let filled =
             ctx.stage(stage.0, stage.1, label, |ctl| fill_with(w, h, n, &buf.data, &band, &allowed, &opts, ctl)).map_err(|_| EngineError::Cancelled)?;
         if structure >= 3 {
@@ -923,7 +928,7 @@ fn run_move(doc: &mut Document, sel: &Surface, plan: &Plan, p: &Value, ctx: &cra
         if hole.iter().any(|h| *h) {
             let mut allowed: Vec<bool> = landed.iter().map(|l| !*l).collect();
             let alpha = alpha_index(&crate::channel_cmds::target_surface(doc, plan.target.id, p)?.0.format());
-            skip_transparent(img.ch, &img.data, &hole, &outer_ring(w, h, &hole, 1), &mut allowed, alpha, &mut opts);
+            skip_transparent(&img, &hole, &hole, &mut allowed, alpha, &mut opts);
             let data = ctx.stage(split, 1.0, label, |ctl| fill_with(w, h, img.ch, &img.data, &hole, &allowed, &opts, ctl)).map_err(cancelled)?;
             damage = damage.union(&replace(doc, plan.target, p, &Region { rect: win, ch: img.ch, data }, &hole)?);
         }

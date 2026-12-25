@@ -1,7 +1,9 @@
-//! #33098: the fills of a move leave out the layer's transparent pixels where visible pixels surround
-//! the selection.
+//! #33098: the fills of a move leave out the layer's transparent pixels where the selection lies
+//! within the visible ones.
 
 use super::*;
+
+const BLUE: [f32; 4] = [128.0 / 255.0, 128.0 / 255.0, 1.0, 1.0];
 
 /// An empty layer with `area` blue and a black square at 40,40 (12 x 12), and the square, selected
 /// with a 6 px margin, moved by 50,30.
@@ -19,19 +21,27 @@ fn moved(area: Option<[i32; 4]>) -> Session {
     s
 }
 
-fn hole(s: &Session) -> Vec<[f32; 4]> {
+/// The 24 x 24 pixels at `x0`, `y0`, without the black square at their middle when `rim`.
+fn pixels(s: &Session, x0: i32, y0: i32, rim: bool) -> Vec<[f32; 4]> {
     let d = s.active().unwrap();
     let surf = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap();
-    (34..58).flat_map(|y| (34..58).map(move |x| (x, y))).map(|(x, y)| surf.rgba(x, y)).collect()
+    let square = |v: i32| (6..18).contains(&v);
+    (0..24).flat_map(|y| (0..24).map(move |x| (x, y))).filter(|&(x, y)| !(rim && square(x) && square(y))).map(|(x, y)| surf.rgba(x0 + x, y0 + y)).collect()
+}
+
+fn is_blue(px: &[f32; 4]) -> bool {
+    px.iter().zip(BLUE).all(|(a, b)| (a - b).abs() <= 2.0 / 255.0)
 }
 
 #[test]
-fn the_hole_is_filled_from_the_visible_pixels_only() {
-    // 10 px of blue around the selection to the left and top, more to the right and bottom.
-    for px in hole(&moved(Some([24, 24, 90, 75]))) {
-        let want = [128.0 / 255.0, 128.0 / 255.0, 1.0, 1.0];
-        assert!(px.iter().zip(want).all(|(a, b)| (a - b).abs() <= 2.0 / 255.0), "{px:?}");
+fn the_fills_copy_visible_pixels_only() {
+    // 10 px of blue around the selection to the left and top, then none to the left.
+    for left in [24, 34] {
+        let s = moved(Some([left, 24, 90, 75]));
+        assert!(pixels(&s, 34, 34, false).iter().all(is_blue), "the hole, layer from x {left}");
+        assert!(pixels(&s, 84, 64, true).iter().all(is_blue), "around the landed square, layer from x {left}");
     }
-    // Nothing visible around the content: nothing to fill the hole with.
-    assert!(hole(&moved(None)).iter().all(|px| px[3] == 0.0));
+    // Half over the layer's edge, or nothing visible around the content: no opaque fill.
+    assert!(pixels(&moved(Some([46, 24, 80, 75])), 34, 34, false).iter().any(|px| px[3] == 0.0));
+    assert!(pixels(&moved(None), 34, 34, false).iter().all(|px| px[3] == 0.0));
 }
