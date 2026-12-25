@@ -62,3 +62,28 @@ fn bad_smart_filter_edits_fail_at_once_with_start() {
     assert!(matches!(r, Err(EngineError::BadParams { .. })), "{r:?}");
     assert_eq!(active_smart(&s), before);
 }
+
+/// #27886: Custom rounds in whole numbers in an RGB 8-bit document only. Indexed and Multichannel
+/// documents place the same RGB pixels, so a stage rendered for one must not serve the other.
+#[test]
+fn a_custom_stage_is_not_shared_between_an_rgb_and_a_multichannel_document() {
+    let mut s = session(8);
+    paint(&mut s);
+    s.execute("filter.convertForSmartFilters", json!({})).unwrap();
+    let mut kernel = vec![0; 25];
+    kernel[12] = 999;
+    s.execute("filter.other.custom", json!({"kernel": kernel, "scale": 9999, "offset": 0})).unwrap();
+    let sm = active_smart(&s);
+    let rgb_doc = (*s.active().unwrap().doc).clone();
+    let mut other_doc = rgb_doc.clone();
+    other_doc.mode = photocraft_color::ColorMode::Multichannel;
+    let rendered = |doc: &Document| render_in(doc, &sm, &JobCtx::new()).unwrap().unwrap();
+    let rgb = rendered(&rgb_doc);
+    // The Multichannel render comes after the RGB one filled the cache.
+    let multichannel = rendered(&other_doc);
+    purge_stack_cache();
+    assert_eq!(multichannel, rendered(&other_doc), "a Multichannel document is rendered by its own mode, cached or not");
+    assert_ne!(multichannel, rgb, "the exact division differs from the whole-number rule here");
+    purge_stack_cache();
+    assert_eq!(rgb, rendered(&rgb_doc));
+}

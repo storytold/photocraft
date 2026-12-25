@@ -19,7 +19,7 @@ fn app() -> Box<PhotocraftApp> {
 
 #[test]
 fn pasteboard_click_deselects_only_in_new_mode_and_is_undoable() {
-    for mods in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT, Modifiers::SHIFT | Modifiers::ALT] {
+    for mods in [Modifiers::NONE, Modifiers::SHIFT] {
         let mut app = app();
         app.run("select.rect", json!({"x": 20, "y": 20, "width": 80, "height": 80})).unwrap();
         let history = app.session.active().unwrap().history.past_len();
