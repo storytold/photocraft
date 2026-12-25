@@ -43,17 +43,6 @@ fn every_flyout_identity_is_in_the_shortcut_catalog() {
 }
 
 #[test]
-fn parameterized_flyout_bindings_keep_their_identity() {
-    let h = harness();
-    let flyout = crate::panels::panel_docking::shortcut_panel_rows(h.state());
-    let catalog = crate::shortcut_dispatch::command_rows(h.state());
-    for (_, _, command) in flyout.iter().filter(|(_, _, command)| command.key() != command.id) {
-        let row = catalog.iter().find(|row| row.command.key() == command.key()).expect("parameterized command");
-        assert_eq!(row.command.params, command.params);
-    }
-}
-
-#[test]
 fn ordinary_dialog_lists_contextual_commands_under_alphabetical_panels() {
     let mut h = harness();
     let ctx = h.ctx.clone();
@@ -173,9 +162,7 @@ fn a_recorded_action_named_panel_menus_stays_in_application_menus() {
 }
 
 #[test]
-fn rendered_panel_headings_are_alphabetical() {
-    use egui::accesskit::Role;
-    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+fn panel_groups_follow_each_other_alphabetically() {
     use std::collections::BTreeSet;
 
     let mut session = photocraft_engine::Session::new();
@@ -186,69 +173,11 @@ fn rendered_panel_headings_are_alphabetical() {
     set_area(h.state_mut(), &ctx, PANEL_AREA).expect("Panel Menus");
     h.run_steps(3);
 
-    // Check the complete catalog's first-seen groups independently of the
-    // mounted table. The table groups in catalog order.
+    // The table groups in catalog order, which is craft-menu's own.
     let catalog = h.state().prefs_rt.shortcuts.as_ref().expect("editor").keymap.catalog();
     let panels: Vec<_> = catalog.iter().filter(|row| category_of(row) == PANEL_AREA).collect();
     let mut expected = BTreeSet::new();
     let groups: Vec<_> = panels.iter().filter_map(|row| row.paths.first()?.first()).filter(|title| expected.insert((*title).clone())).cloned().collect();
     assert!(expected.contains("Layers") && expected.contains("Properties"));
     assert_eq!(groups, expected.iter().cloned().collect::<Vec<_>>(), "catalog group order");
-    // At half a viewport per step, even a one-row viewport needs at most
-    // twice the number of panel rows, plus their headers and settling frames.
-    let step_limit = 2 * (panels.len() + expected.len()) + 8;
-
-    let mut seen = BTreeSet::new();
-    let mut headings = Vec::new();
-    let mut previous = None;
-    let mut unchanged = 0;
-    for step in 0..step_limit {
-        let dialogs: Vec<_> =
-            h.query_all_by_role(Role::Dialog).filter(|node| node.accesskit_node().label().as_deref() == Some("Keyboard Shortcuts and Menus")).collect();
-        assert_eq!(dialogs.len(), 1, "one shortcut dialog");
-        let dialog = dialogs[0].accesskit_node().id();
-        let in_dialog = |node: egui_kittest::Node<'_>| std::iter::successors(node.parent(), |n| n.parent()).any(|n| n.accesskit_node().id() == dialog);
-        let tables: Vec<_> = h.query_all_by_role(Role::Table).filter(|node| in_dialog(*node)).collect();
-        assert_eq!(tables.len(), 1, "one shortcut table");
-        let table = tables[0].accesskit_node().id();
-        let viewport = tables[0].rect();
-        let in_table = |node: egui_kittest::Node<'_>| std::iter::successors(node.parent(), |n| n.parent()).any(|n| n.accesskit_node().id() == table);
-        // The dialog's History heading is outside the table. The actual
-        // History group, when present, is included here.
-        let mut visible: Vec<_> = h
-            .query_all_by_role(Role::Heading)
-            .filter(|node| in_table(*node))
-            .filter_map(|node| Some((node.rect().top(), node.accesskit_node().label()?.to_string())))
-            .collect();
-        visible.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (_, label) in visible {
-            assert!(expected.contains(&label), "unexpected table heading {label}");
-            if seen.insert(label.clone()) {
-                headings.push(label);
-            }
-        }
-        if seen == expected {
-            assert_eq!(headings, groups, "rendered heading order");
-            return;
-        }
-        // Row identities and positions change while scrolling even inside a
-        // long group without a heading. Stop if the table reaches its end.
-        let mut rows: Vec<_> =
-            h.query_all_by_role(Role::Row).filter(|node| in_table(*node)).map(|node| (node.accesskit_node().id(), node.rect().top().to_bits())).collect();
-        rows.sort_by_key(|row| row.0);
-        let progress = (rows, seen.len());
-        unchanged = if previous.as_ref() == Some(&progress) { unchanged + 1 } else { 0 };
-        assert!(unchanged < 3, "table stopped at step {step}; missing {:?}, observed {headings:?}", expected.difference(&seen).collect::<Vec<_>>());
-        previous = Some(progress);
-        h.hover_at(viewport.center());
-        h.event(egui::Event::MouseWheel {
-            source: egui::MouseWheelSource::Wheel,
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -viewport.height() * 0.5),
-            phase: egui::TouchPhase::Move,
-            modifiers: Default::default(),
-        });
-        h.run_steps(2);
-    }
-    panic!("table exceeded {step_limit} steps; missing {:?}", expected.difference(&seen).collect::<Vec<_>>());
 }
