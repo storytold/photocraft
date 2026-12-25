@@ -746,6 +746,8 @@ enum MatchRule<'a> {
     /// The Magic Wand / Magic Eraser rule: colour and alpha each within Tolerance, except that
     /// two fully transparent pixels always match.
     Wand,
+    /// The Magic Wand on a layer's own pixels ([`WandMatch::any_opacity`]).
+    WandAnyOpacity,
     /// The Paint Bucket rule, see [`wand_region_bucket`].
     Bucket(BucketAlpha<'a>),
 }
@@ -860,6 +862,7 @@ fn region_levels_by_rule(
             MatchRule::Wand => {
                 (target[3] == 0 && p[3] == 0) || (distance.rgb_levels(p, target) <= tol && p[3].saturating_sub(target[3]).saturating_abs() <= tol)
             }
+            MatchRule::WandAnyOpacity => (target[3] == 0) == (p[3] == 0) && (target[3] == 0 || distance.rgb_levels(p, target) <= tol),
             MatchRule::Bucket(alpha) => {
                 let visible = p[3] != 0;
                 if target[3] == 0 {
@@ -996,12 +999,16 @@ pub struct WandMatch<'a> {
     /// channel of the picture (the rest ignored): the Magic Wand's Sample Size average (#11777).
     /// The clicked pixel must itself be within Tolerance of it, or the fill finds nothing.
     pub reference: Option<[u8; MAX_WAND_CHANNELS]>,
+    /// Opacity plays no part beyond visible or not (#33312): a visible clicked pixel matches every
+    /// visible pixel within Tolerance of its colour, a fully transparent one only fully transparent
+    /// pixels. Off, the two opacities have to be within Tolerance of each other as well.
+    pub any_opacity: bool,
 }
 
 impl WandMatch<'_> {
-    /// A plain match: no selection limit, the largest channel difference.
+    /// A plain match: no selection limit, the largest channel difference, opacity within Tolerance.
     pub fn new(tolerance: f32, contiguous: bool, anti_alias: bool, bound: WandBound) -> Self {
-        Self { tolerance, contiguous, anti_alias, bound, within: None, distance: ColorDistance::LargestChannel, reference: None }
+        Self { tolerance, contiguous, anti_alias, bound, within: None, distance: ColorDistance::LargestChannel, reference: None, any_opacity: false }
     }
 }
 
@@ -1027,7 +1034,8 @@ pub fn wand_region_on(px: &WandPixels, seed: (i32, i32), how: &WandMatch) -> Opt
     if px.channels == 4 && px.alpha == Some(3) && how.bound == WandBound::AtMost {
         let (img, _) = px.data.as_chunks::<4>();
         let reference = how.reference.map(|r| [r[0], r[1], r[2], r[3]]);
-        return region_by_rule(img, px.area, seed, reference, how.tolerance, how.contiguous, how.anti_alias, how.within, how.distance, MatchRule::Wand);
+        let rule = if how.any_opacity { MatchRule::WandAnyOpacity } else { MatchRule::Wand };
+        return region_by_rule(img, px.area, seed, reference, how.tolerance, how.contiguous, how.anti_alias, how.within, how.distance, rule);
     }
     if !px.area.contains(seed.0, seed.1) || px.channels == 0 || px.channels > MAX_WAND_CHANNELS {
         return None;
@@ -1084,7 +1092,7 @@ fn wand_fill<const CH: usize>(px: &WandPixels, seed: (i32, i32), how: &WandMatch
         let o = i * CH;
         let Some(v) = px.data.get(o..o + CH) else { return false };
         let d = colour_diff(i).map_or(i32::MAX, |(d, _)| d);
-        let alpha_ok = alpha.is_none_or(|a| (v[a] as i32 - target[a] as i32).abs() <= tol);
+        let alpha_ok = alpha.is_none_or(|a| if how.any_opacity { target[a] != 0 && v[a] != 0 } else { (v[a] as i32 - target[a] as i32).abs() <= tol });
         alpha.is_some_and(|a| target[a] == 0 && v[a] == 0) || (alpha_ok && d <= tol)
     };
     // A clicked pixel that is not similar to the reference starts no region. Without a separate
