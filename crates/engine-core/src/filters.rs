@@ -492,11 +492,6 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     if id == "filter.blur.surfaceBlur"
         && let FilterParams::SurfaceBlur { radius, .. } = &mut fp
     {
-        if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
-            && s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| matches!(l.content, LayerContent::Smart(_)))
-        {
-            validate_stored_params(id, p)?;
-        }
         // A script goes past the dialog's 100 px, up to 225 as measured, and 0 changes nothing (#32145). Saved smart filters
         // keep the limits in `plain_params`.
         *radius = f(p, "radius", 5.0).clamp(0.0, 225.0);
@@ -712,6 +707,20 @@ macro_rules! filter_cmd {
             journal: true,
         }
     };
+}
+
+/// A smart object stores the values of its filters, so there Surface Blur keeps to its dialog's ranges (#32145). Asked before a
+/// floating selection drops, so that a refused filter changes nothing.
+pub(crate) fn admit_stored_params(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != "filter.blur.surfaceBlur" {
+        return Ok(());
+    }
+    let p = crate::channel_cmds::inject_target(s, id, p.clone());
+    let smart = || {
+        let layer = crate::commands::layer_param(s, &p).ok()?;
+        s.active()?.doc.layer(layer).filter(|l| matches!(l.content, LayerContent::Smart(_)))
+    };
+    if crate::channel_cmds::target_of(&p) == crate::channel_cmds::Target::Pixels && smart().is_some() { validate_stored_params(id, &p) } else { Ok(()) }
 }
 
 /// The filter command specs.

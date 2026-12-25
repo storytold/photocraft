@@ -102,8 +102,8 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
     Ok(())
 }
 
-/// Surface Blur keeps to its documented ranges where its parameters are stored: a smart filter or a filter layer never holds
-/// a value that its dialog cannot show (#32145).
+/// Surface Blur keeps to its documented ranges where the filter command or a filter layer stores its parameters: its dialog
+/// could not show another value (#32145). `layer.smartFilter.setParams` has its own checks.
 pub(crate) fn validate_stored_params(id: &str, params: &Value) -> Result<()> {
     let Some(schema) = crate::commands::find(id).filter(|_| id == "filter.blur.surfaceBlur").and_then(crate::param_schema::of) else { return Ok(()) };
     for key in ["radius", "threshold"] {
