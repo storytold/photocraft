@@ -1,5 +1,5 @@
-//! #775, #21770: on Windows and Linux a menu title opens its menu on the press, so one press, drag and release
-//! picks an item, as an OS menu bar does. The whole app, with its own title bar and Windows' captions.
+//! #775, #21770, #27029: on Windows and Linux a menu title opens its menu on the press, so one press, drag and release
+//! picks an item, in the menu or in a submenu, as an OS menu bar does. The whole app, with its own title bar and Windows' captions.
 
 use craft::window::policy::{CaptionFamily, Captions, Decision, Desktop, DesktopKind, Frame};
 use egui::accesskit::Role;
@@ -70,4 +70,25 @@ fn press_drag_release_runs_a_menu_item() {
     h.run_steps(2);
     assert_eq!(h.state().ui.extras.rulers, rulers, "clicking Rulers ran it again");
     assert!(!view_menu_open(&h), "and closed the menu");
+}
+
+#[test]
+fn press_drag_release_runs_an_item_of_a_submenu() {
+    let mut h = windowed();
+    let edges = h.state().ui.view.show.layer_edges;
+    let title = h.get_by_label("View").rect().center();
+    h.event(Event::PointerMoved(title));
+    h.run_steps(1);
+    button(&mut h, title, true);
+
+    let show = h.get_by_role_and_label(Role::MenuItem, "Show").rect().center();
+    h.event(Event::PointerMoved(show));
+    h.run_steps(3);
+    let item = h.get_by_role_and_label(Role::MenuItemCheckBox, "Layer Edges").rect().center();
+    h.event(Event::PointerMoved(item));
+    h.run_steps(3);
+    button(&mut h, item, false);
+    h.run_steps(2);
+    assert_ne!(h.state().ui.view.show.layer_edges, edges, "releasing on Layer Edges ran it once");
+    assert!(!view_menu_open(&h), "and closed the menus");
 }
