@@ -96,27 +96,37 @@ pub(super) fn art_history(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<
         });
     }
     // Area: whole pixels 0..500, no slider; Tolerance: whole percents 0..100 with a slider. A value
-    // typed past either range becomes the closest one with the reference's own alert (#12630).
+    // typed past either range becomes the closest one with the reference's own alert (#12630), and text
+    // that is no number is undone with an alert of its own (#32244).
     let area = number(tl!("Area"), bind_tracked!(app.ui.tool_options => art_history_area), 0.0..=500.0)
         .whole()
         .unit("px")
+        .invalid_entries()
         .tooltip(tl!("Painting area diameter"))
-        .show(ui)
-        .out_of_range;
+        .show(ui);
     let tolerance = number(tl!("Tolerance"), bind_tracked!(app.ui.tool_options => art_history_tolerance), 0.0..=100.0)
         .whole()
         .unit("%")
         .popup_slider()
+        .invalid_entries()
         .tooltip(tl!("Painting tolerance"))
-        .show(ui)
-        .out_of_range;
+        .show(ui);
     // Angle and Pressure for Size follow Tolerance (#12629); an Angle typed past its range gets
     // the bar's own alert.
     let angle = art_history_angle_pressure(ui, app);
-    if area.is_some() {
-        let _ = crate::dialogs::alerts::alert(app, tl!(ART_HISTORY_AREA_ALERT));
-    } else if tolerance.is_some() {
-        let _ = crate::dialogs::alerts::alert(app, tl!(ART_HISTORY_TOLERANCE_ALERT));
+    let message = if area.out_of_range.is_some() {
+        Some(tl!(ART_HISTORY_AREA_ALERT))
+    } else if area.invalid_entry {
+        Some(tl!(ART_HISTORY_AREA_INVALID_ALERT))
+    } else if tolerance.out_of_range.is_some() {
+        Some(tl!(ART_HISTORY_TOLERANCE_ALERT))
+    } else if tolerance.invalid_entry {
+        Some(tl!(ART_HISTORY_TOLERANCE_INVALID_ALERT))
+    } else {
+        None
+    };
+    if let Some(message) = message {
+        let _ = crate::dialogs::alerts::alert(app, message);
     }
     angle
 }
@@ -220,6 +230,13 @@ pub(crate) const ART_HISTORY_AREA_ALERT: &str = "An integer between 0 pixel and 
 
 /// The reference's alert for an Art History Brush Tolerance typed past 0..100 (#12630).
 pub(crate) const ART_HISTORY_TOLERANCE_ALERT: &str = "An integer between 0 and 100 is required. Closest value inserted.";
+
+/// The reference's alert for text in the Art History Brush's Area that is no number (#32244).
+pub(crate) const ART_HISTORY_AREA_INVALID_ALERT: &str =
+    "Invalid numeric entry. An integer between 0 pixel and 500 Pixels is required. Restored last valid value.";
+
+/// The same for Tolerance, over its own range (#32244).
+pub(crate) const ART_HISTORY_TOLERANCE_INVALID_ALERT: &str = "Invalid numeric entry. An integer between 0% and 100% is required. Restored last valid value.";
 
 /// Pattern Stamp: the pattern swatch, Aligned, Impressionist, Scale, Angle.
 pub(super) fn pattern_stamp(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
