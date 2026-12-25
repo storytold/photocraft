@@ -2335,9 +2335,11 @@ fn contact_value(prop: &str, el: &craft_xml::El) -> craft_xml::El {
 fn prepare_flat(mut img: Image, format: Format, warnings: &mut Vec<String>) -> Result<Image, IoError> {
     use craft_cms::{Builtin, Intent};
     let float = img.sample_type().is_float();
-    if img.layout().has_alpha() && (!format.caps().alpha || (format == Format::Pnm && float)) {
+    let float_map = format == Format::Pnm && float && img.layout() != ChannelLayout::GrayA;
+    if img.layout().has_alpha() && (!format.caps().alpha || float_map) {
         // Flattened over white, as saving a transparent document without transparency does. Netpbm
-        // holds alpha in its integer variants only (#30974).
+        // holds alpha in its integer variants only (#30974). A gray float map was not measured and
+        // drops the transparency, as before.
         img = matte_over_white(&img)?;
         warnings.push(format!("transparency composited over white for {format:?}"));
     }

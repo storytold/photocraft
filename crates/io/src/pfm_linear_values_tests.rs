@@ -84,6 +84,19 @@ fn transparency_is_composited_on_white_as_for_radiance() {
     assert!(saved.warnings.iter().any(|w| w.contains("over white")), "{:?}", saved.warnings);
 }
 
+/// Not measured, so as before: a gray map leaves the transparency out and keeps the gray of the pixels.
+#[test]
+fn a_gray_float_map_drops_the_transparency() {
+    let mut doc = Document::new("map", SIZE, ColorMode::Grayscale, SampleType::F32);
+    let mut layer = Layer::raster("Layer 1", doc.pixel_format());
+    layer.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 8, 4), &[0.2, 0.5]);
+    doc.layers.push(layer);
+    let saved = export(&doc, "map.pfm", &ExportOptions::default()).unwrap();
+    let opaque = document(ColorMode::Grayscale, &[&[0.2]]);
+    assert_near(&row(&saved.bytes, "Pf\n", 1), &row(&save(&opaque, "map.pfm"), "Pf\n", 1)[..1], 1e-4);
+    assert!(!saved.warnings.iter().any(|w| w.contains("over white")), "{:?}", saved.warnings);
+}
+
 /// Netpbm files with whole-number samples are read and written as before.
 #[test]
 fn other_portable_maps_stay_as_they_are() {
