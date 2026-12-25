@@ -2,8 +2,9 @@
 //! Save Pixel Aspect Ratio, Delete Pixel Aspect Ratio, Reset Pixel Aspect Ratios, Show Extras Options and 32-bit Preview Options.
 //!
 //! The set lives at `app.workspaces` and is written to `Preferences::workspace_set` by [`store`] after every change
-//! of it; what a workspace captures beside its layout (shortcuts, menus, toolbar) and its options bar's place are in
-//! `Preferences::workspace_extras` by workspace id. [`ShellUi`] is the serialisable shell state of `UiState`.
+//! of it; what a workspace captures beside its layout (shortcuts, menus, toolbar), its options bar's place and
+//! whether that bar shows are in `Preferences::workspace_extras` by workspace id. [`ShellUi`] is the serialisable
+//! shell state of `UiState`.
 
 use craft::behavior::IconId;
 use craft::behavior::dock::{NamedWorkspace, WorkspaceChrome, WorkspaceError, WorkspaceKeeps, WorkspaceSet};
@@ -73,6 +74,10 @@ const EXTRAS: [&str; 3] = ["shortcuts", "menus", "toolbar"];
 /// The key of a workspace's extras that holds its options bar's place. Every workspace keeps it, whatever it captures.
 const OPTIONS_BAR: &str = "optionsBar";
 
+/// The key of a workspace's extras that says whether its options bar shows, written when the workspace is left or
+/// saved. For the current workspace the live `Panels::options_bar` counts instead.
+const OPTIONS_BAR_SHOWN: &str = "optionsBarShown";
+
 /// The commands that float the options bar at a place and dock it under the menu bar again.
 const FLOAT_OPTIONS_BAR: &str = "window.optionsBar.float";
 const DOCK_OPTIONS_BAR: &str = "window.optionsBar.dock";
@@ -98,9 +103,9 @@ pub fn handles(id: &str) -> bool {
     IDS.contains(&id) || saved_par_name(id).is_some() || WorkspaceCommands::from_ref(&CommandRef::new(id)).is_some()
 }
 
-/// The name a saved pixel aspect ratio's menu id carries.
+/// The name a saved pixel aspect ratio's menu id carries, which may be empty.
 fn saved_par_name(id: &str) -> Option<&str> {
-    id.strip_prefix(SAVED_PAR).filter(|name| !name.is_empty())
+    id.strip_prefix(SAVED_PAR)
 }
 
 /// The check mark of a menu id of this module.
@@ -210,20 +215,37 @@ pub(crate) fn set_options_place(app: &mut PhotocraftApp, place: OptionsBarPlace)
         app.workspaces.options_place = place;
     }
     let current = app.workspaces.set.current.clone();
-    let value = serde_json::to_value(place).unwrap_or_default();
-    let stored = app.session.prefs().workspace_extras.get(&current).and_then(|extras| extras.get(OPTIONS_BAR));
-    if stored != Some(&value) {
-        app.session.prefs.edit(|p| {
-            let extras = p.workspace_extras.entry(current).or_insert_with(|| Value::Object(Map::new()));
-            if !extras.is_object() {
-                *extras = Value::Object(Map::new());
-            }
-            if let Some(extras) = extras.as_object_mut() {
-                extras.insert(OPTIONS_BAR.to_owned(), value);
-            }
-        });
-    }
+    set_extra(app, current, OPTIONS_BAR, serde_json::to_value(place).unwrap_or_default());
     Ok(place)
+}
+
+/// Writes `value` under `key` in the extras of workspace `id`, when it differs from the stored one.
+fn set_extra(app: &mut PhotocraftApp, id: String, key: &str, value: Value) {
+    if app.session.prefs().workspace_extras.get(&id).and_then(|extras| extras.get(key)) == Some(&value) {
+        return;
+    }
+    app.session.prefs.edit(|p| {
+        let extras = p.workspace_extras.entry(id).or_insert_with(|| Value::Object(Map::new()));
+        if !extras.is_object() {
+            *extras = Value::Object(Map::new());
+        }
+        if let Some(extras) = extras.as_object_mut() {
+            extras.insert(key.to_owned(), value);
+        }
+    });
+}
+
+/// Whether workspace `id` was left or saved with its options bar showing; true when it keeps nothing that reads.
+fn options_shown_of(prefs: &Preferences, id: &str) -> bool {
+    prefs.workspace_extras.get(id).and_then(|extras| extras.get(OPTIONS_BAR_SHOWN)).and_then(Value::as_bool).unwrap_or(true)
+}
+
+/// Remembers for workspace `id`, which is being left, whether the options bar shows.
+fn keep_options_shown(app: &mut PhotocraftApp, id: String) {
+    let shown = app.ui.panels.options_bar;
+    if options_shown_of(app.session.prefs(), &id) != shown {
+        set_extra(app, id, OPTIONS_BAR_SHOWN, Value::Bool(shown));
+    }
 }
 
 /// The options bar's place as `ui.inspect` and the commands report it: docked or floating, and the floating bar's
@@ -337,6 +359,7 @@ fn restore_extras(app: &mut PhotocraftApp, id: &str) {
 pub fn select(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
     let toolbar_steps = toolbar_steps(&app.ui.docking);
     let locked = app.workspaces.set.locked;
+    let left = app.workspaces.set.current.clone();
     app.workspaces.set.select(id, std::sync::Arc::make_mut(&mut app.ui.docking)).map_err(refused)?;
     if let Some(steps) = toolbar_steps.filter(|_| app.workspaces.set.builtin.iter().any(|w| w.id == id)) {
         let action = craft::behavior::dock::Action::set_column_steps(crate::panels::registry::TOOLBAR.to_owned(), steps);
@@ -344,7 +367,9 @@ pub fn select(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
         let _ = std::sync::Arc::make_mut(&mut app.ui.docking).apply(action, locked, |panel: &String| crate::panels::registry::permissions(panel));
     }
     restore_extras(app, id);
-    // Each workspace has its own options bar place, whatever it captures.
+    // Each workspace has its own options bar, shown or hidden and at its own place, whatever it captures.
+    keep_options_shown(app, left);
+    app.ui.panels.options_bar = options_shown_of(app.session.prefs(), id);
     let options_place = options_place_of(app.session.prefs(), id);
     if app.workspaces.options_place != options_place {
         app.workspaces.options_place = options_place;
@@ -367,12 +392,17 @@ pub fn save(app: &mut PhotocraftApp, name: &str) -> Result<String, String> {
 
 fn save_keeping(app: &mut PhotocraftApp, name: &str, keeps: WorkspaceKeeps) -> Result<String, String> {
     let live = craft::behavior::dock::Workspace::clone(&app.ui.docking);
+    let left = app.workspaces.set.current.clone();
     let id = app.workspaces.set.save(name, live, WorkspaceChrome::default(), keeps).map_err(refused)?;
+    keep_options_shown(app, left);
     let mut extras = captured(app.session.prefs(), keeps);
-    // The new workspace takes the live options bar place with the live layout.
+    // The new workspace takes the live options bar, its place and whether it shows, with the live layout.
     let options_place = app.workspaces.options_place;
     if options_place != OptionsBarPlace::default() {
         extras.insert(OPTIONS_BAR.to_owned(), serde_json::to_value(options_place).unwrap_or_default());
+    }
+    if !app.ui.panels.options_bar {
+        extras.insert(OPTIONS_BAR_SHOWN.to_owned(), Value::Bool(false));
     }
     app.session.prefs.edit(|p| {
         if extras.is_empty() {
@@ -408,7 +438,8 @@ fn delete_id(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Runs a workspace command. New and Delete without a name open their hosted dialog and return its id.
+/// Runs a workspace command. New and Delete without a name open their hosted dialog and return its id; Delete with
+/// nothing to delete opens a message instead.
 pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceCommands) -> Result<Value, String> {
     let ask = run_workspace(&mut app.workspaces.set, std::sync::Arc::make_mut(&mut app.ui.docking), command);
     match ask {
@@ -418,7 +449,13 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceComm
             return Ok(json!({"dialog": id.value().to_string()}));
         }
         Some(WorkspaceAsk::Which) => {
-            let id = app.framework.dialogs.open(HostedDeleteWorkspace::new(&app.workspaces.set));
+            let set = &app.workspaces.set;
+            let id = if set.saved.iter().any(|w| w.id != set.current) {
+                app.framework.dialogs.open(HostedDeleteWorkspace::new(set))
+            } else {
+                let message = tl!("There are no workspaces to delete. The current workspace and the built-in workspaces cannot be deleted.");
+                crate::dialogs::alerts::alert(app, message)
+            };
             return Ok(json!({"dialog": id.value().to_string()}));
         }
         Some(_) | None => {}
@@ -527,9 +564,17 @@ pub(crate) fn switcher_entries(set: &WorkspaceSet<String>) -> Vec<Entry<Switcher
     rows
 }
 
-/// The state of each workspace command, for the command source.
+/// The state of each workspace command, for the command source. Reset stays enabled on an unchanged layout, where
+/// the shared state would grey it.
 pub fn states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
-    workspace_states(&app.workspaces.set).into_iter().map(|(command, state)| (CommandRef::from(command), state)).collect()
+    workspace_states(&app.workspaces.set)
+        .into_iter()
+        .map(|(command, state)| {
+            // Delete stays enabled: with nothing to delete, running it says why.
+            let state = if matches!(command, WorkspaceCommands::Reset | WorkspaceCommands::Delete) { CommandState::new() } else { state };
+            (CommandRef::from(command), state)
+        })
+        .collect()
 }
 
 /// [`states`], derived from the workspaces.
@@ -561,9 +606,7 @@ pub(crate) fn run_param(app: &mut PhotocraftApp, ctx: &egui::Context, result: Pa
 
 /// Opens the parameter dialog `key` over `fields`; the reply names its id.
 fn open_form(app: &mut PhotocraftApp, key: &'static str, title: &'static str, fields: DialogFields, params: Vec<Param>) -> Result<Value, String> {
-    // PLAN: assumed dialogs-w2 `params::open_param(app, key, fields, captured: Value, build) -> DialogId`. A held OK
-    // with a name check for Save Pixel Aspect Ratio needs a `ParamFamily::check` row (dialogs-w19); `custom_par`
-    // refuses an empty name and the status line shows it.
+    // PLAN: assumed dialogs-w2 `params::open_param(app, key, fields, captured: Value, build) -> DialogId`.
     let build = form_builder(key, title, params);
     // Show Extras Options opens on the active document's own Show flags (#18534): remembered values from
     // another document would load over them, and OK would apply them here.
@@ -581,18 +624,23 @@ fn form_builder(key: &'static str, title: &'static str, params: Vec<Param>) -> i
     // narrow window it was placed by that cap, not by its width, and ran past the window's edge, taking OK and Cancel
     // along (#9950). Let it take the window's width, as it does its height.
     move |fields| {
-        ParamDialog::new(key, tl!(title), params.clone())
-            .values(Bind::bound(fields))
-            .layout(ParamLayout::Stacked)
-            .shaped(|dialog| dialog.overlay(|overlay| overlay.fit(OverlayFit::ContentCapped(ViewportShare::new(1.0, 0.9)))))
+        ParamDialog::new(key, tl!(title), params.clone()).values(Bind::bound(fields)).layout(ParamLayout::Stacked).shaped(move |dialog| {
+            let dialog = dialog.overlay(|overlay| overlay.fit(OverlayFit::ContentCapped(ViewportShare::new(1.0, 0.9))));
+            // Save Pixel Aspect Ratio stands OK and Cancel beside its fields; the other forms keep them at the foot.
+            if key == CUSTOM_PAR { dialog.button_place(ButtonPlace::Side) } else { dialog }
+        })
     }
 }
 
 fn open_custom_par(app: &mut PhotocraftApp) -> Result<Value, String> {
-    let fields = DialogFields::from_pairs([("name", FieldValue::Text(String::new())), ("ratio", FieldValue::Number(1.0))]);
-    let params =
-        vec![Param::new("name", tl!("Name:"), ParamKind::text("")), Param::new("ratio", tl!("Factor:"), ParamKind::range(0.1, 10.0, 1.0, SliderScale::Linear))];
-    open_form(app, CUSTOM_PAR, "Save Pixel Aspect Ratio", fields, params)
+    let name = tl!("Untitled").to_string();
+    let fields = DialogFields::from_pairs([("name", FieldValue::Text(name)), ("ratio", FieldValue::Number(1.0))]);
+    let factor = ParamKind::number(Some(0.1), Some(10.0), 1.0, 0.1, 3);
+    let params = vec![Param::new("name", tl!("Name:"), ParamKind::text("")).select_on_focus(), Param::new("ratio", tl!("Factor:"), factor)];
+    let build = form_builder(CUSTOM_PAR, "Save Pixel Aspect Ratio", params);
+    // Unsaved, so every open starts from the defaults, with the name selected to be typed over.
+    let id = crate::dialogs::params::open_param_unsaved(app, CUSTOM_PAR, fields, Value::Null, move |fields| build(fields).opens_on_field(true));
+    Ok(json!({"dialog": id.value().to_string()}))
 }
 
 fn open_extras(app: &mut PhotocraftApp) -> Result<Value, String> {
@@ -646,6 +694,12 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
             let latched = app.ui.shell.latched;
             let shown = panel_docking::show_panel(app, "modifierKeys", params.get("show").and_then(Value::as_bool));
             shown.map(|visible| json!({"visible": visible, "shift": latched.shift, "command": latched.cmd, "alt": latched.alt}))
+        }
+        // A saved workspace called "Select" has this command's own id, so its entry arrives here with no params.
+        "window.workspace.select"
+            if (params.is_null() || params.as_object().is_some_and(Map::is_empty)) && app.workspaces.set.saved.iter().any(|w| w.id == "select") =>
+        {
+            select(app, "select").map(|()| json!({"workspace": app.workspaces.set.current}))
         }
         "window.workspace.select" => {
             let name = params.get("name").and_then(Value::as_str).ok_or("pass `name`");
@@ -706,7 +760,8 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
 
 /// The saved ratio a `{name, ratio}` request names, or why it names none.
 fn parse_custom_par(p: &Value) -> Result<CustomPar, String> {
-    let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).ok_or("pass `name`")?.to_string();
+    // An empty name is a name; one of only spaces is refused.
+    let name = p.get("name").and_then(Value::as_str).filter(|n| n.is_empty() || !n.trim().is_empty()).ok_or("pass `name`")?.trim().to_string();
     let ratio = p.get("ratio").and_then(Value::as_f64).ok_or("pass `ratio`")? as f32;
     if !(0.1..=10.0).contains(&ratio) {
         return Err("the ratio must be between 0.100 and 10.000".into());
@@ -714,7 +769,7 @@ fn parse_custom_par(p: &Value) -> Result<CustomPar, String> {
     Ok(CustomPar { name, ratio })
 }
 
-/// Judges a shell parameter dialog's OK before it closes: the Custom Pixel Aspect Ratio needs a name and a ratio in range.
+/// Judges a shell parameter dialog's OK before it closes: the Custom Pixel Aspect Ratio needs a ratio in range.
 pub(crate) fn check_param(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), craft::ui::runtime::env::Label> {
     let fields = serde_json::to_value(&result.fields).unwrap_or_default();
     if result.key == CUSTOM_PAR {
@@ -1024,6 +1079,14 @@ fn extras_options() -> [(&'static str, &'static str); 13] {
 mod workspace_reset_captured_toolbar_tests;
 
 #[cfg(test)]
+#[path = "workspace_id_clash_tests.rs"]
+mod workspace_id_clash_tests;
+
+#[cfg(test)]
+#[path = "delete_workspace_nothing_left_tests.rs"]
+mod delete_workspace_nothing_left_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1061,6 +1124,19 @@ mod tests {
             assert_eq!(app.ui.panels.menu_bar, !menu_bar, "reset");
             assert!(shown(&app, "character") && shown(&app, "paragraph"), "reset restores the saved layout");
         }
+    }
+
+    #[test]
+    fn reset_is_enabled_on_an_unchanged_layout() {
+        let (mut app, ctx) = app();
+        select(&mut app, "painting").unwrap();
+        let reset = CommandRef::from(WorkspaceCommands::Reset);
+        let state = states(&app).into_iter().find(|(command, _)| *command == reset).map(|(_, state)| state);
+        assert_eq!(state, Some(CommandState::new()));
+        let before = app.ui.docking.layout().clone();
+        run(&mut app, &ctx, WorkspaceCommands::Reset).unwrap();
+        assert_eq!(*app.ui.docking.layout(), before);
+        assert_eq!(app.workspaces.set.current, "painting");
     }
 
     #[test]

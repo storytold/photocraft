@@ -65,12 +65,12 @@ pub fn gray_target(p: &Value) -> Option<GraySurface> {
 }
 
 /// The target is a spot channel: it stores ink but takes tone, as it reads.
-pub(crate) fn is_spot_target(doc: &Document, p: &Value) -> bool {
+pub fn is_spot_target(doc: &Document, p: &Value) -> bool {
     matches!(target_of(p), Target::Alpha(i) if doc.channels.get(i).is_some_and(|c| c.spot.is_some()))
 }
 
 /// Inverts `r` of a channel surface (ink to tone and back).
-pub(crate) fn invert_region(s: &mut Surface, r: Rect) -> Result<()> {
+pub fn invert_region(s: &mut Surface, r: Rect) -> Result<()> {
     let mut v = crate::allocation::read_region(s, r, "inverting a channel")?;
     v.iter_mut().for_each(|x| *x = 1.0 - *x);
     s.try_write_region(r, &v)?;
@@ -207,6 +207,13 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     // (#14429).
     if id == crate::adjust_cmds::COLOR_LOOKUP_ID
         && let Some(r) = crate::adjust_cmds::color_lookup_enabled_with(s, p)
+    {
+        return Some(r);
+    }
+    // Selective Color greys some modes, a layer mask, a single colour channel and a hidden pixel
+    // layer (#26545).
+    if id == crate::adjust_cmds::SELECTIVE_COLOR_ID
+        && let Some(r) = crate::adjust_cmds::selective_color_enabled_with(s, p)
     {
         return Some(r);
     }
@@ -542,7 +549,7 @@ fn fill_color_channel(doc: &mut Document, id: LayerId, k: usize, background: [f3
         sel.as_ref().map(|m| crate::allocation::read_region(m, area, "clearing a channel selection").map(|v| (v, m.format().channels().max(1)))).transpose()?;
     let mut px = crate::allocation::read_region(surf, area, "clearing a channel")?;
     for (i, p) in px.chunks_exact_mut(n).enumerate() {
-        if keep_empty && fmt.alpha && crate::channel_clip::is_empty_pixel(p) {
+        if keep_empty && crate::channel_clip::pixel_opacity(p, fmt.alpha) <= 0.0 {
             continue;
         }
         let w = cover.as_ref().map_or(1.0, |(m, mk)| m.get(i * mk).copied().unwrap_or(0.0));

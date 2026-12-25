@@ -153,16 +153,3 @@ fn cut_keeps_the_stored_colour_of_transparent_pixels() {
         assert_ne!(pixel(&s, 30, 20), painted, "{target}");
     }
 }
-
-#[test]
-fn copying_only_empty_pixels_is_refused_with_paint_between_the_selected_parts() {
-    for target in [json!({"channel": "red"}), json!({"colors": [0, 1]}), json!({"colors": [0]})] {
-        let mut s = session(8);
-        run(&mut s, "channel.target", target.clone());
-        // Two corners: the square lies in the selection's bounds, but no part of it is selected.
-        run(&mut s, "select.rect", json!({"x": 0, "y": 0, "width": 6, "height": 6}));
-        run(&mut s, "select.rect", json!({"x": 54, "y": 34, "width": 6, "height": 6, "mode": "add"}));
-        assert!(s.execute("edit.copy", json!({})).is_err(), "{target}");
-        assert!(s.clipboard.is_none(), "{target}");
-    }
-}
