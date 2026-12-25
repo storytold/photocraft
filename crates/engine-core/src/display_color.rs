@@ -515,7 +515,9 @@ impl ColorState {
         // tables (or read its `.icc` file) each time. Every other mode keeps the built-in default
         // and stays keyed 0.
         let working = if embedded.is_none() && matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale) {
-            Some(hash_of((self.working_space_spec(doc.mode), self.settings.intent().id())))
+            // A profile file on a silent server is replaced by the default until it answers.
+            let spec = self.working_space_spec(doc.mode);
+            Some(hash_of((spec, spec.is_some_and(crate::silent_path::is_silent), self.settings.intent().id())))
         } else {
             None
         };

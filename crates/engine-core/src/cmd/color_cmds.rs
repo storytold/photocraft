@@ -463,6 +463,9 @@ fn file_stamp(spec: &str) -> Option<FileStamp> {
     if !(lower.ends_with(".icc") || lower.ends_with(".icm") || spec.contains('/') || spec.contains('\\')) {
         return None;
     }
+    if !crate::silent_path::answers(spec) {
+        return None;
+    }
     let m = std::fs::metadata(spec).ok()?;
     Some((m.modified().ok()?, m.len()))
 }
@@ -503,6 +506,10 @@ impl ColorState {
 
     fn configured_working_profile(&self, mode: ColorMode, spec: &str) -> Option<Arc<Profile>> {
         let space = mode_space(mode);
+        // A file on a server that is off counts as missing until it answers.
+        if spec_is_path(spec) && !crate::silent_path::answers(spec) {
+            return None;
+        }
         resolve_profile(spec, None, Some(mode)).ok().filter(|p| {
             p.color_space == space
                 && (space != ColorSpace::Rgb || (p.pcs_to_device(self.settings.intent()).is_ok() && p.device_to_pcs(self.settings.intent()).is_ok()))

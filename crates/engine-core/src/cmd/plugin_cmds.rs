@@ -350,6 +350,7 @@ static FOLDER: Mutex<Option<(String, Value)>> = Mutex::new(None);
 
 /// Loads the Plug-ins preference folder (`*.wasm`) when it is enabled and has changed since the
 /// last load. Called whenever preferences are applied (startup, `prefs.set`). Native only.
+/// A folder on a server that is off is waited for briefly; its plug-ins appear once it answers.
 pub(crate) fn sync_prefs(s: &Session) {
     let pi = &s.prefs().plug_ins;
     let folder = pi.additional_plugins_folder.trim();
@@ -360,7 +361,35 @@ pub(crate) fn sync_prefs(s: &Session) {
     if last.as_ref().is_some_and(|(f, _)| f == folder) {
         return;
     }
-    *last = Some((folder.to_string(), load_folder(folder)));
+    *last = Some((folder.to_string(), json!({"folder": folder, "loading": true})));
+    drop(last);
+    load_folder_briefly(folder.to_string());
+}
+
+/// Loads `folder` on a thread of its own and waits for it at most [`crate::silent_path::WAIT`].
+#[cfg(not(target_arch = "wasm32"))]
+fn load_folder_briefly(folder: String) {
+    let (done, loaded) = std::sync::mpsc::channel::<()>();
+    let thread = std::thread::Builder::new().name("pc-plugin-folder".into()).spawn(move || {
+        let _done = done;
+        store_report(&folder, load_folder(&folder));
+    });
+    if thread.is_ok() {
+        let _ = loaded.recv_timeout(crate::silent_path::WAIT);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn load_folder_briefly(folder: String) {
+    store_report(&folder, load_folder(&folder));
+}
+
+/// Keeps `report` unless another folder was chosen meanwhile.
+fn store_report(folder: &str, report: Value) {
+    let mut last = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, r)) = last.as_mut().filter(|(f, _)| f == folder) {
+        *r = report;
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
