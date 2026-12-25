@@ -7,7 +7,7 @@ use photocraft_doc::ColorMode;
 use serde_json::{Value, json};
 
 use super::alerts;
-use super::grayscale_mode_prompt::{PREF, open_question};
+use super::grayscale_mode_prompt::{CHANNELS_PREF, PREF, open_question};
 use crate::PhotocraftApp;
 
 /// A coloured RGB document; with `layers`, a pixel layer above the Background.
@@ -179,4 +179,67 @@ fn a_run_with_params_never_asks() {
     menu(&mut app, json!({"flatten": false}));
     assert!(open_question(&app).is_none());
     assert_eq!(mode(&app), ColorMode::Grayscale);
+}
+
+/// [`app`] with an alpha channel, active in the Channels panel as New Channel leaves it.
+fn channel_app(layers: bool) -> Box<PhotocraftApp> {
+    let mut app = app(layers);
+    app.run("channel.new", json!({"name": "Alpha 1"})).unwrap();
+    app
+}
+
+fn channels(app: &PhotocraftApp) -> usize {
+    app.session.active().unwrap().doc.channels.len()
+}
+
+/// #29064: with one channel active the other channels are discarded, which either question can cancel.
+#[test]
+fn one_active_channel_asks_to_flatten_and_to_discard_the_others() {
+    let mut app = channel_app(true);
+    let before = steps(&app);
+    for cancel_at in [0, 1] {
+        menu(&mut app, json!({}));
+        for _ in 0..cancel_at {
+            let (id, flatten) = open_question(&app).unwrap();
+            assert!(flatten, "the flatten question comes first");
+            answer(&mut app, id, "proceed", false);
+        }
+        let (id, _) = open_question(&app).unwrap();
+        answer(&mut app, id, "cancel", false);
+        assert!(open_question(&app).is_none());
+        assert_eq!((mode(&app), channels(&app), steps(&app)), (ColorMode::Rgb, 1, before));
+    }
+    menu(&mut app, json!({}));
+    let (id, _) = open_question(&app).unwrap();
+    answer(&mut app, id, "proceed", false);
+    let (id, flatten) = open_question(&app).expect("the question about the other channels");
+    assert!(!flatten);
+    answer(&mut app, id, "proceed", true);
+    assert_eq!((mode(&app), channels(&app), layers(&app), steps(&app)), (ColorMode::Grayscale, 0, 1, before + 1));
+    // Its box is its own: the colour question is still asked.
+    assert!(alerts::dismissed(&app, CHANNELS_PREF) && !alerts::dismissed(&app, PREF));
+}
+
+#[test]
+fn a_flat_document_asks_only_about_the_other_channels_and_another_target_makes_the_answer_stale() {
+    let mut app = channel_app(false);
+    menu(&mut app, json!({}));
+    let (id, flatten) = open_question(&app).expect("the question about the other channels");
+    assert!(!flatten);
+    app.run("channel.target", json!({"channel": "composite"})).unwrap();
+    answer(&mut app, id, "proceed", false);
+    assert_eq!((mode(&app), channels(&app)), (ColorMode::Rgb, 1), "the question was about another channel");
+}
+
+/// The layers of a lone group are flattened too, so they are asked about.
+#[test]
+fn one_active_channel_asks_to_flatten_a_lone_group_with_layers() {
+    let mut app = app(false);
+    app.run("layer.new.layerFromBackground", json!({})).unwrap();
+    app.run("layer.new.groupFromLayers", json!({})).unwrap();
+    app.run("channel.new", json!({"name": "Alpha 1"})).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), 1);
+    menu(&mut app, json!({}));
+    let (_, flatten) = open_question(&app).expect("the flatten question");
+    assert!(flatten);
 }
