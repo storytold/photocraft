@@ -36,3 +36,25 @@ fn camera_raw_point_color_changes_the_colour_near_its_sample() {
     let after = pixel(&s);
     assert!(before.iter().zip(after).any(|(a, b)| (a - b).abs() > 0.02), "the red changes: {before:?} -> {after:?}");
 }
+
+/// The levels measured in the reference application for a sampled red 204, 26, 26 (#22624), through the command.
+#[test]
+fn camera_raw_point_color_matches_the_measured_reds() {
+    // The red's OkLCh, in linear light on sRGB's primaries.
+    let sample = json!({"lum": 0.5401, "chroma": 0.2085, "hue": 27.96});
+    for (change, want) in
+        [(("hue_shift", 100.0), [183.0, 132.0, 0.0]), (("sat_shift", -100.0), [183.0, 111.0, 111.0]), (("lum_shift", 100.0), [255.0, 43.0, 43.0])]
+    {
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        s.execute("edit.fill", json!({"contents": "color", "color": "#cc1a1a"})).unwrap();
+        let mut point = sample.clone();
+        point[change.0] = json!(change.1);
+        s.execute("filter.cameraRaw", json!({"pointColors": [point]})).unwrap();
+        let st = s.active().unwrap();
+        let layer = st.active_layer.and_then(|id| st.doc.layer(id)).unwrap();
+        let got = layer.surface().unwrap().rgba(4, 4).map(|v| v * 255.0);
+        assert!(got.iter().zip(want).all(|(g, w): (&f32, f32)| (g - w).abs() <= 3.0), "{change:?}: {got:?}, measured {want:?}");
+    }
+}
