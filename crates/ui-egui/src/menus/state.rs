@@ -234,6 +234,24 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     !crate::transform_tool::greys_layer_menu(app, id) && is_enabled_after_transform(app, id)
 }
 
+/// Split and anchor commands edit the open channel mesh. Without the mesh the engine's
+/// precondition would check whether it can edit a stored Smart Object warp.
+fn isolated_warp_edit_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    let t = app.ui.transform.as_ref().filter(|t| t.target.is_some())?;
+    if crate::transform_tool::split_for_command(id).is_none() && !matches!(id, "edit.transform.removeWarpSplit" | "edit.transform.convertWarpAnchorPoint") {
+        return None;
+    }
+    Some(
+        t.session.warp().is_some()
+            && crate::transform_tool::committing(app).is_none()
+            && match id {
+                "edit.transform.removeWarpSplit" => crate::transform_tool::picked_inner_anchor(app),
+                "edit.transform.convertWarpAnchorPoint" => crate::transform_tool::picked_split_point(app),
+                _ => true,
+            },
+    )
+}
+
 /// [`is_enabled`] for a control that applies an open transform box before it runs `id` (a double-click on a Layers
 /// panel row, #4821), so the box does not hold it.
 pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool {
@@ -252,18 +270,8 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
     if id == "edit.undo" && crate::actions::library::edit_undo_label(app).is_some() {
         return true;
     }
-    // Split edits the open channel's inline mesh. Checking the underlying layer or asking
-    // the engine without a mesh would instead test a change to the stored document warp.
-    if let Some(t) = app.ui.transform.as_ref().filter(|t| t.target.is_some())
-        && (crate::transform_tool::split_for_command(id).is_some() || matches!(id, "edit.transform.removeWarpSplit" | "edit.transform.convertWarpAnchorPoint"))
-    {
-        return t.session.warp().is_some()
-            && crate::transform_tool::committing(app).is_none()
-            && match id {
-                "edit.transform.removeWarpSplit" => crate::transform_tool::picked_inner_anchor(app),
-                "edit.transform.convertWarpAnchorPoint" => crate::transform_tool::picked_split_point(app),
-                _ => true,
-            };
+    if let Some(on) = isolated_warp_edit_enabled(app, id) {
+        return on;
     }
     // Photoshop greys these for the Background layer, other layer kinds or single-layer documents.
     if crate::enable_rules::disabled(app, id) {
