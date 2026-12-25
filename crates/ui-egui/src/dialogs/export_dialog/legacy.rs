@@ -700,11 +700,12 @@ pub(super) fn drive(app: &mut PhotocraftApp, ctx: &egui::Context, open: &mut Exp
         }
     }
     let wanted = wanted.or_else(|| {
-        let (revision, options, hash, scratch) = open.last.as_ref()?;
+        let (revision, options, hash, scratch, _) = open.last.as_ref()?;
         (working_profile_hash(app) != *hash || crate::scratch_reads::generation() != *scratch).then(|| PreviewRequest::new(*revision, options.clone()))
     });
     if let Some(request) = wanted {
-        open.last = Some((request.revision, request.options.clone(), working_profile_hash(app), crate::scratch_reads::generation()));
+        // The compact dialog lists no artboards, so no board is ticked.
+        open.last = Some((request.revision, request.options.clone(), working_profile_hash(app), crate::scratch_reads::generation(), Vec::new()));
         open.work = start_preview(app, open, request);
     }
     answer_preview(app, ctx, open);
