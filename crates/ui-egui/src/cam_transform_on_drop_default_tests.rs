@@ -76,7 +76,12 @@ fn a_drop_shows_the_box_enter_commits_a_plain_move_and_escape_cancels() {
 
     drop_patch(&mut app);
     assert!(crate::cam_transform::active(&app));
-    crate::cam_transform::commit(&mut app);
+    // A tool letter leaves the tool and the box, so Enter still has the move to commit (#33347).
+    for (letter, mods) in [(egui::Key::B, egui::Modifiers::NONE), (egui::Key::J, egui::Modifiers::SHIFT)] {
+        crate::canvas::testing::key(&mut app, letter, mods);
+        assert!(app.ui.tool == Tool::ContentAwareMove && crate::cam_transform::active(&app), "{letter:?} keeps the tool and the box");
+    }
+    crate::canvas::testing::key(&mut app, egui::Key::Enter, egui::Modifiers::NONE);
     assert!(!crate::cam_transform::active(&app) && !app.ui.status_error, "{}", app.ui.status);
     let (id, sent) = app.session.journal.last().cloned().unwrap();
     assert_eq!(id, "paint.contentAwareMove");

@@ -1077,12 +1077,12 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
     // held erase key, a tool option) is in the versions of the regions that show it.
     // A view command (the canvas runs it) changes only what the view's regions hold in their versions.
     let counts = |f: &&Fired| bridge_of(&f.command).is_none_or(|(id, _)| !crate::panels::region_versions::changes_only_the_view(app, id));
-    if fired.iter().filter(|f| f.target.is_none() && f.phase == FirePhase::Press && !held_by_stroke(app, f)).any(|f| counts(&f)) {
+    if fired.iter().filter(|f| f.target.is_none() && f.phase == FirePhase::Press && !held_by_canvas(app, f)).any(|f| counts(&f)) {
         app.commands_run += 1;
         ctx.request_repaint();
     }
     for f in fired {
-        if f.target.is_some() || held_by_perspective_crop(app, f) || held_by_remove_strokes(app, f) || held_by_stroke(app, f) {
+        if f.target.is_some() || held_by_canvas(app, f) {
             continue;
         }
         if preset_browser_menu_command_is_handled(f) {
@@ -1285,6 +1285,11 @@ fn tool_step(app: &PhotocraftApp, fired: &Fired) -> PickStep {
     if fired.source == FireSource::Key && !app.session.prefs().tools.use_shift_key_for_tool_switch { PickStep::Next } else { PickStep::Last }
 }
 
+/// Whether unfinished work on the canvas takes a key's command, which then runs nothing.
+fn held_by_canvas(app: &PhotocraftApp, f: &Fired) -> bool {
+    held_by_perspective_crop(app, f) || held_by_dropped_patch(app, f) || held_by_remove_strokes(app, f) || held_by_stroke(app, f)
+}
+
 /// A pending Perspective Crop quad takes Undo's key and the tool letters (plain or with their Shift step) and runs
 /// nothing for them, as in Photoshop (#11807): the history and the tool stay until the quad is applied or cancelled.
 /// Only a finished quad does, not corners still being clicked; Redo, the menus and a key the user gave a tool run as
@@ -1294,7 +1299,24 @@ fn held_by_perspective_crop(app: &PhotocraftApp, f: &Fired) -> bool {
         return false;
     }
     let id = bridge_of(&f.command).map_or(f.command.id.as_str(), |(id, _)| id);
-    if id == "edit.undo" || next_in_group_letter(id).is_some() {
+    id == "edit.undo" || is_tool_letter(app, f)
+}
+
+/// The transform box of a patch the Content-Aware Move tool dropped takes the tool letters as a pending Perspective Crop
+/// does, as in the reference application (#33347): a tool switch would discard the move. A key-up still runs, so a letter
+/// held since before the drop is let go.
+fn held_by_dropped_patch(app: &PhotocraftApp, f: &Fired) -> bool {
+    f.source == FireSource::Key
+        && f.phase != FirePhase::Release
+        && app.ui.tool == Tool::ContentAwareMove
+        && crate::cam_transform::active(app)
+        && is_tool_letter(app, f)
+}
+
+/// Whether a key's command is a default tool letter or any letter's Shift step. A plain key the user gave a tool is none.
+fn is_tool_letter(app: &PhotocraftApp, f: &Fired) -> bool {
+    let id = f.command.id.as_str();
+    if next_in_group_letter(id).is_some() {
         return true;
     }
     if let Some(letter) = crate::tool_shortcuts::pick_letter(id) {
