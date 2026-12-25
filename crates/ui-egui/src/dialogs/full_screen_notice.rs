@@ -131,14 +131,13 @@ pub(crate) fn ask(app: &mut PhotocraftApp) -> Result<DialogId, DialogId> {
             #[cfg(not(target_arch = "wasm32"))]
             waited_reply,
         });
-    // Keep this notice unchecked after Reset All Warning Dialogs as well.
-    let id = alerts::open_prompt(app, prompt)?;
-    let _ = alerts::take_restored(app, PREF);
-    Ok(id)
+    alerts::open_prompt(app, prompt)
 }
 
 pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     let Some(pending) = answer.take_tag::<PendingFullScreen>() else { return false };
+    // The reset's tick is used once: a notice answered before the dialog pass fed it still consumes it.
+    let _ = alerts::take_restored(app, PREF);
     let accepted = answer.choice == PromptChoice::Proceed && app.ui.view.screen_mode == pending.previous && !app.session.documents().is_empty();
     if accepted {
         // Pure view state: the shell follows the confirmed mode next pass without a document command or History step.
