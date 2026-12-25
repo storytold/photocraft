@@ -358,6 +358,12 @@ pub(crate) mod params {
         let dialog = if key == "edit.assignProfile" { filter_dialog::assign_profile_host(app, dialog) } else { dialog };
         // Color Settings remembers its Preview box across opens (#14230).
         let dialog = if key == "edit.colorSettings" { filter_dialog::color_settings_host(app, dialog) } else { dialog };
+        // Shadows/Highlights remembers its Show more options box across opens, set by automation or not (#26567).
+        let dialog = if key == crate::dialogs::shadows_highlights_dialog::COMMAND {
+            crate::dialogs::shadows_highlights_dialog::remember_on_close(dialog)
+        } else {
+            dialog
+        };
         // Keep Scale Effects' and Global Light's Preview within this app run, including when the dialog is cancelled
         // (#14994, #14674). Global Light with no document has no Preview box, so it neither reads nor writes the choice.
         let dialog = if let Some(preview) = sticky_preview(key).filter(|_| !filter_dialog::global_light_without_document(app, key)) {
@@ -814,6 +820,8 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::filter_dialog::reconcile_artboard_preset(app);
     // Edit › Fade's Opacity typed past its range (#13811).
     fade_opacity::show_alert(app, ctx);
+    // Shadows/Highlights' Color or Midtone typed past its range (#26567).
+    shadows_highlights_dialog::show_alert(app, ctx);
 }
 
 /// One pass of the dialogs: the guide edit follows its dialog, the palette shows, the filter preview and the Preferences window are fed, the
@@ -1277,6 +1285,7 @@ pub mod filter_layer_dialog;
 pub mod pdf_options_ui;
 pub mod screen_picker;
 pub mod select_mask_ui;
+pub(crate) mod shadows_highlights_dialog;
 pub mod shape_dialog;
 pub(crate) mod shape_fill_ui;
 pub(crate) mod shared_picture;
