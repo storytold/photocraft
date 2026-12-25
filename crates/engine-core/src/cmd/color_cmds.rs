@@ -1433,6 +1433,7 @@ pub fn convert_document_from(doc: &mut Document, untagged: &Profile, dst: &Profi
     // Leaving Indexed / Duotone: the palette and inks no longer apply.
     doc.color_table = None;
     doc.duotone = None;
+    crate::adjust_params::fit_light_layers(doc);
     Ok(())
 }
 
@@ -1603,6 +1604,7 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
         return extract_channel::run(s, source, &untagged, &dst, intent, bpc);
     }
     let label = mode_step_label(mode);
+    let mut lost = Vec::new();
     if preserve_indexed_rgb {
         s.edit(label, |doc, _| {
             clear_indexed_only_locks(doc, mode);
@@ -1621,10 +1623,12 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
             } else if matches!(mode, ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab) && crate::image_cmds::has_rgb8_vibrance(doc) {
                 crate::image_cmds::discard_mode_vibrance(doc, active);
             }
+            lost = crate::adjust_params::light_loss(doc, mode);
             convert_document_from(doc, &untagged, &dst, intent, bpc)
         })?;
     }
-    Ok(json!({ "profile": dst.description, "intent": intent.id(), "bpc": bpc }))
+    let result = json!({ "profile": dst.description, "intent": intent.id(), "bpc": bpc });
+    Ok(crate::adjust_params::with_warnings(result, lost))
 }
 
 /// History name of a conversion to `mode`: its Image › Mode menu item, as the reference
@@ -1976,6 +1980,7 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
     // Other adjustment kinds, source/destination modes and depths retain existing behavior,
     // even with `discard`.
     let discard_measured_adjustments = discard_adjustments && doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8 && dst.color_space == ColorSpace::Gray;
+    let mut lost = Vec::new();
     s.edit("Convert to Profile", |doc, active| {
         // The destination is never Indexed: a transparent Exact Index layer is freed of its Indexed-only locks.
         clear_indexed_only_locks(doc, ColorMode::Rgb);
@@ -2012,15 +2017,14 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
             // the same colours with other bytes (another name, another date) is replaced, as the
             // conversion would have, so the reply's profile is the document's.
             doc.icc_profile = Some(dst.to_bytes());
-            Ok(())
-        } else if dither {
-            profile_dither::convert(doc, &untagged, &dst, intent, bpc)
-        } else {
-            convert_document_from(doc, &untagged, &dst, intent, bpc)
+            return Ok(());
         }
+        lost = space_mode(dst.color_space).map(|to| crate::adjust_params::light_loss(doc, to)).unwrap_or_default();
+        if dither { profile_dither::convert(doc, &untagged, &dst, intent, bpc) } else { convert_document_from(doc, &untagged, &dst, intent, bpc) }
     })?;
     let d = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    Ok(json!({ "profile": dst.description, "mode": format!("{:?}", d.mode), "intent": intent.id(), "bpc": bpc, "converted": true }))
+    let result = json!({ "profile": dst.description, "mode": format!("{:?}", d.mode), "intent": intent.id(), "bpc": bpc, "converted": true });
+    Ok(crate::adjust_params::with_warnings(result, lost))
 }
 
 fn profile_info(s: &mut Session, p: &Value) -> Result<Value> {

@@ -329,13 +329,27 @@ fn lut_layers<'a>(doc: &'a Document, ids: Option<&[LayerId]>) -> Result<Vec<&'a 
     Ok(layers)
 }
 
-/// Refuses `layers` that hold an adjustment reading other pixels (Clarity and dehaze): a colour
-/// table maps each colour alone, and the neighbours in the baked lattice are unrelated colours.
-fn refuse_spatial<'a>(layers: impl IntoIterator<Item = &'a Layer>) -> Result<()> {
-    if layers.into_iter().any(|l| photocraft_compose::spatial_reach_in(std::slice::from_ref(l)) > 0) {
+/// Whether `l`, or a visible layer inside it, reads the pixels around each one as the document shows it. A Light
+/// layer does only in a document that holds it (`holds_light`): elsewhere the document shows it as Brightness/Contrast.
+fn reads_neighbours(l: &Layer, holds_light: bool) -> bool {
+    if !l.visible {
+        return false;
+    }
+    match &l.content {
+        LayerContent::Adjustment(photocraft_doc::Adjustment::Light { .. }) if !holds_light => false,
+        LayerContent::Group(g) => g.children.iter().any(|c| reads_neighbours(c, holds_light)),
+        _ => photocraft_compose::spatial_reach_in(std::slice::from_ref(l)) > 0,
+    }
+}
+
+/// Refuses `layers` that hold an adjustment reading other pixels (Clarity and dehaze, Light): a colour
+/// table maps each colour alone, and the neighbours in the baked lattice are unrelated colours. `holds_light` is
+/// whether the document holds Light layers (8 and 16-bit RGB); in any other document Light is Brightness/Contrast.
+fn refuse_spatial<'a>(layers: impl IntoIterator<Item = &'a Layer>, holds_light: bool) -> Result<()> {
+    if let Some(l) = layers.into_iter().find(|l| reads_neighbours(l, holds_light)) {
         return Err(EngineError::BadParams {
             cmd: "file.export.colorLookupTables".into(),
-            msg: "a color lookup table can't hold a Clarity and dehaze layer: hide it and export again".into(),
+            msg: format!("a color lookup table can't hold the layer \"{}\", which reads the pixels around each one: hide it and export again", l.name),
         });
     }
     Ok(())
@@ -375,12 +389,21 @@ fn without_grain(doc: &Document) -> (std::borrow::Cow<'_, Document>, Vec<String>
     (std::borrow::Cow::Owned(plain), found.into_iter().map(|(_, name)| name).collect())
 }
 
-/// Bake the chosen adjustment stack against an identity RGB lattice.
+/// The depth the lattice under `layers` is rendered in: floating point, whatever the document's, except with a Light
+/// layer in a document that holds Light (`holds_light`), which a 32-bit one does not. 16 bits place an entry within half
+/// of a table's 1/32768 step. In a document that does not hold Light, the lattice stays floating point, so the
+/// compositor shows the layer as the document does, as Brightness/Contrast.
+fn lattice_depth<'a>(holds_light: bool, layers: impl IntoIterator<Item = &'a Layer>) -> photocraft_color::SampleType {
+    if holds_light && crate::adjust_params::holds_light_layer(layers) { photocraft_color::SampleType::U16 } else { photocraft_color::SampleType::F32 }
+}
+
+/// Bake the chosen adjustment stack against an identity RGB lattice. `holds_light` is whether the source document
+/// holds Light layers ([`photocraft_doc::Adjustment::holds_light`]).
 /// Source order always follows the document stack, even if an explicit list is reversed.
-fn bake_cube_layers(size: usize, title: &str, layers: &[&Layer], depth: photocraft_color::SampleType) -> String {
+fn bake_cube_layers(size: usize, title: &str, layers: &[&Layer], depth: photocraft_color::SampleType, holds_light: bool) -> String {
     let n = size;
     let (w, h) = ((n * n) as u32, n as u32);
-    let mut lattice = Document::new("lut", photocraft_doc::Size::new(w, h), ColorMode::Rgb, photocraft_color::SampleType::F32);
+    let mut lattice = Document::new("lut", photocraft_doc::Size::new(w, h), ColorMode::Rgb, lattice_depth(holds_light, layers.iter().copied()));
     let fmt = lattice.pixel_format();
     let step = 1.0 / (n - 1) as f32;
     let mut data = Vec::with_capacity((w * h) as usize * fmt.channels());
@@ -530,7 +553,7 @@ fn bake_cube_stack(size: usize, title: &str, doc: &Document) -> Result<String> {
     let colour = |c: usize, g: usize| [(c % n) as f32 * step, g as f32 * step, (c / n) as f32 * step];
     // The lattice and the composite in floating point, whatever the document's depth: the
     // reference's tables of 8-bit documents are exact to their 1/32768 steps (mid grey is 0.5).
-    let depth = photocraft_color::SampleType::F32;
+    let depth = lattice_depth(photocraft_doc::Adjustment::holds_light(doc.mode, doc.depth), &doc.layers);
     let fmt = photocraft_color::PixelFormat::new(ColorMode::Rgb, depth, true);
     let mut out = vec![[0.0f32; 3]; cols * n];
     for pass in &passes {
@@ -577,7 +600,8 @@ fn bake_cube_stack(size: usize, title: &str, doc: &Document) -> Result<String> {
 /// an allocation failure included, is returned rather than hidden behind that table.
 pub fn bake_cube(doc: &Document, size: usize, title: &str) -> Result<String> {
     let size = size.clamp(2, craft_cms::lutfile::MAX_SIZE);
-    refuse_spatial(&doc.layers)?;
+    let holds_light = photocraft_doc::Adjustment::holds_light(doc.mode, doc.depth);
+    refuse_spatial(&doc.layers, holds_light)?;
     let (plain, _) = without_grain(doc);
     let doc = plain.as_ref();
     if doc.mode == ColorMode::Rgb {
@@ -590,7 +614,7 @@ pub fn bake_cube(doc: &Document, size: usize, title: &str) -> Result<String> {
         }
     }
     let layers: Vec<&Layer> = doc.layers.iter().filter(|l| l.visible && matches!(l.content, LayerContent::Adjustment(_))).collect();
-    Ok(bake_cube_layers(size, title, &layers, doc.depth))
+    Ok(bake_cube_layers(size, title, &layers, doc.depth, holds_light))
 }
 
 /// The grid points `file.export.colorLookupTables` writes, measured on the reference application
@@ -654,19 +678,20 @@ pub(super) fn color_lookup_tables(s: &mut Session, p: &Value) -> Result<Value> {
     let title = p.get("title").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| stem(&d.doc.name));
     // The default bakes the whole visible stack of an RGB document (#13742); an explicit list or
     // the selection, and other modes, keep the adjustment-only table.
+    let holds_light = photocraft_doc::Adjustment::holds_light(d.doc.mode, d.doc.depth);
     let (cube, count, left_out) = if explicit.is_none() && d.doc.mode == ColorMode::Rgb {
-        refuse_spatial(&d.doc.layers)?;
+        refuse_spatial(&d.doc.layers, holds_light)?;
         let (plain, left_out) = without_grain(&d.doc);
         let count = stack_layers(&d.doc).into_iter().filter(|l| !adds_grain(l)).count();
         (bake_cube_stack(size as usize, &title, &plain)?, count, left_out)
     } else {
         let chosen = lut_layers(&d.doc, explicit.as_deref())?;
-        refuse_spatial(chosen.iter().copied())?;
+        refuse_spatial(chosen.iter().copied(), holds_light)?;
         let (grain, layers): (Vec<&Layer>, Vec<&Layer>) = chosen.into_iter().partition(|l| adds_grain(l));
         if layers.is_empty() && explicit.is_some() {
             return Err(EngineError::BadParams { cmd: CMD.into(), msg: "a lookup table cannot hold grain; select another adjustment layer".into() });
         }
-        (bake_cube_layers(size as usize, &title, &layers, d.doc.depth), layers.len(), grain.iter().map(|l| l.name.clone()).collect())
+        (bake_cube_layers(size as usize, &title, &layers, d.doc.depth, holds_light), layers.len(), grain.iter().map(|l| l.name.clone()).collect())
     };
     let mut result = match p.get("path").and_then(Value::as_str) {
         Some(path) => {

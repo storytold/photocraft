@@ -7135,6 +7135,7 @@ name = "photocraft-compose"
 version = "0.24.6"
 dependencies = [
  "craft-cms",
+ "craft-develop",
  "criterion",
  "flate2",
  "photocraft-algo",

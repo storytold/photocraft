@@ -2353,7 +2353,8 @@ impl Session {
         if !extra.is_empty()
             && let Some(st) = self.active_mut()
         {
-            st.last_damage = Some(d.union(&extra));
+            // The layer is laid out again under any Clarity and Dehaze or Light layer above it.
+            st.last_damage = Some(d.union(&crate::damage::grow_spatial(&st.doc, extra)));
             st.record_damage();
         }
     }

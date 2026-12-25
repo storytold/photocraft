@@ -32,6 +32,8 @@ mod invert_layer_properties_text_tests;
 mod levels_auto_brightness_contrast_ui_tests;
 #[path = "levels_auto_history_tests.rs"]
 mod levels_auto_history_tests;
+#[path = "light_ui_tests.rs"]
+mod light_ui_tests;
 #[path = "photo_filter_layer_history_merge_tests.rs"]
 mod photo_filter_layer_history_merge_tests;
 #[path = "photo_filter_preset_dropdown_tests.rs"]
@@ -56,7 +58,8 @@ fn refused_layer(mode: &str, depth: u32, kind: &str) -> bool {
         || (kind == "hueSaturation" && mode == "gray" && depth != 32)
 }
 
-const ALL_KINDS: [&str; 18] = [
+const ALL_KINDS: [&str; 19] = [
+    "light",
     "brightnessContrast",
     "levels",
     "curves",
@@ -78,7 +81,8 @@ const ALL_KINDS: [&str; 18] = [
 ];
 
 /// Kinds whose Properties editor has a slider; `every_adjustment_control_family_edits_through_properties` drags the first one.
-const SLIDER_KINDS: [&str; 13] = [
+const SLIDER_KINDS: [&str; 14] = [
+    "light",
     "brightnessContrast",
     "exposure",
     "vibrance",
@@ -181,6 +185,8 @@ fn sliders(h: &Harness<'_, Box<PhotocraftApp>>) -> Vec<Rect> {
 /// Non-default `layer.setAdjustment` parameters for every adjustment kind with editable fields.
 fn non_default_edit(kind: &str, mode: &str) -> Option<serde_json::Value> {
     Some(match kind {
+        // Outside 8 and 16 bit RGB the layer is a Brightness/Contrast layer.
+        "light" => json!({"contrast": 25}),
         "brightnessContrast" => json!({"brightness": 25}),
         "levels" => json!({"inBlack": 12, "gamma": 1.25, "inWhite": 240}),
         "curves" => json!({"points": [[0, 0], [128, 168], [255, 255]]}),
