@@ -17,6 +17,7 @@ use craft::text::ui::type_options::{TextAntiAlias, TextOrientation};
 use craft::ui::runtime::env::UnitKind;
 use photocraft_doc::text::{CharStyle, Digits, ListMarker, ParagraphStyle};
 
+use super::chosen_preset::{begin_gestures, finish_gestures, in_force};
 use super::defaults::{apply, default_styles, formatting_params, open_color_picker, shown_scale, target, target_doc, target_text};
 use super::fonts;
 use super::options_bar::{kerning_at, styles_at};
@@ -70,7 +71,8 @@ fn covering<S>(runs: impl Iterator<Item = (usize, S)>, a: usize, b: usize) -> Ve
 }
 
 /// The character and paragraph styles the controls describe: the selected characters, the caret's style, every run
-/// of the selected type layers, else the tool defaults. Neither list is empty.
+/// of the selected type layers, else the tool defaults. A preset chosen since the layers were selected shows the tool
+/// defaults too (#31404). Neither list is empty.
 fn target_styles(app: &PhotocraftApp) -> (Vec<CharStyle>, Vec<ParagraphStyle>) {
     let (chars, paras, _) = target_styles_and_roman(app);
     (chars, paras)
@@ -81,7 +83,7 @@ fn target_styles(app: &PhotocraftApp) -> (Vec<CharStyle>, Vec<ParagraphStyle>) {
 type TargetStyles = (Vec<CharStyle>, Vec<ParagraphStyle>, Option<bool>);
 
 fn target_styles_and_roman(app: &PhotocraftApp) -> TargetStyles {
-    runs_at_target(app).unwrap_or_else(|| {
+    (!in_force(app)).then(|| runs_at_target(app)).flatten().unwrap_or_else(|| {
         let (mut c, p) = default_styles(app);
         if let Some(size) = super::options_bar::new_type_size(app) {
             c.size_pt = size;
@@ -294,6 +296,7 @@ fn show_layer_toggles(app: &PhotocraftApp, chars: &[CharStyle], values: &mut Cha
 /// their runs together.
 fn several_type_layers(app: &PhotocraftApp) -> bool {
     app.ui.text_edit.is_none()
+        && !in_force(app)
         && app.session.active().is_some_and(|st| st.selected_layers().iter().filter(|id| text_layer(&st.doc, **id).is_some()).nth(1).is_some())
 }
 
@@ -353,9 +356,10 @@ fn shown_character_values(app: &PhotocraftApp, chars: &[CharStyle], missing: boo
     });
     let first = values.next().unwrap_or_default();
     let mut v = values.fold(first, |a, b| a.mixed_with(&b));
-    let k = shown_scale(app);
+    // The tool defaults have no layer transform.
+    let k = if in_force(app) { 1.0 } else { shown_scale(app) };
     // While a box over several layers is open, the size follows it (#25390); the leading was not measured there.
-    let size_k = shown_scale_in_box(app).unwrap_or(k);
+    let size_k = shown_scale_in_box(app).filter(|_| !in_force(app)).unwrap_or(k);
     v.size = v.size.map(|s| s * size_k);
     v.leading = v.leading.map(|l| match l {
         Leading::Fixed(p) => Leading::Fixed(p * k),
@@ -392,7 +396,7 @@ fn fonts_missing(app: &PhotocraftApp, chars: &[CharStyle]) -> bool {
     thread_local! {
         static LAST: std::cell::RefCell<Option<(u64, Vec<CharStyle>, bool)>> = const { std::cell::RefCell::new(None) };
     }
-    if target(app).is_none() {
+    if target(app).is_none() || in_force(app) {
         return false;
     }
     let Some(engine) = photocraft_text::try_shared() else { return false };
@@ -427,6 +431,7 @@ pub(super) fn paragraph_panel_values(app: &PhotocraftApp) -> ParagraphValues {
     let mut values = paragraph_values(app);
     if values.align.is_none()
         && app.ui.text_edit.is_none()
+        && !in_force(app)
         && let Some(st) = app.session.active()
     {
         // The normalized selection is already ordered from bottom to top.
@@ -453,6 +458,7 @@ pub(super) enum ListKind {
 pub(super) fn paragraph_panel_list(app: &PhotocraftApp) -> Option<ListKind> {
     let (_, mut paras) = target_styles(app);
     if app.ui.text_edit.is_none()
+        && !in_force(app)
         && let Some(st) = app.session.active()
         // The normalized selection is already ordered from bottom to top.
         && let Some(bottom) = st.selected_layers().iter().find_map(|&id| text_layer(&st.doc, id))
@@ -546,7 +552,7 @@ pub(super) fn layer_caps(app: &PhotocraftApp) -> Option<(Caps, bool)> {
 /// Otherwise use the target text layer. Use the tool default when the relevant layer is unavailable.
 pub(crate) fn anti_alias(app: &PhotocraftApp) -> Option<TextAntiAlias> {
     let bottom = if ordinary_layer_selection(app) { super::defaults::formatting_targets(app).first().map(|(t, _)| *t) } else { target_text(app) };
-    let name = match bottom {
+    let name = match bottom.filter(|_| !in_force(app)) {
         Some(t) => photocraft_engine::type_extra_cmds::aa_name(t.antialias).to_string(),
         None => app.ui.tool_options.type_aa.clone(),
     };
@@ -811,6 +817,7 @@ fn run(app: &mut PhotocraftApp, pending: Vec<Pending>) {
 /// Applies the Character controls' events in order, one history step per gesture.
 pub(crate) fn apply_character_events(app: &mut PhotocraftApp, events: &[EditEvent<CharacterChange>]) {
     super::options_bar::begin_size_gestures(app, events);
+    begin_gestures(app, events);
     let mut pending = Vec::new();
     let accepted: Vec<_> = events.iter().filter(|event| super::options_bar::gesture_matches_document(app, event)).cloned().collect();
     let mixed_capped = layer_caps(app).is_some_and(|(caps, mixed)| caps == Caps::AllCaps && mixed);
@@ -820,23 +827,28 @@ pub(crate) fn apply_character_events(app: &mut PhotocraftApp, events: &[EditEven
         _ => character_step(change),
     });
     run(app, pending);
+    finish_gestures(app, events);
     super::options_bar::finish_size_gestures(app, events);
 }
 
 /// Applies the Paragraph controls' events in order, one history step per gesture.
 pub(crate) fn apply_paragraph_events(app: &mut PhotocraftApp, events: &[EditEvent<ParagraphChange>]) {
+    begin_gestures(app, events);
     let mut pending = Vec::new();
     collect(&mut pending, events, paragraph_step);
     run(app, pending);
+    finish_gestures(app, events);
 }
 
 /// Applies the type bar's and the Type Options section's events in order, one history step per gesture.
 pub(crate) fn apply_bar_events(app: &mut PhotocraftApp, events: &[EditEvent<TypeBarChange>]) {
     super::options_bar::begin_size_gestures(app, events);
+    begin_gestures(app, events);
     let mut pending = Vec::new();
     let accepted: Vec<_> = events.iter().filter(|event| super::options_bar::gesture_matches_document(app, event)).cloned().collect();
     collect(&mut pending, &accepted, bar_step);
     run(app, pending);
+    finish_gestures(app, events);
     super::options_bar::finish_size_gestures(app, events);
 }
 

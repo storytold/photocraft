@@ -114,8 +114,12 @@ pub(super) fn default_style_params(app: &PhotocraftApp, o: &crate::state::ToolOp
 /// type settings instead of the tool's fresh defaults. Measured is only a click (not a paragraph
 /// box) with the Horizontal Type Mask over a horizontal text layer, so any other active layer
 /// gives `None` and today's tool options apply. The colour stays the foreground colour, as the
-/// rest of the create parameters do.
+/// rest of the create parameters do. A type preset chosen since the layer was selected wins over
+/// the layer (#31404).
 pub(super) fn mask_style_from_active_layer(app: &PhotocraftApp) -> Option<serde_json::Value> {
+    if super::chosen_preset::in_force(app) {
+        return None;
+    }
     let st = app.session.active()?;
     let t = text_layer(&st.doc, st.active_layer?)?;
     if t.orientation != photocraft_doc::text::Orientation::Horizontal {
