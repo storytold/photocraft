@@ -321,21 +321,12 @@ fn reduce(r: Rect, k: i32) -> Rect {
 pub(crate) fn preview_document(doc: &Document, k: u32) -> Document {
     fn scale_layer(l: &mut Layer, k: f32) {
         photocraft_engine::image_cmds::scale_effects_preview(&mut l.effects, 1.0 / k);
-        // Pattern tiles and offsets the style scaling leaves alone.
+        // Glow pattern tiles, which the style scaling leaves alone.
         for e in &mut l.effects.items {
-            match e {
-                Effect::OuterGlow(g) | Effect::InnerGlow(g) => {
-                    if let FxPaint::Pattern { scale, .. } = &mut g.paint {
-                        *scale /= k;
-                    }
-                }
-                Effect::BevelEmboss(b) => {
-                    if let Some(t) = &mut b.texture {
-                        t.phase = (t.phase.0 / k, t.phase.1 / k);
-                    }
-                }
-                Effect::PatternOverlay { phase, .. } => *phase = (phase.0 / k, phase.1 / k),
-                _ => {}
+            if let Effect::OuterGlow(g) | Effect::InnerGlow(g) = e
+                && let FxPaint::Pattern { scale, .. } = &mut g.paint
+            {
+                *scale /= k;
             }
         }
         l.effects.reference = l.effects.reference.map(|(x, y)| (x / f64::from(k), y / f64::from(k)));
