@@ -252,9 +252,16 @@ fn delete_anchor(s: &mut Session, p: &Value) -> Result<Value> {
     // A saved path may lose its last anchor and stay listed, empty; the Work Path, a shape's path,
     // a vector mask and a Type Path keep refusing it.
     let saved = p.get("name").and_then(Value::as_str).is_some_and(|n| !crate::vector_cmds::names_layer(p) && !crate::vector_cmds::is_work(Some(n)));
-    let segments = p.get("segments").and_then(Value::as_bool).unwrap_or(false);
+    let whole = p.get("whole").and_then(Value::as_bool).unwrap_or(false);
+    let segments = whole || p.get("segments").and_then(Value::as_bool).unwrap_or(false);
     let mut removed = false;
     let mut r = edit_path(s, CMD, p, "Delete Anchor Point", |path| {
+        // Every anchor of the subpath goes: as one after the other, down to this one, but in one edit (#33084).
+        let mut k = k;
+        if whole && let Some(sp) = path.subpaths.get_mut(k[0]).filter(|sp| k[1] < sp.knots.len()) {
+            sp.knots.truncate(1);
+            k[1] = 0;
+        }
         // The path's only anchor has no segments: it goes, or is refused, as without `segments`.
         let only = path.subpaths.iter().map(|sp| sp.knots.len()).fold(0, usize::saturating_add) <= 1;
         removed = if segments && !only {
@@ -435,7 +442,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "path.deleteAnchor",
             "Delete Anchor Point",
-            r#""subpath":i,"knot":j,"segments":bool=false (its neighbours are joined, keeping their handles; segments = ⌫/Delete on a selected anchor: its two segments go too, so a closed subpath opens there and an open one splits; a subpath's last anchor removes the subpath; the path's only anchor empties a saved path and is refused elsewhere) (the result also has subpathRemoved:bool)"#.into(),
+            r#""subpath":i,"knot":j,"segments":bool=false,"whole":bool=false (its neighbours are joined, keeping their handles; segments = ⌫/Delete on a selected anchor: its two segments go too, so a closed subpath opens there and an open one splits; whole = ⌫/Delete with every anchor of the subpath selected: the subpath goes; a subpath's last anchor removes the subpath; the path's only anchor empties a saved path and is refused elsewhere) (the result also has subpathRemoved:bool)"#.into(),
             delete_anchor,
         ),
         spec(

@@ -165,6 +165,8 @@ pub(crate) fn delete_selected_after_question(app: &mut PhotocraftApp, path: Path
 
 /// Deletes `order`, anchors of `path` sorted highest first, in one History step.
 fn delete_in_order(app: &mut PhotocraftApp, path: PathRef, mut order: Vec<[usize; 2]>, segments: bool) {
+    // A subpath with every anchor selected goes in one command: one per anchor takes minutes on a traced path.
+    let whole = if segments { take_whole_subpaths(app, path, &mut order) } else { Vec::new() };
     if segments {
         follow_opened_subpaths(app, path, &mut order);
     }
@@ -178,6 +180,9 @@ fn delete_in_order(app: &mut PhotocraftApp, path: PathRef, mut order: Vec<[usize
     let mut deleted = false;
     for anchor in &order {
         let mut params = anchor_params(app, path, segments, anchor);
+        if whole.contains(&anchor[0]) {
+            params["whole"] = json!(true);
+        }
         if let Some(key) = &key {
             params["coalesce"] = json!(key);
         }
@@ -214,6 +219,19 @@ fn delete_in_order(app: &mut PhotocraftApp, path: PathRef, mut order: Vec<[usize
                 .unwrap_or_else(|| DirectSelection { target: Some(path), ..Default::default() }),
         };
     }
+}
+
+/// The subpaths `order` (highest first) holds every anchor of; it keeps only the first anchor of each.
+fn take_whole_subpaths(app: &PhotocraftApp, path: PathRef, order: &mut Vec<[usize; 2]>) -> Vec<usize> {
+    let Some(current) = super::path_of(app, &path) else { return Vec::new() };
+    let count = |subpath: usize| current.subpaths.get(subpath).map_or(0, |sub| sub.knots.len());
+    let whole: Vec<usize> = order
+        .chunk_by(|a, b| a[0] == b[0])
+        .filter(|anchors| anchors.iter().rev().map(|[_, k]| *k).eq(0..count(anchors[0][0])))
+        .map(|anchors| anchors[0][0])
+        .collect();
+    order.retain(|[s, k]| *k == 0 || !whole.contains(s));
+    whole
 }
 
 /// A closed subpath that loses an anchor with its segments opens there and starts at the next anchor, which renumbers

@@ -121,7 +121,8 @@ fn delete_again_removes_the_rest_of_the_subpath_and_then_the_path() {
         assert_eq!((&ds.anchors, &ds.shown), (&vec![[0, 0], [0, 1], [0, 2]], &Some(vec![0])), "{tag}: the rest of the square is selected");
 
         press(&mut app, egui::Key::Delete);
-        assert_eq!(path1(&app).subpaths.len(), 2, "{tag}: only the square goes");
+        assert_eq!(anchors(&path1(&app)).first(), Some(&[400.0, 300.0]), "{tag}: the square goes");
+        assert_eq!(path1(&app).subpaths.len(), 2, "{tag}: both lines stay");
         assert_eq!((steps(&app), last_step(&app).as_deref()), (n + 2, Some("Delete Selection")), "{tag}");
 
         press(&mut app, egui::Key::Delete);
@@ -142,8 +143,10 @@ fn delete_again_after_anchors_of_two_subpaths_keeps_the_other_subpaths() {
     assert_eq!(app.ui.direct_selection.anchors, vec![[0, 2], [1, 1]]);
     press(&mut app, egui::Key::Delete);
     assert_eq!(app.ui.direct_selection.shown, Some(vec![0, 1, 2]), "the square and both halves of the line");
+    let n = steps(&app);
     press(&mut app, egui::Key::Delete);
     assert_eq!(anchors(&path1(&app)), vec![[400.0, 450.0], [700.0, 450.0]], "only the untouched line stays");
+    assert_eq!((steps(&app), last_step(&app).as_deref()), (n + 1, Some("Delete Selection")));
 }
 
 /// [`app`] with an open line of four anchors and one of two beside the square.
