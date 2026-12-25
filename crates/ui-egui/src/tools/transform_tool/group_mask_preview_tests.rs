@@ -1,13 +1,16 @@
 //! #27058: the masks of the groups around a transformed layer stay in place while its box is open.
 //! Each case compares what the open box shows with the document after the commit.
 
+use photocraft_color::BlendMode;
 use photocraft_doc::vector::{Path, Subpath};
 use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerMask, VectorMask};
 use photocraft_geom::Rect;
+use photocraft_geom::warp::{BezierMesh, Warp};
 use serde_json::json;
 
 use super::several_preview_stack_order_tests::{document_at, move_box, open_box, preview_points};
 use crate::PhotocraftApp;
+use crate::tools::transform_tool::warp::set_warp;
 use crate::tools::transform_tool::{commit, follow_edits, leave_warp, navigator_shapes, styled_composite};
 
 const KINDS: [&str; 4] = ["pixels", "type", "shape", "smart object"];
@@ -324,6 +327,34 @@ fn warp_mode_keeps_the_mask_in_a_flattened_layers_texels() {
     assert_eq!(opaque(&app), whole);
     move_box(&mut app, 20.0, 10.0);
     compare(&mut app, 1.0, "after Warp");
+}
+
+/// Under a layer that blends with it, a warped layer is composited in its group: the group's mask hides it
+/// there and is not in its texels as well, also when the blend mode is set in Warp.
+#[test]
+fn a_groups_mask_applies_once_to_a_warped_layer_under_a_blended_one() {
+    for kind in ["pixels", "shape", "smart object"] {
+        for set_in_warp in [false, true] {
+            let (mut app, id) = document(kind);
+            group(&mut app, |g| g.mask = Some(hiding(Rect::new(60, 0, 200, 160))));
+            let mut band = pixels("band", Rect::new(0, 60, 200, 80), [0.2, 0.9, 0.4, 1.0]);
+            let above = band.id;
+            band.blend = if set_in_warp { BlendMode::Normal } else { BlendMode::Multiply };
+            add(&mut app, band);
+            app.session.execute("layer.select", json!({ "layer": id.0 })).unwrap();
+            open_box(&mut app);
+            let ctx = app.ctx().clone();
+            crate::tools::transform_tool::enter_warp(&mut app, &ctx).unwrap();
+            if set_in_warp {
+                edit(&mut app, |doc| doc.layer_mut(above).unwrap().blend = BlendMode::Multiply);
+                follow_edits(&mut app);
+            }
+            // To the left: what the mask hid before the warp shows.
+            let b = app.ui.transform.as_ref().unwrap().rect_array();
+            set_warp(&mut app, Warp::custom(BezierMesh::identity(b, 1, 1).map_points(|[x, y]| [x - 24.0, y]), b));
+            compare(&mut app, 1.0, &format!("{kind}, blend mode set in Warp: {set_in_warp}"));
+        }
+    }
 }
 
 /// The Navigator draws the masked composite in place of the bare pixels, at its own scale.
