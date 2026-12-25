@@ -16,7 +16,7 @@ use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
 mod validation;
-pub(crate) use validation::validate_params;
+pub(crate) use validation::{validate_params, validate_stored_params};
 
 fn f(p: &Value, k: &str, d: f32) -> f32 {
     p.get(k).and_then(Value::as_f64).map_or(d, |v| v as f32)
@@ -489,6 +489,18 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     let mut fp = params_for(id, p).ok_or_else(|| EngineError::Other(format!("unknown filter {id}")))?;
     crate::filters_ext::resolve(s, &mut fp, p)?;
     let layer = crate::commands::layer_param(s, p)?;
+    if id == "filter.blur.surfaceBlur"
+        && let FilterParams::SurfaceBlur { radius, .. } = &mut fp
+    {
+        if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+            && s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| matches!(l.content, LayerContent::Smart(_)))
+        {
+            validate_stored_params(id, p)?;
+        }
+        // A script goes past the dialog's 100 px, up to 225 as measured, and 0 changes nothing (#32145). Saved smart filters
+        // keep the limits in `plain_params`.
+        *radius = f(p, "radius", 5.0).clamp(0.0, 225.0);
+    }
     // A filter on a generative layer's pixels waits for Rasterize (#17243), on the layer the call
     // names and whatever the Channels panel targets: the precondition judges the active layer, and
     // the filter would change only the variation showing, which picking another one would lose.

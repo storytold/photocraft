@@ -165,6 +165,7 @@ fn filter_params(cmd: &str, command: &str, raw: &Value) -> Result<Value> {
     let spec = crate::commands::find(command).ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: format!("unknown filter {command}") })?;
     crate::param_check::check(spec, &params)?;
     crate::filters::validate_params(command, &params)?;
+    crate::filters::validate_stored_params(command, &params)?;
     Ok(params)
 }
 

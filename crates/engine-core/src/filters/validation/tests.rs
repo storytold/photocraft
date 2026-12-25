@@ -83,8 +83,6 @@ fn core_filter_numbers_reject_wrong_types_and_documented_range_violations() {
         ("blur.radialBlur", "amount", 1.0, 100.0),
         ("blur.radialBlur", "centerX", 0.0, 1.0),
         ("blur.radialBlur", "centerY", 0.0, 1.0),
-        ("blur.surfaceBlur", "radius", 1.0, 100.0),
-        ("blur.surfaceBlur", "threshold", 2.0, 255.0),
         ("sharpen.unsharpMask", "amount", 1.0, 500.0),
         ("sharpen.unsharpMask", "radius", 0.1, 1000.0),
         ("sharpen.unsharpMask", "threshold", 0.0, 255.0),
