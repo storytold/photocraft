@@ -1,5 +1,5 @@
-//! Color Lookup is greyed and refused in Grayscale, Indexed, Multichannel and Bitmap (#25615): refused, with a reason that names the mode and no change, in Grayscale, Indexed Color, Multichannel, Bitmap documents; made as
-//! before in the modes that keep it.
+//! Layer > New Adjustment Layer > Color Lookup is greyed and refused in Grayscale, Indexed Color, Multichannel and
+//! Bitmap documents (#25615), with a reason that names the mode and no change; RGB, CMYK and Lab still make the layer.
 
 use photocraft_doc::{Adjustment, LayerContent};
 use serde_json::json;
