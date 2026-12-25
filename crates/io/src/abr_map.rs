@@ -16,8 +16,8 @@ use craft_psd::descriptor::{Descriptor, Value};
 use craft_psd::patterns::PsdPattern;
 use photocraft_color::BlendMode;
 use photocraft_paint::{
-    BrushPreset, BrushSettings, Control, DualBrush, Dynamic, GrayTile, MaskMode, MixerSettings, Pattern, PatternStyle, Pose, PresetCaptures, ShapeDynamics,
-    TipShape, Transfer,
+    BristleShape, BristleTip, BrushPreset, BrushSettings, Control, DualBrush, Dynamic, GrayTile, MaskMode, MixerSettings, Pattern, PatternStyle, Pose,
+    PresetCaptures, ShapeDynamics, TipShape, Transfer,
 };
 
 use crate::effects_map::blend_from_id;
@@ -187,7 +187,6 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
 /// Brush tip kinds that PhotoCraft does not implement yet (#25339, #1660).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum UnsupportedTip {
-    Bristle,
     Erodible,
     Airbrush,
 }
@@ -195,18 +194,14 @@ enum UnsupportedTip {
 impl UnsupportedTip {
     fn label(self) -> &'static str {
         match self {
-            Self::Bristle => "bristle",
             Self::Erodible => "erodible",
             Self::Airbrush => "airbrush",
         }
     }
 }
 
-/// Identify an unsupported tip descriptor (`dBrush` = bristle; `dTips` = erodible or airbrush).
+/// Identify an unsupported tip descriptor (`dTips` = erodible or airbrush).
 fn unsupported_tip(t: &Descriptor) -> Option<UnsupportedTip> {
-    if t.class_id.is("dBrush") {
-        return Some(UnsupportedTip::Bristle);
-    }
     if !t.class_id.is("dTips") {
         return None;
     }
@@ -361,10 +356,33 @@ struct Mapper<'a> {
     tips: std::collections::HashMap<*const AbrSample, (photocraft_paint::tile::GrayTile, f32)>,
 }
 
+/// The bristles of a `dBrush` tip object; a setting the file leaves out takes our default. The values are fractions,
+/// or percentages where the file says so.
+fn bristle_tip(t: &Descriptor) -> Option<BristleTip> {
+    if !t.class_id.is("dBrush") {
+        return None;
+    }
+    let d = BristleTip::default();
+    let amount = |keys: [&str; 2], default: f32| {
+        let Some(k) = keys.into_iter().find(|k| num(t, k).is_some()) else { return default };
+        let percent = matches!(get(t, k), Some(Value::UnitFloat { unit, .. }) if unit == b"#Prc");
+        if percent { pct(t, k).unwrap_or(default) } else { num(t, k).map_or(default, |v| v as f32) }
+    };
+    let shape = num(t, "Shp ").or_else(|| num(t, "shape")).filter(|v| *v >= 0.0);
+    let tip = BristleTip {
+        shape: shape.and_then(|v| BristleShape::ALL.get(v as usize).copied()).unwrap_or(d.shape),
+        density: amount(["Dnst", "density"], d.density),
+        length: amount(["Lngt", "length"], d.length),
+        thickness: amount(["Thck", "thickness"], d.thickness),
+        stiffness: amount(["Stfn", "stiffness"], d.stiffness),
+    };
+    Some(tip.clamped())
+}
+
 /// The name the file gives the sampled `tip` of the tip object `t`, not the preset's (#20184): `None`
 /// for a computed or an unnamed tip.
 fn sampled_tip_name(t: &Descriptor, tip: &TipShape) -> Option<String> {
-    let name = text(t, "Nm  ").filter(|_| !matches!(tip, TipShape::Round))?;
+    let name = text(t, "Nm  ").filter(|_| tip.bitmap().is_some())?;
     Some(name.trim().to_string()).filter(|n| !n.is_empty())
 }
 
@@ -465,6 +483,30 @@ impl Mapper<'_> {
         }
     }
 
+    /// The main tip of a preset (`Brsh`) onto `b`; `None` when the file's tip can't be read.
+    fn main_tip(&mut self, t: &Descriptor, b: &mut BrushSettings) -> Option<()> {
+        // Only the main tip: a dual tip can't be made of bristles.
+        let (tip, sampled_size) = match bristle_tip(t) {
+            Some(tip) => (TipShape::Bristle(tip), None),
+            None => self.tip_shape(t)?,
+        };
+        b.tip_name = sampled_tip_name(t, &tip);
+        b.tip = tip.into();
+        b.size = num(t, "Dmtr").map(|v| v as f32).or(sampled_size).unwrap_or(b.size).clamp(0.5, 5000.0);
+        if let Some(v) = pct(t, "Hrdn") {
+            b.hardness = v.clamp(0.0, 1.0);
+        }
+        b.angle = num(t, "Angl").unwrap_or(0.0) as f32;
+        b.roundness = pct(t, "Rndn").unwrap_or(1.0).clamp(0.01, 1.0);
+        // `Intr` off = the Spacing checkbox is off: the pointer's speed sets the spacing.
+        b.spacing = pct(t, "Spcn").unwrap_or(0.25).clamp(0.01, 10.0);
+        b.spacing_enabled = boolean(t, "Intr") != Some(false);
+        b.flip_x = boolean(t, "flipX").unwrap_or(false);
+        b.flip_y = boolean(t, "flipY").unwrap_or(false);
+        b.fit_to_tip();
+        Some(())
+    }
+
     /// The brush of one preset, and whether it captures tool settings.
     fn preset(&mut self, d: &Descriptor) -> Option<(BrushSettings, bool)> {
         for (k, _) in &d.items {
@@ -475,20 +517,7 @@ impl Mapper<'_> {
         }
         let mut b = BrushSettings { pressure_size: false, spacing: 0.25, ..Default::default() };
         if let Some(t) = obj(d, "Brsh") {
-            let (tip, sampled_size) = self.tip_shape(t)?;
-            b.tip_name = sampled_tip_name(t, &tip);
-            b.tip = tip.into();
-            b.size = num(t, "Dmtr").map(|v| v as f32).or(sampled_size).unwrap_or(b.size).clamp(0.5, 5000.0);
-            if let Some(v) = pct(t, "Hrdn") {
-                b.hardness = v.clamp(0.0, 1.0);
-            }
-            b.angle = num(t, "Angl").unwrap_or(0.0) as f32;
-            b.roundness = pct(t, "Rndn").unwrap_or(1.0).clamp(0.01, 1.0);
-            // `Intr` off = the Spacing checkbox is off: the pointer's speed sets the spacing.
-            b.spacing = pct(t, "Spcn").unwrap_or(0.25).clamp(0.01, 10.0);
-            b.spacing_enabled = boolean(t, "Intr") != Some(false);
-            b.flip_x = boolean(t, "flipX").unwrap_or(false);
-            b.flip_y = boolean(t, "flipY").unwrap_or(false);
+            self.main_tip(t, &mut b)?;
         }
         // Shape Dynamics.
         if boolean(d, "useTipDynamics") == Some(true) {

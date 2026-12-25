@@ -59,7 +59,7 @@ fn library_tip_bytes(s: &Session) -> (usize, u64, u64) {
             match t {
                 TipShape::Sampled(g) => add(Some(g), None),
                 TipShape::Stored(r) => add(r.full.as_deref(), Some(&r.preview)),
-                TipShape::Round => {}
+                TipShape::Round | TipShape::Bristle(_) => {}
             }
         }
         match &b.texture.pattern {

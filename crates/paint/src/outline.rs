@@ -57,6 +57,24 @@ pub fn tip_outline(b: &BrushSettings, full: bool) -> Option<Vec<Vec<[f32; 2]>>> 
                 .collect();
             Some(vec![ring])
         }
+        TipShape::Bristle(t) => {
+            // The normal cursor is the brush head: as wide as the Size across the stroke at Angle 0, thinner along it for
+            // a flat one. The full outline takes in everything the bristles cover (their dots, the spread of a fan and the
+            // slant of an angle), which depends on the size.
+            let ring = if full {
+                // Tip-local like the traced prints: across the stroke grows downward in the print, upward here.
+                t.footprint(b.size).into_iter().map(|[along, across]| rotate(along, -across, sn, cs)).collect()
+            } else {
+                let depth = t.shape.depth();
+                (0..ELLIPSE_SEGMENTS)
+                    .map(|i| {
+                        let t = std::f32::consts::TAU * i as f32 / ELLIPSE_SEGMENTS as f32;
+                        rotate(t.cos() * depth, t.sin(), sn, cs)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            (ring.len() >= 3).then(|| vec![ring])
+        }
         TipShape::Sampled(_) | TipShape::Stored(_) => {
             let t = b.tip.bitmap()?;
             if !t.is_valid() {
@@ -65,6 +83,11 @@ pub fn tip_outline(b: &BrushSettings, full: bool) -> Option<Vec<Vec<[f32; 2]>>> 
             trace(t, if full { FULL_THRESHOLD } else { HALF_THRESHOLD }, (sn, cs, fx, fy, ro))
         }
     }
+}
+
+/// A tip-local point (y up) turned CCW by the angle, as a screen point (y down).
+fn rotate(lx: f32, ly: f32, sn: f32, cs: f32) -> [f32; 2] {
+    [lx * cs - ly * sn, -(lx * sn + ly * cs)]
 }
 
 /// The whole pixels one aliased (Pencil) dab of `b` fills in a target of `format`, for its cursor
@@ -95,7 +118,9 @@ pub fn aliased_outline(b: &BrushSettings, format: Option<PixelFormat>) -> Option
     b.noise = false;
     // On the grid, where a click at the origin lands: a square tip's block hangs on the dab's own point.
     let (x, y) = crate::grid_center(0.0, 0.0, b.size);
-    let mut dab = crate::Dab::round(Point::new(f64::from(x), f64::from(y)), (b.size / 2.0).max(0.5), 1.0);
+    // A bristle tip's print spans its reach in brush sizes, and a dab's radius is scaled by it (`DabBuilder::touch_down`).
+    let radius = (b.size / 2.0).max(0.5) * b.tip.reach();
+    let mut dab = crate::Dab::round(Point::new(f64::from(x), f64::from(y)), radius, 1.0);
     dab.angle = b.angle.to_radians();
     dab.roundness = b.roundness.clamp(0.01, 1.0);
     dab.flip_x = b.flip_x;
@@ -726,6 +751,13 @@ mod tests {
             BrushSettings { size: 9.0, square: true, ..Default::default() },
             BrushSettings { size: 12.5, square: true, ..Default::default() },
         ]);
+        // A bristle tip's print is wider than its Size (a fan's by 1.75 times, the other shapes' by 1.25): the click paints all of it.
+        for shape in crate::BristleShape::ALL {
+            for size in [6.0, 12.0] {
+                let tip = crate::BristleTip { shape, ..Default::default() };
+                brushes.push(BrushSettings { size, tip: TipShape::Bristle(tip).into(), ..Default::default() });
+            }
+        }
         for b in &brushes {
             for fmt in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F] {
                 let rings = aliased_outline(b, Some(fmt)).unwrap_or_default();

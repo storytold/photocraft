@@ -6,6 +6,7 @@ use craft::behavior::{CancelReason, PointerButton};
 use craft::keymap::Mods;
 use craft::ui::runtime::windows::{Released, WindowHost};
 use egui::{Key, Modifiers};
+use photocraft_engine::paint::MAX_BRUSH_SIZE;
 use serde_json::json;
 
 use super::*;

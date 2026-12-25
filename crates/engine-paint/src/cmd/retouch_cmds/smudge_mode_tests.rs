@@ -219,3 +219,20 @@ fn a_transparent_pixel_takes_the_smudged_colour() {
         }
     }
 }
+
+/// #28359: a fan tip's bristles reach past half its Size, and they smudge there too.
+#[test]
+fn smudge_works_under_the_outer_bristles_of_a_fan() {
+    let mut s = two_tone(8, "rgb", RED, BLUE);
+    let before = image(&s);
+    let tip = json!({"bristle": {"shape": "roundFan", "density": 1.0, "thickness": 2.0}});
+    // The stroke paints with the session brush: only the shared params (Size, Spacing in %) are the command's own.
+    s.execute("tools.setBrush", json!({"tip": tip})).unwrap();
+    s.execute("paint.smudge", json!({"points": [[80, 30], [130, 30]], "strength": 80, "size": 30, "spacing": 5})).unwrap();
+    let after = image(&s);
+    // Beyond the Size's half (15 px) and the 2 px the buffer adds.
+    let changed = |rows: std::ops::Range<usize>| rows.flat_map(|y| (0..200).map(move |x| y * 200 + x)).any(|i| before[i] != after[i]);
+    assert!(changed(25..35), "the middle is smudged");
+    assert!(changed(8..12), "the outer bristles smudge above the Size");
+    assert!(changed(49..52), "and below it");
+}

@@ -66,7 +66,7 @@ impl PhotocraftApp {
         // ⇧[ / ⇧] step its hardness there too (#20341); the painting tools keep the no-op for sampled tips.
         if matches!(id, "tools.decreaseBrushHardness" | "tools.increaseBrushHardness")
             && self.ui.tool == state::Tool::SelectionBrush
-            && self.session.tools.brush.tip.bitmap().is_some()
+            && !matches!(*self.session.tools.brush.tip, photocraft_engine::paint::TipShape::Round)
         {
             let next = photocraft_engine::brush_key_cmds::hardness_step(self.session.tools.brush.hardness, id == "tools.increaseBrushHardness");
             return self.run_command_typed("tools.setBrush", json!({"hardness": next}));
