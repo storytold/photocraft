@@ -765,15 +765,16 @@ pub(crate) fn has_gradient_map_target(s: &Session) -> std::result::Result<(), St
 }
 
 /// Gradient Map's precondition for a call with `p`, its target filled in from the Channels panel:
-/// like [`has_adjustable`], except that a pixel target is unavailable in 32-bit and Indexed Color
-/// documents and on a hidden pixel layer (#14696). An alpha channel or Quick Mask target keeps
-/// [`has_adjustable`] alone, as before. `None` for a layer or filter mask, which keep their own
-/// checks. Layers inside hidden groups keep today's behaviour.
+/// like [`has_adjustable`], except that every target is unavailable in 32-bit and Indexed Color
+/// documents and a pixel target on a hidden pixel layer (#14696). An alpha channel or Quick Mask
+/// target is otherwise [`has_adjustable`]'s. `None` for a layer or filter mask, which keep their
+/// own checks (with the same document refusal). Layers inside hidden groups keep today's
+/// behaviour.
 pub(crate) fn gradient_map_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
     use crate::channel_cmds::Target;
     match crate::channel_cmds::target_of(p) {
         Target::Mask | Target::FilterMask => None,
-        Target::Alpha(_) | Target::QuickMask => Some(has_adjustable(s)),
+        Target::Alpha(_) | Target::QuickMask => Some(gradient_map_document_allowed(s).and_then(|()| has_adjustable(s))),
         Target::Pixels => Some(gradient_map_pixels_enabled(s, p)),
     }
 }

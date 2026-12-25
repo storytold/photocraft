@@ -442,3 +442,35 @@ fn the_command_list_greys_gradient_map_on_a_32bit_mask_target() {
     let listed = crate::commands::find("image.adjustments.gradientMap").map(|c| (c.enabled)(&s));
     assert!(listed.as_ref().is_some_and(|r| r.as_ref().is_err_and(|why| why.contains("32-bit"))), "{listed:?}");
 }
+
+#[test]
+fn gradient_map_disabled_and_refused_on_alpha_and_quick_mask_targets_in_32bit_and_indexed_documents() {
+    for (label, depth) in [("32-bit", 32), ("Indexed", 8)] {
+        for target in ["alpha", "quickMask"] {
+            let mut s = new_doc(depth, "rgb");
+            s.execute("channel.new", json!({"name": "A"})).unwrap();
+            if target == "alpha" {
+                s.execute("channel.target", json!({"channel": 0})).unwrap();
+            } else {
+                s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+            }
+            if label == "Indexed" {
+                // No command makes a channel in an Indexed document: the mode is set directly.
+                s.edit("mode", |doc, _| {
+                    doc.mode = ColorMode::Indexed;
+                    Ok(())
+                })
+                .unwrap();
+            }
+            let steps = s.active().unwrap().history.past_len();
+            let name = format!("{label} {target}");
+
+            assert!(!s.is_enabled("image.adjustments.gradientMap"), "{name} must grey out Gradient Map");
+            let listed = crate::commands::find("image.adjustments.gradientMap").map(|c| (c.enabled)(&s));
+            assert!(listed.as_ref().is_some_and(|r| r.is_err()), "{name} command list: {listed:?}");
+            let err = s.execute("image.adjustments.gradientMap", gradient_params()).unwrap_err();
+            assert!(err.to_string().contains(label), "{name} error: {err}");
+            assert_eq!(s.active().unwrap().history.past_len(), steps, "{name} must not add history");
+        }
+    }
+}
