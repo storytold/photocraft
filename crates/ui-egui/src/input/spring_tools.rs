@@ -169,6 +169,12 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
         ctx.request_repaint();
         return;
     }
+    // Waiting Remove strokes keep the held tool: springing back would drop them without a word. It goes back once they
+    // are applied or reset (#33029).
+    if crate::retouch_ui::bar::strokes_wait(app) {
+        app.ui.spring = Some(s);
+        return;
+    }
     crate::panels::options_bar::fill::commit_bucket_mode(app);
     // Springing back is a tool switch: the held tool's stroke end is not the restored tool's Shift-click anchor (#17669).
     app.last_stroke_end = None;

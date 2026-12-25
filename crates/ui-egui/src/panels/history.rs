@@ -227,7 +227,8 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
             ("history.newSnapshot", json!({}))
         }
         HistoryEvent::NewDocument => {
-            if waits {
+            // Held before its picker opens, not only when the picked state runs.
+            if waits || crate::retouch_ui::wait::blocks(app, "history.newDocument") {
                 return;
             }
             // Keep the existing recordable command while Actions is recording. A picker
@@ -243,6 +244,10 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
         }
         _ => return,
     };
+    // Waiting Remove strokes hold what would change the image under them; the status bar keeps their hint (#33029).
+    if crate::retouch_ui::wait::blocks(app, cmd) {
+        return;
+    }
     match app.run(cmd, params) {
         Err(e) => {
             app.ui.status = e;
