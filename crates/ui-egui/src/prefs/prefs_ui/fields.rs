@@ -73,6 +73,7 @@ const GENERAL_KEY_ORDER: &[&str] = &[
     "colorPicker",
     "imageInterpolation",
     "autoShowHomeScreen",
+    "useLegacyNewDocumentInterface",
     "skipTransformWhenPlacing",
     "useLegacyFreeTransform",
     "beepWhenDone",
@@ -83,8 +84,9 @@ const GENERAL_KEY_ORDER: &[&str] = &[
 
 /// The Options box of General (#25918): its left column, then its right one, with the reference application's labels.
 /// Settings PhotoCraft lacks leave their slot out.
-const GENERAL_OPTIONS_LEFT: [(&str, &str); 3] = [
+const GENERAL_OPTIONS_LEFT: [(&str, &str); 4] = [
     ("autoShowHomeScreen", "Auto show the Home Screen"),
+    ("useLegacyNewDocumentInterface", "Use Legacy “New Document” Interface"),
     ("skipTransformWhenPlacing", "Skip Transform when Placing"),
     ("useLegacyFreeTransform", "Use Legacy Free Transform"),
 ];
