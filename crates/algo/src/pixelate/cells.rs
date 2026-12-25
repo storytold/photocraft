@@ -60,7 +60,10 @@ impl Grid {
                 let point = cell_point(gx, gy, cell, seed, origin);
                 let (sx, sy) = (point.0.floor() as i32, point.1.floor() as i32);
                 let mut color = [0.0; MAXC];
-                let sampled = sample(sx, sy, color.get_mut(..n)?);
+                // Crystallize cells take their colour from the point only when it is opaque; a transparent
+                // or partly transparent point would paint its cell with the empty colour. Such cells average
+                // their visible pixels instead. Pointillize keeps sampling its dots' points as before.
+                let sampled = sample(sx, sy, color.get_mut(..n)?) && (dots || !ctx.alpha || color[n - 1] >= 1.0);
                 let radius = if dots {
                     let j = (hash01(gx, gy, 17, seed) - 0.5) * 0.08;
                     for value in color.iter_mut().take(cc) {
@@ -262,6 +265,8 @@ fn crystallize_grid(src: &Image, out: Rect, ctx: &Ctx, cell: f32, grid: &Grid) -
     let b = ctx.bounds;
     let origin = (b.x0 as f32, b.y0 as f32);
     let mut result = if src.rect == out { src.data.clone() } else { src.crop(out) };
+    // Only colour is written: each pixel keeps its own alpha.
+    let colour = n.saturating_sub(usize::from(ctx.alpha));
     let width = out.width() as usize;
     let stride = width.checked_mul(n)?;
     let columns = runs(out, origin.0, cell);
@@ -300,7 +305,7 @@ fn crystallize_grid(src: &Image, out: Rect, ctx: &Ctx, cell: f32, grid: &Grid) -
             }
             let site = grid.sites.get(owner as usize)?;
             if site.sampled {
-                pixel.copy_from_slice(site.color.get(..n)?);
+                pixel.get_mut(..colour)?.copy_from_slice(site.color.get(..colour)?);
             }
         }
     }
