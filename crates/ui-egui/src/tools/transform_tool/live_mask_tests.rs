@@ -7,16 +7,20 @@ enum Visibility {
     Mask,
 }
 
-/// A fixture-only revision change for exercising the compositor's refresh. The captured
-/// transform target stays locked, and arbitrary document edits still go through Session's guard.
+/// Simulate a visibility revision for the compositor tests. The production guard blocks
+/// arbitrary document edits, so set up the fixture with it suspended and restore it before drawing.
 fn change_fixture_visibility(app: &mut PhotocraftApp, layer: LayerId, kind: Visibility, visible: bool) {
-    let st = app.session.active_mut().unwrap();
-    let layer = Arc::make_mut(&mut st.doc).layer_mut(layer).unwrap();
-    match kind {
-        Visibility::Layer => layer.visible = visible,
-        Visibility::Mask => layer.mask.as_mut().unwrap().enabled = visible,
-    }
-    st.revision += 1;
+    let guard = app.session.active_mut().unwrap().channel_transform.take();
+    let edit = app.session.edit("Visibility fixture", |doc, _| {
+        let layer = doc.layer_mut(layer).unwrap();
+        match kind {
+            Visibility::Layer => layer.visible = visible,
+            Visibility::Mask => layer.mask.as_mut().unwrap().enabled = visible,
+        }
+        Ok(())
+    });
+    app.session.active_mut().unwrap().channel_transform = guard;
+    edit.unwrap();
 }
 
 #[test]
