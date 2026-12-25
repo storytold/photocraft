@@ -70,6 +70,9 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
     let (start, end) = (edit.anchor.min(edit.caret), edit.anchor.max(edit.caret));
     let (session, layer) = (edit.session.clone(), LayerId(edit.layer));
     let text = current_text(app, layer)?;
+    // A text change since the marks were hidden shows both marks before this toggle reads them (a control request can
+    // come before the frame that would do it).
+    sync(app, layer);
     let show = if start == end { line_hidden(app) } else { highlight_hidden(app, start, end) };
     app.canvas_tools.type_tool.hidden_marks = (!show).then_some(HiddenMarks { session, selection: Some([start, end]), text });
     Some(Ok(json!({"typeEditMarks": show})))

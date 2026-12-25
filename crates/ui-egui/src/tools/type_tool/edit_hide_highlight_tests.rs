@@ -91,6 +91,15 @@ fn the_extras_key_hides_the_marks_of_the_open_edit() {
     crate::menus::invoke(h.state_mut(), &ctx, "edit.redo", json!({})).unwrap();
     h.run_steps(3);
     assert_eq!(marks(&mut h), (false, true), "a text change by Redo shows the line");
+    press(&mut h, command, Key::H);
+    assert_eq!(marks(&mut h), (false, false), "hidden before a request pair");
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.undo", json!({})).unwrap();
+    let reply = crate::menus::invoke(h.state_mut(), &ctx, "view.extras", json!({})).unwrap();
+    assert_eq!(reply, json!({"typeEditMarks": false}), "a text change shows the marks before the next toggle reads them");
+    h.run_steps(3);
+    assert_eq!(marks(&mut h), (false, false), "and that toggle hides them");
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.redo", json!({})).unwrap();
+    h.run_steps(3);
     crate::type_tool::commit(h.state_mut());
     crate::type_tool::edit_active(h.state_mut(), &ctx).unwrap();
     select(&mut h, 0, 4);
