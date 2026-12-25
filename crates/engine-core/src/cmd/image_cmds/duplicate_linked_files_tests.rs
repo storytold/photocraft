@@ -71,6 +71,28 @@ fn a_copy_still_updates_from_a_file_linked_by_a_relative_path() {
 }
 
 #[test]
+fn a_copy_of_two_links_to_one_file_remembers_the_older_version_read() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("art.png").to_string_lossy().into_owned();
+    let (older, newer) = ((90, 1_000), (80, 2_000));
+    // Whichever of the two layers, the relative or the absolute link, read the file last.
+    for (relative, absolute) in [(older, newer), (newer, older)] {
+        let mut s = poster(folder.path());
+        s.execute("file.placeLinked", json!({"path": file})).unwrap();
+        s.edit("stamps", |doc, _| {
+            doc.metadata.linked_stamps.insert("art.png".into(), relative);
+            doc.metadata.linked_stamps.insert(file.clone(), absolute);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("image.duplicate", json!({})).unwrap();
+        assert_eq!(links(&s), [file.clone(), file.clone()]);
+        let kept = s.active().unwrap().doc.metadata.linked_stamps.get(&file).copied();
+        assert_eq!(kept, Some(older), "the copy still knows that one of its layers is out of date");
+    }
+}
+
+#[test]
 fn a_copy_keeps_links_that_name_no_file_beside_the_original() {
     let folder = tempfile::tempdir().unwrap();
     let mut s = poster(folder.path());

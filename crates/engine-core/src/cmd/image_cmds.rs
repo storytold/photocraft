@@ -1899,33 +1899,31 @@ fn change_depth_with(doc: &mut Document, depth: SampleType, working: &craft_cms:
 /// Points the linked smart objects of `doc`, a copy without a file of its own, straight at their files: a link stored
 /// relative to `original`, the path of the document `doc` was copied from, has no folder to start from in the copy
 /// (#32581). A path that is not followed stays as it is, as do the ids of files a PSD holds in its linked-layer
-/// blocks. Each layer needs an id of its own ([`reidentify_copied_layers`]).
+/// blocks.
 fn follow_links_from(doc: &mut Document, original: Option<&str>) {
     let Some(original) = original.map(std::path::Path::new) else { return };
     let items = photocraft_io::linked::item_uuids(&doc.metadata);
-    let relative: Vec<(LayerId, String, String)> = doc
-        .walk()
-        .into_iter()
-        .filter_map(|(_, _, l)| {
-            let LayerContent::Smart(sm) = &l.content else { return None };
-            let SmartSource::Linked { path } = &sm.source else { return None };
-            // Relative: it resolves, but only from a document's folder.
-            if items.contains(path) || crate::doc_path::resolve_in(path, None) != Err(NotFollowed::NoDocumentFolder) {
-                return None;
+    let stamps = &mut doc.metadata.linked_stamps;
+    for_each_layer(&mut doc.layers, &mut |l| {
+        let LayerContent::Smart(sm) = &mut l.content else { return };
+        let SmartSource::Linked { path } = &mut sm.source else { return };
+        // Relative: it resolves, but only from a document's folder.
+        if items.contains(path) || crate::doc_path::resolve_in(path, None) != Err(NotFollowed::NoDocumentFolder) {
+            return;
+        }
+        let Ok(file) = crate::doc_path::resolve_in(path, Some(original)) else { return };
+        let Some(file) = file.to_str().map(str::to_string) else { return };
+        // What the layer last read of the file goes along, so a file changed since still shows as out of date. When
+        // another link to the file read a different version of it, the older one is kept: the file shows as out of date
+        // as long as one of its layers is.
+        if let Some(stamp) = stamps.get(path).copied() {
+            let kept = stamps.entry(file.clone()).or_insert(stamp);
+            if stamp.1 < kept.1 {
+                *kept = stamp;
             }
-            let file = crate::doc_path::resolve_in(path, Some(original)).ok()?;
-            Some((l.id, path.clone(), file.to_str()?.to_string()))
-        })
-        .collect();
-    for (id, stored, file) in relative {
-        // What the layer last read of the file goes along, so a file changed since still shows as out of date.
-        if let Some(stamp) = doc.metadata.linked_stamps.get(&stored).copied() {
-            doc.metadata.linked_stamps.insert(file.clone(), stamp);
         }
-        if let Some(LayerContent::Smart(sm)) = doc.layer_mut(id).map(|l| &mut l.content) {
-            sm.source = SmartSource::Linked { path: file };
-        }
-    }
+        *path = file;
+    });
 }
 
 /// Image → Duplicate.
