@@ -925,15 +925,14 @@ fn inside_canvas(rect: Rect, width: u32, height: u32) -> Rect {
 /// The engine command of a selection a tool made: the one `SelectEvent::Commit` mapping. `tool` names the History
 /// step (Single Row, Polygonal Lasso, Patch Tool) and picks the options the bar has for it.
 pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionShape, op: SelectionOperation) {
-    // With no selection to intersect, a single-line marquee starts a new selection (#18176).
-    let op = if matches!(tool, Tool::SingleRowMarquee | Tool::SingleColumnMarquee)
-        && op == SelectionOperation::Intersect
-        && app.session.active().is_some_and(|state| state.doc.selection.is_none())
-    {
-        SelectionOperation::New
-    } else {
-        op
+    // With nothing selected, a marquee in Subtract mode starts a new selection (#33059), and so does a
+    // single-line marquee in Intersect mode (#18176); a box in Intersect mode (not measured) selects nothing.
+    let starts_new = match op {
+        SelectionOperation::Subtract => matches!(tool, Tool::RectMarquee | Tool::EllipseMarquee | Tool::SingleRowMarquee | Tool::SingleColumnMarquee),
+        SelectionOperation::Intersect => matches!(tool, Tool::SingleRowMarquee | Tool::SingleColumnMarquee),
+        _ => false,
     };
+    let op = if starts_new && app.session.active().is_some_and(|state| state.doc.selection.is_none()) { SelectionOperation::New } else { op };
     let mode = crate::tool_feedback::mode_name(op);
     let (anti_alias, feather) = (app.ui.tool_options.selection_anti_alias(tool), app.ui.tool_options.feather(tool));
     let r = |v: f64| v.round() as i64;
