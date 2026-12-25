@@ -13,7 +13,8 @@ use serde_json::Value;
 
 use super::alerts;
 use crate::PhotocraftApp;
-use crate::direct_select::{DirectSelection, PathRef};
+use crate::direct_select::{DirectSelection, Owner, PathRef};
+use crate::state::Tool;
 use photocraft_doc::{LayerContent, LayerId};
 
 /// Its "Don't show again", under `Preferences::dialogs`.
@@ -224,10 +225,21 @@ fn confirm(app: &mut PhotocraftApp, ask: PathEdit) -> Result<(), String> {
     if crate::direct_select::edits::delete_selected_after_question(app, r, &ask.params) {
         return Ok(());
     }
+    let index = |key: &str| usize::try_from(ask.params.get(key)?.as_u64()?).ok();
+    let clicked = match (index("subpath"), index("knot")) {
+        (Some(subpath), Some(knot)) if ask.params.get("segments").is_none() => crate::direct_select::edits::selection_after_click(app, r, [subpath, knot]),
+        _ => None,
+    };
     app.run(ask.command, ask.params)?;
+    if let Some(after) = clicked {
+        app.ui.direct_selection = DirectSelection { owner: Owner::current(app), ..after };
+        return Ok(());
+    }
     // The anchors shift: a Direct Selection on this path would point at the wrong ones.
     if app.ui.direct_selection.target.as_ref() == Some(&r) {
-        app.ui.direct_selection = DirectSelection { target: Some(r), ..Default::default() };
+        // Delete Anchor Point keeps the path targeted, for `edits::delete_key_keeps_layer`.
+        let owner = if app.ui.tool == Tool::DeleteAnchorPoint { Owner::current(app) } else { None };
+        app.ui.direct_selection = DirectSelection { target: Some(r), owner, ..Default::default() };
     }
     Ok(())
 }
