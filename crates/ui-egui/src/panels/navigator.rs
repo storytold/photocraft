@@ -74,6 +74,7 @@ fn picture(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, painter: &C
         crate::gpu_canvas::GpuCanvas::paint(&painter.painter, rect, params);
         // A box that opened this frame is not in the GPU picture yet: its moving pixels go over it too.
         live_transform(app, ctx, idx, painter, rect);
+        drag_picture(app, ctx, idx, painter, rect);
         return;
     }
     painter.checker(rect);
@@ -97,6 +98,21 @@ fn live_transform(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, pain
     let painter = painter.painter.with_clip_rect(rect);
     for shape in crate::transform_tool::navigator_shapes(app, ctx, rect) {
         painter.add(shape);
+    }
+}
+
+/// A Move drag's picture of the moving layers over the GPU canvas's texture, which has them hidden meanwhile
+/// (`move_ui::display_doc`): at the pointer, as the canvas shows it, over the preview box `rect` that shows the
+/// whole document.
+fn drag_picture(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, painter: &ContentPainterCx<'_>, rect: Rect) {
+    if app.session.active_index() != Some(idx) {
+        return;
+    }
+    let size = app.session.documents()[idx].doc.size;
+    let (w, h) = (f64::from(size.width.max(1)), f64::from(size.height.max(1)));
+    let to_rect = |p: craft::behavior::kurbo::Point| pos2(rect.min.x + (p.x / w) as f32 * rect.width(), rect.min.y + (p.y / h) as f32 * rect.height());
+    if let Some(shape) = crate::move_ui::snapshot_mesh(app, ctx, idx, to_rect) {
+        painter.painter.with_clip_rect(rect).add(shape);
     }
 }
 

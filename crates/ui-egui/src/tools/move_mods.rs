@@ -55,11 +55,18 @@ pub fn begin(app: &mut PhotocraftApp, alt: bool) {
 /// [`DUPLICATE_THRESHOLD`] of an ⌥-drag of layers duplicates them. Once per drag, even if
 /// duplicating failed.
 pub fn moved(app: &mut PhotocraftApp, screen_len: f64) {
-    let m = &app.move_mods;
-    if m.active && m.alt && !m.pixels && m.dup_from.is_none() && screen_len >= DUPLICATE_THRESHOLD {
+    if copy_pending(app) && screen_len >= DUPLICATE_THRESHOLD {
         app.move_mods.dup_from = duplicate(app);
         app.move_mods.alt = false;
     }
+}
+
+/// The Move drag in progress is an ⌥-drag of layers whose copy is still to be made (the pointer has
+/// not moved [`DUPLICATE_THRESHOLD`] yet). The copy makes a new revision, so a preview of the
+/// original layers built now would be thrown away at once.
+pub(crate) fn copy_pending(app: &PhotocraftApp) -> bool {
+    let m = &app.move_mods;
+    m.active && m.alt && !m.pixels && m.dup_from.is_none()
 }
 
 /// The pointer reflects the pending copy, then the latched duplication for the whole drag.

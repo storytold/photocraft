@@ -199,7 +199,7 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 }
 
 /// The version of panel `id`'s body. The Navigator shows the active view and the adjustment preview its picture
-/// shows, the Layers panel the layer the Move tool's
+/// shows, and the picture of a Move drag that is drawn over it, the Layers panel the layer the Move tool's
 /// rollover outlines on the canvas, which effects lists and groups are open (view state off the document's revision,
 /// the active document's `Tracked` revision, #15709), a pending crop's rows and the background colour they show, the Smart Filter row picked on its own and what it is asked to do in its next
 /// pass (open a row for renaming, focus its Name filter, reveal a layer, follow the Move tool's pick) and whether Remove
@@ -228,9 +228,12 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         // The thumbnail composites the same display document as the canvas, so it follows the previews of `previews`: the
         // dialogs' and panels' (a canvas drag's preview is not in them). The open Free Transform box too: its drag moves
         // the pixels the Navigator draws over its picture (#17186), and a finished Content-Aware Scale preview replaces them.
+        // A Move drag's picture, which the canvas shows with the moving layers hidden in the shared texture, is drawn over
+        // it at the pointer: its texture and offset are in the version for as long as one is shown, and a drag with none
+        // or a plain hover leaves it as it is.
         "navigator" => {
             let content_aware = app.transform_preview.as_ref().and_then(|pv| pv.content_aware.as_ref()).and_then(crate::cas_transform::Live::shown_serial);
-            version(app, (view(app), previews(app), serialized(&app.ui.transform), content_aware))
+            version(app, (view(app), previews(app), serialized(&app.ui.transform), content_aware, crate::move_ui::picture_key(app)))
         }
         "layers" => {
             let filter_pick = app.session.active().and_then(|st| app.smart_filter_picks.get(&st.doc.id).copied());
