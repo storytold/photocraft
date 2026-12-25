@@ -337,6 +337,8 @@ struct BeforePick {
     foreground: [f32; 4],
     foreground_cmyk: Option<[f32; 4]>,
     foreground_model: Option<(RoleModel, [f32; 3])>,
+    /// The Pattern Stamp's own pattern, which a preset saved with Include Pattern replaces (#28230).
+    stamp_pattern: Option<String>,
     /// The Tool Presets highlight, which a pick of another preset clears (#25428).
     tool_preset: Option<String>,
 }
@@ -355,6 +357,7 @@ fn remember_before_pick(app: &PhotocraftApp, ctx: &egui::Context) {
         foreground: tools.foreground,
         foreground_cmyk: tools.picked_role_cmyk(0),
         foreground_model: tools.picked_role_model(0),
+        stamp_pattern: app.ui.tool_options.pattern_stamp_pattern.clone(),
         tool_preset: app.ui.presets_ui.selected.get("toolPresets").cloned(),
     };
     ctx.data_mut(|data| data.insert_temp(before_pick_id(), before));
@@ -405,6 +408,7 @@ fn restore_before_pick(app: &mut PhotocraftApp, ctx: &egui::Context, preset: Opt
         app.ui.status = e;
         return;
     }
+    app.ui.tool_options.pattern_stamp_pattern = before.stamp_pattern;
     // A preset saved with Include Color brings its colour as the foreground: the one the picker opened with comes back.
     if app.session.tools.foreground != before.foreground {
         let mut colors = json!({ "foreground": before.foreground });
