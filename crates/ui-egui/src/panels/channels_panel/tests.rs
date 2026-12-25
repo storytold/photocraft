@@ -327,7 +327,6 @@ fn panel_menu_merges_the_targeted_spot_channel() {
     app.run("channel.new", json!({"name": "Alpha 1"})).unwrap();
     app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 24})).unwrap();
     app.run("channel.newSpot", json!({"name": "Ink", "color": "#0000ff", "solidity": 100})).unwrap();
-    app.run("select.deselect", json!({})).unwrap();
     app.run("channel.target", json!({"channel": 1})).unwrap();
     let pixel = |app: &PhotocraftApp, x: usize, y: usize| {
         let doc = &app.session.active().unwrap().doc;

@@ -53,7 +53,6 @@ fn spot_channels_copy_and_paste_as_tone() {
         let cyan = px(&s, 5, 5)[0];
         s.execute("select.rect", json!({"x": 0, "y": 0, "width": 10, "height": H})).unwrap();
         let spot = s.execute("channel.newSpot", json!({"color": "#ff00ff", "solidity": 100})).unwrap()["channel"].as_u64().unwrap();
-        s.execute("select.deselect", json!({})).unwrap();
         s.execute("channel.target", json!({"channel": spot})).unwrap();
         s.execute("edit.copy", json!({})).unwrap();
         let clip = &s.clipboard.as_ref().unwrap().surface;
