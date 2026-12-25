@@ -535,6 +535,7 @@ impl RedoView {
                 }
             }
             Self::TargetLayerMask => {
+                v.leave_alpha_target();
                 // A single channel targeted since the undo showed alone; the eyes stay otherwise.
                 if matches!(v.target, ChannelTarget::Color(_) | ChannelTarget::Alpha(_)) {
                     v.color_hidden.clear();
