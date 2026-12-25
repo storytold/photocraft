@@ -69,7 +69,11 @@ fn turned(moving: Moving, pick: Option<Interpolation>, preference: Pref) -> AppH
 
 /// Opens the box from `command` with `pick` last picked and `preference` set, and turns the box by 30°.
 fn turned_in(command: &str, moving: Moving, pick: Option<Interpolation>, preference: Pref) -> AppHarness {
-    let mut h = harness(moving);
+    turn(harness(moving), command, moving, pick, preference)
+}
+
+/// [`turned_in`] for the document `h` holds.
+fn turn(mut h: AppHarness, command: &str, moving: Moving, pick: Option<Interpolation>, preference: Pref) -> AppHarness {
     h.state_mut().ui.tool_options.transform.interpolation = pick;
     h.state_mut().session.edit_prefs(|p| p.general.image_interpolation = preference);
     let ctx = h.ctx.clone();
@@ -170,4 +174,24 @@ fn a_smart_object_in_scale_follows_the_menu_its_bar_shows() {
         assert_eq!(on_canvas(&h).1, filter, "canvas, {pick:?}");
         assert_eq!(in_navigator(&h).1, filter, "Navigator, {pick:?}");
     }
+}
+
+#[test]
+fn a_smart_object_under_a_blending_layer_ignores_the_pick_too() {
+    let composites = [Interpolation::NearestNeighbor, Interpolation::Bilinear].map(|pick| {
+        let mut h = harness(Moving::Smart);
+        let app = h.state_mut();
+        let smart = app.session.active().unwrap().active_layer.unwrap().0;
+        let over = striped(app);
+        app.session
+            .edit("blend", |doc, _| {
+                doc.layer_mut(photocraft_doc::LayerId(over)).unwrap().blend = photocraft_color::BlendMode::Multiply;
+                Ok(())
+            })
+            .unwrap();
+        app.run("layer.select", json!({"layer": smart})).unwrap();
+        let h = turn(h, "edit.freeTransform", Moving::Smart, Some(pick), Pref::BicubicAutomatic);
+        crate::tools::transform_tool::styled_composite(h.state(), 1.0).expect("composited in its place").0
+    });
+    assert!(composites[0] == composites[1], "the composite follows the hidden pick");
 }

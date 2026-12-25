@@ -222,7 +222,7 @@ impl<'a> InPlaceSource<'a> {
                 return None;
             }
             unfiltered = &[];
-            let nearest = t.session.interpolation() == Interpolation::NearestNeighbor;
+            let nearest = super::draw::preview_nearest(app, t);
             let mesh = |w: &SessionWarp, frame| Place::Mesh(PreviewMap::mesh(&w.mesh, frame).build(1.0, [1.0, 1.0]));
             // As the box draws the texels on their own (`draw::show_preview`).
             let (place, textures, warped) = if let Some(w) = t.session.warp() {

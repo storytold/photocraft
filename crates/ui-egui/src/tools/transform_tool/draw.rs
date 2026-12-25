@@ -352,7 +352,7 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
 /// Whether the preview shows the moving pixels with hard edges: Nearest Neighbor, except where a smart object's bar
 /// has no Interpolation menu (Free Transform, Skew, Distort, Perspective and the Warp phase), whose preview is the same
 /// for every method (#28340). Scale and Rotate show the menu, so their preview follows it.
-fn preview_nearest(app: &PhotocraftApp, t: &FreeTransform) -> bool {
+pub(super) fn preview_nearest(app: &PhotocraftApp, t: &FreeTransform) -> bool {
     t.session.interpolation() == Interpolation::NearestNeighbor && !hides_interpolation_menu(app, t)
 }
 
