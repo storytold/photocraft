@@ -881,6 +881,19 @@ pub fn run<T: Send + 'static>(
 ) -> Result<Value> {
     // The job reads the active document it captured; only that document's pixels gate it.
     let source = s.active().map(|d| d.doc.clone());
+    run_reading(s, label, lock_document, source, work, apply)
+}
+
+/// [`run`] for a job that reads `source`: it fails when that document has pixels the scratch disk
+/// can't give back. `None` for a job that reads no open document.
+fn run_reading<T: Send + 'static>(
+    s: &mut Session,
+    label: &str,
+    lock_document: bool,
+    source: Option<Arc<photocraft_doc::Document>>,
+    work: impl FnOnce(&JobCtx) -> Result<T> + Send + 'static,
+    apply: impl FnOnce(&mut Session, T) -> Result<Value> + Send + 'static,
+) -> Result<Value> {
     let work = move |ctx: &JobCtx| -> Result<T> {
         photocraft_compose::discard_unreadable_pixel_caches();
         let health = || source.as_deref().map_or(Ok(()), photocraft_doc::Document::scratch_health).map_err(EngineError::Other);
@@ -1466,11 +1479,10 @@ impl Session {
             AlreadyOpen(String),
             PreflightNeeded { required: u64, soft_limit: u64, hard_limit: u64, available_ram: Option<u64>, source: OpenSource, fingerprint: SourceFingerprint },
         }
-        self.start_job_with_spawn(
+        self.start_job_reading_no_document(
             OPEN_JOB,
             json!({"name": name}),
             &label,
-            false,
             background,
             move |ctx| {
                 let _test_memory = test_memory_scope.enter();
@@ -1644,6 +1656,20 @@ impl Session {
         apply: impl FnOnce(&mut Session, T) -> Result<Value> + Send + 'static,
     ) -> Result<Started> {
         self.start_registered(command, params, spawn, |s| run(s, label, lock_document, work, apply))
+    }
+
+    /// [`Self::start_job_with_spawn`] for a job that reads no open document, such as opening a
+    /// file: damaged pixels in the active one don't stop it.
+    fn start_job_reading_no_document<T: Send + 'static>(
+        &mut self,
+        command: &str,
+        params: Value,
+        label: &str,
+        spawn: bool,
+        work: impl FnOnce(&JobCtx) -> Result<T> + Send + 'static,
+        apply: impl FnOnce(&mut Session, T) -> Result<Value> + Send + 'static,
+    ) -> Result<Started> {
+        self.start_registered(command, params, spawn, |s| run_reading(s, label, false, None, work, apply))
     }
 
     /// [`Session::start_job`] for [`StepWork`]: on a worker, or where the session is cooperative
