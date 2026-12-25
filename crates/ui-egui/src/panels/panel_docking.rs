@@ -27,6 +27,7 @@ use craft::ui::runtime::{
 use craft::ui::shell::ScreenMode;
 use serde_json::{Map, Value, json};
 
+use super::brush_sections::PanelWidths;
 use super::registry::{self, CANVAS, CANVAS_MIN, LEGACY_GROUPS, TOOL_PRESETS_FLOAT_WIDTH, TOOLBAR};
 use crate::PhotocraftApp;
 use photocraft_engine::prefs::MenuCustomization;
@@ -281,6 +282,10 @@ pub(crate) struct DockSpecs {
     font_scale_bits: u32,
     /// Measured least width of the Layers panel so its filter, blend/Opacity and Lock/Fill rows never wrap or clip.
     layers_min_width: f32,
+    /// The Brush Settings panel's least and opening widths, so its captions and fields show in full; `None` until egui's
+    /// fonts can measure text.
+    #[plain_data(assume = "two plain widths")]
+    brush_settings_widths: Option<PanelWidths>,
 }
 
 impl DockSpecs {
@@ -299,6 +304,7 @@ impl DockSpecs {
             density,
             font_scale_bits,
             layers_min_width: layers_min_width(app, fonts_ready),
+            brush_settings_widths: fonts_ready.then(|| craft::ui::style::StyleCx::with_root(app.ctx(), PanelWidths::of)),
         }
     }
 }
@@ -527,16 +533,20 @@ fn spec(specs: &DockSpecs, panel: &str) -> PanelSpec {
     }
     let Some(entry) = registry::entry(panel) else { return PanelSpec::new(panel.to_owned()) };
     let label = specs.labels.iter().find(|(id, _)| id == panel).map_or_else(|| (entry.label)(), |(_, label)| label.clone());
+    let brush_widths = specs.brush_settings_widths.filter(|_| panel == TRANSIENT_PANEL);
     let least_width = if panel == "toolPresets" && specs.tool_presets_floating_alone {
         TOOL_PRESETS_FLOAT_WIDTH
     } else if panel == "layers" {
         specs.layers_min_width.max(entry.min[0])
     } else {
-        entry.min[0]
+        brush_widths.map_or(entry.min[0], |widths| widths.least.max(entry.min[0]))
     };
     let mut spec = PanelSpec::new(label).icon(IconSpec::svg(IconId::new(entry.icon))).limits(SizeLimits::at_least(egui::vec2(least_width, entry.min[1])));
     if let Some(heights) = entry.heights {
         spec = spec.heights(heights);
+    }
+    if let Some(widths) = brush_widths {
+        spec = spec.flyout_width(widths.opening);
     }
     if let Some([width, height]) = entry.float_size {
         spec = spec.float_size(egui::vec2(width, height));
@@ -1695,6 +1705,10 @@ mod tool_presets_default_width_tests;
 #[cfg(test)]
 #[path = "layers_min_width_tests.rs"]
 mod layers_min_width_tests;
+
+#[cfg(test)]
+#[path = "brush_settings_opening_width_tests.rs"]
+mod brush_settings_opening_width_tests;
 
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]

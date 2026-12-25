@@ -1,5 +1,6 @@
-//! #28353: the tip grid of Brush Settings shows at least five small tips in a row and takes the height a taller panel
-//! adds. Brush Tip Shape stands for Dual Brush, which draws the same grid.
+//! #28353: the tip grid of Brush Settings takes the height a taller panel adds, and keeps whole tips in a short one.
+//! Brush Tip Shape stands for Dual Brush, which draws the same grid. `brush_settings_opening_width_tests` counts the
+//! tips in a row.
 
 use egui::{Rect, vec2};
 use egui_kittest::Harness;
@@ -22,7 +23,7 @@ fn grid(h: &Harness<'static, Box<PhotocraftApp>>) -> (Vec<Rect>, Rect) {
 }
 
 #[test]
-fn the_tip_grid_shows_five_tips_a_row_and_takes_a_taller_panels_height() {
+fn the_tip_grid_takes_a_taller_panels_height() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
     app.ui.brush_section = 0;
@@ -39,10 +40,7 @@ fn the_tip_grid_shows_five_tips_a_row_and_takes_a_taller_panels_height() {
         app,
     );
     h.run_steps(4);
-    let (tips, short) = grid(&h);
-    let first = tips.iter().map(|tip| tip.top()).reduce(f32::min).expect("the grid shows tips");
-    let row = tips.iter().filter(|tip| (tip.top() - first).abs() < 1.0).count();
-    assert!(row >= 5, "{row} tips in the first row: {tips:?}");
+    let (_, short) = grid(&h);
 
     h.set_size(vec2(WIDTH, 900.0));
     h.run_steps(4);
