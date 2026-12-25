@@ -1106,11 +1106,21 @@ pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke, coal
 /// Pencil (and a Pencil-mode Eraser) dabs sit on the pixel grid. Clicks anywhere inside one
 /// pixel must produce the same point, or a ⇧-click line changes with the sub-pixel position.
 pub(super) fn snap_aliased_tip(app: &PhotocraftApp, tool: Tool, x: f64, y: f64) -> (f64, f64) {
+    snap_press_tip(app, tool, false, x, y)
+}
+
+/// [`snap_aliased_tip`] at a press, where the tool is still the Eraser though the stroke may turn into the History
+/// Brush (`history`, from `eraser_ui::planned_drag_tool`). That stroke paints with the session brush, not a stylus
+/// eraser's borrowed tip, so it snaps with the session brush's size.
+pub(super) fn snap_press_tip(app: &PhotocraftApp, tool: Tool, history: bool, x: f64, y: f64) -> (f64, f64) {
     let pencil = tool == Tool::Pencil || crate::eraser_ui::pencil_mode(app, tool);
     if !pencil {
         return (x, y);
     }
-    let (cx, cy) = photocraft_engine::paint::grid_center(x, y, app.session.tools.brush.size);
+    // The size the stroke paints: a stylus eraser's borrowed tip has its own, and an odd and an even size snap differently.
+    let borrowed = if tool == Tool::Eraser && !history { crate::stylus::Stylus::eraser_tip_brush(app) } else { None };
+    let size = borrowed.unwrap_or(&app.session.tools.brush).size;
+    let (cx, cy) = photocraft_engine::paint::grid_center(x, y, size);
     (f64::from(cx), f64::from(cy))
 }
 
