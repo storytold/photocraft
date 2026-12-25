@@ -30,6 +30,8 @@ fn name_of(s: &Session, id: u64) -> String {
 #[test]
 fn an_empty_or_used_name_is_refused_and_nothing_changes() {
     let (mut s, ids) = session("type.characterStyle", &["Strong", "Other"]);
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
     let before = state(&s);
     for (name, says) in [("", "empty"), ("   ", "empty"), ("Other", "Other"), (" Other ", "Other")] {
         for (command, params) in [
@@ -40,6 +42,7 @@ fn an_empty_or_used_name_is_refused_and_nothing_changes() {
             let error = s.execute(command, params).expect_err(command).to_string();
             assert!(error.contains(says), "{command} {name:?}: {error}");
             assert_eq!(state(&s), before, "{command} {name:?}");
+            assert!(photocraft_engine_core::float_cmds::floating(s.active().unwrap()).is_some(), "{command} {name:?}: a floating selection stays");
         }
     }
 }

@@ -29,7 +29,7 @@ fn ok_with_an_empty_or_used_name_shows_a_message_and_keeps_the_options_open() {
         if typed.is_empty() {
             key(&mut h, Key::Delete);
         }
-        key(&mut h, Key::Enter);
+        // OK right from the field takes what was typed.
         click(&mut h, "OK");
         assert!(has(&h, message), "{typed:?}: the message says why");
         let dialogs = listed(&mut h);

@@ -437,8 +437,12 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
         ctx.request_repaint();
     }
-    // The message carries no answer.
-    let _ = app.framework.dialogs.take::<NameAlert>();
+    // The message carries no answer; once it is closed, OK is open again.
+    if app.framework.dialogs.take::<NameAlert>().is_some()
+        && let Some(open) = app.framework.dialogs.get_mut::<CharacterStyleOptions>()
+    {
+        open.name_refused = None;
+    }
     if app.framework.dialogs.take::<CharacterStyleOptions>().is_some() {
         app.text_style_preview = None;
     }
