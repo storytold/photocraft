@@ -229,11 +229,12 @@ fn build_up_step(o: f32, toned: f32, limit: f32) -> (f32, f32) {
 /// The dabs the airbrush's clock lays while the pointer is held still ([`photocraft_paint::Dab::timed`],
 /// #12665) build up in the same way. Any other dab on the centre of the one before (the second dab
 /// an airbrush press starts with, the stamps of Scattering's Count with Scatter 0) only adds the
-/// coverage the stroke doesn't have there yet, so a click tones the same with Airbrush on or off
-/// under a hard tip, and as one dab of the summed coverage under a soft one.
+/// coverage the stroke doesn't have there yet, so where the tip covers a pixel fully a click tones
+/// the same with Airbrush on or off.
 ///
-/// Where `toned` leaves a channel alone that the limit moves, the first dab leaves it too, and the
-/// next ones take that channel's share from the curve `later`, so the stroke still ends at the limit.
+/// `later`, when given, is the curve that sets the share of the dabs after a pixel's first, where it
+/// is more than `toned` gives: `toned` may leave a channel (almost) alone that the limit moves, and
+/// the stroke would not get to the limit there.
 fn build_up_stroke(fmt: PixelFormat, limit: BoxedTone, later: Option<BoxedTone>, toned: impl Fn([f32; 3]) -> [f32; 3] + Send + 'static) -> DabEffect {
     /// A touched pixel. The colour is kept here, not read back from the working pixels, so a CMYK or
     /// Lab pixel doesn't drift by a conversion per dab.
@@ -262,37 +263,29 @@ fn build_up_stroke(fmt: PixelFormat, limit: BoxedTone, later: Option<BoxedTone>,
                         continue;
                     }
                     let Some(p) = cell.get_mut(((y - cr.y0) * TONE_CELL + (x - cr.x0)) as usize) else { continue };
+                    let mut step = p.step;
                     if p.cov < 0.0 {
                         let o = to_rgba(&fmt, work.px(x, y));
                         let o = [o[0], o[1], o[2]];
                         let (t, l) = (toned(o), limit(o));
+                        let next = later.as_ref().map(|later| later(o));
                         *p = Px { cov: 0.0, now: o, ..UNTOUCHED };
                         for c in 0..3 {
-                            (p.limit[c], p.step[c]) = build_up_step(o[c], t[c], l[c]);
+                            (p.limit[c], step[c]) = build_up_step(o[c], t[c], l[c]);
+                            p.step[c] = next.map_or(step[c], |next| build_up_step(o[c], next[c], l[c]).1.max(step[c]));
                         }
                     }
                     let cov = p.cov;
                     p.cov += add * (1.0 - cov);
-                    if p.now == p.limit {
-                        continue;
-                    }
                     let from = p.now;
-                    if let Some(later) = later.as_ref().filter(|_| cov > 0.0 && !repeat)
-                        && (0..3).any(|c| p.step[c] == 0.0 && p.limit[c] != from[c])
-                    {
-                        let t = later(from);
-                        for c in 0..3 {
-                            if p.step[c] == 0.0 && p.limit[c] != from[c] {
-                                p.step[c] = ((t[c] - from[c]) / (p.limit[c] - from[c])).clamp(0.0, 1.0);
-                            }
-                        }
-                    }
                     for c in 0..3 {
-                        let step = p.step[c];
-                        // A repeat takes the pixel to where one dab of the summed coverage would.
-                        let share = if repeat { step * (p.cov - cov) / (1.0 - step * cov).max(1e-6) } else { step * add };
-                        p.now[c] = from[c] + (p.limit[c] - from[c]) * share.min(1.0);
-                        if (p.limit[c] - p.now[c]).abs() < done {
+                        // Also keeps an infinite channel of a float document as it is.
+                        if from[c] == p.limit[c] {
+                            continue;
+                        }
+                        let share = if repeat { step[c] * (p.cov - cov) / (1.0 - step[c] * cov).max(1e-6) } else { step[c] * add };
+                        p.now[c] = from[c] + (p.limit[c] - from[c]) * share;
+                        if share >= 1.0 || (p.limit[c] - p.now[c]).abs() < done {
                             p.now[c] = p.limit[c];
                         }
                     }
@@ -639,8 +632,8 @@ impl DabTool {
             // above white.
             //
             // That curve leaves each channel at 0, at 1 and above white as it is, while a Burn
-            // stroke's limit, the 100 % Protect Tones curve, scales them by luma: in such a channel
-            // the dabs after the first take their share from that curve at the stroke's exposure, so a
+            // stroke's limit, the 100 % Protect Tones curve, scales them by luma: the dabs after the
+            // first take their share from that curve at the stroke's exposure where it is more, so a
             // drag or a hold reaches the limit there too (#12664, #12665).
             Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, .. }
                 if fmt.sample == SampleType::F32 && fmt.mode == ColorMode::Rgb && (exposure - MEASURED_LINEAR_EXPOSURE).abs() < 1e-4 =>
