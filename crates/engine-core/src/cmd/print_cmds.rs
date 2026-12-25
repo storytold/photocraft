@@ -1308,11 +1308,13 @@ fn do_print_remembering(
                 // global successful choices are remembered even if that source has closed.
                 let viewed = s.active().map(|st| st.doc.id);
                 if let Some(index) = document.and_then(|id| s.documents().iter().position(|st| st.doc.id == id)) {
+                    let used = s.use_order();
                     s.set_active(index);
                     crate::automate_cmds::fire_event(s, "print");
                     if let Some(index) = viewed.and_then(|id| s.documents().iter().position(|st| st.doc.id == id)) {
                         s.set_active(index);
                     }
+                    s.restore_use_order(used);
                 }
                 Ok(result)
             },

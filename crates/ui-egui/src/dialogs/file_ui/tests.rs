@@ -319,6 +319,25 @@ fn the_save_for_web_dialog_seeds_from_the_remembered_preferences() {
     assert_eq!((o.format, o.colors), (WebFormat::Png8, 64));
 }
 
+/// #27726: Done keeps the settings for the next dialog without exporting or changing the document.
+#[test]
+fn save_for_web_done_keeps_the_settings_without_exporting() {
+    let mut app = app();
+    let id = open_web(&mut app).expect("an open document");
+    let (journal, revision) = (app.session.journal.len(), app.session.active().unwrap().revision);
+    set_option(&mut app, id, "format", json!(WebFormat::Jpeg));
+    set_option(&mut app, id, "quality", json!(33));
+    pass(&mut app);
+    pass(&mut app);
+    set_option(&mut app, id, "choice", json!("done"));
+    confirm(&mut app, id);
+    assert!(app.framework.dialogs.get_by_id::<HostedSaveForWeb>(id).is_none(), "Done closes the dialog");
+    assert_eq!((app.session.journal.len(), app.session.active().unwrap().revision), (journal, revision));
+    let id = open_web(&mut app).expect("an open document");
+    let o = web_dialog(&mut app, id).current().clone();
+    assert_eq!((o.format, o.quality), (WebFormat::Jpeg, 33));
+}
+
 /// #5305: Save for Web with the suggested name runs (and so is recorded) with only the
 /// folder, so an action saves each document under its own name; another name is kept.
 #[test]
