@@ -345,7 +345,7 @@ fn tool_options(b: &BrushSettings) -> Descriptor {
 fn unsupported(p: &BrushPreset) -> Vec<&'static str> {
     let b = &p.brush;
     // Keeping the tool's size is the file's `useBrushSize`.
-    let PresetCaptures { size: _, tool_settings, color, ref pattern } = p.captures;
+    let PresetCaptures { size: _, tool_settings, color, ref pattern, eraser_mode } = p.captures;
     let curved = |on: bool, all: &[&Dynamic]| on && all.iter().any(|d| d.control != Control::Off && d.curve != ResponseCurve::LINEAR);
     let (shape, transfer) = (&b.shape_dynamics, &b.transfer);
     let curves = curved(shape.enabled, &[&shape.size, &shape.roundness])
@@ -359,6 +359,7 @@ fn unsupported(p: &BrushPreset) -> Vec<&'static str> {
     [
         (color, "The brush's color"),
         (pattern.is_some(), "The Pattern Stamp's pattern"),
+        (tool_settings && eraser_mode.is_some(), "The Eraser's mode"),
         (b.behind, "The Behind paint mode"),
         (tool_settings && !blend_has_id(b.mode), "The blend mode"),
         (tool_settings && mixer, "Some Mixer Brush options"),

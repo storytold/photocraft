@@ -145,6 +145,25 @@ fn escape_after_a_pick_keeps_the_foreground_an_include_color_preset_left() {
     assert_eq!(h.state().session.tools.foreground, blue, "without bringing its colour over the foreground");
 }
 
+/// #28241: a pick of a preset made with the Eraser changes its mode, and Escape puts the mode back with the brush.
+#[test]
+fn escape_after_a_pick_puts_the_eraser_mode_back() {
+    let mut h = harness();
+    reopen_after(&mut h, |app| {
+        app.ui.tool = Tool::Eraser;
+        app.run("brush.presets.save", json!({"name": "Hard Round", "eraserMode": "pencil"})).unwrap();
+        app.run("tools.setBrush", json!({"preset": "Soft Round"})).unwrap();
+        app.ui.tool_options.eraser_mode = "brush".into();
+    });
+    scroll_to(&mut h, "Hard Round, 13 px");
+    h.get_by_label("Hard Round, 13 px").click();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.tool_options.eraser_mode, "pencil", "the click picks the preset and its mode");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.tool_options.eraser_mode, "brush");
+}
+
 /// #28230: putting a preset saved with Include Pattern back does not bring its pattern over the one chosen since.
 #[test]
 fn escape_after_a_pick_keeps_the_pattern_an_include_pattern_preset_left() {

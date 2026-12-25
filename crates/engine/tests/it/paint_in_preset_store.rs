@@ -151,7 +151,7 @@ fn preset_captures_persist() {
     s.execute("brush.presets.save", json!({"name": "Plain"})).unwrap();
     let (t, _) = session(&dir);
     let find = |n: &str| photocraft_paint::presets::find(&t.tools.presets, n).expect("reloads").captures.clone();
-    assert_eq!(find("Bare"), PresetCaptures { size: false, tool_settings: false, color: true, pattern: Some(pattern) });
+    assert_eq!(find("Bare"), PresetCaptures { size: false, tool_settings: false, color: true, pattern: Some(pattern), eraser_mode: None });
     assert!(find("Plain").is_default());
     let written: String = dir.files().iter().filter(|f| !f.starts_with("tips/")).map(|f| std::fs::read_to_string(dir.0.join(f)).unwrap_or_default()).collect();
     assert_eq!(written.matches("\"captures\"").count(), 1, "only the preset with boxes records them");

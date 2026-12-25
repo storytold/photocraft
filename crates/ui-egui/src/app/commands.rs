@@ -309,6 +309,13 @@ impl PhotocraftApp {
         {
             self.ui.tool_options.pattern_stamp_pattern = Some(pattern);
         }
+        // So is the mode of a preset made with the Eraser. Block was not measured: it stays (#28241).
+        if let Some(mode) = self.session.tools.picked_eraser_mode.take()
+            && self.ui.tool == state::Tool::Eraser
+            && !crate::eraser_ui::block_mode(self, state::Tool::Eraser)
+        {
+            crate::canvas::strokes::set_eraser_mode(self, mode.name());
+        }
         if all_layers {
             // A refused command did not take them; the next one is not limited by them.
             self.session.listed_layers = None;
