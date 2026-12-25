@@ -382,6 +382,22 @@ impl PhotoLayers {
         }
     }
 
+    /// The locks no target takes, whose buttons are greyed (#32061): the pixel locks where no target holds pixels of its
+    /// own, and Lock position on groups. Artboards and frames keep every lock.
+    fn locks_not_applicable(&self) -> LayerLocks {
+        let (mut pixels, mut position) = (false, false);
+        for l in self.targets().iter().filter_map(|id| self.layer(id)) {
+            let board = l.artboard().is_some() || l.frame.is_some();
+            pixels |= board || matches!(l.content, LayerContent::Raster(_));
+            position |= board || !l.is_group();
+        }
+        let mut locks = LayerLocks::default();
+        locks.transparency = !pixels;
+        locks.pixels = !pixels;
+        locks.position = !position;
+        locks
+    }
+
     /// The selected Smart Filter row, while its smart object is the active layer and its row is
     /// listed: Delete removes it.
     pub(crate) fn selected_filter(&self) -> Option<crate::smart_ui::FilterDrag> {
@@ -682,6 +698,7 @@ impl LayerTree for PhotoLayers {
         p.editable = !self.doc().is_background(l.id) && !self.mask_shown_alone;
         // An Indexed Color document takes no layer locks: the Lock row is greyed (#17606).
         p.locks_enabled = self.doc().mode != ColorMode::Indexed;
+        p.locks_not_applicable = self.locks_not_applicable();
         Some(p)
     }
 
