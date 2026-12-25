@@ -108,6 +108,8 @@ pub(crate) fn install(
     crate::testing::emulate_system_pointer(ctx);
     // Ahead of the runtime, to read each pass's input before it appends injected steps.
     ctx.add_plugin(crate::canvas::tools::PersonPress);
+    ctx.add_plugin(crate::type_tool::WindowKeypadEnter);
+    ctx.add_plugin(crate::shortcuts::WakeMainWindow);
     match embed::install(ctx, spec, fonts) {
         Ok(_) => {
             #[cfg(all(test, target_os = "linux"))]
@@ -178,6 +180,8 @@ pub struct Framework {
     pub(crate) refused: bool,
     /// The commands the runtime's components ran since the last frame, for the action recorder in `logic`.
     pub(crate) delivered: Vec<Fired>,
+    /// The windows PhotoCraft's parts show in, for the screen mode commands a floating one is sent.
+    pub(crate) windows: crate::shortcut_dispatch::WindowInstances,
     /// The brush-tip step key held down, so the runtime keeps key repeats on through the idle passes
     /// before the OS repeat starts ([`brush_shortcut_repeats`](crate::shortcut_dispatch::brush_shortcut_repeats)).
     pub(crate) brush_step_held: Option<egui::Key>,
@@ -480,6 +484,7 @@ impl Framework {
             declined: Vec::new(),
             refused: false,
             delivered: Vec::new(),
+            windows: Default::default(),
             brush_step_held: None,
             suite: SuiteClient::memory(),
             synced: None,

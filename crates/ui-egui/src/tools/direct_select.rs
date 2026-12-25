@@ -140,6 +140,10 @@ pub struct DirectSelection {
     /// until the path's structure changes (#10854).
     #[serde(skip)]
     pub(crate) signature: Option<crate::path_components::SelectionSignature>,
+    /// The components were selected by the Path Selection a shape tool lends while ⌘/Ctrl is held
+    /// ([`lends_path_selection`]): they last for that press only.
+    #[serde(skip)]
+    pub(crate) lent: bool,
 }
 
 /// The cached structural check for one document revision. Type Paths are generated only when
@@ -251,11 +255,12 @@ pub(crate) fn path_of<'a>(app: &'a PhotocraftApp, target: &PathRef) -> Option<st
 /// the component partition are what the stored indices address. Valid while the target path still
 /// exists on the same document and carries the same signature.
 fn component_selection_matches(app: &PhotocraftApp, ds: &DirectSelection) -> bool {
-    if ds.editing.is_some() || app.ui.tool != Tool::PathSelection {
+    let selects = |tool: Tool| tool == Tool::PathSelection || (ds.lent && crate::vector_ui::is_shape_tool(tool));
+    if ds.editing.is_some() || !selects(app.ui.tool) {
         return false;
     }
     let (Some(owner), Some(target), Some(sig)) = (ds.owner.as_ref(), ds.target.as_ref(), ds.signature.as_ref()) else { return false };
-    if owner.tool != Tool::PathSelection {
+    if owner.tool != app.ui.tool {
         return false;
     }
     let Some(st) = app.session.active() else { return false };
@@ -327,6 +332,12 @@ pub(crate) fn keep_after_command(app: &mut PhotocraftApp, mut selection: DirectS
 /// Is an overlay gesture of the path tools running? Esc and the modal gates read it.
 pub(crate) fn editing(app: &PhotocraftApp) -> bool {
     app.ui.direct_selection.editing.is_some()
+}
+
+/// Whether a press of `tool` with `mods` held is Path Selection's: a shape tool with ⌘/Ctrl, alone or with ⌥ (#25464).
+/// ⇧ or the Mac's Control as well was not measured, so the press stays the shape tool's.
+pub(crate) fn lends_path_selection(tool: Tool, mods: Mods) -> bool {
+    crate::vector_ui::is_shape_tool(tool) && mods.cmd && !mods.shift && !mods.ctrl
 }
 
 /// The overlay's path tool for `tool` with `mods` held. ⌘/Ctrl makes the Freeform Pen Direct

@@ -841,6 +841,35 @@ fn recorded_save_as_with_the_suggested_name_saves_each_document_under_its_own() 
     assert!(app.replay_save("file.saveAs", &json!({"folder": "out"})).is_err());
 }
 
+/// #17197: a recorded Save a Copy whose folder and format resolve to the document's own file replaces it only with
+/// `overwrite`, as the engine's command does; a copy into another folder is unaffected.
+#[test]
+fn a_recorded_folder_copy_onto_the_documents_own_file_needs_overwrite() {
+    let written = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    let log = written.clone();
+    let services = crate::Services {
+        export: Some(Box::new(|doc, path, _| photocraft_io::export(doc, path, &Default::default()).map(|r| (r.bytes, r.warnings)).map_err(|e| e.to_string()))),
+        write: Some(Box::new(move |path, _| {
+            log.borrow_mut().push(path.to_string());
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.background_jobs = false;
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 16, "height": 16, "name": "first"})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "out/first.psd"})).unwrap();
+    let saved = written.borrow().len();
+    let own = json!({"folder": "out", "extension": "psd"});
+    assert!(app.replay_save("file.saveACopy", &own).is_err(), "the document's own file is not replaced without consent");
+    assert_eq!(written.borrow().len(), saved, "nothing was written");
+    app.replay_save("file.saveACopy", &json!({"folder": "out", "extension": "psd", "overwrite": true})).unwrap();
+    assert_eq!(written.borrow().len(), saved + 1, "an approved replacement writes");
+    app.replay_save("file.saveACopy", &json!({"folder": "elsewhere", "extension": "psd"})).unwrap();
+    assert_eq!(written.borrow().len(), saved + 2, "a different folder needs no consent");
+}
+
 fn layer_names(app: &PhotocraftApp) -> Vec<String> {
     app.session.active().unwrap().doc.walk().iter().map(|(_, _, l)| l.name.clone()).filter(|n| n != "Background").collect()
 }
@@ -2598,4 +2627,32 @@ fn a_conditional_mode_change_step_remembers_its_settings_when_the_action_fails_t
     assert_eq!(app.session.active().unwrap().doc.mode, photocraft_color::ColorMode::Lab, "the document was converted");
     assert!(!layer_names(&app).contains(&"after".to_string()) && !layer_names(&app).contains(&"edited".to_string()), "the action did not resume");
     assert_eq!(app.session.prefs().dialogs.get(COMMAND), Some(&json!({"from": ["rgb"], "to": "lab"})));
+}
+
+/// #17197: a replayed Save a Copy into a folder writes what the engine's command does: flat with `layers: false`, and a
+/// TIFF without its layers unless the step asks for them.
+#[test]
+fn a_recorded_folder_copy_keeps_the_layers_the_command_keeps() {
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = seen.clone();
+    let services = crate::Services {
+        export: Some(Box::new(move |doc, _, settings| {
+            log.borrow_mut().push((doc.layers.len(), settings.tiff_layers));
+            Ok((vec![0], Vec::new()))
+        })),
+        write: Some(Box::new(|_, _| Ok(()))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 16, "height": 16, "name": "first"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let layers = app.session.active().unwrap().doc.layers.len();
+    app.replay_save("file.saveACopy", &json!({"folder": "out", "extension": "psd", "layers": false})).unwrap();
+    app.replay_save("file.saveACopy", &json!({"folder": "out", "extension": "tif"})).unwrap();
+    app.replay_save("file.saveACopy", &json!({"folder": "out", "extension": "tif", "tiffLayers": true})).unwrap();
+    let seen = seen.borrow();
+    assert_eq!(seen[0].0, 1, "one flat layer");
+    assert_eq!((seen[1].1, seen[2]), (false, (layers, true)));
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), layers, "the open document keeps its layers");
 }
