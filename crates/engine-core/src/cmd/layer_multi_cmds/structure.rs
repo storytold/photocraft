@@ -584,6 +584,7 @@ fn duplicate_layers(s: &mut Session, sel: Vec<LayerId>, in_place: bool, name: Op
     let mut typed = None;
     let (copies, active) = s.edit(label, |doc, active| {
         let ids = top_level(doc, &sel);
+        let originals = ids.clone();
         // The copies go above the topmost selected original as one block, keeping their
         // originals' order, as the reference application does (#11915, measured in #14631). That
         // holds across groups too: the copy of a layer from another group leaves it and joins the
@@ -613,11 +614,20 @@ fn duplicate_layers(s: &mut Session, sel: Vec<LayerId>, in_place: bool, name: Op
             copies.push(nid);
         }
         // The Move tool's ⌥-drag copy (`as_set`) was not measured and keeps the clipping above it (#32898).
-        if block
-            && !as_set
-            && let Some(top) = above
-        {
-            crate::clip_group::release_above_copy(doc, top);
+        if !as_set {
+            if block {
+                if let Some(top) = above {
+                    crate::clip_group::release_above_copy(doc, top);
+                }
+            } else {
+                // Each ordinary copy sits right above its original, so the unselected clipped layers above it
+                // are released too; the selected originals and the copies keep their own clipping. An artboard's
+                // copy changes nothing.
+                let keep: Vec<LayerId> = originals.iter().chain(&copies).copied().collect();
+                for &copy in &copies {
+                    crate::clip_group::release_above_copy_except(doc, copy, &keep);
+                }
+            }
         }
         if let (Some(name), [only]) = (name.filter(|n| !n.is_empty()), copies.as_slice())
             && let Some(copy) = doc.layer_mut(*only)
