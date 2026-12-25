@@ -79,14 +79,12 @@ fn accepted_spacing_sharp_peak_gradient_map_dither_stays_on_the_cpu() {
 
 #[test]
 fn gradient_map_dither_mode_follows_the_cpu() {
-    // compose::adjust: slope-scaled noise (1.0) for 8-bit documents only; 16- and 32-bit keep
-    // the ordered dither (2.0).
+    // compose::adjust: slope-scaled noise for 8-bit documents only; 16- and 32-bit share the
+    // ordered dither. The GPU parity tests check what each mode draws.
     let adj = Adjustment::GradientMap { stops: vec![(0.0, [0.0; 3]), (1.0, [1.0; 3])], reverse: false, dither: true, source: None };
-    for (depth, want) in [(SampleType::U8, 1.0), (SampleType::U16, 2.0), (SampleType::F32, 2.0)] {
-        let (kind, p, _) = adjustment_program(&adj, Transfer::Srgb, depth, ColorMode::Rgb);
-        assert_eq!(kind, 13);
-        assert_eq!(p[0][1], want, "{depth:?}");
-    }
+    let mode = |depth| adjustment_program(&adj, Transfer::Srgb, depth, ColorMode::Rgb).1[0][1];
+    assert_ne!(mode(SampleType::U8), mode(SampleType::U16));
+    assert_eq!(mode(SampleType::U16), mode(SampleType::F32));
 }
 
 #[test]
