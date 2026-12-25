@@ -172,7 +172,8 @@ fn tag_attributes(tag: &str) -> Vec<(&str, std::ops::Range<usize>)> {
 }
 
 /// `source` without the Basic properties `names` ([`BASIC_NAMES`]) of every `rdf:Description`: its
-/// property elements and its attributes. A property inside another property stays.
+/// property elements and its attributes, for the subjects of the packet's own `rdf:RDF`. A property
+/// inside another property stays, a nested `rdf:RDF` in it included.
 fn remove_properties(source: &str, names: &[&str]) -> String {
     struct Open {
         name: String,
@@ -195,7 +196,14 @@ fn remove_properties(source: &str, names: &[&str]) -> String {
         let span = events.span();
         match event {
             craft_xml::Event::Start { name, attrs } => {
-                let subject = name == "rdf:Description" && open.last().is_some_and(|parent| parent.name == "rdf:RDF");
+                // Only the packet's own `rdf:RDF` (the root, or the child of its `x:xmpmeta` wrapper) has subjects;
+                // one inside a property is opaque content.
+                let own_rdf = match open.as_slice() {
+                    [rdf] => rdf.name == "rdf:RDF",
+                    [wrapper, rdf] => matches!(wrapper.name.as_str(), "x:xmpmeta" | "x:xapmeta") && rdf.name == "rdf:RDF",
+                    _ => false,
+                };
+                let subject = name == "rdf:Description" && own_rdf;
                 let cut = open.last().is_some_and(|parent| parent.subject) && names.contains(&name.as_str());
                 if subject {
                     let hits: Vec<usize> = attrs.iter().enumerate().filter(|(_, (attr, _))| names.contains(&attr.as_str())).map(|(at, _)| at).collect();

@@ -589,6 +589,24 @@ fn clearing_a_field_also_removes_its_attribute_form_on_another_subject() {
     assert!(!stored.contains("Attribute form") && stored.contains(r#"d:format="kept""#));
 }
 
+/// An `rdf:RDF` inside an opaque property is content, not a subject: clearing the title leaves its title.
+#[test]
+fn clearing_a_field_leaves_a_title_inside_an_opaque_rdf_property() {
+    let nested = r#"<fixture:opaque><rdf:RDF><rdf:Description xmlns:d="http://purl.org/dc/elements/1.1/" d:description="Nested description"><d:title>Nested title</d:title></rdf:Description></rdf:RDF></fixture:opaque>"#;
+    let source = packet(&format!("<dc:title>Own title</dc:title>{nested}"));
+    let mut session = session();
+    session
+        .edit("Nested RDF", |doc, _| {
+            doc.metadata.xmp = Some(source.clone().into());
+            Ok(())
+        })
+        .unwrap();
+    session.execute("file.fileInfo", json!({"title":"","description":""})).unwrap();
+    let stored = session.active().unwrap().doc.metadata.xmp.as_deref().unwrap();
+    assert!(!stored.contains("Own title"), "{stored}");
+    assert!(stored.contains("<d:title>Nested title</d:title>") && stored.contains(r#"d:description="Nested description""#), "{stored}");
+}
+
 #[test]
 fn public_domain_wins_over_a_copyrighted_mark_on_another_subject() {
     let source = packet("<dc:title>Own title</dc:title>").replace(
