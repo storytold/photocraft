@@ -11,6 +11,7 @@ use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, HostedAlert,
 use craft::ui::runtime::drag::OsFile;
 use craft::ui::runtime::windows::{WindowAction, WindowHost};
 use photocraft_doc::DocId;
+use photocraft_engine::EngineError;
 use photocraft_engine::file_cmds::{is_template, untitled_name};
 
 /// A request from the operating system, delivered by the platform shell through
@@ -231,6 +232,30 @@ pub fn path_text(path: &std::path::Path, saving: bool) -> Result<String, String>
 /// The file name of `path` (the document's display name), or `path` itself when it has none.
 pub fn display_name(path: &str) -> String {
     std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| path.to_string())
+}
+
+/// Whether the footage's type is unknown. A file named `.gif` goes to the GIF reader for its name
+/// alone, which then says that the header is missing.
+fn unrecognized_footage_reason(reason: &str) -> bool {
+    unrecognized_open_reason(reason) || reason.ends_with("malformed GIF header")
+}
+
+/// Why the footage at `path` could not be read, without the path. `None` when the command failed
+/// for another reason, such as a document that takes no video layer.
+fn footage_read_reason(path: &str, error: &EngineError) -> Option<String> {
+    if let EngineError::BadParams { msg, .. } = error {
+        return Some(msg.clone());
+    }
+    let text = error.to_string();
+    if !text.contains(path) {
+        return None;
+    }
+    let quoted = format!("`{path}`");
+    let reason = text.strip_prefix("read ").unwrap_or(&text);
+    let reason = reason.strip_prefix(&quoted).or_else(|| reason.strip_prefix(path)).unwrap_or(reason);
+    let reason = reason.trim_start_matches([':', ' ']);
+    // A memory refusal names the file inside its sentence.
+    Some(reason.replace(&format!("“{path}”"), "the file"))
 }
 
 // Named PSD/PSB/templates deliberately keep the PSD parser's errors for direct callers. Only
@@ -515,6 +540,21 @@ impl PhotocraftApp {
             let template = "Couldn't open {name}: {error}";
             crate::i18n::fmt(tl!(template), &[("name", &name), ("error", reason)])
         }
+    }
+
+    /// Show a file that Layer ▸ Video Layers ▸ New Video Layer from File… could not read in an OK
+    /// alert, and return the alert's text. An error that is not about the file is returned unchanged.
+    pub(crate) fn footage_read_failed(&mut self, path: &str, error: &EngineError) -> String {
+        let Some(reason) = footage_read_reason(path, error) else { return error.to_string() };
+        let name = display_name(path);
+        let message = if unrecognized_footage_reason(&reason) {
+            crate::i18n::fmt(tl!("PhotoCraft cannot read \"{name}\" as footage."), &[("name", &name)])
+        } else {
+            let template = "PhotoCraft cannot read \"{name}\" as footage: {error}";
+            crate::i18n::fmt(tl!(template), &[("name", &name), ("error", &reason)])
+        };
+        self.show_open_failure_alerts(vec![message.clone()]);
+        message
     }
 
     /// Show failed opens in one OK alert, one line per file (#23908).

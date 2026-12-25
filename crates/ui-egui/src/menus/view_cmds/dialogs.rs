@@ -4,6 +4,7 @@ use std::sync::Arc;
 use super::dispatch::no_params;
 use super::{PhotocraftApp, Value, json};
 use crate::dialogs::image_processor_ui;
+use crate::file_dialog::PickedFile;
 use craft::host::{Host, PickId, PickRequest};
 use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
@@ -71,6 +72,19 @@ pub(crate) fn is_form(key: &str) -> bool {
 /// The reply of a command that opened a dialog.
 fn opened(id: DialogId) -> Value {
     json!({"dialog": id.value().to_string()})
+}
+
+/// After a footage command: its warnings and the Timeline panel, when it worked.
+fn footage_imported(app: &mut PhotocraftApp, path: &str, result: Option<&Value>) {
+    if let Some(value) = result {
+        // #11113: footage salvaged from a truncated GIF or WebP must say so.
+        let what = crate::i18n::fmt(crate::i18n::t("Imported {name}"), &[("name", &crate::file_open::display_name(path))]);
+        crate::notices::footage_warnings(app, value, &what);
+        if app.session.active().is_some_and(|d| d.doc.timeline.is_some()) {
+            let _ = crate::panel_docking::show_panel(app, "timeline", Some(true));
+        }
+    }
+    app.sync_views();
 }
 
 /// Opens the hosted parameter form of command `id`. `fixed` holds values the command needs that no row edits.
@@ -2764,7 +2778,23 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 })
             }))
         }
-        "layer.videoLayers.newVideoLayerFromFile" | "layer.videoLayers.replaceFootage" => {
+        "layer.videoLayers.newVideoLayerFromFile" => {
+            let doc = match app.active_doc_id() {
+                Ok(doc) => doc,
+                Err(e) => return Some(Err(e)),
+            };
+            let cmd = id.to_string();
+            // The engine reads the file, so every read error comes back from the command.
+            Some(app.pick_file_filtered_with_path(&[], move |app, file| {
+                let (PickedFile::Path(path) | PickedFile::Contents(path, _)) = file;
+                app.with_document(doc, |app| {
+                    let r = app.run_typed(&cmd, json!({"path": path}));
+                    footage_imported(app, &path, r.as_ref().ok());
+                    r.map_err(|e| app.footage_read_failed(&path, &e))
+                })
+            }))
+        }
+        "layer.videoLayers.replaceFootage" => {
             let doc = match app.active_doc_id() {
                 Ok(doc) => doc,
                 Err(e) => return Some(Err(e)),
@@ -2773,15 +2803,7 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             Some(app.pick_file_bytes(move |app, path, _bytes| {
                 app.with_document(doc, |app| {
                     let r = app.run(&cmd, json!({"path": path}));
-                    if let Ok(v) = &r {
-                        // #11113: footage salvaged from a truncated GIF or WebP must say so.
-                        let what = crate::i18n::fmt(crate::i18n::t("Imported {name}"), &[("name", &crate::file_open::display_name(&path))]);
-                        crate::notices::footage_warnings(app, v, &what);
-                    }
-                    if r.is_ok() && app.session.active().is_some_and(|d| d.doc.timeline.is_some()) {
-                        let _ = crate::panel_docking::show_panel(app, "timeline", Some(true));
-                    }
-                    app.sync_views();
+                    footage_imported(app, &path, r.as_ref().ok());
                     r
                 })
             }))
