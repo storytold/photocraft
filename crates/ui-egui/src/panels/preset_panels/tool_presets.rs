@@ -214,6 +214,9 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
             } else if NOT_IN_PRESETS.contains(&field) || keys.is_some_and(|keys| !keys.contains(&field)) {
                 continue;
             }
+            if field == "spot_mode" && !value.as_str().is_some_and(photocraft_engine::retouch_cmds::spot_healing_mode_supported) {
+                value = json!("normal");
+            }
             match (c.get_mut(&key), value) {
                 (Some(Value::Object(have)), Value::Object(set)) => have.extend(set),
                 (_, value) => {
@@ -325,6 +328,22 @@ mod tests {
         assert_eq!(Tool::CloneStamp.id(), "cloneStamp");
         assert_eq!(Tool::PatternStamp.id(), "patternStamp");
         assert_eq!(Tool::from_name(Tool::CustomShape.id()), Some(Tool::CustomShape));
+    }
+
+    #[test]
+    fn applying_spot_healing_preset_restores_only_supported_modes() {
+        let mut app = app();
+        app.ui.tool_options.spot_mode = "screen".into();
+        for (name, saved, expected) in [("Unsupported", Some("overlay"), "normal"), ("Replace mode", Some("replace"), "replace"), ("Older", None, "replace")] {
+            let mut options = json!({"spot_type": "proximityMatch"});
+            if let Some(saved) = saved {
+                options["spot_mode"] = json!(saved);
+            }
+            app.run("tool.presets.new", json!({"name": name, "tool": Tool::SpotHealing.id(), "options":{"toolOptions":options}})).unwrap();
+            assert!(select(&mut app, name));
+            assert_eq!(app.ui.tool_options.spot_mode, expected);
+            assert_eq!(app.ui.tool_options.spot_type, "proximityMatch");
+        }
     }
 
     /// #23962: a Pen preset saved before Path mode had its own operation stores `pen_path_op` only;

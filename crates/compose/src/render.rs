@@ -43,6 +43,15 @@ pub fn render_tiled(doc: &Document, rect: Rect, tile: i32) -> Buffer {
     render_tiled_with(doc, rect, tile, &cx)
 }
 
+/// Render a temporary RGB transform preview containing raster proxies of plain groups. Their
+/// gradient strokes span `canvas`, the original document's canvas in work pixels, while all
+/// other layout and compositing still use `doc`.
+pub fn render_with_proxy_group_strokes(doc: &Document, rect: Rect, groups: &[photocraft_doc::LayerId], canvas: Rect) -> Buffer {
+    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
+    let cx = Ctx { proxy_group_stroke_frame: Some((groups, canvas)), ..Ctx::for_doc(doc, &patterns) };
+    render_tiled_with(doc, rect, RENDER_TILE, &cx)
+}
+
 pub(crate) fn render_tiled_with(doc: &Document, rect: Rect, tile: i32, cx: &Ctx) -> Buffer {
     match render_tiled_with_alloc(doc, rect, tile, cx, None, &InfallibleBufferAlloc) {
         Ok(buffer) => buffer,
@@ -116,6 +125,8 @@ struct HazeMemo {
     key: Document,
     limit: Rect,
     mode: photocraft_color::ColorMode,
+    /// [`Ctx::proxy_group_stroke_frame`]: it moves the colours of those strokes.
+    stroke_frame: Option<(Vec<LayerId>, Rect)>,
     /// [`photocraft_raster::spill::read_error_generation`]: a scratch tile that failed or
     /// recovered since reads other pixels, although the document compares equal.
     scratch: u64,
@@ -189,12 +200,13 @@ fn haze_factor(limit: Rect) -> u32 {
 }
 
 /// The haze colours of `doc`'s Dehaze layers, from one render of `limit` in `cx`'s modes: each
-/// layer there sees its whole input. Without the layers the render never reached (hidden by a
-/// mask, say).
+/// layer there sees its whole input. `stroke_frame` is `cx`'s, in `doc`'s pixels. Without the
+/// layers the render never reached (hidden by a mask, say).
 fn found_haze<'a, A: BufferAlloc>(
     doc: &'a Document,
     limit: Rect,
     cx: &Ctx,
+    stroke_frame: Option<super::ctx::ProxyStrokeFrame<'a>>,
     patterns: &'a pattern::PreparedPatterns<'a>,
     alloc: &A,
 ) -> Result<HazeByLayer, A::Error> {
@@ -204,6 +216,7 @@ fn found_haze<'a, A: BufferAlloc>(
         transfer: cx.transfer,
         curve_levels: cx.curve_levels,
         doc: cx.doc.map(|_| doc),
+        proxy_group_stroke_frame: stroke_frame,
         ..Ctx::for_doc(doc, patterns)
     };
     recorder.set_fx_clip(limit);
@@ -217,10 +230,12 @@ fn found_haze<'a, A: BufferAlloc>(
 fn found_haze_reduced<A: BufferAlloc>(doc: &Document, k: u32, limit: Rect, wanted: &[LayerId], cx: &Ctx, alloc: &A) -> Result<HazeByLayer, A::Error> {
     let s = i32::try_from(k).unwrap_or(i32::MAX);
     let up = |v: i32| v.div_euclid(s) + i32::from(v.rem_euclid(s) != 0);
-    let area = Rect::new(limit.x0.div_euclid(s), limit.y0.div_euclid(s), up(limit.x1), up(limit.y1));
+    let reduce = |r: Rect| Rect::new(r.x0.div_euclid(s), r.y0.div_euclid(s), up(r.x1), up(r.y1));
+    let area = reduce(limit);
+    let stroke_frame = cx.proxy_group_stroke_frame.map(|(ids, canvas)| (ids, reduce(canvas)));
     let find = |small: &Document| {
         let patterns = pattern::PreparedPatterns::new(&small.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(small);
-        found_haze(small, area, cx, &patterns, alloc)
+        found_haze(small, area, cx, stroke_frame, &patterns, alloc)
     };
     let mut small = super::proxy::proxy_document(doc, k);
     scale_vector_masks(&mut small.layers, 1.0 / f64::from(k));
@@ -281,16 +296,26 @@ fn prepare_haze<A: BufferAlloc>(doc: &Document, limit: Rect, cx: &Ctx, alloc: &A
     let scratch = spill::read_error_generation();
     let remembered = {
         let memo = HAZE_MEMO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        memo.as_ref().filter(|m| m.scratch == scratch && m.limit == limit && m.mode == cx.mode && m.key == key).map(|m| m.colours.clone())
+        memo.as_ref()
+            .filter(|m| {
+                let framed = m.stroke_frame.as_ref().map(|(ids, canvas)| (ids.as_slice(), *canvas));
+                m.scratch == scratch && m.limit == limit && m.mode == cx.mode && framed == cx.proxy_group_stroke_frame && m.key == key
+            })
+            .map(|m| m.colours.clone())
     };
     let colours = match remembered {
         Some(colours) => colours,
         None => {
             let k = haze_factor(limit);
-            let colours = if k == 1 { found_haze(doc, limit, cx, cx.patterns, alloc)? } else { found_haze_reduced(doc, k, limit, &wanted, cx, alloc)? };
+            let colours = if k == 1 {
+                found_haze(doc, limit, cx, cx.proxy_group_stroke_frame, cx.patterns, alloc)?
+            } else {
+                found_haze_reduced(doc, k, limit, &wanted, cx, alloc)?
+            };
             // Not kept when a scratch tile was unreadable: the colours may be of its placeholder.
             if !spill::any_failed() && spill::read_error_generation() == scratch {
-                let memo = HazeMemo { key, limit, mode: cx.mode, scratch, colours: colours.clone() };
+                let stroke_frame = cx.proxy_group_stroke_frame.map(|(ids, canvas)| (ids.to_vec(), canvas));
+                let memo = HazeMemo { key, limit, mode: cx.mode, stroke_frame, scratch, colours: colours.clone() };
                 *HAZE_MEMO.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(memo);
             }
             colours
@@ -791,6 +816,7 @@ pub fn render_layer(layer: &Layer, rect: Rect) -> Buffer {
             tone_luts: prepare_tones(std::slice::from_ref(layer), 0),
             curve_levels: true,
             doc: None,
+            proxy_group_stroke_frame: None,
             layer_keys: Default::default(),
             haze: Default::default(),
         },
