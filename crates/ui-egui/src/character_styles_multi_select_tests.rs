@@ -153,7 +153,9 @@ fn delete_removes_every_selected_style_but_none_and_the_text_keeps_its_look() {
         click_row(&mut h, "None", Modifiers::COMMAND);
         click_row(&mut h, "Plain", Modifiers::COMMAND);
         assert_eq!(picked(&h).len(), 3);
+        let steps = h.state().session.active().unwrap().history.entries().len();
         delete(&mut h, by_key);
+        assert_eq!(h.state().session.active().unwrap().history.entries().len(), steps + 1, "one step for all of them");
         assert_eq!(names(&h), ["Quiet"], "by key {by_key}");
         assert_eq!(panel(&h).query_all_by_role(Role::ListItem).count(), 2, "None stays in the list");
         let after = text(&h, layer).char_runs()[0].style.clone();
@@ -194,6 +196,23 @@ fn a_selection_does_not_carry_over_to_another_document() {
     assert!(picked(&h).is_empty(), "{:?}", picked(&h));
     delete(&mut h, true);
     assert_eq!(names(&h), ["One", "Two", "Three"], "nothing was selected here");
+}
+
+#[test]
+fn a_selection_does_not_carry_over_to_the_document_opened_again() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let (mut h, _) = harness("characterStyles");
+    click_row(&mut h, "Loud", Modifiers::NONE);
+    click_row(&mut h, "Plain", Modifiers::COMMAND);
+    assert_eq!(picked(&h), ["Loud", "Plain"]);
+    // Closed and opened again between two frames, as while the panel is hidden. A file keeps its document id.
+    let app = h.state_mut();
+    let doc = app.session.active().unwrap().doc.clone();
+    app.run("file.close", json!({"save": false})).unwrap();
+    app.session.add_document(doc.clone(), None);
+    h.run_steps(8);
+    assert_eq!(h.state().session.active().unwrap().doc.id, doc.id);
+    assert!(picked(&h).is_empty(), "{:?}", picked(&h));
 }
 
 #[test]

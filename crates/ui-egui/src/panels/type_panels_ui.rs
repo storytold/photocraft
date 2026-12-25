@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
+pub(crate) mod character_styles_load;
 pub(crate) mod color_picker;
 pub(crate) mod glyphs;
 pub(crate) mod spelling;
@@ -30,9 +31,10 @@ pub struct TypePanelsUi {
     /// The selected row of the Character Styles list (0) and of the Paragraph Styles list (1).
     #[serde(skip)]
     pub style_selection: [Selection<u64>; 2],
-    /// The document the Character Styles selection was made in.
+    /// The tracked source of the document the Character Styles selection was made in. A file closed and opened again keeps
+    /// its document id, not its source.
     #[serde(skip)]
-    pub(crate) style_selection_document: Option<photocraft_doc::DocId>,
+    pub(crate) style_selection_document: Option<u64>,
     /// The Glyphs panel's own family and style; `None` follows the type selection.
     pub glyph_face: Option<(String, String)>,
     /// The Glyphs panel's category, zoom and recent glyphs. Saved with the UI state because PhotoCraft's runtime
@@ -64,6 +66,9 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         let last = p.spell.as_ref().map(|d| d.all_layers).or(p.spell_all_layers).filter(|all| *all || has_layer);
         let all_layers = params.get("allLayers").and_then(Value::as_bool).or(last).unwrap_or(true);
         return Some(open_spelling(app, all_layers));
+    }
+    if let Some(result) = character_styles_load::menu(app, id, params) {
+        return Some(result);
     }
     let paragraph = match id {
         "type.panels.characterStyles" | "window.panel.characterStyles" => false,
