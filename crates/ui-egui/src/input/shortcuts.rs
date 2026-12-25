@@ -437,9 +437,10 @@ pub(crate) fn around_document_window<R>(
     canvas: impl FnOnce(&mut PhotocraftApp) -> R,
 ) -> R {
     crate::type_tool::note_editor_keyboard(ctx, false);
-    crate::type_tool::note_text_edit_open(ctx, app.ui.text_edit.is_some() && !app.dialog_open());
     if ctx.viewport_id() == egui::ViewportId::ROOT || crate::screen_picker::busy(app) {
-        return canvas(app);
+        let out = canvas(app);
+        crate::type_tool::note_text_edit_open(app, ctx);
+        return out;
     }
     // The job of the document in this window, never another document's, which only the main window shows.
     let job = app.session.job_on(key.doc);
@@ -460,6 +461,8 @@ pub(crate) fn around_document_window<R>(
     if !palette_escape(app, ctx) {
         escape_keys_on(app, ctx, Some(key));
     }
+    // After the canvas and the keys, which can start or end an edit: the window's next input reads this.
+    crate::type_tool::note_text_edit_open(app, ctx);
     out
 }
 

@@ -90,19 +90,21 @@ pub(crate) fn note_editor_keyboard(ctx: &egui::Context, has: bool) {
     });
 }
 
-fn text_edit_open_key(viewport: egui::ViewportId) -> egui::Id {
-    egui::Id::unique("photocraft.type-edit-open").with(viewport)
+fn text_edit_open_key() -> egui::Id {
+    egui::Id::unique("photocraft.type-edit-open")
 }
 
-/// Notes whether a type edit is open with no dialog in front, in the running window's pass, for [`WindowKeypadEnter`]'s
-/// [`drop_ctrl_shift_deletes`]: the main window's hook reads the app's state, a document window's plugin has only the
-/// context. Each document window's pass notes it, so a window whose panel field has the keyboard drops the chords too.
-pub(crate) fn note_text_edit_open(ctx: &egui::Context, open: bool) {
-    record_text_edit_open(ctx, ctx.viewport_id(), open);
+/// Notes whether a type edit is open with no dialog in front, for [`WindowKeypadEnter`]'s [`drop_ctrl_shift_deletes`]:
+/// the main window's hook reads the app's state, a document window's plugin has only the context. The edit and the
+/// dialogs are the app's, not a window's, so one record serves every window. Each pass notes it when it ends (the main
+/// window's `ui`, a document window's canvas), after the pass has started or ended an edit, so the input that arrives
+/// before the next pass reads the state that pass left.
+pub(crate) fn note_text_edit_open(app: &PhotocraftApp, ctx: &egui::Context) {
+    record_text_edit_open(ctx, app.ui.text_edit.is_some() && !app.dialog_open());
 }
 
-pub(super) fn record_text_edit_open(ctx: &egui::Context, viewport: egui::ViewportId, open: bool) {
-    ctx.data_mut(|d| d.insert_temp(text_edit_open_key(viewport), open));
+pub(super) fn record_text_edit_open(ctx: &egui::Context, open: bool) {
+    ctx.data_mut(|d| d.insert_temp(text_edit_open_key(), open));
 }
 
 /// Drops the record of [`note_editor_keyboard`]: the edit has ended, in whatever window it had the keyboard.
@@ -111,7 +113,7 @@ pub(crate) fn clear_editor_keyboard(ctx: &egui::Context) {
 }
 
 /// [`keypad_enter_commits`] (while the editor has the keyboard) and [`drop_ctrl_shift_deletes`] (while a type edit is
-/// open, [`note_text_edit_open`]) for the document windows: the app's `raw_input_hook` runs for the main window only
+/// open and no dialog is in front, [`note_text_edit_open`]) for the document windows: the app's `raw_input_hook` runs for the main window only
 /// (#16897). It must be added ahead of the runtime's plugin (`app::framework::install`), whose input hook routes the keys.
 pub(crate) struct WindowKeypadEnter;
 
@@ -128,7 +130,7 @@ impl egui::Plugin for WindowKeypadEnter {
         if ctx.data(|d| d.get_temp::<egui::ViewportId>(editor_keyboard_key())) == Some(viewport) {
             keypad_enter_as_commit(ctx, input);
         }
-        if ctx.data(|d| d.get_temp::<bool>(text_edit_open_key(viewport))) == Some(true) {
+        if ctx.data(|d| d.get_temp::<bool>(text_edit_open_key())) == Some(true) {
             drop_ctrl_shift_deletes(ctx, input);
         }
     }
