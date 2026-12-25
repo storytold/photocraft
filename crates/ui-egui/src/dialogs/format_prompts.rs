@@ -100,19 +100,26 @@ pub(super) fn canceled(app: &mut PhotocraftApp) {
 /// does (no copy, recorded as `file.saveAs`) behind the options of `params.format` (`jpeg`,
 /// `tiff`, `targa` or `dds`). The request opens the prompt for the format it names, whatever the
 /// path's extension. Save as PDF isn't offered: it reads and embeds profile files with the user's
-/// authority, and `app.save` takes its choices within the client's own.
+/// authority, and `app.save` takes its choices within the client's own. The path being drawn goes
+/// into the document first, as for Save As (#33131).
 pub fn open(app: &mut PhotocraftApp, _ctx: &egui::Context, params: &Value) -> Result<DialogId, String> {
     let format = params.get("format").and_then(Value::as_str).ok_or("formatOptions: `format` must be a string")?;
     let path = params.get("path").and_then(Value::as_str).ok_or("formatOptions: `path` must be a string")?.to_owned();
     let record = "file.saveAs";
-    match format {
-        "jpeg" => jpeg_options_ui::park_dialog(app, path, false, record),
-        "tiff" => tiff_options_ui::park_dialog(app, path, false, record),
-        "targa" => targa_options_ui::park_dialog(app, path, false, record),
-        "dds" => dds_options_ui::park_dialog(app, path, false, record),
-        "pdf" => Err("formatOptions: save a PDF with `app.save`, which takes `pdfStandard` and the other PDF choices".into()),
-        other => Err(format!("unknown format options `{other}`")),
+    let park = match format {
+        "jpeg" => jpeg_options_ui::park_dialog,
+        "tiff" => tiff_options_ui::park_dialog,
+        "targa" => targa_options_ui::park_dialog,
+        "dds" => dds_options_ui::park_dialog,
+        "pdf" => return Err("formatOptions: save a PDF with `app.save`, which takes `pdfStandard` and the other PDF choices".into()),
+        other => return Err(format!("unknown format options `{other}`")),
+    };
+    // [`park`] refuses while another save waits: before the drawing goes in.
+    if app.parked_save.is_some() {
+        return Err(crate::SAVE_OPTIONS_OPEN.into());
     }
+    crate::vector_ui::save_draft(app)?;
+    park(app, path, false, record)
 }
 
 /// OK on the open dialog, then [`take`], as the button and the next pass do.
