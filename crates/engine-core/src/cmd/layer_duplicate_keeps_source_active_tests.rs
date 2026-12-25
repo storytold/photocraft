@@ -4,7 +4,7 @@ use photocraft_doc::LayerId;
 use serde_json::{Value, json};
 
 use crate::Session;
-use crate::actions_cmds::{Action, ActionStep};
+use crate::actions_cmds::{Action, ActionStep, ActionsExt as _};
 
 /// "Source" (Background, "Ink", "Paper"; "Paper" active, a pixel selection) and "Target" (just a
 /// Background); "Source" is active.
@@ -166,6 +166,12 @@ fn a_played_duplicate_says_when_it_needs_its_document() {
     let target = s.active().unwrap();
     let board = target.active_layer.and_then(|id| target.doc.artboard_of(id)).and_then(|id| target.doc.layer(id));
     assert_eq!(board.map(|l| l.name.as_str()), Some("Board"));
+    // An artboard of a document that isn't open doesn't.
+    s.execute("layer.select", json!({"layer": copy.0})).unwrap();
+    play(&mut s, json!({"document": "Gone", "artboard": "Board", "activate": false}));
+    assert_eq!(counts(&s), [before[0], before[1] + 2]);
+    let target = s.active().unwrap();
+    assert_eq!(target.active_layer.and_then(|id| target.doc.artboard_of(id)), None);
     // A drag without its destination, and a wrong name outside playback, copy nothing.
     let before = counts(&s);
     let missing = "no other open document is named `Gone`";
