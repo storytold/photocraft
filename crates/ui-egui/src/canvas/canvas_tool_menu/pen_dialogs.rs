@@ -213,17 +213,19 @@ fn open_with(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: Optio
         rows.insert(0, crate::filter_dialog::custom_shape_preview_row(app, Some(name)));
     }
     let key = command.to_owned();
-    let title = title(command);
+    let title = title(command, subpaths);
     crate::dialogs::params::open_param(app, command, fields, Value::Null, move |fields: &mut DialogFields| {
         ParamDialog::command(key.clone(), tl!(title).to_string(), rows.clone()).values(Bind::bound(fields)).opens_on_field(key == "edit.defineCustomShape")
     });
 }
 
-/// The dialog title, including the dedicated naming form used by Define Custom Shape.
-fn title(command: &str) -> &'static str {
+/// The dialog title, including the dedicated naming form used by Define Custom Shape. Fill Subpath… on one subpath
+/// opens "Fill Subpath", as in the reference (#29254); several subpaths keep "Fill Path" (not measured).
+fn title(command: &str, subpaths: Option<&[usize]>) -> &'static str {
     match command {
         "edit.defineCustomShape" => "Shape Name",
         "path.toSelection" => "Make Selection",
+        "path.fill" if subpaths.is_some_and(|s| s.len() == 1) => "Fill Subpath",
         "path.fill" => "Fill Path",
         "path.stroke" => "Stroke Path",
         "path.clippingPath.set" => "Clipping Path",
@@ -388,3 +390,7 @@ pub(crate) fn make_selection(app: &mut PhotocraftApp) -> Result<(), String> {
 #[cfg(test)]
 #[path = "define_custom_shape_alert_tests.rs"]
 mod define_custom_shape_alert_tests;
+
+#[cfg(test)]
+#[path = "fill_path_title_tests.rs"]
+mod fill_path_title_tests;
