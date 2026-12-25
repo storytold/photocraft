@@ -155,13 +155,20 @@ pub(crate) fn cancel(app: &mut PhotocraftApp) {
     }
 }
 
+/// The width and height of the marquee being dragged, in document pixels, as the readout beside the pointer and the
+/// Info panel show them (#28548).
+pub(crate) fn size(app: &PhotocraftApp) -> Option<[f64; 2]> {
+    let b = app.layer_box.as_ref()?;
+    let rect = Rect::from_points(Point::new(b.start[0], b.start[1]), Point::new(b.end[0], b.end[1]));
+    Some([rect.width(), rect.height()])
+}
+
 /// The marquee's W and H beside the pointer while it is dragged, in the selection marquee's words and units
 /// (Show Transformation Values hides it, as it hides the drag readout).
 pub(crate) fn readout(app: &PhotocraftApp, cx: &mut ToolContext<'_>) {
-    let Some(b) = app.layer_box.as_ref() else { return };
-    let rect = Rect::from_points(Point::new(b.start[0], b.start[1]), Point::new(b.end[0], b.end[1]));
+    let Some([w, h]) = size(app) else { return };
     let (words, units) = (cx.words::<SelectWords>(), cx.units());
-    cx.readout(vec![(words.width.clone(), units.pixels(rect.width())), (words.height.clone(), units.pixels(rect.height()))]);
+    cx.readout(vec![(words.width.clone(), units.pixels(w)), (words.height.clone(), units.pixels(h))]);
 }
 
 /// The marquee being dragged, over the canvas `canvas`.
