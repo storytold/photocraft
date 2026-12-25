@@ -913,6 +913,8 @@ fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::P
     let journal = s.journal.len();
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
     let r = crate::analysis_cmds::compound(s, "Stroke Path", |s| {
+        // The stroke follows the path alone: Paint Symmetry must not mirror it.
+        let symmetry = s.active_mut().and_then(|st| st.symmetry.take());
         for pl in lines {
             let pts = stroke_points(&pl.pts, pl.closed, simulate);
             if pts.is_empty() {
@@ -922,6 +924,9 @@ fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::P
             call.insert("points".into(), Value::Array(pts.iter().map(|q| json!([q.x, q.y, q.pressure])).collect()));
             s.execute(cmd, Value::Object(call))?;
         }
+        if let Some(st) = s.active_mut() {
+            st.symmetry = symmetry;
+        }
         Ok(())
     });
     s.journal.truncate(journal);
@@ -930,6 +935,32 @@ fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::P
     // reports. The result says what changed either way.
     let dmg = s.active().and_then(|st| crate::layer_multi_cmds::step_damage(&before, &st.doc).or(Some(st.doc.bounds()))).unwrap_or(Rect::EMPTY);
     Ok(json!({ "damage": [dmg.x0, dmg.y0, dmg.width(), dmg.height()] }))
+}
+
+/// Whether Stroke Path with `p` paints the layer mask (#29317): it is the target, on a pixel or an
+/// adjustment layer. Other layers' masks were not measured and keep the path below.
+fn strokes_layer_mask(s: &Session, p: &Value) -> Result<bool> {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Mask {
+        return Ok(false);
+    }
+    let id = layer_id(s, p)?;
+    let content = s.active().and_then(|st| st.doc.layer(id)).map(|l| &l.content);
+    Ok(matches!(content, Some(LayerContent::Raster(_) | LayerContent::Adjustment(_))))
+}
+
+/// Stroke Path's Brush, Pencil or Eraser on the layer mask: the tool's own command paints it, so
+/// the mask takes the same grey as from a stroke drawn by hand.
+fn stroke_mask(s: &mut Session, p: &Value, tool: &str, lines: &[vector::Polyline], simulate: bool) -> Result<Value> {
+    let mut params = p.clone();
+    // Smoothing (a hand-drawing aid) would cut the path's corners, and `fill` would paint inside the outline.
+    params["smoothing"] = json!(false);
+    params["fill"] = json!(false);
+    params["erase"] = json!(tool == "eraser");
+    if let Some(percent) = f64p(p, "opacity") {
+        params["opacity"] = json!(percent / 100.0);
+    }
+    let cmd = if tool == "pencil" { "paint.pencil" } else { "paint.stroke" };
+    stroke_with_command(s, &params, cmd, lines, simulate)
 }
 
 /// Whether `sub` is open and every segment is straight (both handles retracted): the only paths whose Pencil edge was
@@ -982,6 +1013,9 @@ pub(super) fn path_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     }
     crate::brush_defs::validate_brush(&brush, "path.stroke")?;
     let lines = vector::flatten_path(&path, 0.1);
+    if strokes_layer_mask(s, p)? {
+        return stroke_mask(s, p, tool, &lines, simulate);
+    }
     let id = layer_id(s, p)?;
     let bg = s.tools.background;
     let channels = crate::color_channels::target(s, p)?.is_some();
