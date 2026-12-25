@@ -10,12 +10,14 @@
 //! ask; `image.mode.grayscale` run with params (scripts, actions, agents, the control channel) never does. The OK of
 //! File › Automate › Conditional Mode Change asks the questions about the one active channel too.
 
+use std::cell::Cell;
+
 use craft::behavior::IconId;
 use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
 use photocraft_doc::{ColorMode, DocId, Document};
 use serde_json::{Value, json};
 
-use super::alerts;
+use super::{alerts, mode_change_vibrance};
 use crate::PhotocraftApp;
 
 /// The colour question's "Don't show again", under `Preferences::dialogs`.
@@ -24,7 +26,7 @@ pub const PREF: &str = "image.mode.grayscale.discard";
 /// The "Don't show again" of the question about the other channels.
 pub const CHANNELS_PREF: &str = "image.mode.grayscale.discardChannels";
 
-const COMMAND: &str = "image.mode.grayscale";
+pub(super) const COMMAND: &str = "image.mode.grayscale";
 
 /// PhotoCraft's own wording of the reference application's questions.
 const FLATTEN_QUESTION: &str = "Changing the mode can change how the layers look. Flatten the image before changing the mode?";
@@ -36,7 +38,7 @@ const CHANNEL_DISCARD_QUESTION: &str = "Keep only the active channel and discard
 /// The question open and the document it was asked for.
 struct GrayscaleAsk {
     document: DocId,
-    revision: u64,
+    revision: Cell<u64>,
     step: Step,
     /// The params of the Conditional Mode Change that asks; `None` for Image › Mode › Grayscale.
     conditional: Option<Value>,
@@ -85,7 +87,7 @@ pub(crate) fn ask(app: &mut PhotocraftApp) -> Option<Result<DialogId, String>> {
             .button(PromptChoice::Proceed, tl!("Flatten"))
             .button(PromptChoice::Cancel, tl!("Cancel"))
             .button(PromptChoice::Alternate, tl!("Don't Flatten"))
-            .tag(GrayscaleAsk { document, revision, step: Step::Flatten, conditional: None });
+            .tag(GrayscaleAsk { document, revision: Cell::new(revision), step: Step::Flatten, conditional: None });
         return Some(open(app, prompt));
     }
     ask_discard(app, document, revision, false)
@@ -108,7 +110,7 @@ pub(crate) fn ask_channel(app: &mut PhotocraftApp, conditional: Option<Value>) -
         .icon(IconId::new("warning"))
         .button(PromptChoice::Proceed, tl!("Flatten"))
         .button(PromptChoice::Cancel, tl!("Cancel"))
-        .tag(GrayscaleAsk { document, revision, step: Step::ChannelFlatten, conditional });
+        .tag(GrayscaleAsk { document, revision: Cell::new(revision), step: Step::ChannelFlatten, conditional });
     Some(open(app, prompt))
 }
 
@@ -125,7 +127,7 @@ fn ask_discard(app: &mut PhotocraftApp, document: DocId, revision: u64, flatten:
     };
     let prompt = prompt.title(tl!("PhotoCraft")).button(PromptChoice::Cancel, tl!("Cancel")).dont_show_again().tag(GrayscaleAsk {
         document,
-        revision,
+        revision: Cell::new(revision),
         step: Step::Discard { flatten },
         conditional: None,
     });
@@ -149,7 +151,7 @@ fn ask_discard_channels(
         .button(PromptChoice::Proceed, tl!("Discard"))
         .button(PromptChoice::Cancel, tl!("Cancel"))
         .dont_show_again()
-        .tag(GrayscaleAsk { document, revision, step: Step::ChannelDiscard { flatten }, conditional });
+        .tag(GrayscaleAsk { document, revision: Cell::new(revision), step: Step::ChannelDiscard { flatten }, conditional });
     Some(open(app, prompt))
 }
 
@@ -161,6 +163,36 @@ pub(crate) fn after_vibrance(app: &mut PhotocraftApp, document: DocId, revision:
         Some(Ok(_)) => {}
         None => run(app, flatten, None, None),
     }
+}
+
+/// What accepting the open question `id` with `choice` does; `None` for another dialog.
+pub(super) fn accepted(app: &PhotocraftApp, id: DialogId, choice: PromptChoice, skip: bool) -> Option<mode_change_vibrance::Accepted> {
+    let ask = alerts::prompt_tag::<GrayscaleAsk>(app).filter(|_| question(app) == Some(id))?;
+    let (flatten, asks_next, remember) = match ask.step {
+        Step::Flatten => (choice == PromptChoice::Proceed, !alerts::dismissed(app, PREF), None),
+        Step::Discard { flatten } => (flatten, false, skip.then_some(PREF)),
+        Step::ChannelFlatten => (true, !alerts::dismissed(app, CHANNELS_PREF), None),
+        Step::ChannelDiscard { flatten } => (flatten, false, skip.then_some(CHANNELS_PREF)),
+    };
+    let (document, revision) = (ask.document, ask.revision.get());
+    // The Conditional Mode Change that asked runs with its own params instead of the Grayscale command.
+    let (command, params) = match &ask.conditional {
+        Some(params) => (super::conditional_mode_change_dialog::COMMAND, params.clone()),
+        None => (COMMAND, json!({"flatten": flatten})),
+    };
+    Some(mode_change_vibrance::Accepted { document, revision, command: command.into(), params, conditional: ask.conditional.clone(), asks_next, remember })
+}
+
+/// Moves the open question on to `revision` of its document.
+pub(super) fn follow(app: &PhotocraftApp, revision: u64) {
+    if let Some(ask) = alerts::prompt_tag::<GrayscaleAsk>(app) {
+        ask.revision.set(revision);
+    }
+}
+
+/// The open question's id.
+pub(super) fn question(app: &PhotocraftApp) -> Option<DialogId> {
+    alerts::prompt_tagged::<GrayscaleAsk>(app)
 }
 
 /// The open question and whether it is the flatten one.
@@ -193,13 +225,14 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         }
         _ => return true,
     };
-    if app.session.active().is_none_or(|state| state.doc.id != ask.document || state.revision != ask.revision) {
-        alerts::report_error(app, tl!("The document changed. Choose the image mode again."));
+    let revision = ask.revision.get();
+    if let Err(error) = mode_change_vibrance::unchanged(app, ask.document, revision) {
+        alerts::report_error(app, error);
         return true;
     }
     let next = match ask.step {
-        Step::Flatten => ask_discard(app, ask.document, ask.revision, flatten),
-        Step::ChannelFlatten => ask_discard_channels(app, ask.document, ask.revision, flatten, ask.conditional.clone()),
+        Step::Flatten => ask_discard(app, ask.document, revision, flatten),
+        Step::ChannelFlatten => ask_discard_channels(app, ask.document, revision, flatten, ask.conditional.clone()),
         Step::Discard { .. } | Step::ChannelDiscard { .. } => None,
     };
     if let Some(opened) = next {
@@ -216,22 +249,17 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
 /// of a ticked "Don't show again", the tick is kept once it has converted: now, or when its background job is done. With
 /// `conditional` the Conditional Mode Change that asked runs instead.
 fn run(app: &mut PhotocraftApp, flatten: bool, remember: Option<&'static str>, conditional: Option<Value>) {
-    crate::type_box_preview::end_drag(app);
-    let revealed = crate::layer_reveal::mark(app);
-    let history = crate::panels::history::mark(app);
     let result = match conditional {
         Some(params) => {
-            let result = app.run(super::conditional_mode_change_dialog::COMMAND, params.clone());
+            let result = mode_change_vibrance::convert(app, super::conditional_mode_change_dialog::COMMAND, params.clone());
             if let Ok(reply) = &result {
                 super::conditional_mode_change_dialog::remember(app, &params, reply);
             }
             result
         }
-        None => app.run(COMMAND, json!({"flatten": flatten})),
+        None => mode_change_vibrance::convert(app, COMMAND, json!({"flatten": flatten})),
     };
-    crate::layer_reveal::file(app, revealed);
-    crate::panels::history::file(app, history);
-    match (result, remember) {
+    match (result.map_err(|error| error.to_string()), remember) {
         (Ok(reply), Some(pref)) => match crate::jobs_ui::pending_job(&reply) {
             Some(job) => app.jobs.skip_when_done.push((job, pref)),
             None => alerts::remember_skip(app, pref),
