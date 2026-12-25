@@ -197,7 +197,7 @@ fn brush_bracket_repeats_step_size_and_hardness() {
     assert_eq!(h.state().ui.tool_options.magnetic.width, width);
 }
 
-fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, at: Pos2) {
+pub(super) fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, at: Pos2) {
     h.hover_at(at);
     h.run_steps(1);
     h.event(egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
