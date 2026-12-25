@@ -39,7 +39,8 @@ pub(crate) fn pref_unit(u: photocraft_engine::prefs::Unit) -> UnitKind {
     }
 }
 
-/// Image Size resampling for Preferences › General › Image Interpolation.
+/// The `resample` name for Preferences › General › Image Interpolation, which the Crop tool resamples with. Image Size
+/// itself doesn't follow the preference (#31667).
 pub(crate) fn pref_resample(i: photocraft_engine::prefs::Interpolation) -> &'static str {
     use photocraft_engine::prefs::Interpolation;
     match i {
@@ -49,7 +50,6 @@ pub(crate) fn pref_resample(i: photocraft_engine::prefs::Interpolation) -> &'sta
         Interpolation::Bicubic => "bicubic",
         Interpolation::BicubicSmoother => "bicubicSmoother",
         Interpolation::BicubicSharper => "bicubicSharper",
-        Interpolation::PreserveDetails => "preserveDetails",
     }
 }
 
@@ -72,11 +72,6 @@ fn resample_key(method: Resample) -> &'static str {
 /// The method an engine name stands for, through the one name table.
 fn resample_from_key(key: &str) -> Option<Resample> {
     Resample::ALL.into_iter().find(|method| resample_key(*method) == key)
-}
-
-/// The method the Image Interpolation preference opens the dialog with.
-fn resample_of(i: photocraft_engine::prefs::Interpolation) -> Resample {
-    resample_from_key(pref_resample(i)).unwrap_or(Resample::Automatic)
 }
 
 /// The anchor name `image.canvasSize` reads.
@@ -186,6 +181,25 @@ fn kept_canvas(app: &PhotocraftApp, mut values: CanvasSizeValues, has_background
     values
 }
 
+/// The Reduce Noise percentage of the last Image Size OK that showed the row (#14792).
+const IMAGE_NOISE: &str = "photocraft.image.imageSize.noise";
+
+/// Keeps a confirmed Image Size's Reduce Noise. An OK without the row leaves the kept one.
+fn keep_noise(app: &PhotocraftApp, r: &ImageSizeResult) {
+    if r.noise.is_some() {
+        set_saved_value::<Option<u8>>(app.ctx(), &SaveKey::named(IMAGE_NOISE), r.noise);
+    }
+}
+
+/// The Reduce Noise percentage Image Size opens with: a recorded step's own (none recorded plays as 0), from the menu
+/// the one the last OK kept.
+fn opening_noise(app: &PhotocraftApp, params: &Value) -> u8 {
+    if params.as_object().is_some_and(|step| !step.is_empty()) {
+        return params.get("noise").and_then(Value::as_u64).and_then(|noise| u8::try_from(noise).ok()).unwrap_or(0);
+    }
+    saved_value::<Option<u8>>(app.ctx(), &SaveKey::named(IMAGE_NOISE)).unwrap_or(0)
+}
+
 /// Whether `command` is Image Size or Canvas Size.
 pub fn is_sizing(command: &str) -> bool {
     matches!(command, IMAGE_COMMAND | CANVAS_COMMAND)
@@ -237,7 +251,7 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
     };
     let points = ur.point_size.per_inch();
     let columns = ColumnSize::new(ur.column_width, ur.gutter);
-    let interpolation = prefs.general.image_interpolation;
+    let noise = opening_noise(app, params);
     if command == IMAGE_COMMAND {
         app.ctx().data_mut(|data| data.insert_temp(egui::Id::unique(KEEP_PRINT_SIZE), keep_print_size));
         app.ctx().data_mut(|data| data.insert_temp(egui::Id::unique(FIXED_SIZE), fixed_size));
@@ -249,12 +263,11 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
     let id = if command == IMAGE_COMMAND {
         // Indexed Color and Bitmap resample with Nearest Neighbor only, as the command does (#6019, #14791).
         let nearest_only = matches!(d.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap);
-        let mut method = resample_of(interpolation);
-        if nearest_only && method != Resample::Automatic {
-            method = Resample::NearestNeighbor;
-        }
         let methods = if nearest_only { vec![Resample::Automatic, Resample::NearestNeighbor] } else { Vec::new() };
-        let values = ImageSizeValues::new(size).pixels_per_inch(dpi).points_per_inch(points).unit(unit).method(method).column_size(columns);
+        // The dialog starts on its own default, whatever the Image Interpolation preference says (#31667).
+        let method = Resample::Automatic;
+        let values =
+            ImageSizeValues::new(size).pixels_per_inch(dpi).points_per_inch(points).unit(unit).method(method).column_size(columns).noise_reduction(noise);
         app.framework.dialogs.open(HostedImageSize::new(values, move |values: Bind<'_, ImageSizeValues>| {
             ImageSize::new(values).methods(methods.clone()).bytes_per_pixel(bytes_per_pixel)
         }))
@@ -406,7 +419,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     answer_held(app);
     if let Some(result) = app.framework.dialogs.take::<HostedImageSize>() {
         let params = match result {
-            DialogResult::Ok(r) => Some(image_params(app, &r)),
+            DialogResult::Ok(r) => {
+                keep_noise(app, &r);
+                Some(image_params(app, &r))
+            }
             _ => None,
         };
         // One dialog of each type is open at a time, so its key names the dialog a paused playback holds.
@@ -455,6 +471,10 @@ fn image_params(app: &PhotocraftApp, r: &ImageSizeResult) -> Value {
     };
     if let (Some(params), Value::Object(size)) = (params.as_object_mut(), size) {
         params.extend(size);
+        // A size that stayed turns Resample off, and Reduce Noise with it.
+        if let Some(noise) = r.noise.filter(|_| params.get("resample").and_then(Value::as_str) == Some("preserveDetails")) {
+            params.insert("noise".into(), json!(noise));
+        }
     }
     params
 }
@@ -528,12 +548,20 @@ mod canvas_size_readout_tests;
 mod tests;
 
 #[cfg(test)]
+#[path = "image_size_reduce_noise_tests.rs"]
+mod image_size_reduce_noise_tests;
+
+#[cfg(test)]
 #[path = "image_size_resample_by_mode_tests.rs"]
 mod image_size_resample_by_mode_tests;
 
 #[cfg(test)]
 #[path = "image_size_scale_styles_tests.rs"]
 mod image_size_scale_styles_tests;
+
+#[cfg(test)]
+#[path = "image_size_start_method_tests.rs"]
+mod image_size_start_method_tests;
 
 #[cfg(test)]
 #[path = "number_field_letters_layers_image_size_tests.rs"]
