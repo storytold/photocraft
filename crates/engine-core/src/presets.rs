@@ -157,6 +157,8 @@ pub struct PresetState {
     pub recent_documents: Vec<crate::document_preset_cmds::DocumentSettings>,
     /// File › Export › Export As: named export configurations.
     pub export_presets: Vec<crate::export_preset_cmds::ExportPreset>,
+    /// File › Print › Paper: the user's named paper sizes.
+    pub paper_presets: Vec<crate::paper_preset_cmds::PaperPreset>,
     pub clone: clone_source::CloneSources,
     /// The user defaults "Make Default" in the Layer Style dialog saves
     /// (effect kind → param set); "Reset to Default" restores them.
@@ -191,6 +193,7 @@ impl Default for PresetState {
             documents: Vec::new(),
             recent_documents: Vec::new(),
             export_presets: Vec::new(),
+            paper_presets: Vec::new(),
             clone: Default::default(),
             layer_defaults: BTreeMap::new(),
             last_satin: None,
@@ -231,6 +234,8 @@ struct Persisted {
     recent_documents: Option<Value>,
     #[serde(default)]
     export_presets: Option<Value>,
+    #[serde(default)]
+    paper_presets: Option<Value>,
     #[serde(default)]
     custom_shapes: Option<Vec<crate::edit_menu_cmds::CustomShape>>,
     #[serde(default)]
@@ -308,6 +313,7 @@ impl PresetState {
             documents: Some(json!(self.documents)),
             recent_documents: Some(json!(self.recent_documents)),
             export_presets: Some(json!(self.export_presets)),
+            paper_presets: Some(json!(self.paper_presets)),
             custom_shapes: Some(s.edit_state.custom_shapes.clone()),
             layer_defaults: Some(self.layer_defaults.clone()),
             swatches: keep(&self.swatches, builtin.map(|b| &b.swatches)),
@@ -355,6 +361,8 @@ impl PresetsExt for Session {
         st.swatches = b.swatches.clone();
         // The file can't hold the null that selects the Default curve: no key selects it here.
         st.curves_preset = None;
+        // A settings file without paper presets (one written before they existed) has none.
+        st.paper_presets = Vec::new();
         self.load_presets_json(v);
         // A file with no presets at all (not an object) skips the loader's own sort: the built-in
         // set comes back sorted while the session's sort is on.
@@ -381,6 +389,7 @@ impl PresetsExt for Session {
             documents: take(&mut m, "documents"),
             recent_documents: take(&mut m, "recent_documents"),
             export_presets: take(&mut m, "export_presets"),
+            paper_presets: take(&mut m, "paper_presets"),
             custom_shapes: take(&mut m, "custom_shapes"),
             layer_defaults: take(&mut m, "layer_defaults"),
             swatches: {
@@ -405,32 +414,7 @@ impl PresetsExt for Session {
         let saved_current = st.gradient.clone();
         if let Some(g) = p.gradients {
             st.gradients = g;
-            // Older imports could contain duplicate names, which alias panel selections.
-            // Reserve all original names so a duplicate cannot steal a later preset's name.
-            // Lookup is case-sensitive: Foo and FOO are already independently addressable.
-            let mut reserved: std::collections::HashSet<String> =
-                st.gradients.iter().flat_map(|group| group.items.iter().map(|item| item.name.clone())).collect();
-            let mut seen = std::collections::HashSet::new();
-            let mut next = std::collections::HashMap::<String, usize>::new();
-            for group in &mut st.gradients {
-                for item in &mut group.items {
-                    if seen.insert(item.name.clone()) {
-                        continue;
-                    }
-                    let suffix = next.entry(item.name.clone()).or_insert(2);
-                    loop {
-                        let candidate = format!("{} {}", item.name, suffix);
-                        *suffix = suffix.saturating_add(1);
-                        if reserved.insert(candidate.clone()) {
-                            if *item == saved_current {
-                                st.gradient.name = candidate.clone();
-                            }
-                            item.name = candidate;
-                            break;
-                        }
-                    }
-                }
-            }
+            rename_duplicate_gradients(st, &saved_current);
         }
         if let Some(g) = p.styles {
             st.styles = g;
@@ -453,6 +437,9 @@ impl PresetsExt for Session {
         }
         if let Some(e) = p.export_presets {
             st.export_presets = crate::export_preset_cmds::load(e);
+        }
+        if let Some(e) = p.paper_presets {
+            st.paper_presets = crate::paper_preset_cmds::load(e);
         }
         if let Some(d) = p.layer_defaults {
             st.layer_defaults = d;
@@ -818,4 +805,33 @@ pub(crate) fn call(s: &mut Session, id: &str, p: Value) -> Result<Value> {
         gate(id, &p)?;
     }
     (spec.run)(s, &p)
+}
+
+/// Older imports could hold gradients with duplicate names, which alias panel selections: every later duplicate takes
+/// a numbered name. `saved_current` is the selected gradient as saved, which follows its renamed copy.
+fn rename_duplicate_gradients(st: &mut PresetState, saved_current: &gradients::GradientPreset) {
+    // Reserve all original names so a duplicate cannot steal a later preset's name.
+    // Lookup is case-sensitive: Foo and FOO are already independently addressable.
+    let mut reserved: std::collections::HashSet<String> = st.gradients.iter().flat_map(|group| group.items.iter().map(|item| item.name.clone())).collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut next = std::collections::HashMap::<String, usize>::new();
+    for group in &mut st.gradients {
+        for item in &mut group.items {
+            if seen.insert(item.name.clone()) {
+                continue;
+            }
+            let suffix = next.entry(item.name.clone()).or_insert(2);
+            loop {
+                let candidate = format!("{} {}", item.name, suffix);
+                *suffix = suffix.saturating_add(1);
+                if reserved.insert(candidate.clone()) {
+                    if *item == *saved_current {
+                        st.gradient.name = candidate.clone();
+                    }
+                    item.name = candidate;
+                    break;
+                }
+            }
+        }
+    }
 }

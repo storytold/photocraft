@@ -11,6 +11,8 @@ use craft::ui::runtime::windows::WindowHost;
 use craft_print::ui::{
     Destination, DriverControls, Duplex, HostedPrint, PrintAnswer, PrintFinish, PrintLayout, PrintMarks, PrintSection, PrintSheet, Printer, Settings, State,
 };
+use photocraft_engine::paper_preset_cmds::{self, PaperPreset};
+use photocraft_engine::presets::PresetsExt;
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
@@ -20,6 +22,24 @@ const COMMAND: &str = "file.print";
 
 /// Keys of `file.print` that the print panel's `Settings` carries instead of a section row.
 const SETTINGS_KEYS: [&str; 4] = ["printer", "copies", "duplex", "grayscale"];
+
+/// The Paper menu's key of a saved paper preset is this prefix and the preset's name, so a preset never takes a
+/// built-in paper's key or `custom`.
+const PRESET_PREFIX: &str = "preset:";
+
+/// The dialog's own row with the name Save Paper Preset saves under; it is not a `file.print` parameter.
+const PRESET_NAME: &str = "paperPresetName";
+
+/// The saved presets' sizes, `{name: [width, height]}` in points, kept in the dialog's own fields so choosing a preset
+/// (by hand or by a script's `ui.dialog.set`) sets the size rows at once. It is not a `file.print` parameter.
+const PRESET_SIZES: &str = "paperPresetSizes";
+
+/// The buttons that save the custom paper as a preset (under Preset Name, shown for Custom) and delete the chosen saved
+/// preset (under Paper, shown for a saved preset), and the rows that hold them.
+const SAVE_PRESET: &str = "savePaperPreset";
+const DELETE_PRESET: &str = "deletePaperPreset";
+const SAVE_ROW: &str = "savePaperPresetRow";
+const DELETE_ROW: &str = "deletePaperPresetRow";
 
 /// The action the Functions section's Bleed... button files.
 const BLEED_ACTION: &str = "bleed";
@@ -114,7 +134,7 @@ fn write_settings(fields: &mut DialogFields, settings: &Settings) {
 /// missing fields with defaults. The printer list is asked for by the dialog's first pass
 /// (`take`). Returns the dialog's id without submitting a print job.
 pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
-    let cmyk = app.session.active().is_some_and(|state| state.doc.mode == photocraft_doc::ColorMode::Cmyk);
+    let cmyk = document_is_cmyk(app);
     let mut last = photocraft_engine::print_cmds::last_print(&app.session);
     if let Some(last) = &mut last {
         photocraft_engine::print_cmds::fit_color_handling(last, cmyk);
@@ -138,8 +158,13 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
     }
     // A custom paper (an array in points) is the `custom` choice with its two sizes; a named paper
     // also seeds the sizes, so choosing Custom starts from the paper that was shown.
+    // A remembered size that a saved preset has shows as that preset.
+    let presets = app.session.presets().paper_presets.clone();
     let (name, (w, h)) = match &paper {
-        Value::Array(_) => ("custom".to_string(), print_paper_size(Some(&paper))),
+        Value::Array(_) => {
+            let size = print_paper_size(Some(&paper));
+            (presets.iter().find(|p| same_size((p.width, p.height), size)).map_or_else(|| "custom".to_string(), preset_key), size)
+        }
         Value::String(n) => (paper_key(n), print_paper_size(Some(&paper))),
         _ => ("letter".to_string(), print_paper_size(None)),
     };
@@ -171,17 +196,8 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
         }
     }
     write_settings(&mut fields, &state.settings);
-    let document_profile = app.session.active().map(|state| {
-        let doc = &state.doc;
-        if doc.icc_profile.is_none() && doc.mode == photocraft_doc::ColorMode::Lab {
-            Label::from(tl!("Lab Color"))
-        } else {
-            // A tagged document by its profile's name; an untagged one as "Untagged RGB", as the
-            // status bar names it.
-            Label::from(crate::panels::chrome_ui::profile_name(doc))
-        }
-    });
-    let sections = sections(&fields, document_profile, cmyk);
+    sync_preset_size(&mut fields, &presets);
+    let sections = sections(&fields, document_profile(app), cmyk, &presets);
     // Properties… opens the printer driver's own settings where craft-print can show them (Windows, #21486).
     let driver = if craft_print::HAS_DRIVER_SETTINGS_DIALOG { DriverControls::Properties } else { DriverControls::None };
     // The size the rows open with is the baseline the first edit is told apart from, so a size set before the first
@@ -196,10 +212,149 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
         }
     });
     app.framework.dialogs.open(HostedPrint::new(state, fields, sections).layout(PrintLayout::Panes).driver(driver).json_form(|fields, listing| {
-        if fields.text("paper") == Some("custom") {
+        if fields.text("paper").is_some_and(sized_by_rows) {
             listing.insert("paper".into(), print_params(fields)["paper"].clone());
         }
+        listing.remove(PRESET_NAME);
+        listing.remove(PRESET_SIZES);
     }))
+}
+
+/// Whether the active document is CMYK, which Separations needs.
+fn document_is_cmyk(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|state| state.doc.mode == photocraft_doc::ColorMode::Cmyk)
+}
+
+/// The Document Profile row's text: the active document's profile, or its mode without one.
+fn document_profile(app: &PhotocraftApp) -> Option<Label> {
+    app.session.active().map(|state| {
+        let doc = &state.doc;
+        if doc.icc_profile.is_none() && doc.mode == photocraft_doc::ColorMode::Lab {
+            Label::from(tl!("Lab Color"))
+        } else {
+            // A tagged document by its profile's name; an untagged one as "Untagged RGB", as the
+            // status bar names it.
+            Label::from(crate::panels::chrome_ui::profile_name(doc))
+        }
+    })
+}
+
+/// The Paper menu key of `preset`.
+fn preset_key(preset: &PaperPreset) -> String {
+    format!("{PRESET_PREFIX}{}", preset.name)
+}
+
+/// Whether the paper `key` takes its size from the Paper Width and Height rows: Custom, and a saved preset, whose size
+/// the dialog copies into them.
+fn sized_by_rows(key: &str) -> bool {
+    key == "custom" || key.starts_with(PRESET_PREFIX)
+}
+
+/// Two paper sizes in points that are the same paper (a remembered size went through JSON and unit conversions).
+fn same_size(a: (f64, f64), b: (f64, f64)) -> bool {
+    (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01
+}
+
+/// Keeps the dialog's copy of the saved presets' sizes (`PRESET_SIZES`) current, and the size rows on the chosen
+/// preset's size. A chosen preset saved again under a spelling that reads alike (`Small` as `small`) is the same
+/// preset under its new spelling, so it stays chosen.
+fn sync_preset_size(fields: &mut DialogFields, presets: &[PaperPreset]) {
+    let sizes: Map<String, Value> = presets.iter().map(|p| (p.name.clone(), json!([p.width, p.height]))).collect();
+    fields.set(PRESET_SIZES, FieldValue::Json(Value::Object(sizes)));
+    let chosen = fields.text("paper").and_then(|key| key.strip_prefix(PRESET_PREFIX)).map(str::to_owned);
+    if let Some(chosen) = chosen
+        && presets.iter().all(|p| p.name != chosen)
+        && let Some(respelled) = presets.iter().find(|p| paper_preset_cmds::same_name(&p.name, &chosen))
+    {
+        fields.set("paper", FieldValue::Text(format!("{PRESET_PREFIX}{}", respelled.name)));
+    }
+    choose_preset_size(fields);
+}
+
+/// After a command (the dialog's own buttons, a script, an action or an agent) the open Print dialog follows the saved
+/// presets at once: its Paper menu lists a new preset and its copy of the sizes has a changed one, so a preset chosen
+/// before the next frame is accepted and gets its current size.
+pub(crate) fn paper_presets_changed(app: &mut PhotocraftApp) {
+    if app.framework.dialogs.get::<HostedPrint>().is_none() {
+        return;
+    }
+    let ctx = app.ctx().clone();
+    refresh_paper_rows(app, &ctx);
+}
+
+/// The Paper row's change rule: a chosen preset sets the size rows to its size before anything reads them, a listing
+/// or Delete Paper Preset included. A preset that is no longer saved leaves its size as Custom.
+fn choose_preset_size(fields: &mut DialogFields) {
+    let Some(name) = fields.text("paper").and_then(|key| key.strip_prefix(PRESET_PREFIX)).map(str::to_owned) else { return };
+    let size = match fields.get(PRESET_SIZES) {
+        Some(FieldValue::Json(Value::Object(sizes))) => sizes.get(&name).and_then(|size| Some((size.get(0)?.as_f64()?, size.get(1)?.as_f64()?))),
+        _ => None,
+    };
+    match size {
+        Some((width, height)) => {
+            fields.set("paperWidth", FieldValue::Number(width));
+            fields.set("paperHeight", FieldValue::Number(height));
+        }
+        None => fields.set("paper", FieldValue::Text("custom".into())),
+    }
+}
+
+/// Save Paper Preset and Delete Paper Preset, run as their engine commands. Saving names the custom size by the
+/// Preset Name row and chooses the new preset; deleting the chosen preset leaves its size chosen as Custom. A refusal
+/// shows under the preview.
+fn paper_preset_action(app: &mut PhotocraftApp, action: &str) {
+    let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
+    let fields = dialog.fields().clone();
+    let outcome = match action {
+        SAVE_PRESET => {
+            let name = fields.text(PRESET_NAME).unwrap_or_default().trim().to_string();
+            if name.is_empty() {
+                Err(tl!("Type a name for the paper preset first.").to_string())
+            } else {
+                let (w, h) = (fields.number("paperWidth").unwrap_or_default(), fields.number("paperHeight").unwrap_or_default());
+                app.run("file.print.paperPresets.save", json!({"name": name, "width": w, "height": h}))
+                    .map(|r| Some(format!("{PRESET_PREFIX}{}", r["preset"]["name"].as_str().unwrap_or(&name))))
+            }
+        }
+        DELETE_PRESET => match fields.text("paper").and_then(|key| key.strip_prefix(PRESET_PREFIX)) {
+            Some(name) => app.run("file.print.paperPresets.delete", json!({"name": name})).map(|_| Some("custom".to_string())),
+            None => Ok(None),
+        },
+        _ => Ok(None),
+    };
+    let profile = document_profile(app);
+    let cmyk = document_is_cmyk(app);
+    let presets = app.session.presets().paper_presets.clone();
+    let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
+    match outcome {
+        Ok(chosen) => {
+            if let Some(key) = chosen {
+                dialog.fields_mut().set("paper", FieldValue::Text(key));
+                dialog.fields_mut().set(PRESET_NAME, FieldValue::Text(String::new()));
+            }
+            dialog.set_message(None);
+        }
+        Err(e) => dialog.set_message(Some(Label::from(e))),
+    }
+    sync_preset_size(dialog.fields_mut(), &presets);
+    let sections = sections(dialog.fields(), profile, cmyk, &presets);
+    dialog.set_sections(sections);
+}
+
+/// Keeps the open dialog's Paper menu and its Delete Paper Preset row in step with the saved presets (another window
+/// or an agent can change them). The preset rows show and hide with the chosen paper by themselves.
+fn refresh_paper_rows(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let presets = app.session.presets().paper_presets.clone();
+    let profile = document_profile(app);
+    let cmyk = document_is_cmyk(app);
+    let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
+    sync_preset_size(dialog.fields_mut(), &presets);
+    let slot = egui::Id::unique("print-paper-rows");
+    if ctx.data(|d| d.get_temp::<Vec<PaperPreset>>(slot)).as_ref() != Some(&presets) {
+        let sections = sections(dialog.fields(), profile, cmyk, &presets);
+        dialog.set_sections(sections);
+        ctx.data_mut(|d| d.insert_temp(slot, presets));
+    }
 }
 
 /// Properties…: the printer driver's own settings for this job (paper type, print quality, borderless), shown by
@@ -238,13 +393,14 @@ pub(super) fn driver_properties(
             })
         })
     });
+    let presets = app.session.presets().paper_presets.clone();
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
     match outcome {
         Some(Ok(Some((chosen, paper)))) => {
             dialog.fields_mut().set("printerSettings", FieldValue::Text(chosen.dev_mode().to_hex()));
             // The paper chosen in the driver becomes the layout's, as `file.print` refuses a layout on another paper (#23929).
             if let Some(paper) = paper {
-                set_paper(dialog.fields_mut(), paper);
+                set_paper(dialog.fields_mut(), paper, &presets);
             }
             if let Some(owner) = owner {
                 dialog.fields_mut().set("printer", FieldValue::Text(owner));
@@ -271,16 +427,18 @@ fn driver_paper(printer: &str, settings: &craft_print::rgb::DevMode) -> Option<(
     })
 }
 
-/// Sets the dialog's paper rows to `paper` (portrait points): the named paper of that size, or Custom at the exact
-/// size. A driver rounds its size to a tenth of a millimetre, so a named paper matches within 0.3 pt; a nearby other
+/// Sets the dialog's paper rows to `paper` (portrait points): the named paper of that size, else the saved preset of
+/// that size, or Custom at the exact size. A driver rounds its size to a tenth of a millimetre, so a named paper matches within 0.3 pt; a nearby other
 /// paper (10 × 15 cm beside 4 × 6 in, up to 6.8 pt apart) stays Custom at the driver's size.
-fn set_paper(fields: &mut DialogFields, (w, h): (f64, f64)) {
+fn set_paper(fields: &mut DialogFields, (w, h): (f64, f64), presets: &[PaperPreset]) {
     let near = |a: f64, b: f64| (a - b).abs() <= 0.3;
     let named = photocraft_engine::print_cmds::PAPERS.iter().find(|p| near(p.1, w) && near(p.2, h));
+    let preset = presets.iter().find(|p| near(p.width, w) && near(p.height, h));
     let round = |v: f64| (v * 100.0).round() / 100.0;
-    let (name, w, h) = match named {
-        Some(p) => (p.0.to_string(), p.1, p.2),
-        None => ("custom".to_string(), round(w), round(h)),
+    let (name, w, h) = match (named, preset) {
+        (Some(p), _) => (p.0.to_string(), p.1, p.2),
+        (None, Some(p)) => (preset_key(p), p.width, p.height),
+        (None, None) => ("custom".to_string(), round(w), round(h)),
     };
     fields.set("paper", FieldValue::Text(name));
     fields.set("paperWidth", FieldValue::Number(w));
@@ -290,7 +448,7 @@ fn set_paper(fields: &mut DialogFields, (w, h): (f64, f64)) {
 /// The dialog's sections under the printer panel, as rows over today's `file.print` keys.
 /// Lengths are shown in the unit `file.print` keeps them in: positions in inches, the custom paper
 /// in points.
-fn sections(fields: &DialogFields, document_profile: Option<Label>, cmyk: bool) -> Vec<PrintSection> {
+fn sections(fields: &DialogFields, document_profile: Option<Label>, cmyk: bool, presets: &[PaperPreset]) -> Vec<PrintSection> {
     let choice = |options: &[(&str, &'static str)], default: &str| {
         ParamKind::choice(options.iter().map(|(k, l)| ((*k).to_string(), (*l).into())).collect(), Some(default.to_string()))
     };
@@ -323,7 +481,15 @@ fn sections(fields: &DialogFields, document_profile: Option<Label>, cmyk: bool) 
 
     let mut papers: Vec<(String, craft::ui::runtime::env::Label)> =
         photocraft_engine::print_cmds::PAPERS.iter().map(|p| (p.0.to_string(), print_paper_label(p.0).into())).collect();
+    // The saved paper presets follow the built-in papers, and Custom ends the menu, each group set off by a line.
+    let presets_at = papers.len();
+    papers.extend(presets.iter().map(|p| (preset_key(p), Label::from(p.name.clone()))));
+    let custom_at = papers.len();
     papers.push(("custom".into(), tl!("Custom").into()));
+    let mut paper = Param::new("paper", tl!("Paper"), ParamKind::choice(papers, Some("letter".into()))).separated_at(custom_at).on_change(choose_preset_size);
+    if !presets.is_empty() {
+        paper = paper.separated_at(presets_at);
+    }
 
     // The rows are shown in the section's Units menu; stored values keep their units (paper in points, position in
     // inches). A typed zero reaches the value, and the engine refuses a paper that small.
@@ -364,9 +530,17 @@ fn sections(fields: &DialogFields, document_profile: Option<Label>, cmyk: bool) 
         PrintSection::new(
             tl!("Paper"),
             vec![
-                Param::new("paper", tl!("Paper"), ParamKind::choice(papers, Some("letter".into()))),
+                paper,
+                // Only a saved preset can be deleted: the row is not shown for a built-in paper or Custom.
+                Param::read_only_text(DELETE_ROW, "", "")
+                    .action(DELETE_PRESET, tl!("Delete Paper Preset"))
+                    .visible_when_in("paper", presets.iter().map(|p| FieldValue::Text(preset_key(p)))),
                 pt("paperWidth", tl!("Paper Width")),
                 pt("paperHeight", tl!("Paper Height")),
+                Param::new(PRESET_NAME, tl!("Preset Name"), ParamKind::text(""))
+                    .hint(tl!("(name to save this paper size as)"))
+                    .visible_when("paper", FieldValue::Text("custom".into())),
+                Param::read_only_text(SAVE_ROW, "", "").action(SAVE_PRESET, tl!("Save Paper Preset")).visible_when("paper", FieldValue::Text("custom".into())),
             ],
         )
         .in_printer_setup(),
@@ -518,27 +692,7 @@ fn refresh_printers(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// The print dialog's label for a paper: the familiar name and, for the Japanese papers, the
 /// customary name with its metric size.
 fn print_paper_label(name: &'static str) -> &'static str {
-    match name {
-        "letter" => "Letter",
-        "legal" => "Legal",
-        "tabloid" => "Tabloid",
-        "a3" => "A3",
-        "a4" => "A4",
-        "a5" => "A5",
-        "a6" => "A6",
-        "4x6" => "4 × 6 in",
-        "5x7" => "5 × 7 in",
-        "postcard" => "はがき (100 × 148 mm)",
-        "double-postcard" => "往復はがき (148 × 200 mm)",
-        "b5" => "JIS B5 (182 × 257 mm)",
-        "b4" => "JIS B4 (257 × 364 mm)",
-        "l" => "L判 (89 × 127 mm)",
-        "2l" => "2L判 (127 × 178 mm)",
-        "kg" => "KG判 (102 × 152 mm)",
-        "6cut" => "六切 (203 × 254 mm)",
-        "4cut" => "四切 (254 × 305 mm)",
-        other => other,
-    }
+    photocraft_engine::print_cmds::paper_label(name).unwrap_or(name)
 }
 
 /// Unrotated paper dimensions in points, for either the current preset or a custom array.
@@ -685,7 +839,13 @@ pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             dialog.fields_mut().set("printer", FieldValue::Text(name));
         }
     }
-    let bleed = dialog.take_action().as_deref() == Some(BLEED_ACTION);
+    let action = dialog.take_action();
+    let bleed = action.as_deref() == Some(BLEED_ACTION);
+    if let Some(action) = action {
+        paper_preset_action(app, &action);
+    }
+    refresh_paper_rows(app, ctx);
+    let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
     let moves = dialog.take_moves();
     let browse = dialog.requests_mut().take_path();
     let mut fields = dialog.fields_mut().clone();
@@ -889,6 +1049,7 @@ mod print_bleed_button;
 fn finish(app: &mut PhotocraftApp, answer: PrintAnswer) {
     let mut fields = answer.fields;
     write_settings(&mut fields, &answer.settings);
+    sync_preset_size(&mut fields, &app.session.presets().paper_presets);
     match answer.finish {
         PrintFinish::Print => {
             if let Err(e) = print_confirm(app, &fields) {
@@ -945,12 +1106,12 @@ fn sync_print_size(fields: &mut DialogFields, doc: &photocraft_doc::Document, sh
     Some((width, height))
 }
 
-/// `file.print`'s params from the dialog's fields: a custom paper goes back to `[w, h]` in points,
-/// a named paper stays a name; the custom size rows and the printed size rows themselves are not parameters.
+/// `file.print`'s params from the dialog's fields: a custom paper or a saved preset goes back to `[w, h]` in points,
+/// a built-in paper stays a name; the size rows, the printed size rows and the preset name row are not parameters.
 pub(super) fn print_params(f: &DialogFields) -> Value {
     let mut p = Map::new();
     for (k, v) in f.iter() {
-        if matches!(k, "paperWidth" | "paperHeight") || PRINT_SIZE_KEYS.contains(&k) {
+        if matches!(k, "paperWidth" | "paperHeight" | PRESET_NAME | PRESET_SIZES) || PRINT_SIZE_KEYS.contains(&k) {
             continue;
         }
         if let Ok(v) = serde_json::to_value(v) {
@@ -963,7 +1124,8 @@ pub(super) fn print_params(f: &DialogFields) -> Value {
     if f.text("output").is_some_and(|output| !output.is_empty()) || f.bool("dryRun") == Some(true) {
         p.remove("printable");
     }
-    if f.text("paper") == Some("custom") {
+    // A saved preset prints as its size, so a recorded print does not depend on the preset.
+    if f.text("paper").is_some_and(sized_by_rows) {
         let (default_w, default_h) = print_paper_size(None);
         p.insert("paper".into(), json!([f.number("paperWidth").unwrap_or(default_w), f.number("paperHeight").unwrap_or(default_h)]));
     }
