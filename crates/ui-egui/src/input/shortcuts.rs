@@ -472,9 +472,21 @@ pub fn escape_keys(app: &mut PhotocraftApp, ctx: &egui::Context) {
     escape_keys_on(app, ctx, view);
 }
 
+/// Whether the performance report runs: Esc stops it (`perf_report::tick`) and does nothing else,
+/// and the tools and brushes it takes up are not remembered as the user's.
+pub(crate) fn measuring(app: &PhotocraftApp) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    return crate::perf_report::busy(app);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = app;
+        false
+    }
+}
+
 /// [`escape_keys`] of a window that shows the view `view`, the one an idle Esc straightens.
 fn escape_keys_on(app: &mut PhotocraftApp, ctx: &egui::Context, view: Option<crate::state::ViewKey>) {
-    if crate::screen_picker::busy(app) || crate::jobs_ui::foreground_save(app).is_some() {
+    if crate::screen_picker::busy(app) || crate::jobs_ui::foreground_save(app).is_some() || measuring(app) {
         return;
     }
     handle_escape_and_view_keys(app, ctx, view);

@@ -7170,6 +7170,7 @@ dependencies = [
  "photocraft-geom",
  "photocraft-io",
  "photocraft-paint",
+ "photocraft-plugins",
  "photocraft-raster",
  "photocraft-testkit",
  "photocraft-text",
@@ -7177,6 +7178,7 @@ dependencies = [
  "rayon",
  "serde_json",
  "tempfile",
+ "winsafe",
 ]
 
 [[package]]
