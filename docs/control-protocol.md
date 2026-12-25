@@ -745,10 +745,20 @@ Camera Raw is a hosted full-window workspace over the main window: it is listed 
 
 **Screenshots:** `ui.screenshot` captures the main window, which shows the workspace. Read the
 dialog's state through `ui.inspect` (`cameraRaw`: params, histogram,
-zoom, control rectangles) and drive it with the `ui` params below. To render offscreen
-(`cargo run -p photocraft-ui-egui --example snapshot -- --script '[["ui.menu.invoke", {"id": "filter.cameraRaw"}]]'`
-or an `egui_kittest` harness): those embed
-viewports, so the dialog is drawn over the main window and appears in the image.
+zoom, control rectangles) and drive it with the `ui` params below.
+
+For an offscreen snapshot, open an RGB image before invoking the filter so it has an active
+layer to work on. Run this from the repository root:
+
+```sh
+cargo run -p photocraft-ui-egui --example snapshot -- \
+  --open docs/images/multi-channel-editing/great-wave.jpg \
+  --script '[["ui.menu.invoke", {"id": "filter.cameraRaw"}]]' \
+  --out camera-raw.png
+```
+
+The `snapshot` example and an `egui_kittest` harness both embed viewports, so the dialog
+appears over the main window in the image.
 
 `ui.menu.invoke {"id":"filter.cameraRaw","params":{}}` opens Camera Raw on the active
 RGB/Grayscale layer, or in gray on the targeted layer mask, alpha channel or Quick Mask, which OK then
