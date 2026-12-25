@@ -5138,7 +5138,7 @@ fn rebuilt_engine_data(layer: &TextLayer) -> crate::engine_data::Value {
 }
 
 /// #6129: an edit rebuilds the paragraph runs from the model, which has no word spacing,
-/// hyphenation zone, composer, kinsoku or leading type. Each paragraph keeps the file's values
+/// kinsoku order, composer or leading type. Each paragraph keeps the file's values
 /// for those, while the keys the model holds take the edited values.
 #[test]
 fn tysh_rebuild_keeps_paragraph_keys_the_model_does_not_hold() {
@@ -5157,7 +5157,7 @@ fn tysh_rebuild_keeps_paragraph_keys_the_model_does_not_hold() {
         for (i, r) in runs.iter_mut().enumerate() {
             let props = r.get_mut("ParagraphSheet").and_then(|s| s.get_mut("Properties")).unwrap();
             props.set("WordSpacing", E::Array(vec![E::Real(0.5), E::Real(1.0), E::Real(1.5)]));
-            props.set("Zone", E::Real(30.0 + i as f64));
+            props.set("KinsokuOrder", E::Int(30 + i as i64));
             props.set("EveryLineComposer", E::Bool(true));
             props.set("LeadingType", E::Int(1));
         }
@@ -5173,7 +5173,7 @@ fn tysh_rebuild_keeps_paragraph_keys_the_model_does_not_hold() {
     assert_eq!(runs.len(), 2);
     for (i, r) in runs.iter().enumerate() {
         let p = r.path(&["ParagraphSheet", "Properties"]).unwrap();
-        assert_eq!(p.get("Zone").and_then(E::as_f64), Some(30.0 + i as f64), "paragraph {i} keeps its own zone");
+        assert_eq!(p.get("KinsokuOrder").and_then(E::as_i64), Some(30 + i as i64), "paragraph {i} keeps its own kinsoku order");
         assert_eq!(p.get("LeadingType").and_then(E::as_i64), Some(1));
         assert_eq!(p.get("EveryLineComposer").and_then(E::as_bool), Some(true));
         assert_eq!(p.get("WordSpacing").and_then(E::as_array).map(<[E]>::len), Some(3));
@@ -5201,19 +5201,19 @@ fn tysh_rebuild_keeps_keys_with_their_text_when_the_length_changes() {
                 panic!("paragraph runs")
             };
             for (i, r) in runs.iter_mut().enumerate() {
-                r.get_mut("ParagraphSheet").and_then(|s| s.get_mut("Properties")).unwrap().set("Zone", E::Real(30.0 + i as f64));
+                r.get_mut("ParagraphSheet").and_then(|s| s.get_mut("Properties")).unwrap().set("KinsokuOrder", E::Int(30 + i as i64));
             }
         },
     );
-    let zones = |text: &str, lens: &[usize]| {
+    let orders = |text: &str, lens: &[usize]| {
         let paragraphs = lens.iter().map(|len| ParagraphRun { len: *len, style: ParagraphStyle::default() }).collect();
         let e = rebuilt_engine_data(&TextLayer { text: text.into(), paragraphs, ..paragraph_file.clone() });
         let runs = e.path(&["EngineDict", "ParagraphRun", "RunArray"]).and_then(E::as_array).unwrap().to_vec();
-        runs.iter().map(|r| r.path(&["ParagraphSheet", "Properties", "Zone"]).and_then(E::as_f64)).collect::<Vec<_>>()
+        runs.iter().map(|r| r.path(&["ParagraphSheet", "Properties", "KinsokuOrder"]).and_then(E::as_i64)).collect::<Vec<_>>()
     };
-    let inserted = zones("Zero\nOne\nTwo", &[5, 4, 3]);
-    assert_eq!(inserted[1..], [Some(30.0), Some(31.0)], "text inserted before the paragraphs");
-    assert_eq!(zones("Two", &[3]), [Some(31.0)], "the first paragraph deleted");
+    let inserted = orders("Zero\nOne\nTwo", &[5, 4, 3]);
+    assert_eq!(inserted[1..], [Some(30), Some(31)], "text inserted before the paragraphs");
+    assert_eq!(orders("Two", &[3]), [Some(31)], "the first paragraph deleted");
 
     let sized = |size_pt| CharStyle { font_family: "Inter".into(), size_pt, ..Default::default() };
     let source = TextLayer { runs: vec![TextRun { len: 3, style: sized(20.0) }, TextRun { len: 1, style: sized(30.0) }], ..point("XXAB", 20.0) };

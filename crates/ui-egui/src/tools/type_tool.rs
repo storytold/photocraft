@@ -23,6 +23,7 @@ mod editing;
 mod fonts;
 mod glyph_alternates;
 mod host;
+pub(crate) mod hyphenation_dialog;
 pub(crate) mod insertion_style;
 mod layout;
 pub(crate) mod missing_font_alert;
@@ -150,6 +151,8 @@ mod font_picker_stack_tests;
 mod font_picker_tests;
 #[cfg(test)]
 mod font_similar_view_tests;
+#[cfg(test)]
+mod hyphenate_checkbox_tests;
 #[cfg(test)]
 mod panels_toggle_tests;
 #[cfg(test)]
