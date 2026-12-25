@@ -395,3 +395,6 @@ real_name = "Carlo Confalonieri"
 display_name = "TheConfax"
 sync_github_name = false
 consent_source = "https://github.com/storytold/photocraft/commit/588ab84583de4ac3ac0372b8149dd69c51b4b420"
+
+[people.StrajnarFilip]
+real_name = "Filip Strajnar"
