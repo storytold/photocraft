@@ -169,6 +169,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         _ => Ok(()),
                     }
                 },
+                "grain" => crate::cmd::adjust_params::new_grain_enabled,
                 "invert" => invert_layer_enabled,
                 "threshold" => threshold_layer_enabled,
                 // Exposure is greyed and refused in CMYK, Lab, Bitmap and Indexed Color (#25639).

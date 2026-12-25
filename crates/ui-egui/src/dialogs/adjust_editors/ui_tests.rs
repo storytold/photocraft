@@ -45,9 +45,9 @@ fn refused_layer(mode: &str, depth: u32, kind: &str) -> bool {
         ("gray", "photoFilter" | "colorBalance" | "channelMixer")
             | ("lab", "channelMixer")
             | ("cmyk" | "lab", "exposure")
-            | ("gray" | "cmyk" | "lab", "vibrance")
+            | ("gray" | "cmyk" | "lab", "vibrance" | "grain")
     ) || (matches!(kind, "invert" | "threshold") && mode == "rgb" && depth == 32)
-        || (kind == "vibrance" && depth == 32)
+        || (matches!(kind, "vibrance" | "grain") && depth == 32)
 }
 
 const ALL_KINDS: [&str; 18] = [
