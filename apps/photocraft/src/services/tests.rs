@@ -136,6 +136,21 @@ fn xwayland_command_matches_how_photocraft_was_installed() {
     assert_eq!(xwayland_command(None, Some("/opt/p.AppImage"), false), None);
 }
 
+/// #1049: the DPX Options answer in the export settings reaches the DPX header through the
+/// desktop's `export_options`, which `save_through` and the native export both use.
+#[test]
+fn export_options_writes_the_dpx_depth_the_settings_ask_for() {
+    use photocraft_io::DpxBits;
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    for (bits, want) in [(None, 8), (Some(DpxBits::Bits10), 10), (Some(DpxBits::Bits12), 12), (Some(DpxBits::Bits16), 16)] {
+        let settings = photocraft_ui_egui::ExportSettings { dpx_bits: bits, ..Default::default() };
+        let out = photocraft_io::export(&doc, "x.dpx", &export_options(&settings)).unwrap();
+        assert_eq!((&out.bytes[..4], out.bytes[803]), (&b"SDPX"[..], want), "{bits:?}");
+    }
+}
+
 /// A name in another letter case reaches the same file where the file system ignores case
 /// (Windows, and macOS by default), and only there. Two files with the same contents are two.
 #[test]

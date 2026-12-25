@@ -156,6 +156,7 @@ pub use dialogs::delete_layer_prompt;
 pub use dialogs::discard_ui;
 pub use dialogs::disk_change_prompt;
 pub use dialogs::distort_ui;
+pub use dialogs::dpx_options_ui;
 pub use dialogs::duplicate_layer_ui;
 pub use dialogs::equalize_ui;
 pub use dialogs::export_dialog;
