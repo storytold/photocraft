@@ -341,8 +341,9 @@ pub const ROTATE_LINKED_LOCKED: &str = "Could not rotate because linked layers a
 pub const FLIP_LINKED_LOCKED: &str = "Could not flip because linked layers are locked.";
 
 /// The `admit` hook that refuses a rotation or flip of several selected layers with the Background among them
-/// (#28315), and Rotate 180° and Flip Horizontal of a layer linked to it (#28317). `edit.transform` doesn't: [`transform_preset`] hands it a list. Refused here, before a floating
-/// selection drops, so that nothing changes. A named layer or a target that turns by itself runs.
+/// (#28315), and Rotate 180° and Flip Horizontal of a layer linked to it (#28317). `edit.transform` doesn't:
+/// [`transform_preset`] hands it a list. Refused here, before a floating selection drops, so that nothing changes.
+/// A named layer or a target that turns by itself runs.
 pub(crate) fn admit_transform_preset(s: &Session, id: &str, p: &Value) -> Result<()> {
     if !crate::transform_cmds::PRESETS.contains(&id) {
         return Ok(());
