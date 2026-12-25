@@ -205,7 +205,8 @@ fn shown_range(min_pt: f64, max_pt: f64, unit: f64, unit_label: &str) -> std::op
 /// at an end of the range, else the number over the factor. A number inside the range is held to the stored limits,
 /// because the range's rounded low end can lie a little below what the factor maps to the stored minimum (0.01002 under
 /// Traditional is 0.00998 stored points, which the engine refuses). A number outside the range is not held: it is the
-/// field's to report, and a cancelled edit passes back its starting value, which can be a size above the limit.
+/// field's to report. A cancelled edit passes back its starting value, which can be a size beyond a limit or just
+/// inside the rounded ends: the Size field restores it over the factor alone, without this function.
 fn stored_points(shown: f64, range: &std::ops::RangeInclusive<f64>, (min_pt, max_pt): (f64, f64), unit: f64) -> f64 {
     const AT_END: f64 = 1e-9;
     if (shown - *range.start()).abs() < AT_END {
@@ -378,7 +379,14 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         .edit
         .events
         .into_iter()
-        .map(|event| event.map(|value| CharacterChange::Size(stored_points(value.number, &size_range, size_limits, unit) as f32)))
+        .map(|event| {
+            // A cancelled edit hands back the size the layer already had: restored as it was, not held to the limits.
+            let cancelled = matches!(event, EditEvent::Cancel { .. });
+            event.map(|value| {
+                let points = if cancelled { value.number / unit } else { stored_points(value.number, &size_range, size_limits, unit) };
+                CharacterChange::Size(points as f32)
+            })
+        })
         .collect();
     for event in &mut changes {
         preserve_mixed_sizes(app, layer, size_target, event);
