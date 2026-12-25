@@ -90,3 +90,28 @@ fn a_press_in_a_bitmap_document_opens_the_error_dialog() {
         assert_eq!(bounds, Some(photocraft_geom::Rect::new(0, 0, 16, 16)), "press at {at}: selection unchanged");
     }
 }
+
+/// #27202: a refused press beside a moved floating piece leaves the piece floating and records no step.
+#[test]
+fn a_refused_press_beside_a_floating_piece_keeps_it_floating() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app.run("image.mode.grayscale", json!({})).unwrap();
+    app.run("image.mode.bitmap", json!({"method": "threshold"})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 16})).unwrap();
+    app.run("select.float", json!({"dx": 4, "dy": 4})).unwrap();
+    app.ui.panels.context_task_bar = false;
+    app.ui.tool = Tool::MagicWand;
+    app.sync_views();
+    let state = |app: &PhotocraftApp| {
+        let doc = app.session.active().unwrap();
+        (photocraft_engine::float_cmds::floating(doc).is_some(), doc.history.past_len(), doc.doc.selection.as_ref().map(|s| s.content_bounds()))
+    };
+    let before = state(&app);
+    assert!(before.0, "the piece floats before the press");
+    tool_event(&mut app, ToolEvent::Down { x: 48.0, y: 48.0, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Up { x: 48.0, y: 48.0 }, Modifiers::NONE);
+    let shown = alerts(&app);
+    assert!(shown.len() == 1 && shown[0].contains("Bitmap"), "{shown:?}");
+    assert_eq!(state(&app), before);
+}

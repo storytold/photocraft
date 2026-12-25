@@ -666,13 +666,20 @@ fn leave_click_slop(press: &mut Option<egui::Pos2>, pointer: &ToolPointer, cx: &
     }
 }
 
+impl SelectionPass<'_> {
+    /// Is a click of this tool one the document refuses, which leaves a floating piece as it is (#27202)?
+    fn refused_wand(&self) -> bool {
+        self.which == Which::Wand && self.scope.with_app(|app| photocraft_engine::selection_cmds::wand_refuses_bitmap(&app.session))
+    }
+}
+
 impl CanvasTool for SelectionPass<'_> {
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         self.with(|t| t.each_pass(cx));
     }
 
     /// A press that does not drag the piece's pixels drops a floating piece where it is first; the probe is then
-    /// taken again, so the tool sees the document without the piece.
+    /// taken again, so the tool sees the document without the piece. A Magic Wand click the document refuses keeps it.
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let kind = self.state.borrow().marquee.marquee_kind();
         self.state.borrow_mut().line_click_deselect = self.which == Which::Marquee
@@ -685,7 +692,9 @@ impl CanvasTool for SelectionPass<'_> {
         if pointer.button == PointerButton::Primary
             && self.probe.floating()
             && let Some(at) = cx.space().map(|space| space.view.to_doc(pointer.pos))
-            && !matches!(drag_kind(&self.probe, at, pointer.mods, self.bar, PressRule::Drags), Some(DragKind::Pixels { .. }))
+            && let drag = drag_kind(&self.probe, at, pointer.mods, self.bar, PressRule::Drags)
+            && !matches!(drag, Some(DragKind::Pixels { .. }))
+            && !(drag.is_none() && !pointer.mods.cmd && self.refused_wand())
         {
             self.probe = self.scope.with_app(|app| {
                 run(app, "select.drop", json!({}));
