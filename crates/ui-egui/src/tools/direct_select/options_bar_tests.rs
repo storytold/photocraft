@@ -130,6 +130,25 @@ fn select_active_layers_edits_only_the_selected_layers_shapes() {
     assert_eq!(shown(&app).len(), 2, "every selected layer's shape shows");
 }
 
+/// #33164: a Path Selection component selection on another layer's shape is dropped too when Active Layers is chosen.
+#[test]
+fn select_active_layers_drops_a_component_selection_on_another_layers_shape() {
+    let mut app = app();
+    app.ui.selected_path = None;
+    let other = two_component_shape(&mut app, 20.0);
+    let selected = two_component_shape(&mut app, 180.0);
+    app.ui.tool = Tool::PathSelection;
+    crate::path_components::press(&mut app, [80.0, 220.0], false);
+    let ds = &app.ui.direct_selection;
+    assert_eq!(ds.target, Some(crate::direct_select::PathRef::Layer(selected)), "a component of the selected shape");
+    assert!(ds.signature.is_some(), "a component selection");
+    app.run("layer.select", json!({"layers": [other]})).unwrap();
+    assert!(crate::direct_select::still_valid(&app, &app.ui.direct_selection), "All Layers: it holds on a layer that is not selected");
+
+    app.ui.tool_options.path_select_all_layers = false;
+    assert!(!crate::direct_select::still_valid(&app, &app.ui.direct_selection), "Active Layers: it is not offered any more");
+}
+
 /// A shape layer of two squares at `y`, 80 px each, active; its id.
 fn two_component_shape(app: &mut PhotocraftApp, y: f64) -> u64 {
     app.run("shape.create", json!({"rect": [40, y, 80, 80], "stroke": null})).unwrap();

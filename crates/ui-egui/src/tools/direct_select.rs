@@ -229,8 +229,8 @@ impl Owner {
 pub(crate) fn still_valid(app: &PhotocraftApp, ds: &DirectSelection) -> bool {
     let offered = ds.target.is_none_or(|target| select_mode_edits(app, &target));
     offered
-        && ds.owner.as_ref().is_some_and(|owner| owner.valid(app) || (ds.editing.is_none() && owns(owner.tool) && owns(app.ui.tool) && owner.valid_path(app)))
-        || component_selection_matches(app, ds)
+        && (ds.owner.as_ref().is_some_and(|owner| owner.valid(app) || (ds.editing.is_none() && owns(owner.tool) && owns(app.ui.tool) && owner.valid_path(app)))
+            || component_selection_matches(app, ds))
 }
 
 /// The live path `target` addresses on the active document, if it still exists. Existing paths
