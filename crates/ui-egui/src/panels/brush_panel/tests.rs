@@ -954,6 +954,7 @@ fn the_drawn_brush_settings_menu_rows_are_live() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut app = app();
     app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    app.ui.tool = crate::state::Tool::Brush;
     crate::panels::panel_docking::show_panel(&mut app, "brushSettings", Some(true)).unwrap();
     app.run("window.panel.move", json!({"panel": "brushSettings", "anchor": "layers", "zone": "tab"})).unwrap();
     app.run("window.panel.activate", json!({"panel": "brushSettings"})).unwrap();

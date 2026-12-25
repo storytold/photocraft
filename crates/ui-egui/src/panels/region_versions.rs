@@ -309,7 +309,10 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             let bitmap = super::brush_panel::bitmap_document(app);
             settings(app, (brush(app), app.ui.tool, eraser_mode, bitmap, app.ui.brush_section, super::preset_browser::pattern_picker_key(app)))
         }
-        "brushes" => settings(app, (brush(app), crate::paint_mouse::has_brush_picker(app.ui.tool), app.ui.brushes_panel.revision())),
+        "brushes" => {
+            let tool = (crate::paint_mouse::has_brush_picker(app.ui.tool), crate::paint_mouse::has_brush_preset(app));
+            settings(app, (brush(app), tool, app.ui.brushes_panel.revision()))
+        }
         "histogram" => version(app, (adjustment_preview(app), histograms(app))),
         "character" => version(
             app,
@@ -819,7 +822,7 @@ mod tests {
         assert_eq!(sample, ["info", "optionsBar"], "the Sample Size the canvas menu picks");
         app.ui.tool = Tool::Eraser;
         let mode = moved(&mut app, &|app| crate::canvas::strokes::set_eraser_mode(app, "block"));
-        assert_eq!(mode, ["brushSettings", "optionsBar"], "the Eraser's Mode, which greys Brush Settings pages");
+        assert_eq!(mode, ["brushSettings", "brushes", "optionsBar"], "the Eraser's Mode, which greys Brush Settings pages and New Brush Preset");
         app.ui.tool = Tool::Type;
         let edit = |caret| crate::state::TextEdit {
             layer: 1,

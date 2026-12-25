@@ -483,6 +483,19 @@ pub fn has_brush_picker(tool: Tool) -> bool {
     tool.is_brushlike() || matches!(tool, Tool::QuickSelection | Tool::SelectionBrush)
 }
 
+/// Whether a brush preset can be made from the current tool (#28237): the painting, stamp, history, focus and toning tools
+/// and the Eraser outside its Block mode, which erases a fixed square. The other tools with a brush have no preset of
+/// their own: Quick Selection, the healing brushes, the Background Eraser and Color Replacement open the compact brush
+/// popup, the Selection Brush a Size and Hardness one, and the Remove tool none.
+pub(crate) fn has_brush_preset(app: &PhotocraftApp) -> bool {
+    match app.ui.tool {
+        Tool::Eraser => app.ui.tool_options.eraser_mode != "block",
+        Tool::QuickSelection | Tool::SelectionBrush | Tool::Healing | Tool::SpotHealing => false,
+        Tool::BackgroundEraser | Tool::ColorReplacement | Tool::Remove => false,
+        tool => has_brush_picker(tool),
+    }
+}
+
 /// Tools whose canvas right-click opens the Brush Preset picker: the painting tools. The Quick
 /// Selection tool has the picker too, but its right-click opens the selection menu (#7268); the
 /// Selection Brush's right-click opens nothing (#20339), nor does the Remove tool's: its bar has

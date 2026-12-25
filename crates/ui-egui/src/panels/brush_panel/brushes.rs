@@ -294,6 +294,8 @@ struct BrushesProps<'a> {
     diameter: f64,
     /// The current tool has a brush size; without one the Size row is greyed and empty.
     sized: bool,
+    /// A preset can be made from the current tool; without it the footer's New is greyed.
+    can_create: bool,
     state: &'a mut Tracked<PresetState<BrushKey>>,
     out: Outbox<'a, BrushesEvent>,
 }
@@ -320,6 +322,7 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         current: current_key(&app.session.tools),
         diameter: f64::from(app.session.tools.brush.size),
         sized: crate::paint_mouse::has_brush_picker(app.ui.tool),
+        can_create: crate::paint_mouse::has_brush_preset(app),
         state: &mut app.ui.brushes_panel,
         out: Outbox::new(&mut sent),
     };
@@ -379,6 +382,7 @@ fn show_panel(props: &mut BrushesProps<'_>, ui: &mut egui::Ui) {
         .delete_keys(false)
         .label_double_click_rename(true)
         .size_available(props.sized)
+        .new_available(props.can_create)
         .size_scale(SliderScale::custom(size_track_position, size_at_track))
         .settings(true);
 

@@ -305,18 +305,27 @@ pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
     ]
 }
 
-/// What the menu's commands may do now: Reset needs a lock, Copy Texture needs Texture on.
+/// What the menu's commands may do now: New needs a tool with a brush preset (#28237), Reset needs a lock, Copy Texture needs Texture on.
 pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
     let brush = &app.session.tools.brush;
     vec![
+        (CommandRef::from(BrushSettingsCommand::NewPreset), CommandState::new().enabled(crate::paint_mouse::has_brush_preset(app))),
         (CommandRef::from(BrushSettingsCommand::ResetLocks), CommandState::new().enabled(brush.locks != photocraft_paint::brush::SectionLocks::default())),
         (CommandRef::from(BrushSettingsCommand::CopyTexture), CommandState::new().enabled(brush.texture.enabled)),
     ]
 }
 
-/// [`command_states`], derived from the brush.
+/// What [`command_states`] reads.
+#[derive(craft::ui::contract::MemoProps)]
+struct StatesFacts<'a> {
+    brush: &'a craft::ui::contract::Tracked<BrushSettings>,
+    has_preset: bool,
+}
+
+/// [`command_states`], derived from [`StatesFacts`].
 pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::sync::Arc<crate::app::framework::SourceStates> {
-    crate::app::framework::derived_states(app, name, &app.session.tools.brush, || command_states(app))
+    let facts = StatesFacts { brush: &app.session.tools.brush, has_preset: crate::paint_mouse::has_brush_preset(app) };
+    crate::app::framework::derived_states(app, name, &facts, || command_states(app))
 }
 
 /// Runs a fired menu command; false for a command this panel does not own.
@@ -364,5 +373,7 @@ mod brushes_inline_rename_tests;
 mod brushes_search_group_tests;
 #[cfg(test)]
 mod brushes_view_remembered_tests;
+#[cfg(test)]
+mod new_preset_enabled_tests;
 #[cfg(test)]
 mod tests;

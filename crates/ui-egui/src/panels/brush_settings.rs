@@ -78,7 +78,10 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 if no_stroke { egui::ColorImage::filled(size, egui::Color32::TRANSPARENT) } else { brush_preview::stroke_image(&before, size, text) }
             }),
         );
-        let panel = BrushSettingsPanel::new(tl!("Brush Settings"), &rows, Bind::bound(&mut section)).link_row().strip(strip);
+        let panel = BrushSettingsPanel::new(tl!("Brush Settings"), &rows, Bind::bound(&mut section))
+            .link_row()
+            .strip(strip)
+            .new_available(crate::paint_mouse::has_brush_preset(app));
         let panel = if can_update { panel.can_update() } else { panel };
         panel.show(ui, |ui, _, section| {
             // A page the tool or mode does not use stays greyed even when it was selected before the tool or mode
