@@ -143,6 +143,36 @@ fn hidden_panels_show_the_layers_group_alone(hide: Modifiers, tools: bool) {
     assert!(tab_drawn(&h, "Properties"), "Tab brings the other panels back");
 }
 
+/// The name field of the layer after [`NAME`]'s.
+fn next_field(h: &H) -> Option<egui_kittest::Node<'_>> {
+    h.query_all_by_role(Role::TextInput).find(|node| node.accesskit_node().value().as_deref() == Some("Next name"))
+}
+
+/// Tab in the name field goes on to the next layer's name: a click in that field only moves its caret, and the Enter
+/// after it still gives the focus back, so the next Tab brings the other panels back.
+#[test]
+fn a_click_in_the_next_layers_field_after_tab_keeps_the_rename() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Next name"})).unwrap();
+    s.execute("layer.new.layer", json!({"name": NAME})).unwrap();
+    let mut h = harness(s);
+    press(&mut h, Modifiers::NONE, Key::Tab);
+    assert!(!layers_drawn(&h) && !tab_drawn(&h, "Properties"));
+    rename(&mut h);
+    assert!(field_open(&h), "the name field is open");
+    press(&mut h, Modifiers::NONE, Key::Tab);
+    assert!(next_field(&h).is_some() && !field_open(&h), "Tab goes on to the next layer's name");
+    next_field(&h).unwrap().click();
+    h.run_steps(6);
+    assert!(next_field(&h).is_some(), "the click keeps the field open");
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    assert!(next_field(&h).is_none(), "Enter closes the field");
+    assert!(layers_drawn(&h) && !tab_drawn(&h, "Properties"), "the group stays");
+    press(&mut h, Modifiers::NONE, Key::Tab);
+    assert!(layers_drawn(&h) && tab_drawn(&h, "Properties") && tools_drawn(&h), "Tab brings the other panels back");
+}
+
 #[test]
 fn after_tab_the_layers_group_shows_alone() {
     hidden_panels_show_the_layers_group_alone(Modifiers::NONE, false);
