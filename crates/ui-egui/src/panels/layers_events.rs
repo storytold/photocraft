@@ -969,6 +969,16 @@ fn artboard_mask_target_after_row_click(app: &mut PhotocraftApp, p: &Value) {
             st.channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::Composite;
         }
         set_mask_target(app, true, true);
+        // The click made the composite the channel target (#29031); the board's mask takes it over, as a targeted colour
+        // channel gives way to it.
+        if let Some(st) = app.session.active_mut()
+            && st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::Composite
+            && st.doc.quick_mask.is_none()
+            && st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| l.mask.is_some())
+        {
+            st.channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::LayerMask;
+            app.sync_mask_targets();
+        }
     } else if p.get("was_active").and_then(Value::as_bool) == Some(false) {
         set_mask_target(app, false, false);
     }

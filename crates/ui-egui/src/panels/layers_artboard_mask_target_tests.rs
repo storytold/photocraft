@@ -96,11 +96,28 @@ fn other_rows_names_target_no_mask() {
     }
 }
 
-/// The mask takes the Channels panel off a colour channel left targeted, as a pixel layer's mask does.
+/// The mask takes the Channels panel off a colour channel left targeted, as a pixel layer's mask does. A click on another
+/// layer's row already makes the composite the channel target (#29031); the mask then takes the channel target.
 #[test]
 fn a_click_on_a_masked_artboards_name_takes_a_targeted_colour_channel_off() {
     use photocraft_engine::channel_cmds::ChannelTarget;
     let (mut app, rows) = app();
+    app.run("channel.target", json!({"colors": [0]})).unwrap();
+    assert!(matches!(app.session.active().unwrap().channel_view.target, ChannelTarget::Color(_)), "a colour channel is targeted");
+    click(&mut app, rows.masked, None);
+    let view = &app.session.active().unwrap().channel_view;
+    assert_eq!(view.target, ChannelTarget::LayerMask, "the mask is the channel target");
+    assert!(view.selected_colors.is_empty(), "no colour row stays selected");
+    assert!(app.layer_mask_targeted());
+}
+
+/// A click on the name of the board that is active already keeps a colour channel as the click on another row does not
+/// (#29031), so the mask takes the Channels panel off it.
+#[test]
+fn a_second_click_on_a_masked_artboards_name_takes_a_targeted_colour_channel_off() {
+    use photocraft_engine::channel_cmds::ChannelTarget;
+    let (mut app, rows) = app();
+    click(&mut app, rows.masked, Some(LayerPart::Pixels));
     app.run("channel.target", json!({"colors": [0]})).unwrap();
     assert!(matches!(app.session.active().unwrap().channel_view.target, ChannelTarget::Color(_)), "a colour channel is targeted");
     click(&mut app, rows.masked, None);
