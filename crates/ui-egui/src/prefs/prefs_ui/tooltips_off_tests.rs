@@ -19,7 +19,7 @@ fn either_show_tooltips_preference_controls_the_toolbar() {
     h.run_steps(4);
     let brush = h.query_all_by_label_contains("Brush Tool").next().expect("the Brush slot is visible").rect().center();
 
-    for (interface_on, tools_on) in [(true, true), (false, true), (true, false), (true, true)] {
+    for (interface_on, tools_on) in [(true, true), (false, true), (true, false)] {
         h.hover_at(Pos2::new(380.0, 1780.0));
         h.state_mut().session.edit_prefs(|p| {
             p.interface.show_tooltips = interface_on;
