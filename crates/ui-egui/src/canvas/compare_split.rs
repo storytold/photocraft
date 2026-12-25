@@ -149,6 +149,8 @@ fn start(app: &mut PhotocraftApp) -> Result<(), String> {
     if !available(app) {
         return Err("Compare with Original is not available for a document with artboards, while an edit is open or while a task runs on it".into());
     }
+    // The mode starts only when the opened image can be made: else the canvas would end it again at once.
+    app.session.before_image().map_err(|error| error.to_string())?;
     // A left-over of a mode another tool or document ended goes first.
     settle(app);
     let tool_before = crate::tool_memory::selected(app);
