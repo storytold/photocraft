@@ -102,6 +102,20 @@ fn an_unknown_algorithm_is_an_error_and_changes_nothing() {
     assert_eq!(pixels(&s), before);
 }
 
+/// It compares whole colours, so a targeted channel or mask refuses it instead of stretching that plane by itself.
+#[test]
+fn a_targeted_channel_refuses_the_algorithm() {
+    for target in [json!({"channel": "red"}), json!({"channel": 0})] {
+        let mut s = strips("rgb");
+        s.execute("channel.new", json!({"fill": "black"})).unwrap();
+        s.execute("channel.target", target.clone()).unwrap();
+        let before = pixels(&s);
+        let error = s.execute(AUTO, json!({"algorithm": "darkLight"})).unwrap_err().to_string();
+        assert!(error.contains("composite"), "{target}: {error}");
+        assert_eq!(pixels(&s), before, "{target}");
+    }
+}
+
 /// The refusals come before a floating selection drops: the moved piece still floats, with no History step.
 #[test]
 fn a_refused_algorithm_leaves_a_moved_floating_selection_floating() {

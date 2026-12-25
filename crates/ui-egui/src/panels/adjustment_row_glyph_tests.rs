@@ -46,19 +46,20 @@ fn footer_menu_keeps_adjustments_and_fills_grouped_with_their_icons() {
     let app = PhotocraftApp::new(session, crate::Services::default());
     let tree = super::layers_tree::PhotoLayers::new(&app, app.session.active().unwrap(), &Default::default(), false, None);
     let footer = tree.footer();
-    // Every catalog kind's command, and Clarity and Dehaze (#22746) and Grain (#1748), which the catalog doesn't have. RAW Develop
+    // Every catalog kind's command, and Light (#6543), Clarity and Dehaze (#22746) and Grain (#1748), which the catalog doesn't have. RAW Develop
     // layers are made by command only until the RAW Develop window edits them (#1755), so the footer leaves them out.
     let commands: Vec<_> = photocraft_engine::command_specs()
         .iter()
         .filter_map(|spec| spec.id.strip_prefix("layer.newAdjustmentLayer."))
         .filter(|key| *key != "rawDevelop")
         .collect();
-    assert_eq!(commands.len(), AdjustmentKind::ALL.len() + 2, "shared adjustment kinds plus Clarity and Dehaze and Grain");
+    assert_eq!(commands.len(), AdjustmentKind::ALL.len() + 3, "shared adjustment kinds plus Light, Clarity and Dehaze and Grain");
     let (adjustments, rest) = footer.adjustment_menu.split_at(commands.len());
     let (separator, fills) = rest.split_first().expect("divider before the fills");
     for (entry, key) in adjustments.iter().zip(commands) {
         let icon = match (AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key), key) {
             (Some(kind), _) => kind.icon(),
+            (None, "light") => IconId::new(super::layers_tree::LIGHT_ICON),
             (None, "clarityDehaze") => IconId::new(super::layers_tree::CLARITY_DEHAZE_ICON),
             (None, "grain") => IconId::new("grip"),
             (None, other) => panic!("{other} has no catalog kind"),

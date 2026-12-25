@@ -161,6 +161,18 @@ fn a_channel_with_hardly_any_gap_leaves_the_others_stretched() {
     s.fill_rect(Rect::new(0, 1, 30, 2), &[1.0, 1.0, 100.0 / 255.0, 1.0]);
     let found = ends(&s, AREA);
     assert!(found[..2].iter().all(|[black, white]| *black > 0.0 && *white < 255.0), "red and green are stretched: {found:?}");
+    // The same where red's range is narrow, but one of the two colours lies far outside it.
+    let area = Rect::new(0, 0, 100, 20);
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    let mut fill = |r: Rect, c: [i32; 3]| s.fill_rect(r, &[c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0]);
+    fill(Rect::new(0, 0, 100, 10), [100, 130, 130]);
+    fill(Rect::new(0, 10, 100, 20), [101, 140, 140]);
+    fill(Rect::new(0, 0, 2, 1), [100, 0, 0]);
+    fill(Rect::new(2, 0, 3, 1), [200, 70, 70]);
+    fill(Rect::new(0, 10, 2, 11), [100, 255, 255]);
+    fill(Rect::new(2, 10, 3, 11), [204, 160, 160]);
+    let found = ends(&s, area);
+    assert_eq!([found[1], found[2]].map(|c| c.map(f32::round)), [[70.0, 160.0]; 2], "red doesn't hold back green and blue: {found:?}");
 }
 
 #[test]

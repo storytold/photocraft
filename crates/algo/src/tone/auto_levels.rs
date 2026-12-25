@@ -85,13 +85,8 @@ fn histograms(surface: &Surface, area: Rect, ctl: &Interrupt<'_>) -> Result<[[u6
     Ok(histograms)
 }
 
-/// Find the native 0.1-percent histogram endpoints; empty or flat ranges use identity.
-fn clip_points(histogram: &[u64; 256]) -> (f32, f32) {
-    clipped_bins(histogram).map_or((0., 1.), |(low, high)| (low as f32 / 255., high as f32 / 255.))
-}
-
-/// The bins of [`clip_points`]; none for an empty or flat range.
-fn clipped_bins(histogram: &[u64; 256]) -> Option<(usize, usize)> {
+/// Find the native 0.1-percent histogram endpoints as bins; `None` for an empty or flat range.
+fn clip_bins(histogram: &[u64; 256]) -> Option<(usize, usize)> {
     let total: u64 = histogram.iter().sum();
     if total == 0 {
         return None;
@@ -109,6 +104,74 @@ fn clipped_bins(histogram: &[u64; 256]) -> Option<(usize, usize)> {
     }
     (low < high).then_some((low, high))
 }
+/// Find the native 0.1-percent histogram endpoints; empty or flat ranges use identity.
+fn clip_points(histogram: &[u64; 256]) -> (f32, f32) {
+    clip_bins(histogram).map_or((0., 1.), |(low, high)| (low as f32 / 255., high as f32 / 255.))
+}
+
+/// The composite Levels row of [`brightness_contrast`], in levels 0..=255.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BrightnessContrast {
+    pub in_black: f32,
+    pub gamma: f32,
+    pub in_white: f32,
+}
+
+impl BrightnessContrast {
+    /// The row that changes nothing.
+    pub const IDENTITY: Self = Self { in_black: 0., gamma: 1., in_white: 255. };
+}
+
+/// The most the black and white inputs move in from the ends: a contrast gain of 1.25.
+const CONTRAST_MARGIN: f32 = 25.5;
+/// The luma weights of red, green and blue.
+const LUMA: [f64; 3] = [0.299, 0.587, 0.114];
+
+/// Levels' default Auto (#25741): contrast and brightness for the composite row from the red, green and blue
+/// histograms, leaving the channel rows alone, so a colour cast stays.
+///
+/// - Contrast: the black and white inputs move in by one margin from both ends, as far as the darkest and the
+///   brightest sample of any channel allow (0.1 % of the samples aside), and at most [`CONTRAST_MARGIN`]. Each
+///   input is floored on its own, so at that cap black moves in 25 levels and white 26 (25 and 229). An image
+///   that already reaches either end keeps 0 and 255.
+/// - Brightness: gamma moves a mean halfway (in log terms) to middle grey. The mean is the luma-weighted average
+///   of each channel's own mean over its levels strictly between the two inputs. Samples at or beyond the inputs
+///   don't count: gamma can't move them.
+///
+/// Empty histograms give [`BrightnessContrast::IDENTITY`].
+pub fn brightness_contrast(channels: &[[u32; 256]; 3]) -> BrightnessContrast {
+    let mut pooled = [0u64; 256];
+    for channel in channels {
+        for (sum, &count) in pooled.iter_mut().zip(channel) {
+            *sum += u64::from(count);
+        }
+    }
+    let margin = clip_bins(&pooled).map_or(0., |(low, high)| (low.min(255 - high) as f32).min(CONTRAST_MARGIN));
+    let (in_black, in_white) = (margin.floor(), (255. - margin).floor());
+    let (mut weighted, mut weights) = (0f64, 0f64);
+    for (channel, weight) in channels.iter().zip(LUMA) {
+        let (mut sum, mut samples) = (0f64, 0f64);
+        for (level, &count) in channel.iter().enumerate() {
+            if (level as f32) > in_black && (level as f32) < in_white {
+                sum += level as f64 * f64::from(count);
+                samples += f64::from(count);
+            }
+        }
+        if samples > 0. {
+            weighted += weight * sum / samples;
+            weights += weight;
+        }
+    }
+    if weights <= 0. {
+        return BrightnessContrast { in_black, gamma: 1., in_white };
+    }
+    // Strictly inside (0, 1): every counted level lies between the inputs.
+    let mean = (weighted / weights - f64::from(in_black)) / f64::from(in_white - in_black);
+    let target = (mean * 0.5).sqrt();
+    let gamma = if mean > 0. && mean < 1. { (mean.ln() / target.ln()).clamp(0.1, 9.99) } else { 1. };
+    BrightnessContrast { in_black, gamma: ((gamma * 100.).round() / 100.) as f32, in_white }
+}
+
 /// Select the central occupied display bin for ordinary native Auto Color neutralization.
 fn median(histogram: &[u64; 256]) -> f32 {
     let total: u64 = histogram.iter().sum();
@@ -153,19 +216,23 @@ fn dark_light(surface: &Surface, area: Rect, histograms: &[[u64; 256]; 3], ctl: 
         (count > 0).then(|| sums.map(|sum| sum as f32 / count as f32))
     };
     // Colours of one brightness, or none: nothing to stretch, or only what the channels show by themselves.
-    let ends = clipped_bins(&lumas.map(|(count, _)| count)).and_then(|(low, high)| Some((colour(low)?, colour(high)?)));
+    let ends = clip_bins(&lumas.map(|(count, _)| count)).and_then(|(low, high)| Some((colour(low)?, colour(high)?)));
     let Some((dark, light)) = ends else { return Ok(own.map(at_least_two_levels)) };
-    // Whether a channel follows the line: its range spans at most `MAX_FACTOR` times the gap of the two colours.
+    // Whether a channel follows the line: neither factor that fits its range is above `MAX_FACTOR`.
     const MAX_FACTOR: f32 = 4.;
     let mut follows = [false; 3];
     let (mut below, mut above) = (1f32, 1f32);
     for (((follows, channel), dark), light) in follows.iter_mut().zip(histograms).zip(dark).zip(light) {
-        let Some((black, white)) = clipped_bins(channel).map(|(low, high)| (low as f32, high as f32)) else { continue };
+        let Some((black, white)) = clip_bins(channel).map(|(low, high)| (low as f32, high as f32)) else { continue };
         let gap = light - dark;
-        *follows = gap > 0. && white - black <= MAX_FACTOR * gap;
+        if gap <= 0. {
+            continue;
+        }
+        let (down, up) = ((light - black) / gap, (white - dark) / gap);
+        *follows = down.max(up) <= MAX_FACTOR;
         if *follows {
-            below = below.max((light - black) / gap);
-            above = above.max((white - dark) / gap);
+            below = below.max(down);
+            above = above.max(up);
         }
     }
     let mut ends = own;
@@ -220,6 +287,10 @@ pub fn analyze(surface: &Surface, area: Rect, kind: Kind, ctl: &Interrupt<'_>) -
     ctl.check().map_err(|_| Error::Cancelled)?;
     Ok(rows)
 }
+
+#[cfg(test)]
+#[path = "levels_auto_brightness_contrast_tests.rs"]
+mod levels_auto_brightness_contrast_tests;
 
 #[cfg(test)]
 mod tests {
