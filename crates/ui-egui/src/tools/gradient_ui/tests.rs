@@ -333,3 +333,31 @@ fn properties_preview_does_not_cross_documents_with_the_same_layer_id() {
     };
     assert!((*angle - 37.0).abs() < 1e-5, "the originating document shows its pending angle");
 }
+
+/// #28530: in a CMYK document with its own profile, the preview of a drag and of an edit in
+/// Properties holds the same colours as the layer they commit.
+#[test]
+fn a_cmyk_documents_preview_has_the_committed_colours() {
+    let shown = |doc: &photocraft_doc::Document, id| match &doc.layer(id).unwrap().content {
+        photocraft_doc::LayerContent::Fill(photocraft_doc::Fill::Gradient { stops, .. }) => stops.clone(),
+        _ => panic!("not a gradient fill"),
+    };
+    let mut app = app_with_gradient("linear");
+    app.run("file.new", json!({"width": 200, "height": 120, "mode": "cmyk"})).unwrap();
+    app.run("edit.assignProfile", json!({"profile": "coated-fogra39"})).unwrap();
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 60.0, pressure: 1.0 }, mods());
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 180.0, y: 60.0, pressure: 1.0 }, mods());
+    let at = app.session.active_index().unwrap();
+    let preview = shown(&display_doc(&mut app, at, None).expect("a preview while drawing").0, PREVIEW_LAYER);
+    crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 180.0, y: 60.0 }, mods());
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    assert_eq!(preview, shown(&app.session.active().unwrap().doc, id));
+
+    let params = json!({"layer": id.0, "stops": [[0, "#ff0000"], [1, "#0000ff"]]});
+    testing::drag_in_panel(&mut app, id, params.clone());
+    let preview = shown(&display_doc(&mut app, at, None).expect("a preview of the edit").0, id);
+    app.run(cmds::SET, params).unwrap();
+    let committed = shown(&app.session.active().unwrap().doc, id);
+    assert_eq!(preview, committed);
+    assert_ne!(committed[0].1.to_rgb(), [1.0, 0.0, 0.0], "red starts from the red the profile prints");
+}

@@ -914,7 +914,7 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
                     align: false,
                     interpolation: None,
                 };
-                let fill = crate::gradient_fill_cmds::default_method_in_mode(fill, doc.mode);
+                let fill = crate::gradient_fill_cmds::default_method_in_mode(fill, doc);
                 let mut layer = Layer::new(doc.next_layer_name("Gradient Fill"), LayerContent::Fill(fill));
                 layer.clipped = true;
                 crate::commands::mask_new_layer(doc, &mut layer, &json!({}), CMD_SELECT, default_mask)?;
