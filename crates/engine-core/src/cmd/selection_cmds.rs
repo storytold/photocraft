@@ -747,7 +747,7 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         "contract" => "Contract Selection",
         // The reference names the step "Border"; "Border Selection" is the dialog title only (#26943).
         "border" => "Border",
-        "smooth" => "Smooth Selection",
+        "smooth" => "Smooth",
         // The reference names Feather's step "Feather"; "Feather Selection" is its dialog's title only (#29826).
         _ => "Feather",
     };
@@ -1123,6 +1123,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod smooth_history_name_tests;
 #[cfg(test)]
 mod tests;
 
