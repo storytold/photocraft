@@ -1,7 +1,8 @@
 //! Undo back to where a Pen path was finished gives the path back to the Pen, and Redo finishes
-//! it again (`pen_resume`). The Pen in Path mode draws straight into the Work Path, one step per click (#12890), and
-//! has no finish step to give back: the tests of the mechanism take the Curvature Pen, which still finishes a draft
-//! in one step, except where the Pen's own steps are the subject.
+//! it again (`pen_resume`). The Pen and the Curvature Pen in Path mode draw straight into the Work Path, one step per
+//! click (#12890, #12752), and have no finish step to give back: the tests of the mechanism draw with the Subtract path
+//! operation, which still finishes a draft in one step ([`finish_in_one_step`]), except where the clicks' own steps are
+//! the subject.
 
 use super::*;
 use crate::canvas::testing;
@@ -12,6 +13,12 @@ fn app() -> Box<PhotocraftApp> {
     app.session.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
     app.sync_views();
     app
+}
+
+/// The Curvature Pen with a Path Operation whose paths are not drawn live: a finish is one History step.
+fn finish_in_one_step(app: &mut PhotocraftApp) {
+    app.ui.tool = Tool::CurvaturePen;
+    app.ui.tool_options.pen_path_mode_op = Some("subtract".into());
 }
 
 /// Edit › Undo or Redo as the menu, the shortcut and the control channel run it.
@@ -150,7 +157,8 @@ fn curvature_pen_undo_after_closing_reopens_the_path() {
     let pen = app.ui.pen.as_ref().unwrap();
     assert!(pen.curvature);
     assert_eq!(pen.triples(), knots);
-    assert!(app.session.active().unwrap().doc.work_path.is_none());
+    // #12752: only the closing click goes, as with the Pen.
+    assert_eq!(shape_of_work(&app), [(false, 3)]);
 }
 
 #[test]
@@ -171,8 +179,7 @@ fn undo_and_redo_step_a_closed_pen_path_one_click_at_a_time() {
 #[test]
 fn redo_after_editing_a_reopened_path_leaves_the_draft_alone() {
     let mut app = app();
-    // The Curvature Pen still finishes its path in one step, which is what Redo would put back.
-    app.ui.tool = Tool::CurvaturePen;
+    finish_in_one_step(&mut app);
     three_anchors(&mut app);
     click(&mut app, 20.0, 20.0);
     assert!(app.session.active().unwrap().doc.work_path.as_ref().unwrap().subpaths[0].closed, "closed and committed");
@@ -252,7 +259,11 @@ fn undo_steps_back_from_make_selection_to_the_path_clicks() {
 fn undo_after_switching_tools_takes_the_last_click_or_the_finish() {
     for pen_tool in [Tool::Pen, Tool::CurvaturePen] {
         let mut app = app();
-        app.ui.tool = pen_tool;
+        if pen_tool == Tool::Pen {
+            app.ui.tool = pen_tool;
+        } else {
+            finish_in_one_step(&mut app);
+        }
         three_anchors(&mut app);
         let knots = app.ui.pen.as_ref().unwrap().triples();
         // Choosing another tool ends the path in the tool host's next pass.
@@ -280,8 +291,8 @@ fn a_free_transform_box_keeps_its_own_undo_and_redo_over_a_finished_pen_path() {
     app.run("select.rect", json!({"x": 50, "y": 50, "width": 60, "height": 60})).unwrap();
     app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
     app.run("select.deselect", json!({})).unwrap();
-    // The Curvature Pen still finishes the path in one step, which the box's own Undo and Redo stand in front of.
-    app.ui.tool = Tool::CurvaturePen;
+    // A finish of one step, which the box's own Undo and Redo stand in front of.
+    finish_in_one_step(&mut app);
     three_anchors(&mut app);
     let knots = app.ui.pen.as_ref().unwrap().triples();
     switch_tool(&mut app, Tool::Move);
@@ -318,9 +329,7 @@ fn a_free_transform_box_keeps_its_own_undo_and_redo_over_a_finished_pen_path() {
 fn redo_does_not_put_a_finished_path_beside_its_edited_draft() {
     let mut app = app();
     let ctx = app.ctx().clone();
-    // The Curvature Pen still finishes a path in one History step; the Pen in Path mode draws it click by click
-    // (#12890), so there is no finish step beside a draft to put back.
-    app.ui.tool = Tool::CurvaturePen;
+    finish_in_one_step(&mut app);
     three_anchors(&mut app);
     press(&mut app, egui::Key::Enter, egui::Modifiers::NONE);
     menu(&mut app, "edit.undo");
@@ -342,7 +351,7 @@ fn redo_does_not_put_a_finished_path_beside_its_edited_draft() {
 #[test]
 fn redo_of_a_step_made_and_undone_over_a_resumed_path_does_not_finish_it() {
     let mut app = app();
-    app.ui.tool = Tool::CurvaturePen;
+    finish_in_one_step(&mut app);
     three_anchors(&mut app);
     press(&mut app, egui::Key::Enter, egui::Modifiers::NONE);
     menu(&mut app, "edit.undo");
@@ -361,7 +370,7 @@ fn redo_of_a_step_made_and_undone_over_a_resumed_path_does_not_finish_it() {
 #[test]
 fn a_refused_pen_redo_keeps_the_path_claimed_by_its_document() {
     let mut app = app();
-    app.ui.tool = Tool::CurvaturePen;
+    finish_in_one_step(&mut app);
     three_anchors(&mut app);
     press(&mut app, egui::Key::Enter, egui::Modifiers::NONE);
     menu(&mut app, "edit.undo");
@@ -395,10 +404,10 @@ fn work_path(app: &PhotocraftApp) -> Option<Path> {
 type Knots = Vec<[[f64; 2]; 3]>;
 
 /// An open path of two anchors ended with Esc (which keeps it selected, #12892), then carried on from its last anchor (#6593) by one
-/// more anchor and ended again. The open path and the carried-on draft's knots. The Curvature Pen, which still finishes
-/// in one step (#12890), stands for the carry-on mechanism here.
+/// more anchor and ended again. The open path and the carried-on draft's knots. Each finish is one step
+/// ([`finish_in_one_step`]).
 fn carry_on_a_path(app: &mut PhotocraftApp) -> (Option<Path>, Knots, Knots) {
-    app.ui.tool = Tool::CurvaturePen;
+    finish_in_one_step(app);
     for (x, y) in [(20.0, 20.0), (120.0, 20.0)] {
         click(app, x, y);
     }
@@ -477,8 +486,7 @@ fn redo_finishes_a_carried_on_path_again_in_place() {
 #[test]
 fn a_path_given_back_by_undo_is_owned_by_the_current_document_state() {
     let mut app = app();
-    // The Curvature Pen: its finish is one step, which Undo gives back as a draft.
-    app.ui.tool = Tool::CurvaturePen;
+    finish_in_one_step(&mut app);
     three_anchors(&mut app);
     let knots = app.ui.pen.as_ref().unwrap().triples();
     click(&mut app, 20.0, 20.0);
@@ -495,10 +503,9 @@ fn a_path_given_back_by_undo_is_owned_by_the_current_document_state() {
     assert_eq!(work_path(&app).unwrap().subpaths[0].knots.len(), 3);
 }
 
-/// Three anchors drawn with the Curvature Pen and ended with ↩; their knots. Its finish is one History step, which the
-/// Pen in Path mode no longer has (#12890).
+/// Three anchors drawn with the Curvature Pen and ended with ↩ in one History step; their knots.
 fn enter_path(app: &mut PhotocraftApp) -> Knots {
-    app.ui.tool = Tool::CurvaturePen;
+    finish_in_one_step(app);
     three_anchors(app);
     let knots = app.ui.pen.as_ref().unwrap().triples();
     press(app, egui::Key::Enter, egui::Modifiers::NONE);

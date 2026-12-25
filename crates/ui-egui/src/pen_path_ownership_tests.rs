@@ -51,9 +51,9 @@ fn selected_work_and_saved_paths_append_pen_and_curvature_components_once() {
             let (original, other) = (path(&app, name), path(&app, if name == "work" { "Saved drawing" } else { "work" }));
             let n = steps(&app);
             draft(&mut app);
-            // #12890: the Pen draws live into the Work Path it goes into, one step per click; the Curvature Pen and a
-            // selected saved path still keep the draft until the finish.
-            let live = tool == Tool::Pen && name == "work";
+            // #12890, #12752: the pens draw live into the Work Path, one step per click; a selected saved path still
+            // keeps the draft until the finish.
+            let live = name == "work";
             let clicks = usize::from(live) * 2;
             assert_eq!(steps(&app), n + clicks, "placing anchors: {tool:?} {name}");
             vector_ui::pen_commit(&mut app, false);
@@ -229,8 +229,8 @@ fn sync_views_and_input_apis_discard_unowned_or_closed_document_drafts() {
             let anchors = app.ui.pen.as_ref().map_or(0, |p| p.draft.knots.len());
             assert!(anchors <= 1, "{tool:?}: {entry}");
             let work = app.session.active().unwrap().doc.work_path.clone();
-            if tool == Tool::Pen && entry == "press" {
-                // #12890: the Pen's one anchor is the Work Path at once, in the document it was drawn in.
+            if entry == "press" {
+                // #12890, #12752: the one anchor is the Work Path at once, in the document it was drawn in.
                 assert_eq!(work.as_ref().map_or(0, |p| p.subpaths[0].knots.len()), 1, "{entry}");
             } else {
                 assert!(work.is_none(), "{tool:?}: {entry}");
@@ -349,9 +349,8 @@ fn failed_pen_and_curvature_commits_keep_the_exact_draft_and_do_not_retry_each_f
         vector_ui::pen_commit(&mut app, false);
         assert!(app.ui.pen.is_none());
         assert_eq!(path(&app, "work").subpaths[0].knots[1].anchor.x, 130.0);
-        // #12890: the Pen's two clicks were its own steps and the retried finish adds none; the Curvature Pen commits
-        // the whole path in one step.
-        assert_eq!(steps(&app), n + usize::from(tool == Tool::CurvaturePen));
+        // #12890, #12752: the two clicks were steps of their own and the retried finish adds none.
+        assert_eq!(steps(&app), n);
     }
 }
 
@@ -365,8 +364,8 @@ fn ordinary_tool_switch_commits_the_owned_draft_once() {
         testing::frame(&mut app);
         testing::frame(&mut app);
         assert_eq!(path(&app, "work").subpaths[0].knots.len(), 2);
-        // #12890: the Pen's clicks were the one step each; switching to another tool ends the draft without adding one.
-        assert_eq!(steps(&app), n + usize::from(tool == Tool::CurvaturePen));
+        // #12890, #12752: the clicks were one step each; switching to another tool ends the draft without adding one.
+        assert_eq!(steps(&app), n);
         assert!(app.ui.pen.is_none());
     }
 }

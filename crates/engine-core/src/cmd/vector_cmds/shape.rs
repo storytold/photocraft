@@ -935,7 +935,16 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
             }
             crate::transform_cmds::TRANSFORM_PATH
         }
-        Some(_) => return Err(bad(CMD, "`stepName` must be \"Drag Paths\", \"Transform Path\", or \"Modify Color Fill Layer\" with `fill`")),
+        // The Curvature Pen's clicks on the shape layer it is drawing (#12752).
+        Some(v) => super::paths::PEN_STEP_NAMES.into_iter().find(|&n| v.as_str() == Some(n)).ok_or_else(|| {
+            bad(
+                CMD,
+                format!(
+                    "`stepName` must be \"Drag Paths\", \"Transform Path\", \"Modify Color Fill Layer\" with `fill`, or a Pen step name: \"{}\"",
+                    super::paths::PEN_STEP_NAMES.join("\", \"")
+                ),
+            )
+        })?,
     };
     with_shape(s, id, label, |sh, layer| {
         if let Some(v) = p.get("path") {
