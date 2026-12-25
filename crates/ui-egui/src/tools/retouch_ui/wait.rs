@@ -1,0 +1,42 @@
+//! What still runs while Remove strokes wait for Apply or Reset all strokes: the tool is modal then, as in the reference
+//! application, so a menu row, its shortcut or a tool letter must neither change the image under the strokes nor drop
+//! them (#33029).
+
+use crate::PhotocraftApp;
+
+/// Why [`blocks`] holds a command (English; shown translated).
+pub(crate) const ANSWER_FIRST: &str = "Apply or reset the Remove strokes first";
+
+/// Whether waiting Remove strokes hold command `id`.
+pub(crate) fn blocks(app: &PhotocraftApp, id: &str) -> bool {
+    super::bar::strokes_wait(app) && !available(id)
+}
+
+/// Whether command `id` still runs while Remove strokes wait. The Image, Layer, Type, Select and Filter menus are grey as
+/// a whole; File keeps Open Recent, Close, the plain saves and Exit; Edit keeps Undo (it takes back the last stroke) and
+/// Search; View, Window and Help keep what changes neither the document nor which one is shown. Commands outside the
+/// menus run, such as the brush size and hardness steps, except the tool choices, the colour swap and action playback.
+pub(crate) fn available(id: &str) -> bool {
+    let Some((menu, item)) = id.split_once('.') else { return true };
+    match menu {
+        "image" | "layer" | "type" | "select" | "filter" | "workspace" => false,
+        "file" => matches!(item, "close" | "save" | "saveAs" | "saveACopy" | "exit" | "clearRecent") || item.starts_with("openRecent."),
+        "edit" => matches!(item, "undo" | "search"),
+        "view" => {
+            let greyed = ["proofSetup", "pixelAspectRatio", "thirtyTwoBitPreviewOptions", "patternPreview", "screenMode.", "newGuide", "clear"];
+            !greyed.iter().any(|start| item.starts_with(start)) && !matches!(item, "editSelectedGuides" | "show.showExtrasOptions")
+        }
+        "window" => {
+            !["arrange.", "workspace.", "document."].iter().any(|start| item.starts_with(start))
+                && !matches!(
+                    item,
+                    "newWindowForDocument" | "nextDocument" | "previousDocument" | "panel.adjustments" | "panel.contextualTaskBar" | "toggle.contextualTaskBar"
+                )
+        }
+        "help" => !matches!(item, "about" | "systemInfo"),
+        "tools" => !["select.", "nextInGroup."].iter().any(|start| item.starts_with(start)) && item != "swapColors",
+        "plugin" => false,
+        "actions" => item != "play",
+        _ => true,
+    }
+}

@@ -1410,6 +1410,7 @@ pub fn source_marker_point(app: &PhotocraftApp, at: Option<[f64; 2]>) -> Option<
 }
 
 pub(crate) mod bar;
+pub(crate) mod wait;
 
 #[cfg(test)]
 mod tests;
@@ -1441,6 +1442,10 @@ mod remove_options_bar_labels_tests;
 #[cfg(test)]
 #[path = "remove_pending_undo_tests.rs"]
 mod remove_pending_undo_tests;
+
+#[cfg(test)]
+#[path = "remove_pending_menus_tests.rs"]
+mod remove_pending_menus_tests;
 
 #[cfg(test)]
 #[path = "object_selection_finder_off_tests.rs"]

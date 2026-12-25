@@ -819,6 +819,9 @@ pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
     if crate::transform_tool::greys_layer_menu(app, id) {
         return crate::transform_tool::COMMIT_FIRST.into();
     }
+    if crate::retouch_ui::wait::blocks(app, id) {
+        return crate::retouch_ui::wait::ANSWER_FIRST.into();
+    }
     if id == crate::cas_transform::COMMAND
         && let Some(reason) = crate::cas_transform::disabled_reason(app)
     {
@@ -985,7 +988,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
         ctx.request_repaint();
     }
     for f in fired {
-        if f.target.is_some() || held_by_perspective_crop(app, f) {
+        if f.target.is_some() || held_by_perspective_crop(app, f) || held_by_remove_strokes(app, f) {
             continue;
         }
         if preset_browser_menu_command_is_handled(f) {
@@ -1202,6 +1205,21 @@ fn held_by_perspective_crop(app: &PhotocraftApp, f: &Fired) -> bool {
     }
     let keyed = crate::panels::tool_commands::ToolCommand::from_ref(&f.command).map(crate::panels::tool_commands::tool_of);
     crate::tool_shortcuts::tool(id).or(keyed).is_some_and(|tool| crate::tool_shortcuts::uses_default(app, tool))
+}
+
+/// Waiting Remove strokes take the tool keys and run nothing for them, as in the reference application: another tool
+/// would drop the strokes (#33029). A key-up still runs, so a tool letter held since before the strokes is let go. The other
+/// commands go through [`crate::menus::is_enabled`], which knows the strokes.
+fn held_by_remove_strokes(app: &PhotocraftApp, f: &Fired) -> bool {
+    let id = f.command.id.as_str();
+    let picks_tool = || {
+        crate::tool_shortcuts::tool(id).is_some()
+            || crate::tool_shortcuts::pick_letter(id).is_some()
+            || crate::tool_shortcuts::select_only(id).is_some()
+            || next_in_group_letter(id).is_some()
+            || crate::panels::tool_commands::ToolCommand::from_ref(&f.command).is_some()
+    };
+    f.source == FireSource::Key && f.phase != FirePhase::Release && crate::retouch_ui::bar::strokes_wait(app) && picks_tool()
 }
 
 /// Selects the tool the key `letter` picks. The group is the tools that have that letter ([`crate::tool_shortcuts::picks`]), in the

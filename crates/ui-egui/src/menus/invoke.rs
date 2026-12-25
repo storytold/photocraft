@@ -88,6 +88,9 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
             message: tl!("This command is unavailable while a Perspective Crop is pending.").into(),
         });
     }
+    if crate::retouch_ui::wait::blocks(app, id) {
+        return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: tl!("Apply or reset the Remove strokes first").into() });
+    }
     // The regions that ran before it in this pass show its change in the next one. A view command changes only what
     // the view's regions hold in their versions.
     if !crate::panels::region_versions::changes_only_the_view(app, id) {

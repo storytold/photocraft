@@ -198,10 +198,10 @@ fn type_edit_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     }
 }
 
-/// The first rules of [`is_enabled`], ahead of the history and layer rules: a pending Perspective Crop, the shortcut-only
-/// and tool ids, and the items whose own state decides.
+/// The first rules of [`is_enabled`], ahead of the history and layer rules: a pending Perspective Crop, waiting Remove
+/// strokes, the shortcut-only and tool ids, and the items whose own state decides.
 fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
-    if crate::perspective_crop_ui::blocks_menu(app, id) {
+    if crate::perspective_crop_ui::blocks_menu(app, id) || crate::retouch_ui::wait::blocks(app, id) {
         return Some(false);
     }
     if id == "type.convertTextShape" {
