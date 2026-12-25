@@ -1446,6 +1446,10 @@ fn done_keeps_edits_when_sidecar_lookup_fails() {
     let result = done(&mut app, &ctx);
     assert!(written.lock().unwrap().is_empty(), "lookup failure must not reach the writer");
     assert!(result.is_err() && app.ui.status_error, "{result:?}");
+    // The lookup error itself is reported, naming the sidecar that was not written.
+    let sidecar = crate::file_open::display_name(&sidecar_path(&invalid));
+    let errors: Vec<_> = app.ui.notices.iter().filter(|n| n.tone == craft::theme::variant::Tone::Bad).map(|n| n.title.clone()).collect();
+    assert!(errors.iter().any(|t| t.starts_with("Could not write") && t.contains(&sidecar)), "{errors:?}");
     assert_eq!(app.raw.as_ref().map(|_| shown(&app).contrast), Some(20.0));
     assert_eq!(app.session.documents().len(), docs);
     assert_eq!(std::fs::read(raw_path).unwrap(), dng);
