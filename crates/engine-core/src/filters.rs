@@ -557,9 +557,6 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             }
             let mut fp = fp.clone();
             crate::filters_ext::resolve_in_layer(&mut fp, l, bounds);
-            if let FilterParams::Blur { transparency_locked } = &mut fp {
-                *transparency_locked = locks.transparency;
-            }
             let surf = match &mut l.content {
                 LayerContent::Raster(surf) => surf,
                 LayerContent::Smart(_) => {
@@ -592,6 +589,9 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 }
                 _ => return Err(EngineError::Other("not a pixel layer".into())),
             };
+            if let FilterParams::Blur { transparency_locked } = &mut fp {
+                *transparency_locked = locks.transparency;
+            }
             prepare_kernel(&mut fp)?;
             if let Some(colors) = colors {
                 if changes_alpha {

@@ -174,12 +174,14 @@ fn blur_with_locked_transparency_keeps_alpha_and_leaves_empty_neighbours_out() {
 
 #[test]
 fn blur_keeps_large_32_bit_values_finite() {
-    let mut s = new_doc(5, 5, "rgb", 32, true);
-    fill_active(&mut s, Rect::new(0, 0, 5, 5), &[1e38, 1e38, 1e38, 1.0]);
-    s.execute("filter.blur.blur", json!({})).unwrap();
-    let active = s.active().unwrap();
-    let LayerContent::Raster(surf) = &active.doc.layer(active.active_layer.unwrap()).unwrap().content else { panic!("expected raster layer") };
-    assert!(surf.pixel(2, 2).iter().all(|v| v.is_finite()), "{:?}", surf.pixel(2, 2));
+    for (level, alpha) in [(1e38, 1.0), (f32::MAX, 0.6)] {
+        let mut s = new_doc(5, 5, "rgb", 32, true);
+        fill_active(&mut s, Rect::new(0, 0, 5, 5), &[level, level, level, alpha]);
+        s.execute("filter.blur.blur", json!({})).unwrap();
+        let active = s.active().unwrap();
+        let LayerContent::Raster(surf) = &active.doc.layer(active.active_layer.unwrap()).unwrap().content else { panic!("expected raster layer") };
+        assert!(surf.pixel(2, 2).iter().all(|v| v.is_finite()), "{level} at alpha {alpha}: {:?}", surf.pixel(2, 2));
+    }
 }
 
 #[test]

@@ -78,12 +78,14 @@ pub(crate) fn blur_kernel(src: &Image, out: Rect, ctx: &Ctx, locked: bool) -> Ve
                 }
             }
             BlurColor::Weighted => {
-                let alpha = sum(cc);
+                // In f64: rounded f32 sums can divide to just above the largest f32.
+                let at = |dx: i32, dy: i32, c: usize| f64::from(src.get(x + dx, y + dy, c));
+                let alpha: f64 = k.iter().map(|&(dx, dy, w)| f64::from(w) * at(dx, dy, cc)).sum();
                 for (c, v) in px.iter_mut().enumerate().take(cc) {
-                    let weighted: f32 = k.iter().map(|&(dx, dy, w)| w * src.get(x + dx, y + dy, cc) * src.get(x + dx, y + dy, c)).sum();
-                    *v = if alpha > 0.0 { weighted / alpha } else { 0.0 };
+                    let weighted: f64 = k.iter().map(|&(dx, dy, w)| f64::from(w) * at(dx, dy, cc) * at(dx, dy, c)).sum();
+                    *v = if alpha > 0.0 { (weighted / alpha) as f32 } else { 0.0 };
                 }
-                px[cc] = alpha;
+                px[cc] = alpha as f32;
             }
         }
     }
