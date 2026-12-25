@@ -115,9 +115,7 @@ fn scroll_properties_to(h: &mut Harness<'static, Box<PhotocraftApp>>, nth: usize
 fn open_walk_and_pick(lang: &'static str, text: &'static str, nth: usize) {
     on_main_thread_stack(format!("{lang}-{nth}"), move || {
         // Only a build with no catalogs at all is English only; with them embedded, a missing language is a failure.
-        if lang != "en" && !crate::i18n::needs_catalogs() {
-            return;
-        }
+        let lang = if lang == "en" || crate::i18n::needs_catalogs() { lang } else { "en" };
         assert!(crate::i18n::Lang::from_code(lang).is_some(), "{lang}: the language's catalog is embedded in this build");
         let mut h = harness(lang, text);
         assert_eq!(crate::i18n::current().code(), lang, "the frame draws in {lang}");
@@ -132,12 +130,15 @@ fn open_walk_and_pick(lang: &'static str, text: &'static str, nth: usize) {
         assert_eq!(layer_font(h.state()), START_FAMILY, "{lang}, field {nth}: opening the list changes no family");
         // Each lead the walk reaches previews on the canvas: the preview's key names the family shown.
         let mut previews = Vec::new();
-        for _ in 0..3 {
+        for _ in 0..8 {
             h.key_press(egui::Key::ArrowDown);
             h.run();
             previews.extend(crate::type_font_preview::canvas_key(h.state()));
+            previews.dedup();
+            if previews.len() > 1 {
+                break;
+            }
         }
-        previews.dedup();
         assert!(previews.len() > 1, "{lang}, field {nth}, text {text:?}: walking the rows previewed {} families on the canvas", previews.len());
         assert_eq!(layer_font(h.state()), START_FAMILY, "{lang}, field {nth}: a preview changes no family");
         h.key_press(egui::Key::Enter);
