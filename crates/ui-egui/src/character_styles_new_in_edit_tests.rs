@@ -183,6 +183,24 @@ fn a_selection_up_to_a_change_of_look_is_not_mixed() {
     assert_eq!(applied(&h, layer), [(1, None), (6, Some(ids[0])), (6, None)]);
 }
 
+/// Characters of the same look in two character styles are not mixed: the new style replaces both.
+#[test]
+fn characters_alike_in_different_character_styles_are_not_mixed() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let (mut h, layer) = harness("characterStyles");
+    for (name, range) in [("One", [0, 5]), ("Two", [5, 11])] {
+        let p = json!({"name": name, "attrs": {"tracking": 30}, "fromSelection": false});
+        let id = h.state_mut().run("type.characterStyle.new", p).unwrap()["id"].clone();
+        h.state_mut().run("type.characterStyle.apply", json!({"id": id, "layer": layer, "range": range})).unwrap();
+    }
+    assert_eq!(applied(&h, layer).len(), 2, "two character styles");
+    edit(&mut h, layer, 0, 11);
+    click_new(&mut h);
+    let ids = styles(&h);
+    assert_eq!(ids.len(), 3);
+    assert_eq!(applied(&h, layer), [(11, Some(ids[2]))]);
+}
+
 /// Two paragraphs whose styles have a different size for their characters, all 12 pt through one
 /// character style. The new style can hold the difference to one of the two only.
 #[test]

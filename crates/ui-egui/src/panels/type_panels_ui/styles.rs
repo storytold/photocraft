@@ -5,6 +5,7 @@ use craft::text::ui::style_panel::{TextStyleAction, TextStyleKind, TextStyleRow,
 use craft::ui::contract::Bind;
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::CommandRef;
+use photocraft_doc::text::CharStyle;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -37,7 +38,8 @@ fn alike<T: PartialEq>(runs: impl IntoIterator<Item = (usize, T)>, start: usize,
     })
 }
 
-/// Whether a running text edit has characters selected that all have the same formatting. What New does with mixed
+/// Whether a running text edit has characters selected that all have the same formatting (whatever character style
+/// they are in; the new style replaces it). What New does with mixed
 /// formatting was not measured (#27573). A paragraph style gives its characters defaults, and the new style holds the
 /// difference to those of one paragraph: on a paragraph in another style it could change how the text looks. An edit
 /// that stays in a background document is not one: the command applies in the active document, where its layer id
@@ -51,7 +53,8 @@ fn edits_one_look(app: &PhotocraftApp) -> bool {
     let Some(text) = crate::type_tool::target_text(app) else { return false };
     let byte = |at: usize| text.text.char_indices().nth(at).map_or(text.text.len(), |(byte, _)| byte);
     let (start, end) = (byte(start), byte(end));
-    alike(text.char_runs().into_iter().map(|run| (run.len, run.style)), start, end)
+    // The character style the characters are in is no part of their look: the new style replaces it.
+    alike(text.char_runs().into_iter().map(|run| (run.len, CharStyle { style_sheet: None, ..run.style })), start, end)
         && alike(text.paragraph_runs().into_iter().map(|run| (run.len, run.style.style_sheet)), start, end)
 }
 
