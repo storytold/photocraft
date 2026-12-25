@@ -143,13 +143,14 @@ pub(crate) const MAGIC_ERASER_HOTSPOT: egui::Vec2 = egui::vec2(4.6, 18.4);
 /// where a press would land on a component (`path_components::over_component`). ⌘ keeps the light
 /// one; Precise Other Cursors (or Caps Lock, `precise`) the crosshair. `mods` and `at` are the
 /// press's while a drag runs, so the arrow does not flicker under an ⌥-drag: the components move
-/// away from the pointer only on release.
+/// away from the pointer only on release. Lent to a shape tool by ⌘/Ctrl
+/// (`direct_select::lends_path_selection`) it is the solid arrow everywhere (#25464).
 pub(crate) fn path_selection_cursor(app: &PhotocraftApp, mods: Mods, at: Option<[f64; 2]>, precise: bool) -> Cursor {
     if precise {
         return Cursor::Painted(PaintedCursor::Crosshair);
     }
-    let over = mods.alt && !mods.cmd && at.is_some_and(|at| crate::path_components::over_component(app, at));
-    Cursor::Painted(PaintedCursor::arrow(!over))
+    let solid = crate::vector_ui::is_shape_tool(app.ui.tool) || (mods.alt && !mods.cmd && at.is_some_and(|at| crate::path_components::over_component(app, at)));
+    Cursor::Painted(PaintedCursor::arrow(!solid))
 }
 
 /// The selected live gradient stop's Alt sampler uses the standard pipette hotspot, with the normal precise override.
@@ -234,7 +235,7 @@ pub(super) fn shape_alt_sets_fill(tool: Tool) -> bool {
 /// Whether an Alt press samples the foreground and Fill for a shape tool. Sampling requires Shape
 /// mode, no active shape layer, and a sampleable pixel. The Star keeps Shift+Alt for drawing a
 /// constrained shape from the centre; the Line tool's Shift+Alt was not measured and keeps drawing (#13245).
-/// Control+Alt is excluded, as in [`alt_samples`].
+/// Control+Alt is excluded, as in [`alt_samples`], and so is ⌘/Ctrl with ⌥, which is Path Selection's press (#25464).
 pub(crate) fn shape_alt_samples(app: &mut PhotocraftApp, mods: Mods, x: f64, y: f64) -> bool {
     shape_alt_eyedropper(app, mods) && super::sampling::eyedropper_color(app, [x, y]).is_some()
 }
@@ -249,6 +250,7 @@ pub(super) fn shape_alt_hover_samples(app: &mut PhotocraftApp, mods: Mods, at: [
 fn shape_alt_eyedropper(app: &PhotocraftApp, mods: Mods) -> bool {
     mods.alt
         && !mods.ctrl
+        && !crate::direct_select::lends_path_selection(app.ui.tool, mods)
         && (!mods.shift || !matches!(app.ui.tool, Tool::Star | Tool::Line))
         && shape_alt_sets_fill(app.ui.tool)
         && app.ui.tool_options.shape_mode == craft::draw::ui::VectorMode::Shape
