@@ -104,6 +104,17 @@ fn selected_boards(app: &PhotocraftApp) -> Vec<LayerId> {
     ids
 }
 
+/// The boards a size from the bar goes to while it shows board `shown`: every board that is itself selected (#33254).
+/// Only `shown` when it is not selected itself (a layer in it is) or a selected board has Lock All: neither is measured.
+fn sized_boards(app: &PhotocraftApp, shown: LayerId) -> Vec<LayerId> {
+    let Some(st) = app.session.active() else { return vec![shown] };
+    let boards: Vec<_> = st.selected_layers().iter().filter_map(|id| st.doc.layer(*id)).filter(|l| l.artboard().is_some()).collect();
+    if boards.iter().any(|l| l.locks.all) || !boards.iter().any(|l| l.id == shown) {
+        return vec![shown];
+    }
+    boards.iter().map(|l| l.id).collect()
+}
+
 /// The background the bar shows as `(name, #rrggbb)`: the first selected board's, else the tool
 /// option's. The colour is the custom one (or the option's remembered one for the named ones).
 pub fn shown_background(app: &PhotocraftApp) -> (String, String) {
@@ -233,8 +244,13 @@ pub(crate) fn route(app: &mut PhotocraftApp, board: Option<LayerId>, size: EditE
         let (w, h) = (value.width.round(), value.height.round());
         match board {
             Some(id) => {
-                let boards: Vec<u64> = selected_boards(app).iter().map(|b| b.0).collect();
-                let mut params = json!({"layers": boards, "width": w, "height": h});
+                let boards = sized_boards(app, id);
+                let mut params = json!({"width": w, "height": h});
+                if boards.len() > 1 {
+                    params["layers"] = json!(boards.iter().map(|b| b.0).collect::<Vec<_>>());
+                } else {
+                    params["layer"] = json!(id.0);
+                }
                 // PLAN: assumed `crate::history_keys::coalesce` (tl.P12); one key per gesture and board.
                 if let Some(key) = crate::history_keys::coalesce(&format!("artboard-tool-wh-{}", id.0), event) {
                     params["coalesce"] = json!(key);

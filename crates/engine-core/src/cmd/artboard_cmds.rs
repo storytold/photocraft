@@ -907,6 +907,9 @@ fn set_several(s: &mut Session, p: &Value) -> Result<Value> {
     if ids.is_empty() {
         return Err(bad(cmd, "`layers` is empty"));
     }
+    if let Some(key) = ["x", "y", "rect", "preset", "name"].iter().find(|key| p.get(**key).is_some_and(|v| !v.is_null())) {
+        return Err(bad(cmd, format!("`{key}` does not apply to `layers`")));
+    }
     let background = background_param(p, cmd)?;
     let (width, height) = (int(p, "width"), int(p, "height"));
     let resize = width.is_some() || height.is_some();
@@ -1990,7 +1993,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.artboard.set",
             "Edit Artboard",
             &[],
-            r##"{"layer":id? (default: the active artboard),"layers":[id,…]? (set width, height and background on all listed artboards; the other fields do not apply),"x":px?,"y":px?,"width":px?,"height":px?,"rect":[x,y,w,h]? (takes precedence over x, y, width and height),"preset":str?,"background":"white|black|transparent|custom|other"?,"color":…?,"name":str?,"moveContents":bool=true,"historyName":"Move"? (x/y only, moving one board with its contents),"recordedPreset":str?,"recordedRect":[top,left,bottom,right]?,"recordedColor":[r,g,b]?,"guideIDs":[int,…]?,"changeSizes":int?,"changeBackground":int?,"backgroundTypeOmitted":bool?} → {layer, rect} or {layers} (recorded fields preserve imported action data and do not resize or move the artboard)"##,
+            r##"{"layer":id? (default: the active artboard),"layers":[id,…]? (set width, height and background on all listed artboards; x, y, rect, preset and name are refused),"x":px?,"y":px?,"width":px?,"height":px?,"rect":[x,y,w,h]? (takes precedence over x, y, width and height),"preset":str?,"background":"white|black|transparent|custom|other"?,"color":…?,"name":str?,"moveContents":bool=true,"historyName":"Move"? (x/y only, moving one board with its contents),"recordedPreset":str?,"recordedRect":[top,left,bottom,right]?,"recordedColor":[r,g,b]?,"guideIDs":[int,…]?,"changeSizes":int?,"changeBackground":int?,"backgroundTypeOmitted":bool?} → {layer, rect} or {layers} (recorded fields preserve imported action data and do not resize or move the artboard)"##,
             has_active_artboard,
             set_props
         ),

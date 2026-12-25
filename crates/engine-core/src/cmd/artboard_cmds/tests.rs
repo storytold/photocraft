@@ -1382,7 +1382,9 @@ fn a_layers_array_sets_every_listed_boards_background_and_size_in_one_step() {
     assert!(s.execute("layer.artboard.set", json!({"layers": [a.0, 9999], "background": "white"})).is_err());
     assert!(s.execute("layer.artboard.set", json!({"layers": [], "background": "white"})).is_err());
     assert!(s.execute("layer.artboard.set", json!({"layers": [a.0]})).is_err());
-    assert!(s.execute("layer.artboard.set", json!({"layers": [a.0, b.0], "width": 0, "background": "white"})).is_err());
+    // A width that only the second board cannot take changes neither, and a field for one board is refused.
+    assert!(s.execute("layer.artboard.set", json!({"layers": [a.0, b.0], "width": i32::MAX - 100, "background": "white"})).is_err());
+    assert!(s.execute("layer.artboard.set", json!({"layers": [a.0, b.0], "width": 60, "x": 5})).is_err());
     assert_eq!(s.active().unwrap().history.entries().len(), n);
     // A width alone keeps each board's corner, height and background, and the canvas grows to show both (#33254).
     s.execute("layer.artboard.set", json!({"layers": [a.0, b.0], "width": 120})).unwrap();
