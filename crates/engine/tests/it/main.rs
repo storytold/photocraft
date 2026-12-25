@@ -244,6 +244,7 @@ mod smart_object_tones;
 mod smart_psd;
 mod smart_psd_transform;
 mod smart_rerender_fallback;
+mod stroke_path_mask;
 mod style_and_align;
 mod svg_smart_object;
 mod tone_target_picker;
