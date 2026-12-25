@@ -46,6 +46,7 @@ const MATCH_COLOR_TARGET_SELECTED: &str = "__matchColorTargetSelected";
 const MATCH_COLOR_SELECTION_FLAGS: [&str; 2] = ["useSelectionInSource", "useSelectionInTarget"];
 pub(crate) const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
 pub(crate) const GLOBAL_LIGHT: &str = "layer.layerStyle.globalLight";
+const MOTION_BLUR: &str = "filter.blur.motionBlur";
 /// The Radius Round Corners' dialog opens at, in px.
 const ROUND_CORNERS_RADIUS: f64 = 10.0;
 const CONVERT_PROFILE: &str = "edit.convertToProfile";
@@ -964,6 +965,32 @@ fn remember_fade_opacity(ctx: &egui::Context, fields: &DialogFields) {
     set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
 }
 
+/// The angle between -90 and 90 degrees of the same line. A blur direction has no front or back, so half a turn changes
+/// nothing. Both ends stay as they are (#31150).
+fn line_angle(degrees: f64) -> f64 {
+    let half_turns = if degrees.abs() > 90.0 { ((degrees.abs() - 90.0) / 180.0).ceil().copysign(degrees) } else { 0.0 };
+    degrees - half_turns * 180.0
+}
+
+/// Motion Blur runs with the folded angle.
+fn fold_line_angle(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
+    if filter_of(command) == MOTION_BLUR
+        && let Some(angle) = fields.number("angle")
+    {
+        params.insert("angle".into(), json!(line_angle(angle)));
+    }
+}
+
+/// Keeps Motion Blur's Angle for the next opening as OK ran it, not as it was typed (#31150).
+fn remember_line_angle(ctx: &egui::Context, command: &str) {
+    use craft::ui::runtime::memory::{saved_value, set_saved_value};
+    let key = SaveKey::named(super::params::memory_scope(command));
+    let Some(mut saved) = saved_value::<Option<DialogFields>>(ctx, &key) else { return };
+    let Some(angle) = saved.number("angle") else { return };
+    saved.set("angle", line_angle(angle));
+    set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
+}
+
 /// Remembers successful dialog choices in the same order as the generic form and Fade-specific memories.
 fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result: &ParamResult) {
     if command == "image.applyImage" {
@@ -977,6 +1004,9 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     }
     if command == super::fade_modes::COMMAND {
         remember_fade_opacity(ctx, &result.fields);
+    }
+    if filter_of(command) == MOTION_BLUR {
+        remember_line_angle(ctx, command);
     }
     if command == "file.automate.batch" {
         crate::menus::view_cmds::dialogs::batch_format_confirmed(ctx, &result.fields);
@@ -1596,6 +1626,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.insert("centerX".into(), json!(x / 100.0));
         map.insert("centerY".into(), json!(y / 100.0));
     }
+    fold_line_angle(command, fields, &mut map);
     // A preset picked after Load… replaces the loaded table: its colours and transparent entry are not sent with
     // the preset, in the preview or at OK (#24019).
     if command == "image.mode.colorTable"
@@ -1959,7 +1990,7 @@ fn proof_setup_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
 /// and Global Light (#3152). Rotation amounts (Twirl, Rotate Arbitrary, Crop, Lens Correction,
 /// the Blur Gallery shapes) and angles with another zero (Flame's points up) keep the slider.
 const ANGLE_DIAL: &[&str] = &[
-    "filter.blur.motionBlur",
+    MOTION_BLUR,
     "filter.stylize.emboss",
     "filter.stylize.oilPaint",
     "filter.render.lightingEffects",
