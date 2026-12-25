@@ -1,6 +1,7 @@
 //! Which other open documents live in a file that was just written (#6597), asked without holding the window on a file
-//! that does not answer (#32920). A document that has not answered when its save stops waiting is held: it has no file and
-//! reads as unsaved until the answer comes, so neither a close nor a Save relies on a file that may have been written over.
+//! that does not answer (#32920). A document that has not answered when its save stops waiting is held: it reads
+//! as unsaved and has no file to save to until the answer comes, so neither a close nor a Save relies on a file that may have
+//! been written over.
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -42,8 +43,6 @@ enum Started {
 /// What became of a waiting document.
 pub(crate) struct Answered {
     pub(crate) doc: DocId,
-    pub(crate) own: String,
-    pub(crate) held: bool,
     /// The written file that is the document's own; `None` when none of them is.
     pub(crate) written_over: Option<String>,
 }
@@ -77,6 +76,7 @@ impl OtherFiles {
     /// `path` was just written by `saver`: each of `bound` (a document and its file), and each document still waiting from
     /// an earlier save but `saver`, is to be compared with it.
     pub(crate) fn written(&mut self, path: &str, saver: DocId, bound: Vec<(DocId, String)>) {
+        let bound = bound.into_iter().filter(|(doc, _)| !self.waiting.iter().any(|w| w.doc == *doc)).collect::<Vec<_>>();
         self.waiting.extend(bound.into_iter().map(|(doc, own)| Waiting { doc, own, written: Vec::new(), held: false }));
         for waiting in self.waiting.iter_mut().filter(|w| w.doc != saver) {
             if !waiting.written.iter().any(|p| p == path) {
@@ -141,7 +141,7 @@ impl OtherFiles {
                 Started::NoThread => {
                     self.running.pop();
                     ctx.request_repaint_after(RETRY);
-                    return;
+                    i += 1;
                 }
             }
         }
@@ -189,8 +189,8 @@ impl OtherFiles {
     }
 
     fn settle(&mut self, at: usize, written_over: Option<String>) {
-        let Waiting { doc, own, held, .. } = self.waiting.remove(at);
-        self.answered.push(Answered { doc, own, held, written_over });
+        let doc = self.waiting.remove(at).doc;
+        self.answered.push(Answered { doc, written_over });
     }
 
     /// Holds each document that is still waiting and not yet held; `hold` returns `None` when there is no such document.
@@ -206,10 +206,6 @@ impl OtherFiles {
         self.waiting.retain(|w| keep(w.doc));
     }
 
-    pub(crate) fn forget(&mut self, doc: DocId) {
-        self.waiting.retain(|w| w.doc != doc);
-    }
-
     pub(crate) fn is_idle(&self) -> bool {
         self.waiting.is_empty() && self.running.is_empty()
     }
@@ -218,12 +214,8 @@ impl OtherFiles {
         self.waiting.iter().any(|w| w.doc == doc)
     }
 
-    pub(crate) fn holds_any(&self) -> bool {
-        !self.waiting.is_empty()
-    }
-
-    /// The file a held document had.
-    pub(crate) fn held_file(&self, doc: DocId) -> Option<&str> {
-        self.waiting.iter().find(|w| w.doc == doc).map(|w| w.own.as_str())
+    /// One of the documents still waiting.
+    pub(crate) fn any_held(&self) -> Option<DocId> {
+        self.waiting.first().map(|w| w.doc)
     }
 }

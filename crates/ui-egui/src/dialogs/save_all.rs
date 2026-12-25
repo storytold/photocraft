@@ -104,9 +104,6 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         || app.file_dialog_open()
         || app.save_options_open()
         || app.saving()
-        // The next document is held until an earlier save hears whether it lives in the file written, and the report
-        // is only right once that is known of every document.
-        || app.save_all.as_ref().is_some_and(|run| run.queue.first().map_or_else(|| app.other_files.holds_any(), |&doc| app.other_files.holds(doc)))
         || crate::dialogs::alerts::prompt_tagged::<crate::disk_change_prompt::HeldSave>(app).is_some()
     {
         // Nothing else may ask for a pass once the save is done (a format prompt's Cancel, a
@@ -116,14 +113,22 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
         return;
     }
-    ctx.request_repaint();
     if let Some(doc) = app.save_all.as_mut().and_then(|run| run.current.take()) {
         judge(app, doc);
     }
-    let next = app.save_all.as_mut().and_then(|run| (!run.queue.is_empty()).then(|| run.queue.remove(0)));
-    match next {
-        Some(doc) => save(app, ctx, doc),
-        None => finish(app),
+    // A document held until an earlier save hears whether it lives in the file written is saved once that is known, after
+    // the others; and only then is the report right.
+    let Some(run) = app.save_all.as_mut() else { return };
+    match run.queue.iter().position(|&doc| !app.other_files.holds(doc)) {
+        Some(next) => {
+            let doc = run.queue.remove(next);
+            ctx.request_repaint();
+            save(app, ctx, doc);
+        }
+        None => match app.other_files.any_held() {
+            Some(held) => app.wait_for_held(held),
+            None => finish(app),
+        },
     }
 }
 

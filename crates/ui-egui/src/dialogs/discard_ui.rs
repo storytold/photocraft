@@ -433,7 +433,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     match app.discard.as_ref().and_then(|p| p.auto.map(|a| (a, p.auto_answered == Some(doc), p.auto_control))) {
         // Held until an earlier save hears whether it lives in the file written: a Save now would ask for a name.
         Some((Answer::Save, false, _)) if app.other_files.holds(doc) => {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            app.wait_for_held(doc);
             return;
         }
         Some((answer, false, from_control)) => {

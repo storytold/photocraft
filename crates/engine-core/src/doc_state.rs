@@ -51,8 +51,8 @@ pub struct DocState {
     /// revision the session holds the state in, which also moves with view state.
     pub revision: u64,
     pub saved_revision: u64,
-    /// Whether the document's file may have been written over by another document's save, which has not heard yet: it
-    /// reads as unsaved until then. Apart from `saved_revision`, which goes on following changes that are no edits.
+    /// Whether another document's save may have written over this one's file, which is not known yet. Until it is, the
+    /// document reads as unsaved and [`Self::file_to_save`] is `None`; `path` and `saved_revision` stay as they are.
     pub file_in_question: bool,
     /// How much of `revision` came from view-only changes (channel eyes, targeting): pixel caches can ignore those.
     pub view_revision: u64,
@@ -384,6 +384,10 @@ impl DocState {
     }
     pub fn is_dirty(&self) -> bool {
         self.file_in_question || !self.at_saved_revision()
+    }
+    /// The file a Save that names none may write.
+    pub fn file_to_save(&self) -> Option<&str> {
+        self.path.as_deref().filter(|_| !self.file_in_question)
     }
     /// Whether nothing was edited since the last save, also while the file is in question.
     pub fn at_saved_revision(&self) -> bool {

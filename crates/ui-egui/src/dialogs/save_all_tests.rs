@@ -178,14 +178,14 @@ fn a_document_whose_file_a_later_save_took_is_reported_unsaved() {
 #[test]
 fn the_report_waits_to_hear_whose_file_a_save_took() {
     static ANSWER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    fn same_file(_: &str, _: &str) -> bool {
+    fn same_file(own: &str, _: &str) -> bool {
         while !ANSWER.load(std::sync::atomic::Ordering::SeqCst) {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        true
+        own == "/link/a.psd"
     }
     let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
-    let mut h = app_with(files.clone(), &[(Some("/link/a.psd"), false), (None, true)], &written);
+    let mut h = app_with(files.clone(), &[(Some("/link/a.psd"), false), (None, true), (Some("/share/c.psd"), true)], &written);
     h.state_mut().other_files.same_file = same_file;
     let name = h.state().session.documents()[0].doc.name.clone();
     save_all(&mut h);
@@ -193,12 +193,14 @@ fn the_report_waits_to_hear_whose_file_a_save_took() {
     h.run_steps(6);
     assert_eq!(*written.borrow(), ["/pics/a.psd"]);
     assert!(h.state().save_all.is_some(), "not reported while it is not known");
+    assert!(!h.state().file_dialog_open(), "the last document has a file of its own, and waits to hear that");
     ANSWER.store(true, std::sync::atomic::Ordering::SeqCst);
     while !h.state().other_files.is_idle() {
         std::thread::sleep(std::time::Duration::from_millis(5));
         h.state_mut().poll_other_files();
     }
     h.run_steps(6);
+    assert_eq!(*written.borrow(), ["/pics/a.psd", "/share/c.psd"]);
     assert!(h.state().save_all.is_none());
     let reported = h.state().ui.notices.iter().any(|n| n.tone == Tone::Bad && n.lines == [name.clone()]);
     assert!(reported, "the document that lost its file is named: {:?}", h.state().ui.notices);
