@@ -1,6 +1,7 @@
 //! Photoshop refuses to paint on or move a hidden layer (#571): the painting and retouching
 //! tools, the Paint Bucket, the Gradient and the Move tool stop with "the target layer is hidden"
-//! instead of changing pixels nobody can see. A layer inside a hidden group is hidden too. An
+//! instead of changing pixels nobody can see. A layer inside a hidden group is hidden too, except to
+//! the Burn tool on a pixel layer (#33248). An
 //! alpha channel or Quick Mask target has no layer. An Eraser stroke checks an ordinary alpha
 //! channel's own visibility instead.
 
@@ -158,6 +159,9 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     if shown(&st.doc, layer.id) {
         return None;
     }
+    if id == "paint.burn" && burns_in_hidden_group(layer, target) {
+        return None;
+    }
     // The Art History Brush's text was measured on a layer's pixels and its layer mask (#18337);
     // alpha channels and the Quick Mask keep the shared text (not measured).
     Some(match id {
@@ -180,10 +184,16 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     })
 }
 
+/// Whether Burn works on `target` of `layer` although a group around it is hidden: a pixel layer's pixels, with the
+/// layer's own eye on (#33248). Masks and other layer kinds were not measured and stay refused.
+fn burns_in_hidden_group(layer: &photocraft_doc::Layer, target: Target) -> bool {
+    layer.visible && target == Target::Pixels && matches!(layer.content, LayerContent::Raster(_))
+}
+
 /// Why Stroke Path with `params` must not run: the pixels of a layer whose own eye is off (#29335), with
 /// every tool. Only that was measured: a layer hidden by its group, and a targeted mask, alpha channel
 /// or Quick Mask, keep today's behaviour, in which the tools that run their own command refuse a
-/// hidden target there and the Brush, Pencil and Eraser paint.
+/// hidden target there as that command does (Burn works in a hidden group) and the Brush, Pencil and Eraser paint.
 fn path_stroke_hidden(s: &Session, params: &Value) -> Option<&'static str> {
     let params = crate::channel_cmds::inject_target(s, "path.stroke", params.clone());
     if target_of(&params) != Target::Pixels {
