@@ -79,4 +79,19 @@ fn new_text_starts_with_the_method_of_the_last_active_text_layer() {
     app.ui.tool_options.type_aa = "sharp".into();
     frame(&mut app);
     assert_eq!(app.ui.tool_options.type_aa, "sharp");
+
+    // Both Windows methods reach new text too; the stored name must not fall back to Smooth.
+    for (command, name, method, y) in
+        [("type.antiAlias.windowsLcd", "windowsLcd", AntiAlias::WindowsLcd, 380.0), ("type.antiAlias.windows", "windows", AntiAlias::Windows, 480.0)]
+    {
+        run(&mut app, command, json!({"layer": crisp}));
+        assert_eq!(app.ui.tool_options.type_aa, name);
+        run(&mut app, "layer.select", json!({"layer": background}));
+        assert_eq!(app.ui.tool_options.type_aa, name);
+        assert_eq!(new_text(&mut app, y), method);
+        frame(&mut app);
+        assert_eq!(app.ui.tool_options.type_aa, name, "the new layer keeps the followed method");
+        commit(&mut app);
+        run(&mut app, "layer.select", json!({"layer": crisp}));
+    }
 }
