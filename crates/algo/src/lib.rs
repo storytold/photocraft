@@ -2033,6 +2033,8 @@ mod filter_gallery_photocopy_tests;
 #[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;
 #[cfg(test)]
+mod high_pass_small_radius_tests;
+#[cfg(test)]
 mod oil_edges_tests;
 #[cfg(test)]
 mod oil_relief_tests;
