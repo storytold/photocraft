@@ -729,7 +729,9 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
         match &contents {
             FillContents::History(source) => {
                 let blend = Blend { mode, opacity, keep_alpha: keep_alpha || lock, restore: true, threshold: false, mask_target: false };
-                blend_into(surf, area, &history_pixels(source, id, background)?, Some(&sel::mask_to_surface(&cov, area)), blend)?;
+                let pixels = history_pixels(source, id, background)?;
+                let coverage = sel::mask_to_surface(&cov, area);
+                photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || blend_into(surf, area, &pixels, Some(&coverage), blend))?;
                 surf.prune();
             }
             // Preserve Transparency, and any colour in an Indexed Color document, which must stay in the colour table.

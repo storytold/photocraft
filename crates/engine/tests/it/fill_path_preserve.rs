@@ -51,10 +51,14 @@ fn filled_both_ways(document: Document, fill: &Value) -> [Surface; 2] {
 
 /// [`filled_both_ways`] with the Foreground and Background Color set to `colors`.
 fn filled_with_colors(document: Document, colors: &Value, fill: &Value) -> [Surface; 2] {
-    let (mut path, mut selection) = (session(document), session(document));
-    for s in [&mut path, &mut selection] {
+    let mut sessions = [session(document), session(document)];
+    for s in &mut sessions {
         s.execute("tools.setColors", colors.clone()).unwrap();
     }
+    fill_sessions(sessions, fill)
+}
+
+fn fill_sessions([mut path, mut selection]: [Session; 2], fill: &Value) -> [Surface; 2] {
     let square = json!({"closed": true, "knots": [[5, 5], [55, 5], [55, 35], [5, 35]]});
     path.execute("path.set", json!({"path": {"subpaths": [square]}})).unwrap();
     path.execute("path.fill", fill.clone()).unwrap_or_else(|e| panic!("path.fill {fill}: {e}"));
@@ -116,6 +120,27 @@ fn history_in_dissolve_takes_a_whole_percent() {
             let [path, selection] = filled_both_ways(DOCUMENTS[0], &fill);
             assert_eq!(path, selection, "{fill}");
         }
+    }
+}
+
+#[test]
+fn history_blends_in_the_documents_cmyk_profile() {
+    let params = craft_cms::synth::CmykParams { tvi: [0.26, 0.26, 0.26, 0.3], grid_a2b: 5, grid_b2a: 9, ..Default::default() };
+    let profile = craft_cms::synth::cmyk_profile(&params).unwrap().to_bytes();
+    let tagged = || {
+        let mut s = session(DOCUMENTS[4]);
+        s.edit("Profile", |doc, _| {
+            doc.icc_profile = Some(profile.clone());
+            Ok(())
+        })
+        .unwrap();
+        s
+    };
+    for preserve in [true, false] {
+        let fill = json!({"contents": "history", "opacity": 60, "preserveTransparency": preserve});
+        let [path, selection] = fill_sessions([tagged(), tagged()], &fill);
+        assert_eq!(path, selection, "{fill}");
+        assert_ne!(path, filled_both_ways(DOCUMENTS[4], &fill)[0], "the profile changes the blend");
     }
 }
 
