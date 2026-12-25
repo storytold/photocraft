@@ -1070,10 +1070,11 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
     // A fired command is a command run, as `menus::invoke` counts one: many of these (the opacity and blend keys, the
     // Artboard, Slice and panel commands) change what a settled region shows without going through `invoke`. A key's
     // repeats change only what has a revision or a tool option (brush size, a nudge, a mode step), so a held key
-    // doesn't run every region at the repeat rate.
+    // doesn't run every region at the repeat rate. A release neither: what it changes (the tool springing back, the
+    // held erase key, a tool option) is in the versions of the regions that show it.
     // A view command (the canvas runs it) changes only what the view's regions hold in their versions.
     let counts = |f: &&Fired| bridge_of(&f.command).is_none_or(|(id, _)| !crate::panels::region_versions::changes_only_the_view(app, id));
-    if fired.iter().filter(|f| f.target.is_none() && f.phase != FirePhase::Repeat && !held_by_stroke(app, f)).any(|f| counts(&f)) {
+    if fired.iter().filter(|f| f.target.is_none() && f.phase == FirePhase::Press && !held_by_stroke(app, f)).any(|f| counts(&f)) {
         app.commands_run += 1;
         ctx.request_repaint();
     }

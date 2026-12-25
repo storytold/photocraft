@@ -203,6 +203,11 @@ fn last_used(slots: &[ToolSlot<Tool>], extras: &ToolSlot<Tool>, group_tools: &[T
     last
 }
 
+/// The remembered tools the slots' buttons show ([`last_used`]), for the toolbar's version.
+pub(crate) fn remembered(app: &PhotocraftApp) -> LastUsed<Tool> {
+    last_used(&app.toolbar_slots.get(&app.session.prefs), &app.toolbar_slots.extras(&app.session.prefs), &app.ui.group_tools)
+}
+
 /// The cells of the toolbar's grid: its visible slots and the Edit Toolbar button, the last of them
 /// only while the toolbar's Show flags ask for it (#14622). The dock column's width in steps goes
 /// up to this many content columns.

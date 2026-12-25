@@ -655,11 +655,16 @@ fn show_quick_mask_info(
     picked
 }
 
+/// Whether a Zoom tool click zooms in: the option, or the tool held by its key.
+fn zooms_in(app: &PhotocraftApp) -> bool {
+    app.ui.tool_options.zoom_in || crate::spring_tools::holds(app, crate::state::Tool::Zoom)
+}
+
 /// What the Zoom tool's Info hint reads from the app rather than the pointer and keys: the options bar's direction,
 /// which it changes without a command, and whether a canvas drag is on, whose end shows the hint for the keys held
 /// then. The Info panel's version holds it, so the panel does not replay a stale hint.
 pub(crate) fn zoom_hint_inputs(app: &PhotocraftApp) -> Option<(bool, bool)> {
-    (app.ui.tool == crate::state::Tool::Zoom).then(|| (app.ui.tool_options.zoom_in, crate::canvas::tools::in_gesture(app)))
+    (app.ui.tool == crate::state::Tool::Zoom).then(|| (zooms_in(app), crate::canvas::tools::in_gesture(app)))
 }
 
 /// A held Hand or a Move press supersedes the Rotate View hint.
@@ -699,7 +704,7 @@ fn zoom_hint(app: &PhotocraftApp, ui: &egui::Ui, key: egui::Id) -> Option<&'stat
     let mods = pointer::mods(ctx);
     let command = mods.cmd || mods.ctrl;
     let space = keys::held(ctx).contains(&craft::keymap::Key::Space);
-    let mode_in = app.ui.tool_options.zoom_in || crate::spring_tools::holds(app, crate::state::Tool::Zoom);
+    let mode_in = zooms_in(app);
     let general = tl!("Click or drag over the image to enlarge it. The options bar sets the zoom direction.");
     let hint = if command && (!space || mods.alt) {
         None
