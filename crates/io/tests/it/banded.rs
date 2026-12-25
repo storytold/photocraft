@@ -5,7 +5,7 @@ use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Layer, LayerContent};
 use photocraft_geom::{Rect, Size};
 use photocraft_io::*;
-use photocraft_raster::Surface;
+use photocraft_raster::{Interrupt, Surface};
 
 /// Two layers over more than one export band (a band is ~8 MP), with a gradient, so every row
 /// differs; `alpha` < 1 leaves the top-right translucent.
@@ -34,18 +34,34 @@ fn quantized_composite(pixels: &[[f32; 4]], scale: f32) -> impl Iterator<Item = 
     pixels.iter().flatten().map(move |v| (v.clamp(0.0, 1.0) * scale).round())
 }
 
+/// The CPU compositor in bands of one tile row, so that a small document spans several bands
+/// (the default band is `photocraft_compose::BAND_PIXELS`, 8 MP).
+struct TileRowBands;
+
+impl BandRenderer for TileRowBands {
+    fn render_bands(
+        &mut self,
+        doc: &Document,
+        rect: Rect,
+        _band_rows: i32,
+        ctl: &Interrupt<'_>,
+        sink: &mut dyn FnMut(RenderBand) -> Result<(), IoError>,
+    ) -> Result<(), RenderError> {
+        CpuRenderer.render_bands(doc, rect, 1, ctl, sink)
+    }
+}
+
+/// Only the upper bands hold translucent pixels: the lower ones must not make the image opaque.
 #[test]
-fn layered_png_export_spans_bands() {
-    // 3000 × 3000 = 9 MP: two bands.
+fn a_flat_image_assembled_from_bands_equals_the_one_shot_composite() {
     for (depth, scale) in [(SampleType::U8, 255.0), (SampleType::U16, 65535.0)] {
         for alpha in [1.0, 0.5] {
-            let d = layered(3000, 3000, depth, alpha);
-            let r = export(&d, "x.png", &ExportOptions::default()).unwrap();
-            let img = photocraft_codecs::decode(&r.bytes).unwrap();
+            let d = layered(60, 700, depth, alpha);
+            assert!(i64::from(photocraft_compose::band_rows_for(60, 1)) * 2 < 700, "the document spans several bands");
+            let img = document_to_image_with_renderer(&d, &mut Vec::new(), Some(&mut TileRowBands)).unwrap();
             assert_eq!(img.layout().has_alpha(), alpha < 1.0, "{depth:?} alpha {alpha}");
             let got = img.to_rgba_f32(&photocraft_codecs::Limits::default()).expect("the fixture fits the default decoded-image limits");
             let composite = photocraft_compose::flatten(&d);
-            // Compare every sample in order without allocating two more full-image buffers.
             assert!(got.iter().map(|v| (v * scale).round()).eq(quantized_composite(&composite.px, scale)), "{depth:?} alpha {alpha}: pixels differ");
         }
     }
