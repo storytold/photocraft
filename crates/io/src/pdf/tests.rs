@@ -7,7 +7,7 @@ use photocraft_doc::{AlphaChannel, Artboard, Group, Layer, LayerContent, Size};
 use photocraft_geom::Rect;
 use photocraft_raster::{Interrupt, Surface};
 
-fn solid(fmt: PixelFormat, x0: i32, y0: i32, x1: i32, y1: i32, px: &[f32]) -> Surface {
+pub(super) fn solid(fmt: PixelFormat, x0: i32, y0: i32, x1: i32, y1: i32, px: &[f32]) -> Surface {
     let mut s = Surface::new(fmt);
     let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
     let data: Vec<f32> = px.iter().copied().cycle().take(w * h * px.len()).collect();
@@ -24,7 +24,7 @@ fn paper(mode: ColorMode) -> Vec<f32> {
     }
 }
 
-fn doc(mode: ColorMode) -> Document {
+pub(super) fn doc(mode: ColorMode) -> Document {
     let fmt = PixelFormat::new(mode, SampleType::F32, true);
     let bg = paper(mode);
     let mut d = Document::new("t.pdf", Size { width: 4, height: 2 }, mode, SampleType::F32);
@@ -33,7 +33,7 @@ fn doc(mode: ColorMode) -> Document {
 }
 
 /// The bytes of the stream following `marker` (e.g. "/Subtype /Image"), inflated.
-fn stream_after(pdf: &[u8], marker: &str) -> Vec<u8> {
+pub(super) fn stream_after(pdf: &[u8], marker: &str) -> Vec<u8> {
     let at = pdf.windows(marker.len()).position(|w| w == marker.as_bytes()).expect("marker");
     let body = &pdf[at..];
     let len_at = body.windows(8).position(|w| w == b"/Length ").expect("length") + 8;
@@ -45,11 +45,11 @@ fn stream_after(pdf: &[u8], marker: &str) -> Vec<u8> {
     out
 }
 
-fn has(pdf: &[u8], needle: &str) -> bool {
+pub(super) fn has(pdf: &[u8], needle: &str) -> bool {
     pdf.windows(needle.len()).any(|w| w == needle.as_bytes())
 }
 
-fn check_structure(pdf: &[u8]) {
+pub(super) fn check_structure(pdf: &[u8]) {
     assert!(pdf.starts_with(b"%PDF-1."), "PDF header");
     assert!(pdf.ends_with(b"%%EOF\n"), "EOF marker");
     let start = pdf.windows(9).rposition(|w| w == b"startxref").unwrap() + 9;

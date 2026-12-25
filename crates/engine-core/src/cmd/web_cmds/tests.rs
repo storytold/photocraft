@@ -1346,6 +1346,9 @@ fn overlapping_slices_keep_the_later_slice_in_html() {
 #[path = "color_table_tests.rs"]
 mod color_table_tests;
 
+#[path = "gif_lossy_tests.rs"]
+mod gif_lossy_tests;
+
 /// A little-endian camera EXIF: IFD0 with Make, Orientation 6, 300 ppi and pointers to an Exif
 /// IFD (DateTimeOriginal) and a GPS IFD (GPSLatitudeRef); IFD0 links to an IFD1 thumbnail.
 fn camera_exif() -> Vec<u8> {
