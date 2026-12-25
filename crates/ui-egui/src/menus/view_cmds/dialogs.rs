@@ -26,6 +26,9 @@ pub(crate) use artboard_export_options::nest as nest_artboard_export_options;
 #[path = "artboard_name_options.rs"]
 mod artboard_name_options;
 pub(crate) use artboard_name_options::strip as strip_artboard_name_options;
+#[path = "calculations_sources.rs"]
+mod calculations_sources;
+pub(crate) use calculations_sources::{nest as nest_calculations_sources, resolve as resolve_calculations_sources};
 
 // ---------- dialogs and pickers in front of engine commands ----------
 
@@ -109,6 +112,8 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
     let key = id.to_owned();
     let image_processor = id == image_processor_ui::COMMAND;
     let calculations = id == crate::dialogs::calculations_ui::COMMAND;
+    let sources = calculations.then(|| calculations_sources::Sources::new(app)).flatten();
+    let fixed = sources.as_ref().map_or_else(|| fixed.clone(), |sources| sources.capture(fixed.clone()));
     if image_processor {
         image_processor_ui::settings_opened(app.ctx());
     }
@@ -119,6 +124,7 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
         // Lens Correction greys OK while it has nothing to correct (#13986).
         let ready = (key != DATA_SETS || fields.text("dir").is_some_and(|dir| !dir.trim().is_empty()))
             && (key != crate::dialogs::lens_batch_ui::COMMAND || crate::dialogs::lens_batch_ui::missing(fields).is_none());
+        let rows = sources.as_ref().map_or_else(|| rows.clone(), |sources| sources.with_rows(&rows, fields));
         let dialog = ParamDialog::command(key.clone(), title.clone(), rows).ok_enabled(ready).values(Bind::bound(fields));
         if image_processor {
             image_processor_ui::settings_footer(dialog)
@@ -1591,8 +1597,6 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
         list.extend([("add", tl!("Add")), ("subtract", tl!("Subtract")), ("intersect", tl!("Intersect"))]);
         opts(&list)
     };
-    // The Calculations channel options, for dropping a remembered channel the document no longer lists.
-    let mut calculations_ids: Vec<String> = Vec::new();
     let rows = match id {
         "select.saveSelection" => vec![
             choice("channel", tl!("Channel"), channels(&alphas), "new"),
@@ -1651,44 +1655,30 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             rows
         }
         "image.calculations" => {
-            // Image ▸ Calculations lists the channels of the source it reads (#14521), not the shared
-            // list: the form sends no source layer yet, which is Merged, and a merged source has no
-            // Layer Mask or Transparency of its own. Colour modes the issue marks not measured keep the
-            // shared list, as they keep its default - and so does a Merged source on a document without
-            // a Background, which the issue marks not measured as well (whether Transparency is listed
-            // there).
-            let alpha_names: Vec<String> = d.channels.iter().map(|c| c.name.clone()).collect();
-            let (list, default) =
-                calculations_channels(mode, None, d.background().is_some(), &alpha_names).unwrap_or_else(|| (channels(&load), chans[0].clone()));
-            calculations_ids = list.iter().map(|(id, _)| id.clone()).collect();
-            // The rows themselves, in the reference application's order, live with the dialog (#14526); this arm
-            // hands them the Channel list of the source the form reads, the Blending row (#14523) and the Mask group
-            // (#14528).
-            crate::dialogs::calculations_ui::rows(list, &default, calculations_blending(), apply_image_mask_rows(app, true))
+            // The rows after the two source groups live with the dialog (#14526); this arm hands them the Blending row
+            // (#14523) and the Mask group (#14528). `calculations_sources` puts the source groups in front (#14520).
+            crate::dialogs::calculations_ui::rows(calculations_blending(), apply_image_mask_rows(app, true))
         }
         // `params_for` routes only the four ids above here, so this asks for a new arm instead of
         // letting a fifth channel command quietly take the Calculations rows.
         _ => return None,
     };
-    let fields = if id == "image.calculations" { calculations_opened(app, d.id, &calculations_ids) } else { DialogFields::new() };
-    Some((rows, fields))
+    if id == "image.calculations" {
+        // Blending is remembered across documents, while the per-document values
+        // pass through the source rows again to discard unavailable channels.
+        let mut fields = app.ctx().data(|data| data.get_temp(calculations_memory(d.id))).unwrap_or_default();
+        let sources = calculations_sources::Sources::new(app)?;
+        sources.restore(&mut fields);
+        let rows = sources.with_rows(&rows, &mut fields);
+        Some((rows, fields))
+    } else {
+        Some((rows, DialogFields::new()))
+    }
 }
 
 /// Where the confirmed Calculations values of a document are kept for this session (#14531).
 fn calculations_memory(doc: photocraft_doc::DocId) -> egui::Id {
     egui::Id::unique("photocraft.image.calculations").with(doc.0)
-}
-
-/// The values Calculations opens with on `doc`: those of the last OK on it, Blending aside (the dialog's own memory
-/// keeps that for every document); a channel no longer in `channels` falls back to the default.
-fn calculations_opened(app: &PhotocraftApp, doc: photocraft_doc::DocId, channels: &[String]) -> DialogFields {
-    let mut fields: DialogFields = app.ctx().data(|d| d.get_temp(calculations_memory(doc))).unwrap_or_default();
-    for key in ["source1Channel", "source2Channel"] {
-        if fields.text(key).is_some_and(|name| !channels.iter().any(|c| c == name)) {
-            fields.remove(key);
-        }
-    }
-    fields
 }
 
 /// Resolve the Layer Comps panel selection for this run. The engine omits this document-local
@@ -1705,11 +1695,13 @@ pub(crate) fn add_selected_comp(app: &PhotocraftApp, command: &str, params: &mut
 }
 
 /// After a successful OK in Calculations opened on `doc`: keeps its values for the next opening on that document.
-pub(crate) fn calculations_confirmed(app: &PhotocraftApp, doc: photocraft_doc::DocId, fields: &DialogFields) {
+/// `captured` is what the dialog captured when it opened: it says which document each source index means.
+pub(crate) fn calculations_confirmed(app: &PhotocraftApp, doc: photocraft_doc::DocId, captured: &Value, fields: &DialogFields) {
     let mut kept = fields.clone();
     // Blending is the dialog's own memory, and the Preview box (#14530) is not a value of the run.
     kept.remove("blending");
     kept.remove("preview");
+    calculations_sources::keep(captured, &mut kept);
     // The Mask group is not carried over: its document is an index of the documents open now (#14528).
     let mask_keys: Vec<String> = kept.iter().map(|(key, _)| key.to_owned()).filter(|key| key.starts_with("__mask") || key.starts_with("mask")).collect();
     for key in mask_keys {
@@ -1883,6 +1875,9 @@ fn apply_image_source_derive(fields: &mut DialogFields) {
 #[cfg(test)]
 #[path = "../../dialogs/apply_image_source_document_tests.rs"]
 mod apply_image_source_document_tests;
+#[cfg(test)]
+#[path = "../../dialogs/calculations_source_document_tests.rs"]
+mod calculations_source_document_tests;
 
 #[cfg(test)]
 #[path = "apply_image_channel_list_tests.rs"]
@@ -2247,9 +2242,9 @@ mod apply_image_layout_tests;
 /// and takes no separators (only the blend row draws group lines, from the mode keys), so this list
 /// carries that group as an order and the drawn rule waits on the framework.
 ///
-/// `layer` is the source layer the dialog chose. The form sends no layer until #14520 adds its Layer
-/// dropdown, which is Merged, so it offers neither Layer Mask nor Transparency. `None` is returned
-/// for the colour modes the issue marks *not measured* (CMYK, Lab, Indexed and the rest), and for a
+/// `layer` is the source layer the dialog chose, or `None` for Merged, which offers neither Layer
+/// Mask nor Transparency. `None` is returned for the colour modes the issue marks *not measured*
+/// (CMYK, Lab, Indexed and the rest), and for a
 /// Merged source on a document without a Background, which the issue marks *not measured* too
 /// (`has_background`): whether that source lists Transparency is unknown, so its list and default
 /// stay the shared ones of [`channel_form`]. A row starts at the source's first colour channel,
