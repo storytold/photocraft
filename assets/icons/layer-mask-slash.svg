@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <!-- The mask's frame and disc, open along the diagonal so the stroke across them reads. -->
+  <path d="M8 4.5h11.5a2 2 0 0 1 2 2V16"/>
+  <path d="M16 19.5H4.5a2 2 0 0 1-2-2V8"/>
+  <path d="M10.46 7.77A4.5 4.5 0 0 1 16.23 13.54Z" fill="currentColor" stroke="none"/>
+  <path d="M13.54 16.23A4.5 4.5 0 0 1 7.77 10.46Z" fill="currentColor" stroke="none"/>
+  <path d="M3 3l18 18"/>
+</svg>
