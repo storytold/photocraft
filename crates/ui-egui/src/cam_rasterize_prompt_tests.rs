@@ -43,6 +43,11 @@ fn confirm(app: &mut PhotocraftApp, id: DialogId) {
     crate::dialogs::confirm(app, &ctx, id).unwrap();
 }
 
+/// The messages of the open alerts.
+fn messages(app: &PhotocraftApp) -> Vec<String> {
+    app.framework.dialogs.open_dialogs().iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_owned)).collect()
+}
+
 fn drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2]) {
     tool_event(app, ToolEvent::Down { x: from[0], y: from[1], pressure: 1.0 }, Modifiers::NONE);
     tool_event(app, ToolEvent::Move { x: to[0], y: to[1], pressure: 1.0 }, Modifiers::NONE);
@@ -219,11 +224,38 @@ fn content_aware_move_on_a_group_shows_an_alert() {
     let mut app = type_app_with_selection();
     app.ui.tool_options.cam_transform_on_drop = true;
     app.run("layer.new.group", json!({})).unwrap();
-    let before = app.session.active().unwrap().doc.clone();
+    let before = (past(&app), app.session.active().unwrap().doc.clone());
 
     drag(&mut app, [20.0, 30.0], [45.0, 35.0]);
-    assert_eq!(alerts::alerts(&app).len(), 1, "the drop shows an alert");
+    assert!(messages(&app)[0].contains("is a group"), "{:?}", messages(&app));
     assert!(prompt(&app).is_none(), "a group is not rasterized");
     assert!(app.ui.cam_transform.is_none(), "no box opens");
-    assert_eq!(*app.session.active().unwrap().doc, *before);
+    assert_eq!(past(&app), before.0);
+    assert_eq!(*app.session.active().unwrap().doc, *before.1);
+}
+
+/// #33348: a move that is refused must not cost the Smart Object its contents: a hidden or locked one is
+/// refused without the question, and an empty area takes the rasterizing back.
+#[test]
+fn a_refused_content_aware_move_keeps_the_smart_object() {
+    for case in ["hidden", "locked", "empty"] {
+        let mut app = type_app_with_selection();
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        match case {
+            "locked" => app.run("layer.lockLayers", json!({"all": true})).map(|_| ()).unwrap(),
+            "hidden" => {
+                let id = app.session.active().unwrap().active_layer.unwrap().0;
+                app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
+            }
+            _ => app.run("select.rect", json!({"x": 90, "y": 50, "width": 20, "height": 20})).map(|_| ()).unwrap(),
+        }
+        let from = if case == "empty" { [100.0, 60.0] } else { [20.0, 30.0] };
+        drag(&mut app, from, [from[0] - 10.0, from[1] - 5.0]);
+        assert_eq!(prompt(&app).is_some(), case == "empty", "{case}");
+        if let Some(id) = prompt(&app) {
+            confirm(&mut app, id);
+        }
+        assert!(messages(&app)[0].contains(case), "{case}: {:?}", messages(&app));
+        assert_eq!(active_content(&app), "Smart Object", "{case}");
+    }
 }

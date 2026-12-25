@@ -292,13 +292,25 @@ struct CamDrop {
 
 /// A Content-Aware Move drag released with non-zero `offset`: when Sample All Layers is off and
 /// the active type layer or Smart Object must be rasterized first, open the prompt and return true
-/// (#12187, #33348). Shape, fill and generative layers were not measured and keep the engine's refusal. A
-/// second drop while that prompt is open replaces its offset and selection.
+/// (#12187, #33348). A locked or hidden one gets the tool's alert instead of the question, as OK would
+/// rasterize it for a move that is then refused. Shape, fill and generative layers were not measured
+/// and keep the engine's refusal. A second drop while that prompt is open replaces its offset and selection.
 pub fn intercept_content_aware_move(app: &mut PhotocraftApp, offset: [i32; 2]) -> bool {
     if app.ui.tool_options.sample_all.content_aware_move {
         return false;
     }
-    let Some((kind @ (Kind::Type | Kind::SmartObject), layer)) = needed(app) else { return false };
+    let Some((kind @ (Kind::Type | Kind::SmartObject), layer)) = target(app) else { return false };
+    let refusal = if needed(app).is_none() {
+        Some(tl!("Could not use the Content-Aware Move tool because the layer is locked."))
+    } else if photocraft_engine::hidden_target::refusal(&app.session, "paint.patch", &json!({"target": "pixels"})).is_some() {
+        Some(tl!("Could not use the Content-Aware Move tool because the target layer is hidden."))
+    } else {
+        None
+    };
+    if let Some(message) = refusal {
+        let _ = alerts::alert(app, message);
+        return true;
+    }
     let Some(selection) = app.session.active().and_then(super::equalize_ui::selection_fingerprint) else { return false };
     let drop = CamDrop { offset, selection };
     if let Some(open) = alerts::prompt_tag::<Rasterize>(app) {
@@ -433,7 +445,7 @@ fn rasterize(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64) -> Resul
         st.history.set_current_label("Rasterize Layer");
     }
     // The press that opened the prompt is not replayed: Photoshop only converts the layer, the
-    // next click paints (#8806).
+    // next click paints (#8806). A Patch or Content-Aware Move drop goes on in the caller.
     Ok(json!({ "rasterized": r }))
 }
 
@@ -489,11 +501,15 @@ fn rasterize_then_move(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64
     let rasterized = rasterize(app, kind, doc, layer)?;
     app.ui.tool = Tool::ContentAwareMove;
     let before = app.session.active().map(|st| st.history.past_len());
-    crate::retouch_ui::apply_content_aware_move(app, drop.offset);
+    let moved = crate::retouch_ui::apply_content_aware_move(app, drop.offset);
     let painted = app.session.active().map(|st| st.history.past_len()) != before;
-    if !app.ui.tool_options.cam_transform_on_drop && !painted && app.ui.status_error {
-        let err = app.ui.status.clone();
+    if let Err(err) = moved {
+        let told = !app.ui.status_error;
         app.session.undo();
+        if told {
+            // The refusal is on screen as an alert already.
+            return Ok(json!({ "refused": err }));
+        }
         app.ui.status = err.clone();
         app.ui.status_error = true;
         return Err(err);
