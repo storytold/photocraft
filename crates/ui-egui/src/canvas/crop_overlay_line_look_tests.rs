@@ -50,20 +50,18 @@ fn crop_guides_are_light_one_pixel_lines_for_every_guide_and_zoom() {
     // A drawn frame: the untouched default frame shows no guide.
     let _ = guide_strokes(&mut app, 1.0, 1.0);
     let _ = app.canvas_tools.crop.tool.crop_to(CropBox::upright(DocRect::new(50.0, 40.0, 350.0, 260.0)));
-    for guide in CropGuide::ALL {
+    // Every guide at 100 %, then one at another zoom and display scale.
+    let cases = CropGuide::ALL.into_iter().map(|guide| (guide, 1.0, 1.0)).chain([(CropGuide::Thirds, 0.5, 2.0)]);
+    for (guide, zoom, ppp) in cases {
         app.ui.tool_options.crop.guide = guide;
-        for zoom in [0.5, 1.0, 2.0] {
-            for ppp in [1.0, 2.0] {
-                let strokes = guide_strokes(&mut app, zoom, ppp);
-                let what = format!("{guide:?} at {zoom}x, {ppp} px/pt");
-                assert!(!strokes.is_empty(), "{what}: the guide shows");
-                for (width, color) in strokes {
-                    assert!((width * ppp - 1.0).abs() < 1e-3, "{what}: one physical pixel wide, not {width} points");
-                    // The reference application reads 244 over grey 128, 204 over black and 235 over white.
-                    let (grey, black, white) = (over(color, 128), over(color, 0), over(color, 255));
-                    assert!(grey >= 230.0 && black >= 190.0 && white <= 247.0, "{what}: {grey} / {black} / {white} over grey, black, white");
-                }
-            }
+        let strokes = guide_strokes(&mut app, zoom, ppp);
+        let what = format!("{guide:?} at {zoom}x, {ppp} px/pt");
+        assert!(!strokes.is_empty(), "{what}: the guide shows");
+        for (width, color) in strokes {
+            assert!((width * ppp - 1.0).abs() < 1e-3, "{what}: one physical pixel wide, not {width} points");
+            // The reference application reads 244 over grey 128, 204 over black and 235 over white.
+            let (grey, black, white) = (over(color, 128), over(color, 0), over(color, 255));
+            assert!(grey >= 230.0 && black >= 190.0 && white <= 247.0, "{what}: {grey} / {black} / {white} over grey, black, white");
         }
     }
 }

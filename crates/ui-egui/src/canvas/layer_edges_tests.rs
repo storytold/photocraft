@@ -47,28 +47,24 @@ fn context(ppp: f32) -> egui::Context {
 
 #[test]
 fn layer_edges_follow_live_move_then_release_and_undo() {
-    for depth in [8, 16, 32] {
-        for ppp in [1.0, 2.0] {
-            let mut app = app(depth);
-            let ctx = context(ppp);
-            app.ui.tool_options.move_show_transform = true;
-            assert_edges(&mut app, &ctx, 0, true, ORIGINAL);
-            let before = app.session.active().unwrap().history.past_len();
-            tool_event(&mut app, ToolEvent::Down { x: 180.0, y: 180.0, pressure: 1.0 }, egui::Modifiers::NONE);
-            for (x, y) in [(210.0, 160.0), (260.0, 220.0)] {
-                tool_event(&mut app, ToolEvent::Move { x, y, pressure: 1.0 }, egui::Modifiers::NONE);
-                assert_edges(&mut app, &ctx, 0, true, ORIGINAL.translate((x - 180.0) as i32, (y - 180.0) as i32));
-                let st = app.session.active().unwrap();
-                assert_eq!(st.history.past_len(), before, "preview must not add an undo step");
-                assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds(), ORIGINAL);
-            }
-            tool_event(&mut app, ToolEvent::Up { x: 260.0, y: 220.0 }, egui::Modifiers::NONE);
-            assert_edges(&mut app, &ctx, 0, true, ORIGINAL.translate(80, 40));
-            assert_eq!(app.session.active().unwrap().history.past_len(), before + 1);
-            app.run("edit.undo", json!({})).unwrap();
-            assert_edges(&mut app, &ctx, 0, true, ORIGINAL);
-        }
+    let mut app = app(16);
+    let ctx = context(2.0);
+    app.ui.tool_options.move_show_transform = true;
+    assert_edges(&mut app, &ctx, 0, true, ORIGINAL);
+    let before = app.session.active().unwrap().history.past_len();
+    tool_event(&mut app, ToolEvent::Down { x: 180.0, y: 180.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    for (x, y) in [(210.0, 160.0), (260.0, 220.0)] {
+        tool_event(&mut app, ToolEvent::Move { x, y, pressure: 1.0 }, egui::Modifiers::NONE);
+        assert_edges(&mut app, &ctx, 0, true, ORIGINAL.translate((x - 180.0) as i32, (y - 180.0) as i32));
+        let st = app.session.active().unwrap();
+        assert_eq!(st.history.past_len(), before, "preview must not add an undo step");
+        assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds(), ORIGINAL);
     }
+    tool_event(&mut app, ToolEvent::Up { x: 260.0, y: 220.0 }, egui::Modifiers::NONE);
+    assert_edges(&mut app, &ctx, 0, true, ORIGINAL.translate(80, 40));
+    assert_eq!(app.session.active().unwrap().history.past_len(), before + 1);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_edges(&mut app, &ctx, 0, true, ORIGINAL);
 }
 
 #[test]

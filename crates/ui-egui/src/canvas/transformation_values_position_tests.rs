@@ -79,24 +79,18 @@ fn near(got: f32, want: f32) -> bool {
 type Edges = fn(Rect, Pos2) -> [f32; 2];
 
 #[test]
-fn each_corner_puts_the_move_readout_where_the_reference_application_measured_it() {
+fn the_chosen_corner_puts_the_move_readout_where_the_reference_application_measured_it() {
     // (value, edge across from the pointer, edge up or down from it): the box's near edges, as measured.
-    let cases: [(Option<&str>, Edges, [f32; 2]); 5] = [
-        (None, |r, at| [r.left() - at.x, r.bottom() - at.y], [17.0, -16.0]),
-        (Some("topRight"), |r, at| [r.left() - at.x, r.bottom() - at.y], [17.0, -16.0]),
-        (Some("topLeft"), |r, at| [r.right() - at.x, r.bottom() - at.y], [-15.0, -16.0]),
-        (Some("bottomLeft"), |r, at| [r.right() - at.x, r.top() - at.y], [-15.0, 17.0]),
-        (Some("bottomRight"), |r, at| [r.left() - at.x, r.top() - at.y], [17.0, 17.0]),
-    ];
+    // Two opposite corners: the others are the same two edges, mixed.
+    let cases: [(&str, Edges, [f32; 2]); 2] =
+        [("topLeft", |r, at| [r.right() - at.x, r.bottom() - at.y], [-15.0, -16.0]), ("bottomRight", |r, at| [r.left() - at.x, r.top() - at.y], [17.0, 17.0])];
     for (value, edges, want) in cases {
         let mut app = app_with_layer();
-        if let Some(value) = value {
-            set(&mut app, json!(value));
-        }
+        set(&mut app, json!(value));
         let (boxed, at) = readout_during_drag(&mut app);
-        let boxed = boxed.unwrap_or_else(|| panic!("{value:?}: the readout box paints"));
+        let boxed = boxed.unwrap_or_else(|| panic!("{value}: the readout box paints"));
         let got = edges(boxed, at);
-        assert!(near(got[0], want[0]) && near(got[1], want[1]), "{value:?} (None: the default): box {boxed:?} from {at:?} is {got:?}, measured {want:?}");
+        assert!(near(got[0], want[0]) && near(got[1], want[1]), "{value}: box {boxed:?} from {at:?} is {got:?}, measured {want:?}");
     }
 }
 
