@@ -15,7 +15,9 @@
 //! tool sends, #12543): its footprint comes back out of the hole, so those pixels stay as they were.
 //! With `newLayer` the fill lands on a new layer above the target, only where the hole is, and the
 //! target stays as it was (Photoshop's *Create a new layer*; with Sample All Layers it fills from the
-//! composite, and so it does where the target has no pixels of its own around the stroke). On an
+//! composite, and so it does where the target has no pixels of its own around the stroke; that
+//! fallback leaves out the adjustment layers above the target, which apply to the new layer once it
+//! lands below them). On an
 //! ordinary layer, a fill that would leave the new layer fully transparent adds no layer and no
 //! history step. A Smart Object layer is never painted into: its fill goes to a new layer above it,
 //! with the option on or off, and the smart object keeps its content (#12555).
@@ -248,6 +250,26 @@ fn fills_from_own_pixels(win: Rect, hole: &[bool], img: &Region, alpha: usize) -
     near.iter().zip(img.data.chunks_exact(img.ch)).all(|(near, px)| !near || px.get(alpha).is_some_and(|a| *a > 0.0))
 }
 
+/// A copy of `doc` without the adjustment layers above `target` (later in the bottom-to-top walk).
+/// The new layer lands directly above the target, below those adjustments, so a fill sampled with
+/// them applied would get them a second time. The adjustments below the target stay: they don't
+/// apply to the new layer again.
+fn without_adjustments_above(doc: &Document, target: Option<LayerId>) -> Document {
+    let mut copy = doc.clone();
+    let Some(target) = target else { return copy };
+    let walk: Vec<(Vec<usize>, bool)> = doc.walk().into_iter().map(|(path, _, l)| (path.to_vec(), l.id == target)).collect();
+    if let Some(pos) = walk.iter().position(|(_, is_target)| *is_target) {
+        for (path, _) in &walk[pos + 1..] {
+            if let Some(l) = copy.layer_at_mut(path)
+                && matches!(l.content, LayerContent::Adjustment(_))
+            {
+                l.visible = false;
+            }
+        }
+    }
+    copy
+}
+
 /// The filled window and the hole it fills, computed on `doc` (a snapshot). `None` when the
 /// sampled window is fully transparent: nothing to remove and nothing to fill from.
 fn run_remove(doc: &mut Document, plan: &Plan, p: &Value, ctx: &crate::jobs::JobCtx, label: &str) -> Result<Option<(Region, Vec<bool>)>> {
@@ -283,7 +305,7 @@ fn run_remove(doc: &mut Document, plan: &Plan, p: &Value, ctx: &crate::jobs::Job
             // from what is visible (#32979). A layer without any pixel stays a no-op.
             let see_through = plan.new_layer && !plan.smart && alpha_index(&fmt).is_some_and(|a| !fills_from_own_pixels(win, &hole, &own, a));
             if see_through && !surf.covered_bounds().is_empty() {
-                (composite_region(doc, None, SampleLayers::All, win, fmt), fmt, true)
+                (composite_region(&without_adjustments_above(doc, plan.id), None, SampleLayers::All, win, fmt), fmt, true)
             } else {
                 (own, fmt, false)
             }

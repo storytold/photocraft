@@ -3,6 +3,7 @@
 //! active layer and the pixels are as before, and with it off no layer is added.
 
 use super::*;
+use photocraft_doc::Adjustment;
 
 /// A flat grey layer with a dark square at 40..52 × 24..36.
 fn square_session() -> Session {
@@ -103,6 +104,37 @@ fn a_second_stroke_on_the_result_layer_fills_from_the_picture_below() {
             assert!(px[3] == 1.0 && (px[0] - 0.5).abs() < 0.03, "first result in the window {first_in_window}: opaque grey, no object left: {px:?}");
         }
     }
+}
+
+/// An adjustment layer above the target is applied to the new layer's fill once, as it lands below
+/// that adjustment: the fill is sampled without it, so the patch looks like its surroundings.
+#[test]
+fn a_second_stroke_with_an_adjustment_above_the_target_does_not_apply_it_twice() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 64, "depth": 8, "mode": "rgb", "background": "#c0c0c0"})).unwrap();
+    for left in [40, 180] {
+        s.execute("select.rect", json!({"x": left, "y": 28, "width": 6, "height": 6})).unwrap();
+        s.execute("edit.fill", json!({"contents": "color", "color": "#101010"})).unwrap();
+    }
+    s.execute("select.deselect", json!({})).unwrap();
+    s.execute("paint.remove", json!({"points": [[40, 31], [46, 31]], "size": 12, "newLayer": true})).unwrap();
+    let target = s.active().unwrap().active_layer.unwrap();
+    // The Invert layer goes above the first result, which stays the active layer.
+    s.edit("adjustment", |doc, _| {
+        doc.layers.push(Layer::new("Invert", LayerContent::Adjustment(Adjustment::Invert)));
+        Ok(())
+    })
+    .unwrap();
+    let r = s.execute("paint.remove", json!({"points": [[180, 31], [186, 31]], "size": 12, "newLayer": true})).unwrap();
+    let fill = LayerId(r["layer"].as_u64().unwrap_or_else(|| panic!("no new layer: {r}")));
+    let doc = &s.active().unwrap().doc;
+    let order: Vec<_> = doc.walk().into_iter().map(|(_, _, l)| l.id).collect();
+    assert_eq!(order[order.len() - 3..order.len() - 1], [target, fill], "the fill sits above the target, below the adjustment");
+    let fmt = doc.pixel_format();
+    let seen = |x: i32, y: i32| composite_region(doc, None, SampleLayers::All, Rect::new(x, y, x + 1, y + 1), fmt).data[0];
+    let (inside, around) = (seen(183, 31), seen(170, 31));
+    assert!((around - 0.25).abs() < 0.03, "the surroundings show the inverted background: {around}");
+    assert!((inside - around).abs() < 0.03, "the patch matches its surroundings: {inside} against {around}");
 }
 
 /// A stroke over the only object in sight leaves nothing to fill from: no empty result layer.
