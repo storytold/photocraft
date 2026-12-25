@@ -14,10 +14,14 @@ const BLUE: [f32; 3] = [0.0, 0.0, 1.0];
 
 /// The bytes of a solid-colour 10×10 PNG.
 fn png(color: &str) -> Vec<u8> {
+    square_png(10, color)
+}
+
+fn square_png(side: u32, color: &str) -> Vec<u8> {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("x.png");
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 10, "height": 10, "background": color})).unwrap();
+    s.execute("file.new", json!({"width": side, "height": side, "background": color})).unwrap();
     s.execute("file.saveACopy", json!({"path": path.to_string_lossy(), "layers": false})).unwrap();
     std::fs::read(&path).unwrap()
 }
@@ -151,4 +155,52 @@ fn the_revision_moves_when_a_document_opens_out_of_date() {
     assert_ne!(opened, before);
     f.s.execute("layer.smartObjects.updateChanged", json!({})).unwrap();
     assert_eq!(f.s.out_of_date_links_revision(), opened, "nothing changed at the look");
+}
+
+/// #28338: a move by command draws the object anew after a change of the Image Interpolation preference, from the file as
+/// it is now. The Move tool's own moves keep the stored pixels, and so the mark.
+#[test]
+fn a_move_that_draws_the_layer_anew_leaves_out_of_date_and_one_that_keeps_its_pixels_does_not() {
+    let mut f = saved_and_closed();
+    save(&f.art, &png("#0000ff"));
+    reopen(&mut f);
+    f.s.edit_prefs(|p| p.general.image_interpolation = crate::prefs::Interpolation::Nearest);
+    f.s.execute("layer.translate", json!({"layer": f.layer, "dx": 1, "dy": 0, "nest": true})).unwrap();
+    assert!(is(centre(&f.s), RED), "{:?}", centre(&f.s));
+    assert_eq!(f.s.out_of_date_links(), [f.stored.clone()].into(), "the pixels are still the old file's");
+    f.s.execute("layer.translate", json!({"layer": f.layer, "dx": 1, "dy": 0})).unwrap();
+    assert!(is(centre(&f.s), BLUE), "{:?}", centre(&f.s));
+    assert!(f.s.out_of_date_links().is_empty(), "the layer shows the file as it is now");
+}
+
+/// #28338: the recorded read is the file's, for all its layers, so a move that draws only one of them anew leaves the
+/// file out of date for the other, which still shows the old pixels.
+#[test]
+fn a_move_that_draws_one_of_two_layers_of_a_file_leaves_it_out_of_date() {
+    let mut f = saved_and_closed();
+    save(&f.art, &png("#0000ff"));
+    reopen(&mut f);
+    f.s.execute("layer.duplicate", json!({})).unwrap();
+    let copy = f.s.active().unwrap().active_layer.unwrap().0;
+    f.s.edit_prefs(|p| p.general.image_interpolation = crate::prefs::Interpolation::Nearest);
+    f.s.execute("layer.translate", json!({"layer": copy, "dx": 20, "dy": 0})).unwrap();
+    assert!(is(centre(&f.s), RED), "the other layer keeps the old pixels: {:?}", centre(&f.s));
+    assert_eq!(f.s.out_of_date_links(), [f.stored.clone()].into());
+    // Both drawn anew by one move.
+    f.s.edit_prefs(|p| p.general.image_interpolation = crate::prefs::Interpolation::Bilinear);
+    f.s.execute("layer.select", json!({"layer": f.layer, "mode": "add"})).unwrap();
+    f.s.execute("layer.translate", json!({"dx": 1, "dy": 0})).unwrap();
+    assert!(is(centre(&f.s), BLUE), "{:?}", centre(&f.s));
+    assert!(f.s.out_of_date_links().is_empty(), "every layer shows the file as it is now");
+}
+
+/// #28338: Set Layer Position is worked out from the stored pixels, and its move can draw others of another size.
+#[test]
+fn set_layer_position_lands_by_the_bounds_of_the_pixels_its_move_draws() {
+    let mut f = saved_and_closed();
+    save(&f.art, &square_png(20, "#0000ff"));
+    reopen(&mut f);
+    f.s.edit_prefs(|p| p.general.image_interpolation = crate::prefs::Interpolation::Nearest);
+    let out = f.s.execute("layer.setPosition", json!({"layer": f.layer, "x": 35, "y": 35, "anchor": "bottomRight"})).unwrap();
+    assert_eq!(out, json!({"bounds": [15, 15, 20, 20]}));
 }
