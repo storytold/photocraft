@@ -1980,6 +1980,8 @@ impl Session {
         } else {
             None
         };
+        // A job's refusal arrives after this returns, too late for the checkpoint: that conversion runs inline.
+        let background = background && !(checkpoint.is_some() && id == "image.mode.indexedColor");
         // Last-resort guard (AGENTS.md, Never crash) around the rest of the dispatch: the checks
         // before `run` and the bookkeeping after it see the same untrusted params as `run`
         // (#8604). A panic there leaves no per-command flag set for the next command, and fails

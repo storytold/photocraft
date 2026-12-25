@@ -390,6 +390,16 @@ fn indexed_exact_reserves_transparency_only_when_needed_and_available() {
 
 #[test]
 fn indexed_exact_failure_restores_a_floating_copy_and_redo() {
+    assert_refused_exact_restores_the_float(Session::execute);
+}
+
+/// The desktop app starts commands: a refusal must not come from a job, after the float was dropped.
+#[test]
+fn started_indexed_exact_failure_restores_a_floating_copy_and_redo() {
+    assert_refused_exact_restores_the_float(Session::start);
+}
+
+fn assert_refused_exact_restores_the_float<T: std::fmt::Debug>(run: fn(&mut Session, &str, serde_json::Value) -> crate::Result<T>) {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 258, "height": 1, "background": "transparent"})).unwrap();
     paint(&mut s, |x, _| if x < 256 { [x as f32 / 255.0, x as f32 / 255.0, x as f32 / 255.0, 1.0] } else { [0.0; 4] });
@@ -406,7 +416,7 @@ fn indexed_exact_failure_restores_a_floating_copy_and_redo() {
     let piece = crate::float_cmds::floating(&before).unwrap();
     let pixels = before.doc.layers[0].surface().unwrap().to_interleaved(before.doc.bounds());
 
-    let error = s.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": true})).unwrap_err();
+    let error = run(&mut s, "image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": true})).unwrap_err();
     assert!(error.to_string().contains("255"), "{error}");
     let after = s.active().unwrap();
     let restored = crate::float_cmds::floating(after).unwrap();

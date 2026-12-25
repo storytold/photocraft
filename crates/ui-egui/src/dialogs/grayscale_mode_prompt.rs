@@ -1,7 +1,7 @@
 //! Image › Mode › Grayscale asks before it throws the colour away (#23482), as the reference application does. A
 //! document with more than one layer (hidden ones and groups count) is first asked whether to flatten (Flatten, the
-//! default, Cancel and Don't Flatten, no box); then the colour question follows, with "Don't show again" kept only when
-//! the conversion is confirmed: from RGB it offers Discard (the default) and Cancel and points to Black & White; from
+//! default, Cancel and Don't Flatten, no box); then the colour question follows, with "Don't show again" kept only once
+//! the confirmed conversion has run: from RGB it offers Discard (the default) and Cancel and points to Black & White; from
 //! CMYK, Lab or Indexed Color it is a shorter warning with OK and Cancel. Both share the one box. Cancel or Escape in
 //! either question ends the command with nothing changed. The Vibrance question ([`super::mode_change_vibrance`]) takes
 //! the flatten question's place and the colour question follows it. The menu and the Properties panel's Mode dropdown
@@ -95,9 +95,7 @@ pub(crate) fn after_vibrance(app: &mut PhotocraftApp, document: DocId, revision:
     match ask_discard(app, document, revision, flatten) {
         Some(Err(error)) => alerts::report_error(app, error),
         Some(Ok(_)) => {}
-        None => {
-            run(app, flatten);
-        }
+        None => run(app, flatten, false),
     }
 }
 
@@ -115,7 +113,8 @@ fn open(app: &mut PhotocraftApp, prompt: StandardPrompt) -> Result<DialogId, Str
 /// The `PROMPTS` entry. `false` for another family's answer.
 pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     let Some(ask) = answer.take_tag::<GrayscaleAsk>() else { return false };
-    // A ticked box is kept only once the conversion ran: a refused answer leaves the question in place.
+    // A ticked box is kept only once the conversion ran: a refused answer, a failed or a cancelled conversion leaves
+    // the question in place.
     let mut remember = false;
     let flatten = match (ask.step, answer.choice) {
         (Step::Flatten, PromptChoice::Proceed) => true,
@@ -138,21 +137,24 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         }
         return true;
     }
-    if run(app, flatten) && remember {
-        alerts::remember_skip(app, PREF);
-    }
+    run(app, flatten, remember);
     true
 }
 
-/// Converts the active document, flattened first when `flatten`, as one history step; whether it converted.
-fn run(app: &mut PhotocraftApp, flatten: bool) -> bool {
+/// Converts the active document, flattened first when `flatten`, as one history step. With `remember`, "Don't show
+/// again" is kept once it has converted: now, or when its background job is done.
+fn run(app: &mut PhotocraftApp, flatten: bool, remember: bool) {
     crate::type_box_preview::end_drag(app);
     let revealed = crate::layer_reveal::mark(app);
     let history = crate::panels::history::mark(app);
     let result = app.run(COMMAND, json!({"flatten": flatten}));
     crate::layer_reveal::file(app, revealed);
     crate::panels::history::file(app, history);
-    let converted = result.is_ok();
-    alerts::report(app, result);
-    converted
+    match result {
+        Ok(reply) if remember => match crate::jobs_ui::pending_job(&reply) {
+            Some(job) => app.jobs.skip_when_done.push((job, PREF)),
+            None => alerts::remember_skip(app, PREF),
+        },
+        result => alerts::report(app, result),
+    }
 }

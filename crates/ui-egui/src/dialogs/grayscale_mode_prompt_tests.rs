@@ -150,6 +150,35 @@ fn a_refused_discard_keeps_no_ticked_box() {
     assert!(open_question(&app).is_some(), "the question is asked again");
 }
 
+/// The desktop app converts in the background: a ticked box waits for the job to be done.
+#[test]
+fn a_cancelled_background_conversion_keeps_no_ticked_box() {
+    let mut app = app(false);
+    app.background_jobs = true;
+    let ctx = app.ctx().clone();
+    for cancel in [true, false] {
+        menu(&mut app, json!({}));
+        let (id, _) = open_question(&app).expect("the colour question");
+        answer(&mut app, id, "proceed", true);
+        assert!(!alerts::dismissed(&app, PREF), "nothing has converted yet");
+        if cancel {
+            let job = app.session.jobs()[0].id;
+            assert!(crate::jobs_ui::cancel(&mut app, job));
+        }
+        let started = std::time::Instant::now();
+        loop {
+            crate::jobs_ui::tick(&mut app, &ctx);
+            if !app.session.has_jobs() {
+                break;
+            }
+            assert!(started.elapsed() < std::time::Duration::from_secs(10), "the job did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(mode(&app), if cancel { ColorMode::Rgb } else { ColorMode::Grayscale });
+        assert_eq!(alerts::dismissed(&app, PREF), !cancel);
+    }
+}
+
 #[test]
 fn a_lone_layer_that_is_not_a_background_is_not_asked_to_flatten() {
     let mut app = app(false);

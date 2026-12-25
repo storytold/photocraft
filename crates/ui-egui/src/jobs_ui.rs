@@ -224,6 +224,9 @@ pub struct JobsUi {
     pub place: Option<PlaceJob>,
     /// Content-Aware Fill settings waiting for their background fill: remembered when it is applied (#14254).
     pub(crate) caf_settings: Vec<(JobId, Value)>,
+    /// Ticked "Don't show again" boxes waiting for their background command: the preference is kept when the job is
+    /// done, and forgotten when it fails or is cancelled.
+    pub(crate) skip_when_done: Vec<(JobId, &'static str)>,
     /// The Data Sets as Files runs waiting for their background exports (#13768), one per job: each asks about a
     /// missing image when its own job ends.
     pub(crate) data_sets: Vec<(JobId, crate::view_cmds::dialogs::DataSetsRun)>,
@@ -706,15 +709,24 @@ fn close_after_saves(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
-/// Per frame: apply finished jobs and react to them; keep frames coming while jobs run; Esc
-/// cancels the job in view.
+/// Per frame: apply finished jobs and react to them, the History and Layers panels scrolling to what they changed;
+/// keep frames coming while jobs run; Esc cancels the job in view.
 pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // The active document can have changed since the frame began. Finished
     // opens inherit its Snap state at the point they attach.
     app.sync_document_snap();
     app.sync_document_show();
-    for e in app.session.poll_jobs() {
+    let revealed = crate::layer_reveal::mark(app);
+    let history = crate::panels::history::mark(app);
+    let ended = app.session.poll_jobs();
+    let any_ended = !ended.is_empty();
+    for e in ended {
         on_event(app, ctx, e);
+    }
+    // Only then: filing a layer reveal also uses up a pending Move tool pick.
+    if any_ended {
+        crate::layer_reveal::file(app, revealed);
+        crate::panels::history::file(app, history);
     }
     // Jobs that just ended freed slots: queued batch opens start now (#23908).
     app.drain_pending_opens();
@@ -823,7 +835,29 @@ pub fn try_cancel(app: &mut PhotocraftApp, id: JobId) -> Result<(), CancelRefuse
 
 /// Commands that run as jobs only to keep the window drawing on a large document; they ran on
 /// the UI thread before and stayed silent, so Beep When Done doesn't beep for them.
-const QUIET_JOBS: &[&str] = &["edit.copy", "edit.copyMerged", "select.loadSelection", "select.loadLuminosity"];
+const QUIET_JOBS: &[&str] = &[
+    "edit.copy",
+    "edit.copyMerged",
+    "select.loadSelection",
+    "select.loadLuminosity",
+    "image.imageSize",
+    "image.mode.bits8",
+    "image.mode.bits16",
+    "image.mode.bits32",
+    "image.mode.rgb",
+    "image.mode.grayscale",
+    "image.mode.cmyk",
+    "image.mode.lab",
+    "image.mode.indexedColor",
+    "image.rotation.arbitrary",
+    "image.adjustments.matchColor",
+    "image.adjustments.replaceColor",
+    "image.adjustments.shadowsHighlights",
+    "image.adjustments.hdrToning",
+    "image.applyImage",
+    "image.calculations",
+    "layer.layerStyle.createLayer",
+];
 
 /// Whether `e` is a job that reports what it finished when stopped (Batch, RAW Develop's Save Images) ending with that
 /// report after a cancel: a stop the user asked for, not a finished operation.
@@ -844,6 +878,9 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
             crate::filter_dialog::restore_batch_output(ctx, Some(output));
         }
     }
+    // Taken however the job ended; kept below only when it is done.
+    let skip = app.jobs.skip_when_done.iter().position(|(id, _)| *id == e.id).map(|index| app.jobs.skip_when_done.remove(index).1);
+    let skip = skip.filter(|_| matches!(e.outcome, JobOutcome::Done(_)));
     // Preferences ▸ General ▸ Beep When Done (off by default): a finished operation beeps, like
     // the reference application's cue. Cancelling is the user's own action and stays silent.
     if matches!(e.outcome, JobOutcome::Done(_))
@@ -1005,6 +1042,10 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     // (#12555). A cancelled or failed removal carries no such result and stays quiet.
     if smart_object_edits {
         crate::retouch_ui::notice_edits_layer(app);
+    }
+    // Last, so a preference that can't be saved says so over the job's own status.
+    if let Some(pref) = skip {
+        crate::dialogs::alerts::remember_skip(app, pref);
     }
 }
 
