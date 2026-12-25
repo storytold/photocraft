@@ -9,12 +9,16 @@ const SHEAR: &str = "filter.distort.shear";
 
 /// A 256 px square whose columns all differ.
 fn session() -> Session {
+    columns(256, 256)
+}
+
+fn columns(width: i32, height: i32) -> Session {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 256, "height": 256, "depth": 16})).unwrap();
+    s.execute("file.new", json!({"width": width, "height": height, "depth": 16})).unwrap();
     s.edit("columns", |doc, _| {
         let surface = doc.background_mut().unwrap().surface_mut().unwrap();
-        for x in 0..256 {
-            surface.fill_rect(photocraft_geom::Rect::new(x, 0, x + 1, 256), &[x as f32 / 255.0, 0.0, 0.0, 1.0]);
+        for x in 0..width {
+            surface.fill_rect(photocraft_geom::Rect::new(x, 0, x + 1, height), &[x as f32 / (width - 1) as f32, 0.0, 0.0, 1.0]);
         }
         Ok(())
     })
@@ -68,6 +72,17 @@ fn offsets_past_the_grid_count_as_they_are() {
     }
 }
 
+/// From the middle down this picture moves by 5000 widths, more than 8 million pixels.
+#[test]
+fn whole_widths_change_nothing_in_a_part_of_the_curve_either() {
+    let mut s = columns(1678, 1678);
+    s.execute(SHEAR, json!({"points": [[0, 0], [0.5, 10000]]})).unwrap();
+    for x in [0, 2, 839, 1677] {
+        let shown = column(&s, x, 1400) / 255.0 * 1677.0;
+        assert!((shown - x as f32).abs() < 0.1, "column {x} shows {shown}");
+    }
+}
+
 #[test]
 fn a_single_point_or_no_points_move_nothing_by_themselves() {
     let mut s = session();
@@ -87,6 +102,7 @@ fn a_smart_filter_saved_with_a_broken_curve_renders_as_before() {
         (json!({"amount": 50, "points": ["abc"]}), json!({"amount": 50})),
         (json!({"points": [[0, 0.5], "abc"]}), json!({"points": [[0, 0.5], [1, 0.5]]})),
         (json!({"points": [[0, 3], [1, 0.2], [2]]}), json!({"points": [[0, 1], [1, 0.2]]})),
+        (json!({"points": [[0, 1e300], [1, 1e300]]}), json!({"points": [[0, 1], [1, 1]]})),
     ] {
         let mut s = session();
         s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
