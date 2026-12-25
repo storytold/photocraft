@@ -1073,22 +1073,25 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 let window = FitFillWindow::new(ui.ctx(), fit_fill_area)?;
                 let free = window.free_canvas(canvas);
                 let drawn = drawn?;
-                let fitted = fit_fill_view(
-                    command,
-                    &drawn,
-                    &start,
-                    canvas,
-                    free,
-                    &super::view_target(app, doc, ui.ctx().pixels_per_point(), super::scroll_bar_thickness(app, ui)),
-                    ui.ctx().pixels_per_point(),
-                );
+                let ppp = ui.ctx().pixels_per_point();
+                let target = super::view_target(app, doc, ppp, super::scroll_bar_thickness(app, ui));
+                // With a transform box, Fit Screen shows the box too and the window wraps around both (#27773).
+                let boxed = (command == ViewCommands::FitOnScreen).then(|| super::document_display::fit_transform_box(app, host, ppp, target)).flatten();
+                let fitted = fit_fill_view(command, &drawn, &start, canvas, free, &boxed.unwrap_or(target), ppp);
                 let wanted = if command == ViewCommands::FillScreen {
                     free
                 } else {
                     // Fit wraps the window's frame around the image at the fitted zoom.
                     let mut framed = fitted;
                     framed.rect = drawn.rect;
-                    wrapped_canvas(&framed, doc_size, canvas)
+                    match boxed {
+                        // The box's handles reach past its edges: the window keeps the fit's margin around them.
+                        Some(boxed) => {
+                            let margin = 2.0 * super::document_display::fit_box_margin(ppp) as f32;
+                            wrapped_canvas(&framed, boxed.fitted_bounds().size(), canvas) + Vec2::splat(margin)
+                        }
+                        None => wrapped_canvas(&framed, doc_size, canvas),
+                    }
                 };
                 Some((window, fitted, wanted))
             });
