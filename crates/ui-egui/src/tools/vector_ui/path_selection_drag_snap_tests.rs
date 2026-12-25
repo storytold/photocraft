@@ -250,3 +250,29 @@ fn a_shape_with_align_edges_keeps_the_raw_offset() {
     let raw = A[0] + 4.0;
     assert_eq!(left_after(&mut app, s, raw - S[0], Modifiers::NONE), raw);
 }
+
+/// Locks A with Lock All and makes S the active layer again.
+fn lock_a(app: &mut PhotocraftApp, s: LayerId) {
+    let a = app.session.active().unwrap().doc.walk().into_iter().find(|(_, _, l)| l.name == "A").unwrap().2.id;
+    app.run("layer.select", json!({"layer": a.0})).unwrap();
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    app.run("layer.select", json!({"layer": s.0})).unwrap();
+}
+
+#[test]
+fn a_locked_layer_does_not_pull_the_path_but_still_pulls_a_layer_move() {
+    // Not measured: locked target layers keep today's unsnapped Path Selection move (#20769).
+    let raw = A[0] + 4.0;
+    let (mut app, s) = ellipse_app();
+    assert_eq!(left_after(&mut app, s, raw - S[0], Modifiers::NONE), A[0], "unlocked, A's left pulls the path");
+
+    let (mut app, s) = ellipse_app();
+    lock_a(&mut app, s);
+    assert_eq!(left_after(&mut app, s, raw - S[0], Modifiers::NONE), raw, "locked, A's left does not pull the path");
+
+    // The Move tool still snaps to the locked layer.
+    let (mut app, s) = ellipse_app();
+    lock_a(&mut app, s);
+    app.ui.tool = Tool::Move;
+    assert_eq!(left_after(&mut app, s, raw - S[0], Modifiers::NONE), A[0], "a layer move still snaps to locked A");
+}

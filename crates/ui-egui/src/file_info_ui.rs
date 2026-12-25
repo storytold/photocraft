@@ -487,6 +487,41 @@ fn camera_rows(camera: &Value) -> (Vec<Param>, DialogFields) {
     (rows, fields)
 }
 
+/// The GPS Data page: the camera's location, the subject's location, then the rest of the GPS tags
+/// (#13834). Every row is always present; the engine alone formats the values.
+fn gps_rows(gps: &Value) -> (Vec<Param>, DialogFields) {
+    let lang = crate::i18n::current();
+    let mut rows = Vec::new();
+    let mut fields = DialogFields::new();
+    for (heading, entries) in [
+        (Some("Camera Location"), &[("position", "Position"), ("altitude", "Altitude"), ("imageDirection", "Image Direction")][..]),
+        (Some("Subject Location"), &[("destination", "Destination"), ("bearing", "Bearing"), ("distance", "Distance")][..]),
+        (
+            None,
+            &[
+                ("timeStamp", "Time Stamp (GMT)"),
+                ("receiverMovement", "Receiver Movement"),
+                ("processingMethod", "Processing Method"),
+                ("mapDatum", "Map Datum"),
+                ("areaInformation", "Area Information"),
+                ("differentialCorrection", "Differential correction"),
+                ("tagVersion", "Tag version"),
+            ][..],
+        ),
+    ] {
+        if let Some(heading) = heading {
+            rows.push(Param::section(tl!(heading)));
+        }
+        for (key, label) in entries {
+            let value = gps.get(*key).and_then(Value::as_str).unwrap_or_default();
+            let field = format!("gps/{key}");
+            fields.set(field.clone(), value);
+            rows.push(Param::read_only_text(field, crate::i18n::tr_ctx(lang, "gpsData", label), value.to_owned()));
+        }
+    }
+    (rows, fields)
+}
+
 fn initial_fields(info: &Value) -> DialogFields {
     let mut fields = DialogFields::new();
     for key in BASIC_KEYS {
@@ -517,6 +552,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     let fields = initial_fields(&info);
     let xmp = app.session.documents().iter().find(|state| state.doc.id == document).and_then(|state| state.doc.metadata.xmp.clone());
     let (camera_params, camera_fields) = camera_rows(&info["camera"]);
+    let (gps_params, gps_fields) = gps_rows(&info["gps"]);
     Ok(app.framework.dialogs.open(FileInfoDialog {
         document,
         title,
@@ -525,6 +561,9 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
         camera: info["camera"].clone(),
         camera_params,
         camera_fields,
+        gps: info["gps"].clone(),
+        gps_params,
+        gps_fields,
         history: info["history"].as_str().unwrap_or_default().to_owned(),
         xmp,
         raw: RefCell::new(None),
@@ -543,6 +582,9 @@ struct FileInfoDialog {
     camera: Value,
     camera_params: Vec<Param>,
     camera_fields: DialogFields,
+    gps: Value,
+    gps_params: Vec<Param>,
+    gps_fields: DialogFields,
     history: String,
     /// The document's packet when the dialog opened, which OK edits.
     xmp: Option<Arc<str>>,
@@ -672,6 +714,9 @@ impl StackDialog for FileInfoDialog {
                                 "cameraData" => {
                                     ParamRows::new(tl!("Camera Data"), &self.camera_params, Bind::bound(&mut self.camera_fields)).read_only(true).show(ui);
                                 }
+                                "gpsData" => {
+                                    ParamRows::new(tl!("GPS Data"), &self.gps_params, Bind::bound(&mut self.gps_fields)).read_only(true).show(ui);
+                                }
                                 "history" => {
                                     // design: allow[literal-size/points](File Info History's measured scrolling field height)
                                     Stack::new().fill_width().room_height(60.0).show(ui, |ui, _| {
@@ -711,6 +756,7 @@ impl StackDialog for FileInfoDialog {
         let Value::Object(mut fields) = serde_json::to_value(&self.fields).ok()? else { return None };
         fields.insert("category".into(), json!(self.category));
         fields.insert("camera".into(), self.camera.clone());
+        fields.insert("gps".into(), self.gps.clone());
         fields.insert("history".into(), json!(self.history));
         let raw = raw_data(&self.raw, self.xmp.as_deref(), &self.fields).map_or_else(String::new, |raw| raw.text.clone());
         fields.insert("rawData".into(), json!(raw));
@@ -732,7 +778,7 @@ impl StackDialog for FileInfoDialog {
                 self.reset_scroll = true;
                 set_saved_value(ctx, &LAST_CATEGORY, category.key.to_owned());
             }
-        } else if matches!(field, "camera" | "document" | "history" | "rawData") || field.starts_with("camera/") {
+        } else if matches!(field, "camera" | "gps" | "document" | "history" | "rawData") || field.starts_with("camera/") || field.starts_with("gps/") {
             return Err(FieldRefusal::ReadOnly.message(field));
         } else {
             if self.category != "basic" {

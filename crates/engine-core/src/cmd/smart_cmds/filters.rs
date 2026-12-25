@@ -1,4 +1,4 @@
-use super::rendering::refresh_or_fail_in;
+use super::rendering::{refresh_or_fail_in, unapplied_filter_names};
 use super::source::source_bytes;
 use super::{
     BlendMode, Document, EngineError, Layer, LayerContent, LayerId, LayerMask, Result, Session, SmartObject, Surface, Value, bad, json, layer_param, other,
@@ -135,6 +135,7 @@ fn edit_filters_excluding(s: &mut Session, p: &Value, label: &str, f: impl FnOnc
     let removed = f(&mut edited)?;
     if !edited.smart_filters.is_empty() {
         refuse_kept_filter(current, removed)?;
+        refuse_unrenderable_filters(&edited.smart_filters, edited.filters_enabled)?;
     }
     crate::jobs::edit_job(
         s,
@@ -173,6 +174,16 @@ fn refuse_kept_filter(sm: &SmartObject, removed: Option<usize>) -> Result<()> {
             removed.and_then(|i| sm.smart_filters.get(i)).is_some_and(|f| sm.filters_enabled && f.visible && crate::commands::find(&f.command).is_none());
         let advice = if removed_is_kept { "clear the smart filters instead" } else { "delete it first" };
         return Err(other(format!("the {name} smart filter is not supported, so changing the smart filters would lose its effect; {advice}")));
+    }
+    Ok(())
+}
+
+/// A re-render can never bring a skipped effect into the pixels. Refuse newly enabled or copied
+/// visible kept filters before changing the stack, instead of leaving later edits locked by the
+/// imported-effect protection in [`refuse_kept_filter`]. Hidden and disabled records stay editable.
+fn refuse_unrenderable_filters(filters: &[photocraft_doc::SmartFilter], enabled: bool) -> Result<()> {
+    if let Some(name) = unapplied_filter_names(filters, enabled).next() {
+        return Err(other(format!("the {name} smart filter is not supported, so PhotoCraft cannot render it when enabled")));
     }
     Ok(())
 }
@@ -325,6 +336,14 @@ pub(super) fn blending_options(s: &mut Session, p: &Value) -> Result<Value> {
         Some(b) => Some(parse_blend(b).filter(|m| *m != BlendMode::PassThrough).ok_or_else(|| bad(CMD, format!("unknown blend mode `{b}`")))?),
         None => None,
     };
+    // Scripts can still set the modes greyed in Lab and Grayscale at 8 bits.
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    if let Some(mode) = blend
+        && doc.mode == super::ColorMode::Rgb
+        && doc.depth == super::SampleType::F32
+    {
+        crate::pixel_fill::check_mode_available(CMD, doc, mode)?;
+    }
     let opacity = p.get("opacity").and_then(Value::as_f64).map(|o| if o > 1.0 { o / 100.0 } else { o } as f32);
     edit_filters(s, p, "Smart Filter Blending Options", |sm| {
         let i = filter_index(CMD, p, sm)?;
@@ -398,6 +417,7 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
         Some(i) => (vec![src.smart_filters[i].clone()], None),
         None => (src.smart_filters.clone(), src.filter_mask.clone()),
     };
+    refuse_unrenderable_filters(&filters, dst.filters_enabled)?;
     let label = match (copy, index.is_some()) {
         (true, true) => "Copy Smart Filter",
         (true, false) => "Copy Smart Filters",
