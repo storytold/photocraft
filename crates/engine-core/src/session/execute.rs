@@ -228,6 +228,10 @@ impl Session {
         if spec.id == "layer.new.artboardFromGroup" && params.is_object() {
             return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
         }
+        // Likewise the commands that clear guides in a document without any (#31240).
+        if crate::guide_layout::CLEARING.contains(&spec.id) && params.is_object() && crate::guide_layout::has_guide(self).is_err() {
+            return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
+        }
         // Recorded Unlink can be repeated on a single, already-unlinked layer.
         // Keep the menu toggle's two-layer requirement when no state is supplied.
         if spec.id == "layer.linkLayers" && params.get("linked").and_then(Value::as_bool) == Some(false) {
