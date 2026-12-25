@@ -244,3 +244,44 @@ fn a_canvas_click_a_control_client_sends_is_not_logged() {
     history_log(h.state_mut());
     assert_eq!(*log.borrow(), "", "the client's click is not logged");
 }
+
+#[test]
+fn a_type_paste_a_control_client_asks_the_window_for_is_not_logged_and_the_users_next_is() {
+    let (mut h, transport, log) = window();
+    let ctx = h.ctx.clone();
+    let layer =
+        photocraft_doc::LayerId(h.state_mut().run("type.create", json!({"text": "Hello", "size": 12, "x": 4, "y": 4})).unwrap()["layer"].as_u64().unwrap());
+    // An existing type layer: its edits are journaled as their own steps, not folded into the text's creation.
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    h.state_mut().run("layer.select", json!({"layer": layer.0})).unwrap();
+    crate::menus::invoke(h.state_mut(), &ctx, "type.editText", json!({})).unwrap();
+    h.run_steps(2);
+    let text = |h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>| match &h.state().session.active().unwrap().doc.layer(layer).unwrap().content {
+        photocraft_doc::LayerContent::Text(t) => t.text.clone(),
+        _ => panic!("a type layer"),
+    };
+    history_log(h.state_mut());
+    log.borrow_mut().clear();
+
+    // No clipboard here to read at once: each paste asks the window, whose text arrives on a later pass.
+    let requests = [("ui.menu.invoke", json!({"command": "edit.paste"})), ("ui.key", json!({"key": "V", "command": true}))];
+    for (method, params) in requests {
+        let reply = crate::lifecycle_tests::answered(&mut h, &transport, method, params);
+        assert_eq!(reply["result"]["pending"], true, "{method}: {reply}");
+        let before = text(&h);
+        h.event(egui::Event::Paste("World".into()));
+        h.run_steps(3);
+        assert_ne!(text(&h), before, "{method}: the window's text was pasted");
+        assert!(h.state().session.journal.last().is_some_and(|(id, _)| id == "type.edit"), "{method}: {:?}", h.state().session.journal);
+        history_log(h.state_mut());
+        assert_eq!(*log.borrow(), "", "{method}: the client's paste is not logged");
+
+        let before = text(&h);
+        h.event(egui::Event::Paste("Again".into()));
+        h.run_steps(3);
+        assert_ne!(text(&h), before, "{method}: the user's paste was pasted");
+        history_log(h.state_mut());
+        assert_ne!(*log.borrow(), "", "{method}: the user's own paste after it is logged");
+        log.borrow_mut().clear();
+    }
+}

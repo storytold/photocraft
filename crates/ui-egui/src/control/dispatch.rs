@@ -1475,6 +1475,7 @@ fn input_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
         // ⌘V press while typing; it arrives as a Paste event next frame and goes in at the caret. Queued as a key, the
         // press would reach the focused editor as a paste with no text, which pastes nothing (#18254).
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::RequestPaste);
+        crate::menus::note_control_paste_request(app);
         return Some(ok(json!({"text": true, "pending": true})));
     }
     let view = crate::canvas::document_display::active_view(app);

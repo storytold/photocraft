@@ -601,6 +601,11 @@ pub struct PhotocraftApp {
     /// (`WindowHost::injected_pass`). It makes shortcut- and dialog-triggered commands pass the
     /// same policy as direct control calls.
     pub(crate) automation_input: bool,
+    /// A control client's type-edit paste asked the window for the clipboard text (#25938): the edit session it is
+    /// for, until the window's reply arrives.
+    pub(crate) control_paste: Option<String>,
+    /// This pass carries the window's reply to `control_paste`: the paste it makes is the client's step.
+    pub(crate) control_paste_reply: bool,
     /// The direct control-command route keeps Actions playback synchronous and dialog-free.
     pub(crate) programmatic_playback: bool,
     /// True while the control channel runs a command through `ui.menu.invoke`: the request came

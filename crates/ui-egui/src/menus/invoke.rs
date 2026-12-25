@@ -1149,6 +1149,7 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         "edit.paste" if app.ui.text_edit.is_some() && type_editor_has_focus(ctx) && params.as_object().is_none_or(|object| object.is_empty()) => {
             use craft::ui::runtime::commands::{CommandSet, EditCommands, FireSource, fire};
             fire(ctx, CommandRef::new(EditCommands::Paste.id()), FireSource::Menu);
+            note_control_paste_request(app);
             Some(Ok(json!({"text": true, "pending": true})))
         }
         // While editing type without the editor's focus, Paste inserts clipboard text at the caret (#18254), not an
@@ -1195,8 +1196,34 @@ fn type_command_target(app: &PhotocraftApp) -> Option<Value> {
 fn paste_into_type_edit(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<Value, String> {
     paste_clipboard_text_into_type_edit(app, ctx).unwrap_or_else(|| {
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        note_control_paste_request(app);
         Ok(json!({"pasted": false, "pending": true}))
     })
+}
+
+/// A type-edit paste asked the window for the clipboard text: the text it sends back is a control client's paste when
+/// the request was one, which the History Log leaves out (#25938). A paste the user asked for makes the next reply theirs.
+pub(crate) fn note_control_paste_request(app: &mut PhotocraftApp) {
+    let client = app.session.control_request || app.automation_input;
+    app.control_paste = app.ui.text_edit.as_ref().filter(|_| client).map(|edit| edit.session.clone());
+}
+
+/// Before a pass's input reaches the type edit: whether it carries the window's reply to a control client's paste
+/// ([`PhotocraftApp::control_paste`]), the next Paste event while that edit is open. The user's own paste key, a click
+/// or the window losing focus first, or the edit ending, makes the next paste the user's again.
+pub(crate) fn note_control_paste_reply(app: &mut PhotocraftApp, raw: &egui::RawInput) {
+    app.control_paste_reply = false;
+    let Some(session) = app.control_paste.as_ref() else { return };
+    if !raw.focused || app.ui.text_edit.as_ref().is_none_or(|edit| edit.session != *session) {
+        app.control_paste = None;
+        return;
+    }
+    if raw.events.iter().any(|e| matches!(e, egui::Event::Paste(_))) {
+        app.control_paste = None;
+        app.control_paste_reply = true;
+    } else if raw.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. } | egui::Event::PointerButton { pressed: true, .. })) {
+        app.control_paste = None;
+    }
 }
 
 /// Insert the clipboard's text at the open type edit's caret now: `None` when there is no text to read here (the

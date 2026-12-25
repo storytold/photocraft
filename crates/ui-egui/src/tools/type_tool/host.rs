@@ -261,7 +261,13 @@ impl TextEditorHost for LayerHost<'_> {
         crate::type_transform::finish(self.app);
         // The engine inserts the whole text, its line breaks as `\n`; the caret goes after it.
         let end = range.start + insertion_style::stored_chars(text);
-        if !insertion_style::replace(self.app, range.start, range.end, text, kind) {
+        // The window's reply to a control client's paste is the client's step (#25938).
+        let client = kind == EditKind::Pasted && std::mem::take(&mut self.app.control_paste_reply);
+        let was_control = self.app.session.control_request;
+        self.app.session.control_request |= client;
+        let replaced = insertion_style::replace(self.app, range.start, range.end, text, kind);
+        self.app.session.control_request = was_control;
+        if !replaced {
             return None;
         }
         // A typed space that makes the paragraph a list item (#17396) takes the typed characters away, also when it

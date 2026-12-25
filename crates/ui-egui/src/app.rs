@@ -172,6 +172,8 @@ impl PhotocraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             input_queued_for: None,
             automation_input: false,
+            control_paste: None,
+            control_paste_reply: false,
             programmatic_playback: false,
             control_invoked: false,
             run_depth: 0,
@@ -366,6 +368,7 @@ impl eframe::App for PhotocraftApp {
         }
         ctx.data_mut(|d| d.insert_temp(focus_id, raw_input.focused));
         let typing = ctx.text_edit_focused() || self.ui.text_edit.is_some();
+        crate::menus::note_control_paste_reply(self, raw_input);
         shortcuts::clipboard_keys(ctx, typing, raw_input, &mut shortcuts::services_text_reader(&mut self.services));
         // The numeric keypad's Enter commits a type edit; the main Enter key types a line break (#15084).
         crate::type_tool::keypad_enter_commits(self, ctx, raw_input);
