@@ -1326,10 +1326,13 @@ fn components_selected_on(app: &PhotocraftApp, name: &str, saved: bool) -> Optio
 }
 
 /// The subpath indices Fill Subpath…, Stroke Subpath… and Make Selection… act on: every subpath of the selected
-/// components. With Direct Selection, the shape (component) that holds the selected anchors' subpath, so a joined
-/// inner subpath that cuts a hole stays with its outer one.
-fn selected_subpaths(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<Vec<usize>> {
+/// components. With Direct Selection, the selected anchors' subpath; Make Selection… takes the shape (component) that
+/// holds it, so a joined inner subpath that cuts a hole stays with its outer one.
+fn selected_subpaths(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) -> Option<Vec<usize>> {
     if let Some(subpath) = direct_menu_subpath(menu) {
+        if command != "path.toSelection" {
+            return Some(vec![subpath]);
+        }
         let shape = direct_menu_selection(app, menu)
             .and_then(|(target, _)| crate::direct_select::path_of(app, &target))
             .and_then(|path| path.components().into_iter().find(|c| c.contains(&subpath)));
@@ -2900,7 +2903,7 @@ fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, com
     // Selection… takes a path that is selected whole as the path itself, inversion included.
     if matches!(command, "path.fill" | "path.stroke" | "path.toSelection")
         && !pending
-        && let Some(subpaths) = selected_subpaths(app, menu)
+        && let Some(subpaths) = selected_subpaths(app, menu, command)
         && !(command == "path.toSelection" && is_whole_path(app, menu, &subpaths))
     {
         pen_dialogs::open_subpaths(app, command, &name, &subpaths, menu.path_saved);
