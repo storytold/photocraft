@@ -2430,6 +2430,46 @@ fn defaults_chosen_over_auto_are_kept_in_a_sidecar_without_settings() {
     assert!(shown(&shoot.app).is_identity(), "Auto is not applied again");
 }
 
+/// The dialog returns for the photo left out of an Open whose conversion failed, or whose Camera Raw step was cancelled
+/// in the background: its Done does not move the original of the incomplete document either.
+#[test]
+fn a_later_done_keeps_the_original_of_an_incomplete_open() {
+    for background in [false, true] {
+        let mut shoot = Shoot::new(&format!("unconverted-done-{background}"), "nef", &[Seed::Nothing; 2]);
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log = asked.clone();
+        shoot.app.services.trash = Some(Box::new(move |path: &str| {
+            log.lock().unwrap_or_else(PoisonError::into_inner).push(path.to_string());
+            Ok(())
+        }));
+        shoot.app.run("prefs.set", json!({"values": {"rawDefaults.openAsSmartObject": true}})).unwrap();
+        shoot.ui(json!({"set": {"select": []}}));
+        shoot.ui(json!({"set": {"markedForDeletion": true}}));
+        if background {
+            shoot.ui(json!({"set": {"contrast": 20.0}}));
+        }
+        let document = shoot.app.raw_shelf[0].raw.document;
+        shoot.app.background_jobs = background;
+        if !background {
+            // No layer to make a Smart Object of.
+            shoot.app.session.document_mut(document).unwrap().set_active_layer(None);
+        }
+        open_now(&mut shoot).unwrap();
+        if background {
+            let step = shoot.app.raw_redevelop.first().expect("the Camera Raw step runs in the background").job;
+            assert!(shoot.app.session.cancel_job(step));
+            land(&mut shoot);
+        }
+        for _ in 0..3 {
+            crate::canvas::testing::frame(&mut shoot.app);
+        }
+        assert!(shoot.app.raw.is_some(), "{background}: the dialog returns for the other photo");
+        assert!(filmstrip::carried(&shoot.app).is_empty() && told(&shoot, &["Kept IMG_0000.nef", "delete mark was removed"]), "{background}");
+        let reply = shoot.done().unwrap();
+        assert!(calls(&asked).is_empty() && reply["trashed"] == json!([]), "{background}: {reply}");
+    }
+}
+
 /// The original of a photo whose conversion to the RAW Defaults failed is the only complete one: it stays.
 #[test]
 fn an_open_whose_conversion_failed_moves_nothing() {

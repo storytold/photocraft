@@ -652,6 +652,9 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
             }
             app.sync_views();
         }
+        if pending.of_open && failed {
+            super::filmstrip::drop_incomplete(app, pending.raw.document);
+        }
         super::filmstrip::settle_open(app, pending.of_open && failed);
         // The usual filter reporting still applies.
         return false;
@@ -699,6 +702,10 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
     // The Camera Raw step that follows a re-develop belongs to the same open.
     for next in app.raw_redevelop.iter_mut().skip(running) {
         next.of_open = of_open;
+    }
+    // One back in the filmstrip carries its own mark by now.
+    if of_open && failed {
+        super::filmstrip::drop_incomplete(app, document);
     }
     super::filmstrip::settle_open(app, of_open && failed);
     true

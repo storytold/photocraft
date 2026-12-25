@@ -486,6 +486,14 @@ pub(super) fn report_dropped_marks(app: &mut PhotocraftApp, marks: Vec<RawOpen>,
     }
 }
 
+/// The photo `document` opened, but its document is not what was asked for: its delete mark goes, with a notice, so that
+/// neither this Open nor a later Done or Open moves its original.
+pub(super) fn drop_incomplete(app: &mut PhotocraftApp, document: photocraft_doc::DocId) {
+    let (incomplete, others) = std::mem::take(&mut app.raw_after_open.marked).into_iter().partition(|m| m.document == document);
+    app.raw_after_open.marked = others;
+    report_dropped_marks(app, incomplete, Dropped::OpenFailed);
+}
+
 fn set_aside(app: &mut PhotocraftApp, mark: &RawOpen) {
     if let Some(path) = &mark.path {
         // One entry a file. Only a physical match replaces a known file's entry; two unidentified ones go by the path.
@@ -812,10 +820,14 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
                 if id == raw.document {
                     super::open::remember_on_success(app, &entry.params, &v);
                 }
-                unconverted |= super::open::conversion_failed(&v);
+                let incomplete = super::open::conversion_failed(&v);
+                unconverted |= incomplete;
                 opened.push(tag_document(app, v));
                 app.raw_shelf.retain(|h| h.raw.document != id);
-                if entry.raw.trash {
+                if entry.raw.trash && incomplete {
+                    // Its original is the only complete one: no later Done or Open moves it on this mark either.
+                    report_dropped_marks(app, vec![entry.raw], Dropped::OpenFailed);
+                } else if entry.raw.trash {
                     marked.push(entry.raw);
                 }
             }
