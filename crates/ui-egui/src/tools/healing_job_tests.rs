@@ -53,6 +53,7 @@ fn a_press_while_healing_is_computed_waits_for_it_and_is_not_lost() {
         let app = h.state();
         assert!(crate::jobs_ui::healing_job(app).is_some(), "{tool:?}: the stroke is computed in the background: {}", app.ui.status);
         assert!(app.trail.is_some() || app.live_stroke.is_some(), "{tool:?}: the stroke stays drawn meanwhile");
+        assert!(crate::jobs_ui::status_job(app).is_none(), "{tool:?}: no Cancel button, whose own press would wait for the stroke");
 
         button(&mut h, to, true);
         assert_eq!(steps(&h), before + 1, "{tool:?}: the press waited for the first stroke");

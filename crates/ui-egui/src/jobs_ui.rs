@@ -1303,10 +1303,10 @@ pub fn save_progress(app: &PhotocraftApp, doc: DocId) -> Option<String> {
 
 /// The job the status bar's trailing group shows, and its progress: the job's label, the fraction and a cancel
 /// button, "Saving" for a save. A print's cancel is shown refused: the system print queue owns it. `None` when no job
-/// runs.
+/// runs, and for a healing stroke: a press waits for it ([`settle_healing`]), so a Cancel button could not stop it. Escape does.
 pub(crate) fn status_job(app: &PhotocraftApp) -> Option<(JobId, crate::panels::status_bar::Progress)> {
     let j = job_in_view(app)?;
-    if j.command == "file.automate.batch" {
+    if j.command == "file.automate.batch" || is_healing(&j.command) {
         return None;
     }
     let saving = app.jobs.saves.iter().any(|s| s.job == j.id);
