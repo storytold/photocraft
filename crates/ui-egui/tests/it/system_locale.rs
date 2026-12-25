@@ -18,6 +18,10 @@ fn native_first_launch_follows_os_ui_preferences() {
     eprintln!("native UI-language preferences: {tags:?}; resolved: {}", expected.code());
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        if cfg!(target_os = "macos") {
+            // The menus are native there; the in-window bar shows the title read below.
+            craft::ui::testing::windows::set_os(&cc.egui_ctx, craft::host::target::Os::Linux);
+        }
         PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default())
     });
     h.run_steps(4);
