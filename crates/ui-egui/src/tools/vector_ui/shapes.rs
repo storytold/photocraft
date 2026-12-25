@@ -600,7 +600,7 @@ pub fn create_geometry(app: &mut PhotocraftApp, geometry: &ShapeGeometry, kind: 
 /// after the first join it, holes wound against it so that `rule` cuts them, so its holes cut
 /// the shape only and not the work path under it. `None` for a single subpath, and when joined
 /// it would cover a different area (an intersect or exclude subpath, or a cut reaching past
-/// the shape, like the Crescent Moon's).
+/// the shape).
 fn as_one_component(outline: &photocraft_doc::vector::Path, rule: photocraft_doc::vector::FillRule) -> Option<photocraft_doc::vector::Path> {
     use photocraft_doc::vector::{Path, PathOp, Subpath};
     // Clockwise on screen (y down) or not, from the flattened outline's signed area.

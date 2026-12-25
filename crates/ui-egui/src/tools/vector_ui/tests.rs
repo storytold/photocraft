@@ -503,9 +503,8 @@ fn path_mode_custom_shape_hole_leaves_the_work_path_under_it() {
     assert_eq!(work_covered(&app, 170, 130), 1.0, "the ring");
 }
 
-/// Every built-in custom shape drawn alone in Path mode covers what the shape does, joined into
-/// one component or, where that would change its area (the Crescent Moon's cut reaches past
-/// the disc), kept as it is.
+/// Every built-in custom shape drawn alone in Path mode covers what the shape does, as one
+/// component, so every path operation takes it (the Crescent Moon's cut reached past its disc, #33431).
 #[test]
 fn path_mode_custom_shapes_keep_their_area() {
     let mut app = app();
@@ -517,6 +516,7 @@ fn path_mode_custom_shapes_keep_their_area() {
             app.ui.presets_ui.custom_shape = shape.name.clone();
             shape_drag(&mut app, Tool::CustomShape, [10.0, 10.0], [190.0, 190.0]);
             let work = app.session.active().unwrap().doc.work_path.clone().expect("a work path");
+            assert!(work.subpaths.iter().skip(1).all(|s| s.op == photocraft_doc::PathOp::Join), "{}: one component", shape.name);
             let want = photocraft_engine::presets::shapes::fit(&shape.path, [10.0, 10.0, 180.0, 180.0], false);
             let (a, b) = (photocraft_vector::path_coverage(&work, rect), photocraft_vector::path_coverage(&want, rect));
             let off = a.iter().zip(&b).filter(|(a, b)| (*a - *b).abs() > 0.5).count();
