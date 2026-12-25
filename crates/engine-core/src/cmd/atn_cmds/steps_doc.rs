@@ -339,9 +339,10 @@ pub(super) fn convert_mode_to(id: &str, p: &Value) -> Option<Descriptor> {
     Some(match id {
         "image.mode.bits8" => desc("null").with("Dpth", long(8.0)),
         "image.mode.bits16" => desc("null").with("Dpth", long(16.0)),
-        // The event has no field for "discard the layers 32 Bits/Channel cannot keep" (`"flatten": false`, which
-        // OK in the mode prompt sends); `Dpth` alone replays as the merge, so that step is refused.
-        "image.mode.bits32" if p.get("flatten") == Some(&json!(false)) => return None,
+        // The event has no field for an explicit 32 Bits/Channel layer choice: neither "discard the layers it
+        // cannot keep" (`"flatten": false`, which OK in the mode prompt sends) nor Flatten (`true`). `Dpth` alone
+        // replays as the merge, so a step with either choice is refused.
+        "image.mode.bits32" if p.get("flatten").is_some() => return None,
         "image.mode.bits32" => desc("null").with("Dpth", long(32.0)),
         "image.mode.bitmap" => bitmap_to(p)?,
         _ => {
