@@ -158,7 +158,7 @@ fn a_masked_groups_own_effects_follow_the_mask() {
 #[test]
 fn letters_outside_the_text_box_show_in_a_styled_masked_group() {
     let (mut app, _) = document("pixels");
-    app.run("type.create", json!({"text": "gjpqy", "size": 60, "x": 10, "y": 60, "box": [10, 10, 190, 60]})).unwrap();
+    app.run("type.create", json!({"text": "gjpqy", "size": 60, "box": [10, 10, 180, 48]})).unwrap();
     let id = app.session.active().unwrap().active_layer.unwrap();
     let around = group(&mut app, |g| g.mask = Some(hiding(Rect::new(190, 0, 200, 160))));
     app.session.execute("layer.select", json!({ "layer": around.0 })).unwrap();
@@ -167,7 +167,7 @@ fn letters_outside_the_text_box_show_in_a_styled_masked_group() {
     open_box(&mut app);
     let bottom = app.ui.transform.as_ref().unwrap().rect_array()[3] as i32;
     move_box(&mut app, 0.0, 40.0);
-    // Under the moved box and what the style's area adds around it.
+    // The box ends just under the baseline. Under it, moved, and what the style's area adds around it.
     let points: Vec<(i32, i32)> = (bottom + 43..bottom + 56).flat_map(|y| (2..198).map(move |x| (x, y))).collect();
     let shown = preview_points(&app, 1.0, &points);
     commit(&mut app);
