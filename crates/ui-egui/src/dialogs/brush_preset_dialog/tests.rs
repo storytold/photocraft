@@ -242,3 +242,31 @@ fn a_group_place_survives_the_loss_of_the_preset_that_gave_the_group_its_stored_
     let names: Vec<_> = h.state().session.tools.presets.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(names, ["B", "N", "C"]);
 }
+
+/// The command trims the names it is given, so a place whose stored name has spaces round it would resolve to another
+/// preset or group, or to none: the new preset goes to the end instead.
+#[test]
+fn a_place_the_command_would_trim_to_another_name_sends_the_new_preset_to_the_end() {
+    let row = |name: &str, group: &str| photocraft_paint::BrushPreset {
+        name: name.into(),
+        brush: BrushSettings::default(),
+        builtin: false,
+        group: group.into(),
+        folder: Vec::new(),
+        captures: Default::default(),
+    };
+    for place in [BrushKey::preset(" A ", 0), BrushKey::Folder { group: "G ".into(), folder: Vec::new() }] {
+        let mut h = harness();
+        let ctx = h.ctx.clone();
+        *h.state_mut().session.tools.presets = std::sync::Arc::new(vec![row(" A ", "G "), row("A", "G"), row("C", "Other")]);
+        let id = open_at(h.state_mut(), None, Some(place.clone()));
+        h.run_steps(3);
+        set(h.state_mut(), id, "name", json!("N")).unwrap();
+        h.run_steps(2);
+        crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+        h.run_steps(3);
+        let names: Vec<_> = h.state().session.tools.presets.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, [" A ", "A", "C", "N"], "{place:?}");
+        assert!(h.state().session.tools.presets.last().is_some_and(|p| p.group.is_empty()), "{place:?}: not into a group");
+    }
+}

@@ -258,15 +258,23 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
         // The group row names the group as its first preset stores it; the engine puts the new one after the last preset
         // stored under the name it is given, so it gets that of the last preset the row shows. A group or folder emptied
         // while the dialog was open is no place: the new one goes to the end, and does not bring the group back.
+        // The command trims the group's name, so a name stored with spaces round it is no place it could find: the new
+        // one goes to the end, and does not land in another group of the trimmed name.
         Ok(Some(BrushKey::Folder { group, folder })) => {
-            if let Some(last) = last_in_group(&app.session.tools.presets, &group, &folder) {
+            if let Some(last) = last_in_group(&app.session.tools.presets, &group, &folder)
+                && last.group == last.group.trim()
+            {
                 p["group"] = json!(last.group);
                 p["folder"] = json!(folder);
             }
         }
-        // A preset deleted while the dialog was open is no place: the new one goes to the end.
+        // A preset deleted while the dialog was open is no place: the new one goes to the end. Neither is one whose
+        // stored name the command would trim to another preset's, or to none.
         Ok(Some(key)) if key.preset_in(&app.session.tools.presets).is_some() => {
-            if let Some((name, nth)) = key.preset_name() {
+            if let Some((name, nth)) = key.preset_name()
+                && !name.is_empty()
+                && name == name.trim()
+            {
                 p["after"] = json!(name);
                 p["afterOccurrence"] = json!(nth);
             }
