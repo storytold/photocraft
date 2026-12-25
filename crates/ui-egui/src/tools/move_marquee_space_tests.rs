@@ -56,7 +56,8 @@ fn space_moves_the_box_and_letting_go_sizes_it_again() {
     let center = testing::view(&app).unwrap().center;
     space(&mut app, true);
     mv(&mut app, 30.0, 12.0);
-    // The release itself takes the last step of the move.
+    // The release's pointer move reaches the tool as a drag step with Space held, so the box is already moved when
+    // the button comes up; the release's own Space step has nothing left to take.
     tool_event(&mut app, ToolEvent::Up { x: 42.0, y: 15.0 }, Modifiers::NONE);
     space(&mut app, false);
     assert_eq!(app.session.active().unwrap().selected_layers(), vec![b], "the moved box is 38..42 x 12..15");
@@ -75,4 +76,20 @@ fn space_moves_the_box_and_letting_go_sizes_it_again() {
     assert!(near(sized.start, [35.0, 12.0]) && near(sized.end, [25.0, 18.0]), "{sized:?}");
     tool_event(&mut app, ToolEvent::Up { x: 25.0, y: 18.0 }, Modifiers::NONE);
     assert_eq!(app.session.active().unwrap().selected_layers(), vec![a]);
+}
+
+/// A pasteboard press moved by Space before the box has a size is a drag, not a click where the box ends up: the
+/// layer selection stays. (A press on the locked Background would clear it at the press.)
+#[test]
+fn a_box_moved_without_a_size_is_no_pasteboard_click() {
+    let (mut app, [_, b]) = app();
+    assert_eq!(app.session.active().unwrap().selected_layers(), vec![b]);
+    tool_event(&mut app, ToolEvent::Down { x: -5.0, y: -5.0, pressure: 1.0 }, Modifiers::NONE);
+    space(&mut app, true);
+    mv(&mut app, -10.0, -10.0);
+    let moved = app.layer_box.as_ref().expect("the marquee is dragged");
+    assert!(moved.start == moved.end && moved.start[0] < 0.0, "{moved:?}");
+    tool_event(&mut app, ToolEvent::Up { x: -10.0, y: -10.0 }, Modifiers::NONE);
+    space(&mut app, false);
+    assert_eq!(app.session.active().unwrap().selected_layers(), vec![b]);
 }

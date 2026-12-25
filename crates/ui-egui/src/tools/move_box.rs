@@ -20,6 +20,10 @@ use crate::PhotocraftApp;
 pub(crate) struct LayerBox {
     start: [f64; 2],
     end: [f64; 2],
+    /// Where the button went down. Space moves `start` away from it.
+    press: [f64; 2],
+    /// The pointer left the press point at some step, so the release is not a click there.
+    left: bool,
     /// ⇧ at the press: add to the layer selection.
     add: bool,
     /// The actual Move tool skips Position locks. Temporary Move keeps ordinary rectangle picks.
@@ -46,7 +50,7 @@ struct LayersBefore {
 pub(crate) fn begin(app: &mut PhotocraftApp, p: [f64; 2], add: bool, move_auto_select: bool, clear_on_empty: bool) {
     let before =
         app.session.active().map(|st| LayersBefore { doc: st.doc.id, selected: st.selection().to_vec(), active: st.active_layer, anchor: st.layer_anchor });
-    app.layer_box = Some(LayerBox { start: p, end: p, add, move_auto_select, clear_on_empty, before });
+    app.layer_box = Some(LayerBox { start: p, end: p, press: p, left: false, add, move_auto_select, clear_on_empty, before });
 }
 
 /// No visible layer has pixels at document point `p` (locked ones included).
@@ -72,6 +76,7 @@ impl LayerBox {
             self.start[1] += p[1] - self.end[1];
         }
         self.end = p;
+        self.left |= p != self.press;
     }
 }
 
@@ -138,12 +143,14 @@ pub(crate) fn release(app: &mut PhotocraftApp, p: [f64; 2], reposition: bool) ->
     b.follow(p, reposition);
     let selected = select(app, &b);
     report(app, selected);
-    if b.start == b.end && !b.add {
+    if !b.left && !b.add {
         // A pasteboard click clears the layer target. With Auto-Select the same goes for
-        // empty canvas between artboards. Wait for release so a drag still uses the marquee.
+        // empty canvas between artboards. Wait for release so a drag still uses the marquee. A box that Space
+        // moved without a size is no click, wherever it ends up (#28545).
         if let Some(st) = app.session.active() {
+            let at = b.press;
             let outside = |rect: photocraft_geom::Rect| {
-                b.start[0] < f64::from(rect.x0) || b.start[1] < f64::from(rect.y0) || b.start[0] >= f64::from(rect.x1) || b.start[1] >= f64::from(rect.y1)
+                at[0] < f64::from(rect.x0) || at[1] < f64::from(rect.y0) || at[0] >= f64::from(rect.x1) || at[1] >= f64::from(rect.y1)
             };
             let between_boards = b.move_auto_select
                 && app.ui.tool_options.move_auto_select
