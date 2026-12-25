@@ -495,6 +495,14 @@ pub fn tr_ctx<'a>(lang: Lang, context: &str, s: &'a str) -> &'a str {
     lang.i18n().tc(lang.lang, context, s)
 }
 
+/// The action word of a Search row ("Open", "Select") under the `palette` context, with no fallback
+/// to the plain row: that row translates the same English word as a menu title ("Select" is the
+/// Select menu's), a noun in many languages. A language without the `palette` row shows the English
+/// word.
+pub fn tr_action(lang: Lang, s: &str) -> &str {
+    lang.i18n().get(lang.lang, "palette", s).unwrap_or(s)
+}
+
 /// A string keyed by its command id, falling back to the translation of the English `label`. Only
 /// PhotoCraft's own `@id` rows count ([`own_id`]).
 pub fn tr_id<'a>(lang: Lang, id: &str, label: &'a str) -> &'a str {
