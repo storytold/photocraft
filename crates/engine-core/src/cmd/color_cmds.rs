@@ -2035,6 +2035,14 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (id, doc) = (st.doc.id, st.doc.clone());
     let name = p.get("profile").and_then(Value::as_str).unwrap_or("working-cmyk").to_string();
+    // An automation gate means the caller only holds directory capabilities, which do not cover a
+    // working space stored as a profile file (as in `convert_mode`).
+    if s.authorize.is_some() && s.color().working_reads_file(Some(&name), ColorMode::Cmyk) {
+        return Err(EngineError::Other(format!(
+            "the working space in Color Settings is a profile file, which automation can't read; pass a built-in `profile` (for example `{}`)",
+            Builtin::CoatedCmyk.id()
+        )));
+    }
     let profile = s.color().resolve(&name, Some(&doc), Some(ColorMode::Cmyk))?;
     let intent = intent_param(p)?;
     let setup = ProofSetup {

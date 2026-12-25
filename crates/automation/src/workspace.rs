@@ -999,7 +999,7 @@ fn params_contain_ambient_path(id: &str, params: &Value) -> bool {
 
 fn profile_command_may_read_ambient(id: &str, params: &Value) -> bool {
     // Installed profiles scan OS and user directories even without a request path.
-    if matches!(id, "color.profileMismatch" | "edit.colorSettings" | "edit.importProfile" | "edit.installedProfiles" | "view.proofSetup") {
+    if matches!(id, "color.profileMismatch" | "edit.colorSettings" | "edit.importProfile" | "edit.installedProfiles") {
         return true;
     }
     // New Document skips exact `working` and `none`; the other working aliases resolve
@@ -1163,3 +1163,7 @@ mod tests;
 #[cfg(test)]
 #[path = "workspace/stack_mode_allowed_tests.rs"]
 mod stack_mode_allowed_tests;
+
+#[cfg(test)]
+#[path = "workspace/proof_setup_tests.rs"]
+mod proof_setup_tests;
