@@ -335,6 +335,10 @@ jobs:
   # events skip the turn, so those jobs run at once.
   turn:
     uses: storytold/craft-common-actions/.github/workflows/main-ci-turn.yml@main
+    with:
+      # Every push to main runs its CI at once: no commit is superseded, so each has a result
+      # (the nightly signer needs one for its exact commit).
+      interval-minutes: 0
 
   # The same codecs without the optional decoder: HEIC must stay a clear "not in this build" error
   # for distributors who leave it out. Runs beside the gate and restores the gate's newest rolling
