@@ -65,7 +65,7 @@ fn select_only(s: &mut Session, id: LayerId) {
 
 fn stamp_visible(s: &mut Session, p: &Value) -> Result<Value> {
     object(p, "layer.stampVisible")?;
-    let id = s.edit("Stamp Visible", |doc, active| {
+    let edit = |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
         if !doc.walk().iter().any(|(path, _, l)| !l.is_group() && (1..=path.len()).all(|n| doc.layer_at(&path[..n]).is_some_and(|a| a.visible))) {
             return Err(EngineError::Other("there are no visible layers to stamp".into()));
         }
@@ -81,9 +81,11 @@ fn stamp_visible(s: &mut Session, p: &Value) -> Result<Value> {
         let id = crate::layer_place::insert_new(doc, *active, layer, crate::layer_place::Place::Above);
         *active = Some(id);
         Ok(id)
-    })?;
-    select_only(s, id);
-    Ok(json!({ "layer": id.0 }))
+    };
+    crate::jobs::edit_job_then(s, "Stamp Visible", edit, |s, id| {
+        select_only(s, id);
+        Ok(json!({ "layer": id.0 }))
+    })
 }
 
 fn stamp_down(s: &mut Session, p: &Value) -> Result<Value> {

@@ -368,7 +368,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     return Ok(crate::adjust_params::with_warnings(Value::Null, warnings));
                 }
                 let label = adj.label().to_string();
-                Ok(crate::adjust_params::with_warnings(destructive_adjust(s, &label, adj, p)?, warnings))
+                destructive_adjust(s, &label, adj, p, warnings)
             },
             journal: true,
         });
