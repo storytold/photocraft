@@ -79,13 +79,16 @@ fn edit_tolerance(layer: &Layer, step_px: f64) -> f64 {
     }
 }
 
+/// An outline no wider or higher than this, in px, is flat: the points computed along a straight curve miss its line
+/// by a rounding error, which is no size to scale from.
+pub(crate) const FLAT: f64 = 1e-6;
+
 /// The box the Transform fields show and edit, [x0, y0, x1, y1]: the layer's pixel frame `px`,
-/// or for a shape its outline, as Photoshop's Properties shows it, without the handles that reach
-/// past the curve and without the pixels its stroke adds around it; W/H then scale the path to
-/// exactly the typed size.
+/// or for a shape its outline, without the handles that reach past the curve (#33438) and without
+/// the pixels its stroke adds around it; W/H then scale the path to exactly the typed size.
 pub(crate) fn frame(layer: &Layer, px: photocraft_geom::Rect) -> [f64; 4] {
     let path = match &layer.content {
-        LayerContent::Shape(sh) if !sh.path.inverted => crate::vector_ui::outline_bounds(&sh.path).filter(|b| b.x1 > b.x0 && b.y1 > b.y0),
+        LayerContent::Shape(sh) if !sh.path.inverted => crate::vector_ui::outline_bounds(&sh.path).filter(|b| b.width() > FLAT && b.height() > FLAT),
         _ => None,
     };
     path.map_or([f64::from(px.x0), f64::from(px.y0), f64::from(px.x1), f64::from(px.y1)], |b| [b.x0, b.y0, b.x1, b.y1])

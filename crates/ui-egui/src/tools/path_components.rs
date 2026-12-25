@@ -499,7 +499,8 @@ pub(crate) fn selected_bounds(app: &PhotocraftApp) -> Option<(PathRef, [f64; 4])
     let mut picked = path.clone();
     picked.subpaths = selected_subpaths(&path, &heads).into_iter().map(|s| path.subpaths[s].clone()).collect();
     let b = crate::vector_ui::outline_bounds(&picked)?;
-    Some((r, [b.x0, b.y0, b.x1, b.y1]))
+    let end = |from: f64, to: f64| if to - from > crate::layer_props_ui::FLAT { to } else { from };
+    Some((r, [b.x0, b.y0, end(b.x0, b.x1), end(b.y0, b.y1)]))
 }
 
 /// Maps the selected components through `matrix` (`[a, b, c, d, e, f]`), each anchor with its handles, in one History

@@ -331,20 +331,23 @@ fn a_curved_shape_is_measured_along_its_curve() {
     let id = st.active_layer.unwrap();
     let filled = photocraft_compose::bounds::content_bounds(st.doc.layer(id).unwrap().surface().unwrap());
     let filled = [filled.x0, filled.y0, filled.x1, filled.y1].map(f64::from);
-    let near = |a: &[f64], b: &[f64]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 2.0);
-    assert!(near(&shown, &[filled[2] - filled[0], filled[3] - filled[1]]), "the bar reads {shown:?}, the shape fills {filled:?}");
     let frame = crate::layer_props_ui::current_frame(app, id).unwrap();
-    assert!(near(&frame, &filled), "Properties reads {frame:?}, the shape fills {filled:?}");
+    assert!(frame.iter().zip(filled).all(|(a, b)| (a - b).abs() <= 1.0), "Properties reads {frame:?}, the shape fills {filled:?}");
+    let [x0, y0, x1, y1] = frame;
+    assert!((shown[0] - (x1 - x0)).abs() < 1.0 && (shown[1] - (y1 - y0)).abs() < 1.0, "the bar reads {shown:?}, Properties {frame:?}");
+
+    // What a typed W runs: the curve, not its handles, gets the size.
+    app.run("edit.transform", json!({"layer": id.0, "rect": frame, "quad": [[x0, y0], [x0 + 50.0, y0], [x0 + 50.0, y1], [x0, y1]]})).unwrap();
+    let narrow = crate::layer_props_ui::current_frame(app, id).unwrap();
+    assert!(narrow.iter().zip([x0, y0, x0 + 50.0, y1]).all(|(a, b)| (a - b).abs() < 0.01), "50 px wide from {frame:?}: {narrow:?}");
     app.ui.tool = Tool::PathSelection;
-    testing::click(app, [230.0, 150.0], Modifiers::NONE);
-    let component = crate::layer_props_ui::component_box(app).expect("the component is selected");
-    assert!(near(&component, &filled), "its component reads {component:?}, the shape fills {filled:?}");
+    testing::click(app, [x0 + 25.0, 150.0], Modifiers::NONE);
+    assert_eq!(crate::layer_props_ui::component_box(app), Some(narrow), "its component reads the same");
 }
 
 /// Degenerate drafts stay 0 px rather than a negative or missing number: one anchor shows 0 x 0,
 /// and a straight line (two clicks at the same y) shows 200 x 0. `pen_shape_size` guards the empty
-/// draft and `path_bounds` the flat box; the pin holds before and after this PR's change, since
-/// the guard is part of the code the PR adds.
+/// draft and `outline_bounds` gives the flat box.
 #[test]
 fn degenerate_drafts_show_zero_on_the_flat_axis() {
     let mut h = shape_bar();
