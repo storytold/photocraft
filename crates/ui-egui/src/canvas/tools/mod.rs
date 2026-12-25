@@ -1028,6 +1028,9 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         return ToolHost::new().run(ui, out, &mut NoTool);
     }
     let primary = host.is_primary(app);
+    if primary && !ToolHost::in_gesture(&ctx, host.canvas_id()) {
+        crate::vector_ui::resume_interrupted(app);
+    }
     let mut tools = std::mem::take(&mut app.canvas_tools);
     let tool = app.ui.tool;
     if tool == Tool::Type {

@@ -115,6 +115,56 @@ pub(crate) fn pen_resume_on_undo(app: &mut PhotocraftApp) -> Result<bool, String
     Ok(true)
 }
 
+/// A Curvature Pen path that switching to another document ended: the switch commits what is drawn, so the document
+/// holds it meanwhile, and going back gives the path back to the Pen (#33419).
+#[derive(Clone, Debug)]
+pub(crate) struct InterruptedPen {
+    draft: PenPath,
+    document: DocId,
+    /// The document as the switch left it. Changed since (an edit by a script, a save), the path stays finished.
+    doc: Weak<Document>,
+    /// The commit made a History step, which going back takes back. One anchor, or a path the document already holds,
+    /// makes none.
+    committed: bool,
+}
+
+/// After a switch to another document committed `draft` into its own, which was `before` and is active for the commit:
+/// remember the path for [`resume_interrupted`].
+pub(super) fn remember_interrupted(app: &mut PhotocraftApp, draft: PenPath, before: &Weak<Document>) {
+    let Some(document) = app.session.active().map(|st| st.doc.id) else { return };
+    let interrupted = InterruptedPen { draft, document, doc: current_doc(app), committed: !is_current(app, before) };
+    app.interrupted_pens.retain(|p| p.document != document && p.doc.strong_count() > 0);
+    app.interrupted_pens.push(interrupted);
+}
+
+/// The active document is shown again: the Curvature Pen carries on the path it was drawing there, as if the switch had
+/// not been. Called by the canvas, not when a document only becomes active for a moment (a background save), which must
+/// find the path in the document. With another tool selected the path stays finished.
+pub(crate) fn resume_interrupted(app: &mut PhotocraftApp) {
+    let Some(active) = app.session.active().map(|st| st.doc.id) else { return };
+    let Some(i) = app.interrupted_pens.iter().position(|p| p.document == active) else { return };
+    let Some(interrupted) = app.interrupted_pens.get(i) else { return };
+    let resumes = app.ui.tool == Tool::CurvaturePen && is_current(app, &interrupted.doc);
+    // A refused draft waits for its retry, and a document a job has locked for the job: the path resumes after that.
+    if resumes && (app.ui.pen.is_some() || (interrupted.committed && !app.session.is_enabled("edit.undo"))) {
+        return;
+    }
+    let InterruptedPen { mut draft, committed, .. } = app.interrupted_pens.remove(i);
+    if !resumes {
+        return;
+    }
+    if committed {
+        if let Err(e) = pen_resume_on_undo(app) {
+            app.ui.status = e;
+            app.ui.status_error = true;
+        }
+        return;
+    }
+    rebind_owner(app, &mut draft);
+    app.ui.pen_doc = Some(active);
+    app.ui.pen = Some(draft);
+}
+
 /// The finish [`pen_resume_on_undo`] took back, while Redo would bring back the finish's History
 /// state (not a step made and undone since).
 fn resumed_finish(app: &PhotocraftApp) -> Option<usize> {

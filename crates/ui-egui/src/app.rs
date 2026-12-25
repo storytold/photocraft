@@ -208,6 +208,7 @@ impl PhotocraftApp {
             color_picker_preview: None,
             layer_box: None,
             finished_pens: Vec::new(),
+            interrupted_pens: Vec::new(),
             hover_doc: None,
             commands_run: 0,
             hover_layer: None,
