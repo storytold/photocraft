@@ -129,6 +129,22 @@ fn layers_to_files_preview_pages_and_recovers_from_an_overlong_prefix() {
 }
 
 #[test]
+fn layers_to_files_repeated_open_keeps_the_preview_and_destination() {
+    let mut h = harness();
+    let dialog = open(&mut h, EXPORT);
+    let ctx = h.ctx.clone();
+    let dir = tempfile::tempdir().unwrap();
+    for (key, value) in [("dir", json!(dir.path())), ("prefix", json!("Draft"))] {
+        h.state_mut().framework.dialogs.set_json_field(&ctx, dialog, key, value).unwrap();
+    }
+
+    assert_eq!(open(&mut h, EXPORT), dialog);
+    assert!(painted_text_rect(&h, "Draft_0000_Top.png").is_some());
+    crate::dialogs::confirm(h.state_mut(), &ctx, dialog).unwrap();
+    assert!(dir.path().join("Draft_0000_Top.png").is_file());
+}
+
+#[test]
 fn layers_to_files_requires_a_fresh_preview_after_a_layer_rename() {
     let mut h = harness();
     let dialog = open(&mut h, EXPORT);

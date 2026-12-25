@@ -90,7 +90,7 @@ fn open_form(app: &mut PhotocraftApp, id: &str, title: &str, params: Vec<Param>,
 /// [`open_form`] with its title already built (File Info's document name, #13824).
 fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<Param>, mut fields: DialogFields, mut fixed: Value) -> DialogId {
     let lens_batch = id == crate::dialogs::lens_batch_ui::COMMAND;
-    if lens_batch {
+    if lens_batch || id == "file.export.layersToFiles" {
         use craft::ui::dialog::StackDialog as _;
         use craft::ui::patterns::form_dialogs::HostedParamDialog;
         // Replacing this instance queues an old Cancel under the same capture key. Keep its
@@ -99,6 +99,8 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
         if let Some(open) = dialogs.stack().ids().find(|open| dialogs.get_by_id::<HostedParamDialog>(*open).is_some_and(|dialog| dialog.key() == Some(id))) {
             return open;
         }
+    }
+    if lens_batch {
         crate::dialogs::lens_batch_ui::opened(app.ctx());
         for key in LENS_BATCH_KEPT {
             if let Some(value) = app.ui.lens_batch_kept.get(key) {
