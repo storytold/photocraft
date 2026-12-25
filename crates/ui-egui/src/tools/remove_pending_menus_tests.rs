@@ -95,14 +95,32 @@ fn the_control_channel_reports_and_holds_what_the_waiting_strokes_hold() {
     let rows = call(&mut app, "engine.commands", json!({}))["result"].as_array().cloned().expect("a list");
     let enabled = |id: &str| rows.iter().find(|row| row["id"] == id).map(|row| row["enabled"].as_bool());
     assert_eq!(enabled("image.adjustments.invert"), Some(Some(false)), "Invert is reported greyed");
-    let undo = rows.iter().find(|row| row["id"] == "edit.undo").expect("Undo is listed");
-    assert_ne!(undo["disabledReason"], crate::retouch_ui::wait::ANSWER_FIRST, "the strokes do not hold Undo");
+    // The document has no history step, yet Undo can take back a stroke: both ids report it enabled, as the menu does.
+    assert!(!app.session.active().unwrap().history.can_undo(), "the document has nothing to undo");
+    for id in ["edit.undo", "history.undo"] {
+        let undo = rows.iter().find(|row| row["id"] == id).unwrap_or_else(|| panic!("{id} is listed"));
+        assert_eq!((undo["enabled"].clone(), undo["disabledReason"].clone()), (json!(true), serde_json::Value::Null), "{id} is enabled: {undo}");
+    }
     let refused = call(&mut app, "engine.execute", json!({"command": "image.adjustments.invert"}));
     assert_eq!((refused["ok"].clone(), refused["errorCode"].clone()), (json!(false), json!("command_disabled")), "{refused}");
     assert_eq!(state(&app), (steps, 2), "nothing changed");
     let undone = call(&mut app, "engine.execute", json!({"command": "edit.undo"}));
     assert_eq!(undone["ok"], true, "{undone}");
     assert_eq!(state(&app), (steps, 1), "Undo takes back the last stroke and leaves the history");
+    // Its alias in the engine does the same, not the document's last step.
+    let undone = call(&mut app, "engine.execute", json!({"command": "history.undo"}));
+    assert_eq!(undone["ok"], true, "{undone}");
+    assert_eq!(state(&app), (steps, 0), "history.undo takes back the last stroke too");
+}
+
+/// A tool preset switches the tool, which drops the strokes, so waiting strokes hold it; the other tool presets commands run.
+#[test]
+fn waiting_strokes_hold_the_tool_preset_choice() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    wait_two_strokes(&mut app);
+    assert!(crate::retouch_ui::wait::blocks(&app, "tool.presets.select"));
+    assert!(!crate::retouch_ui::wait::blocks(&app, "tool.presets.list"));
 }
 
 /// The Actions panel's Play and the steps of a playback are held too: Invert in an action does not run under the strokes.

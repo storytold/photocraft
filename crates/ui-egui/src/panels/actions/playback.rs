@@ -5,7 +5,8 @@
 //! step dialog does (a [`super::PausedPlayback`] token holding the suspended history and recording), and
 //! [`tick`] resumes it once the wait is over, so the steps share one history state and the canvas
 //! redraws between them. Esc, the panel's Stop button, an edit of the action list or a new recording end
-//! it there, keeping the steps already applied. Programmatic playback never waits.
+//! it there, keeping the steps already applied. Remove strokes that wait hold the next step until they are applied or reset.
+//! Programmatic playback never waits.
 
 use craft::ui::contract::Bind;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
@@ -114,8 +115,9 @@ pub(crate) fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
         return;
     }
     let now = Instant::now();
-    // A dialog opened meanwhile (Playback Options itself, say) holds the next step until it closes.
-    if now < timer.due || app.dialog_open() {
+    // A dialog opened meanwhile (Playback Options itself, say) holds the next step until it closes, and so do waiting
+    // Remove strokes (#33029): the playback keeps its place and goes on after Apply or Reset instead of failing on a held step.
+    if now < timer.due || app.dialog_open() || crate::retouch_ui::bar::strokes_wait(app) {
         ctx.request_repaint_after(timer.due.saturating_duration_since(now).max(Duration::from_millis(100)));
         return;
     }

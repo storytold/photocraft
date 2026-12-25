@@ -246,7 +246,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         return on;
     }
     // Waiting Remove strokes can be taken back even when the document has no History entries (#12544).
-    if id == "edit.undo" && app.ui.tool == crate::state::Tool::Remove && !app.remove_pending.is_empty() {
+    if crate::retouch_ui::wait::takes_back_stroke(id) && crate::retouch_ui::bar::strokes_wait(app) {
         return true;
     }
     if id == "edit.undo" && crate::actions::library::edit_undo_label(app).is_some() {

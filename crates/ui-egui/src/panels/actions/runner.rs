@@ -551,8 +551,9 @@ impl ActionRunner for ShellRunner<'_> {
             return outcome;
         }
         // Strokes that came to wait since the playback began (a paced or resumed one) hold each step that would change the
-        // document under them or drop them (#33029).
-        if crate::retouch_ui::wait::blocks(self.app, id) {
+        // document under them or drop them (#33029). An Insert Menu Item step is held by the command it carries.
+        let held = if id == photocraft_engine::atn_cmds::MENU_ITEM { photocraft_engine::atn_cmds::menu_item_command(&p).unwrap_or(id) } else { id };
+        if crate::retouch_ui::wait::blocks(self.app, held) {
             return StepOutcome::Failed(tl!("Apply or reset the Remove strokes first").into());
         }
         match pause_menu_item(self.app, &PlayRef::of(action), i + 1, id, &p) {

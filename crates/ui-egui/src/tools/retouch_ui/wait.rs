@@ -12,10 +12,17 @@ pub(crate) fn blocks(app: &PhotocraftApp, id: &str) -> bool {
     super::bar::strokes_wait(app) && !available(id)
 }
 
+/// Whether command `id` is Undo, which takes back the last waiting stroke before it reaches the document's history:
+/// `edit.undo` and `history.undo`, its alias in the engine.
+pub(crate) fn takes_back_stroke(id: &str) -> bool {
+    matches!(id, "edit.undo" | "history.undo")
+}
+
 /// Whether command `id` still runs while Remove strokes wait. The Image, Layer, Type, Select and Filter menus are grey as
 /// a whole; File keeps Open Recent, Close, the plain saves and Exit; Edit keeps Undo (it takes back the last stroke) and
 /// Search; View, Window and Help keep what changes neither the document nor which one is shown. Commands outside the
-/// menus run, such as the brush size and hardness steps, except the tool choices, the colour swap and action playback.
+/// menus run, such as the brush size and hardness steps, except the tool choices (a tool preset too, which switches the
+/// tool), the colour swap and action playback.
 pub(crate) fn available(id: &str) -> bool {
     let Some((menu, item)) = id.split_once('.') else { return true };
     match menu {
@@ -35,6 +42,7 @@ pub(crate) fn available(id: &str) -> bool {
         }
         "help" => !matches!(item, "about" | "systemInfo"),
         "tools" => !["select.", "nextInGroup."].iter().any(|start| item.starts_with(start)) && item != "swapColors",
+        "tool" => item != "presets.select",
         "plugin" => false,
         "actions" => item != "play",
         _ => true,
