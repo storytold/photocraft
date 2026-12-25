@@ -72,10 +72,16 @@ fn decode_text(data: &[u8]) -> String {
     } else {
         data.iter().map(|&c| c as char).collect()
     };
-    s.trim_end_matches('\0').replace("\r\n", "\n").replace('\r', "\n")
+    app_newlines(s.trim_end_matches('\0'))
 }
 
-fn normalized_text(s: &str) -> impl Iterator<Item = char> + '_ {
+/// Text read from a file with the app's line breaks: CRLF and CR become LF.
+pub(crate) fn app_newlines(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// Text with the line breaks a PSD or PDF note holds: LF and CRLF become CR.
+pub(crate) fn normalized_text(s: &str) -> impl Iterator<Item = char> + '_ {
     let mut previous_cr = false;
     s.chars().filter_map(move |c| {
         let skip = previous_cr && c == '\n';
@@ -130,6 +136,11 @@ pub fn parse_anno(data: &[u8]) -> Option<Vec<Note>> {
     Some(parse_entries(data)?.into_iter().filter_map(|e| if let Entry::Text(n) = e { Some(n) } else { None }).collect())
 }
 
+/// The popup written for a note that stores none: 240 × 140 pixels, at the icon + (20, 20).
+pub(crate) fn default_popup([x, y]: [f64; 2]) -> [f64; 4] {
+    [x + 20.0, y + 20.0, x + 260.0, y + 160.0]
+}
+
 fn write_note(n: &Note) -> craft_psd::Result<Vec<u8>> {
     let limits = craft_psd::annotations::Limits::default();
     // Bound temporary text normalization before the shared fallible writer allocates.
@@ -137,7 +148,7 @@ fn write_note(n: &Note) -> craft_psd::Result<Vec<u8>> {
         return Err(craft_psd::PsdError::LimitExceeded("annotation text"));
     }
     let (x, y) = (n.position[0].round() as i32, n.position[1].round() as i32);
-    let pp = if n.popup == [0.0; 4] { [n.position[0] + 20.0, n.position[1] + 20.0, n.position[0] + 260.0, n.position[1] + 160.0] } else { n.popup };
+    let pp = if n.popup == [0.0; 4] { default_popup(n.position) } else { n.popup };
     let rgb = n.color.to_rgb();
     let author = pascal_bytes(&n.author);
     let modified = pascal_bytes(&n.modified);
@@ -184,6 +195,18 @@ pub fn write_anno(notes: &[Note], raw_extra: &[Vec<u8>]) -> craft_psd::Result<Ve
     }
     let refs: Vec<&[u8]> = owned.iter().chain(raw_extra).map(Vec::as_slice).collect();
     craft_psd::annotations::write(&refs, limits)
+}
+
+/// Whether `doc` with `more` notes added still fits the `Anno` block a PSD save writes (4096
+/// records, 16 MiB), counting the records kept beside its notes.
+pub fn check_note_limits(doc: &Document, more: &[Note]) -> Result<(), crate::IoError> {
+    let kept = doc.metadata.psd_global_blocks.iter().find(|(_, k, _)| *k == ANNO).and_then(|(_, _, d)| parse_entries(d));
+    let extra: Vec<Vec<u8>> = kept.unwrap_or_default().into_iter().filter_map(|e| if let Entry::Raw(r) = e { Some(r) } else { None }).collect();
+    let notes: Vec<Note> = doc.notes.iter().chain(more).cloned().collect();
+    write_anno(&notes, &extra).map(drop).map_err(|e| match e {
+        craft_psd::PsdError::OutOfMemory(what) => crate::IoError::OutOfMemory(what.to_string()),
+        _ => crate::IoError::OverLimit("with the document's own notes, these would be more than a PSD can hold (4096 notes, 16 MiB of note data)".into()),
+    })
 }
 
 /// The document's notes from its raw global blocks (empty when there is no `Anno` block).
