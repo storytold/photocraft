@@ -265,6 +265,8 @@ pub(crate) fn step_icon(step: &str) -> IconId {
         "Patch Selection" | "Content-Aware Move Selection" => "adjustments",
         // The Layers panel's controls (layer.setProps).
         "Master Opacity Change" | "Fill Opacity Change" | "Blending Change" => "layers",
+        // The Layers panel's fx drag (layer.layerStyle.transferEffects).
+        "Move all layer effects" | "Duplicate all layer effects" => "layers",
         s if s.contains("Layer") => "layers",
         s if s.contains("Select") || s.contains("Marquee") || s.contains("Deselect") || s.contains("Lasso") => "rect_dashed",
         // The selections the Patch and Content-Aware Move tools draw (select.lasso's historyName).
