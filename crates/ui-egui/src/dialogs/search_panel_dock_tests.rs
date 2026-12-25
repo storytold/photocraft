@@ -60,9 +60,11 @@ fn the_panel_docks_beside_the_panels_and_leaves_the_keys_to_the_app_until_its_fi
     h.event(Event::Text("lev".into()));
     h.run_steps(6);
     assert!(h.query_all_by_role(Role::ListBoxOption).any(|n| n.accesskit_node().label().is_some_and(|s| s.starts_with("Levels"))));
-    // An empty field passes Escape on, but the canvas does not take it while the panel has the keyboard.
-    h.key_press(Key::Escape);
-    h.run_steps(4);
+    // The first Escape hides the results, the second clears the field (#26539).
+    for _ in 0..2 {
+        h.key_press(Key::Escape);
+        h.run_steps(4);
+    }
     assert_eq!(h.get_by_label("Search commands").value().as_deref(), Some(""));
     assert!(h.state().ui.palette.open, "Escape leaves the panel open");
     h.get_by_label("Close Search").click();
