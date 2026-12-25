@@ -57,22 +57,45 @@ fn a_played_action_step_keeps_the_name_when_each_step_is_its_own_state() {
     assert_eq!(history(&s).last().map(String::as_str), Some("Make Layer"), "{:?}", history(&s));
 }
 
-/// Convert Background O to a layer, then a normal layer A to the Background: the new Background takes
-/// O's id, so the variable and the saved ⌥-click solo state that named A follow it (#12621).
+/// The names of the document's variables, and the variables the values of its first data set name.
+fn variables(s: &Session) -> (Vec<String>, Vec<String>) {
+    let vars = &s.active().unwrap().doc.variables;
+    (vars.defs.iter().map(|d| d.name.clone()).collect(), vars.data_sets[0].values.iter().map(|v| v.variable.clone()).collect())
+}
+
+/// Convert Background O to a layer, then a normal layer A to the Background: the new Background takes O's id, and
+/// the saved ⌥-click solo state that named A follows it (#12621). The Background takes no variable: A's variable
+/// goes, with its data set value, in the same step, so Undo brings it back (#26715). B's variable stays, and Define
+/// with the variables listed then succeeds.
 #[test]
 fn background_from_layer_retargets_variables_and_the_saved_solo_state() {
     let mut s = document_with_background();
     s.execute(CMD, json!({})).unwrap();
     let a = s.execute("layer.new.layer", json!({"name": "A"})).unwrap()["layer"].as_u64().unwrap();
-    s.execute("image.variables.define", json!({"defs": [{"name": "Shown", "layer": a, "type": "visibility"}]})).unwrap();
+    let b = s.execute("layer.new.layer", json!({"name": "B"})).unwrap()["layer"].as_u64().unwrap();
+    let defs = [json!({"name": "Shown", "layer": a, "type": "visibility"}), json!({"name": "Other", "layer": b, "type": "visibility"})];
+    s.execute("image.variables.define", json!({"defs": defs})).unwrap();
+    let values = [json!({"variable": "Shown", "kind": "visibility", "value": false}), json!({"variable": "Other", "kind": "visibility", "value": true})];
+    s.execute("image.variables.dataSets", json!({"dataSets": [{"name": "Set 1", "values": values}]})).unwrap();
+    let before = variables(&s);
     s.execute("layer.showOnly", json!({"layer": a})).unwrap();
     s.execute("layer.new.backgroundFromLayer", json!({"layer": a})).unwrap();
     let background = s.active().unwrap().doc.background().map(|l| l.id).expect("A became the Background");
     assert_ne!(background.0, a, "the Background took the earlier Background's id");
-    assert_eq!(s.active().unwrap().doc.variables.defs[0].layer, background, "the variable follows the converted layer");
+    let after = (vec!["Other".to_string()], vec!["Other".to_string()]);
+    assert_eq!(variables(&s), after, "A's variable and its value go, B's stay");
     let solo = s.active().unwrap().show_only.clone().expect("the solo state is kept");
     assert_eq!(solo.0, background, "the saved solo layer follows the conversion");
     assert!(solo.1.iter().all(|(id, _)| id.0 != a), "no saved row names the removed id");
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(variables(&s), before, "undo brings the variable and its value back");
+    assert!(s.active().unwrap().doc.variables.defs.iter().any(|d| d.name == "Shown" && d.layer.0 == a), "on layer A");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(variables(&s), after, "redo drops them again");
+
+    let listed = s.execute("variables.list", json!({})).unwrap()["defs"].clone();
+    s.execute("image.variables.define", json!({"defs": listed})).expect("Define with the listed variables succeeds");
 }
 
 fn layer_visible(s: &Session, id: u64) -> bool {

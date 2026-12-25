@@ -2,14 +2,20 @@ use photocraft_doc::{LayerId, SliceOrigin};
 use photocraft_engine::Session;
 use serde_json::json;
 
+/// A layer "Art" with a stroke, a layer-based slice and a Visibility variable `v`, above a layer "Kept" with a
+/// Visibility variable `kept`, and one data set with a value for each.
 fn art() -> (Session, LayerId) {
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 40, "height": 30})).unwrap();
+    let kept = s.execute("layer.new.layer", json!({"name": "Kept"})).unwrap()["layer"].as_u64().unwrap();
     s.execute("layer.new.layer", json!({"name": "Art"})).unwrap();
     let id = s.active().unwrap().active_layer.unwrap();
     s.execute("paint.stroke", json!({"points": [[5, 10], [20, 10]], "size": 8, "hardness": 1.0, "color": "#ff0000"})).unwrap();
     s.execute("layer.newLayerBasedSlice", json!({})).unwrap();
-    s.execute("image.variables.define", json!({"defs": [{"name": "v", "layer": id.0, "type": "visibility"}]})).unwrap();
+    let defs = [json!({"name": "v", "layer": id.0, "type": "visibility"}), json!({"name": "kept", "layer": kept, "type": "visibility"})];
+    s.execute("image.variables.define", json!({"defs": defs})).unwrap();
+    let values = [json!({"variable": "v", "kind": "visibility", "value": false}), json!({"variable": "kept", "kind": "visibility", "value": true})];
+    s.execute("image.variables.dataSets", json!({"dataSets": [{"name": "Set 1", "values": values}]})).unwrap();
     (s, id)
 }
 
@@ -17,20 +23,35 @@ fn references_point_at(s: &Session, id: LayerId) -> bool {
     let doc = &s.active().unwrap().doc;
     let slice = doc.slices.list.iter().any(|sl| sl.origin == SliceOrigin::Layer && sl.layer == Some(id));
     let comps = doc.layer_comps.iter().all(|c| c.states.iter().any(|st| st.layer == id));
-    let vars = doc.variables.defs.iter().all(|d| d.layer == id);
-    slice && comps && vars
+    slice && comps
 }
 
+/// The names of the document's variables with their layers, and the variables the data set's values name.
+fn variables(s: &Session) -> (Vec<(String, LayerId)>, Vec<String>) {
+    let vars = &s.active().unwrap().doc.variables;
+    (vars.defs.iter().map(|d| (d.name.clone(), d.layer)).collect(), vars.data_sets[0].values.iter().map(|v| v.variable.clone()).collect())
+}
+
+/// The converted layer's slice and comps follow it to the smart object. Its variables go, with their data set values,
+/// as in the reference application (#26715), and Undo brings them back; Define with the variables listed then succeeds.
 #[test]
 fn converting_a_layer_keeps_its_slice_comps_and_variables() {
     for cmd in ["layer.smartObjects.convertToSmartObject", "filter.convertForSmartFilters"] {
         let (mut s, id) = art();
         s.execute("layerComp.new", json!({"name": "A", "visibility": true, "position": true, "appearance": true})).unwrap();
+        let before = variables(&s);
         s.execute(cmd, json!({})).unwrap();
         let smart = s.active().unwrap().active_layer.unwrap();
         assert!(references_point_at(&s, smart), "{cmd} left references on the old layer");
+        let (defs, values) = variables(&s);
+        assert!(defs.iter().all(|(name, _)| name == "kept") && !defs.is_empty(), "{cmd}: only the other layer's variable stays: {defs:?}");
+        assert_eq!(values, ["kept"], "{cmd}: the converted layer's value goes");
         s.execute("edit.undo", json!({})).unwrap();
         assert!(references_point_at(&s, id), "{cmd}: undo restores the original references");
+        assert_eq!(variables(&s), before, "{cmd}: undo brings the variable and its value back");
+        s.execute("edit.redo", json!({})).unwrap();
+        let listed = s.execute("variables.list", json!({})).unwrap()["defs"].clone();
+        s.execute("image.variables.define", json!({"defs": listed})).unwrap_or_else(|e| panic!("{cmd}: Define with the listed variables: {e}"));
     }
 }
 
