@@ -167,7 +167,8 @@ fn targeting_one_ink_edits_that_ink_alone_and_shows_only_it() {
         assert_eq!((0..3).map(|i| v.alpha_shown(i)).collect::<Vec<_>>(), [false, true, false], "only Magenta is visible");
     }
     let before = plates(&s, 50, 50);
-    let gray = if before[1] < 0.5 { "#ffffff" } else { "#000000" };
+    // The plate stores ink and black is full ink (#28466).
+    let gray = if before[1] < 0.5 { "#000000" } else { "#ffffff" };
     s.execute("edit.fill", json!({"color": gray})).unwrap();
     let after = plates(&s, 50, 50);
     assert_ne!(before[1], after[1], "Magenta changed");
