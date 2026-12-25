@@ -35,6 +35,8 @@
 
 mod system;
 
+#[cfg(test)]
+pub(crate) use system::as_on_web;
 pub use system::{decimal_separator, system_lang};
 
 use std::cell::Cell;
@@ -224,7 +226,7 @@ impl Lang {
     /// and that this build can draw ([`offered`]).
     pub fn from_code(code: &str) -> Option<Lang> {
         let info = LANGUAGES.iter().find(|l| l.code.eq_ignore_ascii_case(code))?;
-        if !offered(info.code, cfg!(target_arch = "wasm32"), |code| photocraft_text::served::fallback_for_language(code).is_some()) {
+        if !offered(info.code, system::on_web(), |code| photocraft_text::served::fallback_for_language(code).is_some()) {
             return None;
         }
         I18N.from_code(info.code).map(|lang| Lang { lang, catalogs: None })

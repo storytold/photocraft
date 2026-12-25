@@ -31,6 +31,21 @@ fn the_web_offers_indian_languages_only_with_a_served_font() {
     assert!(offered("fr", true, |_| false));
 }
 
+/// Auto on the web passes over a language without a font to the reader's next one, not to English.
+#[test]
+fn auto_on_the_web_tries_the_next_browser_language() {
+    if !needs_catalogs() {
+        return;
+    }
+    let auto = |tags: &[&str]| system::with_system_tags(tags, || Lang::from_pref("auto"));
+    assert_eq!(auto(&["ml-IN", "fr"]), lang("ml"), "the desktop");
+    system::as_on_web(|| {
+        assert_eq!(auto(&["ml-IN", "fr"]), lang("fr"));
+        assert_eq!(auto(&["ml-IN", "gu", "en-IN", "fr"]), Lang::EN);
+        assert_eq!(auto(&["ml-IN"]), Lang::EN);
+    });
+}
+
 /// Gujarati, Kannada, Malayalam and Odia: regional tags resolve, and neighbouring languages don't.
 #[test]
 fn indian_language_tags_resolve() {
