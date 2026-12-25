@@ -1175,8 +1175,9 @@ fn a_drag_just_outside_a_paragraph_box_turns_it() {
     let caret = h.state().ui.text_edit.as_ref().unwrap().caret;
     let zoom = f64::from(h.state().point_zoom());
     let count = history_len(&h);
-    // From beside the right side, then from diagonally off a corner of the turned box; an eighth of a turn each.
-    for corner in [false, true] {
+    // An eighth of a turn each: from beside the right side; from there on the turned box, inside its upright bounds,
+    // where the editor takes presses too; and from off a corner.
+    for corner in [false, false, true] {
         let f = frame_of(h.state_mut()).unwrap();
         let q = f.quad;
         let centre = [(q[0][0] + q[2][0]) / 2.0, (q[0][1] + q[2][1]) / 2.0];
@@ -1194,11 +1195,6 @@ fn a_drag_just_outside_a_paragraph_box_turns_it() {
             assert!((now[0] - want[0]).hypot(now[1] - want[1]) < 0.5, "corner {corner}: {now:?}, turned about the centre is {want:?}");
         }
     }
-    // Beside a side of the turned box, inside its upright bounds, the press is not the editor's.
-    let q = frame_of(h.state_mut()).unwrap().quad;
-    let before = text(h.state(), id).transform;
-    transform_drag(&mut h, frame_point(h.state(), q[0]) + egui::vec2(0.0, -20.0), frame_point(h.state(), q[1]), Modifiers::NONE, false);
-    assert_ne!(text(h.state(), id).transform, before, "a turned box turns on");
     assert_eq!(h.state().ui.text_edit.as_ref().map(|e| (e.layer, e.caret)), Some((id.0, caret)), "still typing at the caret");
     assert_eq!((text(h.state(), id).text, text(h.state(), id).shape), (original.text.clone(), original.shape.clone()));
     h.run_steps(1);

@@ -74,7 +74,8 @@ pub(crate) fn whole_box(app: &PhotocraftApp, mods: Mods) -> bool {
 /// Where in the stack of the edit's controls the transform box stands ([`show`] is called once at each).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
-    /// Under the text editor: the reach just outside the text, so a press on the text is the editor's.
+    /// Under the text editor: the reach just outside the text, so a press on the text is the editor's. A warped
+    /// paragraph box's too.
     UnderEditor,
     /// Over the editor and under the frame's handles: the reach that turns a paragraph box. The editor takes presses in
     /// the upright bounds of a turned box, which reach past its sides.
@@ -303,14 +304,22 @@ pub(crate) fn finish(app: &mut PhotocraftApp) {
     let _ = t.session.commit();
     cancel_drag(app);
     let pivot = t.session.pivot();
-    app.ui.type_transform_pivot = Some([pivot.x, pivot.y]);
+    if !t.from_reach {
+        app.ui.type_transform_pivot = Some([pivot.x, pivot.y]);
+    }
     let Some(transform) = affine(&t) else { return };
     // A move rounds the text's offset to whole pixels (#11829); the reference point goes with the text, not the box.
     let r = t.session.rect();
     let corner = transform.apply(Point::new(r.x0, r.y0));
     let [a, ..] = t.session.quad();
     let pivot = [pivot.x + corner.x - a.x, pivot.y + corner.y - a.y];
-    if pivot.iter().all(|v| v.is_finite()) {
+    if t.from_reach {
+        // The reach has no reference point of its own: one the user placed earlier goes with the text.
+        app.ui.type_transform_pivot = app.ui.type_transform_pivot.and_then(|[x, y]| {
+            let p = transform.apply(t.original.inverse()?.apply(Point::new(x, y)));
+            (p.x.is_finite() && p.y.is_finite()).then_some([p.x, p.y])
+        });
+    } else if pivot.iter().all(|v| v.is_finite()) {
         app.ui.type_transform_pivot = Some(pivot);
     }
     // Pivot-only and out-and-back gestures leave no history entry, even in an untouched session. The pointer reaches

@@ -127,8 +127,8 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     let mut place = app.ui.panels.task_bar;
     let output = TaskBar::new(label(tl!("Contextual Task Bar")), &corners, Bind::bound(&mut place))
         .side(Side::Below, Align::Start)
-        // Clear of the presses just outside the box that turn it (#33075), about as far down as the reference
-        // application's bar.
+        // About as far down as the reference application's bar, which leaves room under the box for a press that turns
+        // it (#33075).
         .hang_gap(TaskBarHang::ClearOfHandles)
         .leading_more_action(label(tl!("More Properties")))
         .show(ui, area, |ui, cx| {

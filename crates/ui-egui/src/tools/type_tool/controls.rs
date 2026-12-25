@@ -1,8 +1,8 @@
 //! The Type tool's controls over the canvas while a text edit is open: the Type Mask tint, the text frame of a
 //! paragraph box (or the outline of an area, or the baselines of point and path text), the text editor, and the type
 //! transform's box. They are shown in the canvas body, before the tool host runs, in the order that decides who takes a
-//! press: the move zone of the transform sits under the editor, the zone that turns a paragraph box over it, the frame's
-//! handles over both, and the shown transform box is above them all.
+//! press: the move zone of the transform sits under the editor, the zone that turns a paragraph box over it (under it
+//! for a warped box), the frame's handles over both, and the shown transform box is above them all.
 //!
 //! Each control reports this pass's own events only (a second pass of a frame gets none), so nothing here applies an
 //! input twice.
