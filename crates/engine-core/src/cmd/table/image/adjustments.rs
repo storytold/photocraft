@@ -39,7 +39,7 @@ pub fn specs() -> Vec<CommandSpec> {
         (
             "colorBalance",
             "Color Balance…",
-            r##"{"shadows":json,"midtones":json,"highlights":json,"preserveLuminosity":bool=true} (each tone [cyan-red, magenta-green, yellow-blue] in -100..100)"##,
+            r##"{"shadows":json,"midtones":json,"highlights":json,"preserveLuminosity":bool=true} (each tone [cyan-red, magenta-green, yellow-blue] in -100..100; new layers default Preserve Luminosity to the last session choice, except when an Action or batch plays back, where it is checked)"##,
         ),
         (
             "blackWhite",
@@ -338,6 +338,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 } else {
                     adj
                 };
+                // Only an explicit, successful Color Balance operation changes the shared choice. Dialogs
+                // send this checkbox even when all tones are neutral.
+                let color_balance_choice = if kind == "colorBalance" { p.get("preserveLuminosity").and_then(Value::as_bool) } else { None };
                 // A neutral Color Balance on a pixel layer leaves History and Redo alone.
                 // Action playback and isolated targets keep their ordinary edit path.
                 if matches!(&adj, photocraft_doc::Adjustment::ColorBalance { shadows, midtones, highlights, .. }
@@ -350,6 +353,9 @@ pub fn specs() -> Vec<CommandSpec> {
                     let doc = &s.active().ok_or(crate::EngineError::NoDocument)?.doc;
                     crate::cmd::check_pixels_unlocked(doc, id)?;
                     if matches!(doc.layer(id).map(|layer| &layer.content), Some(photocraft_doc::LayerContent::Raster(_))) {
+                        if let Some(choice) = color_balance_choice {
+                            s.edit_state.color_balance_preserve_luminosity = Some(choice);
+                        }
                         return Ok(Value::Null);
                     }
                 }
@@ -364,11 +370,16 @@ pub fn specs() -> Vec<CommandSpec> {
                 // A smart object records the adjustment as a smart filter (Photoshop), which
                 // re-runs from the source instead of baking into a copy of the pixels.
                 // The filter takes the layer name ("Color and vibrance"), while pixels keep "Vibrance".
-                if crate::adjust_cmds::adjust_as_smart_filter(s, &kind, adj.layer_label(), recorded.as_ref().unwrap_or(p))? {
-                    return Ok(crate::adjust_params::with_warnings(Value::Null, warnings));
-                }
                 let label = adj.label().to_string();
-                Ok(crate::adjust_params::with_warnings(destructive_adjust(s, &label, adj, p)?, warnings))
+                let result = if crate::adjust_cmds::adjust_as_smart_filter(s, &kind, adj.layer_label(), recorded.as_ref().unwrap_or(p))? {
+                    Value::Null
+                } else {
+                    destructive_adjust(s, &label, adj, p)?
+                };
+                if let Some(choice) = color_balance_choice {
+                    s.edit_state.color_balance_preserve_luminosity = Some(choice);
+                }
+                Ok(crate::adjust_params::with_warnings(result, warnings))
             },
             journal: true,
         });
