@@ -316,6 +316,7 @@ impl Session {
             .or_else(|| smart_cmds::explicit_convert_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_replace_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_export_enabled(self, spec.id, params))
+            .or_else(|| crate::layer_menu_cmds::explicit_mask_from_transparency_enabled(self, spec.id, params))
             .unwrap_or_else(|| (spec.enabled)(self))
     }
 

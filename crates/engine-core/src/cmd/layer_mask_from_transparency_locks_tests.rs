@@ -29,3 +29,25 @@ fn from_transparency_respects_the_layers_own_pixel_locks() {
         assert_eq!(d.history.past_len(), steps);
     }
 }
+
+#[test]
+fn from_transparency_naming_a_layer_is_judged_on_that_layer() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 12, "height": 12})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let named = json!({"layer": s.active().unwrap().active_layer.unwrap().0});
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let locked = json!({"layer": s.active().unwrap().active_layer.unwrap().0});
+    s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+
+    // The active layer is locked, the named one isn't.
+    assert!(!s.is_enabled(FROM_ALPHA));
+    assert!(s.is_enabled_with(FROM_ALPHA, &named), "{:?}", s.disabled_reason_with(FROM_ALPHA, &named));
+    assert!(!s.is_enabled_with(FROM_ALPHA, &json!({"layer": u64::MAX})));
+    s.execute(FROM_ALPHA, named.clone()).unwrap();
+
+    // And the other way round.
+    s.execute("layer.select", named).unwrap();
+    assert!(!s.is_enabled_with(FROM_ALPHA, &locked));
+    assert!(s.execute(FROM_ALPHA, locked).is_err());
+}
