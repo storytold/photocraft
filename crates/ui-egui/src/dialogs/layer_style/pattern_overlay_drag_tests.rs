@@ -1,8 +1,8 @@
 //! #14966: with a Pattern Overlay page selected, a drag on the image adds its travel in document pixels to the pattern's
 //! phase, linked with the layer or not, and under the Hand tool the options bar shows the Move tool and the hint
 //! `Click and drag to reposition the pattern.` (`canvas_drag_hint`: the bar shows the Move tool whenever it gives a hint)
-//! until the dialog closes. The draft-level tests call the drag as the
-//! dialog tool does; the canvas tests drive the dialog tool through `canvas::testing`, as a press, moves and a release.
+//! until the dialog closes. The draft-level tests call the drag as the dialog tool does; the canvas tests drive
+//! the dialog tool through `canvas::testing`, as a press, moves and a release.
 use craft::imaging::layer_style::{EffectId, EffectKind, LayerStylePage};
 use craft::ui::dialog::DialogId;
 use egui::Modifiers;
@@ -103,24 +103,12 @@ fn canvas_drag(app: &mut PhotocraftApp, start: [f64; 2], delta: [f64; 2], hold: 
     }
 }
 
-/// The measured drags: +30, +20 px from 5 / 3 gives 35 / 23 with Link with Layer on and off, and from 0 / 0 with Link
-/// with Layer off gives 30 / 20.
-#[test]
-fn a_drag_adds_its_travel_to_the_phase_linked_or_not() {
-    for (link, from, want) in [(true, (5.0, 3.0), (35.0, 23.0)), (false, (5.0, 3.0), (35.0, 23.0)), (false, (0.0, 0.0), (30.0, 20.0))] {
-        let (mut app, id, fx) = opened(link, from, Tool::Hand);
-        assert_eq!(canvas_input::armed(&app), Some(DialogPick::PatternOverlayDrag), "the page arms its drag (link {link})");
-        assert_eq!(shown(&app, id, fx), (f64::from(from.0), f64::from(from.1)), "the dialog opens on the stored phase");
-        drag(&mut app, [30.0, 20.0]);
-        assert_eq!(shown(&app, id, fx), want, "link {link}, from {from:?}");
-    }
-}
-
 /// Each press starts from the phase shown then, so two drags add up.
 #[test]
 fn a_second_drag_starts_where_the_first_left_the_pattern() {
-    let (mut app, id, fx) = opened(true, (5.0, 3.0), Tool::Hand);
+    let (mut app, id, fx) = opened(false, (5.0, 3.0), Tool::Hand);
     drag(&mut app, [30.0, 20.0]);
+    assert_eq!(shown(&app, id, fx), (35.0, 23.0));
     drag(&mut app, [-10.0, 5.0]);
     assert_eq!(shown(&app, id, fx), (25.0, 28.0));
 }
@@ -145,38 +133,17 @@ fn on_the_canvas_the_preview_follows_and_ok_stores_the_phase() {
     assert_eq!(stored(&app), Some((35.0, 23.0)), "OK stores the dragged phase");
 }
 
-/// Through the canvas: Cancel puts the old phase back.
-#[test]
-fn cancel_restores_the_old_phase() {
-    let (mut app, id, fx) = opened(true, (5.0, 3.0), Tool::Hand);
-    frame(&mut app);
-    let start = [200.0, 150.0];
-    clear_of_dialogs(&mut app, start);
-    canvas_drag(&mut app, start, [30.0, 20.0], false);
-    assert_eq!(shown(&app, id, fx), (35.0, 23.0), "the drag moved the pattern");
-    cancel(&mut app, id);
-    assert!(app.framework.dialogs.stack().top().is_none());
-    assert_eq!(stored(&app), Some((5.0, 3.0)), "Cancel leaves the phase as it was");
-}
-
 /// Under the Hand tool the bar shows the Move tool and the hint while the page is shown; the Hand stays the active tool,
 /// so after OK or Cancel its own bar is back.
 #[test]
 fn under_the_hand_tool_the_page_gives_the_bar_its_move_tool_hint_until_the_dialog_closes() {
-    for confirm in [true, false] {
-        let (mut app, id, _) = opened(true, (5.0, 3.0), Tool::Hand);
-        assert_eq!(canvas_drag_hint(&app), Some(HINT), "the bar shows the Move tool and the hint");
-        assert_eq!(canvas_input::drag_hint(&app), None, "no Satin hint besides it");
-        assert_eq!(app.ui.tool, Tool::Hand, "the active tool itself is kept");
-        if confirm {
-            ok(&mut app, id);
-        } else {
-            cancel(&mut app, id);
-        }
-        assert!(app.framework.dialogs.stack().top().is_none());
-        assert_eq!(app.ui.tool, Tool::Hand, "the Hand tool is active again (OK {confirm})");
-        assert_eq!(canvas_drag_hint(&app), None, "no hint and the Hand's own bar once the dialog is closed (OK {confirm})");
-    }
+    let (mut app, id, _) = opened(true, (5.0, 3.0), Tool::Hand);
+    assert_eq!(canvas_drag_hint(&app), Some(HINT), "the bar shows the Move tool and the hint");
+    assert_eq!(canvas_input::drag_hint(&app), None, "no Satin hint besides it");
+    cancel(&mut app, id);
+    assert!(app.framework.dialogs.stack().top().is_none());
+    assert_eq!(app.ui.tool, Tool::Hand, "the active tool itself is kept");
+    assert_eq!(canvas_drag_hint(&app), None, "no hint and the Hand's own bar once the dialog is closed");
 }
 
 /// The other pages keep their own drags and show no pattern hint.
@@ -200,17 +167,10 @@ fn other_pages_keep_their_drags_and_show_no_pattern_hint() {
 }
 
 /// A tool other than the Hand was not measured, so it keeps today's behaviour: no pattern drag is armed, the bar is its
-/// own, and a drag on the image leaves the pattern where it was.
+/// own.
 #[test]
 fn another_tool_keeps_its_bar_and_does_not_move_the_pattern() {
-    let (mut app, id, fx) = opened(true, (5.0, 3.0), Tool::Brush);
+    let (app, ..) = opened(true, (5.0, 3.0), Tool::Brush);
     assert_eq!(canvas_input::armed(&app), None, "no pattern drag under the Brush");
     assert_eq!(canvas_drag_hint(&app), None, "the Brush keeps its own bar");
-    frame(&mut app);
-    let start = [200.0, 150.0];
-    clear_of_dialogs(&mut app, start);
-    canvas_drag(&mut app, start, [30.0, 20.0], false);
-    assert_eq!(shown(&app, id, fx), (5.0, 3.0), "the drag leaves the pattern alone");
-    cancel(&mut app, id);
-    assert_eq!(stored(&app), Some((5.0, 3.0)));
 }

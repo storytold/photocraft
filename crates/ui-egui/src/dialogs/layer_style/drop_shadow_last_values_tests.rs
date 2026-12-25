@@ -1,12 +1,11 @@
 //! #14877: a new Drop Shadow starts with the values of the last Drop Shadow committed with OK, also on another
-//! document, with that document's Global Light angle; Cancel doesn't change them, and Reset to Default still gives
-//! the factory values.
+//! document, with that document's Global Light angle. Cancel and Reset to Default take
+//! the same path for every kind: `inner_shadow_last_values_tests`.
 
 use craft::imaging::layer_style::{EffectKind, StyleValue};
 use serde_json::json;
 
-use super::reset_to_default;
-use super::tests::{app_with_layer, cancel, defaults, draft, edit, first_of, ok};
+use super::tests::{app_with_layer, cancel, draft, edit, first_of, ok};
 use super::{DialogId, open};
 use crate::PhotocraftApp;
 
@@ -58,29 +57,4 @@ fn a_new_drop_shadow_starts_with_the_last_committed_values_and_the_documents_lig
     let id = new_shadow(&mut app);
     assert_eq!(values(&app, id), vec![Some(50.0), Some(10.0), Some(20.0), Some(15.0)], "factory was {factory:?}");
     assert_eq!(angle(&app, id), Some(30.0), "the angle is the new document's Global Light");
-}
-
-#[test]
-fn cancel_does_not_change_the_starting_values() {
-    let mut app = app_with_layer(48);
-    commit_shadow(&mut app);
-    other_document(&mut app, 120.0);
-    let id = new_shadow(&mut app);
-    let shadow = first_of(&app, id, EffectKind::DropShadow);
-    edit(&mut app, id, |d| d.set_param(shadow, "opacity", StyleValue::Number(90.0)));
-    cancel(&mut app, id);
-    let id = new_shadow(&mut app);
-    assert_eq!(values(&app, id)[0], Some(50.0), "the cancelled 90 is not reused");
-}
-
-#[test]
-fn reset_to_default_still_gives_the_factory_values() {
-    let mut app = app_with_layer(48);
-    commit_shadow(&mut app);
-    other_document(&mut app, 120.0);
-    let id = new_shadow(&mut app);
-    let shadow = first_of(&app, id, EffectKind::DropShadow);
-    reset_to_default(&mut app, id, shadow);
-    let want = defaults(EffectKind::DropShadow);
-    assert_eq!(values(&app, id), KEYS.iter().map(|k| want.number(k)).collect::<Vec<_>>());
 }

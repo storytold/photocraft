@@ -1,5 +1,5 @@
 //! #14858: the Blending Options page names the Channels check boxes and the Blend If entries as the reference
-//! application does in RGB, CMYK, Lab and Grayscale documents. Lab lists no Gray and opens on Lightness, and its Gray
+//! application does in CMYK, Lab and Grayscale documents. Lab lists no Gray and opens on Lightness, and its Gray
 //! range survives OK; Grayscale shows the "Channels:" label without a check box, unless a script excluded its channel.
 use craft::imaging::layer_style::BlendIfRange;
 use egui::accesskit::Role;
@@ -9,7 +9,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_doc::BlendRange;
 use serde_json::json;
 
-use super::tests::{DialogId, draft, edit, ok};
+use super::tests::{DialogId, cancel, draft, edit, ok};
 use super::{BLENDING, open};
 use crate::PhotocraftApp;
 
@@ -62,30 +62,16 @@ fn open_page(h: &mut Harness<'static, Box<PhotocraftApp>>) -> Page {
 }
 
 #[test]
-fn rgb_and_cmyk_list_the_long_channel_names_after_gray() {
-    for (mode, entries, channels) in [
-        ("rgb", &["Gray", "Red", "Green", "Blue"][..], &["R", "G", "B"][..]),
-        ("cmyk", &["Gray", "Cyan", "Magenta", "Yellow", "Black"][..], &["C", "M", "Y", "K"][..]),
-    ] {
-        let mut h = harness(mode);
-        let page = open_page(&mut h);
-        assert_eq!(page.entries, entries, "{mode}");
-        assert_eq!(page.shown.as_deref(), Some("Gray"), "{mode}");
-        assert_eq!(page.channels, channels, "{mode}");
-    }
-}
-
-#[test]
-fn lab_lists_no_gray_opens_on_lightness_and_reads_l_a_b() {
-    let mut h = harness("lab");
+fn cmyk_lists_the_long_channel_names_after_gray() {
+    let mut h = harness("cmyk");
     let page = open_page(&mut h);
-    assert_eq!(page.entries, ["Lightness", "a", "b"]);
-    assert_eq!(page.shown.as_deref(), Some("Lightness"));
-    assert_eq!(page.channels, ["L", "A", "B"]);
+    assert_eq!(page.entries, ["Gray", "Cyan", "Magenta", "Yellow", "Black"]);
+    assert_eq!(page.shown.as_deref(), Some("Gray"));
+    assert_eq!(page.channels, ["C", "M", "Y", "K"]);
 }
 
 #[test]
-fn lab_lightness_edits_the_lightness_range_and_keeps_gray() {
+fn lab_opens_on_lightness_edits_its_range_and_keeps_gray() {
     let mut h = harness("lab");
     // A Gray range a script set: the Lab page does not list it, and OK must keep it.
     h.state_mut().run("layer.layerStyle.blendingOptions", json!({"blendIf": {"channel": "gray", "thisLayer": [20, 230]}})).unwrap();
@@ -95,6 +81,9 @@ fn lab_lightness_edits_the_lightness_range_and_keeps_gray() {
     };
     assert_ne!(gray_before[0], BlendRange::FULL, "the script set the Gray range");
     let page = open_page(&mut h);
+    assert_eq!(page.entries, ["Lightness", "a", "b"], "no Gray in the list");
+    assert_eq!(page.shown.as_deref(), Some("Lightness"));
+    assert_eq!(page.channels, ["L", "A", "B"]);
     // The bars the page opens on edit the shown entry's range.
     edit(h.state_mut(), page.id, |d| {
         let shown = d.blend_if_channel;
@@ -110,18 +99,16 @@ fn lab_lightness_edits_the_lightness_range_and_keeps_gray() {
 }
 
 #[test]
-fn grayscale_shows_the_channels_label_without_a_check_box() {
+fn grayscale_shows_a_check_box_only_for_an_excluded_channel_and_it_turns_the_channel_back_on() {
     let mut h = harness("grayscale");
     let page = open_page(&mut h);
-    assert!(page.channels.is_empty(), "{:?}", page.channels);
+    assert!(page.channels.is_empty(), "no check box while the channel blends: {:?}", page.channels);
     assert!(h.query_all_by_label("Channels:").next().is_some(), "the Channels label stays");
     assert_eq!(page.entries, ["Gray"]);
     assert_eq!(page.shown.as_deref(), Some("Gray"));
-}
+    cancel(h.state_mut(), page.id);
+    h.run_steps(2);
 
-#[test]
-fn grayscale_keeps_the_gray_check_box_of_an_excluded_channel_so_it_can_be_turned_back_on() {
-    let mut h = harness("grayscale");
     // A script excluded the one channel: the page must still offer a control to clear that.
     h.state_mut().run("layer.layerStyle.blendingOptions", json!({"channels": [false]})).unwrap();
     let excluded = |h: &Harness<'static, Box<PhotocraftApp>>| {

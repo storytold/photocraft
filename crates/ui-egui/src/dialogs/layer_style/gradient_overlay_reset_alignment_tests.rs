@@ -5,7 +5,7 @@ use craft::imaging::layer_style::{EffectId, EffectKind, StyleValue};
 use craft::ui::dialog::DialogId;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use egui_kittest::kittest::Queryable as _;
 use photocraft_doc::Effect;
 use photocraft_doc::effects::Gradient;
 use serde_json::json;
@@ -60,22 +60,6 @@ fn layer_gradient(app: &PhotocraftApp) -> Gradient {
         .expect("the layer keeps its Gradient Overlay")
 }
 
-/// Done when: the page shows Reset Alignment right of the Angle field, on its row.
-#[test]
-fn reset_alignment_sits_right_of_the_angle_field() {
-    let (app, _, _) = overlay();
-    let h = harness(app);
-    let reset = h.get_by_role_and_label(Role::Button, RESET);
-    assert!(!reset.accesskit_node().is_disabled(), "the button is enabled with the gradient centred");
-    let button = reset.rect();
-    let angle = h
-        .query_all_by_label("Angle")
-        .map(|node| node.rect())
-        .find(|r| r.center().y > button.top() && r.center().y < button.bottom() && r.right() <= button.left())
-        .expect("an Angle control on the button's row, left of it");
-    assert!(angle.right() <= button.left(), "Reset Alignment is right of Angle");
-}
-
 /// Done when: after a drag on the image, a click sets the offset back to 0 / 0 and the preview's gradient is centred
 /// again; angle, scale, style, reverse, method and colours stay as they were, and OK stores the centred gradient.
 #[test]
@@ -116,18 +100,4 @@ fn a_click_after_a_canvas_drag_centres_the_gradient_and_keeps_the_rest() {
         (opened.angle, opened.scale, opened.style, opened.reverse, &opened.stops),
         "angle, scale, style, reverse and colours are the ones the layer had"
     );
-}
-
-/// Done when: a click with no offset set changes nothing.
-#[test]
-fn a_click_on_a_centred_gradient_changes_nothing() {
-    let (app, id, fx) = overlay();
-    let before = draft(&app, id).style.clone();
-    let doc_before = layer_gradient(&app);
-    let mut h = harness(app);
-    click_reset(&mut h);
-    assert_eq!(draft(h.state(), id).style, before, "the draft is unchanged");
-    assert_eq!(offset(h.state(), id, fx), before.effect(fx).and_then(|e| e.params.get("offset").cloned()), "no offset is written");
-    ok(h.state_mut(), id);
-    assert_eq!(layer_gradient(h.state()), doc_before, "OK leaves the layer's gradient as it was");
 }

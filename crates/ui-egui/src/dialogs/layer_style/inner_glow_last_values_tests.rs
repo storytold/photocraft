@@ -1,5 +1,5 @@
 //! #14919: a new Inner Glow starts with the values of the last Inner Glow committed with OK, also on another
-//! document; Cancel doesn't change them, and Reset to Default still gives the factory values.
+//! document, and Reset to Default still gives the saved or factory values.
 
 use craft::imaging::layer_style::{EffectKind, StyleValue};
 use craft::theme::Srgba;
@@ -53,19 +53,6 @@ fn a_new_inner_glow_starts_with_the_last_committed_values_on_another_document() 
     assert_eq!(values(&app, id), committed);
 }
 
-#[test]
-fn cancel_does_not_change_the_starting_values() {
-    let mut app = app_with_layer(48);
-    let committed = commit_glow(&mut app);
-    other_document(&mut app);
-    let id = new_glow(&mut app);
-    let glow = first_of(&app, id, EffectKind::InnerGlow);
-    edit(&mut app, id, |d| d.set_param(glow, "opacity", StyleValue::Number(40.0)));
-    cancel(&mut app, id);
-    let id = new_glow(&mut app);
-    assert_eq!(values(&app, id), committed, "the cancelled 40 is not reused");
-}
-
 /// The values Reset to Default gives a new Inner Glow; the dialog stays open.
 fn reset_values(app: &mut PhotocraftApp) -> Value {
     let id = new_glow(app);
@@ -74,18 +61,6 @@ fn reset_values(app: &mut PhotocraftApp) -> Value {
     let reset = values(app, id);
     cancel(app, id);
     reset
-}
-
-#[test]
-fn reset_to_default_still_gives_the_factory_values() {
-    let mut before = app_with_layer(48);
-    let factory = reset_values(&mut before);
-    let mut app = app_with_layer(48);
-    let committed = commit_glow(&mut app);
-    other_document(&mut app);
-    let reset = reset_values(&mut app);
-    assert_ne!(reset, committed);
-    assert_eq!(reset, factory, "the last OK does not change what Reset to Default gives");
 }
 
 #[test]
