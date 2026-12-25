@@ -542,8 +542,8 @@ fn held_lines(app: &PhotocraftApp, moved: kurbo::Rect, start: [f64; 4], mods: Mo
 /// Which guides other than the start position's a drag draws, for [`start_lines`].
 enum Others<'a> {
     /// Those the canvas draws for the dragged box. `rounded` is how far rounding to whole pixels took the box from where the
-    /// canvas snap drew its lines: with Snap on, no other guide is drawn across an axis rounded that way (zoomed in, the box
-    /// can land on a target the pointer is out of reach of).
+    /// canvas snap drew its lines: with Snap on, no other guide is drawn at the rounded place across that axis (zoomed in, the
+    /// box can land on a target the pointer is out of reach of).
     Canvas { rounded: kurbo::Vec2 },
     /// These alone: point type draws only some of the lines its box lines up with.
     Drawn(&'a [SnapLine]),
@@ -748,7 +748,7 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
     run.offset = (dx, dy);
     run.delta = [f64::from(dx), f64::from(dy)];
     run.moved = true;
-    // Point type takes its other lines from `snap_moving_type`; it marks its start position as other layers do.
+    // Point type takes its other lines from `snap_moving_type`; with Snap on it marks its start position as other layers do.
     if let Some(b) = run.box_rect.filter(|_| run.type_guides.is_some()) {
         let moved = kurbo::Rect::new(b[0], b[1], b[2], b[3]) + kurbo::Vec2::new(run.delta[0], run.delta[1]);
         cx.add_snapped(start_lines(app, moved, b, pointer.mods, shown_zoom, Others::Drawn(&type_lines)));

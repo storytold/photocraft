@@ -94,8 +94,8 @@ fn a_board_on_the_canvas_edge_draws_both_edges() {
     let start = [0, 0, 400, 400];
     for snap in [true, false] {
         let lines = drag_from(&mut document_at(start, snap), start, [0, 37]);
-        for x in [0.0, 400.0] {
-            let painted = lines.iter().any(|l| l.kind.is_smart() && l.along == Axis::Y && (l.position - x).abs() < 1e-6);
+        for (x, length) in [(0.0, (0.0, 437.0)), (400.0, (0.0, 437.0)), (200.0, (200.0, 237.0))] {
+            let painted = lines.iter().any(|l| l.kind.is_smart() && l.along == Axis::Y && (l.position - x).abs() < 1e-6 && l.span == Some(length));
             assert!(painted, "x {x}, snap {snap}: {lines:?}");
         }
     }
@@ -120,21 +120,26 @@ fn a_board_near_its_start_stays_where_it_is_dropped() {
     assert!(lines.iter().all(|l| l.along != Axis::Y), "no line beside the start: {lines:?}");
 }
 
-/// Another zoom and several boards were not measured, so they draw no line to the start.
+/// Another zoom, a mask and several boards were not measured, so they draw no line to the start.
 #[test]
-fn another_zoom_or_a_second_board_draws_none() {
+fn another_zoom_a_mask_or_a_second_board_draws_none() {
     for snap in [true, false] {
         let mut zoomed = document(snap);
         zoomed.ui.views[0].zoom = 0.5;
         zoomed.ui.views[0].clear_pending();
+        let mut masked = document(snap);
+        masked.run("layer.layerMask.revealAll", json!({})).unwrap();
         let mut two = document(snap);
         let first = two.session.active().unwrap().active_layer.unwrap();
         two.run("layer.new.artboard", json!({"rect": [620, 430, 170, 190]})).unwrap();
         two.run("layer.select", json!({"layer": first.0, "mode": "add"})).unwrap();
         assert_eq!(two.session.active().unwrap().selected_layers().len(), 2, "both boards are selected");
-        for (case, mut app) in [("zoom", zoomed), ("two boards", two)] {
+        for (case, mut app) in [("zoom", zoomed), ("mask", masked), ("two boards", two)] {
             let lines = drag_only(&mut app, [0, 37]);
-            assert_eq!(span(&lines, Axis::Y, START[0]), None, "{case}, snap {snap}: {lines:?}");
+            assert_eq!(app.session.active().unwrap().doc.layer(first).unwrap().artboard().unwrap().rect.y0, START[1] + 37, "{case} moves");
+            for x in [START[0], (START[0] + START[2]) / 2, START[2]] {
+                assert_eq!(span(&lines, Axis::Y, x), None, "{case}, snap {snap}: {lines:?}");
+            }
         }
     }
 }
