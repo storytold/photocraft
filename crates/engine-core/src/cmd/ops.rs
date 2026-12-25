@@ -51,8 +51,8 @@ pub(super) fn arrange(s: &mut Session, p: &Value, label: &str, delta: i32) -> Re
             _ => arrange_block(doc, &block, delta)?,
         }
         let moved = moved_layers(&old, doc, &block, delta);
-        let before = crate::clip_group::Before::gathered(&old, &block, &moved);
-        crate::clip_group::release_above_filters(&old, doc, &block);
+        let mut before = crate::clip_group::Before::gathered(&old, &block, &moved);
+        crate::clip_group::release_above_filters(&old, doc, &block, &mut before);
         crate::clip_group::settle(doc, &moved, &before, false);
         Ok(())
     });

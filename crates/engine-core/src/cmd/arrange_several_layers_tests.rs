@@ -316,6 +316,43 @@ fn a_selected_filter_layer_stays_under_layers_of_two_groups() {
     assert!(s.active().unwrap().doc.layer(group).unwrap().clipped, "D stays clipped to X");
 }
 
+/// Above the Background, bottom to top: `names`, where F is a filter layer and `*` marks a clipped layer.
+fn flat_stack(names: &str) -> Session {
+    let mut s = crate::session();
+    run(&mut s, "file.new", json!({"width": 8, "height": 8}));
+    for name in names.split_whitespace() {
+        if name == "F" {
+            run(&mut s, "layer.newFilterLayer.blur.blur", json!({}));
+        } else {
+            run(&mut s, "layer.new.layer", json!({}));
+        }
+        rename_active(&mut s, name.trim_end_matches('*'));
+        if name.ends_with('*') {
+            s.edit("Clip", |doc, active| {
+                doc.layer_mut(active.unwrap()).unwrap().clipped = true;
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
+    s
+}
+
+#[test]
+fn a_released_layer_is_not_clipped_again() {
+    for (stack, select, want) in [
+        // The block lands below U's clip group, and the filter takes it back above that group.
+        ("X U* F B V C*", &["C", "B", "F"][..], "V C B F U* X Background"),
+        // A lands on the selected L, which is clipped, but to another base.
+        ("F K L* V A*", &["F", "K", "L", "A"][..], "V A L* K F Background"),
+    ] {
+        let mut s = flat_stack(stack);
+        choose(&mut s, select);
+        arrange(&mut s, "sendBackward");
+        assert_eq!(rows(&s), want, "{stack}: {select:?}");
+    }
+}
+
 #[test]
 fn an_action_plays_the_step_when_the_block_can_move() {
     // The active layer is at the bottom, but C moves next to it.
