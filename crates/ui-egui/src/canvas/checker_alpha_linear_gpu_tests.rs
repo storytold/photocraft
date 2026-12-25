@@ -106,6 +106,43 @@ fn a_flagged_pixel_shows_the_gamut_warning_colour_at_its_alpha() {
     assert_near(cells(&mut h, 224.0), [[212; 3], [181; 3]], "layer opacity");
 }
 
+/// Compare with Original: the opened image is seen through the view the current one is, so an unedited pixel is the same
+/// on both sides of the line, whatever the canvas draws with.
+#[test]
+fn an_unedited_image_looks_the_same_on_both_sides_of_a_comparison() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    for gpu in [true, false] {
+        let Some(mut h) = harness(gpu, 8) else { return };
+        // The copy opens with the squares in it.
+        h.state_mut().run("image.duplicate", json!({})).unwrap();
+        h.state_mut().run("view.actualPixels", json!({})).unwrap();
+        h.run_steps(8);
+        let shown = |h: &mut Harness| colors(h, [[52.5, 84.5], [60.5, 84.5], [148.5, 84.5], [244.5, 84.5], [4.5, 4.5]]);
+        let plain = shown(&mut h);
+        for view in ["plain", "view.gamutWarning", "view.proofColors", "red channel"] {
+            match view {
+                "plain" => {}
+                "red channel" => h.state_mut().session.active_mut().unwrap().channel_view.color_hidden = vec![false, true, true],
+                id => drop(h.state_mut().run(id, json!({"on": true})).unwrap()),
+            }
+            h.run_steps(8);
+            let current = shown(&mut h);
+            assert!(view == "plain" || current != plain || !gpu && view != "red channel", "{view}, gpu {gpu}: the canvas shows the view");
+            // The line at the right edge: everything left of it is the opened image.
+            crate::canvas::compare_split::command(h.state_mut(), &json!({"position": 1.0})).unwrap();
+            h.run_steps(8);
+            let opened = shown(&mut h);
+            let near = current.iter().flatten().zip(opened.iter().flatten()).all(|(a, b)| a.abs_diff(*b) <= 2);
+            assert!(near, "{view}, gpu {gpu}: current {current:?}, opened {opened:?}");
+            crate::canvas::compare_split::command(h.state_mut(), &json!({"on": false})).unwrap();
+            if view.starts_with("view.") {
+                h.state_mut().run(view, json!({"on": false})).unwrap();
+            }
+            h.run_steps(4);
+        }
+    }
+}
+
 /// A mirrored view draws on the CPU, its cells running left from the document's corner; at 200 % a cell is 4 document
 /// pixels and at 50 % (the GPU canvas alone) it is 16. All show a cell's colour under an empty pixel and the same
 /// cell's mix under a translucent one.

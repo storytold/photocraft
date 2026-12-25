@@ -32,7 +32,8 @@ use photocraft_engine::display_color::CanvasDisplay;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::display::{canvas_display, display_image};
+use super::channel_view::Overlay;
+use super::display::{BakedChecker, ShaderLook, canvas_display, display_image};
 use super::raster_source::write_region;
 use super::{Document, PhotocraftApp};
 use crate::state::Tool;
@@ -349,6 +350,12 @@ struct BeforePicture {
     sampled: bool,
     /// No transparency grid: transparent pixels show white, so the current image under them does not.
     on_white: bool,
+    /// The transparency grid's cells, mixed under full-resolution texels as the canvas mixes them.
+    checker: Option<BakedChecker>,
+    /// Proof Colors, Gamut Warning and the 32-bit preview, while the canvas shows them.
+    look: Option<Arc<ShaderLook>>,
+    /// The channel or mask view the canvas shows over its picture.
+    overlay: Option<Overlay>,
 }
 
 impl RasterSource for BeforePicture {
@@ -367,10 +374,22 @@ impl RasterSource for BeforePicture {
     fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
         write_region(self.doc.bounds(), region, factor, out, |area, factor| {
             let render = if self.sampled { photocraft_compose::render_sampled_by } else { photocraft_compose::render_reduced_by };
-            let mut image = display_image(self.display.as_deref(), &render(&self.doc, area, factor));
+            let buf = render(&self.doc, area, factor);
+            let mut image = match &self.look {
+                Some(look) => look.image(buf),
+                None => display_image(self.display.as_deref(), &buf),
+            };
+            if let Some(checker) = self.checker.filter(|_| factor == 1) {
+                checker.mix_under(&mut image, [area.x0, area.y0]);
+            }
             if self.on_white {
                 for pixel in &mut image.pixels {
                     *pixel = Color32::WHITE.blend(*pixel);
+                }
+            }
+            if let Some(view) = self.overlay.as_ref().and_then(|overlay| overlay.render(&self.doc, area, factor)) {
+                for (pixel, over) in image.pixels.iter_mut().zip(view) {
+                    *pixel = pixel.blend(over);
                 }
             }
             Some((image.size[0], image.pixels))
@@ -405,6 +424,10 @@ pub(crate) struct CompareCanvas<'a> {
     pub label: &'a str,
     /// The canvas shows a transparency grid.
     pub grid: bool,
+    /// The grid's cells, when they fall on whole document pixels.
+    pub checker: Option<BakedChecker>,
+    /// The GPU draws the current image: only its shader shows Proof Colors, Gamut Warning and the 32-bit preview.
+    pub gpu: bool,
     /// How thick the vertical scroll bar along the canvas's right edge is, in points: the line stays clear of it.
     pub scroll_bar: f32,
 }
@@ -431,8 +454,13 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareC
     // The opened document is in it as in [`canvas_key`]: a late font draws it again at the same canvas state, and the
     // image made from it may come at the address the last one had.
     let made = (compare.document, state.doc.canvas_state.0, Arc::as_ptr(&before) as usize, Arc::as_ptr(state.opened_document()) as usize);
-    let revision = Revision::of(&(made, display_key, sampled, on_white));
-    let picture = BeforePicture { doc: displayed(ui.ctx(), before), display, revision, sampled, on_white };
+    // The views the current image is seen through: a difference across the line is always an edit.
+    let look = canvas.gpu.then(|| ShaderLook::of(app, &before, canvas.output)).flatten();
+    let doc = displayed(ui.ctx(), before);
+    let overlay = app.session.active_index().and_then(|idx| Overlay::of(app, idx, &doc, canvas.output));
+    let views = (look.as_ref().map(|look| look.key), overlay.as_ref().map(|overlay| overlay.key), canvas.checker);
+    let revision = Revision::of(&(made, display_key, sampled, on_white, views));
+    let picture = BeforePicture { doc, display, revision, sampled, on_white, checker: canvas.checker, look, overlay };
     let mut left = canvas.rect;
     left.max.x = line_x(canvas.rect, position, canvas.scroll_bar);
     ui.scope_builder(UiBuilder::new().max_rect(canvas.rect).id_salt("pc-compare-before"), |ui| {
