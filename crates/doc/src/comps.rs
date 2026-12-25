@@ -77,9 +77,9 @@ pub fn position_bounds(l: &Layer) -> Rect {
     }
 }
 
-/// Comp position of a layer (see [`position_bounds`]).
+/// Comp position of a layer. A frame can move independently of the image it clips.
 pub fn layer_position(l: &Layer) -> Option<(i32, i32)> {
-    let r = position_bounds(l);
+    let r = l.frame.as_ref().map_or_else(|| position_bounds(l), |frame| frame.bounds());
     (!r.is_empty()).then_some((r.x0, r.y0))
 }
 
@@ -245,6 +245,22 @@ mod tests {
         assert_eq!(s[1].position, Some((10, 12)));
         assert_eq!(s[1].visible, Some(true));
         assert!(s[1].appearance.is_some());
+    }
+
+    #[test]
+    fn capture_uses_a_frames_own_position_even_without_an_image() {
+        let mut d = doc();
+        let mut layer = Layer::group("Frame", Vec::new());
+        let id = layer.id;
+        layer.frame = Some(Box::new(crate::Frame {
+            path: crate::Path::new(vec![crate::Subpath::polygon(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])]),
+            transform: photocraft_geom::Affine { m: [10.0, 0.0, 0.0, 10.0, 4.0, 6.0] },
+            stroke: None,
+        }));
+        d.layers.push(layer);
+        let states = capture_states(&d);
+        assert_eq!(states.iter().find(|s| s.layer == id).unwrap().position, Some((4, 6)));
+        assert_eq!(layer_position(&Layer::group("Group", Vec::new())), None);
     }
 
     #[test]
