@@ -257,6 +257,11 @@ fn it_waits_for_an_open_edit() {
     crate::cam_transform::cancel(h.state_mut());
     h.state_mut().run("select.deselect", json!({})).unwrap();
 
+    h.state_mut().live_adjust = Some((photocraft_doc::LayerId(1), json!({"brightness": 10})));
+    assert!(!enabled(&h, COMMAND), "a slider dragged in an adjustment layer's Properties");
+    assert!(crate::canvas::compare_split::button_live(h.state()), "the toolbar isn't drawn again for the drag");
+    h.state_mut().live_adjust = None;
+
     h.state_mut().run("layer.new.layer", json!({})).unwrap();
     h.state_mut().run("edit.fill", json!({"contents": "color", "color": "#0000ff"})).unwrap();
     invoke(&mut h, "edit.perspectiveWarp", json!({})).unwrap();
@@ -401,6 +406,9 @@ fn only_a_close_of_its_own_document_that_is_allowed_ends_it() {
 
     assert!(invoke(&mut h, "file.close", json!({"zzTypo": 1})).is_err());
     assert!(on(h.state()), "a Close with a parameter it does not document");
+
+    assert!(invoke(&mut h, "file.close", json!({"document": 9})).is_err());
+    assert!(on(h.state()), "a Close of a document that is not open");
 
     let _ = invoke(&mut h, "file.close", json!({"document": 0}));
     assert!(on(h.state()), "another document's Close");

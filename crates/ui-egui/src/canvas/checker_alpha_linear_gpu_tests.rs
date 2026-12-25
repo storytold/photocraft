@@ -143,6 +143,24 @@ fn an_unedited_image_looks_the_same_on_both_sides_of_a_comparison() {
     }
 }
 
+/// The channels of an image converted to another colour mode are not the opened one's: hiding some leaves that one whole.
+#[test]
+fn hidden_channels_of_a_converted_image_leave_the_opened_one_as_it_was() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut h) = harness(false, 8) else { return };
+    h.state_mut().run("image.duplicate", json!({})).unwrap();
+    h.state_mut().run("view.actualPixels", json!({})).unwrap();
+    h.run_steps(8);
+    let blue = |h: &mut Harness| colors(h, [[148.5, 84.5]])[0];
+    let plain = blue(&mut h);
+    h.state_mut().run("image.mode.cmyk", json!({})).unwrap();
+    h.state_mut().session.active_mut().unwrap().channel_view.color_hidden = vec![false, true, true, true];
+    crate::canvas::compare_split::command(h.state_mut(), &json!({"position": 1.0})).unwrap();
+    h.run_steps(8);
+    let opened = blue(&mut h);
+    assert!(plain.iter().zip(opened).all(|(a, b)| a.abs_diff(b) <= 2), "opened {opened:?}, plain {plain:?}");
+}
+
 /// An image converted to 32 bits after it was opened: the exposure its view has is no edit, so the opened one shows it.
 #[test]
 fn the_32_bit_preview_shows_on_both_sides_of_a_converted_image() {

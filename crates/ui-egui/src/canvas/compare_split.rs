@@ -91,16 +91,21 @@ pub(crate) fn tool_before(app: &PhotocraftApp) -> Option<Tool> {
 /// own tool the mode would take away, nor a background job that could still change the document. Clicked corners of an
 /// unfinished Perspective Crop leave every menu alone.
 pub(crate) fn available(app: &PhotocraftApp) -> bool {
-    startable(app) && !super::tools::in_gesture(app)
+    startable(app) && !gesturing(app)
 }
 
-/// Whether the toolbar's button is live (#28256): as the command is, but a gesture on the canvas changes nothing it
+/// Whether the toolbar's button is live (#28256): as the command is, but a [`gesturing`] drag changes nothing it
 /// shows. Greying it for the length of a stroke would run the docked panels again when the stroke starts and ends.
 pub(crate) fn button_live(app: &PhotocraftApp) -> bool {
-    if super::tools::in_gesture(app) { on(app) || startable(app) } else { crate::menus::is_enabled(app, COMMAND) }
+    if gesturing(app) { on(app) || startable(app) } else { crate::menus::is_enabled(app, COMMAND) }
 }
 
-/// [`available`] without the canvas gesture that may be running.
+/// Whether a drag is going on whose preview the canvas shows: a gesture on it, or one in an adjustment layer's Properties.
+fn gesturing(app: &PhotocraftApp) -> bool {
+    super::tools::in_gesture(app) || app.live_adjust.is_some()
+}
+
+/// [`available`] without the [`gesturing`] that may be going on.
 fn startable(app: &PhotocraftApp) -> bool {
     let ui = &app.ui;
     app.session.active().is_some_and(|st| !st.doc.has_artboards())
@@ -206,9 +211,14 @@ pub(crate) fn settle_after(app: &mut PhotocraftApp, id: &str) {
 
 /// Ends the mode before command `id` closes its document, which may ask to save first; it stays ended when the answer is
 /// Cancel. A Close of another document ends it only when a Close Document script is bound, as that script runs on the
-/// shown document. A Close the engine refuses for its `save` or for a parameter it does not document changes nothing.
+/// shown document. A Close the engine refuses for its `save`, for a document that is not open or for a parameter it does not
+/// document changes nothing.
 pub(crate) fn end_before_close(app: &mut PhotocraftApp, id: &str, params: &Value) {
-    let own = params.get("document").and_then(Value::as_u64).is_none_or(|at| app.session.active_index().map(|index| index as u64) == Some(at));
+    let target = params.get("document").and_then(Value::as_u64);
+    if target.is_some_and(|at| at >= app.session.documents().len() as u64) {
+        return;
+    }
+    let own = target.is_none_or(|at| app.session.active_index().map(|index| index as u64) == Some(at));
     let runs = params.get("save").is_none_or(|save| save.is_null() || save == false || save == "discard" || save == "ask");
     if id == "file.close" && runs && photocraft_engine::check_command_parameter_keys(id, params).is_ok() {
         if own {
@@ -498,8 +508,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareC
     let made = (compare.document, state.doc.canvas_state.0, Arc::as_ptr(&before) as usize, Arc::as_ptr(state.opened_document()) as usize);
     // The views the current image is seen through: a difference across the line is always an edit.
     let look = canvas.gpu.then(|| ShaderLook::of(app, &before, canvas.output, hdr_preview(app, &state.doc))).flatten();
+    // The channels of another colour mode are others: only a view of a layer mask means the same in both.
+    let same_channels = before.mode == state.doc.mode;
     let doc = displayed(ui.ctx(), before);
     let overlay = app.session.active_index().and_then(|idx| Overlay::of(app, idx, &doc, canvas.output));
+    let overlay = overlay.filter(|overlay| same_channels || overlay.is_layer_mask(&doc));
     let views = (look.as_ref().map(|look| look.key), overlay.as_ref().map(|overlay| overlay.key), canvas.checker);
     let revision = Revision::of(&(made, display_key, sampled, on_white, views));
     let picture = BeforePicture { doc, display, revision, sampled, on_white, checker: canvas.checker, look, overlay };

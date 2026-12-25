@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{
-    Affine, Artboard, Color, Document, Effects, Fill, FillCache, FilterLayer, GradientStyle, Group, Layer, LayerContent, LayerMask, PixelFormat, ShapeLayer,
-    ShapeStroke, Size, SmartObject, SmartSource, StrokeAlign, TextLayer, VectorMask,
+    Affine, Artboard, Color, Document, Effects, Fill, FillCache, FilterLayer, GradientStyle, Group, Knockout, Layer, LayerContent, LayerMask, PixelFormat,
+    ShapeLayer, ShapeStroke, Size, SmartObject, SmartSource, StrokeAlign, TextLayer, VectorMask,
 };
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
@@ -340,6 +340,21 @@ fn a_failed_change_does_not_move_before() {
     assert_eq!(aligned(&s, "after the failure"), Rect::new(50, 25, 70, 45));
 }
 
+/// An action played as one history state keeps a turn that leaves the pixels as they were: the blank canvas is turned.
+#[test]
+fn an_action_in_one_history_state_turns_before_on_a_blank_canvas() {
+    let mut s = crate::session();
+    s.add_document(picture(), None);
+    run(&mut s, "edit.fill", json!({"contents": "white"}));
+    let turn = crate::actions_cmds::ActionStep::new("image.imageRotation.180", json!({}));
+    s.actions_mut().list.push(crate::actions_cmds::Action::new("Turn", vec![turn])).unwrap();
+    assert!(s.prefs().actions.create_single_history_state);
+    run(&mut s, "actions.play", json!({"action": "Turn"}));
+    assert_eq!(bounds(&before(&s), RED), Rect::new(50, 25, 70, 45));
+    assert!(s.undo());
+    assert_eq!(bounds(&before(&s), RED), SQUARE);
+}
+
 /// An artboard added past the canvas origin moves everything over to make room; before moves along.
 #[test]
 fn before_moves_with_the_canvas_an_artboard_shifts() {
@@ -433,6 +448,23 @@ fn a_small_perspective_crop_of_a_huge_canvas_has_a_before() {
     s.add_document(doc, None);
     run(&mut s, "image.perspectiveCrop", json!({"corners": [[5, 5], [70, 8], [75, 55], [2, 50]], "width": 70, "height": 50}));
     aligned(&s, "perspective crop");
+}
+
+/// Past the render limit a fill too large to draw as pixels refuses "before": left to lay itself out, its gradient would
+/// move with the canvas.
+#[test]
+fn a_gradient_too_large_to_draw_refuses_before() {
+    let mut doc = Document::new("huge", Size::new(60_000, 60_000), ColorMode::Rgb, SampleType::U8);
+    let mut fill = Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], 0.0, 1.0, GradientStyle::Linear, false);
+    if let Fill::Gradient { align, .. } = &mut fill {
+        *align = false;
+    }
+    doc.layers.push(Layer::new("Gradient", LayerContent::Fill(fill)));
+    let mut s = crate::session();
+    s.add_document(doc, None);
+    run(&mut s, "image.canvasSize", json!({"width": 60_100, "height": 60_000, "anchor": "topLeft"}));
+    let refused = s.execute("document.before", json!({})).unwrap_err().to_string();
+    assert!(refused.contains("too large to draw"), "{refused}");
 }
 
 /// A crop that only hid pixels leaves them in the opened image; a Perspective Crop whose corners reach back over them
@@ -607,15 +639,67 @@ fn what_reaches_past_the_canvas_does_not_show_in_the_added_area() {
     }
 }
 
+/// A layer that knocks out to the Background still does in "before", where that is a layer with transparent area and the
+/// knockout layer itself, whose masks can't take the canvas edge, is in a group.
+#[test]
+fn a_knockout_still_shows_the_background_in_before() {
+    let shadow = json!({"distance": 30, "size": 4, "angle": 0, "useGlobalLight": false, "opacity": 100});
+    let shadow = Effects { items: vec![crate::layer_style::effect_from_params("dropShadow", &shadow).unwrap()], enabled: true, ..Effects::default() };
+    let hole = Rect::new(20, 20, 60, 40);
+    for knockout in [Knockout::Shallow, Knockout::Deep] {
+        let mut doc = Document::with_background("page", Size::new(80, 60), ColorMode::Rgb, SampleType::U8, Color::rgba(1.0, 0.0, 0.0, 1.0));
+        let pixels = |at: Rect| {
+            let mut layer = Layer::raster("Pixels", PixelFormat::RGBA8);
+            layer.surface_mut().unwrap().fill_rect(at, &GREEN);
+            layer
+        };
+        doc.layers.push(pixels(doc.bounds()));
+        let mut top = Layer {
+            vector_mask: Some(VectorMask { feather: 2.0, ..VectorMask::new(photocraft_vector::shapes::rect(10.0, 10.0, 60.0, 40.0)) }),
+            mask: Some(LayerMask::reveal_all()),
+            effects: shadow.clone(),
+            fill_opacity: 0.0,
+            ..pixels(hole)
+        };
+        top.advanced.vector_mask_hides_effects = true;
+        top.advanced.knockout = knockout;
+        doc.layers.push(top);
+        let centre = |doc: &Document| photocraft_compose::render(doc, Rect::from_xywh(40, 30, 1, 1)).px[0];
+        let red = |p: [f32; 4]| p[0] > 0.9 && p[1] < 0.1;
+        assert!(red(centre(&doc)), "{knockout:?}: the opened image shows the Background through both layers");
+        let mut s = crate::session();
+        s.add_document(doc, None);
+        // The second change starts from what the first one made.
+        for width in [100, 120] {
+            run(&mut s, "image.canvasSize", json!({"width": width, "height": 60, "anchor": "topLeft"}));
+            let was = before(&s);
+            assert!(red(centre(&was)), "{knockout:?}, {width} wide: {:?}", centre(&was));
+            assert_eq!(alpha(&was, 90, 30), 0.0, "{knockout:?}, {width} wide: the added area");
+        }
+    }
+}
+
 /// Makes the canvas of `doc`, 80 x 60, 100 wide: its "before" shows nothing in the added area and what the opened image
 /// showed in the rest, but for the `inset` columns at its right edge: a filter takes what lies beyond an edge from the
-/// canvas, which is a different one.
+/// canvas, which is a different one. A CMYK document keeps its inks too.
 fn added_area_stays_transparent(what: &str, doc: Document, inset: usize) {
     let opened = photocraft_compose::flatten(&doc);
     assert!(opened.px.iter().any(|p| p[3] > 0.2), "{what}: the opened image shows it");
+    let inks = |doc: &Document| {
+        let area = Rect::new(0, 0, 80, 60);
+        let mut samples = Vec::new();
+        photocraft_compose::composite_to_surface(doc, area, doc.pixel_format(), None).read_region_into(area, &mut samples);
+        samples
+    };
+    let opened_inks = (doc.mode == ColorMode::Cmyk).then(|| inks(&doc));
     let mut s = crate::session();
     s.add_document(doc, None);
     run(&mut s, "image.canvasSize", json!({"width": 100, "height": 60, "anchor": "topLeft"}));
+    if let Some(opened) = opened_inks {
+        for (i, (a, b)) in inks(&before(&s)).iter().zip(&opened).enumerate() {
+            assert!((a - b).abs() < 0.01, "{what}: sample {i} is {a}, opened as {b}");
+        }
+    }
     let was = photocraft_compose::flatten(&before(&s));
     for (i, pixel) in was.px.iter().enumerate() {
         let (x, y) = (i % 100, i / 100);
@@ -623,7 +707,7 @@ fn added_area_stays_transparent(what: &str, doc: Document, inset: usize) {
             assert_eq!(pixel[3], 0.0, "{what}: {x},{y} was added");
         } else if x < 80 - inset {
             let from = opened.px[y * 80 + x];
-            assert!((pixel[3] - from[3]).abs() < 0.01 && (pixel[1] - from[1]).abs() < 0.01, "{what}: {x},{y} is {pixel:?}, opened as {from:?}");
+            assert!(pixel.iter().zip(&from).all(|(a, b)| (a - b).abs() < 0.01), "{what}: {x},{y} is {pixel:?}, opened as {from:?}");
         }
     }
 }
@@ -662,13 +746,16 @@ fn a_filter_layer_and_a_frame_stroke_end_at_the_opened_canvas() {
 fn a_gradient_keeps_its_layout_when_the_canvas_grows() {
     let shadow = json!({"distance": 8, "size": 4, "angle": 180, "useGlobalLight": false, "opacity": 100});
     let shadow = Effects { items: vec![crate::layer_style::effect_from_params("dropShadow", &shadow).unwrap()], enabled: true, ..Effects::default() };
-    let gradient = |align: bool| {
-        let mut fill = Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::rgba(0.0, 1.0, 0.0, 1.0))], 0.0, 1.0, GradientStyle::Linear, false);
-        if let Fill::Gradient { align: a, .. } = &mut fill {
-            *a = align;
+    // Black ink only, which a trip through RGB would turn into all four.
+    let ink = |c: [f32; 4]| Color { mode: ColorMode::Cmyk, c, alpha: 1.0 };
+    let gradient_of = |from: Color, to: Color, align: bool, dithered: bool| {
+        let mut fill = Fill::gradient(vec![(0.0, from), (1.0, to)], 0.0, 1.0, GradientStyle::Linear, false);
+        if let Fill::Gradient { align: a, dither, .. } = &mut fill {
+            (*a, *dither) = (align, dithered);
         }
         Layer::new("Gradient", LayerContent::Fill(fill))
     };
+    let gradient = |align: bool| gradient_of(Color::BLACK, Color::rgba(0.0, 1.0, 0.0, 1.0), align, false);
     // A hide-all mask that shows the middle of the canvas only.
     let painted = |density: f32, feather: f32| {
         let mut mask = LayerMask::hide_all();
@@ -677,28 +764,32 @@ fn a_gradient_keeps_its_layout_when_the_canvas_grows() {
     };
     let across = || Some(VectorMask::new(photocraft_vector::shapes::rect(20.0, 5.0, 80.0, 50.0)));
     let cases = [
-        ("a gradient", gradient(true)),
-        ("a gradient not aligned with the layer", gradient(false)),
-        ("a gradient with a feathered mask and a shadow", Layer { mask: painted(1.0, 6.0), effects: shadow.clone(), ..gradient(true) }),
-        ("a gradient with a half dense mask and a shadow", Layer { mask: painted(0.5, 0.0), effects: shadow, ..gradient(true) }),
-        ("a gradient with a feathered mask and a vector mask", Layer { mask: painted(1.0, 6.0), vector_mask: across(), ..gradient(true) }),
-        ("a gradient with a half dense mask and a vector mask", Layer { mask: painted(0.5, 0.0), vector_mask: across(), ..gradient(true) }),
+        ("a gradient", ColorMode::Rgb, gradient(true)),
+        ("a gradient not aligned with the layer", ColorMode::Rgb, gradient(false)),
+        ("a gradient with a feathered mask and a shadow", ColorMode::Rgb, Layer { mask: painted(1.0, 6.0), effects: shadow.clone(), ..gradient(true) }),
+        ("a gradient with a half dense mask and a shadow", ColorMode::Rgb, Layer { mask: painted(0.5, 0.0), effects: shadow, ..gradient(true) }),
+        ("a gradient with a feathered mask and a vector mask", ColorMode::Rgb, Layer { mask: painted(1.0, 6.0), vector_mask: across(), ..gradient(true) }),
+        ("a gradient with a half dense mask and a vector mask", ColorMode::Rgb, Layer { mask: painted(0.5, 0.0), vector_mask: across(), ..gradient(true) }),
+        ("a dithered gradient", ColorMode::Rgb, gradient_of(Color::BLACK, Color::rgb(0.0, 0.1, 0.0), true, true)),
+        ("a CMYK gradient", ColorMode::Cmyk, gradient_of(ink([0.0, 0.0, 0.0, 1.0]), ink([0.0, 0.0, 0.0, 0.2]), true, false)),
     ];
-    for (what, layer) in cases {
-        let mut doc = Document::new("page", Size::new(80, 60), ColorMode::Rgb, SampleType::U8);
+    for (what, mode, layer) in cases {
+        let mut doc = Document::new("page", Size::new(80, 60), mode, SampleType::U8);
         doc.layers.push(layer);
         added_area_stays_transparent(what, doc, 0);
     }
 }
 
 /// A gradient of a CMYK document mixes the inks of its stops, in "before" as in the opened image, also on a canvas so wide
-/// that it is drawn in several columns.
+/// that it is drawn in several columns, and with the document's own profile.
 #[test]
 fn a_cmyk_gradient_keeps_its_ink_mix_when_the_canvas_grows() {
     let ink = |c: [f32; 4]| Color { mode: ColorMode::Cmyk, c, alpha: 1.0 };
     let stops = vec![(0.0, ink([1.0, 0.0, 0.0, 0.0])), (1.0, ink([0.0, 0.0, 1.0, 0.0]))];
-    for (width, height) in [(80, 60), (40_000, 2)] {
+    let profile = Arc::new(craft_cms::Builtin::CoatedFogra39.profile().to_bytes());
+    for (width, height, icc) in [(80, 60, None), (40_000, 2, None), (80, 60, Some(profile))] {
         let mut doc = Document::new("page", Size::new(width, height), ColorMode::Cmyk, SampleType::U8);
+        doc.icc_profile = icc;
         doc.layers.push(Layer::new("Gradient", LayerContent::Fill(Fill::gradient(stops.clone(), 0.0, 1.0, GradientStyle::Linear, false))));
         let opened = photocraft_compose::flatten(&doc);
         let mut s = crate::session();

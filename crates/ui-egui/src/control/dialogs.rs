@@ -40,6 +40,7 @@ pub(crate) const KINDS: &[(&str, Opener)] = &[
         crate::panels::preset_panels::new_tool_preset::open(app, tool)
     }),
     ("channelOptions", |app, _, p| match p.get("channel") {
+        Some(_) if crate::canvas::compare_split::blocks(app, "channel.options") => Err(crate::canvas::compare_split::refusal()),
         Some(channel) => crate::channel_options_ui::open(app, channel).ok_or_else(|| "no channel to show options for".to_string()),
         None => crate::channel_options_ui::open_new_channel(app),
     }),

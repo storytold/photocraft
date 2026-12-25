@@ -552,7 +552,7 @@ struct MeasureKey {
     room: [u32; 2],
     slots: super::tool_commands::RailSlots,
     /// The Show flags, which the open Customize Toolbar dialog changes without a new `slots` (#28257).
-    shown: (bool, bool, bool, bool, bool),
+    shown: (bool, bool, bool, bool, bool, bool),
     opens: Side,
     pixels_per_point: u32,
     rtl: bool,

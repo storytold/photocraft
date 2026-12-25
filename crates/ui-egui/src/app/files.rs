@@ -646,6 +646,7 @@ impl PhotocraftApp {
                 self.session.own_mask_overlay(index);
             }
             let mut doc = self.session.active().ok_or("no document")?.doc.clone();
+            let instance = crate::view_cmds::doc_instance(self, doc.id);
             if params.get("layers").and_then(Value::as_bool) == Some(false) {
                 photocraft_engine::file_cmds::flatten_copy(std::sync::Arc::make_mut(&mut doc)).map_err(|e| e.to_string())?;
             }
@@ -655,9 +656,9 @@ impl PhotocraftApp {
                 let mut copy = (*doc).clone();
                 let tiff_layers = choices.apply(self.save_settings()).tiff_layers;
                 photocraft_io::tiff_layers::drop_alpha_channels_for_copy(&mut copy, &path, tiff_layers);
-                return crate::view_cmds::write_copy(self, &copy, &path, choices);
+                return crate::view_cmds::write_copy(self, (&copy, instance), &path, choices);
             }
-            return crate::view_cmds::write_copy(self, &doc, &path, choices);
+            return crate::view_cmds::write_copy(self, (&doc, instance), &path, choices);
         }
         let path = self.recorded_save_path(params)?;
         self.save_as_step(path, params.get("tiffLayers").and_then(Value::as_bool), choices)
