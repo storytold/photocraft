@@ -223,3 +223,33 @@ fn moving_the_earlier_format_in_keeps_the_deleted_list() {
     assert!(!lists(&moved, "motion"));
     assert!(!lists(&restarted(&moved), "motion"), "the stored list outlives the move");
 }
+
+#[test]
+fn a_deletion_merged_from_another_instance_is_the_live_list_and_survives_the_next_switch() {
+    use craft::settings::testing::MemoryFiles;
+    use craft::settings::{Location, OpenOptions, SettingsStore};
+    use photocraft_engine::prefs::SavedPrefs;
+
+    let files = std::sync::Arc::new(MemoryFiles::new());
+    let open = || {
+        let options = OpenOptions::new(Location::Dir("/memory/photocraft".into())).files(files.clone());
+        let services = Services { settings: Some(SettingsStore::<SavedPrefs>::open_with(options)), ..Default::default() };
+        PhotocraftApp::new(photocraft_engine::Session::new(), services)
+    };
+    let mut first = open();
+    let mut second = open();
+    invoke(&mut first, "window.workspace.deleteWorkspace", json!({"name": "Motion"})).unwrap();
+    prefs_ui::save_preferences(&mut first).unwrap();
+    // The second instance saves a change of its own, so the store merges the first one's save into it.
+    invoke(&mut second, "window.workspace.photography", json!({})).unwrap();
+    assert!(lists(&second, "motion"));
+    prefs_ui::save_preferences(&mut second).unwrap();
+    assert!(second.session.prefs().deleted_workspaces.contains(&"motion".to_owned()), "the store merged the deletion");
+    assert!(!lists(&second, "motion"), "the merged deletion is the live list");
+    // A switch writes the live list; it must not undo the deletion made in the first instance.
+    invoke(&mut second, "window.workspace.essentials", json!({})).unwrap();
+    prefs_ui::save_preferences(&mut second).unwrap();
+    assert!(!lists(&second, "motion") && !lists(&restarted(&second), "motion"));
+    // Restore Default Workspaces in the second instance now has something to restore.
+    assert_eq!(invoke(&mut second, "workspace.restoreDefaults", json!({})), Ok(json!({"restored": ["motion"]})));
+}

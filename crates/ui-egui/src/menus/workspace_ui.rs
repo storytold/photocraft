@@ -199,14 +199,23 @@ fn builtin_workspaces() -> Vec<NamedWorkspace<String>> {
 pub fn load(app: &mut PhotocraftApp) {
     restore_pars(app);
     let moved = load_set(app);
-    // The current workspace is never a deleted one, whatever the file says; ids of no built-in are dropped.
-    let Workspaces { set, .. } = &*app.workspaces;
-    let deleted = app.session.prefs().deleted_workspaces.iter();
-    let deleted = deleted.filter(|id| **id != set.current && set.builtin.iter().any(|w| w.id == **id)).cloned().collect();
-    app.workspaces.deleted_builtin = deleted;
+    adopt_deleted(app);
     // Only now: `store` writes the deleted list too, so it has to hold the one just read.
     if moved {
         store(app);
+    }
+}
+
+/// Takes the deleted built-in workspaces from the preferences into the live list. The current workspace is never a
+/// deleted one, whatever the file says; ids of no built-in are dropped. After the settings store merged another
+/// instance's save, this makes what that instance deleted the live list, so the menus stop offering it and the next
+/// `store` does not write the old list over the merged one.
+pub(crate) fn adopt_deleted(app: &mut PhotocraftApp) {
+    let Workspaces { set, .. } = &*app.workspaces;
+    let deleted = app.session.prefs().deleted_workspaces.iter();
+    let deleted: Vec<String> = deleted.filter(|id| **id != set.current && set.builtin.iter().any(|w| w.id == **id)).cloned().collect();
+    if app.workspaces.deleted_builtin != deleted {
+        app.workspaces.deleted_builtin = deleted;
     }
 }
 
