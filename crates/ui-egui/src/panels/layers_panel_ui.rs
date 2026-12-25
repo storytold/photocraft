@@ -32,7 +32,7 @@ const RASTERIZE_STYLE: &str = "layer.rasterize.layerStyle";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet)]
 #[command(prefix = "layers")]
 pub(crate) enum LayersMenuCommand {
-    /// Opens the Lock Layers dialog with All ticked, as production's panel and row menus do; Layer › Lock Layers… and
+    /// Opens the Lock Layers dialog on the locks of the topmost selected layer (#30761); Layer › Lock Layers… and
     /// Cmd+/ (`layer.lockLayers`) lock All directly.
     #[command(label = "Lock Layers…")]
     LockLayersDialog,
