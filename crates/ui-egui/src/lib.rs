@@ -1568,6 +1568,8 @@ mod nudge_bundle_tests;
 
 #[cfg(test)]
 mod caps_lock_tests;
+#[cfg(test)]
+mod character_styles_new_empty_tests;
 
 #[cfg(test)]
 mod clone_source_angle_range_tests;
