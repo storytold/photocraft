@@ -153,6 +153,10 @@ pub struct SlowFrames {
     threshold_ms: f64,
     /// The previous frame's UI build (for its `present_ms`).
     prev_ui_ms: Option<f64>,
+    /// The previous frame's start and `stroke_ms`, and the rest of the frame before it
+    /// ([`Self::rest_ms`]).
+    prev: (f64, f64),
+    prev_rest_ms: f64,
     /// When the last log line went out, and the slow frames since that weren't logged.
     logged_at: Option<f64>,
     unlogged: usize,
@@ -160,7 +164,15 @@ pub struct SlowFrames {
 
 impl Default for SlowFrames {
     fn default() -> Self {
-        Self { frames: VecDeque::with_capacity(SLOW_FRAMES), threshold_ms: SLOW_FRAME_MS, prev_ui_ms: None, logged_at: None, unlogged: 0 }
+        Self {
+            frames: VecDeque::with_capacity(SLOW_FRAMES),
+            threshold_ms: SLOW_FRAME_MS,
+            prev_ui_ms: None,
+            prev: (0.0, 0.0),
+            prev_rest_ms: 0.0,
+            logged_at: None,
+            unlogged: 0,
+        }
     }
 }
 
@@ -176,6 +188,18 @@ impl SlowFrames {
         self.threshold_ms = ms;
     }
 
+    /// How long frames take now apart from rendering stroke points, waiting for the display (or
+    /// the software renderer) included: the shorter of the last two, for the frame that started
+    /// at `start`. So one pause between frames, such as a pen held still, is not a slow frame.
+    pub(crate) fn rest_ms(&self, start: f64) -> f64 {
+        self.since_prev_ms(start).min(self.prev_rest_ms)
+    }
+
+    fn since_prev_ms(&self, start: f64) -> f64 {
+        let (t, stroke_ms) = self.prev;
+        start - t - stroke_ms
+    }
+
     /// Close frame `s` at `now`: `gpu` says the canvas is on the GPU, `gpu_ms` is the GPU's
     /// latest composite time. A slow frame is kept, and logged at most once a second.
     pub fn finish(&mut self, mut s: FrameStages, now: f64, gpu: bool, gpu_ms: Option<f64>) -> FrameStages {
@@ -185,6 +209,8 @@ impl SlowFrames {
         s.gpu_ms = gpu_ms.filter(|_| on_gpu);
         s.present_ms = s.cpu_prev_ms.zip(self.prev_ui_ms).map(|(cpu, ui)| (cpu - ui).max(0.0));
         self.prev_ui_ms = Some(s.ui_ms);
+        self.prev_rest_ms = self.since_prev_ms(s.t);
+        self.prev = (s.t, s.stroke_ms);
         if let Some(line) = self.push(&s) {
             log::info!("{line}");
         }
@@ -258,6 +284,21 @@ mod tests {
         assert_eq!(s.gpu_ms, None, "no GPU time for a CPU refresh");
         r.finish(frame(100.0, 0.0), 150.0, false, None);
         assert_eq!(r.frames().count(), 0, "exactly 50 ms isn't over");
+    }
+
+    #[test]
+    fn the_rest_of_a_frame_leaves_out_its_stroke_and_a_single_pause() {
+        let mut r = SlowFrames::default();
+        // Each frame starts 100 ms after the one before and spends 40 of them on the stroke.
+        for k in 1..=3 {
+            let mut s = frame(f64::from(k) * 100.0, 0.0);
+            s.stroke_ms = 40.0;
+            r.finish(s, f64::from(k) * 100.0 + 50.0, false, None);
+        }
+        assert_eq!(r.rest_ms(400.0), 60.0, "a wait for the stroke doesn't count, so it can't feed itself");
+        assert_eq!(r.rest_ms(5000.0), 60.0, "the first frame after a pause");
+        r.finish(frame(5000.0, 0.0), 5050.0, false, None);
+        assert_eq!(r.rest_ms(5100.0), 100.0, "the second");
     }
 
     #[test]
