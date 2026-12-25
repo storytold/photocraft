@@ -6,7 +6,7 @@
 //! snapshot already shows it.
 
 use super::open::import_result_for_open;
-use super::paths::{file_name, read_file, stem, untitled_name};
+use super::paths::{file_name, name_after_highest, read_file, stem};
 use super::{Affine, Arc, Document, EngineError, Layer, LayerContent, Result, Session, SmartObject, SmartSource, Value, flattened_checked, json, str_param};
 use crate::color_cmds::ColorExt;
 use crate::jobs::{JobCtx, OpenSource, PendingPsdPreflight, SourceFingerprint, Started};
@@ -162,8 +162,8 @@ fn apply(s: &mut Session, file: &str, Decoded { r, pixels, bytes, damaged }: Dec
     super::tag_exr_colorspace(s, file, &mut src);
     super::raw_defaults(s, &warnings, &mut src);
     let layer_name = stem(file);
-    // "<name>-1", the next free number while a document with that name is open.
-    let name = untitled_name(&layer_name, |n| s.documents().iter().any(|d| d.doc.name == n) || s.held_open_named(n));
+    // "<name>-1", or the number after the highest one open under that name.
+    let name = numbered_name(s, &layer_name, |n| s.held_open_named(n));
 
     let mut doc = Document::new(name.clone(), src.size, src.mode, src.depth);
     doc.resolution_dpi = src.resolution_dpi;
@@ -195,16 +195,24 @@ fn apply(s: &mut Session, file: &str, Decoded { r, pixels, bytes, damaged }: Dec
     Ok(json!({"document": index, "docId": id, "name": name, "layer": layer_id.0, "warnings": warnings, "color": color, "smartObject": true}))
 }
 
+/// The name of a new document made from the file `base`: numbered after the highest untitled one
+/// open under that name, not into a gap. A document that has a file of its own (one called
+/// "small-3", say) doesn't count, but its name is taken, as are those `also_taken`.
+fn numbered_name(s: &Session, base: &str, also_taken: impl Fn(&str) -> bool) -> String {
+    let untitled = s.documents().iter().filter(|d| d.path.is_none()).map(|d| d.doc.name.as_str());
+    name_after_highest(base, untitled, |n| s.documents().iter().any(|d| d.doc.name == n) || also_taken(n))
+}
+
 /// Admits a document built by Open as Smart Object (one smart object layer) as an untitled
 /// document: the opening snapshot already shows the placed layer, is named after it, and the
 /// history is the single state "Open As Smart Object", as File › Open's is one state.
 pub fn admit_as_smart_object(s: &mut Session, mut doc: Document) -> usize {
     let layer_name = doc.layers.first().map(|l| l.name.clone());
     // The number was free when the file was read, but documents held for their prompts did not count
-    // then, and one of them may have been cancelled since: take the first free one now, as each
-    // document is admitted.
+    // then, and one of them may have been cancelled since: number it again now, as each document is
+    // admitted.
     if let Some(base) = &layer_name {
-        doc.name = untitled_name(base, |n| s.documents().iter().any(|d| d.doc.name == n));
+        doc.name = numbered_name(s, base, |_| false);
     }
     // Untitled: no path, so Save asks where to save.
     let index = s.add_document(doc, None);
