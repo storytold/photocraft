@@ -17,7 +17,7 @@ use craft::imaging::layer_style::{EffectId, EffectKind, LayerStylePage, StyleVal
 use craft::imaging::ui::layer_style::HostedLayerStyle;
 use craft::ui::buttons::IconButton;
 use craft::ui::contract::{Entry, Props as _, Show as _, Trigger};
-use craft::ui::dialog::DialogId;
+use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::list::{ThumbPoints, ThumbSize};
 use craft::ui::menu::Menu;
 use craft::ui::patterns::presets::{DefaultOpen, PresetListStyle, PresetPicker, PresetView};
@@ -182,7 +182,7 @@ pub(super) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, picked: Optio
     match picked {
         PatternGear::New => run(app, "pattern.presets.new", json!({})),
         PatternGear::Delete => match field_pattern(app, dialog) {
-            Some((instance, pattern)) => delete(app, dialog, instance, pattern),
+            Some((instance, pattern)) => ask_to_delete(app, dialog, instance, pattern),
             None => report(app, tl!("Choose a pattern first.").to_string()),
         },
         PatternGear::Look(look) => {
@@ -224,6 +224,39 @@ fn first_shown(app: &PhotocraftApp) -> Option<String> {
         .find(|id| known(id))
         .cloned()
         .or_else(|| patterns.iter().find(|pattern| !groups.iter().any(|group| group.items.contains(&pattern.id))).map(|pattern| pattern.id.clone()))
+}
+
+/// The question Delete Pattern… asks before it removes `pattern` from the library, kept as the prompt's tag.
+pub(super) struct PendingPatternDelete {
+    dialog: DialogId,
+    instance: EffectId,
+    pattern: String,
+}
+
+/// Delete Pattern…: asks "Delete the pattern "<name>"?" with OK and Cancel, as the Tool Presets panel does. A pattern
+/// removed from the library cannot be restored by Cancel or Undo, so nothing is deleted before OK ([`answer_delete`]).
+fn ask_to_delete(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectId, pattern: String) {
+    let known = super::picker_patterns(app).into_iter().find(|held| held.id == pattern).map(|held| held.display_name().to_string());
+    let name = known.unwrap_or_else(|| pattern.clone());
+    let prompt = StandardPrompt::custom(crate::i18n::fmt(tl!("Delete the pattern \"{name}\"?"), &[("name", &name)]))
+        .title(tl!("Delete Pattern").to_owned())
+        .icon(IconId::new("warning"))
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .tag(PendingPatternDelete { dialog, instance, pattern });
+    // One question at a time: with another one open, say why nothing happened rather than drop the request.
+    if crate::dialogs::alerts::open_prompt(app, prompt).is_err() {
+        crate::dialogs::alerts::report_error(app, tl!("Answer the open question first, then delete the pattern again."));
+    }
+}
+
+/// The answer of [`ask_to_delete`]'s question: OK deletes the pattern, Cancel leaves the library and the field alone.
+pub(crate) fn answer_delete(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(PendingPatternDelete { dialog, instance, pattern }) = answer.take_tag::<PendingPatternDelete>() else { return false };
+    if answer.choice == PromptChoice::Proceed {
+        delete(app, dialog, instance, pattern);
+    }
+    true
 }
 
 /// Delete Pattern…: `pattern` out of the library, as the Patterns panel deletes it. A pattern only the library held
