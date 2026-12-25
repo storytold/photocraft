@@ -115,7 +115,8 @@ pub(crate) fn transform_placement(sm: &mut SmartObject, a: &Affine) {
 /// Draws the smart objects in the trees of the just moved layers `ids` anew where General › Image Interpolation
 /// (`preference`) is no longer the method they were drawn with (#28338). While it is the same, a whole-pixel move keeps
 /// the pixels. So do an object with a method of its own, one that can't be re-rendered, and one that Lock All (its own or a
-/// group's) keeps as it is. Says whether it drew any.
+/// group's) keeps as it is. A linked file that has another size than the object was measured at stays out of date after
+/// the move, for Link Watch to centre the object. Says whether it drew any.
 pub(crate) fn redraw_moved(doc: &mut Document, ids: &[LayerId], preference: Interp) -> bool {
     let mut stale = Vec::new();
     let mut pending: Vec<&Layer> = ids.iter().filter_map(|id| doc.layer(*id)).collect();
@@ -151,15 +152,26 @@ pub(crate) fn redraw_moved(doc: &mut Document, ids: &[LayerId], preference: Inte
         return false;
     }
     // A linked file's read is recorded once for all the layers that show it: while one of them keeps its pixels, the
-    // file stays as out of date as it was.
+    // file stays as out of date as it was. So it does while one of them was measured at another size than the file has
+    // now: the move draws the file, but only an update of the link (Link Watch) centres the object on its old middle and
+    // stores the new size, and it acts on a file that is out of date.
     for (_, layers) in crate::link_watch::linked_files(doc) {
         if let Some(&first) = layers.first()
             && layers.iter().all(|&id| drawn.contains(&LayerId(id)))
+            && !layers.iter().any(|&id| resized_source(doc, LayerId(id)))
         {
             crate::link_watch::record_read(doc, LayerId(first));
         }
     }
     true
+}
+
+/// Whether smart object `id` was measured at another size than its source has now. A source that can't be read counts
+/// as resized: nothing is known of what it shows.
+fn resized_source(doc: &Document, id: LayerId) -> bool {
+    let Some(LayerContent::Smart(sm)) = doc.layer(id).map(|l| &l.content) else { return false };
+    let Some(measured) = sm.source_size else { return false };
+    super::rendering::source_frame_size(doc, sm) != Some(measured)
 }
 
 /// Moves a smart object by whole pixels without re-rendering.

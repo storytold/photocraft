@@ -449,7 +449,7 @@ fn the_box_of_a_vector_source_is_the_one_it_is_rasterised_in() {
         old.interpolation = None;
         let mut new = old.clone();
         new.transform.m[4] += 1.0;
-        let map = crate::transform_cmds::box_map(&st.doc, &old, &new, photocraft_geom::Interpolation::BicubicSmoother);
+        let map = crate::transform_cmds::box_map(&st.doc, &old, &new, &photocraft_geom::Affine::IDENTITY, photocraft_geom::Interpolation::BicubicSmoother);
         assert_eq!(map.is_some(), snaps, "scale {scale}: {map:?}");
     }
 }
@@ -474,4 +474,22 @@ fn saved_contents_move_the_masks_to_the_box_they_are_drawn_in() {
     crate::smart_cmds::commit_child(&mut s, id).unwrap().unwrap();
     s.set_active(s.documents().iter().position(|d| d.doc.id == source).unwrap());
     assert_vector_mask_on_the_exact_placement(&s, "saved contents");
+}
+
+/// Saved contents of another size are fitted to the frame, and the object is drawn on a whole-pixel box again before and
+/// after: the masks stay on the object's pixels, as the fit leaves the frame as it was and the box with it.
+#[test]
+fn saved_contents_of_another_size_keep_the_masks_on_a_whole_pixel_box() {
+    let mut s = masked_on_a_whole_pixel_box();
+    assert_masks_on_the_object(&s, "before");
+    let source = s.active().unwrap().doc.id;
+    let id = s.execute("layer.smartObjects.editContents", json!({})).unwrap()["document"].as_u64().unwrap() as usize;
+    let (width, height) = {
+        let size = s.documents()[id].doc.size;
+        (size.width / 2, size.height / 2)
+    };
+    s.execute("image.imageSize", json!({"width": width, "height": height})).unwrap();
+    crate::smart_cmds::commit_child(&mut s, id).unwrap().unwrap();
+    s.set_active(s.documents().iter().position(|d| d.doc.id == source).unwrap());
+    assert_masks_on_the_object(&s, "saved contents");
 }

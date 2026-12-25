@@ -950,14 +950,18 @@ fn drawn_box_map(doc: &Document, l: &Layer, h: &Homography, method: Interp) -> O
     moved.cache = None;
     let new = normalized(h.mul(&crate::smart_cmds::placement(sm)));
     crate::smart_cmds::set_placement(&mut moved, new);
-    box_map(doc, sm, &moved, method)
+    box_map(doc, sm, &moved, &Affine::IDENTITY, method)
 }
 
 /// Where the masks of smart object `old` go when it is drawn anew as `new` (its placement and source after the change) with
 /// `method`: [`drawn_box_map`] between two states of the object, for a change of source as well as of placement. Both
 /// boxes are what the render draws (`drawn_frame`), in source units: a vector source is rasterised at the scale of its
 /// placement, which `snapped_placement` sees, not the placement's own.
-pub(crate) fn box_map(doc: &Document, old: &SmartObject, new: &SmartObject, method: Interp) -> Option<Homography> {
+///
+/// `fit` is the map from the units of `new`'s source onto those of `old`'s that the change composed into the placement
+/// (the fit of saved contents of another size, [`Affine::IDENTITY`] when the source keeps its units). The map steps
+/// back over it, so it moves the masks from one box to the other in the document, not by the ratio of the two sources.
+pub(crate) fn box_map(doc: &Document, old: &SmartObject, new: &SmartObject, fit: &Affine, method: Interp) -> Option<Homography> {
     use photocraft_algo::warp::{placement_interp, snapped_placement};
     let method = placement_interp(method, doc.pixel_format());
     let drawn = placement_interp(old.sampling(), doc.pixel_format());
@@ -978,7 +982,8 @@ pub(crate) fn box_map(doc: &Document, old: &SmartObject, new: &SmartObject, meth
     if !from_snapped && !to_snapped {
         return None;
     }
-    let map = normalized(to.mul(&from.inverse()?));
+    let into_new = crate::smart_cmds::affine_homography(&fit.inverse()?);
+    let map = normalized(to.mul(&into_new).mul(&from.inverse()?));
     map.0.iter().all(|v| v.is_finite()).then_some(map)
 }
 

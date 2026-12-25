@@ -544,6 +544,14 @@ fn preview_box(sm: &SmartObject, bytes: &Arc<Vec<u8>>) -> Option<[f64; 4]> {
     Some([0.0, 0.0, w, h])
 }
 
+/// The size of `sm`'s source as a refresh of a link measures it now (the size [`refresh_link`] stores in `source_size`).
+/// `None` when the source can't be read.
+pub(super) fn source_frame_size(doc: &Document, sm: &SmartObject) -> Option<Size> {
+    let (name, original) = source_bytes(&doc.metadata, &sm.source)?;
+    let [x0, y0, x1, y1] = display_box(doc, sm, &name, &display_source(sm, &original))?;
+    (x1 > x0 && y1 > y0).then(|| Size::new((x1 - x0) as u32, (y1 - y0) as u32))
+}
+
 /// The box of `sm`'s contents, already read as `original`: [`preview_frame_box`], else [`source_box`].
 pub(super) fn read_contents_box(doc: &Document, sm: &SmartObject, name: &str, original: &Arc<Vec<u8>>) -> Option<[f64; 4]> {
     preview_box(sm, original).or_else(|| display_box(doc, sm, name, &display_source(sm, original)))
