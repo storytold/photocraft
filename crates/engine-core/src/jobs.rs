@@ -1966,9 +1966,13 @@ impl Session {
         // A refused Exact conversion, Fill or Fill Path must also undo its automatic floating-selection drop:
         // their refusals (a palette that doesn't fit, a pattern too large to render, memory) say the
         // document was not changed. The fill keys run Fill, so its refusals are theirs too (#27910).
+        // Crystallize too, for its empty-layer refusal (#27719): `admit` judges the layer before the
+        // drop, and a drop that could not allocate a tile can leave it empty.
+        let crystallize = id == "filter.pixelate.crystallize";
         let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
             || matches!(id, "edit.fill" | "path.fill")
             || crate::channel_cmds::FILL_KEY_IDS.contains(&id)
+            || crystallize
         {
             self.active.and_then(|index| {
                 self.docs
@@ -1998,7 +2002,8 @@ impl Session {
                 }
                 Err(EngineError::Other(format!("`{id}` failed with an internal error (logged)")))
             });
-        if result.is_err()
+        if let Err(error) = &result
+            && (!crystallize || matches!(error, EngineError::Other(why) if why == crate::filters::SELECTED_AREA_EMPTY))
             && let Some((index, state, action_history)) = checkpoint
             && self.docs.get(index).is_some_and(|current| current.doc.id == state.doc.id)
         {

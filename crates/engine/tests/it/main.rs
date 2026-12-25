@@ -55,6 +55,8 @@ mod camera_raw_noise_clamp;
 mod canvas_artboard_crop;
 #[path = "../../src/channels_multichannel_slot_keys_tests.rs"]
 mod channels_multichannel_slot_keys_tests;
+#[path = "../../src/channels_only_channel_eye_tests.rs"]
+mod channels_only_channel_eye_tests;
 mod clarity_dehaze_layer;
 mod clipping_semantics;
 mod close_document;
@@ -140,6 +142,8 @@ mod missing_layer_error;
 mod move_bounds_after_erase;
 mod multi_channel_editing;
 mod multichannel_all_inks_readers;
+#[path = "../../src/multichannel_delete_active_ink_tests.rs"]
+mod multichannel_delete_active_ink_tests;
 mod multichannel_ink_rows_visible;
 mod nonfinite_style;
 mod open_identity;

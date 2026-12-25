@@ -4,8 +4,8 @@
 use photocraft_color::{BlendMode, ColorMode, SampleType};
 use photocraft_compose::psblend;
 use photocraft_doc::Document;
-use photocraft_geom::{Rect, TILE_SIZE};
-use photocraft_raster::{Surface, from_rgba_into, to_rgba};
+use photocraft_geom::{Rect, TILE_SIZE, TileCoord};
+use photocraft_raster::{Surface, Tile, from_rgba_into, to_rgba};
 
 use crate::{EngineError, Result};
 
@@ -209,6 +209,9 @@ pub enum Source<'a> {
         rgba: [f32; 4],
         cmyk: [f32; 4],
     },
+    /// An opaque colour (straight RGBA) that fully covered pixels of an 8-bit Lab target store as
+    /// [`photocraft_color::lab8`] has it: Edit › Fill at 100 % in Normal mode (#28550).
+    Lab8([f32; 4]),
     /// Straight RGBA per pixel of `rect` (row-major).
     Pixels(Rect, Vec<[f32; 4]>),
     /// Another surface's pixels, as straight RGBA. [`blend_into`] reads them a tile at a time,
@@ -220,7 +223,7 @@ impl Source<'_> {
     /// The straight RGBA the pixel at (`x`, `y`) gets before blending.
     pub fn at(&self, x: i32, y: i32) -> [f32; 4] {
         match self {
-            Source::Color(c) => *c,
+            Source::Color(c) | Source::Lab8(c) => *c,
             Source::Cmyk { rgba, .. } => *rgba,
             Source::Pixels(r, px) => {
                 if !r.contains(x, y) {
@@ -240,9 +243,14 @@ pub fn encode_color(fmt: &photocraft_color::PixelFormat, source: &Source, enc: &
     let (rgba, cmyk) = match source {
         Source::Color(c) if c[3] >= 1.0 => (*c, None),
         Source::Cmyk { rgba, cmyk } => (*rgba, Some(*cmyk)),
+        Source::Lab8(c) => (*c, None),
         _ => return None,
     };
     let n = from_rgba_into(fmt, rgba, enc);
+    if matches!(source, Source::Lab8(_)) && (fmt.mode, fmt.sample) == (ColorMode::Lab, SampleType::U8) {
+        let levels = photocraft_color::lab8::stored_samples([enc[0], enc[1], enc[2]]);
+        enc[..3].copy_from_slice(&levels);
+    }
     if let Some(k) = cmyk
         && fmt.mode == photocraft_color::ColorMode::Cmyk
     {
@@ -373,7 +381,9 @@ pub fn blend_into(surf: &mut Surface, area: Rect, source: &Source, sel: Option<&
         .try_take_tiles(area)
         .map_err(|e| EngineError::Other(format!("not enough memory while preparing pixel tiles ({e}); the document was not changed")))?;
     let done = std::sync::Mutex::new(done);
-    tiles.into_par_iter().try_for_each(|(tc, tile)| -> Result<()> {
+    // The document's CMYK profile is active per thread, so each tile enters it again (#28531).
+    let cmyk = photocraft_color::convert::active_cmyk_space();
+    let work = |(tc, tile): (TileCoord, std::sync::Arc<Tile>)| -> Result<()> {
         let tr = tc.rect().intersect(&area);
         let mask = sel.map(|m| Mask::of(m, tc));
         if let Some(s) = &solid
@@ -409,7 +419,8 @@ pub fn blend_into(surf: &mut Surface, area: Rect, source: &Source, sel: Option<&
         blend_tile(&mut tile.bytes_mut(), &fmt, tc.rect(), tr, source, mask.as_ref(), b);
         done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((tc, std::sync::Arc::new(tile)));
         Ok(())
-    })?;
+    };
+    tiles.into_par_iter().try_for_each(|t| photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || work(t)))?;
     let done = done.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
     surf.put_tiles(done);
     Ok(())
@@ -438,7 +449,9 @@ pub fn alpha_paint_into(surf: &mut Surface, area: Rect, source: &Source, sel: Op
         .try_take_tiles(area)
         .map_err(|e| EngineError::Other(format!("not enough memory while preparing pixel tiles ({e}); the document was not changed")))?;
     let done = std::sync::Mutex::new(done);
-    tiles.into_par_iter().try_for_each(|(tc, tile)| -> Result<()> {
+    // The document's CMYK profile is active per thread, so each tile enters it again (#28531).
+    let cmyk = photocraft_color::convert::active_cmyk_space();
+    let work = |(tc, tile): (TileCoord, std::sync::Arc<Tile>)| -> Result<()> {
         let tr = tc.rect().intersect(&area);
         let mask = sel.map(|m| Mask::of(m, tc));
         if mask.as_ref().is_some_and(|m| m.empty(tr)) {
@@ -462,7 +475,8 @@ pub fn alpha_paint_into(surf: &mut Surface, area: Rect, source: &Source, sel: Op
         alpha_paint_tile(&mut tile.bytes_mut(), &fmt, tc.rect(), tr, source, mask.as_ref(), (paint, opacity));
         done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((tc, std::sync::Arc::new(tile)));
         Ok(())
-    })?;
+    };
+    tiles.into_par_iter().try_for_each(|t| photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || work(t)))?;
     let done = done.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
     surf.put_tiles(done);
     Ok(())
@@ -823,7 +837,12 @@ impl<'a> LabMix<'a> {
             return None;
         }
         let mut enc = [0.0f32; 8];
-        let flat = encode_color(fmt, source, &mut enc).map(|_| enc);
+        // A partly covered pixel mixes with the colour itself, not with the level a covered one stores (#28550).
+        let flat = match source {
+            Source::Lab8(c) => encode_color(fmt, &Source::Color(*c), &mut enc),
+            source => encode_color(fmt, source, &mut enc),
+        }
+        .map(|_| enc);
         Some(LabMix { fmt, source, flat })
     }
 

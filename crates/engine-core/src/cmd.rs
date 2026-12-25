@@ -111,6 +111,8 @@ mod layer_duplicate_new_document_history_tests;
 #[cfg(test)]
 mod layer_duplicate_new_document_name_tests;
 #[cfg(test)]
+mod layer_duplicate_out_of_artboard_tests;
+#[cfg(test)]
 mod layer_from_background_name_tests;
 pub mod layer_label_cmds;
 pub mod layer_list_cmds;
@@ -173,6 +175,8 @@ pub mod sample_cmds;
 pub mod select_extra_cmds;
 pub mod selection_cmds;
 #[cfg(test)]
+mod selective_color_refusals_tests;
+#[cfg(test)]
 mod set_colors_range_tests;
 pub mod slice_cmds;
 pub mod smart_cmds;
@@ -192,6 +196,8 @@ pub mod transform_cmds;
 mod transform_preset_history_name_tests;
 #[cfg(test)]
 mod transform_preset_refusal_tests;
+#[cfg(test)]
+mod transform_presets_background_tests;
 pub mod type_cmds;
 #[cfg(test)]
 mod type_create_special_modes_refused_tests;
@@ -297,3 +303,6 @@ mod color_balance_identity_tests;
 
 #[cfg(test)]
 mod fill_path_preserve_tests;
+
+#[cfg(test)]
+mod fill_path_bitmap_tests;
