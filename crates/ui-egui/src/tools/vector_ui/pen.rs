@@ -501,13 +501,14 @@ pub(super) fn in_document(app: &PhotocraftApp, pen: &PenPath) -> bool {
 }
 
 /// Before a save: the path being drawn goes into the document as finishing it would put it there, one History step, so
-/// the file has it, and the Pen carries on drawing it from there (#33131). A live draft is in the document already, and
-/// one anchor is no path yet. When the document refuses the path the draft stays as it was and the save must not go
+/// the file has it, and the Pen carries on drawing it from there (#33131). A live draft is in the document already
+/// (an anchor it refused was reported then), one anchor is no path yet, and a refused draft whose document moved on waits
+/// for the user as before. When the document refuses the path the draft stays as it was and the save must not go
 /// ahead without it: the refusal is returned.
 pub(crate) fn save_draft(app: &mut PhotocraftApp) -> Result<(), String> {
     cancel_stale_pen(app);
     let Some(pen) = app.ui.pen.clone() else { return Ok(()) };
-    let here = pen.owner.as_ref().is_some_and(|o| app.session.active().is_some_and(|st| st.doc.id == o.document));
+    let here = pen.owner.as_ref().is_some_and(|o| o.valid(app));
     let too_short = pen.draft.knots.len() < if pen.saved { 1 } else { 2 };
     if !here || pen.live_layer || pen.live_path || too_short || in_document(app, &pen) {
         return Ok(());
@@ -515,7 +516,8 @@ pub(crate) fn save_draft(app: &mut PhotocraftApp) -> Result<(), String> {
     let before = super::pen_resume::current_doc(app);
     beside_draft(app, |app| commit_path(app, &pen, pen.draft.closed))?;
     super::pen_resume::remember_finish(app, super::pen_resume::draft_before_finish(&pen), &before);
-    let place = if pen.freeform_origin { None } else { written_at(app, &pen) };
+    let ended = pen.freeform_origin || (pen.commit_failed && pen.draft.closed);
+    let place = if ended { None } else { written_at(app, &pen) };
     let Some(place) = place else {
         // Nothing to carry on from: the path stays finished.
         super::host::drop_draft(app);

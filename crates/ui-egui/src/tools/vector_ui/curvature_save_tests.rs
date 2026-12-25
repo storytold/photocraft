@@ -108,14 +108,32 @@ fn undo_after_a_save_takes_back_one_anchor_at_a_time() {
     assert!(!app.session.active().unwrap().is_dirty());
 }
 
+/// Cancelling the save dialog leaves the document alone, and removing every anchor removes what a save wrote.
+#[test]
+fn a_save_that_does_not_happen_and_a_removed_path_leave_nothing_behind() {
+    let (mut app, _) = app(craft::draw::ui::VectorMode::Path);
+    three_anchors(&mut app);
+    let ctx = app.ctx().clone();
+    // No file picker here: the save ends before it has a path.
+    let _ = crate::menus::invoke(&mut app, &ctx, "file.saveAs", json!({}));
+    assert_eq!(counts(&work(&app)), Vec::<usize>::new());
+    app.save_automation(Some("x.psd".into())).unwrap();
+    assert_eq!(counts(&work(&app)), [3]);
+    for _ in 0..3 {
+        testing::key(&mut app, Key::Backspace, Modifiers::NONE);
+    }
+    assert!(app.ui.pen.is_none());
+    assert_eq!(counts(&work(&app)), Vec::<usize>::new());
+}
+
 /// In Shape mode the drawn path is a shape layer in the file, and closing it later changes that layer.
 #[test]
 fn a_shape_being_drawn_stays_one_layer_across_a_save() {
-    let (mut app, _) = app(craft::draw::ui::VectorMode::Shape);
+    let (mut app, file) = app(craft::draw::ui::VectorMode::Shape);
     let layers = app.session.active().unwrap().doc.layers.len();
     three_anchors(&mut app);
     app.save_automation(Some("x.psd".into())).unwrap();
-    assert_eq!(app.session.active().unwrap().doc.layers.len(), layers + 1);
+    assert_eq!(photocraft_io::import("x.psd", &file.borrow()).unwrap().document.layers.len(), layers + 1, "the file has the shape layer");
     click(&mut app, 10.0, 30.0);
     let st = app.session.active().unwrap();
     assert!(app.ui.pen.is_none(), "the click on the first anchor closed the path");

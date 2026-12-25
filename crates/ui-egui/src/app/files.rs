@@ -360,6 +360,8 @@ impl PhotocraftApp {
         if self.smart_svg.modal_open() {
             return Err("Answer Edit SVG Contents before starting a save".into());
         }
+        // The file holds the path being drawn too (#33131).
+        crate::vector_ui::save_draft(self)?;
         // An RGB Targa asks for its bits per pixel, a DDS texture for its compression, and a JPEG
         // for its quality and format, unless the caller chose them; the save continues from the
         // prompt (still a copy when it would be one without the prompt), which records the step
@@ -397,6 +399,8 @@ impl PhotocraftApp {
         if self.save_options_open() {
             return Err(SAVE_OPTIONS_OPEN.into());
         }
+        // The file holds the path being drawn too (#33131).
+        crate::vector_ui::save_draft(self)?;
         let r = self.write_save(path, None, choices)?;
         // JPEG Options are recorded only where they change something
         // ([`jpeg_options_ui::plain_save_step`]); the Targa and DDS answers as given.
@@ -602,6 +606,7 @@ impl PhotocraftApp {
             {
                 return Err("Save a Copy: the path is the document's own file, so the copy would replace it; choose another folder, or set `overwrite`".into());
             }
+            crate::vector_ui::save_draft(self)?;
             // The copy keeps the Layer Mask Display Options the document shows, also inherited ones, as the command's does.
             self.own_mask_overlay();
             let mut doc = self.session.active().ok_or("no document")?.doc.clone();
@@ -1028,8 +1033,6 @@ impl PhotocraftApp {
             .map_err(|message| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message })?;
         // The file holds the committed text and its name, not the layer's provisional "Layer N" (#12047).
         crate::type_tool::commit_before_reading(self);
-        // And the path being drawn (#33131).
-        crate::vector_ui::save_draft(self).map_err(|message| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message })?;
         let target = {
             let state = self.session.active().ok_or_else(no_document)?;
             // As File › Save: without `path` only a layered file is written back (#416).
@@ -1044,6 +1047,8 @@ impl PhotocraftApp {
         self.check_mockup_export(&state.doc, &target, true)
             .map_err(|message| EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message })?;
         let copy = mockup_export_loses_editability(&state.doc, &target);
+        // The file holds the path being drawn too (#33131).
+        crate::vector_ui::save_draft(self).map_err(|message| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message })?;
         let reply = |path: &str, warnings: &[String]| json!({"path": path, "warnings": warnings});
         // The document's file is where the write lands, not the request path: File › Save writes the
         // recorded path itself, and a root-relative one names a file in the working directory (#21863).

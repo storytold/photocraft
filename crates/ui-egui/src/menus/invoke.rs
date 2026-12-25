@@ -605,6 +605,11 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
             match params.get("path").and_then(Value::as_str) {
                 Some(path) => app.save_as_with(Some(path.to_string()), choices),
                 None => {
+                    // Whether its own file can hold the document counts the path being drawn (#33131). With no file
+                    // yet the save dialog comes first, and cancelling it must change nothing.
+                    if app.session.active().is_some_and(|d| d.path.is_some()) {
+                        crate::vector_ui::save_draft(app)?;
+                    }
                     let own = app.session.active().and_then(|d| d.path.clone().map(|p| (photocraft_engine::file_cmds::holds_at(&d.doc, &p), p, d)));
                     match own {
                         Some((true, path, d)) => {
@@ -811,9 +816,11 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
     if let Some(result) = crate::transform_tool::before_save(app, id, &params) {
         return result.map_err(EngineError::Other);
     }
-    // The file holds the path being drawn too (#33131).
-    if matches!(id, "file.save" | "file.saveAs" | "file.saveACopy") {
+    // The copy holds the path being drawn too, and its display options are written in before the engine's command does,
+    // which would end the drawing (#33131).
+    if id == "file.saveACopy" {
         crate::vector_ui::save_draft(app).map_err(EngineError::Other)?;
+        app.own_mask_overlay();
     }
     if let Some(result) = crate::smart_svg_ui::intercept(app, id, &params) {
         return result.map_err(EngineError::Other);

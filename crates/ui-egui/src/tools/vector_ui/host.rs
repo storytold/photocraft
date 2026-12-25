@@ -453,7 +453,8 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
 
 /// Gives back the open draft's last anchor (Edit › Undo while a draft is open). A resumed path's own anchors are not
 /// the draft's to take back: undoing past the ones added since drawing resumed drops the draft and leaves the path as it
-/// was (#6593). `false` with no draft.
+/// was (#6593). The anchors a save put into the document are still the draft's: Undo takes the save's step back first,
+/// which gives the Pen the path as it was at the save (#33131). `false` with no draft.
 pub(crate) fn remove_last(app: &mut PhotocraftApp) -> bool {
     if cancel_stale_pen(app) || !super::cancel_stale(app) {
         return false;
@@ -485,14 +486,23 @@ pub(crate) fn remove_last(app: &mut PhotocraftApp) -> bool {
         }
         return undone;
     }
-    if pen.resumes.as_ref().is_some_and(|r| pen.draft.knots.len() <= r.was.knots.len()) {
-        let (saved, unchanged) = (pen.saved, pen::in_document(app, pen));
-        drop_draft(app);
-        // The anchors a save put into the document are still the draft's: Undo takes that step back, which gives the
-        // Pen the path as it was at the save, and with nothing changed since also its last anchor (#33131).
-        if saved && pen_resume_on_undo(app) == Ok(true) && unchanged && app.ui.pen.is_some() {
-            return remove_last(app);
+    if pen.saved {
+        if pen::in_document(app, pen) {
+            let draft = app.ui.pen.take();
+            match pen_resume_on_undo(app) {
+                Ok(true) if app.ui.pen.is_some() => return remove_last(app),
+                Ok(_) => drop_draft(app),
+                Err(e) => {
+                    // History refused (the save still runs): the Pen keeps its path.
+                    app.ui.pen = draft;
+                    app.ui.status = e;
+                    app.ui.status_error = true;
+                }
+            }
+            return true;
         }
+    } else if pen.resumes.as_ref().is_some_and(|r| pen.draft.knots.len() <= r.was.knots.len()) {
+        drop_draft(app);
         return true;
     }
     let (draft, kept) = (pen.draft.clone(), pen.kept);
@@ -608,6 +618,13 @@ fn edit_draft(app: &mut PhotocraftApp, edit: EditEvent<EditSubpath>) -> bool {
         EditEvent::Commit { after, .. } => {
             // An empty commit removes the path a resumed draft held: nothing is left to commit.
             if after.knots.is_empty() {
+                // The anchors a save put into the document go too (#33131).
+                while app.ui.pen.as_ref().is_some_and(|p| p.saved) {
+                    drop_draft(app);
+                    if pen_resume_on_undo(app) != Ok(true) {
+                        break;
+                    }
+                }
                 drop_draft(app);
                 return false;
             }
