@@ -576,7 +576,7 @@ pub(crate) fn candidates(engine: &mut TextEngine, script: MatchScript, ctl: &Int
             break;
         }
         let faces = engine.fonts.faces(&family);
-        let Some(info) = engine.fonts.fcx.collection.family_by_name(&family) else {
+        let Some(info) = engine.fonts.family_info(&family) else {
             continue;
         };
         let fonts: Vec<_> = info.fonts().to_vec();

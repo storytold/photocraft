@@ -55,7 +55,7 @@ pub(crate) fn adopt_postscript_face(fonts: &mut FontDb, s: &mut CharStyle) {
     let Some(ps) = s.postscript_name.clone() else {
         return;
     };
-    if fonts.faces(&s.font_family).iter().any(|f| f.postscript_name.as_deref() == Some(&ps)) {
+    if fonts.known_faces(&s.font_family).iter().any(|f| f.has_postscript_name(&ps)) {
         return;
     }
     let f = fonts.resolve_postscript(&ps);
@@ -413,7 +413,7 @@ pub(super) struct Para<'a> {
 }
 
 impl<'a> Para<'a> {
-    pub(super) fn new(env: &'a Env<'a>, fonts: &FontDb, index: usize, range: Range<usize>, ps: ParagraphStyle, marker: &str) -> Self {
+    pub(super) fn new(env: &'a Env<'a>, fonts: &mut FontDb, index: usize, range: Range<usize>, ps: ParagraphStyle, marker: &str) -> Self {
         let k = env.k;
         let content_end = strip_break(env.text, &range);
         // A marker loaded from a document is not checked: line breaks and other control
@@ -448,6 +448,7 @@ impl<'a> Para<'a> {
         // Scripts the loaded fonts may lack (Arabic, Japanese, …): a host serving a font for them
         // fetches it (`served`); it joins the fallback stack once it arrives.
         crate::served::request_for_text(&ptext);
+        fonts.register_fallbacks_for(&ptext);
         let fallback = fonts.fallback_stack().map(str::to_string).collect();
         let si0 = env.style_at(range.start);
         let si_end = env.run_starts.partition_point(|&rs| rs < content_end).max(si0 + 1).min(env.styles.len());

@@ -431,7 +431,8 @@ impl Layouter {
             let ps = pstyles[pi].clone();
             // The marker text of this paragraph only, once it is known to be laid out.
             let marker = ps.list.as_ref().map(|l| l.marker_text(numbers.get(pi).copied().unwrap_or(0))).unwrap_or_default();
-            self.layout_paragraph(fonts, &mut out, &mut flow, Para::new(&env, fonts, pi, prange.clone(), ps, &marker));
+            let para = Para::new(&env, fonts, pi, prange.clone(), ps, &marker);
+            self.layout_paragraph(fonts, &mut out, &mut flow, para);
         }
         out.styles = styles;
         out.run_starts = run_starts;
