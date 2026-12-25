@@ -1,3 +1,4 @@
+use super::manage::{color_value, indicates_param, opacity_param};
 use super::planes::{channel_format, next_alpha_name, plane_surface, read_plane};
 use super::refs::{ChanRef, ResolvedSource, bad, doc_index, parse_ref, resolve_source};
 use super::view::{ChannelTarget, QuickMaskOptions};
@@ -22,6 +23,9 @@ pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let channel = p.get("channel").cloned().unwrap_or(Value::Null);
     let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
+    let indicates = indicates_param(p.get("indicates"));
+    let color = color_value(cmd, p, "color")?;
+    let opacity = opacity_param(p);
     let prev = s.active_index();
     s.set_active(di);
     let r = s.edit("Save Selection", |doc, _| {
@@ -38,7 +42,24 @@ pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
             (None, _) | (_, "new") => {
                 super::limit::admit_channel(doc)?;
                 let name = name.clone().unwrap_or_else(|| next_alpha_name(doc, "Alpha"));
-                doc.channels.push(AlphaChannel::new(name, plane_surface(&selection, area, fmt)));
+                let mut ch = AlphaChannel::new(name, Surface::new(fmt));
+                if let Some(v) = indicates {
+                    ch.indicates = v;
+                }
+                if let Some(c) = color {
+                    ch.color = c;
+                }
+                if let Some(o) = opacity {
+                    ch.opacity = o;
+                }
+                // A Selected Areas channel is black where selected (#17641).
+                ch.surface = if ch.indicates == ColorIndicates::SelectedAreas {
+                    let vals: Vec<f32> = selection.iter().map(|v| ch.selection_strength(*v)).collect();
+                    plane_surface(&vals, area, fmt)
+                } else {
+                    plane_surface(&selection, area, fmt)
+                };
+                doc.channels.push(ch);
                 Ok(doc.channels.len() - 1)
             }
             (Some(i), op) => {
