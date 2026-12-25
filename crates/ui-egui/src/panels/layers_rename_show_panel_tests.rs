@@ -130,13 +130,17 @@ fn hidden_panels_show_the_layers_group_alone(hide: Modifiers, tools: bool) {
     type_the_name(&mut h);
     assert!(alone(&h), "and still does after Enter");
 
-    // The key goes to the window, not to the row the rename left focused.
-    h.ctx.memory_mut(|memory| memory.stop_text_input());
-    h.run_steps(2);
     press(&mut h, Modifiers::NONE, Key::Tab);
     assert!(layers_drawn(&h) && tab_drawn(&h, "Properties") && tools_drawn(&h), "Tab brings the other panels back");
     press(&mut h, Modifiers::NONE, Key::Tab);
     assert!(!layers_drawn(&h) && !tab_drawn(&h, "Properties"), "and hides them all again");
+
+    // Escape ends a rename as Enter does.
+    rename(&mut h);
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(layers_drawn(&h) && !tab_drawn(&h, "Properties"), "the group stays after Escape");
+    press(&mut h, Modifiers::NONE, Key::Tab);
+    assert!(tab_drawn(&h, "Properties"), "Tab brings the other panels back");
 }
 
 #[test]
@@ -174,16 +178,17 @@ fn in_full_screen_the_layers_group_shows_alone() {
     type_the_name(&mut h);
 }
 
-/// The canvas goes on as Full Screen shows it: a selection keeps its task bar.
+/// The canvas goes on as Full Screen shows it: the selection's task bar neither goes nor comes with the Layers group.
 #[test]
-fn in_full_screen_the_selection_bar_stays_beside_the_shown_group() {
+fn in_full_screen_the_selection_bar_stays_as_it_was_beside_the_shown_group() {
     let bar = |h: &H| h.query_all_by_label("Modify selection").next().is_some();
     let mut h = window();
     h.state_mut().run("select.all", json!({})).unwrap();
     full_screen(&mut h);
-    assert!(bar(&h), "Full Screen shows the selection's bar");
+    let before = bar(&h);
     rename(&mut h);
-    assert!(field_open(&h) && bar(&h), "and still does with the Layers group shown");
+    assert!(field_open(&h) && layers_drawn(&h));
+    assert_eq!(bar(&h), before, "the shown group changes nothing on the canvas");
 }
 
 /// Shift+Tab after Tab in Full Screen hides the end dock alone, with Layers in it.

@@ -146,6 +146,7 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     });
     // A measuring run or a replay reports no focus: only the real run's says where the keys go.
     if out.requests_taken {
+        super::panel_docking::release_renamed_rows(app, &ctx, renamed.is_some(), out.focused);
         let field = ctx.memory(|m| m.focused()).filter(|_| ctx.text_edit_focused()).and_then(|id| ctx.read_response(id));
         let editing = field.is_some_and(|field| panel.contains(field.rect.center()));
         app.layers_rows_clicked = pressed_here || (app.layers_rows_clicked && (out.focused || pointer_busy || editing));

@@ -333,6 +333,8 @@ pub(crate) struct DockModel {
 struct OverHidden {
     panel: String,
     group: Arc<Tracked<BTreeSet<PanelKey>>>,
+    /// The name field a rename opened in the group has not given its focus back yet ([`release_renamed_rows`]).
+    renaming: bool,
 }
 
 impl Default for DockModel {
@@ -355,7 +357,7 @@ pub(crate) fn show_over_hidden(app: &mut PhotocraftApp, id: &str) -> Result<(), 
     let panel = registry::normalize(id).ok_or_else(|| format!("`{id}` is not a registered panel"))?;
     show_panel(app, panel, Some(true))?;
     // The next dock pass drops it again when nothing is hidden.
-    app.dock_model.over_hidden = Some(OverHidden { panel: panel.to_owned(), group: Arc::default() });
+    app.dock_model.over_hidden = Some(OverHidden { panel: panel.to_owned(), group: Arc::default(), renaming: false });
     Ok(())
 }
 
@@ -364,6 +366,25 @@ pub(crate) fn show_over_hidden(app: &mut PhotocraftApp, id: &str) -> Result<(), 
 pub(crate) fn renamed_layer(app: &PhotocraftApp) -> Option<photocraft_doc::LayerId> {
     let opening = app.ui.flyout.as_deref() == Some("layers") && app.dock_model.flyout_shown != app.ui.flyout;
     app.layers_rename.filter(|_| !opening)
+}
+
+/// Gives up the focus a name field hands to the Layers rows as it closes, while the panel shows over the hidden ones: the
+/// next Tab then brings the other panels back instead of moving on in the panel. `started`: this pass opened the field;
+/// `rows`: the rows have the focus. A press takes the focus itself, so it ends the wait.
+pub(crate) fn release_renamed_rows(app: &mut PhotocraftApp, ctx: &egui::Context, started: bool, rows: bool) {
+    let Some(over) = app.dock_model.over_hidden.as_mut() else { return };
+    if started {
+        over.renaming = true;
+    } else if over.renaming && ctx.input(|i| i.pointer.any_pressed()) {
+        over.renaming = false;
+    } else if over.renaming && rows && !ctx.text_edit_focused() {
+        over.renaming = false;
+        ctx.memory_mut(|memory| {
+            if let Some(focus) = memory.focused() {
+                memory.surrender_focus(focus);
+            }
+        });
+    }
 }
 
 /// Whether [`show_over_hidden`] keeps `id`'s group on screen while the panels are hidden.
