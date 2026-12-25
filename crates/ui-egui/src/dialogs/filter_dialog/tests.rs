@@ -1388,6 +1388,32 @@ fn content_aware_fill_previews_at_full_resolution() {
     }
 }
 
+/// #27187: Color Decontaminate takes the colour of a strip one pixel wide, which a reduced layer mask would not have.
+#[test]
+fn color_decontaminate_previews_what_a_narrow_revealed_strip_gives() {
+    const CMD: &str = "layer.matting.colorDecontaminate";
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 200, "height": 100, "background": "transparent"})).unwrap();
+    s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
+    s.edit("mask", |doc, active| {
+        let strip = photocraft_geom::Rect::new(101, 0, 102, 100);
+        let layer = doc.layer_mut(active.unwrap()).unwrap();
+        layer.surface_mut().unwrap().fill_rect(strip, &[0.0, 1.0, 0.0, 1.0]);
+        let mut mask = photocraft_doc::LayerMask::hide_all();
+        mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 200, 100), &[0.5]);
+        mask.surface.fill_rect(strip, &[1.0]);
+        layer.mask = Some(mask);
+        Ok(())
+    })
+    .unwrap();
+    let st = s.active().unwrap();
+    let params = json!({"amount": 100});
+    let k = preview_factor(CMD, &params, 2);
+    let shown = preview_document(&st.doc, st.active_layer, CMD, &params, k).unwrap();
+    let pixel = shown.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(60 / k as i32, 50 / k as i32);
+    assert_eq!((k, pixel), (1, [0.0, 1.0, 0.0, 1.0]));
+}
+
 /// #2063: proxy previews scaled what isn't a length (Tree's canvas fraction, Lens Correction's
 /// perspective), clamped negative lengths to +0.1 (Offset left/up), left Shadows/Highlights'
 /// radii in document pixels and rounded Mosaic's 10 px cells to 3 proxy px (12 px).
