@@ -108,6 +108,7 @@ fn a_refused_call_leaves_a_floating_selection_floating() {
     assert_eq!(names(&s), ["Cyan"]);
     s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
     s.execute("select.float", json!({"dx": 1})).unwrap();
+    assert!(s.active().unwrap().floating.is_some(), "select.float made a floating piece");
     let history = s.active().unwrap().history.past_len();
     for command in ["channel.delete", "channel.mergeSpot"] {
         let calls = [(json!({"channel": "Cyan"}), true), (json!({"channel": 0}), true), (json!({"channel": 3}), false), (json!({"channel": "Magenta"}), false)];
@@ -115,8 +116,27 @@ fn a_refused_call_leaves_a_floating_selection_floating() {
             let err = s.execute(command, params.clone()).unwrap_err().to_string();
             assert_eq!(err.contains("at least one channel"), last, "{command} {params}: {err}");
             assert_eq!(s.active().unwrap().history.past_len(), history, "{command} {params}: the float did not drop");
+            assert!(s.active().unwrap().floating.is_some(), "{command} {params}: the piece still floats");
         }
     }
+}
+
+#[test]
+fn a_delete_without_a_channel_leaves_a_floating_selection_floating() {
+    let mut s = document("rgb");
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    s.execute("channel.delete", json!({"channel": "Yellow"})).unwrap();
+    s.execute("channel.mergeSpot", json!({"channel": "Magenta"})).unwrap();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    assert!(s.active().unwrap().floating.is_some(), "select.float made a floating piece");
+    let history = s.active().unwrap().history.past_len();
+    let err = s.execute("channel.delete", json!({})).unwrap_err().to_string();
+    assert!(err.contains("missing `channel`"), "got: {err}");
+    assert_eq!(s.active().unwrap().history.past_len(), history, "the float did not drop");
+    assert!(s.active().unwrap().floating.is_some(), "the piece still floats");
+    assert_eq!(names(&s), ["Cyan"]);
 }
 
 #[test]

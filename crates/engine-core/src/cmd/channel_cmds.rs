@@ -91,8 +91,9 @@ pub(crate) fn refuse_last_channel_call(s: &Session, id: &str, params: &Value) ->
     if params.get("channel").is_some() {
         refs::alpha_index(&st.doc, params, "channel", id)?;
     } else if id == "channel.delete" && !matches!(st.channel_view.target, ChannelTarget::Alpha(_)) {
-        // Delete Channel then fails on the missing `channel`, not on the last channel.
-        return Ok(());
+        // Delete Channel fails on the missing `channel`, not on the last channel. Refuse it here, as the command does,
+        // so that the call stops before a floating selection drops for it.
+        return Err(refs::bad(id, "missing `channel`"));
     }
     Err(refs::bad(id, LAST_CHANNEL))
 }
