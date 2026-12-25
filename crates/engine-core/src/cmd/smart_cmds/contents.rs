@@ -757,7 +757,8 @@ fn parent_frame(doc: &Document, sm: &SmartObject, opened_size: photocraft_geom::
 
 /// Writes an Edit Contents document back into all its parent instances (one undoable step in the
 /// parent) and marks it saved. Returns `None` if `index` isn't an Edit Contents document, else the
-/// warnings for the instances it re-rendered (a PSD warp that could not be read, #10518).
+/// warnings for the instances it re-rendered (a PSD warp that could not be read, #10518, or a kept filter that is not
+/// applied, #28028).
 pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>> {
     let Some(st) = s.docs.get(index) else { return Ok(None) };
     let child = st.doc.clone();
@@ -776,6 +777,11 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
         let mut warnings = Vec::new();
         for id in ids {
             warnings.extend(unreadable_warp_note(doc, id)?);
+            for told in unapplied_filters(smart(doc, id)?).iter().map(|name| unapplied_filter_warning(name)) {
+                if !warnings.contains(&told) {
+                    warnings.push(told);
+                }
+            }
             let old = parent_frame(doc, smart(doc, id)?, link.opened_size);
             let sm = smart_mut(doc, id)?;
             if let Some(m) = old.and_then(|frame| fit_map(frame, new, Fit::Contents))
