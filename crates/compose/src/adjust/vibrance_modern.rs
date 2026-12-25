@@ -7,13 +7,13 @@
 //! Temperature and Tint ([`super::temperature_tint`]), the sliders apply its measured response.
 //! `vibrance_modern.bin` holds, for Vibrance alone and Saturation alone at each [`POSITIVE`] and
 //! [`NEGATIVE`] value, the 8-bit output over the 33-level input grid of Temperature and Tint, measured on 8-bit sRGB
-//! documents with Temperature and Tint at 0; `scripts/pack_vibrance_modern.py` writes it and
-//! describes the layout. A slider between two measured values blends their outputs (from the
-//! unchanged colour below the first). Between the grid's levels the table is interpolated, so colours
+//! documents with Temperature and Tint at 0 (16-bit documents use the same tables);
+//! `scripts/pack_vibrance_modern.py` writes it and describes the layout. A slider between two
+//! measured values blends their outputs (from the unchanged colour below the first). Between the grid's levels the table is interpolated, so colours
 //! at the gamut edge, where positive values clip channels sharply, can land some levels off.
 //!
-//! Only what was measured takes this path ([`applies`]): one of the two sliders at a time, in an 8-bit
-//! RGB document. Vibrance and Saturation together, 16 and 32 bits and the other colour modes keep the
+//! Only these take this path ([`applies`]): one of the two sliders at a time, in an 8- or 16-bit
+//! RGB document. Vibrance and Saturation together, 32 bits and the other colour modes keep the
 //! older maths. Temperature and Tint run first, then the slider, all baked into one
 //! [`super::temperature_tint::TABLE_SIZE`]-level table ([`rows`]) that the CPU samples with
 //! [`super::temperature_tint::sample`] and the GPU's Vibrance kernel as its Temperature and Tint table.
@@ -45,10 +45,10 @@ const RUNS: [&[u8]; 4] = [&POSITIVE, &NEGATIVE, &POSITIVE, &NEGATIVE];
 const TABLE_LEN: usize = TABLE_SIZE * TABLE_SIZE * TABLE_SIZE * 3;
 
 /// Whether a Vibrance of `vibrance` and `saturation` with Use Legacy `use_legacy` renders with the
-/// current method: Use Legacy off, exactly one of the two sliders non-zero, in an 8-bit RGB document
-/// (`depth` `None` reads as 8-bit, as for a single colour). Everything else keeps the older maths.
+/// current method: Use Legacy off, exactly one of the two sliders non-zero, in an 8- or 16-bit RGB
+/// document (`depth` `None` reads as 8-bit, as for a single colour). Everything else keeps the older maths.
 pub fn applies(vibrance: f32, saturation: f32, use_legacy: bool, depth: Option<SampleType>, mode: ColorMode) -> bool {
-    !use_legacy && ((vibrance != 0.0) != (saturation != 0.0)) && matches!(depth, None | Some(SampleType::U8)) && mode == ColorMode::Rgb
+    !use_legacy && ((vibrance != 0.0) != (saturation != 0.0)) && depth != Some(SampleType::F32) && mode == ColorMode::Rgb
 }
 
 /// Every measured response, by run ([`RUNS`]) then slider value ascending, as .cube-ordered RGB in
@@ -164,3 +164,7 @@ pub fn rows(temperature: f32, tint: f32, vibrance: f32, saturation: f32) -> Opti
     let rows = crate::lut_rows::cached(h.finish(), || build(temperature, tint, vibrance, saturation).unwrap_or_default());
     (rows.len() == TABLE_ROWS).then_some(rows)
 }
+
+#[cfg(test)]
+#[path = "vibrance_sixteen_bit_tests.rs"]
+mod vibrance_sixteen_bit_tests;
