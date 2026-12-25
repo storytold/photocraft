@@ -168,7 +168,7 @@ pub fn sampled_document(doc: &Document, active: Option<LayerId>, which: SampleLa
         SampleLayers::All => return Some(Cow::Borrowed(doc)),
         SampleLayers::Current => {
             // The active layer on its own, as if it were the only layer: its pixels, not how its
-            // group, blend mode or opacity show it in the composite.
+            // group, blend mode, opacity or mask show it in the composite. A group keeps its mask.
             let mut layer = doc.layer(active?)?.clone();
             // A hidden layer is still read, a hidden group has nothing to read (#32953).
             layer.visible |= !layer.is_group();
@@ -176,6 +176,15 @@ pub fn sampled_document(doc: &Document, active: Option<LayerId>, which: SampleLa
             layer.opacity = 1.0;
             layer.fill_opacity = 1.0;
             layer.blend = photocraft_color::BlendMode::Normal;
+            if !layer.is_group()
+                && let Some(mask) = &mut layer.mask
+            {
+                // Reveal everything, but keep the mask: a fill layer lays its gradient or pattern
+                // out in the frame its mask gives it, and the colours must stay where the canvas
+                // shows them. Density 0 makes every mask value 1.
+                mask.density = 0.0;
+                mask.feather = 0.0;
+            }
             let mut solo = doc.clone();
             let id = layer.id;
             solo.layers = vec![layer].into();
@@ -638,6 +647,43 @@ mod tests {
         l.opacity = 0.5;
         l.blend = photocraft_color::BlendMode::Multiply;
         assert!(close8(s(&d, Some(red), SampleLayers::Current), cur));
+        // So does a mask that hides the layer (#32943); Current & Below applies it.
+        let l = d.layer_mut(red).unwrap();
+        (l.visible, l.opacity, l.blend) = (true, 1.0, photocraft_color::BlendMode::Normal);
+        l.mask = Some(photocraft_doc::LayerMask::hide_all());
+        assert!(close8(s(&d, Some(red), SampleLayers::Current), cur));
+        assert_eq!(s(&d, Some(red), SampleLayers::CurrentAndBelow), [1.0; 4]);
+    }
+
+    #[test]
+    fn current_layer_keeps_a_masked_gradient_fills_layout() {
+        // A black to white aligned gradient fill whose hide-all mask is painted (revealed) only
+        // over x = 80..100: the gradient spans that rectangle, as the composite shows it.
+        let mut d = doc(100, 10, ColorMode::Rgb, SampleType::U8, |_, _| [1.0; 4]);
+        let bg = d.layers[0].id;
+        let ramp = photocraft_doc::Fill::gradient(
+            vec![(0.0, photocraft_doc::Color::rgb(0.0, 0.0, 0.0)), (1.0, photocraft_doc::Color::rgb(1.0, 1.0, 1.0))],
+            0.0,
+            1.0,
+            photocraft_doc::GradientStyle::Linear,
+            false,
+        );
+        let mut fill = Layer::new("ramp", LayerContent::Fill(ramp));
+        let mut mask = photocraft_doc::LayerMask::hide_all();
+        mask.surface.fill_rect(Rect::new(80, 0, 100, 10), &[1.0]);
+        fill.mask = Some(mask);
+        let id = d.insert_above(Some(bg), fill);
+        let point = |which, x| sample_color(&d, Some(id), x, 5.5, 1, which);
+        for x in [81.5, 95.5] {
+            let shown = point(SampleLayers::All, x);
+            let current = point(SampleLayers::Current, x);
+            assert!(close(current, shown, 2.0 / 255.0), "x = {x}: current {current:?} vs composite {shown:?}");
+        }
+        // The ramp starts at the rectangle's left edge, not the canvas's: near the far end it is light.
+        assert!(point(SampleLayers::Current, 95.5)[0] > 0.7);
+        // The masked-out part still gives the layer's own colour, on the same ramp.
+        let hidden = point(SampleLayers::Current, 10.5);
+        assert_eq!(hidden[3], 1.0, "{hidden:?}");
     }
 
     #[test]
