@@ -38,7 +38,8 @@ fn entered_text_keeps_its_first_line_and_its_tabs() {
 /// Such text has no first line to keep; its breaks become spaces, which the name loses at its ends.
 #[test]
 fn text_that_starts_with_a_line_break_puts_none_in_the_name() {
-    for event in [Event::Paste("\none\ntwo".to_owned()), Event::Text("\none\ntwo".to_owned())] {
+    let lines = || "\none\ntwo".to_owned();
+    for event in [Event::Paste(lines()), Event::Text(lines()), Event::Ime(ImeEvent::Commit(lines()))] {
         assert_eq!(renamed_by(event.clone()), "one two", "{event:?}");
     }
 }
