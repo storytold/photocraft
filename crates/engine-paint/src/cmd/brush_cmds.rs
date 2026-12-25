@@ -1829,7 +1829,19 @@ fn presets_save(s: &mut Session, p: &Value) -> Result<Value> {
         brush.color = s.tools.foreground;
     }
     upsert(s, BrushPreset { name: name.clone(), brush, builtin: false, group: String::new(), folder: Vec::new(), captures });
-    // The saved brush is the current brush now (Photoshop selects the brush it just saved).
+    // The saved brush is the current brush now (Photoshop selects the brush it just saved). When the save
+    // named the tool's own sampled tip (a `tipName` in the patch), the tool's brush keeps that name too:
+    // `brush.presets.update` saves the tool's brush over the preset and must not clear the name.
+    let tool = &s.tools.brush;
+    let saved_name = s.tools.presets.iter().find(|x| x.name.eq_ignore_ascii_case(&name)).and_then(|x| {
+        let b = &x.brush;
+        let named = b.tip_name.as_deref().is_some_and(|n| !n.trim().is_empty());
+        let unnamed_here = tool.tip_name.as_deref().is_none_or(|n| n.trim().is_empty());
+        (named && unnamed_here && !matches!(*b.tip, TipShape::Round) && b.tip == tool.tip).then(|| b.tip_name.clone())
+    });
+    if let Some(tip_name) = saved_name {
+        s.tools.brush.tip_name = tip_name;
+    }
     s.tools.current_preset = Some(name.clone());
     s.tools.current_preset_occurrence = 0;
     s.tools.pending_preset_entry = None;
