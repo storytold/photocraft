@@ -423,6 +423,10 @@ mod background_lock_hint_tests;
 mod shape_transform_greyed_tests;
 
 #[cfg(test)]
+#[path = "layers_rename_context_menu_tests.rs"]
+mod rename_context_menu_tests;
+
+#[cfg(test)]
 #[path = "layers_transform_greyed_after_change_tests.rs"]
 mod transform_greyed_after_change_tests;
 
