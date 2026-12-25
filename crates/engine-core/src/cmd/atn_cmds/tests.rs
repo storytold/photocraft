@@ -2888,13 +2888,13 @@ fn transform_selection_keeps_its_interpolation_and_refuses_what_it_cannot_carry(
     }
 }
 
-/// #7540-#7542: Feather, Contract and Smooth (and Expand) with Apply Effect at Canvas Bounds, and
-/// #7543-#7546: a pattern Paint Bucket with a chosen pattern, scale, angle or phase, can't be
-/// written, so strict export refuses them. Their defaults still export and round-trip.
+/// #7540-#7542: Feather and Smooth with Apply Effect at Canvas Bounds (Expand and Contract carry
+/// that choice), and #7543-#7546: a pattern Paint Bucket with a chosen pattern, scale, angle or
+/// phase, can't be written, so strict export refuses them. Their defaults still export and round-trip.
 #[test]
 fn canvas_bound_modify_and_placed_pattern_bucket_refuse_strict_export() {
     let one = |id: &str, p: Value| Action { name: "Probe".into(), steps: vec![ActionStep::new(id, p)], ..Default::default() };
-    for id in ["select.modify.feather", "select.modify.expand", "select.modify.smooth"] {
+    for id in ["select.modify.feather", "select.modify.smooth"] {
         assert!(export("Audit7", &[&one(id, json!({"radius": 2, "applyAtCanvasBounds": true}))], &[], false).is_err(), "{id}");
         let plain = json!({"radius": 2, "applyAtCanvasBounds": false});
         let (bytes, _) = export("Audit7", &[&one(id, plain)], &[], false).unwrap_or_else(|e| panic!("{id}: {e}"));
