@@ -10,9 +10,17 @@ fn a_preset_saved_with_a_pattern_brings_it_and_others_do_not() {
     s.execute("brush.presets.save", json!({"name": "Without"})).unwrap();
 
     s.execute("tools.setBrush", json!({"preset": "With"})).unwrap();
-    assert_eq!(s.tools.picked_pattern, Some(pattern.id), "named by name, kept by id");
+    assert_eq!(s.tools.picked_pattern, Some(pattern.id.clone()), "named by name, kept by id");
+    // The shell takes the pattern after each command it runs.
+    s.tools.picked_pattern.take();
     s.execute("tools.setBrush", json!({"preset": "Without"})).unwrap();
     assert_eq!(s.tools.picked_pattern, None);
+
+    // A script picks several presets in one command, before the shell takes anything: a pick without a pattern
+    // leaves the pending one, and the last pick with a pattern wins.
+    s.execute("tools.setBrush", json!({"preset": "With"})).unwrap();
+    s.execute("tools.setBrush", json!({"preset": "Without"})).unwrap();
+    assert_eq!(s.tools.picked_pattern, Some(pattern.id), "a later pick without a pattern keeps the pending one");
 
     let presets = s.tools.presets.len();
     for refused in [json!("no such pattern"), json!(true)] {

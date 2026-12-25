@@ -2308,7 +2308,11 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(c) = picked_color {
             s.tools.foreground = c;
         }
-        s.tools.picked_pattern = picked_pattern;
+        // A pick without a pattern leaves the pending one alone: a script picks several presets before the shell
+        // takes it, and the last one with a pattern wins, as separate commands would.
+        if picked_pattern.is_some() {
+            s.tools.picked_pattern = picked_pattern;
+        }
     }
     let mut before = std::mem::replace(&mut *s.tools.brush, b);
     // A brush the call built anew holds a new tip source: when the tip is the one it had, it keeps its revision, so the

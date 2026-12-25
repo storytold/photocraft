@@ -553,7 +553,8 @@ pub struct ToolState {
     /// preset, as `tool_presets`, and the shell takes the result over.
     pub followed_presets: Vec<FollowedPreset>,
     /// The pattern of the preset picked last, when it was saved with Include Pattern: the shell takes it after the
-    /// command and gives it to the Pattern Stamp if that is the active tool (#28230).
+    /// command and gives it to the Pattern Stamp if that is the active tool (#28230). A later pick of a preset without
+    /// a pattern keeps it pending, so a script that picks several presets in one command ends with the last pattern.
     pub picked_pattern: Option<String>,
     /// Which case-insensitive name match was picked. Commands given only a name pick the first.
     pub current_preset_occurrence: usize,
