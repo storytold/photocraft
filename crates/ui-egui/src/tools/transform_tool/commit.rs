@@ -1055,7 +1055,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         // Content-Aware Scale's box only scales: no switching it to another transform or Warp.
         "edit.freeTransform" | "edit.freeTransformCopy" if t.content_aware.is_some() => Some(false),
         i if i.starts_with("edit.transform.") && t.content_aware.is_some() => Some(false),
-        "edit.undo" => Some(t.session.can_undo()),
+        "edit.undo" => Some(t.session.can_undo() && !undo_leaves_opening_warp(app)),
         "edit.redo" => Some(t.session.can_redo()),
         // No Toggle Last State or history jump under the box, and one box at a time.
         "edit.toggleLastState" | "history.selectState" | "edit.contentAwareScale" | "edit.puppetWarp" => Some(false),
@@ -1172,8 +1172,23 @@ pub(super) fn on_screen(preset: TransformPreset, b: &BoxState) -> TransformPrese
     }
 }
 
+/// Whether the next Undo would take back the Warp phase the Warp command opened the session with. The session
+/// records entering Warp as its first step; the box before it was never shown, so Undo does not go there (#29243).
+fn undo_leaves_opening_warp(app: &PhotocraftApp) -> bool {
+    let (Some(t), Some(pv)) = (app.ui.transform.as_ref(), app.transform_preview.as_ref()) else { return false };
+    if !pv.opened_in_warp || t.session.warp().is_none() {
+        return false;
+    }
+    // Tried on a copy: a change not yet at rest is a step of its own only once `undo` records it.
+    let mut before = t.session.clone();
+    before.undo() && before.warp().is_none() && !before.can_undo()
+}
+
 /// Undo (or redo) one step of the open session; nothing mid-drag or with no step to take.
 fn step(app: &mut PhotocraftApp, redo: bool) -> serde_json::Value {
+    if !redo && undo_leaves_opening_warp(app) {
+        return serde_json::Value::Null;
+    }
     let Some(t) = app.ui.transform.as_mut() else { return serde_json::Value::Null };
     let had_warp = t.session.warp().is_some();
     // The warp a step out of Warp mode leaves: a Redo's may be a hold (a box mode picked in Warp mode, #12493), an
