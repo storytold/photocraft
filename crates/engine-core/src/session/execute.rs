@@ -121,6 +121,10 @@ impl Session {
         if id == "filter.pixelate.crystallize" && crate::float_cmds::drops_for(self, id) {
             crate::filters::crystallize_refusal(self, &run_params)?;
         }
+        // Motion Blur on an empty layer likewise (#31166).
+        if id == "filter.blur.motionBlur" && crate::float_cmds::drops_for(self, id) {
+            crate::filters::motion_blur_refusal(self, &run_params)?;
+        }
         if id == crate::adjust_cmds::SHADOWS_HIGHLIGHTS_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::shadows_highlights_refusal(self, &run_params)?;
         }

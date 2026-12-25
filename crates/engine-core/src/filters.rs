@@ -434,9 +434,25 @@ fn edits_transparency(filter: &FilterParams, layer: &Layer) -> bool {
 /// The reference application's alert for Crystallize on a pixel layer with nothing on it (#27719).
 pub const SELECTED_AREA_EMPTY: &str = "Could not complete the command because the selected area is empty.";
 
+/// The reference application's alert for Motion Blur on a pixel layer with nothing on it (#31166).
+pub const MOTION_BLUR_EMPTY: &str = "Could not complete the Motion Blur command because the selected area is empty.";
+
 /// Why Crystallize with `p` (its target filled in) must stop before it edits anything (#27719): the pixel layer it runs
 /// on has no visible pixel. Masks, channels and an empty selected part of a painted layer run as before.
 pub(crate) fn crystallize_refusal(s: &Session, p: &Value) -> Result<()> {
+    selected_area_refusal(s, p, SELECTED_AREA_EMPTY)
+}
+
+/// Why Motion Blur with `p` must stop before it edits anything (#31166): the same empty pixel layer Crystallize
+/// refuses, with the message naming Motion Blur.
+pub(crate) fn motion_blur_refusal(s: &Session, p: &Value) -> Result<()> {
+    selected_area_refusal(s, p, MOTION_BLUR_EMPTY)
+}
+
+/// The shared empty-pixel-layer check of [`crystallize_refusal`] and [`motion_blur_refusal`]: a pixel layer with no
+/// visible pixel and no paint beside the canvas is empty. Masks, channels and an empty selected part of a painted
+/// layer run as before.
+fn selected_area_refusal(s: &Session, p: &Value, message: &str) -> Result<()> {
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
         return Ok(());
     }
@@ -449,7 +465,7 @@ pub(crate) fn crystallize_refusal(s: &Session, p: &Value) -> Result<()> {
         && !crate::adjust_cmds::has_visible_pixels(surface, d.doc.bounds())?
         && !paint_beside_canvas(surface, d.doc.bounds())?
     {
-        return Err(EngineError::Other(SELECTED_AREA_EMPTY.into()));
+        return Err(EngineError::Other(message.into()));
     }
     Ok(())
 }
@@ -507,6 +523,9 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     let colors = crate::color_channels::target(s, p)?;
     if id == "filter.pixelate.crystallize" {
         crystallize_refusal(s, p)?;
+    }
+    if id == "filter.blur.motionBlur" {
+        motion_blur_refusal(s, p)?;
     }
     let id = id.to_string();
     let p = p.clone();
