@@ -258,8 +258,14 @@ fn redefining_an_imported_palette_scoped_tile_restores_its_source_table() {
     let stored = s.patterns.items.remove(entry);
     let bytes = photocraft_io::pattern_map::write_pat(&[stored]).unwrap();
     s.execute("pattern.import", json!({"data": photocraft_paint::tile::b64_encode(&bytes)})).unwrap();
-    let fill = s.execute("layer.newFillLayer.pattern", json!({"pattern": id})).unwrap();
-    s.execute("layer.hideLayers", json!({"layer": fill["layer"]})).unwrap();
+    // The document holds its own copy, as a file saved with the pattern in use does; no command makes a
+    // pattern fill layer in an Indexed Color document (#25811).
+    let imported = s.patterns.items.iter().find(|p| p.id == id).unwrap().clone();
+    s.edit("Embed pattern", |doc, _| {
+        doc.patterns.push(imported);
+        Ok(())
+    })
+    .unwrap();
     let st = s.active().unwrap();
     let embedded = st.doc.patterns.iter().find(|p| p.id == id).unwrap().clone();
     let steps = st.history.past_len();
