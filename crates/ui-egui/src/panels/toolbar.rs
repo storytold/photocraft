@@ -65,6 +65,9 @@ mod toolbar_short_window_tests;
 #[path = "toolbar_tab_reveal_tests.rs"]
 mod toolbar_tab_reveal_tests;
 #[cfg(test)]
+#[path = "toolbar_tool_card_delay_tests.rs"]
+mod toolbar_tool_card_delay_tests;
+#[cfg(test)]
 #[path = "toolbar_two_column_swatches_tests.rs"]
 mod toolbar_two_column_swatches_tests;
 
