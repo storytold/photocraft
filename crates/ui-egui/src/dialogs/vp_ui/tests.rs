@@ -271,8 +271,8 @@ fn a_paste_alone_shows_cut_to_the_selection_like_ok() {
     app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 130, "height": 160})).unwrap();
     let layer = app.session.active().unwrap().active_layer.unwrap();
     let mut h = open(app);
-    // The paste covers x 65..175 from y 45 down.
-    set(&mut h, json!({"planes": [full_plane()]}));
+    // The paste covers x 65..175 from y 45 down. The Edit Plane tool drags it.
+    set(&mut h, json!({"planes": [full_plane()], "tool": "editPlane"}));
     let at: Vec<(i32, i32)> = (50..200).step_by(10).map(|x| (x, 70)).collect();
     let src = source(&h);
     assert_eq!(read(src.paste().unwrap(), 5, 5)[3], 0, "the overlay does not cover the cut paste");
