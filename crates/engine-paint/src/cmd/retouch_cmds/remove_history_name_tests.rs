@@ -60,6 +60,20 @@ fn an_indexed_color_image_is_refused_unchanged() {
     assert_eq!((past(&s), square(&s)), (steps, before));
 }
 
+/// #32973: the refusal comes before a floating selection drops, so the piece keeps floating and History stays.
+#[test]
+fn an_indexed_color_refusal_leaves_a_floating_selection_floating() {
+    let mut s = square_session(8, "rgb");
+    s.execute("image.mode.indexedColor", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 36, "y": 20, "width": 20, "height": 20})).unwrap();
+    s.execute("select.float", json!({"dx": 8, "dy": 0})).unwrap();
+    let (steps, selection) = (past(&s), s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds());
+    assert!(s.execute("paint.remove", json!({"points": STROKE, "size": 16})).is_err());
+    let st = s.active().unwrap();
+    assert!(crate::float_cmds::floating(st).is_some(), "the piece still floats");
+    assert_eq!((st.history.past_len(), st.doc.selection.as_ref().unwrap().content_bounds()), (steps, selection));
+}
+
 #[test]
 fn waiting_strokes_applied_together_are_one_step_named_remove_tool() {
     let mut s = square_session(8, "rgb");

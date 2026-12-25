@@ -162,9 +162,10 @@ fn parse_strokes(s: &Session, p: &Value) -> Result<(Vec<Stroke>, Vec<Stroke>, Op
     Ok((strokes, subtracts, id))
 }
 
-/// An Indexed Color image is refused before anything changes (#32973). A mask or channel target there, and Bitmap,
+/// An Indexed Color image is refused before anything changes (#32973), at admission (before a floating selection drops)
+/// and again in planning. A mask or channel target there, and Bitmap,
 /// Duotone and Multichannel images, were not measured and keep running.
-fn refuse_indexed(s: &Session, p: &Value) -> Result<()> {
+pub(crate) fn refuse_indexed(s: &Session, p: &Value) -> Result<()> {
     let indexed = s.active().is_some_and(|d| d.doc.mode == photocraft_color::ColorMode::Indexed);
     if indexed && targets_pixels(p) { Err(EngineError::Other(INDEXED.into())) } else { Ok(()) }
 }
