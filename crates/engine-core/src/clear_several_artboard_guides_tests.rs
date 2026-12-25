@@ -50,6 +50,20 @@ fn every_selected_artboard_loses_its_guides_in_one_step() {
 }
 
 #[test]
+fn a_layer_outside_the_artboards_may_be_the_active_one() {
+    let (mut s, boards, _) = session();
+    let outside = LayerId(s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("move out", |doc, _| {
+        let layer = doc.remove(outside).unwrap();
+        doc.insert_above(None, layer);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(s.active().unwrap().doc.artboard_of(outside), None);
+    assert_eq!(clear(&mut s, &[boards[0], outside]), [45.0, 60.0]);
+}
+
+#[test]
 fn the_step_comes_when_only_another_artboard_has_guides() {
     let (mut s, boards, _) = session();
     assert_eq!(clear(&mut s, &boards[..1]), [45.0, 60.0]);

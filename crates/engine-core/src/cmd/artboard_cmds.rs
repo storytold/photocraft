@@ -73,6 +73,12 @@ fn has_active_artboard(s: &Session) -> std::result::Result<(), String> {
     active_artboard(s).map(|_| ()).ok_or_else(|| "select an artboard (or a layer inside one)".into())
 }
 
+fn has_selected_artboard(s: &Session) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    let found = d.selected_layers().iter().any(|id| d.doc.artboard_of(*id).is_some());
+    found.then_some(()).ok_or_else(|| "select an artboard (or a layer inside one)".into())
+}
+
 fn has_plain_group(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
     let id = d.active_layer.ok_or("no active layer")?;
@@ -1984,7 +1990,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Clear Selected Artboard Guides",
             &["View"],
             "{} (guides inside the selected artboards)",
-            has_active_artboard,
+            has_selected_artboard,
             |s, _| clear_artboard_guides(s)
         ),
         spec!(
