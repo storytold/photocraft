@@ -20,6 +20,11 @@ struct BeforeDocument {
     clean: bool,
     /// The painting symmetry in force before the action, which Undo of its one state brings back.
     symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
+    /// The channel view before the action, which Undo brings back when a step changed the colour mode.
+    channel_view: crate::channel_cmds::ChannelView,
+    /// The channel views kept for Undo of the states before the action. A step that runs past the history limit drops
+    /// those of the states it drops, and both come back when the action becomes one state.
+    undo_channel_views: Vec<(u64, u64, crate::channel_cmds::ChannelView, Vec<crate::channel_cmds::RedoView>)>,
 }
 
 impl BeforeDocument {
@@ -35,6 +40,8 @@ impl BeforeDocument {
             saved_revision: st.saved_revision,
             clean: !st.is_dirty(),
             symmetry: st.symmetry.clone(),
+            channel_view: st.channel_view.clone(),
+            undo_channel_views: st.undo_channel_views.clone(),
         }
     }
 }
@@ -48,6 +55,9 @@ pub(crate) struct ActionHistory {
     /// own (Symmetry Off), which the action's one state then stands for even when the document
     /// stays as it was.
     symmetry_steps: Vec<DocId>,
+    /// The documents whose colour mode a step of the action changed, also when a later one changed
+    /// it back.
+    mode_steps: Vec<DocId>,
 }
 
 /// Active playback and retained dialog continuations keep their chosen history policy.
@@ -58,7 +68,7 @@ pub(crate) fn history_policy_in_use(s: &Session) -> bool {
 /// The outer play owns one lazy scope; nested plays share its document snapshots.
 pub(crate) fn begin(s: &mut Session, name: &str) {
     if s.action_history.is_none() && s.prefs().actions.create_single_history_state {
-        s.action_history = Some(ActionHistory { name: name.into(), external: false, before: Vec::new(), symmetry_steps: Vec::new() });
+        s.action_history = Some(ActionHistory { name: name.into(), external: false, before: Vec::new(), symmetry_steps: Vec::new(), mode_steps: Vec::new() });
     }
 }
 
@@ -70,6 +80,16 @@ pub(crate) fn note_symmetry_step(s: &mut Session) {
         && !group.symmetry_steps.contains(&id)
     {
         group.symmetry_steps.push(id);
+    }
+}
+
+/// A step of the playing action changed the active document's colour mode.
+pub(crate) fn note_mode_step(s: &mut Session) {
+    let Some(id) = s.active().map(|st| st.doc.id) else { return };
+    if let Some(group) = &mut s.action_history
+        && !group.mode_steps.contains(&id)
+    {
+        group.mode_steps.push(id);
     }
 }
 
@@ -231,6 +251,17 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         // started from the one before them, and the states the history kept their own.
         let from = before.saved.history.row_id(before.saved.history.past_len());
         crate::symmetry_cmds::state_made(st, from, before.symmetry.clone());
+        // So are the channel views its steps kept, and the states before it have theirs again. When a step
+        // changed the colour mode, the one state goes back to the view from before the action and forward
+        // to the one the action left (#29067).
+        st.undo_channel_views = before.undo_channel_views.clone();
+        if group.mode_steps.contains(&before.id)
+            && from != st.history.row_id(st.history.past_len())
+            && let Some(from) = from
+        {
+            let after = crate::channel_cmds::RedoView::Whole(Box::new(st.channel_view.clone()));
+            crate::channel_cmds::keep_step_view(st, from, before.channel_view.clone(), Some(after));
+        }
     }
 }
 
@@ -526,7 +557,8 @@ mod tests {
             let continuation = ActionHistoryContinuation::capture(&mut s);
             // An independently owned parent scope must never be taken, even for a paused
             // per-step action whose policy is now protected from changes.
-            s.action_history = Some(ActionHistory { name: "Parent".into(), external: true, before: Vec::new(), symmetry_steps: Vec::new() });
+            s.action_history =
+                Some(ActionHistory { name: "Parent".into(), external: true, before: Vec::new(), symmetry_steps: Vec::new(), mode_steps: Vec::new() });
             let before = s.active().unwrap().doc.clone();
             let rows = s.active().unwrap().history.entries();
             assert!(continuation.suspend_after_edit(&mut s).is_err());
