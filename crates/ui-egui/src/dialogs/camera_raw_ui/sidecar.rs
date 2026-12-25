@@ -349,7 +349,7 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
         Stored::Failed
     };
     // A photo marked for deletion whose file is another one now stays in the dialog, and nothing is written for it.
-    if raw.trash && super::filmstrip::file_replaced(raw) {
+    if raw.trash && super::filmstrip::another_file_there(raw) {
         let _ = failed(app, &crate::file_open::display_name(&sidecar_path(path)), tl!("the file has changed since it was opened"));
         return Stored::Skipped;
     }

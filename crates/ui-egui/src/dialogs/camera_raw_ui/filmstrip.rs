@@ -832,13 +832,13 @@ fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<
 
 /// Whether the file at `raw`'s path is no longer the one it was opened from. One that could not be identified then is
 /// not known to be another.
-pub(super) fn file_replaced(raw: &RawOpen) -> bool {
+fn file_replaced(raw: &RawOpen) -> bool {
     raw.file.is_some() && raw.path.as_deref().is_some_and(|path| super::sidecar::file_mark(path) != raw.file)
 }
 
 /// [`file_replaced`], for a save beside the file: one that was linked, or whose permissions were changed, since it was
 /// opened is not moved to the trash unchecked, but it is still the photo its settings belong to.
-fn another_file_there(raw: &RawOpen) -> bool {
+pub(super) fn another_file_there(raw: &RawOpen) -> bool {
     let now = raw.path.as_deref().and_then(super::sidecar::file_mark);
     file_replaced(raw) && !raw.file.as_ref().zip(now).is_some_and(|(opened, now)| opened.only_change_time_differs(&now))
 }
