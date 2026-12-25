@@ -640,8 +640,10 @@ struct Running {
     pre_selected: Option<Vec<LayerId>>,
     before: crate::actions_record::Before,
     doc: Option<DocId>,
-    /// The document as the job saw it: applying fails if it was edited meanwhile.
+    /// The document as the job saw it, plus `view_changes`: applying fails if it was edited meanwhile.
     snapshot: Option<Weak<Document>>,
+    /// What [`Session::change_view`] changed in the document while the job ran, repeated on its result.
+    view_changes: Vec<(ViewState, ViewChange)>,
     ctx: JobCtx,
     started_ms: f64,
     coalesce: Option<String>,
@@ -658,6 +660,18 @@ struct Running {
     #[cfg(not(target_arch = "wasm32"))]
     handle: Option<std::thread::JoinHandle<()>>,
 }
+
+/// The view state a [`Session::change_view`] sets.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ViewState {
+    /// Which groups are open: each change sets some of them.
+    Groups,
+    /// The timeline's playhead: a change replaces the one before it, as dragging it makes many.
+    Playhead,
+}
+
+/// A change of view state a document holds, which can be made again on a job's result.
+type ViewChange = Arc<dyn Fn(&mut Document) + Send + Sync>;
 
 /// A document's active layer, selected layers and selection anchor.
 #[derive(Clone, PartialEq)]
@@ -1018,6 +1032,7 @@ fn new_job<T: Send + 'static>(
         before: crate::actions_record::Before::capture(s),
         doc,
         snapshot,
+        view_changes: Vec::new(),
         ctx: JobCtx::new(),
         started_ms: now_ms(),
         coalesce: s.coalesce_request.clone(),
@@ -1936,11 +1951,32 @@ impl Session {
         {
             return Some(format!("“{}” is still running; wait for it to finish or cancel it (Esc)", other.label));
         }
-        if !journal || independent_of_document(id) {
+        if !(journal || crate::timeline_cmds::waits_for_job(self, id)) || independent_of_document(id) {
             return None;
         }
         let job = self.active_job()?;
         Some(format!("“{}” is still running on this document; wait for it to finish or cancel it (Esc)", job.label))
+    }
+
+    /// Changes view state that the active document holds (an open group, the playhead): no history step, and none of
+    /// the pixels, layers or settings a job may be computing from. A job running on the document keeps its result:
+    /// the change is made again on the document the job puts in place, so `change` sets a state and never toggles one.
+    pub(crate) fn change_view<R>(&mut self, state: ViewState, change: impl Fn(&mut Document) -> R + Send + Sync + 'static) -> Result<R> {
+        let st = self.docs.get_mut(self.active.ok_or(EngineError::NoDocument)?).ok_or(EngineError::NoDocument)?;
+        let seen = Arc::downgrade(&st.doc);
+        // Copy-on-write: history snapshots keep their own state (layers share tiles, so this is cheap).
+        let r = change(Arc::make_mut(st.doc_mut()));
+        let id = st.doc.id;
+        // A job whose document was edited meanwhile stays out of date.
+        let change: ViewChange = Arc::new(move |doc| drop(change(doc)));
+        for job in self.jobs.running.iter_mut().filter(|r| r.doc == Some(id) && r.snapshot.as_ref().is_some_and(|w| Weak::ptr_eq(w, &seen))) {
+            job.snapshot = Some(Arc::downgrade(&st.doc));
+            if state == ViewState::Playhead {
+                job.view_changes.retain(|(earlier, _)| *earlier != state);
+            }
+            job.view_changes.push((state, change.clone()));
+        }
+        Ok(r)
     }
 
     /// Cancel the jobs editing document `doc` (it is closing). A job past its commit keeps
@@ -2213,7 +2249,7 @@ impl Session {
                     }
                 }));
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    self.after_command(id, params, spec.journal, automation, Some(nested_from), pre_selected.as_deref(), &record_before)
+                    self.after_command(id, params, spec.journal, automation, Some(nested_from), pre_selected.as_deref(), &record_before, false)
                 }));
                 Ok(Started::Done(v))
             }
@@ -2368,6 +2404,7 @@ impl Session {
         nested_from: Option<usize>,
         pre_selected: Option<&[LayerId]>,
         before: &crate::actions_record::Before,
+        left_alone: bool,
     ) {
         // The bookkeeping before the journal entry: a panic in it is logged, and the step is
         // still journaled so an action recorded from it can replay the committed edit (#8604).
@@ -2379,8 +2416,9 @@ impl Session {
                 after(self, id, &params);
             }
             // A command that left the document as it was (Content-Aware Fill with the whole canvas
-            // selected, #14253) made no step for Edit › Fade to fade.
-            if !before.kept(self) {
+            // selected, #14253) made no step for Edit › Fade to fade. `left_alone` says so of a job
+            // whose document only had its view changed meanwhile.
+            if !left_alone && !before.kept(self) {
                 for after in &hooks.after_edit {
                     after(self, id, &params);
                 }
@@ -2466,6 +2504,7 @@ impl Session {
             label,
             doc,
             snapshot,
+            view_changes,
             coalesce,
             color_restrict,
             filter_mask_layer,
@@ -2540,17 +2579,29 @@ impl Session {
         self.color_restrict = None;
         self.filter_mask_layer = None;
         self.hint_before = None;
+        let left_alone = applied_from
+            .is_some_and(|(id, _)| snapshot.as_ref().is_some_and(|w| self.docs.iter().any(|st| st.doc.id == id && Weak::ptr_eq(w, &Arc::downgrade(&st.doc)))));
         // Finish successful command bookkeeping on the document the job edited.
         // Restoring the viewed document first would attribute Fade and slice updates
         // to that document instead, when the user switched tabs mid-job.
         if r.is_ok() {
             if let Some((doc_id, from)) = applied_from {
                 self.note_pixel_change(doc_id, from);
+                // A job that left the document alone (a save) has nothing to repeat them on.
+                if !left_alone
+                    && !view_changes.is_empty()
+                    && let Some(st) = self.docs.iter_mut().find(|st| st.doc.id == doc_id)
+                {
+                    let result = Arc::make_mut(st.doc_mut());
+                    for (_, change) in view_changes {
+                        change(result);
+                    }
+                }
             }
             // The step is automation's when the job's own request was gated, not the caller
             // polling it now, and only for the recording that owns it: a foreign recording does
             // not get the step.
-            self.after_command(command, params.clone(), *journal, *automation && !foreign, Some(nested_from), pre_selected.as_deref(), before);
+            self.after_command(command, params.clone(), *journal, *automation && !foreign, Some(nested_from), pre_selected.as_deref(), before, left_alone);
             if foreign && let Some((start, _)) = self.recording.target.as_mut() {
                 *start = self.journal.len();
             }
