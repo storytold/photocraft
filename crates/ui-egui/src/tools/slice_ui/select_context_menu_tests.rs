@@ -151,6 +151,8 @@ fn on_a_layer_based_slice_no_menu_opens_and_the_selection_stays() {
     // Not measured, so the right-click keeps doing nothing.
     let (mut app, _) = measured(Tool::SliceSelect);
     app.run("view.clearSlices", json!({})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#3366ff"})).unwrap();
     app.run("layer.newLayerBasedSlice", json!({})).unwrap();
     right_click(&mut app, IN_A);
     assert!(app.ui.canvas_tool_menu.is_none(), "no menu opens");
