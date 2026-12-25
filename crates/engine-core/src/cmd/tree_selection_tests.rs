@@ -41,7 +41,7 @@ fn the_tree_fills_the_measured_share_of_its_area() {
         let before = s.active().unwrap().doc.selection.clone();
         let b = tree(&mut s, json!({}));
         // It does not touch the edges, where it would be cut off.
-        assert!(area.contains_rect(&b) && b.x0 > area.x0 && b.y0 > area.y0 && b.x1 < area.x1, "{area:?}: {b:?}");
+        assert!(area.contains_rect(&b) && b.x0 > area.x0 && b.y0 > area.y0 && b.x1 < area.x1 && b.y1 < area.y1, "{area:?}: {b:?}");
         let short = area.width().min(area.height()) as f32;
         let side = b.width().max(b.height()) as f32;
         assert!((side - 0.89 * short).abs() <= 0.03 * short + 3.0, "{area:?}: {b:?}");
@@ -58,7 +58,7 @@ fn no_type_of_tree_is_cut_off() {
     for kind in 1..=34 {
         for seed in [0, 5] {
             let b = tree(&mut session(200, 150, Some(rect(area))), json!({"baseTreeType": kind, "seed": seed}));
-            assert!(b.x0 > area.x0 && b.y0 > area.y0 && b.x1 < area.x1 && b.y1 <= area.y1, "type {kind}: {b:?}");
+            assert!(b.x0 > area.x0 && b.y0 > area.y0 && b.x1 < area.x1 && b.y1 < area.y1, "type {kind}: {b:?}");
         }
     }
 }
