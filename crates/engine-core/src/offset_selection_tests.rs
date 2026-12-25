@@ -100,3 +100,24 @@ fn a_selected_pixel_takes_one_from_outside_the_selection() {
         assert_eq!(layer(&s).pixel(10, 5), source, "{areas}");
     }
 }
+
+/// Without its source a smart object is filtered from the pixels it shows.
+#[test]
+fn a_smart_object_without_its_source_does_the_same() {
+    use photocraft_doc::{LayerContent, SmartObject, SmartSource};
+    fn smart(s: &mut Session, change: impl FnOnce(&mut SmartObject)) {
+        s.edit("smart object", |doc, active| {
+            let LayerContent::Smart(smart) = &mut doc.layer_mut(active.unwrap()).unwrap().content else { panic!("a smart object") };
+            change(smart);
+            Ok(())
+        })
+        .unwrap();
+    }
+    let mut s = session(false);
+    let source = layer(&s).pixel(5, 3);
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    smart(&mut s, |object| object.source = SmartSource::Linked { path: String::new() });
+    s.execute("select.rect", json!({"x": 10, "y": 5, "width": 20, "height": 10})).unwrap();
+    offset(&mut s, "wrap");
+    smart(&mut s, |object| assert_eq!(object.cache.as_ref().unwrap().pixel(10, 5), source));
+}
