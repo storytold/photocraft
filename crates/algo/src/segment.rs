@@ -29,6 +29,7 @@ pub mod focus;
 pub mod gmm;
 pub mod grabcut;
 pub mod maxflow;
+mod outline;
 pub mod quick;
 pub mod sky;
 pub mod slic;
