@@ -64,7 +64,7 @@ fn lens_params_with_profile(
         vertical: num(p, "vertical", 0.0).clamp(-100.0, 100.0),
         horizontal: num(p, "horizontal", 0.0).clamp(-100.0, 100.0),
         angle: num(p, "angle", 0.0),
-        // A command takes 50 to 150. A smart filter also holds what Auto Scale found, up to 500 (#30697).
+        // What a smart filter holds: a typed scale up to [`TYPED_SCALE`], one that Auto Scale found up to 500 (#30697).
         scale: num(p, "scale", 100.0).clamp(50.0, 500.0),
         ..Default::default()
     };
@@ -147,6 +147,9 @@ fn lens_profile(cmd: &str, p: &Value, info: Option<&exif::CameraInfo>) -> Result
     Ok(profile_focal(cmd, p, info)?.map(lens::generic_profile))
 }
 
+/// The largest Scale a user or a script can give. Only Auto Scale goes past it.
+const TYPED_SCALE: f64 = 150.0;
+
 /// Merge a Smart Filter edit before rendering, resolving only a changed profile source. Authorize
 /// the merged request before any path read, then retain the new calibration for deterministic replay.
 pub(crate) fn edited_lens_params(s: &Session, previous: &Value, patch: &Value, replace: bool) -> Result<Value> {
@@ -155,6 +158,12 @@ pub(crate) fn edited_lens_params(s: &Session, previous: &Value, patch: &Value, r
     match (&mut params, patch) {
         (Value::Object(old), Value::Object(new)) => old.extend(new.clone()),
         (slot, value) => *slot = value.clone(),
+    }
+    let scale = |params: &Value| params.get("scale").and_then(Value::as_f64);
+    if let Some(typed) = scale(patch)
+        && scale(previous) != Some(typed)
+    {
+        params["scale"] = json!(typed.min(TYPED_SCALE));
     }
     let new_source = ["profilePath", "profileXml"].iter().any(|key| patch.get(*key).is_some());
     let new_mode = [("matchBestProfile", json!(false)), ("profile", json!("none"))]
@@ -1254,9 +1263,24 @@ mod tests {
         let mut s = session(8);
         s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
         let r = s.execute(LENS, json!({"distortion": 100, "autoScale": true})).unwrap();
-        assert!(r["scale"].as_f64().unwrap() > 150.0, "{r}");
-        let px = photocraft_compose::flatten(&s.active().unwrap().doc).into_px();
-        assert!(px.iter().all(|px| px[3] > 0.99), "no uncovered edge");
+        let found = r["scale"].as_f64().unwrap();
+        assert!(found > 150.0, "{r}");
+        // Without the white Background under it.
+        let uncovered = |s: &Session| {
+            let mut doc = photocraft_doc::Document::clone(&s.active().unwrap().doc);
+            doc.layers[0].visible = false;
+            photocraft_compose::flatten(&doc).into_px().iter().filter(|px| px[3] < 0.99).count()
+        };
+        assert_eq!(uncovered(&s), 0);
+
+        // An edit of something else keeps it. A scale that is given ends at 150; a new call refuses more.
+        let layer = r["layer"].clone();
+        let edit = |s: &mut Session, params: Value| s.execute("layer.smartFilter.setParams", json!({"layer": layer, "index": 0, "params": params})).unwrap();
+        edit(&mut s, json!({"vignetteAmount": -10}));
+        assert_eq!(uncovered(&s), 0);
+        edit(&mut s, json!({"scale": 300}));
+        assert!(uncovered(&s) > 0, "150 % leaves the edges uncovered");
+        assert!(session(8).execute(LENS, json!({"scale": 200})).is_err());
     }
 
     #[test]
