@@ -1,6 +1,7 @@
 use super::history::{fix_selection, visibility_changes};
 use super::{Arc, Document, EngineError, LayerId, Result, Session, Value, channel_cmds, commands, hidden_target, jobs, smart_cmds};
 use crate::color_channels;
+use photocraft_color::{ColorMode, SampleType};
 
 impl Session {
     /// Run a command by id with JSON params. Returns a JSON result.
@@ -252,6 +253,9 @@ impl Session {
             return if d.selected_layers().is_empty() { Err("no layer selected".into()) } else { Ok(()) };
         }
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
+            return Err(why.into());
+        }
+        if let Some(why) = filter_mode_refusal(self, spec.id, params) {
             return Err(why.into());
         }
         if let Some(why) = commands::fill_several_layers_refusal(self, spec.id, params) {
@@ -624,6 +628,44 @@ fn bitmap_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static
         "image.adjustments.colorBalance" => r#"The command "Color Balance" is not currently available."#,
         _ => "not available in Bitmap mode",
     })
+}
+
+/// The documents the reference application does not offer `filter` for: the colour modes, and the bit depths of RGB
+/// documents. A mode or depth that was not measured is not listed, and the filter runs there as before.
+fn modes_without(filter: &str) -> (&'static [ColorMode], &'static [SampleType]) {
+    use ColorMode::{Cmyk, Grayscale, Indexed, Lab};
+    match filter {
+        "filter.noise.dustAndScratches" | "filter.noise.median" => (&[Indexed], &[SampleType::F32]),
+        "filter.other.hsbHsl" => (&[Grayscale, Cmyk, Lab], &[SampleType::F32]),
+        "filter.render.lensFlare" | "filter.stylize.oilPaint" => (&[Grayscale, Cmyk, Lab, Indexed], &[]),
+        "filter.stylize.extrude" => (&[Lab, Indexed], &[SampleType::U16, SampleType::F32]),
+        "filter.video.ntscColors" => (&[Grayscale, Cmyk, Lab], &[]),
+        _ => (&[], &[]),
+    }
+}
+
+/// Refuses a filter on a layer's pixels in the documents of [`modes_without`], also when Last Filter would repeat it. A
+/// targeted mask, alpha channel or Quick Mask still takes it, and a smart filter such a document has already still renders.
+fn filter_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
+    let repeated = crate::filters::repeat_last_filter(s, id, params);
+    let (id, params) = repeated.as_ref().map_or((id, params), |(id, params)| (id.as_str(), params));
+    let (modes, depths) = modes_without(id);
+    if modes.is_empty() && depths.is_empty() {
+        return None;
+    }
+    let doc = &s.active()?.doc;
+    let why = match doc.mode {
+        ColorMode::Rgb if !depths.contains(&doc.depth) => return None,
+        ColorMode::Rgb if doc.depth == SampleType::F32 => "not available in 32-bit documents",
+        ColorMode::Rgb => "not available in 16-bit documents",
+        mode if !modes.contains(&mode) => return None,
+        ColorMode::Grayscale => "not available in Grayscale mode",
+        ColorMode::Cmyk => "not available in CMYK mode",
+        ColorMode::Lab => "not available in Lab mode",
+        _ => "not available in Indexed Color mode",
+    };
+    let target = channel_cmds::target_of(&channel_cmds::inject_target(s, id, params.clone()));
+    (target == channel_cmds::Target::Pixels).then_some(why)
 }
 
 #[cfg(test)]

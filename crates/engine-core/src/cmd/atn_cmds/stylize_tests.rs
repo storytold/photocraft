@@ -377,6 +377,11 @@ fn imported_group_d_playback_matches_direct_commands_across_modes_and_depths() {
             imported.actions_mut().list.set_step(0, 10, false).unwrap();
             imported.actions_mut().list.set_dialog(0, 0, true).unwrap();
             let steps = imported.actions().list.actions()[0].steps.clone();
+            // Extrude is refused in these documents (#29824).
+            let refused = steps.iter().position(|step| step.command == "filter.stylize.extrude" && (depth > 8 || mode == "lab"));
+            if let Some(index) = refused {
+                imported.actions_mut().list.set_step(0, index, false).unwrap();
+            }
             let mut direct = crate::session();
             for s in [&mut imported, &mut direct] {
                 prepare_pattern(s, depth, mode);
@@ -386,9 +391,9 @@ fn imported_group_d_playback_matches_direct_commands_across_modes_and_depths() {
             let history = imported.active().unwrap().history.past_len();
             let result = imported.execute("actions.play", json!({"action":"A"})).unwrap();
             assert!(result.get("failed").is_none(), "{depth}/{mode}: {result}");
-            assert_eq!(result["ran"], 11);
+            assert_eq!(result["ran"], if refused.is_some() { 10 } else { 11 });
             for (index, ActionStep { command: id, params }) in steps.into_iter().enumerate() {
-                if index != 10 {
+                if index != 10 && Some(index) != refused {
                     direct.execute(&id, params).unwrap();
                 }
             }
