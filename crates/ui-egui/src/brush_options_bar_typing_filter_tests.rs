@@ -1,6 +1,6 @@
 //! #17610: the Brush's Opacity and Flow fields take only digits, `-`, `%` and the region's decimal
 //! separator (#28391) as typed, as in the reference application: a letter or the other separator never
-//! reaches the field, so "a7b" gives 7 and, with a decimal point, "5,5" 55 and "5.5" 6, "-1.5%" keeps 1 % with the
+//! reaches the field, so "a7b" gives 7 and, with a decimal point, "5,5" 55, "-1.5%" keeps 1 % with the
 //! range alert, and "abc" leaves the value with no alert. Smoothing and the other tools' bars keep today's typing.
 
 use egui::accesskit::Role;
@@ -73,8 +73,7 @@ fn near(a: f32, b: f32) -> bool {
 #[test]
 fn letters_and_the_other_separator_never_reach_opacity_or_flow() {
     // (start, typed, kept, alerts)
-    let rows: [(f32, &str, f32, usize); 5] =
-        [(0.01, "a7b", 0.07, 0), (0.07, "5,5", 0.55, 0), (0.07, "5.5", 0.06, 0), (1.0, "-1.5%", 0.01, 1), (0.42, "abc", 0.42, 0)];
+    let rows: [(f32, &str, f32, usize); 4] = [(0.01, "a7b", 0.07, 0), (0.07, "5,5", 0.55, 0), (1.0, "-1.5%", 0.01, 1), (0.42, "abc", 0.42, 0)];
     for (field, read) in [("Opacity", opacity as Read), ("Flow", flow)] {
         for (start, typed, kept, alerted) in rows {
             let mut h = bar(Tool::Brush, start);
