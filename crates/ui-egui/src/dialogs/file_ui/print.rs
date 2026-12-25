@@ -1023,10 +1023,11 @@ fn take_description(app: &mut PhotocraftApp) {
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
     let Some(doc) = dialog.fields().number(DESCRIPTION_EDIT_DOC).map(|doc| doc as u64) else { return };
     // The text the editor opened on, handed back as it was, is no edit even when File Info's description moved on while
-    // it was open: staging it would overwrite that newer description at Print or Done.
+    // it was open: staging it would overwrite that newer description at Print or Done. Surrounding whitespace is no edit
+    // either (File Info trims what it stores), so the two are compared trimmed.
     let shown = dialog.fields().text(DESCRIPTION_EDIT_SHOWN).map(str::to_owned);
     dialog.fields_mut().remove(DESCRIPTION_EDIT_SHOWN);
-    if shown.as_deref() == Some(text.as_str()) {
+    if shown.as_deref().is_some_and(|shown| shown.trim() == text.trim()) {
         return;
     }
     let unchanged = text.trim() == description_of(app, photocraft_doc::DocId(doc));

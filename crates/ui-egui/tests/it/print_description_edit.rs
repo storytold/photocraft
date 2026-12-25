@@ -299,3 +299,15 @@ fn an_untouched_ok_after_the_description_changed_meanwhile_does_not_overwrite_it
     click(&mut h, "Done");
     assert_eq!(description(&h), "Newer text", "the field's untouched text is not staged");
 }
+
+/// The same, when the field differs from what it opened on only by surrounding whitespace (CodeRabbit on #26337).
+#[test]
+fn a_whitespace_only_edit_after_the_description_changed_meanwhile_does_not_overwrite_it() {
+    let mut h = print_dialog_describing("Harbour at dawn");
+    press_edit(&mut h);
+    type_over(&mut h, "Harbour at dawn \n");
+    h.state_mut().run("file.fileInfo", json!({ "description": "Newer text" })).expect("File Info on the same document");
+    click(&mut h, "OK");
+    click(&mut h, "Done");
+    assert_eq!(description(&h), "Newer text", "a whitespace-only edit is not staged");
+}
