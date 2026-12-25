@@ -239,8 +239,10 @@ fn delete_in_order(app: &mut PhotocraftApp, path: PathRef, mut order: Vec<[usize
     }
     // The anchors shift: a selection on this path would point at the wrong ones.
     if deleted {
-        app.ui.direct_selection = DirectSelection { owner: Owner::current(app), ..clicked.unwrap_or_default() };
-        app.ui.direct_selection.target = Some(path);
+        app.ui.direct_selection = match clicked {
+            Some(after) => DirectSelection { owner: Owner::current(app), ..after },
+            None => DirectSelection { target: Some(path), ..Default::default() },
+        };
     }
 }
 
