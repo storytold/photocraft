@@ -59,7 +59,8 @@ impl TextEngine {
             let ratio = (min / max).powf(1.0 / SCAN_SIZES as f32);
             let found = (1..SCAN_SIZES).find_map(|i| {
                 let size = steps(max * ratio.powi(i)) as f32 / STEPS_PER_PT;
-                let ok = size > min && fits(size);
+                // Rounding to a step can carry a size past either limit.
+                let ok = size > min && size < max && fits(size);
                 if !ok {
                     high = steps(size);
                 }

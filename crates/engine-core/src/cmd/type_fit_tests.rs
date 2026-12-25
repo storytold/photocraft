@@ -211,6 +211,10 @@ fn a_size_that_fits_is_found_when_the_smallest_does_not() {
     let plain = s.execute("type.create", json!({"text": "A", "box": [20, 20, 500, 100], "fitBox": true})).unwrap();
     assert_eq!(lifted["fit"], plain["fit"]);
     assert_eq!(lifted["fit"]["fits"], true);
+    // Limits closer together than the sizes tried: 12.01 pt would fit, but is above the largest allowed.
+    let narrow = json!({"text": "A", "box": [20, 20, 500, 100], "fitBox": true, "baselineShift": 4.2028, "minSize": 12.001, "maxSize": 12.006});
+    let size = s.execute("type.create", narrow).unwrap()["fit"]["size"].as_f64().unwrap();
+    assert!(size <= 12.006, "{size}");
 }
 
 #[test]
