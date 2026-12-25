@@ -184,7 +184,7 @@ impl Session {
     /// Synchronize the swatches with the mask target supplied by the canvas and the active document's targeted channels.
     pub fn set_tools_mask_target(&mut self, mask: bool) {
         let alpha = self.active().is_some_and(|st| st.channel_view.targets_alpha_swatches(&st.doc));
-        let several = !mask && self.active().is_some_and(|st| st.channel_view.all_inks);
+        let several = !mask && self.active().is_some_and(|st| st.channel_view.several_inks(&st.doc));
         self.tools.target_mask_with_alpha(mask, alpha);
         self.tools.several_channels(several);
     }
@@ -288,7 +288,8 @@ impl Session {
         // Its linked files that changed while it was closed make their layers out of date (#18180).
         crate::link_watch::note_opened(self, i);
         self.note_active_change();
-        // A new document opens outside Quick Mask (#17490).
+        // A new document opens outside Quick Mask (#17490), and its own target decides the pair (#28469).
+        self.sync_tools_mask_target();
         self.sync_tools_quick_mask();
         i
     }
@@ -386,7 +387,8 @@ impl Session {
             })
         };
         self.note_active_change();
-        // The swatches follow the document now active, in or out of Quick Mask (#17490).
+        // The swatches follow the document now active, in or out of Quick Mask (#17490), and by its own target (#28469).
+        self.sync_tools_mask_target();
         self.sync_tools_quick_mask();
         Some(d)
     }

@@ -590,7 +590,7 @@ pub struct ToolState {
     /// The pair Quick Mask put aside, with its CMYK roles: the Quick Mask pair outside Quick
     /// Mask, the pixel (or layer mask) pair inside it (#17490).
     pub quick_mask_aside: ([[f32; 4]; 2], CmykPair),
-    /// Every ink of the active document is targeted ([`ToolState::several_channels`]).
+    /// Every ink of the active document is targeted, and there are two or more ([`ToolState::several_channels`]).
     pub several_on: bool,
     /// The pair that isn't current of the two that switch with `several_on`, with its CMYK roles:
     /// the several-channels pair while it is off, the pixel pair while it is on (#28469).

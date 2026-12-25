@@ -67,3 +67,21 @@ fn a_single_channel_and_every_ink_have_their_own_pairs_in_every_document() {
     run(&mut s, "channel.target", json!({"channel": 0}));
     assert_eq!(pair(&s), SINGLE, "D on every ink left the single-channel pair alone");
 }
+
+#[test]
+fn a_grayscale_document_converted_to_multichannel_has_one_ink_on_the_single_channel_pair() {
+    let mut s = crate::session();
+    run(&mut s, "file.new", json!({"width": 8, "height": 8, "mode": "grayscale", "depth": 8}));
+    set(&mut s, PIXELS);
+    run(&mut s, "image.mode.multichannel", json!({}));
+    let st = s.active().unwrap();
+    assert!(st.channel_view.all_inks, "the conversion targets every ink, which is one");
+    assert_eq!(st.doc.channels.iter().filter(|c| c.spot.is_some()).count(), 1);
+    run(&mut s, "tools.defaultColors", json!({}));
+    assert_eq!(pair(&s), ToolState::MASK_COLORS, "D on the lone ink gives white over black");
+    set(&mut s, SINGLE);
+    run(&mut s, "channel.target", json!({"channel": 0}));
+    assert_eq!(pair(&s), SINGLE, "targeting that ink keeps the same pair");
+    run(&mut s, "tools.defaultColors", json!({}));
+    assert_eq!(pair(&s), ToolState::MASK_COLORS);
+}

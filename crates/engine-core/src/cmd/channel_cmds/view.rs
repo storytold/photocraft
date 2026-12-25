@@ -65,10 +65,17 @@ impl ChannelView {
         Ok(())
     }
 
+    /// Every ink targeted, and there are at least two of them. `all_inks` alone is set for a
+    /// lone ink too (the conversion of a Grayscale document, the composite of one ink with alpha
+    /// channels), and one ink is a single target (#28469); alpha channels don't count.
+    pub fn several_inks(&self, doc: &Document) -> bool {
+        self.all_inks && doc.channels.iter().filter(|c| c.spot.is_some()).count() > 1
+    }
+
     /// One alpha channel, spot channel or ink shares the layer-mask swatches (#28469). Every ink
-    /// together has a pair of its own ([`crate::ToolState::several_channels`]).
+    /// together, when there are several, has a pair of its own ([`crate::ToolState::several_channels`]).
     pub fn targets_alpha_swatches(&self, doc: &Document) -> bool {
-        !self.all_inks && matches!(self.target, ChannelTarget::Alpha(i) if i < doc.channels.len())
+        !self.several_inks(doc) && matches!(self.target, ChannelTarget::Alpha(i) if i < doc.channels.len())
     }
 
     pub fn color_selection(&self, count: usize) -> Option<crate::color_channels::ColorChannels> {
