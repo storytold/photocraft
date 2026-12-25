@@ -46,7 +46,8 @@ fn view_items_that_need_a_document_are_greyed_until_one_opens() {
     app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
     app.sync_views();
     for id in NEEDS_DOCUMENT {
-        assert!(enabled(&app, id), "{id} is live with a document");
+        // A new document has square pixels, which leave nothing to correct (#27926).
+        assert_eq!(enabled(&app, id), id != "view.pixelAspectRatioCorrection", "{id} with a document");
     }
     assert!(enabled(&app, "view.snapTo.guides"), "Snap To Guides is live with a document and Extras");
     // The other items keep their state and Extras keeps its check mark.

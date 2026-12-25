@@ -110,6 +110,11 @@ pub fn needs_document(id: &str) -> bool {
     ) || id.strip_prefix("view.pixelAspectRatio.").is_some_and(|k| super::is_factory_pixel_aspect(k) || k.starts_with("saved."))
 }
 
+/// `id` is Pixel Aspect Ratio Correction and the ratio in use has a factor of 1, so its row is greyed (#27926).
+pub fn nothing_to_correct(app: &PhotocraftApp, id: &str) -> bool {
+    id == "view.pixelAspectRatioCorrection" && pixel_aspect_ratio(&app.ui.view.pixel_aspect) == 1.0
+}
+
 /// The View › Show item `key` (the id after `view.show.`) has something to show (#18528). Without a
 /// document only Show Extras Options… is. The pin warp and Field Blur grey what they hide; the other
 /// blur filters with pins, Pixel Grid and Brush Preview weren't measured and stay enabled.
