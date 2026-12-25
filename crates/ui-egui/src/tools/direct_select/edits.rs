@@ -353,6 +353,7 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
             let anchors: Vec<[usize; 2]> = (0..knots).map(|k| [*subpath, k]).collect();
             command_ask(app, r, tool, "path.moveAnchors", json!({"anchors": anchors, "move": [by.x, by.y], "duplicate": true, "stepName": "Drag Path"}));
         }
+        PathEdit::MoveCurvature { anchors, by, corner: true, .. } => corner_and_move(app, r, anchors, [by.x, by.y]),
         PathEdit::MoveCurvature { anchors, by, .. } if moved(by.x, by.y) => {
             command(app, r, "path.moveAnchors", json!({"anchors": ids(anchors), "move": [by.x, by.y], "curvature": true}));
         }
@@ -446,6 +447,26 @@ fn add_and_move(app: &mut PhotocraftApp, r: PathRef, prefix: &str, segment: Knot
         mv["curvature"] = json!(true);
     }
     command(app, r, "path.moveAnchors", mv);
+}
+
+/// The Curvature Pen's ⌥ drag (#12700): the smooth ones of `anchors` become corners, then all move by `by`. One history
+/// step, named for the corner, or for the move when they were corners already.
+fn corner_and_move(app: &mut PhotocraftApp, r: PathRef, anchors: &[KnotRef], by: [f64; 2]) {
+    let smooth: Vec<KnotRef> = match super::path_of(app, &r) {
+        Some(path) => anchors.iter().copied().filter(|k| path.subpaths.get(k.subpath).and_then(|s| s.knots.get(k.knot)).is_some_and(|k| k.smooth)).collect(),
+        None => return,
+    };
+    let key = format!("curvature-corner-{}", app.ui.alloc_id());
+    for knot in smooth {
+        let toggle = json!({"subpath": knot.subpath, "knot": knot.knot, "curvature": true, "coalesce": key});
+        if command(app, r, "path.convertPoint", toggle).is_none() {
+            return;
+        }
+    }
+    if moved(by[0], by[1]) {
+        let params = json!({"anchors": ids(anchors), "move": by, "curvature": true, "stepName": "Drag Anchor Point", "coalesce": key});
+        command(app, r, "path.moveAnchors", params);
+    }
 }
 
 /// The Insert key: an anchor in the middle of the segment leaving `knot`.
