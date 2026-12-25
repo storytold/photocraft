@@ -621,11 +621,11 @@ fn show_quick_mask_info(
     picked
 }
 
-/// What the Zoom tool's Info hint reads from the app rather than the pointer and keys: the options bar's direction,
-/// which it changes without a command, and whether a canvas drag is on, whose end shows the hint for the keys held
-/// then. The Info panel's version holds it, so the panel does not replay a stale hint.
+/// What the Zoom and Hand tools' Info hints read from the app rather than the pointer and keys: the options bar's zoom
+/// direction, which it changes without a command, and whether a canvas drag is on, whose end shows the hint for the
+/// keys held then. The Info panel's version holds it, so the panel does not replay a stale hint.
 pub(crate) fn zoom_hint_inputs(app: &PhotocraftApp) -> Option<(bool, bool)> {
-    (app.ui.tool == crate::state::Tool::Zoom).then(|| (app.ui.tool_options.zoom_in, crate::canvas::tools::in_gesture(app)))
+    matches!(app.ui.tool, crate::state::Tool::Zoom | crate::state::Tool::Hand).then(|| (app.ui.tool_options.zoom_in, crate::canvas::tools::in_gesture(app)))
 }
 
 /// A held Hand or a Move press supersedes the Rotate View hint.
@@ -647,6 +647,60 @@ fn zoom_can_step(app: &PhotocraftApp, inward: bool) -> bool {
     next as f32 != zoom
 }
 
+/// The Info line for the Hand tool: a drag scrolls the image.
+fn hand_line() -> &'static str {
+    if cfg!(target_os = "macos") {
+        tl!("Drag to scroll the image in any direction.  Option and Command give more options")
+    } else {
+        tl!("Drag to scroll the image in any direction.  Alt and Ctrl give more options")
+    }
+}
+
+/// The Info line for a click that zooms in with no Alt held.
+fn zoom_in_line() -> &'static str {
+    if cfg!(target_os = "macos") {
+        tl!("Click to zoom in, or drag a marquee to zoom to that area.  Option and Command give more options.")
+    } else {
+        tl!("Click to zoom in, or drag a marquee to zoom to that area.  Alt and Ctrl give more options.")
+    }
+}
+
+/// The hint `tool` keeps while the mouse button is down: the one of its press frame, which reads the keys the press
+/// brings. The outer `None` means there is none to keep.
+fn pressed_hint(ui: &egui::Ui, key: egui::Id, tool: crate::state::Tool) -> Option<Option<&'static str>> {
+    if !ui.input(|input| input.pointer.any_down() && !input.pointer.any_pressed()) {
+        return None;
+    }
+    ui.ctx().data(|data| data.get_temp::<PressedHint>(key)).filter(|(of, _)| *of == tool).map(|(_, hint)| hint)
+}
+
+/// The tool that showed a hint, and the hint.
+type PressedHint = (crate::state::Tool, Option<&'static str>);
+
+/// The Hand tool's Info hint over the image (#28541): Alt lends the Zoom tool zooming out and Ctrl zooming in, with
+/// Alt first when both are held, as the canvas does. While the mouse button is down the hint stays what it was at the
+/// press. Off the image, and for a zoom at its limit, the hint is not measured and stays empty.
+fn hand_hint(app: &PhotocraftApp, ui: &egui::Ui, key: egui::Id) -> Option<&'static str> {
+    let tool = crate::state::Tool::Hand;
+    if let Some(hint) = pressed_hint(ui, key, tool) {
+        return hint;
+    }
+    let mods = craft::ui::runtime::pointer::mods(ui.ctx());
+    let hint = hover_pixel(app).and_then(|_| {
+        if mods.alt {
+            zoom_can_step(app, false).then(|| tl!("Zoom out"))
+        } else if mods.cmd || mods.ctrl {
+            zoom_can_step(app, true).then(zoom_in_line)
+        } else {
+            Some(hand_line())
+        }
+    });
+    if !ui.is_sizing_pass() {
+        ui.ctx().data_mut(|data| data.insert_temp::<PressedHint>(key, (tool, hint)));
+    }
+    hint
+}
+
 /// The Zoom tool's Info hint (#17963): the zoom in or out a click makes over the image, flipped by Alt, or the
 /// general line off the image and when the click cannot zoom further (#17964). Space alone is the temporary Hand tool
 /// and shows its hint (#17965); Ctrl is the temporary Move tool, whose hint is its own item. While the mouse button is
@@ -655,10 +709,7 @@ fn zoom_hint(app: &PhotocraftApp, ui: &egui::Ui, key: egui::Id) -> Option<&'stat
     use craft::ui::runtime::{keys, pointer};
 
     let ctx = ui.ctx();
-    // The press frame reads the keys it brings; the frames after it keep that hint.
-    if ui.input(|input| input.pointer.any_down() && !input.pointer.any_pressed())
-        && let Some(hint) = ctx.data(|data| data.get_temp::<Option<&'static str>>(key))
-    {
+    if let Some(hint) = pressed_hint(ui, key, crate::state::Tool::Zoom) {
         return hint;
     }
 
@@ -672,11 +723,7 @@ fn zoom_hint(app: &PhotocraftApp, ui: &egui::Ui, key: egui::Id) -> Option<&'stat
     } else if app.hover_doc.is_none() {
         Some(general)
     } else if space && !command && !mods.alt {
-        Some(if cfg!(target_os = "macos") {
-            tl!("Drag to scroll the image in any direction.  Option and Command give more options")
-        } else {
-            tl!("Drag to scroll the image in any direction.  Alt and Ctrl give more options")
-        })
+        Some(hand_line())
     } else {
         // Alt flips the mode; Ctrl+Space zooms in and Alt+Space out, whatever the mode.
         let inward = if mods.alt { !(mode_in || space) } else { mode_in || space };
@@ -684,16 +731,13 @@ fn zoom_hint(app: &PhotocraftApp, ui: &egui::Ui, key: egui::Id) -> Option<&'stat
             (false, _, _) => general,
             (true, true, true) => tl!("Zoom in"),
             (true, false, true) => tl!("Zoom out"),
-            (true, true, false) if cfg!(target_os = "macos") => {
-                tl!("Click to zoom in, or drag a marquee to zoom to that area.  Option and Command give more options.")
-            }
-            (true, true, false) => tl!("Click to zoom in, or drag a marquee to zoom to that area.  Alt and Ctrl give more options."),
+            (true, true, false) => zoom_in_line(),
             (true, false, false) if cfg!(target_os = "macos") => tl!("Click to zoom out. Option and Command give more options."),
             (true, false, false) => tl!("Click to zoom out. Alt and Ctrl give more options."),
         })
     };
     if !ui.is_sizing_pass() {
-        ctx.data_mut(|data| data.insert_temp(key, hint));
+        ctx.data_mut(|data| data.insert_temp::<PressedHint>(key, (crate::state::Tool::Zoom, hint)));
     }
     hint
 }
@@ -812,6 +856,7 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
             crate::magnetic_lasso_ui::info_hint(pointer::mods(ui.ctx()), outline_open)
         }
         crate::state::Tool::Zoom => [zoom_hint(app, ui, zoom_hint_key), None],
+        crate::state::Tool::Hand if transform.is_none() => [hand_hint(app, ui, zoom_hint_key), None],
         crate::state::Tool::Type => type_hint(app),
         _ => [None, None],
     };
@@ -819,8 +864,8 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
     if !ui.is_sizing_pass() {
         let key = ui.scope_id().with("info-tool-hint");
         let previous = ui.ctx().data_mut(|data| {
-            if !has_document || app.ui.tool != crate::state::Tool::Zoom {
-                data.remove::<Option<&'static str>>(zoom_hint_key);
+            if !has_document || !matches!(app.ui.tool, crate::state::Tool::Zoom | crate::state::Tool::Hand) {
+                data.remove::<PressedHint>(zoom_hint_key);
             }
             let previous = data.get_temp::<Option<&'static str>>(key).flatten();
             data.insert_temp(key, first);
@@ -893,6 +938,10 @@ mod info_zoom_hint_limits_tests;
 #[cfg(test)]
 #[path = "../info_temporary_hand_hint_tests.rs"]
 mod info_temporary_hand_hint_tests;
+
+#[cfg(test)]
+#[path = "../info_hand_tool_hint_tests.rs"]
+mod info_hand_tool_hint_tests;
 
 #[cfg(test)]
 #[path = "info_type_hint_tests.rs"]
