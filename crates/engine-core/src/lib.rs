@@ -22,6 +22,7 @@ mod crop_fill;
 mod damage;
 pub mod display_color;
 pub mod doc_path;
+pub mod document_fonts;
 pub mod filter_layer;
 pub mod filters;
 pub mod filters_ext;
@@ -223,6 +224,11 @@ pub struct Session {
     /// Each open document's native save cache, shared with its save workers; dropped when the document closes.
     pcraft_caches: std::collections::HashMap<photocraft_doc::DocId, photocraft_io::PcraftExportCache>,
     documents_generation: u64,
+    /// Which admission of its ID each open document is: ids are not unique over time (a copy of a
+    /// closed document keeps the ID), so a clone preview mapping that names a document by ID alone
+    /// could read a later holder of it. Never reused; dropped when the document closes.
+    open_serials: std::collections::HashMap<photocraft_doc::DocId, u64>,
+    last_open_serial: u64,
     /// Override Open belongs only to one Batch scratch session, never to caller preferences.
     pub(crate) batch_open: Option<state::BatchOpen>,
     /// Import diagnostics retained by a Batch scratch that suppresses only profile prompts.
@@ -260,6 +266,12 @@ pub struct Session {
     /// the tools still edit and show their text on that working layer there, and their commit
     /// decides what it becomes. No command, action, script or automation request sets it.
     pub type_tool_working_layer: bool,
+    /// Set by the app only while it applies its open Warp box: a box opened while its layer was shown
+    /// still commits after the layer was hidden, which `edit.transform.warp` otherwise refuses
+    /// (#28115). On a type layer that covers its `move` too, also in a box opened on a layer
+    /// already hidden, as Free Transform moves one. No command, action, script or automation
+    /// request sets it.
+    pub committing_warp_box: bool,
     /// The hidden layer an open Type Mask of the active document works on, which is no type layer of the document. The
     /// UI sets it before each command it runs.
     pub type_mask_layer: Option<LayerId>,
@@ -286,8 +298,8 @@ pub struct Session {
     pub style_clipboard: craft_tracked::Tracked<Option<CopiedStyle>>,
     /// Shape path context menu: copied vector fill and stroke styles.
     pub path_fill_clipboard: Option<photocraft_doc::Fill>,
-    /// Complete stroke and the source layer's Align Edges setting.
-    pub path_stroke_clipboard: Option<(photocraft_doc::ShapeStroke, bool)>,
+    /// Complete stroke (`None` for a shape without one) and the source layer's Align Edges setting.
+    pub path_stroke_clipboard: Option<(Option<photocraft_doc::ShapeStroke>, bool)>,
     /// Path components copied with Path Selection (`path.copyComponents`, #7321), and the pixel
     /// clipboard's revision then: Paste adds them to a path while no pixels were copied since.
     pub path_clipboard: Option<(photocraft_doc::Path, craft_tracked::Revision)>,
@@ -300,8 +312,10 @@ pub struct Session {
     /// Open Edit Contents documents and the smart objects they update.
     pub smart_links: Vec<state::SmartLink>,
     /// Type › Save Default Type Styles: the named character and paragraph styles Load Default Type Styles adds
-    /// to a document (#27923). New type does not start from them.
-    pub default_type_styles: photocraft_doc::TextStyles,
+    /// to a document (#27923). New type does not start from them. Only a set no preset store has: with a store
+    /// attached the set is a file (`preset_store::TYPE_STYLES_FILE`, #28284) and this is `None`, unless
+    /// writing it when the store was attached failed.
+    pub default_type_styles: Option<photocraft_doc::TextStyles>,
     /// The font store `type.resolveMissingFonts` with `download` installs missing families from
     /// (#7532). `None` is the suite's store in the user's folder (native builds); tests put a
     /// stand-in here.
@@ -408,9 +422,13 @@ pub struct Session {
 }
 
 #[cfg(test)]
+mod actions_record_purge_tests;
+#[cfg(test)]
 mod bitmap_new_channel_tests;
 #[cfg(test)]
 mod bitmap_quick_mask_tests;
+#[cfg(test)]
+mod clone_source_closed_document_tests;
 #[cfg(test)]
 mod embed_all_linked_tests;
 #[cfg(test)]
@@ -435,12 +453,18 @@ mod new_layer_name_counter_tests;
 mod quick_mask_exit_all_white_tests;
 #[cfg(test)]
 mod quick_mask_history_name_tests;
+#[cfg(test)]
+mod reduce_noise_empty_layer_tests;
 
+#[cfg(test)]
+mod extrude_script_values_tests;
 #[cfg(test)]
 mod second_keys_zoom_actions_tests;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod box_blur_script_radius_tests;
 #[cfg(test)]
 mod dense_budget_tests;
 #[cfg(test)]
@@ -453,4 +477,8 @@ mod menu_sets_tests;
 #[cfg(test)]
 mod black_white_layer_unclamped_weights_tests;
 #[cfg(test)]
+mod dust_and_scratches_script_values_tests;
+#[cfg(test)]
 mod guide_color_at_creation_tests;
+#[cfg(test)]
+mod guides_from_hidden_layer_tests;

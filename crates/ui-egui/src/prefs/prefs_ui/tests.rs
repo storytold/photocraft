@@ -1129,7 +1129,7 @@ fn restart_cases() -> Vec<Case> {
                 assert!(!app.ui.tool_options.move_auto_select);
                 assert_eq!(app.ui.tool_options.feather, 12.0);
                 assert_eq!(app.ui.tool_options.transform.interpolation, Some(Interpolation::NearestNeighbor));
-                assert_eq!(app.ui.tool_options.tolerance, crate::state::ToolOptions::default().tolerance, "only what differs is stored");
+                assert_eq!(app.ui.tool_options.magic_wand_tolerance, crate::state::ToolOptions::default().magic_wand_tolerance, "only what differs is stored");
             }),
         },
         Case {
@@ -1314,7 +1314,7 @@ fn damaged_cases() -> (Vec<Loaded>, Vec<Case>) {
         move |app| {
             let o = &app.ui.tool_options;
             let d = d();
-            assert_eq!((o.feather, o.tolerance, o.polygon_sides, o.eyedropper.size), (1000.0, 0.0, 3, d.eyedropper.size));
+            assert_eq!((o.feather, o.magic_wand_tolerance, o.polygon_sides, o.eyedropper.size), (1000.0, 0.0, 3, d.eyedropper.size));
             assert_eq!((o.crop.guide_orientation, o.fill_opacity, o.magnetic.width), (d.crop.guide_orientation, 1.0, 256.0));
             let ratio_top = *craft::ui::bars::ConstraintFields::RATIO_RANGE.end() as f32;
             assert_eq!((o.pattern_stamp_angle, o.marquee_width), (-180.0, ratio_top), "a ratio is cut to the Fixed Ratio top");
@@ -1332,7 +1332,7 @@ fn damaged_cases() -> (Vec<Loaded>, Vec<Case>) {
         cases.push(loaded("tool options of the wrong type", json!({"toolOptions": bad}), move |app| {
             let o = &app.ui.tool_options;
             assert!(o.move_auto_select && o.feather == 0.0);
-            assert_eq!(o.tolerance, tolerance);
+            assert_eq!(o.magic_wand_tolerance, tolerance);
         }));
     }
     for bad in [json!("junk"), json!(42), json!({"owner": [1], "brushes": "x"}), json!({"brushes": {"Eraser": 5}})] {

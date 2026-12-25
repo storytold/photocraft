@@ -91,10 +91,17 @@ fn duplication() -> Vec<CommandSpec> {
         "Duplicate Layer…",
         ["Layer"],
         None,
-        r##"{"layer":id?,"inPlace":bool=false (artboards: keep the copy on the original instead of beside it),"withLinks":bool=false (also copy every layer linked to a selected one; the copies are linked only among themselves, as the Move tool's Alt-drag copies; not with "document":"new"),"name":str? (one copy: its name; ignored for the Background copied with "document":"new", which keeps its own name),"document":index|"new"=same document (Photoshop's Destination: "new" makes a new document the size of this canvas holding just the copies),"documentName":str? (the new document's name)} (no layer: every selected layer)"##,
+        r##"{"layer":id?,"inPlace":bool=false (artboards: keep the copy on the original instead of beside it),"withLinks":bool=false (also copy every layer linked to a selected one; the copies are linked only among themselves, as the Move tool's Alt-drag copies; not with "document":"new"),"name":str? (one copy: its name; ignored for the Background copied with "document":"new", which keeps its own name),"document":index|"new"=same document (Photoshop's Destination: "new" makes a new document the size of this canvas holding just the copies),"documentName":str? (the new document's name),"artboard":str? (one layer that is not a group, in the same document: another artboard, by name, the topmost of that name: the copy goes on top of it, at its place relative to its own artboard, or to the canvas outside every artboard, centred when that puts it wholly off; the layer's own artboard changes nothing),"artboardId":int? (the same by layer id, instead of `artboard`: exact when several artboards share a name)} (no layer: every selected layer)"##,
         can_duplicate,
         |s, p| {
             let with_links = p.get("withLinks").and_then(Value::as_bool).unwrap_or(false);
+            let to_board = ["artboard", "artboardId"].iter().any(|key| p.get(key).is_some_and(|v| !v.is_null()));
+            if to_board && (with_links || p.get("document").and_then(Value::as_str) == Some("new") || crate::layer_multi_cmds::multi(s, p)) {
+                return Err(EngineError::BadParams {
+                    cmd: "layer.duplicate".into(),
+                    msg: "an artboard takes one layer of the same document, without `withLinks`".into(),
+                });
+            }
             if let Some(d) = p.get("document") {
                 if d.as_str() == Some("new") {
                     if with_links {
@@ -131,12 +138,16 @@ fn duplication() -> Vec<CommandSpec> {
             let mut typed = None;
             let mut shift = (0, 0);
             let nid = s.edit("Duplicate Layer", |doc, active| {
+                let board = crate::layer_copy_cmds::duplicate_board(doc, id, p)?;
                 let mut dup = layer_copy(doc, id, add_copy)?;
                 if let Some(name) = name.as_ref().filter(|n| **n != dup.name) {
                     dup.name.clone_from(name);
                     typed = Some(name.clone());
                 }
-                let nid = doc.insert_above(Some(id), dup);
+                let nid = match board {
+                    Some(board) => crate::layer_copy_cmds::insert_on_board(doc, id, dup, board)?,
+                    None => doc.insert_above(Some(id), dup),
+                };
                 // A lone copy joins its original's link group, as in the reference application (#11217).
                 crate::layer_multi_cmds::relink_copies(doc, &[nid])?;
                 if !in_place {
@@ -157,6 +168,7 @@ fn duplication() -> Vec<CommandSpec> {
 /// `layer.delete`: one layer, or every selected one. A group's step is named Delete Group (#17361).
 /// With `groupOnly` the group goes and its children take its place in the stack, the topmost
 /// one active; without it the group goes with its contents and the row below becomes active.
+/// A layer that was alone in its group leaves that group active (#32055).
 fn delete_layer(s: &mut Session, p: &Value) -> Result<Value> {
     let group_only = p.get("groupOnly").and_then(Value::as_bool).unwrap_or(false);
     if crate::layer_multi_cmds::multi(s, p) {
@@ -202,7 +214,8 @@ fn delete_layer(s: &mut Session, p: &Value) -> Result<Value> {
         if top.is_some() {
             *active = top;
         } else if active.is_some_and(|current| doc.layer(current).is_none()) {
-            *active = neighbours.into_iter().find(|candidate| doc.layer(*candidate).is_some());
+            let emptied = path.split_last().and_then(|(_, parent)| doc.layer_at(parent)).filter(|g| g.children().is_some_and(|c| c.is_empty())).map(|g| g.id);
+            *active = emptied.or_else(|| neighbours.into_iter().find(|candidate| doc.layer(*candidate).is_some()));
         }
         Ok(())
     })?;
@@ -348,7 +361,7 @@ fn masks() -> Vec<CommandSpec> {
 /// Merge Down, Merge Group and Flatten Image.
 fn merging() -> Vec<CommandSpec> {
     vec![
-        cmd!("layer.mergeDown", "Merge Down", ["Layer"], None, r##"{"layer":id?}"##, has_layer, |s, p| {
+        cmd!("layer.mergeDown", "Merge Down", ["Layer"], None, r##"{"layer":id?}"##, crate::layer_multi_cmds::can_merge_down, |s, p| {
             let id = layer_param(s, p)?;
             merge_down(s, id)
         }),
@@ -448,6 +461,14 @@ fn adjustments() -> Vec<CommandSpec> {
             }
             let p = &rest;
             let id = layer_param(s, p)?;
+            // Remember a changed Color Balance checkbox after the edit succeeds. A reset that leaves the
+            // checkbox alone (or an unrelated tone edit on an older layer) doesn't replace the session choice.
+            let color_balance_choice = match s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content) {
+                Some(LayerContent::Adjustment(Adjustment::ColorBalance { preserve_luminosity, .. })) => {
+                    p.get("preserveLuminosity").and_then(Value::as_bool).filter(|choice| choice != preserve_luminosity)
+                }
+                _ => None,
+            };
             let eyedropped = crate::adjust_params::layer_eyedropper(s, id, p)?;
             // Named after the layer's kind, with the label of its "New … Layer" state (#17623).
             let label = match s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content) {
@@ -487,6 +508,9 @@ fn adjustments() -> Vec<CommandSpec> {
                 };
                 Ok((crate::adjust_params::warnings(kind, p), preserve))
             })?;
+            if let Some(choice) = color_balance_choice {
+                s.edit_state.color_balance_preserve_luminosity = Some(choice);
+            }
             if let Some(preserve) = photo_filter_preserve {
                 s.edit_state.photo_filter_preserve_luminosity = Some(preserve);
             }

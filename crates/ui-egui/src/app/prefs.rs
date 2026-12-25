@@ -54,6 +54,7 @@ impl PhotocraftApp {
 
     pub(crate) fn apply_theme(&mut self, ctx: &egui::Context, theme: theme::AppTheme) {
         self.ui.theme = theme;
+        self.framework.preview_shown = false;
         theme::apply(ctx, &self.ui.theme);
     }
 

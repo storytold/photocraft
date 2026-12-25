@@ -114,7 +114,7 @@ fn retargeting_composite_in_quick_mask_restores_all_ink_eye_state() {
 }
 
 #[test]
-fn a_single_gray_ink_keeps_its_visibility_when_composite_is_retargeted_in_quick_mask() {
+fn a_single_gray_ink_shows_again_after_composite_is_retargeted_in_quick_mask() {
     for visible in [true, false] {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 8, "height": 4, "mode": "grayscale"})).unwrap();
@@ -134,7 +134,7 @@ fn a_single_gray_ink_keeps_its_visibility_when_composite_is_retargeted_in_quick_
 
         s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
         assert_eq!(view(&s).target, ChannelTarget::Composite);
-        assert_eq!(view(&s).alpha_visible, [visible]);
+        assert_eq!(view(&s).alpha_visible, [true], "the only channel's eye is on after Quick Mask (#28415)");
     }
 }
 
@@ -184,13 +184,13 @@ fn deleting_or_moving_inks_in_quick_mask_keeps_the_saved_ink() {
 }
 
 #[test]
-fn deleting_the_saved_ink_in_quick_mask_leaves_the_composite() {
+fn deleting_the_saved_ink_in_quick_mask_targets_an_ink_that_is_left() {
     let mut s = multichannel();
     s.execute("channel.target", json!({"channel": "Magenta"})).unwrap();
     s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
     s.execute("channel.delete", json!({"channel": "Magenta"})).unwrap();
     s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
-    assert_eq!(view(&s).target, ChannelTarget::Composite);
+    assert!(matches!(targeted_name(&s).as_deref(), Some("Cyan" | "Yellow")));
 }
 
 #[test]

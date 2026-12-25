@@ -9,7 +9,7 @@ use craft::ui::layout::{CellAlign, GridFit};
 use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::menu::Menu;
 use craft::ui::notices::{Notice, NoticeLayout};
-use craft::ui::runtime::env::{Env, Label, UnitWords, Word, WordRows, WordsOverride, with_env};
+use craft::ui::runtime::env::{Env, Label, UnitWords, Units, Word, WordRows, WordsOverride, with_env};
 use egui::Ui;
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::prefs::{Unit, UnitsAndRulers};
@@ -77,14 +77,8 @@ fn pointer_cmyk_sample(app: &mut PhotocraftApp, (x, y): (i32, i32)) -> Option<[f
     value
 }
 
-/// The Info panel's W and H for a size of `wh` px (the selection's or the pending crop frame's):
-/// both go through the ruler unit's formatter at `dpi`, percent of the document's `extent`.
-pub(crate) fn wh_readout(ur: &UnitsAndRulers, dpi: f64, extent: [f64; 2], wh: [f64; 2]) -> [String; 2] {
-    [ur.format(wh[0], dpi, extent[0]), ur.format(wh[1], dpi, extent[1])]
-}
-
-/// A position in the Info panel uses fixed decimals and marks percentages.
-fn position_readout(units: &UnitsAndRulers, px: f64, dpi: f64, extent: f64) -> Label {
+/// Positions and sizes in the Info panel use fixed decimals and mark percentages.
+fn unit_readout(units: &UnitsAndRulers, px: f64, dpi: f64, extent: f64) -> Label {
     let unit = units.rulers;
     let decimals = if unit == Unit::Millimeters { 1 } else { unit.decimals() };
     let value = unit.from_px(px, dpi, extent, units.point_size.per_inch());
@@ -320,7 +314,7 @@ pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReado
         })
     };
     // Measured from the rulers' zero point (#2955).
-    let at = |axis: usize, px: f64| position_readout(&units, px - origin[axis], dpi, extent[axis]);
+    let at = |axis: usize, px: f64| unit_readout(&units, px - origin[axis], dpi, extent[axis]);
     let position = match (&ruler, guide) {
         (Some(r), _) => Some([at(0, r.point[0]), at(1, r.point[1])]),
         (None, Some(g)) if g.along == craft::behavior::Axis::Y => Some([at(0, g.position), Label::Empty]),
@@ -334,7 +328,7 @@ pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReado
         Some(GradientReadout::Classic { from, to }) => Some(classic_gradient_measure(app, from, to)),
         _ => ruler.map(|r| r.measure),
     };
-    let extent_labels = wh.map(|s| wh_readout(&units, dpi, extent, s).map(Label::from));
+    let extent_labels = wh.map(|[w, h]| [unit_readout(&units, w, dpi, extent[0]), unit_readout(&units, h, dpi, extent[1])]);
     InfoReadings::new()
         .color(color)
         .position(position)
@@ -376,7 +370,7 @@ pub(crate) fn sampler_rows(app: &mut PhotocraftApp) -> Vec<(SamplerReadout, [Lab
             let number = usize::try_from(s["number"].as_i64().unwrap_or(0)).unwrap_or(0);
             // The point sits on its pixel's centre (#11725); the row names the pixel, as the pointer row does.
             let (x, y) = (at.0.floor(), at.1.floor());
-            let labels = [position_readout(units, x, dpi, f64::from(size.width)), position_readout(units, y, dpi, f64::from(size.height))];
+            let labels = [unit_readout(units, x, dpi, f64::from(size.width)), unit_readout(units, y, dpi, f64::from(size.height))];
             Some((SamplerReadout::from_values(number, [x as i64, y as i64], rgb, cmyk), labels))
         })
         .collect()
@@ -399,6 +393,11 @@ pub(crate) fn hint(app: &PhotocraftApp) -> Option<Label> {
     (tool_color_picker_open(app) || fill_pick).then(|| Label::from(tl!("Click image to choose new color")))
 }
 
+/// One size of the Document Sizes line: zero reads "0 bytes", as the status bar writes it, and any other size is compact.
+fn document_size_text(units: &Units, bytes: u64) -> String {
+    if bytes == 0 { units.file_size(bytes) } else { super::chrome_ui::fmt_bytes(bytes) }
+}
+
 /// Photoshop's Info panel: colour under the pointer (RGB and CMYK, or one K row in Quick Mask), position, selection size,
 /// and the hint line.
 pub(super) fn info_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
@@ -406,7 +405,8 @@ pub(super) fn info_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let samplers = sampler_rows(app);
     let readings = readings(app, &samplers);
     let has_document = readings.document.is_some();
-    let sizes = super::chrome_ui::status_values(app).document_sizes.map(|(flat, layered)| [flat, layered].map(super::chrome_ui::fmt_bytes));
+    let format = Env::of(ui).units();
+    let sizes = super::chrome_ui::status_values(app).document_sizes.map(|(flat, layered)| [flat, layered].map(|bytes| document_size_text(&format, bytes)));
     let units = [Unit::Pixels, Unit::Inches, Unit::Centimeters, Unit::Millimeters, Unit::Points, Unit::Picas, Unit::Percent];
     let current = app.session.prefs().units_and_rulers.rulers;
     // Use the reference application's English spellings only in the Info panel.
@@ -807,6 +807,7 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
             }
         }
         crate::state::Tool::PolygonLasso => [Some(polygon_lasso_hint()), None],
+        crate::state::Tool::MagicWand => [Some(magic_wand_hint()), None],
         crate::state::Tool::MagneticLasso => {
             let outline_open = app.canvas_tools.selection.magnetic.outline().is_some();
             crate::magnetic_lasso_ui::info_hint(pointer::mods(ui.ctx()), outline_open)
@@ -838,6 +839,15 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
         if let Some(second) = second {
             Text::new(second).show(ui);
         }
+    }
+}
+
+/// The Magic Wand's one-line hint: what a click and a drag do, and that the modifier keys add options.
+fn magic_wand_hint() -> &'static str {
+    if cfg!(target_os = "macos") {
+        tl!("Click to select neighboring pixels of a similar color, or drag a selection outline to move it; Shift, Option and Command add options.")
+    } else {
+        tl!("Click to select neighboring pixels of a similar color, or drag a selection outline to move it; Shift, Alt and Ctrl add options.")
     }
 }
 
@@ -893,6 +903,10 @@ mod info_zoom_hint_limits_tests;
 #[cfg(test)]
 #[path = "../info_temporary_hand_hint_tests.rs"]
 mod info_temporary_hand_hint_tests;
+
+#[cfg(test)]
+#[path = "info_magic_wand_hint_tests.rs"]
+mod info_magic_wand_hint_tests;
 
 #[cfg(test)]
 #[path = "info_type_hint_tests.rs"]

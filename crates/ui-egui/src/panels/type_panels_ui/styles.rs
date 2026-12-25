@@ -8,6 +8,7 @@ use craft::ui::runtime::commands::CommandRef;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::dialogs::delete_character_styles_prompt;
 
 /// The panel menu's rows.
 pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
@@ -37,11 +38,18 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     let has_target = !cur.is_null();
     let text_selected = !tgt.get("range").and_then(Value::as_array).is_some_and(|r| r[0] == r[1]);
     let rows: Vec<TextStyleRow> = styles.iter().map(|s| TextStyleRow::new(s["id"].as_u64().unwrap_or(0), s["name"].as_str().unwrap_or(""))).collect();
+    // With a type layer active, Shift+click applies a character style as a click does and Alt+click does nothing (#27583).
+    // A type layer selected along with another kind of active layer, and a text edit, keep the modifiers' other meaning.
+    let type_active =
+        app.session.active().and_then(|st| st.doc.layer(st.active_layer()?)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Text(_)));
+    let layer_clicks = !paragraph && type_active && app.ui.text_edit.is_none();
     let kind = if paragraph { TextStyleKind::Paragraph } else { TextStyleKind::Character };
     let label = if paragraph { tl!("Paragraph Styles") } else { tl!("Character Styles") };
 
     let mut selection = app.ui.type_panels.style_selection[kind_index].clone();
     let output = TextStylesPanel::new(label, kind, &rows, Bind::bound(&mut selection))
+        .layer_clicks(layer_clicks)
+        .alt_click_tip(paragraph)
         .current(cur_id, overridden)
         .target(has_target)
         .text_selected(text_selected)
@@ -59,7 +67,10 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
             let mut p = tgt.clone();
             p["id"] = json!(id);
             p["clearOverrides"] = json!(clear_overrides);
-            super::run(app, &format!("{prefix}.apply"), p);
+            // A named style clicked in a text edit is part of Edit Type Layer, also as its first step (#27592).
+            if super::run(app, &format!("{prefix}.apply"), p).is_some() && !paragraph && id != 0 {
+                crate::type_tool::name_edit_history(app);
+            }
         }
         Some(TextStyleAction::ClearOverride) => {
             super::run(app, &format!("{prefix}.clearOverride"), tgt.clone());
@@ -70,6 +81,8 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
             super::run(app, &format!("{prefix}.redefine"), p);
         }
         Some(TextStyleAction::New { from_selection, .. }) => {
+            // The reference application starts a character style empty while no text is edited (#27572).
+            let from_selection = from_selection && (paragraph || app.ui.text_edit.is_some());
             let mut p = tgt.clone();
             p["fromSelection"] = json!(from_selection);
             if let Some(r) = super::run(app, &format!("{prefix}.new"), p)
@@ -81,6 +94,9 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         Some(TextStyleAction::Duplicate(id)) => {
             super::run(app, &format!("{prefix}.duplicate"), json!({ "id": id }));
         }
+        // Deleting a character style asks first (#27579).
+        Some(TextStyleAction::Delete(id)) if !paragraph => delete_character_styles_prompt::request(app, &[id]),
+        Some(TextStyleAction::DeleteHighlighted) if !paragraph => delete_character_styles_prompt::request(app, &highlighted),
         Some(TextStyleAction::Delete(id)) => {
             super::run(app, &format!("{prefix}.delete"), json!({ "id": id }));
             app.ui.type_panels.options = None;
@@ -113,3 +129,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "character_styles_edit_history_tests.rs"]
+mod character_styles_edit_history_tests;

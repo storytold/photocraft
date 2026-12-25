@@ -36,7 +36,7 @@ fn refused(name: &str, bytes: &[u8]) -> String {
     let mut s = session();
     let past = s.active().unwrap().history.past_len();
     let dirty = s.active().unwrap().is_dirty();
-    let e = import_notes_from(&mut s, name, bytes).expect_err(name).to_string();
+    let e = import_notes_from(&mut s, name, bytes, "").expect_err(name).to_string();
     let a = s.active().unwrap();
     assert_eq!(a.history.past_len(), past, "{name}: no history step");
     assert_eq!(a.is_dirty(), dirty, "{name}: the document stays unmodified");
@@ -58,6 +58,8 @@ fn a_file_that_is_no_notes_source_says_the_same() {
     assert_eq!(refused("empty.psd", &[]), NO_NOTES_IMPORTED);
     // Damaged: a PSD signature with nothing valid behind it.
     assert_eq!(refused("bad.psd", b"8BPS\0\x01\xff\xff\xff\xff\xff\xff"), NO_NOTES_IMPORTED);
+    // Likewise a PDF header with nothing behind it (#11796).
+    assert_eq!(refused("bad.pdf", b"%PDF-1.7"), NO_NOTES_IMPORTED);
     // Truncated files that do have notes, cut at several lengths.
     for (name, bytes) in [("cut.psd", psd(2)), ("cut.pcraft", pcraft(2))] {
         for len in [4, 26, bytes.len() / 2, bytes.len() - 1] {
@@ -71,7 +73,7 @@ fn a_file_with_notes_still_imports() {
     for (name, bytes) in [("a.pcraft", pcraft(2)), ("a.psd", psd(2))] {
         let mut s = session();
         let past = s.active().unwrap().history.past_len();
-        let r = import_notes_from(&mut s, name, &bytes).unwrap();
+        let r = import_notes_from(&mut s, name, &bytes, "").unwrap();
         assert_eq!(r["imported"], 2, "{name}");
         assert_eq!(s.active().unwrap().doc.notes.len(), 2, "{name}");
         assert_eq!(s.active().unwrap().history.past_len(), past + 1, "{name}");
@@ -90,13 +92,15 @@ fn a_memory_refusal_keeps_its_own_message() {
     // Not a memory problem: no notes.
     assert_eq!(source_error("x.txt", photocraft_io::IoError::UnknownFormat("x.txt".into())).to_string(), NO_NOTES_IMPORTED);
     // The allocation checkpoint before decoding keeps its message too, and changes nothing.
-    let (mut s, bytes) = (session(), pcraft(2));
-    let past = s.active().unwrap().history.past_len();
-    crate::allocation::fail_next_for_test();
-    let e = import_notes_from(&mut s, "a.pcraft", &bytes).unwrap_err().to_string();
-    assert!(e.starts_with("not enough memory for importing document"), "{e}");
-    assert_eq!(s.active().unwrap().history.past_len(), past);
-    assert!(s.active().unwrap().doc.notes.is_empty());
+    for (name, bytes) in [("a.pcraft", pcraft(2)), ("a.pdf", b"%PDF-1.7".to_vec())] {
+        let mut s = session();
+        let past = s.active().unwrap().history.past_len();
+        crate::allocation::fail_next_for_test();
+        let e = import_notes_from(&mut s, name, &bytes, "").unwrap_err().to_string();
+        assert!(e.starts_with("not enough memory for importing document"), "{name}: {e}");
+        assert_eq!(s.active().unwrap().history.past_len(), past, "{name}");
+        assert!(s.active().unwrap().doc.notes.is_empty(), "{name}");
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
