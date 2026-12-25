@@ -40,7 +40,7 @@ impl<'a> LayerHost<'a> {
         if queued && !self.app.automation_input && clipboard.copy(&clip.text) {
             ctx.output_mut(|out| out.commands.pop());
             // The shell no longer sees CopyText, so invalidate the Paste menu here.
-            crate::menus::forget_clipboard_kinds(ctx);
+            crate::menus::clipboard_text_may_be_newer(self.app);
         } else {
             self.app.ui.styled_text_clipboard = None;
         }
@@ -264,9 +264,10 @@ impl TextEditorHost for LayerHost<'_> {
         if !insertion_style::replace(self.app, range.start, range.end, text, kind) {
             return None;
         }
-        // A typed space that makes the paragraph a list item (#17396) takes the typed characters away.
+        // A typed space that makes the paragraph a list item (#17396) takes the typed characters away, also when it
+        // ends text that arrived in one event (an input-method commit).
         if kind == EditKind::Typed
-            && text == " "
+            && text.ends_with(' ')
             && let Some(at) = start_list(self.app, end)
         {
             return Some(TextReplacement::new(at..at, TextSelection::caret_at(at)));
@@ -284,14 +285,14 @@ impl TextEditorHost for LayerHost<'_> {
         let upstream = (affinity == CaretAffinity::Upstream).then(|| wrap_line(&g.l, byte)).flatten();
         let pending_shift = insertion_style::pending(self.app)
             .filter(|p| p.layer == self.layer.0 && p.caret == offset && p.baseline_shift_explicit)
-            .map(|p| g.l.typing_shift(byte, p.style.baseline_shift_pt, p.size_explicit.then_some(p.style.size_pt)));
+            .map(|p| g.l.typing_shift(byte, upstream.is_some(), p.style.baseline_shift_pt, p.size_explicit.then_some(p.style.size_pt)));
         let shift = || pending_shift.unwrap_or_else(|| g.l.caret_shift(byte));
         let (x, top, bot, line) = if g.l.lines.is_empty() {
             let shift = pending_shift.unwrap_or(0.0);
             (0.0, -(12.0 * g.l.px_per_pt.max(1.0)) - shift, 3.0 - shift, None)
         } else if let Some(ln) = upstream.and_then(|i| g.l.lines.get(i)) {
             // At a soft wrap the offset ends this line and starts the next: an upstream caret is at this one's end.
-            let baseline = ln.baseline - shift();
+            let baseline = ln.baseline - pending_shift.unwrap_or_else(|| g.l.range_shift(byte.saturating_sub(1)..byte));
             (ln.x1, baseline - ln.ascent, baseline + ln.descent, upstream)
         } else {
             let (x, top, bot) = g.l.caret_with_shift(byte, shift());

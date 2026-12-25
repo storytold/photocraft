@@ -139,7 +139,7 @@ fn alpha_channels_equal(a: &photocraft_doc::AlphaChannel, b: &photocraft_doc::Al
 /// `Layer` field fails to compile until it is classified: compared, or explicitly ignored
 /// (name, locks, label, `psd_blocks`, `psd_id`, `psd_rect`, link group, XMP — none of them composite; video
 /// bails out earlier in the walk).
-fn layer_pixels_equal(a: &Layer, b: &Layer) -> bool {
+pub(crate) fn layer_pixels_equal(a: &Layer, b: &Layer) -> bool {
     layer_pixels_cmp(a, b, &mut |x, y, _| surfaces_equal(x, y))
 }
 
@@ -231,6 +231,8 @@ fn doc_pixels_equal(a: &Document, b: &Document) -> bool {
         mode,
         depth,
         icc_profile,
+        // Narrowing's source gray: not composited, the tag it pairs with is compared above.
+        gray_before_linear: _,
         layers: _,
         channels,
         guides: _,
@@ -391,6 +393,7 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         mode: _,
         depth: _,
         icc_profile: _,
+        gray_before_linear,
         layers,
         channels: _,
         guides,
@@ -428,6 +431,7 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
     pixels_equal_with(a, b, video_frames_equal)
         && *id == b.id
         && *name == b.name
+        && *gray_before_linear == b.gray_before_linear
         && *layers == b.layers
         && *guides == b.guides
         && *ruler_origin == b.ruler_origin
@@ -655,7 +659,15 @@ fn layer_damage(a: &Document, b: &Document) -> Option<Rect> {
         }
     }
     let mut out = Rect::EMPTY;
-    if walk(&a.layers, &b.layers, (&[], &[]), Around { reach: 0, spans_frame: false }, a, b, &mut out) { Some(out) } else { None }
+    if !walk(&a.layers, &b.layers, (&[], &[]), Around { reach: 0, spans_frame: false }, a, b, &mut out) {
+        return None;
+    }
+    // A Clarity and Dehaze layer shows an edit beneath it up to its reach beyond the edit.
+    let spatial = photocraft_compose::spatial_reach_in(&a.layers).max(photocraft_compose::spatial_reach_in(&b.layers));
+    if spatial > 0 && !out.is_empty() {
+        out = out.inflate(spatial).intersect(&a.bounds().union(&b.bounds()));
+    }
+    Some(out)
 }
 
 /// The layers both sibling lists hold that changed places (`None` when the lists are too long to
@@ -746,6 +758,8 @@ pub(crate) fn grow_hint(doc: &Document, hint: Rect) -> Rect {
             return hint.union(&doc.bounds());
         }
         walk(&doc.layers, 0, hint, &mut out);
+        // Spatial adjustment layers (Clarity and Dehaze) show a change beneath them that far out.
+        out = out.inflate(photocraft_compose::spatial_reach_in(&doc.layers));
     }
     out
 }

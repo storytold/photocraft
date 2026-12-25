@@ -15,10 +15,19 @@ const NOT_IN_PRESETS: &[&str] = &["gradient_classic"];
 /// A Zoom preset still stores and restores it under this key (#18192).
 const ZOOM_RESIZES_WINDOWS: &str = "zoom_resizes_windows";
 
-/// A chosen tool change clears the highlight; the pen's temporary eraser end keeps the selected tool.
+/// A chosen tool change clears the highlight; temporary tools keep the selected tool.
 /// A clicked preset already names the tool it switches to, so it stays selected.
 pub(crate) fn clear_other_tool_selection(app: &mut PhotocraftApp) {
-    let current = crate::tool_memory::selected(app);
+    let mut current = crate::tool_memory::selected(app);
+    // A letter held while the pen's eraser end is down gives back the Eraser, which itself gives back this tool.
+    if current == Tool::Eraser {
+        current = app.stylus.tool_before_eraser.unwrap_or(current);
+    }
+    if current == Tool::Eyedropper
+        && let Some(crate::dialogs::canvas_input::DropperTool::Replaced(tool)) = app.dialog_dropper_tool
+    {
+        current = tool;
+    }
     let other_tool = app
         .ui
         .presets_ui
@@ -205,6 +214,9 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
             } else if NOT_IN_PRESETS.contains(&field) || keys.is_some_and(|keys| !keys.contains(&field)) {
                 continue;
             }
+            if field == "spot_mode" && !value.as_str().is_some_and(photocraft_engine::retouch_cmds::spot_healing_mode_supported) {
+                value = json!("normal");
+            }
             match (c.get_mut(&key), value) {
                 (Some(Value::Object(have)), Value::Object(set)) => have.extend(set),
                 (_, value) => {
@@ -316,6 +328,22 @@ mod tests {
         assert_eq!(Tool::CloneStamp.id(), "cloneStamp");
         assert_eq!(Tool::PatternStamp.id(), "patternStamp");
         assert_eq!(Tool::from_name(Tool::CustomShape.id()), Some(Tool::CustomShape));
+    }
+
+    #[test]
+    fn applying_spot_healing_preset_restores_only_supported_modes() {
+        let mut app = app();
+        app.ui.tool_options.spot_mode = "screen".into();
+        for (name, saved, expected) in [("Unsupported", Some("overlay"), "normal"), ("Replace mode", Some("replace"), "replace"), ("Older", None, "replace")] {
+            let mut options = json!({"spot_type": "proximityMatch"});
+            if let Some(saved) = saved {
+                options["spot_mode"] = json!(saved);
+            }
+            app.run("tool.presets.new", json!({"name": name, "tool": Tool::SpotHealing.id(), "options":{"toolOptions":options}})).unwrap();
+            assert!(select(&mut app, name));
+            assert_eq!(app.ui.tool_options.spot_mode, expected);
+            assert_eq!(app.ui.tool_options.spot_type, "proximityMatch");
+        }
     }
 
     /// #23962: a Pen preset saved before Path mode had its own operation stores `pen_path_op` only;

@@ -348,7 +348,13 @@ pub fn selection_after_drop(st: &DocState) -> Option<std::borrow::Cow<'_, Surfac
 /// progress); `None` when nothing floats.
 pub fn displayed(st: &DocState, extra: (i32, i32)) -> Option<Document> {
     let f = floating(st)?;
-    f.parts.moved(&st.doc, f.offset.0 + extra.0, f.offset.1 + extra.1).ok()
+    let (dx, dy) = (f.offset.0.saturating_add(extra.0), f.offset.1.saturating_add(extra.1));
+    if (dx, dy) == (0, 0) {
+        // A drop at the origin keeps the original pixels. Re-compositing the piece would
+        // change translucent pixels, most visibly when a copy overlaps its source.
+        return Some((*st.doc).clone());
+    }
+    f.parts.moved(&st.doc, dx, dy).ok()
 }
 
 fn int_param(p: &Value, key: &str) -> i32 {
@@ -356,6 +362,12 @@ fn int_param(p: &Value, key: &str) -> i32 {
 }
 
 fn can_float(s: &Session) -> std::result::Result<(), String> {
+    can_float_with(s, false)
+}
+
+/// [`can_float`] for `target`: a mask target floats the active layer's mask even when the layer
+/// has no raster pixels of its own (e.g. an adjustment layer).
+pub(crate) fn can_float_with(s: &Session, mask: bool) -> std::result::Result<(), String> {
     let st = s.active().ok_or("no document")?;
     if floating(st).is_some() {
         return Ok(());
@@ -364,7 +376,11 @@ fn can_float(s: &Session) -> std::result::Result<(), String> {
         return Err("there is no selection".into());
     }
     let l = st.active_layer.and_then(|id| st.doc.layer(id)).ok_or("no active layer")?;
-    if !matches!(l.content, LayerContent::Raster(_)) {
+    if mask {
+        if l.mask.is_none() {
+            return Err("the layer has no mask".into());
+        }
+    } else if !matches!(l.content, LayerContent::Raster(_)) {
         return Err("the active layer has no pixels to move".into());
     }
     if locked_for_float(&st.doc, l) {
@@ -458,6 +474,9 @@ fn keeps_floating(id: &str) -> bool {
             | "brush.mixer.clean"
             // Hide Symmetry only hides the axis on the canvas (#17380).
             | "paint.symmetryHide"
+            // AI Blend into Scene has no AI service to run it yet: it refuses and changes nothing (#19634).
+            // Drop the piece for it once a service can take the job.
+            | "layer.blendIntoScene"
     ) || ["view.", "window.", "help.", "prefs."].iter().any(|p| id.starts_with(p))
 }
 

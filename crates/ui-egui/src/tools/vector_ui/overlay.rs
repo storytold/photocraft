@@ -31,14 +31,14 @@ pub(crate) fn shows_anchors(tool: Tool) -> bool {
 /// The saved path selected in the Paths panel: Photoshop's target path, drawn on the canvas with
 /// any tool (#6550). `None` when the panel selects the work path, a layer's path or nothing.
 pub(crate) fn selected_saved_path(app: &PhotocraftApp) -> Option<&Path> {
-    let sel = app.ui.selected_path.as_deref().filter(|s| !matches!(*s, "work" | "layer"))?;
+    let sel = app.ui.selected_path.as_deref().filter(|s| *s != "work" && (*s != "layer" || crate::vector_ui::active_path_is_saved(app)))?;
     app.session.active()?.doc.paths.iter().find(|p| p.name == sel).map(|p| &p.path)
 }
 
 /// [`selected_saved_path`] with its index in the document's `paths`: the saved path Path
 /// Selection and Direct Selection edit (#8478).
 pub(crate) fn selected_saved_path_index(app: &PhotocraftApp) -> Option<(usize, Path)> {
-    let sel = app.ui.selected_path.as_deref().filter(|s| !matches!(*s, "work" | "layer"))?;
+    let sel = app.ui.selected_path.as_deref().filter(|s| *s != "work" && (*s != "layer" || crate::vector_ui::active_path_is_saved(app)))?;
     app.session.active()?.doc.paths.iter().enumerate().find(|(_, p)| p.name == sel).map(|(i, p)| (i, p.path.clone()))
 }
 
@@ -61,10 +61,12 @@ fn editing_tool(app: &PhotocraftApp, mods: Mods) -> Option<BezierTool> {
 /// selected saved path, the active shape layer's path, a targeted vector mask, a type path, the
 /// Path Selection drag's moved copy and the open Pen draft. The Paths-panel selection and the
 /// targets belong to the active document.
-fn shown_paths(app: &PhotocraftApp, doc: &Document) -> Vec<(PathRef, EditPath)> {
+fn shown_paths(app: &PhotocraftApp, doc: &Document, mods: Mods) -> Vec<(PathRef, EditPath)> {
     let active = app.session.active().is_some_and(|st| st.doc.id == doc.id);
     let tool = app.ui.tool;
     let anchors = shows_anchors(tool);
+    // The Path Selection a shape tool lends can move the Work Path, so it shows then too (#25464).
+    let lent = crate::direct_select::lends_path_selection(tool, mods) || app.canvas_tools.vector.path_selection.drag().is_some();
     let mut out: Vec<(PathRef, EditPath)> = Vec::new();
     let mut add = |r: PathRef, p: &Path| out.push((r, edit_path(p, r.key())));
     if paths_shown(app, Some(doc.id)) {
@@ -75,7 +77,7 @@ fn shown_paths(app: &PhotocraftApp, doc: &Document) -> Vec<(PathRef, EditPath)> 
         // tool is active, as in Photoshop: a Work Path left unselected (one a PSD arrived with,
         // or after Ctrl-click Load as Selection) would otherwise cover the marching ants (#6551).
         if let Some(wp) = doc.work_path.as_ref().filter(|_| work_path_shown_in(app, doc))
-            && (anchors || app.ui.selected_path.as_deref() == Some("work"))
+            && (anchors || lent || app.ui.selected_path.as_deref() == Some("work"))
         {
             add(PathRef::Work, moved(MovedPath::Work).unwrap_or(wp));
         }
@@ -131,7 +133,7 @@ fn plan(app: &PhotocraftApp, doc: DocId, mods: Mods) -> (BezierTool, Vec<(PathRe
         return (bezier, refs.into_iter().zip(paths).map(|(r, p)| (r, p, AnchorsShown::All)).collect());
     }
     let anchors = if shows_anchors(app.ui.tool) { AnchorsShown::All } else { AnchorsShown::Hidden };
-    (BezierTool::Anchors, shown_paths(app, &state.doc).into_iter().map(|(r, p)| (r, p, anchors)).collect())
+    (BezierTool::Anchors, shown_paths(app, &state.doc, mods).into_iter().map(|(r, p)| (r, p, anchors)).collect())
 }
 
 /// The overlay can hide one path's anchors through its selection while keeping its pointer targets.
@@ -140,11 +142,7 @@ fn overlay_selection(app: &PhotocraftApp, tool: BezierTool) -> PathSelection {
     if app.ui.tool != Tool::ConvertPoint || tool != BezierTool::Convert {
         return selection;
     }
-    let Some(index) = app.ui.direct_selection.escape_hidden else { return selection };
-    let Some(path) = app.session.active().and_then(|state| state.doc.paths.get(index)) else { return selection };
-    if app.ui.selected_path.as_deref() != Some(path.name.as_str()) {
-        return selection;
-    }
+    let Some(index) = crate::direct_select::escape_hidden_path(app) else { return selection };
 
     let saved = PathRef::Saved(index).key();
     // A fresh anchor selection takes precedence. A different path's segment uses the same
@@ -190,7 +188,13 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
 /// What [`show_paths`] would show in the canvas of `doc` with no modifier held, without a pass.
 #[cfg(test)]
 pub(crate) fn overlay_paths(app: &PhotocraftApp, doc: DocId) -> Vec<(PathRef, EditPath, AnchorsShown)> {
-    let (tool, mut paths) = plan(app, doc, Mods::default());
+    overlay_paths_with(app, doc, Mods::default())
+}
+
+/// [`overlay_paths`] with `mods` held.
+#[cfg(test)]
+pub(crate) fn overlay_paths_with(app: &PhotocraftApp, doc: DocId, mods: Mods) -> Vec<(PathRef, EditPath, AnchorsShown)> {
+    let (tool, mut paths) = plan(app, doc, mods);
     let selection = overlay_selection(app, tool);
     for (_, path, anchors) in &mut paths {
         if !path.subpaths.is_empty() && (0..path.subpaths.len()).all(|subpath| !selection.shows(path.key, subpath)) {
