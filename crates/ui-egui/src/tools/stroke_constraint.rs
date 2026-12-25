@@ -3,9 +3,10 @@
 //! - ⇧ while dragging a painting stroke keeps it on a straight line at 0°, 45° or 90° from where
 //!   the constraint began (the stroke's start, or the point where ⇧ went down mid-stroke). The
 //!   direction locks once the pointer has moved a few screen points.
-//! - ⇧ while dragging with the **Brush** (#11889) or the **Eraser** in any mode (#17668) locks to
-//!   the dominant axis. Exact diagonal drags paint only their start dab. The **Background Eraser**
-//!   (#18054) locks to the dominant axis through the press, retaining its exact diagonal behaviour.
+//! - ⇧ while dragging with the **Brush** (#11889) or the **Eraser** in any mode (#17668), Erase to
+//!   History included (#28497), locks to the dominant axis. Exact diagonal drags paint only their
+//!   start dab. The **Background Eraser** (#18054) locks to the dominant axis through the press,
+//!   retaining its exact diagonal behaviour.
 //! - ⇧-click after a stroke paints a straight line from the end of the previous stroke to the
 //!   click. The line is part of the new stroke, so it is one `paint.stroke` and one undo step.
 //!   The endpoint remembers pen pressure so size and opacity interpolate between the strokes.
@@ -699,6 +700,10 @@ mod tests {
 #[cfg(test)]
 #[path = "eraser_shift_drag_axis_tests.rs"]
 mod eraser_shift_drag_axis_tests;
+
+#[cfg(test)]
+#[path = "eraser_history_shift_drag_tests.rs"]
+mod eraser_history_shift_drag_tests;
 
 #[cfg(test)]
 #[path = "stroke_constraint_background_eraser_axis_tests.rs"]
