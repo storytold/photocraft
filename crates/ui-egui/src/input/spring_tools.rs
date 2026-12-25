@@ -158,6 +158,7 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
         let hold_seconds = f64::from(prefs.spring_loaded_timing_ms) / 1000.0;
         if !s.used && up < s.since + hold_seconds {
             // A tap: the switch stands.
+            crate::brush_mode_menu::commit_pencil_mode(app, s.previous);
             crate::tool_memory::switch_stands(app, s.tool);
             crate::preset_panels::tool_presets::clear_other_tool_selection(app);
             return;

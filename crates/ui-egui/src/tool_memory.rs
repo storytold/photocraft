@@ -41,6 +41,11 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
     if app.ui.tool != tool {
         crate::panels::options_bar::fill::commit_bucket_mode(app);
     }
+    // The tool a held letter or the pen's eraser end stands in for is the one given up.
+    let leaving = selected(app);
+    if leaving != tool {
+        crate::brush_mode_menu::commit_pencil_mode(app, leaving);
+    }
     // A held letter's or the pen eraser's tool chosen explicitly stands from now on.
     let temporary = app.ui.spring.is_some() || app.stylus.tool_before_eraser.is_some();
     app.stylus.tool_before_eraser = None;

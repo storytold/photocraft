@@ -1215,6 +1215,7 @@ fn held_by_perspective_crop(app: &PhotocraftApp, f: &Fired) -> bool {
 fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool, at: f64) {
     let mut group = crate::tool_shortcuts::tools_for_letter(app, letter);
     let before = app.ui.tool;
+    let leaving = crate::tool_memory::selected(app);
     let hidden = crate::tool_shortcuts::keys_off(app);
     let from_hidden = group.contains(&before) && hidden.contains(&before);
     let last_hidden = || app.ui.group_tools.iter().find(|t| group.contains(t)).is_some_and(|t| hidden.contains(t));
@@ -1244,6 +1245,10 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
         app.stylus.tool_before_eraser = None;
         if before != picked {
             crate::tool_memory::switch_stands(app, picked);
+        }
+        // A held letter may still spring back to the Pencil: `spring_tools::tick` commits once a tap stands.
+        if leaving != picked {
+            crate::brush_mode_menu::commit_pencil_mode(app, leaving);
         }
         crate::dialogs::canvas_input::tool_chosen(app);
     }

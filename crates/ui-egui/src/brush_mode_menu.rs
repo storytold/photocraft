@@ -305,6 +305,37 @@ pub(crate) fn pencil_shows_normal(app: &PhotocraftApp) -> bool {
     !painting_enabled(app, Item::Behind) || app.session.active().is_some_and(|st| st.doc.quick_mask.is_some()) || crate::panels::color::alpha_target(app)
 }
 
+/// Leaving the Pencil on a target measured to refuse Behind and Clear commits the shown Normal (#28572): an Indexed
+/// or Bitmap document, Quick Mask or an alpha channel. The Background, a layer mask and locked transparency are not
+/// measured and keep the stored mode. `leaving` is the tool given up, whatever `ui.tool` is by now.
+pub(crate) fn commit_pencil_mode(app: &mut PhotocraftApp, leaving: Tool) {
+    let refused = app.session.active().is_some_and(|st| {
+        matches!(st.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap)
+            || st.doc.quick_mask.is_some()
+            || crate::panels::color::alpha_target(app)
+    });
+    if leaving == Tool::Pencil && refused {
+        set_pencil_normal(app);
+    }
+}
+
+/// Turns a stored Pencil Behind or Clear into Normal; any other mode stays. The Pencil's brush is the session brush
+/// or, once another brush tool took that over, its own saved one.
+pub(crate) fn set_pencil_normal(app: &mut PhotocraftApp) {
+    let clear = std::mem::take(&mut app.ui.tool_options.pencil_clear);
+    let brush = if app.ui.brush_tool == Tool::Pencil {
+        Some(&mut *app.session.tools.brush)
+    } else {
+        app.ui.tool_brushes.iter_mut().find(|(tool, _)| *tool == Tool::Pencil).map(|(_, brush)| brush)
+    };
+    if let Some(brush) = brush
+        && (clear || brush.behind)
+    {
+        brush.behind = false;
+        brush.mode = BlendMode::Normal;
+    }
+}
+
 /// [`painting_enabled`] for an options-bar Mode choice: `(mode, behind)`, `(None, false)` Clear.
 pub(crate) fn choice_enabled(app: &PhotocraftApp, choice: (Option<BlendMode>, bool)) -> bool {
     painting_enabled(
@@ -539,6 +570,10 @@ pub(crate) fn entries(app: &PhotocraftApp, tool: Tool, plain: bool) -> Vec<Entry
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "pencil_stored_mode_tool_switch_tests.rs"]
+mod pencil_stored_mode_tool_switch_tests;
 
 #[cfg(test)]
 #[path = "eraser_block_right_click_tests.rs"]
