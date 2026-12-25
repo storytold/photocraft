@@ -182,6 +182,30 @@ fn a_played_duplicate_says_when_it_needs_its_document() {
     assert_eq!(counts(&s), before);
 }
 
+/// #32900: with two documents of one name, the recorded artboard is the one of the document the copy goes to, not
+/// the same-id artboard of the source.
+#[test]
+fn a_recorded_artboard_is_the_one_of_the_destination_among_documents_of_one_name() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 30, "name": "Twin"})).unwrap();
+    s.execute("layer.new.artboard", json!({"name": "Old", "rect": [0, 0, 8, 8]})).unwrap();
+    // A second document of the name that has the same layer ids (a document comes to hold them when another one's id
+    // is taken), its artboard under another name.
+    let id = s.active().unwrap().doc.artboards()[0].0;
+    let mut twin = (*s.documents()[0].doc).clone();
+    twin.layer_mut(id).unwrap().name = "Board".into();
+    s.add_document(twin, None);
+    assert!(s.documents().iter().all(|d| d.doc.name == "Twin" && d.doc.layer(id).is_some()));
+    s.set_active(0);
+    let background = s.documents()[0].doc.layers[0].id;
+    s.execute("layer.select", json!({"layer": background.0})).unwrap();
+    s.execute("actions.record", json!({"name": "Send"})).unwrap();
+    s.execute("layer.copyToDocument", json!({"document": "Twin", "artboardId": id.0, "activate": false})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let steps = s.execute("actions.get", json!({"action": "Send"})).unwrap()["steps"].clone();
+    assert_eq!(steps, json!([["layer.copyToDocument", {"document": "Twin", "artboard": "Board", "activate": false}]]));
+}
+
 #[test]
 fn copying_from_another_source_keeps_the_document_that_was_active() {
     let mut s = two_docs();

@@ -1358,8 +1358,13 @@ fn journal_artboard(s: &Session, id: &str, params: &mut Value) {
     let Some(board) = params.get("artboardId").map(|v| v.as_u64().map(LayerId)) else { return };
     // Duplicate Layer takes an artboard only within the active document (#27140).
     let doc = match params.get("document").and_then(Value::as_str).filter(|_| id == CMD) {
-        // Of several documents of the name, the one that has the artboard.
-        Some(name) => s.documents().iter().map(|d| &d.doc).find(|d| d.name == name && board.is_some_and(|b| d.layer(b).is_some())),
+        // Of several documents of the name, the one the copy goes to ([`destination`]): the first that is not the source,
+        // whose artboard ids may repeat the destination's. With none but the source, the step copies within it.
+        Some(name) => {
+            let src = doc_index(s, params, "source").ok().flatten().or_else(|| s.active_index());
+            let named = || s.documents().iter().enumerate().filter(|(_, d)| d.doc.name == name);
+            named().find(|(i, _)| Some(*i) != src).or_else(|| named().next()).map(|(_, d)| &d.doc)
+        }
         None => {
             let dest = if id == CMD { doc_index(s, params, "document") } else { Ok(s.active_index()) };
             dest.ok().flatten().and_then(|dest| s.documents().get(dest)).map(|d| &d.doc)
