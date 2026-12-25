@@ -633,7 +633,7 @@ pub(crate) fn radial(src: &Image, out: Rect, ctx: &Ctx, amount: f32, method: Rad
     })
 }
 
-/// [`surface`] for 8-bit samples (every colour sample in the window is `k / 255`; `None`
+/// [`surface_colours`] for 8-bit samples (every colour sample in the window is `k / 255`; `None`
 /// otherwise): a 256-bin histogram of each channel over the window slides along the row, adding
 /// and removing one column per step, so a pixel costs O(radius + levels) instead of O(radius^2).
 /// Each level is weighted with the same expression as the direct sum.
@@ -711,9 +711,49 @@ fn surface_8bit(src: &Image, out: Rect, ctx: &Ctx, r: i32, t: f32, reach: usize)
     Some(res)
 }
 
+/// The difference from which on a neighbour has no weight.
+fn surface_limit(threshold: f32) -> f32 {
+    (threshold.max(1.0) / 255.0) * 2.5
+}
+
+/// Surface Blur. Alpha is filtered like a colour, as a channel of its own: empty pixels count in it, although the colours
+/// leave them out (#32136).
 pub(crate) fn surface(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: f32) -> Vec<f32> {
+    let mut res = surface_colours(src, out, ctx, radius, threshold);
+    let n = src.ch;
+    let alphas = || src.data.chunks_exact(n).filter_map(|px| px.last().copied());
+    let Some(first) = alphas().next().filter(|_| ctx.alpha) else { return res };
+    if alphas().all(|a| a == first) {
+        return res;
+    }
+    let mut plane = Image::new(src.rect, 1);
+    plane.data.iter_mut().zip(alphas()).for_each(|(v, a)| *v = a);
+    let alpha = surface_colours(&plane, out, &Ctx { alpha: false, ..*ctx }, radius, threshold);
+    // A pixel that was empty takes the colour of the neighbours that make it visible, each as much as it does so.
+    let limit = surface_limit(threshold);
+    let mut lent = src.clone();
+    for a in lent.data.chunks_exact_mut(n).filter_map(|px| px.last_mut()) {
+        *a *= (1.0 - *a / limit).max(0.0);
+    }
+    let lent = boxed(&lent, out, ctx, radius.max(0.0).round());
+    for ((px, lent), a) in res.chunks_exact_mut(n).zip(lent.chunks_exact(n)).zip(alpha) {
+        if px[n - 1] <= 0.0 && a > 0.0 {
+            px.copy_from_slice(lent);
+        }
+        px[n - 1] = a;
+    }
+    res
+}
+
+/// Despeckle: a Surface Blur of 2 px and 12 levels that leaves alpha alone.
+pub(crate) fn despeckle(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
+    surface_colours(src, out, ctx, 2.0, 12.0)
+}
+
+/// The colours of [`surface`], with the alpha of the source.
+fn surface_colours(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: f32) -> Vec<f32> {
     let r = radius.max(0.0).round() as i32;
-    let t = (threshold.max(1.0) / 255.0) * 2.5;
+    let t = surface_limit(threshold);
     // Levels within the threshold of the centre (the only ones with any weight), on each side.
     let reach = ((t * 255.0).ceil() as usize).min(255);
     let side = (2 * r + 1) as usize;
@@ -771,7 +811,7 @@ impl RankSums {
     }
 }
 
-/// [`surface`] at any bit depth. The weight `1 - |v - v0| / t` is linear in `v` on each side of
+/// [`surface_colours`] at any bit depth. The weight `1 - |v - v0| / t` is linear in `v` on each side of
 /// the centre value, so over the samples within the threshold below it `Σw = ((t - v0)·n + Σv) / t`
 /// and `Σv·w = ((t - v0)·Σv + Σv²) / t`, and symmetrically above it. A Fenwick tree over the
 /// window's distinct values holds the count, Σv and Σv² and slides along the row (one column out
@@ -856,7 +896,7 @@ fn surface_ranked(src: &Image, out: Rect, ctx: &Ctx, r: i32, t: f32) -> Option<V
     Some(res)
 }
 
-/// [`surface`] by summing the whole (2r + 1)^2 window of every pixel.
+/// [`surface_colours`] by summing the whole (2r + 1)^2 window of every pixel.
 fn surface_direct(src: &Image, out: Rect, ctx: &Ctx, r: i32, t: f32) -> Vec<f32> {
     let n = src.ch;
     let cc = if ctx.alpha { n - 1 } else { n };
@@ -887,5 +927,7 @@ fn surface_direct(src: &Image, out: Rect, ctx: &Ctx, r: i32, t: f32) -> Vec<f32>
     res
 }
 
+#[cfg(test)]
+mod surface_alpha_tests;
 #[cfg(test)]
 mod tests;
