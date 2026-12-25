@@ -108,7 +108,7 @@ fn edit_vector_mask(s: &mut Session, p: &Value, label: &str) -> Result<Value> {
         if density.is_none() && feather.is_none() {
             return vector_mask_info(s, id);
         }
-        with_shape(s, id, "Edit Vector Mask", |sh, _| {
+        with_shape(s, id, label, |sh, _| {
             if let Some(d) = density {
                 sh.density = d;
             }
