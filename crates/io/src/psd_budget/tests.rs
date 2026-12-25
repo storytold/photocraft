@@ -736,3 +736,84 @@ fn real_import_admits_tile_pixels_against_scratch_room_only_while_spilling() {
         });
     });
 }
+
+/// A saved layered document with an extra channel (a saved selection), and the same one without it.
+fn layered_with_and_without_a_saved_selection(mode: photocraft_color::ColorMode, depth: photocraft_color::SampleType) -> [photocraft_doc::Document; 2] {
+    let size = photocraft_doc::Size::new(512, 512);
+    let mut doc = photocraft_doc::Document::new("saved", size, mode, depth);
+    let patterned = |fmt: photocraft_color::PixelFormat| {
+        let n = fmt.channels();
+        let px: Vec<f32> =
+            (0..512 * 512).flat_map(|i| (0..n).map(move |c| if fmt.alpha && c == n - 1 { 1.0 } else { ((i * 7 + c * 31) % 256) as f32 / 255.0 })).collect();
+        let mut s = photocraft_raster::Surface::new(fmt);
+        s.write_region(photocraft_geom::Rect::new(0, 0, 512, 512), &px);
+        s
+    };
+    doc.layers.push(photocraft_doc::Layer::new("Art", photocraft_doc::LayerContent::Raster(patterned(doc.pixel_format()))));
+    let plain = doc.clone();
+    let mask = photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Grayscale, depth, false);
+    doc.channels.push(photocraft_doc::AlphaChannel::new("Selection", patterned(mask)));
+    [doc, plain]
+}
+
+/// Saving a selection with a layered document adds one plane to it. The saved PSD must reopen on a
+/// machine with memory for the document plus the merged image that plane is read from.
+#[test]
+fn a_saved_selection_does_not_stop_a_layered_document_from_reopening() {
+    use photocraft_color::{ColorMode, SampleType};
+    let whole = photocraft_geom::Rect::new(0, 0, 512, 512);
+    for (mode, depth) in [
+        (ColorMode::Rgb, SampleType::U8),
+        (ColorMode::Rgb, SampleType::U16),
+        (ColorMode::Rgb, SampleType::F32),
+        (ColorMode::Cmyk, SampleType::U8),
+        (ColorMode::Grayscale, SampleType::U8),
+        (ColorMode::Lab, SampleType::U16),
+    ] {
+        let [doc, plain] = layered_with_and_without_a_saved_selection(mode, depth);
+        let save = |doc: &photocraft_doc::Document| crate::export(doc, "saved.psd", &crate::ExportOptions::default()).unwrap().bytes;
+        let (bytes, plain) = (save(&doc), PsdFile::from_bytes(&save(&plain)).unwrap());
+        // The merged image's decoded planes, its encoded bytes (twice while decoding), the channel
+        // and the pixels rebuilt from it are each about the size of the document's own pixels.
+        let pixels = 512 * 512 * (doc.pixel_format().bytes_per_pixel() + depth.bytes()) as u64;
+        let room = super::estimate(&plain).unwrap().total_bytes + 5 * pixels;
+        let free = crate::memory::MemorySnapshot { available_ram: Some(room + crate::memory::LOW_MEMORY_RESERVE), ..Default::default() };
+        crate::memory::with_mock_memory(free, || {
+            let source = craft_psd::Source::new(bytes.clone());
+            let from_source = crate::import_source_for_open_with("saved.psd", source, &photocraft_raster::Interrupt::NONE).map(|(r, _)| r);
+            for opened in [crate::import("saved.psd", &bytes), from_source] {
+                let opened = opened.unwrap_or_else(|e| panic!("{mode:?} {depth:?}: {e}")).document;
+                let art = |d: &photocraft_doc::Document| d.layers.iter().filter_map(|l| l.surface()).map(|s| s.to_interleaved(whole)).collect::<Vec<_>>();
+                assert!(art(&opened) == art(&doc), "{mode:?} {depth:?}: the layer's pixels");
+                let selections =
+                    |d: &photocraft_doc::Document| d.channels.iter().map(|c| (c.name.clone(), c.surface.to_interleaved(whole))).collect::<Vec<_>>();
+                assert!(selections(&opened) == selections(&doc), "{mode:?} {depth:?}: the saved selection");
+            }
+        });
+    }
+}
+
+/// The merged image read beside the layers is still charged in full before it is read: its decoded
+/// planes, its surfaces and however many encoded bytes the file claims for it.
+#[test]
+fn a_merged_image_read_for_its_extra_channels_is_charged_before_it_is_read() {
+    let [doc, _] = layered_with_and_without_a_saved_selection(photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let mut bytes = crate::export(&doc, "saved.psd", &crate::ExportOptions::default()).unwrap().bytes;
+    let mut file = PsdFile::from_bytes(&bytes).unwrap();
+    let limit = estimate(&file);
+    let refused = |bytes: &[u8], limit: u64| {
+        let opts = crate::ImportOptions { psd_max_pixel_bytes: limit, ..Default::default() };
+        let source = craft_psd::Source::new(bytes.to_vec());
+        let from_source = crate::import_source_with_options("saved.psd", source, &photocraft_raster::Interrupt::NONE, &opts).map(|(r, _)| r);
+        [crate::import_with_options("saved.psd", bytes, &opts), from_source].map(|r| matches!(r, Err(IoError::PsdImportBudget { .. })))
+    };
+    assert_eq!(refused(&bytes, limit), [false; 2]);
+    assert_eq!(refused(&bytes, limit - 1), [true; 2]);
+    // Bytes after the merged image belong to it, so they are read with it.
+    bytes.resize(bytes.len() + (1 << 20), 0);
+    assert_eq!(refused(&bytes, limit + (1 << 20) - 1), [true; 2]);
+    // A huge canvas claimed by a small file.
+    (file.header.width, file.header.height) = (30_000, 30_000);
+    let pixels = 30_000 * 30_000;
+    assert!(super::estimate(&file).unwrap().total_bytes >= pixels * (4 + 1 + 4 + 4), "planes, channel, fallback surface and its interleaved pixels");
+}
