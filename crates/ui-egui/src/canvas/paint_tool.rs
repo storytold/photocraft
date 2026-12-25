@@ -75,7 +75,8 @@ pub(crate) struct PaintStroke {
     /// Where the pointer pressed, before a guide moved it (`guide_snapped`). A Pencil ⇧ constraint
     /// reads the hand's movement from here, not from the guide's.
     raw_start: [f64; 2],
-    /// The pointer position, before a guide moved it, behind the stroke's last point.
+    /// The pointer position of the last drag move, before a guide moved it. It follows the pointer also
+    /// when a guide kept the move from adding a point.
     raw_last: [f64; 2],
     /// Where a Pencil ⇧ constraint began on the canvas: the last point painted when ⇧ went down. The
     /// constraint's own `Axis` runs on the pointer's unsnapped positions.
@@ -684,8 +685,10 @@ impl CanvasTool for PaintTool<'_> {
             });
             if moved || (stroke.tool != Tool::HistoryBrush && hold_due(app, stroke.tool, now_ms)) {
                 push_point(app, stroke, [x, y]);
-                stroke.raw_last = raw_at;
             }
+            // The pointer's position moves on whether or not a guide let a point through, so a ⇧ pressed
+            // next measures the hand's movement from where it is now.
+            stroke.raw_last = raw_at;
             // A "Choose an object" drag shows its rectangle and W/H instead of a trail (#17620).
             if crate::adjustment_brush::choosing(app, stroke.tool) {
                 crate::adjustment_brush::choose_readout(app, stroke.tool, &stroke.points, cx);

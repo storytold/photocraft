@@ -63,6 +63,26 @@ fn a_shift_drag_follows_the_hand_not_the_guide() {
 }
 
 #[test]
+fn a_shift_pressed_mid_stroke_measures_from_where_the_hand_is() {
+    let mut app = app_with_guide();
+    // Moves inside the guide's reach add no point, but the hand has moved: ⇧ then locks vertical.
+    press(&mut app, [94.5, 40.5], NONE);
+    move_to(&mut app, [99.5, 40.5], NONE);
+    move_to(&mut app, [99.5, 44.5], SHIFT);
+    move_to(&mut app, [99.5, 50.5], SHIFT);
+    release(&mut app, [99.5, 60.5], SHIFT);
+    assert!((40..=60).all(|y| columns(&app, y) == [100]), "the line goes down the guide, not along a diagonal");
+
+    // The same when the unshifted move crossed the guide to the far side of its reach.
+    press(&mut app, [93.5, 80.5], NONE);
+    move_to(&mut app, [106.5, 80.5], NONE);
+    move_to(&mut app, [106.5, 84.5], SHIFT);
+    move_to(&mut app, [106.5, 90.5], SHIFT);
+    release(&mut app, [106.5, 100.5], SHIFT);
+    assert!((80..=100).all(|y| columns(&app, y) == [100]), "the stroke does not stay a dab on its row");
+}
+
+#[test]
 fn a_click_beside_a_guide_on_the_far_edge_stays_on_the_canvas() {
     let mut app = app_with_guide();
     app.run("view.newGuide", json!({"orientation": "vertical", "position": 200})).unwrap();
