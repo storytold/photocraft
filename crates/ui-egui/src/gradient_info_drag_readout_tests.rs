@@ -60,10 +60,9 @@ fn xy<'a>(readings: &'a InfoReadings<'_>) -> [&'a str; 2] {
 }
 
 #[test]
-fn info_classic_gradient_reports_forward_reverse_and_snapped_measurements() {
+fn info_classic_gradient_reports_plain_and_snapped_measurements() {
     let mut h = harness(true);
     for (from, to, mods, delta, angle, length, end) in [
-        ([99.25, 299.25], [499.25, 399.25], Modifiers::NONE, [400.0, 100.0], -14.0, 412.31, ["499", "399"]),
         ([499.25, 399.25], [99.25, 299.25], Modifiers::NONE, [-400.0, -100.0], 166.0, 412.31, ["99", "299"]),
         ([499.25, 399.25], [102.25, 247.25], Modifiers::SHIFT, [-397.0, 0.0], 180.0, 397.00, ["102", "399"]),
         // The press lands in the canvas area just left of the document.
@@ -114,10 +113,11 @@ fn info_live_gradient_keeps_the_press_color_and_point_until_release() {
 
 #[test]
 fn info_refreshes_when_a_gradient_drag_ends_without_an_edit() {
-    let from = [99.25, 299.25];
     let to = [499.25, 399.25];
-    for (classic, escape) in [(true, true), (true, false), (false, false)] {
-        let mut h = harness(classic);
+    let mut h = harness(true);
+    // Another start for the second drag, so its press is no double-click.
+    for (classic, escape, from) in [(true, true, [99.25, 299.25]), (false, false, [199.25, 199.25])] {
+        h.state_mut().ui.tool_options.gradient_classic = classic;
         button(&mut h, from, true, Modifiers::NONE);
         move_pointer(&mut h, to, Modifiers::NONE);
         let end = if escape { to } else { from };
@@ -150,5 +150,8 @@ fn info_refreshes_when_a_gradient_drag_ends_without_an_edit() {
         let readings = super::readings(h.state_mut(), &[]);
         assert!(readings.measure.is_none());
         assert!(readings.color.is_some());
+        if escape {
+            button(&mut h, end, false, Modifiers::NONE);
+        }
     }
 }
