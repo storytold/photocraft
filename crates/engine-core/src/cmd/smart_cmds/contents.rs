@@ -756,8 +756,9 @@ fn parent_frame(doc: &Document, sm: &SmartObject, opened_size: photocraft_geom::
 }
 
 /// Writes an Edit Contents document back into all its parent instances (one undoable step in the
-/// parent) and marks it saved. Returns `None` if `index` isn't an Edit Contents document, else the
-/// warnings for the instances it re-rendered (a PSD warp that could not be read, #10518).
+/// parent) and marks it saved, unless it has a file of its own, which this doesn't write. Returns
+/// `None` if `index` isn't an Edit Contents document, else the warnings for the instances it
+/// re-rendered (a PSD warp that could not be read, #10518).
 pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>> {
     let Some(st) = s.docs.get(index) else { return Ok(None) };
     let child = st.doc.clone();
@@ -804,7 +805,10 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
     s.active = prev;
     s.note_active_change();
     let warnings = r?;
-    if let Some(st) = s.docs.get_mut(index) {
+    // Contents saved as a file of their own stay changed: that file doesn't hold these edits (#27790).
+    if let Some(st) = s.docs.get_mut(index)
+        && st.path.is_none()
+    {
         st.saved_revision = st.revision;
     }
     Ok(Some(warnings))
