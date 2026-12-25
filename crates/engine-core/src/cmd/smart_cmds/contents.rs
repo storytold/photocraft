@@ -72,11 +72,22 @@ pub(super) fn set_source(
     set_shared_source(s, id, label, keep_psd, new, None, alone)
 }
 
+fn source_stem(source: &SmartSource) -> Option<&str> {
+    let path = match source {
+        SmartSource::Embedded { file_name, .. } => file_name,
+        SmartSource::Linked { path } => path,
+    };
+    let name = path.rsplit(['/', '\\']).next()?;
+    std::path::Path::new(name).file_stem()?.to_str()
+}
+
 // Keep the shared-instance transaction out of the per-command source-builder instantiations.
 fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, new: SmartSource, fit: Option<Fit>, alone: bool) -> Result<Value> {
     // `Fit::None` keeps every placement, so it measures only a warped instance, to report a warp
     // left on the replaced contents' box.
     let keep_placement = fit == Some(Fit::None);
+    // Only Replace Contents supplies a fit, including the keep-placement option.
+    let replacement = fit.and_then(|_| source_stem(&new));
     let fit = fit.filter(|f| *f != Fit::None);
     let ctx = s.inline_edit_ctx();
     let (parent, contents_id, changed, remaining, warnings) = s.edit(label, |doc, _| {
@@ -88,6 +99,11 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
                 restate_psd_placement(doc, instance)?;
             }
             let sm = smart(doc, instance)?;
+            let new_name = replacement.and_then(|stem| {
+                let old = source_stem(&sm.source)?;
+                let suffix = doc.layer(instance)?.name.strip_prefix(old)?;
+                Some(format!("{stem}{suffix}"))
+            });
             let kept_warp = keep_placement && sm.warp.as_ref().is_some_and(|w| !w.is_identity());
             // The frame the replaced contents filled, measured while they are still the source.
             let frame = if fit.is_some() || kept_warp { contents_frame(doc, sm) } else { None };
@@ -112,6 +128,10 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
                 refresh_link_or_fail_in(doc, instance, false, &ctx)?;
             } else {
                 super::rendering::refresh_or_fail_in(doc, instance, &ctx)?;
+            }
+            // Placement warnings identify the layer by its name before the replacement.
+            if let Some(name) = new_name {
+                doc.layer_mut(instance).ok_or(EngineError::NoLayer(instance))?.name = name;
             }
         }
         // Copies that still use the old contents id: only when `alone` left some behind.
@@ -861,3 +881,7 @@ mod edit_contents_topmost_tests;
 #[cfg(test)]
 #[path = "embed_linked_same_file_tests.rs"]
 mod embed_linked_same_file_tests;
+
+#[cfg(test)]
+#[path = "replace_layer_name_tests.rs"]
+mod replace_layer_name_tests;
