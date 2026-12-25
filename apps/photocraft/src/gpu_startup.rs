@@ -20,6 +20,8 @@
 //! On Windows `auto` also leaves OpenGL out whenever DXGI lists an adapter: wgpu's OpenGL backend
 //! hides a window on a thread that pumps no messages, and a keyboard-layout hotkey then freezes
 //! the app (#9219, #15304).
+//! An NVIDIA card that wins with Vulkan anyway leaves DX12 out, so no device is opened on the other
+//! adapters ([`nvidia_vulkan_wins`]).
 //! `WGPU_BACKEND` still overrides everything, and `--safe-gpu` forces the CPU path for one launch.
 //!
 //! "CPU" composites on the CPU and draws the window with a software adapter where the platform
@@ -42,6 +44,8 @@ pub const MARKER_FILE: &str = "gpu-starting.json";
 pub const INTEL: u32 = 0x8086;
 /// PCI vendor id of AMD.
 pub const AMD: u32 = 0x1002;
+/// PCI vendor id of Microsoft: its software adapter, WARP.
+const MICROSOFT: u32 = 0x1414;
 /// PCI vendor id of NVIDIA.
 pub const NVIDIA: u32 = 0x10de;
 /// Qualcomm's vendor id as its Vulkan driver reports it.
@@ -316,6 +320,29 @@ fn wgpu_dx12_vendors(desc: &wgpu::InstanceDescriptor) -> Vec<u32> {
     crate::services::block_on(instance.enumerate_adapters(wgpu::Backends::DX12)).iter().map(|a| a.get_info().vendor).collect()
 }
 
+/// Whether `auto` on Windows picks an NVIDIA card's Vulkan driver whatever DX12 would list ([`rank`]):
+/// `vulkan` has a discrete NVIDIA card and as many adapters of every other maker as `dx12_vendors`,
+/// none of them discrete. DX12 can then stay out of the instance: wgpu opens a device on every DX12
+/// adapter it lists, and AMD's driver reads its whole shader cache folder for that, seconds before
+/// the window shows.
+fn nvidia_vulkan_wins(dx12_vendors: &[u32], vulkan: &[wgpu::AdapterInfo]) -> bool {
+    let discrete = |vendor: u32| vulkan.iter().any(|a| a.vendor == vendor && a.device_type == wgpu::DeviceType::DiscreteGpu);
+    let all_listed = |vendor: u32| vulkan.iter().filter(|a| a.vendor == vendor).count() >= dx12_vendors.iter().filter(|&&v| v == vendor).count();
+    discrete(NVIDIA) && dx12_vendors.iter().all(|&v| v == NVIDIA || v == MICROSOFT || (all_listed(v) && !discrete(v)))
+}
+
+/// Whether this is a Remote Desktop session, where a card's Vulkan driver may not draw windows.
+fn remote_session() -> bool {
+    #[cfg(windows)]
+    {
+        winsafe::GetSystemMetrics(winsafe::co::SM::REMOTESESSION) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// The DX12 shader compiler (#712). wgpu's default loads `dxcompiler.dll` by name, and the
 /// Windows DLL search falls through to the current directory and `PATH`, so another program's DXC
 /// build (a browser's, an SDK's) got loaded and failed device creation or crashed the first shader
@@ -460,9 +487,8 @@ fn linux_auto_nvk_workaround(plan: &Plan, os: Os, wanted: Option<&str>, linux: b
     linux && os == Os::Other && plan.backend == GpuBackend::Auto && plan.env.is_none() && wanted.is_none() && detect()
 }
 
-/// Probe Vulkan before changing the real instance's backend set. GL is enabled only on machines
-/// where the affected NVK/GM108 adapter is actually present.
-fn linux_vulkan_has_nvk_gm108_adapter(desc: &wgpu::InstanceDescriptor) -> bool {
+/// List the Vulkan adapters before changing the real instance's backend set.
+fn vulkan_adapters(desc: &wgpu::InstanceDescriptor) -> Vec<wgpu::AdapterInfo> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN,
         flags: desc.flags,
@@ -470,10 +496,12 @@ fn linux_vulkan_has_nvk_gm108_adapter(desc: &wgpu::InstanceDescriptor) -> bool {
         memory_budget_thresholds: desc.memory_budget_thresholds,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
-    crate::services::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN)).iter().any(|adapter| {
-        let info = adapter.get_info();
-        nvk_gm108(info.vendor, info.backend, &info.name, &info.driver, &info.driver_info)
-    })
+    crate::services::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN)).iter().map(wgpu::Adapter::get_info).collect()
+}
+
+/// GL is enabled only on machines where the affected NVK/GM108 adapter is actually present.
+fn linux_vulkan_has_nvk_gm108_adapter(desc: &wgpu::InstanceDescriptor) -> bool {
+    vulkan_adapters(desc).iter().any(|info| nvk_gm108(info.vendor, info.backend, &info.name, &info.driver, &info.driver_info))
 }
 
 /// Select a different surface-compatible physical adapter only when the normal power-ranked
@@ -571,9 +599,20 @@ pub fn configure(setup: &mut egui_wgpu::WgpuSetup, plan: &Plan, os: Os, wanted: 
             let env = std::env::var("WGPU_DX12_COMPILER").ok();
             create.instance_descriptor.backend_options.dx12.shader_compiler = dx12_compiler(env.as_deref(), exe.as_deref().and_then(Path::parent));
         }
-        let auto_backends = windows_auto_backends(plan, os, || dx12_vendors(&create.instance_descriptor));
+        let mut vendors = Vec::new();
+        let auto_backends = windows_auto_backends(plan, os, || {
+            vendors = dx12_vendors(&create.instance_descriptor);
+            vendors.clone()
+        });
         if let Some(b) = auto_backends {
             create.instance_descriptor.backends = b;
+            if b.contains(wgpu::Backends::VULKAN)
+                && vendors.contains(&NVIDIA)
+                && !remote_session()
+                && nvidia_vulkan_wins(&vendors, &vulkan_adapters(&create.instance_descriptor))
+            {
+                create.instance_descriptor.backends = wgpu::Backends::VULKAN;
+            }
         }
         let vulkan_left_out = auto_backends.is_some_and(|b| !b.contains(wgpu::Backends::VULKAN));
         let wanted = applicable_adapter(wanted, plan.backend, ADAPTER_CHOICE);
