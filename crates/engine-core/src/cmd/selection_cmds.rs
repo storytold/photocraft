@@ -15,6 +15,8 @@ use crate::{EngineError, Result, Session};
 mod modify_window;
 
 #[cfg(test)]
+mod color_range_bitmap_tests;
+#[cfg(test)]
 mod color_range_performance;
 #[cfg(test)]
 mod color_range_window_tests;
@@ -573,6 +575,15 @@ fn color_range_area(doc: &Document, m: SelectionMode) -> Rect {
     selection.content_bounds().intersect(&canvas)
 }
 
+/// Color Range works in every colour mode but Bitmap (#26952).
+fn has_color_range_mode(s: &Session) -> std::result::Result<(), String> {
+    has_doc(s)?;
+    match s.active().map(|d| d.doc.mode) {
+        Some(photocraft_doc::ColorMode::Bitmap) => Err("not available in Bitmap mode".into()),
+        _ => Ok(()),
+    }
+}
+
 fn color_range(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "select.colorRange";
     let bad = |msg: String| EngineError::BadParams { cmd: CMD.into(), msg };
@@ -1051,7 +1062,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Color Range…",
             ["Select"],
             r##"{"select":"sampledColors|reds|yellows|greens|cyans|blues|magentas|highlights|midtones|shadows|skinTones|outOfGamut"="sampledColors","color":"#rrggbb"=foreground,"colors":["#rrggbb",…]?,"points":[[x,y],…]? (eyedropper samples),"subtractPoints":[[x,y],…]? (minus eyedropper),"order":["+"|"-",…]? (click order of points and subtractPoints; default all points first),"fuzziness":0..200=40 (tones: 0..100 %=20),"detectFaces":bool=false (not available yet: refused),"localized":bool=false,"range":0..100=100 (% of the longer side),"tonalRange":level|[lo,hi] (shadows 65, highlights 190, midtones [105,150]),"invert":bool=false,"sampleAllLayers":bool=true,"mode":"replace|add|subtract|intersect"="replace"}"##,
-            has_doc,
+            has_color_range_mode,
             color_range
         ),
         spec!("select.modify.border", "Border…", ["Select", "Modify"], r##"{"radius":1..200=1}"##, has_selection, |s, p| modify(s, p, "border")),
