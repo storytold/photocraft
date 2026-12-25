@@ -1262,6 +1262,10 @@ pub(crate) fn row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'sta
     if pen_pending(app) {
         return "Free Transform Points";
     }
+    // #27723: a saved path or shape layer that isn't selected names nothing for the Pen to transform.
+    if menu.tool == Tool::Pen && !menu.has_path && app.session.active().is_some_and(|st| st.doc.work_path.is_none()) {
+        return "Free Transform";
+    }
     let any_path = app.session.active().is_some_and(|st| {
         st.doc.work_path.is_some()
             || !st.doc.paths.is_empty()
@@ -2173,6 +2177,11 @@ fn type_row_enabled(app: &PhotocraftApp, command: &str) -> bool {
     crate::menus::is_enabled(app, shell) && app.session.is_enabled_with(command, &json!({"layer": layer}))
 }
 
+/// Whether the menu's path is a saved one, not the Work Path or the active layer's own path.
+fn targets_saved_path(menu: &CanvasToolMenu) -> bool {
+    menu.path_name.as_deref().is_some_and(|n| n != "work" && (n != "layer" || menu.path_saved))
+}
+
 pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) -> bool {
     // Rows of a menu opened on another document (#12359) or whose target changed (#13057) list
     // greyed until it closes.
@@ -2328,10 +2337,13 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
     });
     let shape = shape_layer.is_some();
     let can_mask = layer.is_some_and(|l| !matches!(l.content, LayerContent::Shape(_))) && !locked;
-    let saved = menu.path_name.as_deref().is_some_and(|n| n != "work" && (n != "layer" || menu.path_saved));
+    let saved = targets_saved_path(menu);
     let has_path = menu.has_path;
     let pending = pen_pending(app);
     let pending_layer = pending && (app.ui.tool_options.vector_mode == craft::draw::ui::VectorMode::Shape || app.ui.vector_mask_target);
+    // #27723: the Pen's guides and clipping rows don't need the saved path selected. With a Work Path that isn't a
+    // selected saved path they keep their old states.
+    let pen_rows = menu.tool == Tool::Pen && (saved || st.doc.work_path.is_none());
     let two_shapes = two_shape_layers(app, menu);
     match command {
         "layer.vectorMask.fromPath" => has_path && can_mask && !pending_layer,
@@ -2340,9 +2352,9 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         "paint.symmetryFromPath" => has_path && !own_shape_path(app, menu),
         // #13289: Path Selection lists both enabled with or without a targeted path (what they do then was not measured
         // and is unchanged).
-        "view.newGuidesFromShape" => (shape || menu.tool == Tool::PathSelection) && !pending,
+        "view.newGuidesFromShape" => (shape || menu.tool == Tool::PathSelection || pen_rows) && !pending,
         "path.fill" | "path.stroke" => has_path && can_paint && !pending_layer,
-        "path.clippingPath.set" => (saved || menu.tool == Tool::PathSelection) && !pending,
+        "path.clippingPath.set" => (saved || menu.tool == Tool::PathSelection || (pen_rows && !st.doc.paths.is_empty())) && !pending,
         "layer.combineShapes.unite"
         | "layer.combineShapes.subtractFrontShape"
         | "layer.combineShapes.intersectShapeAreas"
@@ -2886,6 +2898,9 @@ fn listed(menu: &CanvasToolMenu, command: &str) -> bool {
     rows(menu).iter().flatten().any(|(_, id)| *id == command)
 }
 
+/// What a path row reports when there is no path it can act on.
+const NO_PATH: &str = "No path is available for this action";
+
 fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, command: &str) -> Result<(), String> {
     if command == "path.transform" && direct_menu_subpath(menu).is_some() {
         // Use the same selected-anchor box and commit as Ctrl+T (#13209), not the Pen's
@@ -2912,8 +2927,13 @@ fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, com
     if pending && !crate::vector_ui::pen_commit(app, false) {
         return Err(app.ui.status.clone());
     }
-    let name = if pending { Some(if pending_layer { "layer" } else { "work" }.to_string()) } else { menu.path_name.clone() }
-        .ok_or_else(|| "No path is available for this action".to_string())?;
+    let name =
+        if pending { Some(if pending_layer { "layer" } else { "work" }.to_string()) } else { menu.path_name.clone() }.ok_or_else(|| NO_PATH.to_string())?;
+    // Only a saved path can be the clipping path. The row is also enabled over a shape layer or vector mask with no
+    // saved path selected (#27723), whose own path the dialog's OK could only refuse.
+    if command == "path.clippingPath.set" && !targets_saved_path(menu) {
+        return Err(NO_PATH.to_string());
+    }
     // Fill Subpath… and Stroke Subpath… act on the selected components only (#13289).
     if matches!(command, "path.fill" | "path.stroke")
         && !pending
@@ -3263,6 +3283,9 @@ mod pen_anchor_row_tests;
 
 #[cfg(test)]
 mod pen_free_transform_label_tests;
+
+#[cfg(test)]
+mod pen_untargeted_path_rows_tests;
 
 #[cfg(test)]
 #[path = "canvas_tool_menu/pen_shape_anchor_tests.rs"]
