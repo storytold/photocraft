@@ -6,7 +6,7 @@
 //! Knots are addressed as `[subpath, knot]`. Every edit validates its indices and returns an
 //! error message instead of panicking.
 
-use craft_draw::geometry::curvature::curvature_handles;
+use craft_draw::geometry::curvature::{curvature_handles, joins_corners};
 use photocraft_doc::{Knot, Path, PathOp, Subpath};
 use photocraft_geom::Point;
 
@@ -161,9 +161,9 @@ pub fn duplicate_subpaths(path: &mut Path, anchors: &[[usize; 2]], d: [f64; 2]) 
 }
 
 /// The Curvature Pen's anchor drag: moves the anchors like [`move_anchors`], then recomputes the
-/// handles of every smooth knot in the subpaths it touched with [`curvature_knots`], so the curve
-/// keeps flowing smoothly through all its anchors, as Photoshop does. Corner knots keep their own
-/// handles (moved with them).
+/// handles in the subpaths it touched with [`curvature_knots`], so the curve keeps flowing smoothly
+/// through all its anchors, as Photoshop does. A segment between two corners keeps its handles
+/// (moved with them), and so does a corner at an open path's end when its neighbour is one too.
 pub fn move_anchors_curvature(path: &mut Path, anchors: &[[usize; 2]], d: [f64; 2]) -> Result<(), String> {
     move_anchors(path, anchors, d)?;
     let mut subs: Vec<usize> = anchors.iter().map(|a| a[0]).collect();
@@ -174,9 +174,12 @@ pub fn move_anchors_curvature(path: &mut Path, anchors: &[[usize; 2]], d: [f64; 
         let pts: Vec<[f64; 2]> = sp.knots.iter().map(|k| [k.anchor.x, k.anchor.y]).collect();
         let corners: Vec<bool> = sp.knots.iter().map(|k| !k.smooth).collect();
         let fresh = curvature_knots(&pts, &corners, sp.closed);
-        for (k, f) in sp.knots.iter_mut().zip(fresh) {
-            if k.smooth {
+        for (i, (k, f)) in sp.knots.iter_mut().zip(fresh).enumerate() {
+            let (into, out) = joins_corners(pts.len(), &corners, sp.closed, i);
+            if !into {
                 k.in_ctrl = Point::new(f[1][0], f[1][1]);
+            }
+            if !out {
                 k.out_ctrl = Point::new(f[2][0], f[2][1]);
             }
         }
@@ -185,12 +188,22 @@ pub fn move_anchors_curvature(path: &mut Path, anchors: &[[usize; 2]], d: [f64; 
 }
 
 /// The Curvature Pen's double-click on an anchor: a corner becomes smooth and a smooth knot a
-/// corner (handles retracted), then the subpath reflows as [`move_anchors_curvature`] does, so the
-/// segments around a new smooth point curve through it.
-pub fn toggle_curvature_point(path: &mut Path, knot: [usize; 2]) -> Result<(), String> {
-    let k = knot_mut(path, knot)?;
-    *k = if k.smooth { Knot::corner(k.anchor.x, k.anchor.y) } else { Knot { smooth: true, ..*k } };
-    move_anchors_curvature(path, &[knot], [0.0, 0.0])
+/// corner, which splits the curve there. The subpath then reflows as [`move_anchors_curvature`]
+/// does. A segment that now joins two corners becomes straight.
+pub fn toggle_curvature_point(path: &mut Path, [s, k]: [usize; 2]) -> Result<(), String> {
+    let knot = knot_mut(path, [s, k])?;
+    *knot = if knot.smooth { Knot::corner(knot.anchor.x, knot.anchor.y) } else { Knot { smooth: true, ..*knot } };
+    let sp = path.subpaths.get_mut(s).ok_or_else(|| format!("no subpath {s}"))?;
+    let corners: Vec<bool> = sp.knots.iter().map(|k| !k.smooth).collect();
+    let n = corners.len();
+    let (into, out) = joins_corners(n, &corners, sp.closed, k);
+    if let Some(before) = sp.knots.get_mut((k + n - 1) % n).filter(|_| into) {
+        before.out_ctrl = before.anchor;
+    }
+    if let Some(after) = sp.knots.get_mut((k + 1) % n).filter(|_| out) {
+        after.in_ctrl = after.anchor;
+    }
+    move_anchors_curvature(path, &[[s, k]], [0.0, 0.0])
 }
 
 /// Puts handle `h` of a knot at `to`. A smooth knot turns its other handle to stay collinear,
@@ -417,8 +430,8 @@ pub fn anchors_in(path: &Path, [x0, y0, x1, y1]: [f64; 4]) -> Vec<[usize; 2]> {
 }
 
 /// The Curvature Pen's knots, `[anchor, in, out]`, through `anchors`: the curve the pen draws in one run
-/// ([`curvature_handles`]), so an edit keeps the shape of what it does not reach. `corners[i]` retracts
-/// anchor `i`'s handles (a corner point); a missing entry is smooth.
+/// ([`curvature_handles`]), so an edit keeps the shape of what it does not reach. `corners[i]` makes
+/// anchor `i` a corner point, which splits the curve; a missing entry is smooth.
 pub fn curvature_knots(anchors: &[[f64; 2]], corners: &[bool], closed: bool) -> Vec<[[f64; 2]; 3]> {
     let points: Vec<kurbo::Point> = anchors.iter().map(|&[x, y]| kurbo::Point::new(x, y)).collect();
     let handles = curvature_handles(&points, corners, closed);
@@ -599,7 +612,9 @@ mod tests {
         assert!(k.smooth);
         let want = curvature_knots(&[[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]], &[true, false, true, true], true)[1];
         assert_eq!([[k.in_ctrl.x, k.in_ctrl.y], [k.out_ctrl.x, k.out_ctrl.y]], [want[1], want[2]], "its handles follow its neighbours");
-        assert_eq!((at(&p, 0, 0), at(&p, 0, 2)), (at(&square(), 0, 0), at(&square(), 0, 2)), "the corners around keep theirs");
+        let (before, after) = (at(&p, 0, 0), at(&p, 0, 2));
+        assert!(before.out_ctrl != before.anchor && after.in_ctrl != after.anchor, "the corners around end its curve (#12699)");
+        assert_eq!((before.in_ctrl, after.out_ctrl, at(&p, 0, 3)), (before.anchor, after.anchor, at(&square(), 0, 3)), "the other sides stay straight");
         toggle_curvature_point(&mut p, [0, 1]).unwrap();
         assert_eq!(p, square(), "a second double-click makes it a corner again");
         assert!(toggle_curvature_point(&mut p, [0, 7]).is_err());
@@ -1048,3 +1063,7 @@ mod edit_split_beside_anchor_tests;
 #[cfg(test)]
 #[path = "curvature_solver_tests.rs"]
 mod curvature_solver_tests;
+
+#[cfg(test)]
+#[path = "curvature_corner_split_tests.rs"]
+mod curvature_corner_split_tests;
