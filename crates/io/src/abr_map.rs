@@ -388,6 +388,11 @@ fn airbrush_tip(t: &Descriptor) -> Option<AirbrushTip> {
     Some(tip.clamped())
 }
 
+/// The hardness of a brush's own tip object: an airbrush tip has a key of its own for it.
+fn main_tip_hardness(t: &Descriptor) -> Option<f32> {
+    if is_airbrush(t) { Some(fraction(t, &["dtipsHardness"], 1.0)) } else { pct(t, "Hrdn") }
+}
+
 /// The bristles of a `dBrush` tip object; a setting the file leaves out takes our default. The values are fractions,
 /// or percentages where the file says so.
 fn bristle_tip(t: &Descriptor) -> Option<BristleTip> {
@@ -511,6 +516,18 @@ impl Mapper<'_> {
         }
     }
 
+    /// The tip of a brush's own tip object and a sampled one's size. A dual tip can't be made of bristles or be an airbrush,
+    /// so it takes [`tip_shape`](Self::tip_shape) alone.
+    fn main_tip(&mut self, t: &Descriptor) -> Option<(TipShape, Option<f32>)> {
+        if let Some(tip) = bristle_tip(t) {
+            return Some((TipShape::Bristle(tip), None));
+        }
+        match airbrush_tip(t) {
+            Some(tip) => Some((TipShape::Airbrush(tip), None)),
+            None => self.tip_shape(t),
+        }
+    }
+
     fn preset(&mut self, d: &Descriptor) -> Option<BrushSettings> {
         for (k, _) in &d.items {
             let k = String::from_utf8_lossy(k.as_bytes()).to_string();
@@ -520,21 +537,11 @@ impl Mapper<'_> {
         }
         let mut b = BrushSettings { pressure_size: false, spacing: 0.25, ..Default::default() };
         if let Some(t) = obj(d, "Brsh") {
-            // Only the main tip: a dual tip can't be made of bristles or be an airbrush.
-            let (tip, sampled_size) = match (bristle_tip(t), airbrush_tip(t)) {
-                (Some(tip), _) => (TipShape::Bristle(tip), None),
-                (None, Some(tip)) => (TipShape::Airbrush(tip), None),
-                (None, None) => self.tip_shape(t)?,
-            };
+            let (tip, sampled_size) = self.main_tip(t)?;
             b.tip_name = sampled_tip_name(t, &tip);
             b.tip = tip.into();
             b.size = num(t, "Dmtr").map(|v| v as f32).or(sampled_size).unwrap_or(b.size).clamp(0.5, 5000.0);
-            if let Some(v) = pct(t, "Hrdn") {
-                b.hardness = v.clamp(0.0, 1.0);
-            }
-            if b.tip.airbrush().is_some() {
-                b.hardness = fraction(t, &["dtipsHardness"], 1.0);
-            }
+            b.hardness = main_tip_hardness(t).unwrap_or(b.hardness).clamp(0.0, 1.0);
             b.angle = num(t, "Angl").unwrap_or(0.0) as f32;
             b.roundness = pct(t, "Rndn").unwrap_or(1.0).clamp(0.01, 1.0);
             // `Intr` off = the Spacing checkbox is off: the pointer's speed sets the spacing.
