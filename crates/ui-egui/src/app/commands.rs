@@ -561,9 +561,6 @@ impl PhotocraftApp {
         }
         let creates_adjustment_or_fill = id.starts_with("layer.newAdjustmentLayer.") || id.starts_with("layer.newFillLayer.");
         self.sync_command_side_effects(id, &r, creates_active_mask, creates_active_vector_mask, creates_adjustment_or_fill, path_mask);
-        if let Ok(reply) = &r {
-            self.target_added_filter_mask(id, reply);
-        }
         self.perf.last_command = id.to_string();
         self.perf.command_ms = gpu_canvas::now_ms() - t0;
         if self.run_depth == 1 {
@@ -716,8 +713,9 @@ impl PhotocraftApp {
         {
             self.ui.view.extras = true;
         }
-        // A legacy ⌥⌘ channel key that loaded nothing more than half selected warns (#18436); as a job, `jobs_ui` does.
         if let Ok(result) = result {
+            self.target_added_filter_mask(id, result);
+            // A legacy ⌥⌘ channel key that loaded nothing more than half selected warns (#18436); as a job, `jobs_ui` does.
             crate::shortcut_dispatch::warn_weak_channel_load(self, id, result);
         }
         self.select_attached_type_path(id, result);
