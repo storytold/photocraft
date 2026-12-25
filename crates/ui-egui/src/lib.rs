@@ -1746,3 +1746,6 @@ mod pattern_stamp_reset_defaults_tests;
 
 #[cfg(test)]
 mod save_copy_extension_case_tests;
+
+#[cfg(test)]
+mod perspective_warp_mask_preview_tests;

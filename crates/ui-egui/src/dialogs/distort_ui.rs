@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use craft::ui::dialog::dialog_id;
 use egui::{Color32, ColorImage};
-use photocraft_doc::{DocId, Document, LayerContent, LayerId};
+use photocraft_doc::{DocId, Document, Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
@@ -199,6 +199,26 @@ pub(crate) fn without_layer(doc: &Document, id: LayerId) -> Arc<Document> {
 
 /// A texture image of `surf` over `r`, downsampled so the longer side is at most `max_side`.
 pub(crate) fn surface_image(surf: &Surface, r: Rect, max_side: usize) -> ColorImage {
+    surface_image_mask_source(surf, r, max_side, None, None)
+}
+
+/// [`surface_image`] for a layer with an enabled, linked pixel mask: the preview hides what the
+/// mask hides (its density and feather included, as the compositor applies them), and the soft
+/// edges stay soft (#31111). Gradients written in the mask surface show as they do in the result.
+pub(crate) fn surface_image_masked(surf: &Surface, r: Rect, max_side: usize, layer: &Layer) -> ColorImage {
+    let mask = layer.mask.as_ref().filter(|m| m.enabled && m.linked);
+    let combined = mask.and_then(|_| {
+        // Only the pixel mask moves with the pixels in Perspective Warp's commit (#3083), so the
+        // preview applies it alone: the vector mask (stationary) is not folded in here.
+        let mut only_pixel_mask = Layer::new(layer.name.clone(), LayerContent::Raster(Surface::new(surf.format())));
+        only_pixel_mask.id = layer.id;
+        only_pixel_mask.mask = mask.cloned();
+        photocraft_compose::masks::combined_mask(&only_pixel_mask, r)
+    });
+    surface_image_mask_source(surf, r, max_side, mask, combined.as_ref())
+}
+
+fn surface_image_mask_source(surf: &Surface, r: Rect, max_side: usize, mask: Option<&photocraft_doc::LayerMask>, combined: Option<&Surface>) -> ColorImage {
     let (w, h) = (r.width().max(1) as usize, r.height().max(1) as usize);
     let k = w.max(h).div_ceil(max_side).max(1);
     let (tw, th) = (w.div_ceil(k), h.div_ceil(k));
@@ -208,9 +228,16 @@ pub(crate) fn surface_image(surf: &Surface, r: Rect, max_side: usize) -> ColorIm
         let y = r.y0 + (ty * k) as i32;
         surf.read_rgba8_into(Rect::new(r.x0, y, r.x1, y + 1), &mut row);
         for tx in 0..tw {
+            let sx = r.x0 + (tx * k) as i32;
             let p = row[(tx * k).min(w - 1)];
             let a = if surf.format().alpha { p[3] } else { 255 };
-            px[ty * tw + tx] = Color32::from_rgba_unmultiplied(p[0], p[1], p[2], a);
+            let keep = match (combined, mask) {
+                (Some(c), _) => c.sample_channel(sx, y, 0).clamp(0.0, 1.0),
+                (None, Some(m)) => m.value(sx, y).clamp(0.0, 1.0),
+                (None, None) => 1.0,
+            };
+            let alpha = (f32::from(a) * keep).round().clamp(0.0, 255.0) as u8;
+            px[ty * tw + tx] = Color32::from_rgba_unmultiplied(p[0], p[1], p[2], alpha);
         }
     }
     ColorImage::new([tw, th], px)

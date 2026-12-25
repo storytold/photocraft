@@ -67,7 +67,7 @@ pub struct PerspSession {
     bounds: Rect,
     /// The planes, the mode and the undo steps.
     pub warp: PerspectiveSession,
-    textures: PreviewTextures,
+    pub(crate) textures: PreviewTextures,
 }
 
 impl PerspSession {
@@ -99,7 +99,7 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Re
     }
     let opacity = l.opacity * l.fill_opacity;
     let preview_doc = crate::distort_ui::without_layer(&st.doc, layer);
-    let image = crate::distort_ui::surface_image(&surface, bounds, 2048);
+    let image = crate::distort_ui::surface_image_masked(&surface, bounds, 2048, l);
     let document = st.doc.id;
     let key = app.ui.alloc_id();
     let textures = PreviewTextures::new(&mut app.texture_serials, format!("persp-{key}"), PreviewPixels::new(image, [1.0, 1.0]));
