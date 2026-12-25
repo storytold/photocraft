@@ -20,7 +20,7 @@ use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{Env, UnitKind};
 use craft::ui::style::{StyleCx, TypeRole};
-use craft::ui::text::NumberField;
+use craft::ui::text::{NumberField, RangeAlert};
 use egui::Ui;
 use photocraft_engine::BrushSettings;
 use photocraft_engine::paint::{self, BrushPreset, Control, Dynamic, MAX_BRUSH_SIZE, MaskMode, Pattern, PatternStyle, TipShape};
@@ -66,6 +66,8 @@ const PATTERNS: [(PatternStyle, &str); 5] = [
     (PatternStyle::Wash, "Wash"),
 ];
 
+/// The Control row of Roundness Jitter, whose Minimum row opens no range alert.
+const ROUNDNESS_CONTROL: &str = "brush-round-ctl";
 /// The tip grids' height before they scroll.
 const GRID_HEIGHT: f32 = 104.0;
 /// The longest side of a tile made from a library pattern.
@@ -84,6 +86,8 @@ pub(crate) struct SectionOut {
     /// How many edit events the pass took in, whether or not they have a key (a one-step `Set` has none).
     #[cfg(test)]
     pub events: usize,
+    /// A value typed outside its field's range and clamped, for the range alert.
+    pub out_of_range: Option<RangeAlert>,
 }
 
 impl SectionOut {
@@ -96,6 +100,12 @@ impl SectionOut {
         {
             self.events += later.events;
         }
+        self.held(later.out_of_range);
+    }
+
+    /// Takes a field's out-of-range report, when it has one: the last one of the frame stands.
+    fn held(&mut self, alert: Option<RangeAlert>) {
+        self.out_of_range = alert.or(self.out_of_range.take());
     }
 
     /// Takes the edit events of `edit` into the pass's key; whether it held any.
@@ -269,8 +279,9 @@ impl Pane<'_> {
     /// land on whole units.
     fn number(&mut self, ui: &mut Ui, label: &str, shown: &mut f64, reset: f64, s: Shown, enabled: bool) -> bool {
         let field = number_field(label, shown, reset, s, enabled);
-        let edit = if self.blank { field.blank_when_disabled() } else { field }.show(ui);
-        self.out.note(&edit)
+        let row = if self.blank { field.blank_when_disabled() } else { field }.show(ui);
+        self.out.held(row.out_of_range);
+        self.out.note(&row.edit)
     }
 
     /// A row over the stored `v`, shown as `s` says. Only an edit writes `v`, so a fractional import stays as it is
@@ -284,6 +295,14 @@ impl Pane<'_> {
         true
     }
 
+    /// A [`field`](Self::field) whose range in the reference application is not measured: a typed value outside it is
+    /// held to it without the range alert.
+    fn field_without_alert(&mut self, ui: &mut Ui, label: &str, v: &mut f32, reset: f32, s: Shown, enabled: bool) {
+        let alert = self.out.out_of_range.take();
+        self.field(ui, label, v, reset, s, enabled);
+        self.out.out_of_range = alert;
+    }
+
     /// The Hardness row over the stored `hardness`. It applies to a computed round tip only: with a sampled tip it is
     /// disabled, its field is empty and its slider has no thumb, and the stored hardness is kept for a round tip picked
     /// later.
@@ -294,8 +313,9 @@ impl Pane<'_> {
             TipShape::Sampled(_) | TipShape::Stored(_) => true,
         };
         let (mut shown, reset) = (AMOUNT.show(*hardness), AMOUNT.show(reset));
-        let edit = number_field(tl!("Hardness"), &mut shown, reset, AMOUNT, !sampled).blank_when_disabled().show(ui);
-        if self.out.note(&edit) {
+        let row = number_field(tl!("Hardness"), &mut shown, reset, AMOUNT, !sampled).blank_when_disabled().show(ui);
+        self.out.held(row.out_of_range);
+        if self.out.note(&row.edit) {
             *hardness = AMOUNT.store(shown);
         }
     }
@@ -372,6 +392,7 @@ impl Pane<'_> {
             row = row.restore(w.max(h) as f64);
         }
         let out = row.show(ui);
+        self.out.held(out.out_of_range);
         if self.out.note(&out.edit) {
             *size = (diameter as f32).clamp(1.0, max as f32);
         }
@@ -466,6 +487,7 @@ impl Pane<'_> {
                 row = row.curve_for_unoffered(Control::Rotation);
             }
             let result = row.show(ui);
+            self.out.held(result.steps_out_of_range);
             if self.out.note_events(&result.steps) {
                 d.fade_steps = steps.round().clamp(1.0, 9999.0) as u32;
             }
@@ -499,7 +521,11 @@ impl Pane<'_> {
         if let Some(label) = minimum {
             // The pressure toggle ignores the saved Minimum, so the field stays disabled while it is on.
             let enabled = d.control != Control::Off && !self.pressure_override(id);
-            self.field(ui, label, &mut d.minimum, reset.minimum, AMOUNT, enabled);
+            if id == ROUNDNESS_CONTROL {
+                self.field_without_alert(ui, label, &mut d.minimum, reset.minimum, AMOUNT, enabled);
+            } else {
+                self.field(ui, label, &mut d.minimum, reset.minimum, AMOUNT, enabled);
+            }
         }
     }
 
@@ -522,8 +548,9 @@ impl Pane<'_> {
             .step(1.0)
             .unit_kind(UnitKind::Percent);
         let field = if b.spacing_enabled { field } else { field.enabled(false).blank_when_disabled() };
-        let edit = self.tip_field(field).show(ui);
-        if self.out.note(&edit) {
+        let row = self.tip_field(field).show(ui);
+        self.out.held(row.out_of_range);
+        if self.out.note(&row.edit) {
             b.spacing = ((shown / s.factor) as f32).clamp(0.01, 10.0);
         }
     }
@@ -568,11 +595,11 @@ impl Pane<'_> {
         self.field(ui, tl!("Minimum Diameter"), &mut sd.size.minimum, dd.size.minimum, AMOUNT, minimum_enabled);
         // Tilt Scale applies with the size control on Pen Tilt (greyed out otherwise, like Photoshop).
         let tilt = sd.size.control == Control::PenTilt;
-        self.field(ui, tl!("Tilt Scale"), &mut sd.tilt_scale, dd.tilt_scale, Shown::percent(0.0, 200.0), tilt);
+        self.field_without_alert(ui, tl!("Tilt Scale"), &mut sd.tilt_scale, dd.tilt_scale, Shown::percent(0.0, 200.0), tilt);
         self.dynamic(ui, DynamicRow { id: "brush-angle-ctl", label: tl!("Angle Jitter"), angle: true, minimum: None }, &mut sd.angle, &dd.angle);
         self.dynamic(
             ui,
-            DynamicRow { id: "brush-round-ctl", label: tl!("Roundness Jitter"), angle: false, minimum: Some(tl!("Minimum Roundness")) },
+            DynamicRow { id: ROUNDNESS_CONTROL, label: tl!("Roundness Jitter"), angle: false, minimum: Some(tl!("Minimum Roundness")) },
             &mut sd.roundness,
             &dd.roundness,
         );
@@ -672,8 +699,9 @@ impl Pane<'_> {
         self.size(ui, &mut db.size, f64::from(MAX_BRUSH_SIZE), &db.tip.clone());
         let s = Shown::percent(1.0, 1000.0);
         let mut spacing = s.show(db.spacing);
-        let edit = self.tip_field(number_field(tl!("Spacing"), &mut spacing, s.show(dd.spacing), s, true)).show(ui);
-        if self.out.note(&edit) {
+        let row = self.tip_field(number_field(tl!("Spacing"), &mut spacing, s.show(dd.spacing), s, true)).show(ui);
+        self.out.held(row.out_of_range);
+        if self.out.note(&row.edit) {
             db.spacing = s.store(spacing);
         }
         self.scatter(ui, &mut db.scatter, &mut db.both_axes, dd.scatter);
@@ -760,8 +788,8 @@ pub(super) fn pressure_toggles_shown(tool: Tool) -> bool {
 
 /// Controls for section `i` (see [`crate::brush_panel::SECTIONS`]; the panel sends any other index back to 0).
 /// The tip grids read the preset library from `app`; the active `tool` determines which Transfer controls apply.
-/// Reports the name of a preset whose tip was picked in the Brush Tip Shape grid and the history key of the pass's
-/// last edit.
+/// Reports the name of a preset whose tip was picked in the Brush Tip Shape grid, the history key of the pass's last
+/// edit and a typed value its field held to the range.
 pub(crate) fn section_body(app: &mut PhotocraftApp, ui: &mut Ui, b: &mut BrushSettings, i: usize, tool: Tool) -> SectionOut {
     let defaults = BrushSettings::default();
     let blank = super::brush_panel::no_brush_settings(tool) && !ui.is_enabled();
