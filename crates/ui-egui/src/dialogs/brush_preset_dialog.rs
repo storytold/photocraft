@@ -138,6 +138,11 @@ fn offers_color(tool: Tool) -> bool {
     )
 }
 
+/// The pattern Include Pattern keeps: the Pattern Stamp's, while that is the tool.
+fn current_pattern(app: &PhotocraftApp) -> Option<String> {
+    (app.ui.tool == Tool::PatternStamp).then(|| crate::retouch_ui::pattern_stamp_pattern_id(app)).flatten()
+}
+
 fn preset_names(app: &PhotocraftApp) -> Vec<String> {
     app.session.tools.presets.iter().map(|p| p.name.clone()).collect()
 }
@@ -163,6 +168,8 @@ pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId 
     let names = preset_names(app);
     let with_color = offers_color(app.ui.tool);
     let [capture_size, tool_settings, color] = BOXES.map(|(key, _)| opens_with(app, key));
+    // The Pattern Stamp has Include Pattern in its place (#28230), as long as there is a pattern to keep.
+    let with_pattern = current_pattern(app).is_some();
     let shown: BrushSettings = brush.unwrap_or(&tools.brush).clone();
     // Both tip name and size come from the shown brush: the Brush Settings panel's copy can be
     // ahead of the tool's brush by a frame.
@@ -188,6 +195,10 @@ pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId 
             // Hidden, it keeps its state.
             let color = Param::new("color", tl!("Include Color"), ParamKind::bool(color));
             rows.push(color.under_row("toolSettings").visible_when("toolSettings", true));
+        }
+        if with_pattern {
+            let pattern = Param::new("pattern", tl!("Include Pattern"), ParamKind::bool(false));
+            rows.push(pattern.under_row("toolSettings").visible_when("toolSettings", true));
         }
         let mut dialog = ParamDialog::command(KEY, tl!("New Brush"), rows).values(Bind::bound(fields)).ok_enabled(why.is_none());
         if let Some(why) = why {
@@ -278,6 +289,12 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
         "toolSettings": tool_settings,
         "color": tool_settings && on(f, "color"),
     });
+    if tool_settings
+        && on(f, "pattern")
+        && let Some(pattern) = current_pattern(app)
+    {
+        p["pattern"] = json!(pattern);
+    }
     let mut brush = params::captured(app, KEY)["brush"].clone();
     // A brush that can't be merged is left to the save to report.
     if let Ok(pending) = pending_brush(app)

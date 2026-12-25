@@ -1071,6 +1071,8 @@ mod calculations_preview_tests;
 #[cfg(test)]
 mod new_brush_include_color_row_tests;
 #[cfg(test)]
+mod new_brush_include_pattern_tests;
+#[cfg(test)]
 mod new_brush_remember_tests;
 
 #[cfg(test)]
