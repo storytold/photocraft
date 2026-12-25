@@ -942,8 +942,11 @@ fn smart_masks(doc: &Document, ids: &[LayerId], h: &Homography, interp: &LayerIn
         let Some(b) = crate::smart_cmds::source_box(doc, sm) else { continue };
         let src = Rect::new(b[0] as i32, b[1] as i32, b[2] as i32, b[3] as i32);
         let Some(new) = photocraft_algo::warp::snapped_placement(src, &h.mul(&old), method) else { continue };
-        // Where the object's pixels, and so its masks, are now: its whole-pixel box if it was drawn in one.
-        let old = photocraft_algo::warp::snapped_placement(src, &old, method).unwrap_or(old);
+        // Where the object's pixels, and so its masks, are now: its whole-pixel box if it was drawn in one. That is
+        // decided by the method it was last drawn with, not the one being applied: an object drawn with Bicubic,
+        // Bilinear or Nearest sits at its exact placement.
+        let drawn = photocraft_algo::warp::placement_interp(sm.sampling(), doc.pixel_format());
+        let old = photocraft_algo::warp::snapped_placement(src, &old, drawn).unwrap_or(old);
         let (from0, from1) = (old.apply(b[0], b[1]), old.apply(b[2], b[3]));
         let (to0, to1) = (new.apply(b[0], b[1]), new.apply(b[2], b[3]));
         let (sx, sy) = ((to1.0 - to0.0) / (from1.0 - from0.0), (to1.1 - to0.1) / (from1.1 - from0.1));
