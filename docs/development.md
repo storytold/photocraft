@@ -324,9 +324,10 @@ See `docs/control-protocol.md` for every method. Tips:
 ```sh
 cargo run -p photocraft-cli -- convert in.psd out.pcraft               # any supported format -> any
 cargo run -p photocraft-cli -- info out.pcraft                          # JSON: size, mode, depth, layer tree
-cargo run -p photocraft-cli -- info out.psd --detail                    # also text runs, anti-aliasing, full layer-effect settings
-cargo run -p photocraft-cli -- run in.png --cmd layer.new.layer --params '{"name":"Ink"}' \
+# Duplicate the active layer of an RGB PNG and blur the copy, keeping the original sharp.
+cargo run -p photocraft-cli -- run in.png --cmd layer.duplicate --params '{"name":"Blurred copy"}' \
                                           --cmd filter.blur.gaussianBlur --params '{"radius":3}' --out out.psd
+cargo run -p photocraft-cli -- info out.psd --detail                    # also text runs, anti-aliasing, full layer-effect settings
 cargo run -p photocraft-cli -- run --new '{"width":800,"height":600}' --cmd document.inspect
 cargo run -p photocraft-cli -- batch --actions actions.json --in photos/ --out done/ --format jpg
 cargo run -p photocraft-cli -- commands                                  # command groups and their most used ids
