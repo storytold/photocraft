@@ -82,6 +82,24 @@ fn a_style_gains_and_loses_no_attribute() {
 }
 
 #[test]
+fn a_font_part_a_style_sets_at_its_default_value_is_kept() {
+    // Next to bold Arial text (the weight and family differ from the style's) and next to default text.
+    for base in [blue_48_pt(), CharStyle { font_family: "Inter".into(), italic: true, ..Default::default() }] {
+        let styles = [
+            ("Regular Georgia", json!({"font_family": "Georgia", "weight": 400, "italic": false})),
+            ("Regular", json!({"weight": 400})),
+            ("Upright", json!({"italic": false})),
+            ("Bold", json!({"weight": 700})),
+            ("Family", json!({"font_family": "Georgia"})),
+        ];
+        let back = reopened(&styled_document(base.clone(), &styles));
+        for (name, want) in &styles {
+            assert_eq!(attrs(&back, name), *want, "{name} next to {} text", base.font_family);
+        }
+    }
+}
+
+#[test]
 fn a_second_save_and_reopen_changes_nothing_more() {
     let styles = [("Empty", json!({})), ("Size", json!({"size_pt": 48.0})), ("Font", json!({"font_family": "Georgia", "weight": 700}))];
     let first = reopened(&styled_document(blue_48_pt(), &styles));

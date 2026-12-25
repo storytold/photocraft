@@ -10,7 +10,9 @@
 //! a `Parent` index and a `Name` on the run's sheet, and write `Parent` (plus the run's fully
 //! resolved attributes, so the text looks the same whatever a reader makes of the reference).
 //! Named paragraph sheets are written with fully resolved attributes too; named character sheets
-//! hold only what the style sets. How the reference application writes them was not measured.
+//! hold only what the style sets, and a `FontParts` list beside `Parent` names which of family,
+//! weight and slant the single font name stands for. How the reference application writes them
+//! was not measured.
 
 use photocraft_doc::text::{CharStyle, ParagraphStyle};
 use photocraft_doc::text_styles::{StyleAttrs, char_attrs};
@@ -106,6 +108,13 @@ fn attrs_of(key: &str) -> &'static [&'static str] {
     }
 }
 
+/// The attributes one font name holds, as a style sets them separately.
+const FONT_ATTRS: [&str; 3] = ["font_family", "weight", "italic"];
+
+/// The key of a named sheet, beside `Parent`, that lists which of [`FONT_ATTRS`] the style sets
+/// (a `Font` entry alone does not tell a set default value from an inherited one).
+const FONT_PARTS: &str = "FontParts";
+
 /// The entries every version before #27571 wrote for a character style, whatever the style set.
 const COMPLETE_SHEET: [&str; 16] = [
     "Font",
@@ -155,9 +164,15 @@ fn set_attrs(sheet: &E, base: Option<&E>, fonts: &[String], k: f32) -> Option<St
     };
     for (key, _) in entries {
         if key == "Font" {
-            // One font name holds family, weight and slant, the unset ones at their defaults.
-            let changed: Vec<&str> = ["font_family", "weight", "italic"].into_iter().filter(|a| read.get(*a) != defaults.get(*a)).collect();
-            if changed.is_empty() { take("font_family") } else { changed.into_iter().for_each(&mut take) }
+            // One font name holds family, weight and slant, the unset ones at their defaults or the
+            // base's: the sheet's `FontParts` names the ones the style sets. Without it (a sheet of
+            // an earlier version of this change) the parts that differ from the defaults are taken.
+            if let Some(E::Array(parts)) = sheet.get(FONT_PARTS) {
+                FONT_ATTRS.into_iter().filter(|a| parts.iter().any(|p| p.as_str() == Some(*a))).for_each(&mut take);
+            } else {
+                let changed: Vec<&str> = FONT_ATTRS.into_iter().filter(|a| read.get(*a) != defaults.get(*a)).collect();
+                if changed.is_empty() { take("font_family") } else { changed.into_iter().for_each(&mut take) }
+            }
         } else {
             attrs_of(key).iter().for_each(|a| take(a));
         }
@@ -279,7 +294,12 @@ pub fn write_style_sheets(tysh: &[u8], layer: &TextLayer, styles: &TextStyles, d
             if let E::Dict(entries) = &mut data {
                 entries.retain(|(key, _)| sets(key));
             }
-            sset.push(E::Dict(vec![("Name".into(), E::String(d.name.clone())), ("Parent".into(), E::Int(0)), ("StyleSheetData".into(), data)]));
+            let mut sheet = vec![("Name".into(), E::String(d.name.clone())), ("Parent".into(), E::Int(0)), ("StyleSheetData".into(), data)];
+            if sets("Font") {
+                let parts = FONT_ATTRS.into_iter().filter(|a| d.attrs.contains_key(*a)).map(|a| E::String(a.into())).collect();
+                sheet.push((FONT_PARTS.into(), E::Array(parts)));
+            }
+            sset.push(E::Dict(sheet));
         }
         let mut pset: Vec<E> = keep_p.into_iter().collect();
         for d in &styles.paragraph {
