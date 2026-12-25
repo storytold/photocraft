@@ -71,7 +71,7 @@ struct Stamp {
 #[cfg(not(target_arch = "wasm32"))]
 fn stat(path: &str, focus: u64) -> DiskStamp {
     let seen = std::fs::metadata(path).ok().map(|m| (m.modified().ok(), m.len()));
-    DiskStamp { seen, checked: std::time::Instant::now(), focus }
+    DiskStamp { seen, checked: web_time::Instant::now(), focus }
 }
 
 /// Stat the file at `path` on a thread of its own, so a share that is off holds up no other file, and write the result
