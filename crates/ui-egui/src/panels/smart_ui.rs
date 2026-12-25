@@ -142,7 +142,7 @@ pub fn open_editor(app: &mut PhotocraftApp, ctx: &egui::Context, layer: u64, sm:
     let Some(f) = sm.smart_filters.get(index) else { return };
     // The edit would be refused on OK: say so before the user sets anything (#31333).
     if app.session.active().is_some_and(|st| st.doc.effective_locks(photocraft_doc::LayerId(layer)).all) {
-        crate::notices::error(app, tl!("The smart filter can't be edited because the layer is locked.").into());
+        crate::notices::error(app, tl!("The smart filter can't be edited because the layer or its group is locked.").into());
         return;
     }
     // Camera Raw has its own full-window dialog rather than a generic parameter form.

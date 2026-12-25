@@ -34,7 +34,8 @@ fn filter_settings_respect_lock_all_on_the_object_or_its_group() {
         s.execute("select.rect", json!({"x":2, "y":2, "width":4, "height":4})).unwrap();
         s.execute("select.float", json!({"dx":1})).unwrap();
         let history = s.active().unwrap().history.entries();
-        s.execute(edit, params.clone()).unwrap_err();
+        let error = s.execute(edit, params.clone()).unwrap_err().to_string();
+        assert!(error.contains("Lock All"), "{error}");
         assert_eq!(s.active().unwrap().history.entries(), history);
         assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the piece still floats");
 
