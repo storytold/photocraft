@@ -156,8 +156,9 @@ fn styles_survive_typing_and_save() {
     assert_eq!(run_at(t2, 0).style_sheet, Some(cs));
 }
 
+/// The style of a bare caret is the one typing there continues, and Redefine reads the same run.
 #[test]
-fn a_bare_caret_between_two_runs_reads_the_following_runs_style() {
+fn a_bare_caret_between_two_runs_has_the_preceding_runs_style() {
     let (mut s, id) = session("Hello world");
     let styled = |s: &mut Session, range: [usize; 2]| {
         let r = s.execute("type.characterStyle.new", json!({"fromSelection": false, "attrs": {"size": 30}})).unwrap();
@@ -169,8 +170,28 @@ fn a_bare_caret_between_two_runs_reads_the_following_runs_style() {
         s.execute("type.characterStyle.list", json!({"layer": id, "range": [caret, caret]})).unwrap()["current"]["character"].as_u64()
     };
     assert_eq!(at(&mut s, 0), first);
-    assert_eq!(at(&mut s, 5), second);
+    assert_eq!(at(&mut s, 5), first);
+    assert_eq!(at(&mut s, 6), second);
     assert_eq!(at(&mut s, 11), second, "the end of the text reads the last run");
+
+    let redefined = s.execute("type.characterStyle.redefine", json!({"layer": id, "range": [5, 5]})).unwrap();
+    assert_eq!(redefined["id"].as_u64(), first);
+    s.execute("type.edit", json!({"layer": id, "replace": {"start": 5, "end": 5, "text": "!"}})).unwrap();
+    assert_eq!(run_at(&layer(&s, id), 5).style_sheet.map(u64::from), first);
+}
+
+#[test]
+fn a_bare_caret_on_an_empty_last_line_has_that_paragraphs_style() {
+    let (mut s, id) = session("One\n");
+    let head = s.execute("type.paragraphStyle.new", json!({"fromSelection": false, "attrs": {"align": "center"}})).unwrap()["id"].as_u64();
+    s.execute("type.paragraphStyle.apply", json!({"id": head, "layer": id, "range": [0, 1]})).unwrap();
+    let paragraphs: Vec<_> = layer(&s, id).paragraph_runs().iter().map(|p| (p.len, p.style.style_sheet.map(u64::from))).collect();
+    assert_eq!(paragraphs, [(4, head), (0, None)], "the empty last line is a paragraph of its own");
+    let at = |s: &mut Session, caret: usize| {
+        s.execute("type.paragraphStyle.list", json!({"layer": id, "range": [caret, caret]})).unwrap()["current"]["paragraph"].as_u64()
+    };
+    assert_eq!(at(&mut s, 3), head);
+    assert_eq!(at(&mut s, 4), Some(0));
 }
 
 #[test]
