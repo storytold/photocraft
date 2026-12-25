@@ -1286,11 +1286,11 @@ fn shown_style_params<'a>(t: &TextLayer, p: &'a Value) -> Result<std::borrow::Co
 pub(crate) fn is_auto_named(l: &Layer, typed: Option<&str>) -> bool {
     let LayerContent::Text(t) = &l.content else { return false };
     let auto = layer_name(&t.text);
-    let previous = previous_layer_name(&t.text);
+    let previous = previous_layer_names(&t.text);
     // Duplicate Layer names a copy of "Title copy" "Title copy 2", not "Title copy copy". A saved copy of a
-    // name the previous rule gave counts too (#12047).
+    // name an earlier rule gave counts too (#12047, #32910).
     let is_copy_of = |root: &str| copy_root(&l.name).is_some_and(|r| r == copy_root(root).unwrap_or(root));
-    typed != Some(l.name.as_str()) && (l.name == auto || l.name == previous || is_copy_of(&auto) || is_copy_of(&previous))
+    typed != Some(l.name.as_str()) && (l.name == auto || previous.contains(&l.name) || is_copy_of(&auto) || previous.iter().any(|p| is_copy_of(p)))
 }
 
 /// Whether a type layer reads the provisional "Layer N" name the Type tool gave it (`given`) again,
@@ -1357,24 +1357,30 @@ fn copy_root(name: &str) -> Option<&str> {
 /// *characters*, not bytes (#12047).
 const LAYER_NAME_MAX_CHARS: usize = 63;
 
-/// The name a type layer gets from its text: every line run together without a separator, so
-/// "Hello\nB CA" is "HelloB CA" (#12047), cut at [`LAYER_NAME_MAX_CHARS`] characters. A line's
+/// The name a type layer gets from its text: every line, with a space where a line breaks, so
+/// "Hello\nB CA" is "Hello B CA" (#32910), cut at [`LAYER_NAME_MAX_CHARS`] characters. A line's
 /// leading and trailing spaces are trimmed and a blank line adds nothing, as they always did;
 /// empty (or all-space) text falls back to "Type Layer". The Type tool gives a new layer the
 /// document's next "Layer N" name instead until its first commit (#12047), and names a layer
 /// whose text was already set (a script's `type.create`) with this.
 pub fn layer_name(text: &str) -> String {
-    let joined: String = text.lines().map(str::trim).collect();
-    let name: String = joined.chars().take(LAYER_NAME_MAX_CHARS).collect();
+    let name = joined_lines(text, " ");
     if name.is_empty() { "Type Layer".into() } else { name }
 }
 
-/// The name the rule before #12047 gave a type layer: its first non-empty line, at most 40
-/// characters. Documents saved with it keep following their text, so `is_auto_named` still
-/// recognises it.
-fn previous_layer_name(text: &str) -> String {
+/// The trimmed, non-blank lines of `text` with `separator` between them, cut at
+/// [`LAYER_NAME_MAX_CHARS`] characters.
+fn joined_lines(text: &str, separator: &str) -> String {
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    lines.join(separator).chars().take(LAYER_NAME_MAX_CHARS).collect()
+}
+
+/// The names earlier rules gave a type layer: before #12047 its first non-empty line, at most 40
+/// characters; before #32910 its lines without a separator. Documents saved with them keep
+/// following their text, so `is_auto_named` still recognises them.
+fn previous_layer_names(text: &str) -> [String; 2] {
     let first = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
-    first.chars().take(40).collect()
+    [first.chars().take(40).collect(), joined_lines(text, "")]
 }
 
 fn info(s: &Session, p: &Value) -> Result<Value> {
