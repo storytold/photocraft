@@ -25,10 +25,10 @@ struct HeldLoad {
     params: Value,
 }
 
-/// The Character Styles panel's menu: the shared rows of the two styles panels, with Load Character Styles… after
-/// Redefine Style.
+/// The Character Styles panel's menu: the shared rows of the two styles panels, with Rename Style after Delete Style
+/// and Load Character Styles… after Redefine Style.
 pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
-    let mut rows = TextStylesPanel::panel_rows();
+    let mut rows = TextStylesPanel::renamable_panel_rows();
     let redefine = CommandRef::from(TextStyleCommand::Redefine);
     let at = rows.iter().position(|row| matches!(row, PanelRow::Command(command) if *command == redefine)).map_or(rows.len(), |i| i + 1);
     rows.insert(at, PanelRow::Labelled(tl!("Load Character Styles…").to_string().into(), CommandRef::new(LOAD_CHARACTER_STYLES)));

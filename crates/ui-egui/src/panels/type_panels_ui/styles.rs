@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 use crate::dialogs::delete_character_styles_prompt;
 
-/// The panel menu's rows.
+/// The Paragraph Styles panel menu's rows.
 pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
     TextStylesPanel::panel_rows()
 }
@@ -41,11 +41,20 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     let kind = if paragraph { TextStyleKind::Paragraph } else { TextStyleKind::Character };
     let label = if paragraph { tl!("Paragraph Styles") } else { tl!("Character Styles") };
 
+    // A frame can run the panel again and drop what its first pass did, so the whole frame counts as the switch.
+    let (document, frame) = (app.session.active().map(|s| s.doc.id), ui.ctx().cumulative_frame_nr());
+    let shown = &mut app.ui.type_panels.character_styles_document;
+    if !paragraph && shown.0 != document {
+        *shown = (document, frame);
+    }
+    let same_document = shown.1 != frame;
     let mut selection = app.ui.type_panels.style_selection[kind_index].clone();
     let output = TextStylesPanel::new(label, kind, &rows, Bind::bound(&mut selection))
         .current(cur_id, overridden)
         .target(has_target)
         .text_selected(text_selected)
+        // Type that uses several styles has no current one, and the row clicked before is not its style.
+        .renamable(!paragraph && same_document && (!has_target || cur_id.is_some()))
         .empty(tl!("No document"))
         .show(ui);
     let highlighted: Vec<u64> = rows.iter().map(|r| r.id).filter(|id| selection.contains(id)).collect();
@@ -54,6 +63,9 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     if let Some(message) = &output.status {
         app.ui.status = message.text.as_str().to_owned();
         app.ui.status_error = matches!(message.tone, craft::theme::variant::Tone::Bad);
+    }
+    if let Some(renamed) = &output.renamed {
+        super::run(app, &format!("{prefix}.rename"), json!({ "id": renamed.id, "name": renamed.name }));
     }
     match output.action {
         Some(TextStyleAction::Apply { id, clear_overrides, .. }) => {
