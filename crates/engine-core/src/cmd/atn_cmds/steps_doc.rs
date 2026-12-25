@@ -540,6 +540,17 @@ pub(super) fn image_size_from(d: &Descriptor) -> Mapped {
     if p.is_empty() {
         return Mapped::Unsupported { harmless: false };
     }
+    if let Some(noise) = d.get("Nose") {
+        // The command accepts only whole percentages. Keep an unsupported step
+        // intact instead of rounding it or silently playing it without smoothing.
+        let D::UnitFloat { unit: PCT, value } = noise else {
+            return Mapped::Unsupported { harmless: false };
+        };
+        if !(0.0..=100.0).contains(value) || value.fract() != 0.0 {
+            return Mapped::Unsupported { harmless: false };
+        }
+        p.insert("noise".into(), (*value as u8).into());
+    }
     // An omitted recorded flag preserves style sizes; native calls still default to scaling.
     let scale_styles = match d.get("scaleStyles") {
         None => false,
@@ -631,6 +642,11 @@ pub(super) fn image_size_to(_: &str, p: &Value) -> Option<Descriptor> {
     let resample = jstr(p, "resample").or_else(|| (unit == PT || keep_print_size).then_some("bicubic"));
     if let Some(i) = resample.filter(|r| *r != "none") {
         d = d.with("Intr", enm("Intp", lookup_back(INTERPOLATION, i)?));
+    }
+    // The playback document determines whether the resize enlarges pixels.
+    if let Some(noise) = p.get("noise") {
+        let amount = noise.as_u64().filter(|&amount| amount <= 100)?;
+        d = d.with("Nose", pct(amount as f64));
     }
     // A recorded step without the key keeps style sizes, so only scaling needs the key: an
     // Image Size step recorded without it saves back unchanged.
