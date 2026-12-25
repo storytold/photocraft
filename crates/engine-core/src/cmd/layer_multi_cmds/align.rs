@@ -247,7 +247,9 @@ pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
                 let (first, last) = (edge.value2(&items[0].1) as f64, edge.value2(&items[n - 1].1) as f64);
                 for (i, (id, r)) in items.iter().enumerate() {
                     let want2 = first + (last - first) * i as f64 / (n - 1) as f64;
-                    let d = ((want2 - edge.value2(r) as f64) / 2.0).round() as i32;
+                    // Half pixels go right or down even for a negative move (#30486).
+                    let delta = (want2 - edge.value2(r) as f64) / 2.0;
+                    let d = (delta + 0.5).floor() as i32;
                     let (dx, dy) = edge.delta(d);
                     moves.push((*id, dx, dy));
                 }
@@ -284,3 +286,7 @@ mod align_position_lock_enabled_tests;
 #[cfg(test)]
 #[path = "align_linked_layers_tests.rs"]
 mod align_linked_layers_tests;
+
+#[cfg(test)]
+#[path = "distribute_half_pixel_tests.rs"]
+mod distribute_half_pixel_tests;
