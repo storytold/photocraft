@@ -24,7 +24,7 @@ fn app_for(tool: Tool) -> Box<PhotocraftApp> {
 }
 
 /// The pen moves along the stroke to x 120, one pass per move. Each pass feeds the live stroke and,
-/// with `LIVE_STROKE_WAIT` at `Duration::MAX` in tests, waits until it has painted, so the moves run
+/// with `live_stroke_wait` giving `Duration::MAX` in tests, waits until it has painted, so the moves run
 /// before the thread is held: a pass would wait for a held step for ever.
 fn move_along(app: &mut PhotocraftApp) {
     for x in (30..=120).step_by(10) {
