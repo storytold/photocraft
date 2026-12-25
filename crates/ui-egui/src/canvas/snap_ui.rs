@@ -181,7 +181,7 @@ pub(crate) fn start_marks(app: &PhotocraftApp, rect: [f64; 4], snap_on: bool) ->
         && layer.effects.items.is_empty()
         && !matches!(layer.content, photocraft_doc::LayerContent::Text(_))
         && !st.doc.is_background(*only);
-    if !snap_on && !(plain && app.current_zoom() == 1.0) {
+    if !snap_on && !(plain && drag_zoom(app) == 1.0) {
         return None;
     }
     let [x0, y0, x1, y1] = rect;
