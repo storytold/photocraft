@@ -95,6 +95,10 @@ pub struct DocM {
     /// Note tool annotations.
     #[serde(default)]
     pub notes: Vec<photocraft_doc::Note>,
+    /// Older imports treated Lab annotation components as RGB. Once decoded, even an exact
+    /// match for the old RGB value can be a deliberate edit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lab_note_colors: bool,
     /// Character and paragraph styles.
     #[serde(default)]
     pub text_styles: photocraft_doc::TextStyles,

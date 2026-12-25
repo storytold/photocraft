@@ -1514,6 +1514,59 @@ impl PcraftWriter {
 
 #[cfg(test)]
 #[test]
+fn legacy_lab_note_colors_recover_once() {
+    use craft_psd::annotations::{self, Text};
+    use photocraft_color::{Color, ColorMode};
+    use photocraft_doc::Note;
+
+    let limits = annotations::Limits::default();
+    let record = |color_space| {
+        let t = Text {
+            open: 0,
+            flags: 0x1C,
+            optional_blocks: 1,
+            icon: [0, 0, 20, 16],
+            popup: [20, 20, 160, 260],
+            color_space,
+            color: [10000, 0, 0, 0],
+            author: b"A",
+            name: &[],
+            modified: &[],
+            data_length: 0,
+            data_key: *b"txtC",
+            data: b"note",
+        };
+        annotations::write_text(&t, limits).unwrap()
+    };
+    let (lab, rgb) = (record(7), record(0));
+    let raw = annotations::write(&[&lab, &rgb, &lab, &lab], limits).unwrap();
+    let mut doc = Document::new("notes", photocraft_geom::Size::new(16, 16), ColorMode::Rgb, SampleType::U8);
+    doc.metadata.psd_global_blocks.push((*b"8BIM", *b"Anno", Arc::new(raw)));
+    let old_rgb = Color::rgb(10000.0 / 65535.0, 0.0, 0.0);
+    let note = Note { color: old_rgb, author: "A".into(), text: "note".into(), popup: [20.0, 20.0, 260.0, 160.0], ..Default::default() };
+    doc.notes = vec![note; 4];
+    doc.notes[2].color = Color::rgb(10001.0 / 65535.0, 0.0, 0.0);
+    doc.notes[3].author = "B".into();
+
+    let bytes = crate::save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    let src = ZipSource::new(&bytes).unwrap();
+    let opts = LoadOptions::default();
+    let mut json: serde_json::Value = serde_json::from_slice(&src.get(MANIFEST, opts.max_manifest_bytes).unwrap()).unwrap();
+    json["document"].as_object_mut().unwrap().remove("lab_note_colors");
+    let legacy = read_manifest_bytes(&serde_json::to_vec(&json).unwrap(), &opts).unwrap();
+    let (mut loaded, _) = load_manifest(&src, &opts, &legacy).unwrap();
+    assert!(loaded.notes[0].color.to_rgb().iter().all(|&v| v > 0.99), "Lab white was read as dark red");
+    assert_eq!(loaded.notes[1..], doc.notes[1..], "keep RGB, a one-step colour edit and a different note");
+    assert_eq!(loaded.metadata.psd_global_blocks, doc.metadata.psd_global_blocks);
+
+    // A user can now choose the very same dark red intentionally.
+    loaded.notes[0].color = old_rgb;
+    let saved = crate::save_to_bytes(&loaded, &SaveOptions::default()).unwrap();
+    assert_eq!(crate::load_from_bytes(&saved).unwrap().notes, loaded.notes);
+}
+
+#[cfg(test)]
+#[test]
 fn tile_hash_cache_keeps_sample_byte_order_in_its_identity() {
     let mut cache = HashMap::new();
     let mut surface = photocraft_raster::Surface::new(PixelFormat::RGBA8);

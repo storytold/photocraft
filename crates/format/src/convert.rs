@@ -289,6 +289,36 @@ fn shown_gray_from_legacy(ch: &mut AlphaChannel) {
     }
 }
 
+/// Recover Lab notes from the first retained PSD annotation block. Only replace the exact
+/// RGB fallback of the corresponding record, leaving edited colours and the block intact.
+fn restore_legacy_lab_notes(doc: &mut Document) {
+    use photocraft_color::{Color, ColorMode};
+
+    let Some((_, _, raw)) = doc.metadata.psd_global_blocks.iter().find(|(_, k, _)| k == b"Anno") else { return };
+    let Ok(records) = craft_psd::annotations::read(raw, Default::default()) else { return };
+    let Ok(texts) = records.iter().filter_map(|r| r.text().transpose()).collect::<craft_psd::Result<Vec<_>>>() else { return };
+    if texts.len() != doc.notes.len() {
+        return;
+    }
+    let unit = |v: u16| f32::from(v) / 65535.0;
+    for (note, t) in doc.notes.iter_mut().zip(texts) {
+        let [l, a, b, _] = t.color;
+        if t.color_space != 7
+            || note.color != Color::rgb(unit(l), unit(a), unit(b))
+            || note.position != [f64::from(t.icon[1]), f64::from(t.icon[0])]
+            || note.popup != [f64::from(t.popup[1]), f64::from(t.popup[0]), f64::from(t.popup[3]), f64::from(t.popup[2])]
+            || !note.author.chars().eq(t.author.iter().copied().map(char::from))
+            || !note.modified.chars().eq(t.modified.iter().copied().map(char::from))
+        {
+            continue;
+        }
+        // PSD stores L* in hundredths and a*/b* in signed hundredths, as in the PSD importer.
+        let chroma = |v: u16| (f32::from(v as i16) / 100.0 + 128.0) / 255.0;
+        let c = [f32::from(l.min(10000)) / 10000.0, chroma(a), chroma(b), 0.0];
+        note.color = Color { mode: ColorMode::Lab, c, alpha: 1.0 }.in_mode(ColorMode::Rgb);
+    }
+}
+
 /// Build native document manifest data, sending durable conversion provenance through the same bounded content sink as
 /// other stored data.
 pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
@@ -357,6 +387,7 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
         last_document_state: d.last_document_state.as_ref().map(|c| comp_m(c, sink)),
         measurement: d.measurement.clone(),
         notes: d.notes.clone(),
+        lab_note_colors: !d.notes.is_empty() && d.metadata.psd_global_blocks.iter().any(|(_, k, _)| k == b"Anno"),
         text_styles: d.text_styles.clone(),
         slices: d.slices.clone(),
     })
@@ -861,6 +892,9 @@ impl Loader<'_> {
             slices,
             from_artboard: Vec::new(),
         };
+        if !m.lab_note_colors && !doc.notes.is_empty() {
+            restore_legacy_lab_notes(&mut doc);
+        }
         // Saved only while they held for the layer as saved, so they pair with its pixels as
         // loaded. Optional side data: indices of a layer the file doesn't hold, or damaged ones,
         // are dropped (Color Table then maps by nearest colour) rather than failing the open.
