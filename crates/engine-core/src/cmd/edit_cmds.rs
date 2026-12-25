@@ -1678,7 +1678,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Cut",
             &["Edit"],
             Some("Cmd+X"),
-            r##"{"target":"mask|filterMask"|{"color":i}|{"colors":[i,…]}?=Channels panel target,"layer":id|name?=active (colour targets only)} (a targeted mask or colour channel cuts that channel only; a colour set cuts its selected components)"##,
+            r##"{"target":"mask|filterMask|quickMask"|{"color":i}|{"colors":[i,…]}|{"channel":i}?=Channels panel target,"layer":id|name?=active (colour targets only)} (a targeted mask, Quick Mask, colour or alpha channel cuts that channel only; a colour set cuts its selected components; the Quick Mask needs a selection)"##,
             has_pixels,
             |s, p| {
                 if crate::commands::is_mask_target(p) {
@@ -1688,6 +1688,10 @@ pub fn specs() -> Vec<CommandSpec> {
                     let bg = s.tools.background;
                     s.edit("Cut Mask", |doc, _| clear_mask(doc, id, bg, p))?;
                     return Ok(result);
+                }
+                // An alpha channel or the Quick Mask is cut alone, whatever layer is active (#31169).
+                if crate::channel_cmds::is_channel_target(p) {
+                    return crate::channel_clip::cut_target(s, p);
                 }
                 // Refuse a locked layer before copying, so a refused Cut leaves the clipboard alone.
                 let colors = crate::color_channels::target(s, p)?.filter(|c| c.len() > 1 || p.get("target").is_some() || p.get("layer").is_some());
@@ -1712,13 +1716,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 let r = copy_now(s)?;
                 let bg = s.tools.background;
-                // A targeted alpha channel or the Quick Mask also ends up here, and keeps its selection.
-                let deselect = !crate::channel_cmds::is_channel_target(p);
                 s.edit("Cut Pixels", |doc, _| {
                     clear_selected(doc, id, bg)?;
-                    if deselect {
-                        doc.selection = None;
-                    }
+                    doc.selection = None;
                     Ok(())
                 })?;
                 Ok(r)
@@ -1844,6 +1844,10 @@ mod tests;
 #[cfg(test)]
 #[path = "edit_cut_selection_tests.rs"]
 mod edit_cut_selection_tests;
+
+#[cfg(test)]
+#[path = "edit_cut_channel_tests.rs"]
+mod edit_cut_channel_tests;
 
 #[cfg(test)]
 #[path = "flatten_history_match_tests.rs"]

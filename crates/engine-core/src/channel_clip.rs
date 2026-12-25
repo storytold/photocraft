@@ -46,6 +46,13 @@ pub(crate) fn copy(s: &mut Session, p: &Value) -> Result<Option<Value>> {
     if let Some(colors) = crate::color_channels::target(s, p)?.filter(|c| c.len() > 1 || p.get("target").is_some() || p.get("layer").is_some()) {
         return copy_colors(s, p, colors).map(Some);
     }
+    let Some((clip, r)) = lift_channel(s, p)? else { return Ok(None) };
+    *s.clipboard = Some(clip);
+    Ok(Some(r))
+}
+
+/// The clip [`copy`] makes of the single targeted channel, and its result, with the clipboard left alone.
+fn lift_channel(s: &Session, p: &Value) -> Result<Option<(Clip, Value)>> {
     let Some(d) = s.active() else { return Ok(None) };
     let doc = &d.doc;
     let canvas = doc.bounds();
@@ -104,9 +111,8 @@ pub(crate) fn copy(s: &mut Session, p: &Value) -> Result<Option<Value>> {
     }
     // The copied area, with the empty pixels in it, places the paste in another document.
     let bounds = area;
-    *s.clipboard =
-        Some(Clip { svg: None, components: None, surface, bounds, layers: None, resolution: Some(doc.resolution_dpi), source: Some(doc.id), board: None });
-    Ok(Some(json!({"bounds": [bounds.x0, bounds.y0, bounds.width(), bounds.height()], "channel": k})))
+    let clip = Clip { svg: None, components: None, surface, bounds, layers: None, resolution: Some(doc.resolution_dpi), source: Some(doc.id), board: None };
+    Ok(Some((clip, json!({"bounds": [bounds.x0, bounds.y0, bounds.width(), bounds.height()], "channel": k}))))
 }
 
 /// How opaque a copied pixel is: its alpha, the last component, or 1 where the source has none.
@@ -183,6 +189,24 @@ pub(crate) fn cut(s: &mut Session, id: LayerId, k: usize) -> Result<Value> {
     let r = copy(s, &Value::Null).map_err(cut_refusal)?.ok_or_else(|| EngineError::Other("no colour channel is targeted".into()))?;
     let bg = s.tools.background;
     s.edit("Cut Pixels", |doc, _| crate::channel_cmds::cut_color_channel(doc, id, k, bg))?;
+    Ok(r)
+}
+
+/// Cut the alpha channel or Quick Mask that `p` names (#31169): copy it as [`copy`] does, then fill
+/// the selected area (or the canvas) of it with the background colour, as gray. One history step.
+/// The clipboard changes only once the fill worked.
+pub(crate) fn cut_target(s: &mut Session, p: &Value) -> Result<Value> {
+    let (clip, r) = lift_channel(s, p).map_err(cut_refusal)?.ok_or_else(|| EngineError::Other("no channel is targeted".into()))?;
+    let bg = s.tools.background;
+    s.edit("Cut Pixels", |doc, _| {
+        let spot = crate::channel_cmds::is_spot_target(doc, p);
+        let fmt = crate::channel_cmds::target_surface(doc, None, p)?.0.format();
+        // A spot channel stores ink: the fill is the ink that shows the background's gray.
+        let gray = photocraft_raster::from_rgba(&fmt, [bg[0], bg[1], bg[2], 1.0]).first().copied().unwrap_or(0.0);
+        let ink = 1.0 - gray;
+        crate::channel_cmds::clear_channel(doc, p, if spot { [ink, ink, ink, 1.0] } else { bg })
+    })?;
+    *s.clipboard = Some(clip);
     Ok(r)
 }
 
