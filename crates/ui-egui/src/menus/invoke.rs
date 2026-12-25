@@ -806,6 +806,21 @@ fn run_content_options(app: &mut PhotocraftApp, id: &str, params: Value) -> Engi
     app.run_typed(id, params)
 }
 
+/// What a save does first: a pending Free Transform is applied, and Save a Copy puts the path being drawn into the
+/// document (the other saves do so when they write). The display options go in here, before the engine's command writes
+/// them and the drawing ends over it (#33131). `Some` ends the command with that result.
+fn before_save(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    let done = crate::transform_tool::before_save(app, id, params);
+    if done.is_some() || id != "file.saveACopy" {
+        return done;
+    }
+    if let Err(e) = crate::vector_ui::save_draft(app) {
+        return Some(Err(e));
+    }
+    app.own_mask_overlay();
+    None
+}
+
 fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> EngineResult<Value> {
     #[cfg(test)]
     DISPATCHED.with(|log| log.borrow_mut().push(id.to_owned()));
@@ -813,14 +828,8 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
     // File › Save and the unsaved-changes prompt's Save write from here without `run`: they must
     // not write Apply Data Set's Preview either. The dialog shows it again on the next frame.
     crate::panels::apply_data_set_ui::end_preview(app);
-    if let Some(result) = crate::transform_tool::before_save(app, id, &params) {
+    if let Some(result) = before_save(app, id, &params) {
         return result.map_err(EngineError::Other);
-    }
-    // The copy holds the path being drawn too, and its display options are written in before the engine's command does,
-    // which would end the drawing (#33131).
-    if id == "file.saveACopy" {
-        crate::vector_ui::save_draft(app).map_err(EngineError::Other)?;
-        app.own_mask_overlay();
     }
     if let Some(result) = crate::smart_svg_ui::intercept(app, id, &params) {
         return result.map_err(EngineError::Other);
