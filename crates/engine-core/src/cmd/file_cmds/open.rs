@@ -52,7 +52,13 @@ pub(crate) fn import_with_options(name: &str, bytes: &[u8], opts: &photocraft_io
 /// Batch's scratch sessions use [`import_at_raw_ppi`]): a developed raw gets Preferences › Raw
 /// Defaults › Resolution, as it does through File › Open.
 pub(crate) fn import_opened(s: &Session, name: &str, bytes: &[u8]) -> Result<Document> {
-    import_at_raw_ppi(raw_open_resolution(s), name, bytes)
+    // Only the orientation setting is carried over (#25913): File › Open reads it, so a Revert or a stack
+    // opens the file as the first open did. The other import settings keep today's defaults here.
+    let opts = photocraft_io::ImportOptions { ignore_rotation: s.prefs().file_handling.ignore_rotation_metadata, ..Default::default() };
+    let r = import_result_with(name, bytes, &opts)?;
+    let mut doc = r.document;
+    raw_resolution(raw_open_resolution(s), &r.warnings, &mut doc);
+    Ok(doc)
 }
 
 pub(super) fn import_at_raw_ppi(raw_ppi: f64, name: &str, bytes: &[u8]) -> Result<Document> {
@@ -127,7 +133,15 @@ pub(super) fn close_others(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn revert(s: &mut Session) -> Result<Value> {
     let path = s.active().and_then(|d| d.path.clone()).ok_or(EngineError::Other("the document has never been saved".into()))?;
     let bytes = read_file(&path)?;
-    let fresh = import_opened(s, &file_name(&path), &bytes)?;
+    revert_with(s, &bytes)
+}
+
+/// [`revert`] from `bytes` the caller read of the active document's file, for a caller that may
+/// not read it with the engine's own file access (a document opened through the automation
+/// read authority is read through it again).
+pub fn revert_with(s: &mut Session, bytes: &[u8]) -> Result<Value> {
+    let path = s.active().and_then(|d| d.path.clone()).ok_or(EngineError::Other("the document has never been saved".into()))?;
+    let fresh = import_opened(s, &file_name(&path), bytes)?;
     s.edit("Revert", |doc, active| {
         let (id, name) = (doc.id, doc.name.clone());
         *doc = fresh;
@@ -385,10 +399,22 @@ pub(super) fn open_as(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let raw_layout = raw_layout_param(p)?;
     let bytes = read_file(&path)?;
-    let result = match raw_layout {
+    let document_fonts = crate::document_fonts::activate(std::path::Path::new(&path));
+    let mut result = match raw_layout {
         Some(layout) => open_photoshop_raw(s, &path, &bytes, &layout)?,
         None => open_bytes_as_with_options(s, &path, &bytes, as_ext, Some(path.clone()), approve_high_memory)?,
     };
+    if let Some(r) = result.as_object_mut() {
+        r.insert("documentFonts".into(), json!(document_fonts.families));
+        if !document_fonts.warnings.is_empty() {
+            match r.get_mut("warnings").and_then(Value::as_array_mut) {
+                Some(warnings) => warnings.extend(document_fonts.warnings.iter().map(|w| json!(w))),
+                None => {
+                    r.insert("warnings".into(), json!(document_fonts.warnings));
+                }
+            }
+        }
+    }
     remember_batch_open(s);
     Ok(result)
 }
@@ -605,6 +631,9 @@ impl PlaceInput {
         let mut opts = crate::jobs::import_options(prefs);
         opts.psd_high_memory_approved = approve;
         opts.psd_approved_estimate = None;
+        // A placed file stays upright with Ignore Rotation Metadata on (#25913): its smart object re-decodes the
+        // embedded or linked source upright, so placing it as stored would fit upright pixels into the stored shape.
+        opts.ignore_rotation = false;
         Ok(Self {
             name: name.to_string(),
             canvas,

@@ -608,8 +608,15 @@ fn blending_json(b: &Blending, layer: LayerId) -> Value {
 
 // ------------------------------------------------------------------ opening
 
+/// Why [`open`] opened nothing, for a caller that reports it: a question waits for its answer, the
+/// live-shape one or one a transform box waits for (#16902), else there is no active layer.
+pub(crate) fn refusal(app: &PhotocraftApp) -> String {
+    if super::alerts::prompt_open(app) { tl!("Answer the open question first.").into() } else { "no active layer".into() }
+}
+
 /// Opens the Layer Style dialog on the active layer; `select` is a `KINDS` key, `STYLES_PAGE` or
-/// `BLENDING`. `None` when there is no active layer, or when a Free Transform box refuses to apply.
+/// `BLENDING`. `None` when there is no active layer, when a Free Transform box refuses to apply, or
+/// while the live-shape question is open ([`refusal`]).
 pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
     // An open Free Transform box is applied first, as in Photoshop (#4821): the canvas shows the
     // box's preview while it is open, so the dialog's preview would not show until Enter.
@@ -618,6 +625,9 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
         if app.ui.transform.is_some() && crate::transform_tool::committing(app).is_none() {
             return None; // refused: the box stays open, with the reason in the status bar
         }
+    }
+    if super::live_shape_prompt::open_question(app).is_some() {
+        return None; // the live-shape question, which that commit may have asked, is answered first (#16902)
     }
     let idx = app.session.active_index()?;
     let st = app.session.active()?;
@@ -1500,7 +1510,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// The new name OK gives `layer` from the Name field's `text`: none when the field is empty (the layer keeps its name)
 /// or holds the layer's name.
 fn new_name(layer: &Layer, text: Option<&str>) -> Option<String> {
-    text.filter(|text| !text.trim().is_empty() && layer.name != *text).map(str::to_owned)
+    text.filter(|text| !text.is_empty() && layer.name != *text).map(str::to_owned)
 }
 
 /// `style` without the dialog's own angle (`localAngle`) kept while Use Global Light is on: the applied effect does not

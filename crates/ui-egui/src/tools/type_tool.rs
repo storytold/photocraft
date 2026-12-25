@@ -15,8 +15,10 @@ use crate::PhotocraftApp;
 use crate::state::{MaskSelectionMode, TextEdit};
 
 pub(crate) mod character_menu_ui;
+pub(crate) mod chosen_preset;
 mod controls;
 mod defaults;
+mod dynamic_text;
 pub mod edit_steps;
 mod editing;
 mod fonts;
@@ -43,13 +45,15 @@ use defaults::apply;
 pub(crate) use defaults::{apply_to_target, formatting_params, formatting_targets, target, target_text};
 #[cfg(test)]
 use defaults::{default_style_params, default_styles, shown_scale};
+pub(crate) use defaults::{follow_foreground, forget_new_type_color, new_type_color, set_new_type_color};
 pub use defaults::{foreground_changed, open_color_picker};
 pub(crate) use editing::commit_before_locking;
 pub(crate) use editing::remember_history_step;
 pub(crate) use editing::special_mode_mask_layer;
 pub(crate) use editing::{
-    active_edit, commit_before_reading, commit_before_selecting, end_empty_mask_before, end_find_match, focus_editor, keypad_enter_commits, mask_editing,
-    name_edit_history, paste_from_menu, step_bare_caret_size, typing_mask_rows,
+    WindowKeypadEnter, active_edit, clear_editor_keyboard, commit_before_reading, commit_before_selecting, commit_removes_layer, end_empty_mask_before,
+    end_find_match, focus_editor, keypad_enter_commits, mask_editing, name_edit_history, note_editor_keyboard, paste_from_menu, step_bare_caret_size,
+    typing_mask_rows,
 };
 pub use editing::{cancel, commit, commit_with, edit_active, edit_at, end_if_left};
 #[cfg(test)]
@@ -58,7 +62,7 @@ pub(crate) use fonts::families_key;
 #[cfg(test)]
 use fonts::preview_text;
 pub use fonts::{families, style_label, styles, warm_fonts};
-pub(crate) use fonts::{finish_font_state, font_state, selected_style};
+pub(crate) use fonts::{families_unless_scanning, finish_font_state, font_state, selected_style, styles_unless_scanning};
 pub(crate) use glyph_alternates::{selection_in_one_line, show_for_selection};
 pub(crate) use host::LayerHost;
 pub use layout::layout;
@@ -135,6 +139,8 @@ mod ctrl_period_cancel_tests;
 mod saved_path_tests;
 
 #[cfg(test)]
+mod edit_bold_italic_real_style_tests;
+#[cfg(test)]
 mod font_commit_tests;
 #[cfg(test)]
 mod font_field_escape_tests;
@@ -148,6 +154,8 @@ mod font_picker_stack_tests;
 mod font_picker_tests;
 #[cfg(test)]
 mod font_similar_view_tests;
+#[cfg(test)]
+mod hyphenate_checkbox_tests;
 #[cfg(test)]
 mod panels_toggle_tests;
 #[cfg(test)]
