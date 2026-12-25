@@ -113,11 +113,6 @@ impl InkTone {
         Self { ink: ink.clone(), painted: before.clone(), before }
     }
 
-    /// The tone before the tool painted.
-    pub fn before(&self) -> &Surface {
-        &self.before
-    }
-
     /// Writes the painted tone over `area` into `to`, a copy of the channel, as ink. Only tiles the tool wrote are
     /// touched. A 32-bit sample it left alone goes back as it was stored: turning it over twice can move it by a
     /// rounding step.

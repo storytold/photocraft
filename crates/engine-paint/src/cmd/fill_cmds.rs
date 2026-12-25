@@ -352,7 +352,8 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         }
         _ => return Err(bad(format!("unknown contents `{contents}`"))),
     };
-    // The reference writes a colour's one grey into every ink channel; it is not split into inks. One ink takes the same grey (#28466).
+    // The reference writes a colour's one grey into every ink channel; it is not split into inks. One ink
+    // takes the same grey (#28466).
     let one_grey = inks || s.active().is_some_and(|st| crate::channel_cmds::is_multichannel_ink(&st.doc, p));
     let remembered = if contents == "color" { remembered_color(s, p, &source) } else { None };
     // A colour filled into the Quick Mask of a Grayscale, CMYK or Lab document becomes its grey through the grey

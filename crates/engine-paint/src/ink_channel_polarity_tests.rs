@@ -26,7 +26,7 @@ fn session(mode: &str, depth: u32, level: u8) -> Session {
     s.execute("channel.target", json!({"channel": {"alpha": target}})).unwrap();
     let ink = 1.0 - f32::from(level) / 255.0;
     let st = s.active_mut().unwrap();
-    let doc = std::sync::Arc::make_mut(&mut st.doc);
+    let doc = std::sync::Arc::make_mut(st.doc_mut());
     let bounds = doc.bounds();
     doc.channels[target as usize].surface.fill_rect(bounds, &[ink]);
     s
@@ -153,7 +153,7 @@ fn a_flat_pattern_writes_its_grey() {
 fn a_32_bit_sample_a_stroke_leaves_alone_keeps_its_bits() {
     let mut s = session("rgb", 32, 0);
     let ink = 0.123_456_79_f32;
-    let doc = std::sync::Arc::make_mut(&mut s.active_mut().unwrap().doc);
+    let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
     let bounds = doc.bounds();
     doc.channels[0].surface.fill_rect(bounds, &[ink]);
     s.execute("paint.stroke", click("#000000", json!({"size": 5}))).unwrap();
