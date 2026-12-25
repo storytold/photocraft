@@ -1384,8 +1384,14 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
     let action = action.flatten();
     let outcome = if missing || !crate::menus::is_enabled(app, command_id) {
         let why = if missing { "The Action no longer exists".into() } else { disabled_reason(app, command_id) };
-        // With no document, Paste is quiet. A focused text editor handles its own Paste.
-        if command_id != "edit.paste" || app.session.active().is_some() {
+        // With no document, Paste is quiet. A focused text editor handles its own Paste. So is Revert without a change
+        // to take back.
+        let quiet = match command_id {
+            "edit.paste" => app.session.active().is_none(),
+            "file.revert" => crate::menus::revert_changes_nothing(app),
+            _ => false,
+        };
+        if !quiet {
             let template = "{label} is not available: {reason}";
             app.ui.status = crate::i18n::fmt(
                 tl!(template),
