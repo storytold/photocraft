@@ -1088,3 +1088,20 @@ fn black_white_weights_beyond_f32_read_as_the_bound() {
     let Some(Adjustment::BlackWhite { weights, .. }) = parse_black_white(&bytes) else { panic!("a Black & White block") };
     assert_eq!(weights, [1e6, -1e6, 1e6, -1e6, 1e6, -1e6]);
 }
+
+/// Stripes has no PSD method code: the block holds the stripes themselves, last colour included.
+#[test]
+fn gradient_map_keeps_stripes_on_save() {
+    let source = photocraft_doc::adjust::GradientSource {
+        stops: vec![(0.0, [1.0, 0.0, 0.0]), (1.0, [0.0, 0.0, 1.0])],
+        midpoints: vec![0.5],
+        smoothness: 1.0,
+        method: "stripes".into(),
+    };
+    let stops = crate::gradient_bake::bake_source(&source);
+    let adj = Adjustment::GradientMap { stops, reverse: false, dither: false, source: Some(source) };
+    let Adjustment::GradientMap { stops, .. } = parse(b"grdm", &write(&adj)[0].1, None, Channels::Rgb) else { panic!("a gradient map") };
+    let (last, held) = stops.split_last().expect("stops");
+    assert_eq!((last.0, last.1), (held.last().expect("held").0, [0.0, 0.0, 1.0]));
+    assert!(last.0 < 1.0 && held.iter().all(|(_, c)| *c == [1.0, 0.0, 0.0]), "a hard step before the end: {stops:?}");
+}

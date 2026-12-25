@@ -581,3 +581,16 @@ fn translucent_opacity_on_an_opaque_kept_overlay_survives_a_save() {
         assert!((want - got).abs() < 0.01, "at {t}: saved {want}, read back {got}");
     }
 }
+
+/// Stripes has no PSD method code: a Gradient Overlay saves the stripes themselves, not a record that reads as Classic.
+#[test]
+fn gradient_overlay_keeps_stripes_on_save() {
+    let source = GradientInterpolation::new("stripes", 100.0, vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))]);
+    let gradient = Gradient { stops: crate::gradient_bake::bake_interpolation(&source), ..Gradient::default() };
+    let fx = [Effect::GradientOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), gradient, dither: false, interpolation: Some(source) }];
+    let (_, back) = parse_lfx2(&write_lfx2(false, &fx)).unwrap();
+    let [Effect::GradientOverlay { gradient, interpolation: None, .. }] = back.as_slice() else { panic!("{back:?}") };
+    for (t, want) in [(0.0, [1.0, 0.0, 0.0]), (0.99, [1.0, 0.0, 0.0]), (1.0, [0.0, 0.0, 1.0])] {
+        assert_eq!(photocraft_compose::effects::sample_gradient(gradient, t)[..3], want, "at {t}");
+    }
+}
