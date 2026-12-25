@@ -99,6 +99,11 @@ impl PaintStroke {
         if self.tool == Tool::BackgroundEraser && self.line { self.points.get(1).map_or(self.start, |p| [p[0], p[1]]) } else { self.start }
     }
 
+    /// The tool whose ⇧ lock the stroke takes: Erase to History paints as the History Brush but locks as the Eraser (#28497).
+    fn constraint_tool(&self) -> Tool {
+        if self.tool == Tool::HistoryBrush && self.erase { Tool::Eraser } else { self.tool }
+    }
+
     /// Records the modifiers of a pointer of the gesture.
     pub(crate) fn track(&mut self, mods: Mods) {
         self.live = mods;
@@ -594,7 +599,7 @@ impl CanvasTool for PaintTool<'_> {
             let last = stroke.points.last().map_or(stroke.start, |p| [p[0], p[1]]);
             let zoom = app.point_zoom();
             let start = stroke.constraint_start();
-            let [x, y] = crate::stroke_constraint::constrain(stroke.tool, &mut stroke.constrain, start, last, at, pointer.mods.shift, zoom);
+            let [x, y] = crate::stroke_constraint::constrain(stroke.constraint_tool(), &mut stroke.constrain, start, last, at, pointer.mods.shift, zoom);
             stroke.pointer_at = Some([x, y]);
             // A connected Selection Brush click keeps its two points while the pointer stays within the
             // click slop (in document px), so a wobble of a screen pixel at low zoom is still a click.
@@ -661,7 +666,7 @@ impl CanvasTool for PaintTool<'_> {
                 let last = stroke.points.last().map_or(stroke.start, |p| [p[0], p[1]]);
                 let zoom = app.point_zoom();
                 let start = stroke.constraint_start();
-                let [x, y] = crate::stroke_constraint::constrain(stroke.tool, &mut stroke.constrain, start, last, at, pointer.mods.shift, zoom);
+                let [x, y] = crate::stroke_constraint::constrain(stroke.constraint_tool(), &mut stroke.constrain, start, last, at, pointer.mods.shift, zoom);
                 // The release point snaps like the press did, so a click that never moved adds no
                 // second point: it paints its one dab.
                 let (x, y) = snap_aliased_tip(app, stroke.tool, x, y);
