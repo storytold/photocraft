@@ -154,9 +154,18 @@ fn the_keyboard_and_the_reading_order_follow_the_columns() {
     assert_eq!(order, (0..PRESETS).map(name).collect::<Vec<_>>(), "screen readers meet the rows column by column");
 
     let focused = |h: &H| (0..PRESETS).find(|&at| h.query_all_by_label_contains(&name(at)).any(|node| node.is_focused()));
-    h.query_all_by_label_contains(&name(1)).next().expect("row 1 is shown").click();
-    h.run_steps(4);
-    assert_eq!(focused(&h), Some(1), "the clicked row takes the focus");
+    // A click leaves the keys with the canvas (#31171); Shift+Tab from the footer's check box reaches the list on the
+    // selected row.
+    let reach = |h: &mut H, at: usize| {
+        h.query_all_by_label_contains(&name(at)).next().expect("the row is shown").click();
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Current Tool Only").focus();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::SHIFT, Key::Tab);
+        h.run_steps(4);
+        assert_eq!(focused(h), Some(at), "Tab reaches the selected row");
+    };
+    reach(&mut h, 1);
     h.key_press(Key::ArrowRight);
     h.run_steps(4);
     assert_eq!(focused(&h), Some(13), "Right goes to the same row of the next column");
@@ -164,8 +173,7 @@ fn the_keyboard_and_the_reading_order_follow_the_columns() {
     h.run_steps(4);
     assert_eq!(focused(&h), Some(1), "Left comes back");
 
-    h.query_all_by_label_contains(&name(11)).next().expect("row 11 is shown").click();
-    h.run_steps(4);
+    reach(&mut h, 11);
     h.key_press(Key::ArrowDown);
     h.run_steps(4);
     assert_eq!(focused(&h), Some(12), "Down at the foot of a column goes on to the top of the next");
