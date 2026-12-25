@@ -1,9 +1,10 @@
 //! Fast mask blurs behind Select › Modify › Smooth and Feather (#211).
 //!
-//! Both are separable and give the same numbers as the direct definitions (see the oracle tests):
+//! Both give the same numbers as the direct definitions (see the oracle tests):
 //!
-//! * **Smooth** is a box average with edge-replicated borders: a running sum per line, `O(1)` per
-//!   pixel whatever the radius.
+//! * **Smooth** is a box median with edge-replicated borders. On a hard-edged mask that is a box
+//!   average cut at one half: a running sum per line, `O(1)` per pixel whatever the radius. Soft
+//!   masks take `box_median`, which is not separable.
 //! * **Feather** is a Gaussian (`σ = radius`, as Photoshop's, kernel truncated at `⌈3σ⌉` and normalized, zero
 //!   outside the canvas). Small kernels are convolved directly. Wide ones are written as a short
 //!   cosine series over the kernel window, `k(j) ≈ a₀ + Σ aₖ cos(ωₖ j)`, and every term is a
@@ -18,6 +19,8 @@
 //! arithmetic.
 
 use crate::photo_util::{par_map, par_rows};
+
+mod box_median;
 
 /// Cosine terms in the wide-kernel series (5 gives ≈ 0.1/255 per pass; see the module docs).
 const TERMS: usize = 5;
@@ -155,13 +158,13 @@ fn box_line(src: &[f32], dst: &mut [f32], r: usize) {
     }
 }
 
-/// Select › Modify › Smooth. The selection is cut at ½ and that hard mask averaged over a box of
-/// radius `round(r)` (edges replicated): a pixel ends up selected where the average is at least ½.
-/// Straight edges stay exactly where they were, corners round off and specks drop (measured on
-/// Photoshop 27.11, Smooth 8 on a 32 px square: every sampled pixel 0 or 255, corner cut where the
-/// 17×17 average crosses ½). A pixel that stays on its side of ½ keeps its strength, so soft edges
-/// stay soft (#32005). One that changes side takes the average, which lies just across ½ there; in
-/// a mask without partly selected pixels it is fully selected or not at all.
+/// Select › Modify › Smooth: every pixel takes the median strength of the box of radius `round(r)`
+/// around it (edges replicated). Straight edges and even ramps stay as they are, corners round off,
+/// and specks and small holes vanish without a trace. Measured on the reference application with
+/// anti-aliased and feathered selections, specks and holes (#32005): every pixel within 1 of 255,
+/// the read-out's own rounding.
+///
+/// In a mask of 0 and 1 the median is the box average cut at ½, which is what runs there.
 pub(crate) fn smooth(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     let curve = |v: f32| if v >= 0.5 { 1.0 } else { 0.0 };
     let n = w.saturating_mul(h);
@@ -175,27 +178,12 @@ pub(crate) fn smooth(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     } else {
         0
     };
-    let soft = m.iter().any(|v| *v > 0.0 && *v < 1.0);
-    let hard: Vec<f32> = m.iter().map(|v| curve(*v)).collect();
-    let mut out = match nonzero_bounds(&hard, w, h) {
-        Some(b) => box_average(&hard, w, h, r, b, if soft { |v| v } else { curve }),
-        None => vec![0.0; n],
+    let Some(b) = nonzero_bounds(m, w, h) else {
+        return vec![curve(0.0); n];
     };
-    if soft {
-        par_rows(&mut out, w, 1, |y, row| {
-            for (o, v) in row.iter_mut().zip(m.get(y * w..).unwrap_or_default()) {
-                if (*o >= 0.5) == (*v >= 0.5) {
-                    *o = *v;
-                }
-            }
-        });
+    if m.iter().any(|v| *v > 0.0 && *v < 1.0) {
+        return if r == 0 { m.to_vec() } else { box_median::box_median(m, w, h, r, b) };
     }
-    out
-}
-
-/// The box average of radius `r` (edges replicated) of the mask `m`, non-zero only inside `b`,
-/// through `curve`.
-fn box_average(m: &[f32], w: usize, h: usize, r: usize, b: Win, curve: fn(f32) -> f32) -> Vec<f32> {
     // Grown one past the radius, so a window edge inside the canvas sits on zeros and edge
     // replication there equals the zeros beyond it.
     let win = grow(b, r.saturating_add(1), w, h);
@@ -702,22 +690,6 @@ mod tests {
             out
         }
 
-        pub fn smooth(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
-            let avg = box_blur(&cut(m), w, h, r.max(0.0).round() as usize);
-            let soft = m.iter().any(|v| *v > 0.0 && *v < 1.0);
-            let pixel = |(a, v): (f32, &f32)| match (soft, (a >= 0.5) == (*v >= 0.5)) {
-                (true, true) => *v,
-                (true, false) => a,
-                (false, _) => f32::from(u8::from(a >= 0.5)),
-            };
-            avg.into_iter().zip(m).map(pixel).collect()
-        }
-
-        /// The mask cut at ½.
-        pub fn cut(m: &[f32]) -> Vec<f32> {
-            m.iter().map(|v| f32::from(u8::from(*v >= 0.5))).collect()
-        }
-
         pub fn feather(m: &[f32], w: usize, h: usize, radius: f32) -> Vec<f32> {
             let sigma = radius.max(0.0);
             if sigma < 0.1 {
@@ -835,13 +807,20 @@ mod tests {
     fn smooth_matches_direct_box() {
         for (w, h, seed) in [(97, 61, 4), (40, 150, 5), (13, 7, 6)] {
             for (kind, m) in masks(w, h, seed) {
+                // The median reaches a level exactly where at least half of the box does (#32005), so
+                // cutting the mask at a level before Smooth or after it gives the same pixels.
+                let at_least = |v: f32, level: f32| (v * 255.0).round() >= level;
+                let levels = if m.iter().all(|v| *v == 0.0 || *v == 1.0) { &[128.0][..] } else { &[40.0, 128.0, 210.0] };
                 for radius in [0.0, 0.4, 1.0, 2.0, 5.0, 16.0, 50.0, 500.0] {
-                    // A pixel may only differ by float rounding (the running sum adds in another
-                    // order), or where that rounding puts the box average on the other side of ½.
-                    let (fast, slow) = (smooth(&m, w, h, radius), oracle::smooth(&m, w, h, radius));
-                    let avg = oracle::box_blur(&oracle::cut(&m), w, h, radius.max(0.0).round() as usize);
-                    for (i, (a, b)) in fast.iter().zip(&slow).enumerate() {
-                        assert!((a - b).abs() < 1e-4 || (avg[i] - 0.5).abs() < 1e-4, "{kind} {w}x{h} r {radius} pixel {i}: {a} vs {b} (average {})", avg[i]);
+                    let s = smooth(&m, w, h, radius);
+                    for &level in levels {
+                        let cut: Vec<f32> = m.iter().map(|v| f32::from(u8::from(at_least(*v, level)))).collect();
+                        let avg = oracle::box_blur(&cut, w, h, radius.max(0.0).round() as usize);
+                        for (i, (a, avg)) in s.iter().zip(&avg).enumerate() {
+                            // Nearer to ½ than this the direct sum's own rounding decides.
+                            let same = at_least(*a, level) == (*avg >= 0.5);
+                            assert!(same || (avg - 0.5).abs() < 1e-4, "{kind} {w}x{h} r {radius} level {level} pixel {i}: {a} (average {avg})");
+                        }
                     }
                 }
             }
@@ -922,16 +901,23 @@ mod tests {
                 if x * x + y * y < 0.11 { 1.0 } else { 0.0 }
             })
             .collect();
+        let soft = feather(&m, w, h, 20.0);
         // `SEL_BENCH=feather:250` runs one case (e.g. under `time` for its CPU cost).
         let only = std::env::var("SEL_BENCH").ok();
-        for (name, r) in [("smooth", 50.0), ("feather", 50.0), ("feather", 250.0), ("feather", 1000.0)] {
+        for (name, r) in
+            [("smooth", 50.0), ("smooth soft", 5.0), ("smooth soft", 50.0), ("smooth soft", 500.0), ("feather", 50.0), ("feather", 250.0), ("feather", 1000.0)]
+        {
             if only.as_ref().is_some_and(|o| *o != format!("{name}:{r}")) {
                 continue;
             }
             let mut best = f64::MAX;
             for _ in 0..5 {
                 let t = std::time::Instant::now();
-                let out = if name == "smooth" { smooth(&m, w, h, r) } else { feather(&m, w, h, r) };
+                let out = match name {
+                    "smooth" => smooth(&m, w, h, r),
+                    "smooth soft" => smooth(&soft, w, h, r),
+                    _ => feather(&m, w, h, r),
+                };
                 best = best.min(t.elapsed().as_secs_f64() * 1000.0);
                 assert_eq!(out.len(), m.len());
             }
