@@ -2228,6 +2228,9 @@ impl Session {
         let action_history = self.action_history.clone();
         let journal_mark = self.journal.len();
         let fade = self.edit_state.fade.clone();
+        // A plate's step can mark a recording automation's (`note_step_origin`); a rollback drops that step.
+        let provenance =
+            self.recording.target.and_then(|(_, idx)| crate::actions_cmds::ActionsExt::actions(self).list.action(idx).map(|a| (idx, a.automation)));
         // One key for the plates, so their edits share a step; a key the caller gave stays theirs.
         let key =
             params.get("coalesce").and_then(Value::as_str).map_or_else(|| format!("inks:{id}:{:?}:{}", checkpoint.doc.id, checkpoint.revision), str::to_string);
@@ -2260,6 +2263,9 @@ impl Session {
                 }
                 // A plate that was kept before another failed is not a step of the recording.
                 self.journal.truncate(journal_mark);
+                if let Some((idx, automation)) = provenance {
+                    let _ = crate::actions_cmds::ActionsExt::actions_mut(self).list.set_automation(idx, automation);
+                }
                 Err(e)
             }
         }

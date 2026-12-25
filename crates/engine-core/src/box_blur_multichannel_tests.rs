@@ -218,6 +218,18 @@ fn a_run_that_fails_on_a_later_ink_keeps_the_document_and_the_fade_before_it() {
     assert!(s.is_enabled("edit.fade"));
 }
 
+/// The first ink's step, run by a control client, marks the recording; the failed run takes both back.
+#[test]
+fn a_run_that_fails_on_a_later_ink_leaves_the_users_recording_unmarked() {
+    let mut s = converted(8);
+    s.execute("actions.record", json!({"name": "Mine"})).unwrap();
+    s.authorize = Some(|_, _| Ok(()));
+    assert!(s.dispatch_on_each_ink(BOX_BLUR, json!({"radius": 3}), &[0, 99]).is_err());
+    s.authorize = None;
+    let action = &s.actions().list.actions()[0];
+    assert!(action.steps.is_empty() && !action.automation, "{action:?}");
+}
+
 #[test]
 fn one_channel_that_is_targeted_or_named_is_filtered_alone() {
     let named = |s: &mut Session, ink: usize| s.execute(BOX_BLUR, json!({"radius": 3, "target": {"channel": ink}})).unwrap();
