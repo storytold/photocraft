@@ -63,6 +63,7 @@ class Selector(unittest.TestCase):
                      'packaging/web/package.sh', 'packaging/env.sh',
                      'assets/fonts/Inter-Regular.ttf', 'assets/icons/gradient-tool.svg',
                      'assets/dict/en_US-scowl-50.txt.gz',
+                     'assets/app-icon/hicolor/128x128/apps/ai.storyteller.photocraft.png',
                      'crates/text/build.rs', 'crates/geom/Cargo.toml',
                      'Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'craft-i18n.rev',
                      'rust-toolchain.toml', 'rust-toolchain', '.github/workflows/ci.yml']:
@@ -71,7 +72,8 @@ class Selector(unittest.TestCase):
 
     def test_unrelated_changes_select_no_web_or_windows_leg(self):
         legs_out = legs.select_legs(['README.md', 'docs/development.md', 'log/notes.txt',
-                                     'assets/fonts/OFL-Inter.txt', 'assets/dict/LICENSE-SCOWL.txt'],
+                                     'assets/fonts/OFL-Inter.txt', 'assets/dict/LICENSE-SCOWL.txt',
+                                     'assets/app-icon/photocraft.ico'],
                                     linux_skip=['photocraft-io', 'photocraft-geom'])
         self.assertFalse(legs_out['web'])
         self.assertFalse(legs_out['windows'])

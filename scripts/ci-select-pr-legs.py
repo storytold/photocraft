@@ -40,6 +40,7 @@ from pathlib import Path
 # and the workspace pins.
 WEB = re.compile(r'^(apps/photocraft-web(-boot)?/|packaging/web/|packaging/env\.sh$'
                  r'|assets/(fonts/[^/]+\.ttf|icons/[^/]+\.svg|dict/[^/]+\.txt\.gz)$'
+                 r'|assets/app-icon/hicolor/128x128/apps/ai\.storyteller\.photocraft\.png$'
                  r'|crates/[^/]+/(src/|Cargo\.toml$|build\.rs$)'
                  r'|Cargo\.(toml|lock)$|\.cargo/|craft-i18n\.rev$|rust-toolchain(\.toml)?$'
                  r'|\.github/workflows/ci\.yml$)')
