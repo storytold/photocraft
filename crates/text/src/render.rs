@@ -5,8 +5,8 @@ use photocraft_doc::text::AntiAlias;
 use photocraft_geom::{Affine, Rect, TILE_SIZE};
 use photocraft_raster::Surface;
 use skrifa::instance::{LocationRef, NormalizedCoord, Size};
-use skrifa::string::StringId;
 use skrifa::outline::DrawSettings;
+use skrifa::string::StringId;
 use skrifa::{GlyphId, MetadataProvider};
 
 use crate::bitmap_glyphs;
