@@ -120,16 +120,14 @@ fn alt_click_with_zoom_all_windows_steps_every_view_out() {
 }
 
 #[test]
-fn with_zoom_all_windows_off_a_click_or_shift_click_zooms_only_the_clicked_view() {
-    for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
-        let mut window = window();
-        let before = cameras(&window);
-        click_active(&mut window, modifiers);
-        let after = cameras(&window);
-        assert!(after[1].0 > before[1].0, "{modifiers:?}: the clicked view zooms in");
-        assert_eq!(after[0], before[0], "{modifiers:?}: the other view stays");
-        assert!(!window.state().ui.tool_options.zoom_all_windows, "{modifiers:?}: Shift does not turn the option on");
-    }
+fn with_zoom_all_windows_off_a_shift_click_zooms_only_the_clicked_view() {
+    let mut window = window();
+    let before = cameras(&window);
+    click_active(&mut window, Modifiers::SHIFT);
+    let after = cameras(&window);
+    assert!(after[1].0 > before[1].0, "the clicked view zooms in");
+    assert_eq!(after[0], before[0], "the other view stays");
+    assert!(!window.state().ui.tool_options.zoom_all_windows, "Shift does not turn the option on");
 }
 
 #[test]

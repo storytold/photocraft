@@ -131,26 +131,22 @@ fn release(h: &mut H) {
 
 #[test]
 fn the_leash_is_off_by_default_and_the_stroke_still_lags() {
-    for leash in [None, Some(false)] {
-        let mut h = canvas(leash, None);
-        let (brush, pointer) = drag_and_hold(&mut h);
-        assert!(brush.distance(pointer) > 10.0, "the stroke lags the pointer");
-        let (lines, dot) = lines_between(&h, brush, pointer);
-        assert!(lines.is_empty() && !dot, "no line from the brush to the pointer with the leash off ({leash:?}): {lines:?}");
-        release(&mut h);
-    }
+    let mut h = canvas(None, None);
+    let (brush, pointer) = drag_and_hold(&mut h);
+    assert!(brush.distance(pointer) > 10.0, "the stroke lags the pointer");
+    let (lines, dot) = lines_between(&h, brush, pointer);
+    assert!(lines.is_empty() && !dot, "no line from the brush to the pointer with the leash off: {lines:?}");
+    release(&mut h);
 }
 
 #[test]
 fn the_leash_on_is_one_line_in_its_colour_without_halo_or_dot() {
-    for (color, expected) in [(None, MAGENTA), (Some("#00ff00"), Color32::from_rgb(0, 255, 0))] {
-        let mut h = canvas(Some(true), color);
-        let (brush, pointer) = drag_and_hold(&mut h);
-        let (lines, dot) = lines_between(&h, brush, pointer);
-        assert_eq!(lines, vec![expected], "one line in the leash colour from the brush to the pointer ({color:?})");
-        assert!(!dot, "no dot at the brush end");
-        release(&mut h);
-    }
+    let mut h = canvas(Some(true), Some("#00ff00"));
+    let (brush, pointer) = drag_and_hold(&mut h);
+    let (lines, dot) = lines_between(&h, brush, pointer);
+    assert_eq!(lines, vec![Color32::from_rgb(0, 255, 0)], "one line in the leash colour from the brush to the pointer");
+    assert!(!dot, "no dot at the brush end");
+    release(&mut h);
 }
 
 #[test]

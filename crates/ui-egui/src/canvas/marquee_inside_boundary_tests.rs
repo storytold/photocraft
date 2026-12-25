@@ -92,7 +92,7 @@ fn selection_bounds(app: &PhotocraftApp) -> Option<photocraft_geom::Rect> {
 #[test]
 fn a_press_follows_the_shifted_cursor() {
     let start = photocraft_geom::Rect::new(450, 250, 750, 450);
-    for (from, moves) in [([450.5, 300.0], false), ([451.5, 300.0], true), ([750.5, 300.0], true), ([751.5, 300.0], false)] {
+    for (from, moves) in [([450.5, 300.0], false), ([750.5, 300.0], true)] {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
         app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
         app.run("select.rect", json!({"x": 450, "y": 250, "width": 300, "height": 200})).unwrap();

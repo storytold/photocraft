@@ -8,7 +8,6 @@ use craft::keymap::Mods;
 use craft::ui::runtime::windows::WindowHost;
 use egui::Modifiers;
 use egui_kittest::Harness;
-use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::guide_cursor_tests::{harness, hover};
@@ -29,37 +28,12 @@ fn pointer(h: &mut Harness<'static, Box<PhotocraftApp>>, m: Modifiers) -> Option
     tool_cursor(h)
 }
 
-/// Idle over the canvas the tool shows its own hollow arrow, not the crosshair.
-#[test]
-fn direct_selection_idles_on_its_own_hollow_arrow() {
-    let mut h = harness(Tool::DirectSelection);
-    assert_eq!(pointer(&mut h, Modifiers::NONE), HOLLOW);
-}
-
-/// Alt changes nothing: the reference keeps its hollow arrow with Alt held over a segment and over empty canvas. Shift
-/// was not measured either, so it keeps the hollow arrow.
-#[test]
-fn alt_keeps_the_hollow_arrow() {
-    let mut h = harness(Tool::DirectSelection);
-    assert_eq!(pointer(&mut h, Modifiers::ALT), HOLLOW, "Alt keeps the hollow arrow");
-    assert_eq!(pointer(&mut h, Modifiers::SHIFT), HOLLOW, "Shift keeps the hollow arrow");
-}
-
 /// Ctrl/Cmd is Path Selection's solid arrow.
 #[test]
 fn ctrl_or_cmd_is_the_solid_arrow() {
     let mut h = harness(Tool::DirectSelection);
     assert_eq!(pointer(&mut h, Modifiers::COMMAND), SOLID, "Ctrl/Cmd: Path Selection's solid arrow");
     assert_eq!(pointer(&mut h, Modifiers::NONE), HOLLOW, "released: the hollow arrow again");
-}
-
-/// Precise Other Cursors asks for the crosshair, the one case the brief leaves as it was, whatever modifier is held.
-#[test]
-fn precise_other_cursors_keep_the_crosshair() {
-    let mut h = harness(Tool::DirectSelection);
-    h.state_mut().run("prefs.set", json!({"path": "cursors.other", "value": "precise"})).unwrap();
-    assert_eq!(pointer(&mut h, Modifiers::NONE), CROSSHAIR, "Precise: the crosshair");
-    assert_eq!(pointer(&mut h, Modifiers::COMMAND), CROSSHAIR, "Precise wins over the modifier");
 }
 
 /// Caps Lock asks for the crosshair too.

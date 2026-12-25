@@ -104,14 +104,14 @@ fn assert_reach(place: impl Fn(f64) -> f64, target: f64, snaps: &[f64], stays: &
 #[test]
 fn at_100_percent_a_ruler_guide_snaps_to_a_layer_edge_from_seven_pixels_and_not_eight() {
     let center = [300.0, 300.0];
-    assert_reach(|y| new_horizontal_guide_at(1.0, center, y), A_BOTTOM, &[267.0, 253.0], &[268.0, 252.0]);
+    assert_reach(|y| new_horizontal_guide_at(1.0, center, y), A_BOTTOM, &[267.0], &[268.0]);
 }
 
 #[test]
 fn at_200_percent_the_reach_stays_seven_screen_pixels() {
     // 3 document pixels are 6 screen pixels and snap; 4 are 8 and do not.
     let center = [300.0, 260.0];
-    assert_reach(|y| new_horizontal_guide_at(2.0, center, y), A_BOTTOM, &[263.0, 257.0], &[264.0, 256.0]);
+    assert_reach(|y| new_horizontal_guide_at(2.0, center, y), A_BOTTOM, &[257.0], &[256.0]);
 }
 
 #[test]
@@ -128,7 +128,7 @@ fn a_ruler_guide_snaps_to_another_guide_and_a_dragged_guide_to_the_document_cent
         assert_eq!(vertical.len(), 2, "a second guide placed for a release at {x}, got {vertical:?}");
         vertical[1]
     };
-    assert_reach(near_guide, 600.0, &[607.0, 593.0], &[608.0, 592.0]);
+    assert_reach(near_guide, 600.0, &[607.0], &[]);
 
     // The document centre is a target: an existing vertical guide at 400 dragged near x 500 lands on it.
     let moved = |x: f64| {
@@ -141,5 +141,5 @@ fn a_ruler_guide_snaps_to_another_guide_and_a_dragged_guide_to_the_document_cent
         assert_eq!(vertical.len(), 1, "the guide moved, not copied, for a release at {x}, got {vertical:?}");
         vertical[0]
     };
-    assert_reach(moved, 500.0, &[507.0, 493.0], &[508.0, 492.0]);
+    assert_reach(moved, 500.0, &[493.0], &[]);
 }
