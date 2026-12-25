@@ -932,6 +932,8 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<crat
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
     let Some(entry) = registry::entry(id) else { return };
     (entry.body)(app, ui);
+    // A body can start or end a type edit (the canvas is one): the panel windows shown after it read the new state (#28596).
+    crate::type_tool::note_text_edit_open(app, ui.ctx());
 }
 
 /// The panels Shift+Tab shows in Full Screen Mode: every one but the toolbar, which stays hidden though it shares the
@@ -972,6 +974,8 @@ fn all_but_toolbar(app: &mut PhotocraftApp, ui: &egui::Ui) -> Option<Arc<Tracked
 /// once, when it commits: the area's `edit` says whether its gesture is still running.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bool) {
     let ctx = ui.ctx().clone();
+    // The floating panel windows' input hooks run as the area shows them: what the pass did to a type edit so far (#28596).
+    crate::type_tool::note_text_edit_open(app, &ctx);
     let locked = app.workspaces.set.locked;
     // The Color Picker of a style ends with its panel, so a press in the picker must not close that panel's flyout.
     let under_picker = app.ui.type_panels.color_target.as_ref().is_some_and(|target| app.ui.flyout.as_deref() == Some(target.kind.panel()));

@@ -52,11 +52,13 @@ pub(crate) use editing::commit_before_locking;
 pub(crate) use editing::remember_history_step;
 pub(crate) use editing::special_mode_mask_layer;
 pub(crate) use editing::{
-    WindowKeypadEnter, active_edit, clear_editor_keyboard, commit_before_reading, commit_before_selecting, commit_removes_layer, end_empty_mask_before,
-    end_find_match, focus_editor, keypad_enter_commits, mask_editing, name_edit_history, note_editor_keyboard, paste_from_menu, step_bare_caret_size,
-    typing_mask_rows,
+    WindowKeypadEnter, active_edit, clear_editor_keyboard, commit_before_reading, commit_before_selecting, commit_removes_layer, drop_ctrl_shift_deletes,
+    end_empty_mask_before, end_find_match, focus_editor, keypad_enter_commits, mask_editing, name_edit_history, note_editor_keyboard, note_text_edit_open,
+    paste_from_menu, step_bare_caret_size, typing_mask_rows,
 };
 pub use editing::{cancel, commit, commit_with, edit_active, edit_at, end_if_left};
+#[cfg(test)]
+pub(crate) use editing::{record_text_edit_open, text_edit_open};
 #[cfg(test)]
 pub(crate) use editing::{step_char_metric, toggle_char_style, toggle_hyphenate};
 pub(crate) use fonts::families_key;
@@ -181,6 +183,9 @@ mod tab_key_tests;
 mod keyboard_return_tests;
 #[cfg(test)]
 mod keypad_enter_commit_tests;
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod ctrl_shift_delete_keys_tests;
 
 #[cfg(test)]
 mod tests;
