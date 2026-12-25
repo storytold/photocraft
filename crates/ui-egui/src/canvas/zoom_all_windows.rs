@@ -138,7 +138,7 @@ fn frame(app: &mut PhotocraftApp, source: Source, center: Point, size: Size, fil
     let Some(source_view) = source_key(app, source) else { return };
     let (Some(from), Some(pressed)) = (document_size(app, source_view), unit_view(app, source_view).map(|(view, _)| view)) else { return };
     // The sides come as lengths in the document: only their directions still go through the pressed view.
-    let sides = [pressed.unmap_vec(vec2(1.0, 0.0)).normalized() * size.width as f32, pressed.unmap_vec(vec2(0.0, 1.0)).normalized() * size.height as f32];
+    let sides = [pressed.unmap_vec(vec2(1.0, 0.0)).normalize() * size.width, pressed.unmap_vec(vec2(0.0, 1.0)).normalize() * size.height];
     for key in other_views(app, source) {
         let (Some(document), Some((view, ppp))) = (document_size(app, key), unit_view(app, key)) else { continue };
         let (wide, high) = (document.width / from.width, document.height / from.height);
