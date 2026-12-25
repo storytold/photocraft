@@ -171,6 +171,11 @@ fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> R
         crate::menus::view_cmds::dialogs::batch_recorded_editor(app, &label_of(command), values)
     } else if crate::sizing::is_sizing(command) {
         crate::sizing::open_with(app, command, values).ok_or_else(|| tl!("No document.").into())
+    } else if command == crate::filter_dialog::rows::SHAPE_BLUR
+        && let Some(recorded) = values.as_object().filter(|recorded| crate::filter_dialog::rows::holds_library_shape(recorded))
+    {
+        // The Shape menu offers the library shape of the step (#31907).
+        crate::filter_dialog::open_smart_edit(app, command, recorded, Value::Null)
     } else if crate::filter_dialog::has_dialog(command)
         || crate::adjust_dialog::has_dialog(command)
         || (command == crate::equalize_ui::COMMAND && crate::equalize_ui::asks(app))
