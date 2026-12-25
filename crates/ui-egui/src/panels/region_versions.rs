@@ -18,6 +18,7 @@ use std::hash::{Hash, Hasher};
 
 use craft::ui::contract::{MemoKey, MemoProps, MemoView};
 use photocraft_engine::color_cmds::ColorExt;
+use photocraft_engine::jobs::JobId;
 
 use super::PhotocraftApp;
 use crate::color_picker_ui::PickWindow;
@@ -341,8 +342,9 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
 
 /// What greys the new-adjustment commands (the Adjustments panel's buttons, the Layers panel's menu) and can start or
 /// end without a command or a document edit: an open transform box, a pending crop, a job on the active document.
-fn refusals(app: &PhotocraftApp) -> (bool, bool, bool) {
-    (app.ui.transform.is_some(), crate::crop_ui::pending(app), app.session.active_job().is_some())
+/// Which job: the reason names it, and a failed queued place starts the next one in the same frame.
+fn refusals(app: &PhotocraftApp) -> (bool, bool, Option<JobId>) {
+    (app.ui.transform.is_some(), crate::crop_ui::pending(app), app.session.active_job().map(|job| job.id))
 }
 
 /// The version of a panel in the dock whose body does not show: its title, in the UI language, and its icon.
