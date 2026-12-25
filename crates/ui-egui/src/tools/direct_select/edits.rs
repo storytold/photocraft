@@ -372,16 +372,28 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
         PathEdit::BendSegment { segment, t, by, .. } if moved(by.x, by.y) => {
             command_ask(app, r, tool, "path.bendSegment", json!({"subpath": segment.subpath, "knot": segment.knot, "t": t, "move": [by.x, by.y]}));
         }
-        PathEdit::Convert { knot, out, .. } => {
+        PathEdit::Convert { knot, by, out, .. } => {
             let mut params = json!({"subpath": knot.subpath, "knot": knot.knot});
             if let Some(out) = out {
-                let out = if lock { shift_lock(app, r, *knot, *out, crate::stroke_constraint::handle_step_keep_x).unwrap_or(*out) } else { *out };
+                // Space moved the anchor by `by` during the drag, and `out` includes that move: convert the anchor where
+                // the document has it, then move it with its handles.
+                let out = *out - *by;
+                let out = if lock { shift_lock(app, r, *knot, out, crate::stroke_constraint::handle_step_keep_x).unwrap_or(out) } else { out };
                 params["out"] = json!([out.x, out.y]);
             }
             if convert_tool {
                 params["stepName"] = json!("Change Anchor Point");
             }
-            command(app, r, "path.convertPoint", params);
+            if !moved(by.x, by.y) {
+                command(app, r, "path.convertPoint", params);
+                return;
+            }
+            // One history step, named by its first command.
+            let key = format!("convert-point-{}", app.ui.alloc_id());
+            params["coalesce"] = json!(key);
+            if command(app, r, "path.convertPoint", params).is_some() {
+                command(app, r, "path.moveAnchors", json!({"anchors": ids(&[*knot]), "move": [by.x, by.y], "coalesce": key}));
+            }
         }
         PathEdit::ToggleCurvature { knot, .. } => {
             command(app, r, "path.convertPoint", json!({"subpath": knot.subpath, "knot": knot.knot, "curvature": true}));
