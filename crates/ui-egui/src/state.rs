@@ -533,6 +533,10 @@ pub struct UiState {
     /// the selected row.
     #[serde(skip)]
     pub(crate) brushes_selection: Option<(Option<BrushKey>, craft::behavior::Selection<BrushKey>)>,
+    /// The Brushes panel's browser keeps its own outline while the current preset's key stays the same. Set, the panel
+    /// runs one pass with no current preset, so the browser drops that outline and takes the current preset's again.
+    #[serde(skip)]
+    pub(crate) brushes_reselect: bool,
     /// The Brush Preset picker's list: search, collapsed groups, view, size and the parts shown.
     #[serde(skip)]
     pub(crate) brush_picker_state: Tracked<BrushPickerState<BrushKey>>,
@@ -848,6 +852,7 @@ impl Default for UiState {
             brush_picker: None,
             brush_picker_state: Tracked::default(),
             brushes_selection: None,
+            brushes_reselect: false,
             tool_preset_picker: false,
             gradient_picker: None,
             gradient_opacity_stops: false,

@@ -276,7 +276,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
     let outcome = app.run("brush.presets.save", p);
     if outcome.is_ok() {
         // The new preset is the current one: the Brushes panel shows it, not the row it was made from.
-        app.ui.brushes_selection = None;
+        crate::brush_panel::brushes::reset_selection(app);
     }
     super::alerts::report(app, outcome);
 }

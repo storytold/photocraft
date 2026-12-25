@@ -216,3 +216,29 @@ fn a_group_place_goes_after_the_last_preset_shown_and_not_into_a_group_that_is_g
     assert_eq!(presets.last().map(|p| p.name.as_str()), Some("M"));
     assert!(presets.iter().all(|p| p.group != "Other"), "the group that was deleted is not back");
 }
+
+/// The group row is found by its displayed group: when the preset that stored it under its first spelling is gone, the
+/// preset of the other spelling still gives the place.
+#[test]
+fn a_group_place_survives_the_loss_of_the_preset_that_gave_the_group_its_stored_name() {
+    let row = |name: &str, group: &str| photocraft_paint::BrushPreset {
+        name: name.into(),
+        brush: BrushSettings::default(),
+        builtin: false,
+        group: group.into(),
+        folder: Vec::new(),
+        captures: Default::default(),
+    };
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    *h.state_mut().session.tools.presets = std::sync::Arc::new(vec![row("A", ""), row("B", "My Brushes"), row("C", "Other")]);
+    let id = open_at(h.state_mut(), None, Some(BrushKey::Folder { group: String::new(), folder: Vec::new() }));
+    h.run_steps(3);
+    h.state_mut().run("brush.presets.delete", json!({"name": "A"})).unwrap();
+    set(h.state_mut(), id, "name", json!("N")).unwrap();
+    h.run_steps(2);
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(3);
+    let names: Vec<_> = h.state().session.tools.presets.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["B", "N", "C"]);
+}

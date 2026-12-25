@@ -179,9 +179,11 @@ fn parent_of(presets: &[BrushPreset], p: &BrushPreset) -> BrushKey {
 }
 
 /// The last preset, in library order, that the group row `group` and `folder` shows (the folder's subfolders included);
-/// `None` once no preset is left in it.
+/// `None` once no preset is left in it. The row is found by the group's label, so it stays when the preset whose stored
+/// group named it is gone and another that shares the label (presets without a group, and [`UNGROUPED`]) is left.
 pub(crate) fn last_in_group<'a>(presets: &'a [BrushPreset], group: &str, folder: &[String]) -> Option<&'a BrushPreset> {
-    presets.iter().rfind(|p| group_raw(presets, p) == group && path_of(p).starts_with(folder))
+    let label = if group.is_empty() { UNGROUPED } else { group };
+    presets.iter().rfind(|p| group_label(p) == label && path_of(p).starts_with(folder))
 }
 
 /// The parts the Brushes panel's rows show: a list shows tip, size, stroke and name; a grid the tips
@@ -325,9 +327,15 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     let revision = app.ui.brushes_panel.revision();
     let mut sent = Vec::new();
+    // One pass without the current preset: the browser forgets the outline it kept, and the next pass takes the
+    // current preset's. A sizing pass keeps nothing the browser holds, so it leaves the request for the pass that does.
+    let reselect = !ui.is_sizing_pass() && std::mem::take(&mut app.ui.brushes_reselect);
+    if reselect {
+        ui.ctx().request_repaint();
+    }
     let props = BrushesProps {
         presets: &app.session.tools.presets,
-        current: current_key(&app.session.tools),
+        current: current_key(&app.session.tools).filter(|_| !reselect),
         diameter: f64::from(app.session.tools.brush.size),
         sized: crate::paint_mouse::has_brush_picker(app.ui.tool),
         state: &mut app.ui.brushes_panel,
@@ -380,6 +388,13 @@ fn panel_selection(app: &PhotocraftApp) -> Selection<BrushKey> {
         }
     }
     current.map(Selection::single).unwrap_or_default()
+}
+
+/// Gives the outline back to the current preset: the panel's own selection is dropped and the browser's kept outline
+/// with it. For a preset that is made or deleted while the panel's key for the current preset stays as it is.
+pub(crate) fn reset_selection(app: &mut PhotocraftApp) {
+    app.ui.brushes_selection = None;
+    app.ui.brushes_reselect = true;
 }
 
 /// Follows the panel's own selection, which it reports as changes (#28236).
@@ -559,7 +574,7 @@ pub(crate) fn apply_event(app: &mut PhotocraftApp, event: PresetEvent<BrushKey>,
         Ok(reply) => {
             // The panel's own selection holds the deleted row by name and occurrence, which a same-named preset takes over.
             if id == "brush.presets.delete" {
-                app.ui.brushes_selection = None;
+                reset_selection(app);
             }
             if id == "brush.presets.move" {
                 announce_move(app, &reply);
