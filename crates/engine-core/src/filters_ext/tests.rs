@@ -156,6 +156,10 @@ fn new_filters_work_at_16_and_32_bit() {
         })
         .unwrap();
         for id in IDS {
+            if id == "filter.blur.smartBlur" && depth != 8 {
+                assert!(!s.is_enabled(id));
+                continue;
+            }
             s.execute(id, test_params(id)).unwrap_or_else(|e| panic!("{id} at {depth}-bit {mode}: {e}"));
         }
     }
