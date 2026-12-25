@@ -11,6 +11,8 @@
 //!   it); an ambiguous name keeps the id, which still replays on the recording document;
 //! - a mask drop's destination (`layer.layerMask.moveTo`'s `to`) becomes the layer's name, with
 //!   `toOccurrence` when several layers share it;
+//! - a Calculations source or mask in the active document drops its tab index; its layer id becomes
+//!   `{"active": true}` for the active layer, otherwise the layer's name where that is unique;
 //! - the Type tool's keystrokes fold into the `type.create` that made the layer. On an existing
 //!   layer, each replacement stays separate so replay keeps style runs between edited spans.
 //!
@@ -180,6 +182,9 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
     if matches!(id, "layer.layerMask.moveTo" | "layer.vectorMask.moveTo") {
         portable_mask_destination(doc, &mut params);
     }
+    if id == "image.calculations" {
+        portable_calculations_sources(s, before, doc, &mut params);
+    }
     if id == "layer.renameLayer" {
         portable_rename_layers(doc, &before.selected, &mut params);
     }
@@ -197,6 +202,42 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
         obj.insert("layer".into(), Value::String(layer.name.clone()));
     }
     params
+}
+
+/// The two sources and the mask of a Calculations step, nested or as flat keys: one in the document the step ran
+/// on (`target`) follows the document it replays on, its active layer follows the active layer there (the
+/// reference application records no layer for it), and any other layer goes by its name where that is unique.
+/// The lookup runs after the command, whose New Document result is appended and so moves no index.
+fn portable_calculations_sources(s: &Session, before: &Before, target: &Document, params: &mut Value) {
+    let Some(params) = params.as_object_mut() else { return };
+    for key in ["source1", "source2", "mask"] {
+        if let Some(source) = params.get_mut(key).and_then(Value::as_object_mut) {
+            portable_source(s, before, target, source, "document", "layer");
+        } else {
+            portable_source(s, before, target, params, &format!("{key}Document"), &format!("{key}Layer"));
+        }
+    }
+}
+
+fn portable_source(s: &Session, before: &Before, target: &Document, source: &mut serde_json::Map<String, Value>, document_key: &str, layer_key: &str) {
+    let index = source.get(document_key).and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok());
+    let (doc, own) = match index {
+        None => (target, true),
+        Some(i) => match s.documents().get(i) {
+            Some(state) if state.doc.id == target.id => {
+                source.remove(document_key);
+                (target, true)
+            }
+            Some(state) => (&*state.doc, false),
+            None => return,
+        },
+    };
+    let Some(layer) = source.get(layer_key).and_then(Value::as_u64).and_then(|id| doc.layer(LayerId(id))) else { return };
+    if own && before.active_layer == Some(layer.id) {
+        source.insert(layer_key.into(), json!({"active": true}));
+    } else if !layer.name.is_empty() && doc.walk().iter().filter(|(_, _, l)| l.name == layer.name).count() == 1 {
+        source.insert(layer_key.into(), json!({"name": layer.name}));
+    }
 }
 
 /// Record the selection when the ordered list represents the whole selection. Otherwise keep the

@@ -48,6 +48,16 @@ fn click(app: &mut PhotocraftApp, at: [f64; 2]) {
     testing::click(app, at, Modifiers::NONE);
 }
 
+/// A Direct Selection drag from `from`, off every path, to `to`.
+fn marquee(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2]) {
+    testing::press(app, from, Modifiers::NONE);
+    for i in 1..=6 {
+        let t = f64::from(i) / 6.0;
+        testing::move_to(app, [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t], Modifiers::NONE);
+    }
+    testing::release(app, to, Modifiers::NONE);
+}
+
 /// A key as the canvas gets it: the overlay's session keys first, then the app's key route.
 fn press(app: &mut PhotocraftApp, key: egui::Key) {
     testing::key(app, key, Modifiers::NONE);
@@ -217,4 +227,68 @@ fn without_a_targeted_path_delete_keeps_its_usual_route() {
     let count = layers(&app);
     press(&mut app, egui::Key::Delete);
     assert_eq!(layers(&app), count - 1, "no path: Delete still deletes the active layer");
+}
+
+/// #27026: a marquee leaves the keyboard on the canvas, not on an anchor, so Delete reaches the app's key
+/// route; it removes the marqueed anchors there too, never the document's only layer.
+#[test]
+fn delete_after_a_marquee_removes_the_anchors_it_selected() {
+    for key in [egui::Key::Delete, egui::Key::Backspace] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.session.execute("file.new", json!({"width": 800, "height": 600, "background": "transparent"})).unwrap();
+        app.sync_views();
+        let line = json!({"subpaths": [{"closed": false, "knots": [[100, 300], [300, 300], [400, 320], [600, 300]]}]});
+        app.run("path.set", json!({"path": line})).unwrap();
+        app.ui.tool = Tool::DirectSelection;
+        let (count, before) = (layers(&app), app.session.active().unwrap().doc.work_path.clone());
+        marquee(&mut app, [250.0, 250.0], [450.0, 350.0]);
+        assert_eq!(app.ui.direct_selection.anchors, vec![[0, 1], [0, 2]], "{key:?}: the marquee selects the two middle anchors");
+        press(&mut app, key);
+        assert_eq!(layers(&app), count, "{key:?}: the only layer stays");
+        let after = app.session.active().unwrap().doc.work_path.clone().unwrap();
+        let left: Vec<[f64; 2]> = (0..after.subpaths.len()).flat_map(|s| anchors(&after, s).0).collect();
+        assert_eq!(left, vec![[100.0, 300.0], [600.0, 300.0]], "{key:?}: only the marqueed anchors go, with their segments");
+        assert!(!app.ui.status_error, "{key:?}: {}", app.ui.status);
+        while app.session.active().unwrap().doc.work_path != before && app.session.undo() {}
+        assert_eq!(app.session.active().unwrap().doc.work_path, before, "{key:?}: Undo brings the anchors back");
+    }
+}
+
+/// #27026: the first deletion opens a closed subpath and renumbers its anchors, and still the marqueed ones go and no
+/// others, in one step. A pixel selection keeps its pixels.
+#[test]
+fn delete_after_a_marquee_on_a_closed_subpath_removes_only_its_anchors() {
+    let mut app = app();
+    app.run("select.all", json!({})).unwrap();
+    let (before, layers_before, n) = (path1(&app), app.session.active().unwrap().doc.layers.clone(), steps(&app));
+    marquee(&mut app, [250.0, 250.0], [350.0, 550.0]);
+    assert_eq!(app.ui.direct_selection.anchors, vec![[0, 1], [0, 2]], "the marquee selects the right edge");
+    press(&mut app, egui::Key::Delete);
+    assert_eq!(anchors(&path1(&app).unwrap(), 0), (vec![[100.0, 500.0], [100.0, 300.0]], false), "the left edge stays");
+    assert_eq!(app.session.active().unwrap().doc.layers, layers_before, "no layer and no pixel changes");
+    assert_eq!((steps(&app), last_step(&app).as_deref()), (n + 1, Some("Delete Anchor Point")));
+    assert!(app.session.undo());
+    assert_eq!(path1(&app), before, "one Undo brings the anchors back");
+}
+
+/// #27026: a live shape asks first, and Yes deletes every marqueed anchor, not only the one the question names.
+#[test]
+fn delete_after_a_marquee_on_a_live_shape_removes_every_anchor_after_yes() {
+    let mut app = app();
+    let info = app.run("shape.create", json!({"kind": "rect", "rect": [500, 400, 100, 100], "fill": "#cc3333"})).unwrap();
+    let shape = photocraft_doc::LayerId(info["layer"].as_u64().unwrap());
+    app.ui.selected_path = None;
+    let n = steps(&app);
+    marquee(&mut app, [580.0, 380.0], [620.0, 520.0]);
+    assert_eq!(app.ui.direct_selection.anchors.len(), 2, "the marquee selects the right edge");
+    press(&mut app, egui::Key::Delete);
+    assert_eq!(steps(&app), n, "nothing changes before the answer");
+    let ctx = app.ctx().clone();
+    let id = crate::dialogs::live_shape_prompt::open_question(&app).expect("the question is open");
+    app.framework.dialogs.set_json_field(&ctx, id, "choice", json!("proceed")).unwrap();
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    let st = app.session.active().unwrap();
+    let photocraft_doc::LayerContent::Shape(left) = &st.doc.layer(shape).unwrap().content else { panic!("still a shape layer") };
+    assert_eq!(anchors(&left.path, 0), (vec![[500.0, 500.0], [500.0, 400.0]], false), "the left edge stays");
+    assert_eq!(steps(&app), n + 1, "one step");
 }
