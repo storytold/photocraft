@@ -40,7 +40,7 @@ use craft::ui::runtime::overlay::CloseReason;
 
 use crate::PhotocraftApp;
 use crate::panels::preset_browser::{
-    PresetKey, ToolPresetsCommand, tool_preset_picker_row_items, tool_preset_picker_row_run, tool_preset_rows, tool_presets_menu_entries, tool_presets_run,
+    PresetKey, ToolPresetsCommand, tool_preset_row_items, tool_preset_row_run, tool_preset_rows, tool_presets_menu_entries, tool_presets_run,
 };
 use crate::panels::preset_panels::{current_tool_only, remember_current_tool_only, tool_presets};
 
@@ -300,7 +300,7 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                                 let mut browser = PresetBrowser::new(tl!("Tool Presets").to_owned(), Bind::bound(&mut state), &source)
                                     .view_lock(PresetView::List)
                                     .row_menu(PresetRowMenu::Host)
-                                    .row_items(move |key: &PresetKey| tool_preset_picker_row_items(presets, key))
+                                    .row_items(move |key: &PresetKey| tool_preset_row_items(presets, key))
                                     .host_version(version)
                                     // A right-click below the rows opens nothing (#19787).
                                     .row_menu_needs_row(true)
@@ -505,7 +505,7 @@ pub(super) fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, event: PickerE
         PickerEvent::Command(command) => {
             let _ = tool_presets_run(app, ctx, &CommandRef::from(command));
         }
-        PickerEvent::RowMenu(name, command) => tool_preset_picker_row_run(app, ctx, &name, &command),
+        PickerEvent::RowMenu(name, command) => tool_preset_row_run(app, ctx, &name, &command),
         PickerEvent::Size(size) => app.ui.tool_preset_picker_size = Some(size),
     }
 }
