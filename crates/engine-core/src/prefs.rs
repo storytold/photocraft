@@ -542,6 +542,9 @@ pub struct Interface {
     pub dynamic_color_sliders: bool,
     /// Draw menu item colours set with Edit › Menus.
     pub show_menu_colors: bool,
+    /// The Layers panel's row and panel menus of a plain pixel layer list the short set of entries; off, the full
+    /// menus (#25952).
+    pub simplified_layer_menus: bool,
     /// Layers panel thumbnails frame the layer's own pixels instead of the whole canvas, so small
     /// objects in a large document stay visible (Photoshop's Clip Thumbnails to Layer Bounds; #4281).
     pub clip_thumbnails_to_layer_bounds: bool,
@@ -668,6 +671,7 @@ impl Default for Interface {
             show_channels_in_color: false,
             dynamic_color_sliders: true,
             show_menu_colors: true,
+            simplified_layer_menus: true,
             clip_thumbnails_to_layer_bounds: false,
             show_tooltips: true,
             show_bounding_box_when_dragging_layer: false,
