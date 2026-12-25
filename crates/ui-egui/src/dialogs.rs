@@ -760,6 +760,8 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::filter_dialog::reconcile_artboard_preset(app);
     // Edit › Fade's Opacity typed past its range (#13811).
     fade_opacity::show_alert(app, ctx);
+    // Match Color's Luminance, Color Intensity and Fade typed past their range (#25778).
+    match_color_amounts::show_alert(app, ctx);
 }
 
 /// One pass of the dialogs: the guide edit follows its dialog, the palette shows, the filter preview and the Preferences window are fed, the
@@ -1155,6 +1157,9 @@ pub mod liquify_ui;
 pub mod live_shape_prompt;
 pub(crate) mod manage_missing_fonts;
 pub mod mask_trash_prompt;
+pub(crate) mod match_color_amounts;
+#[cfg(test)]
+mod match_color_range_alert_tests;
 pub(crate) mod match_font_ui;
 pub mod merge_channels_ui;
 pub(crate) mod mode_change_vibrance;
