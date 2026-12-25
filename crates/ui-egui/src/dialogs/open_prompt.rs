@@ -245,6 +245,14 @@ fn engine_action(action: ProfileAction) -> &'static str {
     }
 }
 
+/// Whether the opened document counts as modified after the answer `action`, as measured in the
+/// reference application (#30907): the working space assigned to a file without a profile, or a
+/// conversion although the policy is to preserve embedded profiles.
+fn marks_modified(question: Option<&Value>, action: &str) -> bool {
+    let policy = question.and_then(|q| q.get("policy")).and_then(Value::as_str);
+    action == "assignWorking" || (action == "convert" && policy == Some("preserve"))
+}
+
 /// The Color Settings policy that answers this mode's files when Ask On Mismatch is off.
 fn policy_key(mode: ColorMode) -> Option<&'static str> {
     match photocraft_engine::color_cmds::mode_space(mode) {
@@ -370,6 +378,7 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
     app.sync_document_snap();
     app.sync_document_show();
     let Held { mut doc, read_only, damage_pending: _, name, path, warnings, bytes, slot, order, question, policy_applied, smart_object } = held;
+    let modified = action.is_some_and(|action| marks_modified(question.as_ref(), action));
     let index = if question.is_some() || policy_applied {
         if let Some(action) = action
             && let Err(e) = app.session.color().resolve_open(&mut doc, action)
@@ -391,6 +400,11 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
     let document = app.session.documents().get(index).map(|st| st.doc.id).ok_or("the opened document is missing")?;
     if let Some(st) = app.session.active_mut() {
         st.source_read_only = read_only;
+        if modified {
+            // No revision ever equals this, so closing asks to save the user's conversion or
+            // assignment; an undone edit doesn't make the document read as saved either.
+            st.saved_revision = 0;
+        }
         photocraft_engine::fx_view_cmds::collapse_all(st);
     }
     let slot = crate::jobs_ui::tab_slot(app, document, slot, order);
