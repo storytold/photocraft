@@ -577,6 +577,8 @@ mod maximum_radius_clamp_tests;
 #[cfg(test)]
 mod guides_from_hidden_layer_tests;
 #[cfg(test)]
+mod solarize_lab_tests;
+#[cfg(test)]
 mod vanishing_point_modes_tests;
 
 #[cfg(test)]
