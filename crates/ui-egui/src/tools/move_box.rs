@@ -20,6 +20,10 @@ use crate::PhotocraftApp;
 pub(crate) struct LayerBox {
     start: [f64; 2],
     end: [f64; 2],
+    /// Where the button went down. Space moves `start` away from it.
+    press: [f64; 2],
+    /// The pointer left the press point at some step, so the release is not a click there.
+    left: bool,
     /// ⇧ at the press: add to the layer selection.
     add: bool,
     /// The actual Move tool skips Position locks. Temporary Move keeps ordinary rectangle picks.
@@ -46,7 +50,7 @@ struct LayersBefore {
 pub(crate) fn begin(app: &mut PhotocraftApp, p: [f64; 2], add: bool, move_auto_select: bool, clear_on_empty: bool) {
     let before =
         app.session.active().map(|st| LayersBefore { doc: st.doc.id, selected: st.selection().to_vec(), active: st.active_layer, anchor: st.layer_anchor });
-    app.layer_box = Some(LayerBox { start: p, end: p, add, move_auto_select, clear_on_empty, before });
+    app.layer_box = Some(LayerBox { start: p, end: p, press: p, left: false, add, move_auto_select, clear_on_empty, before });
 }
 
 /// No visible layer has pixels at document point `p` (locked ones included).
@@ -63,14 +67,28 @@ pub(crate) fn empty_or_board_at(app: &mut PhotocraftApp, p: [f64; 2]) -> bool {
     hits.first().is_none_or(|top| top["layer"].as_u64().and_then(|id| st.doc.layer(photocraft_doc::LayerId(id))).is_some_and(|l| l.artboard().is_some()))
 }
 
+impl LayerBox {
+    /// The pointer is at `p`, where the end corner follows it. With `reposition` the start corner takes the same
+    /// step, so the box moves and keeps its size.
+    fn follow(&mut self, p: [f64; 2], reposition: bool) {
+        if reposition {
+            self.start[0] += p[0] - self.end[0];
+            self.start[1] += p[1] - self.end[1];
+        }
+        self.end = p;
+        self.left |= p != self.press;
+    }
+}
+
 /// The pointer moved to document point `p` while a marquee is dragged (unsnapped, unconstrained):
-/// selects the layers the box touches now. True when a marquee is running.
-pub(crate) fn drag_to(app: &mut PhotocraftApp, p: [f64; 2]) -> bool {
+/// true when a marquee is running. With `reposition` (Space held) the whole box moves (#28545). Selects the layers
+/// the box touches now.
+pub(crate) fn drag_to(app: &mut PhotocraftApp, p: [f64; 2], reposition: bool) -> bool {
     let Some(b) = app.layer_box.as_mut() else { return false };
     if b.end == p {
         return true;
     }
-    b.end = p;
+    b.follow(p, reposition);
     let b = b.clone();
     // Only the box the drag ends with is a step of an action being recorded.
     let steps = app.session.journal.len();
@@ -118,19 +136,21 @@ fn report(app: &mut PhotocraftApp, result: Result<(), String>) {
     }
 }
 
-/// The button came up at document point `p`: selects the layers the box touches. True when a
-/// marquee was running.
-pub(crate) fn release(app: &mut PhotocraftApp, p: [f64; 2]) -> bool {
-    let Some(b) = app.layer_box.take() else { return false };
-    let b = LayerBox { end: p, ..b };
+/// The button came up at document point `p`: selects the layers the box touches, after a last [`drag_to`] step.
+/// True when a marquee was running.
+pub(crate) fn release(app: &mut PhotocraftApp, p: [f64; 2], reposition: bool) -> bool {
+    let Some(mut b) = app.layer_box.take() else { return false };
+    b.follow(p, reposition);
     let selected = select(app, &b);
     report(app, selected);
-    if b.start == b.end && !b.add {
+    if !b.left && !b.add {
         // A pasteboard click clears the layer target. With Auto-Select the same goes for
-        // empty canvas between artboards. Wait for release so a drag still uses the marquee.
+        // empty canvas between artboards. Wait for release so a drag still uses the marquee. A box that Space
+        // moved without a size is no click, wherever it ends up (#28545).
         if let Some(st) = app.session.active() {
+            let at = b.press;
             let outside = |rect: photocraft_geom::Rect| {
-                b.start[0] < f64::from(rect.x0) || b.start[1] < f64::from(rect.y0) || b.start[0] >= f64::from(rect.x1) || b.start[1] >= f64::from(rect.y1)
+                at[0] < f64::from(rect.x0) || at[1] < f64::from(rect.y0) || at[0] >= f64::from(rect.x1) || at[1] >= f64::from(rect.y1)
             };
             let between_boards = b.move_auto_select
                 && app.ui.tool_options.move_auto_select
@@ -297,5 +317,5 @@ mod tests {
 mod move_marquee_readout_tests;
 
 #[cfg(test)]
-#[path = "move_marquee_live_tests.rs"]
-mod move_marquee_live_tests;
+#[path = "move_marquee_space_tests.rs"]
+mod move_marquee_space_tests;
