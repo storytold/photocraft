@@ -225,6 +225,10 @@ pub fn pick(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source: Sam
 pub fn pick_for(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource, eyedropper: bool) -> Option<[f32; 3]> {
     if let Some(target) = inactive_source(app) {
         return scoped_pick(app, target, at, size, source).map(|(rgb, _)| rgb);
+    } else if let Some(st) = app.session.active()
+        && let Some(surface) = targeted_channel(st)
+    {
+        return sample_gray_plane(surface, st.doc.bounds(), at, size.pixels());
     }
     if let Some((surface, canvas)) = eyedropper.then(|| targeted_mask_source(app, source)).flatten() {
         return sample_gray_plane(surface, canvas, at, size.pixels());
@@ -347,6 +351,17 @@ fn targeted_mask_source(app: &PhotocraftApp, source: SampleSource) -> Option<(&p
 fn sample_gray_plane(surface: &photocraft_raster::Surface, canvas: photocraft_geom::Rect, at: [f64; 2], size: u32) -> Option<[f32; 3]> {
     let rect = photocraft_engine::cmd::sample_cmds::sample_rect(at[0], at[1], size, canvas)?;
     mean_plane(surface, rect).map(|gray| [gray; 3])
+}
+
+/// The plane of the Quick Mask or the alpha channel that is the target instead of the layer: [`pick`] reads it in every
+/// Sample mode, whatever tool is selected (#32957). A spot channel stores ink, not tone, and is left out.
+fn targeted_channel(st: &DocState) -> Option<&photocraft_raster::Surface> {
+    match st.channel_view.target {
+        ChannelTarget::Composite => st.doc.quick_mask.as_ref(),
+        ChannelTarget::Alpha(i) => st.doc.channels.get(i).filter(|channel| channel.spot.is_none()),
+        _ => None,
+    }
+    .map(|channel| &channel.surface)
 }
 
 fn mean_plane(surface: &photocraft_raster::Surface, rect: photocraft_geom::Rect) -> Option<f32> {
