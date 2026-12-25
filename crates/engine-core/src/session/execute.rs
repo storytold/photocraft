@@ -132,6 +132,10 @@ impl Session {
         if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
             crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
         }
+        // A style on fully locked layers likewise (#32107).
+        if id == "style.presets.apply" && crate::float_cmds::drops_for(self, id) {
+            crate::presets::styles::locked_refusal(self, &run_params)?;
+        }
         crate::layer_menu_cmds::authorize_stack_mode(self, id, params)?;
         if let Some(why) = crate::vector_cmds::combine_selection_refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));

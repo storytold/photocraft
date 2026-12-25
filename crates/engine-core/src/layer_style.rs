@@ -1463,7 +1463,7 @@ fn has_unlocked_layer(s: &Session) -> std::result::Result<(), String> {
 }
 
 /// Refuses an effect edit of the layer `id` when that layer has Lock All on (#25704).
-fn check_not_lock_all(s: &Session, id: photocraft_doc::LayerId) -> Result<()> {
+pub(crate) fn check_not_lock_all(s: &Session, id: photocraft_doc::LayerId) -> Result<()> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let l = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     if l.locks.all { Err(EngineError::Other(locked_message(l))) } else { Ok(()) }

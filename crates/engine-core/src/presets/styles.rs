@@ -226,6 +226,23 @@ fn apply_to_layer(l: &mut Layer, style: &StylePreset, effects: &[Effect], add: b
     }
 }
 
+/// Refuses a style when every layer it would go to has Lock All of its own (#32107). Several layers of which only some
+/// are locked still all take it (not measured). Not part of the command's `enabled` check: that one sees only the
+/// active layer, and would refuse a call whose `layers` name an unlocked one.
+fn check_locks(s: &Session, ids: &[photocraft_doc::LayerId]) -> Result<()> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    match ids.first() {
+        Some(first) if ids.iter().all(|id| doc.layer(*id).is_some_and(|l| l.locks.all)) => crate::layer_style::check_not_lock_all(s, *first),
+        _ => Ok(()),
+    }
+}
+
+/// [`check_locks`] for a call that has not run yet: `Session::admit` asks before a floating selection drops, so a
+/// refused call leaves it floating.
+pub(crate) fn locked_refusal(s: &Session, p: &Value) -> Result<()> {
+    check_locks(s, &targets(s, p))
+}
+
 fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "style.presets.apply";
     let style = find_style(s, p, CMD)?.clone();
@@ -234,6 +251,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     if ids.is_empty() {
         return Err(bad(CMD, "no target layers"));
     }
+    check_locks(s, &ids)?;
     // Pattern overlays name their pattern; resolve to library patterns copied into the document.
     let (effects, pats) = resolve_style_effects(s, &style.effects)?;
     let label = format!("Apply Style: {}", style.name);
@@ -424,3 +442,7 @@ pub fn specs() -> Vec<CommandSpec> {
         },
     ]
 }
+
+#[cfg(test)]
+#[path = "styles_locked_tests.rs"]
+mod styles_locked_tests;
