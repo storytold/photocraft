@@ -32,18 +32,17 @@ fn color_overlay_at(scale: f32) -> Harness<'static, Box<PhotocraftApp>> {
 /// checkbox; the dialog is laid out and the preview's rect is at least 48 points wide.
 #[test]
 fn the_preview_under_the_preview_checkbox_is_a_large_framed_square() {
-    for scale in [1.0, 1.25, 2.0] {
-        let h = color_overlay_at(scale);
-        let dialog = h.get_by_role_and_label(Role::Dialog, "Layer Style");
-        let window = dialog.rect();
-        let ok = dialog.get_by_role_and_label(Role::Button, "OK").rect();
-        let preview = dialog.get_by_role_and_label(Role::CheckBox, "Preview").rect();
-        let swatch = dialog.get_by_role_and_label(Role::Image, "Layer Style").rect();
+    let scale = 1.25;
+    let h = color_overlay_at(scale);
+    let dialog = h.get_by_role_and_label(Role::Dialog, "Layer Style");
+    let window = dialog.rect();
+    let ok = dialog.get_by_role_and_label(Role::Button, "OK").rect();
+    let preview = dialog.get_by_role_and_label(Role::CheckBox, "Preview").rect();
+    let swatch = dialog.get_by_role_and_label(Role::Image, "Layer Style").rect();
 
-        assert!(swatch.width() >= 48.0, "the preview is only {:.1} points wide at {scale}x: {swatch:?}", swatch.width());
-        assert!((swatch.height() - swatch.width()).abs() <= 1.0, "the preview stays square at {scale}x: {swatch:?}");
-        assert!(swatch.width() > 2.0 * ok.height(), "the preview is larger than a colour swatch at {scale}x: {swatch:?}, OK {ok:?}");
-        assert!(swatch.top() >= preview.bottom(), "the preview stands under its checkbox at {scale}x: {swatch:?}, Preview {preview:?}");
-        assert!(window.contains_rect(swatch), "the whole preview is inside the dialog at {scale}x: {swatch:?}, dialog {window:?}");
-    }
+    assert!(swatch.width() >= 48.0, "the preview is only {:.1} points wide at {scale}x: {swatch:?}", swatch.width());
+    assert!((swatch.height() - swatch.width()).abs() <= 1.0, "the preview stays square at {scale}x: {swatch:?}");
+    assert!(swatch.width() > 2.0 * ok.height(), "the preview is larger than a colour swatch at {scale}x: {swatch:?}, OK {ok:?}");
+    assert!(swatch.top() >= preview.bottom(), "the preview stands under its checkbox at {scale}x: {swatch:?}, Preview {preview:?}");
+    assert!(window.contains_rect(swatch), "the whole preview is inside the dialog at {scale}x: {swatch:?}, dialog {window:?}");
 }

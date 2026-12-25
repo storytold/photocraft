@@ -1,36 +1,23 @@
-//! #14895: the options bar shows how to reposition a Drop Shadow.
-use super::gradient_overlay_hint_tests::{app_with_tool, assert_move_hint, click_label};
+//! #14895: the options bar shows how to reposition a Drop Shadow. Drawing the hint in the bar is
+//! `gradient_overlay_hint_replaces_the_hand_options`.
+use super::canvas_drag_hint;
+use super::tests::{app_with_layer, cancel};
 use crate::dialogs::canvas_input::{self, DialogPick};
 use crate::state::Tool;
-use egui::accesskit::Role;
-use egui_kittest::kittest::Queryable;
 
 #[test]
-fn drop_shadow_hint_replaces_the_hand_options() {
-    const HINT: &str = "Click and drag to reposition the effect.";
+fn the_drop_shadow_page_gives_its_hint_under_the_hand_and_move_tools_until_it_closes() {
+    let mut app = app_with_layer(64);
+    let id = super::open(&mut app, Some("dropShadow")).unwrap();
     for tool in [Tool::Hand, Tool::Move] {
-        let mut h = app_with_tool(tool);
-        super::open(h.state_mut(), Some("dropShadow")).unwrap();
-        h.run_steps(8);
-        assert_move_hint(&h, HINT);
-        assert!(matches!(canvas_input::armed(h.state()), Some(DialogPick::ShadowDrag)));
-
-        click_label(&mut h, Role::Button, "Cancel");
-        assert!(h.query_by_label(HINT).is_none());
-        assert_eq!(h.state().ui.tool, tool, "the prior tool is preserved after Cancel");
-        if tool == Tool::Hand {
-            assert!(h.query_by_label("Scroll All Windows").is_some());
-        } else {
-            assert!(h.query_all_by_label_contains("Auto-Select").next().is_some());
-        }
+        app.ui.tool = tool;
+        assert_eq!(canvas_drag_hint(&app), Some("Click and drag to reposition the effect."), "{tool:?}");
+        assert!(matches!(canvas_input::armed(&app), Some(DialogPick::ShadowDrag)));
     }
-}
-
-#[test]
-fn drop_shadow_keeps_the_brush_options() {
-    let mut h = app_with_tool(Tool::Brush);
-    super::open(h.state_mut(), Some("dropShadow")).unwrap();
-    h.run_steps(8);
-    assert!(h.query_by_label("Click and drag to reposition the effect.").is_none());
-    assert!(h.query_all_by_label("Brush Tool").any(|node| node.rect().center().y < 80.0), "the Brush icon remains in the options bar");
+    app.ui.tool = Tool::Brush;
+    assert_eq!(canvas_drag_hint(&app), None, "the Brush keeps its own options");
+    app.ui.tool = Tool::Move;
+    cancel(&mut app, id);
+    assert_eq!(app.ui.tool, Tool::Move, "the active tool is kept");
+    assert_eq!(canvas_drag_hint(&app), None, "the hint goes with the dialog");
 }
