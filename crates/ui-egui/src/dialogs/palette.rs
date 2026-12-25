@@ -134,6 +134,9 @@ pub(crate) fn toggle(app: &mut PhotocraftApp) {
     if app.home_screen_up() {
         app.ui.chrome.dismiss_home(app.session.documents().len());
         app.ui.palette.open = true;
+        // Home frames skip `dock`, so `was_open` still holds the last workspace frame: the panel opens anew, and the
+        // query resets if the active document changed meanwhile.
+        app.ui.palette.was_open = false;
     } else {
         app.ui.palette.open = !app.ui.palette.open;
     }
@@ -332,9 +335,9 @@ fn preferences_page(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         Switch::new(Bind::bound(&mut on)).label(label).description(help).id_salt(path).show(ui);
         Text::new(help).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
         if on != before
-            && let Err(e) = app.session.execute("prefs.set", json!({"path": path, "value": on}))
+            && let Err(e) = app.run("prefs.set", json!({"path": path, "value": on}))
         {
-            app.ui.status = e.to_string();
+            app.ui.status = e;
             app.ui.status_error = true;
         }
     }
