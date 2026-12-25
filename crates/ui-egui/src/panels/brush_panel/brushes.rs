@@ -8,11 +8,12 @@ use std::sync::Arc;
 use craft::behavior::{EditEvent, EditEvents, GesturePhase, SelectionChange};
 use craft::draw::ui::brush_presets::{BrushCardParts, BrushPick, BrushRowPaint, BrushesPanel, brush_row};
 use craft::keymap::Mods;
+use craft::theme::Srgba;
 use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, PlainData, ReorderMove, Tracked, bind_tracked};
 use craft::ui::dialog::Alert;
 use craft::ui::patterns::presets::{PresetEvent, PresetFns, PresetFooterEvent, PresetRow, PresetSource, PresetState, PresetView};
 use craft::ui::primitives::textures::TextureCache;
-use craft::ui::primitives::{ContentPainterCx, FacePaint};
+use craft::ui::primitives::{ContentPainterCx, FacePaint, IconSpec};
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::Env;
 use craft::ui::text::RangeAlert;
@@ -267,7 +268,7 @@ pub(crate) fn preset_rows(presets: &[BrushPreset], env: &Env, parts: BrushCardPa
             let count = counts.get(&(label, &path[..=k])).copied().unwrap_or(0);
             rows.push(PresetRow::group(BrushKey::Folder { group: raw.to_string(), folder: path[..=k].to_vec() }, name.as_str(), k + 1).count(count));
         }
-        rows.push(brush_row(
+        let mut row = brush_row(
             BrushKey::preset(&p.name, nth.get(i).copied().unwrap_or(0)),
             preset_label(p).to_string(),
             path.len() + 1,
@@ -275,9 +276,19 @@ pub(crate) fn preset_rows(presets: &[BrushPreset], env: &Env, parts: BrushCardPa
             parts,
             env,
             &paint_of(&p.brush),
-        ));
+        );
+        row.trailing.extend(color_chip(p));
+        rows.push(row);
     }
     rows
+}
+
+/// The chip of the foreground colour a preset stores (Include Color), at the end of its list row, and the chip's
+/// name, which the row's accessible description reads (#28238). `None` for a preset that leaves the colour alone.
+fn color_chip(p: &BrushPreset) -> Option<(IconSpec<'static>, String)> {
+    let [r, g, b, _] = p.brush.color;
+    let color = Srgba::rgb(r, g, b);
+    p.captures.color.then(|| (IconSpec::swatch(color), format!("{} {}", tl!("Color"), color.to_hex())))
 }
 
 /// The current preset's row: only while a preset of that name exists, so a deleted preset does not stay picked.
@@ -887,3 +898,6 @@ mod brushes_size_curve_tests;
 #[cfg(test)]
 #[path = "brushes_size_disabled_tests.rs"]
 mod brushes_size_disabled_tests;
+#[cfg(test)]
+#[path = "color_chip_tests.rs"]
+mod color_chip_tests;
