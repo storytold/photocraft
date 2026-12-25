@@ -276,6 +276,11 @@ fn apply_line_transform(app: &mut PhotocraftApp, layer: &Layer, rect: Rect, tol:
     }
 }
 
+/// A live rectangle with a corner radius. A new size in the fields keeps it (#31376).
+fn has_round_corners(layer: &Layer) -> bool {
+    matches!(&layer.content, LayerContent::Shape(sh) if matches!(&sh.live, Some(LiveShape::Rect { radii, .. }) if radii.iter().any(|r| *r > 0.0)))
+}
+
 /// Applies the edits the Transform fields committed in this pass: a W or H change past `tol` is one
 /// `edit.transform`, an X or Y change one `layer.translate`. A commit that left the box where it was
 /// (a click with no change, a value the field rounds back to the shown one) changes nothing.
@@ -303,8 +308,11 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
                 _ => tol.0.min(tol.1),
             };
             if let Some(bb) = current_frame(app, layer.id)
-                && let Some(params) = transform_params(layer.id.0, bb, w, h, linked, tolerance)
+                && let Some(mut params) = transform_params(layer.id.0, bb, w, h, linked, tolerance)
             {
+                if has_round_corners(layer) {
+                    params["keepRadii"] = json!(true);
+                }
                 run(app, "edit.transform", params);
             }
         }
@@ -1261,3 +1269,7 @@ mod properties_transform_units_menu_tests;
 #[cfg(test)]
 #[path = "properties_type_transform_greyed_tests.rs"]
 mod properties_type_transform_greyed_tests;
+
+#[cfg(test)]
+#[path = "shape_resize_radii_tests.rs"]
+mod shape_resize_radii_tests;
