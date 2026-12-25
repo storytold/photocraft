@@ -558,6 +558,28 @@ fn alpha_paint_tile(
     }
 }
 
+/// One colour at 100 % in Normal mode over an 8-bit Lab target, whose covered pixels store it by a rule of their own
+/// (#28550). Partial opacity and the other modes were not measured.
+pub fn lab8_source(surf: &Surface, source: &Source, mode: BlendMode, opacity: f32) -> Option<Source<'static>> {
+    let fmt = surf.format();
+    if (fmt.mode, fmt.sample) != (ColorMode::Lab, SampleType::U8) || mode != BlendMode::Normal || opacity < 1.0 {
+        return None;
+    }
+    match source {
+        Source::Color(c) | Source::Cmyk { rgba: c, .. } if c[3] >= 1.0 => Some(Source::Lab8(*c)),
+        _ => None,
+    }
+}
+
+/// `c`'s colour as its nearest entry of `table`, keeping `c`'s alpha: Dissolve takes it as its odds,
+/// and the per-pixel table step maps what a partly transparent colour blends to.
+pub fn table_color(table: &photocraft_doc::ColorTable, c: [f32; 4]) -> [f32; 4] {
+    let mut px = [[c[0], c[1], c[2], 1.0]];
+    photocraft_algo::quantize::quantize(&mut px, 1, &table.colors, photocraft_algo::quantize::Dither::None, 0.0, table.transparent.map(usize::from));
+    let [[r, g, b, _]] = px;
+    [r, g, b, c[3]]
+}
+
 /// Map the pixels of `r` that differ from `pre` to their nearest entry of `table`, with no dither,
 /// so a fill in an Indexed Color document never leaves the colour table. One tile at a time. With
 /// `keep_alpha` (Preserve Transparency, locked transparency) each pixel keeps its alpha and only its

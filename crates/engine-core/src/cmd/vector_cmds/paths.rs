@@ -4,6 +4,11 @@ use super::{
     Affine, BlendMode, ClippingPath, Color, Document, EngineError, LayerContent, LayerId, NamedPath, Path, Point, Rect, Result, SelectionMode, Session,
     Subpath, Value, bad, json, parse_blend, sel, vector,
 };
+use crate::pixel_fill::{Blend, Source, blend_into, keep_in_color_table, lab8_source, table_color};
+use photocraft_color::ColorMode;
+use photocraft_color::convert::CmykSpace;
+use photocraft_doc::ColorTable;
+use photocraft_raster::Surface;
 
 // ---------------------------------------------------------------------------
 // Document paths
@@ -672,14 +677,22 @@ pub(super) fn select_to_work_path(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.fill")?;
     let fg = s.tools.foreground;
-    let c = p.get("color").and_then(color).unwrap_or(Color::rgba(fg[0], fg[1], fg[2], fg[3]));
+    let given = p.get("color").and_then(color);
+    let c = given.unwrap_or(Color::rgba(fg[0], fg[1], fg[2], fg[3]));
     let rgb = c.to_rgb();
     let src = [rgb[0], rgb[1], rgb[2], c.alpha];
-    let opacity = (f64p(p, "opacity").unwrap_or(100.0) / 100.0).clamp(0.0, 1.0) as f32;
+    // The foreground has its own picked inks; a given colour has them when it is one of the two swatches.
+    let inks = if given.is_none() { s.tools.picked_role_cmyk(0) } else { s.tools.matching_cmyk([rgb[0], rgb[1], rgb[2]]) };
     let mode = p.get("mode").and_then(Value::as_str).and_then(parse_blend).unwrap_or(BlendMode::Normal);
     let feather = f64p(p, "feather").unwrap_or(0.0) as f32;
     let aa = p.get("antiAlias").and_then(Value::as_bool).unwrap_or(true);
     let id = layer_id(s, p)?;
+    let keep_alpha = keeps_alpha(s, p, id, mode)?;
+    let percent = f64p(p, "opacity").unwrap_or(100.0);
+    // Dissolve takes a whole percent in Edit › Fill, so also here with Preserve Transparency.
+    let percent = if keep_alpha && mode == BlendMode::Dissolve { percent.round() } else { percent };
+    let opacity = (percent / 100.0).clamp(0.0, 1.0) as f32;
+    let kept_alpha_source = keep_alpha.then(|| edit_fill_source(s, src, inks));
     s.edit("Fill Path", |doc, _| {
         let area = doc.bounds();
         let r = vector::fill_rasterizer(&path, vector::DEFAULT_TOLERANCE);
@@ -701,10 +714,12 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
             let mask = sel::mask_from_surface(Some(selection), area);
             cov.iter_mut().zip(&mask).for_each(|(c, m)| *c *= m);
         }
+        let cmyk = CmykSpace::for_profile(doc.icc_profile.as_ref());
+        let table = doc.color_table.clone().filter(|t| doc.mode == ColorMode::Indexed && !t.colors.is_empty());
         // A Bitmap document holds black or white only, as Edit > Fill keeps it (#17475): opacity is an on/off threshold
         // at 50 %, Dissolve keeps its odds per pixel, and each pixel the fill paints is snapped to black or white
         // (#29262). Pixels the fill does not paint, including ones outside the path or the selection, are not touched.
-        let bitmap = doc.mode == photocraft_color::ColorMode::Bitmap;
+        let bitmap = doc.mode == ColorMode::Bitmap;
         let opacity = if bitmap && mode != BlendMode::Dissolve { if opacity >= 0.5 { 1.0 } else { 0.0 } } else { opacity };
         let locks = doc.effective_locks(id);
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
@@ -713,10 +728,67 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let lock = locks.transparency;
         let surf = l.surface_mut().ok_or_else(|| EngineError::Other("Fill Path needs a pixel layer".into()))?;
+        if let Some(source) = &kept_alpha_source {
+            return photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || fill_keeping_alpha(surf, area, &cov, source, (mode, opacity), table.as_ref()));
+        }
         paint_coverage(surf, area, &cov, src, CoverageBlend { opacity, mode, lock_alpha: lock, bitmap });
         Ok(())
     })?;
     Ok(Value::Null)
+}
+
+/// Whether `path.fill` blends as Edit › Fill's Preserve Transparency on layer `id` (#29234). The Background and
+/// a Bitmap document have no alpha to keep and Lock Transparent Pixels keeps it already, so they fill as without the
+/// option. Otherwise the modes Edit › Fill refuses are refused here too.
+fn keeps_alpha(s: &Session, p: &Value, id: LayerId, mode: BlendMode) -> Result<bool> {
+    let asked = match p.get("preserveTransparency") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad("path.fill", "`preserveTransparency` must be true or false"))?,
+    };
+    let applies = |doc: &Document| doc.mode != ColorMode::Bitmap && !doc.is_background(id) && !doc.effective_locks(id).transparency;
+    let Some(st) = s.active().filter(|st| asked && applies(&st.doc)) else { return Ok(false) };
+    crate::pixel_fill::check_mode_available("path.fill", &st.doc, mode)?;
+    Ok(true)
+}
+
+/// The colour as Edit › Fill takes it: the document's own grey in Grayscale, the picked `inks` in CMYK.
+fn edit_fill_source(s: &Session, color: [f32; 4], inks: Option<[f32; 4]>) -> Source<'static> {
+    let rgba = crate::color_cmds::swatch_in_doc(s, color);
+    match inks {
+        Some(cmyk) if rgba[3] >= 1.0 => Source::Cmyk { rgba, cmyk },
+        _ => Source::Color(rgba),
+    }
+}
+
+/// Blends `source` over the path's `coverage` as Edit › Fill does with Preserve Transparency. In an Indexed Color
+/// document (`table`) the colour is a table entry, and a pixel is filled or left, never mixed.
+fn fill_keeping_alpha(
+    surf: &mut Surface,
+    area: Rect,
+    coverage: &[f32],
+    source: &Source,
+    (mode, opacity): (BlendMode, f32),
+    table: Option<&ColorTable>,
+) -> Result<()> {
+    let threshold = table.is_some() && mode != BlendMode::Dissolve;
+    let opacity = match threshold {
+        true if opacity >= 0.5 => 1.0,
+        true => 0.0,
+        false => opacity,
+    };
+    let stored = match (table, source) {
+        (Some(table), Source::Color(rgba) | Source::Cmyk { rgba, .. }) => Some(Source::Color(table_color(table, *rgba))),
+        _ => lab8_source(surf, source, mode, opacity),
+    };
+    let source = stored.as_ref().unwrap_or(source);
+    let in_table = table.map(|table| (table, surf.clone()));
+    let blend = Blend { mode, opacity, keep_alpha: true, restore: false, threshold, mask_target: false };
+    blend_into(surf, area, source, Some(&sel::mask_to_surface(coverage, area)), blend)?;
+    if let Some((table, before)) = in_table {
+        keep_in_color_table(table, &before, surf, area, true);
+    }
+    surf.prune();
+    Ok(())
 }
 
 /// How [`paint_coverage`] blends: the opacity and blend mode, whether the alpha is locked, and whether the document is Bitmap.
