@@ -2,7 +2,7 @@
 //!
 //! Import keeps user and layer-based slices (auto slices are regenerated from them) and links
 //! layer-based slices to the layer whose `lyid` they name. Export writes the preserved resource
-//! byte-for-byte while the slices are unchanged, else a fresh version 6 resource that also lists
+//! byte-for-byte while the slices and canvas match, else a fresh version 6 resource that also lists
 //! the current auto slices, as Photoshop saves them.
 
 use std::collections::HashMap;
@@ -20,7 +20,11 @@ fn raw(doc: &Document) -> Option<&[u8]> {
 
 /// The document's slices from the raw resource (None or unreadable = no slices).
 pub fn slices_from_psd(raw: Option<&[u8]>, doc: &Document) -> Slices {
-    let Some(res) = raw.and_then(|r| SlicesResource::from_bytes(r).ok()) else { return Slices::default() };
+    slices_with_bounds(raw, doc).0
+}
+
+fn slices_with_bounds(raw: Option<&[u8]>, doc: &Document) -> (Slices, [i32; 4]) {
+    let Some(res) = raw.and_then(|r| SlicesResource::from_bytes(r).ok()) else { return Default::default() };
     let by_psd_id: HashMap<u32, LayerId> = doc.walk().into_iter().filter_map(|(_, _, l)| l.psd_id.map(|p| (p, l.id))).collect();
     let list = res
         .slices
@@ -50,7 +54,7 @@ pub fn slices_from_psd(raw: Option<&[u8]>, doc: &Document) -> Slices {
             }
         })
         .collect();
-    Slices { group_name: res.group_name, list }
+    (Slices { group_name: res.group_name, list }, res.bounds)
 }
 
 /// Sets `doc.slices` from its preserved resource (called after layers and ids are imported).
@@ -60,7 +64,11 @@ pub fn import(doc: &mut Document) {
 
 /// Do the document's slices still match the preserved resource?
 pub fn unchanged(doc: &Document) -> bool {
-    slices_from_psd(raw(doc), doc) == doc.slices
+    let (slices, bounds) = slices_with_bounds(raw(doc), doc);
+    // A resize can change only the auto slices. Trust a canvas-sized rectangle only when
+    // it starts at the origin and has a positive extent (a descriptor may omit bounds).
+    let resized = matches!(bounds, [0, 0, h, w] if h > 0 && w > 0 && (h as u32 != doc.size.height || w as u32 != doc.size.width));
+    slices == doc.slices && (slices.is_empty() || !resized)
 }
 
 /// The resource to write: `None` keeps the preserved one, `Some(None)` drops it, `Some(Some)` is
@@ -175,6 +183,43 @@ mod tests {
         assert_eq!(back.slices.list, d.slices.list);
         assert!(unchanged(&back));
         assert_eq!(export_resource(&back, &ids), (None, None), "unchanged → keep the raw resource");
+    }
+
+    #[test]
+    fn resizing_at_the_top_left_refreshes_the_auto_slices() {
+        let mut d = Document::new("site.psd", Size::new(120, 90), ColorMode::Rgb, SampleType::U8);
+        d.slices.list.push(Slice { id: 1, rect: Rect::new(10, 10, 60, 40), ..Default::default() });
+        let ids = HashMap::new();
+        let saved = export_resource(&d, &ids).0.flatten().unwrap();
+        let descriptor = SlicesResource::from_bytes(&saved).unwrap().to_descriptor_bytes();
+        for data in [saved, descriptor] {
+            let mut back = d.clone();
+            back.metadata.psd_resources.push((SLICES, String::new(), std::sync::Arc::new(data)));
+            import(&mut back);
+            assert_eq!(export_resource(&back, &ids), (None, None));
+            // The canvas grows on the right. No stored slice moves.
+            back.size = Size::new(150, 90);
+            let bytes = export_resource(&back, &ids).0.flatten().expect("auto slices must cover the added area");
+            let updated = SlicesResource::from_bytes(&bytes).unwrap();
+            assert_eq!(updated.bounds, [0, 0, 90, 150]);
+            assert!(updated.slices.iter().any(|s| s.origin == 0 && s.rect[2] == 150));
+            assert_eq!(slices_from_psd(Some(&bytes), &back), back.slices);
+        }
+    }
+
+    #[test]
+    fn a_resize_keeps_opaque_resources_and_those_without_editable_slices_or_canvas_bounds() {
+        let auto = SliceRecord { origin: 0, rect: [0, 0, 120, 90], ..Default::default() };
+        let only_auto = SlicesResource { bounds: [0, 0, 90, 120], slices: vec![auto], ..Default::default() };
+        let user = SliceRecord { id: 1, origin: 2, rect: [10, 10, 60, 40], ..Default::default() };
+        let no_bounds = SlicesResource { slices: vec![user], ..Default::default() };
+        for data in [9u32.to_be_bytes().to_vec(), only_auto.to_bytes(), no_bounds.to_descriptor_bytes()] {
+            let mut d = Document::new("site.psd", Size::new(120, 90), ColorMode::Rgb, SampleType::U8);
+            d.metadata.psd_resources.push((SLICES, String::new(), std::sync::Arc::new(data)));
+            import(&mut d);
+            d.size = Size::new(150, 90);
+            assert_eq!(export_resource(&d, &HashMap::new()), (None, None));
+        }
     }
 
     #[test]
