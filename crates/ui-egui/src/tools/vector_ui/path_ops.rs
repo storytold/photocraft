@@ -418,9 +418,10 @@ pub(crate) fn free_transform_points(app: &PhotocraftApp) -> bool {
 
 /// The path the image task bar's Free Transform icon transforms instead of the layer, whatever the
 /// tool (#19686), and `path.transform`'s params that name it, as [`free_transform_path`] builds them.
-/// On the Background, the work or saved path active in the Paths panel; on another pixel layer, the
-/// work or saved path a selected component belongs to (the one Path Selection edits). Other layers
-/// and states were not measured and give `None`, so the icon keeps transforming the layer.
+/// On any pixel layer, the Background included, the work or saved path active in the Paths panel,
+/// clicked on the canvas or not (#28377); on a pixel layer other than the Background also the work
+/// or saved path a selected component belongs to (the one Path Selection edits). Other layers and
+/// states give `None`, so the icon keeps transforming the layer.
 pub(crate) fn task_bar_free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> {
     let st = app.session.active()?;
     let id = st.active_layer?;
@@ -431,9 +432,8 @@ pub(crate) fn task_bar_free_transform_path(app: &PhotocraftApp) -> Option<(Value
     if !matches!(target, PathRef::Work | PathRef::Saved(_)) {
         return None;
     }
-    if st.doc.is_background(id) {
-        selected_document_geometry(app)?;
-    } else if crate::path_components::selected(app)?.0 != target {
+    let active_in_panel = selected_document_geometry(app).is_some();
+    if !active_in_panel && (st.doc.is_background(id) || crate::path_components::selected(app)?.0 != target) {
         return None;
     }
     path.control_bounds()?;
