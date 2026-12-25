@@ -189,6 +189,14 @@ pub(crate) fn settle(app: &mut PhotocraftApp) {
     }
 }
 
+/// Ends the mode as soon as command `id` shows another document: switching back before the next frame must not bring
+/// the comparison back.
+pub(crate) fn settle_after(app: &mut PhotocraftApp, id: &str) {
+    if id == "document.activate" {
+        settle(app);
+    }
+}
+
 /// The regions that ran before the change show it in the next pass, and assistive technology hears `message`.
 fn changed(app: &mut PhotocraftApp, message: &str) {
     app.commands_run += 1;
@@ -418,6 +426,8 @@ pub(crate) fn displayed(ctx: &egui::Context, before: Arc<Document>) -> Arc<Docum
 
 /// The canvas of the compared document this pass.
 pub(crate) struct CompareCanvas<'a> {
+    /// This is the active document's own canvas, the one that shows the comparison.
+    pub shows: bool,
     pub rect: Rect,
     pub view: &'a CanvasView,
     pub output: Option<u32>,
@@ -435,7 +445,7 @@ pub(crate) struct CompareCanvas<'a> {
 /// The opened image left of the line, and the line, over the picture of the active document's own canvas. `frame` gives
 /// the display the canvas picture's grid and edge.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareCanvas<'_>, frame: impl for<'d> Fn(RasterDisplay<'d>) -> RasterDisplay<'d>) {
-    let Some(compare) = shown(app).copied() else { return };
+    let Some(compare) = shown(app).copied().filter(|_| canvas.shows) else { return };
     let Some(state) = app.session.active() else { return };
     let position = compare.position.unwrap_or_else(|| image_centre(canvas.view, state.doc.size));
     let before = match app.session.before_image() {

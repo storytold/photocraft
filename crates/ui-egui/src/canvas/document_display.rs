@@ -275,6 +275,12 @@ fn checker_cells(app: &PhotocraftApp) -> Option<(f32, [[u8; 3]; 2])> {
     grid.square().map(|square| (square, grid.colors()))
 }
 
+/// The checkerboard mixed under the opened image of a comparison, as the picture of `doc` mixes its own.
+fn compared_checker(app: &PhotocraftApp, doc: &Document, view: &CanvasView, ppp: f32) -> Option<BakedChecker> {
+    let (cell, colors) = checker_cells(app).filter(|_| doc.depth != photocraft_doc::SampleType::F32)?;
+    BakedChecker::of(view, ppp, cell, colors)
+}
+
 /// The room Fit on Screen leaves around the document on each side, in screen pixels: 11, and 10 in a Bitmap document,
 /// as the reference application measures it.
 const FIT_MARGIN_PX: f32 = 11.0;
@@ -588,21 +594,19 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         }
         pasteboards(app, ui, body.rect, idx, border, label.clone());
         let scroll_bar = scroll_bar_thickness(app, ui);
-        if primary && app.session.active_index() == Some(idx) {
-            let cells = checker_cells(app).filter(|_| !pattern && doc.depth != photocraft_doc::SampleType::F32);
-            let canvas = super::compare_split::CompareCanvas {
-                rect: body.rect,
-                view: &space.view,
-                output,
-                label: &label,
-                grid: checker.is_some(),
-                checker: cells.and_then(|(cell, colors)| BakedChecker::of(&space.view, ppp, cell, colors)),
-                gpu: !on_cpu,
-                scroll_bar,
-            };
-            let frame = Frame { checker: checker.as_ref(), edge: border == PageBorder::Line, mapping: None, pattern, region: None, region_fill: None };
-            super::compare_split::show(app, ui, &canvas, |display| frame.apply(display));
-        }
+        let canvas = super::compare_split::CompareCanvas {
+            shows: primary && app.session.active_index() == Some(idx),
+            rect: body.rect,
+            view: &space.view,
+            output,
+            label: &label,
+            grid: checker.is_some(),
+            checker: compared_checker(app, doc, &space.view, ppp).filter(|_| !pattern),
+            gpu: !on_cpu,
+            scroll_bar,
+        };
+        let frame = Frame { checker: checker.as_ref(), edge: border == PageBorder::Line, mapping: None, pattern, region: None, region_fill: None };
+        super::compare_split::show(app, ui, &canvas, |display| frame.apply(display));
         let ruler = ruler_guide(&body.env);
         super::rulers::guide_pointer(ui.ctx(), &space.view, ruler);
         guides = super::rulers::show(app, ui, host, ruler);
