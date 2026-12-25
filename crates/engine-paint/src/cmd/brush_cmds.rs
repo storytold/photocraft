@@ -1791,6 +1791,17 @@ fn upsert(s: &mut Session, preset: BrushPreset, new: bool, at: Option<usize>) ->
         let at = at.map_or(lib.len(), |at| at.min(lib.len()));
         lib.insert(at, preset);
         let occurrence = occurrence_of(lib, at);
+        // A name no other preset had is not tracked by tip source, so the references to a preset of that name that now
+        // comes after the new one move up with it. The ones tracked by source are set again afterwards.
+        let name = lib[at].name.clone();
+        for (_, _, nth) in s.tools.tool_presets.iter_mut().filter(|(_, n, nth)| n.eq_ignore_ascii_case(&name) && *nth >= occurrence) {
+            *nth += 1;
+        }
+        for (_, nth) in
+            s.tools.followed_presets.iter_mut().filter_map(|f| f.now.as_mut()).filter(|(n, nth)| n.eq_ignore_ascii_case(&name) && *nth >= occurrence)
+        {
+            *nth += 1;
+        }
         s.brush_presets_changed();
         occurrence
     })
@@ -1825,7 +1836,10 @@ fn presets_save(s: &mut Session, p: &Value) -> Result<Value> {
         None => false,
         Some(v) => v.as_bool().ok_or_else(|| bad(cmd, "`newPreset` must be true or false"))?,
     };
-    let (at, group, folder) = match new_preset_place(s, p, cmd)? {
+    // The place is for a preset the save adds; a save that replaces one leaves it where it is and ignores the place.
+    let adds = new_preset || !s.tools.presets.iter().any(|x| x.name.eq_ignore_ascii_case(&name));
+    let place = if adds { new_preset_place(s, p, cmd)? } else { None };
+    let (at, group, folder) = match place {
         Some((at, group, folder)) => (Some(at), group, folder),
         None => (None, String::new(), Vec::new()),
     };
@@ -2751,7 +2765,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "brush.presets.save",
             "Save Brush Preset",
-            r##"{"name":string,"brush":{…BrushSettings}?=current brush,"captureSize":bool=true (false: picking it keeps the tool's size),"toolSettings":bool=true (false: picking it keeps the tool's mode, opacity, flow and pressure buttons),"color":bool=false (picking it sets the foreground to the current foreground),"newPreset":bool=false (a name in use: false replaces the first preset of that name, true adds another one),"after":string? (an added preset goes right after this one, in its group and folder),"afterOccurrence":number=0 (which of the presets named `after`),"group":string? (instead of `after`: an added preset goes to the end of this group),"folder":[string]? (a folder path in `group`)} (without a place an added preset goes to the end of the list)"##,
+            r##"{"name":string,"brush":{…BrushSettings}?=current brush,"captureSize":bool=true (false: picking it keeps the tool's size),"toolSettings":bool=true (false: picking it keeps the tool's mode, opacity, flow and pressure buttons),"color":bool=false (picking it sets the foreground to the current foreground),"newPreset":bool=false (a name in use: false replaces the first preset of that name, true adds another one),"after":string? (an added preset goes right after this one, in its group and folder),"afterOccurrence":number=0 (which of the presets named `after`),"group":string? (instead of `after`: an added preset goes to the end of this group),"folder":[string]? (a folder path in `group`)} (without a place an added preset goes to the end of the list; a save that replaces a preset ignores `after`, `afterOccurrence`, `group` and `folder`)"##,
             always,
             presets_save,
             true

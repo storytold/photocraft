@@ -13,7 +13,7 @@ use photocraft_paint::{BrushPreset, BrushSettings, TipShape};
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::brush_panel::brushes::{BrushKey, current_key};
+use crate::brush_panel::brushes::{BrushKey, current_key, last_in_group};
 use crate::dialogs::params;
 use crate::state::Tool;
 use crate::theme::Tokens;
@@ -255,9 +255,14 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
         p["brush"] = brush.clone();
     }
     match serde_json::from_value(captured["place"].clone()) {
+        // The group row names the group as its first preset stores it; the engine puts the new one after the last preset
+        // stored under the name it is given, so it gets that of the last preset the row shows. A group or folder emptied
+        // while the dialog was open is no place: the new one goes to the end, and does not bring the group back.
         Ok(Some(BrushKey::Folder { group, folder })) => {
-            p["group"] = json!(group);
-            p["folder"] = json!(folder);
+            if let Some(last) = last_in_group(&app.session.tools.presets, &group, &folder) {
+                p["group"] = json!(last.group);
+                p["folder"] = json!(folder);
+            }
         }
         // A preset deleted while the dialog was open is no place: the new one goes to the end.
         Ok(Some(key)) if key.preset_in(&app.session.tools.presets).is_some() => {
@@ -269,6 +274,10 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
         _ => {}
     }
     let outcome = app.run("brush.presets.save", p);
+    if outcome.is_ok() {
+        // The new preset is the current one: the Brushes panel shows it, not the row it was made from.
+        app.ui.brushes_selection = None;
+    }
     super::alerts::report(app, outcome);
 }
 

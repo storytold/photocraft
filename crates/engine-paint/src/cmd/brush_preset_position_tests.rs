@@ -40,3 +40,48 @@ fn a_new_preset_goes_after_the_named_one_into_the_group_or_to_the_end() {
     }
     assert_eq!(s.tools.presets, before);
 }
+
+/// A preset added before the only preset of its name makes that one the second: what the other tools set aside and the
+/// shell follows stays on it.
+#[test]
+fn a_preset_added_before_the_one_of_its_name_leaves_the_set_aside_references_on_it() {
+    let mut s = crate::session();
+    let row = |name: &str| BrushPreset {
+        name: name.into(),
+        brush: BrushSettings::default(),
+        builtin: false,
+        group: String::new(),
+        folder: Vec::new(),
+        captures: Default::default(),
+    };
+    *s.tools.presets = std::sync::Arc::new(vec![row("A"), row("Same")]);
+    s.tools.tool_presets = vec![("eraser".into(), "same".into(), 0)];
+    s.tools.followed_presets = vec![photocraft_engine_core::FollowedPreset { noted: ("Same".into(), 0), now: Some(("Same".into(), 0)) }];
+    s.execute("brush.presets.save", json!({"name": "Same", "newPreset": true, "after": "A"})).unwrap();
+    assert_eq!(s.tools.current_preset_occurrence, 0);
+    assert_eq!(s.tools.tool_presets, [("eraser".to_string(), "same".to_string(), 1)]);
+    assert_eq!(s.tools.followed_presets[0].now, Some(("Same".to_string(), 1)));
+}
+
+/// A save that replaces a preset leaves it in its place and group: the place is for the one a save adds.
+#[test]
+fn a_replacing_save_ignores_the_place() {
+    let mut s = crate::session();
+    let row = |name: &str, group: &str| BrushPreset {
+        name: name.into(),
+        brush: BrushSettings::default(),
+        builtin: false,
+        group: group.into(),
+        folder: Vec::new(),
+        captures: Default::default(),
+    };
+    *s.tools.presets = std::sync::Arc::new(vec![row("A", "One"), row("B", "One"), row("C", "Two")]);
+    for place in [json!({"after": "C"}), json!({"after": "Nobody"}), json!({"group": "Two"})] {
+        let mut p = place.clone();
+        p["name"] = json!("A");
+        s.execute("brush.presets.save", p).unwrap();
+        let names: Vec<&str> = s.tools.presets.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["A", "B", "C"], "{place}");
+        assert_ne!(s.tools.presets[0].group, "Two", "{place}");
+    }
+}

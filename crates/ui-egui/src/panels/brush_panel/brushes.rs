@@ -178,6 +178,12 @@ fn parent_of(presets: &[BrushPreset], p: &BrushPreset) -> BrushKey {
     BrushKey::Folder { group: group_raw(presets, p).to_string(), folder: path_of(p).to_vec() }
 }
 
+/// The last preset, in library order, that the group row `group` and `folder` shows (the folder's subfolders included);
+/// `None` once no preset is left in it.
+pub(crate) fn last_in_group<'a>(presets: &'a [BrushPreset], group: &str, folder: &[String]) -> Option<&'a BrushPreset> {
+    presets.iter().rfind(|p| group_raw(presets, p) == group && path_of(p).starts_with(folder))
+}
+
 /// The parts the Brushes panel's rows show: a list shows tip, size, stroke and name; a grid the tips
 /// with their sizes.
 pub(crate) fn parts_of(view: PresetView) -> BrushCardParts {
@@ -365,7 +371,7 @@ fn panel_selection(app: &PhotocraftApp) -> Selection<BrushKey> {
     {
         let mut shown = held.clone();
         shown.items.retain(|key| match key {
-            BrushKey::Folder { group, folder } => presets.iter().any(|p| group_raw(presets, p) == group && path_of(p).starts_with(folder)),
+            BrushKey::Folder { group, folder } => last_in_group(presets, group, folder).is_some(),
             _ => key.preset_in(presets).is_some(),
         });
         // Rows that are gone give the outline back to the current preset; a cleared selection stays clear.
@@ -551,6 +557,10 @@ pub(crate) fn apply_event(app: &mut PhotocraftApp, event: PresetEvent<BrushKey>,
     }
     match app.run(id, params) {
         Ok(reply) => {
+            // The panel's own selection holds the deleted row by name and occurrence, which a same-named preset takes over.
+            if id == "brush.presets.delete" {
+                app.ui.brushes_selection = None;
+            }
             if id == "brush.presets.move" {
                 announce_move(app, &reply);
             }
