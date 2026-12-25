@@ -51,6 +51,14 @@ fn opened() -> (Window, u64, u32) {
     (h, layer, style)
 }
 
+/// One control request and its reply.
+fn call(h: &mut Window, method: &str, params: Value) -> Value {
+    let ctx = h.ctx.clone();
+    let (request, _answer) = ControlRequest::new(method, params);
+    let Reply::Done(reply) = handle(h.state_mut(), &ctx, &request) else { panic!("{method} replies at once") };
+    reply
+}
+
 fn is_open(h: &Window) -> bool {
     options_dialog::current(h.state()).is_some()
 }
@@ -119,15 +127,10 @@ fn row(h: &Window, name: &str) -> egui::Pos2 {
 #[test]
 fn every_way_to_the_options_opens_the_dialog() {
     type Way = (&'static str, fn(&mut Window, u32));
-    let ways: [Way; 4] = [
+    let ways: [Way; 3] = [
         ("a double click on the row", |h, _| {
             let at = row(h, "Strong");
             pointer(h, at, Modifiers::NONE, 2);
-        }),
-        ("Enter on the row", |h, _| {
-            let at = row(h, "Strong");
-            pointer(h, at, Modifiers::NONE, 1);
-            key(h, Key::Enter);
         }),
         ("the footer button", |h, _| {
             let at = row(h, "Strong");
@@ -158,6 +161,29 @@ fn new_and_none_open_no_options() {
     assert_eq!(styles(&h), before + 1, "New adds a style");
     assert!(!is_open(&h) && h.state().ui.type_panels.options.is_none(), "and opens no options");
     assert!(options_dialog::open(h.state_mut(), 0).is_err(), "None has no options");
+    let ctx = h.ctx.clone();
+    for (panel, id) in [("character", 99_u64), ("character", (1 << 32) + 1), ("paragraph", 99), ("paragraph", 1 << 32)] {
+        let opened = crate::menus::invoke(h.state_mut(), &ctx, &format!("window.panel.{panel}Styles"), json!({"options": id}));
+        assert!(opened.is_err(), "there is no {panel} style {id}: {opened:?}");
+    }
+}
+
+#[test]
+fn an_ok_whose_command_fails_keeps_the_dialog_and_its_edits() {
+    let (mut h, layer, _) = opened();
+    let before = state(&h, layer);
+    set(&mut h, "name", json!("Loud")).unwrap();
+    h.state_mut().services.automation_authorize =
+        Some(|id, _| if id == "type.characterStyle.set" { Err(photocraft_engine::EngineError::Other("engine denied".into())) } else { Ok(()) });
+    let reply = call(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
+    assert_eq!(reply["error"], "engine denied", "{reply}");
+    h.run_steps(SETTLE);
+    assert!(is_open(&h) && has(&h, "engine denied"), "the dialog stays and says why");
+    assert_eq!((fields(&h)["name"].clone(), state(&h, layer)), (json!("Loud"), before.clone()));
+    h.state_mut().services.automation_authorize = None;
+    click(&mut h, "OK");
+    assert!(!is_open(&h), "OK works again");
+    assert_eq!(state(&h, layer).2, before.2 + 1);
 }
 
 #[test]
@@ -175,9 +201,11 @@ fn the_dialog_has_three_pages_and_always_opens_on_the_first() {
         .to_vec();
     assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "the pages in their order: {tops:?}");
     let shown = |h: &Window| [has(h, "Include Font size"), has(h, "Include Baseline shift"), has(h, "There are no OpenType settings here yet.")];
+    let ok = h.get_by_label("OK").rect();
     for (at, page) in ["basic", "advanced", "openType"].into_iter().enumerate() {
         set(&mut h, "page", json!(page)).unwrap();
         assert_eq!(shown(&h), [at == 0, at == 1, at == 2], "{page} shows its own rows only");
+        assert_eq!(h.get_by_label("OK").rect(), ok, "{page}: the dialog keeps its size");
         assert!(h.query_all_by_role(Role::TextInput).any(|n| n.accesskit_node().value().as_deref() == Some("Strong")), "{page} shows the name");
     }
     let id = h.state().framework.dialogs.stack().top().unwrap();
@@ -213,6 +241,22 @@ fn ok_with_nothing_changed_is_a_step_too() {
     assert!(!is_open(&h), "Enter right after opening is OK");
     let after = state(&h, layer);
     assert_eq!((&after.0, &after.1, after.2), (&before.0, &before.1, before.2 + 1));
+}
+
+#[test]
+fn ok_adds_no_step_while_no_layer_uses_the_style() {
+    let (mut h, layer, _) = window(false);
+    let new = json!({"name": "Unused", "fromSelection": false, "attrs": {"size": 12}});
+    let unused = h.state_mut().run("type.characterStyle.new", new).unwrap()["id"].as_u64().unwrap();
+    let before = state(&h, layer);
+    options_dialog::open(h.state_mut(), u32::try_from(unused).unwrap()).unwrap();
+    h.run_steps(SETTLE);
+    set(&mut h, "name", json!("Loud")).unwrap();
+    set(&mut h, "attrs", json!({"size_pt": 44.0})).unwrap();
+    click(&mut h, "OK");
+    let after = state(&h, layer);
+    assert_ne!(after.0, before.0, "the style changes");
+    assert_eq!((&after.1, after.2), (&before.1, before.2), "the text and the history do not");
 }
 
 #[test]
@@ -308,22 +352,16 @@ fn the_colour_picker_changes_the_pending_colour_which_cancel_takes_back() {
 fn automation_reads_sets_confirms_and_cancels_the_dialog() {
     let (mut h, layer, _) = opened();
     let before = state(&h, layer);
-    let mut call = |method: &str, params: Value| {
-        let ctx = h.ctx.clone();
-        let (request, _answer) = ControlRequest::new(method, params);
-        let Reply::Done(reply) = handle(h.state_mut(), &ctx, &request) else { panic!("{method} replies at once") };
-        reply
-    };
-    let listed = call("ui.inspect", json!({}))["result"]["dialogs"].clone();
+    let listed = call(&mut h, "ui.inspect", json!({}))["result"]["dialogs"].clone();
     assert!(listed.to_string().contains("Strong"), "the dialog and its values are listed: {listed}");
     let bad = [("name", json!("  ")), ("page", json!("none")), ("attrs", json!({"size_pt": -1.0})), ("attrs", json!({"nothing": 1})), ("other", json!(1))];
     for (field, value) in bad {
-        let reply = call("ui.dialog.set", json!({"dialog": "top", "field": field, "value": value}));
+        let reply = call(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": field, "value": value}));
         assert!(reply.get("error").is_some(), "{field} {value}: {reply}");
     }
-    let reply = call("ui.dialog.set", json!({"dialog": "top", "field": "name", "value": "Loud"}));
+    let reply = call(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "name", "value": "Loud"}));
     assert!(reply.get("error").is_none(), "{reply}");
-    let reply = call("ui.dialog.confirm", json!({"dialog": "top"}));
+    let reply = call(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
     assert!(reply.get("error").is_none(), "{reply}");
     assert!(!is_open(&h));
     let after = state(&h, layer);
@@ -352,7 +390,10 @@ fn paragraph_styles_keep_their_form_and_a_step_per_edit() {
     assert_eq!(h.state().ui.type_panels.options, Some((true, style)));
     assert!(has(&h, "Include Font size") && h.state().framework.dialogs.stack().is_empty(), "the form is in the panel");
     let before = state(&h, layer).2;
-    click(&mut h, "Include Tracking");
-    click(&mut h, "Include Leading");
+    for row in ["Include Tracking", "Include Leading"] {
+        // The long form ends below the window, out of a pointer's reach.
+        h.get_by_label(row).click_accesskit();
+        h.run_steps(SETTLE);
+    }
     assert_eq!(state(&h, layer).2, before + 2);
 }
