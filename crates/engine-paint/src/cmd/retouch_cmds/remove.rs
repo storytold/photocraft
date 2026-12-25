@@ -289,9 +289,12 @@ fn run_remove(doc: &mut Document, plan: &Plan, p: &Value, ctx: &crate::jobs::Job
             }
         }
     };
-    // A no-op without the fill or a history step, as the other retouch tools on an empty layer. A
-    // new layer with nothing to sample would come out empty, so it needs no fill either.
-    if (plan.new_layer || !composite) && alpha_index(&fmt).is_some_and(|a| img.data.chunks_exact(img.ch).all(|px| px.get(a).is_none_or(|v| *v <= 0.0))) {
+    // A no-op without the fill or a history step, as the other retouch tools on an empty layer. An
+    // ordinary layer's new layer with nothing to sample would come out empty, so it needs no fill
+    // either. A Smart Object stroke sampling the composite adds its layer all the same (#12555).
+    if ((plan.new_layer && !plan.smart) || !composite)
+        && alpha_index(&fmt).is_some_and(|a| img.data.chunks_exact(img.ch).all(|px| px.get(a).is_none_or(|v| *v <= 0.0)))
+    {
         return Ok(None);
     }
     let (w, h) = (win.width() as usize, win.height() as usize);
