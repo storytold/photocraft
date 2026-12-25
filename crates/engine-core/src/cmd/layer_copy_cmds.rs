@@ -1116,7 +1116,15 @@ fn land_copies(
             place = crate::layer_place::Place::AboveNew;
         }
         for l in layers {
+            let clipped = l.clipped;
             let id = crate::layer_place::insert_new(doc, above, l, place);
+            // Duplicate Layer releases the clip group above the copy instead of joining it (#32898); a drag joins it.
+            if duplicated && !crate::clip_group::clipped_above(doc, id).is_empty() {
+                if let Some(copy) = doc.layer_mut(id) {
+                    copy.clipped = clipped;
+                }
+                crate::clip_group::release_above_copy(doc, id);
+            }
             place = crate::layer_place::Place::AboveNew;
             above = Some(id);
             new.push(id);
@@ -1409,7 +1417,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Copy Layers to Document",
         menu: &[],
         shortcut: None,
-        params: r##"{"document":index (destination),"layers":[id,…]?=the source's selected layers,"source":index?=active,"selectionOnly":bool=false (copy selected pixels from one raster layer),"center":bool=false (centre on the destination's canvas),"centerOutside":bool=false (centre only copies that would land wholly off the destination's canvas; without `artboard`, a destination whose active layer is inside an artboard takes the copies into that artboard as `artboard` does; with a layer outside every artboard or an artboard itself active there, or no layer active, and without `center` or `at`, one layer with pixels is not centred and goes into the topmost artboard that takes more than a tenth of its width and of its height; artboards copied without other layers, `center`, `at` or `offset` land right of the destination's artboards and layers, or of their own source position when it has no artboard; a copied artboard past the canvas grows it; layers that all come from one artboard count from its origin instead of the canvas's, unless `center`, `at` or `offset` places them),"at":[x,y]? (centre the copies on this point),"offset":[dx,dy]?=[0,0] (from their place in the source),"name":str? (one layer: the copy's name),"activate":bool=true (false: the active document stays active),"artboard":str? (an artboard of the destination, by name, the topmost of that name: the copies go inside it at their source position (from their own artboard's origin when they all come from one) offset by its origin, centred in it when that puts them wholly off it),"artboardId":int? (the same by layer id, instead of `artboard`: exact when several artboards share a name)}"##,
+        params: r##"{"document":index (destination),"layers":[id,…]?=the source's selected layers,"source":index?=active,"selectionOnly":bool=false (copy selected pixels from one raster layer),"center":bool=false (centre on the destination's canvas),"centerOutside":bool=false (this is Duplicate Layer: a copy, other than an artboard, that lands right below clipped layers releases them, whether or not it is centred; centre only copies that would land wholly off the destination's canvas; without `artboard`, a destination whose active layer is inside an artboard takes the copies into that artboard as `artboard` does; with a layer outside every artboard or an artboard itself active there, or no layer active, and without `center` or `at`, one layer with pixels is not centred and goes into the topmost artboard that takes more than a tenth of its width and of its height; artboards copied without other layers, `center`, `at` or `offset` land right of the destination's artboards and layers, or of their own source position when it has no artboard; a copied artboard past the canvas grows it; layers that all come from one artboard count from its origin instead of the canvas's, unless `center`, `at` or `offset` places them),"at":[x,y]? (centre the copies on this point),"offset":[dx,dy]?=[0,0] (from their place in the source),"name":str? (one layer: the copy's name),"activate":bool=true (false: the active document stays active),"artboard":str? (an artboard of the destination, by name, the topmost of that name: the copies go inside it at their source position (from their own artboard's origin when they all come from one) offset by its origin, centred in it when that puts them wholly off it),"artboardId":int? (the same by layer id, instead of `artboard`: exact when several artboards share a name)}"##,
         enabled,
         run: copy_to_document,
         journal: true,
