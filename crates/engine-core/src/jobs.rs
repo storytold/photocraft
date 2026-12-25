@@ -1969,10 +1969,13 @@ impl Session {
         // Crystallize and Reduce Noise too, for their empty-layer refusal (#27719, #31760): `admit`
         // judges the layer before the drop, and a drop that could not allocate a tile can leave it empty.
         let requires_pixels = crate::filters::requires_pixels(id);
+        // Posterize too: a piece dropped beside the canvas can leave its layer empty (#25893).
+        let posterize = id == crate::adjust_cmds::POSTERIZE_ID;
         let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
             || id == "edit.fill"
             || crate::channel_cmds::FILL_KEY_IDS.contains(&id)
             || requires_pixels
+            || posterize
         {
             self.active.and_then(|index| {
                 self.docs

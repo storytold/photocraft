@@ -136,6 +136,10 @@ impl Session {
         if id == "image.adjustments.levels" && crate::float_cmds::drops_for(self, id) {
             crate::adjust_params::levels_pick_refusal(self, &run_params)?;
         }
+        // Posterize on an empty layer likewise (#25893).
+        if id == crate::adjust_cmds::POSTERIZE_ID && crate::float_cmds::drops_for(self, id) {
+            crate::adjust_cmds::posterize_empty_refusal(self, &run_params)?;
+        }
         // Selective Color on an empty pixel layer likewise (#26545).
         if id == crate::adjust_cmds::SELECTIVE_COLOR_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::selective_color_refusal(self, &run_params)?;
