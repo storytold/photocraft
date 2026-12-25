@@ -558,10 +558,15 @@ fn duplicate_shares_tiles_and_damages_only_the_copy() {
         s.execute("edit.undo", json!({})).unwrap();
         assert!(doc(&s).layer(copy).is_none());
         assert_eq!(render(&s), shown);
-        // A clipping base's copy goes between it and its clipped layer and becomes their base.
+        // A clipping base's copy goes between it and its clipped layer, which is released (#32898) and shows in full.
         let clipped = rect_layer(&mut s, Rect::new(0, 0, 50, 50));
         s.execute("layer.setProps", json!({"layer": clipped.0, "clipped": true})).unwrap();
         s.execute("layer.duplicate", json!({"layer": a.0})).unwrap();
+        assert!(damage(&s).is_none_or(|r| r.contains_rect(&Rect::new(0, 0, 50, 50))), "{depth}-bit: the released layer");
+        s.execute("edit.undo", json!({})).unwrap();
+        // The Move tool's copy keeps the clipping and becomes the layer's base.
+        s.execute("layer.select", json!({"layer": a.0})).unwrap();
+        s.execute("layer.duplicate", json!({"withLinks": true})).unwrap();
         assert_eq!(damage(&s), None, "{depth}-bit: a new clipping base");
     }
 }
