@@ -1,7 +1,8 @@
 //! The canvas layer context menu (#307): right-click with the Move tool, or ⌘/Ctrl+right-click
 //! with any tool (and a plain right-click with the Frame tool, #13885), lists the layers with
 //! visible pixels under the pointer, topmost first, as Photoshop does. Choosing one selects it.
-//! The Move tool's and the ⌘/Ctrl picker also list, before each layer, the artboard and groups
+//! A plain right-click inside an artboard with the Artboard tool lists them too (#33167).
+//! The Move tool's, the Artboard tool's and the ⌘/Ctrl picker also list, before each layer, the artboard and groups
 //! that hold it (whether or not they have pixels there), so they can be selected from the canvas
 //! too (#9951, `hierarchy_rows`). A plain right-click with the Move tool ends the list with
 //! Isolate Layers (#27740).
@@ -33,6 +34,16 @@ pub fn row_id(layer: u64) -> String {
 /// unmeasured and keeps its Cmd+right-click layer list.
 pub fn is_gradient_ctrl_gesture(tool: Tool, mods: Mods) -> bool {
     tool == Tool::Gradient && mods.cmd && !cfg!(target_os = "macos")
+}
+
+/// Is this the Artboard tool's plain right-click inside a board (#33167)? It opens the Move tool's list, ended by
+/// Isolate Layers. A macOS Control-click is a plain right-click. With other keys held, or outside the boards, it was
+/// not measured and keeps what it did.
+pub fn is_artboard_gesture(app: &PhotocraftApp, tool: Tool, mods: Mods, [x, y]: [f64; 2]) -> bool {
+    let inside = |r: photocraft_geom::Rect| (f64::from(r.x0)..f64::from(r.x1)).contains(&x) && (f64::from(r.y0)..f64::from(r.y1)).contains(&y);
+    tool == Tool::Artboard
+        && Mods { ctrl: false, ..mods } == Mods::NONE
+        && app.session.active().is_some_and(|st| st.doc.artboards().iter().any(|(_, _, board)| inside(board.rect)))
 }
 
 /// Does a right-click with `tool` and `mods` open the layer menu (rather than the tool's own)?

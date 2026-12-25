@@ -612,7 +612,7 @@ fn take_type_background_release(app: &PhotocraftApp, doc: [f64; 2]) -> bool {
 
 /// The popup a context press (a press its tool refused, or a press with no tool use) of `tool` with
 /// `mods` held at document point `doc` opens, in the order the canvas menus have: the brush mode
-/// menu; the layer list of Cmd or the Move tool (the pasteboard colour menu off the image without
+/// menu; the layer list of Cmd, the Move tool or the Artboard tool inside a board (the pasteboard colour menu off the image without
 /// Cmd); nothing over a Magnetic Lasso border being drawn; a pending crop's menu, also outside the
 /// image; the pasteboard menu; the view menu of the Zoom and Hand tools; the Brush Preset picker of
 /// the painting tools; and the tool's own menu, the type edit menu or the type layer menu. Guide
@@ -658,6 +658,12 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
         }
         if crate::layer_pick_ui::select_topmost(app, doc[0], doc[1]) {
             return None;
+        }
+    }
+    if crate::layer_pick_ui::is_artboard_gesture(app, tool, mods, doc) {
+        let layers = crate::layer_pick_ui::layers_at(app, doc[0], doc[1]);
+        if !layers.is_empty() {
+            return Some(ContextPopup::Menu(MenuKind::Layers { layers, depth: Vec::new(), isolate: true }));
         }
     }
     if crate::layer_pick_ui::is_gesture(tool, mods) {
