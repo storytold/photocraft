@@ -459,6 +459,10 @@ mod arrange_closed_pane_tests;
 mod arrange_keeps_zoom_tests;
 
 #[cfg(test)]
+#[path = "document_tab_consolidate_enabled_tests.rs"]
+mod document_tab_consolidate_enabled_tests;
+
+#[cfg(test)]
 #[path = "status_bar_in_document_area_tests.rs"]
 mod status_bar_in_document_area_tests;
 
