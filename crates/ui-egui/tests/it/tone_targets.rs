@@ -643,6 +643,7 @@ fn explicit_pixels_action_bypasses_current_alpha_target() {
         photocraft_engine::adjust_params::CurvesEyedropper::NeutralGray,
         [0.0; 3],
         ColorMode::Rgb,
+        Some(SampleType::U8),
     )
     .unwrap();
     sample_at(&mut h, 4.0, 4.0);
@@ -1246,6 +1247,7 @@ fn review_mask_action_context_matches_the_addressed_layer() {
                 photocraft_engine::adjust_params::CurvesEyedropper::White,
                 [expected; 3],
                 ColorMode::Grayscale,
+                Some(depth),
             )
             .unwrap();
             let got = photocraft_engine::adjust_params::from_params(kind, &p, None, ColorMode::Grayscale).unwrap();

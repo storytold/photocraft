@@ -4,7 +4,8 @@ use super::*;
 
 #[test]
 fn black_then_gray_eyedropper_matches_reference_gammas_and_pixels() {
-    let pick = |base: &Value, picker, rgb: [u8; 3]| levels_eyedropper(base, picker, rgb.map(|v| f32::from(v) / 255.0), ColorMode::Rgb).unwrap();
+    let pick =
+        |base: &Value, picker, rgb: [u8; 3]| levels_eyedropper(base, picker, rgb.map(|v| f32::from(v) / 255.0), ColorMode::Rgb, Some(SampleType::U8)).unwrap();
     let black = pick(&json!({}), CurvesEyedropper::Black, [48; 3]);
     let gray = pick(&to_params(&black), CurvesEyedropper::NeutralGray, [30, 60, 90]);
 
@@ -51,7 +52,8 @@ fn black_then_gray_eyedropper_matches_reference_gammas_and_pixels() {
 
 #[test]
 fn neutral_sample_keeps_gammas_at_one_and_grayscale_rejects_gray_picker() {
-    let pick = |base: &Value, picker, rgb: [u8; 3]| levels_eyedropper(base, picker, rgb.map(|v| f32::from(v) / 255.0), ColorMode::Rgb).unwrap();
+    let pick =
+        |base: &Value, picker, rgb: [u8; 3]| levels_eyedropper(base, picker, rgb.map(|v| f32::from(v) / 255.0), ColorMode::Rgb, Some(SampleType::U8)).unwrap();
     let black = pick(&json!({}), CurvesEyedropper::Black, [48; 3]);
 
     for base in [json!({}), to_params(&black)] {
@@ -72,12 +74,13 @@ fn neutral_sample_keeps_gammas_at_one_and_grayscale_rejects_gray_picker() {
         assert!((channel.gamma - 1.0).abs() < 1e-4);
     }
 
-    assert!(levels_eyedropper(&json!({}), CurvesEyedropper::NeutralGray, [0.5; 3], ColorMode::Grayscale).is_err());
+    assert!(levels_eyedropper(&json!({}), CurvesEyedropper::NeutralGray, [0.5; 3], ColorMode::Grayscale, Some(SampleType::U8)).is_err());
 }
 
 #[test]
 fn gray_eyedropper_clamps_above_white_point_and_respects_output_range() {
-    let pick = |base: &Value, picker, rgb: [u8; 3]| levels_eyedropper(base, picker, rgb.map(|v| f32::from(v) / 255.0), ColorMode::Rgb).unwrap();
+    let pick =
+        |base: &Value, picker, rgb: [u8; 3]| levels_eyedropper(base, picker, rgb.map(|v| f32::from(v) / 255.0), ColorMode::Rgb, Some(SampleType::U8)).unwrap();
     let white = pick(&json!({}), CurvesEyedropper::White, [208; 3]);
     let gray = pick(&to_params(&white), CurvesEyedropper::NeutralGray, [220, 160, 100]);
     let Adjustment::Levels { per_channel, .. } = gray else { panic!("expected Levels") };
@@ -106,7 +109,7 @@ fn minimum_width_ranges_reset_tinted_gamma_on_neutral_midpoint() {
             "green": {"inBlack": in_black, "gamma": 0.6, "inWhite": in_white},
             "blue": {"inBlack": in_black, "gamma": 1.5, "inWhite": in_white},
         });
-        let neutral = levels_eyedropper(&base, CurvesEyedropper::NeutralGray, [f32::from(mid) / 255.0; 3], ColorMode::Rgb).unwrap();
+        let neutral = levels_eyedropper(&base, CurvesEyedropper::NeutralGray, [f32::from(mid) / 255.0; 3], ColorMode::Rgb, Some(SampleType::U8)).unwrap();
         let Adjustment::Levels { per_channel, .. } = neutral else { panic!("expected Levels") };
         for channel in per_channel {
             assert!((channel.gamma - 1.0).abs() < 1e-4, "range [{in_black}, {in_white}] midpoint {mid} left gamma {}", channel.gamma);
@@ -129,7 +132,7 @@ fn fractional_interior_neutral_samples_keep_gamma_at_one() {
     for base in [json!({}), tinted, compressed] {
         for level in [0.5f32, 254.5] {
             let sample = [level / 255.0; 3];
-            let gray = levels_eyedropper(&base, CurvesEyedropper::NeutralGray, sample, ColorMode::Rgb).unwrap();
+            let gray = levels_eyedropper(&base, CurvesEyedropper::NeutralGray, sample, ColorMode::Rgb, Some(SampleType::U8)).unwrap();
             let Adjustment::Levels { per_channel, .. } = gray else { panic!("expected Levels") };
             for channel in per_channel {
                 assert!((channel.gamma - 1.0).abs() < 1e-4, "fractional neutral {level}/255 produced gamma {}", channel.gamma);
@@ -143,7 +146,7 @@ fn unclipped_dark_samples_neutralize_through_shadow_toe() {
     for (sample_u8, expected_u8) in [([10u8, 60, 90], 52u8), ([4, 40, 40], 32)] {
         let sample = sample_u8.map(|v| f32::from(v) / 255.0);
         let target = rgb_luma(sample);
-        let gray = levels_eyedropper(&json!({}), CurvesEyedropper::NeutralGray, sample, ColorMode::Rgb).unwrap();
+        let gray = levels_eyedropper(&json!({}), CurvesEyedropper::NeutralGray, sample, ColorMode::Rgb, Some(SampleType::U8)).unwrap();
         let Adjustment::Levels { per_channel, .. } = gray else { panic!("expected Levels") };
 
         // Continuous compositor output matches the luma target on every channel, including red
@@ -170,7 +173,8 @@ fn unclipped_dark_samples_neutralize_through_shadow_toe() {
 
 #[test]
 fn endpoint_clipping_neutral_pick_resets_tinted_gammas_but_preserves_degenerate_output_span() {
-    let pick = |base: &Value, picker, rgb: [u8; 3]| levels_eyedropper(base, picker, rgb.map(|v| f32::from(v) / 255.0), ColorMode::Rgb).unwrap();
+    let pick =
+        |base: &Value, picker, rgb: [u8; 3]| levels_eyedropper(base, picker, rgb.map(|v| f32::from(v) / 255.0), ColorMode::Rgb, Some(SampleType::U8)).unwrap();
 
     // Tinted after Black=48, then picking a neutral sample below the black point resets to 1.00.
     let black = pick(&json!({}), CurvesEyedropper::Black, [48; 3]);
@@ -241,7 +245,7 @@ fn repeat_gray_pick_preserves_highlight_gammas_above_input_white() {
         assert!((value - 1.4).abs() < 1e-3, "base sample should render near 1.4, got {:?}", render(&before));
     }
 
-    let gray = levels_eyedropper(&base, CurvesEyedropper::NeutralGray, sample, ColorMode::Rgb).unwrap();
+    let gray = levels_eyedropper(&base, CurvesEyedropper::NeutralGray, sample, ColorMode::Rgb, Some(SampleType::F32)).unwrap();
     let Adjustment::Levels { per_channel, .. } = &gray else { panic!("expected Levels") };
     for (channel, expected) in per_channel.iter().zip([1.0f32, gamma, gamma]) {
         assert!((channel.gamma - expected).abs() < 1e-4, "gamma {expected:.4} changed to {:.4}", channel.gamma);
@@ -257,7 +261,7 @@ fn gray_pick_uses_threshold_for_equal_input_endpoints() {
         "red": {"inBlack": 128, "inWhite": 128, "gamma": 2.0},
     });
     let sample = [128.25f32 / 255.0, 128.0 / 255.0, 128.0 / 255.0];
-    let gray = levels_eyedropper(&base, CurvesEyedropper::NeutralGray, sample, ColorMode::Rgb).unwrap();
+    let gray = levels_eyedropper(&base, CurvesEyedropper::NeutralGray, sample, ColorMode::Rgb, Some(SampleType::U8)).unwrap();
     let Adjustment::Levels { per_channel, .. } = gray else { panic!("expected Levels") };
 
     let target = rgb_luma([0.0, 128.0 / 255.0, 128.0 / 255.0]);
@@ -272,12 +276,46 @@ fn gray_pick_uses_threshold_for_equal_input_endpoints() {
 }
 
 #[test]
+fn gray_pick_on_a_float_document_thresholds_at_in_black() {
+    // A 32-bit document with red's empty input range and output white 127.5: the float renderer
+    // steps at the black point itself (levels_float), so the sample above it stretches to the
+    // output white and the gray pick keeps [0.5, 0.5, 0.5] neutral, where the 8-bit grid puts
+    // stretched red at zero and would drive green and blue down to its luma.
+    let base = json!({
+        "red": {"inBlack": 128, "inWhite": 128, "outWhite": 127.5},
+    });
+    let sample = [128.25f32 / 255.0, 0.5, 0.5];
+    let gray = levels_eyedropper(&base, CurvesEyedropper::NeutralGray, sample, ColorMode::Rgb, Some(SampleType::F32)).unwrap();
+    let Adjustment::Levels { per_channel, .. } = gray else { panic!("expected Levels") };
+    for channel in &per_channel {
+        assert!((channel.gamma - 1.0).abs() < 1e-4, "float document left gamma {}", channel.gamma);
+    }
+    for (channel, v) in per_channel.iter().zip(sample) {
+        let out = photocraft_compose::adjust::levels_float(channel, v);
+        assert!((out - 0.5).abs() < 1e-3, "float document rendered {out}, not neutral 0.5");
+    }
+
+    // The same pick on an 8-bit document still steps on the 8-bit grid: stretched red is zero,
+    // the target is the luma of [0, 0.5, 0.5], and green and blue take the gamma that reaches it.
+    let eight = levels_eyedropper(&base, CurvesEyedropper::NeutralGray, sample, ColorMode::Rgb, Some(SampleType::U8)).unwrap();
+    let Adjustment::Levels { per_channel, .. } = eight else { panic!("expected Levels") };
+    let target = rgb_luma([0.0, 0.5, 0.5]);
+    assert!((target - 0.3937).abs() < 1e-3, "8-bit target drifted to {target}");
+    for channel in &per_channel[1..] {
+        let out = photocraft_compose::adjust::levels(channel, 0.5);
+        assert!((out - target).abs() < 1e-3, "8-bit green/blue rendered {out}, expected {target}");
+    }
+    let red = photocraft_compose::adjust::levels_q(&per_channel[0], 128.25 / 255.0, Some(255.0));
+    assert!(red < 1e-4, "8-bit red threshold rendered {red}");
+}
+
+#[test]
 fn gray_pick_keeps_prior_gamma_when_target_above_output_span() {
     let base = json!({
         "green": {"outWhite": 51, "gamma": 1.8},
     });
     let sample = [0.5f32; 3];
-    let gray = levels_eyedropper(&base, CurvesEyedropper::NeutralGray, sample, ColorMode::Rgb).unwrap();
+    let gray = levels_eyedropper(&base, CurvesEyedropper::NeutralGray, sample, ColorMode::Rgb, Some(SampleType::U8)).unwrap();
     let Adjustment::Levels { per_channel, .. } = gray else { panic!("expected Levels") };
 
     let target = rgb_luma([0.5, 0.1, 0.5]);
@@ -307,7 +345,7 @@ fn narrow_output_span_neutral_pick_sets_exact_unit_gamma() {
     ];
 
     for (label, base, sample) in cases {
-        let gray = levels_eyedropper(&base, CurvesEyedropper::NeutralGray, sample, ColorMode::Rgb).unwrap();
+        let gray = levels_eyedropper(&base, CurvesEyedropper::NeutralGray, sample, ColorMode::Rgb, Some(SampleType::U8)).unwrap();
         let Adjustment::Levels { per_channel, .. } = gray else { panic!("expected Levels") };
         for channel in per_channel {
             assert_eq!(channel.gamma, 1.0, "{label}: expected exact gamma 1.0, got {}", channel.gamma);
@@ -324,7 +362,7 @@ fn non_finite_sample_and_degenerate_ranges_preserve_prior_gamma() {
             set_levels_gamma(&mut ch, sample, target);
             assert_eq!(ch.gamma, 1.75, "non-finite sample {sample} with target {target} changed gamma");
         }
-        assert!(levels_eyedropper(&json!({}), CurvesEyedropper::NeutralGray, [sample, 0.5, 0.5], ColorMode::Rgb).is_err());
+        assert!(levels_eyedropper(&json!({}), CurvesEyedropper::NeutralGray, [sample, 0.5, 0.5], ColorMode::Rgb, Some(SampleType::U8)).is_err());
     }
 
     // Degenerate input ranges or output spans leave prior tinted gamma untouched.
@@ -346,7 +384,7 @@ fn non_finite_sample_and_degenerate_ranges_preserve_prior_gamma() {
         "green": {"gamma": 0.6, "outBlack": 0, "outWhite": 255},
         "blue": {"gamma": 1.5, "outBlack": 0, "outWhite": 255},
     });
-    let gray = levels_eyedropper(&mixed, CurvesEyedropper::NeutralGray, [128.0 / 255.0; 3], ColorMode::Rgb).unwrap();
+    let gray = levels_eyedropper(&mixed, CurvesEyedropper::NeutralGray, [128.0 / 255.0; 3], ColorMode::Rgb, Some(SampleType::U8)).unwrap();
     let Adjustment::Levels { per_channel, .. } = gray else { panic!("expected Levels") };
     assert!((per_channel[0].gamma - 2.0).abs() < 1e-3, "degenerate red changed gamma to {}", per_channel[0].gamma);
     assert_eq!(per_channel[1].gamma, 1.0);

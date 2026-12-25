@@ -478,7 +478,8 @@ pub(crate) fn pick(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
             .and_then(|a| a.ok_or_else(|| photocraft_engine::EngineError::Other("missing eyedropper adjustment".into())))
     } else {
         let Some(sample) = crate::canvas::composite_color(app, at[0], at[1]) else { return true };
-        photocraft_engine::adjust_params::adjustment_eyedropper(&kind, &base, eyedropper, sample, mode)
+        let depth = app.session.active().map(|d| d.doc.depth);
+        photocraft_engine::adjust_params::adjustment_eyedropper(&kind, &base, eyedropper, sample, mode, depth)
     };
     let adjustment = match adjustment {
         Ok(adjustment) => adjustment,

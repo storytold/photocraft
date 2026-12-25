@@ -15,7 +15,7 @@ use std::{
     sync::{LazyLock, Mutex, MutexGuard, PoisonError},
 };
 
-use photocraft_color::ColorMode;
+use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::adjust::{
     CURVE_MAP_LEN, CurvePoint, HUE_SATURATION_COLORIZE_DEFAULTS, HUE_SATURATION_MASTER_DEFAULTS, HueRange, LevelsChannel, ToneSpace, curve_map,
     curve_map_outputs,
@@ -1278,13 +1278,14 @@ fn set_levels_gamma(c: &mut LevelsChannel, sample: f32, target: f32) {
 }
 
 /// Photoshop's Levels eyedroppers on the Levels in `base` (params, as for `from_params`), from a
-/// colour sample of the image the Levels adjust. RGB: Set Black/White Point move each channel's
+/// colour sample of the image the Levels adjust, in a document of `depth` (`None`: unknown,
+/// rendered as 8-bit). RGB: Set Black/White Point move each channel's
 /// input black/white to the sample's value in that channel, so the sample maps to the output
 /// black/white; Set Neutral Gray Point sets each channel's midtone gamma so the channel maps to
 /// the sample's luma after the existing black/white endpoints, removing the cast while keeping
 /// its brightness. A new white point clears those channel gammas and keeps the composite.
 /// Grayscale picks move only the composite input.
-pub fn levels_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3], mode: ColorMode) -> Result<Adjustment> {
+pub fn levels_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3], mode: ColorMode, depth: Option<SampleType>) -> Result<Adjustment> {
     const CMD: &str = "levels eyedropper";
     check_eyedropper(CMD, picker, sample, mode)?;
     let mut adjustment = from_params("levels", base, None, mode)?;
@@ -1310,17 +1311,36 @@ pub fn levels_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3
         }
         CurvesEyedropper::NeutralGray => {
             // Preserve the luma of the sample after each channel's existing black/white endpoints
-            // (with neutral gamma = 1), so a prior black or white pick stays in effect.
+            // (with neutral gamma = 1), so a prior black or white pick stays in effect. The
+            // renderer's whole-level quantum for this document (adjustment_quantum): integer
+            // depths step on whole levels, the 32-bit document's `None` steps at the black point
+            // itself; an unknown depth renders as 8-bit.
+            let quantum = depth.map(photocraft_compose::adjustment_quantum).unwrap_or(Some(255.0));
             let stretched = |c: &LevelsChannel, v: f32| {
                 let range = c.in_white - c.in_black;
                 let u = if range > 1e-6 {
                     ((v - c.in_black) / range).clamp(0.0, 1.0)
                 } else {
-                    // Match `levels_q`'s threshold for an empty or reversed input range.
-                    let q = 255.0;
-                    let threshold = ((c.in_black * q + 1e-3).floor() + 0.5) / q;
-                    let vq = (v * q).round() / q;
-                    if vq > threshold { 1.0 } else { 0.0 }
+                    // Match the renderer's threshold for an empty or reversed input range:
+                    // the float renderer steps at the black point itself (levels_float), the
+                    // integer depths at the black point's whole level on their quantum grid
+                    // (levels_q).
+                    match quantum {
+                        None => {
+                            if v > c.in_black {
+                                1.0
+                            } else {
+                                0.0
+                            }
+                        }
+                        Some(q) => {
+                            // The small allowance keeps a whole level that f32 stores a hair
+                            // low (128 / 255 · 255) on its own sample.
+                            let threshold = ((c.in_black * q + 1e-3).floor() + 0.5) / q;
+                            let vq = (v * q).round() / q;
+                            if vq > threshold { 1.0 } else { 0.0 }
+                        }
+                    }
                 };
                 c.out_black + u * (c.out_white - c.out_black)
             };
@@ -1357,10 +1377,17 @@ pub fn levels_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3
 }
 
 /// The eyedropper of adjustment `kind` ("levels" or "curves"): [`levels_eyedropper`] or
-/// [`curves_eyedropper`].
-pub fn adjustment_eyedropper(kind: &str, base: &Value, picker: CurvesEyedropper, sample: [f32; 3], mode: ColorMode) -> Result<Adjustment> {
+/// [`curves_eyedropper`], in a document of `depth` (`None`: unknown, rendered as 8-bit).
+pub fn adjustment_eyedropper(
+    kind: &str,
+    base: &Value,
+    picker: CurvesEyedropper,
+    sample: [f32; 3],
+    mode: ColorMode,
+    depth: Option<SampleType>,
+) -> Result<Adjustment> {
     match kind {
-        "levels" => levels_eyedropper(base, picker, sample, mode),
+        "levels" => levels_eyedropper(base, picker, sample, mode, depth),
         "curves" => curves_eyedropper(base, picker, sample, mode),
         _ => Err(bad(EYEDROPPER, "`eyedropper` applies to Levels and Curves only")),
     }
@@ -1427,7 +1454,7 @@ pub fn eyedropper_from_params(s: &crate::Session, kind: &str, p: &Value) -> Resu
     if let Some(o) = base.as_object_mut() {
         o.remove("eyedropper");
     }
-    adjustment_eyedropper(kind, &base, picker, sample, d.doc.mode).map(Some)
+    adjustment_eyedropper(kind, &base, picker, sample, d.doc.mode, Some(d.doc.depth)).map(Some)
 }
 
 /// The Image > Adjustments picker: a mask/alpha/Quick Mask is sampled directly in gray levels,
@@ -1459,7 +1486,7 @@ pub fn destructive_eyedropper(s: &crate::Session, kind: &str, p: &Value) -> Resu
     if let Some(o) = base.as_object_mut() {
         o.remove("eyedropper");
     }
-    adjustment_eyedropper(kind, &base, picker, sample, ColorMode::Grayscale).map(Some)
+    adjustment_eyedropper(kind, &base, picker, sample, ColorMode::Grayscale, Some(surface.format().sample)).map(Some)
 }
 
 /// The `eyedropper` param of `layer.setAdjustment` on Levels or Curves adjustment layer `layer`:
@@ -1486,7 +1513,7 @@ pub fn layer_eyedropper(s: &crate::Session, layer: photocraft_doc::LayerId, p: &
     }
     let current = if user_keys(&rest).is_empty() { adj.clone() } else { from_command_params(kind, &rest, Some(adj), d.doc.mode)? };
     let (picker, sample) = eyedropper_sample(&d.doc, Some(layer), e, None)?;
-    adjustment_eyedropper(kind, &to_params(&current), picker, sample, d.doc.mode).map(Some)
+    adjustment_eyedropper(kind, &to_params(&current), picker, sample, d.doc.mode, Some(d.doc.depth)).map(Some)
 }
 
 const EYEDROPPER: &str = "eyedropper";

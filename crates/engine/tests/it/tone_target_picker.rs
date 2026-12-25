@@ -356,9 +356,15 @@ fn review_picker_reads_the_addressed_mask_layer() {
                 for selector in [json!(id.0), json!("Addressed"), json!({"name":"Addressed"})] {
                     let p = json!({"target":"mask","layer":selector,"eyedropper":{"point":"white","at":[8,8]}});
                     let sample = s.active().unwrap().doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(8, 8, 0);
-                    let expected =
-                        adjust_params::adjustment_eyedropper(kind, &json!({}), adjust_params::CurvesEyedropper::White, [sample; 3], ColorMode::Grayscale)
-                            .unwrap();
+                    let expected = adjust_params::adjustment_eyedropper(
+                        kind,
+                        &json!({}),
+                        adjust_params::CurvesEyedropper::White,
+                        [sample; 3],
+                        ColorMode::Grayscale,
+                        Some(depth),
+                    )
+                    .unwrap();
                     assert_eq!(adjust_params::destructive_eyedropper(&s, kind, &p).unwrap(), Some(expected), "{mode:?} {depth:?} {kind}");
                 }
                 s.edit("Active has no mask", |doc, _| {

@@ -4,7 +4,8 @@ use super::*;
 
 #[test]
 fn white_point_clears_a_gray_pick_without_resetting_the_composite() {
-    let pick = |base: &Value, picker, rgb: [u8; 3]| levels_eyedropper(base, picker, rgb.map(|v| f32::from(v) / 255.0), ColorMode::Rgb).unwrap();
+    let pick =
+        |base: &Value, picker, rgb: [u8; 3]| levels_eyedropper(base, picker, rgb.map(|v| f32::from(v) / 255.0), ColorMode::Rgb, Some(SampleType::U8)).unwrap();
     let black = pick(&json!({"gamma": 1.4}), CurvesEyedropper::Black, [48; 3]);
     let gray = pick(&to_params(&black), CurvesEyedropper::NeutralGray, [30, 60, 90]);
     let Adjustment::Levels { master, per_channel: tinted, .. } = &gray else { panic!("expected Levels") };
