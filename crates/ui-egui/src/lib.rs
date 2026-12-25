@@ -40,6 +40,7 @@ pub mod file_open;
 pub mod frame_stages;
 pub mod gpu_memo;
 pub mod gpu_status;
+mod haptics;
 #[cfg(windows)]
 pub mod update_file_claims;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -370,6 +371,8 @@ pub struct PhotocraftApp {
     pub(crate) canvas_tools: canvas::tools::CanvasTools,
     /// Brush/Eraser stroke being drawn, rendered by the engine (see `canvas::LiveStroke`).
     live_stroke: Option<canvas::LiveStroke>,
+    /// The edit of the last strokes while the panels wait to show it (`panels::region_versions::finish_stroke`).
+    pub(crate) waiting_edit: Option<panels::region_versions::WaitingEdit>,
     /// A live stroke just committed with its own pixels: the canvas caches that showed it
     /// refresh only what it drew after the step they showed (`canvas::damage_since`).
     committed_stroke: Option<canvas::CommittedStroke>,
@@ -429,6 +432,8 @@ pub struct PhotocraftApp {
     pub(crate) reorder_preview: Option<layers_panel_ui::ReorderPreview>,
     /// Whether the currently dragged layer is over a valid destination this frame.
     pub(crate) reorder_preview_hit: bool,
+    /// What a haptic mouse last pulsed for.
+    pub(crate) haptics_shown: haptics::Shown,
     /// Patch Tool drag: the healed document at the pointer (`patch_preview`).
     pub(crate) patch_preview: Option<patch_preview::PatchPreview>,
     /// Content-Aware Move drag or box shown with its result (`cam_preview`).
@@ -537,8 +542,11 @@ pub struct PhotocraftApp {
     /// that shows them, with that viewport (#18645).
     pub(crate) properties_transform_rect: Option<(egui::ViewportId, egui::Rect, egui::LayerId)>,
     /// A Properties › Transform field was clicked while a transform box is open: Enter stays in
-    /// the panel instead of committing the box, while Escape still cancels it (#18645).
+    /// the panel instead of committing the box, while Escape still cancels it (#18645). Ctrl/Cmd+A, the digits
+    /// and Tab stay there too (#25387).
     pub(crate) properties_transform_holds_enter: bool,
+    /// The box session whose open warp the options bar applies once the canvas has read this pass's keys (#27831).
+    pub(crate) warp_apply_waits: Option<u64>,
     /// The Color Picker dialog asking for a screen sample: the dialog and the field that took it.
     pub(crate) dialog_dropper: Option<(craft::ui::dialog::DialogId, String)>,
     /// The tool that was active before the foreground or background Color Picker's dropper made the Eyedropper the
@@ -746,6 +754,8 @@ pub struct PhotocraftApp {
     /// Info panel sample cache: ((x, y, revision, Sample Size), composite RGBA).
     info_sample: Option<(InfoSampleKey, [f32; 4])>,
     info_cmyk_sample: Option<(InfoSampleKey, Option<[f32; 4]>)>,
+    /// Whether a shape tool's Alt press finds a colour at the hovered point (`canvas::hover_sample`).
+    alt_hover_sample: Option<canvas::hover_sample::HoverSample>,
     /// Move tool marquee selecting layers (`move_box`).
     pub(crate) layer_box: Option<move_box::LayerBox>,
     /// Pen paths finished, which Undo back to their finish gives back to the Pen
@@ -930,11 +940,17 @@ mod burn_bar_angle_pressure_tests;
 #[cfg(test)]
 mod cam_no_pixels_alert_tests;
 #[cfg(test)]
+mod custom_pixel_aspect_name_tests;
+#[cfg(test)]
 mod define_custom_shape_menu_state_tests;
+#[cfg(test)]
+mod displace_scale_unit_tests;
 #[cfg(test)]
 mod dodge_airbrush_bar_tests;
 #[cfg(test)]
 mod dodge_bar_angle_pressure_tests;
+#[cfg(test)]
+mod dust_and_scratches_slider_scale_tests;
 #[cfg(test)]
 mod export_data_sets_progress_tests;
 #[cfg(test)]

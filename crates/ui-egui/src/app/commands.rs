@@ -580,19 +580,13 @@ impl PhotocraftApp {
             self.perf.stage.command(id, self.perf.command_ms);
         }
         match &r {
-            Ok(_) => {
+            Ok(reply) => {
                 if self.ui.status_error {
                     self.ui.status.clear();
                     self.ui.status_error = false;
                 }
                 self.sync_views();
-                let removed = self.session.take_samplers_removed();
-                if removed > 0 && !self.ui.status_error {
-                    // A canvas-size change (crop, Canvas Size, Image Size, rotation) dropped Color
-                    // Sampler points that fell outside the new canvas (#1046).
-                    self.ui.status = crate::i18n::trn(crate::i18n::current(), removed as u64, "{n} sample point removed", "{n} sample points removed");
-                    self.ui.status_error = false;
-                }
+                self.tell_side_results(id, reply);
             }
             Err(error) => {
                 let e = error.to_string();
@@ -640,6 +634,21 @@ impl PhotocraftApp {
             self.ui.selected_path_saved = false;
             self.ui.vector_mask_target = false;
             self.ui.mask_target = false;
+        }
+    }
+
+    /// Tells in the status bar what a successful command did that the canvas does not show.
+    fn tell_side_results(&mut self, id: &str, reply: &Value) {
+        let removed = self.session.take_samplers_removed();
+        if removed > 0 && !self.ui.status_error {
+            // A canvas-size change (crop, Canvas Size, Image Size, rotation) dropped Color
+            // Sampler points that fell outside the new canvas (#1046).
+            self.ui.status = crate::i18n::trn(crate::i18n::current(), removed as u64, "{n} sample point removed", "{n} sample points removed");
+            self.ui.status_error = false;
+        }
+        if id == "type.loadDefaultTypeStyles" {
+            self.ui.status = loaded_type_styles_status(reply);
+            self.ui.status_error = false;
         }
     }
 
@@ -1017,6 +1026,26 @@ const ADDS_LAYER_MASK: [&str; 5] = [
     "layer.layerMask.fromTransparency",
 ];
 
+/// The status line of Load Default Type Styles (#27923), which changes nothing on the canvas: what it added, or
+/// why it added nothing.
+fn loaded_type_styles_status(reply: &Value) -> String {
+    match reply["reason"].as_str() {
+        Some("noTypeLayer") => return tl!("No type styles were loaded: the document has no type layer").into(),
+        Some("allNamesExist") => return tl!("No type styles were loaded: the document already has styles with these names").into(),
+        Some(_) => return tl!("No type styles were loaded: there are no saved default type styles").into(),
+        None => {}
+    }
+    let lang = crate::i18n::current();
+    let added = [&reply["characterStyles"], &reply["paragraphStyles"]].into_iter().filter_map(Value::as_u64).sum();
+    let kept: usize = reply["skipped"].as_object().map_or(0, |kinds| kinds.values().filter_map(Value::as_array).map(Vec::len).sum());
+    let mut status = crate::i18n::trn(lang, added, "{n} type style loaded", "{n} type styles loaded");
+    if kept > 0 {
+        status.push_str(". ");
+        status.push_str(&crate::i18n::trn(lang, kept as u64, "{n} was kept as the document has it", "{n} were kept as the document has them"));
+    }
+    status
+}
+
 /// The status line of a failed command run: the refusal in the interface language (see [`translated_refusal`], which
 /// leaves out the engine's wrapper), and any other error as the engine gave it.
 pub(crate) fn refusal_status(error: &str) -> String {
@@ -1048,6 +1077,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::adjust_cmds::{BRIGHTNESS_CONTRAST_EMPTY, BRIGHTNESS_CONTRAST_UNAVAILABLE, exposure_mode_refusal_parts};
     use photocraft_engine::commands::GROUP_LOCKED;
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
+    use photocraft_engine::filters::SELECTED_AREA_EMPTY;
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
     use photocraft_engine::smart_cmds::SMART_CONTENTS_OPEN;
     if let Some((before, mode)) = exposure_mode_refusal_parts(error) {
@@ -1071,6 +1101,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         GROUP_LOCKED,
         SMART_CONTENTS_OPEN,
         COLOR_BALANCE_BITMAP_ALERT,
+        SELECTED_AREA_EMPTY,
     ]
     .into_iter()
     .find_map(|reason| {
@@ -1082,6 +1113,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
             CAF_LOCKED_GROUP => tl!("the layer's group is locked, so Content-Aware Fill cannot add a layer to it"),
             GROUP_LOCKED => tl!("Could not complete your request because its group is locked"),
             COLOR_BALANCE_BITMAP_ALERT => tl!("The command \"Color Balance\" is not currently available."),
+            SELECTED_AREA_EMPTY => tl!("Could not complete the command because the selected area is empty."),
             SMART_CONTENTS_OPEN => {
                 tl!("a smart object's contents are open for editing; close the contents document (save it first to keep its edits) before converting it")
             }
@@ -1107,6 +1139,23 @@ mod color_balance_bitmap_alert_tests {
 
         assert!(error.ends_with(COLOR_BALANCE_BITMAP_ALERT));
         assert_eq!(app.ui.status, "Commande Balance des couleurs indisponible");
+    }
+}
+
+#[cfg(test)]
+mod crystallize_empty_layer_alert_tests {
+    use super::*;
+
+    #[test]
+    fn crystallize_on_an_empty_layer_shows_the_translated_message() {
+        const EMPTY: &str = "Could not complete the command because the selected area is empty.";
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 16, "height": 16, "background": "transparent"})).unwrap();
+        let catalog: &'static str = format!("\t{EMPTY}\tLa zone est vide\n").leak();
+        let language = crate::i18n::fixture_lang("fr", catalog);
+        let error = crate::i18n::with_language(language, || app.run("filter.pixelate.crystallize", json!({}))).unwrap_err();
+        assert!(error.ends_with(EMPTY), "the error stays English for automation: {error}");
+        assert_eq!(app.ui.status, "La zone est vide");
     }
 }
 
