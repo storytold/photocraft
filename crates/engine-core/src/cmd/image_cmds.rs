@@ -1459,6 +1459,11 @@ fn has_vibrance(layers: &[Layer]) -> bool {
     layers.iter().any(|layer| is_vibrance(layer) || layer.children().is_some_and(has_vibrance))
 }
 
+/// 32 Bits/Channel still merges a Vibrance layer in a group: discarding it there was not measured (#28452).
+fn vibrance_in_group(layers: &[Layer]) -> bool {
+    layers.iter().any(|layer| layer.children().is_some_and(has_vibrance))
+}
+
 pub(crate) fn has_rgb8_vibrance(doc: &Document) -> bool {
     doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8 && has_vibrance(&doc.layers)
 }
@@ -1612,6 +1617,8 @@ fn convert_depth(s: &mut Session, depth: SampleType, p: &Value) -> Result<Value>
         if depth == SampleType::F32 && has_rgb8_vibrance(doc) {
             if mode_change_flatten(p, "image.mode.bits32")? {
                 crate::color_cmds::flatten_for_conversion(doc, active, "image.mode.bits32")?;
+            } else if p.get("flatten").is_some() && !vibrance_in_group(&doc.layers) {
+                discard_mode_vibrance(doc, active);
             } else {
                 let mut layers = doc.layers.to_vec();
                 merge_mode_vibrance(doc, &mut layers, active, false)?;
@@ -2030,7 +2037,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.mode.bits32",
             "32 Bits/Channel",
             ["Image", "Mode"],
-            r##"{"flatten":bool=false (flatten before converting RGB 8-bit documents with a Vibrance layer)}"##,
+            r##"{"flatten":bool (RGB 8-bit documents with a Vibrance layer: true flattens the image first; false discards the Vibrance layer and keeps the other layers; without it, or with a Vibrance layer in a group unless true, a visible Vibrance layer is merged with the layers below it)}"##,
             bit_depth_enabled,
             |s, p| convert_depth(s, SampleType::F32, p)
         ),
@@ -2049,6 +2056,10 @@ mod mode_indexed_bit_depth_tests;
 #[cfg(test)]
 #[path = "mode_change_vibrance_layer_tests.rs"]
 mod mode_change_vibrance_layer_tests;
+
+#[cfg(test)]
+#[path = "mode_32bit_discard_keeps_layers_tests.rs"]
+mod mode_32bit_discard_keeps_layers_tests;
 
 #[cfg(test)]
 mod tests;
