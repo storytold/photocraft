@@ -327,8 +327,10 @@ pub(crate) fn remove_stays_pending(o: &crate::state::ToolOptions, mods: Mods) ->
     !o.remove_after_each_stroke || o.remove_subtract || mods.alt
 }
 
-/// [`finish_stroke`], with a History Brush stroke's options as they were at the press.
+/// [`finish_stroke`], with a History Brush stroke's options as they were at the press, or params added to an Art History
+/// Brush stroke's.
 pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], mods: Mods, line: bool, history: Option<Value>) -> bool {
+    let art_history_extra = history.clone().filter(|_| tool == Tool::ArtHistoryBrush);
     let o = app.ui.tool_options.clone();
     let pts = if tool == Tool::ArtHistoryBrush { json!(art_history_points(app, points, &o)) } else { dab_points(app, tool, points) };
     // Which Remove stroke writes its fill to a new layer above a Smart Object (#12555), settled
@@ -470,6 +472,9 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
     alt_swap(tool, mods.alt, &mut p);
     // The layer mask, an alpha channel or the Quick Mask when targeted, as the Brush paints.
     p["target"] = crate::canvas::paint_target(app);
+    if let (Some(p), Some(Value::Object(extra))) = (p.as_object_mut(), art_history_extra) {
+        p.extend(extra);
+    }
     p["points"] = if p["brush"]["buildUp"].as_bool() == Some(true) && photocraft_engine::retouch_cmds::history_eraser_takes_time(&app.session, &p, cmd) {
         json!(app.stylus.stroke_points(points))
     } else {

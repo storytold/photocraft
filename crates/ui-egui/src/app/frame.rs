@@ -172,6 +172,7 @@ impl PhotocraftApp {
     /// Shared UI body.
     pub fn ui_frame(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        crate::canvas::paint_tool::note_press(&ctx);
         // A real UI pass, not a hidden `run_logic` tick, which leaves these input values stale:
         // only this phase counts toward settling.
         #[cfg(not(target_arch = "wasm32"))]
