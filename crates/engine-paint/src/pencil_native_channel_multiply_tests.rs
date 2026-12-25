@@ -91,9 +91,11 @@ fn cmyk_channels_multiply_by_ink() {
 /// #32735: one targeted channel is multiplied by the colour's grey level, `a` and `b` without a neutral middle.
 #[test]
 fn one_lab_channel_is_a_plain_product_with_the_level() {
-    for (depth, full, tolerance, want) in [(8, 255.0, 2.0, [47.0, 57.0, 59.0]), (16, 65535.0, 300.0, [12124.0, 14516.0, 15220.0])] {
+    for (depth, full, tolerance, want) in [(8, 255.0, 2.0, [47.0, 57.0, 59.0]), (16, 65535.0, 20.0, [12124.0, 14516.0, 15220.0])] {
         for (channel, want) in want.into_iter().enumerate() {
             let (mut before, after) = multiply("lab", depth, TOP, RED, &[channel], 1);
+            // 16-bit `a` and `b` count 256 steps per unit from -128: their full scale is 65280.
+            let full = if depth == 16 && channel > 0 { 65280.0 } else { full };
             assert_near(&after[channel..=channel], &[want], full, tolerance, &format!("{depth} bit, channel {channel}"));
             before[channel] = after[channel];
             assert_eq!(before, after, "the other channels stay");
@@ -108,4 +110,16 @@ fn the_lab_composite_multiplies_in_its_own_values() {
     assert_near(&after[..3], &[67.0, 215.0, 208.0], 255.0, 2.0, "8 bit");
     let (_, after) = multiply("lab", 16, TOP, RED, &[], 1);
     assert_near(&after[..3], &[17118.0, 54969.0, 53157.0], 65535.0, 300.0, "16 bit");
+}
+
+/// Multiply with a neutral colour keeps a neutral `a` and `b` (the middle is exactly 128/255), stroke after stroke, in
+/// 16 bit where the stored value shows a drift of half a level.
+#[test]
+fn a_neutral_colour_keeps_a_neutral_lab_composite() {
+    for color in [[255, 255, 255], [128, 128, 128], [0, 0, 0]] {
+        let (before, after) = multiply("lab", 16, [128, 128, 128], color, &[], 10);
+        for i in 1..3 {
+            assert!((after[i] - before[i]).abs() * 65280.0 <= 1.0, "{color:?}, channel {i}: {} -> {}", before[i] * 65280.0, after[i] * 65280.0);
+        }
+    }
 }
