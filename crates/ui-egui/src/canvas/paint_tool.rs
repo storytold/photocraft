@@ -805,7 +805,7 @@ impl CanvasTool for PaintTool<'_> {
             // stroke keeps it too, as if the button were released there (#17608): pen strokes and Airbrush
             // (Build-up) were not measured and keep the discard, as do Mixer Brush and the other cancel reasons.
             // An Art History Brush stroke is kept with a mouse and a pen (#31976), a mouse Color Replacement stroke
-            // as the Brush's (#33310); Build-up does nothing in that tool.
+            // as the Brush's (#33310); that tool has no Airbrush, so Build-up does not count.
             let mouse = app.stylus.feed.get().is_none();
             let keeps = |stroke: &PaintStroke| match stroke.tool {
                 Tool::ArtHistoryBrush => true,

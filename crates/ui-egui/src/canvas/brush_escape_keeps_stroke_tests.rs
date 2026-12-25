@@ -271,7 +271,7 @@ fn escape_during_a_pen_stroke_still_discards() {
 }
 
 /// #33310: Escape ends a Color Replacement stroke as a release there does, the rest of the drag paints nothing and one
-/// Undo takes the kept part back. A Build-up setting does not count: it does nothing in this tool.
+/// Undo takes the kept part back. A Build-up setting does not count: this tool has no Airbrush.
 #[test]
 fn escape_keeps_the_color_replacement_stroke_like_a_release_there() {
     let replacing = || {
