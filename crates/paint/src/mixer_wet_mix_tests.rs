@@ -23,6 +23,9 @@ const VERY_WET: [(i32, [i32; 3]); 4] = [(105, [172, 24, 24]), (210, [145, 31, 23
 /// The tolerance the item allows per channel.
 const TOLERANCE: i32 = 12;
 
+/// The tolerance over all nine wet blends: most points are within 10, Moist right before the edge is the widest.
+const BLEND_TOLERANCE: i32 = 15;
+
 /// The stripe layer: red from x 0 to 200, green from 200 to 400, transparent after.
 fn stripes(fmt: PixelFormat) -> Surface {
     let mut s = Surface::new(fmt);
@@ -93,6 +96,35 @@ fn the_very_wet_stroke_is_darker_and_drags_the_red_further() {
     for x in [105, 300] {
         let (wet, dry) = (rgb8(&very_wet, x, 500), rgb8(&default, x, 500));
         assert!(wet.iter().sum::<i32>() < dry.iter().sum::<i32>(), "x {x}: Very Wet {wet:?} is darker than the default {dry:?}");
+    }
+}
+
+/// The nine wet blend combinations (#33481), measured on the reference application with Smoothing 0 %: Wet, Load, Mix
+/// and the colours at x 150, 195, 270 and 330. The load's share of the colour follows Mix alone, whatever the Wet;
+/// Wet sets how far the red is dragged into the green.
+#[test]
+fn every_wet_blend_combination_mixes_with_the_canvas_as_measured() {
+    let combinations = [
+        ([10, 5, 50], [[155, 21, 20], [155, 21, 21], [28, 121, 40], [22, 125, 42]]),
+        ([10, 5, 0], [[106, 15, 14], [102, 14, 13], [38, 65, 23], [23, 77, 27]]),
+        ([10, 5, 100], [[220, 30, 30], [220, 30, 30], [30, 180, 60], [30, 180, 60]]),
+        ([50, 50, 50], [[156, 22, 21], [154, 21, 21], [65, 91, 35], [39, 113, 40]]),
+        ([50, 50, 0], [[109, 13, 15], [105, 14, 15], [59, 49, 20], [39, 66, 24]]),
+        ([50, 50, 100], [[220, 30, 30], [220, 30, 30], [60, 158, 55], [36, 176, 60]]),
+        ([100, 50, 50], [[159, 22, 23], [157, 21, 21], [107, 59, 29], [74, 84, 34]]),
+        ([100, 50, 0], [[112, 15, 16], [109, 15, 15], [78, 35, 19], [61, 51, 22]]),
+        ([100, 50, 100], [[220, 30, 30], [220, 30, 30], [136, 97, 42], [88, 134, 50]]),
+    ];
+    let mut stroke = drag(400.0);
+    stroke.brush.smoothing.amount = 0.0;
+    for ([wet, load, mix], reference) in combinations {
+        let m = settings(wet as f32 / 100.0, load as f32 / 100.0, mix as f32 / 100.0);
+        let mut s = stripes(PixelFormat::RGBA8);
+        apply_mixer_stroke(&mut s, None, &stroke, &m, &mut black_load(), None, false).unwrap();
+        for (x, want) in [150, 195, 270, 330].into_iter().zip(reference) {
+            let got = rgb8(&s, x, 400);
+            assert!(off_by(got, want) <= BLEND_TOLERANCE, "{wet}/{load}/{mix} x {x}: {got:?}, the reference {want:?}");
+        }
     }
 }
 

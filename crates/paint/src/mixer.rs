@@ -1,11 +1,13 @@
 //! Mixer Brush: a reservoir of loaded paint plus a pickup well that mixes in canvas colour.
 //!
 //! Model (behavioural, our own): each dab samples the canvas colour under the middle of its
-//! footprint. The pickup colour `P` moves towards it by a share that grows with Wet and Mix. The dab
-//! lays down paint of strength `amount × (1 − mix·wet) + mix·wet` (at `flow`), coloured by the
-//! reservoir `R` and the pickup: `P` weighs `mix·wet`, `R` only `amount × (1 − mix·wet)³`, so a wet
-//! brush mostly carries the canvas paint along and the load tints it (fitted to the reference
-//! application's strokes across colour stripes, #11942). Below 100 % Load the reservoir lasts for a
+//! footprint. The pickup colour `P` moves towards it by a share that grows with Mix and falls with
+//! Wet ([`pickup_step`]), so a wetter brush carries paint further. The dab lays down paint of strength
+//! `amount × (1 − mix·wet) + mix·wet` (at `flow`), coloured by the reservoir `R` and the canvas paint:
+//! the load's share depends on Mix alone once the brush is wet ([`load_share`]), and below
+//! [`FULL_DRAG_WET`] part of the canvas paint stays where it is instead of being dragged
+//! ([`drag_share`]). All three are fitted to the reference application's strokes across colour stripes
+//! in every blend combination (#11942, #33481). Below 100 % Load the reservoir lasts for a
 //! length of stroke (390 px at Load 1 %, 570 px at 5 %, measured; a power law between and above),
 //! not a number of dabs: it paints at full strength that far, then the amount steps down to
 //! [`DRY_STEP`] and fades with the distance travelled ([`DRY_FADE_PX`]), so low Load strokes dry
@@ -19,15 +21,24 @@ use crate::Stroke;
 use crate::retouch::{StrokeTooLarge, alpha_index, apply_dab_stroke, over_native};
 use photocraft_geom::Rect;
 
-/// Fraction of the way the pickup colour moves towards the canvas colour per dab at 100 % Wet and 100 % Mix; less Mix
-/// slows it down by [`PICKUP_MIX_EXPONENT`]. Fitted to the reference application's red-into-green smears (#11942): the
-/// default stroke (Wet 80, Mix 90) fades from the red into the green over about 170 px, a Very Wet one (Wet 100,
-/// Mix 50) drags the red further.
-pub const PICKUP_RATE: f32 = 0.24;
-/// The power of Mix in the pickup rate (see [`PICKUP_RATE`]).
-pub const PICKUP_MIX_EXPONENT: f32 = 1.25;
-/// The power of the dryness `1 − Mix × Wet` in the load's share of a wet dab's colour (see [`load_weight`]).
-pub const LOAD_COLOR_EXPONENT: i32 = 3;
+/// The pickup step (see [`pickup_step`]) is `exp(PICKUP_BASE + PICKUP_MIX × Mix − PICKUP_WET × Wet)`. Fitted to the
+/// reference application's red-into-green smears in all nine wet blend combinations and the default (#11942, #33481).
+pub const PICKUP_BASE: f32 = -1.3;
+/// How much Mix speeds the pickup up (see [`PICKUP_BASE`]).
+pub const PICKUP_MIX: f32 = 0.85;
+/// How much Wet slows the pickup down (see [`PICKUP_BASE`]).
+pub const PICKUP_WET: f32 = 1.26;
+/// The load's share of a wet dab's colour at Mix 0 % (see [`load_share`]).
+pub const LOAD_SHARE: f32 = 0.39;
+/// The power of `1 − Mix` in the load's share (see [`load_share`]).
+pub const LOAD_SHARE_EXPONENT: f32 = 1.08;
+/// From this Wet on the load's share depends on Mix alone (the lowest wet blend measured); below it the share runs
+/// up to the whole colour at Wet 0, so a pen-controlled Wetness has no jump.
+pub const FULL_MIX_WET: f32 = 0.1;
+/// From this Wet on all the canvas paint a dab lays down is dragged along (see [`drag_share`]).
+pub const FULL_DRAG_WET: f32 = 0.65;
+/// How strongly a Wet below [`FULL_DRAG_WET`] holds the canvas paint back at Mix 100 % (see [`drag_share`]).
+pub const DRAG_EXPONENT: f32 = 1.6;
 /// The power of a pixel's coverage in its weight in the colour a dab picks up: the brush picks up from under the
 /// middle of its tip, so the canvas just ahead of a soft tip does not tint the paint before the tip reaches it.
 pub const PICKUP_SAMPLE_POWER: i32 = 6;
@@ -231,19 +242,28 @@ pub(crate) fn pickup_weight(w: f32) -> f32 {
     w.powi(PICKUP_SAMPLE_POWER)
 }
 
-/// The share of the way the pickup moves towards the canvas colour under a dab at `wet` and `mix`.
+/// The share of the way the pickup moves towards the canvas colour under a dab at `wet` and `mix`: quick at a low Wet
+/// and a high Mix, slow at a high Wet, whose stroke therefore carries the paint further.
 #[inline]
 pub(crate) fn pickup_step(wet: f32, mix: f32) -> f32 {
-    PICKUP_RATE * wet * mix.powf(PICKUP_MIX_EXPONENT)
+    (PICKUP_BASE + PICKUP_MIX * mix - PICKUP_WET * wet).exp().min(1.0)
 }
 
-/// The load's weight in the colour of a dab that also carries picked-up paint (whose weight is `mix × wet`): the cube of
-/// the dryness `1 − mix × wet`, so a wet, well-mixed brush lays down mostly the canvas paint it carries and the load
-/// only tints it (Wet 80 / Mix 90: about 3 % of the colour; Wet 100 / Mix 50: about 20 %), as the reference
-/// application measures (#11942). A dry brush (`wet = 0`) carries nothing picked up and paints the load alone.
+/// The full load's share of the colour of a dab over canvas paint; the canvas paint has the rest. It depends on Mix
+/// alone from Wet 10 % on (39 % at Mix 0, 18 % at Mix 50, none at Mix 100), as the reference application measures
+/// (#33481). A dry brush (`wet = 0`) paints the load alone.
 #[inline]
-pub(crate) fn load_weight(amount: f32, wet: f32, mix: f32) -> f32 {
-    amount * (1.0 - mix * wet).max(0.0).powi(LOAD_COLOR_EXPONENT)
+pub(crate) fn load_share(wet: f32, mix: f32) -> f32 {
+    let mixed = (wet / FULL_MIX_WET).clamp(0.0, 1.0);
+    1.0 - mixed * (1.0 - LOAD_SHARE * (1.0 - mix).max(0.0).powf(LOAD_SHARE_EXPONENT))
+}
+
+/// How much of the canvas paint in a dab is the paint the brush carries; the rest is the paint already under each
+/// pixel. A barely wet, fully mixing brush leaves the canvas almost as it is (Wet 10 / Mix 100), a wet one drags
+/// everything along (#33481).
+#[inline]
+pub(crate) fn drag_share(wet: f32, mix: f32) -> f32 {
+    (wet / FULL_DRAG_WET).clamp(0.0, 1.0).powf(DRAG_EXPONENT * mix * mix)
 }
 
 /// Paint a Mixer Brush stroke. `sample` is the surface colour is picked up from (the layer itself
@@ -330,7 +350,10 @@ pub fn apply_mixer_dab_region(
     // Far enough past the supply both shares underflow to zero; the load is then simply used up.
     let left = supply_left(load, before);
     amount = if left > 0.0 { amount * supply_left(load, after) / left } else { 0.0 };
+    // What the dab lays down is what the brush picked up before it; what it picks up now colours the
+    // next dab, so paint is dragged along the stroke and does not bleed back over an edge (#33481).
     let mut pickup: Option<Vec<f32>> = state.pickup.map(native);
+    let mut next = None;
     let mut paint = vec![0.0f32; n];
     // Transfer › Wetness / Mix Jitter scale the settings per dab.
     let (wet, mix) = (m.effective_wet(&fp.dab), mix * fp.dab.mix.clamp(0.0, 1.0));
@@ -359,23 +382,21 @@ pub fn apply_mixer_dab_region(
             let ca = asum / wsum.max(1e-6);
             let canvas: Vec<f32> = (0..n).map(|c| if c < nc { acc[c] / asum } else { 1.0 }).collect();
             let step = pickup_step(wet, mix) * ca;
-            pickup = Some(match pickup.take() {
-                None => canvas,
-                Some(p) => p.iter().zip(&canvas).map(|(p, c)| p + (c - p) * step).collect(),
-            });
+            let carried = pickup.get_or_insert_with(|| canvas.clone());
+            next = Some(carried.iter().zip(&canvas).map(|(p, c)| p + (c - p) * step).collect::<Vec<f32>>());
         }
     }
     // Nothing picked up (a transparent canvas under a clean pickup) leaves the load at full
-    // strength, as a dry dab: an empty layer does not thin the paint (#11944). The load's strength
-    // (how much paint the dab lays down) and its weight in the colour are apart: a wet dab lays down
-    // as much paint as before, mostly of the colour it picked up (#11942).
-    let (strength, wr) = match (&res, &pickup) {
+    // strength, as a dry dab: an empty layer does not thin the paint (#11944). The strength (how much
+    // paint the dab lays down) and the weight in the colour are apart: a wet dab lays down as much
+    // paint as a dry one, mostly of the canvas colour (#11942).
+    let (load_strength, wr) = match (&res, &pickup) {
         (None, _) => (0.0, 0.0),
         (Some(_), None) => (amount, amount),
-        (Some(_), Some(_)) => (amount * (1.0 - mix * wet), load_weight(amount, wet, mix)),
+        (Some(_), Some(_)) => (amount * (1.0 - mix * wet), amount * load_share(wet, mix)),
     };
-    let wp = if pickup.is_some() { mix * wet } else { 0.0 };
-    let (strength, total) = (strength + wp, wr + wp);
+    let (canvas_strength, wp) = if pickup.is_some() { (mix * wet, 1.0 - load_share(wet, mix)) } else { (0.0, 0.0) };
+    let (strength, total) = (load_strength + canvas_strength, wr + wp);
     if total > 1e-6 && strength > 1e-6 {
         for c in 0..n {
             let rv = res.as_ref().map_or(0.0, |v| v[c]);
@@ -383,45 +404,59 @@ pub fn apply_mixer_dab_region(
             paint[c] = (rv * wr + pv * wp) / total;
         }
         let dep = strength.min(1.0) * flow;
-        // The share of the load in a cell of a sampled tip: its strength and its weight in the colour both scale with
-        // the cell's alpha.
-        let load_strength = strength - wp;
+        // The share of the canvas paint that stays under its own pixel instead of being dragged.
+        let stays = 1.0 - drag_share(wet, mix);
         let mut local = vec![0.0; n];
-        let mut mixed = vec![0.0; n];
+        let mut mixed = paint.clone();
         for y in r.y0..r.y1 {
             for x in r.x0..r.x1 {
-                let k = fp.at(x, y) * dep;
-                if k > 0.0 {
-                    if let Some(load) = &state.spatial {
-                        let loaded = load_at(load, &fp.dab, x as f32 + 0.5, y as f32 + 0.5);
-                        from_rgba_into(&fmt, loaded, &mut local);
-                        let local_wr = wr * loaded[3];
-                        let local_total = local_wr + wp;
-                        let local_strength = load_strength * loaded[3] + wp;
-                        if local_total > 1e-6 && local_strength > 1e-6 {
-                            for (c, value) in mixed.iter_mut().enumerate() {
-                                *value = (local.get(c).copied().unwrap_or(0.0) * local_wr
-                                    + pickup.as_ref().and_then(|p| p.get(c)).copied().unwrap_or(0.0) * wp)
-                                    / local_total;
-                            }
-                            if let Some(ai) = a
-                                && let Some(alpha) = mixed.get_mut(ai)
-                            {
-                                *alpha = 1.0;
-                            }
-                            over_native(&fmt, work.px_mut(x, y), &mixed, fp.at(x, y) * local_strength.min(1.0) * flow, lock_transparency);
-                        }
-                    } else {
-                        over_native(&fmt, work.px_mut(x, y), &paint, k, lock_transparency);
+                let cover = fp.at(x, y);
+                let mut k = cover * dep;
+                if k <= 0.0 {
+                    continue;
+                }
+                let mut pixel_total = total;
+                // The share of the load in a cell of a sampled tip: its strength and its weight in the colour both
+                // scale with the cell's alpha.
+                if let Some(load) = &state.spatial {
+                    let loaded = load_at(load, &fp.dab, x as f32 + 0.5, y as f32 + 0.5);
+                    from_rgba_into(&fmt, loaded, &mut local);
+                    let local_wr = wr * loaded[3];
+                    let local_strength = load_strength * loaded[3] + canvas_strength;
+                    pixel_total = local_wr + wp;
+                    if pixel_total <= 1e-6 || local_strength <= 1e-6 {
+                        continue;
+                    }
+                    for (c, value) in mixed.iter_mut().enumerate() {
+                        *value = (local.get(c).copied().unwrap_or(0.0) * local_wr + pickup.as_ref().and_then(|p| p.get(c)).copied().unwrap_or(0.0) * wp)
+                            / pixel_total;
+                    }
+                    if let Some(ai) = a
+                        && let Some(alpha) = mixed.get_mut(ai)
+                    {
+                        *alpha = 1.0;
+                    }
+                    k = cover * local_strength.min(1.0) * flow;
+                } else if stays > 0.0 {
+                    mixed.copy_from_slice(&paint);
+                }
+                if stays > 0.0
+                    && let Some(carried) = &pickup
+                {
+                    let px = sample.unwrap_or(work).px(x, y);
+                    let kept = stays * a.map_or(1.0, |ai| px[ai]) * wp / pixel_total;
+                    for c in 0..nc {
+                        mixed[c] += (px[c] - carried[c]) * kept;
                     }
                 }
+                over_native(&fmt, work.px_mut(x, y), &mixed, k, lock_transparency);
             }
         }
     }
     state.travelled = after;
     state.last_dab = Some((fp.index, x, y));
     state.amount = amount;
-    state.pickup = pickup.map(|p| to_rgba(&fmt, &p));
+    state.pickup = next.or(pickup).map(|p| to_rgba(&fmt, &p));
 }
 
 #[cfg(test)]
