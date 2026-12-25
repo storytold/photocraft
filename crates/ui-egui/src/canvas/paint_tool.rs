@@ -72,6 +72,14 @@ pub(crate) struct PaintStroke {
     /// The press came from a pen, by the pointer's own kind: with Windows Ink the tablet feed reads
     /// nothing, so the feed alone does not tell a pen from a mouse.
     pub(crate) pen: bool,
+    /// Where the pointer pressed, before a guide moved it (`guide_snapped`). A Pencil ⇧ constraint
+    /// reads the hand's movement from here, not from the guide's.
+    raw_start: [f64; 2],
+    /// The pointer position, before a guide moved it, behind the stroke's last point.
+    raw_last: [f64; 2],
+    /// Where a Pencil ⇧ constraint began on the canvas: the last point painted when ⇧ went down. The
+    /// constraint's own `Axis` runs on the pointer's unsnapped positions.
+    shift_origin: Option<[f64; 2]>,
 }
 
 impl PaintStroke {
@@ -93,7 +101,33 @@ impl PaintStroke {
             background_mouse_line: false,
             pointer_at: None,
             pen: false,
+            raw_start: start,
+            raw_last: start,
+            shift_origin: None,
         }
+    }
+
+    /// The Pencil's ⇧-constrained point for the pointer at `raw` (`snapped` is where the guides put
+    /// it) and the pointer position the stroke now stands at. The lock distance and direction come
+    /// from the pointer's own movement, so a guide near the press cannot turn the line; the guide
+    /// only places the paint, on the locked line through the point ⇧ began at. Without ⇧ the
+    /// guide's point passes through and the lock is dropped.
+    fn constrain_pencil(&mut self, raw: [f64; 2], snapped: [f64; 2], shift: bool, zoom: f32) -> ([f64; 2], [f64; 2]) {
+        let fresh = self.constrain.is_none();
+        let at = crate::stroke_constraint::constrain(self.tool, &mut self.constrain, self.raw_start, self.raw_last, raw, shift, zoom);
+        if !shift {
+            self.shift_origin = None;
+            return (snapped, at);
+        }
+        if fresh || self.shift_origin.is_none() {
+            self.shift_origin = Some(self.points.last().map_or(self.start, |p| [p[0], p[1]]));
+        }
+        let origin = self.shift_origin.unwrap_or(snapped);
+        let painted = match self.constrain.and_then(|axis| axis.dir) {
+            Some(dir) => crate::stroke_constraint::project(origin, dir, snapped),
+            None => origin,
+        };
+        (painted, at)
     }
 
     /// Where the Background Eraser was pressed, including when a ⇧-click line has an earlier point.
@@ -206,13 +240,27 @@ fn brush_doc_point(app: &PhotocraftApp, cx: &ToolContext<'_>, pointer: &ToolPoin
 /// Guides only: the grid and the other targets were not measured, nor were the other painting tools.
 ///
 /// A guide runs along a pixel boundary, where a drag's pieces could fall into the pixel on either side: a point on it
-/// takes the aliased tip's grid, as the press does.
+/// takes the aliased tip's grid, as the press does. Only a point the guide snapping holds on the guide takes it: with
+/// Snap off, the guide's snapping suspended or the guides hidden, a point that happens to lie on a guide stays as it is.
+///
+/// A guide on the canvas's right or bottom edge has no pixel after it, so a point on it takes the last pixel inside.
 fn guide_snapped(app: &PhotocraftApp, cx: &ToolContext<'_>, tool: Tool, at: [f64; 2]) -> [f64; 2] {
+    /// How far a point is moved to ask whether the guide snapping would pull it (document pixels).
+    const PROBE: f64 = 1e-6;
     let Some(st) = app.session.active().filter(|_| tool == Tool::Pencil) else { return at };
-    let p = cx.snap_to(Point::new(at[0], at[1]), SnapKinds::only(SnapKind::Guide));
-    let (x, y) = snap_aliased_tip(app, tool, p.x, p.y);
+    let kinds = SnapKinds::only(SnapKind::Guide);
+    let p = cx.snap_to(Point::new(at[0], at[1]), kinds);
     let guides = &st.doc.guides;
-    [if guides.vertical.contains(&p.x) { x } else { p.x }, if guides.horizontal.contains(&p.y) { y } else { p.y }]
+    // A point the snapping left where it was lies on a guide by chance, unless the snapping would still pull it.
+    let probe = std::cell::LazyCell::new(|| cx.snap_to(Point::new(at[0] + PROBE, at[1] + PROBE), kinds));
+    let on_x = guides.vertical.contains(&p.x) && (p.x != at[0] || probe.x == p.x);
+    let on_y = guides.horizontal.contains(&p.y) && (p.y != at[1] || probe.y == p.y);
+    // The pixel after a guide at the far edge is outside the canvas: aim half a pixel back, which an odd tip takes to
+    // the last column or row and an even tip leaves on the edge.
+    let (width, height) = (f64::from(st.doc.size.width), f64::from(st.doc.size.height));
+    let inside = |v: f64, far: f64| if v == far { v - 0.5 } else { v };
+    let (x, y) = snap_aliased_tip(app, tool, inside(p.x, width), inside(p.y, height));
+    [if on_x { x } else { p.x }, if on_y { y } else { p.y }]
 }
 
 /// Ends the running stroke without a commit.
@@ -462,6 +510,7 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     let erase = secondary == SecondaryUse::Erase || tool == Tool::Eraser || (clear && (tool != Tool::Pencil || app.held_erase));
     // A 1 px pencil line depends on the pixels, not where inside the pixel the click landed
     // (#4071). Snap both ends of the stroke to the aliased tip's grid.
+    let raw = at;
     let at = guide_snapped(app, cx, tool, at);
     let (x, y) = snap_aliased_tip(app, tool, at[0], at[1]);
     // ⇧-click connects to the last endpoint, including its pen pressure (#2827), so the renderer
@@ -497,6 +546,11 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     };
     let mut stroke = PaintStroke::new(tool, from.map_or([x, y], |p| [p[0], p[1]]), points, mods, erase);
     stroke.clear = clear;
+    // The press is the stroke's last point, also after a ⇧-click line's start.
+    stroke.raw_last = raw;
+    if from.is_none() {
+        stroke.raw_start = raw;
+    }
     stroke.line = from.is_some();
     stroke.pen = pointer.kind == PointerKind::Pen;
     // A stored Clear or Behind that the target refuses paints as Normal (#17552), so it chains
@@ -600,15 +654,21 @@ impl CanvasTool for PaintTool<'_> {
             state.discard_background_connection_on_drag(pointer.pos, cx.slop);
             let Some(stroke) = state.stroke.as_mut() else { return };
             let Some(at) = brush_doc_point(app, cx, pointer, stroke.tool, stroke.pen) else { return };
+            let raw = at;
             let at = guide_snapped(app, cx, stroke.tool, at);
             let now_ms = pointer.time * 1000.0;
             app.stylus.record_pointer(now_ms, Some(pointer.sample));
             stroke.track(pointer.mods);
-            // ⇧ constrains the stroke (stroke_constraint.rs).
+            // ⇧ constrains the stroke (stroke_constraint.rs). The Pencil's guides place its points but do not decide
+            // the direction: that follows the pointer.
             let last = stroke.points.last().map_or(stroke.start, |p| [p[0], p[1]]);
             let zoom = app.point_zoom();
             let start = stroke.constraint_start();
-            let [x, y] = crate::stroke_constraint::constrain(stroke.tool, &mut stroke.constrain, start, last, at, pointer.mods.shift, zoom);
+            let ([x, y], raw_at) = if stroke.tool == Tool::Pencil {
+                stroke.constrain_pencil(raw, at, pointer.mods.shift, zoom)
+            } else {
+                (crate::stroke_constraint::constrain(stroke.tool, &mut stroke.constrain, start, last, at, pointer.mods.shift, zoom), at)
+            };
             stroke.pointer_at = Some([x, y]);
             // A connected Selection Brush click keeps its two points while the pointer stays within the
             // click slop (in document px), so a wobble of a screen pixel at low zoom is still a click.
@@ -624,6 +684,7 @@ impl CanvasTool for PaintTool<'_> {
             });
             if moved || (stroke.tool != Tool::HistoryBrush && hold_due(app, stroke.tool, now_ms)) {
                 push_point(app, stroke, [x, y]);
+                stroke.raw_last = raw_at;
             }
             // A "Choose an object" drag shows its rectangle and W/H instead of a trail (#17620).
             if crate::adjustment_brush::choosing(app, stroke.tool) {
@@ -672,11 +733,16 @@ impl CanvasTool for PaintTool<'_> {
                 tap_at_peak_pressure(app, &mut stroke);
             }
             if let Some(at) = at {
+                let raw = at;
                 let at = guide_snapped(app, cx, stroke.tool, at);
                 let last = stroke.points.last().map_or(stroke.start, |p| [p[0], p[1]]);
                 let zoom = app.point_zoom();
                 let start = stroke.constraint_start();
-                let [x, y] = crate::stroke_constraint::constrain(stroke.tool, &mut stroke.constrain, start, last, at, pointer.mods.shift, zoom);
+                let [x, y] = if stroke.tool == Tool::Pencil {
+                    stroke.constrain_pencil(raw, at, pointer.mods.shift, zoom).0
+                } else {
+                    crate::stroke_constraint::constrain(stroke.tool, &mut stroke.constrain, start, last, at, pointer.mods.shift, zoom)
+                };
                 // The release point snaps like the press did, so a click that never moved adds no
                 // second point: it paints its one dab.
                 let (x, y) = snap_aliased_tip(app, stroke.tool, x, y);
