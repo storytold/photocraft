@@ -335,7 +335,8 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
     Some(crate::i18n::fmt(tl!(template), &[("tool", name)]))
 }
 
-/// The Remove tool's alerts: a shown group with Sample All Layers off (#13090), and Lock All on a pixel layer (#12552).
+/// The Remove tool's alerts: a shown group with Sample All Layers off (#13090), an Indexed Color image
+/// (#32973), and Lock All on a pixel layer (#12552).
 /// A hidden target, a type, shape, Smart Object or fill layer were not measured and keep today's behaviour.
 fn remove_alert(app: &PhotocraftApp, hidden: bool) -> Option<String> {
     if hidden {
@@ -345,6 +346,9 @@ fn remove_alert(app: &PhotocraftApp, hidden: bool) -> Option<String> {
         return (!app.ui.tool_options.sample_all.remove).then(|| tl!(REMOVE_GROUP).to_owned());
     }
     let st = app.session.active()?;
+    if st.doc.mode == photocraft_doc::ColorMode::Indexed && pixels_target(&crate::canvas::paint_target(app)) {
+        return Some(crate::i18n::fmt(tl!(INDEXED), &[("tool", tl!("remove tool"))]));
+    }
     let pixel_layer = st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_)));
     (pixel_layer && layer_refusal(app, Tool::Remove) == Some(LOCKED)).then(|| tl!(REMOVE_LOCKED).to_string())
 }
