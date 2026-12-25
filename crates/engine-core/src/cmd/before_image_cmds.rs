@@ -314,23 +314,28 @@ fn rasterize_fill(
     let LayerContent::Fill(fill) = &l.content else { return Ok(()) };
     let channels = fmt.channels().max(1) as u64;
     let band = pixels.min(photocraft_compose::BAND_PIXELS);
-    // The surface it makes, and a band of the compositor's buffer with the samples of it.
-    crate::memory_gate::ensure("show the opened image", pixels.saturating_mul(channels * 4).saturating_add(band.saturating_mul(16 + channels * 4)))?;
+    let inks = fmt.mode == ColorMode::Cmyk && !matches!(fill, Fill::Pattern { .. });
+    // A band of the compositor's buffer with the samples of it; of inks also the surface they come in, and its conversion.
+    let band_bytes = if inks { 20 + 2 * 20 + channels * 4 } else { 16 + channels * 4 };
+    crate::memory_gate::ensure("show the opened image", pixels.saturating_mul(channels * 4).saturating_add(band.saturating_mul(band_bytes)))?;
     let mut px = Surface::new(fmt);
     let mut values: Vec<f32> = Vec::new();
-    if fmt.mode == ColorMode::Cmyk && !matches!(fill, Fill::Pattern { .. }) {
+    if inks {
         // The compositor mixes the inks of the stops, not their RGB colours.
         let frame = photocraft_compose::fill_frame(l, canvas);
-        let height = photocraft_compose::band_rows_for(canvas.width(), 0);
-        let mut y = canvas.y0;
-        while y < canvas.y1 {
-            let rows = Rect::new(canvas.x0, y, canvas.x1, y.saturating_add(height).min(canvas.y1));
-            if let Some(inks) = photocraft_compose::gradient_fill::render_cmyk_fill(fill, rows, frame, fmt.sample) {
-                let inks = if inks.format() == fmt { inks } else { inks.convert(fmt) };
-                inks.read_region_into(rows, &mut values);
-                px.write_region(rows, &values);
+        // They come in a surface, which holds whole tiles: a wide canvas is split into columns, not into thinner bands.
+        let tile = photocraft_geom::TILE_SIZE as u64;
+        let width = u64::from(canvas.width()).min(photocraft_compose::BAND_PIXELS / tile);
+        let height = photocraft_compose::BAND_PIXELS / width / tile * tile;
+        for y in (canvas.y0..canvas.y1).step_by(height as usize) {
+            for x in (canvas.x0..canvas.x1).step_by(width as usize) {
+                let part = Rect::new(x, y, x.saturating_add(width as i32).min(canvas.x1), y.saturating_add(height as i32).min(canvas.y1));
+                if let Some(inks) = photocraft_compose::gradient_fill::render_cmyk_fill(fill, part, frame, fmt.sample) {
+                    let inks = if inks.format() == fmt { inks } else { inks.convert(fmt) };
+                    inks.read_region_into(part, &mut values);
+                    px.write_region(part, &values);
+                }
             }
-            y = rows.y1;
         }
     } else {
         photocraft_compose::render_fill_content_bands(l, fill, canvas, patterns, space, &mut |rows, buf| {
