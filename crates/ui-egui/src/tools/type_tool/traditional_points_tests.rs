@@ -95,6 +95,21 @@ fn a_postscript_size_reads_in_traditional_points_and_the_layer_keeps_it() {
     assert!(shown(&h, "Leading").starts_with("30.11"), "leading follows the same factor: {}", shown(&h, "Leading"));
 }
 
+/// A size whose traditional points have more than two decimals (25 pt is 25.09375) reads the same in all three controls.
+#[test]
+fn the_task_bar_writes_as_many_decimals_as_the_other_controls() {
+    let read = |name: &str| {
+        let (mut h, id) = controls(name);
+        h.state_mut().run("type.setStyle", json!({"layer": id, "size": 25, "leading": 30})).unwrap();
+        prefer(&mut h, "pointSize", "traditional");
+        shown(&h, name)
+    };
+    let (options_bar, panel, task_bar) = (read(SIZE_FIELDS[0]), read(SIZE_FIELDS[1]), read(SIZE_FIELDS[2]));
+    assert!(options_bar.starts_with("25.09") && !options_bar.starts_with("25.094"), "{options_bar}");
+    assert_eq!(task_bar, options_bar);
+    assert_eq!(task_bar, panel);
+}
+
 #[test]
 fn a_typed_size_and_leading_store_traditional_points() {
     for name in SIZE_FIELDS {

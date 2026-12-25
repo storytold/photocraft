@@ -179,8 +179,9 @@ fn type_unit(app: &PhotocraftApp) -> (f64, &'static str) {
     }
 }
 
-/// The decimals a point field writes for a fractional size, which is the only place a typed number is read back.
-const POINT_FIELD_DECIMALS: f64 = 100.0;
+/// The decimals a point field shows at most (as the options bar and the Character panel do, so one size reads the same
+/// in all three) and the decimals [`shown_range`] rounds its ends to.
+const POINT_FIELD_DECIMALS: usize = 2;
 
 /// The range a field takes for the stored limits `min_pt..=max_pt` shown in `unit`. Points are of the size Point/Pica
 /// Size sets, so a stored limit can be a number the field cannot write (0.0100375 and 1300.8599567 for 0.01 and 1296
@@ -190,7 +191,8 @@ const POINT_FIELD_DECIMALS: f64 = 100.0;
 fn shown_range(min_pt: f64, max_pt: f64, unit: f64, unit_label: &str) -> std::ops::RangeInclusive<f64> {
     let (low, high) = (min_pt * unit, max_pt * unit);
     if unit_label == "pt" {
-        let near = |shown: f64| (shown * POINT_FIELD_DECIMALS).round() / POINT_FIELD_DECIMALS;
+        let scale = 10_f64.powi(POINT_FIELD_DECIMALS as i32);
+        let near = |shown: f64| (shown * scale).round() / scale;
         let (low, high) = (near(low), near(high));
         if low > 0.0 && low <= high {
             return low..=high;
@@ -200,13 +202,18 @@ fn shown_range(min_pt: f64, max_pt: f64, unit: f64, unit_label: &str) -> std::op
 }
 
 /// The stored points a number typed in a field over `range` (from [`shown_range`]) means: the stored limit for a number
-/// at an end of the range, else the number over the factor.
+/// at an end of the range, else the number over the factor. A number inside the range is held to the stored limits,
+/// because the range's rounded low end can lie a little below what the factor maps to the stored minimum (0.01002 under
+/// Traditional is 0.00998 stored points, which the engine refuses). A number outside the range is not held: it is the
+/// field's to report, and a cancelled edit passes back its starting value, which can be a size above the limit.
 fn stored_points(shown: f64, range: &std::ops::RangeInclusive<f64>, (min_pt, max_pt): (f64, f64), unit: f64) -> f64 {
     const AT_END: f64 = 1e-9;
     if (shown - *range.start()).abs() < AT_END {
         min_pt
     } else if (shown - *range.end()).abs() < AT_END {
         max_pt
+    } else if range.contains(&shown) {
+        (shown / unit).clamp(min_pt, max_pt)
     } else {
         shown / unit
     }
@@ -360,12 +367,12 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
     let size_target = egui::Id::unique("photocraft.task-bar.size").with((document, layer, session));
     let shown_size = ShownSize { number: f64::from(size) * unit, first_of_mixed: size_spans(app).len() > 1 };
     let size_range = shown_range(TYPE_SIZE_MIN_PT, TYPE_SIZE_MAX_PT, unit, unit_label);
-    let size_field = NumberField::named(label(tl!("Size")), Bind::given(shown_size))
-        .range(size_range.clone())
-        .unit(unit_label)
-        .edit_target(size_target)
-        .commit_typed(true)
-        .show(ui);
+    let mut size_field =
+        NumberField::named(label(tl!("Size")), Bind::given(shown_size)).range(size_range.clone()).unit(unit_label).edit_target(size_target).commit_typed(true);
+    if unit_label == "pt" {
+        size_field = size_field.max_decimals(POINT_FIELD_DECIMALS);
+    }
+    let size_field = size_field.show(ui);
     let size_limits = (TYPE_SIZE_MIN_PT, TYPE_SIZE_MAX_PT);
     let mut changes: Vec<_> = size_field
         .edit
@@ -488,12 +495,15 @@ fn more_options(ui: &mut egui::Ui, words: &CharacterWords, v: &MoreValues, open:
         FieldGroup::new(name.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| {
             // Leading: empty is Auto.
             let leading = Field::new(words.leading.clone()).id_salt("type-task-bar-leading").show(ui, |ui, _| {
-                NumberField::new(words.leading.clone(), Bind::given(v.leading))
+                let mut field = NumberField::new(words.leading.clone(), Bind::given(v.leading))
                     .automatic(true)
                     .commit_typed(true)
                     .range(leading_range.clone())
-                    .unit(v.unit_label)
-                    .show(ui)
+                    .unit(v.unit_label);
+                if v.unit_label == "pt" {
+                    field = field.max_decimals(POINT_FIELD_DECIMALS);
+                }
+                field.show(ui)
             });
             if let Some(out) = leading.inner {
                 if let Some(value) = out.edit.events.committed() {
@@ -731,6 +741,11 @@ mod tests {
         assert_eq!(stored_points(0.01, &size, limits, unit), TYPE_SIZE_MIN_PT);
         assert_eq!(stored_points(1300.86, &size, limits, unit), TYPE_SIZE_MAX_PT);
         assert!((stored_points(24.0, &size, limits, unit) - 23.91).abs() < 0.01);
+        // A number just above the shown minimum is not below the stored one; one outside the range is left as typed.
+        assert!(stored_points(0.01002, &size, limits, unit) >= TYPE_SIZE_MIN_PT);
+        assert!(stored_points(1300.8599, &size, limits, unit) <= TYPE_SIZE_MAX_PT);
+        assert!(stored_points(0.005, &size, limits, unit) < TYPE_SIZE_MIN_PT);
+        assert!(stored_points(1400.0, &size, limits, unit) > TYPE_SIZE_MAX_PT);
 
         let leading_limits = (f64::from(LEADING_MIN_PT), f64::from(LEADING_MAX_PT));
         let leading = shown_range(leading_limits.0, leading_limits.1, unit, "pt");
