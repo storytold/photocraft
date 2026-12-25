@@ -74,7 +74,11 @@ type PreviewRequest = (craft::ui::dialog::DialogId, String, String);
 /// (`region_versions::canvas`): the request the dialog asks for (its fields change with no command) and the result
 /// on screen, with whether OK's job is running.
 pub(crate) fn canvas_key(app: &PhotocraftApp) -> (Option<PreviewRequest>, Option<(usize, bool)>) {
-    let request = adjust_request(app).map(|(id, command, params)| (id, command, params.to_string()));
+    let request = adjust_request(app).map(|(id, command, params)| (id, command, params.to_string())).or_else(|| {
+        let dialog = app.framework.dialogs.get::<HostedParamDialog>().filter(|dialog| dialog.is_previewing())?;
+        let command = dialog.key()?;
+        Some((dialog.id(), command.to_owned(), crate::filter_dialog::command_params(command, dialog.fields()).to_string()))
+    });
     let shown = app.filter_preview.as_ref().map(|p| (p.result.as_ref().map_or(0, |doc| std::sync::Arc::as_ptr(doc) as usize), p.committing));
     (request, shown)
 }
