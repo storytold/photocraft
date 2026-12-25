@@ -1414,9 +1414,6 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
             crate::direct_select::edits::run_delete_key(app, command, params);
             return;
         }
-        if crate::direct_select::edits::delete_key_keeps_layer(app) {
-            return;
-        }
         // A selected smart filter row: ⌫/Delete removes the filter, not its smart object (#4751).
         if crate::smart_ui::keys(app) {
             return;
@@ -1428,6 +1425,9 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     }
     // A shortcut assigned to Edit › Clear follows the menu. The Delete command has its own target handling.
     let command = if delete { delete_key_command(app, "edit.clear".into()) } else { id.to_string() };
+    if delete && command == "layer.delete" && crate::direct_select::edits::delete_key_keeps_layer(app) {
+        return;
+    }
     let quick_mask = delete && command == "layer.delete" && app.session.active().is_some_and(|st| st.doc.quick_mask.is_some());
     // Alone in Quick Mask, the Background stays and the key is quiet (#28363).
     if quick_mask && only_background(app) {

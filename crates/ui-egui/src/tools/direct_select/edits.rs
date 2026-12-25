@@ -156,7 +156,7 @@ pub(crate) fn delete_anchors(app: &mut PhotocraftApp, path: PathRef, anchors: &[
     delete_in_order(app, path, order, segments);
 }
 
-const KEEPS_LAYER: &str = "Can't delete the whole path of a layer; delete the layer instead.";
+const KEEPS_LAYER: &str = "The Delete key keeps the layer while its path is being edited. To remove the layer, use the Layer menu.";
 
 /// Whether `path` is what its layer consists of, a shape's or a type layer's, not its vector mask.
 fn layers_own(app: &PhotocraftApp, path: PathRef) -> bool {
@@ -171,11 +171,18 @@ fn layers_own(app: &PhotocraftApp, path: PathRef) -> bool {
     }
 }
 
-/// ⌫ / Delete with nothing selected after the Delete Anchor Point tool edited a layer's own path: says that the layer
-/// stays, and true, so the key doesn't go on to it (#33462). Before the tool edited the path the key is the layer's.
+/// Whether ⌫ / Delete, which would delete the active layer, must not (#33462): nothing is selected on the layer's own
+/// path, which the Delete Anchor Point tool edited or clicked last. It then says so. Before that the key is the layer's.
 pub(crate) fn delete_key_keeps_layer(app: &mut PhotocraftApp) -> bool {
     let ds = &app.ui.direct_selection;
-    let keeps = app.ui.tool == Tool::DeleteAnchorPoint && ds.target.is_some_and(|path| layers_own(app, path)) && super::still_valid(app, ds);
+    let keeps = app.ui.tool == Tool::DeleteAnchorPoint
+        && app.ui.transform.is_none()
+        && ds.editing.is_none()
+        && ds.anchors.is_empty()
+        && ds.segment.is_none()
+        && app.ui.view.shows(app.active_show().target_path)
+        && ds.target.is_some_and(|path| layers_own(app, path))
+        && super::still_valid(app, ds);
     if keeps {
         fail(app, tl!(KEEPS_LAYER).into());
     }

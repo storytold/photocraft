@@ -89,6 +89,7 @@ fn delete_after_a_click_removes_the_joined_segment_then_the_subpath() {
         } else {
             assert_eq!((path(&app).subpaths.len(), last(&app).as_deref()), (before - 1, Some("Delete Selection")), "{squares}: the rest goes");
         }
+        app.ui.status_error = false;
         press(&mut app, egui::Key::Delete);
         assert_eq!(layers(&app), count, "{squares}: every layer is still there");
         if squares == 0 {

@@ -14,6 +14,7 @@ use serde_json::Value;
 use super::alerts;
 use crate::PhotocraftApp;
 use crate::direct_select::{DirectSelection, Owner, PathRef};
+use crate::state::Tool;
 use photocraft_doc::{LayerContent, LayerId};
 
 /// Its "Don't show again", under `Preferences::dialogs`.
@@ -236,7 +237,9 @@ fn confirm(app: &mut PhotocraftApp, ask: PathEdit) -> Result<(), String> {
     }
     // The anchors shift: a Direct Selection on this path would point at the wrong ones.
     if app.ui.direct_selection.target.as_ref() == Some(&r) {
-        app.ui.direct_selection = DirectSelection { target: Some(r), ..Default::default() };
+        // Delete Anchor Point keeps the path targeted, for `edits::delete_key_keeps_layer`.
+        let owner = if app.ui.tool == Tool::DeleteAnchorPoint { Owner::current(app) } else { None };
+        app.ui.direct_selection = DirectSelection { target: Some(r), owner, ..Default::default() };
     }
     Ok(())
 }
