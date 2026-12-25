@@ -355,16 +355,26 @@ impl Paint {
                 let [r, g, b] = photocraft_color::convert::cmyk_to_rgb(*inks);
                 [r, g, b, *alpha]
             }
-            Paint::Gradient { stops, midpoints, opacity_stops, style, aspect_ratio, layout, reverse, dither: dith, frame } => {
-                let t = gradient_t(*style, layout.0, layout.1, *reverse, layout.2, *frame, x, y, *aspect_ratio);
-                let mut c = sample_stops(stops, midpoints, opacity_stops, t);
-                if *dith {
-                    dither(&mut c, x.floor() as i32, y.floor() as i32);
-                }
-                c
-            }
+            Paint::Gradient { stops, .. } => self.gradient_at(stops, x, y),
         }
     }
+
+    /// RGBA and CMYKA gradients share the layout and opacity ramp. Only the colour channels get dither.
+    fn gradient_at<const N: usize>(&self, stops: &[(f32, [f32; N])], x: f64, y: f64) -> [f32; N] {
+        let Self::Gradient { midpoints, opacity_stops, style, aspect_ratio, layout, reverse, dither: dith, frame, .. } = self else {
+            return [0.0; N];
+        };
+        let t = gradient_t(*style, layout.0, layout.1, *reverse, layout.2, *frame, x, y, *aspect_ratio);
+        let mut c = sample_color(stops, midpoints, t);
+        if let Some((alpha, channels)) = c.split_last_mut() {
+            *alpha *= sample_opacity(opacity_stops, t);
+            if *dith {
+                dither(channels, x.floor() as i32, y.floor() as i32);
+            }
+        }
+        c
+    }
+
     /// The most alpha the paint has anywhere (an upper bound; dither moves only the colour).
     fn max_alpha(&self) -> f32 {
         match self {
@@ -379,11 +389,42 @@ impl Paint {
             }
         }
     }
+}
+
+/// Keep a CMYK gradient's original ink values alongside its RGB preview. Separating the
+/// preview back into CMYK would change the inks even at a stop.
+struct CompiledPaint {
+    paint: Paint,
+    ink_stops: Vec<(f32, [f32; 5])>,
+}
+
+impl CompiledPaint {
+    fn new(fill: &Fill, bounds: (f64, f64, f64, f64), canvas: (f64, f64, f64, f64), resolve: PaintResolver<'_>) -> Self {
+        if let Some(paint) = resolve(fill, bounds) {
+            return Self { paint, ink_stops: Vec::new() };
+        }
+        let mut ink_stops = Vec::new();
+        if let Fill::Gradient { stops, .. } = fill
+            && stops.iter().all(|(_, c)| c.mode == ColorMode::Cmyk)
+        {
+            ink_stops.extend(stops.iter().map(|(p, c)| (*p, [c.c[0], c.c[1], c.c[2], c.c[3], c.alpha])));
+            ink_stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
+        Self { paint: Paint::from_fill(fill, bounds, canvas), ink_stops }
+    }
+
+    fn has_inks(&self) -> bool {
+        matches!(self.paint, Paint::Cmyk(..)) || !self.ink_stops.is_empty()
+    }
+
     fn cmyka_at(&self, x: f64, y: f64) -> [f32; 5] {
-        if let Self::Cmyk([c, m, y, k], alpha) = *self {
+        if let Paint::Cmyk([c, m, y, k], alpha) = self.paint {
             return [c, m, y, k, alpha];
         }
-        let [r, g, b, alpha] = self.at(x, y);
+        if !self.ink_stops.is_empty() {
+            return self.paint.gradient_at(&self.ink_stops, x, y);
+        }
+        let [r, g, b, alpha] = self.paint.at(x, y);
         let [c, m, y, k] = photocraft_color::convert::rgb_to_cmyk([r, g, b]);
         [c, m, y, k, alpha]
     }
@@ -504,8 +545,8 @@ fn midpoint_remap(u: f32, m: f32) -> f32 {
 }
 
 /// Colour stops with midpoints at `t` (stops sorted by location).
-fn sample_color(stops: &[(f32, [f32; 4])], mids: &[f32], t: f32) -> [f32; 4] {
-    let (Some(first), Some(last)) = (stops.first(), stops.last()) else { return [0.0; 4] };
+fn sample_color<const N: usize>(stops: &[(f32, [f32; N])], mids: &[f32], t: f32) -> [f32; N] {
+    let (Some(first), Some(last)) = (stops.first(), stops.last()) else { return [0.0; N] };
     if t <= first.0 {
         return first.1;
     }
@@ -530,21 +571,11 @@ fn sample_opacity(stops: &[(f32, f32)], t: f32) -> f32 {
     a.1 + (b.1 - a.1) * u
 }
 
-/// Colour and alpha at `t`: colour stops with midpoints, alpha times opacity stops. Mirrors
-/// the compositor's `gradient_fill::Ramp::sample`.
-fn sample_stops(stops: &[(f32, [f32; 4])], mids: &[f32], opacity: &[(f32, f32)], t: f32) -> [f32; 4] {
-    let mut c = sample_color(stops, mids, t);
-    if !opacity.is_empty() {
-        c[3] *= sample_opacity(opacity, t);
-    }
-    c
-}
-
 /// Adds one level of the shared dither noise to a colour's channels (as the Gradient tool and
 /// the compositor's fill layers do).
-fn dither(c: &mut [f32; 4], x: i32, y: i32) {
+fn dither(c: &mut [f32], x: i32, y: i32) {
     let n = (photocraft_color::dither_noise(x, y) - 0.5) / 255.0;
-    for ch in c.iter_mut().take(3) {
+    for ch in c {
         *ch = (*ch + n).clamp(0.0, 1.0);
     }
 }
@@ -649,8 +680,8 @@ impl FillCoverage {
 
 /// Everything needed to render a shape layer, compiled once.
 pub struct CompiledShape {
-    fill: Option<(FillCoverage, Paint)>,
-    stroke: Option<(Rasterizer, Paint, f32)>,
+    fill: Option<(FillCoverage, CompiledPaint)>,
+    stroke: Option<(Rasterizer, CompiledPaint, f32)>,
     /// Fill area used to clip inside/outside strokes.
     align: Option<(Rasterizer, bool)>,
     bounds: Option<Rect>,
@@ -686,7 +717,7 @@ impl CompiledShape {
         let fill = shape.fill.as_ref().map(|f| {
             let coverage = FillCoverage::new(shape, &area, coverage);
             bounds = coverage.bounds();
-            (coverage, resolve(f, pb).unwrap_or_else(|| Paint::from_fill(f, pb, cb)))
+            (coverage, CompiledPaint::new(f, pb, cb, resolve))
         });
         let all_closed = shape.path.subpaths.iter().all(|s| s.closed);
         let mut align = None;
@@ -703,7 +734,7 @@ impl CompiledShape {
                 (Some(a), Some(b)) => Some(a.union(&b)),
                 (a, b) => a.or(b),
             };
-            (r, resolve(&s.paint, pb).unwrap_or_else(|| Paint::from_fill(&s.paint, pb, cb)), s.opacity.clamp(0.0, 1.0))
+            (r, CompiledPaint::new(&s.paint, pb, cb, resolve), s.opacity.clamp(0.0, 1.0))
         });
         if shape.path.inverted && shape.fill.is_some() {
             bounds = Some(Rect::new(i32::MIN / 4, i32::MIN / 4, i32::MAX / 4, i32::MAX / 4));
@@ -718,10 +749,10 @@ impl CompiledShape {
 
     /// Straight RGBA for every pixel of `rect`.
     pub fn render_rgba(&self, rect: Rect) -> Vec<[f32; 4]> {
-        self.render_components(rect, Paint::at)
+        self.render_components(rect, |p, x, y| p.paint.at(x, y))
     }
 
-    fn render_components<const N: usize>(&self, rect: Rect, at: impl Fn(&Paint, f64, f64) -> [f32; N]) -> Vec<[f32; N]> {
+    fn render_components<const N: usize>(&self, rect: Rect, at: impl Fn(&CompiledPaint, f64, f64) -> [f32; N]) -> Vec<[f32; N]> {
         let n = rect.width() as usize * rect.height() as usize;
         let mut out = vec![[0.0; N]; n];
         let alpha = N - 1;
@@ -773,12 +804,11 @@ impl CompiledShape {
         let area = b.intersect(&clip);
         let ch = format.channels();
         let native_cmyk = format.mode == ColorMode::Cmyk
-            && (self.fill.as_ref().is_some_and(|(_, paint)| matches!(paint, Paint::Cmyk(..)))
-                || self.stroke.as_ref().is_some_and(|(_, paint, _)| matches!(paint, Paint::Cmyk(..))));
+            && (self.fill.as_ref().is_some_and(|(_, paint)| paint.has_inks()) || self.stroke.as_ref().is_some_and(|(_, paint, _)| paint.has_inks()));
         let space = photocraft_color::convert::active_cmyk_space();
         let render = |band| {
             if native_cmyk {
-                let mut cmyka = self.render_components(band, Paint::cmyka_at);
+                let mut cmyka = self.render_components(band, CompiledPaint::cmyka_at);
                 for pixel in &mut cmyka {
                     if pixel[4] <= 0.0 {
                         *pixel = [0.0; 5];
