@@ -312,6 +312,8 @@ fn a_selected_filter_layer_stays_under_layers_of_two_groups() {
     choose(&mut s, &["F", "B", "A", "C"]);
     arrange(&mut s, "bringForward");
     assert_eq!(rows(&s), "Grp{ C A B F D{  } X } Background");
+    let group = id(&s, "D");
+    assert!(s.active().unwrap().doc.layer(group).unwrap().clipped, "D stays clipped to X");
 }
 
 #[test]
