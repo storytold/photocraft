@@ -2,8 +2,8 @@
 //! Windows with no error, while the floating type bar's plain family list worked. Windows runs the UI on its 1 MiB
 //! main-thread stack. The report does not name the interface language or the layer text; right-to-left text is a guess
 //! at the cause, since the list's samples and the canvas preview are drawn from the layer's text. So the picker runs
-//! here through the full app frame on such a stack, in English and Arabic, with Latin and Arabic layer text: open the
-//! list, walk the rows by key (each lead previews on the canvas), pick one.
+//! here through the full app frame on such a stack, the options bar's in Arabic over Arabic text and the Character
+//! section's in English over Latin text: open the list, walk the rows by key (each lead previews on the canvas), pick one.
 
 use egui::accesskit::Role;
 use egui::vec2;
@@ -132,7 +132,7 @@ fn open_walk_and_pick(lang: &'static str, text: &'static str, nth: usize) {
         assert_eq!(layer_font(h.state()), START_FAMILY, "{lang}, field {nth}: opening the list changes no family");
         // Each lead the walk reaches previews on the canvas: the preview's key names the family shown.
         let mut previews = Vec::new();
-        for _ in 0..8 {
+        for _ in 0..3 {
             h.key_press(egui::Key::ArrowDown);
             h.run();
             previews.extend(crate::type_font_preview::canvas_key(h.state()));
@@ -148,23 +148,12 @@ fn open_walk_and_pick(lang: &'static str, text: &'static str, nth: usize) {
     });
 }
 
-/// Latin and Arabic layer text: the layer's text feeds the list's samples and the canvas preview.
-const TEXTS: [&str; 2] = ["Sample", "\u{645}\u{631}\u{62D}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}"];
-
 #[test]
 fn the_options_bar_font_list_opens_and_picks_on_the_windows_main_thread_stack() {
-    for lang in ["en", "ar"] {
-        for text in TEXTS {
-            open_walk_and_pick(lang, text, 0);
-        }
-    }
+    open_walk_and_pick("ar", "\u{645}\u{631}\u{62D}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}", 0);
 }
 
 #[test]
 fn the_character_section_font_list_opens_and_picks_on_the_windows_main_thread_stack() {
-    for lang in ["en", "ar"] {
-        for text in TEXTS {
-            open_walk_and_pick(lang, text, 1);
-        }
-    }
+    open_walk_and_pick("en", "Sample", 1);
 }

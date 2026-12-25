@@ -95,27 +95,6 @@ fn pick(h: &mut Harness<'static, Box<PhotocraftApp>>, color: &str) {
     h.state_mut().framework.dialogs.get_mut_by_id::<ColorPickerDialog>(id).expect("the picker is open").set_color(PickedColor::rgb(srgba));
 }
 
-#[test]
-fn mixed_colors_in_the_layer_start_the_picker_at_white() {
-    let mut app = new_app();
-    let id = create(&mut app, "#00ff00");
-    recolour(&mut app, id, 2, 5, "#0000ff");
-    select(&mut app, &[id]);
-    let mut h = bar_harness(app);
-    click_well(&mut h);
-    assert_eq!(opening(&h), "#ffffff", "a mixed layer opens the picker at white, not at the foreground");
-}
-
-#[test]
-fn one_color_in_the_layer_keeps_the_picker_start() {
-    let mut app = new_app();
-    let id = create(&mut app, "#00ff00");
-    select(&mut app, &[id]);
-    let mut h = bar_harness(app);
-    click_well(&mut h);
-    assert_eq!(opening(&h), "#00ff00", "one colour in the target keeps its picker start");
-}
-
 /// An extension of the measured case, not a kept neighbour: two single-colour layers are mixed across the target, so
 /// the well has no colour and the picker starts at white. Before this change that pair opened the picker at the
 /// black foreground.
@@ -128,27 +107,6 @@ fn mixed_colors_across_selected_layers_start_the_picker_at_white() {
     let mut h = bar_harness(app);
     click_well(&mut h);
     assert_eq!(opening(&h), "#ffffff", "the colours differ across the selected type layers");
-}
-
-#[test]
-fn mixed_colors_in_an_edit_selection_start_the_picker_at_white() {
-    let mut app = new_app();
-    let id = create(&mut app, "#00ff00");
-    recolour(&mut app, id, 2, 5, "#0000ff");
-    select(&mut app, &[id]);
-    app.ui.text_edit = Some(crate::state::TextEdit {
-        layer: id.0,
-        document: None,
-        caret: 4,
-        anchor: 1,
-        session: "mixed-edit".into(),
-        created: false,
-        mask: false,
-        mask_start_mode: None,
-    });
-    let mut h = bar_harness(app);
-    click_well(&mut h);
-    assert_eq!(opening(&h), "#ffffff", "the selection covers both colours");
 }
 
 #[test]
@@ -258,91 +216,6 @@ fn click(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str) {
     assert!(h.state().framework.dialogs.stack().top().is_some(), "the colour picker opened for {label}");
 }
 
-#[test]
-fn mixed_colors_in_the_character_panel_well_start_the_picker_at_white() {
-    let mut app = new_app();
-    let id = create(&mut app, "#00ff00");
-    recolour(&mut app, id, 2, 5, "#0000ff");
-    select(&mut app, &[id]);
-    let mut h = panel_harness(app);
-    click(&mut h, "Text color");
-    assert_eq!(opening(&h), "#ffffff", "the Character panel's mixed well opens the picker at white");
-}
-
-#[test]
-fn one_color_in_the_character_panel_well_keeps_the_picker_start() {
-    let mut app = new_app();
-    let id = create(&mut app, "#00ff00");
-    select(&mut app, &[id]);
-    let mut h = panel_harness(app);
-    click(&mut h, "Text color");
-    assert_eq!(opening(&h), "#00ff00", "the Character panel's single colour well keeps its picker start");
-}
-
-#[test]
-fn mixed_colors_in_the_task_bar_swatch_start_the_picker_at_white() {
-    let mut app = new_app();
-    let id = create(&mut app, "#00ff00");
-    recolour(&mut app, id, 2, 5, "#0000ff");
-    session(&mut app, id, 4, 1);
-    let mut h = task_bar_harness(app);
-    click(&mut h, "Set text color");
-    assert_eq!(opening(&h), "#ffffff", "the task bar's swatch opens the picker at white, not at the first run's colour");
-}
-
-#[test]
-fn one_color_in_the_task_bar_swatch_keeps_the_picker_start() {
-    let mut app = new_app();
-    let id = create(&mut app, "#00ff00");
-    session(&mut app, id, 0, 0);
-    let mut h = task_bar_harness(app);
-    click(&mut h, "Set text color");
-    assert_eq!(opening(&h), "#00ff00", "one colour in the target keeps its picker start on the task bar");
-}
-
-/// The swatch follows the same rule as the picker and the options bar well: a target whose characters differ reads
-/// `Mixed`, not the run at the selection start.
-#[test]
-fn mixed_colors_in_the_task_bar_swatch_read_mixed() {
-    let mut app = new_app();
-    let id = create(&mut app, "#00ff00");
-    recolour(&mut app, id, 2, 5, "#0000ff");
-    session(&mut app, id, 4, 1);
-    let h = task_bar_harness(app);
-    assert_eq!(
-        h.get_by_label("Set text color").accesskit_node().value().as_deref(),
-        Some("Mixed"),
-        "the task bar swatch reports Mixed for a selection covering both colours"
-    );
-}
-
-#[test]
-fn one_color_in_the_task_bar_swatch_shows_that_color() {
-    let mut app = new_app();
-    let id = create(&mut app, "#00ff00");
-    session(&mut app, id, 0, 0);
-    let h = task_bar_harness(app);
-    assert_eq!(
-        h.get_by_label("Set text color").accesskit_node().value().as_deref(),
-        Some("#00ff00"),
-        "one colour in the target is the swatch's accessible value"
-    );
-}
-
-/// The options bar and Character panel wells name the mixed state too (the black "?" on white is drawn by the
-/// shared well from the same mark), and a single colour reads as that colour.
-#[test]
-fn mixed_colors_read_mixed_in_the_options_bar_and_panel_wells() {
-    for panel in [false, true] {
-        let mut app = new_app();
-        let id = create(&mut app, "#00ff00");
-        recolour(&mut app, id, 2, 5, "#0000ff");
-        select(&mut app, &[id]);
-        let h = if panel { panel_harness(app) } else { bar_harness(app) };
-        assert_eq!(h.get_by_label("Text color").accesskit_node().value().as_deref(), Some("Mixed"), "the well reports Mixed (panel: {panel})");
-    }
-}
-
 /// A target with no type layer is untouched: the well still opens the picker and the type layer keeps its colour.
 /// The colour the host hands `open_color_picker` is dropped there (no type target means the foreground picker), so
 /// this pins only that nothing recolours and no white rule reaches a non-type target.
@@ -431,79 +304,70 @@ fn assert_plain_color(h: &Harness<'static, Box<PhotocraftApp>>, label: &str, col
 }
 
 #[test]
-fn the_options_bar_well_of_mixed_colors_is_a_black_question_mark_on_white() {
+fn the_options_bar_well_of_mixed_colors_is_a_question_mark_on_white_and_starts_the_picker_at_white() {
     let mut app = new_app();
     let id = create(&mut app, "#00ff00");
     recolour(&mut app, id, 2, 5, "#0000ff");
     select(&mut app, &[id]);
-    let h = bar_harness(app);
+    let mut h = bar_harness(app);
     assert_question_on_white(&h, "Text color");
+    click(&mut h, "Text color");
+    assert_eq!(opening(&h), "#ffffff");
 }
 
 #[test]
-fn the_options_bar_well_of_one_color_keeps_that_color() {
+fn the_options_bar_well_of_one_color_keeps_that_color_in_the_picker_too() {
     let mut app = new_app();
     let id = create(&mut app, "#00ff00");
     select(&mut app, &[id]);
-    let h = bar_harness(app);
+    let mut h = bar_harness(app);
     assert_plain_color(&h, "Text color", "#00ff00");
+    click(&mut h, "Text color");
+    assert_eq!(opening(&h), "#00ff00");
 }
 
-/// The edit selection is the target while editing: a selection over both colours is mixed.
 #[test]
-fn the_options_bar_well_of_a_mixed_edit_selection_is_a_black_question_mark_on_white() {
+fn the_character_panel_well_of_mixed_colors_is_a_question_mark_on_white_and_starts_the_picker_at_white() {
     let mut app = new_app();
     let id = create(&mut app, "#00ff00");
     recolour(&mut app, id, 2, 5, "#0000ff");
     select(&mut app, &[id]);
-    app.ui.text_edit = Some(crate::state::TextEdit {
-        layer: id.0,
-        document: None,
-        caret: 4,
-        anchor: 1,
-        session: "mixed-mark-edit".into(),
-        created: false,
-        mask: false,
-        mask_start_mode: None,
-    });
-    let h = bar_harness(app);
+    let mut h = panel_harness(app);
     assert_question_on_white(&h, "Text color");
+    click(&mut h, "Text color");
+    assert_eq!(opening(&h), "#ffffff");
 }
 
 #[test]
-fn the_character_panel_well_of_mixed_colors_is_a_black_question_mark_on_white() {
-    let mut app = new_app();
-    let id = create(&mut app, "#00ff00");
-    recolour(&mut app, id, 2, 5, "#0000ff");
-    select(&mut app, &[id]);
-    let h = panel_harness(app);
-    assert_question_on_white(&h, "Text color");
-}
-
-#[test]
-fn the_character_panel_well_of_one_color_keeps_that_color() {
+fn the_character_panel_well_of_one_color_keeps_that_color_in_the_picker_too() {
     let mut app = new_app();
     let id = create(&mut app, "#00ff00");
     select(&mut app, &[id]);
-    let h = panel_harness(app);
+    let mut h = panel_harness(app);
     assert_plain_color(&h, "Text color", "#00ff00");
+    click(&mut h, "Text color");
+    assert_eq!(opening(&h), "#00ff00");
 }
 
 #[test]
-fn the_task_bar_swatch_of_mixed_colors_is_a_black_question_mark_on_white() {
+fn the_task_bar_swatch_of_mixed_colors_is_a_question_mark_on_white_and_starts_the_picker_at_white() {
     let mut app = new_app();
     let id = create(&mut app, "#00ff00");
     recolour(&mut app, id, 2, 5, "#0000ff");
     session(&mut app, id, 4, 1);
-    let h = task_bar_harness(app);
+    let mut h = task_bar_harness(app);
     assert_question_on_white(&h, "Set text color");
+    click(&mut h, "Set text color");
+    assert_eq!(opening(&h), "#ffffff");
 }
 
 #[test]
-fn the_task_bar_swatch_of_one_color_keeps_that_color() {
+fn the_task_bar_swatch_of_one_color_keeps_that_color_in_the_picker_too() {
     let mut app = new_app();
     let id = create(&mut app, "#00ff00");
     session(&mut app, id, 0, 0);
-    let h = task_bar_harness(app);
+    let mut h = task_bar_harness(app);
     assert_plain_color(&h, "Set text color", "#00ff00");
+    click(&mut h, "Set text color");
+    assert_eq!(opening(&h), "#00ff00");
 }

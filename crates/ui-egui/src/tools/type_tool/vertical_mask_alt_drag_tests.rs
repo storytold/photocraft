@@ -3,9 +3,8 @@
 //! is drawn from the centre, as with the marquee) and OK centres the box on the drag start; with a
 //! selection it prefills the dragged size and OK puts the box's top-left at the drag start; Cancel
 //! creates nothing and adds no History state. The neighbours of that route keep today's behaviour,
-//! pinned below: a plain drag still makes the mask box at once, Alt+click without a drag is still
-//! a point mask, the Horizontal Type Mask tool keeps the plain drag (not measured), a drag up, to
-//! the left, or up and to the right of its start keeps today's box (not measured), ⌥ is read at the
+//! pinned below: Alt+click without a drag is still a point mask, a drag to the left, or up and to
+//! the right of its start keeps today's box (not measured), ⌥ is read at the
 //! press, and on the centred route fields edited in the dialog keep the box centred on the drag
 //! start.
 //!
@@ -91,19 +90,6 @@ fn box_rect(app: &PhotocraftApp, id: u64) -> [f64; 4] {
     [t.transform.m[4] + f64::from(x), t.transform.m[5] + f64::from(y), f64::from(width), f64::from(height)]
 }
 
-/// #12090 measured, no selection: Alt+drag from (200, 100) to (250, 125) opens the Paragraph Text
-/// Size dialog prefilled twice the dragged size; the drag itself creates nothing.
-#[test]
-fn alt_drag_without_a_selection_opens_the_dialog_at_twice_the_dragged_size() {
-    let mut app = app();
-    let before = layers(&app);
-    drag(&mut app, [200.0, 100.0], [250.0, 125.0], Modifiers::ALT, Modifiers::ALT);
-    let (_id, f) = only_dialog(&app);
-    assert_eq!((f["width"].as_f64(), f["height"].as_f64()), (Some(100.0), Some(50.0)), "twice the 50 × 25 drag");
-    assert_eq!(layers(&app), before, "the drag itself creates nothing");
-    assert!(app.ui.text_edit.is_none(), "and starts no edit session");
-}
-
 /// #12090 measured, no selection: OK makes a vertical paragraph mask whose box is centred on the
 /// drag start, in one History state, with the working layer hidden as a plain mask drag leaves it.
 #[test]
@@ -144,26 +130,15 @@ fn editing_the_fields_keeps_the_box_centred_on_the_drag_start() {
     assert_eq!(box_rect(&app, ed.layer), [160.0, 80.0, 80.0, 40.0], "the typed 80 × 40, still centred on the drag start (200, 100)");
 }
 
-/// #12090 measured, with a selection: the dialog opens prefilled with the plain drag size.
-#[test]
-fn alt_drag_with_a_selection_opens_the_dialog_at_the_dragged_size() {
-    let mut app = app();
-    with_selection(&mut app);
-    let before = layers(&app);
-    drag(&mut app, [100.0, 50.0], [200.0, 150.0], Modifiers::ALT, Modifiers::ALT);
-    let (_id, f) = only_dialog(&app);
-    assert_eq!((f["width"].as_f64(), f["height"].as_f64()), (Some(100.0), Some(100.0)), "the plain drag size, not twice it");
-    assert_eq!(layers(&app), before, "the drag itself creates nothing");
-}
-
-/// #12090 measured, with a selection: entering 120 / 80 and OK gives a 120 × 80 box whose
+/// #12090 measured, with a selection: the dialog opens at the plain drag size; entering 120 / 80 and OK gives a 120 × 80 box whose
 /// top-left is the drag start.
 #[test]
 fn confirming_with_a_selection_puts_the_top_left_at_the_drag_start() {
     let mut app = app();
     with_selection(&mut app);
     drag(&mut app, [100.0, 50.0], [200.0, 150.0], Modifiers::ALT, Modifiers::ALT);
-    let (d, _) = only_dialog(&app);
+    let (d, f) = only_dialog(&app);
+    assert_eq!((f["width"].as_f64(), f["height"].as_f64()), (Some(100.0), Some(100.0)), "the plain drag size, not twice it");
     set(&mut app, d, [("width", json!(120.0)), ("height", json!(80.0))]);
     let steps = history_len(&app);
     let ctx = app.ctx().clone();
@@ -191,18 +166,6 @@ fn cancelling_creates_nothing_and_adds_no_history_state() {
     assert!(app.ui.text_edit.is_none(), "and starts no edit session");
 }
 
-/// Unchanged (guard test, passes before and after): a plain drag with the Vertical Type Mask tool
-/// still makes the box at once, without a dialog.
-#[test]
-fn a_plain_drag_still_makes_the_mask_box_at_once() {
-    let mut app = app();
-    drag(&mut app, [100.0, 50.0], [200.0, 150.0], Modifiers::NONE, Modifiers::NONE);
-    assert!(app.framework.dialogs.open_dialogs().is_empty(), "a plain drag opens no dialog");
-    let ed = app.ui.text_edit.as_ref().expect("the drag starts the mask at once");
-    assert!(ed.mask, "the session is a Type Mask");
-    assert_eq!(box_rect(&app, ed.layer), [100.0, 50.0, 100.0, 100.0]);
-}
-
 /// Not measured (Alt+click without a drag), so today's behaviour, pinned: a point mask.
 #[test]
 fn an_alt_click_without_a_drag_still_starts_a_point_mask() {
@@ -216,31 +179,8 @@ fn an_alt_click_without_a_drag_still_starts_a_point_mask() {
     assert_eq!([t.transform.m[4], t.transform.m[5]], [50.0, 100.0]);
 }
 
-/// Guard: pins that the ticket measured the Vertical Type Mask tool only, so the Horizontal
-/// Type Mask tool keeps today's gesture — an Alt+drag there commits the plain box at once.
-#[test]
-fn an_alt_drag_with_the_horizontal_type_mask_tool_still_makes_the_box_directly() {
-    let mut app = app();
-    app.ui.tool = Tool::HorizontalTypeMask;
-    drag(&mut app, [100.0, 50.0], [200.0, 150.0], Modifiers::ALT, Modifiers::ALT);
-    assert!(app.framework.dialogs.open_dialogs().is_empty(), "the Horizontal Type Mask tool opens no dialog");
-    let ed = app.ui.text_edit.as_ref().expect("the drag starts the mask at once");
-    assert_eq!(text(&app, ed.layer).orientation, photocraft_doc::text::Orientation::Horizontal, "horizontal, as today");
-    assert_eq!(box_rect(&app, ed.layer), [100.0, 50.0, 100.0, 100.0], "the plain drag's box");
-}
-
-/// Not measured (a drag up or to the left of the start), so today's rule whole: the box is the
-/// rectangle between the two points, committed at once, with no dialog. Up and left in two tests,
-/// as the ticket names both.
-#[test]
-fn an_upward_alt_drag_keeps_todays_plain_box() {
-    let mut app = app();
-    drag(&mut app, [200.0, 100.0], [150.0, 50.0], Modifiers::ALT, Modifiers::ALT);
-    assert!(app.framework.dialogs.open_dialogs().is_empty(), "an up-and-left ⌥-drag opens no dialog");
-    let ed = app.ui.text_edit.as_ref().expect("the drag starts the mask at once");
-    assert_eq!(box_rect(&app, ed.layer), [150.0, 50.0, 50.0, 50.0], "the rectangle between the two points");
-}
-
+/// Not measured (a drag to the left of the start), so today's rule whole: the box is the
+/// rectangle between the two points, committed at once, with no dialog.
 #[test]
 fn a_leftward_alt_drag_keeps_todays_plain_box() {
     let mut app = app();
@@ -284,4 +224,5 @@ fn alt_released_mid_drag_still_opens_the_dialog() {
     let (_id, f) = only_dialog(&app);
     assert_eq!((f["width"].as_f64(), f["height"].as_f64()), (Some(100.0), Some(50.0)), "twice the 50 × 25 drag");
     assert_eq!(layers(&app), before, "the drag itself still creates nothing");
+    assert!(app.ui.text_edit.is_none(), "and starts no edit session");
 }

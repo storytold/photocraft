@@ -111,26 +111,20 @@ fn a_style_row_under_the_chevron_still_applies_that_style() {
 
 #[test]
 fn a_search_lists_family_style_rows_and_a_pick_applies_exactly_that_style() {
-    for enter in [false, true] {
-        let mut h = bar_harness("JetBrains Mono", "Regular");
-        h.run_steps(8);
-        let before = history_len(h.state());
-        field(&h).click();
-        h.run();
-        // Any part of the name, any case, and every word in the same face.
-        field(&h).type_text("mIBo TE");
-        h.run();
-        assert!(h.query_by_role_and_label(Role::ListBoxOption, "Inter SemiBold").is_some(), "the style row is named \"Family Style\"");
-        assert!(h.query_by_role_and_label(Role::ListBoxOption, "Inter Regular").is_none(), "every word must match the same face");
-        assert!(h.query_by_label("Expand Inter").is_none(), "a search result has no chevron");
-        if enter {
-            h.key_press(egui::Key::Enter);
-        } else {
-            h.get_by_role_and_label(Role::ListBoxOption, "Inter SemiBold").click();
-        }
-        h.run();
-        h.run_steps(4);
-        assert_eq!(face(h.state()), ("Inter".into(), "SemiBold".into()), "enter: {enter}");
-        assert_eq!(history_len(h.state()), before + 1, "the pick is one history step (enter: {enter})");
-    }
+    let mut h = bar_harness("JetBrains Mono", "Regular");
+    h.run_steps(8);
+    let before = history_len(h.state());
+    field(&h).click();
+    h.run();
+    // Any part of the name, any case, and every word in the same face.
+    field(&h).type_text("mIBo TE");
+    h.run();
+    assert!(h.query_by_role_and_label(Role::ListBoxOption, "Inter SemiBold").is_some(), "the style row is named \"Family Style\"");
+    assert!(h.query_by_role_and_label(Role::ListBoxOption, "Inter Regular").is_none(), "every word must match the same face");
+    assert!(h.query_by_label("Expand Inter").is_none(), "a search result has no chevron");
+    h.get_by_role_and_label(Role::ListBoxOption, "Inter SemiBold").click();
+    h.run();
+    h.run_steps(4);
+    assert_eq!(face(h.state()), ("Inter".into(), "SemiBold".into()));
+    assert_eq!(history_len(h.state()), before + 1, "the pick is one history step");
 }

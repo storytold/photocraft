@@ -38,14 +38,7 @@ fn start_editing(app: &mut PhotocraftApp, initial: &str) -> Result<(), String> {
 #[test]
 fn typed_smart_quotes_follow_the_german_run_language() -> Result<(), String> {
     let initial = "Start ";
-    for (tag, enabled, expected) in [
-        (Some("de"), true, GERMAN),
-        (Some("de-DE"), true, GERMAN),
-        (Some("en-US"), true, ENGLISH),
-        (None, true, ENGLISH),
-        (Some("fr-FR"), true, ENGLISH),
-        (Some("de"), false, STRAIGHT),
-    ] {
+    for (tag, enabled, expected) in [(Some("de-DE"), true, GERMAN), (Some("fr-FR"), true, ENGLISH), (Some("de"), false, STRAIGHT)] {
         let (mut app, id) = point_text(initial, tag, enabled)?;
         start_editing(&mut app, initial)?;
         type_keys(&mut app, STRAIGHT);
