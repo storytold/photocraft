@@ -112,6 +112,10 @@ pub fn copy_row(s: &mut Session, row: usize, name: Option<&str>) -> Result<Value
     reidentify_copied_layers(&mut doc);
     let name = doc.name.clone();
     let index = s.add_document(doc, None);
+    // The copy's first state is "Duplicate State", as in Photoshop (#30371); its snapshot keeps the name.
+    if let Some(st) = s.active_mut() {
+        st.history.set_current_label("Duplicate State");
+    }
     Ok(json!({ "document": index, "name": name }))
 }
 
@@ -333,3 +337,7 @@ pub fn specs() -> Vec<CommandSpec> {
         },
     ]
 }
+
+#[cfg(test)]
+#[path = "history_new_document_name_tests.rs"]
+mod history_new_document_name_tests;
