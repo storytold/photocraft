@@ -1542,6 +1542,8 @@ mod mixer_brush_settings_greyed_tests;
 mod marquee_tests;
 
 #[cfg(test)]
+mod single_line_marquee_layer_edge_snap_tests;
+#[cfg(test)]
 mod single_line_marquee_move_tests;
 
 #[cfg(test)]
