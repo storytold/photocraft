@@ -634,3 +634,6 @@ mod pencil_thin_tip_mask_tests;
 
 #[cfg(test)]
 mod pencil_small_tip_square_tests;
+
+#[cfg(test)]
+mod brush_special_modes_strength_tests;
