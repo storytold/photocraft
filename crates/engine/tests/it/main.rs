@@ -151,6 +151,7 @@ mod multichannel_all_inks_readers;
 #[path = "../../src/multichannel_delete_active_ink_tests.rs"]
 mod multichannel_delete_active_ink_tests;
 mod multichannel_ink_rows_visible;
+mod new_document_profile;
 mod nonfinite_style;
 mod open_identity;
 mod paint_in_actions_cmds;

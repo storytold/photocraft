@@ -409,6 +409,44 @@ fn save_in_place_skips_alpha_profiles_and_layer_state_the_file_would_drop() {
     assert_eq!(written.borrow().len(), 1);
 }
 
+/// #27810: a new document carries the working profile. Saved in a format without profiles, Save writes it back in
+/// place while the file means the same colours without it; a wide-gamut document goes through Save As.
+#[test]
+fn a_new_document_saves_in_place_in_a_format_without_profiles() {
+    let (mut app, written) = app_with(vec![Picked::Cancelled]);
+    let ctx = egui::Context::default();
+    for (mode, path) in [("rgb", "/pics/a.qoi"), ("rgb", "/pics/a.bmp"), ("gray", "/pics/g.pgm")] {
+        app.run("file.new", json!({"width": 4, "height": 4, "mode": mode})).unwrap();
+        app.session.active_mut().unwrap().path = Some(path.into());
+        assert_eq!(menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap()["path"], path);
+    }
+    assert_eq!(written.borrow().len(), 3);
+    app.run("file.new", json!({"width": 4, "height": 4, "profile": "display-p3"})).unwrap();
+    app.session.active_mut().unwrap().path = Some("/pics/p3.qoi".into());
+    assert_eq!(menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap(), json!({"fileDialog": "save"}));
+    answer(&mut app);
+    assert_eq!(written.borrow().len(), 3);
+}
+
+/// #27810: PhotoCraft takes an untagged file in the working space of Color Settings, so a document whose
+/// profile is not that space goes through Save As, and one tagged with it is written back in place.
+#[test]
+fn a_profile_other_than_the_working_space_does_not_save_in_place_without_profiles() {
+    use photocraft_engine::color_cmds::ColorExt;
+    let (mut app, written) = app_with(vec![Picked::Cancelled]);
+    let ctx = egui::Context::default();
+    app.run("file.new", json!({"width": 4, "height": 4})).unwrap();
+    app.session.active_mut().unwrap().path = Some("/pics/srgb.qoi".into());
+    app.session.color_mut().settings.working_rgb = "display-p3".into();
+    assert_eq!(menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap(), json!({"fileDialog": "save"}));
+    answer(&mut app);
+    assert_eq!(written.borrow().len(), 0);
+    app.run("file.new", json!({"width": 4, "height": 4})).unwrap();
+    app.session.active_mut().unwrap().path = Some("/pics/p3.qoi".into());
+    assert_eq!(menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap()["path"], "/pics/p3.qoi");
+    assert_eq!(written.borrow().len(), 1);
+}
+
 /// An icon file whose `entries` directory entries all point at one 4×3 PNG image.
 fn ico(entries: u16) -> Vec<u8> {
     let one = export_as(&png_bytes(4, 3), "i.ico");

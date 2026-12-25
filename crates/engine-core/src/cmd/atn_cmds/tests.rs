@@ -2951,6 +2951,8 @@ fn options_the_descriptors_cannot_carry_refuse_strict_export() {
         ("file.new", json!({"width": 24, "height": 18, "background": "black"})),
         ("file.new", json!({"width": 24, "height": 18, "background": "#ab2233"})),
         ("file.new", json!({"width": 24, "height": 18, "background": "backgroundColor", "backgroundColor": [0.2, 0.4, 0.6]})),
+        ("file.new", json!({"width": 24, "height": 18, "profile": "none"})),
+        ("file.new", json!({"width": 24, "height": 18, "profile": "display-p3"})),
         ("select.loadSelection", json!({"channel": "Alpha 1", "invert": true})),
         ("select.loadSelection", json!({"channel": "Alpha 1", "operation": "subtract"})),
         ("layer.setProps", json!({"opacity": 0.5, "locked": true})),
@@ -2970,6 +2972,7 @@ fn options_the_descriptors_cannot_carry_refuse_strict_export() {
         ("file.new", json!({"width": 24, "height": 18, "background": "white"})),
         ("file.new", json!({"width": 24, "height": 18, "background": "transparent"})),
         ("file.new", json!({"width": 24, "height": 18, "background": "backgroundColor"})),
+        ("file.new", json!({"width": 24, "height": 18, "profile": "working"})),
         ("select.loadSelection", json!({"channel": "Alpha 1", "invert": false, "operation": "new"})),
         // A named target (a numeric one is #7248, #7262).
         ("layer.setProps", json!({"layer": "Pixels", "opacity": 0.5, "visible": true})),

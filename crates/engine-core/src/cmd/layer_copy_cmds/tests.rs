@@ -39,6 +39,29 @@ fn copied(r: &Value) -> LayerId {
     LayerId(r["layers"][0].as_u64().unwrap())
 }
 
+/// #27810: an untagged CMYK document and a new one are both in the default CMYK space, so a layer copied either
+/// way keeps its inks exactly.
+#[test]
+fn cmyk_inks_survive_a_copy_between_an_untagged_and_a_new_document() {
+    for (from, to) in [("none", "working"), ("working", "none")] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 8, "mode": "cmyk", "profile": from})).unwrap();
+        let ink = LayerId(s.execute("layer.new.layer", json!({"name": "ink"})).unwrap()["layer"].as_u64().unwrap());
+        let black = [0.0, 0.0, 0.0, 1.0, 1.0];
+        s.edit("Paint", |doc, _| {
+            crate::pixels_mut(doc.layer_mut(ink).unwrap())?.write_pixel(2, 3, &black);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("file.new", json!({"width": 8, "height": 8, "mode": "cmyk", "profile": to})).unwrap();
+        s.set_active(0);
+        let id = copied(&s.execute("layer.copyToDocument", json!({"document": 1})).unwrap());
+        let mut px = [0.0; 5];
+        doc(&s, 1).layer(id).unwrap().surface().unwrap().read_pixel(2, 3, &mut px);
+        assert_eq!(px, black, "{from} to {to}");
+    }
+}
+
 #[test]
 fn copying_linked_layers_does_not_join_an_unrelated_destination_group() {
     let mut s = crate::session();

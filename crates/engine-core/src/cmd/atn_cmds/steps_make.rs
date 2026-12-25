@@ -938,6 +938,11 @@ pub(super) fn make_to(id: &str, p: &Value) -> Option<Descriptor> {
             if p.get("backgroundColor").is_some_and(|v| !v.is_null()) {
                 return None;
             }
+            // The event has no place for a colour profile: read back without one, the step would tag the
+            // document with the working space (#27810).
+            if p.get("profile").is_some_and(|v| v.as_str() != Some("working")) {
+                return None;
+            }
             let fill = match p.get("background").filter(|v| !v.is_null()) {
                 None => "Wht ",
                 Some(b) => match b.as_str()? {

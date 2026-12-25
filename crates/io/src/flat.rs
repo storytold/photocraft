@@ -2323,6 +2323,24 @@ fn contact_value(prop: &str, el: &craft_xml::El) -> craft_xml::El {
     }
 }
 
+/// Whether the ICC profile `icc` describes the same colours as `profile`.
+fn icc_means(icc: &[u8], profile: &craft_cms::Profile) -> bool {
+    craft_cms::Profile::parse(icc).is_ok_and(|p| p.same_colors(profile))
+}
+
+/// Whether a file of `doc` without a colour profile opens with the document's colours: it has no
+/// profile, or its profile is the one an untagged file of its mode is taken in (sRGB, and the Dot
+/// Gain 20 %-compatible gray), which a new document carries by default (#27810).
+pub fn untagged_file_keeps_colors(doc: &Document) -> bool {
+    use craft_cms::Builtin;
+    let Some(icc) = doc.icc_profile.as_deref() else { return true };
+    match doc.mode {
+        ColorMode::Rgb | ColorMode::Indexed => icc_means(icc, Builtin::Srgb.profile()),
+        ColorMode::Grayscale => icc_means(icc, Builtin::DotGain20Compat.profile()),
+        _ => false,
+    }
+}
+
 /// `img` made storable as `format`: matted over white without alpha support, CMYK converted for a
 /// format without CMYK, colours converted to what an untagged file means. Pixel by pixel, so a
 /// band of rows gets what the whole image would (and the same warnings).
@@ -2348,13 +2366,21 @@ fn prepare_flat(mut img: Image, format: Format, warnings: &mut Vec<String>) -> R
     } else if !format.caps().icc || (img.layout().is_gray() && !format.caps().layouts.iter().any(|l| l.is_gray())) {
         // Untagged files read back as sRGB/sGray. Even an ICC-capable format like WebP loses a
         // gray profile when the codec expands gray to RGB. Convert first (as Quick Export does)
-        // rather than write values that only mean something under the dropped profile.
-        if let Some(srgb) = convert_rgb(&img, Builtin::Srgb.profile(), Intent::Perceptual, true, img.sample_type())? {
+        // rather than write values that only mean something under the dropped profile. Gray in the
+        // default working gray stays as it is in a format that stores gray: that is the space the
+        // untagged file is opened in, so converting would shift it on every save (#27810).
+        let stores_gray = format.caps().layouts.iter().any(|l| l.is_gray());
+        if img.layout().is_gray() && stores_gray && img.icc.as_deref().is_some_and(|b| icc_means(b, Builtin::DotGain20Compat.profile())) {
+            img.icc = None;
+        } else if let Some(srgb) = convert_rgb(&img, Builtin::Srgb.profile(), Intent::Perceptual, true, img.sample_type())? {
             img = srgb;
             warnings.push(format!("colours converted to sRGB; {format:?} can't embed the document's colour profile"));
         } else if let Some(gray) = convert_gray(&img, Builtin::SGray.profile(), img.sample_type())? {
             img = gray;
             warnings.push(format!("colours converted to sGray; {format:?} can't embed the document's colour profile"));
+        } else if img.layout().is_rgb() && img.icc.as_deref().is_some_and(|b| icc_means(b, Builtin::Srgb.profile())) {
+            // Untagged means sRGB, so leaving this profile out loses nothing to warn about.
+            img.icc = None;
         }
     } else if img.icc.is_none() {
         // An untagged document is in the default working space for its mode, which is how the
@@ -2883,7 +2909,7 @@ fn gif_dropped_metadata(doc: &Document, opts: &ExportOptions) -> Vec<String> {
     if !opts.encode.embed_metadata {
         return w;
     }
-    if doc.icc_profile.is_some() && opts.encode.embed_icc {
+    if !untagged_file_keeps_colors(doc) && opts.encode.embed_icc {
         w.push("ICC profile not supported; it will be dropped".into());
     }
     if !opts.strip_exif && doc.metadata.exif.is_some() {

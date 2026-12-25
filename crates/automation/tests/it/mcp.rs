@@ -177,6 +177,22 @@ async fn headless_edit_render_save_roundtrip() {
     cleanup(&dir);
 }
 
+/// `doc_new` passes `profile` on to `file.new`, so an agent can ask for an untagged document or a built-in profile
+/// (#27810); a path is not a profile it may name.
+#[tokio::test(flavor = "multi_thread")]
+async fn doc_new_takes_a_profile_and_refuses_a_path() {
+    let dir = tmp("new-profile");
+    let client = connect(headless_in(&dir)).await;
+    for profile in ["working", "none", "srgb"] {
+        let r = call(&client, "doc_new", json!({"width": 8, "height": 8, "profile": profile})).await;
+        assert_ne!(r.is_error, Some(true), "{profile}: {}", text(&r));
+    }
+    let r = call(&client, "doc_new", json!({"width": 8, "height": 8, "profile": "/nonexistent/profile.icc"})).await;
+    assert_eq!(r.is_error, Some(true), "{}", text(&r));
+    client.cancel().await.unwrap();
+    cleanup(&dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn command_list_filters() {
     let client = connect(PhotocraftMcp::headless()).await;

@@ -100,17 +100,35 @@ fn plates_of(doc: &Document, rect: photocraft_geom::Rect) -> Vec<SpotPlate> {
         .collect()
 }
 
+/// Whether the page may hold vector operators, which are written in device colours: the document is
+/// untagged, its profile is not embedded, or the profile is its mode's built-in default, which a
+/// new document carries (#27810). With any other embedded profile the page stays one tagged image.
+fn vectors_allowed(doc: &Document, embed_icc: bool) -> bool {
+    use craft_cms::Builtin;
+    let Some(icc) = doc.icc_profile.as_deref().filter(|_| embed_icc) else { return true };
+    let default = match doc.mode {
+        ColorMode::Rgb => Builtin::Srgb,
+        ColorMode::Grayscale => Builtin::DotGain20Compat,
+        ColorMode::Cmyk => Builtin::CoatedCmyk,
+        _ => return false,
+    };
+    *icc == *default.profile().to_bytes()
+}
+
 /// The vector operators for the contiguous visible top prefix of `doc`, top to bottom, with the
 /// indices of the layers they replace, and the selection font covering their text (plus, when a
 /// lower candidate is rejected during emission, that layer's unused characters).
 /// Hidden and blocked layers contribute no characters, so they cannot exhaust the font's codes.
-fn collect_vectors(doc: &Document) -> (Vec<(usize, Vec<ContentOp>)>, SelectionFont) {
+///
+/// With `allowed` false (the embedded profile rules vectors out, [`vectors_allowed`]) nothing is
+/// collected.
+fn collect_vectors(doc: &Document, allowed: bool) -> (Vec<(usize, Vec<ContentOp>)>, SelectionFont) {
     enum Candidate<'a> {
         Ops(Vec<ContentOp>),
         Text(Box<text::PreparedText<'a>>),
     }
     let mut candidates = Vec::new();
-    if doc.icc_profile.is_none() {
+    if allowed {
         let mut repertoire = std::collections::BTreeSet::new();
         for (index, layer) in doc.layers.iter().enumerate().rev() {
             if !layer.visible {
@@ -336,7 +354,17 @@ fn export_with_artboard_budget(
         // changing compositing. Stop at the first unsupported visible layer, since it may depend
         // on the backdrop (adjustments, blend modes, masks, effects, or clipping). A Multichannel
         // document has no composite for them to sit on: it is its plates alone.
-        let (vector_layers, selection_font) = if device.is_some() { collect_vectors(doc) } else { (Vec::new(), SelectionFont::default()) };
+        let profile_allows_vectors = vectors_allowed(doc, embed_icc);
+        let (vector_layers, selection_font) =
+            if device.is_some() { collect_vectors(doc, profile_allows_vectors) } else { (Vec::new(), SelectionFont::default()) };
+        if device.is_some() && !profile_allows_vectors && !collect_vectors(doc, true).0.is_empty() {
+            // The same layers would have stayed vectors without the profile: say what the
+            // embedded profile costs, and how to keep them.
+            warnings.push(
+                "the document's text and shapes were rasterised because its colour profile is embedded in the PDF; turn off Embed Color Profile to keep them as vectors with selectable text"
+                    .into(),
+            );
+        }
         let image = device.map(|device| {
             let mut backdrop = doc.clone();
             for (index, _) in &vector_layers {
@@ -345,7 +373,13 @@ fn export_with_artboard_budget(
                 }
             }
             let surface = photocraft_compose::flatten_to_surface(&backdrop, PixelFormat::new(fmt.mode, fmt.sample, true), None);
-            image_of(&surface, canvas, device)
+            let mut image = image_of(&surface, canvas, device);
+            if !vector_layers.is_empty() && image.icc.take().is_some() {
+                // The vectors use device colours: the image under them must too, or a viewer would
+                // show the same colour two ways.
+                warnings.push("the colour profile was not embedded in the PDF, so that its text and shapes stay vectors".into());
+            }
+            image
         });
         // The vector layers, bottom to top, in the document's pixel space (y down), over the
         // image and under the plates.
