@@ -121,11 +121,12 @@ fn duplicate_drag(app: &PhotocraftApp) -> Option<(Rect, Rect)> {
     if !crate::move_mods::duplicated(app) {
         return None;
     }
-    let (r, d) = app.canvas_tools.mover.dragged_box()?;
+    let (r, d) = app.canvas_tools.mover.dragged_shown_box()?;
     Some((rect(r), rect([r[0] + d[0], r[1] + d[1], r[2] + d[0], r[3] + d[1]])))
 }
 
-/// Bounds of the single selected layer at actual size, independent of the hover measurement's target.
+/// Common bounds of the selected layers at actual size, independent of the hover measurement's target. `None` when
+/// only the Background is selected.
 fn selected_outline_bounds(app: &PhotocraftApp, space: CanvasSpace, canvas: egui::Id, hover: egui::Pos2) -> Option<egui::Rect> {
     if app.ui.tool != Tool::Move
         || !app.ui.view.shows(app.active_show().smart_guides)
@@ -140,11 +141,6 @@ fn selected_outline_bounds(app: &PhotocraftApp, space: CanvasSpace, canvas: egui
         return None;
     }
     let st = app.session.active()?;
-    let [layer] = st.selected_layers() else { return None };
-    if st.doc.is_background(*layer) {
-        return None;
-    }
-
     let ppp = space.pixels_per_point;
     let actual_size = |zoom: f64| (zoom * f64::from(ppp) - 1.0).abs() <= 1e-8;
     // Keep the measured 100% upright case, on displays with any interface scale.
@@ -225,13 +221,14 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rec
     let Some(st) = app.session.active() else { return };
     let (dpi, size) = (f64::from(st.doc.resolution_dpi), st.doc.size);
     let ur = &app.session.prefs().units_and_rulers;
+    let units = env.units();
     let edge_heads = to_canvas(app);
     let (lines, measures) = box_distances(a, b, |len, axis| {
         let extent = (match axis {
             Axis::X => size.width,
             _ => size.height,
         }) as f64;
-        format!("{} {}", ur.format(len, dpi, extent), ur.rulers.suffix())
+        crate::prefs::ruler_length(&units, ur, len, dpi, extent)
     });
     let measures: Vec<Measure> = if edge_heads { measures.into_iter().map(|m| canvas_edge_heads(m, b)).collect() } else { measures };
     let guides = SmartGuides::new(&lines, &measures);
@@ -357,3 +354,7 @@ mod move_distance_one_axis_tests;
 #[cfg(test)]
 #[path = "smart_guides_canvas_edge_arrowheads_tests.rs"]
 mod smart_guides_canvas_edge_arrowheads_tests;
+
+#[cfg(test)]
+#[path = "smart_guides_label_decimal_tests.rs"]
+mod smart_guides_label_decimal_tests;

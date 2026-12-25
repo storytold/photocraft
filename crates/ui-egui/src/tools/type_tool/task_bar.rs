@@ -9,7 +9,7 @@
 //! 5. Left / Center / Right alignment toggles, the active one shown on;
 //! 6. Dynamic Text toggle, on while the layer is Dynamic Text ([`super::dynamic_text`]);
 //! 7. More text options: a popover with Leading (Auto when empty), Tracking, Faux Bold, Faux Italic and Underline;
-//! 8. the ⋯ menu (the widget's: Hide bar, Pin bar position, Reset bar position, then More Properties).
+//! 8. the ⋯ menu: More Properties, then the widget's Hide bar, Reset bar position and Pin bar position.
 //!
 //! Shown when Window → Contextual Task Bar is on, there is an active document and no dialog is open, and either
 //! - a text-edit session is live and a Type-family tool is active: the bar is for the edited layer; or
@@ -20,7 +20,6 @@ use craft::behavior::kurbo::Point;
 use craft::behavior::overlay::{Align, Side};
 use craft::behavior::{EditEvent, IconId};
 use craft::font_manager::picker::FontPicker;
-use craft::keymap::CommandRef;
 use craft::text::ui::character::{CharacterChange, CharacterWords};
 use craft::theme::Srgba;
 use craft::ui::buttons::{IconButton, ToggleButton};
@@ -30,7 +29,6 @@ use craft::ui::contract::{Bind, LabelScheme, PopupKind, Props as _, Show as _, S
 use craft::ui::display::Divider;
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Row;
-use craft::ui::menu::PanelRow;
 use craft::ui::popover::Popover;
 use craft::ui::primitives::MixedMark;
 use craft::ui::runtime::env::{Env, Label};
@@ -129,7 +127,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     let mut place = app.ui.panels.task_bar;
     let output = TaskBar::new(label(tl!("Contextual Task Bar")), &corners, Bind::bound(&mut place))
         .side(Side::Below, Align::Start)
-        .more_rows(vec![PanelRow::Command(CommandRef::with_params("window.panel.properties", json!({"show": true})))])
+        .leading_more_action(label(tl!("More Properties")))
         .show(ui, area, |ui, cx| {
             contents(app, ui, cx, layer);
         });
@@ -140,6 +138,13 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     }
     let r = output.output.rect;
     app.ui.task_bar_shown = Some([r.min.x, r.min.y, r.max.x, r.max.y]);
+    // More Properties brings the panel forward and never toggles it off, so its command carries `show`.
+    let ctx = ui.ctx().clone();
+    if output.output.leading_action
+        && let Err(e) = crate::menus::invoke(app, &ctx, "window.panel.properties", json!({"show": true}))
+    {
+        crate::notices::error(app, e);
+    }
     true
 }
 
