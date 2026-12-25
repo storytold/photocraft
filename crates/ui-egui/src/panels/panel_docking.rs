@@ -370,13 +370,23 @@ pub(crate) fn renamed_layer(app: &PhotocraftApp) -> Option<photocraft_doc::Layer
 
 /// Gives up the focus a name field hands to the Layers rows as it closes, while the panel shows over the hidden ones: the
 /// next Tab then brings the other panels back instead of moving on in the panel. `started`: this pass opened the field;
-/// `rows`: the rows have the focus. A press takes the focus itself, so it ends the wait.
+/// `rows`: the rows have the focus. A press outside the name field takes the focus itself, so it ends the wait; one
+/// inside the field only moves its caret.
 pub(crate) fn release_renamed_rows(app: &mut PhotocraftApp, ctx: &egui::Context, started: bool, rows: bool) {
     let Some(over) = app.dock_model.over_hidden.as_mut() else { return };
     if started {
         over.renaming = true;
     } else if over.renaming && ctx.input(|i| i.pointer.any_pressed()) {
-        over.renaming = false;
+        // A press in the open name field only moves its caret: the rename goes on.
+        let at = ctx.input(|i| i.pointer.press_origin());
+        let in_field = ctx
+            .memory(|m| m.focused())
+            .filter(|_| ctx.text_edit_focused())
+            .and_then(|id| ctx.read_response(id))
+            .is_some_and(|field| at.is_some_and(|at| field.rect.contains(at)));
+        if !in_field {
+            over.renaming = false;
+        }
     } else if over.renaming && rows && !ctx.text_edit_focused() {
         over.renaming = false;
         ctx.memory_mut(|memory| {
