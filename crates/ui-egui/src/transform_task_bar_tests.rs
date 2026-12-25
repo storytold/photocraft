@@ -211,6 +211,8 @@ fn closing_free_transform_hands_the_bar_back_to_the_selection() {
 fn a_dropped_patch_box_has_the_transform_bar_below_it() {
     let mut h = harness_tool(Tool::ContentAwareMove);
     h.state_mut().run("select.rect", json!({"x": 120, "y": 100, "width": 40, "height": 40})).unwrap();
+    h.run_steps(4);
+    assert!(h.query_by_label("Deselect").is_some());
     assert!(crate::cam_transform::begin(h.state_mut(), [80, 50]));
     h.run_steps(4);
     let before = history(&h);
@@ -241,9 +243,11 @@ fn a_dropped_patch_box_has_the_transform_bar_below_it() {
 
     assert!(crate::cam_transform::begin(h.state_mut(), [80, 50]));
     h.run_steps(4);
+    click(&mut h, "Flip Vertical");
     click(&mut h, "Done");
     assert!(!crate::cam_transform::active(h.state()));
-    assert_eq!(h.state().session.journal.last().map(|(id, _)| id.as_str()), Some("paint.contentAwareMove"));
+    let (id, params) = h.state().session.journal.last().unwrap();
+    assert_eq!((id.as_str(), &params["offset"], &params["scaleY"]), ("paint.contentAwareMove", &json!([80, 50]), &json!(-100.0)));
 }
 
 /// The unpinned bar hangs the current shared TaskBar section gap below the actual quad, centred on it.

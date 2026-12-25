@@ -115,7 +115,7 @@ pub(crate) fn cancel_stale(app: &mut PhotocraftApp) {
     }
 }
 
-/// Turns or flips the box, as the contextual task bar's buttons do. A flip mirrors it as it lies on screen.
+/// Turns or flips the box for the contextual task bar's buttons, as they do Free Transform's box.
 pub(crate) fn apply_preset(app: &mut PhotocraftApp, preset: TransformPreset) {
     if let Some(t) = app.ui.cam_transform.as_mut() {
         let preset = crate::transform_tool::on_screen(preset, t.session.state());

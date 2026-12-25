@@ -45,7 +45,9 @@ fn open_box(app: &PhotocraftApp, chrome_hides_bar: bool) -> Option<OpenBox> {
     if !app.ui.panels.context_task_bar || app.ui.tool == Tool::Crop || app.dialog_open() || chrome_hides_bar {
         return None;
     }
-    if let Some(t) = crate::cam_transform::current(app) {
+    if app.ui.transform.is_none()
+        && let Some(t) = crate::cam_transform::current(app)
+    {
         let context = TaskBarContext::DroppedPatch { doc: t.document, revision: t.revision, offset: t.offset };
         return Some(OpenBox { context, corners: t.session.quad() });
     }
@@ -79,7 +81,8 @@ pub(crate) fn shown_rect(app: &PhotocraftApp, ctx: &egui::Context) -> Option<[f3
     (shown.context == context).then_some(shown.rect)
 }
 
-/// Called on the document's primary canvas, where the framework shows its transform.
+/// Called on the document's primary canvas, where the framework shows its transform, and on its front view for the box
+/// of a dropped patch.
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
     let hidden = crate::view_cmds::chrome_hiding_in(app, ui);
     // The canvas run that shows the bar records where; a replay of that run shows it there still.
