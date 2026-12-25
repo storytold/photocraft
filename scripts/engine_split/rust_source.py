@@ -257,18 +257,7 @@ def definition_lines(src, item):
     m = re.search(rf"^[ \t]*(?:pub(?:\([a-z:]+\))?\s+)?{kind}\s+{re.escape(name)}\b", masked, re.M)
     if not m:
         return None
-    i, depth = m.end(), 0
-    while i < len(masked):
-        c = masked[i]
-        if c == "{":
-            depth += 1
-        elif c == "}":
-            depth -= 1
-            if depth == 0:
-                break
-        elif c == ";" and depth == 0:
-            break
-        i += 1
+    i = block_end(masked, m.end()) - 1
     lines = src.splitlines()
     first = src.count("\n", 0, m.start()) + 1
     while first > 1 and lines[first - 2].lstrip().startswith(("///", "#[")):
