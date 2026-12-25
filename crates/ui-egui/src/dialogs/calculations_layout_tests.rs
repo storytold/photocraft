@@ -254,13 +254,13 @@ fn each_result_entry_sets_its_own_param_id() {
     }
 }
 
-/// Scale keeps the reference's 1..2 and Offset its -255..255: both ends are accepted, and automation
-/// cannot write a value past either end (the row refuses it, and keeps what it had).
+/// Opacity keeps 0..100, Scale the reference's 1..2 and Offset its -255..255: both ends are accepted,
+/// and automation cannot write a value past either end (the row refuses it, and keeps what it had).
 #[test]
-fn the_scale_and_offset_rows_refuse_values_past_their_bounds() {
+fn the_number_rows_refuse_values_past_their_bounds() {
     let (mut h, id) = calculations();
     write(&mut h, id, "blending", json!("add"));
-    for (key, ends, bad) in [("scale", [1.0, 2.0], [0.0, 3.0]), ("offset", [-255.0, 255.0], [-300.0, 256.0])] {
+    for (key, ends, bad) in [("opacity", [0.0, 100.0], [-5.0, 150.0]), ("scale", [1.0, 2.0], [0.0, 3.0]), ("offset", [-255.0, 255.0], [-300.0, 256.0])] {
         for end in ends {
             write(&mut h, id, key, json!(end));
             assert_eq!(fields(h.state(), id).number(key), Some(end), "{key} takes {end}: it is an end of its bound");
