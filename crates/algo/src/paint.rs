@@ -97,10 +97,11 @@ pub fn sample_stops(stops: &[(f32, [f32; 4])], t: f32) -> [f32; 4] {
 }
 
 thread_local! {
-    /// Whether the surface painted on this thread belongs to an RGB document ([`in_document_mode`]).
-    /// Indexed and Multichannel documents keep their layers in RGB surfaces, but only an RGB
-    /// document's 8-bit pixels compare Darker / Lighter Color by whole levels, as the document
-    /// render does (#17533). Unset, an RGB surface counts as an RGB document.
+    /// Whether the surface painted or filtered on this thread belongs to an RGB document
+    /// ([`in_document_mode`]). Indexed and Multichannel documents keep their layers in RGB
+    /// surfaces, but only an RGB document's 8-bit pixels compare Darker / Lighter Color by whole
+    /// levels, as the document render does (#17533), and divide and round Filter > Other > Custom
+    /// as the reference application does (#27886). Unset, an RGB surface counts as an RGB document.
     static RGB_DOCUMENT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
@@ -116,6 +117,12 @@ pub fn in_document_mode<R>(mode: Option<photocraft_color::ColorMode>, f: impl Fn
     let rgb = mode.is_none_or(|m| m == photocraft_color::ColorMode::Rgb);
     let _restore = Restore(RGB_DOCUMENT.with(|d| d.replace(rgb)));
     f()
+}
+
+/// Whether the surface worked on by this thread belongs to an RGB document, or to no document
+/// ([`in_document_mode`]). Tiles may run on other threads, so read it on the calling thread.
+pub(crate) fn in_rgb_document() -> bool {
+    RGB_DOCUMENT.with(std::cell::Cell::get)
 }
 
 /// Composites `color(i)` over `area` of the surface with per-pixel coverage. Where the coverage is
@@ -147,8 +154,7 @@ fn composite_area(
         _ => None,
     };
     // Read here, on the calling thread: the tiles below may run on other threads.
-    let eight_bit_rgb =
-        fmt.sample == photocraft_color::SampleType::U8 && fmt.mode == photocraft_color::ColorMode::Rgb && RGB_DOCUMENT.with(std::cell::Cell::get);
+    let eight_bit_rgb = fmt.sample == photocraft_color::SampleType::U8 && fmt.mode == photocraft_color::ColorMode::Rgb && in_rgb_document();
     let tiles: Vec<Rect> = area.tiles().map(|tc| tc.rect().intersect(&area)).filter(|r| !r.is_empty()).collect();
     let src: &Surface = s;
     // The document's CMYK profile is active per thread, so each tile enters it again (#28529).

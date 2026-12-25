@@ -132,6 +132,46 @@ pub(crate) fn blur_kernel_u8(src: &Image, out: Rect, ctx: &Ctx, locked: bool) ->
     res
 }
 
+/// [`custom`] on 8-bit samples. In RGB the reference application divides in whole numbers (#27886).
+pub(crate) fn custom_8bit(src: &Image, out: Rect, ctx: &Ctx, kernel: &[f32], scale: f32, offset: f32) -> Vec<f32> {
+    custom_rgb8(src, out, ctx, kernel, scale, offset).unwrap_or_else(|| custom(src, out, ctx, kernel, scale, offset))
+}
+
+/// The measured rule: multiply by `2^bits / scale`, rounded down, and shift the product back.
+/// `bits` shrinks as the weights grow, so that the product fits in 32 bits; that is why large
+/// weights lose precision. `None` for what was not measured: another mode, a value that is not a
+/// whole number or is out of the dialog's range, and a matrix of zeros.
+fn custom_rgb8(src: &Image, out: Rect, ctx: &Ctx, kernel: &[f32], scale: f32, offset: f32) -> Option<Vec<f32>> {
+    let whole = |v: f32| (v.fract() == 0.0 && v.abs() <= 9999.0).then_some(v as i64);
+    let (scale, offset) = (whole(scale).filter(|s| *s > 0)?, whole(offset)?);
+    let mut cells = Vec::with_capacity(25);
+    for (i, &weight) in (0..25).zip(kernel) {
+        let weight = whole(weight)?;
+        if weight != 0 {
+            cells.push((i % 5 - 2, i / 5 - 2, weight));
+        }
+    }
+    if ctx.mode != ColorMode::Rgb || cells.is_empty() {
+        return None;
+    }
+    let positive: i64 = cells.iter().map(|c| c.2.max(0)).sum();
+    let negative: i64 = cells.iter().map(|c| c.2.min(0)).sum();
+    let largest = 255 * positive.max(-negative);
+    let bits = 31_u32.saturating_sub(i64::BITS - largest.leading_zeros()).min(16);
+    let factor = (1_i64 << bits) / scale;
+    let mut res = src.crop(out);
+    for (i, px) in res.chunks_exact_mut(src.ch).enumerate() {
+        let (x, y) = xy(out, i);
+        for (c, v) in px.iter_mut().enumerate().take(ncol(ctx, src.ch)) {
+            let level = |dx: i32, dy: i32| (src.get(x + dx, y + dy, c) * 255.0).round() as i64;
+            let sum: i64 = cells.iter().map(|&(dx, dy, weight)| weight * level(dx, dy)).sum();
+            let divided = ((sum + scale / 2) * factor) >> bits;
+            *v = (divided + offset).clamp(0, 255) as f32 / 255.0;
+        }
+    }
+    Some(res)
+}
+
 /// RGB → HSB (hue, saturation, brightness), all 0–1.
 pub(crate) fn rgb_to_hsb(c: [f32; 3]) -> [f32; 3] {
     let (mx, mn) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));

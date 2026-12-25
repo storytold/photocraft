@@ -84,6 +84,7 @@ pub(crate) fn add_smart_filter_in(
 ) -> Result<()> {
     ctx.check()?;
     let canvas = doc.bounds();
+    let doc_mode = doc.mode;
     let renderable = source_bytes(&doc.metadata, &smart(doc, id)?.source).is_some();
     let sm = smart_mut(doc, id)?;
     if renderable {
@@ -108,8 +109,11 @@ pub(crate) fn add_smart_filter_in(
     let blur_gallery = super::is_blur_gallery(&sf.command);
     let bounds = selection.map(Surface::content_bounds).filter(|b| !b.is_empty() && !blur_gallery).unwrap_or(canvas);
     let cache = sm.cache.as_ref().ok_or_else(|| other("smart object has no pixels"))?;
-    let out = crate::filters::apply_filter_to_surface_in(&sf.command, &sf.params, cache, bounds, selection, canvas, ctx)?
-        .ok_or_else(|| other(format!("unknown filter {}", sf.command)))?;
+    // Custom divides and rounds by the document's colour mode, which the cache's RGB format does not tell.
+    let out = photocraft_algo::paint::in_document_mode(Some(doc_mode), || {
+        crate::filters::apply_filter_to_surface_in(&sf.command, &sf.params, cache, bounds, selection, canvas, ctx)
+    })?
+    .ok_or_else(|| other(format!("unknown filter {}", sf.command)))?;
     sm.cache = Some(out);
     sm.smart_filters.push(sf);
     refresh_mockup_consumers(doc, id, ctx)
