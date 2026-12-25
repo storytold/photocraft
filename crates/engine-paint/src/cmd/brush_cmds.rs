@@ -958,8 +958,6 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     let colors = crate::color_channels::stroke_target(s, p)?;
     // The Eraser's Pencil and Block modes and a stroke into single colour channels were not measured (#28550).
     brush.lab8_levels = colors.is_none() && !brush.erase && !block;
-    // One channel takes the colour's grey level (#28557); the composite and 32 bit are not part of #28564.
-    brush.native_multiply = colors.is_some_and(|set| set.len() > 1) && !brush.erase && !block && s.active().is_some_and(|st| st.doc.depth != SampleType::F32);
     if colors.is_none() {
         brush.color = pencil_gray_in_doc(s, brush.color);
     } else if let Some(set) = colors.filter(|set| set.len() == 1)
@@ -969,24 +967,31 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     {
         pencil_one_component(s, &mut brush, set);
     }
+    // One channel multiplies by the colour's grey level, so without one (Auto Erase) it stays on RGB (#32735).
+    // 32 bit was not measured.
+    brush.native_multiply = !brush.erase
+        && !block
+        && s.active().is_some_and(|st| st.doc.depth != photocraft_color::SampleType::F32)
+        && (brush.component_level.is_some() || colors.is_none_or(|set| set.len() > 1));
     Ok(brush)
 }
 
 /// The Pencil's grey level on one targeted colour component (#17566, #28557); the channel writeback keeps the
 /// other components. RGB and Lab take the RGB formula ([`mask_rgb_gray`], [`mask_rgb_gray_deep`]), which a Lab
-/// component stores as it is (black in `a` is -128). CMYK takes the level in the working gray space, in 8-bit
+/// component stores as it is (black in `a` is -128; in 16 bit `a` and `b` rescale to their 65280 top, except in Multiply,
+/// which takes the level as a factor). CMYK takes the level in the working gray space, in 8-bit
 /// steps also in 16 bit, stored as ink (1 - level). 32-bit CMYK and Lab and the other modes were not measured and
 /// keep the colour's own component. With Color Dynamics each dab's colour takes its level.
 fn pencil_one_component(s: &Session, brush: &mut BrushSettings, component: crate::color_channels::ColorChannels) {
-    use photocraft_color::{ColorMode, SampleType};
+    use photocraft_color::{BlendMode, ColorMode, SampleType};
     let Some(doc) = s.active().map(|st| &st.doc) else { return };
     let luma = TargetColor::new(if doc.depth == SampleType::U8 { mask_rgb_gray } else { mask_rgb_gray_deep });
     match doc.mode {
         ColorMode::Rgb if brush.color_dynamics.enabled => brush.target_color = Some(luma),
         ColorMode::Rgb => brush.color = luma.apply(brush.color),
         // The measured 16-bit `a` and `b` count 256 steps per unit from -128 (22360 is -40.7), so 65280 is the top
-        // of the scale the document keeps as 0..1.
-        ColorMode::Lab if doc.depth == SampleType::U16 && !component.contains(0) => {
+        // of the scale the document keeps as 0..1. Multiply takes the level as a factor, which is not rescaled.
+        ColorMode::Lab if doc.depth == SampleType::U16 && !component.contains(0) && brush.mode != BlendMode::Multiply => {
             brush.component_level = Some(TargetColor::new(move |c| {
                 let level = (luma.apply(c)[0] * (65535.0 / 65280.0)).min(1.0);
                 [level, level, level, c[3]]
