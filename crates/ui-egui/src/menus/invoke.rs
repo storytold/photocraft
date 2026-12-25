@@ -811,6 +811,10 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
     if let Some(result) = crate::transform_tool::before_save(app, id, &params) {
         return result.map_err(EngineError::Other);
     }
+    // The file holds the path being drawn too (#33131).
+    if matches!(id, "file.save" | "file.saveAs" | "file.saveACopy") {
+        crate::vector_ui::save_draft(app).map_err(EngineError::Other)?;
+    }
     if let Some(result) = crate::smart_svg_ui::intercept(app, id, &params) {
         return result.map_err(EngineError::Other);
     }

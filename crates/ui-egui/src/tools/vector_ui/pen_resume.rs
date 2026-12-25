@@ -83,6 +83,25 @@ pub(super) fn rebind_owner(app: &PhotocraftApp, draft: &mut PenPath) {
     }
 }
 
+/// Runs `f`, a save's change to the document that is no edit (its name, its display options). It leaves the document
+/// another allocation: a path being drawn on it, and the finishes that made it, follow it there instead of going stale
+/// (#33131).
+pub(crate) fn keeping_draft(app: &mut PhotocraftApp, f: impl FnOnce(&mut PhotocraftApp)) {
+    let drawing = app.ui.pen.as_ref().and_then(|p| p.owner.as_ref()).is_some_and(|o| o.valid(app));
+    let finished: Vec<usize> = app.finished_pens.iter().enumerate().filter(|(_, f)| is_current(app, &f.doc)).map(|(i, _)| i).collect();
+    f(app);
+    if drawing && let Some(mut pen) = app.ui.pen.take() {
+        rebind_owner(app, &mut pen);
+        app.ui.pen = Some(pen);
+    }
+    let doc = current_doc(app);
+    for i in finished {
+        if let Some(finished) = app.finished_pens.get_mut(i) {
+            finished.doc = doc.clone();
+        }
+    }
+}
+
 /// Edit › Undo back to the moment a Pen path was finished: undo the finish and give the Pen back
 /// the path being drawn, rather than deleting the whole path. Also when another tool finished it
 /// (the Pen that drew it comes back) and after undoing what came next, such as the selection

@@ -18,7 +18,7 @@ use serde_json::json;
 use super::freeform::{Admit, FreeformPenTool, freeform_locked_shape};
 use super::path_ops::{PathSelectionEvent, PathSelectionPass, PathSelectionTool};
 use super::pen::{self, pen_path};
-use super::pen_resume::{current_doc, draft_before_finish, remember_finish};
+use super::pen_resume::{current_doc, draft_before_finish, pen_resume_on_undo, remember_finish};
 use super::{PenPath, PhotocraftApp, VectorOwner, cancel_stale_pen, capture_pen_owner};
 use crate::canvas::document_display::CanvasHost;
 use crate::canvas::tools::{FamilyTool, ToolScope};
@@ -486,7 +486,13 @@ pub(crate) fn remove_last(app: &mut PhotocraftApp) -> bool {
         return undone;
     }
     if pen.resumes.as_ref().is_some_and(|r| pen.draft.knots.len() <= r.was.knots.len()) {
+        let (saved, unchanged) = (pen.saved, pen::in_document(app, pen));
         drop_draft(app);
+        // The anchors a save put into the document are still the draft's: Undo takes that step back, which gives the
+        // Pen the path as it was at the save, and with nothing changed since also its last anchor (#33131).
+        if saved && pen_resume_on_undo(app) == Ok(true) && unchanged && app.ui.pen.is_some() {
+            return remove_last(app);
+        }
         return true;
     }
     let (draft, kept) = (pen.draft.clone(), pen.kept);
@@ -703,7 +709,7 @@ fn submit(app: &mut PhotocraftApp) {
     let work_path = |app: &PhotocraftApp| app.session.active().and_then(|st| st.doc.work_path.clone());
     let curvature = app.ui.pen.as_ref().is_some_and(|p| p.curvature);
     // A live Work Path (#12890) already holds the finished path: ↩ adds no step, so the change to compare with is none.
-    let live = app.ui.pen.as_ref().is_some_and(|p| p.live_path);
+    let live = app.ui.pen.as_ref().is_some_and(|p| p.live_path || p.saved);
     let before = work_path(app);
     if pen::pen_commit(app, false) && !curvature && (live || work_path(app) != before) {
         pen::deselect_finished_work_path(app);

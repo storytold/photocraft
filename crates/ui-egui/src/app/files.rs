@@ -603,9 +603,7 @@ impl PhotocraftApp {
                 return Err("Save a Copy: the path is the document's own file, so the copy would replace it; choose another folder, or set `overwrite`".into());
             }
             // The copy keeps the Layer Mask Display Options the document shows, also inherited ones, as the command's does.
-            if let Some(index) = self.session.active_index() {
-                self.session.own_mask_overlay(index);
-            }
+            self.own_mask_overlay();
             let mut doc = self.session.active().ok_or("no document")?.doc.clone();
             if params.get("layers").and_then(Value::as_bool) == Some(false) {
                 photocraft_engine::file_cmds::flatten_copy(std::sync::Arc::make_mut(&mut doc)).map_err(|e| e.to_string())?;
@@ -650,6 +648,13 @@ impl PhotocraftApp {
             settings.pcraft_cache = self.session.pcraft_cache(st.doc.id).cloned();
         }
         settings
+    }
+
+    /// Before a save: the active document holds the Layer Mask Display Options it shows from now on, so its file keeps
+    /// them. A path being drawn stays the Pen's.
+    pub(crate) fn own_mask_overlay(&mut self) {
+        let Some(index) = self.session.active_index() else { return };
+        crate::vector_ui::keeping_draft(self, |app| app.session.own_mask_overlay(index));
     }
 
     /// Whether saving the active document to `path` writes a copy. `tiff_layers` is the TIFF
@@ -725,9 +730,7 @@ impl PhotocraftApp {
             return Err(message);
         }
         // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
-        if let Some(index) = self.session.active_index() {
-            self.session.own_mask_overlay(index);
-        }
+        self.own_mask_overlay();
         let st = self.session.active().ok_or("no document")?;
         ensure_memory_to_save(&st.doc, &path, settings)?;
         let (doc, written, previous) = (st.doc.id, st.revision, st.saved_revision);
@@ -847,7 +850,7 @@ impl PhotocraftApp {
             // document was closed, when there is nothing left to record).
             let _ = self.with_document(doc, |app| {
                 if arm && app.session.active().is_some() {
-                    app.session.saved_to(path.to_string());
+                    crate::vector_ui::keeping_draft(app, |app| app.session.saved_to(path.to_string()));
                     // The job locked the document, but record the revision that was written.
                     if let Some(st) = app.session.active_mut() {
                         st.saved_revision = revision;
@@ -1025,6 +1028,8 @@ impl PhotocraftApp {
             .map_err(|message| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message })?;
         // The file holds the committed text and its name, not the layer's provisional "Layer N" (#12047).
         crate::type_tool::commit_before_reading(self);
+        // And the path being drawn (#33131).
+        crate::vector_ui::save_draft(self).map_err(|message| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message })?;
         let target = {
             let state = self.session.active().ok_or_else(no_document)?;
             // As File › Save: without `path` only a layered file is written back (#416).
