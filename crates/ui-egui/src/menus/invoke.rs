@@ -1682,6 +1682,7 @@ fn select_layer_under_cursor(app: &mut PhotocraftApp, ctx: &egui::Context) -> Re
     let picked = app.run("layer.pickAt", json!({"x": x, "y": y, "target": "layer", "select": false}))?;
     if let Some(layer) = picked.get("layer").and_then(Value::as_u64) {
         app.run("layer.select", json!({"layer": layer, "mode": "replace"}))?;
+        crate::layer_filter_ui::settle::refuse_hidden_pick(app);
     }
     Ok(picked)
 }
