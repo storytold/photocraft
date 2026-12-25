@@ -6,12 +6,11 @@
 //! Collapse All Groups is the one exception: it adds a single `Collapse All Groups` history step
 //! (#17363), so one undo reopens the groups that were open.
 
-use std::sync::Arc;
-
 use photocraft_doc::{Layer, LayerContent, LayerId};
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
+use crate::jobs::ViewState;
 use crate::{EngineError, Result, Session};
 
 const ID: &str = "layer.setExpanded";
@@ -105,8 +104,7 @@ fn set_expanded(s: &mut Session, p: &Value) -> Result<Value> {
     if others {
         let id = layer.ok_or_else(|| bad("no layer"))?;
         let expanded = want.unwrap_or_else(|| other_closed(&st.doc.layers, id));
-        let st = s.active_mut().ok_or(EngineError::NoDocument)?;
-        let changed = set_others(&mut Arc::make_mut(st.doc_mut()).layers, id, expanded);
+        let changed = s.change_view(ViewState::Groups, move |doc| set_others(&mut doc.layers, id, expanded))?;
         return Ok(json!({"expanded": expanded, "groups": changed}));
     }
     let expanded = want.unwrap_or(!current);
@@ -114,25 +112,26 @@ fn set_expanded(s: &mut Session, p: &Value) -> Result<Value> {
         // The panel's Collapse All Groups, unlike any other use of this command: one history
         // step named like the menu entry, so one undo reopens the groups that were open.
         // `current` here means "some group is open"; over an already-closed tree the command
-        // stays the no-op view change it is today and records no empty step.
+        // stays the no-op view change it is today and records no empty step. A step waits for a job
+        // that runs on the document, as every edit does.
+        if let Some(why) = s.job_conflict(ID, true) {
+            return Err(EngineError::Disabled(ID.into(), why));
+        }
         let changed = s.edit("Collapse All Groups", |doc, _| Ok(set_all(&mut doc.layers, false)))?;
         return Ok(json!({"expanded": expanded, "groups": changed}));
     }
-    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
-    // Copy-on-write: history snapshots keep their own state (layers share tiles, so this is cheap).
-    let doc = Arc::make_mut(st.doc_mut());
     let changed = if all {
-        set_all(&mut doc.layers, expanded)
+        s.change_view(ViewState::Groups, move |doc| set_all(&mut doc.layers, expanded))?
     } else {
         let id = layer.ok_or_else(|| bad("no layer"))?;
-        match doc.layer_mut(id).map(|l| &mut l.content) {
-            Some(LayerContent::Group(g)) => {
+        s.change_view(ViewState::Groups, move |doc| {
+            if let Some(LayerContent::Group(g)) = doc.layer_mut(id).map(|l| &mut l.content) {
                 g.expanded = expanded;
-                1
             }
-            _ => return Err(EngineError::NoLayer(id)),
-        }
+        })?;
+        1
     };
+    let st = s.active().ok_or(EngineError::NoDocument)?;
     if current
         && !expanded
         && !all

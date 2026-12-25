@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use photocraft_doc::Timeline;
+use photocraft_doc::{Document, Timeline};
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
@@ -26,6 +26,48 @@ fn has_timeline(s: &Session) -> std::result::Result<(), String> {
         Some(_) => Err("no timeline (create one first)".into()),
         None => Err("no document".into()),
     }
+}
+
+/// Whether the timeline command `id` waits for a job that runs on the document, as an edit does. Reading the timeline
+/// never does. Moving the playhead does only with video layers, whose shown pixels follow it ([`move_playhead`]).
+pub(crate) fn waits_for_job(s: &Session, id: &str) -> bool {
+    match id {
+        "timeline.create" | "timeline.delete" | "timeline.setProps" => true,
+        "timeline.setFrame" | "timeline.nextFrame" | "timeline.previousFrame" => s.active().is_some_and(|st| has_video_layers(&st.doc)),
+        _ => false,
+    }
+}
+
+fn has_video_layers(doc: &Document) -> bool {
+    doc.walk().iter().any(|(_, _, l)| l.video.is_some())
+}
+
+/// Moves the playhead where `to` puts it. Without video layers that is a view change, which a job running on the
+/// document keeps beside its result (#30098).
+fn move_playhead(s: &mut Session, to: impl Fn(&mut Timeline)) -> Result<Value> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    if has_video_layers(&st.doc) {
+        return with_timeline(s, |t| t.iter_mut().for_each(to));
+    }
+    let mut moved = st.doc.timeline.clone();
+    moved.iter_mut().for_each(|t| {
+        to(t);
+        t.clamp();
+    });
+    let current = moved.map_or(0, |t| t.current);
+    s.change_view(crate::jobs::ViewState::Playhead, move |doc| {
+        // The job may have added video layers: they show the frame at the playhead.
+        crate::video_cmds::store(doc);
+        if let Some(t) = &mut doc.timeline {
+            t.current = current;
+            t.clamp();
+        }
+        crate::video_cmds::sync(doc);
+    })?;
+    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+    st.revision += 1;
+    st.record_unknown_damage();
+    info(s)
 }
 
 /// Mutate the document timeline without a history step (navigation / metadata).
@@ -84,19 +126,11 @@ fn delete(s: &mut Session) -> Result<Value> {
 fn set_frame(s: &mut Session, p: &Value) -> Result<Value> {
     let f =
         p.get("frame").and_then(Value::as_u64).ok_or_else(|| EngineError::BadParams { cmd: "timeline.setFrame".into(), msg: "need `frame`".into() })? as usize;
-    with_timeline(s, |t| {
-        if let Some(t) = t {
-            t.current = f;
-        }
-    })
+    move_playhead(s, |t| t.current = f)
 }
 
 fn step(s: &mut Session, delta: i64) -> Result<Value> {
-    with_timeline(s, |t| {
-        if let Some(t) = t {
-            t.step(delta);
-        }
-    })
+    move_playhead(s, |t| t.step(delta))
 }
 
 fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
