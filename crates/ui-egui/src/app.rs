@@ -105,6 +105,8 @@ impl PhotocraftApp {
             full_screen_bars: false,
             last_pencil_auto_erase: None,
             last_stroke_end: None,
+            layers_since_stroke: None,
+            brush_added_layer: None,
             block_eraser_history: None,
             block_eraser_history_changed: false,
             block_eraser_alt: false,

@@ -940,6 +940,9 @@ pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f6
     if matches!(tool, Tool::Pencil | Tool::Eraser) && app.last_stroke_history.is_some_and(|stroke| stroke.moved(app)) {
         return None;
     }
+    if tool == Tool::Brush && on_layer_added_since_stroke(app) {
+        return None;
+    }
     if tool == Tool::Pencil && app.ui.tool_options.pencil_auto_erase && PencilAutoEraseEndpoint::current(app) != app.last_pencil_auto_erase {
         return None;
     }
@@ -949,6 +952,18 @@ pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f6
         return in_effect;
     }
     Some(point)
+}
+
+/// Whether the active layer was added after the last stroke: the Brush starts afresh there (#32202). A layer that a
+/// Brush press added itself (Create new layer when brushing) is judged by the Smart Object or type layer that was
+/// active at that press, as the line preview before the press judged it. Layer from Background and Background from
+/// Layer can put a layer under another id, so such a layer is judged by the id it was first made under.
+fn on_layer_added_since_stroke(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let Some(active) = st.active_layer else { return false };
+    let judged = app.brush_added_layer.filter(|(added, _)| *added == active).map_or(active, |(_, painted_for)| painted_for);
+    let judged = st.first_id(judged).unwrap_or(judged);
+    app.layers_since_stroke.is_some_and(|mark| judged > mark)
 }
 
 /// Ends a painting gesture at its release: the painting part of the old gesture finish. A click
@@ -1062,6 +1077,7 @@ fn set_stroke_end(app: &mut PhotocraftApp, d: &PaintStroke, smoothing: Option<&p
     if let Some(st) = app.session.active() {
         app.last_stroke_end = Some((st.doc.id, [x, y, f64::from(end.pressure)]));
         app.stylus.stroke_end_tilt = [end.tilt_x, end.tilt_y];
+        app.layers_since_stroke = Some(photocraft_doc::LayerId::fresh());
     }
 }
 
@@ -1324,6 +1340,10 @@ pub(crate) fn set_eraser_mode(app: &mut PhotocraftApp, mode: &str) {
         app.last_stroke_end = None;
     }
 }
+
+#[cfg(test)]
+#[path = "brush_shift_click_new_layer_tests.rs"]
+mod brush_shift_click_new_layer_tests;
 
 #[cfg(test)]
 #[path = "eraser_shift_click_mode_change_tests.rs"]

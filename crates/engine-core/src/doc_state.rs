@@ -202,10 +202,15 @@ impl std::ops::Deref for DocState {
 }
 
 impl DocState {
-    /// The id layer `id` had as the Background, when Layer > New > Layer from Background gave it its
-    /// id (#12621) and no layer holds the old id now.
+    /// The id layer `id` was first made under, when Layer > New > Layer from Background (#12621) or Background from
+    /// Layer (#17804) has since put it under `id` ([`Document::first_ids`]). Undo and redo bring it back with the layer.
+    pub fn first_id(&self, id: LayerId) -> Option<LayerId> {
+        self.doc.first_ids.get(&id).copied()
+    }
+
+    /// The old id of the layer the latest Layer from Background converted, while no layer holds that id.
     pub fn id_before_layer_from_background(&self, id: LayerId) -> Option<LayerId> {
-        self.former_background.filter(|old| self.layer_from_background == Some(id) && self.doc.layer(*old).is_none())
+        self.former_background.filter(|_| self.layer_from_background == Some(id)).filter(|old| self.doc.layer(*old).is_none())
     }
 
     /// The mode or selected-channel text a document tab shows, with the sample depth when applicable.
