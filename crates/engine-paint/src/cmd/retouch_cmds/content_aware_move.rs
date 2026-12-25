@@ -821,7 +821,8 @@ fn land_at(
     // everything too, so that the band doesn't frame the gap.
     let opaque_band = alpha.filter(|&a| {
         let (all, clear) = count_clear(content, selected, a);
-        clear * 8 <= all && count_clear(&here, &outer_ring(w, h, selected, 7), a).1 == 0
+        let around: Vec<bool> = outer_ring(w, h, selected, 7).iter().zip(avoid).map(|(r, old)| *r && !*old).collect();
+        clear * 8 <= all && count_clear(&here, &around, a).1 == 0
     });
     let mut buf = here;
     for (i, _) in core.iter().enumerate().filter(|(_, c)| **c) {
