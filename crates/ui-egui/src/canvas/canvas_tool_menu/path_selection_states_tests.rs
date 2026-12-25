@@ -178,6 +178,18 @@ fn make_selection_uses_the_selected_component_and_keeps_the_path_targeted() {
     }
 }
 
+/// `path.toSelection` without a path name runs on the targeted path: it stays targeted only when parts of it were used.
+#[test]
+fn a_command_without_a_name_keeps_a_partly_used_path_targeted() {
+    for (params, targeted) in [(json!({"subpaths": [1]}), Some("Path 1")), (json!({"subpaths": null}), None), (json!({}), None)] {
+        let mut app = app();
+        app.ui.selected_path = Some("Path 1".into());
+        crate::vector_ui::path_to_selection(&mut app, params.clone()).unwrap();
+        assert!(app.session.active().unwrap().doc.selection.is_some(), "{params}");
+        assert_eq!(app.ui.selected_path.as_deref(), targeted, "{params}");
+    }
+}
+
 /// With every component selected Make Selection… uses the path itself: an inverted one still selects around its shapes.
 #[test]
 fn make_selection_with_every_component_selected_uses_the_whole_path() {
