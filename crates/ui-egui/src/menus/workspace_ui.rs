@@ -269,9 +269,10 @@ fn rename_taken_saved(set: &mut WorkspaceSet<String>) -> bool {
     renamed
 }
 
-/// Shows the toolbar of the current workspace when it has one of its own and the live toolbar is the default one,
-/// which is what Reset Preferences On Quit leaves: it keeps the saved workspace settings but resets the toolbar. The
-/// toolbar the workspace was left with comes back, else its own.
+/// Brings the toolbar of the current workspace back after Reset Preferences On Quit, which keeps the saved workspace
+/// settings but resets the toolbar. It acts only on a default live toolbar when the toolbar [`sync_own_toolbar`] kept
+/// for the workspace is a different one, so a default toolbar the user chose there stays. A workspace with nothing
+/// kept (saved by a build that did not keep it) gets its own toolbar.
 fn restore_own_toolbar(app: &mut PhotocraftApp) {
     let id = app.workspaces.set.current.clone();
     let Some(own) = own_toolbar(&id) else { return };
@@ -285,7 +286,22 @@ fn restore_own_toolbar(app: &mut PhotocraftApp) {
         .get(&id)
         .and_then(|extras| extras.get(TOOLBAR_KEY))
         .and_then(|value| serde_json::from_value::<ToolbarCustomization>(value.clone()).ok());
+    if stored.as_ref() == Some(&ToolbarCustomization::default()) {
+        return;
+    }
     app.session.prefs.edit(|p| p.toolbar = stored.unwrap_or(own));
+}
+
+/// Keeps the toolbar of the current workspace in step with the live one while the workspace has a toolbar of its own,
+/// so that [`restore_own_toolbar`] can tell a reset of the preferences from a toolbar the user chose. Runs every frame
+/// before the preferences are saved, and at exit before Reset Preferences On Quit takes the toolbar away.
+pub(crate) fn sync_own_toolbar(app: &mut PhotocraftApp) {
+    let current = app.workspaces.set.current.clone();
+    if own_toolbar(&current).is_none() {
+        return;
+    }
+    let toolbar = serde_json::to_value(&app.session.prefs().toolbar).unwrap_or_default();
+    set_extra(app, current, TOOLBAR_KEY, toolbar);
 }
 
 /// The options bar's place workspace `id` keeps; docked at the top when it keeps none or one that does not read.

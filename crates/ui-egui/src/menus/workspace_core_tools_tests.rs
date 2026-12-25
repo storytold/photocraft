@@ -1,9 +1,9 @@
 //! #27197: the Core Tools workspace has a small toolbar of its own, and the user's toolbar comes back after it.
 
-use photocraft_engine::prefs::{SavedPrefsExt, ToolbarLayout};
+use photocraft_engine::prefs::{SavedPrefsExt, ToolbarCustomization, ToolbarLayout};
 use serde_json::{Value, json};
 
-use crate::{PhotocraftApp, menus};
+use crate::{PhotocraftApp, menus, workspace_ui};
 
 fn app() -> Box<PhotocraftApp> {
     PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default())
@@ -85,17 +85,51 @@ fn a_workspace_saved_from_core_tools_leaves_the_users_toolbar_alone() {
 fn a_restart_after_a_reset_on_quit_keeps_the_toolbar_of_core_tools() {
     let mut app = app();
     choose(&mut app, "coreTools");
-    let core = layout(&app);
     let edited = customize(&mut app, "Crop");
-    assert_ne!(edited, core);
-    // Reset Preferences On Quit resets the toolbar and keeps the saved workspace settings.
-    app.session.prefs.edit(|p| p.toolbar = photocraft_engine::prefs::ToolbarCustomization::default());
+    assert_ne!(edited, layout_of_core_tools());
+    // The frames and the exit keep the toolbar of Core Tools; Reset Preferences On Quit then resets the toolbar and
+    // keeps the saved workspace settings.
+    workspace_ui::sync_own_toolbar(&mut app);
+    app.session.prefs.edit(|p| p.toolbar = ToolbarCustomization::default());
     let mut app = restarted(&app);
     assert_eq!(app.workspaces.set.current, "coreTools");
-    assert_eq!(layout(&app), core, "the toolbar Core Tools was left with is its own: a first visit gives the 16 slots");
+    assert_eq!(layout(&app), edited, "the toolbar Core Tools had comes back");
     choose(&mut app, "essentials");
     choose(&mut app, "coreTools");
-    assert_eq!(layout(&app), core, "leaving Core Tools does not store the default toolbar as its own");
+    assert_eq!(layout(&app), edited, "leaving Core Tools does not store the default toolbar as its own");
+}
+
+#[test]
+fn a_reset_on_quit_without_a_kept_toolbar_gives_core_tools_its_own() {
+    let mut app = app();
+    choose(&mut app, "coreTools");
+    let core = layout(&app);
+    app.session.prefs.edit(|p| p.toolbar = ToolbarCustomization::default());
+    let app = restarted(&app);
+    assert_eq!(layout(&app), core);
+}
+
+#[test]
+fn a_default_toolbar_the_user_chose_in_core_tools_lasts_across_a_restart() {
+    let mut app = app();
+    choose(&mut app, "coreTools");
+    let edited = customize(&mut app, "Crop");
+    workspace_ui::sync_own_toolbar(&mut app);
+    app.run("edit.toolbar", json!({"reset": true})).unwrap();
+    let all_tools = layout(&app);
+    assert_ne!(all_tools, edited);
+    workspace_ui::sync_own_toolbar(&mut app);
+    let mut app = restarted(&app);
+    assert_eq!(layout(&app), all_tools, "Restore Defaults in Customize Toolbar stays");
+    choose(&mut app, "essentials");
+    choose(&mut app, "coreTools");
+    assert_eq!(layout(&app), all_tools);
+}
+
+fn layout_of_core_tools() -> ToolbarLayout {
+    let mut app = app();
+    choose(&mut app, "coreTools");
+    layout(&app)
 }
 
 #[test]
