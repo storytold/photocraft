@@ -435,6 +435,21 @@ toolbox colour as `backgroundColor: [r,g,b]` (0..1), so reusing it does not foll
 changes. Up to 256 presets are kept. Invalid saved entries are skipped independently; other
 presets and preferences still load. Automatic Recent configurations are separate follow-up work.
 
+## Performance report
+
+Help › Performance Report… (`ui.menu.invoke` with `help.performanceReport`, desktop only) times a fixed
+set of operations and makes a JSON report the user can save, read and share. Without parameters it opens
+the question that starts it. `{"start": true}` starts at once and replies `{"running": true}`; add
+`"quick": true` for a short check whose times say little. `{"status": true}` replies `{running, report}`,
+where `report` is the last finished report or `null`; starting a run clears it, so fetch it first (a run started with `start` opens no dialog at its end), and `{"cancel": true}` stops a run. A run is refused
+while another runs or a cancelled one still finishes its last measurement, during an open edit or dialog,
+while an action is recorded and while background jobs run. Closing the app stops it. While it times the window,
+requests that could change a document or drive the pointer are refused. It opens a test document
+in a tab, closes it again and gives back the active document, the tool, its options and the brushes.
+
+`photocraft-cli perf-report [--out FILE] [--quick]` makes the report without a window: the machine, the
+plug-ins loaded in that process and the engine's times, under default settings.
+
 ## Update checks
 
 On desktop, Help › Check for Updates (`ui.menu.invoke` with `help.checkForUpdates`) starts a
