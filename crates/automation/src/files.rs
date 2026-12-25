@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use photocraft_doc::Document;
-use photocraft_engine::prefs::AnimatedOpen;
+use photocraft_engine::animated_open::AnimatedOpen;
 use photocraft_format::{PcraftWriter, SaveOptions};
 use photocraft_io::{BandRenderer, ExportOptions};
 

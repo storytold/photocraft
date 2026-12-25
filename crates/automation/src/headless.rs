@@ -190,7 +190,7 @@ impl Headless {
     pub fn open_as(
         &mut self,
         path: &Path,
-        animation: photocraft_engine::prefs::AnimatedOpen,
+        animation: photocraft_engine::animated_open::AnimatedOpen,
         opts: &photocraft_io::ImportOptions,
     ) -> Result<Value, AutomationError> {
         self.open_reading(path, Some(animation), opts)
@@ -199,7 +199,7 @@ impl Headless {
     fn open_reading(
         &mut self,
         path: &Path,
-        animation: Option<photocraft_engine::prefs::AnimatedOpen>,
+        animation: Option<photocraft_engine::animated_open::AnimatedOpen>,
         opts: &photocraft_io::ImportOptions,
     ) -> Result<Value, AutomationError> {
         let requested = path.to_str().ok_or_else(|| AutomationError::BadRequest("automation paths must be valid UTF-8".into()))?;

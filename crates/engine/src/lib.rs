@@ -204,7 +204,7 @@ pub(crate) fn active_layer_of(s: &Session) -> std::result::Result<&photocraft_do
 
 /// A decoded document held back from opening: its id, the document, whether its source is
 /// read-only, and the bytes it came from when the answer may need them.
-type HeldOpen = (u64, Document, bool, Option<std::sync::Arc<Vec<u8>>>);
+type HeldOpen = (u64, Document, bool);
 
 #[derive(Default)]
 pub struct Session {

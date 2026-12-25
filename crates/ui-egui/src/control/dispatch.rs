@@ -1612,7 +1612,7 @@ fn app_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReques
 
 /// The `app.open` control method: opens a path through the configured automation read
 /// capability, as `animation` says for an animated GIF or WebP, with optional high-memory approval.
-fn app_open(app: &mut PhotocraftApp, path: &str, animation: photocraft_engine::prefs::AnimatedOpen, approved: bool) -> Outcome {
+fn app_open(app: &mut PhotocraftApp, path: &str, animation: photocraft_engine::animated_open::AnimatedOpen, approved: bool) -> Outcome {
     if let Some(outcome) = open_pcraft_directory(app, path) {
         return outcome;
     }
