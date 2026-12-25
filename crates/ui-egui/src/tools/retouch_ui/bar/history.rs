@@ -20,6 +20,10 @@ use crate::tools::option_cells::{hint, number};
 #[path = "../../art_history_angle_invalid_entry_tests.rs"]
 mod art_history_angle_invalid_entry_tests;
 
+#[cfg(test)]
+#[path = "../../art_history_pasteboard_click_tests.rs"]
+mod art_history_pasteboard_click_tests;
+
 /// What the History Brush paints from.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SourceCaption {
