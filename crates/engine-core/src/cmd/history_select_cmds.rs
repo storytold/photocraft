@@ -69,6 +69,7 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Each state passed brings back the painting symmetry it keeps, as Undo / Redo do.
         crate::symmetry_cmds::restore_state_symmetry(st);
+        st.restore_resample_scale();
         at = if target < at { at - 1 } else { at + 1 };
     }
     let Some(layers) = layers else {

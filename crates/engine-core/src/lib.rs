@@ -214,6 +214,34 @@ pub fn active_layer_of(s: &Session) -> std::result::Result<&photocraft_doc::Laye
     d.active_layer.and_then(|id| d.doc.layer(id)).ok_or_else(|| "no active layer".into())
 }
 
+/// Identity of a smart object source recorded in [`SmartSourceScaleMap`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum SmartSourceKey {
+    Bytes(u64),
+    Linked { path: String, size: Option<photocraft_geom::Size> },
+}
+
+/// Resample lineage, transform, and decoded pixel size recorded for a smart object source.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SmartSourceScaleRecord {
+    pub lineage: u64,
+    pub scale: [f64; 4],
+    pub size: photocraft_geom::Size,
+}
+
+/// Resample transform and decoded pixel size recorded per source identity for one
+/// `(parent_doc, smart_contents_id)` pair.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SmartSourceScaleMap {
+    /// Latest provenance by source identity (used for linked/PSD sources and fallback lookup).
+    pub by_source: std::collections::HashMap<SmartSourceKey, SmartSourceScaleRecord>,
+    /// Allocation-bound provenance for embedded `Arc<Vec<u8>>` payloads keyed by `Arc::as_ptr`
+    /// while a weak reference remains alive, so saving identical `.pcraft` bytes at different
+    /// resample scales preserves each version's baseline across parent Undo, Move, and transforms
+    /// without pinning evicted byte buffers in memory.
+    pub by_arc: std::collections::HashMap<usize, (std::sync::Weak<Vec<u8>>, SmartSourceScaleRecord)>,
+}
+
 /// A package folder's name for a document name ([`Session::package_folder_name`]).
 pub type PackageFolderName = std::sync::Arc<dyn Fn(&str) -> String + Send + Sync>;
 
@@ -311,6 +339,16 @@ pub struct Session {
     pub shape_attributes_clipboard: Option<CopiedShapeAttributes>,
     /// Open Edit Contents documents and the smart objects they update.
     pub smart_links: Vec<state::SmartLink>,
+    /// Resample transform and decoded pixel size recorded per source identity for each
+    /// `(parent_doc, smart_contents_id)` so closing and reopening Edit Contents preserves the
+    /// scale baseline across parent Undo and repeated saves. Dropped when the parent closes.
+    pub(crate) smart_source_scales: std::collections::HashMap<(photocraft_doc::DocId, photocraft_doc::SmartContentsId), SmartSourceScaleMap>,
+    /// Monotonic lineage id separating independent Edit Contents / Replace Contents / Relink
+    /// histories under the same `(parent_doc, smart_contents_id)`.
+    pub(crate) next_smart_lineage: u64,
+    /// Lineage id for each open Edit Contents child document in [`Self::smart_links`], kept
+    /// off [`state::SmartLink`] so its public struct layout stays unchanged.
+    pub(crate) smart_link_lineages: std::collections::HashMap<photocraft_doc::DocId, u64>,
     /// Type › Save Default Type Styles: the named character and paragraph styles Load Default Type Styles adds
     /// to a document (#27923). New type does not start from them.
     pub default_type_styles: photocraft_doc::TextStyles,

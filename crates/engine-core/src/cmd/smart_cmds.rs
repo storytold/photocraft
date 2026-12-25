@@ -415,6 +415,10 @@ fn embed_all_linked(s: &mut Session, _p: &Value) -> Result<Value> {
         Ok(warnings)
     })?;
     s.smart_links.retain(|l| l.parent != parent || !contents.contains(&l.contents_id));
+    s.smart_link_lineages.retain(|child, _| s.smart_links.iter().any(|l| l.child == *child));
+    for id in &ids {
+        contents::clear_layer_source_scale(s, *id);
+    }
     let warnings: Vec<_> = warnings.into_iter().collect();
     Ok(json!({"embedded": ids.iter().map(|l| l.0).collect::<Vec<_>>(), "warnings": warnings}))
 }
@@ -506,6 +510,7 @@ mod rendering;
 mod reset_transform_noop_tests;
 mod source;
 
+pub(crate) use contents::clear_layer_source_scale;
 pub(crate) use contents::on_close;
 pub(crate) use contents::replace_placed_contents;
 pub(crate) use contents::unreadable_warp_note;
@@ -655,6 +660,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     refresh_link_or_fail(doc, id, true)?;
                     Ok(note)
                 })?;
+                clear_layer_source_scale(s, id);
                 Ok(json!({"layer": id.0, "warnings": warnings.into_iter().collect::<Vec<_>>()}))
             }
         ),

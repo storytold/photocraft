@@ -498,10 +498,12 @@ impl Session {
         }
         // The painting symmetry stays on its pixels too (Photoshop keeps it as a path).
         let symmetry_before = st.symmetry.clone();
+        let scale_before = st.resample_scale;
         if let Some(a) = symmetry_map {
             st.symmetry = st.symmetry.take().and_then(|sym| sym.transform(&a));
             st.last_symmetry = st.last_symmetry.take().and_then(|sym| sym.transform(&a));
             crate::symmetry_cmds::redraw_bound_path(st);
+            st.apply_canvas_scale(&a);
         }
         // The pixels the edit can have changed, as its undo would report them: nothing for a
         // selection, guides or a layer's name (a new lasso selection used to recomposite a large
@@ -555,6 +557,9 @@ impl Session {
         // Redo moves it again. An unrecorded edit that moved it leaves it on the current state.
         if record || symmetry_before != st.symmetry {
             crate::symmetry_cmds::state_made(st, from, symmetry_before);
+        }
+        if record || scale_before != st.resample_scale {
+            st.record_resample_scale(from, scale_before);
         }
         st.bump_revision(keep_clean);
         st.last_damage = damage;

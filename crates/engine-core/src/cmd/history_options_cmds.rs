@@ -86,9 +86,9 @@ pub fn snapshot_on_save(s: &mut Session) -> Option<u64> {
     let name = save_snapshot_name().unwrap_or_else(|| crate::history_cmds::next_snapshot_name(st));
     let id = st.next_snapshot;
     st.next_snapshot = id.saturating_add(1);
-    let (doc, layers) = (st.doc.clone(), st.layer_target());
+    let (doc, layers, resample_scale) = (st.doc.clone(), st.layer_target(), st.resample_scale);
     // Like the camera button: the document and its saved state are unchanged.
-    st.snapshots_mut().push(Snapshot { id, name, doc, layers });
+    st.snapshots_mut().push(Snapshot { id, name, doc, layers, resample_scale });
     st.save_snapshot = Some(id);
     // The snapshot's tiles count against the history budget.
     st.trim_history();
@@ -180,6 +180,7 @@ pub(crate) fn delete_state(s: &mut Session, i: usize, current: usize) -> Result<
     let keep_clean = st.keeps_clean(&before);
     crate::restore_target(st, layers);
     crate::symmetry_cmds::restore_state_symmetry(st);
+    st.restore_resample_scale();
     st.finish_history_move(view_only, keep_clean, damage);
     Ok(())
 }

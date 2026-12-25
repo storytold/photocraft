@@ -334,6 +334,9 @@ fn apply_link_stamps(s: &mut Session, doc: u64, now: Vec<(String, Vec<u64>, Opti
         // Not readable (still being written, or not a format smart objects read): the edit left
         // nothing behind, and the file is tried again once it changes again, not on every look.
         if let Ok(notes) = r {
+            for &id in &ids {
+                crate::smart_cmds::clear_layer_source_scale(s, LayerId(id));
+            }
             updated.extend(ids);
             warnings.extend(notes);
         }

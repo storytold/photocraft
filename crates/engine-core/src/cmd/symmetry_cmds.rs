@@ -481,17 +481,19 @@ pub(crate) fn state_made(st: &mut DocState, from: Option<u64>, before: Option<Pa
 pub(crate) struct SavedHistory {
     pub(crate) history: photocraft_ops::History,
     state_symmetry: Vec<StateSymmetry>,
+    state_resample_scale: Vec<(u64, [f64; 4])>,
 }
 
 impl SavedHistory {
     pub(crate) fn of(st: &DocState) -> Self {
-        Self { history: st.history.clone(), state_symmetry: st.state_symmetry.clone() }
+        Self { history: st.history.clone(), state_symmetry: st.state_symmetry.clone(), state_resample_scale: st.state_resample_scale.clone() }
     }
 
     /// Puts the saved history back, and the symmetry its states keep.
     pub(crate) fn restore(self, st: &mut DocState) {
         st.history = self.history;
         st.state_symmetry = self.state_symmetry;
+        st.state_resample_scale = self.state_resample_scale;
     }
 
     /// Puts `history`, rebuilt from the saved one (an action's steps folded into one state), back
@@ -499,6 +501,7 @@ impl SavedHistory {
     pub(crate) fn restore_rebuilt(&self, st: &mut DocState, history: photocraft_ops::History) {
         st.history = history;
         st.state_symmetry = self.state_symmetry.clone();
+        st.state_resample_scale = self.state_resample_scale.clone();
     }
 }
 

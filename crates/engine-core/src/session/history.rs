@@ -154,6 +154,7 @@ impl Session {
                 restore_target(st, layers);
                 channel_cmds::restore_view_after_undo(st, left);
                 crate::symmetry_cmds::restore_state_symmetry(st);
+                st.restore_resample_scale();
                 crate::extra_cmds::restore_show_only_after_undo(st, left);
                 st.finish_history_move(view_only, keep_clean, damage);
                 true
@@ -203,6 +204,7 @@ impl Session {
                 channel_cmds::restore_view_after_redo(st, left);
                 restore_target(st, layers);
                 crate::symmetry_cmds::restore_state_symmetry(st);
+                st.restore_resample_scale();
                 crate::extra_cmds::restore_show_only_after_redo(st, left);
                 st.finish_history_move(view_only, keep_clean, damage);
                 true
@@ -232,12 +234,14 @@ impl Session {
         let change = photocraft_ops::ColorSamplerChange::new(&st.color_samplers, &points);
         let layers = st.layer_target();
         let from = st.history.row_id(st.history.past_len());
+        let before_scale = st.resample_scale;
         st.history.set_current_layers(layers.clone());
         st.history.record_with_color_samplers(label, st.doc.clone(), layers, Some(change));
         st.color_samplers = points;
         st.trim_history();
         st.coalesce = None;
         crate::symmetry_cmds::state_made(st, from, st.symmetry.clone());
+        st.record_resample_scale(from, before_scale);
         st.bump_view_revision(!st.is_dirty());
         Ok(())
     }
@@ -287,6 +291,7 @@ impl Session {
         let keep_clean = st.keeps_clean(&before);
         restore_target(st, layers);
         crate::symmetry_cmds::restore_state_symmetry(st);
+        st.restore_resample_scale();
         st.finish_history_move(view_only, keep_clean, damage);
         true
     }
