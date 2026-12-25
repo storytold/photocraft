@@ -90,6 +90,8 @@ mod history_brush_future_source_tests;
 pub mod history_cmds;
 pub mod history_menu_cmds;
 pub mod history_options_cmds;
+#[cfg(test)]
+mod history_select_channel_view_tests;
 pub mod history_select_cmds;
 pub mod history_source_cmds;
 #[cfg(test)]

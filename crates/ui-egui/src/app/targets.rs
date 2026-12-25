@@ -231,6 +231,16 @@ impl PhotocraftApp {
         }
     }
 
+    /// After a jump in the History panel, the thumbnail of a mask is not the target any more if another layer is active or if
+    /// a channel, which was the target instead, is gone (#28048). [`Self::sync_mask_targets`] checks that the mask is there.
+    pub(crate) fn end_mask_targets_after_jump(&mut self, id: &str, reply: &Value) {
+        if id == "history.selectState" && reply["targetKept"] == false {
+            self.ui.mask_target = false;
+            self.ui.vector_mask_target = false;
+            self.ui.filter_mask_target = None;
+        }
+    }
+
     /// Viewing a layer mask (#196) targets it; a vector-mask target needs a vector mask on the
     /// active layer (a shape layer's path is its content, not a mask). Targeting a mask or the
     /// pixels brings back that target's foreground/background pair, as in Photoshop (#2166).
