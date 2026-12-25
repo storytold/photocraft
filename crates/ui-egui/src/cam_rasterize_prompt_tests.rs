@@ -111,6 +111,28 @@ fn content_aware_move_cancel_leaves_type_layer_and_selection_untouched() {
     assert!(app.session.active().unwrap().doc.selection.as_ref().is_some_and(|s| s.sample_channel(20, 30, 0) > 0.0));
 }
 
+/// #29663: a move that fails after the rasterize is taken back whole, so Toggle Last State is as greyed as before it.
+#[test]
+fn a_failed_move_leaves_toggle_last_state_as_it_was() {
+    for undone in [false, true] {
+        let mut app = type_app_with_selection();
+        app.run("select.rect", json!({"x": 8, "y": 16, "width": 44, "height": 30})).unwrap();
+        if undone {
+            app.run("edit.undo", json!({})).unwrap();
+        }
+        assert_eq!(app.session.is_enabled("edit.toggleLastState"), !undone);
+        let before = past(&app);
+        drag(&mut app, [20.0, 30.0], [50.0, 40.0]);
+        let id = prompt(&app).expect("rasterize prompt opened");
+        // The engine refuses a zero offset without an alert, once the layer is rasterized.
+        alerts::prompt_tag::<Rasterize>(&app).unwrap().cam.as_ref().unwrap().lock().unwrap().offset = [0, 0];
+        confirm(&mut app, id);
+        assert!(app.ui.status_error);
+        assert_eq!((active_content(&app), past(&app)), ("Type", before), "the rasterize is taken back");
+        assert_eq!(app.session.is_enabled("edit.toggleLastState"), !undone, "undone first: {undone}");
+    }
+}
+
 #[test]
 fn drawing_new_selection_or_sample_all_layers_on_type_layer_does_not_prompt() {
     // Drawing a new selection with Content-Aware Move on a type layer does not ask to rasterize.
