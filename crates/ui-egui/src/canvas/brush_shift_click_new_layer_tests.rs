@@ -107,3 +107,34 @@ fn the_background_turned_into_a_layer_keeps_the_start_point() {
     let st = app.session.active().unwrap();
     assert!(st.doc.layer(unlocked).unwrap().surface().unwrap().rgba(60, 20)[0] < 0.5, "the line goes on");
 }
+
+#[test]
+fn an_earlier_converted_background_keeps_the_start_point_after_a_later_conversion() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 120, "height": 120, "background": "white"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let other = app.session.active().unwrap().active_layer.unwrap();
+    let background = app.session.active().unwrap().doc.background().unwrap().id;
+    app.run("layer.select", json!({"layer": background.0})).unwrap();
+    app.run("tools.setBrush", json!({"brush": {"size": 8, "hardness": 1.0}})).unwrap();
+    app.session.tools.brush.smoothing.amount = 0.0;
+    crate::tool_memory::select(&mut app, Tool::Brush);
+    testing::shown(&mut app);
+    testing::click(&mut app, FIRST, Modifiers::NONE);
+    let preview = |app: &PhotocraftApp| crate::stroke_constraint::line_preview_start(app, Tool::Brush, true);
+
+    app.run("layer.new.layerFromBackground", json!({})).unwrap();
+    let first = app.session.active().unwrap().active_layer.unwrap();
+    // The old Background id goes to a new Background, which a second conversion turns into another layer.
+    app.run("layer.select", json!({"layer": other.0})).unwrap();
+    app.run("layer.new.backgroundFromLayer", json!({})).unwrap();
+    app.run("layer.new.layerFromBackground", json!({})).unwrap();
+    let second = app.session.active().unwrap().active_layer.unwrap();
+    assert_ne!(first, second);
+
+    app.run("layer.select", json!({"layer": second.0})).unwrap();
+    assert!(preview(&app).is_some(), "the latest converted layer keeps the start point");
+    app.run("layer.select", json!({"layer": first.0})).unwrap();
+    assert!(preview(&app).is_some(), "the first converted layer keeps the start point after the second conversion");
+}
