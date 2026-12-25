@@ -1,9 +1,8 @@
 //! Photoshop refuses to paint on or move a hidden layer (#571): the painting and retouching
 //! tools, the Paint Bucket, the Gradient and the Move tool stop with "the target layer is hidden"
 //! instead of changing pixels nobody can see. A layer inside a hidden group is hidden too, except to
-//! the Burn tool on a pixel layer (#33248). An
-//! alpha channel or Quick Mask target has no layer. An Eraser stroke checks an ordinary alpha
-//! channel's own visibility instead.
+//! the Burn tool on a pixel layer (#33248). An alpha channel or Quick Mask target has no layer. An
+//! Eraser stroke checks an ordinary alpha channel's own visibility instead.
 
 use photocraft_doc::{Document, LayerContent, LayerId};
 use serde_json::Value;
