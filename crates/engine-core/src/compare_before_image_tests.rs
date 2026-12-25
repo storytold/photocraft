@@ -122,6 +122,31 @@ fn every_canvas_change_keeps_before_aligned_through_undo_and_redo() {
     }
 }
 
+/// The app runs these two on a worker, and Image Size can take noise out of what it enlarges: "before" gets both, too.
+#[test]
+fn a_canvas_change_in_the_background_with_noise_reduction_reaches_before() {
+    let mut doc = picture();
+    let grain = doc.layers[0].surface_mut().unwrap();
+    for (x, y) in (0..60).flat_map(|y| (0..80).map(move |x| (x, y))).filter(|(x, y)| (x * 7 + y * 13) % 5 < 2) {
+        grain.fill_rect(Rect::from_xywh(x, y, 1, 1), &[0.8, 0.85, 0.8, 1.0]);
+    }
+    let mut s = crate::session();
+    s.add_document(doc, None);
+    for (id, p) in [
+        ("image.imageSize", json!({"width": 160, "height": 120, "resample": "preserveDetails", "noise": 100})),
+        ("image.rotation.arbitrary", json!({"angle": 20})),
+    ] {
+        let crate::jobs::Started::Job(job) = s.start(id, p).unwrap() else { panic!("{id} ran inline") };
+        s.wait_job(job).unwrap();
+        let (now, was) = (&s.active().unwrap().doc, before(&s));
+        assert_eq!(was.size, now.size, "{id}");
+        // Around the middle, away from the edge the Background blends in its own way.
+        let middle = Rect::from_xywh(now.size.width as i32 / 2 - 20, now.size.height as i32 / 2 - 20, 40, 40);
+        let (a, b) = (photocraft_compose::render(&was, middle), photocraft_compose::render(now, middle));
+        assert!(a.px.iter().flatten().zip(b.px.iter().flatten()).all(|(a, b)| (a - b).abs() < 0.02), "{id}: before was made in another way");
+    }
+}
+
 /// Trim's result depends on the current pixels, not on those of "before".
 #[test]
 fn trim_cuts_before_to_the_current_image() {

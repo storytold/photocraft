@@ -31,8 +31,9 @@ pub(crate) enum CanvasStep {
     Turn(Turn),
     /// Image Rotation by any other angle, clockwise in degrees. `flush`: the turned image starts at the canvas's corner.
     Rotate { degrees: f64, flush: bool, interp: Interp, image_rotation: bool },
-    /// A new resolution, then with `resample` a new size in pixels (`scale_styles`: layer effects follow it).
-    Resize { resolution: Option<f32>, resample: Option<(Size, Resample)>, scale_styles: bool },
+    /// A new resolution, then with `resample` a new size in pixels (`scale_styles`: layer effects follow it,
+    /// `noise`: how much noise Image Size took out while it enlarged).
+    Resize { resolution: Option<f32>, resample: Option<(Size, Resample)>, scale_styles: bool, noise: Option<u8> },
     /// The canvas gets `size` with the old one's origin at `offset`. `cut_background`: the Background lost what is outside.
     Canvas { offset: (i32, i32), size: Size, cut_background: bool },
     /// The first step of a turned crop: only the pixels in this area are kept, so the turn costs the frame's size.
@@ -279,10 +280,11 @@ fn clear_outside(surf: &Surface, canvas: Rect) -> Surface {
     out
 }
 
-/// Refuses a new size in pixels that the command itself would refuse too, here for the memory a second image takes.
-fn check_resample(doc: &Document, size: Size) -> Result<()> {
+/// Refuses a new size in pixels that the command itself would refuse too, here for the memory a second image takes, with
+/// `extra` bytes on top.
+fn check_resample(doc: &Document, size: Size, extra: u64) -> Result<()> {
     image_cmds::check_resample_budget(CMD, doc, size.width, size.height, "")?;
-    crate::memory_gate::ensure("show the opened image", crate::memory_gate::image_size_need(doc, size.width, size.height))
+    crate::memory_gate::ensure("show the opened image", crate::memory_gate::image_size_need(doc, size.width, size.height).saturating_add(extra))
 }
 
 /// What a Perspective Crop of the quad `corners` to `size` reads of `doc`: the canvas, or around the quad when the canvas
@@ -308,7 +310,7 @@ impl CanvasStep {
             Self::Rotate { degrees, flush, interp, image_rotation } => {
                 crate::mode_cmds::turn_document(doc, *degrees, *flush, *interp, [0.0; 4], *image_rotation, true)?;
             }
-            Self::Resize { resolution, resample, scale_styles } => {
+            Self::Resize { resolution, resample, scale_styles, noise } => {
                 if let Some(dpi) = resolution {
                     canvas_geom::set_resolution(doc, *dpi);
                 }
@@ -316,8 +318,13 @@ impl CanvasStep {
                     && *size != doc.size
                 {
                     let f = filter(doc, *f);
-                    check_resample(doc, *size)?;
-                    image_cmds::resample_doc_with_styles(doc, "image.imageSize", size.width, size.height, f, *scale_styles)?;
+                    // This image has other pixels than the one the command changed, so other needs. An
+                    // Indexed one is not smoothed, as Image Size itself would not.
+                    let noise = noise.filter(|_| f == Resample::PreserveDetails);
+                    let need = noise.map(|_| image_cmds::noise_need(doc, *size)).transpose()?;
+                    check_resample(doc, *size, need.map_or(0, |(_, extra)| extra))?;
+                    let noise = noise.zip(need.map(|(worker, _)| worker));
+                    image_cmds::resample_doc_with_noise(doc, "image.imageSize", size.width, size.height, f, *scale_styles, noise)?;
                 }
             }
             Self::Canvas { offset: (dx, dy), size, cut_background } => {
@@ -346,7 +353,7 @@ impl CanvasStep {
                 if let Some((size, f)) = resample {
                     // The Crop tool resamples a Bitmap document with its own filter.
                     let f = if doc.mode == ColorMode::Indexed { Resample::Nearest } else { *f };
-                    check_resample(doc, *size)?;
+                    check_resample(doc, *size, 0)?;
                     image_cmds::resample_doc(doc, "image.crop", size.width, size.height, f)?;
                 }
                 if let Some(dpi) = resolution {

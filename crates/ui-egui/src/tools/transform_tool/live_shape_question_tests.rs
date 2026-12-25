@@ -165,7 +165,7 @@ fn the_done_button_and_a_click_on_the_pasteboard_ask_too() {
 
     open(&mut h, "edit.freeTransform");
     distort(&mut h);
-    crate::transform_tool::apply_click(h.state_mut(), Point::new(-20.0, -20.0));
+    crate::transform_tool::apply_click(h.state_mut(), Point::new(-20.0, -20.0), false);
     assert!(question(h.state()).is_some(), "a click that applies the box asks");
 }
 
