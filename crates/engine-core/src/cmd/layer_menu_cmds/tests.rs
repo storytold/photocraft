@@ -886,11 +886,13 @@ fn transfer_effects_moves_or_copies_between_layers() {
     let b = active(&s).id;
     let layer = |s: &Session, id| s.active().unwrap().doc.layer(id).unwrap().clone();
     let labels = |l: &Layer| l.effects.items.iter().map(Effect::label).collect::<Vec<_>>();
+    let step = |s: &Session| s.active().unwrap().history.undo_label().unwrap().to_owned();
     let both = labels(&layer(&s, a));
     assert_eq!(both.len(), 2);
 
     // Alt-drag of the whole fx row copies: both layers have the style.
     s.execute("layer.layerStyle.transferEffects", json!({"from": a.0, "to": b.0, "copy": true})).unwrap();
+    assert_eq!(step(&s), "Duplicate all layer effects");
     assert_eq!(labels(&layer(&s, a)), both);
     assert_eq!(labels(&layer(&s, b)), both);
 
@@ -898,11 +900,13 @@ fn transfer_effects_moves_or_copies_between_layers() {
     s.execute("layer.new.layer", json!({})).unwrap();
     let c = active(&s).id;
     s.execute("layer.layerStyle.transferEffects", json!({"from": a.0, "to": c.0, "effect": 1})).unwrap();
+    assert_eq!(step(&s), "Move Layer Effects", "one effect's drag keeps its name");
     assert_eq!(labels(&layer(&s, a)), both[..1]);
     assert_eq!(labels(&layer(&s, c)), both[1..]);
 
     // Dragging the whole fx row moves everything and leaves the source without a style.
     s.execute("layer.layerStyle.transferEffects", json!({"from": b.0, "to": a.0})).unwrap();
+    assert_eq!(step(&s), "Move all layer effects");
     assert!(layer(&s, b).effects.items.is_empty());
     assert_eq!(labels(&layer(&s, a)), both);
 

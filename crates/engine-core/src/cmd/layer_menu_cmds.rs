@@ -864,7 +864,13 @@ fn transfer_effects(s: &mut Session, p: &Value) -> Result<Value> {
     if payload.items.is_empty() {
         return Err(bad(CMD, "the layer has no layer effects"));
     }
-    let label = if copy { "Copy Layer Effects" } else { "Move Layer Effects" };
+    // The reference names of a whole fx drag; one effect's drag was not measured and keeps its name.
+    let label = match (index.is_none(), copy) {
+        (true, true) => "Duplicate all layer effects",
+        (true, false) => "Move all layer effects",
+        (false, true) => "Copy Layer Effects",
+        (false, false) => "Move Layer Effects",
+    };
     s.edit(label, |doc, _| {
         let dst = doc.layer_mut(to).ok_or(EngineError::NoLayer(to))?;
         dst.effects.psd_raw = None;
