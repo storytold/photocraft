@@ -872,6 +872,10 @@ mod quiet_mode_tests;
 mod interface_show_menu_colors_tests;
 
 #[cfg(test)]
+#[path = "file_handling_tests.rs"]
+mod file_handling_tests;
+
+#[cfg(test)]
 mod language_preview_tests {
     use super::*;
     use craft::i18n::{Folder, matcher::Matcher};

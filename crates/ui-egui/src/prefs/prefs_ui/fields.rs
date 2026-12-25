@@ -383,6 +383,9 @@ pub(super) const QUIET_MODE: &str = "notifications.quietMode";
 pub(super) const RICH_TOOLTIPS: &str = "notifications.richTooltips";
 /// The Haptic Response box's requirement line (#25897); no setting behind it.
 pub(super) const HAPTIC_REQUIREMENTS: &str = "enhancedControls.hapticRequirements";
+pub(super) const SAVE_IN_BACKGROUND: &str = "fileHandling.saveInBackground";
+pub(super) const AUTOSAVE: &str = "fileHandling.autosave";
+pub(super) const AUTOSAVE_MINUTES: &str = "fileHandling.autosaveMinutes";
 /// Tools › Enable Gestures (#18997), which edits [`TOUCH_GESTURES`].
 pub(super) const ENABLE_GESTURES: &str = "tools.enableGestures";
 /// The setting Enable Gestures shows.
@@ -693,6 +696,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     for path in [super::custom_rows::HISTORY_STATES, super::custom_rows::CACHE_LEVELS] {
         tweak(&mut rules, path, |r| r.custom());
     }
+    // Autosave needs background saving, and the interval needs autosave (#25906): the rows draw their disabled state.
+    tweak(&mut rules, SAVE_IN_BACKGROUND, |r| r.custom_rows());
+    tweak(&mut rules, AUTOSAVE, |r| r.custom_rows());
+    tweak(&mut rules, AUTOSAVE_MINUTES, |r| r.custom());
     for path in ["guidesGridAndSlices.gridlineEvery", "guidesGridAndSlices.subdivisions"] {
         tweak(&mut rules, path, |r| r.custom());
     }
@@ -922,7 +929,7 @@ fn file_handling_page(rules: &mut BTreeMap<String, SettingRule>) {
     tweak(rules, LOWERCASE_EXTENSION, |r| r.hidden());
     row(rules, "saveInBackground", &|r| r.label("Save in Background").group(SAVING));
     row(rules, "autosave", &|r| r.label("Automatically Save Recovery Information Every").group(SAVING));
-    row(rules, "autosaveMinutes", &|r| r.label("Recovery Interval").minutes(&craft::platform::autosave::INTERVAL_CHOICES_MINUTES).group(SAVING));
+    row(rules, "autosaveMinutes", &|r| r.label("Recovery Interval").group(SAVING));
     row(rules, "doNotAppendCopy", &|r| r.group(SAVING));
     row(rules, "ignoreExifProfileTag", &|r| r.label("Ignore EXIF Profile Tag").group(COMPATIBILITY));
     row(rules, "ignoreRotationMetadata", &|r| r.label("Ignore Rotation Metadata").group(COMPATIBILITY));
