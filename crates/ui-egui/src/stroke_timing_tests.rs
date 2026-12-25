@@ -104,6 +104,82 @@ fn stroke_points_carry_increasing_times_from_zero() {
     assert!(times.last().copied().unwrap_or(0.0) > 0.0, "time advances over the frames: {times:?}");
 }
 
+/// A fast pen on a 60 Hz screen: each pass brings several moves, more than a held point's wait after the last one.
+/// Smoothing keeps the stroke's clock running, and a point repeated before the pass's moves would stop the curve
+/// there and draw the stroke as straight pieces (#22398).
+#[test]
+fn a_moving_pen_is_not_taken_for_a_held_one() {
+    let pts = moving_stroke(false);
+    assert!(pts.windows(2).all(|w| w[0][..2] != w[1][..2]), "no place is repeated: {pts:?}");
+    assert!(pts.windows(2).all(|w| w[0][6] <= w[1][6]), "times never go back: {pts:?}");
+}
+
+/// A pen's barrel button clicked in each frame of a stroke is not the stroke's release: its moves still count.
+#[test]
+fn a_barrel_button_click_does_not_end_a_strokes_moves() {
+    let pts = moving_stroke(true);
+    assert!(pts.windows(2).all(|w| w[0][..2] != w[1][..2]), "no place is repeated: {pts:?}");
+}
+
+/// The committed points of a 40-point curve drawn at Smoothing 10 %, three moves a frame, each frame starting with a
+/// barrel button click when `barrel` is set.
+fn moving_stroke(barrel: bool) -> Vec<Vec<f64>> {
+    let mut h = harness();
+    h.state_mut().run("tools.setBrush", json!({"buildUp": false, "smoothing": {"amount": 0.1}})).unwrap();
+    let app = h.state_mut();
+    let curve: Vec<[f64; 2]> = (0..40).map(|i| f64::from(i) * 0.15).map(|a| [100.0 + 40.0 * a.cos(), 50.0 + 40.0 * a.sin()]).collect();
+    let place = |app: &PhotocraftApp, i: usize| crate::canvas::testing::to_screen(app, curve[i]);
+    crate::canvas::testing::shown(app);
+    let press = |pos, button, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+    let start = place(app, 0);
+    crate::canvas::testing::raw_frame(app, vec![egui::Event::PointerMoved(start), press(start, PointerButton::Primary, true)]);
+    let passes: Vec<Vec<usize>> = (1..curve.len()).collect::<Vec<_>>().chunks(3).map(<[usize]>::to_vec).collect();
+    for (nr, pass) in passes.iter().enumerate() {
+        let mut events = Vec::new();
+        if barrel {
+            let at = place(app, pass[0] - 1);
+            events.extend([press(at, PointerButton::Secondary, true), press(at, PointerButton::Secondary, false)]);
+        }
+        events.extend(pass.iter().map(|&i| egui::Event::PointerMoved(place(app, i))));
+        // The pen lifts with its last moves: a pass after them would hold it still at the end, which is no repeat here.
+        if nr + 1 == passes.len() {
+            events.push(press(place(app, curve.len() - 1), PointerButton::Primary, false));
+        }
+        crate::canvas::testing::raw_frame(app, events);
+    }
+    crate::canvas::testing::raw_frame(app, Vec::new());
+    committed_points(&h)
+}
+
+/// The points a held airbrush commits when its release comes a while after its last point, with or without a hover
+/// move after the release in the same pass.
+fn released_after_a_hold(hover: bool) -> usize {
+    let mut h = harness();
+    h.state_mut().run("tools.setBrush", json!({"buildUp": true, "smoothing": {"amount": 0.0}})).unwrap();
+    let app = h.state_mut();
+    crate::canvas::testing::shown(app);
+    let [start, held, away] = [[20.0, 50.0], [30.0, 50.0], [60.0, 50.0]].map(|p| crate::canvas::testing::to_screen(app, p));
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    crate::canvas::testing::raw_frame(app, vec![egui::Event::PointerMoved(start), button(start, true)]);
+    crate::canvas::testing::raw_frame(app, vec![egui::Event::PointerMoved(held)]);
+    for _ in 0..3 {
+        crate::canvas::testing::raw_frame(app, Vec::new());
+    }
+    let mut last = vec![button(held, false)];
+    if hover {
+        last.push(egui::Event::PointerMoved(away));
+    }
+    crate::canvas::testing::raw_frame(app, last);
+    crate::canvas::testing::raw_frame(app, Vec::new());
+    committed_points(&h).len()
+}
+
+/// A hover after the release is not the stroke's move: the held point due at the release is still repeated.
+#[test]
+fn a_hover_after_the_release_keeps_the_held_points_last_repeat() {
+    assert_eq!(released_after_a_hold(true), released_after_a_hold(false));
+}
+
 /// Points of the live stroke in progress.
 fn live_points(h: &Harness<'static, Box<PhotocraftApp>>) -> usize {
     crate::canvas::paint_tool::stroking(h.state()).map_or(0, |s| s.points.len())
