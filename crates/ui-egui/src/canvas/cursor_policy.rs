@@ -143,13 +143,13 @@ pub(crate) const MAGIC_ERASER_HOTSPOT: egui::Vec2 = egui::vec2(4.6, 18.4);
 /// where a press would land on a component (`path_components::over_component`). ⌘ keeps the light
 /// one; Precise Other Cursors (or Caps Lock, `precise`) the crosshair. `mods` and `at` are the
 /// press's while a drag runs, so the arrow does not flicker under an ⌥-drag: the components move
-/// away from the pointer only on release. Lent to a shape tool by ⌘/Ctrl
-/// (`direct_select::lends_path_selection`) it is the solid arrow everywhere (#25464).
+/// away from the pointer only on release. Lent to a shape, pen or anchor tool by its keys
+/// (`direct_select::lends_path_selection`) it is the solid arrow everywhere (#25464, #25463).
 pub(crate) fn path_selection_cursor(app: &PhotocraftApp, mods: Mods, at: Option<[f64; 2]>, precise: bool) -> Cursor {
     if precise {
         return Cursor::Painted(PaintedCursor::Crosshair);
     }
-    let solid = crate::vector_ui::is_shape_tool(app.ui.tool) || (mods.alt && !mods.cmd && at.is_some_and(|at| crate::path_components::over_component(app, at)));
+    let solid = app.ui.tool != Tool::PathSelection || (mods.alt && !mods.cmd && at.is_some_and(|at| crate::path_components::over_component(app, at)));
     Cursor::Painted(PaintedCursor::arrow(!solid))
 }
 
