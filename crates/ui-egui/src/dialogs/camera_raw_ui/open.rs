@@ -54,13 +54,13 @@ pub struct RawOpen {
 /// Should an interactive open of `name` show the open-time Camera Raw dialog? `warnings` are
 /// the import's: only a raw developed from its sensor data qualifies (not a preview fallback).
 pub fn wants_open_dialog(app: &PhotocraftApp, warnings: &[String]) -> bool {
-    app.session.prefs().raw_defaults.open_in_camera_raw && warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE))
+    app.session.prefs().raw_defaults.open_in_camera_raw && photocraft_io::raw::was_developed(warnings)
 }
 
 /// `warnings` without the "developed with default settings" note: the open-time dialog shows
 /// how the raw is developed.
 pub fn without_develop_note(warnings: &[String]) -> Vec<String> {
-    warnings.iter().filter(|w| !w.contains(photocraft_io::raw::DEVELOPED_NOTE)).cloned().collect()
+    warnings.iter().filter(|w| !photocraft_io::raw::is_developed_note(w)).cloned().collect()
 }
 
 /// Queues the open-time dialog for the document whose import completed, independent of the
@@ -457,7 +457,7 @@ fn finish_open_raw(
 /// sidecar's settings develop it as the dialog's Open would, and the Camera Raw Defaults apply.
 /// `warnings` are the import's; only a developed raw qualifies.
 pub fn opened_without_dialog(app: &mut PhotocraftApp, index: usize, name: &str, path: Option<&str>, warnings: &[String]) {
-    if !warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE)) {
+    if !photocraft_io::raw::was_developed(warnings) {
         return;
     }
     let Some(document) = app.session.documents().get(index).map(|st| st.doc.id) else { return };
