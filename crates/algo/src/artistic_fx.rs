@@ -1309,7 +1309,7 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
                 let q = match ty {
                     "soft" => [p[0] + hc(0) * it * 0.4, p[1] + hc(1) * it * 0.4, p[2] + hc(2) * it * 0.4],
                     "sprinkles" => {
-                        if hash01(x, y, 3, 211) < it * 0.15 {
+                        if hash01(x, y, 3, 211) < it {
                             bg
                         } else {
                             p

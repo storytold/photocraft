@@ -1970,6 +1970,8 @@ mod deinterlace_duplication_tests;
 #[cfg(test)]
 mod filter_gallery_grain_stippled_tests;
 #[cfg(test)]
+mod filter_gallery_grain_sprinkles_tests;
+#[cfg(test)]
 mod filter_gallery_graphic_pen_tests;
 #[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;
