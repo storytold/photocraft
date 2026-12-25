@@ -45,6 +45,7 @@ fn new_preset(h: &mut Harness<'_, Box<PhotocraftApp>>) -> (String, String) {
 #[test]
 fn new_goes_into_the_group_clicked_then_after_the_preset_it_made() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 150})).expect("a document");
     *app.session.tools.presets =
         std::sync::Arc::new(vec![row("Alpha", "Kit"), row("Beta", "Kit"), row("Gamma", "More"), row("Delta", "More"), row("Last", "End")]);
     app.ui.brushes_panel.view = PresetView::List;

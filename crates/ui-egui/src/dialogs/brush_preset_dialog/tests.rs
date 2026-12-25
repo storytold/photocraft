@@ -70,8 +70,11 @@ fn ok_saves_under_the_name_with_the_boxes_as_set() {
     crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
     h.run_steps(3);
     let tools = &h.state().session.tools;
-    assert_eq!(&tools.presets[..before.len()], before.as_slice(), "the Chalk that was there is unchanged");
-    assert_eq!(tools.current_preset_index(), Some(before.len()), "the added one is selected");
+    let mut presets = tools.presets.to_vec();
+    let at = tools.current_preset_index().expect("the added one is selected");
+    assert_eq!(presets.remove(at).name, "chalk");
+    assert_eq!(presets[at - 1].name, "Chalk 40 1", "it follows the preset it was made from");
+    assert_eq!(presets.as_slice(), before.as_slice(), "the Chalk that was there is unchanged");
 }
 
 #[test]
