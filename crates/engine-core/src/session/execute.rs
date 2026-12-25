@@ -43,6 +43,11 @@ impl Session {
         if id == "layer.setProps" {
             crate::cmd::table::model::layer_menu::refuse_locks_in_indexed(self, params)?;
         }
+        // Refuse a non-boolean lock here, before the before-command hooks: in the
+        // handler it would return BadParams only after a floating selection dropped.
+        if id == "layer.lockLayers" {
+            crate::layer_multi_cmds::parse_locks(params)?;
+        }
         // The one place New Group and Group from Layers refuse a Mode the document greys (#18278): `execute` and
         // `precheck` both come through here.
         if id == "layer.new.group" || id == "layer.new.groupFromLayers" {
