@@ -59,17 +59,17 @@ fn count_tool_add_move_remove() {
     let pts = |app: &PhotocraftApp| app.session.active().unwrap().doc.measurement.count_groups[0].points.clone();
     assert_eq!(pts(&app).len(), 2);
     let past = |app: &PhotocraftApp| app.session.active().unwrap().history.past_len();
-    // A move under half a pixel sends no `count.move`: the marker and the history stay.
+    // A release in the pixel the marker sits on sends no `count.move`: the marker and the history stay.
     let before = past(&app);
     down(&mut app, 20.0, 20.0, egui::Modifiers::NONE);
     mv(&mut app, 20.3, 20.0, egui::Modifiers::NONE);
     up(&mut app, 20.3, 20.0);
-    assert_eq!(pts(&app)[0], [20.0, 20.0]);
-    assert_eq!(past(&app), before, "a sub-pixel move is no step");
+    assert_eq!(pts(&app)[0], [20.5, 20.5]);
+    assert_eq!(past(&app), before, "a move within the marker's pixel is no step");
     // A longer drag moves marker 1 in one step.
     down(&mut app, 20.5, 20.5, egui::Modifiers::NONE);
     up(&mut app, 30.0, 25.0);
-    assert_eq!(pts(&app)[0], [30.0, 25.0]);
+    assert_eq!(pts(&app)[0], [30.5, 25.5]);
     assert_eq!(past(&app), before + 1, "the move is one step");
     // ⌥-click removes.
     down(&mut app, 50.0, 50.0, egui::Modifiers::ALT);
@@ -94,9 +94,9 @@ fn over_a_marker_is_the_clicks_own_hit_test() {
         let pts = app.session.active().unwrap().doc.measurement.count_groups[0].points.clone();
         match hit {
             Some(_) => {
-                // The pointer position passes through f32 on its way to the marker.
+                // The marker lands on the centre of the release pixel (#11761).
                 assert!(
-                    pts.len() == 1 && (pts[0][0] - at[0]).abs() < 1e-4 && (pts[0][1] - (at[1] + 10.0)).abs() < 1e-4,
+                    pts.len() == 1 && pts[0] == [at[0].floor() + 0.5, (at[1] + 10.0).floor() + 0.5],
                     "{dx} px: the press moved the marker the cursor marked: {pts:?}"
                 );
             }
@@ -126,6 +126,41 @@ fn note_tool_and_panel_state() {
     down(&mut app, 32.0, 42.0, egui::Modifiers::NONE);
     up(&mut app, 62.0, 52.0);
     assert_eq!(app.session.active().unwrap().doc.notes[0].position, [60.0, 50.0]);
+}
+
+/// #13164: selecting a note loads its values even when no options bar will draw to restore the defaults.
+#[test]
+fn hidden_note_options_restore_defaults_after_delete_or_deselect() {
+    for delete in [true, false] {
+        let (mut app, ctx) = app();
+        app.ui.tool = Tool::Note;
+        crate::menus::invoke(&mut app, &ctx, "window.panel.options", json!({"show": false})).unwrap();
+        assert!(!app.ui.panels.options_bar);
+        let default_color = [0.25, 0.5, 1.0];
+        app.ui.analysis.note_default_author = "Editor".into();
+        app.ui.analysis.note_default_color = default_color;
+        app.run("notes.add", json!({"x": 20, "y": 20, "author": "Reviewer", "color": [1.0, 0.5, 0.75]})).unwrap();
+        down(&mut app, 22.0, 22.0, egui::Modifiers::NONE);
+        up(&mut app, 22.0, 22.0);
+        assert_eq!(app.ui.analysis.note_selected, Some(0));
+        if delete {
+            super::note_alerts::ask_delete_note(&mut app, 0);
+            let id = crate::dialogs::alerts::prompt_tagged::<super::note_alerts::NoteQuestion>(&app).unwrap();
+            crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+            assert!(app.session.active().unwrap().doc.notes.is_empty());
+        } else {
+            app.ui.analysis.note_selected = None;
+        }
+        for x in [90.0, 160.0] {
+            down(&mut app, x, 60.0, egui::Modifiers::NONE);
+            up(&mut app, x, 60.0);
+            let notes = &app.session.active().unwrap().doc.notes;
+            let added = notes.last().unwrap();
+            assert_eq!(added.position, [x, 60.0]);
+            assert_eq!(added.author, "Editor");
+            assert_eq!(added.color.to_rgb(), default_color);
+        }
+    }
 }
 
 /// Clicking a note with the Note tool shows its author and colour in the options bar (#7940),
@@ -256,8 +291,9 @@ fn a_denied_synthetic_click_reports_the_refusal_instead_of_saying_nothing() {
     on_a_layer(&mut app);
     rule(&mut app);
     app.automation_input = true;
-    app.services.automation_command =
-        Some(Box::new(|id, _| if id == "image.analysis.straightenLayer" { Err("straightening is denied".into()) } else { Ok(()) }));
+    app.services.automation_command = Some(Box::new(|id, _| {
+        if id == "image.analysis.straightenLayer" { Err(photocraft_engine::EngineError::Other("straightening is denied".into())) } else { Ok(()) }
+    }));
     let mut h = ruler_bar(app);
     assert!(!h.get_by_label("Straighten Layer").accesskit_node().is_disabled(), "the layer is a valid target");
     let steps = h.state().session.active().unwrap().history.past_len();
@@ -293,4 +329,320 @@ fn a_hidden_layer_keeps_the_button_and_the_click_shows_the_alert() {
     assert!(std::sync::Arc::ptr_eq(&before, &now.doc), "the document was not touched");
     assert_eq!(now.history.past_len(), steps, "no History step");
     assert!(ruler(st).is_some(), "the ruler line is still there");
+}
+
+/// #11989: the Ruler bar writes its readouts in the Preferences › Units & Rulers unit, as the canvas's rulers do, not
+/// always in pixels: in percent X is a share of the width.
+#[test]
+fn the_ruler_readouts_follow_the_units_preference() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let x_in = |unit: &str| {
+        let (mut app, _) = app();
+        app.run("image.analysis.rulerTool", json!({"start": [50, 10], "end": [150, 10]})).unwrap();
+        app.run("prefs.set", json!({"path": "unitsAndRulers.rulers", "value": unit})).unwrap();
+        let h = ruler_bar(app);
+        // The readout is the labelled group; its caption is a Label of the same name.
+        h.get_by_role_and_label(egui::accesskit::Role::Group, "X").accesskit_node().value().unwrap_or_default().to_string()
+    };
+    let (pixels, percent) = (x_in("pixels"), x_in("percent"));
+    assert!(!pixels.is_empty() && !pixels.contains('%'), "pixels: {pixels:?}");
+    assert!(percent.contains('%') && percent != pixels, "percent of the width: {percent:?} (pixels {pixels:?})");
+}
+
+/// The messages of the alerts open on the host.
+fn alerts(app: &PhotocraftApp) -> Vec<String> {
+    app.framework
+        .dialogs
+        .open_dialogs()
+        .into_iter()
+        .filter(|d| d.key.as_deref() == Some("alert"))
+        .filter_map(|d| Some(d.fields.as_ref()?["message"].as_str()?.to_string()))
+        .collect()
+}
+
+/// Closes every alert the host has open.
+fn close_alerts(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let ids: Vec<_> = app.framework.dialogs.open_dialogs().into_iter().filter(|d| d.key.as_deref() == Some("alert")).map(|d| d.id).collect();
+    for id in ids {
+        app.framework.dialogs.cancel_by_id(ctx, id);
+    }
+}
+
+#[test]
+fn color_sampler_canvas_gestures_make_one_undoable_history_step_each() {
+    let (mut app, _) = app();
+    app.ui.tool = Tool::ColorSampler;
+    let mut gesture = |from: (f64, f64), to: (f64, f64), mods, label, expected: &[[f64; 2]]| {
+        let st = app.session.active().unwrap();
+        let before = st.color_samplers.clone();
+        let past = st.history.past_len();
+        down(&mut app, from.0, from.1, mods);
+        mv(&mut app, to.0, to.1, mods);
+        up(&mut app, to.0, to.1);
+        let st = app.session.active().unwrap();
+        assert_eq!(st.color_samplers, expected);
+        assert_eq!(st.history.past_len(), past + 1);
+        assert_eq!(st.history.undo_label(), Some(label));
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(app.session.active().unwrap().color_samplers, before);
+        app.run("edit.redo", json!({})).unwrap();
+        assert_eq!(app.session.active().unwrap().color_samplers, expected);
+    };
+
+    let a = (25.0, 30.0);
+    let b = (60.0, 40.0);
+    let regular = egui::Modifiers::NONE;
+    gesture(a, a, regular, "New Color Sampler", &[[25.5, 30.5]]);
+    gesture(a, a, regular, "Drag Color Sampler", &[[25.5, 30.5]]);
+    gesture(a, b, regular, "Drag Color Sampler", &[[60.5, 40.5]]);
+    gesture(b, b, egui::Modifiers::ALT, "Delete Color Sampler", &[]);
+    gesture(a, a, regular, "New Color Sampler", &[[25.5, 30.5]]);
+    gesture(a, (205.0, 30.0), regular, "Delete Color Sampler", &[]);
+
+    let past = app.session.active().unwrap().history.past_len();
+    down(&mut app, -5.0, 30.0, regular);
+    up(&mut app, -5.0, 30.0);
+    assert_eq!(app.session.active().unwrap().history.past_len(), past, "pasteboard click adds no step");
+}
+
+#[test]
+fn placing_color_sampler_reveals_closed_info_panel() {
+    let (mut app, _) = app();
+    app.ui.tool = Tool::ColorSampler;
+    // Close the Info panel.
+    let _ = crate::panel_docking::show_panel(&mut app, "info", Some(false));
+    assert!(!crate::panel_docking::is_checked(&app, "info"));
+
+    // Placing a sampler inside the canvas opens the Info panel (#11745).
+    down(&mut app, 25.0, 30.0, egui::Modifiers::NONE);
+    up(&mut app, 25.0, 30.0);
+    assert!(crate::panel_docking::is_checked(&app, "info"));
+
+    // Placing a second sampler while the panel is already open leaves it open without error.
+    down(&mut app, 45.0, 50.0, egui::Modifiers::NONE);
+    up(&mut app, 45.0, 50.0);
+    assert!(crate::panel_docking::is_checked(&app, "info"));
+
+    // A click on an existing sampler (starting a move or selection) does not reopen a closed panel.
+    let _ = crate::panel_docking::show_panel(&mut app, "info", Some(false));
+    assert!(!crate::panel_docking::is_checked(&app, "info"));
+    down(&mut app, 25.0, 30.0, egui::Modifiers::NONE);
+    up(&mut app, 25.0, 30.0);
+    assert!(!crate::panel_docking::is_checked(&app, "info"));
+}
+
+#[test]
+fn placing_color_sampler_in_docked_workspace_leaves_info_panel_open() {
+    let (mut app, _) = app();
+    app.ui.tool = Tool::ColorSampler;
+    // Dock the Info panel in an expanded column and close it.
+    app.run("window.panel.move", json!({"panel": "info", "anchor": "layers", "zone": "top"})).unwrap();
+    let _ = crate::panel_docking::show_panel(&mut app, "info", Some(false));
+    assert!(!crate::panel_docking::is_checked(&app, "info"));
+
+    // Placing a sampler inside the canvas reveals the Info panel (#11745).
+    down(&mut app, 25.0, 30.0, egui::Modifiers::NONE);
+    up(&mut app, 25.0, 30.0);
+    assert!(crate::panel_docking::is_checked(&app, "info"));
+}
+
+#[test]
+fn color_sampler_limit_opens_alert_dialog_instead_of_status_note() {
+    let (mut app, _) = app();
+    app.ui.tool = Tool::ColorSampler;
+    for i in 0..10 {
+        let x = 10.0 + (i as f64) * 10.0;
+        down(&mut app, x, 20.0, egui::Modifiers::NONE);
+        up(&mut app, x, 20.0);
+    }
+    assert_eq!(app.session.active().unwrap().color_samplers.len(), 10);
+    assert!(alerts(&app).is_empty());
+
+    // Prepare non-empty status and closed Info panel to verify state is cleared and panel is untouched.
+    app.ui.status = "Previous status".into();
+    app.ui.status_error = true;
+    let _ = crate::panel_docking::show_panel(&mut app, "info", Some(false));
+    assert!(!crate::panel_docking::is_checked(&app, "info"));
+
+    // The 11th click opens the limit alert dialog instead of a status-bar note (#11743).
+    down(&mut app, 150.0, 20.0, egui::Modifiers::NONE);
+    up(&mut app, 150.0, 20.0);
+    assert_eq!(app.session.active().unwrap().color_samplers.len(), 10);
+    assert_eq!(app.ui.status, "");
+    assert!(!app.ui.status_error);
+    // Limit rejection does not reveal or change the Info panel.
+    assert!(!crate::panel_docking::is_checked(&app, "info"));
+
+    let dialogs = alerts(&app);
+    assert_eq!(dialogs, ["Could not create a new sampler because the maximum number of samplers is 10."]);
+    assert_eq!(dialogs, [super::canvas::MAX_SAMPLERS_ALERT]);
+}
+
+#[test]
+fn color_sampler_limit_alert_also_for_alt_click_off_a_point() {
+    // Measured in the reference application: Alt+click off a point adds a point like a plain
+    // click, so at 10 points it opens the same alert; Alt+click on a point deletes it, no alert.
+    let (mut app, ctx) = app();
+    app.ui.tool = Tool::ColorSampler;
+    for i in 0..10 {
+        let x = 10.0 + (i as f64) * 10.0;
+        down(&mut app, x, 20.0, egui::Modifiers::NONE);
+        up(&mut app, x, 20.0);
+    }
+    down(&mut app, 150.0, 20.0, egui::Modifiers::ALT);
+    up(&mut app, 150.0, 20.0);
+    assert_eq!(app.session.active().unwrap().color_samplers.len(), 10);
+    let dialogs = alerts(&app);
+    assert_eq!(dialogs, ["Could not create a new sampler because the maximum number of samplers is 10."]);
+    assert_eq!(dialogs, [super::canvas::MAX_SAMPLERS_ALERT]);
+
+    close_alerts(&mut app, &ctx);
+    down(&mut app, 10.0, 20.0, egui::Modifiers::ALT);
+    up(&mut app, 10.0, 20.0);
+    assert_eq!(app.session.active().unwrap().color_samplers.len(), 9);
+    assert!(alerts(&app).is_empty());
+}
+
+#[test]
+fn color_sampler_drag_error_reports_to_status_bar_without_dialog() {
+    let (mut app, _) = app();
+    app.ui.tool = Tool::ColorSampler;
+    // Place a sampler
+    down(&mut app, 25.0, 30.0, egui::Modifiers::NONE);
+    up(&mut app, 25.0, 30.0);
+    assert_eq!(app.session.active().unwrap().color_samplers.len(), 1);
+
+    // Start dragging the sampler point
+    down(&mut app, 25.0, 30.0, egui::Modifiers::NONE);
+    // Clear samplers while drag is in flight
+    app.run("view.colorSamplers.clear", json!({})).unwrap();
+
+    // Release the drag inside canvas: move fails because point no longer exists
+    up(&mut app, 50.0, 50.0);
+    assert!(app.ui.status.contains("no sample point"), "status was: {}", app.ui.status);
+    assert!(alerts(&app).is_empty());
+}
+
+/// The height of the number painted beside the first Count marker of a document whose group has `label_size`, read
+/// from the frame's text shapes.
+fn count_number_height(label_size: u32) -> f32 {
+    use crate::app::framework::BuildApp as _;
+    use egui::epaint::Shape;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
+    app.run("count.add", json!({"x": 100, "y": 50})).unwrap();
+    app.run("count.setGroup", json!({"labelSize": label_size})).unwrap();
+    app.sync_views();
+    let mut h = egui_kittest::Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(900.0, 600.0)).build_app(
+        |ui, app: &mut PhotocraftApp| {
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
+        },
+        app,
+    );
+    h.run_steps(6);
+    let mut heights = Vec::new();
+    let mut stack: Vec<&Shape> = h.output().shapes.iter().map(|c| &c.shape).collect();
+    while let Some(shape) = stack.pop() {
+        match shape {
+            Shape::Vec(v) => stack.extend(v.iter()),
+            Shape::PaintChunk(v) => stack.extend(v.iter().map(|clipped| &clipped.shape)),
+            Shape::Text(t) if t.galley.text() == "1" => heights.push(t.galley.size().y),
+            _ => {}
+        }
+    }
+    heights.into_iter().fold(0.0, f32::max)
+}
+
+/// Label Size sets the size of the numbers beside the Count markers.
+#[test]
+fn count_label_size_sizes_the_marker_numbers() {
+    let (small, large) = (count_number_height(8), count_number_height(40));
+    assert!(small > 0.0, "the marker number is painted");
+    assert!(large > small * 2.0, "a larger Label Size paints larger numbers: {small} then {large}");
+}
+
+/// A 300 x 200 document with two notes (the second without an author) and the Notes panel body in a harness,
+/// nothing selected.
+fn notes_harness() -> egui_kittest::Harness<'static, Box<PhotocraftApp>> {
+    let (mut app, _) = app();
+    app.run("notes.add", json!({"x": 20, "y": 20, "author": "Ann", "text": "first"})).unwrap();
+    app.run("notes.add", json!({"x": 120, "y": 80, "author": "", "text": "second"})).unwrap();
+    app.ui.analysis.note_selected = None;
+    let mut h = egui_kittest::Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(400.0, 400.0)).build_ui_state(
+        |ui, app: &mut Box<PhotocraftApp>| {
+            if !ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
+                return;
+            }
+            super::notes_panel::body(app, ui);
+        },
+        app,
+    );
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::studio());
+    h.run_steps(4);
+    h
+}
+
+fn disabled(h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>, label: &str) -> bool {
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    h.get_by_label(label).accesskit_node().is_disabled()
+}
+
+/// With no note selected the panel selects none by itself, shows an inactive empty text field, a blank counter and
+/// greyed buttons; a selected note shows "N / M" and its stored author, and nothing for a missing one.
+#[test]
+fn notes_panel_empty_state_and_counter() {
+    use egui_kittest::kittest::Queryable as _;
+    let mut h = notes_harness();
+    assert_eq!(h.state().ui.analysis.note_selected, None, "note 1 isn't selected by itself");
+    assert!(h.query_by_label("1 / 2").is_none() && h.query_by_label("2 / 2").is_none(), "blank counter");
+    assert!(disabled(&h, "Notes"), "the text field is inactive");
+    for label in ["Previous note", "Next note", "Delete note"] {
+        assert!(disabled(&h, label), "{label} is greyed out");
+    }
+    assert!(h.query_by_label("first").is_none(), "no note's text is shown");
+
+    h.state_mut().ui.analysis.note_selected = Some(1);
+    h.run_steps(3);
+    assert!(h.query_by_label("2 / 2").is_some());
+    assert!(h.query_by_label("No author").is_none(), "an empty author stays empty");
+    assert!(!disabled(&h, "Next note") && !disabled(&h, "Delete note"));
+    h.state_mut().ui.analysis.note_selected = Some(0);
+    h.run_steps(3);
+    assert!(h.query_by_label("1 / 2").is_some());
+    assert!(h.query_by_label("Ann").is_some(), "the stored author");
+}
+
+/// A note made with a click takes the keyboard: typing goes into its text.
+#[test]
+fn a_note_made_with_a_click_takes_the_keyboard() {
+    let mut h = notes_harness();
+    h.state_mut().ui.tool = Tool::Note;
+    down(h.state_mut(), 200.0, 150.0, egui::Modifiers::NONE);
+    up(h.state_mut(), 200.0, 150.0);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.analysis.note_selected, Some(2));
+    h.event(egui::Event::Text("hello".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().session.active().unwrap().doc.notes[2].text, "hello", "typing goes into the new note");
+}
+
+#[test]
+fn ruler_drag_commits_line_and_shows_live_preview() {
+    let (mut app, _) = app();
+    app.ui.tool = Tool::Ruler;
+    assert!(ruler(&app).is_none(), "starts with no ruler line");
+
+    down(&mut app, 20.0, 30.0, egui::Modifiers::NONE);
+    mv(&mut app, 80.0, 50.0, egui::Modifiers::NONE);
+    // Mid-drag: the live draft is visible to the Info panel without committing an engine step yet.
+    assert!(ruler(&app).is_none(), "mid-drag does not commit to the document yet");
+    let live = crate::panels::info::ruler_rows(&app).expect("Info panel shows live ruler readings while dragging");
+    assert_eq!(live.point, [20.0, 30.0]);
+    assert_eq!(live.size, Some([60.0, 20.0]));
+
+    up(&mut app, 120.0, 30.0);
+    let committed = ruler(&app).expect("releasing a Ruler drag commits the line to the document");
+    assert_eq!(committed.start, [20.0, 30.0]);
+    assert_eq!(committed.end, [120.0, 30.0]);
+    assert_eq!(committed.protractor, None);
 }

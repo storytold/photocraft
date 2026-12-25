@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Document, LayerId};
 
 /// Where a slice comes from (PSD `ESliceOrigin`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(rename_all = "camelCase")]
 pub enum SliceOrigin {
     /// Fills the canvas around user and layer slices; regenerated, never edited.
@@ -50,7 +50,7 @@ impl SliceOrigin {
 }
 
 /// Slice Options › Slice Type.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(rename_all = "camelCase")]
 pub enum SliceKind {
     /// Exported as an image file.
@@ -96,7 +96,7 @@ impl SliceKind {
 }
 
 /// One slice and its Slice Options.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Slice {
     /// Stable id (PSD `sliceID`), unique within the document.
@@ -126,7 +126,7 @@ pub struct Slice {
 }
 
 /// The document's slices (PSD resource 1050).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Slices {
     /// Group name (PSD: the base name, usually the document name).
@@ -154,7 +154,7 @@ impl Slices {
 
 /// A slice as shown and exported: user/layer slices plus generated auto slices, numbered the way
 /// Photoshop numbers them (top-to-bottom, left-to-right, from 1).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct ResolvedSlice {
     /// 1-based display number.
     pub number: usize,
@@ -179,11 +179,52 @@ pub fn overflow_warning(doc: &Document) -> Option<String> {
     Some(format!("{n} stored slices past the first {MAX_RESOLVED_SLICES} were ignored"))
 }
 
-/// Rectangles that tile `canvas` minus `taken`. The canvas is cut into a grid along every slice
-/// edge; free cells merge into horizontal runs per row band, then runs with identical columns
-/// merge down, which yields the few large auto slices Photoshop shows.
+/// Rectangles that tile `canvas` minus `taken`. Bare rectangles (as in PSD resource export)
+/// have no slice origins, so keep the general grid partition here.
 pub fn auto_slices(canvas: Rect, taken: &[Rect]) -> Vec<Rect> {
     partition(canvas, taken, false).1
+}
+
+/// For disjoint interior user slices (#26594), the side columns continue below a slice.
+/// Only a new slice entering a column ends it. Keep the general partition for layer slices,
+/// canvas edges and overlaps, where clipping and stacking can change the visible pieces.
+fn user_auto_slices(canvas: Rect, slices: &[Slice]) -> Option<Vec<Rect>> {
+    if slices.is_empty() {
+        return None;
+    }
+    let mut taken = Vec::with_capacity(slices.len());
+    for s in slices {
+        let r = s.rect;
+        if s.origin != SliceOrigin::User || r.is_empty() || r.x0 <= canvas.x0 || r.y0 <= canvas.y0 || r.x1 >= canvas.x1 || r.y1 >= canvas.y1 {
+            return None;
+        }
+        taken.push(r);
+    }
+    taken.sort_unstable_by_key(|r| (r.y0, r.x0));
+    // Open columns span the canvas width without gaps. Each starts at its first free row
+    // and extends to the bottom. Each slice adds at most three columns, each removed once.
+    let mut open = std::collections::BTreeMap::from([(canvas.x0, canvas)]);
+    let mut free = Vec::new();
+    for r in taken {
+        let (&left, _) = open.range(..=r.x0).next_back()?;
+        let mut right = left;
+        while right < r.x1 {
+            let column = open.remove(&right)?;
+            if column.y0 > r.y0 {
+                return None; // An earlier slice still occupies this column.
+            }
+            if column.y0 < r.y0 {
+                free.push(Rect { y1: r.y0, ..column });
+            }
+            right = column.x1;
+        }
+        let margins = [Rect::new(left, r.y0, r.x0, canvas.y1), Rect::new(r.x0, r.y1, r.x1, canvas.y1), Rect::new(r.x1, r.y0, right, canvas.y1)];
+        for column in margins.into_iter().filter(|c| !c.is_empty()) {
+            open.insert(column.x0, column);
+        }
+    }
+    free.extend(open.into_values());
+    Some(free)
 }
 
 /// Splits `canvas` by `rects` (later rects on top) in one sweep: for each rect, the pieces of it
@@ -324,10 +365,23 @@ fn merge_down(runs: Vec<Rect>) -> Vec<Rect> {
 /// it); with several, generated names are numbered `<base>_NN`. A slice covered by later ones
 /// appears once per visible piece: the first piece keeps its name, the others are `<name>-NN`.
 pub fn resolve(doc: &Document) -> Vec<ResolvedSlice> {
-    let base = base_name(doc);
-    let rects: Vec<Rect> = doc.slices.list.iter().take(MAX_RESOLVED_SLICES).map(|s| s.rect).collect();
-    let (owned, free) = partition(doc.bounds(), &rects, true);
-    let mut all: Vec<(Option<usize>, Rect)> = owned.into_iter().enumerate().flat_map(|(i, pieces)| pieces.into_iter().map(move |p| (Some(i), p))).collect();
+    resolve_named(doc, &base_name(doc))
+}
+
+/// [`resolve`] with the generated names built on `base` instead of the document name, as Save for
+/// Web names them after the file name chosen in its save dialog. Named slices keep their names.
+pub fn resolve_named(doc: &Document, base: &str) -> Vec<ResolvedSlice> {
+    let slices = &doc.slices.list[..doc.slices.list.len().min(MAX_RESOLVED_SLICES)];
+    let mut all = Vec::new();
+    let free = if let Some(free) = user_auto_slices(doc.bounds(), slices) {
+        all.extend(slices.iter().enumerate().map(|(i, s)| (Some(i), s.rect)));
+        free
+    } else {
+        let rects: Vec<Rect> = slices.iter().map(|s| s.rect).collect();
+        let (owned, free) = partition(doc.bounds(), &rects, true);
+        all.extend(owned.into_iter().enumerate().flat_map(|(i, pieces)| pieces.into_iter().map(move |p| (Some(i), p))));
+        free
+    };
     all.extend(free.into_iter().map(|r| (None, r)));
     all.sort_by_key(|(_, r)| (r.y0, r.x0));
     let single = all.len() == 1;
@@ -341,7 +395,7 @@ pub fn resolve(doc: &Document) -> Vec<ResolvedSlice> {
             let name = match s.map(|s| s.name.as_str()).filter(|n| !n.is_empty()) {
                 Some(n) if first => n.to_string(),
                 Some(n) => format!("{n}-{number:02}"),
-                None if single => base.clone(),
+                None if single => base.to_owned(),
                 None => format!("{base}_{number:02}"),
             };
             let (id, origin, kind) = s.map_or((None, SliceOrigin::Auto, SliceKind::Image), |s| (Some(s.id), s.origin, s.kind));
@@ -356,6 +410,10 @@ pub fn base_name(doc: &Document) -> String {
     let s: String = n.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
     if s.is_empty() { "Untitled".into() } else { s }
 }
+
+#[cfg(test)]
+#[path = "slices_auto_layout_tests.rs"]
+mod slices_auto_layout_tests;
 
 #[cfg(test)]
 mod tests {

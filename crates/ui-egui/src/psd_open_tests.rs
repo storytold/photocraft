@@ -227,6 +227,8 @@ fn background_damage_only_open_does_not_create_a_spurious_profile_question() {
     assert!(no_dialog(&app), "color:null is not a profile question");
 }
 
+/// A high-memory PSD asks first; the workspace stays up under the prompt, and Cancel drops the
+/// pending open and goes back to Home as before.
 #[test]
 fn memory_confirmation_dialog_and_cancel_lifecycle() {
     let mut app = app();
@@ -244,14 +246,21 @@ fn memory_confirmation_dialog_and_cancel_lifecycle() {
             hard_limit: 8 * gb,
             available_ram: Some(10 * gb),
             confirm_damage: true,
+            smart_object: false,
         })
         .unwrap();
 
-    crate::open_prompt::arrive_memory(&mut app, preflight_id, "high_mem.psd".into(), None, None, None, 7 * gb, Some(10 * gb), false, false);
+    crate::open_prompt::arrive_memory(&mut app, preflight_id, "high_mem.psd".into(), None, None, None, None, 7 * gb, Some(10 * gb), false, false);
     let dlg_id = memory_dialog(&mut app);
+    assert!(!app.home_screen_up(), "the workspace stays up under the prompt, not Home");
 
     assert_eq!(call(&mut app, "ui.dialog.cancel", json!({"dialog": dlg_id}))["ok"], true);
     assert!(no_dialog(&app));
+    assert_eq!(
+        app.home_screen_up(),
+        app.ui.chrome.shows_home(0, app.session.documents_generation(), app.session.prefs().general.auto_show_home_screen),
+        "declined: back to Home as before"
+    );
     assert!(app.session.take_pending_preflight(preflight_id).is_none(), "pending preflight dropped on cancel");
     assert!(app.held_memory_prompts.is_empty());
     assert!(app.prompt_order.is_empty());
@@ -380,6 +389,7 @@ fn memory_confirmation_refuses_when_source_changed_inline() {
             hard_limit: 50_000,
             available_ram: Some(100_000),
             confirm_damage: true,
+            smart_object: false,
         })
         .unwrap();
 
@@ -388,6 +398,7 @@ fn memory_confirmation_refuses_when_source_changed_inline() {
         preflight_id,
         "changed.psd".into(),
         Some(path.to_string_lossy().to_string()),
+        None,
         None,
         None,
         1000,
@@ -431,6 +442,7 @@ fn memory_confirmation_refuses_when_source_changed_async() {
             hard_limit: 50_000,
             available_ram: Some(100_000),
             confirm_damage: true,
+            smart_object: false,
         })
         .unwrap();
 
@@ -439,6 +451,7 @@ fn memory_confirmation_refuses_when_source_changed_async() {
         preflight_id,
         "changed_async.psd".into(),
         Some(path.to_string_lossy().to_string()),
+        None,
         None,
         None,
         1000,
@@ -487,10 +500,11 @@ fn memory_decline_advances_queue_and_cleans_batch() {
             hard_limit: 2000,
             available_ram: Some(4000),
             confirm_damage: true,
+            smart_object: false,
         })
         .unwrap();
 
-    crate::open_prompt::arrive_memory(&mut app, preflight_id, "declined.psd".into(), None, None, Some(order), 1000, Some(4000), false, false);
+    crate::open_prompt::arrive_memory(&mut app, preflight_id, "declined.psd".into(), None, None, None, Some(order), 1000, Some(4000), false, false);
     let dlg_id = memory_dialog(&mut app);
 
     let res = call(&mut app, "ui.dialog.cancel", json!({"dialog": dlg_id}));
@@ -520,6 +534,7 @@ fn batch_single_file_cancel_preserves_other_held_memory_orders() {
             hard_limit: 2000,
             available_ram: Some(4000),
             confirm_damage: true,
+            smart_object: false,
         })
         .unwrap();
 
@@ -535,11 +550,12 @@ fn batch_single_file_cancel_preserves_other_held_memory_orders() {
             hard_limit: 2000,
             available_ram: Some(4000),
             confirm_damage: true,
+            smart_object: false,
         })
         .unwrap();
 
-    crate::open_prompt::arrive_memory(&mut app, p0, "first.psd".into(), None, None, Some(order0), 1000, Some(4000), false, false);
-    crate::open_prompt::arrive_memory(&mut app, p1, "second.psd".into(), None, None, Some(order1), 1000, Some(4000), false, false);
+    crate::open_prompt::arrive_memory(&mut app, p0, "first.psd".into(), None, None, None, Some(order0), 1000, Some(4000), false, false);
+    crate::open_prompt::arrive_memory(&mut app, p1, "second.psd".into(), None, None, None, Some(order1), 1000, Some(4000), false, false);
 
     // Cancel first file:
     let dlg0 = memory_dialog(&mut app);
@@ -575,10 +591,11 @@ fn profile_cancel_cancels_whole_queue_including_memory_prompts() {
             hard_limit: 8 * gb,
             available_ram: Some(10 * gb),
             confirm_damage: true,
+            smart_object: false,
         })
         .unwrap();
 
-    crate::open_prompt::arrive_memory(&mut app, preflight_id, "high_mem.psd".into(), None, None, None, 7 * gb, Some(10 * gb), false, false);
+    crate::open_prompt::arrive_memory(&mut app, preflight_id, "high_mem.psd".into(), None, None, None, None, 7 * gb, Some(10 * gb), false, false);
 
     crate::open_prompt::arrive(
         &mut app,
@@ -643,9 +660,10 @@ fn mixed_prompts_follow_arrival_order_fifo() {
             hard_limit: 8 * gb,
             available_ram: Some(10 * gb),
             confirm_damage: true,
+            smart_object: false,
         })
         .unwrap();
-    crate::open_prompt::arrive_memory(&mut app, preflight_id, "second_mem.psd".into(), None, None, None, 7 * gb, Some(10 * gb), false, false);
+    crate::open_prompt::arrive_memory(&mut app, preflight_id, "second_mem.psd".into(), None, None, None, None, 7 * gb, Some(10 * gb), false, false);
 
     // First prompt shown must be damage (since it arrived first)!
     let dlg_id = damage_dialog(&mut app);
@@ -676,6 +694,7 @@ fn store_preflight(app: &mut PhotocraftApp, name: &str, required: u64, available
             hard_limit: required.saturating_mul(2),
             available_ram: available,
             confirm_damage: true,
+            smart_object: false,
         })
         .unwrap()
 }
@@ -739,6 +758,7 @@ fn memory_prompt_states_unknown_capacity_and_the_eight_gib_warning() {
         job: photocraft_engine::jobs::JobId(1),
         name: "unknown.psd".into(),
         path: Some("/pics/unknown.psd".into()),
+        error_source: None,
         slot: None,
         order: None,
     };
@@ -761,7 +781,8 @@ fn memory_prompt_states_unknown_capacity_and_the_eight_gib_warning() {
 
     // A measured capacity shows the number and drops the uncertainty warning.
     let id = store_preflight(&mut app, "known.psd", 3 * gb, Some(5 * gb));
-    let tab = crate::jobs_ui::OpenTab { job: photocraft_engine::jobs::JobId(2), name: "known.psd".into(), path: None, slot: None, order: None };
+    let tab =
+        crate::jobs_ui::OpenTab { job: photocraft_engine::jobs::JobId(2), name: "known.psd".into(), path: None, error_source: None, slot: None, order: None };
     crate::jobs_ui::finish_open_tab(
         &mut app,
         &tab,
@@ -787,7 +808,8 @@ fn memory_prompt_warns_when_little_memory_would_be_left() {
     let mut app = app();
     let available = 3 * gb + gb / 2;
     let id = store_preflight(&mut app, "tight.psd", 3 * gb, Some(available));
-    let tab = crate::jobs_ui::OpenTab { job: photocraft_engine::jobs::JobId(3), name: "tight.psd".into(), path: None, slot: None, order: None };
+    let tab =
+        crate::jobs_ui::OpenTab { job: photocraft_engine::jobs::JobId(3), name: "tight.psd".into(), path: None, error_source: None, slot: None, order: None };
     crate::jobs_ui::finish_open_tab(
         &mut app,
         &tab,
@@ -808,7 +830,7 @@ fn reopening_a_file_whose_memory_prompt_waits_does_not_queue_a_duplicate() {
     let gb = 1u64 << 30;
     let mut app = app();
     let id = store_preflight(&mut app, "slow.psd", 3 * gb, Some(5 * gb));
-    crate::open_prompt::arrive_memory(&mut app, id, "slow.psd".into(), Some("/pics/slow.psd".into()), None, None, 3 * gb, Some(5 * gb), false, false);
+    crate::open_prompt::arrive_memory(&mut app, id, "slow.psd".into(), Some("/pics/slow.psd".into()), None, None, None, 3 * gb, Some(5 * gb), false, false);
     assert_eq!(app.held_memory_prompts.len(), 1);
     assert!(alerts::prompt_tagged::<MemoryTag>(&app).is_some());
     assert!(app.show_if_open("/pics/slow.psd"), "the waiting prompt is shown");
@@ -817,7 +839,7 @@ fn reopening_a_file_whose_memory_prompt_waits_does_not_queue_a_duplicate() {
 
     // The template exception: a repeat open still creates another Untitled.
     let id = store_preflight(&mut app, "card.psdt", 3 * gb, Some(5 * gb));
-    crate::open_prompt::arrive_memory(&mut app, id, "card.psdt".into(), Some("/pics/card.psdt".into()), None, None, 3 * gb, Some(5 * gb), false, false);
+    crate::open_prompt::arrive_memory(&mut app, id, "card.psdt".into(), Some("/pics/card.psdt".into()), None, None, None, 3 * gb, Some(5 * gb), false, false);
     assert_eq!(app.held_memory_prompts.len(), 2);
     assert!(!app.show_if_open("/pics/card.psdt"), "a template reopens instead of reusing the waiting prompt");
     assert_eq!(app.held_memory_prompts.len(), 2);
@@ -1023,4 +1045,145 @@ fn confirmed_damaged_smart_object_opens_are_admitted_as_smart_objects_with_disti
         assert_eq!(st.history.entries(), ["Open As Smart Object"]);
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #12262: a PSD over the soft memory limit opened as a smart object gets File › Open's memory
+/// prompt instead of an error, and Open in it admits the file as a smart object document,
+/// untitled and out of Open Recent, as without the prompt.
+#[test]
+fn approving_the_memory_prompt_opens_the_file_as_a_smart_object() {
+    let gb = 1u64 << 30;
+    let mut app = app();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("large.psd");
+    std::fs::write(&path, recovery_psd::make_psd(false)).unwrap();
+    let path = path.to_string_lossy().into_owned();
+    let recent = app.session.prefs().file_handling.recent_files.clone();
+    let snap = photocraft_io::memory::MemorySnapshot { available_ram: Some(5 * gb), swap_free: None, commit_headroom: None };
+    photocraft_io::psd_budget::with_test_estimate_charge(3 * gb, || {
+        photocraft_io::memory::with_mock_memory(snap, || {
+            crate::jobs_ui::start_open_as_smart_object(&mut app, &path, None).unwrap();
+            assert!(app.session.documents().is_empty(), "the file waits for the memory answer");
+            let dlg = memory_dialog(&mut app);
+            assert_eq!(call(&mut app, "ui.dialog.confirm", json!({"dialog": dlg}))["ok"], true);
+        });
+    });
+    assert_eq!(app.session.documents().len(), 1, "Open opened the file");
+    let st = app.session.active().unwrap();
+    assert!(
+        matches!(st.doc.layers.as_slice(), [layer] if matches!(layer.content, photocraft_doc::LayerContent::Smart(_))),
+        "one smart object layer, not File › Open's layers"
+    );
+    assert_eq!(st.doc.name, "large-1");
+    assert!(st.path.is_none(), "untitled, so Save asks where to save");
+    assert_eq!(st.history.entries(), ["Open As Smart Object"]);
+    assert_eq!(app.session.prefs().file_handling.recent_files, recent, "Open Recent is left alone");
+}
+
+/// A real inline decode after consent fails on a tiny recognized PSD header. Its raw approval
+/// error is unchanged; typed UI confirmation acknowledges delivery. The alert names the source
+/// and the next prompt retains its batch.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn failed_inline_memory_approval_alerts_once_and_preserves_the_next_prompt_and_error_reply() {
+    for (name, file_name) in [("failed.psd", None), ("failed.psd", Some("failed.psd")), ("Untitled-1", Some("template.psdt"))] {
+        for typed in [false, true] {
+            check_failed_memory_approval_case(name, file_name, typed);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn check_failed_memory_approval_case(name: &str, file_name: Option<&str>, typed: bool) {
+    // File-backed decoding reads the complete 26-byte header before parsing it. Give both
+    // routes that same header so the unsupported version, rather than EOF, is the failure.
+    let header = [
+        b'8', b'B', b'P', b'S', 0, 0, // unsupported version
+        0, 0, 0, 0, 0, 0, // reserved
+        0, 3, // channels
+        0, 0, 0, 1, // height
+        0, 0, 0, 1, // width
+        0, 8, // depth
+        0, 3, // RGB
+    ];
+    let mut app = app();
+    let temp = tempfile::tempdir().unwrap();
+    let path = file_name.map(|file| {
+        let path = temp.path().join(file);
+        std::fs::write(&path, header).unwrap();
+        path.to_string_lossy().into_owned()
+    });
+    let source = path.as_ref().map_or_else(
+        || photocraft_engine::jobs::OpenSource::Bytes(std::sync::Arc::new(header.to_vec())),
+        |path| photocraft_engine::jobs::OpenSource::Path(path.clone()),
+    );
+    let fingerprint = photocraft_engine::jobs::SourceFingerprint::of(&source).unwrap();
+    let first = app
+        .session
+        .store_pending_preflight(photocraft_engine::jobs::PendingPsdPreflight {
+            id: 0,
+            name: name.into(),
+            source,
+            fingerprint,
+            required: 1000,
+            soft_limit: 500,
+            hard_limit: 2000,
+            available_ram: Some(4000),
+            confirm_damage: true,
+            smart_object: false,
+        })
+        .unwrap();
+    let second = store_preflight(&mut app, "next.psd", 1000, Some(4000));
+    let batch = crate::jobs_ui::begin_batch(&mut app);
+    let first_order = crate::jobs_ui::OpenOrder { batch, seq: 0 };
+    let second_order = crate::jobs_ui::OpenOrder { batch, seq: 1 };
+    crate::open_prompt::arrive_memory(&mut app, first, name.into(), path.clone(), None, None, Some(first_order), 1000, Some(4000), false, false);
+    crate::open_prompt::arrive_memory(&mut app, second, "next.psd".into(), None, None, None, Some(second_order), 1000, Some(4000), false, false);
+    let dialog = alerts::prompt_tagged::<MemoryTag>(&app).unwrap();
+    if typed {
+        let reply = call(&mut app, "ui.dialog.confirm", json!({"dialog": dialog.value()}));
+        assert_eq!(reply["ok"], true, "typed confirmation acknowledges delivery; the real consumer presents the approval failure");
+    } else {
+        let error = crate::open_prompt::answer_memory(&mut app, true).unwrap_err();
+        assert_eq!(error, format!("{name}: {name}: PSD: unsupported file version 0"), "keep the approval's original raw error");
+        let ctx = app.ctx().clone();
+        ctx.run_ui(Default::default(), |ui| crate::dialogs::run(&mut app, ui)).textures_delta.clear();
+    }
+    let source_name = file_name.unwrap_or(name);
+    let wanted = format!("Couldn't open {source_name}: PSD: unsupported file version 0");
+    // #23908: this failure belongs to a set whose next member is still waiting at its memory
+    // prompt, so it joins the set's grouped alert at batch end instead of showing a modal now.
+    let errors: Vec<_> = app.framework.dialogs.open_dialogs().into_iter().filter(|d| d.key.as_deref() == Some("alert")).collect();
+    assert!(errors.is_empty(), "the failed member waits in its set's group: {errors:?}");
+    assert_eq!(app.ui.status, wanted);
+    assert_eq!(app.ui.status.matches(source_name).count(), 1);
+    if name != source_name {
+        assert!(!app.ui.status.contains(name));
+    }
+    assert!(app.ui.status_error);
+    assert!(app.ui.notices.is_empty());
+    assert!(app.session.documents().is_empty());
+    assert!(app.ui.recent_files.is_empty());
+    assert!(app.jobs.opens.is_empty());
+    assert!(app.session.take_pending_preflight(first).is_none());
+    assert_eq!(app.held_memory_prompts.len(), 1);
+    assert_eq!(app.held_memory_prompts[0].id, second);
+    assert_eq!(app.prompt_order.len(), 1);
+    assert_eq!(app.jobs.batches.len(), 1, "the waiting successor still owns this batch");
+    let next = alerts::prompt_tagged::<MemoryTag>(&app).unwrap();
+    crate::open_prompt::advance_memory(&mut app);
+    assert_eq!(app.framework.dialogs.open_dialogs().len(), 1, "the successor prompt is not duplicated and no alert is open yet");
+    // Cancelling the successor finishes the set: its one grouped alert names the failed member.
+    assert_eq!(call(&mut app, "ui.dialog.cancel", json!({"dialog": next.value()}))["ok"], true);
+    assert!(app.session.take_pending_preflight(second).is_none());
+    assert!(app.held_memory_prompts.is_empty());
+    assert!(app.prompt_order.is_empty());
+    assert!(app.jobs.batches.is_empty());
+    let errors: Vec<_> = app.framework.dialogs.open_dialogs().into_iter().filter(|d| d.key.as_deref() == Some("alert")).collect();
+    assert_eq!(errors.len(), 1, "one grouped alert for the set: {errors:?}");
+    assert_eq!(errors[0].fields.as_ref().unwrap()["message"], wanted);
+    let error_id = errors[0].id;
+    assert_eq!(app.framework.dialogs.open_dialogs().len(), 1, "only the grouped alert is open");
+    assert_eq!(call(&mut app, "ui.dialog.confirm", json!({"dialog": error_id.value()}))["ok"], true);
+    assert!(app.framework.dialogs.open_dialogs().is_empty());
 }

@@ -1,3 +1,4 @@
+use photocraft_engine::color_cmds::ColorExt;
 use std::sync::Arc;
 
 use craft::behavior::PixelSize;
@@ -11,14 +12,7 @@ use serde_json::json;
 /// Camera Raw Defaults › Sharpen For: output sharpening, folded into the Camera Raw step `rest`
 /// as the workflow's Sharpen For is. Returns what it applied.
 pub(super) fn output_sharpening(d: &photocraft_engine::prefs::RawDefaults, rest: &mut CameraRaw) -> Vec<&'static str> {
-    match d.sharpen_for.preset() {
-        Some((amount, radius)) if rest.sharpen_amount == 0.0 => {
-            rest.sharpen_amount = amount;
-            rest.sharpen_radius = radius;
-            vec!["sharpenFor"]
-        }
-        _ => Vec::new(),
-    }
+    if d.apply_output_sharpening(rest) { vec!["sharpenFor"] } else { Vec::new() }
 }
 
 /// The Camera Raw Defaults [`apply_raw_conversions`] applies. Resolution is not among them: the
@@ -45,8 +39,20 @@ pub(super) fn raw_conversions(d: &photocraft_engine::prefs::RawDefaults) -> Vec<
 pub(super) fn apply_raw_conversions(app: &mut PhotocraftApp, index: usize, d: &photocraft_engine::prefs::RawDefaults) -> Result<(), String> {
     app.session.set_active(index);
     for step in raw_conversions(d) {
+        if step == "colorSpace" {
+            let notice = photocraft_engine::file_cmds::apply_raw_color_space(&mut app.session, &d.color_space).map_err(|e| e.to_string())?;
+            if notice.is_some() {
+                crate::notices::post(
+                    app,
+                    tl!("RAW color profile unavailable"),
+                    vec![tl!("The saved RAW color profile is unavailable. The image opened in Display P3.").into()],
+                    crate::notices::Tone::Neutral,
+                    None,
+                );
+            }
+            continue;
+        }
         let (id, params) = match step {
-            "colorSpace" => ("edit.convertToProfile", json!({"profile": d.color_space.profile_id(), "intent": "relative"})),
             "bitDepth" => ("image.mode.bits8", json!({})),
             _ => ("layer.smartObjects.convertToSmartObject", json!({})),
         };
@@ -127,13 +133,18 @@ fn tone_curve(raw: &RawOpen) -> Option<Arc<Vec<[f32; 2]>>> {
     raw.decoded.as_ref().map(|d| Arc::new(d.tone_curve().to_vec()))
 }
 
-/// The filmstrip tiles of the open-time dialog (one per queued raw) and the one shown.
-fn film_items(app: &PhotocraftApp, raw: &RawOpen) -> (Vec<RawFilmItem>, usize) {
-    let mut items: Vec<RawFilmItem> = app.raw_shelf.iter().map(|h| RawFilmItem::new(h.raw.name.clone())).collect();
+/// The filmstrip tiles of the open-time dialog (one per queued raw, with its rating, label and sort
+/// data; with `settings`, each with the settings it opens with) and the one shown.
+fn film_items(app: &PhotocraftApp, raw: &RawOpen, settings: bool) -> (Vec<RawFilmItem>, usize) {
+    let tile = |h: &super::filmstrip::HeldRaw| {
+        let item = super::filmstrip::film_item(app, &h.raw);
+        if settings { super::filmstrip::with_settings(app, h, item) } else { item }
+    };
+    let mut items: Vec<RawFilmItem> = app.raw_shelf.iter().map(tile).collect();
     let current = match app.raw_shelf.iter().position(|h| h.raw.document == raw.document) {
         Some(i) => i,
         None => {
-            items.push(RawFilmItem::new(raw.name.clone()));
+            items.push(super::filmstrip::film_item(app, raw));
             items.len() - 1
         }
     };
@@ -182,6 +193,7 @@ fn open_session(
         return Err(tl!("RAW Develop is already open").to_string());
     }
     let st = app.session.active().ok_or("no document")?;
+    let document = st.doc.id;
     let canvas = st.doc.bounds();
     let name = st.doc.layer(layer).map(|l| l.name.clone()).unwrap_or_default();
     // The engine derives the same value for the command (`lens_cmds::camera_raw_cmd`).
@@ -201,10 +213,12 @@ fn open_session(
         Coverage::None => None,
     };
     let source = photocraft_engine::color_cmds::composite_profile(&st.doc);
-    let display = app.session.color.canvas_display(&st.doc).map_err(|e| e.to_string())?;
+    let display = app.session.color().canvas_display(&st.doc).map_err(|e| e.to_string())?;
     let lab_transform = craft::cms::cached(&source, craft::cms::Builtin::LabD50.profile(), Default::default()).map_err(|e| e.to_string())?;
     let scope_transform = craft::cms::cached(&source, craft::cms::Builtin::Srgb.profile(), Default::default()).map_err(|e| e.to_string())?;
     let float = surf.format().sample == photocraft_color::SampleType::F32;
+    // Masks, channels and the layers of a Grayscale document.
+    let gray = surf.format().mode == photocraft_color::ColorMode::Grayscale;
     // Builds the GPU pass the first time any Camera Raw dialog opens.
     let gpu = crate::camera_raw_gpu::for_app(app);
     let detail = crate::dialogs::camera_raw_detail_ui::DetailPreview::new(
@@ -226,6 +240,7 @@ fn open_session(
     let source = Arc::new(PcRawSource::new(SourceInit {
         proxy,
         selection,
+        gray,
         proxy_size: (pw, ph),
         full_size: (w, h),
         block: k,
@@ -244,18 +259,30 @@ fn open_session(
     let mut subject = name.clone();
     let mut demosaic = None;
     let mut film = None;
-    if let Some(start) = raw {
+    let mut save = None;
+    if let Some(mut start) = raw {
         if start.auto_tone {
             photocraft_algo::camera_raw::auto_tone(&source.proxy, &mut settings);
+            start.raw.initial_auto = Some(Arc::new(settings.clone()));
         }
         source.set_raw_curve(tone_curve(&start.raw));
         subject = start.raw.name.clone();
         demosaic = Some(to_framework(start.raw.demosaic));
-        film = Some(film_items(app, &start.raw));
+        // A raw shown in place of another needs only its place: the workspace keeps the tiles.
+        let mut items = film_items(app, &start.raw, !showing_another);
+        // The shown raw's tile holds what it opens with now, which Reset to Open gives back, and its defaults.
+        if !showing_another && let Some(tile) = items.0.get_mut(items.1) {
+            tile.settings = Some(settings.clone());
+            if tile.defaults.is_none() {
+                tile.defaults = Some(super::filmstrip::default_settings(app, &start.raw));
+            }
+        }
+        film = Some(items);
+        save = Some((super::save_images::formats(), super::save_images::name_inputs(app, &start.raw)));
         raw_open = Some(start.raw);
     }
     let raw_target = match target {
-        Target::NewFilter => RawTarget::Filter,
+        Target::NewFilter(_) => RawTarget::Filter,
         Target::SmartFilter(_) => RawTarget::SmartFilter,
         Target::OpenRaw => RawTarget::OpenRaw,
     };
@@ -277,10 +304,14 @@ fn open_session(
         if let Some((items, current)) = film {
             open = open.filmstrip(items, current);
         }
+        if let Some((formats, inputs)) = save {
+            open = open.save_images(formats, inputs);
+        }
         // OK is held: a failed filter command keeps the workspace open with its settings.
         app.framework.dialogs.open(HostedWorkspace::new(RawDevelopWorkspace::new(open), dyn_source).held_ok());
     }
     app.raw = Some(RawSession {
+        document,
         layer,
         target,
         raw_open,
@@ -289,7 +320,7 @@ fn open_session(
         #[cfg(test)]
         gpu,
     });
-    if target == Target::OpenRaw {
+    if raw_target == RawTarget::OpenRaw {
         super::filmstrip::sync_pictures(app, ctx);
     }
     Ok(())

@@ -122,6 +122,43 @@ pub fn move_anchors(path: &mut Path, anchors: &[[usize; 2]], d: [f64; 2]) -> Res
     Ok(())
 }
 
+/// Add Anchor Point's ⌥-drag on a segment, as in Photoshop: the subpaths holding `anchors` are
+/// copied to the end of the path, in order, and the copies move by `d`; the originals stay. A copy
+/// keeps its source's operation, as measured in the reference (#13211: a copy of the first
+/// subpath, stored Exclude, stays Exclude). A copy of a joined subpath takes its component's
+/// stored operation instead, so it stands on its own rather than joining whichever component is
+/// last. When the subpath before a joined one (past any empty joined ones) is copied too, the copies
+/// stay joined, so a whole component is copied as one (#13280). Returns the copies' anchors.
+pub fn duplicate_subpaths(path: &mut Path, anchors: &[[usize; 2]], d: [f64; 2]) -> Result<Vec<[usize; 2]>, String> {
+    let mut subs = Vec::with_capacity(anchors.len());
+    for &[s, k] in anchors {
+        path.subpaths.get(s).and_then(|sp| sp.knots.get(k)).ok_or_else(|| format!("no knot {k} in subpath {s}"))?;
+        subs.push(s);
+    }
+    subs.sort_unstable();
+    subs.dedup();
+    let mut copies = Vec::new();
+    let mut copied: Option<usize> = None;
+    for s in subs {
+        let Some(mut sp) = path.subpaths.get(s).cloned() else { continue };
+        // Empty joined subpaths in between belong to the same component (`Path::components`), so they don't part
+        // the copies.
+        let joins_previous_copy = copied.is_some_and(|c| {
+            path.subpaths.get(c.saturating_add(1)..s).is_some_and(|between| between.iter().all(|b| b.op == PathOp::Join && b.knots.is_empty()))
+        });
+        copied = Some(s);
+        if sp.op == PathOp::Join && !joins_previous_copy {
+            // The operation stored on the component's first subpath (`Path::components`).
+            sp.op = path.subpaths.get(..s).unwrap_or_default().iter().rev().map(|h| h.op).find(|&op| op != PathOp::Join).unwrap_or(PathOp::Combine);
+        }
+        let at = path.subpaths.len();
+        copies.extend((0..sp.knots.len()).map(|k| [at, k]));
+        path.subpaths.push(sp);
+    }
+    move_anchors(path, &copies, d)?;
+    Ok(copies)
+}
+
 /// The Curvature Pen's anchor drag: moves the anchors like [`move_anchors`], then recomputes the
 /// handles of every smooth knot in the subpaths it touched with [`curvature_knots`], so the curve
 /// keeps flowing smoothly through all its anchors, as Photoshop does. Corner knots keep their own
@@ -463,6 +500,75 @@ pub fn hit(path: &Path, p: Point, tol: f64, handles: &[([usize; 2], Handle)]) ->
         })
     });
     nearest(&mut segs)
+}
+
+/// Where Add Anchor Point splits the path for a click at `p` that landed on the anchor `knot`: the
+/// neighbouring segment nearest `p` (the one arriving at the anchor when both are equally near) as
+/// the knot it leaves, and the curve parameter of its point nearest `p`, at least `gap` away from
+/// the anchor so that the new anchor never sits on it. `None` when the anchor has no segment that
+/// reaches that far.
+pub fn split_beside_anchor(path: &Path, knot: [usize; 2], p: Point, gap: f64) -> Option<([usize; 2], f64)> {
+    let [s, k] = knot;
+    let sp = path.subpaths.get(s)?;
+    let anchor = sp.knots.get(k)?.anchor;
+    let before = k.checked_sub(1).or_else(|| if sp.closed { sp.knots.len().checked_sub(1) } else { None });
+    let beside = |from: usize, arriving: bool| {
+        let end = segment_end(path, [s, from]).ok()?;
+        let (a, b) = (sp.knots.get(from)?, sp.knots.get(end[1])?);
+        let seg = [a.anchor, a.out_ctrl, b.in_ctrl, b.anchor];
+        // The parameter `u` away from this anchor along the segment.
+        let t_at = |u: f64| if arriving { 1.0 - u } else { u };
+        let clear = |u: f64| dist(eval(&seg, t_at(u)), anchor) >= gap;
+        let mut u = t_at(nearest_t(&seg, p));
+        let near = dist(eval(&seg, t_at(u)), p);
+        // A segment with a coordinate that is no number has no nearest point.
+        if !near.is_finite() {
+            return None;
+        }
+        if !clear(u) {
+            // Walk away from the anchor to the first point `gap` off it.
+            let first = (1..=SAMPLES).find(|&i| clear(i as f64 / SAMPLES as f64))?;
+            let (mut inside, mut outside) = ((first - 1) as f64 / SAMPLES as f64, first as f64 / SAMPLES as f64);
+            for _ in 0..REFINE {
+                let mid = (inside + outside) / 2.0;
+                if clear(mid) { outside = mid } else { inside = mid }
+            }
+            u = outside;
+        }
+        let t = t_at(u);
+        (t > 0.0 && t < 1.0).then_some((near, [s, from], t))
+    };
+    let (arriving, leaving) = (before.and_then(|from| beside(from, true)), beside(k, false));
+    let chosen = match (arriving, leaving) {
+        // Equally near up to rounding: the arriving segment.
+        (Some(a), Some(l)) => {
+            if l.0 + gap * 1e-3 < a.0 {
+                l
+            } else {
+                a
+            }
+        }
+        (a, l) => a.or(l)?,
+    };
+    Some((chosen.1, chosen.2))
+}
+
+const SAMPLES: usize = 64;
+const REFINE: usize = 40;
+
+/// The parameter of the point of `seg` nearest `p`: the nearest of [`SAMPLES`] steps, narrowed
+/// between its neighbours. The work is bounded whatever the coordinates are.
+fn nearest_t(seg: &[Point; 4], p: Point) -> f64 {
+    let off = |t: f64| dist(eval(seg, t), p);
+    let step = 1.0 / SAMPLES as f64;
+    let best = (0..=SAMPLES).map(|i| i as f64 * step).min_by(|&a, &b| off(a).total_cmp(&off(b))).unwrap_or(0.5);
+    let (mut lo, mut hi) = ((best - step).max(0.0), (best + step).min(1.0));
+    for _ in 0..REFINE {
+        let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+        if off(a) <= off(b) { hi = b } else { lo = a }
+    }
+    let t = (lo + hi) / 2.0;
+    if off(best) <= off(t) { best } else { t }
 }
 
 #[cfg(test)]
@@ -924,6 +1030,44 @@ mod tests {
         assert_eq!(subpath_anchors(&p, 0), vec![[0, 0], [0, 1], [0, 2]]);
         assert!(subpath_anchors(&p, 4).is_empty());
     }
+
+    #[test]
+    fn duplicated_subpaths_go_to_the_end_and_a_joined_one_stands_alone() {
+        // Subpath 0 stores Exclude (being first, it draws as Combine); 1 joins it; 2 subtracts, 3 joins 2.
+        let mut p = tri();
+        p.subpaths[0].op = PathOp::Exclude;
+        let joined = Subpath { op: PathOp::Join, ..p.subpaths[0].clone() };
+        p.subpaths.push(joined.clone());
+        p.subpaths.push(Subpath { op: PathOp::Subtract, ..p.subpaths[0].clone() });
+        p.subpaths.push(joined);
+        let before = p.clone();
+        let copies = duplicate_subpaths(&mut p, &[[1, 0], [1, 2]], [5.0, -5.0]).unwrap();
+        assert_eq!(copies, vec![[4, 0], [4, 1], [4, 2]]);
+        assert_eq!(p.subpaths[..4], before.subpaths[..], "the originals stay");
+        assert_eq!(p.subpaths[4].op, PathOp::Exclude, "a joined subpath's copy takes its component's stored operation");
+        assert_eq!(p.subpaths[4].knots[0].anchor, add(before.subpaths[1].knots[0].anchor, [5.0, -5.0]));
+        duplicate_subpaths(&mut p, &[[0, 0]], [5.0, 0.0]).unwrap();
+        assert_eq!(p.subpaths[5].op, PathOp::Exclude, "a copy of the first subpath keeps its stored operation, as measured (#13211)");
+        duplicate_subpaths(&mut p, &[[3, 1]], [5.0, 0.0]).unwrap();
+        assert_eq!(p.subpaths[6].op, PathOp::Subtract, "a later joined subpath takes its component's operation");
+        assert!(duplicate_subpaths(&mut p, &[[9, 0]], [1.0, 1.0]).is_err());
+        assert_eq!(p.subpaths.len(), 7, "a bad anchor copies nothing");
+    }
+
+    #[test]
+    fn an_empty_joined_subpath_between_copies_keeps_them_joined() {
+        // Subpath 0 heads a component, 1 is an empty Join, 2 a joined hole: one component (CodeRabbit on #22028).
+        let mut p = tri();
+        p.subpaths.push(Subpath { op: PathOp::Join, knots: Vec::new(), ..p.subpaths[0].clone() });
+        p.subpaths.push(Subpath { op: PathOp::Join, ..p.subpaths[0].clone() });
+        assert_eq!(p.components(), vec![0..3]);
+        duplicate_subpaths(&mut p, &[[0, 0], [2, 0]], [5.0, 0.0]).unwrap();
+        assert_eq!(p.subpaths[4].op, PathOp::Join, "the hole's copy joins the head's copy");
+        assert_eq!(p.components(), vec![0..3, 3..5]);
+        // A hole copied without its head still stands on its own.
+        duplicate_subpaths(&mut p, &[[2, 0]], [5.0, 0.0]).unwrap();
+        assert_eq!(p.subpaths[5].op, p.subpaths[0].op, "a hole copied alone takes its component's operation");
+    }
 }
 
 #[cfg(test)]
@@ -933,3 +1077,7 @@ mod edit_delete_last_anchor_tests;
 #[cfg(test)]
 #[path = "edit_add_anchor_straight_tests.rs"]
 mod edit_add_anchor_straight_tests;
+
+#[cfg(test)]
+#[path = "edit_split_beside_anchor_tests.rs"]
+mod edit_split_beside_anchor_tests;

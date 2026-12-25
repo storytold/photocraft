@@ -22,11 +22,6 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
-fn hex(c: [f32; 4]) -> String {
-    let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    format!("#{:02x}{:02x}{:02x}", b(c[0]), b(c[1]), b(c[2]))
-}
-
 /// Does a new foreground recolour selected shape layers with `tool`?
 fn recolours_shapes(tool: Tool) -> bool {
     crate::vector_ui::is_shape_tool(tool)
@@ -74,7 +69,7 @@ fn recolour(app: &mut PhotocraftApp, gesture: Option<String>, any_tool: bool) {
     let Some(st) = app.session.active() else { return };
     let fg = app.session.tools.foreground;
     let (texts, shapes): (Vec<u64>, Vec<(u64, f32)>) = {
-        let selected: Vec<_> = st.selected_layers().into_iter().filter_map(|id| st.doc.layer(id)).collect();
+        let selected: Vec<_> = st.selected_layers().iter().copied().filter_map(|id| st.doc.layer(id)).collect();
         let texts = selected.iter().filter(|l| matches!(l.content, LayerContent::Text(_))).map(|l| l.id.0).collect();
         // A shape keeps its fill's own opacity and takes the float colour as it is (#5568);
         // locked shapes and ones already filled with it are left alone.
@@ -106,7 +101,8 @@ fn recolour(app: &mut PhotocraftApp, gesture: Option<String>, any_tool: bool) {
     };
     let result = (|| {
         if !texts.is_empty() {
-            app.run("type.setStyle", json!({"layers": texts, "color": hex(fg), "coalesce": key}))?;
+            let color = crate::color_picker_ui::document_color(app.session.active().map(|st| &*st.doc), fg);
+            app.run("type.setStyle", json!({"layers": texts, "color": color, "coalesce": key}))?;
         }
         shapes.iter().try_for_each(|(id, alpha)| app.run("shape.edit", json!({"layer": id, "fill": [fg[0], fg[1], fg[2], alpha], "coalesce": key})).map(|_| ()))
     })();

@@ -1,5 +1,6 @@
-//! Image › Variables (Define… / Data Sets…) and Apply Data Set — Photoshop's data-driven graphics
-//! dialog, hosted on the framework's dialog host as a [`VariablesDialog`]. All saving drives the
+//! Image › Variables (Define… / Data Sets…), the data-driven graphics dialog, hosted on the
+//! framework's dialog host as a [`VariablesDialog`]. Image › Apply Data Set… has its own small
+//! dialog (`apply_data_set_ui`). All saving drives the
 //! headless engine commands (`image.variables.define`, `image.variables.dataSets`,
 //! `image.applyDataSet`), so the control channel drives it with `ui.dialog.set` / `confirm`
 //! exactly like a human.
@@ -11,20 +12,29 @@ use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, CollectionEvent, Entry, Props as _, Show as _, ShowCollection as _};
+use craft::ui::contract::{Bind, CollectionEvent, Entry, Politeness, Props as _, Show as _, ShowCollection as _, ShowContainer as _, announce};
 use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::display::Text;
+use craft::ui::layout_components::Row;
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::form_dialogs::FormDialog;
 use craft::ui::pickers::Select;
-use craft::ui::runtime::env::Label;
+use craft::ui::runtime::env::{Label, with_env};
+use craft::ui::sections::GroupBox;
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 use craft::ui::text::TextField;
+use egui::{Rect, Stroke, StrokeKind, Vec2, vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 
 use crate::PhotocraftApp;
+
+#[cfg(test)]
+mod default_name_tests;
+#[cfg(test)]
+#[path = "variables_description_tests.rs"]
+mod variables_description_tests;
 
 /// The page of the dialog that shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,11 +153,16 @@ fn align_name(a: &photocraft_doc::PixelAlign) -> &'static str {
 }
 
 impl VariablesState {
-    /// The document's variables as dialog state, on `page`, with the active data set selected.
-    pub fn from_doc(v: &photocraft_doc::Variables, page: Page) -> Self {
-        let defs = v
-            .defs
-            .iter()
+    /// The document's variables as dialog state, on `page`, with the active data set selected. A variable the
+    /// document still holds for a deleted layer (an older file) is left out, with the data set values that named it,
+    /// so OK and Apply never send it back (#26707).
+    pub fn from_doc(doc: &photocraft_doc::Document, page: Page) -> Self {
+        let v = &doc.variables;
+        let (live, stale): (Vec<_>, Vec<_>) = v.defs.iter().partition(|d| doc.layer(d.layer).is_some());
+        let live_names: std::collections::HashSet<&str> = live.iter().map(|d| d.name.as_str()).collect();
+        let stale: std::collections::HashSet<&str> = stale.iter().map(|d| d.name.as_str()).filter(|name| !live_names.contains(name)).collect();
+        let defs = live
+            .into_iter()
             .map(|d| {
                 let (ty, method, align, clip) = match &d.kind {
                     photocraft_doc::VarKind::Visibility => ("visibility", "fit", "center", false),
@@ -165,6 +180,7 @@ impl VariablesState {
                 values: s
                     .values
                     .iter()
+                    .filter(|dv| !stale.contains(&dv.variable.as_str()))
                     .map(|dv| {
                         let (kind, value) = match &dv.value {
                             photocraft_doc::variables::Value::Visibility(b) => ("visibility", Cell::Flag(*b)),
@@ -189,12 +205,6 @@ impl VariablesState {
     /// The params of `image.variables.dataSets`.
     pub fn data_sets_params(&self) -> Value {
         json!({"dataSets": self.data_sets})
-    }
-
-    /// Whether the definitions and data sets equal the document's.
-    pub fn same_as_doc(&self, v: &photocraft_doc::Variables) -> bool {
-        let doc = Self::from_doc(v, self.page);
-        self.defs == doc.defs && self.data_sets == doc.data_sets
     }
 
     /// Keeps `cur` within the rows.
@@ -225,10 +235,6 @@ impl VariablesState {
 pub struct VariablesAnswer {
     /// The edited state.
     pub state: VariablesState,
-    /// The document (id, revision) the last Apply produced.
-    pub applied_at: Option<(u64, u64)>,
-    /// OK applies the selected row (Apply Data Set).
-    pub apply_on_ok: bool,
 }
 
 /// The Variables dialog, hosted on the framework's dialog host.
@@ -238,15 +244,13 @@ pub struct VariablesDialog {
     layers: Vec<(u64, String, bool)>,
     /// The row an Apply click asked for; [`take`] runs it once.
     apply: Option<usize>,
-    applied_at: Option<(u64, u64)>,
-    apply_on_ok: bool,
     /// The values the dialog opened with, which Alt+Reset restores; handed to the form on its first pass.
     opening: Option<VariablesState>,
 }
 
 impl VariablesDialog {
-    fn new(state: VariablesState, layers: Vec<(u64, String, bool)>, apply_on_ok: bool) -> Self {
-        VariablesDialog { opening: Some(state.clone()), state, layers, apply: None, applied_at: None, apply_on_ok }
+    fn new(state: VariablesState, layers: Vec<(u64, String, bool)>) -> Self {
+        VariablesDialog { opening: Some(state.clone()), state, layers, apply: None }
     }
 }
 
@@ -281,32 +285,111 @@ impl DisplayOrder<usize> for Pages {
 
 impl ItemSource<usize> for Pages {}
 
+// Use the same wide photo and narrower layer in all four examples.
+const PHOTO: Vec2 = vec2(88.0, 44.0);
+const FRAME: Vec2 = vec2(48.0, 36.0);
+const PICTURE: Vec2 = vec2(96.0, 52.0);
+
+fn method_example(method: &str) -> (&'static str, Vec2) {
+    match method {
+        "fill" => (tl!("Fill scales the image proportionally to cover the layer. Extra pixels may extend beyond its edges."), PHOTO * (FRAME.y / PHOTO.y)),
+        "asIs" => (tl!("As Is keeps the original image size, even if the image extends beyond the layer."), PHOTO),
+        "conform" => (tl!("Conform stretches the image to match the layer's width and height exactly."), FRAME),
+        _ => (tl!("Fit scales the whole image inside the layer without changing its proportions."), PHOTO * (FRAME.x / PHOTO.x)),
+    }
+}
+
+/// The sun stretches with the photo. The heavier outline is the layer, including when the photo overflows it.
+fn method_picture(ui: &mut egui::Ui, size: Vec2) {
+    let (rect, _) = ui.allocate_exact_size(PICTURE, egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let t = crate::theme::Tokens::get(ui.ctx());
+    let frame = Rect::from_center_size(rect.center(), FRAME);
+    let photo = Rect::from_center_size(rect.center(), size);
+    let at = |x, y| photo.min + vec2(size.x * x, size.y * y);
+    painter.rect_filled(frame, 0.0, t.field);
+    painter.rect(photo, 0.0, t.accent_soft, Stroke::new(1.0, t.icon), StrokeKind::Inside);
+    painter.add(egui::Shape::ellipse_filled(at(0.65, 0.28), vec2(size.x * 0.07, size.y * 0.14), t.icon));
+    painter.line(vec![at(0.0, 0.85), at(0.35, 0.3), at(0.6, 0.78), at(0.8, 0.55), at(1.0, 0.85)], Stroke::new(1.5, t.icon));
+    painter.rect_stroke(frame, 0.0, Stroke::new(2.0, t.text), StrokeKind::Inside);
+}
+
+fn description(ui: &mut egui::Ui, text: &'static str, picture: Option<Vec2>) {
+    GroupBox::new(tl!("Description"), None).show(ui, |ui, _| {
+        // Reserve the picture height so hovering Method doesn't move the controls in a centred dialog.
+        ui.set_min_height(PICTURE.y);
+        Row::new().show(ui, |ui, _| {
+            if let Some(size) = picture {
+                method_picture(ui, size);
+            }
+            Text::new(text).show(ui);
+        });
+    });
+    if !ui.is_sizing_pass() {
+        let key = ui.scope_id().with("variables-description");
+        let previous = ui.ctx().data_mut(|data| {
+            let previous = data.get_temp::<&'static str>(key);
+            data.insert_temp(key, text);
+            previous
+        });
+        if previous.is_some_and(|old| old != text) {
+            announce(ui.ctx(), text, Politeness::Polite);
+        }
+    }
+}
+
 fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut VariablesState) {
-    Text::new(label(tl!("Variables bind a layer's visibility, text or pixels to a named data slot."))).show(ui);
+    let mut help = tl!("Variables let each data set control a layer's visibility, text or replacement pixels.");
+    let mut picture = None;
     let layer_entries: Vec<Entry<u64>> = layers.iter().map(|(id, name, _)| Entry::new(*id, label(name))).collect();
     let type_entries = entries(TYPES);
     let method_entries = entries(METHODS);
     let mut remove = None;
     for (i, def) in state.defs.iter_mut().enumerate() {
-        ui.push_id(i, |ui| {
-            ui.horizontal(|ui| {
-                TextField::new(label(tl!("Name")), Bind::bound(&mut def.name)).show(ui);
-                if let Some(layer) = Select::new(label(tl!("Layer")), Bind::given(def.layer), &layer_entries).show(ui).value() {
-                    def.layer = *layer;
-                }
-                if let Some(ty) = Select::new(label(tl!("Type")), Bind::given(def.ty.clone()), &type_entries).show(ui).value() {
-                    def.ty.clone_from(ty);
-                }
-                if def.ty == "pixelReplacement"
-                    && let Some(method) = Select::new(label(tl!("Method")), Bind::given(def.method.clone()), &method_entries).show(ui).value()
-                {
-                    def.method.clone_from(method);
-                }
-                if IconButton::new(IconId::new("minus")).label(label(tl!("Remove Variable"))).show(ui).clicked() {
-                    remove = Some(i);
-                }
-            });
-        });
+        with_env(
+            ui,
+            |env| env.id_salt = Some(egui::Id::unique(i)),
+            |ui| {
+                Row::new().show(ui, |ui, _| {
+                    let name = TextField::new(label(tl!("Name")), Bind::bound(&mut def.name)).show(ui);
+                    if name.response.container_hovered() {
+                        help = tl!("Name a new variable or rename an existing variable. The name links this layer to a value in each data set.");
+                    }
+                    let layer = Select::new(label(tl!("Layer")), Bind::given(def.layer), &layer_entries).show(ui);
+                    if let Some(id) = layer.value() {
+                        def.layer = *id;
+                    }
+                    if layer.response.container_hovered() {
+                        help = tl!("Choose the layer you're defining this variable for.");
+                    }
+                    let ty = Select::new(label(tl!("Type")), Bind::given(def.ty.clone()), &type_entries).show(ui);
+                    if let Some(value) = ty.value() {
+                        def.ty.clone_from(value);
+                    }
+                    if ty.response.container_hovered() {
+                        help = match def.ty.as_str() {
+                            "visibility" => tl!("Visibility uses the value stored in each data set to show or hide the layer."),
+                            "pixelReplacement" => tl!("Pixel Replacement loads the image from the file path stored in each data set."),
+                            _ => help,
+                        };
+                    }
+                    if def.ty == "pixelReplacement" {
+                        let method = Select::new(label(tl!("Method")), Bind::given(def.method.clone()), &method_entries).show(ui);
+                        if let Some(value) = method.value() {
+                            def.method.clone_from(value);
+                        }
+                        if method.response.container_hovered() {
+                            let (text, size) = method_example(&def.method);
+                            help = text;
+                            picture = Some(size);
+                        }
+                    }
+                    if IconButton::new(IconId::new("minus")).label(label(tl!("Remove Variable"))).show(ui).clicked() {
+                        remove = Some(i);
+                    }
+                });
+            },
+        );
     }
     if let Some(i) = remove {
         state.defs.remove(i);
@@ -315,6 +398,20 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
         let n = state.defs.len() + 1;
         let layer = layers.first().map_or(0, |l| l.0);
         state.defs.push(VarDef { name: format!("var{n}"), layer, ty: visibility(), method: fit(), align: center(), clip: false });
+    }
+    description(ui, help, picture);
+}
+
+/// Keep count-based numbering, skipping names still in use after deletions or renames.
+fn default_data_set_name(sets: &[DataSetRow]) -> String {
+    let taken: std::collections::HashSet<_> = sets.iter().map(|set| set.name.as_str()).collect();
+    let mut n = sets.len() + 1;
+    loop {
+        let name = format!("Data Set {n}");
+        if !taken.contains(name.as_str()) {
+            return name;
+        }
+        n += 1;
     }
 }
 
@@ -327,7 +424,7 @@ fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState) -> Option<usize
     state.fill_values();
     state.clamp();
     let total = state.data_sets.len();
-    ui.horizontal(|ui| {
+    Row::new().show(ui, |ui, _| {
         if IconButton::new(IconId::new("chevron_left")).label(label(tl!("Previous Data Set"))).enabled(state.cur > 0).show(ui).clicked() {
             state.cur -= 1;
         }
@@ -340,7 +437,8 @@ fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState) -> Option<usize
             state.cur += 1;
         }
         if Button::new(label(tl!("New"))).show(ui).clicked() {
-            state.data_sets.push(DataSetRow { name: format!("Data Set {}", total + 1), values: Vec::new() });
+            let name = default_data_set_name(&state.data_sets);
+            state.data_sets.push(DataSetRow { name, values: Vec::new() });
             state.cur = state.data_sets.len() - 1;
             state.fill_values();
         }
@@ -355,19 +453,23 @@ fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState) -> Option<usize
     TextField::new(label(tl!("Name")), Bind::bound(&mut set.name)).show(ui);
     for (i, def) in defs.iter().enumerate() {
         let Some(value) = set.values.iter_mut().find(|v| v.variable == def.name) else { continue };
-        ui.push_id(i, |ui| {
-            ui.horizontal(|ui| {
-                Text::new(label(&def.name)).show(ui);
-                match &mut value.value {
-                    Cell::Flag(on) => {
-                        Checkbox::new(Bind::bound(on)).label(label(tl!("Visible"))).show(ui);
+        with_env(
+            ui,
+            |env| env.id_salt = Some(egui::Id::unique(i)),
+            |ui| {
+                Row::new().show(ui, |ui, _| {
+                    Text::new(label(&def.name)).show(ui);
+                    match &mut value.value {
+                        Cell::Flag(on) => {
+                            Checkbox::new(Bind::bound(on)).label(label(tl!("Visible"))).show(ui);
+                        }
+                        Cell::Text(text) => {
+                            TextField::new(label(&def.name), Bind::bound(text)).show(ui);
+                        }
                     }
-                    Cell::Text(text) => {
-                        TextField::new(label(&def.name), Bind::bound(text)).show(ui);
-                    }
-                }
-            });
-        });
+                });
+            },
+        );
     }
     Button::new(label(tl!("Apply"))).show(ui).clicked().then_some(cur)
 }
@@ -382,7 +484,7 @@ impl StackDialog for VariablesDialog {
     /// An Apply click files its row in `apply` for [`take`]. A click is the pass's own input, so a second pass
     /// of the frame does not file it again.
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<VariablesAnswer>> {
-        let VariablesDialog { state, layers, apply, applied_at, apply_on_ok, opening } = self;
+        let VariablesDialog { state, layers, apply, opening } = self;
         let mut form = FormDialog::new(label(tl!("Variables")), Bind::bound(state));
         if let Some(opening) = opening.take() {
             form = form.opening(opening);
@@ -395,7 +497,7 @@ impl StackDialog for VariablesDialog {
                 .shown(page)
                 .show_items(ui, &Pages, &mut |key, _| Tab::new(label(if *key == 0 { tl!("Define") } else { tl!("Data Sets") })));
             for event in strip.response.events {
-                if let CollectionEvent::Selection(SelectionChange::Set(keys)) = event
+                if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
                     && let Some(key) = keys.into_iter().last()
                 {
                     page = key.min(1);
@@ -415,14 +517,14 @@ impl StackDialog for VariablesDialog {
             *apply = asked;
         }
         match (shown.accepted, shown.closed) {
-            (Some(state), _) => Some(DialogResult::Ok(VariablesAnswer { state, applied_at: *applied_at, apply_on_ok: *apply_on_ok })),
+            (Some(state), _) => Some(DialogResult::Ok(VariablesAnswer { state })),
             (None, Some(_)) => Some(DialogResult::Cancel),
             (None, None) => None,
         }
     }
 
     fn confirm(&mut self, _ctx: &egui::Context) -> Option<VariablesAnswer> {
-        Some(VariablesAnswer { state: self.state.clone(), applied_at: self.applied_at, apply_on_ok: self.apply_on_ok })
+        Some(VariablesAnswer { state: self.state.clone() })
     }
 
     fn json_fields(&self) -> Option<Value> {
@@ -452,15 +554,17 @@ fn layer_options(app: &PhotocraftApp) -> Vec<(u64, String, bool)> {
 /// Menu entry points. Returns None for ids this module doesn't own.
 pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     let has_params = params.as_object().is_some_and(|o| !o.is_empty());
-    let (page, apply_on_ok) = match id {
-        "image.variables.define" if !has_params => (Page::Define, false),
-        "image.variables.dataSets" if !has_params => (Page::DataSets, false),
-        // No data set named: open the dialog on the Data Sets page to pick one.
-        "image.applyDataSet" if !has_params => (Page::DataSets, true),
+    let page = match id {
+        "image.variables.define" if !has_params => Page::Define,
+        "image.variables.dataSets" if !has_params => Page::DataSets,
+        // No data set named: the Apply Data Set dialog picks one from the list.
+        "image.applyDataSet" if !has_params => {
+            return Some(Ok(json!({"dialog": crate::panels::apply_data_set_ui::open(app).value().to_string()})));
+        }
         _ => return None,
     };
-    let state = app.session.active().map(|st| VariablesState::from_doc(&st.doc.variables, page)).unwrap_or(VariablesState { page, ..Default::default() });
-    let opened = app.framework.dialogs.open(VariablesDialog::new(state, layer_options(app), apply_on_ok));
+    let state = app.session.active().map(|st| VariablesState::from_doc(&st.doc, page)).unwrap_or(VariablesState { page, ..Default::default() });
+    let opened = app.framework.dialogs.open(VariablesDialog::new(state, layer_options(app)));
     Some(Ok(json!({"dialog": opened.value().to_string()})))
 }
 
@@ -474,20 +578,10 @@ fn save(app: &mut PhotocraftApp, state: &VariablesState, index: Option<usize>) -
     Ok(())
 }
 
-/// What OK does: saves the definitions and data sets and, for Apply Data Set with a row, applies the selected row.
-/// An unchanged OK after Apply closes without another application or history entry.
+/// What OK does: saves the definitions and data sets. It applies nothing; the Data Sets page's
+/// Apply and Image › Apply Data Set… do.
 fn finish(app: &mut PhotocraftApp, answer: VariablesAnswer) -> Result<(), String> {
-    let VariablesAnswer { state, applied_at, apply_on_ok } = answer;
-    let selected = (apply_on_ok && !state.data_sets.is_empty()).then(|| state.cur.min(state.data_sets.len() - 1));
-    if let Some(index) = selected
-        && let Some(st) = app.session.active()
-        && applied_at == Some((st.doc.id.0, st.revision))
-        && st.doc.variables.active == Some(index)
-        && state.same_as_doc(&st.doc.variables)
-    {
-        return Ok(());
-    }
-    save(app, &state, selected)
+    save(app, &answer.state, None)
 }
 
 /// The dialog's result pump (a `TAKERS` row): runs a pending Apply, then the result of a closed dialog. Each call
@@ -497,12 +591,11 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     if let Some((index, state)) = pending {
         match save(app, &state, Some(index)) {
             Ok(()) => {
-                let applied = app.session.active().map(|st| (VariablesState::from_doc(&st.doc.variables, state.page), (st.doc.id.0, st.revision)));
-                if let (Some((mut fresh, at)), Some(dialog)) = (applied, app.framework.dialogs.get_mut::<VariablesDialog>()) {
+                let applied = app.session.active().map(|st| VariablesState::from_doc(&st.doc, state.page));
+                if let (Some(mut fresh), Some(dialog)) = (applied, app.framework.dialogs.get_mut::<VariablesDialog>()) {
                     fresh.cur = state.cur;
                     fresh.clamp();
                     dialog.state = fresh;
-                    dialog.applied_at = Some(at);
                 }
             }
             Err(error) => app.ui.status = error,
@@ -514,3 +607,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
         app.ui.status = error;
     }
 }
+
+#[cfg(test)]
+#[path = "variables_ui/stale_variable_tests.rs"]
+mod stale_variable_tests;

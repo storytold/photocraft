@@ -9,10 +9,61 @@ use serde::{Deserialize, Serialize};
 
 pub mod warp;
 
+/// Resampling used by transforms (Photoshop's interpolation menu).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, craft_ui_macros::PlainData)]
+#[serde(rename_all = "camelCase")]
+pub enum Interpolation {
+    Nearest,
+    Bilinear,
+    #[default]
+    Bicubic,
+    /// Bicubic Smoother: Image Size's Smoother kernel, reducing first where the transform shrinks.
+    BicubicSmoother,
+    /// Bicubic Sharper: Image Size's Sharper kernel, reducing first where the transform shrinks.
+    BicubicSharper,
+    /// Bicubic Automatic: on a scale that keeps the axes, Sharper along an axis that shrinks and
+    /// Smoother along one that grows; on any other transform, Bicubic.
+    BicubicAutomatic,
+}
+
+impl Interpolation {
+    /// Nearest, Bilinear or Bicubic: the bicubic variants (and any other text) are Bicubic, as the
+    /// commands that haven't been measured with them draw them.
+    pub fn parse(s: &str) -> Self {
+        Self::parse_all(s).without_variants()
+    }
+
+    /// Every method of Free Transform's Interpolation menu by its id ("nearest" or
+    /// "nearestNeighbor", "bilinear", "bicubic", "bicubicSmoother", "bicubicSharper",
+    /// "bicubicAutomatic"); any other text is Bicubic.
+    pub fn parse_all(s: &str) -> Self {
+        match s {
+            "nearest" | "nearestNeighbor" => Self::Nearest,
+            "bilinear" => Self::Bilinear,
+            "bicubicSmoother" => Self::BicubicSmoother,
+            "bicubicSharper" => Self::BicubicSharper,
+            "bicubicAutomatic" => Self::BicubicAutomatic,
+            _ => Self::Bicubic,
+        }
+    }
+
+    /// This method with the three bicubic variants folded into Bicubic.
+    pub fn without_variants(self) -> Self {
+        match self {
+            Self::BicubicSmoother | Self::BicubicSharper | Self::BicubicAutomatic => Self::Bicubic,
+            method => method,
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Edge length of a raster tile in pixels.
 pub const TILE_SIZE: i32 = 256;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct Size {
     pub width: u32,
     pub height: u32,
@@ -31,7 +82,7 @@ impl Size {
 }
 
 /// Integer rectangle, half-open: `[x0, x1) × [y0, y1)`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct Rect {
     pub x0: i32,
     pub y0: i32,
@@ -116,7 +167,7 @@ impl Rect {
 }
 
 /// Index of a tile in the infinite tile grid.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct TileCoord {
     pub tx: i32,
     pub ty: i32,
@@ -136,7 +187,7 @@ impl TileCoord {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct Point {
     pub x: f64,
     pub y: f64,
@@ -149,7 +200,7 @@ impl Point {
 }
 
 /// 2D affine transform `[a c e; b d f; 0 0 1]` (column vectors).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct Affine {
     pub m: [f64; 6],
 }

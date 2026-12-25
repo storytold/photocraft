@@ -5,7 +5,9 @@ mod agent_tasks_extended;
 mod agent_tasks_more;
 mod bridge;
 mod bridge_token;
+mod document_fonts_folder;
 mod gpu_backend;
+mod ignore_rotation;
 mod inactive_save;
 mod krita;
 mod layered_save_dirty;
@@ -22,7 +24,6 @@ mod raw_defaults;
 mod read_roots;
 mod renderer_save;
 mod save_snapshot;
-mod scratch_save;
 mod smart_filter_authorization;
 mod smart_filter_stack_cache;
 
