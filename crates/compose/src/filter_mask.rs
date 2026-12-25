@@ -68,6 +68,12 @@ pub fn mix(base: &Surface, filtered: &Surface, mask: &LayerMask) -> Surface {
                 continue;
             }
             let a = n - 1;
+            // At full coverage, subtracting the base can erase low-alpha U16
+            // colour bits before unpremultiplication. Still clear transparent pixels.
+            if m == 1.0 && fp[a] > 0.0 {
+                op.copy_from_slice(fp);
+                continue;
+            }
             let oa = bp[a] + (fp[a] - bp[a]) * m;
             op[a] = oa;
             for c in 0..a {
@@ -204,6 +210,11 @@ fn unmix_tile(base: &Surface, mixed: &Surface, mask: &LayerMask, area: photocraf
                 // Arbitrary stored mixed pixels need not admit a representable inverse.
                 op[c] = color.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32;
             }
+            continue;
+        }
+        // The inverse is also the identity at full coverage (see mix).
+        if m == 1.0 && xp[a] > 0.0 {
+            op.copy_from_slice(xp);
             continue;
         }
         let fa = (bp[a] + (xp[a] - bp[a]) / m).clamp(0.0, 1.0);
@@ -550,6 +561,32 @@ mod tests {
         assert_eq!(mixed.pixel(100_000, 100_000), vec![1.0, 0.0, 0.0, 1.0]);
         let back = unmix(&base, &mixed, &LayerMask::reveal_all());
         assert_eq!(back.pixel(100_000, 100_000), vec![1.0, 0.0, 0.0, 1.0]);
+    }
+
+    fn check_full_coverage(apply: fn(&Surface, &Surface, &LayerMask) -> Surface) {
+        let fmt = PixelFormat::new(ColorMode::Rgb, SampleType::U16, true);
+        let mut base = Surface::new(fmt);
+        let mut input = Surface::new(fmt);
+        for x in 0..2 {
+            base.write_pixel(x, 0, &[1.0; 4]);
+        }
+        // One alpha step must retain all the straight colour bits. At zero
+        // alpha the hidden colour must still be cleared from the cache.
+        input.write_pixel(0, 0, &[128.0 / 65535.0, 0.33, 0.6, 1.0 / 65535.0]);
+        input.write_pixel(1, 0, &[1.0, 1.0, 1.0, 0.0]);
+        let out = apply(&base, &input, &LayerMask::reveal_all());
+        assert_eq!(out.pixel(0, 0), input.pixel(0, 0));
+        assert_eq!(out.pixel(1, 0), vec![0.0; 4]);
+    }
+
+    #[test]
+    fn full_coverage_mix_preserves_low_alpha_u16_colour() {
+        check_full_coverage(mix);
+    }
+
+    #[test]
+    fn full_coverage_unmix_preserves_low_alpha_u16_colour() {
+        check_full_coverage(unmix);
     }
 
     #[test]
