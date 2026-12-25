@@ -354,6 +354,10 @@ fn joined_changes_are_one_step() {
             assert_eq!(step(&mut s, "type-2", "join")["joined"], true);
         }
     }
+    // Another session has nothing to join or take back, and the reply says so as a step does.
+    let other = step(&mut s, "type-9", "join");
+    assert_eq!((&other["joined"], &other["back"], &other["forward"]), (&json!(false), &json!(0), &json!(0)), "{other}");
+    assert_eq!(step(&mut s, "type-9", "back")["back"], 0);
     for _ in 0..2 {
         assert_eq!(step(&mut s, "type-2", "back")["stepped"], true);
         assert_eq!(text(&s, id), "Hiab");

@@ -233,7 +233,10 @@ fn join_step(s: &mut Session, key: &str) -> Result<Value> {
     if joined {
         st.type_steps.join();
     }
-    Ok(json!({"stepped": false, "joined": joined, "back": st.type_steps.back.len(), "forward": forward}))
+    // As a refused step answers: what session `key` can take, so another session's steps do not show. A join removes
+    // exactly one step, and `joined` needs `back > 0`.
+    let back = if joined { back - 1 } else { back };
+    Ok(json!({"stepped": false, "joined": joined, "back": back, "forward": forward}))
 }
 
 fn edit_step(s: &mut Session, p: &Value) -> Result<Value> {
