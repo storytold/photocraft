@@ -18,15 +18,29 @@ fn delete_in_path_mode_removes_the_drawn_line_then_the_path_and_keeps_the_layer(
     app.ui.tool = Tool::Line;
     app.ui.tool_options.shape_mode = VectorMode::Path;
     let layers = app.session.active().unwrap().doc.layer_count();
-    let mut left = Vec::new();
-    for y in [20.0, 60.0, 100.0] {
-        left.push(app.session.active().unwrap().doc.work_path.clone());
-        testing::press(&mut app, [20.0, y], Modifiers::NONE);
-        testing::move_to(&mut app, [120.0, y + 20.0], Modifiers::NONE);
-        testing::release(&mut app, [120.0, y + 20.0], Modifiers::NONE);
-    }
-    let two_lines = left.pop().unwrap();
-    assert!(two_lines.is_some());
+    let draw = |app: &mut PhotocraftApp, y: f64| {
+        testing::press(app, [20.0, y], Modifiers::NONE);
+        testing::move_to(app, [120.0, y + 20.0], Modifiers::NONE);
+        testing::release(app, [120.0, y + 20.0], Modifiers::NONE);
+    };
+    // A line on its own: the path goes with it.
+    draw(&mut app, 20.0);
+    assert!(app.session.active().unwrap().doc.work_path.is_some());
+    testing::key(&mut app, Key::Delete, Modifiers::NONE);
+    let st = app.session.active().unwrap();
+    assert_eq!((&st.doc.work_path, st.doc.layer_count(), st.history.undo_label()), (&None, layers, Some("Delete Selection")));
+
+    draw(&mut app, 20.0);
+    draw(&mut app, 60.0);
+    let two_lines = app.session.active().unwrap().doc.work_path.clone();
+    draw(&mut app, 100.0);
+
+    // A pixel selection keeps the key.
+    app.run("select.all", json!({})).unwrap();
+    let three_lines = app.session.active().unwrap().doc.work_path.clone();
+    testing::key(&mut app, Key::Delete, Modifiers::NONE);
+    assert_eq!(app.session.active().unwrap().doc.work_path, three_lines);
+    app.run("select.deselect", json!({})).unwrap();
 
     testing::key(&mut app, Key::Delete, Modifiers::NONE);
     let st = app.session.active().unwrap();

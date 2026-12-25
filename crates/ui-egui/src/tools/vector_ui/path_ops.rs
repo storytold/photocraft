@@ -251,14 +251,17 @@ pub(crate) fn delete_key_deletes_work_path(app: &PhotocraftApp) -> bool {
 }
 
 /// What ⌫ / Delete does with a shape tool in Path mode and the Work Path selected, as a drag leaves it (#33236): the
-/// shape just drawn goes, and the next press deletes the rest of the path. The layer is never touched.
+/// shape just drawn goes, and the next press deletes the rest of the path. Only where the key would delete the layer: a
+/// pixel selection, a targeted mask or channel, Quick Mask and a selected smart filter keep their own Delete.
 fn delete_key_after_path_drag(app: &PhotocraftApp) -> Option<(&'static str, Value)> {
     let usable = super::is_shape_tool(app.ui.tool)
         && super::options::draws_path(&app.ui.tool_options)
         && app.ui.selected_path.as_deref() == Some("work")
         && app.ui.pen.is_none()
         && app.ui.transform.is_none()
-        && app.ui.view.shows(app.active_show().target_path);
+        && app.ui.view.shows(app.active_show().target_path)
+        && crate::panels::listed_filter(app).is_none()
+        && crate::shortcut_dispatch::delete_key_command(app, "edit.clear".into()) == "layer.delete";
     usable.then_some(())?;
     let doc = &app.session.active()?.doc;
     let path = doc.work_path.as_ref()?;
