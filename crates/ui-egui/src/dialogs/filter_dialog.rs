@@ -473,9 +473,17 @@ pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>)
 }
 
 /// The commands whose dialog reopens with the values of the last successful run, also a run from an action, a script
-/// or the control channel (Auto-Blend Layers, #14209; Displace, #29517). A dialog run remembers its values itself on
-/// OK.
-const STICKY_RUNS: &[&str] = &["edit.autoBlendLayers", "filter.distort.displace", super::stroke_ui::COMMAND];
+/// or the control channel, as the reference does for Auto-Blend Layers (#14209), Displace (#29517), Pinch (#31643),
+/// Ripple (#31800), Spherize (#32056) and Twirl (#32310). A dialog run remembers its values itself on OK.
+const STICKY_RUNS: &[&str] = &[
+    "edit.autoBlendLayers",
+    "filter.distort.displace",
+    "filter.distort.pinch",
+    "filter.distort.ripple",
+    "filter.distort.spherize",
+    "filter.distort.twirl",
+    super::stroke_ui::COMMAND,
+];
 
 /// Remembers, for the next opening of their dialog, the values the runs journaled from `from` on passed (#14209): only
 /// the keys a run passed that its dialog shows and remembers change, so a run that omits a value keeps the remembered
