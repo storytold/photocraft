@@ -383,18 +383,18 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
             rows.insert(after + 1 + k, it);
         }
     }
-    // Window › Workspace: saved workspaces follow the presets, checked while current.
+    // Window › Workspace: saved workspaces form a block above the presets, by name, checked while current.
     let set = &app.workspaces.set;
     if !set.saved.is_empty()
-        && let Some(after) = rows.iter().position(|i| i.command.id == "window.workspace.pixelArt")
+        && let Some(first) = rows.iter().position(|i| i.command.id == "window.workspace.essentials")
     {
         let wp = ["Window", "Workspace"];
-        let entries = set.saved.iter().map(|w| {
+        let entries = crate::workspace_ui::saved_by_name(set).into_iter().map(|w| {
             let id = format!("window.workspace.{}", w.id);
             Row::new(&wp, id.as_str(), w.name.clone()).kind(ItemKind::Check(set.current == w.id)).enabled(!perspective_crop)
         });
-        for (k, it) in std::iter::once(Row::separator(&wp)).chain(entries).enumerate() {
-            rows.insert(after + 1 + k, it);
+        for (k, it) in entries.chain(std::iter::once(Row::separator(&wp))).enumerate() {
+            rows.insert(first + k, it);
         }
     }
     pixel_aspect_rows(app, &mut rows);

@@ -549,19 +549,25 @@ impl SwitcherPick {
     }
 }
 
-/// The rows of the options bar's workspace switcher, as in the reference application: the built-in workspaces sorted
-/// by name with the current one checked, the saved ones after them as Window › Workspace lists them, then Reset with
-/// the current workspace's name, New Workspace… and Delete Workspace…. Lock Workspace and Keyboard Shortcuts stay in
-/// the Window menu.
+/// The saved workspaces in the order both workspace lists show them: by name, ignoring case. Display only.
+pub(crate) fn saved_by_name(set: &WorkspaceSet<String>) -> Vec<&NamedWorkspace<String>> {
+    let mut saved: Vec<&NamedWorkspace<String>> = set.saved.iter().collect();
+    saved.sort_by_cached_key(|w| w.name.to_lowercase());
+    saved
+}
+
+/// The rows of the options bar's workspace switcher: the saved workspaces and a separator, as Window › Workspace lists
+/// them, the built-in workspaces sorted by name, then Reset with the current workspace's name, New Workspace… and
+/// Delete Workspace…. The current workspace is checked. Lock Workspace and Keyboard Shortcuts stay in the Window menu.
 pub(crate) fn switcher_entries(set: &WorkspaceSet<String>) -> Vec<Entry<SwitcherPick>> {
     let row = |w: &NamedWorkspace<String>| Entry::new(SwitcherPick::Workspace(w.id.clone()), w.name.clone()).checked(set.current == w.id);
     let mut builtin: Vec<&NamedWorkspace<String>> = set.builtin.iter().collect();
     builtin.sort_by_cached_key(|w| w.name.to_lowercase());
-    let mut rows: Vec<Entry<SwitcherPick>> = builtin.into_iter().map(row).collect();
-    if !set.saved.is_empty() {
+    let mut rows: Vec<Entry<SwitcherPick>> = saved_by_name(set).into_iter().map(row).collect();
+    if !rows.is_empty() {
         rows.push(Entry::separator());
-        rows.extend(set.saved.iter().map(row));
     }
+    rows.extend(builtin.into_iter().map(row));
     rows.push(Entry::separator());
     let current = set.find(&set.current).map_or("", |w| w.name.as_str());
     rows.push(Entry::new(SwitcherPick::Reset, tl!("Reset {}").replacen("{}", current, 1)));
