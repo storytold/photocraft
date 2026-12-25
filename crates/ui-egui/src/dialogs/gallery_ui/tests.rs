@@ -588,6 +588,19 @@ fn gallery_paints_fixed_thumbnails_on_empty_and_painted_layers() {
     }
 }
 
+/// The window opens by the menu entry, a shortcut or `ui.menu.invoke` alike, so `open` itself refuses
+/// a document the command refuses: OK would be refused there and the work lost.
+#[test]
+fn the_gallery_does_not_open_in_a_document_it_refuses() {
+    let mut app = app();
+    open(&mut app).unwrap();
+    app.gallery = None;
+    app.run("image.mode.bits16", json!({})).unwrap();
+    let why = open(&mut app).unwrap_err();
+    assert!(why.contains("16-bit"), "{why}");
+    assert!(app.gallery.is_none());
+}
+
 #[test]
 fn a_new_gallery_picture_never_repeats_an_earlier_ones_revision() {
     // The workspace's display keeps its textures between sessions: a new session's first preview of a same-size
