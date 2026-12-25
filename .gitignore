@@ -19,5 +19,3 @@ __pycache__/
 /.nightly-input
 /craft-i18n
 
-# Local PR audit notes; not part of the repository.
-/audit-pr-6733.md
