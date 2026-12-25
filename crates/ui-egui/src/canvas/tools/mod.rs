@@ -1033,7 +1033,8 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         let draws = !out.press.mods.cmd
             && app.canvas_tools.momentary.held().is_none()
             && app.ui.transform.is_none()
-            && crate::dialogs::canvas_input::armed(app).is_none();
+            && crate::dialogs::canvas_input::armed(app).is_none()
+            && !crate::analysis::canvas::scale_ruler_on(app, host);
         let pressed = draws && out.press.phase.start().is_some_and(|start| start.button == PointerButton::Primary);
         crate::vector_ui::resume_interrupted(app, pressed);
     }

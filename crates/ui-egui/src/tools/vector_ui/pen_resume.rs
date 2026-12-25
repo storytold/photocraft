@@ -156,7 +156,9 @@ pub(crate) fn resume_interrupted(app: &mut PhotocraftApp, pressed: bool) {
         return;
     }
     // The press can come in the pass the document became active in: what the other document left goes first.
-    app.sync_views();
+    if pressed || app.path_document.as_ref().is_none_or(|(id, ..)| *id != active) {
+        app.sync_views();
+    }
     let Some(i) = entry(app) else { return };
     if app.ui.tool != Tool::CurvaturePen {
         // A tool held by its key gives way to the Curvature Pen again.
@@ -191,7 +193,7 @@ pub(crate) fn resume_interrupted(app: &mut PhotocraftApp, pressed: bool) {
             return;
         }
     }
-    select_path_of(app, &draft);
+    select_path_of(app, &draft, committed);
 }
 
 /// Takes the switch's commit back and gives the Pen its path. The layers stay selected as they are now. `false` when the
@@ -215,6 +217,10 @@ fn undo_the_switch(app: &mut PhotocraftApp) -> bool {
         if let Some(st) = app.session.active_mut().filter(|st| st.selection() != selected.as_slice()) {
             *st.selection_mut() = selected;
         }
+        if let Some(mut pen) = app.ui.pen.take() {
+            rebind_owner(app, &mut pen);
+            app.ui.pen = Some(pen);
+        }
     }
     true
 }
@@ -225,7 +231,7 @@ pub(super) fn end_interrupted(app: &mut PhotocraftApp) -> bool {
     let active = app.session.active().map(|st| st.doc.id);
     let Some(i) = app.interrupted_pens.iter().position(|p| Some(p.document) == active) else { return false };
     let interrupted = app.interrupted_pens.remove(i);
-    app.ui.selected_path.is_none() && select_path_of(app, &interrupted.draft)
+    app.ui.selected_path.is_none() && select_path_of(app, &interrupted.draft, interrupted.committed)
 }
 
 /// The document path `draft` goes into, as the Paths panel calls it; `None` for a shape layer or a vector mask.
@@ -236,12 +242,16 @@ fn target_name(draft: &PenPath) -> Option<&String> {
     }
 }
 
-/// Selects the document path that holds `draft`, so the next path joins it. Not a Work Path hidden since, as after Make
-/// Selection: a new path replaces that one (#6079).
-fn select_path_of(app: &mut PhotocraftApp, draft: &PenPath) -> bool {
-    let Some(name) = target_name(draft) else { return false };
-    let holds = app.session.active().is_some_and(|st| super::pen::path_holds(&st.doc, name, draft));
-    if !holds || (name == "work" && !super::path_ops::work_path_shown(app)) {
+/// Selects the document path `draft` goes into, so the next path joins it. The switch `committed` the draft into it, or
+/// the draft was to join it; else it must hold the draft. Not a Work Path hidden since, as after Make Selection: a new
+/// path replaces that one (#6079).
+fn select_path_of(app: &mut PhotocraftApp, draft: &PenPath, committed: bool) -> bool {
+    let Some(super::PenTarget::Path { name, append }) = draft.owner.as_ref().map(|o| &o.target) else { return false };
+    let into = app
+        .session
+        .active()
+        .is_some_and(|st| if committed || *append { super::pen::path_exists(&st.doc, name) } else { super::pen::path_holds(&st.doc, name, draft) });
+    if !into || (name == "work" && !super::path_ops::work_path_shown(app)) {
         return false;
     }
     app.ui.selected_path_saved = name == "layer";

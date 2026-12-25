@@ -232,7 +232,7 @@ pub(super) fn draft_shape_path(app: &PhotocraftApp, pen: &PenPath) -> Option<(Va
 }
 
 /// Does `doc` have the path the Paths panel calls `name`: "work", or a saved path's name?
-fn path_exists(doc: &Document, name: &str) -> bool {
+pub(super) fn path_exists(doc: &Document, name: &str) -> bool {
     doc_path(doc, name).is_some()
 }
 

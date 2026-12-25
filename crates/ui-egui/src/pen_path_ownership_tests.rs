@@ -311,25 +311,32 @@ fn there_and_back(app: &mut PhotocraftApp, meanwhile: impl FnOnce(&mut Photocraf
     testing::frame(app);
 }
 
-/// #33419: where the drawing can't be carried on (the document changed, or a key ended it), the next path joins the
+/// #33419: where the drawing can't be carried on (its path changed, or a key or another tool ended it), the next path joins the
 /// one that was being drawn instead of replacing it.
 #[test]
 fn a_click_after_a_document_switch_never_replaces_the_curvature_path() {
-    for end in [None, Some(egui::Key::Escape), Some(egui::Key::Enter)] {
+    for end in ["edit", "escape", "enter", "tool"] {
         let mut app = app(Tool::CurvaturePen);
         draft(&mut app);
         there_and_back(&mut app, |app| {
-            if end.is_none() {
-                app.run("layer.new.layer", json!({})).unwrap();
+            if end == "edit" {
+                seed(app, "work", 20.0);
             }
         });
-        if let Some(key) = end {
-            testing::key(&mut app, key, Modifiers::NONE);
+        match end {
+            "escape" => testing::key(&mut app, egui::Key::Escape, Modifiers::NONE),
+            "enter" => testing::key(&mut app, egui::Key::Enter, Modifiers::NONE),
+            "tool" => {
+                app.ui.tool = Tool::Move;
+                testing::frame(&mut app);
+                app.ui.tool = Tool::CurvaturePen;
+            }
+            _ => {}
         }
         click(&mut app, 60.0, 150.0);
         click(&mut app, 160.0, 150.0);
         vector_ui::pen_commit(&mut app, false);
-        assert_eq!(path(&app, "work").subpaths.iter().map(|s| s.knots.len()).collect::<Vec<_>>(), [2, 2], "ended by {end:?}");
+        assert_eq!(path(&app, "work").subpaths.iter().map(|s| s.knots.len()).collect::<Vec<_>>(), [2, 2], "ended by {end}");
     }
 }
 
