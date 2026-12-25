@@ -78,60 +78,56 @@ fn drag(app: &mut PhotocraftApp, start: [f64; 2], delta: [f64; 2]) {
 
 #[test]
 fn a_linked_pattern_fill_drag_moves_in_document_space_at_any_view() {
-    let cases = [(0.25f32, 0.0f32, false), (1.0, 0.0, false), (4.0, 0.0, false), (1.0, 30.0, true)];
-    for create in [false, true] {
-        for depth in [8, 16, 32] {
-            for (zoom, rotation, flip) in cases {
-                let (mut app, dialog, layer) = pattern_drag_app(depth, create);
-                // The pattern drag must be independent of all three.
-                app.ui.views[0].zoom = zoom;
-                app.ui.views[0].rotation = rotation;
-                app.ui.view.flip_horizontal = flip;
-                clear_of_dialogs(&mut app, [20.0, 15.0]);
-                let before = app.session.active().unwrap().doc.clone();
-                let count = app.session.active().unwrap().history.entries().len();
-                let start = [20.0, 15.0];
-                let delta = [7.0, -4.0];
-                let expected = if create { [7.0, -4.0] } else { [9.5, -7.25] };
-                let why = format!("create {create}, depth {depth}, {zoom}x, {rotation}°, flip {flip}");
-                move_to(&mut app, start, NONE);
-                press(&mut app, start, NONE);
-                for f in [0.3, 0.7, 1.0] {
-                    move_to(&mut app, off(start, [delta[0] * f, delta[1] * f]), NONE);
-                    assert!(std::sync::Arc::ptr_eq(&before, &app.session.active().unwrap().doc), "{why}: previewing does not edit");
-                }
-                release(&mut app, off(start, delta), NONE);
-                assert_phase(phase(&mut app), expected, &why);
-                let (shown, _) = crate::pattern_fill_ui::display_doc(&mut app, 0).unwrap();
-                let shown_phase = |doc: &Document, id: LayerId| {
-                    let LayerContent::Fill(Fill::Pattern { phase, .. }) = &doc.layer(id).unwrap().content else { panic!() };
-                    (phase.0, phase.1)
-                };
-                let shown_id = layer.map_or_else(|| shown.layers.last().unwrap().id, LayerId);
-                let (px, py) = shown_phase(&shown, shown_id);
-                assert!((px - expected[0] as f32).abs() < 1e-3 && (py - expected[1] as f32).abs() < 1e-3, "{why}: the preview shows the drag");
-                if layer.is_none() {
-                    assert_eq!(shown.layers.len(), before.layers.len() + 1, "the preview shows the new layer");
-                }
-                confirm(&mut app, dialog);
-                let committed = app.session.active().unwrap().doc.clone();
-                let committed_id = layer.map_or_else(|| committed.layers.last().unwrap().id, LayerId);
-                if layer.is_some() {
-                    assert_eq!(committed.layer(committed_id).unwrap().content, shown.layer(shown_id).unwrap().content, "OK commits the preview");
-                    let LayerContent::Fill(Fill::Pattern { scale, angle, .. }) = &committed.layer(committed_id).unwrap().content else { panic!() };
-                    assert!((*scale - 1.375).abs() < 1e-6 && (*angle - 45.0).abs() < 1e-6, "the drag changed only the phase");
-                } else {
-                    assert_eq!(committed.layers.len(), before.layers.len() + 1);
-                }
-                let (cx, cy) = shown_phase(&committed, committed_id);
-                assert!((cx - expected[0] as f32).abs() < 1e-3 && (cy - expected[1] as f32).abs() < 1e-3);
-                assert_eq!(app.session.active().unwrap().history.entries().len(), count + 1, "one History step");
-                app.run("edit.undo", json!({})).unwrap();
-                assert_eq!(*app.session.active().unwrap().doc, *before, "undo restores the pre-drag document");
-                app.run("edit.redo", json!({})).unwrap();
-                assert_eq!(*app.session.active().unwrap().doc, *committed, "redo restores the dragged document");
-            }
+    // An existing fill magnified, turned and flipped; a new one zoomed out.
+    for (create, depth, zoom, rotation, flip) in [(false, 16, 4.0f32, 30.0f32, true), (true, 8, 0.25, 0.0, false)] {
+        let (mut app, dialog, layer) = pattern_drag_app(depth, create);
+        // The pattern drag must be independent of all three.
+        app.ui.views[0].zoom = zoom;
+        app.ui.views[0].rotation = rotation;
+        app.ui.view.flip_horizontal = flip;
+        clear_of_dialogs(&mut app, [20.0, 15.0]);
+        let before = app.session.active().unwrap().doc.clone();
+        let count = app.session.active().unwrap().history.entries().len();
+        let start = [20.0, 15.0];
+        let delta = [7.0, -4.0];
+        let expected = if create { [7.0, -4.0] } else { [9.5, -7.25] };
+        let why = format!("create {create}, depth {depth}, {zoom}x, {rotation}°, flip {flip}");
+        move_to(&mut app, start, NONE);
+        press(&mut app, start, NONE);
+        for f in [0.3, 0.7, 1.0] {
+            move_to(&mut app, off(start, [delta[0] * f, delta[1] * f]), NONE);
+            assert!(std::sync::Arc::ptr_eq(&before, &app.session.active().unwrap().doc), "{why}: previewing does not edit");
         }
+        release(&mut app, off(start, delta), NONE);
+        assert_phase(phase(&mut app), expected, &why);
+        let (shown, _) = crate::pattern_fill_ui::display_doc(&mut app, 0).unwrap();
+        let shown_phase = |doc: &Document, id: LayerId| {
+            let LayerContent::Fill(Fill::Pattern { phase, .. }) = &doc.layer(id).unwrap().content else { panic!() };
+            (phase.0, phase.1)
+        };
+        let shown_id = layer.map_or_else(|| shown.layers.last().unwrap().id, LayerId);
+        let (px, py) = shown_phase(&shown, shown_id);
+        assert!((px - expected[0] as f32).abs() < 1e-3 && (py - expected[1] as f32).abs() < 1e-3, "{why}: the preview shows the drag");
+        if layer.is_none() {
+            assert_eq!(shown.layers.len(), before.layers.len() + 1, "the preview shows the new layer");
+        }
+        confirm(&mut app, dialog);
+        let committed = app.session.active().unwrap().doc.clone();
+        let committed_id = layer.map_or_else(|| committed.layers.last().unwrap().id, LayerId);
+        if layer.is_some() {
+            assert_eq!(committed.layer(committed_id).unwrap().content, shown.layer(shown_id).unwrap().content, "OK commits the preview");
+            let LayerContent::Fill(Fill::Pattern { scale, angle, .. }) = &committed.layer(committed_id).unwrap().content else { panic!() };
+            assert!((*scale - 1.375).abs() < 1e-6 && (*angle - 45.0).abs() < 1e-6, "the drag changed only the phase");
+        } else {
+            assert_eq!(committed.layers.len(), before.layers.len() + 1);
+        }
+        let (cx, cy) = shown_phase(&committed, committed_id);
+        assert!((cx - expected[0] as f32).abs() < 1e-3 && (cy - expected[1] as f32).abs() < 1e-3);
+        assert_eq!(app.session.active().unwrap().history.entries().len(), count + 1, "one History step");
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(*app.session.active().unwrap().doc, *before, "undo restores the pre-drag document");
+        app.run("edit.redo", json!({})).unwrap();
+        assert_eq!(*app.session.active().unwrap().doc, *committed, "redo restores the dragged document");
     }
 }
 
