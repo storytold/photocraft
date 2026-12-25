@@ -347,6 +347,7 @@ impl PhotocraftApp {
         if r.is_ok() {
             crate::type_tool::remember_history_step(self);
         }
+        crate::type_tool::end_undone_mask(self);
         r
     }
 
