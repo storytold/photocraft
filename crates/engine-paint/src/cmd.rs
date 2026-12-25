@@ -8,9 +8,13 @@ macro_rules! cmd {
 mod adjustment_brush_choose_object_tests;
 #[cfg(test)]
 mod adjustment_brush_choose_rect_tests;
+#[cfg(test)]
+mod adjustment_brush_clarity_grain_entries_tests;
 pub mod adjustment_brush_cmds;
 #[cfg(test)]
 mod adjustment_brush_cmds_tests;
+#[cfg(test)]
+mod adjustment_brush_light_entry_tests;
 #[cfg(test)]
 mod adjustment_brush_new_kinds_tests;
 pub mod brush_cmds;

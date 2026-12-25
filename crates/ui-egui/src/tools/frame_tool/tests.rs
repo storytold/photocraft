@@ -451,6 +451,9 @@ fn refused_frame_content_commit_shows_the_deferred_notice() {
     h.run_steps(3);
     assert!(h.state().ui.transform.is_some());
     assert!(prompt_tagged::<AlertOnce>(h.state()).is_some(), "the open box still needs an explicit commit");
+    let app = h.state();
+    let shown = app.framework.dialogs.get::<craft::ui::dialog::StandardPrompt>().unwrap().shown_message(app.framework.host());
+    assert_eq!(shown, crate::transform_tool::SMART_FILTERS_KEPT, "this preview still shows the filters, so the notice does not say they are off");
 }
 
 #[test]

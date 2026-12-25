@@ -10,6 +10,9 @@ use super::{DOCUMENT_ITEM, PhotocraftApp, Value};
 #[path = "paste_enabled_by_clipboard_tests.rs"]
 mod paste_enabled_by_clipboard_tests;
 #[cfg(test)]
+#[path = "type_load_default_styles_tests.rs"]
+mod type_load_default_styles_tests;
+#[cfg(test)]
 #[path = "type_menu_editing_greyed_tests.rs"]
 mod type_menu_editing_greyed_tests;
 #[cfg(test)]
@@ -149,29 +152,16 @@ pub(crate) fn type_convert_command(app: &PhotocraftApp) -> &'static str {
 }
 
 fn type_convert_slot_state(app: &PhotocraftApp) -> (&'static str, bool) {
-    let active = active_type_converts_to_paragraph(app);
-    // No point or paragraph type layer is active: greyed, keeping this document's last label.
+    let active = photocraft_engine::type_extra_cmds::converts_to_paragraph(&app.session);
+    // No point or paragraph type layer is selected: greyed, keeping this document's last label.
     let to_paragraph = active.or_else(|| last_type_convert(app)).unwrap_or(true);
-    (if to_paragraph { "Convert to Paragraph Text" } else { "Convert to Point Text" }, active.is_some())
+    let (label, command) =
+        if to_paragraph { ("Convert to Paragraph Text", "type.convertToParagraphText") } else { ("Convert to Point Text", "type.convertToPointText") };
+    // The engine's own rule greys a locked type layer (#27912).
+    (label, active.is_some() && app.session.is_enabled(command))
 }
 
-/// Whether the active layer is point type (`Some(true)`, it converts to paragraph) or paragraph type
-/// (`Some(false)`). `None` for anything else, path and area type included.
-fn active_type_converts_to_paragraph(app: &PhotocraftApp) -> Option<bool> {
-    use photocraft_doc::LayerContent;
-    use photocraft_doc::text::TextShape;
-    let st = app.session.active()?;
-    match &st.doc.layer(st.active_layer?)?.content {
-        LayerContent::Text(t) => match &t.shape {
-            TextShape::Point => Some(true),
-            TextShape::Box { .. } => Some(false),
-            TextShape::Path { .. } | TextShape::Area { .. } => None,
-        },
-        _ => None,
-    }
-}
-
-/// The last point or paragraph type layer of each open document, as [`active_type_converts_to_paragraph`] read it.
+/// The last point or paragraph type layer of each open document, as `converts_to_paragraph` read it.
 type TypeConvertMemory = std::collections::HashMap<(photocraft_doc::DocId, u64), bool>;
 
 fn type_converts_id() -> egui::Id {
@@ -181,7 +171,7 @@ fn type_converts_id() -> egui::Id {
 /// Records the active type layer for the Type convert slot's greyed label (#18338), and drops closed or replaced
 /// documents.
 pub(crate) fn remember_type_convert(app: &PhotocraftApp) {
-    let active = transform_document(app).zip(active_type_converts_to_paragraph(app));
+    let active = transform_document(app).zip(photocraft_engine::type_extra_cmds::converts_to_paragraph(&app.session));
     app.ctx().data_mut(|data| {
         let memory = data.get_temp_mut_or_default::<TypeConvertMemory>(type_converts_id());
         memory.retain(|(document, source), _| app.session.tracked(*document).is_some_and(|live| live.source() == *source));
@@ -241,6 +231,12 @@ fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
+    !crate::transform_tool::greys_layer_menu(app, id) && is_enabled_after_transform(app, id)
+}
+
+/// [`is_enabled`] for a control that applies an open transform box before it runs `id` (a double-click on a Layers
+/// panel row, #4821), so the box does not hold it.
+pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool {
     if let Some(on) = leading_rule(app, id) {
         return on;
     }
@@ -267,9 +263,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     // These commands already dispatch to the editor's working layer. A Type Mask keeps that
     // layer inactive, so checking the selected pixel layer would disable its formatting controls.
     if crate::type_tool::active_edit(app).is_some_and(|edit| edit.mask) && (super::invoke::formats_type(id) || super::invoke::steps_type_size(id)) {
-        return crate::type_tool::target_text(app).is_some()
-            && app.session.active_job().is_none()
-            && (id != "type.loadDefaultTypeStyles" || app.session.type_defaults.is_some());
+        return crate::type_tool::target_text(app).is_some() && app.session.active_job().is_none();
     }
     // Filters stay live on a type layer: choosing one asks to rasterize it (#4303).
     if crate::rasterize_prompt::filter_needs(app, id).is_some() {
@@ -279,9 +273,8 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if crate::view_cmds::needs_document(id) {
         return app.session.active().is_some();
     }
-    // Liquify and Camera Raw take an adjustment layer's mask in the engine, but their dialogs
-    // preview the layer's pixels and can't open there yet (#10457).
-    if matches!(id, photocraft_engine::distort_cmds::LIQUIFY | photocraft_engine::lens_cmds::RAW) && crate::distort_ui::dialog_can_open(app, id).is_err() {
+    // The full-window preview needs a readable source, which can be a mask on a layer without pixels.
+    if matches!(id, photocraft_engine::distort_cmds::LIQUIFY | photocraft_engine::lens_cmds::RAW) && crate::distort_ui::dialog_source(app, id).is_err() {
         return false;
     }
     // Grid, Guides and Show Extras Options… are not `view_cmds::handles` ids (#18528).
@@ -330,7 +323,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         | "window.panel.closeOthers"
         | "window.panel.minimize"
         | "window.panel.iconic" => !app.workspaces.set.locked,
-        "file.open" | "file.exit" | "file.clearRecent" | "file.removeRecent" | "help.about" | "help.systemInfo" | "edit.search" => true,
+        "file.open" | "file.exit" | "file.clearRecent" | "file.removeRecent" | "help.about" | "help.systemInfo" | "edit.search" | "updates.status" => true,
         "help.checkForUpdates" => app.updates_rt.available(),
         crate::agent_panel::COMMAND => crate::agent_panel::offered(app),
         i if i.starts_with("file.openRecent.") => true,
@@ -397,6 +390,8 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
             Some(t) => t.session.warp().is_none(),
             None => app.session.active().and_then(|s| s.active_layer).is_some(),
         },
+        // `enable_rules::disabled` greys it with no Warp grid drawn.
+        "edit.transform.toggleWarpGuides" => true,
         "edit.defineCustomShape" => define_custom_shape_enabled(app),
         // A targeted layer mask enables what edits it (Invert on an adjustment layer's mask).
         i => app.session.is_enabled_with(i, &app.with_mask_target(i, Value::Null)),
@@ -452,6 +447,18 @@ pub(super) fn last_transform_mode(app: &PhotocraftApp) -> Option<String> {
     app.ctx().data_mut(|data| data.get_temp_mut_or_default::<TransformModeMemory>(transform_modes_id()).get(&document).cloned())
 }
 
+/// The layout a Type › Convert to Dynamic Text row names.
+fn dynamic_layout(name: &str) -> Option<photocraft_doc::text::DynamicLayout> {
+    use photocraft_doc::text::DynamicLayout as L;
+    Some(match name {
+        "block" => L::Block,
+        "circle" => L::Circle,
+        "arch" => L::Arch,
+        "bow" => L::Bow,
+        _ => return None,
+    })
+}
+
 /// Is a UI-level toggle currently on (for checkmarks)?
 pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     use photocraft_doc::{ColorMode, LayerContent, SampleType, StackMode};
@@ -490,6 +497,11 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         let last = last_transform_mode(app);
         let free_controls = last.is_none() && crate::canvas::transform_controls_frame(app).is_some();
         return Some(last.is_some_and(|command| command == id) || (free_controls && id == "edit.freeTransform"));
+    }
+    // Type › Convert to Dynamic Text checks the layout the active type layer has.
+    if let Some(layout) = id.strip_prefix("type.dynamicText.").and_then(dynamic_layout) {
+        let active = app.session.active().and_then(|st| st.doc.layer(st.active_layer?));
+        return Some(active.is_some_and(|l| matches!(&l.content, LayerContent::Text(t) if t.dynamic.is_some_and(|d| d.layout == layout))));
     }
     // Edit › Transform › Warp is checked while its Warp session is open (#18200).
     if id == "edit.transform.warp" {
@@ -722,3 +734,7 @@ fn define_custom_shape_enabled(app: &PhotocraftApp) -> bool {
 #[cfg(test)]
 #[path = "transform_mode_check_tests.rs"]
 mod transform_mode_check_tests;
+
+#[cfg(test)]
+#[path = "layer_menu_transform_greying_tests.rs"]
+mod layer_menu_transform_greying_tests;
