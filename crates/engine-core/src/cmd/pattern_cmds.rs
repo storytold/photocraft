@@ -809,7 +809,7 @@ pub fn layer_mask_targeted(s: &Session) -> bool {
     }
     match st.channel_view.target {
         crate::channel_cmds::ChannelTarget::LayerMask => true,
-        crate::channel_cmds::ChannelTarget::Composite if st.doc.quick_mask.is_none() => {
+        crate::channel_cmds::ChannelTarget::Composite if !st.channel_view.quick_mask_takes_composite(&st.doc) => {
             let view = &st.channel_view;
             // An adjustment layer edits its mask unless its own icon is the target (#18822).
             let icon = view.adjustment_icon == st.active_layer && crate::mask_view_cmds::current(st).is_none();

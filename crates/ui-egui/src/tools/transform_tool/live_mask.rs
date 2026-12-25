@@ -111,7 +111,8 @@ pub(crate) fn live_mask_doc(app: &mut PhotocraftApp) -> Option<(Arc<Document>, u
     let params = json!({ "target": t.target.clone()? });
     // An untouched box commits nothing. Laying the values back over the vacated mask would not give
     // the mask itself where the selection is partial, so its own values show.
-    if t.untouched() {
+    let h = Homography::rect_to_quad(t.rect_array(), want.0).map(|h| photocraft_engine::transform_cmds::channel_landing(h, 1));
+    if t.untouched() || h.is_some_and(|h| h.is_identity()) {
         let whole = photocraft_engine::transform_cmds::lone_target(&st.doc, Some(LayerId(t.layer)), &params).ok()??.clone();
         show(app, want, Some(whole));
         return app.transform_preview.as_ref()?.live_mask.as_ref()?.shown.clone();
@@ -120,7 +121,6 @@ pub(crate) fn live_mask_doc(app: &mut PhotocraftApp) -> Option<(Arc<Document>, u
     let lifted = live.lifted.clone();
     // Use the commit's sampler so scaling does not soften mask edges while the box is open.
     let interp = want.1;
-    let h = Homography::rect_to_quad(t.rect_array(), want.0);
     let build = move |canceled: &(dyn Fn() -> bool + Sync)| {
         let h = h.ok_or("this box can't be previewed")?;
         photocraft_engine::transform_cmds::moved_gray(&rest, &lifted, &h, interp, canceled).map_err(|e| e.to_string())

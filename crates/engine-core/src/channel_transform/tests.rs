@@ -114,6 +114,38 @@ fn colour_transforms_preserve_every_other_encoded_component_and_background() {
 }
 
 #[test]
+fn isolated_moves_round_on_the_native_grid_including_reduced_previews() {
+    for factor in [1, 4] {
+        let run = |dx: f64| {
+            let mut s = session(ColorMode::Rgb, SampleType::F32);
+            selection(&mut s, 2);
+            s.transform_proxy_factor = factor;
+            s.execute("edit.transform", json!({"target":{"colors":[0,2]}, "dx":dx / f64::from(factor), "interpolation":"bilinear"})).unwrap();
+            (surface(&s).clone(), s.active().unwrap().doc.selection.clone())
+        };
+        assert_eq!(run(1.5), run(2.0));
+        assert_eq!(run(-1.5), run(-1.0));
+        assert_ne!(run(2.0), run(0.0), "a two-pixel move must survive reduction");
+        if factor == 4 {
+            assert_ne!(run(1.0), run(0.0), "one native pixel is a quarter of a proxy pixel");
+            assert_ne!(run(2.0), run(4.0));
+        }
+    }
+}
+
+#[test]
+fn inactive_quick_mask_does_not_take_a_transform_or_move() {
+    let mut s = session(ColorMode::Rgb, SampleType::U8);
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    let target = || json!({"target":"quickMask"});
+    assert_eq!(params(&s, &Value::Null).unwrap(), target());
+    s.active_mut().unwrap().channel_view.quick_mask_inactive = true;
+    assert_eq!(params(&s, &Value::Null).unwrap()["target"], "pixels");
+    assert_eq!(channel_move::MoveTarget::resolve(&s, &Value::Null).unwrap(), None);
+    assert_eq!(params(&s, &target()).unwrap(), target());
+}
+
+#[test]
 fn partial_selection_drag_moves_only_its_channel_values_and_fills_the_vacated_area() {
     let mut s = session(ColorMode::Rgb, SampleType::F32);
     selection(&mut s, 2);

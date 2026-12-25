@@ -1,8 +1,9 @@
 //! #19743: a video layer's contextual task bar, through the real canvas. A video layer has no bar of its own: it gets
 //! the image layer's bar, the empty-layer variant while its current frame is empty and the full bar once the frame has
-//! pixels. With the layer hidden or Lock All on, only Free Transform greys. Remove Background still runs (#23448).
-//! A group can also lock or hide the layer. Free Transform follows the same path as Edit › Free Transform for a
-//! targeted Quick Mask or an independent raster mask, including its grey preview on a hidden layer.
+//! pixels. With the layer hidden or Lock All on, only Free Transform greys, and Remove background still runs (#23448).
+//! A group around the layer locks or hides it as well, and a targeted Quick Mask or unlocked, unlinked mask keeps Free Transform
+//! live. Free Transform on the bar takes the same path as Edit › Free Transform. A plain pixel layer or smart object
+//! locked in place or hidden greys it too (#29037).
 
 use craft::behavior::kurbo::Point;
 use craft::ui::dialog::DialogId;
@@ -305,17 +306,60 @@ fn an_unlinked_video_mask_can_transform_while_hidden_but_not_while_locked() {
     }
 }
 
+/// #29037: a plain pixel layer or a smart object, locked in place or hidden, greys Free Transform alone.
 #[test]
-fn hiding_a_plain_pixel_layer_greys_free_transform_but_lock_all_alone_does_not() {
-    for (held, hidden) in [(json!({"locks": {"all": true}}), false), (json!({"visible": false}), true)] {
+fn a_lock_in_place_or_hiding_a_plain_layer_greys_free_transform_alone() {
+    for smart in [false, true] {
+        for held in [json!({"locks": {"all": true}}), json!({"locks": {"position": true}}), json!({"visible": false})] {
+            let mut app = document();
+            add_pixels(&mut app);
+            if smart {
+                app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+                app.sync_views();
+            }
+            let state = app.session.active().unwrap();
+            let layer = state.active_layer.unwrap();
+            assert_eq!(matches!(state.doc.layer(layer).unwrap().content, LayerContent::Smart(_)), smart);
+            let mut h = harness(app);
+            assert!(!greyed(&h, FREE_TRANSFORM), "smart {smart}: Free Transform starts live");
+
+            set_props(&mut h, layer, &held);
+            assert!(greyed(&h, FREE_TRANSFORM), "smart {smart}, {held}: Free Transform greys");
+            for label in [REMOVE_BACKGROUND, SELECT_SUBJECT, ADD_IMAGE] {
+                assert!(!greyed(&h, label), "smart {smart}, {held}: {label} stays live");
+            }
+            h.get_by_label(FREE_TRANSFORM).click();
+            h.run_steps(4);
+            assert!(h.state().ui.transform.is_none(), "smart {smart}, {held}: a click opens no box");
+        }
+    }
+}
+
+#[test]
+fn locking_image_pixels_alone_keeps_free_transform() {
+    let mut app = document();
+    let pixels = add_pixels(&mut app);
+    let mut h = harness(app);
+    set_props(&mut h, pixels, &json!({"locks": {"pixels": true}}));
+    assert!(!greyed(&h, FREE_TRANSFORM));
+}
+
+/// A locked group holds the layers in it. A plain layer that only its group hides was not measured: it keeps the control.
+#[test]
+fn a_locked_group_greys_free_transform_on_a_plain_pixel_layer() {
+    for (held, greys) in [(json!({"locks": {"all": true}}), true), (json!({"visible": false}), false)] {
         let mut app = document();
-        add_video(&mut app, true);
         let pixels = add_pixels(&mut app);
+        app.run("layer.new.groupFromLayers", json!({})).unwrap();
+        let group = app.session.active().unwrap().active_layer.unwrap();
+        assert_ne!(group, pixels, "the new group is active");
+        app.run("layer.select", json!({"layer": pixels.0})).unwrap();
+        app.sync_views();
         let mut h = harness(app);
-        set_props(&mut h, pixels, &held);
+        set_props(&mut h, group, &held);
         assert_eq!(h.state().session.active().unwrap().active_layer, Some(pixels));
-        assert_eq!(greyed(&h, FREE_TRANSFORM), hidden, "{held}: the bar follows the hidden-layer rule");
-        if hidden {
+        assert_eq!(greyed(&h, FREE_TRANSFORM), greys, "{held} on the group");
+        if greys {
             run(&mut h, "channel.new", json!({"name":"Alpha 1","fill":"white"}));
             run(&mut h, "channel.target", json!({"channel":0}));
             assert!(!greyed(&h, FREE_TRANSFORM), "a saved channel belongs to the document");

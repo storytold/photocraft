@@ -164,7 +164,7 @@ impl Preview {
         let h = photocraft_algo::transform::Homography::rect_to_quad(t.rect, t.quad)
             .ok_or_else(|| photocraft_engine::EngineError::BadParams { cmd: "edit.transform".into(), msg: "degenerate quad".into() })?;
         match &mut self.affine_bounds {
-            Some((_, bounds)) => bounds.check(&h),
+            Some((_, bounds)) => bounds.check(&photocraft_engine::transform_cmds::channel_landing(h, 1)),
             None => Err(photocraft_engine::EngineError::Other("missing native preview bounds".into())),
         }
     }
@@ -213,6 +213,7 @@ impl Preview {
         }
         // This is the preview of an already open box, including when its host was hidden during the edit.
         session.committing_warp_box = true;
+        session.transform_proxy_factor = self.factor;
         session.tools.background = self.background;
         session.add_document((*self.base).clone(), self.linked_source.as_ref().and_then(|source| source.path.clone()));
         if let Some(layer) = self.layer {

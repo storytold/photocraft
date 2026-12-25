@@ -440,6 +440,7 @@ impl Preview {
         let rect = t.rect.map(|v| v / k);
         let quad = t.quad.map(|p| p.map(|v| v / k));
         let h = photocraft_algo::transform::Homography::rect_to_quad(rect, quad)?;
+        let h = if move_bounds.is_none() && t.warp.is_none() { photocraft_engine::transform_cmds::channel_landing(h, factor) } else { h };
         if crosses_horizon(&h, rect) {
             return None;
         }

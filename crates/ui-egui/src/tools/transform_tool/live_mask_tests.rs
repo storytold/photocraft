@@ -467,6 +467,23 @@ fn a_selected_part_of_a_pixel_layers_linked_mask_uses_the_isolated_preview() {
     }
 }
 
+/// #28955: a plain move lands on whole pixels in both the preview and the commit.
+#[test]
+fn a_lone_mask_move_rounds_to_the_same_pixel_as_the_commit() {
+    let mut app = masked_app(false);
+    app.ui.mask_target = true;
+    begin(&mut app, &gpu_ctx()).unwrap();
+    move_box(&mut app, 2.5, 0.0);
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let (moved, _) = crate::canvas::display_doc(&mut app, 0);
+    commit(&mut app);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let mask = |d: &Document| d.layer(layer).unwrap().mask.as_ref().unwrap().surface.clone();
+    assert_eq!(mask(&moved), mask(&app.session.active().unwrap().doc));
+    assert_eq!(mask(&moved).sample_channel(18, 4, 0), 0.0);
+    assert_eq!(mask(&moved).sample_channel(19, 4, 0), 1.0);
+}
+
 /// #9691 review: switching Nearest Neighbor on with the box still builds the lone mask's frame
 /// again, so the canvas shows the interpolation the commit uses.
 #[test]
@@ -475,6 +492,8 @@ fn a_lone_mask_frame_follows_the_interpolation() {
     app.ui.mask_target = true;
     begin(&mut app, &gpu_ctx()).unwrap();
     move_box(&mut app, 2.5, 0.0);
+    // A plain move lands on whole pixels. Tilt the edge so interpolation has a fractional sample.
+    turn_box(&mut app, 0.005);
     let (smooth, k0) = crate::canvas::display_doc(&mut app, 0);
     app.ui.transform.as_mut().unwrap().session.apply(TransformEdit::Interpolation(Interpolation::NearestNeighbor), 0.0);
     let (sharp, k1) = crate::canvas::display_doc(&mut app, 0);

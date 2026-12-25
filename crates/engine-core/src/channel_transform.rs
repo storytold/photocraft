@@ -223,7 +223,7 @@ fn params_with_default(s: &Session, p: &Value, whole_object: bool) -> Result<Val
         ChannelTarget::Color(_) => canonical_target(crate::color_channels::selected(s).ok_or_else(|| bad("no colour channel selected"))?),
         ChannelTarget::Alpha(i) if !st.channel_view.all_inks => json!({"channel": i}),
         ChannelTarget::LayerMask => json!("mask"),
-        ChannelTarget::Composite if st.doc.quick_mask.is_some() => json!("quickMask"),
+        ChannelTarget::Composite if st.channel_view.quick_mask_targeted(&st.doc) => json!("quickMask"),
         ChannelTarget::Composite if crate::mask_view_cmds::current(st).is_some_and(|v| !v.filter) => json!("mask"),
         _ => json!("pixels"),
     };

@@ -468,6 +468,32 @@ mod tests {
         }
     }
 
+    /// The lone ink under the Quick Mask is the composite's own picture with the tint over it: the pane has no
+    /// transparent texels where the canvas shows the ink.
+    #[test]
+    fn uploaded_preview_draws_the_lone_ink_under_the_quick_mask_tint() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 8, "height": 4})).unwrap();
+        app.run("edit.fill", json!({"color": "#0000ff"})).unwrap();
+        app.run("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+        app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        app.run("image.mode.multichannel", json!({})).unwrap();
+        for i in [2, 1] {
+            app.run("channel.delete", json!({"channel": i})).unwrap();
+        }
+        app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+        let ctx = app.ctx().clone();
+        let doc = &app.session.active().unwrap().doc;
+        let texture = upload(&ctx, &app, "lone-ink-preview", doc, None);
+        let mut delta = ctx.tex_manager().write().take_delta();
+        let egui::ImageData::Color(image) = &delta.set.get(&texture.id()).unwrap()[0].image;
+        let pixels = image.pixels.clone();
+        delta.clear();
+        assert!(pixels.iter().all(|p| p.a() == 255), "the pane is opaque: the ink shows under the tint");
+        let composite = crate::canvas::display_image(None, &photocraft_compose::flatten(doc));
+        assert_eq!(pixels[0], composite.pixels[0], "inside the selection the composite shows as it is");
+    }
+
     #[test]
     fn uploaded_preview_shows_the_filtered_alpha_at_every_depth_and_proxy_scale() {
         use photocraft_engine::channel_cmds::ChannelTarget;

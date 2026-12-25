@@ -24,9 +24,17 @@ use crate::state::Tool;
 
 pub(crate) const COPY_SET_DRAG_UNSUPPORTED: &str = "Copy-dragging selected colour channels is not supported; use Copy and Paste into the selected channels";
 
-/// Thumbnail targeting supplements the engine's viewed-mask decision, shared with commit.
+/// Match the release, including a viewed mask and the adjustment-layer selection rule (#27066).
+fn move_aim(app: &PhotocraftApp) -> MoveAim {
+    match app.with_mask_target("layer.translate", json!({})).get("target").and_then(serde_json::Value::as_str) {
+        Some("vectorMask") => MoveAim::VectorMask,
+        Some("mask") => MoveAim::Mask,
+        _ => MoveAim::from(photocraft_engine::layer_multi_cmds::viewed_mask_is_target(&app.session)),
+    }
+}
+
 fn mask_target(app: &PhotocraftApp) -> bool {
-    app.layer_mask_targeted() || photocraft_engine::layer_multi_cmds::viewed_mask_is_target(&app.session)
+    move_aim(app) == MoveAim::Mask
 }
 
 /// Effective native colour target; mask viewing and mask thumbnails take precedence.
@@ -59,7 +67,7 @@ pub(crate) fn channel_target(app: &PhotocraftApp) -> Option<MoveTarget> {
     }
     match st.channel_view.target {
         ChannelTarget::Alpha(i) if !st.channel_view.all_inks => Some(MoveTarget::Alpha(i)),
-        ChannelTarget::Composite | ChannelTarget::LayerMask if st.doc.quick_mask.is_some() => Some(MoveTarget::QuickMask),
+        ChannelTarget::Composite | ChannelTarget::LayerMask if st.channel_view.quick_mask_takes_composite(&st.doc) => Some(MoveTarget::QuickMask),
         ChannelTarget::Color(_) => st.active_layer.zip(color_target(app)).map(|(id, colors)| MoveTarget::Color(id, colors)),
         _ => None,
     }
@@ -907,7 +915,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         app.move_preview = None;
         return None;
     };
-    let aim = if app.vector_mask_targeted() { MoveAim::VectorMask } else { MoveAim::from(mask_target(app)) };
+    let aim = move_aim(app);
     let background = app.session.tools.background;
     let st = app.session.documents().get(idx)?;
     let (doc_id, revision, doc) = (st.doc.id, st.revision, st.doc.clone());
@@ -1023,6 +1031,8 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
             pattern,
         });
     }
+    // The size from which the canvas redraws a step in the background, while such a redraw has shown nothing yet.
+    let pending = app.gpu.as_ref().filter(|_| crate::background_redraw::view_pending(app, doc_id)).map(|gpu| gpu.defer_px());
     let p = app.move_preview.as_mut()?;
     if p.too_big {
         // Once its snapshot is ready (and the pointer has moved), the canvas shows the document
@@ -1048,6 +1058,16 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     }
     if offset == (0, 0) && p.offsets.is_empty() {
         return None;
+    }
+    // A step would start the running redraw over: faster than it draws, the drag showed nothing until it
+    // stopped. The canvas stays at the last step until its picture (or, with none to come, the blocks
+    // in view of its change) lands, which asks for the next frame. The wait is sized on what the canvas
+    // would redraw for the step, as `damage` and `damage_since` size it: where the layers are shown and
+    // would be, widened by the effects' reach, not on one position alone.
+    if let (Some(limit), Some(shown), Some(&last)) = (pending, &p.shown, p.offsets.last())
+        && step_redraw(p, last, offset, crate::canvas::textures::effect_reach(&doc.layers)).is_none_or(|r| r.size().area() >= limit)
+    {
+        return Some((shown.clone(), p.key()));
     }
     if p.shown.is_none() || p.offsets.last() != Some(&offset) || (channel.is_some() && p.background != background) {
         let generation = photocraft_raster::spill::read_error_generation();
@@ -1363,6 +1383,21 @@ fn floating_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u
     }
     let p = app.move_preview.as_ref()?;
     Some((p.shown.clone()?, p.key()))
+}
+
+/// The region the canvas redraws for a step of the drag from the layers at offset `from` to the ones at
+/// `to`: the union of where they are at both (an empty side skipped, as in [`damage`]), widened by
+/// `reach` unless empty (as `damage_since` does). `None` when the area is not known.
+fn step_redraw(p: &MovePreview, from: (i32, i32), to: (i32, i32), reach: i32) -> Option<Rect> {
+    let (a, b) = (p.area(from)?, p.area(to)?);
+    let r = if a.is_empty() {
+        b
+    } else if b.is_empty() {
+        a
+    } else {
+        a.union(&b)
+    };
+    Some(if r.is_empty() { r } else { r.inflate(reach) })
 }
 
 /// What changed between preview (or document) key `seen` and `now` of the current Move drag on

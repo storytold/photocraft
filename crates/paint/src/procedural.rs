@@ -21,6 +21,33 @@ fn value_noise(x: f32, y: f32, period: i32, salt: u64) -> f32 {
     a + (b - a) * ty
 }
 
+/// [`value_noise`] along the line `y = 0.5`, for the tip outlines, which read it once or twice per pixel: the lattice
+/// is hashed once, and every value is the one `value_noise(x, 0.5, period, salt)` gives.
+struct LineNoise {
+    /// The hashes at `y` 0 and 1 of each lattice column.
+    columns: Vec<[f32; 2]>,
+}
+
+impl LineNoise {
+    fn new(period: i32, salt: u64) -> Self {
+        Self { columns: (0..period).map(|i| [hash2(i, 0, salt), hash2(i, 1.min(period - 1), salt)]).collect() }
+    }
+
+    fn at(&self, x: f32) -> f32 {
+        let x0 = x.floor();
+        let tx = smooth(x - x0);
+        let i = (x0 as i32).rem_euclid(self.columns.len() as i32) as usize;
+        let (l, r) = (self.columns[i], self.columns[(i + 1) % self.columns.len()]);
+        let a = l[0] + (r[0] - l[0]) * tx;
+        let b = l[1] + (r[1] - l[1]) * tx;
+        a + (b - a) * smooth(0.5)
+    }
+}
+
+/// Room for rounding, in tip radii, around the radii where [`wet_blot_tip`] and [`ragged_disc_tip`] know a pixel's
+/// value without its place on the outline.
+const OUTLINE_SLACK: f32 = 1e-3;
+
 /// Tileable fractal noise in 0..1 (`cells` lattice cells across at the base octave).
 fn fbm(x: f32, y: f32, size: f32, cells: i32, octaves: u32, salt: u64) -> f32 {
     let (mut sum, mut amp, mut norm, mut c) = (0.0, 1.0, 0.0, cells);
@@ -132,6 +159,10 @@ pub fn spatter_tip(n: u32, seed: u32, drops: u32) -> GrayTile {
     GrayTile::from_fn(n, n, |x, y| {
         let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
         blobs.iter().fold(0.0f32, |acc, &(bx, by, r)| {
+            // Outside the droplet's square (with room for rounding): no paint from it.
+            if (px - bx).abs() > r + 0.6 || (py - by).abs() > r + 0.6 {
+                return acc;
+            }
             let d = ((px - bx).powi(2) + (py - by).powi(2)).sqrt();
             acc.max((r + 0.5 - d).clamp(0.0, 1.0))
         })
@@ -147,13 +178,21 @@ pub fn wet_blot_tip(n: u32, seed: u32, band: f32) -> GrayTile {
     let salt = u64::from(seed) + 1111;
     let c = n as f32 / 2.0;
     let band = band.clamp(0.0, 0.5);
+    let (lobes, jag) = (LineNoise::new(4, salt), LineNoise::new(53, salt ^ 0x3C));
+    // The outline runs between 0.9 and 0.96: beyond it the tip is empty, and further in than the band it is flat.
+    let empty = 0.96 + 0.5 / c + OUTLINE_SLACK;
+    let flat = 0.9 - (0.5 / c).max(band) - OUTLINE_SLACK;
     GrayTile::from_fn(n, n, |x, y| {
         let (dx, dy) = (x as f32 + 0.5 - c, y as f32 + 0.5 - c);
         let r = (dx * dx + dy * dy).sqrt() / c;
+        if r > empty {
+            return 0.0;
+        }
+        if r < flat {
+            return 0.6;
+        }
         let a = (dy.atan2(dx) + std::f32::consts::PI) / std::f32::consts::TAU;
-        let lobes = value_noise(a * 4.0, 0.5, 4, salt);
-        let jag = value_noise(a * 53.0, 0.5, 53, salt ^ 0x3C);
-        let edge = 0.9 + 0.03 * lobes + 0.03 * jag;
+        let edge = 0.9 + 0.03 * lobes.at(a * 4.0) + 0.03 * jag.at(a * 53.0);
         let inside = (edge - r) * c;
         if inside <= -0.5 {
             return 0.0;
@@ -168,13 +207,21 @@ pub fn wet_blot_tip(n: u32, seed: u32, band: f32) -> GrayTile {
 pub fn ragged_disc_tip(n: u32, seed: u32) -> GrayTile {
     let salt = u64::from(seed) + 1313;
     let c = n as f32 / 2.0;
+    let (lobes, jag) = (LineNoise::new(3, salt), LineNoise::new(41, salt ^ 0x3C));
+    // The outline runs between 0.76 and 0.98.
+    let empty = 0.98 + 0.5 / c + OUTLINE_SLACK;
+    let solid = 0.76 - 0.5 / c - OUTLINE_SLACK;
     GrayTile::from_fn(n, n, |x, y| {
         let (dx, dy) = (x as f32 + 0.5 - c, y as f32 + 0.5 - c);
         let r = (dx * dx + dy * dy).sqrt() / c;
+        if r > empty {
+            return 0.0;
+        }
+        if r < solid {
+            return 1.0;
+        }
         let a = (dy.atan2(dx) + std::f32::consts::PI) / std::f32::consts::TAU;
-        let lobes = value_noise(a * 3.0, 0.5, 3, salt);
-        let jag = value_noise(a * 41.0, 0.5, 41, salt ^ 0x3C);
-        let edge = 0.76 + 0.16 * lobes + 0.06 * jag;
+        let edge = 0.76 + 0.16 * lobes.at(a * 3.0) + 0.06 * jag.at(a * 41.0);
         ((edge - r) * c + 0.5).clamp(0.0, 1.0)
     })
 }
@@ -383,6 +430,35 @@ mod tests {
                 assert!(p.data.iter().all(|v| (0.0..=1.0).contains(v)), "{style:?} seed {seed}");
                 assert_eq!(p.data, pattern(style, 8, seed).data);
             }
+        }
+    }
+
+    /// The outline tips skip the outline's noise where a pixel is far inside or outside it, and read that noise from a
+    /// table: every pixel stays the one the plain formula gives.
+    #[test]
+    fn outline_tips_match_the_plain_formula_at_every_pixel() {
+        use std::f32::consts::{PI, TAU};
+        let polar = |n: u32, x: u32, y: u32| {
+            let c = n as f32 / 2.0;
+            let (dx, dy) = (x as f32 + 0.5 - c, y as f32 + 0.5 - c);
+            (c, (dx * dx + dy * dy).sqrt() / c, (dy.atan2(dx) + PI) / TAU)
+        };
+        for (n, seed, band) in [(1, 3, 0.15), (7, 3, 0.0), (48, 9, 0.5), (256, 3, 0.15), (256, 3, 0.08)] {
+            let salt = u64::from(seed) + 1111;
+            let blot = GrayTile::from_fn(n, n, |x, y| {
+                let (c, r, a) = polar(n, x, y);
+                let edge = 0.9 + 0.03 * value_noise(a * 4.0, 0.5, 4, salt) + 0.03 * value_noise(a * 53.0, 0.5, 53, salt ^ 0x3C);
+                let inside = (edge - r) * c;
+                (inside + 0.5).clamp(0.0, 1.0) * if inside < band * c { 0.2 } else { 0.6 }
+            });
+            assert!(wet_blot_tip(n, seed, band) == blot, "blot {n} {band}");
+            let salt = u64::from(seed) + 1313;
+            let disc = GrayTile::from_fn(n, n, |x, y| {
+                let (c, r, a) = polar(n, x, y);
+                let edge = 0.76 + 0.16 * value_noise(a * 3.0, 0.5, 3, salt) + 0.06 * value_noise(a * 41.0, 0.5, 41, salt ^ 0x3C);
+                ((edge - r) * c + 0.5).clamp(0.0, 1.0)
+            });
+            assert!(ragged_disc_tip(n, seed) == disc, "disc {n}");
         }
     }
 

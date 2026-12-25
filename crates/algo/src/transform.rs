@@ -346,6 +346,12 @@ pub fn warp_surface(src: &Surface, src_rect: Rect, h: &Homography, interp: Inter
     warp(src, src_rect, h, interp, None, &Interrupt::NONE, WarpMode::Transform { canvas: None })
 }
 
+/// [`warp_surface`] for a smart object's cached image, moved because its source can't be drawn. Which
+/// scales have hard edges is only measured for pixel layers, so here only 8-bit reductions do (#25183).
+pub fn warp_smart_cache(src: &Surface, src_rect: Rect, h: &Homography, interp: Interp) -> Result<Surface, photocraft_raster::AllocationError> {
+    warp(src, src_rect, h, interp, None, &Interrupt::NONE, WarpMode::SmartCache)
+}
+
 /// [`warp_surface`] for content whose canvas is `canvas` (a smart object's source): a bicubic
 /// downscale's pre-reduction repeats the canvas edge instead of fading into transparency, so an
 /// opaque edge stays opaque where the placed edge falls on a pixel boundary (#16932).
@@ -694,29 +700,42 @@ fn axis_aligned(h: &Homography) -> bool {
     h.0[1] == 0.0 && h.0[3] == 0.0 && h.0[6] == 0.0 && h.0[7] == 0.0
 }
 
-fn hard_scale_edges(h: &Homography, sample: photocraft_color::SampleType, interp: Interp) -> bool {
+fn hard_scale_edges(h: &Homography, src_rect: Rect, given: &[(f64, f64); 4], sample: photocraft_color::SampleType, interp: Interp, smart_cache: bool) -> bool {
+    if !axis_aligned(h) || h.0[8] == 0.0 || !h.0[8].is_finite() || !h.0[0].is_finite() || !h.0[4].is_finite() || interp == Interp::Nearest {
+        return false;
+    }
     let sx = (h.0[0] / h.0[8]).abs();
     let sy = (h.0[4] / h.0[8]).abs();
-    sample == photocraft_color::SampleType::U8
-        && interp != Interp::Nearest
-        && axis_aligned(h)
-        && h.0[8].is_finite()
-        && h.0[8] != 0.0
-        && sx > 0.0
-        && sy > 0.0
-        && sx <= 1.0
-        && sy <= 1.0
-        && (sx != 1.0 || sy != 1.0)
+    if sx <= 0.0 || sy <= 0.0 || (sx == 1.0 && sy == 1.0) {
+        return false;
+    }
+    // A move written as a quad has a scale a rounding error off 1: only on whole pixels is it drawn
+    // like a scale, which leaves no ghost of that error. A fractional one keeps its soft edges.
+    let on_pixels = given.iter().all(|c| (c.0 - c.0.round()).abs() < 1e-6 && (c.1 - c.1.round()).abs() < 1e-6);
+    // An ordinary axis-aligned scale has hard, opaque edges at its rounded corner extents rather
+    // than soft fractional edge coverage, measured for reductions and enlargements at every depth
+    // (#25183, #28926). Keep pure translations, Nearest, canvas-aware warps (Smart Objects /
+    // Convert to Layers) and Perspective Crop's own samplers on their existing paths. A box
+    // too thin to round to a pixel (not measured) stays on the soft path rather than going hard,
+    // except in an 8-bit reduction, which goes hard and ends up empty. A reduced box keeps its
+    // faint pixels; a mixed scale (one axis enlarged) is sampled as before this change and can
+    // still lose them when no destination pixel centre falls in its thin footprint.
+    let reduced_8_bit = sample == photocraft_color::SampleType::U8 && sx <= 1.0 && sy <= 1.0;
+    if smart_cache {
+        return reduced_8_bit;
+    }
+    (axis_scales(h, src_rect) != Some((1.0, 1.0)) || on_pixels) && (reduced_8_bit || rounded_bounds(given).is_some_and(|b| !b.is_empty()))
 }
 
 /// Extra clipping and hard-edge sampling used by a layer transform without a canvas or crop sampler.
 /// For a smooth turn or perspective, callers still use [`warp_output_bounds`] for tile footprints.
 /// Call only when the source and its one-pixel margin stay on one side of the horizon.
 pub fn direct_warp_edge_clip(src: Rect, h: &Homography, sample: photocraft_color::SampleType, interp: Interp) -> (Option<Rect>, bool) {
-    if hard_scale_edges(h, sample, interp) {
-        (warp_corners(src, h).and_then(|corners| rounded_bounds(&corners)), true)
+    let Some(corners) = warp_corners(src, h) else { return (None, false) };
+    if hard_scale_edges(h, src, &corners, sample, interp, false) {
+        (rounded_bounds(&corners), true)
     } else if interp != Interp::Nearest && !axis_aligned(h) {
-        (warp_corners(src, h).and_then(|corners| rotated_bounds(&corners)), false)
+        (rotated_bounds(&corners), false)
     } else {
         (None, false)
     }
@@ -898,6 +917,9 @@ enum WarpMode {
     /// pre-reduction fades into transparency outside the layer. With the content's `canvas`
     /// (a smart object's source), the pre-reduction repeats the canvas edge instead (#16932).
     Transform { canvas: Option<Rect> },
+    /// A smart object's cached image standing in for its source: Free Transform's sampling, with
+    /// hard scale edges only for an 8-bit reduction.
+    SmartCache,
     /// Perspective Crop with its Image Size `method`. With the document's `canvas`, the Bicubic
     /// pre-reduction repeats the canvas edge (#18072).
     Crop { method: Resample, canvas: Option<Rect> },
@@ -1095,6 +1117,7 @@ fn warp(
 ) -> Result<Surface, photocraft_raster::AllocationError> {
     let (crop_method, canvas) = match mode {
         WarpMode::Transform { canvas } => (None, canvas),
+        WarpMode::SmartCache => (None, None),
         WarpMode::Crop { method, canvas } => (Some(method), canvas),
     };
     let crop_bilinear = crop_method == Some(Resample::Bilinear) && interp == Interp::Bilinear;
@@ -1142,17 +1165,13 @@ fn warp(
             }
         }
     }
-    // An ordinary 8-bit axis-aligned scale has hard, opaque edges at its rounded corner extents
-    // rather than soft fractional edge coverage (#25183), measured for reductions. Keep other depths,
-    // enlargements (not measured), pure
-    // translations, Nearest, canvas-aware warps (Smart Objects / Convert to Layers) and
-    // Perspective Crop's own samplers on their existing paths.
-    let hard_scale_edges = canvas.is_none() && crop_method.is_none() && hard_scale_edges(h, fmt.sample, interp);
     // The given box's corners: a turned or distorted result keeps the columns between them, rounded
     // (#17885), and a hard-edged scale its rounded extents (#25183), wherever a pre-reduction below
     // moves its own rectangle's edges.
     let given = [(src_rect.x0, src_rect.y0), (src_rect.x1, src_rect.y0), (src_rect.x1, src_rect.y1), (src_rect.x0, src_rect.y1)]
         .map(|(x, y)| h.apply(x as f64, y as f64));
+    let hard_scale_edges =
+        canvas.is_none() && crop_method.is_none() && hard_scale_edges(h, src_rect, &given, fmt.sample, interp, matches!(mode, WarpMode::SmartCache));
     let mut h = *h;
     let mut src_rect = src_rect;
     // Pre-reduce for large downscales (bicubic alone aliases below ~50%). With a clip, the scale
@@ -1198,7 +1217,7 @@ fn warp(
         let (fx, fy) = ((kx < 0.999 && kx > 0.0).then(|| kx.max(1.0 / 64.0)), (ky < 0.999 && ky > 0.0).then(|| ky.max(1.0 / 64.0)));
         if fx.is_some() || fy.is_some() {
             let (fx, fy) = (fx.unwrap_or(1.0), fy.unwrap_or(1.0));
-            // A flipped 8-bit reduction has hard edges too, so its colour must reach them (#25183).
+            // A flipped reduction has hard edges too, so its colour must reach them (#25183).
             let resized = |s: &Surface, r: Rect, fx: f64, fy: f64, method: Resample| {
                 crate::resample::resize_until(s, fx, fy, method, canvas.or_else(|| hard_scale_edges.then_some(r)), ctl)
             };
@@ -1245,8 +1264,8 @@ fn warp(
     let clip_side = clip_w.and_then(|cw| [1.0, -1.0].into_iter().find(|&s| cw.iter().all(|&w| s * w > 0.0)));
     let front =
         side.is_none().then(|| clip_side.unwrap_or_else(|| h.front_side([src_rect.x0 as f64, src_rect.y0 as f64, src_rect.x1 as f64, src_rect.y1 as f64])));
-    // An ordinary axis-aligned enlargement antialiases only destination cells that intersect
-    // the scaled rectangle. Evaluating the zero-coverage boundary in inverse coordinates can
+    // A box moved with a scale a rounding error above 1 antialiases only destination cells that
+    // intersect it. Evaluating the zero-coverage boundary in inverse coordinates can
     // round it slightly above zero, leaving colour after the stored alpha rounds back to zero.
     let exact_scale_support = !hard_scale_edges
         && clip.is_none()
