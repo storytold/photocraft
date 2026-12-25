@@ -786,6 +786,58 @@ fn auto_of_a_raw_opened_without_the_dialog_is_saved_beside_that_raw_only() {
     }
 }
 
+/// Done keeps the Auto settings of a raw nobody touched in a new sidecar, but not beside another photograph, whether the
+/// raw is shown or waits. Nothing of the user's is lost, so the dialog closes, and a notice says why.
+#[test]
+fn auto_of_an_untouched_raw_is_not_saved_beside_a_file_that_replaced_it() {
+    for replaced in [None, Some(0), Some(1)] {
+        let (mut app, dng, dir, raw_path, written) = raw_with_sidecar(&format!("untouched-auto-{replaced:?}"), None);
+        let ctx = app.ctx().clone();
+        app.run("prefs.set", json!({"values": {"rawDefaults.applyAutoTone": true}})).unwrap();
+        let second = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+        std::fs::write(&second, &dng).unwrap();
+        let paths = [raw_path, second];
+        for path in &paths {
+            app.open_file(path, &dng).unwrap();
+        }
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        if let Some(at) = replaced {
+            let put = dir.join("other.tmp");
+            std::fs::write(&put, b"another photograph").unwrap();
+            std::fs::rename(&put, &paths[at]).unwrap();
+        }
+        let r = done(&mut app, &ctx).unwrap();
+        assert!(app.raw.is_none(), "{replaced:?}: {r}");
+        for (at, path) in paths.iter().enumerate() {
+            assert_eq!(std::path::Path::new(&sidecar_path(path)).exists(), replaced != Some(at), "{replaced:?}: raw {at}");
+        }
+        assert_eq!(written.lock().unwrap().len(), if replaced.is_some() { 1 } else { 2 }, "{replaced:?}");
+        assert_eq!(app.ui.notices.iter().any(|n| n.title.contains("the file has changed since it was opened")), replaced.is_some(), "{replaced:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// The same after a rewrite in place that the system does not tell (Windows) or tells by the change time alone (Unix).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn auto_of_an_untouched_raw_is_not_saved_beside_its_rewritten_file() {
+    for shown in [true, false] {
+        let (mut app, dng, dir, raw_path, written) = raw_with_sidecar(&format!("untouched-auto-rewritten-{shown}"), None);
+        let ctx = app.ctx().clone();
+        app.run("prefs.set", json!({"values": {"rawDefaults.applyAutoTone": true}})).unwrap();
+        app.open_file(&raw_path, &dng).unwrap();
+        let second = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+        std::fs::write(&second, &dng).unwrap();
+        app.open_file(&second, &dng).unwrap();
+        filmstrip::open_held(&mut app, &ctx, usize::from(!shown)).unwrap();
+        rewrite_unseen(&raw_path);
+        done(&mut app, &ctx).unwrap();
+        assert!(!std::path::Path::new(&sidecar_path(&raw_path)).exists(), "shown: {shown}");
+        assert_eq!(written.lock().unwrap().len(), 1, "shown: {shown}: the other photo's");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// A photo opened through a link is saved beside the link while it leads to that photo, and not once it leads to
 /// another. The link itself is never moved to the trash.
 #[cfg(unix)]
