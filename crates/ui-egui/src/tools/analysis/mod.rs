@@ -80,6 +80,10 @@ mod count_pixel_centre_tests;
 #[path = "../note_options_edit_tests.rs"]
 mod note_options_edit_tests;
 
+#[cfg(test)]
+#[path = "../note_undo_selection_tests.rs"]
+mod note_undo_selection_tests;
+
 /// The registry ids of the two panels the menu items toggle.
 pub(crate) const MEASUREMENT_LOG: &str = "measurementLog";
 pub(crate) const NOTES: &str = "notes";
@@ -133,7 +137,21 @@ pub struct AnalysisUi {
     /// The Info panel and canvas hide sampler readouts and marks for this app session.
     #[serde(skip)]
     pub(crate) hide_color_samplers: bool,
+    /// The last note deletions made here, newest last, so undoing one selects its note again (#31274).
+    #[serde(skip)]
+    pub(crate) deleted_notes: Vec<DeletedNote>,
 }
+
+/// A note deletion: the document, its notes just before and the deleted note's index.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DeletedNote {
+    document: photocraft_doc::DocId,
+    before: Vec<photocraft_doc::Note>,
+    index: usize,
+}
+
+/// How many note deletions are kept for their undo; older ones are forgotten.
+const DELETED_NOTES_KEPT: usize = 32;
 
 impl AnalysisUi {
     fn restore_note_defaults(&mut self) {
@@ -158,6 +176,7 @@ impl Default for AnalysisUi {
             note_loaded: None,
             use_measurement_scale: false,
             hide_color_samplers: false,
+            deleted_notes: Vec::new(),
         }
     }
 }
@@ -376,6 +395,36 @@ pub(crate) fn create_note(app: &mut PhotocraftApp, x: f64, y: f64) -> Result<Val
 pub(crate) fn selected_note(app: &PhotocraftApp) -> Option<usize> {
     let n = app.session.active().map_or(0, |d| d.doc.notes.len());
     app.ui.analysis.note_selected.filter(|&i| i < n)
+}
+
+/// Remembers that note `index` of the active document was deleted, `before` being its notes just before.
+pub(crate) fn remember_deleted_note(app: &mut PhotocraftApp, before: Vec<photocraft_doc::Note>, index: usize) {
+    let Some(document) = app.session.active().map(|s| s.doc.id) else { return };
+    let kept = &mut app.ui.analysis.deleted_notes;
+    if kept.len() >= DELETED_NOTES_KEPT {
+        kept.remove(0);
+    }
+    kept.push(DeletedNote { document, before, index });
+}
+
+/// The active document and its number of notes, read before a command runs.
+pub(crate) fn note_count(app: &PhotocraftApp) -> Option<(photocraft_doc::DocId, usize)> {
+    app.session.active().map(|s| (s.doc.id, s.doc.notes.len()))
+}
+
+/// After a command that added one note to the active document: when its notes are again as they were just before a
+/// remembered deletion, the command undid it, and the restored note is selected (#31274). Any other command leaves the
+/// selection as it is.
+pub(crate) fn reselect_restored_note(app: &mut PhotocraftApp, before: Option<(photocraft_doc::DocId, usize)>) {
+    let Some((document, count)) = before else { return };
+    if app.ui.analysis.deleted_notes.is_empty() {
+        return;
+    }
+    let Some(doc) = app.session.active().map(|s| &s.doc).filter(|d| d.id == document && d.notes.len() == count.saturating_add(1)) else { return };
+    let restored = app.ui.analysis.deleted_notes.iter().rev().find(|d| d.document == document && d.before == doc.notes).map(|d| d.index);
+    if let Some(index) = restored {
+        app.ui.analysis.note_selected = Some(index);
+    }
 }
 
 /// Selecting note `i` shows its author and colour in the Note tool's options bar, as Photoshop

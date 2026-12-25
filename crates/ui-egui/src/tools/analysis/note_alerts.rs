@@ -56,13 +56,17 @@ pub(crate) fn ask_clear_notes(app: &mut PhotocraftApp) {
 }
 
 /// Deletes note `index` of the active document after the alert "Delete this note?", or at once when
-/// "Don't show again" was ticked before. Nothing is selected afterwards.
+/// "Don't show again" was ticked before. Nothing is selected afterwards; undoing the deletion selects the note again.
 pub(crate) fn ask_delete_note(app: &mut PhotocraftApp, index: usize) {
     let skip = app.session.prefs().dialogs.get(DELETE_NOTE_PREF).and_then(|v| v.get("skip")).and_then(Value::as_bool) == Some(true);
     let Some(state) = app.session.active() else { return };
     if skip {
+        let before = state.doc.notes.clone();
         match app.run("notes.delete", json!({"index": index})) {
-            Ok(_) => app.ui.analysis.note_selected = None,
+            Ok(_) => {
+                app.ui.analysis.note_selected = None;
+                super::remember_deleted_note(app, before, index);
+            }
             Err(e) => report(app, e),
         }
         return;
@@ -102,6 +106,7 @@ fn delete_confirmed(app: &mut PhotocraftApp, document: DocId, notes: &[Note], in
     }
     app.run("notes.delete", json!({"index": index}))?;
     app.ui.analysis.note_selected = None;
+    super::remember_deleted_note(app, notes.to_vec(), index);
     if skip {
         app.session.edit_prefs(|prefs| {
             prefs.dialogs.insert(DELETE_NOTE_PREF.into(), json!({"skip": true}));
