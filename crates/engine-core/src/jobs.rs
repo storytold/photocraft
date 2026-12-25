@@ -2068,8 +2068,9 @@ impl Session {
         let posterize = id == crate::adjust_cmds::POSTERIZE_ID;
         // Displace too, for its refusal of a map file that is not 8 bits per channel (#29512), which
         // leaves the document as it was.
+        // A refused Replace Footage too: the file is judged only as the command reads it, after the drop.
         let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
-            || matches!(id, "edit.fill" | "path.fill")
+            || matches!(id, "edit.fill" | "path.fill" | "layer.videoLayers.replaceFootage")
             || crate::channel_cmds::FILL_KEY_IDS.contains(&id)
             || id == crate::adjust_cmds::REPLACE_COLOR_ID
             || id == "image.trim"
