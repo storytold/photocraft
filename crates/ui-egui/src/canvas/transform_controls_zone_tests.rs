@@ -58,16 +58,17 @@ fn assert_resize_quad(q: [[f64; 2]; 4], bounds: [f64; 4], at: [f64; 2]) {
 
 #[test]
 fn every_edge_resizes_from_inside_and_outside_with_a_matching_press() {
-    // Off the middle handles, on both halves of each edge and on opposite sides.
+    // Off the middle handles, on both halves of each edge and on opposite sides. The edge moves by the drag
+    // (9, 13) from either side of it: it does not jump to the pointer (#28326).
     for (at, expected, bounds) in [
-        ([150.0, 90.0], CursorIcon::ResizeVertical, [100.0, 103.0, 300.0, 220.0]),
-        ([250.0, 110.0], CursorIcon::ResizeVertical, [100.0, 123.0, 300.0, 220.0]),
-        ([150.0, 210.0], CursorIcon::ResizeVertical, [100.0, 100.0, 300.0, 223.0]),
-        ([250.0, 230.0], CursorIcon::ResizeVertical, [100.0, 100.0, 300.0, 243.0]),
-        ([90.0, 130.0], CursorIcon::ResizeHorizontal, [99.0, 100.0, 300.0, 220.0]),
-        ([110.0, 190.0], CursorIcon::ResizeHorizontal, [119.0, 100.0, 300.0, 220.0]),
-        ([290.0, 130.0], CursorIcon::ResizeHorizontal, [100.0, 100.0, 299.0, 220.0]),
-        ([310.0, 190.0], CursorIcon::ResizeHorizontal, [100.0, 100.0, 319.0, 220.0]),
+        ([150.0, 90.0], CursorIcon::ResizeVertical, [100.0, 113.0, 300.0, 220.0]),
+        ([250.0, 110.0], CursorIcon::ResizeVertical, [100.0, 113.0, 300.0, 220.0]),
+        ([150.0, 210.0], CursorIcon::ResizeVertical, [100.0, 100.0, 300.0, 233.0]),
+        ([250.0, 230.0], CursorIcon::ResizeVertical, [100.0, 100.0, 300.0, 233.0]),
+        ([90.0, 130.0], CursorIcon::ResizeHorizontal, [109.0, 100.0, 300.0, 220.0]),
+        ([110.0, 190.0], CursorIcon::ResizeHorizontal, [109.0, 100.0, 300.0, 220.0]),
+        ([290.0, 130.0], CursorIcon::ResizeHorizontal, [100.0, 100.0, 309.0, 220.0]),
+        ([310.0, 190.0], CursorIcon::ResizeHorizontal, [100.0, 100.0, 309.0, 220.0]),
     ] {
         let mut app = app([200, 120], 1.0);
         // Unlink the aspect ratio so a wrong resize axis cannot hide behind proportional scaling.
@@ -101,13 +102,12 @@ fn opposite_corners_switch_from_diagonal_to_edge_at_the_same_integer_offsets() {
             drag(&mut app, at);
             let q = app.ui.transform.as_ref().expect("corner and edge cursors start resizing").quad_array();
             let mut bounds = [100.0, 100.0, 300.0, 220.0];
-            // Corners follow the drag delta, retaining the press offset. Edge bands follow the
-            // pointer's corresponding coordinate; their opposite full edge stays fixed.
+            // Corners and edges move by the drag, retaining the press offset; the opposite edges stay fixed.
             if distance <= 7.0 || cursor == Cursor::System(CursorIcon::ResizeHorizontal) {
-                bounds[if outward[0] < 0.0 { 0 } else { 2 }] = if distance <= 7.0 { corner[0] + 9.0 } else { at[0] + 9.0 };
+                bounds[if outward[0] < 0.0 { 0 } else { 2 }] = corner[0] + 9.0;
             }
             if distance <= 7.0 || cursor == Cursor::System(CursorIcon::ResizeVertical) {
-                bounds[if outward[1] < 0.0 { 1 } else { 3 }] = if distance <= 7.0 { corner[1] + 13.0 } else { at[1] + 13.0 };
+                bounds[if outward[1] < 0.0 { 1 } else { 3 }] = corner[1] + 13.0;
             }
             assert_resize_quad(q, bounds, at);
         }
