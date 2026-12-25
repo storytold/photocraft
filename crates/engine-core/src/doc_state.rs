@@ -222,17 +222,18 @@ impl DocState {
         let multichannel = mode == ColorMode::Multichannel;
         let named_layer = self.active_layer.and_then(|id| self.doc.layer(id)).is_some_and(|layer| !self.doc.is_background(layer.id));
         // A composite Multichannel title names the first ink. Outside Multichannel, a Background
-        // title names the document mode, as does a selection of more than one colour component.
+        // title names the document mode. Several selected colour components are named by the first one
+        // in panel order, followed by dots: "a/8..." (#28561).
+        let colors = self.channel_view.color_selection(channel_cmds::color_count(&self.doc)).filter(|_| named_layer);
         let channel = match self.channel_view.target {
             ChannelTarget::Composite if multichannel => self.doc.channels.iter().find(|channel| channel.spot.is_some()).map(|channel| channel.name.as_str()),
             _ if !named_layer && !multichannel => None,
             ChannelTarget::Alpha(index) => self.doc.channels.get(index).map(|channel| channel.name.as_str()),
-            ChannelTarget::Color(index) if self.channel_view.selected_colors.iter().all(|&color| color == index) => {
-                channel_cmds::color_names(mode).get(index).copied()
-            }
+            ChannelTarget::Color(_) => colors.and_then(|colors| colors.indices().next()).and_then(|first| channel_cmds::color_names(mode).get(first).copied()),
             _ => None,
         };
-        format!("{}/{}", channel.unwrap_or(mode.short_name()), self.doc.depth.bits())
+        let dots = if colors.is_some_and(|colors| colors.len() > 1) { "..." } else { "" };
+        format!("{}/{}{dots}", channel.unwrap_or(mode.short_name()), self.doc.depth.bits())
     }
 
     /// Trim the history to its budget, counting the tiles only History panel snapshots hold

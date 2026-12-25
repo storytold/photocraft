@@ -325,8 +325,9 @@ pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, views: u
 
 /// Photoshop's tab title: "name @ 50% (Layer 1, RGB/8)" at `zoom` percent, with "(Layer 1, Layer Mask/8)" when the
 /// mask is targeted, "(Layer 1, Quick Mask/8)" in Quick Mask mode and "(Layer 1, Red/8)" or "(Layer 1, Alpha 1/8)"
-/// when a single colour or alpha channel is; the Background layer's name is omitted. The tab's modified mark shows
-/// unsaved changes, so the text carries none.
+/// when a single colour or alpha channel is; "(Layer 1, Red/8...)" names the first of several targeted colour channels
+/// (#28561). The Background layer's name is omitted. The tab's modified mark shows unsaved changes, so the text
+/// carries none.
 pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     use photocraft_engine::channel_cmds::ChannelTarget;
     let zoom = super::tools::display_zoom(app, i).map_or(zoom, |zoom| zoom * 100.0);
@@ -501,6 +502,10 @@ mod tabs_perspective_crop_close_tests;
 #[cfg(test)]
 #[path = "../tab_title_channel_target_tests.rs"]
 mod tab_title_channel_target_tests;
+
+#[cfg(test)]
+#[path = "../tab_title_several_channels_tests.rs"]
+mod tab_title_several_channels_tests;
 
 #[cfg(test)]
 #[path = "convert_profile_preview_title_tests.rs"]
