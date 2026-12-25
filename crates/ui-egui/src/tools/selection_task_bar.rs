@@ -1,5 +1,5 @@
-//! The selection's contextual task bar (#16752): while a pixel selection is active, a bar under the selection's
-//! bottom edge, left-aligned with it (under the canvas and centred when the selection covers the whole canvas).
+//! The selection's contextual task bar (#16752): while a pixel selection is active, a bar centred under
+//! the selection's bottom edge (#28378), so under the canvas when the selection covers all of it.
 //! Left to right:
 //!
 //! 1. the grip (the bar's);
@@ -7,13 +7,14 @@
 //!    Contract Selection, Feather Selection and Select and Mask, which run the Select menu's commands;
 //! 3. Invert selection (Select › Inverse);
 //! 4. Create mask from selection (Layer › Layer Mask › Reveal Selection);
-//! 5. Fill (Edit › Fill…);
-//! 6. New adjustment layer: an icon menu of Layer › New Adjustment Layer's entries;
-//! 7. the ••• menu (the bar's: Hide, Pin and Reset);
+//! 5. Fill selection: a menu of fills (#29038), three that open Edit › Fill on their contents and five that fill at once;
+//! 6. New adjustment layer: brings the Adjustments panel to the front (`window.panel.adjustments`, shown);
+//! 7. the ••• menu (the bar's: Hide, Reset and Pin);
 //! 8. Deselect (Select › Deselect).
 //!
 //! The reference's generative buttons are left out. The bar steps aside for the Crop tool, a Free Transform box, a
-//! text edit and the bars of shape layers, frames and the Adjustment Brush; it takes the image layer bar's place.
+//! text edit and the bars of type layers, frames and the Adjustment Brush; it takes the place of the image layer bar
+//! and of the shape layer bar (#29026).
 
 use craft::behavior::IconId;
 use craft::behavior::kurbo::Point;
@@ -38,6 +39,33 @@ const MODIFY: [(&str, &str); 7] = [
     ("Select and Mask…", "select.selectAndMask"),
 ];
 
+/// Fill selection's entries, top to bottom, with the `edit.fill` contents each fills with (#29038).
+const FILLS: [(&str, &str); 8] = [
+    ("Content-Aware Fill…", "contentAware"),
+    ("Fill Color…", "color"),
+    ("Fill Pattern…", "pattern"),
+    ("Foreground Color", "foreground"),
+    ("Background Color", "background"),
+    ("Black", "black"),
+    ("White", "white"),
+    ("50% Gray", "gray"),
+];
+
+/// Runs Fill selection's entry for `contents`: the first three open Edit › Fill on it, the others fill at once.
+fn fill_with(app: &mut PhotocraftApp, ctx: &egui::Context, contents: &'static str) {
+    if matches!(contents, "contentAware" | "color" | "pattern") {
+        crate::fill_ui::open_on(app, contents);
+        return;
+    }
+    let params = crate::fill_ui::params_for(app, contents);
+    if let Err(e) = crate::menus::invoke(app, ctx, crate::fill_ui::COMMAND, params) {
+        crate::notices::error(app, e);
+    }
+}
+
+/// New adjustment layer's command. The bar runs it with `show`, so a panel already in front stays open.
+const ADJUSTMENTS_PANEL: &str = "window.panel.adjustments";
+
 /// The bar shows: Window › Contextual Task Bar ticked, no dialog, the chrome not hidden by Tab, no Free Transform
 /// box, not the Crop tool, no text edit, and no other bar that has the canvas.
 fn wanted(app: &PhotocraftApp) -> bool {
@@ -48,7 +76,6 @@ fn wanted(app: &PhotocraftApp) -> bool {
         && app.ui.tool != Tool::Crop
         && app.ui.text_edit.is_none()
         && !crate::transform_task_bar::eligible(app)
-        && !crate::shape_task_bar::eligible(app)
         && !crate::tools::type_tool::task_bar::eligible(app)
         && crate::frame_tool::task_bar::wanted(app).is_none()
         && !crate::tools::adjustment_brush::task_bar_eligible(app)
@@ -68,21 +95,30 @@ fn on_canvas(selection: &photocraft_raster::Surface, bounds: photocraft_geom::Re
 /// Whether the bar can show now: [`wanted`] and a pixel selection with pixels on the canvas. `ui.inspect` checks it,
 /// so a bar that can no longer show does not report last frame's rect.
 pub fn eligible(app: &PhotocraftApp) -> bool {
-    if !wanted(app) {
-        return false;
-    }
+    wanted(app) && selected_on_canvas(app)
+}
+
+/// Whether the active document has a pixel selection with pixels on the canvas, one this bar can sit under. The
+/// shape layer's bar steps aside for it.
+pub(crate) fn selected_on_canvas(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
     let Some(selection) = st.doc.selection.as_ref() else { return false };
     !on_canvas(selection, app.known_bounds(bounds_key(st.doc.id.0), selection), st.doc.bounds()).is_empty()
 }
 
-/// The selection's part on the canvas and whether that is the whole canvas, for the active document.
-fn anchor(app: &mut PhotocraftApp) -> Option<(u64, photocraft_geom::Rect, bool)> {
+/// Caches the active selection's bounds for [`selected_on_canvas`], which can only read the cache: a bar that asks it
+/// each frame calls this first, or a selection off the canvas is scanned every time.
+pub(crate) fn cache_selection_bounds(app: &mut PhotocraftApp) {
+    let _ = anchor(app);
+}
+
+/// The active document's id and the selection's part on its canvas.
+fn anchor(app: &mut PhotocraftApp) -> Option<(u64, photocraft_geom::Rect)> {
     let st = app.session.active()?;
     let (doc, canvas) = (st.doc.id.0, st.doc.bounds());
     let selection = st.doc.selection.clone()?;
     let bounds = on_canvas(&selection, app.cached_bounds(bounds_key(doc), &selection), canvas);
-    (!bounds.is_empty()).then_some((doc, bounds, bounds == canvas))
+    (!bounds.is_empty()).then_some((doc, bounds))
 }
 
 /// Shows the bar under the active document's selection, inside `area` (the canvas body's rect). Returns whether it
@@ -92,37 +128,36 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     if !wanted(app) || crate::view_cmds::chrome_hiding_in(app, ui) {
         return false;
     }
-    let Some((doc, b, whole)) = anchor(app) else { return false };
+    let Some((doc, b)) = anchor(app) else { return false };
     let (x0, y0, x1, y1) = (f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1));
     let corners = [Point::new(x0, y0), Point::new(x1, y0), Point::new(x1, y1), Point::new(x0, y1)];
-    // A whole-canvas selection puts the bar under the canvas, centred, as the image layer bar sits.
-    let align = if whole { Align::Center } else { Align::Start };
     // A new or changed selection is a new context: an unpinned bar that was moved goes back under it.
     app.ui.enter_task_bar_context(TaskBarContext::Selection { doc, bounds: [b.x0, b.y0, b.x1, b.y1] });
     let enabled = |id: &str| crate::menus::is_enabled(app, id);
     let modify: Vec<Entry<&'static str>> = MODIFY.iter().map(|(label, id)| Entry::new(*id, tl!(label).to_string()).enabled(enabled(id))).collect();
-    let adjustments: Vec<Entry<&'static str>> = crate::menu_catalog::CATALOG
-        .iter()
-        .filter(|(path, ..)| *path == ["Layer", "New Adjustment Layer"])
-        .map(|(_, label, _, id)| if *id == "---" { Entry::separator() } else { Entry::new(*id, tl!(label).to_string()).enabled(enabled(id)) })
-        .collect();
     let [invert, mask, fill, deselect] = ["select.inverse", "layer.layerMask.revealSelection", "edit.fill", "select.deselect"].map(enabled);
+    let greyed = crate::fill_ui::greyed_contents(app);
+    let fills: Vec<Entry<&'static str>> =
+        FILLS.iter().map(|(label, contents)| Entry::new(*contents, tl!(label).to_string()).enabled(fill && !greyed.contains(contents))).collect();
+    let mut fill_picked = None;
     let mut place = app.ui.panels.task_bar;
-    let shown = TaskBar::new(tl!("Contextual Task Bar"), &corners, Bind::bound(&mut place)).side(Side::Below, align).show(ui, area, |ui, cx| {
+    let shown = TaskBar::new(tl!("Contextual Task Bar"), &corners, Bind::bound(&mut place)).side(Side::Below, Align::Center).show(ui, area, |ui, cx| {
         let mut picked = None;
         let menu = IconButton::new(IconId::new("brush")).label(tl!("Modify selection")).popup(PopupKind::Menu).show(ui);
         picked = Menu::new(tl!("Modify selection").to_string()).opened_by(&menu, Trigger::Click).pick(ui, &modify).picked.or(picked);
         for (icon, label, id, on) in [
             ("adjustment_invert", tl!("Invert selection"), "select.inverse", invert),
             ("layer_mask", tl!("Create mask from selection"), "layer.layerMask.revealSelection", mask),
-            ("paint_bucket", tl!("Fill"), "edit.fill", fill),
         ] {
             if IconButton::new(IconId::new(icon)).label(label).enabled(on).show(ui).clicked() {
                 picked = Some(id);
             }
         }
-        let menu = IconButton::new(IconId::new("adjustment_layer")).label(tl!("New adjustment layer")).popup(PopupKind::Menu).show(ui);
-        picked = Menu::new(tl!("New adjustment layer").to_string()).opened_by(&menu, Trigger::Click).pick(ui, &adjustments).picked.or(picked);
+        let menu = IconButton::new(IconId::new("paint_bucket")).label(tl!("Fill selection")).enabled(fill).popup(PopupKind::Menu).show(ui);
+        fill_picked = Menu::new(tl!("Fill selection").to_string()).opened_by(&menu, Trigger::Click).pick(ui, &fills).picked;
+        if IconButton::new(IconId::new("adjustment_layer")).label(tl!("New adjustment layer")).show(ui).clicked() {
+            picked = Some(ADJUSTMENTS_PANEL);
+        }
         cx.more_menu(ui);
         if Button::new(tl!("Deselect")).enabled(deselect).show(ui).clicked() {
             picked = Some("select.deselect");
@@ -136,11 +171,20 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     }
     let r = shown.output.rect;
     app.ui.task_bar_shown = Some([r.min.x, r.min.y, r.max.x, r.max.y]);
+    if let Some(contents) = fill_picked {
+        let ctx = ui.ctx().clone();
+        fill_with(app, &ctx, contents);
+    }
     if let Some(id) = shown.inner.flatten() {
         let ctx = ui.ctx().clone();
-        if let Err(e) = crate::menus::invoke(app, &ctx, id, json!({})) {
+        let params = if id == ADJUSTMENTS_PANEL { json!({"show": true}) } else { json!({}) };
+        if let Err(e) = crate::menus::invoke(app, &ctx, id, params) {
             crate::notices::error(app, e);
         }
     }
     true
 }
+
+#[cfg(test)]
+#[path = "../task_bar_selection_fill_tests.rs"]
+mod task_bar_selection_fill_tests;

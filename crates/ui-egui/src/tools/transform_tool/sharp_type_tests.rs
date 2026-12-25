@@ -246,3 +246,90 @@ fn a_dropped_job_stops_before_it_sets_the_type_again() {
     assert_eq!(dropped.expect("the scaled box wants the type set again").err().as_deref(), Some("canceled"));
     assert_eq!(asked.get(), 1, "a dropped job sets nothing again");
 }
+
+/// Adds a layer over the type that covers the document, in `blend`, and selects the type again.
+fn add_layer_over_the_type(app: &mut PhotocraftApp, blend: photocraft_color::BlendMode) -> LayerId {
+    let type_layer = app.session.active().unwrap().active_layer.unwrap();
+    let mut band = photocraft_doc::Layer::raster("band", photocraft_color::PixelFormat::RGBA8);
+    band.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 800, 400), &[0.5, 0.9, 0.4, 1.0]);
+    band.blend = blend;
+    let id = band.id;
+    app.session
+        .edit("add", |doc: &mut Document, _| {
+            doc.layers.push(band);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("layer.select", json!({ "layer": type_layer.0 })).unwrap();
+    id
+}
+
+/// The tallest alpha among the moving texels: the type's own opacity is not in them while a composite lays it on.
+fn most_opaque(app: &PhotocraftApp) -> f32 {
+    moving_alpha(app).0.into_iter().fold(0.0, f32::max)
+}
+
+/// Free Transform on the type, under a layer that blends with it at half the type's opacity, with its preview ready.
+fn open_under_a_blended_layer() -> (Harness, LayerId) {
+    let mut app = type_app(10.0);
+    let above = add_layer_over_the_type(&mut app, photocraft_color::BlendMode::Multiply);
+    let type_layer = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("half", |doc: &mut Document, _| {
+            doc.layer_mut(type_layer).unwrap().opacity = 0.5;
+            Ok(())
+        })
+        .unwrap();
+    let mut h = harness(app);
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(preview_ready(h.state()));
+    (h, above)
+}
+
+/// #27067: a layer over the type that blends with it composites the type in its place, which takes the texels at any
+/// size: scaled up, the type is set again as it is under a Normal layer, and its texels are read as the composite takes
+/// them, without the opacity it lays on itself.
+#[test]
+fn type_under_a_blended_layer_is_set_again_when_scaled_up() {
+    let (mut h, _) = open_under_a_blended_layer();
+    assert!(h.state().transform_preview.as_ref().unwrap().bare, "the composite lays the opacity on");
+    let before = h.state().transform_preview.as_ref().unwrap().textures.size();
+    assert!(most_opaque(h.state()) > 0.9, "the texels are read bare");
+
+    h.state_mut().ui.transform.as_mut().unwrap().edit_box(|b| *b = b.scaled_about_pivot(8.0, 8.0));
+    settle(&mut h);
+    let after = h.state().transform_preview.as_ref().unwrap().textures.size();
+    assert!(after[0] * after[1] > 16 * before[0] * before[1], "the texels follow the box's scale: {before:?} -> {after:?}");
+    assert!(most_opaque(h.state()) > 0.9, "still read bare: the composite applies the opacity once");
+    let (composite, _) = crate::tools::transform_tool::styled_composite(h.state(), 1.0).expect("composited in its place");
+    // Half of the type's colour over what is under it: the darkest pixel keeps about half of the white Background.
+    let darkest = composite.pixels.iter().filter(|p| p.a() == 255).map(|p| p.r().max(p.g()).max(p.b())).min().expect("opaque pixels");
+    assert!((100..=155).contains(&darkest), "the type's opacity applies once in the composite: {darkest}");
+}
+
+/// The layer over the type goes back to Normal while the box is open: the type is set again at the box's scale too,
+/// and the canvas tints its texels with the opacity, so they don't hold it as well.
+#[test]
+fn type_is_set_again_once_the_layer_over_it_is_normal_again() {
+    let (mut h, above) = open_under_a_blended_layer();
+    let before = h.state().transform_preview.as_ref().unwrap().textures.size();
+    h.state_mut()
+        .session
+        .edit("normal", |doc: &mut Document, _| {
+            doc.layer_mut(above).unwrap().blend = photocraft_color::BlendMode::Normal;
+            Ok(())
+        })
+        .unwrap();
+    h.run_steps(2);
+    assert!(!h.state().transform_preview.as_ref().unwrap().bare, "nothing composites the type any more");
+    h.state_mut().ui.transform.as_mut().unwrap().edit_box(|b| *b = b.scaled_about_pivot(8.0, 8.0));
+    settle(&mut h);
+    let after = h.state().transform_preview.as_ref().unwrap().textures.size();
+    assert!(after[0] * after[1] > 16 * before[0] * before[1], "set again: {before:?} -> {after:?}");
+    assert!(most_opaque(h.state()) > 0.9, "the texels leave the opacity to the tint: it applies once");
+    let tint = h.state().transform_preview.as_ref().unwrap().opacity;
+    assert!(tint < 0.6, "the canvas tints them with the type's opacity: {tint}");
+}

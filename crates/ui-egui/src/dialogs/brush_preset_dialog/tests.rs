@@ -47,7 +47,7 @@ fn ok_saves_under_the_name_with_the_boxes_as_set() {
     assert_eq!((f.bool("captureSize"), f.bool("toolSettings"), f.bool("color")), (Some(false), Some(true), Some(false)));
     // Include Color waits for Include Tool Settings.
     set(h.state_mut(), id, "toolSettings", json!(false)).unwrap();
-    assert!(set(h.state_mut(), id, "color", json!(true)).is_err(), "Include Color is greyed out");
+    assert!(set(h.state_mut(), id, "color", json!(true)).is_err(), "Include Color is hidden");
     set(h.state_mut(), id, "toolSettings", json!(true)).unwrap();
     set(h.state_mut(), id, "color", json!(true)).unwrap();
     set(h.state_mut(), id, "captureSize", json!(true)).unwrap();

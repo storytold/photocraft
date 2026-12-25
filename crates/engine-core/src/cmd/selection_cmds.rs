@@ -696,7 +696,7 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let padded = if pad == 0 { m } else { pad_mask(&m, w, h, pad, at_bounds) };
     let out = match op {
         "expand" => sel::expand(&padded, pw, ph, r),
-        "contract" => sel::contract(&padded, pw, ph, r),
+        "contract" => sel::contract_octagon(&padded, pw, ph, r),
         "border" => sel::border(&padded, pw, ph, r),
         "smooth" => sel::smooth(&padded, pw, ph, r),
         _ => sel::feather(&padded, pw, ph, r),
@@ -707,7 +707,8 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         "contract" => "Contract Selection",
         "border" => "Border Selection",
         "smooth" => "Smooth Selection",
-        _ => "Feather Selection",
+        // The reference names Feather's step "Feather"; "Feather Selection" is its dialog's title only (#29826).
+        _ => "Feather",
     };
     set_selection(s, label, area, out, SelectionMode::Replace)
 }
@@ -1088,3 +1089,6 @@ mod wand_rgb_channel_tests;
 #[cfg(test)]
 #[path = "polygon_lasso_off_canvas_selection_tests.rs"]
 mod polygon_lasso_off_canvas_selection_tests;
+
+#[cfg(test)]
+mod feather_history_name_tests;
