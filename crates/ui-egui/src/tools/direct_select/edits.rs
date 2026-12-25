@@ -20,12 +20,11 @@ use crate::state::Tool;
 
 /// The pointer of one overlay pass in document pixels: where a primary press of the pass went
 /// down on this canvas, where the pass's release went up (the latest position without one), and whether
-/// the pass has a primary press anywhere and a primary release.
+/// the pass has a primary release.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct PassPointer {
     pub(crate) press: Option<Point>,
     pub(crate) release: Option<Point>,
-    pub(crate) pressed: bool,
     pub(crate) released: bool,
 }
 
@@ -33,7 +32,7 @@ impl PassPointer {
     /// The pointer of `frame` on the canvas of `view`; a press elsewhere is none of this canvas's.
     pub(crate) fn of(frame: &craft::ui::runtime::pointer::PointerFrame, view: &CanvasView) -> Self {
         let press = frame.press.filter(|p| p.button == PointerButton::Primary && view.rect.contains(p.origin)).map(|p| view.to_doc(p.origin));
-        Self { press, release: frame.pick_pos.map(|p| view.to_doc(p)), pressed: frame.press.is_some(), released: frame.release == Some(PointerButton::Primary) }
+        Self { press, release: frame.pick_pos.map(|p| view.to_doc(p)), released: frame.release == Some(PointerButton::Primary) }
     }
 }
 
@@ -45,11 +44,9 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
     }
     if pointer.press.is_some() {
         app.ui.direct_selection.press_at = pointer.press;
-    }
-    if pointer.pressed {
         // The press selects what it lands on, unless that is selected already: then the part under it names the path.
         let hit = output.select.as_ref().and_then(|s| s.path).or_else(|| output.hover.as_ref().map(|h| h.path()));
-        app.ui.direct_selection.pressed = hit.filter(|_| pointer.press.is_some() && !output.pressed_empty).and_then(|key| known(key, refs));
+        app.ui.direct_selection.pressed = hit.filter(|_| !output.pressed_empty).and_then(|key| known(key, refs));
     }
     let mut commit = false;
     let mut dragged = false;
@@ -108,37 +105,44 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
         // refused commit keeps the draft and says why.
         crate::vector_ui::pen_commit(app, false);
     }
-    if pointer.released {
-        activate_clicked(app, output.clicked_empty);
+    // A press that ends elsewhere is no click; the release also reaches the passes of the document's other canvases.
+    if pointer.released
+        && let Some((press, release)) = app.ui.direct_selection.press_at.zip(pointer.release)
+        && press.distance(release) <= crate::path_components::press_tolerance(app)
+    {
+        activate_clicked(app, press, output.clicked_empty);
     }
 }
 
 /// A Direct Selection click on another layer's shape makes that layer the active one (#33489): on its path (`pressed`),
 /// or inside it, where the overlay reports a click off every path (`off_paths`). It waits for the release, as the
 /// overlay's parts go by the order of the paths, which the active layer changes: a drag would lose its press.
-fn activate_clicked(app: &mut PhotocraftApp, off_paths: bool) {
+fn activate_clicked(app: &mut PhotocraftApp, at: Point, off_paths: bool) {
     let pressed = app.ui.direct_selection.pressed.take();
-    if app.ui.tool != Tool::DirectSelection {
+    // The Pen path being drawn belongs to the layer it began on.
+    if app.ui.tool != Tool::DirectSelection || app.ui.pen.is_some() {
         return;
     }
-    let (id, on_target) = match (pressed, app.ui.direct_selection.press_at) {
-        (Some(PathRef::Layer(id)), _) => (photocraft_doc::LayerId(id), false),
-        (None, Some(at)) if off_paths => {
-            let (at, tol) = ([at.x, at.y], crate::path_components::press_tolerance(app));
-            let Some(id) = crate::vector_ui::path_selection_pick(app, at, tol) else { return };
-            (id, crate::path_components::on_target(app, at, tol))
-        }
-        _ => return,
+    let at = [at.x, at.y];
+    let id = match pressed {
+        Some(PathRef::Layer(id)) => Some(photocraft_doc::LayerId(id)),
+        // The overlay takes the clicks near an outline, so this one has to be inside the shape, not in a hole of it.
+        None if off_paths => crate::vector_ui::path_selection_pick(app, at, 0.0).filter(|id| {
+            let r = PathRef::Layer(id.0);
+            super::path_of(app, &r).is_some_and(|path| crate::path_components::lands_on(r, &path, at, 0.0))
+        }),
+        _ => None,
     };
-    let Some(st) = app.session.active() else { return };
+    let (Some(id), Some(st)) = (id, app.session.active()) else { return };
     let offered = app.ui.tool_options.path_select_all_layers || st.is_layer_selected(id);
     if st.active_layer == Some(id) || !offered || !super::writable(app, &PathRef::Layer(id.0)) {
         return;
     }
+    let in_target = pressed.is_none() && crate::path_components::on_target(app, at, 0.0);
     let selection = std::mem::take(&mut app.ui.direct_selection);
     let kept = super::still_valid(app, &selection);
-    // The shape's path takes over from a path picked in the Paths panel, unless the click is inside that one.
-    if !on_target {
+    // The shape's path takes over from a path picked in the Paths panel, unless the click is inside both.
+    if !in_target {
         app.ui.selected_path = None;
         app.ui.selected_path_saved = false;
     }

@@ -838,11 +838,15 @@ fn a_click_on_another_layers_shape_makes_its_layer_active() {
     let active = |app: &PhotocraftApp| app.session.active().unwrap().active_layer;
     let n = steps(&app);
 
+    app.ui.tool_options.path_select_all_layers = false;
+    click(&mut app, [20.0, 40.0], Modifiers::NONE);
+    assert_eq!(active(&app), Some(right), "Select: Active Layers");
+    app.ui.tool_options.path_select_all_layers = true;
     click(&mut app, [20.0, 40.0], Modifiers::NONE);
     assert_eq!(active(&app), Some(left), "on the side of the shape");
     assert_eq!(app.ui.selected_path, None, "the shape's path is the target now");
     assert_eq!(app.ui.direct_selection.target, Some(PathRef::Layer(left.0)));
-    assert!(super::still_valid(&app, &app.ui.direct_selection), "the clicked segment stays selected");
+    assert!(app.ui.direct_selection.segment.is_some() && super::still_valid(&app, &app.ui.direct_selection), "the clicked segment stays selected");
 
     click(&mut app, [150.0, 50.0], Modifiers::NONE);
     assert_eq!(active(&app), Some(right), "inside the shape");
