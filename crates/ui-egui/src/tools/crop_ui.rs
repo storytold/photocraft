@@ -64,16 +64,18 @@ pub(crate) fn delete_forced(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| photocraft_engine::image_cmds::crop_deletes_always(st.doc.mode))
 }
 
-/// Why the Fill select's Content-Aware Fill entry is greyed, `None` while it can be picked (#17686): it synthesises
-/// pixels on a plain pixel layer, or on the Background when that is the only layer. Any other active layer (a smart
-/// object, a shape, type or adjustment layer), or the Background with other layers, greys it. `None` without a
-/// document or an active layer and with several layers selected (not measured), which keep the entry as it is.
+/// Why the Fill select's Content-Aware Fill entry is greyed, `None` while it can be picked (#17686): it needs exactly
+/// one selected layer (#28492), and that layer is a plain pixel layer, or the Background when that is the only layer.
+/// Any other layer (a smart object, a shape, type or adjustment layer), the Background with other layers, several
+/// selected layers of any kind or no selected layer greys it. `None` without a document, which keeps the entry as it is.
 pub(crate) fn content_aware_unavailable(app: &PhotocraftApp) -> Option<String> {
     let st = app.session.active()?;
     if st.selected_layers().len() > 1 {
-        return None;
+        return Some("Content-Aware Fill is unavailable with more than one layer selected".to_string());
     }
-    let layer = st.doc.layer(st.active_layer()?)?;
+    let Some(layer) = st.active_layer().and_then(|id| st.doc.layer(id)) else {
+        return Some("Content-Aware Fill is unavailable with no layer selected".to_string());
+    };
     if !matches!(layer.content, photocraft_doc::LayerContent::Raster(_)) {
         let kind = layer.content.kind_name().to_lowercase();
         return Some(format!("Content-Aware Fill is unavailable with {} {kind} layer active", layer.content.article()));
@@ -495,6 +497,7 @@ pub(crate) fn available_while_pending(id: &str) -> bool {
             | "edit.toggleLastState"
             | "edit.search"
             | "image.crop"
+            | "updates.status"
     )
 }
 

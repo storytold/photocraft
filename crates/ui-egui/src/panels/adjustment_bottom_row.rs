@@ -29,10 +29,10 @@ pub(crate) struct PreviousState {
     found: Adjustment,
     /// The document revision the settings were last compared at.
     seen: u64,
-    /// Whether the settings changed since the record started or Threshold was reset.
+    /// Whether the settings changed since the record started or a Posterize or Threshold layer was reset.
     changed: bool,
-    /// The level to compare after Reset. Holding View previous still uses `found`.
-    threshold_reset: Option<f32>,
+    /// Posterize and Threshold: the settings to compare with after Reset. Holding View previous still uses `found`.
+    reset_to: Option<Adjustment>,
     /// The frame View previous state was last held in; `None` while it is not held.
     held: Option<u64>,
     /// The document shown while held, with its key.
@@ -49,17 +49,14 @@ fn follow(app: &mut PhotocraftApp, id: LayerId) -> bool {
         Some(p) => {
             if p.seen != revision {
                 p.seen = revision;
-                p.changed |= match (p.threshold_reset, adj) {
-                    (Some(reset), Adjustment::Threshold { level }) => *level != reset,
-                    _ => p.found != *adj,
-                };
+                p.changed |= p.reset_to.as_ref().unwrap_or(&p.found) != adj;
             }
             p.changed
         }
         None => {
             let found = adj.clone();
             app.adjust_previous =
-                Some(PreviousState { doc, layer: id, hidden, found, seen: revision, changed: false, threshold_reset: None, held: None, shown: None });
+                Some(PreviousState { doc, layer: id, hidden, found, seen: revision, changed: false, reset_to: None, held: None, shown: None });
             false
         }
     }
@@ -130,10 +127,10 @@ pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: 
         }
         if reset_result.is_ok()
             && let Some(layer) = app.session.active().and_then(|s| s.doc.layer(id))
-            && let LayerContent::Adjustment(Adjustment::Threshold { level }) = &layer.content
+            && let LayerContent::Adjustment(now @ (Adjustment::Posterize { .. } | Adjustment::Threshold { .. })) = &layer.content
             && let Some(p) = app.adjust_previous.as_mut()
         {
-            p.threshold_reset = Some(*level);
+            p.reset_to = Some(now.clone());
             p.changed = false;
         }
     }
@@ -192,3 +189,7 @@ fn preview_key(revision: u64, layer: LayerId) -> u64 {
 #[cfg(test)]
 #[path = "threshold_layer_reset_buttons_tests.rs"]
 mod threshold_layer_reset_buttons_tests;
+
+#[cfg(test)]
+#[path = "posterize_layer_reset_buttons_tests.rs"]
+mod posterize_layer_reset_buttons_tests;

@@ -208,7 +208,11 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     if id == "file.automate.batch" {
         crate::menus::view_cmds::dialogs::batch_recorded_values(&mut values);
     }
+    let seeded = crate::menus::seed_frame_size(app, id, &mut values);
     let dialog = open_step_editor(app, id, &values)?;
+    if let Some(seeded) = seeded {
+        crate::menus::keep_frame_opened_size(app, id, seeded);
+    }
     if !crate::sizing::is_sizing(id) {
         let refused = fill_editor(app, dialog, &values);
         if id == "file.automate.batch" {
@@ -629,6 +633,16 @@ impl ActionRunner for ShellRunner<'_> {
             _ if actions_cmds::shell_view_command(id) => {
                 app.sync_views();
                 app.run_typed(id, p.clone())
+            }
+            // A step that switches tabs limits the tab's view, as the command does outside an action (#28289).
+            "document.activate" => {
+                let before = crate::view_cmds::BeforeActivation::capture(app);
+                let r = app.session.execute(id, p.clone());
+                if r.is_ok() {
+                    app.sync_views();
+                    crate::view_cmds::limit_activated_tab(app, &before);
+                }
+                r
             }
             // An explicit vector paste needs the original OS source, not just an old pixel copy.
             "edit.paste" if p.get("as").is_some() => app.run_typed(id, p.clone()),
