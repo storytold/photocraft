@@ -205,6 +205,75 @@ fn closing_free_transform_hands_the_bar_back_to_the_selection() {
     }
 }
 
+/// The box Transform On Drop puts on a dropped patch has this bar, not the selection's, which covered the box and
+/// deselected on a click in it (#33101).
+#[test]
+fn a_dropped_patch_box_has_the_transform_bar_below_it() {
+    let mut h = harness_tool(Tool::ContentAwareMove);
+    h.state_mut().run("select.rect", json!({"x": 120, "y": 100, "width": 40, "height": 40})).unwrap();
+    h.run_steps(4);
+    assert!(h.query_by_label("Deselect").is_some());
+    assert!(crate::cam_transform::begin(h.state_mut(), [80, 50]));
+    h.run_steps(4);
+    let before = history(&h);
+    assert!(h.query_by_label("Deselect").is_none());
+
+    let xf = view(h.state());
+    let at = Rect::from_points(&h.state().ui.cam_transform.as_ref().unwrap().session.quad().map(|p| xf.to_screen(p)));
+    let shown: [f32; 4] = serde_json::from_value(bar(&mut h)["rect"].clone()).unwrap();
+    assert!(shown[1] > at.bottom(), "{shown:?} below {at:?}");
+
+    // A drag from the centre of the box moves it.
+    let place = |h: &AppHarness| crate::cam_transform::placement(h.state().ui.cam_transform.as_ref().unwrap()).unwrap();
+    h.drag_at(at.center());
+    h.run_steps(1);
+    h.hover_at(at.center() + egui::vec2(0.0, 30.0));
+    h.run_steps(1);
+    h.drop_at(at.center() + egui::vec2(0.0, 30.0));
+    h.run_steps(4);
+    let dragged = place(&h);
+    assert!(dragged.offset[1] > 50, "{dragged:?}");
+
+    click(&mut h, "Rotate 90° Clockwise");
+    assert_eq!((place(&h).rotate, history(&h)), (90.0, before), "the box turns, the document waits");
+    click(&mut h, "Cancel");
+    assert!(!crate::cam_transform::active(h.state()));
+    assert_eq!(history(&h), before);
+    assert!(h.query_by_label("Deselect").is_some(), "the selection is kept and has its bar back");
+
+    assert!(crate::cam_transform::begin(h.state_mut(), [80, 50]));
+    h.run_steps(4);
+    click(&mut h, "Flip Vertical");
+    click(&mut h, "Done");
+    assert!(!crate::cam_transform::active(h.state()));
+    let (id, params) = h.state().session.journal.last().unwrap();
+    assert_eq!((id.as_str(), &params["offset"], &params["scaleY"]), ("paint.contentAwareMove", &json!([80, 50]), &json!(-100.0)));
+}
+
+/// A second drop onto the same spot is a new context even when no other bar was shown in between, so an unpinned bar
+/// dragged away returns to its place (#33101).
+#[test]
+fn a_repeated_drop_is_a_new_task_bar_context() {
+    let mut h = harness_tool(Tool::ContentAwareMove);
+    h.state_mut().run("select.rect", json!({"x": 120, "y": 100, "width": 40, "height": 40})).unwrap();
+    assert!(crate::cam_transform::begin(h.state_mut(), [80, 50]));
+    h.run_steps(4);
+    let doc = h.state().session.active().unwrap().doc.id.0;
+    let first = h.state().ui.cam_transform.as_ref().unwrap().id;
+    assert_eq!(h.state().ui.task_bar_track.context, crate::state::TaskBarContext::DroppedPatch { doc, session: first });
+    drag_task_bar_grip(&mut h);
+    assert!(h.state().ui.panels.task_bar.offset.is_some(), "the unpinned bar was dragged away");
+
+    // Cancel and drop again onto the same spot before any frame shows another bar.
+    crate::cam_transform::cancel(h.state_mut());
+    assert!(crate::cam_transform::begin(h.state_mut(), [80, 50]));
+    let second = h.state().ui.cam_transform.as_ref().unwrap().id;
+    assert_ne!(first, second);
+    h.run_steps(4);
+    assert_eq!(h.state().ui.task_bar_track.context, crate::state::TaskBarContext::DroppedPatch { doc, session: second });
+    assert_eq!(h.state().ui.panels.task_bar.offset, None, "the bar of the new box is back in its place");
+}
+
 /// The unpinned bar hangs the current shared TaskBar section gap below the actual quad, centred on it.
 #[test]
 fn transform_task_bar_tracks_the_rotated_quad() {

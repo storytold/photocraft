@@ -1181,7 +1181,7 @@ pub(crate) const TASK_BAR_CLICK: &str = "_taskBar";
 /// upright and both side edges level (a quarter turn either way), Flip Vertical mirrors along the
 /// box's own X axis and Flip Horizontal along its Y; other angles, and a skewed or distorted box
 /// with any edge off that shape (#20787), flip along the box's own axes as before.
-pub(super) fn on_screen(preset: TransformPreset, b: &BoxState) -> TransformPreset {
+pub(crate) fn on_screen(preset: TransformPreset, b: &BoxState) -> TransformPreset {
     let q = &b.quad;
     // The edge's angle off the horizontal, folded into 0..=90 degrees; `None` for a collapsed edge.
     let tilt = |from: usize, to: usize| {
