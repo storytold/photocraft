@@ -7,6 +7,7 @@
 
 use photocraft_color::ColorMode;
 use photocraft_geom::Rect;
+use photocraft_raster::Surface;
 
 use crate::Ctx;
 use crate::fxutil::{MAXC, box_blur_n, gauss_blur_n, rgba, set_rgba};
@@ -201,6 +202,32 @@ pub(crate) fn reduce_noise(src: &Image, out: Rect, ctx: &Ctx, spec: &DenoiseSpec
         }
     }
     res
+}
+
+/// In RGB, weakens the colour part of Reduce Noise's change by the strength of the selection. The mix with the source
+/// that follows weakens all of it by the same strength, so along a soft edge the change of brightness follows the
+/// strength and the change of colour its square, as measured (#31786).
+pub(crate) fn fade_colour_change(data: &mut [f32], t: Rect, sel: &Surface, src: &Image, ctx: &Ctx) {
+    if ctx.mode != ColorMode::Rgb {
+        return;
+    }
+    let (w, mask, step) = (t.width() as usize, sel.read_region(t), sel.channels().max(1));
+    for (i, px) in data.chunks_exact_mut(src.ch.max(1)).enumerate() {
+        let k = mask.get(i * step).copied().unwrap_or(0.0);
+        let [r, g, b, ..] = px else { return };
+        if k <= 0.0 || k >= 1.0 {
+            continue;
+        }
+        let (x, y) = (t.x0 + (i % w) as i32, t.y0 + (i / w) as i32);
+        let change = [*r - src.get(x, y, 0), *g - src.get(x, y, 1), *b - src.get(x, y, 2)];
+        let brightness = 0.299 * change[0] + 0.587 * change[1] + 0.114 * change[2];
+        for (v, change) in [r, g, b].into_iter().zip(change) {
+            let faded = *v - (change - brightness) * (1.0 - k);
+            if faded.is_finite() {
+                *v = faded;
+            }
+        }
+    }
 }
 
 #[cfg(test)]

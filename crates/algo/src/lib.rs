@@ -1658,6 +1658,9 @@ fn apply_tiled_with_impl(
             return (*t, TileData::Samples(Vec::new()));
         };
         if let Some(sel) = selection {
+            if matches!(params, FilterParams::ReduceNoise { .. }) {
+                denoise::fade_colour_change(&mut data, *t, sel, src, &ctx);
+            }
             mix_selection(&mut data, *t, sel, src, fmt.alpha);
         }
         tick();
@@ -1951,6 +1954,8 @@ mod selected_alpha_tests {
 #[cfg(test)]
 mod custom_zero_matrix_tests;
 #[cfg(test)]
+mod deinterlace_interpolation_tests;
+#[cfg(test)]
 mod filter_gallery_graphic_pen_tests;
 #[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;
@@ -1958,6 +1963,5 @@ mod filter_gallery_texturizer_relief_tests;
 mod paint_bucket_alpha_edge_tests;
 #[cfg(test)]
 mod paint_bucket_transparent_seed_tests;
-
 #[cfg(test)]
-mod deinterlace_interpolation_tests;
+mod reduce_noise_feather_tests;
