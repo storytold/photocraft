@@ -85,6 +85,7 @@ fn enter_puts_the_work_path_away_until_its_row_is_selected_again() {
         let work = |app: &PhotocraftApp| app.session.active().unwrap().doc.work_path.clone();
         let (before, n) = (work(&app), steps(&app));
         testing::key(&mut app, Key::Enter, Modifiers::NONE);
+        assert_eq!(app.ui.direct_selection, DirectSelection::default(), "{row:?}");
         assert_eq!(app.ui.selected_path, None, "{row:?}");
         assert!(active_paths(&app).is_empty(), "no outline is drawn: {row:?}");
         drag(&mut app, [30.0, 120.0], [50.0, 100.0]);
