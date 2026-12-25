@@ -98,7 +98,8 @@ pub(super) fn rgb_curve(e: f32, range: ToneRange, burn: bool, protect: bool) -> 
 
 /// The cases the reference wasn't measured in keep the RGB curve: 16- and 32-bit Grayscale, a
 /// mask in a 16- or 32-bit document, Protect Tones off, an alpha channel, the Quick Mask and, for Burn,
-/// the other ranges and exposures (Dodge's were measured, #33510).
+/// the other ranges and exposures (Dodge's ranges were measured at 50 % and 100 %, and its other
+/// exposures follow the same fit, #33510).
 pub(super) fn keeps_rgb_curve_where_not_measured(cmd: &str, burn: bool) {
     let mid = |e, protect| rgb_curve(e, ToneRange::Midtones, burn, protect);
     for depth in [16, 32] {

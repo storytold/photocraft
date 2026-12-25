@@ -1,6 +1,6 @@
 //! Dodge in an 8-bit Grayscale document and on a layer mask uses the reference's single-channel
-//! curves (#12689, #33510); RGB documents and the cases the reference wasn't measured in keep the RGB
-//! curve. The helpers live in `burn_grayscale_tests`.
+//! curves (#12689, #33510); RGB documents, 16- and 32-bit ones, Protect Tones off, alpha channels and
+//! the Quick Mask keep the RGB curve. The helpers live in `burn_grayscale_tests`.
 
 use super::burn_grayscale_tests::{
     GREYS, assert_near, click_each, curve_is_monotone_and_bounded, doc, keeps_rgb_curve_where_not_measured, live_matches_commit, masked,
@@ -47,7 +47,7 @@ fn dodge_ranges_and_exposures_in_8_bit_grayscale_match_the_reference() {
         let d = s.active().unwrap();
         let surf = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap();
         let got: Vec<f32> = (10..180).step_by(20).map(|x| surf.rgba(x, 10)[0] * 255.0).collect();
-        assert_near(&got, &want, 3.0, &format!("Dodge {range} {exposure} %"));
+        assert_near(&got, &want, 2.01, &format!("Dodge {range} {exposure} %"));
     }
 }
 

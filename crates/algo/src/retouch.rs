@@ -125,8 +125,9 @@ pub fn single_channel_midtones(v: f32, burn: bool) -> f32 {
 
 /// One Dodge dab with Protect Tones on of one grey value `v` (0..1) in a Grayscale document or on a
 /// layer mask, at exposure `e` (0..1). The change grows with Exposure; these are our own fits to the
-/// reference's 8-bit single-channel results at 50 % and 100 % (#33510), each within 2 levels of the
-/// nine measured greys:
+/// reference's 8-bit Grayscale results at 50 % and 100 % (#33510), each within 2 levels of the nine
+/// measured greys once rounded to 8 bits. Other exposures, and a mask with other than the default
+/// options, weren't measured and follow the same fit:
 ///
 /// - Shadows: `v + 0.268·e·(1 − v)^1.28`, the only one that lifts black;
 /// - Midtones: [`single_channel_midtones`], its change scaled from 50 % to `e`;
