@@ -125,6 +125,9 @@ impl Before {
     /// [`Before::read`] for layers gathered into `block`, of which only `moved` left their place: the whole block
     /// travels together, and only a base that moved leaves layers behind.
     pub(crate) fn gathered(doc: &Document, block: &[LayerId], moved: &[LayerId]) -> Self {
+        if moved.is_empty() {
+            return Self::default();
+        }
         let mut before = Self::read(doc, block);
         let lost = Self::read(doc, moved).left;
         before.left.retain(|id| lost.contains(id));
@@ -222,19 +225,16 @@ fn lift_past_clipped(doc: &mut Document, id: LayerId, placed: &[LayerId]) -> Vec
 }
 
 /// Before [`settle`], for layers gathered into `block` (bottom to top): above a filter layer of the block, release a
-/// clipped one that has none of its old clip group between that filter and itself. Left clipped, it would send the
-/// filter above it (#11408), out of the block's order. `old` is the document before the move.
+/// clipped one unless the layer right below it is of its old clip group. Left clipped, it would send the filter above
+/// it (#11408), out of the block's order. `old` is the document before the move.
 pub(crate) fn release_above_filters(old: &Document, doc: &mut Document, block: &[LayerId]) {
-    let mut from_filter: Vec<LayerId> = Vec::new();
-    for &id in block {
-        if is_filter(doc, id) {
-            from_filter.clear();
-        } else if from_filter.is_empty() {
-            continue;
-        } else if !group_of(old, id).iter().any(|member| from_filter.contains(member)) {
+    let mut above_filter = false;
+    for pair in block.windows(2) {
+        let (below, id) = (pair[0], pair[1]);
+        above_filter |= is_filter(doc, below);
+        if above_filter && !group_of(old, id).contains(&below) {
             set_clipped(doc, id, false);
         }
-        from_filter.push(id);
     }
 }
 

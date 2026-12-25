@@ -19,12 +19,7 @@ fn stack(select: &[&str]) -> Session {
     }
     choose(&mut s, &["G2", "G1"]);
     run(&mut s, "layer.groupLayers", json!({"name": "Grp"}));
-    let group = id(&s, "Grp");
-    s.edit("Rename", |doc, _| {
-        doc.layer_mut(group).unwrap().name = "Grp".into();
-        Ok(())
-    })
-    .unwrap();
+    rename_active(&mut s, "Grp");
     for name in ["D", "E"] {
         run(&mut s, "layer.new.layer", json!({"name": name}));
     }
@@ -48,6 +43,14 @@ fn id(s: &Session, name: &str) -> LayerId {
 fn choose(s: &mut Session, names: &[&str]) {
     let ids = names.iter().map(|name| id(s, name)).collect::<Vec<_>>();
     crate::layer_multi_cmds::set_selection(s, ids.clone(), ids.last().copied(), None).unwrap();
+}
+
+fn rename_active(s: &mut Session, name: &str) {
+    s.edit("Rename", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().name = name.into();
+        Ok(())
+    })
+    .unwrap();
 }
 
 fn rows(s: &Session) -> String {
@@ -252,6 +255,14 @@ fn a_selected_layer_that_stays_in_place_keeps_its_selected_base() {
     assert_eq!(rows(&s), "E* Grp{ G1 G2 } D C B A Background");
 }
 
+/// Adds the filter layer F right above C.
+fn add_filter_above_c(s: &mut Session) {
+    run(s, "layer.newFilterLayer.blur.blur", json!({}));
+    rename_active(s, "F");
+    let (filter, c) = (id(s, "F"), id(s, "C"));
+    run(s, "layer.moveTo", json!({"layer": filter.0, "target": c.0, "position": "above"}));
+}
+
 #[test]
 fn a_selected_filter_layer_stays_under_a_selected_clipped_layer() {
     for (select, want) in [
@@ -261,20 +272,46 @@ fn a_selected_filter_layer_stays_under_a_selected_clipped_layer() {
         (&["F", "C", "G1"][..], "E D Grp{ G1 F C G2 } B A Background"),
     ] {
         let mut s = stack_with_clipped("G1", &["B"]);
-        run(&mut s, "layer.newFilterLayer.blur.blur", json!({}));
-        let filter = s.active().unwrap().active_layer.unwrap();
-        s.edit("Rename", |doc, _| {
-            doc.layer_mut(filter).unwrap().name = "F".into();
-            Ok(())
-        })
-        .unwrap();
-        // Above C, below the group.
-        let c = id(&s, "C");
-        run(&mut s, "layer.moveTo", json!({"layer": filter.0, "target": c.0, "position": "above"}));
+        add_filter_above_c(&mut s);
         choose(&mut s, select);
         arrange(&mut s, "bringForward");
         assert_eq!(rows(&s), want, "{select:?}");
     }
+}
+
+/// Filter layer F below a group with, bottom to top, X and the layers clipped to it: B, the group D around A, and C.
+fn filter_below_clipped_layers() -> Session {
+    let mut s = crate::session();
+    run(&mut s, "file.new", json!({"width": 8, "height": 8}));
+    run(&mut s, "layer.newFilterLayer.blur.blur", json!({}));
+    rename_active(&mut s, "F");
+    for name in ["X", "B", "A", "C"] {
+        run(&mut s, "layer.new.layer", json!({"name": name}));
+    }
+    choose(&mut s, &["A"]);
+    run(&mut s, "layer.groupLayers", json!({}));
+    rename_active(&mut s, "D");
+    choose(&mut s, &["X", "B", "D", "C"]);
+    run(&mut s, "layer.groupLayers", json!({}));
+    rename_active(&mut s, "Grp");
+    let clipped = ["B", "D", "C"].map(|name| id(&s, name));
+    s.edit("Clip", |doc, _| {
+        for id in clipped {
+            doc.layer_mut(id).unwrap().clipped = true;
+        }
+        Ok(())
+    })
+    .unwrap();
+    s
+}
+
+#[test]
+fn a_selected_filter_layer_stays_under_layers_of_two_groups() {
+    let mut s = filter_below_clipped_layers();
+    assert_eq!(rows(&s), "Grp{ C* D{ A } B* X } F Background");
+    choose(&mut s, &["F", "B", "A", "C"]);
+    arrange(&mut s, "bringForward");
+    assert_eq!(rows(&s), "Grp{ C A B F D{  } X } Background");
 }
 
 #[test]
