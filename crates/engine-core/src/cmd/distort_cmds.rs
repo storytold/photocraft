@@ -364,6 +364,14 @@ fn pixel_layer(s: &Session) -> std::result::Result<(), String> {
     pixel_layer_kind(s)
 }
 
+/// Puppet Warp without a named layer: also not on a pixel layer with Lock all (#29665). A lock its
+/// group holds was not measured.
+fn puppet_layer(s: &Session) -> std::result::Result<(), String> {
+    pixel_layer(s)?;
+    let locked = s.active().and_then(|d| d.doc.layer(d.active_layer?)).filter(|l| l.locks.all && matches!(l.content, LayerContent::Raster(_)));
+    locked.map_or(Ok(()), |l| Err(format!("the layer \"{}\" is locked", l.name)))
+}
+
 fn pixel_layer_kind(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
     let id = d.active_layer.ok_or("no active layer")?;
@@ -734,7 +742,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &["Edit"],
             shortcut: None,
             params: P,
-            enabled: pixel_layer,
+            enabled: puppet_layer,
             journal: true,
             run: |s, p| puppet(s, p, PUPPET),
         },

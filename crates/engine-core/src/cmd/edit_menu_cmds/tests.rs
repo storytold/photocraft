@@ -580,6 +580,32 @@ fn content_aware_scale_places_the_result_and_previews_it_reduced() {
 }
 
 #[test]
+fn content_aware_scale_on_a_hidden_layer_fails_the_same_way_in_the_command_and_its_preview() {
+    // The preview takes the command's params and refuses what it refuses (#29665); a call naming its layer is the
+    // open box's commit and live preview, which a hidden layer does not stop.
+    let mut s = session(8);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(4, 4, 16, 16), &[0.2, 0.4, 0.6, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    assert!(super::ContentAwareScalePreview::new(&s, &json!({}), 64).is_ok());
+    s.edit("hide", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().visible = false;
+        Ok(())
+    })
+    .unwrap();
+    assert!(s.execute("edit.contentAwareScale", json!({})).is_err(), "the command refuses a hidden layer");
+    let err = super::ContentAwareScalePreview::new(&s, &json!({}), 64).err().expect("the preview refuses it too");
+    assert!(err.to_string().contains("hidden"), "{err}");
+    let named = json!({"layer": id.0, "scaleX": 50});
+    assert!(super::ContentAwareScalePreview::new(&s, &named, 64).is_ok(), "a named layer still previews");
+    assert!(s.execute("edit.contentAwareScale", named).is_ok(), "and commits");
+}
+
+#[test]
 fn content_aware_scale_enlarges_a_one_pixel_line() {
     // A 1 px wide (or tall) layer has no seam to spare, so enlarging it used to return the line
     // unchanged and crash or write a short buffer. The line's single column (row) is repeated.
