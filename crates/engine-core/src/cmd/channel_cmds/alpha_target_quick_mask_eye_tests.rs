@@ -95,6 +95,20 @@ fn undoing_the_step_that_made_the_shown_channel_brings_the_quick_mask_back() {
     assert!(quick_eye(&s));
 }
 
+/// Redo targets the new channel without the row click, and hides the mask as the click does.
+#[test]
+fn redoing_new_channel_in_quick_mask_shows_it_alone_again() {
+    let mut s = quick_mask();
+    s.execute("channel.new", json!({"name": "Alpha 3"})).unwrap();
+    assert_eq!(shown(&s), ["Alpha 3"]);
+    assert!(s.undo());
+    assert_eq!(shown(&s), QUICK_MASK_ROW);
+    assert!(s.redo());
+    assert_eq!(shown(&s), ["Alpha 3"]);
+    click(&mut s, "composite");
+    assert_eq!(shown(&s), QUICK_MASK_ROW);
+}
+
 #[test]
 fn color_and_spot_channels_keep_the_quick_mask_eye() {
     for from_alpha in [false, true] {
