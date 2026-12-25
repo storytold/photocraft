@@ -117,6 +117,8 @@ fn a_remembered_answer_changes_the_waiting_files_and_not_the_later_ones() {
 fn saving_a_converted_file_makes_it_unmodified() {
     for background in [false, true] {
         let mut h = harness(background);
+        // Not sRGB, which a PNG without a profile stands for.
+        settings(&mut h, json!({"workingRgb": "display-p3"}));
         let written = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&written);
         let services = &mut h.state_mut().services;
@@ -138,7 +140,10 @@ fn saving_a_converted_file_makes_it_unmodified() {
         let bytes = written.lock().unwrap().clone();
         let saved = photocraft_io::import("a.png", &bytes).unwrap().document;
         assert!(h.state().session.color().open_question(&saved).is_none(), "background {background}: the file holds the working space");
-        assert_eq!(profile(&h, "a.png").as_deref(), Some("sRGB IEC61966-2.1"));
+        // An untagged file raises no question either (Ask When Opening is off for those): the profile must be in the file.
+        assert_eq!(profile(&h, "a.png").as_deref(), Some("Display P3"));
+        assert!(saved.icc_profile.is_some(), "background {background}: the file has a profile");
+        assert_eq!(saved.icc_profile, h.state().session.active().unwrap().doc.icc_profile, "background {background}: the working space's profile");
         assert!(!close_asks(&mut h), "background {background}");
     }
 }
