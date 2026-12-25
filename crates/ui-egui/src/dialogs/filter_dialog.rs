@@ -1068,6 +1068,8 @@ fn builder(
     let listed = Mutex::new((photocraft_engine::installed_profiles::changes(), params));
     let fade_opened = (command == super::fade_modes::COMMAND).then(|| fade_opening(app, command, &reset));
     let fade_state = Arc::new(Mutex::new(FadeResetState::default()));
+    // Displace's Reset goes back to the values it opened with alone, so no defaults are laid over them (#29516).
+    let reset = if command == "filter.distort.displace" { DialogFields::new() } else { reset };
     move |fields: &mut DialogFields| {
         let reset = match &fade_opened {
             Some(opening) => fade_reset(&reset, fields, opening, &fade_state),
