@@ -41,6 +41,7 @@ const COLOR_LOOKUP: &str = "image.adjustments.colorLookup";
 pub(crate) const REPLACE_COLOR: &str = "image.adjustments.replaceColor";
 pub(crate) const RADIAL_BLUR: &str = "filter.blur.radialBlur";
 const HDR_TONING: &str = "image.adjustments.hdrToning";
+const EXTRUDE: &str = "filter.stylize.extrude";
 /// The note HDR Toning shows in place of options for Highlight Compression and Equalize Histogram (#14725).
 const HDR_NO_OPTIONS: &str = "__hdrNoOptions";
 
@@ -69,6 +70,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         REPLACE_COLOR => replace_color(app, params),
         RADIAL_BLUR => radial_blur(params),
         HDR_TONING => hdr_toning(params),
+        EXTRUDE => extrude(params),
         _ if crate::blur_pins::handles(command) => {
             if let Some((kind, bounds, start)) = crate::blur_pins::initial(app, command) {
                 let canvas = crate::blur_pins::canvas_bounds(app).unwrap_or(bounds);
@@ -93,6 +95,15 @@ fn row<'a>(params: &'a mut [Param], key: &str) -> Option<&'a mut Param> {
 fn retype(params: &mut [Param], key: &str, kind: impl FnOnce(&ParamKind) -> ParamKind) {
     if let Some(p) = row(params, key) {
         p.kind = kind(&p.kind);
+    }
+}
+
+// --- Extrude ---------------------------------------------------------------------------------------------------
+
+fn extrude(params: &mut [Param]) {
+    // It does nothing to pyramids. Greyed, it keeps showing its own check mark (#29814).
+    if let Some(p) = row(params, "solidFrontFaces") {
+        *p = p.clone().enabled_when("type", "blocks");
     }
 }
 
