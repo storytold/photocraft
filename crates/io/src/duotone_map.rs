@@ -109,7 +109,8 @@ pub(crate) fn write(d: &Duotone) -> Vec<u8> {
 fn curve_values(curve: Option<&[CurvePoint]>) -> [i16; 13] {
     let mut out = [-1i16; 13];
     let pts = curve.filter(|c| c.len() >= 2);
-    let identity = pts.is_none_or(|c| c.iter().all(|p| (p.input - p.output).abs() < 1e-4));
+    // Beyond the first and last point the density stays constant, even on a diagonal curve.
+    let identity = pts.is_none_or(|c| c[0].input <= 0.0 && c[c.len() - 1].input >= 1.0 && c.iter().all(|p| (p.input - p.output).abs() < 1e-4));
     let per_mille = |v: f32| (v.clamp(0.0, 1.0) * 1000.0).round() as i16;
     if identity {
         out[0] = 0;
@@ -299,6 +300,16 @@ mod tests {
         let curve = [CurvePoint { input: 0.2, output: 0.1 }, CurvePoint { input: 0.5, output: 0.7 }];
         let v = curve_values(Some(&curve));
         assert_eq!(v, [100, -1, -1, 100, -1, -1, 700, -1, -1, -1, -1, -1, 700]);
+    }
+
+    #[test]
+    fn a_diagonal_curve_is_identity_only_across_the_full_range() {
+        let curve = [0.0, 0.2, 0.7, 1.0].map(|x| CurvePoint { input: x, output: x });
+        let v = curve_values(Some(&curve[1..3]));
+        assert_eq!(v, [200, -1, -1, 200, -1, -1, -1, -1, 700, -1, -1, -1, 700]);
+        assert_eq!(curve_values(Some(&curve[1..]))[0], 200);
+        assert_eq!(curve_values(Some(&curve[..3]))[12], 700);
+        assert_eq!(curve_values(Some(&curve)), curve_values(None));
     }
 
     #[test]
