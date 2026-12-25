@@ -236,6 +236,7 @@ impl PhotocraftApp {
             raw: None,
             raw_reply: None,
             raw_shelf: Vec::new(),
+            raw_done_status: None,
             raw_redevelop: Vec::new(),
             raw_saves_checked: false,
             raw_after_open: Default::default(),

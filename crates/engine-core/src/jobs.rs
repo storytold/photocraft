@@ -756,6 +756,8 @@ pub struct Jobs {
     cooperative: bool,
     /// How long [`Session::poll_jobs`] runs a cooperative job per call.
     step_budget: std::time::Duration,
+    /// The files raws opened for the user were read from, until [`Session::take_opened_file`].
+    opened_files: Vec<(DocId, photocraft_io::OpenedFile)>,
 }
 
 // Derivable on a desktop, where `cooperative` starts off; wasm starts it on.
@@ -777,6 +779,7 @@ impl Default for Jobs {
             opened_batch: None,
             cooperative: cfg!(target_arch = "wasm32"),
             step_budget: STEP_BUDGET,
+            opened_files: Vec::new(),
         }
     }
 }
@@ -835,6 +838,7 @@ fn import_path(
     expected: Option<&SourceFingerprint>,
     ctl: &photocraft_raster::Interrupt,
     opened: &mut Option<photocraft_io::FileIdentity>,
+    digest: &mut Option<photocraft_io::ContentDigest>,
 ) -> std::result::Result<(photocraft_io::ImportResult, bool), photocraft_io::IoError> {
     let expected = match expected {
         None => None,
@@ -843,7 +847,7 @@ fn import_path(
     };
     // Bounded reads, and a clear error for a file larger than memory (#375); a PSD/PSB is
     // streamed from the open file instead of being read whole.
-    photocraft_io::import_file_for_open_verified(name, std::path::Path::new(path), expected, opts, ctl, opened)
+    photocraft_io::import_file_for_open_digested(name, std::path::Path::new(path), expected, opts, ctl, opened, digest)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -854,6 +858,7 @@ fn import_path(
     _: Option<&SourceFingerprint>,
     _: &photocraft_raster::Interrupt,
     _: &mut Option<photocraft_io::FileIdentity>,
+    _: &mut Option<photocraft_io::ContentDigest>,
 ) -> std::result::Result<(photocraft_io::ImportResult, bool), photocraft_io::IoError> {
     Err(photocraft_io::IoError::Read(format!("cannot open paths on the web: {path}")))
 }
@@ -1449,8 +1454,8 @@ impl Session {
         opts.psd_approved_estimate = approved_estimate;
         let test_memory_scope = photocraft_io::memory::TestMemoryScope::capture();
         enum WorkResult {
-            // The import, whether it is damaged, and what its Document Fonts folder gave.
-            Decoded(Box<(photocraft_io::ImportResult, bool)>, crate::document_fonts::Activation),
+            // The import, whether it is damaged, what its Document Fonts folder gave, and the file a raw was read from.
+            Decoded(Box<(photocraft_io::ImportResult, bool)>, crate::document_fonts::Activation, Option<photocraft_io::OpenedFile>),
             PreflightNeeded { required: u64, soft_limit: u64, hard_limit: u64, available_ram: Option<u64>, source: OpenSource, fingerprint: SourceFingerprint },
         }
         self.start_job_with_spawn(
@@ -1484,7 +1489,7 @@ impl Session {
                         ctx.progress(0.02, "Decoding");
                         let res = ctx.stage(0.02, 0.95, "Decoding", |ctl| photocraft_io::import_for_open_with(&name_w, &bytes, &opts, ctl));
                         match res {
-                            Ok(imported) => WorkResult::Decoded(Box::new(imported), Default::default()),
+                            Ok(imported) => WorkResult::Decoded(Box::new(imported), Default::default(), None),
                             Err(photocraft_io::IoError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram }) if confirm_damage => {
                                 // The buffer cannot change while it is decoded, so the identity
                                 // captured before reading is still exact.
@@ -1506,10 +1511,14 @@ impl Session {
                             !ctx.cancelled()
                         });
                         ctx.check()?;
-                        let mut opened = None;
-                        let res = ctx.stage(0.0, 0.95, "Decoding", |ctl| import_path(&name_w, &p, &opts, expected_fingerprint.as_ref(), ctl, &mut opened));
+                        let (mut opened, mut digest) = (None, None);
+                        let res = ctx.stage(0.0, 0.95, "Decoding", |ctl| import_path(&name_w, &p, &opts, expected_fingerprint.as_ref(), ctl, &mut opened, &mut digest));
                         match res {
-                            Ok(imported) => WorkResult::Decoded(Box::new(imported), fonts),
+                            // Known from the handle that was read, and only when the file did not change meanwhile.
+                            Ok(imported) => {
+                                let file = opened.zip(digest).map(|(identity, content)| photocraft_io::OpenedFile { identity, content });
+                                WorkResult::Decoded(Box::new(imported), fonts, file)
+                            }
                             Err(photocraft_io::IoError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram }) if confirm_damage => {
                                 // This identity is the one read from the handle that was
                                 // estimated, and the verified import refused a handle that is
@@ -1529,7 +1538,7 @@ impl Session {
 
                 match &outcome {
                     WorkResult::PreflightNeeded { .. } => Ok(outcome),
-                    WorkResult::Decoded(imported, _) => {
+                    WorkResult::Decoded(imported, ..) => {
                         ctx.progress(0.95, "Preparing layers");
                         warm_layer_bounds(&imported.0.document, || ctx.check())?;
                         if crate::type_extra_cmds::has_type_layers(&imported.0.document) {
@@ -1571,7 +1580,7 @@ impl Session {
                         "uncertainCapacityWarning": uncertain_capacity,
                     }))
                 }
-                WorkResult::Decoded(imported, document_fonts) => {
+                WorkResult::Decoded(imported, document_fonts, file) => {
                     let (mut r, damaged) = *imported;
                     r.warnings.extend(document_fonts.warnings);
                     let document_fonts = document_fonts.families;
@@ -1589,10 +1598,26 @@ impl Session {
                     if let Some(st) = s.active_mut() {
                         st.source_read_only = r.source_read_only;
                     }
+                    if let Some(file) = file {
+                        s.note_opened_file(id, file);
+                    }
                     Ok(json!({"document": index, "docId": id.0, "name": name_a, "warnings": r.warnings, "color": color, "documentFonts": document_fonts}))
                 }
             },
         )
+    }
+
+    /// Remembers the file the raw `document` was read from, until [`Self::take_opened_file`].
+    pub fn note_opened_file(&mut self, document: DocId, file: photocraft_io::OpenedFile) {
+        self.jobs.opened_files.retain(|(noted, _)| *noted != document);
+        self.jobs.opened_files.push((document, file));
+    }
+
+    /// The file the raw `document` was read from, once: `None` when it is not known, or the file changed while it was
+    /// read.
+    pub fn take_opened_file(&mut self, document: DocId) -> Option<photocraft_io::OpenedFile> {
+        let at = self.jobs.opened_files.iter().position(|(noted, _)| *noted == document)?;
+        Some(self.jobs.opened_files.swap_remove(at).1)
     }
 
     /// Start a job that isn't an engine command (opening a file, a shell operation, a test's fake

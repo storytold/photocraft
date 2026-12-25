@@ -353,8 +353,9 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
         crate::notices::error(app, crate::i18n::fmt(tl!("Could not write {name}: {error}"), &[("name", name), ("error", error)]));
         Stored::Failed
     };
-    // A photo marked for deletion whose file is another one now stays in the dialog, and nothing is written for it.
-    if raw.trash && super::filmstrip::another_file_there(raw) {
+    // A photo whose file is another one now keeps its changes in the dialog: nothing of it is written beside that one.
+    let writes = opened != Some(params) || changed_marks(raw) != (None, None) || raw.sidecar_saved.as_deref().is_some_and(|saved| saved != params);
+    if (raw.trash || raw.unconfirmed.is_some() || writes) && super::filmstrip::another_file_there(raw) {
         let _ = failed(app, &crate::file_open::display_name(&sidecar_path(path)), tl!("the file has changed since it was opened"));
         return Stored::Skipped;
     }
