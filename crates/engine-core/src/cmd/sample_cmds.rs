@@ -168,13 +168,16 @@ pub fn sampled_document(doc: &Document, active: Option<LayerId>, which: SampleLa
         SampleLayers::All => return Some(Cow::Borrowed(doc)),
         SampleLayers::Current => {
             // The active layer on its own, as if it were the only layer: its pixels, not how its
-            // group, blend mode or opacity show it in the composite.
+            // group, blend mode, opacity or mask show it in the composite. A group keeps its mask.
             let mut layer = doc.layer(active?)?.clone();
             layer.visible = true;
             layer.clipped = false;
             layer.opacity = 1.0;
             layer.fill_opacity = 1.0;
             layer.blend = photocraft_color::BlendMode::Normal;
+            if !layer.is_group() {
+                layer.mask = None;
+            }
             let mut solo = doc.clone();
             let id = layer.id;
             solo.layers = vec![layer].into();
@@ -618,6 +621,12 @@ mod tests {
         l.opacity = 0.5;
         l.blend = photocraft_color::BlendMode::Multiply;
         assert!(close8(s(&d, Some(red), SampleLayers::Current), cur));
+        // So does a mask that hides the layer (#32943); Current & Below applies it.
+        let l = d.layer_mut(red).unwrap();
+        (l.visible, l.opacity, l.blend) = (true, 1.0, photocraft_color::BlendMode::Normal);
+        l.mask = Some(photocraft_doc::LayerMask::hide_all());
+        assert!(close8(s(&d, Some(red), SampleLayers::Current), cur));
+        assert_eq!(s(&d, Some(red), SampleLayers::CurrentAndBelow), [1.0; 4]);
     }
 
     #[test]
