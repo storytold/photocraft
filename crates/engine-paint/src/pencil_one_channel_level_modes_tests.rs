@@ -103,7 +103,7 @@ fn other_strokes_keep_the_colours_own_components() {
     for (mode, depth) in [("rgb", 16), ("cmyk", 8), ("cmyk", 16), ("lab", 8), ("lab", 16)] {
         let mut cases = vec![("paint.pencil", json!({}), vec![0, 1])];
         if mode != "rgb" {
-            cases.push(("paint.pencil", json!({"mode": "multiply"}), vec![0]));
+            cases.push(("paint.pencil", json!({"mode": "screen"}), vec![0]));
         }
         cases.push(("paint.stroke", json!({"hardness": 1.0}), vec![0]));
         for (cmd, extra, targets) in cases {

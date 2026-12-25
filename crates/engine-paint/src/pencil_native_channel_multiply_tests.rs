@@ -1,4 +1,4 @@
-//! #28564: Multiply on two or more targeted CMYK or Lab channels blends the stored values.
+//! #28564, #32735: Multiply on CMYK and Lab channels and on their composite blends the stored values.
 
 use photocraft_doc::Document;
 use serde_json::{Value, json};
@@ -68,30 +68,44 @@ fn lab_channels_multiply_in_their_own_values() {
     assert_near(&after[..2], &[67.0, 215.0], 255.0, 2.0, "Lightness and a");
 }
 
-/// 1 = no ink: each click multiplies by the colour's own channel value.
+/// 1 = no ink: each click multiplies by the value a Normal click stores, on several channels, on one (its grey
+/// level) and on the composite (#32735).
 #[test]
 fn cmyk_channels_multiply_by_ink() {
     for (depth, full) in [(8, 255.0), (16, 65535.0)] {
-        let (mut s, params) = session("cmyk", depth, TOP, RED, &[0, 1]);
-        s.execute("paint.pencil", params).unwrap();
-        let color = stored(&s, &s.active().unwrap().doc);
-        let (before, after) = multiply("cmyk", depth, TOP, RED, &[0, 1], 2);
-        let want = [0, 1].map(|i| 1.0 - (1.0 - before[i]) * (1.0 - color[i]).powi(2));
-        assert_near(&after[..2], &want.map(|v| v * full), full, full / 255.0, "cyan and magenta");
-        assert_eq!(before[2..], after[2..], "the other channels stay");
+        for targets in [&[0, 1][..], &[0], &[]] {
+            let (mut s, params) = session("cmyk", depth, TOP, RED, targets);
+            s.execute("paint.pencil", params).unwrap();
+            let color = stored(&s, &s.active().unwrap().doc);
+            let (before, after) = multiply("cmyk", depth, TOP, RED, targets, 2);
+            for i in 0..4 {
+                let painted = targets.is_empty() || targets.contains(&i);
+                let want = if painted { 1.0 - (1.0 - before[i]) * (1.0 - color[i]).powi(2) } else { before[i] };
+                let tolerance = if painted { full / 255.0 } else { 0.0 };
+                assert_near(&after[i..=i], &[want * full], full, tolerance, &format!("{depth} bit, target {targets:?}, ink {i}"));
+            }
+        }
     }
 }
 
-/// The composite still multiplies in RGB.
+/// #32735: one targeted channel is multiplied by the colour's grey level, `a` and `b` without a neutral middle.
 #[test]
-fn the_composite_target_keeps_multiplying_in_rgb() {
-    for mode in ["cmyk", "lab"] {
-        let (mut s, mut params) = session(mode, 16, TOP, [128, 128, 128], &[]);
-        params["mode"] = json!("multiply");
-        s.execute("paint.pencil", params).unwrap();
-        let doc = &s.active().unwrap().doc;
-        let layer = s.active().unwrap().active_layer.unwrap();
-        let [r, g, b, _] = doc.layer(layer).unwrap().surface().unwrap().rgba(12, 12);
-        assert_near(&[r, g, b], &[100.0, 50.0, 25.0], 255.0, 4.0, mode);
+fn one_lab_channel_is_a_plain_product_with_the_level() {
+    for (depth, full, tolerance, want) in [(8, 255.0, 2.0, [47.0, 57.0, 59.0]), (16, 65535.0, 300.0, [12124.0, 14516.0, 15220.0])] {
+        for (channel, want) in want.into_iter().enumerate() {
+            let (mut before, after) = multiply("lab", depth, TOP, RED, &[channel], 1);
+            assert_near(&after[channel..=channel], &[want], full, tolerance, &format!("{depth} bit, channel {channel}"));
+            before[channel] = after[channel];
+            assert_eq!(before, after, "the other channels stay");
+        }
     }
+}
+
+/// #32735: the whole Lab image follows the rule of several targeted channels.
+#[test]
+fn the_lab_composite_multiplies_in_its_own_values() {
+    let (_, after) = multiply("lab", 8, TOP, RED, &[], 1);
+    assert_near(&after[..3], &[67.0, 215.0, 208.0], 255.0, 2.0, "8 bit");
+    let (_, after) = multiply("lab", 16, TOP, RED, &[], 1);
+    assert_near(&after[..3], &[17118.0, 54969.0, 53157.0], 65535.0, 300.0, "16 bit");
 }

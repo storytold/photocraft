@@ -701,7 +701,7 @@ pub struct BrushSettings {
     #[serde(skip)]
     pub lab8_levels: bool,
     /// Multiply blends the stored values of a CMYK or Lab target instead of going through RGB (#28564). Set for the
-    /// Pencil on two or more targeted colour channels; the other cases were not measured.
+    /// Pencil in 8 and 16 bit, on the composite and on targeted colour channels (#32735); the rest was not measured.
     #[serde(skip)]
     pub native_multiply: bool,
     // --- dynamics sections ---
@@ -792,9 +792,11 @@ impl BrushSettings {
     }
 
     /// The value (0..1) every colour component stores for `c` instead of its own, with `component_level` set and
-    /// a mode that mixes stored values (Normal, Dissolve, Behind). The other modes blend through RGB and take `c`.
+    /// a mode that mixes stored values (Normal, Dissolve, Behind, and Multiply with `native_multiply`). The other
+    /// modes blend through RGB and take `c`.
     pub fn stored_level(&self, c: [f32; 4]) -> Option<f32> {
-        let level = self.component_level.as_ref().filter(|_| matches!(self.mode, BlendMode::Normal | BlendMode::Dissolve))?;
+        let native = matches!(self.mode, BlendMode::Normal | BlendMode::Dissolve) || (self.native_multiply && self.mode == BlendMode::Multiply);
+        let level = self.component_level.as_ref().filter(|_| native)?;
         Some(level.apply(c)[0])
     }
 

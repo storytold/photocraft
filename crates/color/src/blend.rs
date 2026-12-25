@@ -827,14 +827,15 @@ pub fn composite_inks(mode: BlendMode, backdrop: [f32; 4], ab: f32, source: [f32
 }
 
 /// Multiply on Lab's stored components (L, a, b as 0..=1, a and b neutral in the middle), measured
-/// with the Pencil on two or more targeted channels (#28564): L is the plain product; a and b
-/// multiply below the middle of the backdrop and screen above it, so a neutral colour keeps them.
+/// with the Pencil: L is the plain product; on the whole image or several targeted channels a and b
+/// multiply below the middle of the backdrop and screen above it, so a neutral colour keeps them
+/// (#28564). With `one_channel` targeted a and b are plain products too (#32735).
 /// `ab`, `as_` and `atop` as in [`composite_inks`]. Returns the components and the alpha.
-pub fn composite_lab_multiply(backdrop: [f32; 3], ab: f32, source: [f32; 3], as_: f32, atop: bool) -> ([f32; 3], f32) {
+pub fn composite_lab_multiply(backdrop: [f32; 3], ab: f32, source: [f32; 3], as_: f32, atop: bool, one_channel: bool) -> ([f32; 3], f32) {
     if as_ <= 0.0 {
         return (backdrop, ab);
     }
-    let blend = |i: usize| blend_channel(if i == 0 { BlendMode::Multiply } else { BlendMode::Overlay }, backdrop[i], source[i]);
+    let blend = |i: usize| blend_channel(if i == 0 || one_channel { BlendMode::Multiply } else { BlendMode::Overlay }, backdrop[i], source[i]);
     let (v, alpha) = composite_native(backdrop, ab, source, as_, std::array::from_fn(blend), atop);
     (v.map(|v| v.clamp(0.0, 1.0)), alpha)
 }

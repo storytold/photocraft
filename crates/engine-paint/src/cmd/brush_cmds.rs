@@ -793,8 +793,6 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     let colors = crate::color_channels::stroke_target(s, p)?;
     // The Eraser's Pencil and Block modes and a stroke into single colour channels were not measured (#28550).
     brush.lab8_levels = colors.is_none() && !brush.erase && !block;
-    // One channel takes the colour's grey level (#28557); the composite and 32 bit are not part of #28564.
-    brush.native_multiply = colors.is_some_and(|set| set.len() > 1) && !brush.erase && !block && s.active().is_some_and(|st| st.doc.depth != SampleType::F32);
     if colors.is_none() {
         brush.color = pencil_gray_in_doc(s, brush.color);
     } else if let Some(set) = colors.filter(|set| set.len() == 1)
@@ -804,6 +802,12 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     {
         pencil_one_component(s, &mut brush, set);
     }
+    // One channel multiplies by the colour's grey level, so without one (Auto Erase) it stays on RGB (#32735).
+    // 32 bit was not measured.
+    brush.native_multiply = !brush.erase
+        && !block
+        && s.active().is_some_and(|st| st.doc.depth != SampleType::F32)
+        && (brush.component_level.is_some() || colors.is_none_or(|set| set.len() > 1));
     Ok(brush)
 }
 

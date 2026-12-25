@@ -1954,7 +1954,8 @@ impl StrokeRenderer {
                                 alpha
                             } else {
                                 let (dst, lab) = ([px[0], px[1], px[2]], [src[0], src[1], src[2]]);
-                                let (out, alpha) = photocraft_color::blend::composite_lab_multiply(dst, da, lab, sa * k, lock_transparency);
+                                let (out, alpha) =
+                                    photocraft_color::blend::composite_lab_multiply(dst, da, lab, sa * k, lock_transparency, b.component_level.is_some());
                                 px[..3].copy_from_slice(&out);
                                 alpha
                             };
