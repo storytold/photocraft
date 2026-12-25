@@ -276,7 +276,7 @@ impl EngineStroke {
         }
     }
 
-    pub(super) fn doc(&self) -> &std::sync::Arc<photocraft_doc::Document> {
+    pub(crate) fn doc(&self) -> &std::sync::Arc<photocraft_doc::Document> {
         match self {
             Self::Brush(s) => &s.doc,
             Self::Retouch(s) => &s.doc,
@@ -371,7 +371,7 @@ impl LiveStroke {
     }
 
     /// The document as the stroke last painted it.
-    pub(super) fn doc(&self) -> &std::sync::Arc<photocraft_doc::Document> {
+    pub(crate) fn doc(&self) -> &std::sync::Arc<photocraft_doc::Document> {
         &self.paint.shown().doc
     }
 
