@@ -123,9 +123,9 @@ impl Session {
         if id == crate::adjust_cmds::BLACK_WHITE_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::black_white_refusal(self, &run_params)?;
         }
-        // Crystallize on an empty layer likewise (#27719).
-        if id == "filter.pixelate.crystallize" && crate::float_cmds::drops_for(self, id) {
-            crate::filters::crystallize_refusal(self, &run_params)?;
+        // Crystallize and Reduce Noise on an empty layer likewise (#27719, #31760).
+        if crate::filters::requires_pixels(id) && crate::float_cmds::drops_for(self, id) {
+            crate::filters::empty_layer_refusal(self, &run_params)?;
         }
         if id == crate::adjust_cmds::SHADOWS_HIGHLIGHTS_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::shadows_highlights_refusal(self, &run_params)?;
