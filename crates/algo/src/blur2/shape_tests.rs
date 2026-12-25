@@ -233,9 +233,9 @@ fn direct_36mp_image_with_small_output_is_not_rejected() {
     assert_eq!(result, vec![0.25; 4]);
 }
 
-/// An asymmetric weighted kernel detects mirroring independently of span accumulation.
+/// An asymmetric weighted kernel detects the direction independently of span accumulation.
 #[test]
-fn custom_shape_coverage_matches_point_convolution_without_mirroring() {
+fn custom_shape_coverage_matches_point_convolution_mirrored_left_to_right() {
     let mask = Image { rect: Rect::new(0, 0, 3, 3), ch: 1, data: vec![1.0, 0.25, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0] };
     let prepared = crate::shape_blur::Prepared::custom(1.0, &mask, &photocraft_raster::Interrupt::NONE).unwrap();
     for (channels, alpha) in [(1, false), (4, true)] {
@@ -250,7 +250,7 @@ fn custom_shape_coverage_matches_point_convolution_without_mirroring() {
                 for ky in 0..3 {
                     for kx in 0..3 {
                         let weight = f64::from(mask.data[ky * 3 + kx]);
-                        let (sx, sy) = (x + 1 - kx as i32, y + 1 - ky as i32);
+                        let (sx, sy) = (x - 1 + kx as i32, y + 1 - ky as i32);
                         let a = if alpha { src.get(sx, sy, channels - 1) } else { 1.0 };
                         for (c, sum) in sums.iter_mut().enumerate() {
                             let v = src.get(sx, sy, c);
@@ -268,13 +268,13 @@ fn custom_shape_coverage_matches_point_convolution_without_mirroring() {
             assert!((a - e).abs() < 1e-6, "{a} != {e}");
         }
     }
-    // The top-left kernel corner, rather than its mirror, receives the impulse.
+    // The mirror of the top-left kernel corner receives the impulse.
     let mut src = Image { rect: Rect::new(0, 0, 7, 7), ch: 1, data: vec![0.0; 49] };
     src.data[3 * 7 + 3] = 1.0;
     let ctx = Ctx { bounds: src.rect, mode: ColorMode::Grayscale, alpha: false };
     let out = prepared.run(&src, src.rect, &ctx);
-    assert!((out[2 * 7 + 2] - 1.0 / 1.75).abs() < 1e-6);
-    assert_eq!(out[4 * 7 + 4], 0.0);
+    assert!((out[2 * 7 + 4] - 1.0 / 1.75).abs() < 1e-6);
+    assert_eq!(out[4 * 7 + 2], 0.0);
 }
 
 /// The custom path must agree with the existing square blur, including tiled boundaries.
@@ -311,7 +311,8 @@ fn invalid_custom_kernels_are_refused_without_allocating_their_declared_size() {
 }
 
 /// Point-by-point weighted convolution of `src` (zero outside it) by a square `mask` of side
-/// `2 ri + 1`, normalized by the mask's total coverage: the reference for custom kernels.
+/// `2 ri + 1`, normalized by the mask's total coverage: the reference for custom kernels, which
+/// a dot shows upright and mirrored from left to right (#31910).
 fn weighted_reference(mask: &Image, ri: i32, src: &Image, out: Rect, alpha: bool) -> Vec<f32> {
     let size = (2 * ri + 1) as usize;
     let channels = src.ch;
@@ -323,7 +324,7 @@ fn weighted_reference(mask: &Image, ri: i32, src: &Image, out: Rect, alpha: bool
             for ky in 0..size {
                 for kx in 0..size {
                     let weight = f64::from(mask.data[ky * size + kx]);
-                    let (sx, sy) = (x + ri - kx as i32, y + ri - ky as i32);
+                    let (sx, sy) = (x - ri + kx as i32, y + ri - ky as i32);
                     let a = if alpha { src.get(sx, sy, channels - 1) } else { 1.0 };
                     for (c, sum) in sums.iter_mut().enumerate() {
                         let v = src.get(sx, sy, c);
