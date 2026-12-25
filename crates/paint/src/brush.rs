@@ -696,6 +696,12 @@ pub struct BrushSettings {
     /// the Brush in Indexed Color and Bitmap documents (#17557, #19259).
     #[serde(skip)]
     pub threshold_opacity: bool,
+    /// This opacity × selection works as a 50 % switch: below 0.5 a pixel is left alone, from 0.5
+    /// up it paints by its coverage alone, as at full opacity without a selection. `opacity` itself
+    /// is then 1, so the dabs take their full-opacity shape. Set for the Brush tips
+    /// `threshold_opacity` leaves out and for the Eraser in Indexed Color documents (#27097).
+    #[serde(skip)]
+    pub threshold_selection: Option<f32>,
     /// Pixels the stroke covers fully in Normal mode take [`photocraft_color::lab8`]'s stored levels in an 8-bit Lab
     /// target (#28550). Set for the Pencil; the other tools were not measured.
     #[serde(skip)]
@@ -758,6 +764,7 @@ impl Default for BrushSettings {
             aliased: false,
             square: false,
             threshold_opacity: false,
+            threshold_selection: None,
             lab8_levels: false,
             shape_dynamics: ShapeDynamics::default(),
             scattering: Scattering::default(),
