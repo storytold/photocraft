@@ -4,7 +4,7 @@
 //! document's, Cancel loads nothing. The held load travels in the prompt's tag. Automation that answers the
 //! question is judged as the load it runs ([`held_command`]).
 
-use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
+use craft::ui::dialog::{PromptAnswer, PromptChoice};
 use photocraft_doc::DocId;
 use photocraft_engine::type_styles_cmds::{LOAD_CHARACTER_STYLES, character_styles_to_load};
 use serde_json::{Value, json};
@@ -46,19 +46,14 @@ fn load_or_ask(app: &mut PhotocraftApp, held: HeldLoad) -> Result<Value, String>
         return load(app, held.params);
     }
     let lang = crate::i18n::current();
-    let prompt = StandardPrompt::custom(crate::i18n::trn(
+    let text = crate::i18n::trn(
         lang,
         duplicates as u64,
         "{n} style in this file is a duplicate: the document already has a style with its name.",
         "{n} styles in this file are duplicates: the document already has styles with their names.",
-    ))
-    .title(tl!("Load Character Styles").to_owned())
-    .paragraph(crate::i18n::trn(lang, unique as u64, "{n} style is unique and will be added.", "{n} styles are unique and will be added."))
-    .paragraph(tl!("Replace gives the document's styles the settings from the file. Skip leaves them as they are.").to_owned())
-    .button(PromptChoice::Proceed, tl!("Replace").to_owned())
-    .button(PromptChoice::Alternate, tl!("Skip").to_owned())
-    .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
-    .tag(held);
+    );
+    let effect = tl!("Replace gives the document's styles the settings from the file. Skip leaves them as they are.");
+    let prompt = crate::dialogs::type_styles_clash_prompt::question(tl!("Load Character Styles"), text, unique, effect).tag(held);
     alerts::open_prompt(app, prompt).map_err(|_| tl!("Answer the open question first, then load the styles again.").to_owned())?;
     Ok(Value::Null)
 }

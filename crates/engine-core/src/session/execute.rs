@@ -182,6 +182,10 @@ impl Session {
         if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
             crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
         }
+        // Load Default Type Styles refused for its answers, a locked layer, text too large to draw or no free style id likewise (#28285).
+        if id == "type.loadDefaultTypeStyles" && crate::float_cmds::drops_for(self, id) {
+            crate::type_extra_cmds::load_defaults_refusal(self, &run_params)?;
+        }
         // A place into a document that refuses placing (Indexed Color, Bitmap) must refuse before dispatch drops a
         // floating selection: dropping it would change pixels and the selection and add a Move step.
         if matches!(id, "file.placeEmbedded" | "file.placeLinked")
