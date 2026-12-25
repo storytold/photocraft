@@ -663,16 +663,21 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             doc?;
             let st = app.session.active()?;
             let (name, w, h) = photocraft_engine::artboard_cmds::new_artboard_dialog_defaults(&st.doc);
+            // The fields open inside the 4 to 32000 px they take (#25783).
+            let (w, h) = (new_artboard_side(w), new_artboard_side(h));
+            let ppi = f64::from(st.doc.resolution_dpi);
+            let ppi = if ppi.is_finite() && ppi > 0.0 { ppi } else { 72.0 };
+            let units = craft::ui::runtime::env::Env::of_root(app.ctx()).units();
             let mut fields = DialogFields::new();
             fields.set("name", FieldValue::Text(name));
             fields.set("preset", FieldValue::Text(String::new()));
-            fields.set("width", FieldValue::Number(w as f64));
-            fields.set("height", FieldValue::Number(h as f64));
+            fields.set("width", FieldValue::Number(w));
+            fields.set("height", FieldValue::Number(h));
             let params = vec![
                 Param::new("name", tl!("Name"), ParamKind::text("")).select_on_focus().not_remembered(),
                 crate::dialogs::filter_dialog::artboard_from_layers_preset::row(Label::from(tl!("Preset"))).not_remembered(),
-                Param::new("width", tl!("Width"), ParamKind::int(Some(1), None, w)).not_remembered(),
-                Param::new("height", tl!("Height"), ParamKind::int(Some(1), None, h)).not_remembered(),
+                new_artboard_size_row(&units, "width", tl!("Width"), w, ppi),
+                new_artboard_size_row(&units, "height", tl!("Height"), h, ppi),
                 choice(
                     "background",
                     tl!("Background Contents"),
@@ -813,6 +818,39 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
 }
 
 /// Interactive source choices; legacy XML/recorded `current` remains a valid internal value.
+/// `side` pixels of the New Artboard dialog's defaults, inside the 4 to 32000 px its Width and Height take (#25783).
+fn new_artboard_side(side: i64) -> f64 {
+    use photocraft_engine::artboard_cmds::{FROM_LAYERS_MAX, FROM_LAYERS_MIN};
+    side.clamp(FROM_LAYERS_MIN, FROM_LAYERS_MAX) as f64
+}
+
+/// New Artboard's Width or Height row (#25783), as in the reference application: 4 to 32000 px, the
+/// range Artboard from Layers takes (#14577), a value outside clamped when the field is left; a px
+/// suffix; px, cm, mm, in, pt and pica read at the document's `ppi`. Text that is no size is
+/// refused and the field keeps its value. The engine command itself still refuses a size of 0 or
+/// less, so scripts are not clamped silently.
+fn new_artboard_size_row(units: &craft::ui::runtime::env::Units, key: &'static str, label: &'static str, default: f64, ppi: f64) -> Param {
+    use craft::behavior::NumberCodec;
+    use craft::ui::runtime::env::LengthUnits;
+    use photocraft_engine::artboard_cmds::{FROM_LAYERS_MAX, FROM_LAYERS_MIN};
+    let reader = units.length_reader(LengthUnits::new(UnitKind::Pixels, UnitKind::Pixels, ppi));
+    Param::new(key, label, ParamKind::number(Some(FROM_LAYERS_MIN as f64), Some(FROM_LAYERS_MAX as f64), default, 1.0, 0))
+        .unit(UnitKind::Pixels)
+        .codec(NumberCodec::new(reader, 0))
+        .on_change(whole_artboard_size)
+        .not_remembered()
+}
+
+/// An artboard is a whole number of pixels: a size typed with a fraction (`120.6`) or in another
+/// unit (`2 cm` at 72 ppi is 56.69 px) rounds to the nearest pixel, as in the reference (#25783).
+fn whole_artboard_size(fields: &mut DialogFields) {
+    for key in ["width", "height"] {
+        if let Some(size) = fields.number(key).filter(|size| size.fract() != 0.0) {
+            fields.set(key, FieldValue::Number(size.round()));
+        }
+    }
+}
+
 fn image_processor_source() -> Param {
     use craft::ui::choice::{Radio, RadioGroup};
     Param::custom("source", Label::Empty, move |ui, fields, _| {

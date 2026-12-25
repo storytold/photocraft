@@ -1764,3 +1764,6 @@ mod pattern_stamp_reset_defaults_tests;
 
 #[cfg(test)]
 mod save_copy_extension_case_tests;
+
+#[cfg(test)]
+mod new_artboard_size_fields_tests;
