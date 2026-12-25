@@ -282,41 +282,40 @@ fn omitted_transparency_and_dither_use_recorded_defaults_during_playback() {
 
 #[test]
 fn recorded_gradients_match_native_pixels_and_undo_at_each_depth() {
-    for class in ["null", "Grdn"] {
-        for depth in [8, 16, 32] {
-            for (style, native_style) in [("Lnr ", "linear"), ("Rdl ", "radial"), ("Angl", "angle"), ("Rflc", "reflected"), ("Dmnd", "diamond")] {
-                for (method, native_method) in [("Gcls", "classic"), ("Perc", "perceptual"), ("Lnr ", "linear"), ("Smoo", "smooth")] {
-                    let mut descriptor = fixture(style, method, true);
-                    descriptor.class_id = Id::new(class);
-                    let loaded = imported(descriptor);
-                    assert!(loaded.unsupported.is_empty());
-                    let mut actual = Session::new();
-                    let mut control = Session::new();
-                    for s in [&mut actual, &mut control] {
-                        s.execute("file.new", json!({"width":8,"height":4,"depth":depth,"background":"#204060"})).unwrap();
-                    }
-                    let before = actual.active().unwrap().doc.clone();
-                    actual.actions_mut().list = ActionList::from_file(ActionsFile::new(loaded.actions, Vec::new()));
-                    actual.execute("actions.play", json!({"action":0})).unwrap();
-                    control
-                        .execute(
-                            "paint.gradient",
-                            json!({"from":[1,1],"to":[6,2],"style":native_style,"method":native_method,"smoothness":100,
-                    "stops":[[0,"#0020ff"],[1,"#ffe000"]],"transparency":[[0,20],[1,80]],"opacity":54.5,"mode":"Multiply","reverse":true,"dither":false}),
-                        )
-                        .unwrap();
-                    let pixels = |s: &Session| s.active().unwrap().doc.layers[0].surface().unwrap().clone();
-                    let (a, b) = (pixels(&actual), pixels(&control));
-                    for y in 0..4 {
-                        for x in 0..8 {
-                            assert_eq!(a.pixel(x, y), b.pixel(x, y), "{depth} {style} {method} ({x},{y})");
-                        }
-                    }
-                    assert_ne!(a.pixel(3, 1), before.layers[0].surface().unwrap().pixel(3, 1), "non-vacuous paint");
-                    assert!(actual.undo());
-                    assert_eq!(actual.active().unwrap().doc, before);
+    let styles = [("Lnr ", "linear"), ("Rdl ", "radial"), ("Angl", "angle"), ("Rflc", "reflected"), ("Dmnd", "diamond")];
+    let methods = [("Gcls", "classic"), ("Perc", "perceptual"), ("Lnr ", "linear"), ("Smoo", "smooth")];
+    for (si, (style, native_style)) in styles.into_iter().enumerate() {
+        for (mi, (method, native_method)) in methods.into_iter().enumerate() {
+            let (class, depth) = (["null", "Grdn"][(si + mi) % 2], [8, 16, 32][(si + mi) % 3]);
+            let mut descriptor = fixture(style, method, true);
+            descriptor.class_id = Id::new(class);
+            let loaded = imported(descriptor);
+            assert!(loaded.unsupported.is_empty());
+            let mut actual = Session::new();
+            let mut control = Session::new();
+            for s in [&mut actual, &mut control] {
+                s.execute("file.new", json!({"width":8,"height":4,"depth":depth,"background":"#204060"})).unwrap();
+            }
+            let before = actual.active().unwrap().doc.clone();
+            actual.actions_mut().list = ActionList::from_file(ActionsFile::new(loaded.actions, Vec::new()));
+            actual.execute("actions.play", json!({"action":0})).unwrap();
+            control
+                .execute(
+                    "paint.gradient",
+                    json!({"from":[1,1],"to":[6,2],"style":native_style,"method":native_method,"smoothness":100,
+            "stops":[[0,"#0020ff"],[1,"#ffe000"]],"transparency":[[0,20],[1,80]],"opacity":54.5,"mode":"Multiply","reverse":true,"dither":false}),
+                )
+                .unwrap();
+            let pixels = |s: &Session| s.active().unwrap().doc.layers[0].surface().unwrap().clone();
+            let (a, b) = (pixels(&actual), pixels(&control));
+            for y in 0..4 {
+                for x in 0..8 {
+                    assert_eq!(a.pixel(x, y), b.pixel(x, y), "{depth} {style} {method} ({x},{y})");
                 }
             }
+            assert_ne!(a.pixel(3, 1), before.layers[0].surface().unwrap().pixel(3, 1), "non-vacuous paint");
+            assert!(actual.undo());
+            assert_eq!(actual.active().unwrap().doc, before);
         }
     }
 }

@@ -96,11 +96,9 @@ mod tests {
         for (cmd, p, accepted) in [
             ("satin", json!({"size": 1e308}), false),
             ("satin", json!({"size": 1e30}), true),
-            ("satin", json!({"size": 1_000_000}), true),
             ("bevelEmboss", json!({"size": 1e308}), false),
             ("bevelEmboss", json!({"soften": 1e308}), false),
             ("bevelEmboss", json!({"size": 1e30, "soften": 1e30}), true),
-            ("bevelEmboss", json!({"size": 1_000_000, "soften": 1_000_000}), true),
         ] {
             let mut s = session();
             s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();

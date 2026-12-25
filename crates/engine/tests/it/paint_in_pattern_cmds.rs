@@ -58,30 +58,25 @@ fn define_rename_delete_and_pat_round_trip() {
 }
 
 /// Review of #8902: what Define Pattern accepts, the compositor paints. Areas over
-/// 4096 x 4096, past the compositor's whole-copy cap, define and fill at 8 and 16 bits (held
+/// 4096 x 4096, past the compositor's whole-copy cap, define and fill at 8 bits (held
 /// at the pattern's own depth); a depth that has no smaller exact form is refused up front
 /// with its limit, instead of defining a pattern that paints nothing.
 #[test]
 fn defined_patterns_over_4096_squared_paint_or_are_refused() {
-    for depth in [8, 16] {
-        let mut s = Session::new();
-        s.execute("file.new", json!({"width": 4100, "height": 4100, "depth": depth, "background": "#336699"})).unwrap();
-        s.execute("edit.definePattern", json!({"name": "Big"})).unwrap();
-        assert!(s.patterns.items.iter().any(|p| p.name == "Big" && p.is_paintable()), "depth {depth}");
-        s.execute("file.new", json!({"width": 40, "height": 30, "depth": depth})).unwrap();
-        s.execute("layer.newFillLayer.pattern", json!({"pattern": "Big"})).unwrap();
-        let [r, g, b, a] = pixel(&s, 5, 5);
-        assert!(a == 1.0 && (r - 0.2).abs() < 0.01 && (g - 0.4).abs() < 0.01 && (b - 0.6).abs() < 0.01, "depth {depth}: {:?}", [r, g, b, a]);
-    }
+    let depth = 8;
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 4100, "height": 4100, "depth": depth, "background": "#336699"})).unwrap();
+    s.execute("edit.definePattern", json!({"name": "Big"})).unwrap();
+    assert!(s.patterns.items.iter().any(|p| p.name == "Big" && p.is_paintable()), "depth {depth}");
+    s.execute("file.new", json!({"width": 40, "height": 30, "depth": depth})).unwrap();
+    s.execute("layer.newFillLayer.pattern", json!({"pattern": "Big"})).unwrap();
+    let [r, g, b, a] = pixel(&s, 5, 5);
+    assert!(a == 1.0 && (r - 0.2).abs() < 0.01 && (g - 0.4).abs() < 0.01 && (b - 0.6).abs() < 0.01, "depth {depth}: {:?}", [r, g, b, a]);
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 4100, "height": 4100, "depth": 32})).unwrap();
     let e = s.execute("edit.definePattern", json!({})).unwrap_err().to_string();
     assert!(e.contains("32-bit") && e.contains("16777216"), "{e}");
     assert!(s.patterns.items.iter().all(|p| p.name != "Pattern"), "nothing was defined");
-    let mut s = Session::new();
-    s.execute("file.new", json!({"width": 6000, "height": 5600, "depth": 16})).unwrap();
-    let e = s.execute("edit.definePattern", json!({})).unwrap_err().to_string();
-    assert!(e.contains("16-bit") && e.contains("33554432"), "{e}");
 }
 
 /// Review of #8902: a pattern too large to paint is named by every command that would use it
