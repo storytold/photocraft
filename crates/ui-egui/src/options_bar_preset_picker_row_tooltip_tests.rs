@@ -6,6 +6,8 @@ use egui::accesskit::Role;
 use egui::{Color32, Key, Modifiers, Pos2, Rect, Shape};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{By, NodeT, Queryable};
+use photocraft_engine::presets::PresetsExt as _;
+use photocraft_engine::presets::tools::ToolPreset;
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -142,6 +144,39 @@ fn a_click_below_the_rows_deselects_without_applying_anything() {
         assert_eq!(h.state().ui.presets_ui.selected.get("toolPresets").map(String::as_str), Some(name));
         assert_eq!(lit(&h), [name], "only the selected row is highlighted");
     }
+}
+
+/// A click on the scroll bar's track below its thumb pages the list and clears nothing: the list stays where the page
+/// put it and the selected preset stays selected (it is no click on the empty part).
+#[test]
+fn a_click_on_the_scroll_bar_neither_deselects_nor_sends_the_list_back_to_the_top() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    app.ui.tool = Tool::Crop;
+    app.session.presets_mut().tool_presets =
+        (1..=14).map(|n| ToolPreset { name: format!("Paged {n:02}"), tool: "crop".into(), options: json!({"toolOptions": {"crop_ratio": "1:1"}}) }).collect();
+    let mut h = app_harness(app);
+    let icon = tool_icon(&h, Tool::Crop);
+    click(&mut h, icon.center());
+    let at = row(&h, "Paged 01").expect("the first row").center();
+    click(&mut h, at);
+    let selected = |h: &H| h.state().ui.presets_ui.selected.get("toolPresets").cloned();
+    assert_eq!(selected(&h).as_deref(), Some("Paged 01"), "the first row is selected");
+
+    let popover = picker(&h).expect("the picker is open");
+    let list = h
+        .query_all_by_label("Tool Presets")
+        .map(|n| n.rect())
+        .filter(|r| popover.contains_rect(*r))
+        .max_by(|a, b| a.height().total_cmp(&b.height()))
+        .expect("the picker's list");
+    // The track runs along the list's end edge; the thumb is at its start, so a click near its end is below the thumb.
+    let track = Pos2::new(list.right() - 2.0, list.bottom() - 4.0);
+    click(&mut h, track);
+
+    assert_eq!(selected(&h).as_deref(), Some("Paged 01"), "a click on the scroll bar keeps the selection");
+    assert!(h.state().ui.tool_preset_picker && picker(&h).is_some(), "the picker stays open");
+    assert!(row(&h, "Paged 01").is_none_or(|r| r.height() < 1.0), "the list stays paged down, not back at its first row");
 }
 
 /// A press that began below the browser and a release inside it, in one input pass, is not a click
