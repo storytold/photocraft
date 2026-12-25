@@ -22,10 +22,11 @@
 //! another letter: the file is known by its identity where it is opened next. [`recover_all`], for
 //! the start of the app, settles what is still where it was and names the rest.
 //!
-//! Limits: the lock is advisory outside Windows, and the claim only binds users of the same backup
-//! folder; a file is identified by its volume (Windows) or device (Unix), its file index or inode
-//! and its creation time, and can't be updated elsewhere. Other programs can read a partly written
-//! file while a write runs.
+//! Limits: the lock is advisory outside Windows. The file is compared with what the caller read once
+//! more, right before it is emptied, but a program that ignores the lock can still write in the
+//! moment between the two. The claim only binds users of the same backup folder. A file is identified
+//! by its volume (Windows) or device (Unix), its file index or inode and its creation time, and can't
+//! be updated elsewhere. Other programs can read a partly written file while a write runs.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -200,6 +201,9 @@ pub fn update(sidecar: &Path, expected: &[u8], new: &[u8], backups: &Path) -> io
 /// Where [`update_at`] has got to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Step {
+    /// The backup is stored and the file has been read once more, into the buffer `reached` is given; it is not compared
+    /// yet, and nothing is written.
+    Compare,
     /// The file is about to be written. A test fails the write here: what it puts in the buffer is what the file is
     /// left holding.
     Write,
@@ -238,6 +242,17 @@ fn update_at(sidecar: &Path, expected: &[u8], new: &[u8], backups: &Path, mut re
     // Nothing is written over before the copy of it has been read back.
     if read_record(&destination.backup)?.as_ref() != Some(&record) {
         return Err(io::Error::other("the backup did not read back as written"));
+    }
+    // Storing the backup takes time, and a program that ignores the lock may have saved meanwhile. Its version is not in
+    // the backup, so it is not written over; the record goes, as no write was made on it.
+    let mut now = Vec::new();
+    let read_again = read(&mut file).and_then(|bytes| {
+        now = bytes;
+        reached(Step::Compare, &mut now)
+    });
+    if let Err(error) = read_again.and_then(|()| if now == expected { Ok(()) } else { Err(changed()) }) {
+        fs::remove_file(&destination.backup)?;
+        return Err(error);
     }
     // A failed write is undone while the lock is held, when the file holds nothing but what the write left there.
     let mut left = Vec::new();

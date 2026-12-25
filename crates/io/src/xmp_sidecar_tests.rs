@@ -122,6 +122,28 @@ fn every_cut_point_of_a_write_is_settled_or_restored_and_an_ambiguous_one_keeps_
     fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn a_change_made_while_the_backup_was_stored_is_not_written_over() {
+    let (dir, sidecar, backups) = folder("late-change");
+    for fails in [false, true] {
+        let result = update_at(&sidecar, OLD, NEW, &backups, |step, now| match step {
+            Step::Compare if fails => Err(io::Error::other("injected")),
+            Step::Compare => {
+                assert_eq!(now.as_slice(), OLD, "the file is read again");
+                *now = OTHER.to_vec();
+                Ok(())
+            }
+            _ => panic!("{step:?}: nothing may be written after a change"),
+        });
+        assert_eq!(write_state(&result.unwrap_err()), WriteState::Untouched);
+        assert_eq!(fs::read(&sidecar).unwrap(), OLD);
+        assert!(files(&backups, ".xmpbak").is_empty(), "no record is left of a write that was not made");
+    }
+    update(&sidecar, OLD, NEW, &backups).unwrap();
+    assert_eq!(fs::read(&sidecar).unwrap(), NEW);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A write that fails is undone before the lock is released: the file holds the earlier version, no backup is left
 /// and the error says that nothing changed.
 #[test]
