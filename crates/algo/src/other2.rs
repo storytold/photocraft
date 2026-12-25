@@ -19,9 +19,6 @@ pub(crate) fn custom(src: &Image, out: Rect, ctx: &Ctx, kernel: &[f32], scale: f
     let off = offset / 255.0;
     let sub = crate::fxutil::subtractive(ctx);
     let mut res = src.crop(out);
-    if k.is_empty() {
-        return res;
-    }
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
         for (c, v) in px.iter_mut().enumerate().take(cc) {
