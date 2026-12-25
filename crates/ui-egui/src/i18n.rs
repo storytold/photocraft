@@ -449,8 +449,13 @@ pub fn sync_context(ctx: &egui::Context, language: &str) {
 
 /// Record the language before startup installs fonts, or report a later change to the caller.
 pub(crate) fn set_context_language(ctx: &egui::Context, language: &str) -> bool {
-    let lang = Lang::from_pref(language);
-    set_current(lang);
+    set_current(Lang::from_pref(language));
+    record_context_language(ctx)
+}
+
+/// Records the current language as the one `ctx`'s fonts are installed for; whether it was another one before.
+pub(crate) fn record_context_language(ctx: &egui::Context) -> bool {
+    let lang = current();
     let id = egui::Id::unique("photocraft-ui-language");
     let changed = ctx.data(|data| data.get_temp::<Lang>(id) != Some(lang));
     if changed {
