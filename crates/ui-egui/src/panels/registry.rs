@@ -386,7 +386,8 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
 }
 
 /// The groups of saved layouts written before the workspace (`panels.<group>`, `dockTabs.<group>`,
-/// `dock.collapsed`): each old group key with its panels in the one tab order. Color, Properties, Character and
+/// `dock.collapsed`): each old group key with its panels in the fixed legacy order the `dockTabs` indices count in (the built-in
+/// workspaces may list a group's tabs differently: Brush Settings comes first there). Color, Properties, Character and
 /// Layers are the default expanded dock column from top to bottom; Navigator, History and Brushes the default column
 /// of icons.
 pub(crate) const LEGACY_GROUPS: &[(&str, &[&str])] = &[
@@ -422,7 +423,11 @@ const TOOLBAR_DOCK_WIDTH: f32 = 60.0;
 
 /// A built-in workspace group. Notes shares the Layer Comps group without joining the legacy visibility settings.
 fn workspace_group(key: &str) -> Group<String> {
-    let panels: &[&str] = LEGACY_GROUPS.iter().find(|(group, _)| *group == key).map_or(&[], |(_, panels)| *panels);
+    let panels: &[&str] = match key {
+        // Brush Settings is the first tab (#27467); `LEGACY_GROUPS` keeps the order the `dockTabs` indices count in.
+        "brushes" => &["brushSettings", "brushes"],
+        _ => LEGACY_GROUPS.iter().find(|(group, _)| *group == key).map_or(&[], |(_, panels)| *panels),
+    };
     let notes = (key == "history").then_some(NOTES);
     Group::new(panels.iter().copied().chain(notes).map(str::to_owned).collect(), 0)
 }
@@ -496,3 +501,7 @@ pub(crate) fn preset(name: &str) -> Workspace<String> {
 pub(crate) fn default_workspace() -> Workspace<String> {
     preset("Essentials")
 }
+
+#[cfg(test)]
+#[path = "brush_settings_tab_order_tests.rs"]
+mod brush_settings_tab_order_tests;
