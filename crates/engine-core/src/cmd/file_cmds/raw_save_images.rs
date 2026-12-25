@@ -4,9 +4,10 @@
 //! Each raw is developed as RAW Develop's Open develops it (the raw-stage settings in the develop, the rest as one
 //! Camera Raw step), then converted to the chosen colour space and depth, fitted to the chosen size, given the chosen
 //! resolution and written with PhotoCraft's writer for the format. Output Sharpening is the develop's sharpening for the
-//! medium, as Preferences › Raw Defaults applies it on open. A file is never written over: a name that is taken is a
-//! per-file error and the other files are still written. The command runs as a background job where the session has
-//! workers; Stop Saving (a cancel) ends it after the file being written, and the reply still lists what was written.
+//! medium, as Preferences › Raw Defaults applies it on open. A file is never written over: every save whose name is
+//! taken, whether the raw's own or one set in the Save Options, takes the next free `_1`, `_2`… name. The command runs
+//! as a background job where the session has workers; Stop Saving (a cancel) ends it after the file being written, and
+//! the reply still lists what was written.
 
 use std::sync::Arc;
 
@@ -226,7 +227,7 @@ fn develop(prefs: &Preferences, input: &RawSaveInput, bytes: &[u8], options: &Sa
 
 /// The file's bytes in the chosen format, and a note when Limit File Size could not be met (the smallest JPEG is
 /// written then).
-fn encode(scratch: &Session, options: &SaveImagesOptions) -> Result<(Vec<u8>, Option<String>)> {
+fn encode(scratch: &Session, options: &SaveImagesOptions, ctx: &JobCtx) -> Result<(Vec<u8>, Option<String>)> {
     let doc = &scratch.active().ok_or(EngineError::NoDocument)?.doc;
     let ext = options.format.extension();
     let at = |quality: u8| -> Result<Vec<u8>> {
@@ -237,43 +238,106 @@ fn encode(scratch: &Session, options: &SaveImagesOptions) -> Result<(Vec<u8>, Op
     if options.format != SaveFormat::Jpeg || !options.limit_size {
         return at(options.quality).map(|bytes| (bytes, None));
     }
-    let limit = u64::from(options.limit_kb).saturating_mul(1024);
+    encode_jpeg_to_limit(options.quality, options.limit_kb, ctx, at)
+}
+
+fn encode_jpeg_to_limit(quality: u8, limit_kb: u32, ctx: &JobCtx, mut at: impl FnMut(u8) -> Result<Vec<u8>>) -> Result<(Vec<u8>, Option<String>)> {
+    let limit = u64::from(limit_kb).saturating_mul(1024);
     let mut smallest = Vec::new();
-    for quality in (0..=options.quality).rev() {
+    for quality in (0..=quality).rev() {
+        ctx.check()?;
         let bytes = at(quality)?;
+        ctx.check()?;
         if bytes.len() as u64 <= limit {
             return Ok((bytes, None));
         }
         smallest = bytes;
     }
-    Ok((smallest, Some(format!("larger than {} K even at quality 0", options.limit_kb))))
+    Ok((smallest, Some(format!("larger than {limit_kb} K even at quality 0"))))
 }
 
-/// Writes `bytes` to `path`, never over a file that is there. `Some` says the file is in place but its completion could
-/// not be confirmed (the folder could not be flushed).
+/// The message of a refused name that says more than "taken": `write_noreplace` wraps its error to name a staging file it
+/// could not remove, while a plain system error carries no message of its own.
 #[cfg(not(target_arch = "wasm32"))]
-fn publish(path: &str, bytes: &[u8]) -> Result<Option<String>> {
+fn leftover_stage(error: &std::io::Error) -> Option<String> {
+    error.get_ref().map(|_| error.to_string())
+}
+
+/// `note` followed by the staging files left by the names tried before it.
+#[cfg(not(target_arch = "wasm32"))]
+fn with_leftovers(note: String, leftovers: &[String]) -> String {
+    leftovers.iter().fold(note, |note, leftover| format!("{note}; {leftover}"))
+}
+
+/// Writes `bytes` to `path`, never over a file that is there: a taken name is retried as `name_1`, `name_2`…, the
+/// number put before `extension`, the extension of `path`. A name that is visibly taken is skipped without staging the
+/// bytes, so a folder full of earlier saves costs a lookup per number, not a write; the no-replace write still claims
+/// the name atomically, and a name another program takes meanwhile moves on to the next number. A cancel on `ctx` ends
+/// the search before the next try. Returns the path written; its `Some` says the file is in place but its completion
+/// could not be confirmed (the folder could not be flushed), or names a staging file a refused name left behind. Those
+/// staging files are also added to `leftovers`, so a caller can name them after a cancel too.
+#[cfg(not(target_arch = "wasm32"))]
+fn publish(path: &str, bytes: &[u8], extension: &str, leftovers: &mut Vec<String>, ctx: &JobCtx) -> Result<(String, Option<String>)> {
+    publish_with(path, extension, leftovers, ctx, |out| photocraft_format::write_noreplace(out, bytes))
+}
+
+/// [`publish`] with the no-replace write as `write`.
+#[cfg(not(target_arch = "wasm32"))]
+fn publish_with(
+    path: &str,
+    extension: &str,
+    leftovers: &mut Vec<String>,
+    ctx: &JobCtx,
+    mut write: impl FnMut(&std::path::Path) -> std::result::Result<(), photocraft_format::PublishNewError>,
+) -> Result<(String, Option<String>)> {
+    /// The last number tried for a taken name.
+    const LAST_TAKEN_NUMBER: u32 = 100_000;
     let target = std::path::Path::new(path);
     if let Some(dir) = target.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|error| EngineError::Other(format!("{}: {error}", dir.display())))?;
     }
-    match photocraft_format::write_noreplace(target, bytes) {
-        Ok(()) => Ok(None),
-        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
-            Err(EngineError::Other(format!("{path} already exists; Save Images never replaces a file")))
+    let mut out = path.to_owned();
+    let mut number = 0;
+    loop {
+        ctx.check()?;
+        // Directories and dangling symlinks count as taken too.
+        let taken = match std::fs::symlink_metadata(&out) {
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(EngineError::Other(with_leftovers(format!("{out}: {error}"), leftovers))),
+        };
+        if !taken {
+            match write(std::path::Path::new(&out)) {
+                Ok(()) => return Ok((out, (!leftovers.is_empty()).then(|| leftovers.join("; ")))),
+                Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => leftovers.extend(leftover_stage(&error.error)),
+                Err(error) if error.published => return Ok((out, Some(with_leftovers(error.to_string(), leftovers)))),
+                Err(error) => return Err(EngineError::Other(with_leftovers(format!("{out}: {error}"), leftovers))),
+            }
         }
-        Err(error) if error.published => Ok(Some(error.to_string())),
-        Err(error) => Err(EngineError::Other(format!("{path}: {error}"))),
+        if number >= LAST_TAKEN_NUMBER {
+            return Err(EngineError::Other(with_leftovers(format!("{out} already exists; Save Images never replaces a file"), leftovers)));
+        }
+        number += 1;
+        let suffix = format!(".{extension}");
+        out = format!("{}_{number}{suffix}", path.strip_suffix(&suffix).unwrap_or(path));
     }
 }
 
 #[cfg(target_arch = "wasm32")]
-fn publish(path: &str, _bytes: &[u8]) -> Result<Option<String>> {
+fn publish(path: &str, _bytes: &[u8], _extension: &str, _leftovers: &mut Vec<String>, _ctx: &JobCtx) -> Result<(String, Option<String>)> {
     Err(EngineError::Other(format!("cannot write {path}: no file system on the web")))
 }
 
-/// Saves raw `input`, the `index`th of the save: its path and a note when it has one.
-fn save_one(prefs: &Preferences, input: &RawSaveInput, index: usize, options: &SaveImagesOptions, ctx: &JobCtx) -> Result<(String, Option<String>)> {
+/// Saves raw `input`, the `index`th of the save: its path and a note when it has one. Staging files left behind are
+/// added to `leftovers`.
+fn save_one(
+    prefs: &Preferences,
+    input: &RawSaveInput,
+    index: usize,
+    options: &SaveImagesOptions,
+    leftovers: &mut Vec<String>,
+    ctx: &JobCtx,
+) -> Result<(String, Option<String>)> {
     let (source_folder, folder_name) = input.path.as_deref().map(folder_of).unwrap_or_default();
     let folder = match options.destination {
         SaveDestination::NewLocation => options.folder.clone(),
@@ -295,11 +359,11 @@ fn save_one(prefs: &Preferences, input: &RawSaveInput, index: usize, options: &S
     let name = options.name_at(&naming, index);
     // The host's join: a folder whose name ends in a backslash on Unix stays that folder.
     let out = if folder.is_empty() { name } else { std::path::Path::new(&folder).join(&name).to_string_lossy().into_owned() };
-    let (bytes, note) = encode(&scratch, options)?;
+    let (bytes, note) = encode(&scratch, options, ctx)?;
     photocraft_raster::spill::check_since(generation).map_err(EngineError::Other)?;
     // Past this point the file is written whole, or not at all.
     ctx.check()?;
-    let unconfirmed = publish(&out, &bytes)?;
+    let (out, unconfirmed) = publish(&out, &bytes, &options.extension_text(), leftovers, ctx)?;
     let note = match (note, unconfirmed) {
         (Some(note), Some(more)) => Some(format!("{note}; {more}")),
         (note, more) => note.or(more),
@@ -321,7 +385,8 @@ pub fn save_raw_images(prefs: &Preferences, inputs: &[RawSaveInput], options: &S
             break;
         }
         ctx.progress(index as f32 / count.max(1) as f32, &format!("Saving {} of {count}", index + 1));
-        match save_one(prefs, input, index, options, ctx) {
+        let mut leftovers = Vec::new();
+        match save_one(prefs, input, index, options, &mut leftovers, ctx) {
             Ok((path, note)) => {
                 if let Some(warning) = note {
                     warnings.push(json!({"file": path, "warning": warning}));
@@ -329,6 +394,10 @@ pub fn save_raw_images(prefs: &Preferences, inputs: &[RawSaveInput], options: &S
                 files.push(json!(path));
             }
             Err(EngineError::Cancelled) => {
+                // The other results carry these in their own text.
+                if !leftovers.is_empty() {
+                    warnings.push(json!({"file": input.name, "warning": leftovers.join("; ")}));
+                }
                 stopped = true;
                 break;
             }
@@ -382,3 +451,8 @@ pub(super) fn raw_save_images(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "raw_save_images_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "raw_save_images_taken_name_tests.rs"]
+mod taken_name_tests;

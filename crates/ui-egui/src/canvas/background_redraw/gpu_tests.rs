@@ -41,9 +41,27 @@ fn gpu_app() -> Option<Gpu> {
 /// A document the wgpu compositor leaves to the CPU: its top layer has a Stroke and a Stroke Emboss
 /// effect, and also Blend If.
 fn cpu_only_document(app: &mut PhotocraftApp, w: u32, h: u32) -> DocId {
+    cpu_only_document_with_fill(app, w, h, None)
+}
+
+/// A canvas above the production defer threshold, with expensive layer effects confined to
+/// a small patch. The patch crosses a block corner so the effect is still rendered by multiple
+/// blocks without building full-canvas effect maps under coverage instrumentation.
+fn large_cpu_only_document(app: &mut PhotocraftApp) -> DocId {
+    let patch = Rect::new(BLOCK - 64, BLOCK - 64, BLOCK + 64, BLOCK + 64);
+    cpu_only_document_with_fill(app, 2600, 1700, Some(patch))
+}
+
+fn cpu_only_document_with_fill(app: &mut PhotocraftApp, w: u32, h: u32, fill: Option<Rect>) -> DocId {
     app.run("file.new", json!({"width": w, "height": h, "background": "#336699"})).expect("new");
     app.run("layer.new.layer", json!({})).expect("layer");
+    if let Some(rect) = fill {
+        app.run("select.rect", json!({"x": rect.x0, "y": rect.y0, "width": rect.width(), "height": rect.height()})).expect("select fill area");
+    }
     app.run("edit.fill", json!({"color": "#cc8844"})).expect("fill");
+    if fill.is_some() {
+        app.run("select.deselect", json!({})).expect("deselect");
+    }
     app.run("layer.layerStyle.stroke", json!({"size": 2, "color": "#ff0000", "position": "inside"})).expect("stroke");
     app.run("layer.layerStyle.bevelEmboss", json!({"style": "stroke", "size": 6, "depth": 200})).expect("stroke emboss");
     app.run("layer.layerStyle.blendingOptions", json!({"opacity": 60, "blendIf": {"channel": "gray", "underlying": [0, 10, 245, 255]}}))
@@ -146,7 +164,7 @@ fn assert_matches_synchronous(g: &mut Gpu, doc: DocId) {
 fn a_full_cpu_refresh_draws_in_the_background_with_the_synchronous_pixels() {
     let _gpu = photocraft_testkit::gpu_lock();
     let Some(mut g) = gpu_app() else { return };
-    let doc = cpu_only_document(g.harness.state_mut(), 2600, 1700);
+    let doc = large_cpu_only_document(g.harness.state_mut());
     // Held, so the frame's later runs can't see the redraw already finished.
     let held = hold_redraws();
     g.harness.step();
@@ -304,6 +322,81 @@ fn the_prefix_cache_holds_nothing_when_memory_usage_leaves_nothing() {
     assert_eq!(bytes(&g), 0, "composites cached over Memory Usage");
 }
 
+/// The cache is sized when the CPU compositor draws, not in frames the GPU draws: the first CPU redraw must
+/// already keep to Memory Usage.
+#[test]
+fn the_first_cpu_redraw_caches_nothing_when_memory_usage_leaves_nothing() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    g.harness.state_mut().session.edit_prefs(|p| p.performance.memory_usage_mb = 1);
+    let doc = cpu_only_document(g.harness.state_mut(), SMALL_W, SMALL_H);
+    g.harness.state_mut().run("layer.newAdjustmentLayer.levels", json!({"gamma": 1.2})).expect("levels");
+    settle(&mut g);
+    assert_matches_synchronous(&mut g, doc);
+    assert_eq!(g.harness.state().gpu.as_ref().expect("gpu canvas").cpu_prefix().bytes(), 0, "composites cached over Memory Usage");
+}
+
+/// Composites cached while the GPU compositor was still building go once it draws the document; held, they
+/// would have every later frame count the document's memory to size them.
+#[test]
+fn the_gpu_drawing_a_document_again_frees_its_cached_composites() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    let gpu = g.harness.state().gpu.as_ref().expect("gpu canvas").clone();
+    gpu.simulate_compositor_build();
+    g.harness.state_mut().run("file.new", json!({"width": SMALL_W, "height": SMALL_H, "background": "#336699"})).expect("new");
+    g.harness.state_mut().run("layer.newAdjustmentLayer.levels", json!({"gamma": 1.2})).expect("levels");
+    g.harness.step();
+    settle(&mut g);
+    assert!(gpu.cpu_prefix().bytes() > 0, "the CPU redraw filled the cache");
+    assert!(gpu.simulate_compositor_completion(true), "test compositor must build");
+    g.harness.run_steps(3);
+    assert!(on_gpu_canvas(&g), "{:?}", render_path_of(&g));
+    assert_eq!(gpu.cpu_prefix().bytes(), 0, "the cached composites outlived the CPU redraw");
+}
+
+/// The GPU takes a document over while a CPU redraw of it still runs: tiles the cancelled worker
+/// composites afterwards are not kept.
+#[test]
+fn a_redraw_cancelled_by_the_gpu_leaves_no_cached_composites() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    let gpu = g.harness.state().gpu.as_ref().expect("gpu canvas").clone();
+    gpu.simulate_compositor_build();
+    g.harness.state_mut().run("file.new", json!({"width": SMALL_W, "height": SMALL_H, "background": "#336699"})).expect("new");
+    g.harness.state_mut().run("layer.newAdjustmentLayer.levels", json!({"gamma": 1.2})).expect("levels");
+    let doc = g.harness.state().session.active().expect("document").doc.clone();
+    let held = start_held_redraw(&mut g, doc.id);
+    assert!(gpu.simulate_compositor_completion(true), "test compositor must build");
+    g.harness.run_steps(3);
+    assert!(on_gpu_canvas(&g), "{:?}", render_path_of(&g));
+    drop(held);
+    // What a worker past its last stop check does with the block it is on.
+    let _ = photocraft_compose::render_cached(&doc, Rect::new(0, 0, SMALL_BLOCK, SMALL_BLOCK), &gpu.cpu_prefix());
+    assert_eq!(gpu.cpu_prefix().bytes(), 0, "the cancelled redraw filled the cache again");
+}
+
+/// One cache serves every open document: the GPU drawing one leaves the composites of another,
+/// which only the CPU can draw, for its next edit.
+#[test]
+fn the_gpu_drawing_one_document_keeps_the_cached_composites_of_another() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    let doc = cpu_only_document(g.harness.state_mut(), SMALL_W, SMALL_H);
+    g.harness.state_mut().run("layer.newAdjustmentLayer.levels", json!({"gamma": 1.2})).expect("levels");
+    settle(&mut g);
+    let prefix = g.harness.state().gpu.as_ref().expect("gpu canvas").cpu_prefix();
+    assert_eq!(prefix.owner(), Some(doc), "the CPU redraw filled the cache");
+    g.harness.state_mut().run("file.new", json!({"width": SMALL_W, "height": SMALL_H, "background": "#336699"})).expect("new");
+    g.harness.run_steps(3);
+    assert!(on_gpu_canvas(&g), "{:?}", render_path_of(&g));
+    assert_eq!(prefix.owner(), Some(doc), "another document's composites were dropped");
+    // Less than the hidden document's memory_bytes: nothing is left for its composites.
+    g.harness.state_mut().session.edit_prefs(|p| p.performance.memory_usage_mb = 1);
+    g.harness.run_steps(2);
+    assert_eq!(prefix.bytes(), 0, "a hidden document's composites stayed over Memory Usage");
+}
+
 /// Color Settings › "Blend Text Colors Using Gamma" isn't part of the document, but type layers
 /// composite with it: a state drawn before it changed is composited again, not uploaded from
 /// blocks drawn with the old gamma. Only the session's setting changes here, not the process-wide
@@ -403,7 +496,7 @@ fn kept_composites_go_when_memory_usage_drops_between_redraws() {
 fn kept_composites_go_when_a_small_edit_grows_the_document_past_the_cap() {
     let _gpu = photocraft_testkit::gpu_lock();
     let Some(mut g) = gpu_app() else { return };
-    cpu_only_document(g.harness.state_mut(), 2600, 1700);
+    large_cpu_only_document(g.harness.state_mut());
     settle(&mut g);
     let app = g.harness.state_mut();
     let st = app.session.active().expect("document");
@@ -433,9 +526,9 @@ fn kept_composites_go_when_a_small_edit_grows_the_document_past_the_cap() {
 fn an_older_kept_composite_goes_when_its_document_grows_past_the_cap() {
     let _gpu = photocraft_testkit::gpu_lock();
     let Some(mut g) = gpu_app() else { return };
-    let a = cpu_only_document(g.harness.state_mut(), 2600, 1700);
+    let a = large_cpu_only_document(g.harness.state_mut());
     settle(&mut g);
-    let b = cpu_only_document(g.harness.state_mut(), 2600, 1700);
+    let b = large_cpu_only_document(g.harness.state_mut());
     settle(&mut g);
     let app = g.harness.state_mut();
     let held: Vec<_> = app.session.documents().iter().map(|st| st.doc.clone()).collect();

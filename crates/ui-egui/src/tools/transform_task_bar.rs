@@ -1,14 +1,16 @@
 //! Free Transform's contextual task bar, using the framework's shared `TaskBar`.
 //! Presets edit the open box; Cancel and Done use the existing session actions.
 //! Crop, Warp, Transform Selection, Content-Aware Scale and Frame keep their controls.
+//! As in the reference application the bar has no More menu (Window > Contextual Task Bar hides it) (#16756)
+//! and hangs centred under the box (#28378).
 
 use craft::behavior::IconId;
+use craft::behavior::overlay::{Align, Side};
 use craft::draw::ui::transform::TransformPhase;
 use craft::theme::Variant;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::canvas_controls::TaskBar;
 use craft::ui::contract::{Bind, Props as _, Show as _};
-use craft::ui::runtime::env::{Env, ShellEntry};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -28,11 +30,6 @@ struct ShownRect {
 
 fn shown_id() -> egui::Id {
     egui::Id::unique("free-transform-task-bar-rect")
-}
-
-fn chrome_hides_bar(app: &PhotocraftApp) -> bool {
-    let chrome = craft::ui::shell::chrome_state(app.ctx(), egui::ViewportId::ROOT);
-    chrome.chrome_hidden || chrome.panels_hidden
 }
 
 fn open_box(app: &PhotocraftApp, chrome_hides_bar: bool) -> Option<&FreeTransform> {
@@ -58,20 +55,18 @@ fn open_box(app: &PhotocraftApp, chrome_hides_bar: bool) -> Option<&FreeTransfor
 }
 
 pub fn eligible(app: &PhotocraftApp) -> bool {
-    open_box(app, chrome_hides_bar(app)).is_some()
+    open_box(app, crate::view_cmds::chrome_hiding(app)).is_some()
 }
 
 pub(crate) fn shown_rect(app: &PhotocraftApp, ctx: &egui::Context) -> Option<[f32; 4]> {
-    let session = open_box(app, chrome_hides_bar(app))?.id;
+    let session = open_box(app, crate::view_cmds::chrome_hiding(app))?.id;
     let shown = ctx.data(|data| data.get_temp::<ShownRect>(shown_id()))?;
     (shown.session == session).then_some(shown.rect)
 }
 
 /// Called on the document's primary canvas, where the framework shows its transform.
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
-    // The shell publishes its stored state after the body. While drawing, read the same pass as the dock.
-    let shell = Env::of(ui).get::<ShellEntry>().0;
-    let hidden = shell.map_or_else(|| chrome_hides_bar(app), |shell| shell.chrome_hidden() || shell.panels_hidden());
+    let hidden = crate::view_cmds::chrome_hiding_in(app, ui);
     // The canvas run that shows the bar records where; a replay of that run shows it there still.
     let Some(transform) = open_box(app, hidden) else {
         ui.ctx().data_mut(|data| data.remove::<ShownRect>(shown_id()));
@@ -83,44 +78,41 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     }
     let ctx = ui.ctx().clone();
     let mut place = app.ui.panels.task_bar;
-    let shown = TaskBar::new(tl!("Contextual Task Bar"), &corners, Bind::bound(&mut place)).show(ui, area, |ui, cx| {
-        let mut action = None;
-        for (icon, label, id) in [
-            ("rotate_ccw", tl!("Rotate 90° Counter Clockwise"), "edit.transform.rotate90Ccw"),
-            ("rotate_cw", tl!("Rotate 90° Clockwise"), "edit.transform.rotate90Cw"),
-        ] {
-            if IconButton::new(IconId::new(icon)).label(label).show(ui).clicked() {
-                action = Some(Action::Preset(id));
+    let shown = TaskBar::new(tl!("Contextual Task Bar"), &corners, Bind::bound(&mut place)).more_menu(false).side(Side::Below, Align::Center).show(
+        ui,
+        area,
+        |ui, _| {
+            let mut action = None;
+            for (icon, label, id) in [
+                ("rotate_ccw", tl!("Rotate 90° Counter Clockwise"), "edit.transform.rotate90Ccw"),
+                ("rotate_cw", tl!("Rotate 90° Clockwise"), "edit.transform.rotate90Cw"),
+                ("flip_horizontal", tl!("Flip Horizontal"), "edit.transform.flipHorizontal"),
+                ("flip_vertical", tl!("Flip Vertical"), "edit.transform.flipVertical"),
+            ] {
+                if IconButton::new(IconId::new(icon)).label(label).show(ui).clicked() {
+                    action = Some(Action::Preset(id));
+                }
             }
-        }
-        for (label, id) in [(tl!("Flip Horizontal"), "edit.transform.flipHorizontal"), (tl!("Flip Vertical"), "edit.transform.flipVertical")] {
-            if Button::new(label).show(ui).clicked() {
-                action = Some(Action::Preset(id));
+            if Button::new(tl!("Cancel")).variant(Variant::GHOST).show(ui).clicked() {
+                action = Some(Action::Cancel);
             }
-        }
-        cx.more_menu(ui);
-        if Button::new(tl!("Cancel")).show(ui).clicked() {
-            action = Some(Action::Cancel);
-        }
-        if Button::new(tl!("Done")).variant(Variant::PRIMARY).show(ui).clicked() {
-            action = Some(Action::Done);
-        }
-        action
-    });
+            if Button::new(tl!("Done")).variant(Variant::SECONDARY).show(ui).clicked() {
+                action = Some(Action::Done);
+            }
+            action
+        },
+    );
     app.ui.panels.task_bar = place;
     match shown.inner.flatten() {
         Some(Action::Preset(id)) => {
-            if let Err(error) = crate::menus::invoke(app, &ctx, id, json!({})) {
+            if let Err(error) = crate::menus::invoke(app, &ctx, id, json!({ crate::transform_tool::TASK_BAR_CLICK: true })) {
                 app.ui.status = error;
                 app.ui.status_error = true;
             }
         }
         Some(Action::Cancel) => crate::transform_tool::cancel(app),
-        Some(Action::Done) => crate::transform_tool::commit(app),
+        Some(Action::Done) => crate::transform_tool::apply_box(app),
         None => {}
-    }
-    if shown.output.hide {
-        app.ui.panels.context_task_bar = false;
     }
     if open_box(app, hidden).is_some_and(|t| t.id == session) {
         let r = shown.output.rect;
@@ -132,5 +124,13 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
 }
 
 #[cfg(test)]
+#[path = "../task_bar_free_transform_controls_tests.rs"]
+mod task_bar_free_transform_controls_tests;
+
+#[cfg(test)]
 #[path = "task_bar_shift_tab_hide_tests.rs"]
 mod task_bar_shift_tab_hide_tests;
+
+#[cfg(test)]
+#[path = "task_bar_centred_tests.rs"]
+mod task_bar_centred_tests;

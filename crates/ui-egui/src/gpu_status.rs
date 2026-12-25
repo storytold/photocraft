@@ -279,14 +279,20 @@ pub fn system_info_json(app: &PhotocraftApp) -> serde_json::Value {
 /// Marks the Switched to CPU prompt, so [`answer`] knows its result.
 struct GpuFallback;
 
-/// The Switched to CPU prompt for `reason`. Escape keeps the CPU.
+/// Whether `prompt` is the Switched to CPU prompt. It has no Cancel button, so a cancel that isn't
+/// the Escape key reaches no [`answer`], and `dialogs::cancel` clears the notice itself.
+pub(crate) fn is_fallback_prompt(prompt: &StandardPrompt) -> bool {
+    prompt.tag_as::<GpuFallback>().is_some()
+}
+
+/// The Switched to CPU prompt for `reason`. Escape answers Cancel: this session stays on the CPU
+/// and nothing is stored.
 fn prompt(app: &PhotocraftApp, reason: &str) -> StandardPrompt {
     let mut prompt = StandardPrompt::custom(tl!("GPU acceleration could not continue. Your documents are unchanged.").to_string())
         .title(tl!("Switched to CPU rendering").to_string())
         .paragraph(tl!("PhotoCraft is using the CPU image compositor. The window may still use your graphics adapter.").to_string())
         .details(tl!("Details").to_string(), reason.to_owned())
         .button(PromptChoice::Proceed, tl!("Keep Using CPU").to_string())
-        .escape(PromptChoice::Proceed)
         .tag(GpuFallback);
     if !matches!(app.gpu_fault.as_ref(), Some(photocraft_gpu::Fault::Panicked(_))) {
         let retry_line = if can_retry_now(app) {
@@ -308,12 +314,17 @@ pub fn queue_fallback_notice(app: &mut PhotocraftApp, reason: impl Into<String>)
     app.ui.gpu_fallback_notice = Some(reason);
 }
 
-/// A `PROMPTS` row: the answer of the Switched to CPU prompt. Keep Using CPU (and Escape) stores
-/// the CPU mode; Retry GPU stores the GPU mode and rebuilds the canvas when the device allows. A
-/// failed save reports the error and opens the prompt again, since the reason is still set.
+/// A `PROMPTS` row: the answer of the Switched to CPU prompt. Escape stores nothing, so the next
+/// launch tries the GPU again; Keep Using CPU stores the CPU mode; Retry GPU stores the GPU mode and
+/// rebuilds the canvas when the device allows. A failed save reports the error and opens the prompt
+/// again, since the reason is still set.
 pub fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     if answer.take_tag::<GpuFallback>().is_none() {
         return false;
+    }
+    if answer.choice == PromptChoice::Cancel {
+        app.ui.gpu_fallback_notice = None;
+        return true;
     }
     let retry = answer.choice == PromptChoice::Alternate;
     match choose_recovery(app, retry) {
@@ -360,15 +371,31 @@ fn retry_now(app: &mut PhotocraftApp) -> bool {
 /// Store the next-launch choice without restarting or risking unsaved documents. Retry GPU after
 /// an error on a working device also builds a new GPU canvas at once (see [`retry_now`]).
 fn choose_recovery(app: &mut PhotocraftApp, retry: bool) -> Result<(), String> {
+    // The backend the user picked (Preferences > Performance > GPU Backend) survives the choice:
+    // writing "auto" would let the next launch pick a different adapter than the one that just
+    // failed. An untouched preference is "auto", which stays "auto".
+    let performance = app.session.prefs().performance.clone();
     app.run(
         "prefs.set",
         json!({"values": {
             "performance.renderingMode": if retry { "gpu" } else { "cpu" },
             "performance.useGpu": retry,
-            "performance.gpuBackend": "auto"
+            "performance.gpuBackend": performance.gpu_backend.name()
         }}),
     )?;
-    crate::prefs_ui::save_preferences(app)?;
+    if let Err(e) = crate::prefs_ui::save_preferences(app) {
+        // The save failed: put the preferences back, so a later save does not persist a choice
+        // that was never stored.
+        let _ = app.run(
+            "prefs.set",
+            json!({"values": {
+                "performance.renderingMode": performance.rendering_mode.map(|m| m.name()),
+                "performance.useGpu": performance.use_gpu,
+                "performance.gpuBackend": performance.gpu_backend.name()
+            }}),
+        );
+        return Err(e);
+    }
     app.ui.gpu_fallback_notice = None;
     if retry && can_retry_now(app) && retry_now(app) {
         return Ok(());
@@ -470,6 +497,48 @@ mod tests {
         });
     }
 
+    /// Closing the prompt is no choice: only Keep Using CPU turns the GPU off for later launches.
+    #[test]
+    fn escape_in_the_cpu_fallback_prompt_leaves_the_next_launch_on_the_gpu() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        crate::i18n::with_language(crate::i18n::Lang::EN, || {
+            for (escape, next_launch_uses_gpu) in [(true, true), (false, false)] {
+                let files = std::sync::Arc::new(craft::settings::testing::MemoryFiles::new());
+                let mut app = launch(&files);
+                queue_fallback_notice(&mut app, "GPU start failed");
+                let mut h = Harness::builder()
+                    .with_size(egui::vec2(900.0, 600.0))
+                    .with_context(app.ctx().clone())
+                    .build_ui_state(|ui, app| crate::dialogs::run(app, ui), app);
+                h.run_steps(3);
+                if escape {
+                    h.key_press(egui::Key::Escape);
+                } else {
+                    h.get_by_label("Keep Using CPU").click();
+                }
+                h.run_steps(3);
+                assert!(!h.state().framework.dialogs.is_open::<StandardPrompt>(), "the prompt closed");
+                assert!(h.state().ui.gpu_fallback_notice.is_none());
+                assert_eq!(launch(&files).session.prefs().performance.use_gpu, next_launch_uses_gpu, "escape: {escape}");
+            }
+        });
+    }
+
+    /// `ui.dialog.cancel` ends the warning as Escape does: nothing stored, no notice left for the inspector.
+    #[test]
+    fn a_programmatic_cancel_of_the_cpu_fallback_prompt_clears_the_notice() {
+        let files = std::sync::Arc::new(craft::settings::testing::MemoryFiles::new());
+        let mut app = launch(&files);
+        queue_fallback_notice(&mut app, "GPU start failed");
+        let id = app.framework.dialogs.open_dialogs().first().expect("the prompt is open").id;
+        let ctx = app.ctx().clone();
+        crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
+        assert!(!app.framework.dialogs.is_open::<StandardPrompt>(), "the prompt closed");
+        assert!(app.ui.gpu_fallback_notice.is_none());
+        assert!(launch(&files).session.prefs().performance.use_gpu, "the next launch tries the GPU");
+    }
+
     #[test]
     fn failed_preference_save_keeps_recovery_warning_open() {
         let files = std::sync::Arc::new(craft::settings::testing::MemoryFiles::new());
@@ -482,8 +551,39 @@ mod tests {
         assert!(app.ui.notices.is_empty());
     }
 
+    /// A retry whose save fails leaves no pending change behind: the next save must not write
+    /// the GPU mode the failed save never stored.
+    #[test]
+    fn failed_retry_save_restores_the_previous_preferences() {
+        let files = std::sync::Arc::new(craft::settings::testing::MemoryFiles::new());
+        let mut app = launch(&files);
+        app.run("prefs.set", json!({"values": {"performance.useGpu": false}})).unwrap();
+        let before = app.session.prefs().performance.clone();
+        files.fail_writes(true);
+        queue_fallback_notice(&mut app, "GPU fault");
+        assert!(choose_recovery(&mut app, true).is_err());
+        assert_eq!(app.session.prefs().performance.use_gpu, before.use_gpu, "the failed retry left its GPU mode behind");
+        assert_eq!(app.session.prefs().performance.rendering_mode, before.rendering_mode);
+        assert_eq!(app.session.prefs().performance.gpu_backend, before.gpu_backend);
+    }
+
+    /// The backend the user picked survives a retry: writing "auto" would let the next launch
+    /// pick a different adapter than the one that just failed.
+    #[test]
+    fn retry_keeps_the_selected_gpu_backend() {
+        let services = crate::Services::default();
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+        app.run("prefs.set", json!({"values": {"performance.gpuBackend": "gl"}})).unwrap();
+        queue_fallback_notice(&mut app, "device unavailable");
+        choose_recovery(&mut app, true).unwrap();
+        assert_eq!(app.session.prefs().performance.gpu_backend, photocraft_engine::prefs::GpuBackend::Gl);
+        assert_eq!(app.session.prefs().get("performance.renderingMode"), Some(json!("gpu")));
+    }
+
     #[test]
     fn recovery_choices_save_next_launch_mode_without_restarting() {
+        // The choice is stored, so the next launch follows it: "Keep Using CPU" keeps the app on
+        // the CPU (a driver that crashes at startup must not be retried every launch).
         let files = std::sync::Arc::new(craft::settings::testing::MemoryFiles::new());
         let mut app = launch(&files);
         queue_fallback_notice(&mut app, "device unavailable");

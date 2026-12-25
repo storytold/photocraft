@@ -98,20 +98,44 @@ fn empty_or_blank_brush_preset_name_does_nothing_and_keeps_the_dialog() {
 }
 
 #[test]
-fn named_brush_preset_defines_and_a_long_name_is_accepted() {
+fn named_brush_preset_defines_and_dialog_automation_honors_the_name_cap() {
     let mut app = app();
-    let long = "n".repeat(300);
-    for name in ["Chalk", long.as_str()] {
+    let edge = "😀".repeat(120);
+    for name in ["Chalk", edge.as_str()] {
         let id = open(&mut app, "edit.defineBrushPreset");
         set_name(&mut app, id, name);
+        let ctx = app.ctx().clone();
+        let over = format!("{edge}A");
+        assert!(app.framework.dialogs.set_json_field(&ctx, id, "name", json!(over)).is_err(), "241 UTF-16 units are refused");
+        assert_eq!(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().text("name"), Some(name));
         crate::dialogs::testing::confirm(&mut app, id).unwrap();
-        assert!(app.session.tools.presets.iter().any(|b| b.name == name), "{} chars", name.len());
+        assert!(app.session.tools.presets.iter().any(|b| b.name == name), "the accepted name was saved");
     }
+}
+
+#[test]
+fn a_long_document_name_gives_a_free_bounded_brush_suggestion() {
+    let mut app = app();
+    let occupied = "A".repeat(240);
+    app.run("brush.presets.save", json!({"name": occupied})).unwrap();
+    app.session
+        .edit("Document name", |doc, _| {
+            doc.name = format!("{occupied} more");
+            Ok(())
+        })
+        .unwrap();
+    let id = open(&mut app, "edit.defineBrushPreset");
+    let name = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().text("name").unwrap().to_owned();
+    assert!(name.encode_utf16().count() <= 240);
+    assert_ne!(name, occupied, "the cut default does not collide with an existing preset");
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert_eq!(app.session.tools.current_preset.as_deref(), Some(name.as_str()));
 }
 
 #[test]
 fn programmatic_define_brush_preset_keeps_the_default_name() {
     let mut app = app();
     app.run("edit.defineBrushPreset", json!({})).unwrap();
-    assert!(app.session.tools.presets.iter().any(|b| b.name == "Sampled Brush 1"));
+    // The default is the document's name since #14278 (this document is named "doc.jpg").
+    assert!(app.session.tools.presets.iter().any(|b| b.name == "doc.jpg"));
 }

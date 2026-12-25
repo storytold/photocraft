@@ -18,16 +18,60 @@ pub(super) fn can_caf(s: &Session) -> std::result::Result<(), String> {
     has_fill_area(s)
 }
 
-/// Content-Aware Fill (#20560): a selection on a pixel layer that is not locked on its own, which
-/// takes no output at all (#20831). A group's lock leaves the row live: the run refuses its
-/// outputs, keeping the new layer out of the group.
+/// Content-Aware Fill (#20560): a selection on a pixel layer. A layer locked on its own keeps it
+/// available, as in the reference application (#23469): the workspace opens, and running the fill
+/// refuses every output with [`CAF_LOCKED_OUTPUT`] (#20831). A layer in a locked group takes no
+/// output either (#20772), and there the row is greyed.
 pub(super) fn can_caf_workspace(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
+    // As in Photoshop (#14251): not available in Indexed Color, nor on a hidden layer or one in a hidden group.
+    if d.doc.mode == photocraft_doc::ColorMode::Indexed {
+        return Err("not available in Indexed Color".into());
+    }
     let id = any_pixel_layer_id(s, d.active_layer.ok_or("no active layer")?)?;
-    if d.doc.layer(id).is_some_and(|l| l.locks.all || l.locks.pixels) {
-        return Err(CAF_LOCKED_OUTPUT.into());
+    if let Some(layer) = d.doc.layer(id)
+        && !d.doc.path_of(id).is_some_and(|path| d.doc.shown_at(&path))
+    {
+        return Err(format!("the layer \"{}\" is hidden", layer.name));
+    }
+    if group_locked(&d.doc, id) {
+        return Err(CAF_LOCKED_GROUP.into());
     }
     has_fill_area(s)
+}
+
+/// Whether the group holding `id` has Lock All or lock pixels, its own or inherited.
+fn group_locked(doc: &Document, id: LayerId) -> bool {
+    let parent = doc.path_of(id).map(|mut path| {
+        path.pop();
+        path
+    });
+    let group = doc.locks_at(&parent.unwrap_or_default());
+    group.all || group.pixels
+}
+
+/// The refusal a lock gives a fill of layer `id` with this `output`.
+fn locked_refusal(doc: &Document, id: LayerId, output: &str) -> Result<()> {
+    let locks = doc.effective_locks(id);
+    // A layer locked on its own refuses every output, Output To New Layer too (#20831): only a
+    // group's lock leaves the new layer to the group check below.
+    let own = doc.layer(id).is_some_and(|l| l.locks.all || l.locks.pixels);
+    if own || (output != "new" && (locks.all || locks.pixels)) {
+        return Err(EngineError::Other(CAF_LOCKED_OUTPUT.into()));
+    }
+    // The new layer goes in the source's group, which a lock there keeps closed, as other insertions do.
+    if output == "new" && group_locked(doc, id) {
+        return Err(EngineError::Other(CAF_LOCKED_GROUP.into()));
+    }
+    Ok(())
+}
+
+/// The lock refusal of `edit.contentAwareFill` run with `p`, for a check before a floating selection
+/// drops: the command stays available on a locked layer (#23469), so its precondition doesn't stop it.
+pub(crate) fn content_aware_fill_refusal(s: &Session, p: &Value) -> Result<()> {
+    let Some(st) = s.active() else { return Ok(()) };
+    let Some(id) = crate::commands::explicit_layer(s, p)?.or(st.active_layer) else { return Ok(()) };
+    locked_refusal(&st.doc, id, str_or(p, "output", "current"))
 }
 
 fn has_fill_area(s: &Session) -> std::result::Result<(), String> {
@@ -94,8 +138,9 @@ pub struct CafPlan {
     /// The fill area (selection coverage, after the workspace's lasso edits) over `rect`.
     pub cover: Vec<f32>,
     pub hole: Vec<bool>,
-    /// What may be copied from: the sampling option's area before the brush strokes, and after.
+    /// The sampling option's area before the brush strokes.
     pub base: Vec<bool>,
+    /// What may be copied from, after brush strokes and excluding fully transparent pixels.
     pub source: Vec<bool>,
     pub opts: photocraft_algo::content_aware::FillOptions,
     pub output: String,
@@ -109,10 +154,11 @@ impl CafPlan {
 }
 
 /// The workspace's lasso edits of the fill area: `{"op": "new|add|subtract|intersect", "points":
-/// [[x, y], ...]}` or `{"op": "expand|contract", "by": px}`, applied in order.
+/// [[x, y], ...], "feather": px?, "antiAlias": bool?}` or `{"op": "expand|contract", "by": px}`,
+/// applied in order. A legacy lasso with neither setting retains hard edges.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FillEdit {
-    Lasso { op: SelOp, points: Vec<[f64; 2]> },
+    Lasso { op: SelOp, points: Vec<[f64; 2]>, feather: f32, anti_alias: bool },
     Grow(i32),
 }
 
@@ -177,11 +223,157 @@ fn fill_edits(p: &Value, cmd: &str, budget: &mut usize) -> Result<Vec<FillEdit>>
                         _ => SelOp::Intersect,
                     },
                     points: points_param(e, cmd, "a lasso edit", budget)?,
+                    feather: e
+                        .get("feather")
+                        .map(|v| {
+                            v.as_f64()
+                                .filter(|v| (0.0..=1000.0).contains(v))
+                                .map(|v| v as f32)
+                                .ok_or_else(|| bad(cmd, "a lasso's `feather` must be 0..1000 px"))
+                        })
+                        .transpose()?
+                        .unwrap_or(0.0),
+                    anti_alias: e
+                        .get("antiAlias")
+                        .map(|v| v.as_bool().ok_or_else(|| bad(cmd, "a lasso's `antiAlias` must be a boolean")))
+                        .transpose()?
+                        .unwrap_or(false),
                 },
                 o => return Err(bad(cmd, format!("unknown fill edit `{o}` (new|add|subtract|intersect|expand|contract)"))),
             })
         })
         .collect()
+}
+
+/// The same byte-grid coverage arithmetic as the document lasso. Quantize both inputs and the
+/// result so repeated byte coverage operations cannot leave a sub-byte residue.
+fn lasso_coverage(previous: f32, incoming: f32, op: SelOp) -> f32 {
+    let incoming = (incoming * 255.0).round() / 255.0;
+    // A byte-grid miss must leave the original selection precision intact.
+    if incoming == 0.0 && matches!(op, SelOp::Add | SelOp::Subtract) {
+        return previous;
+    }
+    let previous = (previous * 255.0).round() / 255.0;
+    let combined = match op {
+        SelOp::New => incoming,
+        SelOp::Add => previous.max(incoming),
+        SelOp::Subtract => (previous - incoming).max(0.0),
+        SelOp::Intersect => previous.min(incoming),
+    };
+    (combined * 255.0).round() / 255.0
+}
+
+fn legacy_fill_coverage(in_hole: bool, selected: f32) -> f32 {
+    if !in_hole {
+        0.0
+    } else if selected > 0.0 {
+        selected
+    } else {
+        1.0
+    }
+}
+
+/// Whether an edit needs fractional coverage: an antialiased or feathered lasso.
+fn has_soft_edits(edits: &[FillEdit]) -> bool {
+    edits.iter().any(|e| match e {
+        FillEdit::Lasso { anti_alias, feather, .. } => *anti_alias || *feather > 0.0,
+        FillEdit::Grow(_) => false,
+    })
+}
+
+/// `r` grown to hold a lasso's points, and the reach of its feather around them.
+fn lasso_reach(r: Rect, points: &[[f64; 2]], feather: f32, canvas: Rect) -> Rect {
+    use photocraft_algo::selection;
+    let bounds = points.iter().fold(Rect::EMPTY, |b, q| {
+        let (x, y) = (q[0].floor() as i32, q[1].floor() as i32);
+        b.union(&Rect::new(x, y, x.saturating_add(1), y.saturating_add(1)))
+    });
+    // Feather operates on the canvas-clipped raster, so off-canvas points cannot
+    // contribute coverage or extend the working window.
+    let bounds = bounds.intersect(&canvas);
+    if bounds.is_empty() { r } else { r.union(&bounds.inflate(selection::feather_reach(feather) as i32)) }
+}
+
+/// Sets each coverage value of the fill area to what its hole gives it ([`legacy_fill_coverage`]).
+fn fill_legacy_coverage(cover: &mut [f32], hole: &[bool]) {
+    for (value, &h) in cover.iter_mut().zip(hole) {
+        *value = legacy_fill_coverage(h, *value);
+    }
+}
+
+/// The coverage of one lasso over the fill window `er` (`size` is its width and height), antialiased and feathered as asked.
+fn lasso_incoming(points: &[[f64; 2]], canvas: Rect, er: Rect, size: (usize, usize), feather: f32, anti_alias: bool) -> Vec<f32> {
+    use photocraft_algo::selection;
+    let points: Vec<(f32, f32)> = points.iter().map(|[x, y]| (*x as f32, *y as f32)).collect();
+    let incoming = selection::polygon_window(&points, canvas, er, anti_alias);
+    if feather > 0.0 { selection::feather(&incoming, size.0, size.1, feather) } else { incoming }
+}
+
+/// Combines a soft lasso's coverage into the fill area's coverage and hole.
+fn apply_soft_lasso(cover: &mut [f32], hole: &mut [bool], op: SelOp, incoming: Vec<f32>) {
+    for ((value, h), incoming) in cover.iter_mut().zip(hole.iter_mut()).zip(incoming) {
+        *value = lasso_coverage(*value, incoming, op);
+        *h = *value > 0.0;
+    }
+}
+
+/// Combines a hard lasso's hits into the fill area. With `soft` (some edit is fractional) the hits
+/// go through the byte-grid coverage; otherwise only the hole changes.
+fn apply_hard_lasso(cover: &mut [f32], hole: &mut [bool], op: SelOp, hits: Vec<bool>, soft: bool) {
+    if soft {
+        for ((value, h), hit) in cover.iter_mut().zip(hole.iter_mut()).zip(hits) {
+            *value = lasso_coverage(*value, f32::from(u8::from(hit)), op);
+            *h = *value > 0.0;
+        }
+    } else {
+        for (h, hit) in hole.iter_mut().zip(hits) {
+            *h = match op {
+                SelOp::New => hit,
+                SelOp::Add => *h || hit,
+                SelOp::Subtract => *h && !hit,
+                SelOp::Intersect => *h && hit,
+            };
+        }
+    }
+}
+
+/// Applies the lasso and grow edits, in order, to the fill area over `er` and returns its hole.
+/// Once any edit needs fractional coverage, every edit runs on the byte grid from the start, so hard
+/// edits do not depend on whether a soft edit came first.
+fn apply_fill_edits(
+    edits: &[FillEdit],
+    er: Rect,
+    canvas: Rect,
+    size: (usize, usize),
+    cover: &mut [f32],
+    mut hole: Vec<bool>,
+    stop: impl Fn() -> Result<()>,
+) -> Result<Vec<bool>> {
+    use photocraft_algo::content_aware::{grow_mask, polygon_mask};
+    let soft = has_soft_edits(edits);
+    if soft {
+        fill_legacy_coverage(cover, &hole);
+    }
+    for e in edits {
+        stop()?;
+        match e {
+            FillEdit::Lasso { op, points, feather, anti_alias } => {
+                if *anti_alias || *feather > 0.0 {
+                    let incoming = lasso_incoming(points, canvas, er, size, *feather, *anti_alias);
+                    apply_soft_lasso(cover, &mut hole, *op, incoming);
+                } else {
+                    apply_hard_lasso(cover, &mut hole, *op, polygon_mask(er, points), soft);
+                }
+            }
+            FillEdit::Grow(by) => {
+                hole = grow_mask(&hole, size.0, size.1, *by);
+                if soft {
+                    fill_legacy_coverage(cover, &hole);
+                }
+            }
+        }
+    }
+    Ok(hole)
 }
 
 fn sampling_strokes(p: &Value, cmd: &str, budget: &mut usize) -> Result<Vec<photocraft_algo::content_aware::SamplingStroke>> {
@@ -243,6 +435,7 @@ fn caf_params<'a>(doc: &'a Document, id: LayerId, p: &Value, cmd: &str) -> Resul
         rotations: rotation_level(str_or(p, "rotationAdaptation", "none")),
         scale: bool_or(p, "scale", false),
         mirror: bool_or(p, "mirror", false),
+        alpha_channel: None,
         seed: p.get("seed").and_then(Value::as_u64).unwrap_or(1),
     };
     let output = str_or(p, "output", "current").to_string();
@@ -260,43 +453,26 @@ pub fn content_aware_plan(doc: &Document, id: LayerId, p: &Value, cmd: &str) -> 
 
 /// [`content_aware_plan`], asking `ctl` row by row whether to stop ([`EngineError::Cancelled`]).
 pub fn content_aware_plan_with(doc: &Document, id: LayerId, p: &Value, cmd: &str, ctl: &photocraft_raster::Interrupt) -> Result<CafPlan> {
-    use photocraft_algo::content_aware::{auto_sampling_with, grow_mask, paint_strokes, polygon_mask};
+    use photocraft_algo::content_aware::{auto_sampling_with, paint_strokes};
     use rayon::prelude::*;
 
     use crate::content_sampling::{read_window, read_window_mask};
-    let CafParams { sel, sb, edits, strokes, sampling, custom_mask, custom_rect, opts, output, surf } = caf_params(doc, id, p, cmd)?;
+    let CafParams { sel, sb, edits, strokes, sampling, custom_mask, custom_rect, mut opts, output, surf } = caf_params(doc, id, p, cmd)?;
     let canvas = doc.bounds();
     let cancel = || ctl.cancelled();
     let stop = || if ctl.cancelled() { Err(EngineError::Cancelled) } else { Ok(()) };
     // The fill area: the selection, then the lasso edits, over a rectangle that holds them all.
     let grow: i32 = edits.iter().map(|e| if let FillEdit::Grow(b) = e { b.max(&0) } else { &0 }).sum();
     let reach = edits.iter().fold(sb, |r, e| match e {
-        FillEdit::Lasso { points, .. } => {
-            points.iter().fold(r, |r, q| r.union(&Rect::new(q[0].floor() as i32, q[1].floor() as i32, q[0].floor() as i32 + 1, q[1].floor() as i32 + 1)))
-        }
+        FillEdit::Lasso { points, feather, .. } => lasso_reach(r, points, *feather, canvas),
         FillEdit::Grow(_) => r,
     });
     let er = reach.inflate(grow.saturating_add(1)).intersect(&canvas);
     let (ew, eh) = crate::content_sampling::window_size(er)?;
-    let ecover = read_window_mask(sel, er, &cancel).ok_or(EngineError::Cancelled)?;
-    let mut ehole: Vec<bool> = ecover.par_iter().map(|c| *c > 0.0).collect();
-    for e in &edits {
-        stop()?;
-        match e {
-            FillEdit::Lasso { op, points } => {
-                let m = polygon_mask(er, points);
-                for (h, v) in ehole.iter_mut().zip(&m) {
-                    *h = match op {
-                        SelOp::New => *v,
-                        SelOp::Add => *h || *v,
-                        SelOp::Subtract => *h && !*v,
-                        SelOp::Intersect => *h && *v,
-                    };
-                }
-            }
-            FillEdit::Grow(by) => ehole = grow_mask(&ehole, ew, eh, *by),
-        }
-    }
+    let mut ecover = read_window_mask(sel, er, &cancel).ok_or(EngineError::Cancelled)?;
+    let ehole: Vec<bool> = ecover.par_iter().map(|c| *c > 0.0).collect();
+    let ehole = apply_fill_edits(&edits, er, canvas, (ew, eh), &mut ecover, ehole, stop)?;
+    let soft = has_soft_edits(&edits);
     let (bx0, by0, bx1, by1) = mask_bounds(ew, eh, &ehole);
     if bx1 <= bx0 {
         return Err(bad(cmd, "the fill area is empty"));
@@ -352,10 +528,9 @@ pub fn content_aware_plan_with(doc: &Document, id: LayerId, p: &Value, cmd: &str
             let dx = rect.x0 + x as i32;
             if dx >= er.x0 && dx < er.x1 {
                 let j = (dy - er.y0) as usize * ew + (dx - er.x0) as usize;
-                let (eh, ec) = (ehole.get(j).copied().unwrap_or(false), ecover.get(j).copied().unwrap_or(0.0));
+                let (eh, ec) = (ehole[j], ecover[j]);
                 *hl = eh;
-                // Pixels the lasso added are filled outright; selected ones by their coverage.
-                *c = if eh { if ec > 0.0 { ec } else { 1.0 } } else { 0.0 };
+                *c = if soft { ec } else { legacy_fill_coverage(eh, ec) };
             }
         }
         Ok::<(), EngineError>(())
@@ -399,7 +574,17 @@ pub fn content_aware_plan_with(doc: &Document, id: LayerId, p: &Value, cmd: &str
     base.par_iter_mut().zip(&hole).for_each(|(b, h)| *b &= !*h);
     let mut source = base.clone();
     paint_strokes(&mut source, rect, &strokes);
-    source.par_iter_mut().zip(&hole).for_each(|(s, h)| *s &= !*h);
+    opts.alpha_channel = fmt.alpha.then(|| n - 1);
+    // Use the alpha of the image actually sampled, including the visible composite when
+    // requested. Apply this after brush strokes so an Add stroke cannot make transparency a donor.
+    if let Some(alpha) = opts.alpha_channel {
+        source.par_iter_mut().zip(&hole).zip(img.par_chunks_exact(n)).for_each(|((s, h), px)| {
+            *s = *s && !*h && px[alpha] > 0.0 && px[alpha].is_finite();
+        });
+    } else {
+        source.par_iter_mut().zip(&hole).for_each(|(s, h)| *s &= !*h);
+    }
+    stop()?;
     Ok(CafPlan { layer: id, rect, window, fmt, img, layer_px, cover, hole, base, source, opts, output })
 }
 
@@ -422,22 +607,7 @@ fn content_aware_fill_as(s: &mut Session, p: &Value, cmd: &'static str, label: &
     let doc = st.doc.clone();
     // Check the params before the job starts.
     let CafParams { output, .. } = caf_params(&doc, id, p, cmd)?;
-    let locks = doc.effective_locks(id);
-    // A layer locked on its own refuses every output, Output To New Layer too (#20831): only a
-    // group's lock leaves the new layer to the group check below.
-    let own = doc.layer(id).is_some_and(|l| l.locks.all || l.locks.pixels);
-    if own || (output != "new" && (locks.all || locks.pixels)) {
-        return Err(EngineError::Other(CAF_LOCKED_OUTPUT.into()));
-    }
-    // The new layer goes in the source's group, which a lock there keeps closed, as other insertions do.
-    let parent = doc.path_of(id).map(|mut path| {
-        path.pop();
-        path
-    });
-    let group = doc.locks_at(&parent.unwrap_or_default());
-    if output == "new" && (group.all || group.pixels) {
-        return Err(EngineError::Other(CAF_LOCKED_GROUP.into()));
-    }
+    locked_refusal(&doc, id, &output)?;
     let p = p.clone();
     // A background job when started with `Session::start` (#210): working out the fill area and
     // the sampling area, reading the pixels and the PatchMatch fill run on a worker against the
@@ -461,19 +631,54 @@ fn content_aware_fill_as(s: &mut Session, p: &Value, cmd: &'static str, label: &
                     *allowed &= pixel.get(alpha).is_some_and(|a| *a != 0.0);
                 });
             }
-            // Colour adaptation also adjusts alpha. When every usable sample has the same
-            // coverage, copying those samples must retain that coverage (opaque or partial).
-            // Mixed-alpha sources keep the existing synthesis behavior.
+            // Colour adaptation also adjusts alpha. When nearly all the usable samples around the
+            // hole share one coverage, the fill keeps that coverage (opaque or partial), so a soft
+            // or anti-aliased edge does not make the fill see-through (#20157). Only the ring next
+            // to the hole votes: a larger region of another opacity elsewhere in the sampling
+            // window does not decide the hole's coverage. Without such a share the existing
+            // synthesis stays. With no usable sample in the ring, the fill keeps the coverage only
+            // when every usable sample shares it.
             let source_alpha = if deselect && fmt.alpha {
                 let alpha = fmt.mode.color_channels();
-                let mut samples =
-                    source.iter().zip(img.chunks(fmt.channels().max(1))).filter_map(|(allowed, pixel)| allowed.then(|| pixel.get(alpha).copied()).flatten());
-                samples.next().filter(|first| first.is_finite() && samples.all(|sample| sample == *first))
+                let ring = hole_ring(rect.width() as usize, rect.height() as usize, &hole, ALPHA_RING);
+                if source.iter().zip(&ring).any(|(allowed, near)| *allowed && *near) {
+                    let samples = || {
+                        source
+                            .iter()
+                            .zip(&ring)
+                            .zip(img.chunks(fmt.channels().max(1)))
+                            .filter_map(|((allowed, near), pixel)| (*allowed && *near).then(|| pixel.get(alpha).copied()).flatten())
+                    };
+                    // Boyer-Moore majority vote: the only value that can be shared by more than half,
+                    // so the only one that can pass the stricter share below.
+                    let (candidate, _) = samples().fold((None, 0usize), |(candidate, votes), sample| match candidate {
+                        _ if votes == 0 => (Some(sample), 1),
+                        Some(value) if value == sample => (candidate, votes + 1),
+                        _ => (candidate, votes - 1),
+                    });
+                    // The ring must be nearly uniform: more than 7/8 of it shares the value. A
+                    // one-pixel soft fringe along a side of the hole is under 1/9 of the usable
+                    // ring, so it still keeps the coverage. A boundary between two opacities that
+                    // crosses the hole gives the far side at least the ring's 8 px depth, which is
+                    // at least 1/8 of the ring unless the hole is more than about three times as
+                    // long as it is wide across that boundary; such a mixed ring keeps the
+                    // existing synthesis, which copies samples from each side.
+                    candidate.filter(|value| {
+                        let (same, total) = samples().fold((0usize, 0usize), |(same, total), sample| (same + usize::from(sample == *value), total + 1));
+                        value.is_finite() && same * 8 > total * 7
+                    })
+                } else {
+                    let mut samples = source
+                        .iter()
+                        .zip(img.chunks(fmt.channels().max(1)))
+                        .filter_map(|(allowed, pixel)| allowed.then(|| pixel.get(alpha).copied()).flatten());
+                    samples.next().filter(|first| first.is_finite() && samples.all(|sample| sample == *first))
+                }
             } else {
                 None
             };
             // Patches come only from the sampling area outside the fill area. With none (a
-            // Rectangular `margin` of 0, a Custom area inside the selection or off the canvas)
+            // Rectangular `margin` of 0, a Custom area inside the selection or only transparency)
             // the fill would be black (#6532), so refuse instead. The workspace's preview builds
             // the same plan and may show an empty area while the Sampling Brush adds to it.
             if !source.iter().any(|s| *s) {
@@ -484,7 +689,7 @@ fn content_aware_fill_as(s: &mut Session, p: &Value, cmd: &'static str, label: &
                 if str_or(&p, "sampling", "auto") == "auto" && whole_canvas() {
                     return Ok(None);
                 }
-                return Err(bad(cmd, "nothing to sample from: the sampling area has no pixels outside the fill area"));
+                return Err(bad(cmd, "nothing to sample from: the sampling area has no usable pixels outside the fill area"));
             }
             let (w, h) = (rect.width() as usize, rect.height() as usize);
             let n = fmt.channels();
@@ -547,6 +752,33 @@ fn each_selected(w: usize, (bx0, by0, bx1, by1): (usize, usize, usize, usize), c
             }
         }
     }
+}
+
+/// How far around the hole, in pixels, the samples that decide a Delete and Fill's coverage lie.
+const ALPHA_RING: usize = 8;
+
+/// The pixels within `r` pixels (horizontally and vertically) of a pixel of `m`, a `w` x `h` mask.
+fn hole_ring(w: usize, h: usize, m: &[bool], r: usize) -> Vec<bool> {
+    // Within `r` of any set entry of `line`: a running count of set entries over the window.
+    fn dilate(line: impl Iterator<Item = bool>, n: usize, r: usize) -> Vec<bool> {
+        let set: Vec<bool> = line.collect();
+        let mut prefix = vec![0usize; n + 1];
+        for (i, v) in set.iter().enumerate() {
+            prefix[i + 1] = prefix[i] + usize::from(*v);
+        }
+        (0..n).map(|i| prefix[(i + r + 1).min(n)] > prefix[i.saturating_sub(r)]).collect()
+    }
+    if w == 0 || h == 0 || m.len() < w * h {
+        return vec![false; m.len()];
+    }
+    let rows: Vec<bool> = (0..h).flat_map(|y| dilate(m[y * w..(y + 1) * w].iter().copied(), w, r)).collect();
+    let mut out = vec![false; w * h];
+    for x in 0..w {
+        for (y, near) in dilate((0..h).map(|y| rows[y * w + x]), h, r).into_iter().enumerate() {
+            out[y * w + x] = near;
+        }
+    }
+    out
 }
 
 /// Bounds `(x0, y0, x1, y1)` of the set cells of a `w × h` mask (all zero when there are none).
@@ -626,3 +858,7 @@ fn apply_content_aware_fill(s: &mut Session, label: &str, id: LayerId, output: &
 #[cfg(test)]
 #[path = "delete_and_fill_result_tests.rs"]
 mod delete_and_fill_result_tests;
+
+#[cfg(test)]
+#[path = "lasso_options_tests.rs"]
+mod lasso_options_tests;

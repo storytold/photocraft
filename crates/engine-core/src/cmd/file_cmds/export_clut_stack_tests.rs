@@ -154,10 +154,10 @@ fn explicit_layers_and_the_selection_keep_the_adjustment_only_table() {
         let l = green(d, 1.0);
         d.layers.push(l);
     });
-    let r = s.execute("file.export.colorLookupTables", json!({"size": 3, "layers": [invert.0]})).unwrap();
+    let r = s.execute("file.export.colorLookupTables", json!({"size": 7, "layers": [invert.0]})).unwrap();
     assert_eq!(r["layerCount"], 1);
     assert!(r["cube"].as_str().unwrap().contains("1.000000 1.000000 1.000000"), "the Invert alone, as before");
-    let r = s.execute("file.export.colorLookupTables", json!({"size": 3, "scope": "selected"}));
+    let r = s.execute("file.export.colorLookupTables", json!({"size": 7, "scope": "selected"}));
     assert!(r.is_ok() || r.unwrap_err().to_string().contains("adjustment"), "the selection path is unchanged");
 }
 
@@ -224,7 +224,7 @@ fn a_huge_canvas_still_bakes_the_stack() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 200_000, "height": 150_000})).unwrap();
     s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
-    // The default 33 points: 35937 entries, each in a tile of its own at this size.
+    // 33 points (the default before #13749): 35937 entries, each in a tile of its own at this size.
     let cube = s.execute("file.export.colorLookupTables", json!({"size": 33})).unwrap();
     let e = parse(cube["cube"].as_str().unwrap());
     assert_eq!(e.len(), 33 * 33 * 33);
@@ -262,4 +262,67 @@ fn bake_cube_keeps_the_adjustment_table_on_a_canvas_too_small_for_the_lattice() 
     let cube = bake_cube(&doc, 41, "t").expect("the earlier table");
     let adjustments: Vec<&Layer> = doc.layers.iter().filter(|l| l.visible && matches!(l.content, LayerContent::Adjustment(_))).collect();
     assert_eq!(cube, bake_cube_layers(41, "t", &adjustments, doc.depth), "the adjustment-only table");
+}
+
+/// #22746: Clarity and dehaze reads other pixels, which a table of colours can't express.
+#[test]
+fn a_visible_clarity_and_dehaze_layer_is_refused() {
+    let (mut s, invert) = session();
+    s.execute("layer.newAdjustmentLayer.clarityDehaze", json!({"clarity": 80})).unwrap();
+    let clarity = s.active().unwrap().active_layer.unwrap();
+    let mut export = |p: serde_json::Value| s.execute("file.export.colorLookupTables", p);
+    assert!(export(json!({"size": 7})).is_err(), "the whole stack");
+    assert!(export(json!({"size": 7, "layers": [clarity.0]})).is_err(), "the layer itself");
+    assert!(export(json!({"size": 7, "layers": [invert.0]})).is_ok(), "another layer alone");
+    edit(&mut s, |d| d.layer_mut(clarity).unwrap().visible = false);
+    assert!(s.execute("file.export.colorLookupTables", json!({"size": 7})).is_ok(), "hidden");
+}
+
+/// Grain follows the pixel position, so a table with it would be speckled: both exports leave it out and say so.
+#[test]
+fn a_grain_layer_is_left_out_of_the_table_and_named() {
+    let (mut s, invert) = session();
+    let plain = entries(&mut s);
+    let made = s.execute("layer.newAdjustmentLayer.grain", json!({"amount": 80})).unwrap();
+    let grain = made["layer"].as_u64().unwrap();
+    for params in [json!({"size": 7}), json!({"size": 7, "layers": [invert.0, grain]})] {
+        let r = s.execute("file.export.colorLookupTables", params.clone()).unwrap();
+        let table = parse(r["cube"].as_str().unwrap());
+        assert_eq!(table.len(), plain.len(), "{params}: the table lost or gained entries");
+        assert!(table.iter().flatten().zip(plain.iter().flatten()).all(|(a, b)| (a - b).abs() < 1.0 / 4096.0), "{params}: grain reached the table");
+        assert_eq!(r["layerCount"], 1, "{params}");
+        assert!(r["warnings"][0].as_str().unwrap().contains("Grain 1"), "{params}: {}", r["warnings"]);
+    }
+    assert!(s.execute("file.export.colorLookupTables", json!({"size": 7, "layers": [grain]})).is_err());
+}
+
+/// An adjustment clipped to a Grain layer stays in the table when the grain is left out.
+#[test]
+fn a_layer_clipped_to_a_grain_layer_stays_in_the_table() {
+    let (mut s, _) = session();
+    let plain = entries(&mut s);
+    s.execute("layer.newAdjustmentLayer.grain", json!({"amount": 80})).unwrap();
+    edit(&mut s, |d| {
+        d.layers.swap(1, 2);
+        d.layers[2].clipped = true;
+        assert!(adds_grain(&d.layers[1]), "the Grain layer is the clipping base");
+    });
+    let r = s.execute("file.export.colorLookupTables", json!({"size": 7})).unwrap();
+    let table = parse(r["cube"].as_str().unwrap());
+    assert_eq!(table.len(), plain.len());
+    assert!(table.iter().zip(&plain).all(|(a, b)| near(*a, *b)), "the clipped Invert is missing or grain reached the table");
+    assert_eq!(r["layerCount"], 1);
+    assert!(r["warnings"][0].as_str().unwrap().contains("Grain 1"), "{}", r["warnings"]);
+}
+
+/// Only the noise is left out: a Grain layer's blend mode changes colours evenly, so the table keeps it.
+#[test]
+fn a_grain_layers_blend_mode_stays_in_the_table() {
+    let (mut s, _) = session();
+    s.execute("layer.newAdjustmentLayer.grain", json!({"amount": 80})).unwrap();
+    edit(&mut s, |d| d.layers[2].blend = photocraft_color::BlendMode::Multiply);
+    let e = entries(&mut s);
+    for (r, g, b) in [(0, 0, 0), (3, 3, 3), (1, 4, 6)] {
+        assert!(near(at(&e, r, g, b), input(r, g, b).map(|v| (1.0 - v) * (1.0 - v))), "({r},{g},{b}): {:?}", at(&e, r, g, b));
+    }
 }

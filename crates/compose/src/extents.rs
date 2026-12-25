@@ -1,3 +1,5 @@
+use photocraft_doc::GlobalLight;
+
 use super::content::{render_content_with, surface_to_buffer_with};
 use super::ctx::Ctx;
 use super::{
@@ -15,7 +17,10 @@ pub fn layer_bounds(layer: &Layer, canvas: Rect) -> Rect {
         }
         let b = f.bounds();
         let n = f.stroke.as_ref().map_or(0, |s| s.width.ceil() as i32);
-        return Rect::new(b.x0.saturating_sub(n), b.y0.saturating_sub(n), b.x1.saturating_add(n), b.y1.saturating_add(n));
+        let grown = Rect::new(b.x0.saturating_sub(n), b.y0.saturating_sub(n), b.x1.saturating_add(n), b.y1.saturating_add(n));
+        // A mitered corner of the stroke reaches past the width: where the compiled stroke draws counts too.
+        let stroke = frame_stroke_bounds(layer, canvas);
+        return if stroke.is_empty() { grown } else { grown.union(&stroke) };
     }
     // Transparency Shapes Layer off: effects and knockout cover the whole layer (the canvas).
     if advanced::shapeless(layer) {
@@ -33,7 +38,8 @@ pub fn layer_bounds(layer: &Layer, canvas: Rect) -> Rect {
                 acc.union(&b)
             }
         }),
-        LayerContent::Fill(_) => canvas,
+        // A filter layer changes what is beneath it anywhere on the canvas, and spreads it.
+        LayerContent::Fill(_) | LayerContent::Filter(_) => canvas,
         _ => {
             let b = layer.surface().map_or(Rect::EMPTY, bounds::content_bounds);
             let b = match &layer.content {
@@ -80,9 +86,7 @@ pub fn effect_source_bounds(layer: &Layer, canvas: Rect) -> Rect {
         // A Frame's stroke is part of the group's content its effects are built from.
         LayerContent::Group(g) if g.artboard.is_none() && !advanced::shapeless(layer) => {
             g.children.iter().filter(|c| c.visible).fold(frame_stroke_bounds(layer, canvas), |acc, c| {
-                let m = if effects::has_effects(c) { effects::margin(c) } else { 0 };
-                let b = effect_source_bounds(c, canvas);
-                let b = if b.is_empty() { b } else { b.inflate(m) };
+                let b = effects::output_bounds(c, effect_source_bounds(c, canvas));
                 if b.is_empty() {
                     acc
                 } else if acc.is_empty() {
@@ -115,6 +119,10 @@ pub fn effect_outline(layer: &Layer) -> Option<&photocraft_doc::vector::Path> {
 /// alpha around), the shape is `l + (1 - f) × coverage`: Photoshop's own rasterization where the
 /// fill is opaque (it can differ from ours by a fraction of a pixel: psd-tools shape-fx2), the
 /// path where the fill fades out (psd-tools stroke-effects).
+///
+/// Exception: a fill layer renders on past the canvas, but its shape ends there (zero past it),
+/// and a group holding one is rendered past the canvas with its fill layers' pixels ending at the
+/// canvas ([`fill_layer_ends_at_canvas`]).
 pub(crate) fn effect_shape(layer: &Layer, rect: Rect, cx: &Ctx) -> Vec<f32> {
     match effect_shape_with(layer, rect, cx, &InfallibleBufferAlloc) {
         Ok(shape) => shape,
@@ -129,14 +137,23 @@ pub(crate) fn effect_shape_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &
     if !layer.advanced.transparency_shapes {
         return Ok(mask_vals(layer, rect, cx).unwrap_or_else(|| vec![1.0; n]));
     }
+    let shape_alloc = ForEffectShape { alloc };
     let Some(path) = effect_outline(layer).filter(|_| n > 0) else {
-        let mut a: Vec<f32> = render_content_with(layer, rect, cx, alloc)?.map(|b| b.px.iter().map(|p| p[3]).collect()).unwrap_or_else(|| vec![0.0; n]);
+        // A group holding a fill layer is rendered once, with its fills ending at the canvas
+        // ([`FillsEndAt`]): inside the canvas that is the plain render, past it the group's shape.
+        let rendered = if matches!(layer.content, LayerContent::Group(_)) && !cx.canvas.contains_rect(&rect) && holds_fill(layer) {
+            render_content_with(layer, rect, cx, &FillsEndAt { alloc: &shape_alloc, canvas: cx.canvas })?
+        } else {
+            render_content_with(layer, rect, cx, &shape_alloc)?
+        };
+        let mut a: Vec<f32> = rendered.map(|b| b.px.iter().map(|p| p[3]).collect()).unwrap_or_else(|| vec![0.0; n]);
         fill_past_canvas(layer, rect, cx, &mut a);
+        fill_layer_ends_at_canvas(layer, rect, cx, &mut a);
         return Ok(a);
     };
     // Unmasked: the masks scale the shape, they aren't the fill's transparency.
     let a: Vec<f32> = match layer.surface() {
-        Some(s) => surface_to_buffer_with(s, rect, alloc)?.px.iter().map(|p| p[3]).collect(),
+        Some(s) => surface_to_buffer_with(s, rect, &shape_alloc)?.px.iter().map(|p| p[3]).collect(),
         None => vec![0.0; n],
     };
     let cov = photocraft_vector::path_coverage(path, rect);
@@ -192,6 +209,168 @@ fn fill_past_canvas(layer: &Layer, rect: Rect, cx: &Ctx, a: &mut [f32]) {
     recycle_mask(mv);
 }
 
+/// Whether `layer`'s effect shape ends at the canvas though its content renders on past it: a
+/// fill layer, or a group holding one ([`fill_layer_ends_at_canvas`]).
+pub(crate) fn shape_ends_at_canvas(layer: &Layer) -> bool {
+    holds_fill(layer)
+}
+
+/// Whether `layer` is a fill layer or a group holding one (at any depth).
+fn holds_fill(layer: &Layer) -> bool {
+    match &layer.content {
+        LayerContent::Fill(_) => true,
+        LayerContent::Group(g) => g.children.iter().any(holds_fill),
+        _ => false,
+    }
+}
+
+/// A fill layer's shape ends at the canvas, as its cached pixels (the reference application's own
+/// rendering) do, though its fill renders on past it: the canvas border is an edge of the shape,
+/// so an Inside stroke frames a fill layer that covers the canvas (#16209).
+///
+/// A group's shape is built from its children, so a fill layer inside it ends at the canvas too:
+/// past the canvas the group's shape is the group rendered with its fill layers' pixels ending at
+/// the canvas ([`FillsEndAt`], rendered in `effect_shape_with`). Everything else stays: their
+/// effects (built from shapes that end at the canvas), the layers clipped to them (they end with
+/// their base), and the other children's pixels past the canvas (an inverted shape's fill, pixels
+/// kept after a crop).
+///
+/// This zeroes a fill layer's own shape past the canvas; a group's is already made.
+#[inline(never)]
+fn fill_layer_ends_at_canvas(layer: &Layer, rect: Rect, cx: &Ctx, a: &mut [f32]) {
+    if cx.canvas.contains_rect(&rect) || !matches!(layer.content, LayerContent::Fill(_)) {
+        return;
+    }
+    let w = rect.width() as usize;
+    for (i, v) in a.iter_mut().enumerate() {
+        let (x, y) = (rect.x0.saturating_add((i % w.max(1)) as i32), rect.y0.saturating_add((i / w.max(1)) as i32));
+        if !(cx.canvas.x0..cx.canvas.x1).contains(&x) || !(cx.canvas.y0..cx.canvas.y1).contains(&y) {
+            *v = 0.0;
+        }
+    }
+}
+
+/// `alloc`, with fill layers' pixels ending at `canvas` ([`BufferAlloc::fills_end_at`]). It holds
+/// `alloc` as a trait object, so wrapping it again (a group in the group) gives the same type.
+struct FillsEndAt<'a, E> {
+    alloc: &'a dyn BufferAlloc<Error = E>,
+    canvas: Rect,
+}
+
+impl<E: Send> BufferAlloc for FillsEndAt<'_, E> {
+    type Error = E;
+    fn render_mode(&self) -> Option<photocraft_color::ColorMode> {
+        self.alloc.render_mode()
+    }
+    fn native_pattern_gray(&self) -> Option<super::pattern::NativePatternGray<'_>> {
+        self.alloc.native_pattern_gray()
+    }
+    fn surface(&self, surface: &photocraft_raster::Surface, rect: Rect) -> Result<Option<super::Buffer>, Self::Error> {
+        self.alloc.surface(surface, rect)
+    }
+    fn surface_with_coverage(&self, surface: &photocraft_raster::Surface, rect: Rect, coverage: Option<&[f32]>) -> Result<Option<super::Buffer>, Self::Error> {
+        self.alloc.surface_with_coverage(surface, rect, coverage)
+    }
+    fn surface_for_effect_shape(
+        &self,
+        surface: &photocraft_raster::Surface,
+        rect: Rect,
+        coverage: Option<&[f32]>,
+    ) -> Result<Option<super::Buffer>, Self::Error> {
+        self.alloc.surface_for_effect_shape(surface, rect, coverage)
+    }
+    fn fill(&self, fill: &photocraft_doc::Fill) -> Option<photocraft_doc::Fill> {
+        self.alloc.fill(fill)
+    }
+    fn gradient(&self, layer: photocraft_doc::LayerId) -> Option<(&photocraft_doc::Fill, &super::gradient_fill::Ramp, bool)> {
+        self.alloc.gradient(layer)
+    }
+    fn effects(&self, layer: photocraft_doc::LayerId) -> Option<&photocraft_doc::Effects> {
+        self.alloc.effects(layer)
+    }
+    fn shape(&self, layer: photocraft_doc::LayerId) -> Option<(Option<&photocraft_doc::Fill>, Option<&photocraft_doc::vector::ShapeStroke>)> {
+        self.alloc.shape(layer)
+    }
+    fn fills_end_at(&self) -> Option<Rect> {
+        Some(self.canvas)
+    }
+    fn reserve_effect_bytes(&self, held: u64, bytes: u64) -> Result<(), Self::Error> {
+        self.alloc.reserve_effect_bytes(held, bytes)
+    }
+    fn release_effect_bytes(&self, bytes: u64) {
+        self.alloc.release_effect_bytes(bytes);
+    }
+    fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<super::Buffer, Self::Error> {
+        self.alloc.filled(rect, color)
+    }
+    fn clone(&self, buffer: &super::Buffer) -> Result<super::Buffer, Self::Error> {
+        self.alloc.clone(buffer)
+    }
+    fn scalar_filled(&self, rect: Rect, value: f32) -> Result<Vec<f32>, Self::Error> {
+        self.alloc.scalar_filled(rect, value)
+    }
+}
+
+/// `alloc` routed through [`BufferAlloc::surface_for_effect_shape`], so silhouette pixels outside
+/// a selection still contribute to effects whose reach crosses the selection boundary.
+struct ForEffectShape<'a, E> {
+    alloc: &'a dyn BufferAlloc<Error = E>,
+}
+
+impl<E: Send> BufferAlloc for ForEffectShape<'_, E> {
+    type Error = E;
+    fn render_mode(&self) -> Option<photocraft_color::ColorMode> {
+        self.alloc.render_mode()
+    }
+    fn native_pattern_gray(&self) -> Option<super::pattern::NativePatternGray<'_>> {
+        self.alloc.native_pattern_gray()
+    }
+    fn surface(&self, surface: &photocraft_raster::Surface, rect: Rect) -> Result<Option<super::Buffer>, Self::Error> {
+        self.alloc.surface_for_effect_shape(surface, rect, None)
+    }
+    fn surface_with_coverage(&self, surface: &photocraft_raster::Surface, rect: Rect, coverage: Option<&[f32]>) -> Result<Option<super::Buffer>, Self::Error> {
+        self.alloc.surface_for_effect_shape(surface, rect, coverage)
+    }
+    fn surface_for_effect_shape(
+        &self,
+        surface: &photocraft_raster::Surface,
+        rect: Rect,
+        coverage: Option<&[f32]>,
+    ) -> Result<Option<super::Buffer>, Self::Error> {
+        self.alloc.surface_for_effect_shape(surface, rect, coverage)
+    }
+    fn fill(&self, fill: &photocraft_doc::Fill) -> Option<photocraft_doc::Fill> {
+        self.alloc.fill(fill)
+    }
+    fn gradient(&self, layer: photocraft_doc::LayerId) -> Option<(&photocraft_doc::Fill, &super::gradient_fill::Ramp, bool)> {
+        self.alloc.gradient(layer)
+    }
+    fn effects(&self, layer: photocraft_doc::LayerId) -> Option<&photocraft_doc::Effects> {
+        self.alloc.effects(layer)
+    }
+    fn shape(&self, layer: photocraft_doc::LayerId) -> Option<(Option<&photocraft_doc::Fill>, Option<&photocraft_doc::vector::ShapeStroke>)> {
+        self.alloc.shape(layer)
+    }
+    fn fills_end_at(&self) -> Option<Rect> {
+        self.alloc.fills_end_at()
+    }
+    fn reserve_effect_bytes(&self, held: u64, bytes: u64) -> Result<(), Self::Error> {
+        self.alloc.reserve_effect_bytes(held, bytes)
+    }
+    fn release_effect_bytes(&self, bytes: u64) {
+        self.alloc.release_effect_bytes(bytes);
+    }
+    fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<super::Buffer, Self::Error> {
+        self.alloc.filled(rect, color)
+    }
+    fn clone(&self, buffer: &super::Buffer) -> Result<super::Buffer, Self::Error> {
+        self.alloc.clone(buffer)
+    }
+    fn scalar_filled(&self, rect: Rect, value: f32) -> Result<Vec<f32>, Self::Error> {
+        self.alloc.scalar_filled(rect, value)
+    }
+}
+
 /// The frame layer-effect gradients and linked patterns are laid out in, when it isn't the
 /// layer's pixel bounds: a shape layer's path bounds, truncated to whole pixels. Its rendered
 /// pixels can extend past the path (transparent anti-aliasing margin), which Photoshop ignores:
@@ -207,7 +386,51 @@ pub fn paint_bounds(layer: &Layer) -> Option<Rect> {
 /// The frame a layer's effects are laid out in: [`paint_bounds`] for a shape, else the layer's
 /// bounds ([`layer_bounds`]). A Gradient Overlay spans it, linked patterns tile from its corner.
 pub fn effects_frame(layer: &Layer, canvas: Rect) -> Rect {
+    if reveal_all_group_mask(layer) {
+        return canvas;
+    }
     paint_bounds(layer).unwrap_or_else(|| layer_bounds(layer, canvas))
+}
+
+/// A group whose layer mask reveals everything and holds no pixels (Photoshop stores it with an
+/// empty rectangle and a white default): Photoshop lays the group's effects out over the whole
+/// document then: a Gradient Overlay on such a group spans the canvas, not its children's
+/// bounds (measured in Photoshop 2026 on a group over a wide band of children).
+fn reveal_all_group_mask(layer: &Layer) -> bool {
+    matches!(layer.content, LayerContent::Group(_))
+        && layer.mask.as_ref().is_some_and(|m| m.enabled && m.surface.tile_count() == 0 && m.surface.default_pixel().first().is_some_and(|v| *v >= 0.999))
+}
+
+/// The box a Gradient Overlay aligned with the layer spans, given the layer's [`effects_frame`]
+/// `frame`. For an 8- or 16-bit pixel layer with an enabled Gradient Overlay it is the bounds of
+/// the pixels at least half opaque (alpha 128 of 255, 32768 of 65535), so faint pixels don't
+/// stretch the gradient, as in the reference application (#14910, #16805). Everything else keeps
+/// `frame`: other layer kinds, 32 bit (not measured), a layer with no half-opaque pixel at all, and a layer with no
+/// enabled overlay aligned with it. Only an overlay with Align with Layer on uses this box
+/// ([`gradient_overlay_box`]); one with it off keeps `frame` (not measured).
+pub fn gradient_overlay_frame_in(layer: &Layer, frame: Rect) -> Rect {
+    let LayerContent::Raster(s) = &layer.content else { return frame };
+    if layer.frame.is_some()
+        || advanced::shapeless(layer)
+        || !layer.effects.items.iter().any(|e| e.enabled() && matches!(e, photocraft_doc::Effect::GradientOverlay { gradient, .. } if gradient.align))
+    {
+        return frame;
+    }
+    bounds::half_opaque_bounds(s).filter(|b| !b.is_empty()).unwrap_or(frame)
+}
+
+/// The box one Gradient Overlay spans, given the layer's frames `(frame, aligned)` from
+/// [`effects_frames`]: `aligned` with Align with Layer on, else `frame` as before.
+pub fn gradient_overlay_box(gradient: &photocraft_doc::Gradient, (frame, aligned): (Rect, Rect)) -> Rect {
+    if gradient.align { aligned } else { frame }
+}
+
+/// The frames a layer's effects are laid out in: its [`effects_frame`] (patterns, strokes,
+/// glows) and its Gradient Overlay box ([`gradient_overlay_frame_in`]). Effects that span them
+/// are laid out again when either moves.
+pub fn effects_frames(layer: &Layer, canvas: Rect) -> (Rect, Rect) {
+    let frame = effects_frame(layer, canvas);
+    (frame, gradient_overlay_frame_in(layer, frame))
 }
 
 /// The pixels a change from `a` to `b` repaints beyond those it changed: where a layer whose
@@ -227,7 +450,7 @@ pub fn relayout_damage(a: &Document, b: &Document) -> Rect {
             continue;
         }
         let Some(x) = a.layer(y.id) else { continue };
-        if effects_frame(x, a.bounds()) == effects_frame(y, b.bounds()) {
+        if effects_frames(x, a.bounds()) == effects_frames(y, b.bounds()) {
             continue;
         }
         add(change_bounds(x, a.bounds()).unwrap_or_else(|| a.bounds()));
@@ -262,6 +485,32 @@ pub fn soft_shape_frame(sh: &photocraft_doc::ShapeLayer, format: photocraft_colo
     let shape = photocraft_vector::CompiledShape::new(&hard, photocraft_vector::DEFAULT_TOLERANCE, canvas);
     let r = shape.bounds()?.intersect(&canvas);
     trim_to_painted(r, |strip| shape.render(format, strip).content_bounds())
+}
+
+/// The pixels a shape's path covers within `canvas`, whatever its stroke, fill, Density and Feather
+/// add or leave out: the frame the same shape has with a plain fill and no stroke. The path is
+/// taken where Align Edges draws it, and `format` is the document's, as in [`soft_shape_frame`]:
+/// its depth decides which faint edge pixels count. `None` for a path that encloses nothing,
+/// without rendering the box a long diagonal line spans.
+pub fn shape_path_frame(sh: &photocraft_doc::ShapeLayer, format: photocraft_color::PixelFormat, canvas: Rect) -> Option<Rect> {
+    if sh.path.subpaths.iter().all(is_straight) {
+        return None;
+    }
+    let path = photocraft_vector::align_edges::aligned_path(sh, photocraft_vector::DEFAULT_TOLERANCE).unwrap_or_else(|| sh.path.clone());
+    let fill = Some(photocraft_doc::Fill::Solid(photocraft_doc::Color::BLACK));
+    let plain = photocraft_doc::ShapeLayer { path, fill, ..Default::default() };
+    soft_shape_frame(&plain, format, canvas)
+}
+
+/// Whether every anchor and handle of `sub` lies on one line, so its fill has no area.
+fn is_straight(sub: &photocraft_doc::vector::Subpath) -> bool {
+    let points = || sub.knots.iter().flat_map(|k| [k.anchor, k.in_ctrl, k.out_ctrl]);
+    let Some(start) = points().next() else { return true };
+    let from_start = |p: photocraft_geom::Point| (p.x - start.x, p.y - start.y);
+    let (dx, dy) = points().map(from_start).fold((0.0, 0.0), |far: (f64, f64), p| if p.0.hypot(p.1) > far.0.hypot(far.1) { p } else { far });
+    let length = dx.hypot(dy);
+    // Within a millionth of a pixel: a transformed line is off by rounding only.
+    points().map(from_start).all(|(x, y)| (x * dy - y * dx).abs() <= 1e-6 * length)
 }
 
 /// `r` shrunk to the pixels `painted` reports (the painted bounds within a strip of `r`, empty if
@@ -413,23 +662,35 @@ pub(crate) fn shapeless_stroke_bounds(layer: &Layer) -> Option<Rect> {
 /// Adjustment layers count as empty: they only change pixels already there (which is what an
 /// isolated group needs; see [`change_bounds`] for the document-level question).
 pub fn composite_bounds(layer: &Layer, canvas: Rect) -> Option<Rect> {
+    composite_bounds_impl(layer, canvas, None, true)
+}
+
+/// A merge's output bounds, including effects placed by the document light and pixels outside
+/// the original canvas. The canvas is still the source extent for canvas-sized layers.
+pub fn composite_bounds_uncropped(layer: &Layer, canvas: Rect, light: &GlobalLight) -> Option<Rect> {
+    composite_bounds_impl(layer, canvas, Some(light), false)
+}
+
+fn composite_bounds_impl(layer: &Layer, canvas: Rect, light: Option<&GlobalLight>, crop: bool) -> Option<Rect> {
+    let output = |source| {
+        let bounds = effects::output_bounds_with_light(layer, source, light);
+        if crop { bounds.intersect(&canvas) } else { bounds }
+    };
     if layer.frame.is_some() {
-        let bounds = layer_bounds(layer, canvas);
-        return Some(if bounds.is_empty() { bounds } else { bounds.inflate(effects::margin(layer)).intersect(&canvas) });
+        return Some(output(layer_bounds(layer, canvas)));
     }
     if !transparent_outside(layer) {
         return None;
     }
-    let m = if effects::has_effects(layer) { effects::margin(layer) } else { 0 };
     let own = match &layer.content {
         // A shapeless group's effects cover the whole layer: `layer_bounds` gives the canvas.
         LayerContent::Group(g) if g.artboard.is_none() && !advanced::shapeless(layer) => {
             // Children up to its effects' reach off the canvas still cast them onto it (group
             // effects are built past the canvas).
-            let near = canvas.inflate(m);
+            let near = if crop && effects::has_effects(layer) { canvas.inflate(effects::bounds_margin(layer)) } else { canvas };
             let mut acc = frame_stroke_bounds(layer, near);
             for c in g.children.iter().filter(|c| c.visible) {
-                let b = composite_bounds(c, near)?;
+                let b = composite_bounds_impl(c, near, light, crop)?;
                 if !b.is_empty() {
                     acc = if acc.is_empty() { b } else { acc.union(&b) };
                 }
@@ -442,7 +703,7 @@ pub fn composite_bounds(layer: &Layer, canvas: Rect) -> Option<Rect> {
     if own.is_empty() {
         return Some(Rect::EMPTY);
     }
-    Some(own.inflate(m).intersect(&canvas))
+    Some(output(own))
 }
 
 /// The document pixels that showing, hiding, moving or restyling `layer` can change, or `None`
@@ -453,6 +714,7 @@ pub fn change_bounds(layer: &Layer, canvas: Rect) -> Option<Rect> {
     fn reaches_below(l: &Layer) -> bool {
         match &l.content {
             LayerContent::Adjustment(_) => !l.clipped,
+            LayerContent::Filter(_) => true,
             // Clipped to a base, an adjustment changes only the base's pixels; one with no base
             // beneath it in its list composites as an ordinary adjustment (#6535).
             LayerContent::Group(g) if l.blend == BlendMode::PassThrough => g.children.iter().enumerate().any(|(k, c)| {
@@ -463,7 +725,7 @@ pub fn change_bounds(layer: &Layer, canvas: Rect) -> Option<Rect> {
             _ => false,
         }
     }
-    if matches!(layer.content, LayerContent::Adjustment(_)) || reaches_below(layer) {
+    if matches!(layer.content, LayerContent::Adjustment(_) | LayerContent::Filter(_)) || reaches_below(layer) {
         return None;
     }
     composite_bounds(layer, canvas)
@@ -641,11 +903,19 @@ pub fn siblings_of(doc: &Document, id: photocraft_doc::LayerId) -> Option<Placem
 }
 
 /// [`change_bounds_in`] of layer `id` where it sits in `doc`, grown by the reach of the effects
-/// of the groups around it (a parent's drop shadow), or `None` for anywhere (or no such layer).
+/// of the groups around it (a parent's drop shadow), or `None` for anywhere (or no such layer, or
+/// a visible filter layer above it in its stack or a stack around it).
 /// An in-place bound: never translate it (see [`change_bounds_in`]).
 pub fn layer_change_bounds(doc: &Document, id: photocraft_doc::LayerId) -> Option<Rect> {
     let (layers, k, ancestors) = siblings_of(doc, id)?;
-    let reach = ancestors.iter().filter_map(|(ls, g)| ls.get(*g)).filter(|l| effects::has_effects(l)).fold(0i32, |r, l| r.saturating_add(effects::margin(l)));
+    // A visible filter layer above spreads what changes here as far as its filter reaches (the
+    // renderer's reach may be the whole canvas): anywhere, as `step_damage` redraws it (#11408).
+    let above = |ls: &[Layer], from: usize| ls.get(from..).is_some_and(|rest| rest.iter().any(|l| l.visible && super::filter_layer::is_filter(l)));
+    if above(layers, k + 1) || ancestors.iter().any(|(ls, g)| above(ls, g + 1)) {
+        return None;
+    }
+    let reach =
+        ancestors.iter().filter_map(|(ls, g)| ls.get(*g)).filter(|l| effects::has_effects(l)).fold(0i32, |r, l| r.saturating_add(effects::bounds_margin(l)));
     // Bounded within that reach of the canvas, not on it: a layer just off the canvas still
     // moves a parent's shadow onto it (group effects are built past the canvas).
     let canvas = doc.bounds();
@@ -663,7 +933,7 @@ pub fn effects_reach(layer: &Layer) -> Option<Rect> {
     }
     let everywhere = Rect::new(i32::MIN / 4, i32::MIN / 4, i32::MAX / 4, i32::MAX / 4);
     let bounds = shapeless_stroke_bounds(layer).unwrap_or_else(|| effect_source_bounds(layer, everywhere));
-    Some(bounds.inflate(effects::margin(layer)))
+    Some(effects::output_bounds(layer, bounds))
 }
 
 /// Whether the layer's content is transparent outside its bounds (every surface it draws from

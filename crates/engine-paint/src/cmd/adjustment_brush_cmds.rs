@@ -57,14 +57,24 @@ pub const ENTRIES: [Entry; 18] = [
     entry("gradientMap", "Gradient Map", false),
 ];
 
-/// Entries whose adjustment doesn't exist yet: always greyed.
-const MISSING: [&str; 3] = ["light", "clarityDehaze", "grain"];
+/// Can the Light entry make its layer in a document of `mode` and `depth`? In Grayscale, CMYK, Lab and 32 bit
+/// RGB that is a classic Brightness/Contrast layer. In 8 and 16 bit RGB it is a Light adjustment layer, which
+/// does not exist yet (#6543). Bitmap, Duotone and Multichannel were not measured and stay greyed.
+fn makes_light(mode: ColorMode, depth: SampleType) -> bool {
+    matches!(mode, ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab) || mode == ColorMode::Rgb && depth == SampleType::F32
+}
+
+/// Is `kind` an entry that can't make its layer in this document because PhotoCraft lacks it? Only Light is, in part.
+fn not_available_yet(kind: &str, mode: ColorMode, depth: SampleType) -> bool {
+    kind == "light" && !makes_light(mode, depth)
+}
 
 /// The adjustment id `adjust_params::from_params` knows for the entry `kind`. The entry ids follow
 /// the reference application's labels; "Color and vibrance" is today's Vibrance layer (#8667 will
-/// give it temperature and tint).
+/// give it temperature and tint), and "Light" covers the Brightness/Contrast layer.
 fn params_kind(kind: &str) -> &str {
     match kind {
+        "light" => "brightnessContrast",
         "colorVibrance" => "vibrance",
         other => other,
     }
@@ -81,16 +91,20 @@ pub fn entry_of(kind: &str) -> Option<&'static Entry> {
 
 /// Is `kind` offered (not greyed) in a document of `mode` and `depth`? Indexed Color refuses
 /// the stroke as a whole ([`INDEXED_ALERT`]), so its entries stay as RGB's. Bitmap, Duotone and
-/// Multichannel were not measured and grey nothing extra.
+/// Multichannel were not measured and grey nothing extra, except that Clarity and dehaze and Grain stay greyed there.
 pub fn enabled_in(kind: &str, mode: ColorMode, depth: SampleType) -> bool {
-    if entry_of(kind).is_none() || MISSING.contains(&kind) {
+    if entry_of(kind).is_none() || not_available_yet(kind, mode, depth) {
         return false;
     }
     // Color and vibrance (today's Vibrance layer) greys in 32 bit RGB, Grayscale, CMYK and Lab.
-    // Gated on exactly that: the unmeasured modes grey nothing extra, also not at 32 bit.
+    // Gated on exactly that: the unmeasured modes do not grey it, also not at 32 bit.
     if kind == "colorVibrance"
         && (mode == ColorMode::Rgb && depth == SampleType::F32 || matches!(mode, ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab))
     {
+        return false;
+    }
+    // Clarity and dehaze and Grain are offered in 8 and 16 bit RGB only (#25442), and in Indexed, whose entries stay as RGB's.
+    if matches!(kind, "clarityDehaze" | "grain") && (depth == SampleType::F32 || !matches!(mode, ColorMode::Rgb | ColorMode::Indexed)) {
         return false;
     }
     let greyed: &[&str] = match mode {
@@ -101,6 +115,12 @@ pub fn enabled_in(kind: &str, mode: ColorMode, depth: SampleType) -> bool {
     };
     let float: &[&str] = if depth == SampleType::F32 { &["invert", "posterize", "threshold", "gradientMap"] } else { &[] };
     !greyed.contains(&kind) && !float.contains(&kind)
+}
+
+/// Is `kind` offered in the active document? As [`enabled_in`], and Light also while a stroke would paint
+/// into the active Brightness/Contrast layer: that needs no new layer, so it works in 8 and 16 bit RGB too.
+pub fn offered_now(s: &Session, kind: &str) -> bool {
+    s.active().is_some_and(|st| enabled_in(kind, st.doc.mode, st.doc.depth)) || kind == "light" && paints_active(s, kind)
 }
 
 /// The kind the dropdown shows when `kind` is greyed in this document: `kind` itself when it is
@@ -118,12 +138,16 @@ pub fn offered_kind(kind: &str, mode: ColorMode, depth: SampleType) -> &str {
 /// ours to copy.
 pub fn starting_params(kind: &str) -> Option<Value> {
     Some(match kind {
+        // Where Light makes a classic Brightness/Contrast layer (`makes_light`).
+        "light" => json!({"brightness": 50, "contrast": 50, "legacy": false}),
         "levels" => json!({"inBlack": 20, "gamma": 1.0, "inWhite": 220, "outBlack": 0, "outWhite": 255}),
         "curves" => json!({"points": [[0, 0], [127, 191], [255, 255]]}),
         "exposure" => json!({"exposure": 1.0, "offset": 0.0, "gamma": 1.0}),
         // Measured Vibrance +100. Saturation, Temperature, Tint and Use Legacy are left out: the
         // Vibrance kind has no temperature, tint or legacy setting yet (#8667).
         "colorVibrance" => json!({"vibrance": 100}),
+        "clarityDehaze" => json!({"clarity": 50, "dehaze": 50}),
+        "grain" => json!({"amount": 50, "size": 25, "roughness": 50}),
         "hueSaturation" => json!({"hue": 0, "saturation": 30, "lightness": 0, "colorize": false}),
         "colorBalance" => json!({"shadows": [0, 0, 0], "midtones": [20, -15, 15], "highlights": [0, 0, 0], "preserveLuminosity": true}),
         "blackWhite" => json!({"reds": 40, "yellows": 60, "greens": 40, "cyans": 60, "blues": 20, "magentas": 80, "tint": false}),
@@ -150,21 +174,34 @@ pub fn starting_adjustment(kind: &str, mode: ColorMode) -> Result<Adjustment> {
     crate::adjust_params::from_params(params_kind(kind), &p, None, mode)
 }
 
+/// The adjustment of the layer being made: the starting one, a Grain one with the next seed.
+fn new_adjustment(kind: &str, mode: ColorMode) -> Result<Adjustment> {
+    let mut adj = starting_adjustment(kind, mode)?;
+    crate::adjust_params::assign_grain_seed(&mut adj);
+    Ok(adj)
+}
+
 /// The mask colours of the stroke: white adds the adjustment, black (Subtract) takes it away.
 fn paint_colors(subtract: bool) -> ([f32; 4], [f32; 4]) {
     let (white, black) = ([1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0]);
     if subtract { (black, white) } else { (white, black) }
 }
 
-/// The kind of the active layer when it is an adjustment layer (the dropdown follows it).
+/// The kind of the active layer when it is an adjustment layer the brush can paint (the dropdown follows it).
 pub fn active_kind(s: &Session) -> Option<&'static str> {
     let st = s.active()?;
     let layer = st.doc.layer(st.active_layer?)?;
     match &layer.content {
-        // The entry whose params kind is this layer's kind: "vibrance" comes back as "colorVibrance".
+        // The entry whose params kind is this layer's kind: "vibrance" comes back as "colorVibrance",
+        // "brightnessContrast" as "light".
         LayerContent::Adjustment(adj) => ENTRIES.iter().map(|e| e.kind).find(|k| params_kind(k) == adjustment_kind(adj)),
         _ => None,
     }
+}
+
+/// Does a stroke of `kind` paint into the active layer's mask: is that an adjustment layer of this kind with a mask?
+fn paints_active(s: &Session, kind: &str) -> bool {
+    active_kind(s) == Some(kind) && s.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(|l| l.mask.is_some())
 }
 
 fn kind_param(p: &Value) -> Result<&str> {
@@ -259,9 +296,11 @@ enum Pick {
     Rect(photocraft_geom::Rect),
 }
 
-/// `paint.adjustmentBrush` with `"point"` or `"rect"`: the object Object Selection's non-AI finder
-/// finds at that point, or its rectangle search finds inside that rectangle, on the composite
-/// (Sample All Layers, whatever layer is active), applied to the mask. With an adjustment layer of
+/// `paint.adjustmentBrush` with `"point"` or `"rect"`: the object "Choose an object"'s non-AI finder
+/// finds at that point (Object Selection's, except that an object inside another is part of it, a
+/// textured area is one object and a flat composite is one object covering the canvas: #20044), or
+/// Object Selection's rectangle search finds inside that rectangle, on the composite (Sample All
+/// Layers, whatever layer is active), applied to the mask. With an adjustment layer of
 /// `kind` active its mask takes the object; otherwise a new layer of `kind` is made directly above
 /// the active one. Where no object is found the reference application records one "Adjustment
 /// Brush" state and changes no mask pixel (#17619, #17620); a rectangle also shows an alert.
@@ -271,15 +310,14 @@ fn run_on_object(s: &mut Session, kind: &str, subtract: bool, pick: Pick) -> Res
         (st.doc.mode, st.doc.depth)
     };
     // An adjustment layer of this kind with a mask is active: the object goes into its mask.
-    let into_active =
-        active_kind(s) == Some(kind) && s.active().and_then(|st| st.active_layer.and_then(|id| st.doc.layer(id))).is_some_and(|l| l.mask.is_some());
+    let into_active = paints_active(s, kind);
     // The finder runs before the history state is opened, so the state is named for what actually
     // happened: a click or a rectangle that found no object is an "Adjustment Brush" state even with
     // a pixel layer active, as the reference application records it (#17619).
     let found = s.active().and_then(|st| {
         let layer = st.active_layer;
         match pick {
-            Pick::Point(x, y) => photocraft_engine_core::smartselect_cmds::find_object(&st.doc, layer, true, x, y),
+            Pick::Point(x, y) => photocraft_engine_core::smartselect_cmds::find_choose_object(&st.doc, x, y),
             Pick::Rect(r) => photocraft_engine_core::smartselect_cmds::find_object_in_rect(&st.doc, layer, true, r),
         }
     });
@@ -296,13 +334,13 @@ fn run_on_object(s: &mut Session, kind: &str, subtract: bool, pick: Pick) -> Res
             paint_object_mask(mask, region, subtract, canvas);
             return Ok((Some(id), covered));
         }
-        let adj = starting_adjustment(kind, mode)?;
-        let entry = entry_of(kind).map_or(kind, |e| e.label);
-        let mut l = Layer::new(doc.next_layer_name(entry), LayerContent::Adjustment(adj));
         // A live selection is left where it is: the issue measured the object's mask, not a merge
         // with a selection, and consuming it here would change what the user sees for nothing.
         let mut mask = mask_at_depth(LayerMask::hide_all(), depth)?;
         paint_object_mask(&mut mask, region, subtract, doc.bounds());
+        let entry = entry_of(kind).map_or(kind, |e| e.label);
+        // Made after the mask steps, so their failure takes no Grain seed. An edit refused as it is applied leaves a gap.
+        let mut l = Layer::new(doc.next_layer_name(entry), LayerContent::Adjustment(new_adjustment(kind, mode)?));
         l.mask = Some(mask);
         // Directly above the active layer: with the Background active, above it and below the layer
         // over it, as the reference application puts it (#17619).
@@ -338,10 +376,11 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Other(INDEXED_ALERT.into()));
     }
     let kind = kind_param(p)?;
-    if MISSING.contains(&kind) {
+    let offered = offered_now(s, kind);
+    if !offered && not_available_yet(kind, mode, depth) {
         return Err(bad(format!("`{kind}` is not available yet")));
     }
-    if !enabled_in(kind, mode, depth) {
+    if !offered {
         return Err(bad(format!("`{kind}` is not available in this document's color mode or bit depth")));
     }
     let subtract = subtract_param(p)?;
@@ -375,17 +414,13 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let zoom = q.get("zoom").and_then(Value::as_f64).filter(|z| z.is_finite() && *z > 0.0).unwrap_or(1.0) as f32;
 
     // An adjustment layer of this kind with a mask is active: paint into its mask.
-    let paints_active =
-        active_kind(s) == Some(kind) && s.active().and_then(|st| st.active_layer.and_then(|id| st.doc.layer(id))).is_some_and(|l| l.mask.is_some());
-    let result = if paints_active {
+    let result = if paints_active(s, kind) {
         let mut r = super::brush_cmds::stroke_into(s, CMD, &q, STROKE_LABEL, brush, pts)?;
         r["created"] = json!(false);
         r
     } else {
-        let adj = starting_adjustment(kind, mode)?;
         let label = entry_of(kind).map_or(kind, |e| e.label);
         let (id, damage) = s.edit(NEW_LAYER_LABEL, |doc, active| {
-            let mut l = Layer::new(doc.next_layer_name(label), LayerContent::Adjustment(adj));
             // The selection becomes the mask and goes away; the stroke adds to it unclipped.
             let (mut mask, revealed) = match selection_mask(doc)? {
                 Some(mask) => {
@@ -396,6 +431,8 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
             };
             let clip = doc.bounds().union(&mask.surface.tile_bounds());
             let painted = photocraft_paint::render_stroke_clipped(&mut mask.surface, &brush, &pts, None, false, zoom, Some(clip));
+            // Made after the mask steps, so their failure takes no Grain seed. An edit refused as it is applied leaves a gap.
+            let mut l = Layer::new(doc.next_layer_name(label), LayerContent::Adjustment(new_adjustment(kind, mode)?));
             l.mask = Some(mask);
             let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::Auto);
             *active = Some(id);
@@ -426,7 +463,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Adjustment Brush",
         menu: &[],
         shortcut: None,
-        params: r#"{"kind":"levels|colorVibrance|curves|exposure|hueSaturation|colorBalance|blackWhite|photoFilter|channelMixer|colorLookup|selectiveColor|invert|posterize|threshold|gradientMap"="levels","subtract":bool=false (paint black: remove the adjustment),"points":[[x,y,pressure?],…],"point":[x,y] (the object the finder shows here, on the composite: 255 inside it in the mask, 0 with subtract, hard-edged; no layer is made and only one state is recorded where no object is found),"rect":[x,y,w,h] (the same for the object Object Selection's rectangle search finds inside it; where none is found the result also carries the alert as "message"; "point" or "rect" takes the place of "points"),"size":px=tool size,"hardness":0..1,"opacity":0..1,"flow":0..1,"smoothing":0..1,"seed":u64?,"zoom":number=1} → {"layer"?,"created":bool,"object":bool?,"message"?,"damage"?} (with an adjustment layer of this kind active, the stroke or the object paints its mask; else it makes the layer above the active one, its mask black or the selection, and paints the stroke white)"#,
+        params: r#"{"kind":"light|levels|colorVibrance|clarityDehaze|grain|curves|exposure|hueSaturation|colorBalance|blackWhite|photoFilter|channelMixer|colorLookup|selectiveColor|invert|posterize|threshold|gradientMap"="levels","subtract":bool=false (paint black: remove the adjustment),"points":[[x,y,pressure?],…],"point":[x,y] (the object the finder shows here, on the composite, an object inside another as part of it, a textured area as one object, a flat composite as the whole canvas: 255 inside it in the mask, 0 with subtract, hard-edged; no layer is made and only one state is recorded where no object is found),"rect":[x,y,w,h] (the same for the object Object Selection's rectangle search finds inside it; where none is found the result also carries the alert as "message"; "point" or "rect" takes the place of "points"),"size":px=tool size,"hardness":0..1,"opacity":0..1,"flow":0..1,"smoothing":0..1,"seed":u64?,"zoom":number=1} → {"layer"?,"created":bool,"object":bool?,"message"?,"damage"?} (with an adjustment layer of this kind active, the stroke or the object paints its mask; else it makes the layer above the active one, its mask black or the selection, and paints the stroke white; "light" is the Brightness/Contrast layer: made in Grayscale, CMYK, Lab and 32 bit RGB, only painted into in other documents; "clarityDehaze" and "grain" work in 8 and 16 bit RGB only)"#,
         enabled,
         run,
         journal: true,

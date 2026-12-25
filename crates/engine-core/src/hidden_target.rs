@@ -16,10 +16,15 @@ pub const HIDDEN: &str = "Could not complete your request because the target lay
 
 /// The Art History Brush's own alert text (#12638).
 pub const ART_HISTORY_HIDDEN: &str = "Could not use the art history brush because the target layer is hidden.";
+/// The History Brush's own alert text (#12850).
+pub const HISTORY_BRUSH_HIDDEN: &str = "Could not use the history brush because the target layer is hidden.";
 /// The Art History Brush's 16-bit alert. In the cases [`art_history_bits16_first`] names it replaces the
 /// hidden, Lock All and group alerts (#18505).
 pub const ART_HISTORY_BITS16: &str =
     "Could not use the art history brush because it does not work with 16 bit per channel images (convert image to 8 bit per channel to edit).";
+
+/// The Patch tool's own alert text (#12120).
+pub const PATCH_HIDDEN: &str = "Could not use the patch tool because the target layer is hidden.";
 
 /// The Background Eraser's layer alert (#18095).
 pub const BACKGROUND_ERASER_HIDDEN: &str = "Could not use the background eraser because the target layer is hidden.";
@@ -50,12 +55,14 @@ const GATED: &[&str] = &[
     "paint.mixerBrush",
     "paint.colorReplacement",
     "paint.bucket",
+    "paint.outlineFill",
     "paint.gradient",
     "paint.magicEraser",
     "paint.backgroundEraser",
     "paint.cloneStamp",
     "paint.healingBrush",
     "paint.spotHealing",
+    "paint.redEye",
     "paint.patch",
     "paint.dodge",
     "paint.burn",
@@ -66,6 +73,7 @@ const GATED: &[&str] = &[
     "paint.historyBrush",
     "paint.artHistoryBrush",
     "layer.translate",
+    "layer.setPosition",
 ];
 
 /// Whether the Art History Brush answers a layer's pixels with its 16-bit alert (`ART_HISTORY_BITS16`) in place
@@ -89,7 +97,7 @@ pub fn art_history_bits16_first(doc: &Document, id: LayerId) -> bool {
 }
 
 /// Is the layer shown: it and every group around it visible.
-fn shown(doc: &Document, id: LayerId) -> bool {
+pub(crate) fn shown(doc: &Document, id: LayerId) -> bool {
     doc.path_of(id).is_some_and(|path| (1..=path.len()).all(|n| path.get(..n).and_then(|p| doc.layer_at(p)).is_some_and(|l| l.visible)))
 }
 
@@ -108,7 +116,14 @@ fn hidden_alpha(st: &DocState, index: usize) -> bool {
 /// Why command `id` with `params` must not run: a hidden layer, a hidden ordinary alpha channel
 /// the Eraser targets, or a Color Replacement target it can't recolour ([`color_replacement_target`]).
 pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
+    if id == "path.stroke" {
+        return path_stroke_hidden(s, params);
+    }
     if !GATED.contains(&id) {
+        return None;
+    }
+    // An Outline Fill on a new layer paints that layer, above the target, not the hidden target itself.
+    if id == "paint.outlineFill" && params.get("newLayer").and_then(Value::as_bool) == Some(true) {
         return None;
     }
     let params = crate::channel_cmds::inject_target(s, id, params.clone());
@@ -143,18 +158,45 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     if shown(&st.doc, layer.id) {
         return None;
     }
-    // The Art History Brush's text was measured on a layer's pixels only.
+    // The Art History Brush's text was measured on a layer's pixels and its layer mask (#18337);
+    // alpha channels and the Quick Mask keep the shared text (not measured).
     Some(match id {
-        "paint.artHistoryBrush" if target == Target::Pixels => {
-            if art_history_bits16_first(&st.doc, layer.id) {
-                ART_HISTORY_BITS16
-            } else {
-                ART_HISTORY_HIDDEN
-            }
+        "paint.artHistoryBrush" if target == Target::Pixels || (target == Target::Mask && art_history_mask_measured(layer)) => {
+            if target == Target::Pixels && art_history_bits16_first(&st.doc, layer.id) { ART_HISTORY_BITS16 } else { ART_HISTORY_HIDDEN }
+        }
+        // Indexed and Bitmap documents and Erase to History were not measured (#12850): they keep the
+        // generic hidden refusal.
+        "paint.historyBrush"
+            if target == Target::Pixels
+                && !matches!(st.doc.mode, photocraft_doc::ColorMode::Indexed | photocraft_doc::ColorMode::Bitmap)
+                && params.get("eraseToHistory").and_then(Value::as_bool) != Some(true) =>
+        {
+            HISTORY_BRUSH_HIDDEN
         }
         "paint.backgroundEraser" if background_eraser_hidden_is_measured(&st.doc, layer, target) => BACKGROUND_ERASER_HIDDEN,
+        // Measured on a layer's pixels.
+        "paint.patch" if target == Target::Pixels => PATCH_HIDDEN,
         _ => HIDDEN,
     })
+}
+
+/// Why Stroke Path with `params` must not run: the pixels of a layer whose own eye is off (#29335), with
+/// every tool. Only that was measured: a layer hidden by its group, and a targeted mask, alpha channel
+/// or Quick Mask, keep today's behaviour, in which the tools that run their own command refuse a
+/// hidden target there and the Brush, Pencil and Eraser paint.
+fn path_stroke_hidden(s: &Session, params: &Value) -> Option<&'static str> {
+    let params = crate::channel_cmds::inject_target(s, "path.stroke", params.clone());
+    if target_of(&params) != Target::Pixels {
+        return None;
+    }
+    let layer = s.active()?.doc.layer(crate::commands::layer_param(s, &params).ok()?)?;
+    (!layer.visible).then_some(HIDDEN)
+}
+
+/// Whether the Art History Brush's measured mask texts (#18337) apply to `layer`'s raster mask: an enabled mask on a
+/// layer that is not a group. A group's mask and a disabled mask keep the shared texts (not measured).
+pub fn art_history_mask_measured(layer: &photocraft_doc::Layer) -> bool {
+    !layer.is_group() && layer.mask.as_ref().is_some_and(|mask| mask.enabled)
 }
 
 /// A filter mask and the unmeasured colour modes keep the ordinary hidden-layer error.

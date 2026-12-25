@@ -106,6 +106,12 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document".into())
 }
 
+/// Render Video needs a layer other than the Background, in any mode and depth (#18258).
+fn render_video_enabled(s: &Session) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document")?;
+    if d.doc.layers.iter().any(|l| !d.doc.is_background(l.id)) { Ok(()) } else { Err(crate::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY.into()) }
+}
+
 /// Grow the timeline to at least `frames` frames (never shrink it). Only a work area that reached
 /// the old end follows the new end; a narrowed one stays where the user put it (#4170).
 fn grow_duration(t: &mut Timeline, frames: usize) {
@@ -573,8 +579,13 @@ fn interpret_footage(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// Layer › Video Layers › Reload Frame: re-read the frame at the playhead from the layer's file
+/// source, after the footage changed on disk. As in Photoshop, only that frame is reloaded: its
+/// footage becomes the file's frame, and so does the frame shown unless it was painted on (only
+/// Restore Frame and Restore All Frames discard paint). On a layer saved before footage frames
+/// were stored, the frame shown stays, as it may be painted. Every other frame keeps its footage and
+/// its edits. A file that no longer reaches the frame is an error and changes nothing.
 fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
-    // Reload the whole stack from its file source (what a frame reload needs for a sequence).
     let (src, fmt) = {
         let st = s.active().ok_or(EngineError::NoDocument)?;
         let id = st.active_layer.ok_or(EngineError::NoDocument)?;
@@ -590,10 +601,34 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
     };
     // The footage path is stored in the document.
     let file = crate::doc_path::resolve(&path).map_err(|why| crate::doc_path::refusal("the footage", &path, why))?;
-    let Footage { frames, warnings, .. } = load_frames(&file.to_string_lossy(), fmt, &footage_import_options(s))?;
-    let mut out = edit_video(s, "Reload Frame", move |v, _| {
-        v.original_frames = Some(frames.clone());
-        v.frames = frames;
+    let Footage { mut frames, warnings, .. } = load_frames(&file.to_string_lossy(), fmt, &footage_import_options(s))?;
+    let mut out = edit_video(s, "Reload Frame", move |v, cur| {
+        // The frame the layer shows at the playhead, as `sync` picks it.
+        let at = cur.min(v.frames.len().saturating_sub(1));
+        if at >= frames.len() {
+            return Err(EngineError::BadParams {
+                cmd: "layer.videoLayers.reloadFrame".into(),
+                msg: format!("the footage now has {} frames, so it has no frame {} to reload", frames.len(), at + 1),
+            });
+        }
+        // A layer saved before footage frames were stored has no footage stack, and what it shows
+        // may be painted. Its footage is the file's frames, not its painted ones, so Restore Frame
+        // can still discard paint on the other frames. Nothing says what its frame at the
+        // playhead was before, so that one may be painted: it stays as shown, and Restore Frame
+        // brings the new footage.
+        let legacy = v.original_frames.is_none();
+        let n = v.frames.len();
+        let original = v.original_frames.get_or_insert_with(|| (0..n).map(|i| frames.get(i).cloned().unwrap_or_else(|| blank_of(fmt))).collect());
+        let fresh = frames.swap_remove(at);
+        // Paint on the frame stays: the shown frame follows the file only while it is still the
+        // footage. Restore Frame and Show Altered Video off then show the new file frame.
+        let unpainted = !legacy && original.get(at).is_none_or(|footage| v.frames.get(at) == Some(footage));
+        if let Some(footage) = original.get_mut(at) {
+            *footage = fresh.clone();
+        }
+        if unpainted && let Some(shown) = v.frames.get_mut(at) {
+            *shown = fresh;
+        }
         Ok(())
     })?;
     if !warnings.is_empty() {
@@ -630,7 +665,7 @@ fn frames_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
                 *surf = f;
             }
             above = Some(crate::layer_place::insert_new(doc, above, l, place));
-            place = crate::layer_place::Place::Above;
+            place = crate::layer_place::Place::AboveNew;
         }
         *active = above;
         Ok(())
@@ -669,11 +704,14 @@ pub fn render_video_with(
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let mut base = (*st.doc).clone();
     store(&mut base);
-    let frames = base.timeline.as_ref().map_or(1, |t| t.duration).max(1);
+    let duration = base.timeline.as_ref().map_or(1, |t| t.duration).max(1);
     // Loaded timelines bypass the duration validation used by timeline.create/setProps.
-    if frames > crate::timeline_cmds::MAX_DURATION {
-        return Err(EngineError::Other(format!("the timeline is {frames} frames; Render Video is limited to {} frames", crate::timeline_cmds::MAX_DURATION)));
+    if duration > crate::timeline_cmds::MAX_DURATION {
+        return Err(EngineError::Other(format!("the timeline is {duration} frames; Render Video is limited to {} frames", crate::timeline_cmds::MAX_DURATION)));
     }
+    let range = render_range(p, base.timeline.as_ref())?;
+    // Every rendered frame, in order; `frames` counts them.
+    let frames = range.end() - range.start() + 1;
     // Only the GIF delay reads the rate (frames come from the duration); rates under 1 fps are
     // valid timelines, so only an unusable loaded rate falls back to 30.
     let fps = base.timeline.as_ref().map(|t| t.fps).filter(|f| f.is_finite() && *f > 0.0).unwrap_or(30.0);
@@ -687,25 +725,34 @@ pub fn render_video_with(
         return Err(cancelled());
     }
 
+    // The format is resolved as the encoder resolves it, so ".gif" and "GIF" are GIF and ".png"
+    // and "PNG" are PNG too.
+    let ext = format.rsplit(['.', '/', '\\']).next().unwrap_or(format);
+    let codec = photocraft_formats::from_extension(ext).and_then(photocraft_formats::Format::raster_codec);
+
     // Animated GIF: one file, every frame quantised to its own palette.
-    if format.eq_ignore_ascii_case("gif") {
+    if codec == Some(photocraft_codecs::Format::Gif) {
         // Each frame is staged as f32 RGBA and every encoded frame is kept until the file is written;
         // reject over-budget sizes before an infallible allocation can abort the process.
         check_gif_budget(w as u64, h as u64, frames as u64).map_err(EngineError::Other)?;
         let delay = (100.0 / fps).round().clamp(1.0, 65535.0) as u16;
         let mut gframes = Vec::with_capacity(frames);
-        for f in 0..frames {
+        for (i, f) in range.clone().enumerate() {
             let mut doc = base.clone();
             if let Some(t) = &mut doc.timeline {
                 t.current = f;
             }
             sync(&mut doc);
+            // The frames never reach the export pipeline's scratch check: refuse the placeholder
+            // pixels of a failed read before they are encoded as real ones.
+            let guard = crate::artboard_cmds::ScratchGuard::new(&doc)?;
             let surf = crate::file_cmds::flattened(&doc, fmt);
             let mut px = vec![[0.0f32; 4]; w * h];
             surf.read_rgba_into(bounds, &mut px);
+            guard.check()?;
             gframes.push(gif_frame(px, w, delay)?);
             // The final report follows encoding/writing, so total means the output exists.
-            if !progress((f + 1).min(frames.saturating_sub(1)), frames) {
+            if !progress((i + 1).min(frames.saturating_sub(1)), frames) {
                 return Err(cancelled());
             }
         }
@@ -722,13 +769,10 @@ pub fn render_video_with(
     // Image sequence.
     // PSD / PSB frames would embed the files linked smart objects name: not for a restricted session.
     let opts = photocraft_io::ExportOptions { read_linked_files: s.authorize.is_none(), ..Default::default() };
-    // Only a PNG sequence can hold the alpha the option chooses; other formats ignore it. The
-    // format is resolved as the encoder resolves it, so ".png" and "PNG" are PNG too.
-    let ext = format.rsplit(['.', '/', '\\']).next().unwrap_or(format);
-    let png = photocraft_formats::from_extension(ext).and_then(photocraft_formats::Format::raster_codec) == Some(photocraft_codecs::Format::Png);
-    let alpha = png.then_some(alpha);
+    // Only a PNG sequence can hold the alpha the option chooses; other formats ignore it.
+    let alpha = (codec == Some(photocraft_codecs::Format::Png)).then_some(alpha);
     let mut files = Vec::new();
-    for f in 0..frames {
+    for (i, f) in range.enumerate() {
         let mut doc = base.clone();
         if let Some(t) = &mut doc.timeline {
             t.current = f;
@@ -742,15 +786,52 @@ pub fn render_video_with(
             guard.check()?;
             doc = matted;
         }
-        let path = format!("{stem}_{f:04}.{format}");
+        // Files are numbered from the first rendered frame, whatever frame the range starts at.
+        let path = format!("{stem}_{i:04}.{format}");
         let bytes = photocraft_io::export(&doc, format, &opts).map(|r| r.bytes).map_err(|e| EngineError::Other(format!("render frame {f}: {e}")))?;
         write(&path, &bytes)?;
         files.push(path);
-        if !progress(f + 1, frames) {
+        if !progress(i + 1, frames) {
             return Err(cancelled());
         }
     }
     Ok(json!({"frames": files.len(), "dir": dir}))
+}
+
+/// The timeline frames Render Video writes, first to last, from its `range` param: `"all"` (or no
+/// `range`) for every frame, `"workArea"` for the timeline's work area, or `{"start": N, "end": M}`
+/// for frames N to M, both included. A document without a timeline has one frame, 0.
+fn render_range(p: &Value, timeline: Option<&Timeline>) -> Result<std::ops::RangeInclusive<usize>> {
+    let bad = |msg: String| EngineError::BadParams { cmd: "file.export.renderVideo".into(), msg };
+    let last = timeline.map_or(1, |t| t.duration).max(1) - 1;
+    match p.get("range") {
+        None | Some(Value::Null) => Ok(0..=last),
+        Some(Value::String(s)) if s == "all" => Ok(0..=last),
+        Some(Value::String(s)) if s == "workArea" => {
+            let mut t = timeline.cloned().ok_or_else(|| bad("`workArea` needs a timeline: the document has one frame".into()))?;
+            // A loaded work area may be out of step with the duration.
+            t.clamp();
+            Ok(t.work_start..=t.work_end - 1)
+        }
+        Some(Value::Object(o)) => {
+            if let Some(key) = o.keys().find(|k| !matches!(k.as_str(), "start" | "end")) {
+                return Err(bad(format!("`range` takes `start` and `end`, not `{key}`")));
+            }
+            let frame = |key: &str| -> Result<usize> {
+                o.get(key)
+                    .and_then(Value::as_u64)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .filter(|n| *n <= last)
+                    .ok_or_else(|| bad(format!("`{key}`: An integer between 0 and {last} is required.")))
+            };
+            let (start, end) = (frame("start")?, frame("end")?);
+            if end < start {
+                return Err(bad("The range of frames is incorrect.".into()));
+            }
+            Ok(start..=end)
+        }
+        Some(v) => Err(bad(format!("`range` must be \"all\", \"workArea\" or {{\"start\": N, \"end\": M}}, not {v}"))),
+    }
 }
 
 /// Render Video's Alpha Channel choice for a sequence frame (#14163).
@@ -870,23 +951,35 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("layer.videoLayers.rasterize", "Rasterize", vl, active_video, |s, p| rasterize(s, p)),
         spec!("layer.rasterize.video", "Video", &["Layer", "Rasterize"], active_video, |s, p| rasterize(s, p)),
         spec!("layer.videoLayers.newVideoLayerFromFile", "New Video Layer from File…", vl, has_doc, |s, p| new_from_file(s, p)),
-        spec!("layer.videoLayers.replaceFootage", "Replace Footage…", vl, active_video, |s, p| replace_footage(s, p)),
+        CommandSpec {
+            params: r#"{"path":file} → {frames, warnings?}"#,
+            ..spec!("layer.videoLayers.replaceFootage", "Replace Footage…", vl, active_video, |s, p| replace_footage(s, p))
+        },
         CommandSpec {
             params: r#"{"fps":number? (omitted or null keeps the current frame rate)} → {frames}"#,
             ..spec!("layer.videoLayers.interpretFootage", "Interpret Footage…", vl, active_video, |s, p| interpret_footage(s, p))
         },
         spec!("layer.videoLayers.reloadFrame", "Reload Frame", vl, active_video, |s, p| reload_frame(s, p)),
-        spec!("file.import.videoFramesToLayers", "Video Frames to Layers…", &["File", "Import"], has_doc, |s, p| frames_to_layers(s, p)),
         CommandSpec {
-            params: r##"{"dir":folder,"format":"png|jpg|psd|tiff|…|gif"="png","alpha":"none|straight|premultipliedBlack|premultipliedWhite|premultipliedColor"="none" (png sequences only; none writes no alpha, transparent areas black),"matte":color=#000000 (premultipliedColor)} → {frames, dir}|{frames, file}"##,
-            ..spec!("file.export.renderVideo", "Render Video…", &["File", "Export"], has_doc, |s, p| render_video(s, p))
+            params: r#"{"path":str (media file or image sequence folder)} → {layers,warnings}"#,
+            ..spec!("file.import.videoFramesToLayers", "Video Frames to Layers…", &["File", "Import"], has_doc, |s, p| frames_to_layers(s, p))
+        },
+        CommandSpec {
+            params: r##"{"dir":folder,"format":"png|jpg|psd|tiff|…|gif"="png","alpha":"none|straight|premultipliedBlack|premultipliedWhite|premultipliedColor"="none" (png sequences only; none writes no alpha, transparent areas black),"matte":color=#000000 (premultipliedColor),"range":"all|workArea"="all" (or an object with start and end frames, both included)} → {frames, dir}|{frames, file}"##,
+            ..spec!("file.export.renderVideo", "Render Video…", &["File", "Export"], render_video_enabled, |s, p| render_video(s, p))
         },
     ]
 }
 
+#[cfg(test)]
+mod render_video_range_tests;
 #[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 #[path = "video_cmds/render_video_alpha_tests.rs"]
 mod render_video_alpha_tests;
+
+#[cfg(test)]
+#[path = "video_cmds/render_video_enabled_tests.rs"]
+mod render_video_enabled_tests;

@@ -31,24 +31,41 @@ pub(crate) fn owns(key: &str) -> bool {
 /// Through, 100 %. Unlike Stroke the choices are not remembered, as in Photoshop.
 pub fn open(app: &mut PhotocraftApp, command: &str) -> DialogId {
     let command = if command == FROM_LAYERS { FROM_LAYERS } else { NEW_GROUP };
-    let name = app.session.active().map(|st| st.doc.next_layer_name("Group")).unwrap_or_else(|| "Group 1".into());
+    let name = app.session.active().map(|st| st.doc.next_numbered_layer_name("Group")).unwrap_or_else(|| "Group 1".into());
     // The window title, as in Photoshop.
     let title = if command == FROM_LAYERS { tl!("New Group from Layers") } else { tl!("New Group") };
+    let greyed = greyed_keys(app);
     params::open_param(app, command, DialogFields::new(), Value::Null, move |fields: &mut DialogFields| {
         let rows = vec![
             Param::new("name", tl!("Name:"), ParamKind::text(name.clone())),
             super::new_layer_ui::color_param(),
-            super::blend_options::blend_param("mode", tl!("Mode:"), true, BlendMode::PassThrough),
-            super::new_layer_ui::opacity_param(),
+            mode_param(&greyed),
+            // New Layer's Opacity row, with the arrow that opens a 0-100 % slider; its range reads as the reference's
+            // New Group dialog words it (#25807).
+            super::new_layer_ui::layer_opacity_param().tooltip(tl!("Minimum: 0, Maximum: 100")),
         ];
         ParamDialog::command(command, title, rows).values(Bind::bound(fields))
     })
 }
 
+/// The keys of the modes the active document greys for a new group (#18278).
+fn greyed_keys(app: &PhotocraftApp) -> Vec<String> {
+    let greyed = app.session.active().map(|st| photocraft_engine::pixel_fill::group_greyed_modes(st.doc.mode, st.doc.depth)).unwrap_or(&[]);
+    greyed.iter().map(|m| m.key().to_string()).collect()
+}
+
+/// The Mode row, Pass Through first, with the `greyed` modes listed but not choosable.
+fn mode_param(greyed: &[String]) -> Param {
+    super::blend_options::blend_param("mode", tl!("Mode:"), true, BlendMode::PassThrough).disabled_options(greyed.iter().cloned())
+}
+
 /// Only the New Group params are passed to the engine.
 pub fn params(f: &DialogFields) -> Value {
     let mut p = Map::new();
-    for key in ["name", "color", "mode"] {
+    if let Some(name) = f.text("name") {
+        p.insert("name".into(), json!(name.trim_matches(' ')));
+    }
+    for key in ["color", "mode"] {
         if let Some(text) = f.text(key) {
             p.insert(key.into(), json!(text));
         }
@@ -67,3 +84,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "new_group_opacity_slider_tests.rs"]
+mod new_group_opacity_slider_tests;

@@ -6,11 +6,15 @@
 //!   active layer, instead of making a new layer. The other channels and the layer's transparency
 //!   stay as they are. Pasting into an alpha channel, a layer mask or the Quick Mask goes through
 //!   [`crate::edit_cmds::paste_to_target`].
+//! - Either paste leaves the pasted pixels selected ([`pasted_selection`]). A layer's empty area is
+//!   not part of the copied channel, so it is neither pasted nor selected (#29072). A partly
+//!   transparent pixel is copied as strong as it is opaque (#29304).
 //! - Cut with a colour channel targeted copies that channel and fills the cut area of that channel
 //!   only with the background colour (#2698).
 
 use photocraft_color::{ColorMode, PixelFormat};
 use photocraft_doc::{Layer, LayerId};
+use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
@@ -53,6 +57,7 @@ pub(crate) fn copy(s: &mut Session, p: &Value) -> Result<Option<Value>> {
                 (surf, k, surf.format().mode == ColorMode::Cmyk)
             }
             ChannelTarget::Alpha(i) => {
+                d.channel_view.refuse_all_inks("edit.copy")?;
                 let c = doc.channels.get(i).ok_or_else(|| EngineError::Other(format!("no alpha channel {i} (document has {})", doc.channels.len())))?;
                 (&c.surface, 0, c.spot.is_some())
             }
@@ -70,24 +75,53 @@ pub(crate) fn copy(s: &mut Session, p: &Value) -> Result<Option<Value>> {
     let fmt = PixelFormat::new(ColorMode::Grayscale, doc.pixel_format().sample, true);
     let values = crate::allocation::read_region(src, area, "copying a channel")?;
     let cover = sel.map(|m| crate::allocation::read_region(m, area, "copying a channel selection").map(|v| (v, m.format().channels().max(1)))).transpose()?;
+    let has_alpha = src.format().alpha;
     let len = (values.len() / n).checked_mul(2).ok_or_else(|| EngineError::Other("the channel is too large to copy".into()))?;
     let mut px = crate::allocation::capacity(len, "copying a channel")?;
     for (i, p) in values.chunks_exact(n).enumerate() {
+        let opacity = pixel_opacity(p, has_alpha);
+        if opacity <= 0.0 {
+            px.extend([0.0, 0.0]);
+            continue;
+        }
         // A CMYK or spot channel copies as its tone (#5787).
         px.push(p.get(k).map_or(0.0, |&v| if ink { 1.0 - v } else { v }));
 
-        px.push(cover.as_ref().map_or(1.0, |(m, mk)| m.get(i * mk).copied().unwrap_or(0.0)));
+        px.push(opacity * cover.as_ref().map_or(1.0, |(m, mk)| m.get(i * mk).copied().unwrap_or(0.0)));
     }
     let mut surface = Surface::new(fmt);
     surface.try_write_region(area, &px)?;
     surface.prune();
-    let bounds = surface.content_bounds();
-    if bounds.is_empty() {
+    if surface.covered_bounds().is_empty() {
         return Err(EngineError::Other("Could not copy: the selected area is empty".into()));
     }
+    // The copied area, with the empty pixels in it, places the paste in another document.
+    let bounds = area;
     *s.clipboard =
         Some(Clip { svg: None, components: None, surface, bounds, layers: None, resolution: Some(doc.resolution_dpi), source: Some(doc.id), board: None });
     Ok(Some(json!({"bounds": [bounds.x0, bounds.y0, bounds.width(), bounds.height()], "channel": k})))
+}
+
+/// How opaque a copied pixel is: its alpha, the last component, or 1 where the source has none.
+fn pixel_opacity(pixel: &[f32], has_alpha: bool) -> f32 {
+    if has_alpha { pixel.last().copied().unwrap_or(0.0) } else { 1.0 }
+}
+
+/// The selection a paste into a channel, a mask or the Quick Mask leaves: the pasted pixels of
+/// `src` inside `area`, as strong as they are opaque. Also with a limit (Paste Into / Outside),
+/// which hides pixels without taking them out of the paste (#29072).
+pub(crate) fn pasted_selection(src: &Surface, area: Rect) -> Result<Option<Surface>> {
+    let (n, alpha) = (src.format().channels().max(1), src.format().alpha);
+    let mut mask = Surface::new(PixelFormat::GRAY8);
+    for coord in area.tiles() {
+        let r = coord.rect().intersect(&area);
+        let pixels = crate::allocation::read_region(src, r, "selecting the pasted pixels")?;
+        let mut cover = crate::allocation::capacity(pixels.len() / n, "selecting the pasted pixels")?;
+        cover.extend(pixels.chunks_exact(n).map(|p| if alpha { p.last().copied().unwrap_or(0.0) } else { 1.0 }));
+        mask.try_write_region(r, &cover)?;
+    }
+    mask.prune();
+    Ok((!mask.content_bounds().is_empty()).then_some(mask))
 }
 
 /// Paste the clip's luminosity into colour channel `k` of the active layer, placed as a paste
@@ -101,6 +135,7 @@ pub(crate) fn paste(s: &mut Session, p: &Value, k: usize, in_place: bool, limit:
     let (dx, dy) = crate::edit_cmds::paste_offset(&clip, d.doc.id, canvas, p, in_place);
     let src = crate::edit_cmds::shifted(&clip.surface, dx, dy);
     let area = src.content_bounds().intersect(&canvas);
+    let pasted = pasted_selection(&src, area)?;
     s.edit(label, |doc, _| {
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
         let (n, mode) = (surf.format().channels(), surf.format().mode);
@@ -127,7 +162,7 @@ pub(crate) fn paste(s: &mut Session, p: &Value, k: usize, in_place: bool, limit:
             surf.try_write_region(area, &px)?;
             surf.prune();
         }
-        doc.selection = None;
+        doc.selection = pasted;
         Ok(())
     })?;
     Ok(json!({"layer": id.0, "channel": k, "offset": [dx, dy]}))
@@ -153,6 +188,14 @@ pub(crate) fn copies_alpha_channel(s: &Session) -> bool {
 #[path = "channel_clip/tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "channel_clip/paste_selection_tests.rs"]
+mod paste_selection_tests;
+
+#[cfg(test)]
+#[path = "channel_clip/copy_opacity_tests.rs"]
+mod copy_opacity_tests;
+
 pub(crate) fn copy_colors(s: &mut Session, p: &Value, colors: crate::color_channels::ColorChannels) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let source = Some(crate::commands::layer_param(s, p)?)
@@ -176,6 +219,11 @@ pub(crate) fn copy_colors(s: &mut Session, p: &Value, colors: crate::color_chann
         let raw = crate::allocation::read_region(source, r, "copying selected colour channels")?;
         let mut out = crate::allocation::capacity((raw.len() / source.channels()) * fmt.channels(), "copying selected colour channels")?;
         for (i, pixel) in raw.chunks_exact(source.channels()).enumerate() {
+            let opacity = pixel_opacity(pixel, source.format().alpha);
+            if opacity <= 0.0 {
+                out.extend(std::iter::repeat_n(0.0, fmt.channels()));
+                continue;
+            }
             if let Some(k) = scalar {
                 let value = pixel.get(k).copied().unwrap_or(0.0);
                 out.push(if source.format().mode == ColorMode::Cmyk { 1.0 - value } else { value });
@@ -186,9 +234,13 @@ pub(crate) fn copy_colors(s: &mut Session, p: &Value, colors: crate::color_chann
             }
             let x = r.x0.saturating_add((i % r.width() as usize) as i32);
             let y = r.y0.saturating_add((i / r.width() as usize) as i32);
-            out.push(st.doc.selection.as_ref().map_or(1.0, |m| m.sample_channel(x, y, 0)));
+            out.push(opacity * st.doc.selection.as_ref().map_or(1.0, |m| m.sample_channel(x, y, 0)));
         }
         surface.try_write_region(r, &out)?;
+    }
+    surface.prune();
+    if surface.covered_bounds().is_empty() {
+        return Err(EngineError::Other("Could not copy: the selected area is empty".into()));
     }
     *s.clipboard = Some(Clip {
         svg: None,
@@ -220,6 +272,7 @@ pub(crate) fn paste_colors(
     let (dx, dy) = crate::edit_cmds::paste_offset(&clip, st.doc.id, st.doc.bounds(), p, in_place);
     let source = crate::edit_cmds::shifted(&clip.surface, dx, dy);
     let area = source.content_bounds().intersect(&st.doc.bounds());
+    let pasted = pasted_selection(&source, area)?;
     s.edit(label, |doc, _| {
         let surf = crate::commands::paint_surface(doc, id, p)?;
         for (ordinal, k) in colors.indices().enumerate() {
@@ -246,7 +299,7 @@ pub(crate) fn paste_colors(
             }
             crate::color_channels::scatter(surf, &dest, k, area)?;
         }
-        doc.selection = None;
+        doc.selection = pasted;
         Ok(())
     })?;
     Ok(json!({"layer":id.0,"colors":colors.indices().collect::<Vec<_>>(),"offset":[dx,dy]}))

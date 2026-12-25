@@ -376,17 +376,21 @@ fn gradient_map_refuses_a_layer_left_empty_by_its_own_floating_piece_before_it_d
 }
 
 #[test]
-fn a_named_layer_copy_with_a_mask_targeted_is_not_judged_on_the_named_layer() {
-    // Only Gradient Map checks its named layer against the Channels panel target: Copy of a
-    // targeted mask still ignores `"layer"` and copies the active layer's mask.
+fn a_named_layer_copy_with_a_mask_targeted_still_copies_the_active_mask() {
+    // Every command checks its named layer against the Channels panel target (#10469); Gradient
+    // Map's own rules leave Copy of a targeted mask alone.
     let mut s = new_doc(8, "rgb");
-    let background = s.active().unwrap().doc.layers[0].id.0;
-    s.execute("layer.new.layer", json!({})).unwrap();
-    paint(&mut s, [0.5, 0.5, 0.5]);
-    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    let mut layers = Vec::new();
+    for _ in 0..2 {
+        s.execute("layer.new.layer", json!({})).unwrap();
+        paint(&mut s, [0.5, 0.5, 0.5]);
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+        layers.push(s.active().unwrap().active_layer.unwrap().0);
+    }
     s.execute("channel.target", json!({"channel": "mask"})).unwrap();
-    let copied = s.execute("edit.copy", json!({"layer": background})).unwrap();
+    let copied = s.execute("edit.copy", json!({"layer": layers[0]})).unwrap();
     assert_eq!(copied["target"], "mask", "{copied}");
+    assert_eq!(s.active().unwrap().active_layer.unwrap().0, layers[1]);
 }
 
 #[test]
