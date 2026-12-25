@@ -2702,3 +2702,24 @@ fn convert_to_layers_keeps_a_matching_blend_layer_with_effects_inside_a_group() 
     assert_eq!(convert_to_layers(&mut s)["group"], true, "the styled layer can't fold");
     assert!(max_diff(&flat(&s), &before) <= 1.0 / 255.0 + 1e-6, "the look is kept");
 }
+
+/// #28499 review: the legacy boolean `relative` replaces a stored `method`, which would win over it.
+#[test]
+fn a_selective_color_smart_filter_takes_relative_over_its_stored_method() {
+    let mut s = session(8);
+    s.edit("red", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, W, H), &[0.8, 0.3, 0.3, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("filter.convertForSmartFilters", json!({})).unwrap();
+    s.execute("image.adjustments.selectiveColor", json!({"method": "relative", "reds": [50, 0, 0, 0]})).unwrap();
+    let relative = flat(&s);
+    s.execute("layer.smartFilter.setParams", json!({"params": {"relative": false}})).unwrap();
+    let absolute = flat(&s);
+    s.execute("layer.smartFilter.setParams", json!({"params": {"method": "relative"}})).unwrap();
+    assert!(max_diff(&flat(&s), &relative) < 1e-6);
+    s.execute("layer.smartFilter.setParams", json!({"params": {"method": "absolute"}})).unwrap();
+    assert!(max_diff(&flat(&s), &absolute) < 1e-6, "`relative: false` is the absolute method");
+    assert!(max_diff(&relative, &absolute) > 0.01, "the methods differ here, or the test shows nothing");
+}

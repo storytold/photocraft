@@ -144,14 +144,27 @@ fn a_drag_released_outside_the_image_area_takes_the_colour_the_window_shows_ther
 /// Alt outside the document is not measured: an Alt drag outside the image area keeps today's behaviour.
 #[test]
 fn an_alt_drag_outside_the_image_area_reads_no_window_colour() {
-    let mut app = app();
-    let alt = Modifiers::ALT;
-    let bar = drag_to_the_scroll_bar(&mut app, alt);
-    window_frame(&mut app, egui::Color32::from_rgb(123, 83, 83));
-    move_screen(&mut app, bar, alt);
-    release_screen(&mut app, bar, alt);
-    assert_eq!(rgb(app.session.tools.background), RED, "the press took the image for the background, and nothing after it");
-    assert_eq!(foreground(&app), BLUE);
+    for pattern_preview in [false, true] {
+        let mut app = app();
+        app.ui.view.pattern_preview = pattern_preview;
+        // Red only where the press samples: a pick from a pattern copy under the bar would be green.
+        app.session
+            .edit("green sides", |doc, active| {
+                let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+                for x in [0, 210] {
+                    surface.fill_rect(photocraft_geom::Rect::new(x, 0, x + 190, 300), &[0.0, 1.0, 0.0, 1.0]);
+                }
+                Ok(())
+            })
+            .unwrap();
+        let alt = Modifiers::ALT;
+        let bar = drag_to_the_scroll_bar(&mut app, alt);
+        window_frame(&mut app, egui::Color32::from_rgb(123, 83, 83));
+        move_screen(&mut app, bar, alt);
+        release_screen(&mut app, bar, alt);
+        assert_eq!(rgb(app.session.tools.background), RED, "the press took the image, and nothing after it, Pattern Preview {pattern_preview}");
+        assert_eq!(foreground(&app), BLUE);
+    }
 }
 
 /// A drag that leaves the image area with the image still under the pointer scrolls a step first, which takes the

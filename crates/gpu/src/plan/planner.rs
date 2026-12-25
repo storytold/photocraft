@@ -1646,7 +1646,11 @@ impl<'a> Planner<'a> {
                     common.opacity,
                     F_GATE,
                     clip,
-                    photocraft_compose::gradient_overlay_box(gradient, work.gb, self.cx.canvas),
+                    photocraft_compose::gradient_overlay_box(
+                        gradient,
+                        work.gb,
+                        photocraft_compose::unaligned_gradient_frame(Some(self.cx.doc), work.layer, self.cx.canvas),
+                    ),
                 );
             }
         }
@@ -1734,8 +1738,10 @@ impl<'a> Planner<'a> {
     /// The frame stroke `st` is painted in: an aligned gradient's own extent, an unaligned one's
     /// canvas, as the CPU compositor lays them out.
     fn stroke_frame(&self, work: &EffectState<'a>, st: &photocraft_doc::StrokeFx) -> Rect {
-        if matches!(&st.paint, FxPaint::Gradient(g) if !g.align) {
-            return self.cx.canvas;
+        if matches!(&st.paint, FxPaint::Gradient(g) if !g.align)
+            && let Some(frame) = photocraft_compose::unaligned_gradient_frame(Some(self.cx.doc), work.layer, self.cx.canvas)
+        {
+            return frame;
         }
         self.fx.get(work.fx).and_then(|f| photocraft_compose::stroke_frame(self.cx.doc, &f.layer, st)).unwrap_or(work.sb)
     }

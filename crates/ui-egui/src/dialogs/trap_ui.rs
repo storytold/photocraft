@@ -233,7 +233,8 @@ fn apply(app: &mut PhotocraftApp, opened: Target, width: Width, programmatic: bo
     if pixels.round() == 0.0 {
         return Err(tl!("This width rounds to zero pixels at the document resolution. Increase the Trap width.").into());
     }
-    let params = json!({"width": pixels});
+    // The command rounds a width under 1 px up to it: record that, since a saved Trap step starts at 1.
+    let params = json!({"width": pixels.max(1.0)});
     // The normal command path already checks synthetic input. Control OK is separate.
     if programmatic
         && !app.automation_input

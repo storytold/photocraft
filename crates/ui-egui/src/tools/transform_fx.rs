@@ -515,12 +515,12 @@ fn rect(r: PixelRect) -> Rect {
     Rect::new(r.x0, r.y0, r.x1, r.y1)
 }
 
-/// The document's canvas in the preview's pixels (`scale` × document pixels): the frame of a
-/// gradient not aligned with the layer.
-fn canvas(doc: &Document, scale: f64) -> Rect {
-    let c = doc.bounds();
+/// The frame of `layer`'s gradients not aligned with it, in the preview's pixels (`scale` × document pixels), as the
+/// document render has it ([`photocraft_compose::unaligned_gradient_frame`]).
+fn unaligned_frame(doc: &Document, layer: &Layer, scale: f64) -> Option<Rect> {
+    let c = photocraft_compose::unaligned_gradient_frame(Some(doc), layer, doc.bounds())?;
     let at = |v: i32| (f64::from(v) * scale).round() as i32;
-    Rect::new(at(c.x0), at(c.y0), at(c.x1), at(c.y1))
+    Some(Rect::new(at(c.x0), at(c.y0), at(c.x1), at(c.y1)))
 }
 
 /// Composite the resampled `content` (taken, not copied) with `work`'s style over `plan.shown`, on
@@ -563,7 +563,16 @@ fn compose_over(doc: &Document, work: &Layer, plan: &StylePlan, content: StyledC
             if fill_blend {
                 blend_fill(work, &layer, &mut over);
             } else {
-                effects::composite_with_effects(work, &layer, &mut over, &maps, (bounds, canvas(doc, plan.scale)), &doc.patterns, quantum, doc.mode);
+                effects::composite_with_effects(
+                    work,
+                    &layer,
+                    &mut over,
+                    &maps,
+                    (bounds, unaligned_frame(doc, work, plan.scale)),
+                    &doc.patterns,
+                    quantum,
+                    doc.mode,
+                );
             }
         };
         // The blend over the layers under the box takes the document's blend flags, as its
@@ -880,7 +889,7 @@ mod tests {
             &crop(&content, shown),
             &mut whole,
             &maps,
-            (bounds, canvas(&doc, plan.scale)),
+            (bounds, unaligned_frame(&doc, &work, plan.scale)),
             &doc.patterns,
             photocraft_compose::adjustment_quantum(doc.depth),
             doc.mode,

@@ -3147,7 +3147,7 @@ fn word_navigation_keeps_indic_conjuncts_together() {
     // The same conjunct shape in the other major Indic scripts: Bengali শক্তি,
     // Malayalam ശക്തി, Kannada ಕನ್ನಡ, Gujarati શક્તિ, Gurmukhi ਪ੍ਰੇਮ.
     for word in ["শক্তি", "ശക്തി", "ಕನ್ನಡ", "શક્તિ", "ਪ੍ਰੇਮ"] {
-        assert_eq!(word_boundary(word, 0, true), 5, "{word}");
+        assert_eq!(crate::word_boundary(word, 0, true), 5, "{word}");
     }
 }
 
@@ -5705,5 +5705,14 @@ fn whole_pixel_spacing_gives_a_narrow_last_character_no_negative_advance() {
         for c in snapped.clusters.iter().filter(|c| c.line == 0 && c.range.end <= word.len()) {
             assert!(c.advance >= -1e-3, "size {size_pt}: a negative advance: {c:?}");
         }
+    }
+}
+
+/// #28499 review: a joiner or non-joiner inside a word is part of it.
+#[test]
+fn a_joiner_does_not_split_a_word() {
+    // A Sinhala conjunct is written with a joiner, a Persian word with a non-joiner: both are one word.
+    for word in ["\u{0DC1}\u{0DCA}\u{200D}\u{0DBB}\u{0DD3}", "\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0647}\u{0645}"] {
+        assert_eq!(crate::word_boundary(word, 0, true), word.chars().count(), "{word}");
     }
 }

@@ -134,3 +134,18 @@ fn add_to_sample_matching_is_unchanged_after_swatch_update() {
     assert!(diff(&px(25), ORANGE) > 0.2, "orange cell inside the red+yellow box shifted: {:?}", px(25));
     assert!(diff(&px(35), BLUE) < 0.01, "blue cell outside the red+yellow box stayed untouched: {:?}", px(35));
 }
+
+/// #28499 review: a click on a Pattern Preview copy stores the point the swatch shows, not the document's edge.
+#[test]
+fn a_click_on_a_pattern_preview_copy_samples_the_point_it_shows() {
+    let sample = |x: f64, y: f64| {
+        let mut app = banded_app();
+        app.ui.view.pattern_preview = true;
+        let id = open(&mut app, REPLACE_COLOR).unwrap();
+        passes(&mut app, 2);
+        assert!(sample_at(&mut app, x, y, egui::Modifiers::NONE));
+        super::super::command_params(REPLACE_COLOR, &fields_of(&app, id))
+    };
+    assert_eq!(sample(45.0, 12.0), sample(5.0, 2.0));
+    assert_ne!(sample(45.0, 12.0), sample(39.0, 9.0));
+}

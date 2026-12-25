@@ -322,7 +322,14 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
             }
         } else {
             match (&mut f.params, new) {
-                (Value::Object(old), Value::Object(n)) => old.extend(n),
+                (Value::Object(old), Value::Object(n)) => {
+                    // `method` wins over the legacy `relative` within one call; a stored `method` must not win over
+                    // the `relative` this edit asks for.
+                    if f.command == crate::adjust_cmds::SELECTIVE_COLOR_ID && n.get("relative").is_some_and(Value::is_boolean) && !n.contains_key("method") {
+                        old.remove("method");
+                    }
+                    old.extend(n);
+                }
                 (slot, n) => *slot = n,
             }
         }

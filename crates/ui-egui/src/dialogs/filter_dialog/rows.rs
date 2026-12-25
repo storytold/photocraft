@@ -692,6 +692,8 @@ pub(crate) fn replace_color_sample(app: &mut PhotocraftApp, id: DialogId, at: [f
     else {
         return false;
     };
+    // On a Pattern Preview copy the swatch and the stored sample are the same document point.
+    let at = crate::canvas::pattern_wrapped(app, at);
     let Some(rgb) = crate::canvas::composite_color(app, at[0], at[1]) else { return true };
     let Some(size) = app.session.active().map(|st| [st.doc.size.width, st.doc.size.height]) else { return true };
     let effective = tool.with_mods(mods);

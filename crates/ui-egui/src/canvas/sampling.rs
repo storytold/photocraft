@@ -242,7 +242,7 @@ pub fn off_document(app: &PhotocraftApp, at: [f64; 2]) -> bool {
 /// View › Pattern Preview shows the document repeated round itself: a point on one of the copies
 /// samples the document where that copy shows it. With Pattern Preview off, `at` is returned as is.
 // ponytail: only the sampled point wraps; a Sample Size box over a canvas edge still stops at it.
-fn pattern_wrapped(app: &PhotocraftApp, at: [f64; 2]) -> [f64; 2] {
+pub(crate) fn pattern_wrapped(app: &PhotocraftApp, at: [f64; 2]) -> [f64; 2] {
     let Some(st) = app.session.active().filter(|_| app.ui.view.pattern_preview) else { return at };
     let b = st.doc.bounds();
     let (w, h) = (f64::from(b.width()), f64::from(b.height()));

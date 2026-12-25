@@ -1555,3 +1555,40 @@ fn new_layers_made_with_a_top_level_layer_selected_stay_at_the_top_level() {
     let after: Vec<usize> = doc(&s).artboards().iter().map(|(b, ..)| doc(&s).layer(*b).and_then(Layer::children).map_or(0, <[Layer]>::len)).collect();
     assert_eq!(after, boards, "no board gained a layer");
 }
+
+/// #28499 review: a gradient with Align with Layer off looks the same on the canvas and in the board's own document.
+#[test]
+fn an_unaligned_gradient_on_a_board_exports_as_the_canvas_shows_it() {
+    use photocraft_doc::{Effect, FxCommon, FxPaint, Gradient, StrokeFx, StrokePosition};
+    let mut s = session(8);
+    s.execute("layer.new.artboard", json!({"x": 200, "y": 0, "width": 50, "height": 50, "name": "Second"})).unwrap();
+    let board = doc(&s).artboards().into_iter().find(|b| b.1 == "Second").unwrap().0;
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("style", |d, active| {
+        let id = active.unwrap();
+        let common = || FxCommon::new(photocraft_color::BlendMode::Normal, 1.0);
+        let gradient = Gradient { stops: vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], angle: 0.0, align: false, ..Gradient::default() };
+        let layer = d.layer_mut(id).unwrap();
+        layer.surface_mut().unwrap().fill_rect(Rect::new(210, 10, 240, 40), &[1.0, 0.0, 0.0, 1.0]);
+        layer.effects.items = vec![
+            Effect::Stroke(StrokeFx {
+                common: common(),
+                size: 3.0,
+                position: StrokePosition::Outside,
+                paint: FxPaint::Gradient(gradient.clone()),
+                overprint: false,
+                fill: Default::default(),
+            }),
+            Effect::GradientOverlay { common: common(), gradient, dither: false, interpolation: None },
+        ];
+        layer.effects.enabled = true;
+        assert!(d.in_artboard(id), "the layer is on the board");
+        Ok(())
+    })
+    .unwrap();
+    let one = photocraft_compose::flatten(&artboard_document(doc(&s), board).unwrap().unwrap());
+    let canvas = photocraft_compose::render(doc(&s), Rect::new(200, 0, 250, 50));
+    assert!(one.px.iter().zip(&canvas.px).all(|(a, b)| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3)));
+    let at = |x: usize| one.px[25 * 50 + x][0];
+    assert!(at(12) + 0.3 < at(37), "the gradient runs over the layer: {} {}", at(12), at(37));
+}

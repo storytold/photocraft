@@ -240,7 +240,7 @@ fn composite_with_effects_lays_the_overlay_out_like_the_document() {
         &content,
         &mut out,
         &maps,
-        (Rect::new(20, 40, 220, 80), rect),
+        (Rect::new(20, 40, 220, 80), Some(rect)),
         &[],
         crate::adjustment_quantum(SampleType::U8),
         photocraft_color::ColorMode::Rgb,

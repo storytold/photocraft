@@ -143,6 +143,8 @@ pub(crate) struct PcEyedropper<'a> {
     canvas: egui::Id,
     /// Whether the sample being taken may read the pasteboard off the image ([`Self::arm_pasteboard`]).
     on_pasteboard: Rc<Cell<bool>>,
+    /// Whether the sample being taken is outside the image area ([`Self::arm_pasteboard`]).
+    outside_area: Rc<Cell<bool>>,
     /// The window's colour under the pointer, which the sample being taken returns ([`Self::sample_window`]).
     window_color: Rc<Cell<Option<Srgba>>>,
     /// The Color Sampler tool over the document's points, which a Ctrl press on one carries (#11749). The Eyedropper
@@ -181,6 +183,8 @@ impl<'a> PcEyedropper<'a> {
         let sampled_native = native.clone();
         let on_pasteboard = Rc::new(Cell::new(false));
         let pasteboard = Rc::clone(&on_pasteboard);
+        let outside_area = Rc::new(Cell::new(false));
+        let outside = Rc::clone(&outside_area);
         let window_color = Rc::new(Cell::new(None));
         let window = Rc::clone(&window_color);
         let sample = move |at: [f64; 2], size: SampleSize, source: SampleSource| {
@@ -201,6 +205,11 @@ impl<'a> PcEyedropper<'a> {
                         sampled_native.set(None);
                         return Some(sampling::pasteboard_rgb(app));
                     }
+                    // Pattern Preview draws no copy of the document outside the image area, so nothing is picked there.
+                    if outside.get() && !sampling::has_inactive_source(app) && sampling::off_document(app, at) {
+                        sampled_native.set(None);
+                        return None;
+                    }
                     let picked = sampling::eyedropper_pick(app, at, size, source);
                     sampled_native.set(picked.and_then(|(_, inks)| inks));
                     picked.map(|(rgb, _)| rgb)
@@ -220,6 +229,7 @@ impl<'a> PcEyedropper<'a> {
             precise_target: !stand_in,
             canvas,
             on_pasteboard,
+            outside_area,
             window_color,
             samplers: None,
         }
@@ -250,6 +260,7 @@ impl<'a> PcEyedropper<'a> {
         let eyedropper = !self.stand_in && !pointer.mods.alt;
         let inside = self.inner.image_area(cx).is_some_and(|area| area.contains(pointer.pos));
         self.on_pasteboard.set(eyedropper && inside);
+        self.outside_area.set(!inside);
         eyedropper && !inside
     }
 

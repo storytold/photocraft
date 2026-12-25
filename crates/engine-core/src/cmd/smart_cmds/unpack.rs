@@ -42,7 +42,11 @@ fn contents(s: &Session, doc: &Document, mut src: Document, intent: Intent, bpc:
         // An untagged document is taken in its working space (#14224): the contents are re-encoded
         // into that space so they keep their look once they are layers on this canvas.
         let destination = s.color().document_profile(doc);
-        crate::color_cmds::convert_document(&mut src, &destination, intent, bpc)?;
+        let source = crate::color_cmds::document_profile(&src);
+        // One space tagged on one side only: the pixels, and CMYK inks above all, stay as they are.
+        if !(src.mode == doc.mode && crate::color_cmds::same_pixels(src.mode, &source, &destination)) {
+            crate::color_cmds::convert_document(&mut src, &destination, intent, bpc)?;
+        }
         if src.pixel_format().mode != mode {
             return Err(other(format!("can't convert the smart object's contents to the document's {:?} mode", doc.mode)));
         }

@@ -15,6 +15,9 @@ pub(crate) struct Runtime {
     /// The last update's outcome opened the result window; it opens once, so closing it with `ui.set` stays closed.
     #[cfg(not(target_arch = "wasm32"))]
     outcome_announced: bool,
+    /// A check found that an update did not take effect ([`check_skipping_a_failed_install`]); the result window says so once.
+    #[cfg(not(target_arch = "wasm32"))]
+    install_missed: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Runtime {
@@ -38,25 +41,32 @@ fn stable_updater<T>(identity: Option<crate::os_window::LaunchIdentity>, make: i
 
 impl Default for Runtime {
     fn default() -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        let install_missed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        #[cfg(not(target_arch = "wasm32"))]
+        let missed = install_missed.clone();
         Self {
             #[cfg(not(target_arch = "wasm32"))]
             updater: stable_updater(crate::os_window::selected_identity(), || {
                 craft::update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION)
-                    .with_source(std::sync::Arc::new(check_skipping_a_failed_install))
+                    .with_source(std::sync::Arc::new(move || check_skipping_a_failed_install(&missed)))
             }),
             #[cfg(not(target_arch = "wasm32"))]
             result_dialog: None,
             #[cfg(not(target_arch = "wasm32"))]
             outcome_announced: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            install_missed,
         }
     }
 }
 
 /// The `Updater`'s own check, except for a release this copy installed itself a moment ago and
 /// still is not: the install did not take effect here, so offering it again would only loop
-/// (update, restart, the same prompt). The check says why instead (#10477).
+/// (update, restart, the same prompt). The check says why instead (#10477), and sets `missed`,
+/// since the updater keeps the error of the check at start to itself.
 #[cfg(not(target_arch = "wasm32"))]
-fn check_skipping_a_failed_install() -> Result<Option<craft::update::Release>, craft::update::CheckError> {
+fn check_skipping_a_failed_install(missed: &std::sync::atomic::AtomicBool) -> Result<Option<craft::update::Release>, craft::update::CheckError> {
     let app = &crate::UPDATE_APP;
     let running = photocraft_engine::build_info::VERSION;
     let http = craft::update::Http::new(&format!("{}/Update", app.name))?;
@@ -64,6 +74,7 @@ fn check_skipping_a_failed_install() -> Result<Option<craft::update::Release>, c
     match found {
         Some(release) if craft::update::Paths::for_app(app).is_ok_and(|paths| installed_in(&paths, &release.tag)) => {
             let version = release.tag.trim_start_matches(['v', 'V']);
+            missed.store(true, std::sync::atomic::Ordering::SeqCst);
             Err(crate::i18n::fmt(
                 crate::i18n::t(
                     "PhotoCraft {version} was installed a moment ago, but the copy that is running still reports {running}, so the installer did not replace it.",
@@ -180,6 +191,13 @@ pub(crate) fn tick(app: &mut PhotocraftApp) {
     if !app.updates_rt.outcome_announced && matches!(updater.status(), Status::Updated(_) | Status::InstallFailed(_)) {
         app.updates_rt.outcome_announced = true;
         app.ui.updates_open = true;
+    }
+    // The check at start shows no error, so a requested one says why the update is offered no more. Once per launch,
+    // and not over a window that already shows it.
+    if !app.updates_rt.outcome_announced && !app.ui.updates_open && app.updates_rt.install_missed.load(std::sync::atomic::Ordering::SeqCst) {
+        app.updates_rt.outcome_announced = true;
+        app.ui.updates_open = true;
+        updater.check_now();
     }
 }
 
@@ -413,6 +431,37 @@ mod tests {
         let found = wait_for(&mut app, "available");
         assert!(matches!(app.updates_rt.updater.as_ref().unwrap().status(), craft::update::updater::Status::Updated(_)));
         assert_eq!(found["release"], serde_json::json!({"version": "99.0.0", "url": "https://example.invalid/release"}));
+    }
+
+    /// #28499 review: the updater keeps the error of the check at start to itself, so an update that did not take effect
+    /// opens the result window with the reason, once.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn an_update_that_did_not_take_effect_says_so_after_the_check_at_start() {
+        let mut app = app();
+        let missed = app.updates_rt.install_missed.clone();
+        let source: craft::update::updater::CheckSource = Arc::new(move || {
+            missed.store(true, std::sync::atomic::Ordering::SeqCst);
+            Err("the installer did not replace it".into())
+        });
+        let pins = tempfile::tempdir().unwrap();
+        app.updates_rt.updater = Some(
+            craft::update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION)
+                .with_source(source)
+                .with_pins_path(pins.path().join("pins.json")),
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while status_of(&app)["result"]["status"] != "failed" {
+            assert!(std::time::Instant::now() < deadline, "{}", status_of(&app));
+            tick(&mut app);
+            let ctx = app.ctx().clone();
+            app.updates_rt.updater.as_mut().unwrap().tick(&ctx);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(app.ui.updates_open);
+        app.ui.updates_open = false;
+        tick(&mut app);
+        assert!(!app.ui.updates_open, "closing it keeps it closed");
     }
 
     #[test]

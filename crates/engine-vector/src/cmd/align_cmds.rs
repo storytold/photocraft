@@ -647,33 +647,40 @@ const BLEND_PULL_SHARE: f64 = 0.5;
 /// layer's noise (its standard deviation) with its mean, while a shift moves the levels and leaves
 /// the spread as it was. Pixels the layer does not cover keep their samples, and so does every
 /// alpha. Returns whether anything changed.
-fn pull_toward_blend(fmt: &photocraft_color::PixelFormat, layer: &mut [f32], alpha: &[f32], weight: &[f32], blended: &[f32]) -> bool {
+///
+/// It works in the document's own channels: through RGB and back, CMYK black would be separated into
+/// four inks and a Lab colour outside sRGB lost. `clipped` says the merged picture was held to 0..=1
+/// (`fuse_stack`): the layer's mean is then taken over the same clipped samples, or a 32-bit
+/// highlight would read as an exposure difference. Samples that are not finite count in no mean.
+fn pull_toward_blend(fmt: &photocraft_color::PixelFormat, layer: &mut [f32], alpha: &[f32], weight: &[f32], blended: &[f32], clipped: bool) -> bool {
     let n = fmt.channels();
-    let (mut own, mut merged, mut shown) = ([0.0f64; 3], [0.0f64; 3], 0u64);
+    let k = fmt.mode.color_channels();
+    let (mut own, mut merged, mut shown) = (vec![0.0f64; k], vec![0.0f64; k], 0u64);
     for (i, (a, w)) in alpha.iter().zip(weight).enumerate() {
-        if *a > 0.5 && *w >= 0.5 {
-            let (l, b) = (to_rgba(fmt, &layer[i * n..(i + 1) * n]), to_rgba(fmt, &blended[i * n..(i + 1) * n]));
-            for c in 0..3 {
-                own[c] += f64::from(l[c]);
+        let (l, b) = (&layer[i * n..i * n + k], &blended[i * n..i * n + k]);
+        if *a > 0.5 && *w >= 0.5 && l.iter().chain(b).all(|v| v.is_finite()) {
+            for c in 0..k {
+                own[c] += f64::from(if clipped { l[c].clamp(0.0, 1.0) } else { l[c] });
                 merged[c] += f64::from(b[c]);
             }
             shown += 1;
         }
     }
+    if shown == 0 {
+        return false;
+    }
     // The shift of each channel's mean, held to half the range so one odd region cannot throw a layer.
-    let shift: [f32; 3] =
-        std::array::from_fn(|c| if shown > 0 { (BLEND_PULL_SHARE * (merged[c] - own[c]) / shown as f64).clamp(-0.5, 0.5) as f32 } else { 0.0 });
+    let shift: Vec<f32> = own.iter().zip(&merged).map(|(own, merged)| (BLEND_PULL_SHARE * (merged - own) / shown as f64).clamp(-0.5, 0.5) as f32).collect();
     if shift.iter().all(|d| d.abs() < 1e-4) {
         return false;
     }
     let float = fmt.sample == photocraft_color::SampleType::F32;
-    for (i, a) in alpha.iter().enumerate() {
+    for (px, a) in layer.chunks_exact_mut(n).zip(alpha) {
         if *a > 0.0 {
-            let c = to_rgba(fmt, &layer[i * n..(i + 1) * n]);
-            // Integer samples stay in 0..=1; a 32-bit sample outside it is scene data the layer keeps.
-            let moved = |k: usize| if float { c[k] + shift[k] } else { (c[k] + shift[k]).clamp(0.0, 1.0) };
-            let shifted = [moved(0), moved(1), moved(2), c[3]];
-            photocraft_raster::from_rgba_into(fmt, shifted, &mut layer[i * n..(i + 1) * n]);
+            for (v, d) in px.iter_mut().zip(&shift) {
+                // Integer samples stay in 0..=1; a 32-bit sample outside it is scene data the layer keeps.
+                *v = if float { *v + d } else { (*v + d).clamp(0.0, 1.0) };
+            }
         }
     }
     true
@@ -852,7 +859,7 @@ fn auto_blend_steps(s: &mut Session, p: &Value) -> Result<Value> {
             .zip(&alpha)
             .zip(&weights)
             .zip(&locked)
-            .map(|(((img, a), w), locked)| !locked && pull_toward_blend(&fmt, img, a, w, merged))
+            .map(|(((img, a), w), locked)| !locked && pull_toward_blend(&fmt, img, a, w, merged, method == "stack"))
             .collect(),
         None => vec![false; ids.len()],
     };

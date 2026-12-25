@@ -82,17 +82,31 @@ fn plates_of(doc: &Document, rect: photocraft_geom::Rect) -> Vec<SpotPlate> {
         .collect()
 }
 
+/// Whether `icc` describes the colours a document of `mode` has without a profile.
+fn is_mode_default(icc: &[u8], mode: ColorMode) -> bool {
+    use craft_cms::{ColorSpace, Profile};
+    let space = match mode {
+        ColorMode::Rgb => ColorSpace::Rgb,
+        ColorMode::Grayscale => ColorSpace::Gray,
+        ColorMode::Cmyk => ColorSpace::Cmyk,
+        _ => return false,
+    };
+    craft_cms::builtin::default_for(space).is_some_and(|default| Profile::parse(icc).is_ok_and(|p| p.same_colors(default)))
+}
+
 /// The vector operators for the contiguous visible top prefix of `doc`, top to bottom, with the
 /// indices of the layers they replace, and the selection font covering their text (plus, when a
 /// lower candidate is rejected during emission, that layer's unused characters).
 /// Hidden and blocked layers contribute no characters, so they cannot exhaust the font's codes.
+/// Vectors are written in device colours, so a document has them only without a profile or with one
+/// of the same colours as its mode's default, as a new document has (#8832).
 fn collect_vectors(doc: &Document) -> (Vec<(usize, Vec<ContentOp>)>, SelectionFont) {
     enum Candidate<'a> {
         Ops(Vec<ContentOp>),
         Text(Box<text::PreparedText<'a>>),
     }
     let mut candidates = Vec::new();
-    if doc.icc_profile.is_none() {
+    if doc.icc_profile.as_ref().is_none_or(|icc| is_mode_default(icc, doc.mode)) {
         let mut repertoire = std::collections::BTreeSet::new();
         for (index, layer) in doc.layers.iter().enumerate().rev() {
             if !layer.visible {

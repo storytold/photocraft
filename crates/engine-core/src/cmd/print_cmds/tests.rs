@@ -1976,3 +1976,17 @@ fn package_source_check_keeps_the_package_params() {
 fn postscript_comment_text_cannot_end_its_line() {
     assert_eq!(ps_comment_text("a\nshowpage\r%x"), "a showpage %x");
 }
+
+/// #28499 review: a new document is tagged with its working space. While that is the mode's default it still prints
+/// directly, as an untagged one does.
+#[test]
+fn a_page_in_the_default_profile_takes_the_native_route() {
+    for (channels, mode) in [(3, ColorMode::Rgb), (1, ColorMode::Grayscale)] {
+        let mut page = page_of(channels, vec![0; 2 * channels], false);
+        page.image.icc = Some(crate::color_cmds::working_profile(mode).to_bytes().to_vec());
+        assert!(native_rgb_compatible(&page, "printerManages"), "{mode:?}");
+    }
+    let mut page = page_of(3, vec![0; 6], false);
+    page.image.icc = Some(craft_cms::Builtin::DisplayP3.profile().to_bytes().to_vec());
+    assert!(!native_rgb_compatible(&page, "printerManages"), "another space keeps its tag");
+}

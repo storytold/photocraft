@@ -279,4 +279,12 @@ fn script_events_manager_ok_adds_the_binding_and_sets_enabled() {
     crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
     let events = &app.session.prefs().script_events;
     assert!(!events.enabled && events.bindings.len() == 1, "{events:?}");
+
+    // A script added with Enabled off leaves script events off.
+    let id = open_script_events(&mut app);
+    set(&mut app, &ctx, id, "enabled", json!(false));
+    set(&mut app, &ctx, id, "script", json!("/scripts/other.jsx"));
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    let events = &app.session.prefs().script_events;
+    assert!(!events.enabled && events.bindings.len() == 2, "{events:?}");
 }

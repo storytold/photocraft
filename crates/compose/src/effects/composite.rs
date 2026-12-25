@@ -392,21 +392,21 @@ type DepthMode = (Option<f32>, photocraft_color::ColorMode);
 /// masked, clipped layers applied) plus its effects into `backdrop`. `quantum` is the document
 /// depth's [`crate::adjustment_quantum`], which a dithered Gradient Overlay is rounded to as in the
 /// committed render. `doc_mode` is the document's colour mode, which the Overprint rule reads;
-/// `canvas` is the frame of gradients not aligned with the layer.
+/// `unaligned` is the frame of gradients not aligned with the layer ([`crate::unaligned_gradient_frame`]).
 #[allow(clippy::too_many_arguments)]
 pub fn composite_with_effects(
     layer: &Layer,
     content: &Buffer,
     backdrop: &mut Buffer,
     maps: &FxMaps,
-    (layer_bounds, canvas): (Rect, Rect),
+    (layer_bounds, unaligned): (Rect, Option<Rect>),
     patterns: &[Pattern],
     quantum: Option<f32>,
     doc_mode: photocraft_color::ColorMode,
 ) {
     let prepared = PreparedPatterns::new(patterns, PREPARED_PATTERN_BYTES);
     // The same frames a document render uses ([`crate::effects_frames`]).
-    let frames = ((layer_bounds, crate::gradient_overlay_frame_in(layer, layer_bounds)), canvas);
+    let frames = ((layer_bounds, crate::gradient_overlay_frame_in(layer, layer_bounds)), unaligned);
     composite_with_effects_prepared(layer, content, backdrop, maps, frames, &prepared, (None, (quantum, doc_mode)));
 }
 
@@ -415,7 +415,7 @@ pub(crate) fn composite_with_effects_prepared(
     content: &Buffer,
     backdrop: &mut Buffer,
     maps: &FxMaps,
-    frames: ((Rect, Rect), Rect),
+    frames: ((Rect, Rect), Option<Rect>),
     patterns: &PreparedPatterns<'_>,
     (vstroke, depth_mode): (Option<VectorStroke<'_>>, DepthMode),
 ) {
@@ -426,13 +426,13 @@ pub(crate) fn composite_with_effects_prepared(
 }
 
 /// `frames` are the layer's effects frame and its Gradient Overlay box
-/// ([`crate::effects_frames`]), and the canvas.
+/// ([`crate::effects_frames`]), and [`crate::unaligned_gradient_frame`].
 pub(crate) fn composite_with_effects_prepared_with<A: BufferAlloc>(
     layer: &Layer,
     content: &Buffer,
     backdrop: &mut Buffer,
     prepared: (&FxMaps, Option<VectorStroke<'_>>, DepthMode, Option<Rect>),
-    frames: ((Rect, Rect), Rect),
+    frames: ((Rect, Rect), Option<Rect>),
     patterns: &PreparedPatterns<'_>,
     alloc: &A,
 ) -> Result<(), A::Error> {
@@ -593,8 +593,8 @@ struct EffectPass<'a> {
     /// The box a Gradient Overlay aligned with the layer spans: the pixels at least half opaque
     /// of an 8- or 16-bit pixel layer, else `sb` ([`crate::gradient_overlay_frame_in`]).
     gb: Rect,
-    /// The frame of a gradient with "Align with layer" off: the canvas, at the render's scale.
-    gradient_canvas: Rect,
+    /// The frame of a gradient with "Align with layer" off, at the render's scale ([`crate::unaligned_gradient_frame`]).
+    unaligned: Option<Rect>,
     /// Linked patterns tile from the effects reference point (else the layer's top-left).
     anchor: (f64, f64),
     /// The enabled effects. Multiple instances: the first listed is on top, so paint in reverse.
@@ -612,7 +612,7 @@ impl<'a> EffectPass<'a> {
         (layer, effects): (&'a Layer, &'a photocraft_doc::Effects),
         maps: &'a FxMaps,
         big: Rect,
-        ((sb, gb), canvas): ((Rect, Rect), Rect),
+        ((sb, gb), unaligned): ((Rect, Rect), Option<Rect>),
         patterns: &'a PreparedPatterns<'a>,
         vstroke: Option<&'a VectorStroke<'a>>,
         (quantum, doc_mode): DepthMode,
@@ -628,7 +628,7 @@ impl<'a> EffectPass<'a> {
             h: big.height() as usize,
             sb,
             gb,
-            gradient_canvas: canvas,
+            unaligned,
             anchor: effects.reference.unwrap_or((f64::from(sb.x0), f64::from(sb.y0))),
             items: effects.items.iter().filter(|e| e.enabled()).collect(),
             quantum,
@@ -748,7 +748,7 @@ impl<'a> EffectPass<'a> {
         }
         for (_, e) in self.rev() {
             if let Effect::GradientOverlay { common, gradient, dither, .. } = e {
-                let frame = crate::gradient_overlay_box(gradient, self.gb, self.gradient_canvas);
+                let frame = crate::gradient_overlay_box(gradient, self.gb, self.unaligned);
                 paint_gradient_overlay(lay, &full, gradient, dither.then_some(self.quantum), frame, common.blend, common.opacity)
             }
         }
@@ -833,12 +833,13 @@ impl<'a> EffectPass<'a> {
     }
 
     /// A gradient stroke aligned with the layer spans the stroke's own extent; one that isn't
-    /// spans the canvas, as a Gradient Overlay does.
+    /// spans the canvas outside artboards, as a Gradient Overlay does.
     fn stroke_frame(&self, st: &photocraft_doc::StrokeFx) -> Rect {
         if let FxPaint::Gradient(g) = &st.paint
             && !g.align
+            && let Some(frame) = self.unaligned
         {
-            return self.gradient_canvas;
+            return frame;
         }
         self.maps.stroke_frame(st).unwrap_or(self.sb)
     }
@@ -1484,7 +1485,8 @@ mod outside_stroke_allocation_tests {
         let patterns = PreparedPatterns::new(&[], PREPARED_PATTERN_BYTES);
         let texture = TextureCtx { rect, patterns: &[], anchor: (0.0, 0.0) };
         let maps = build_maps(&layer, shape.v.clone(), rect, &GlobalLight::default(), &texture);
-        let pass = EffectPass::new((&layer, &layer.effects), &maps, rect, ((rect, rect), rect), &patterns, None, (None, photocraft_color::ColorMode::Rgb));
+        let pass =
+            EffectPass::new((&layer, &layer.effects), &maps, rect, ((rect, rect), Some(rect)), &patterns, None, (None, photocraft_color::ColorMode::Rgb));
         let strokes: Vec<_> = layer.effects.items.iter().filter_map(|effect| if let Effect::Stroke(stroke) = effect { Some(stroke) } else { None }).collect();
         assert!(strokes.iter().any(|stroke| stroke_widths(stroke).1 > 0.0));
         let fields = pass.stroke_fields(true);
@@ -1526,7 +1528,8 @@ mod outside_stroke_allocation_tests {
         let patterns = PreparedPatterns::new(&[], PREPARED_PATTERN_BYTES);
         let texture = TextureCtx { rect, patterns: &[], anchor: (0.0, 0.0) };
         let maps = build_maps(&layer, shape.v.clone(), rect, &GlobalLight::default(), &texture);
-        let pass = EffectPass::new((&layer, &layer.effects), &maps, rect, ((rect, rect), rect), &patterns, None, (None, photocraft_color::ColorMode::Rgb));
+        let pass =
+            EffectPass::new((&layer, &layer.effects), &maps, rect, ((rect, rect), Some(rect)), &patterns, None, (None, photocraft_color::ColorMode::Rgb));
         let strokes: Vec<_> = layer.effects.items.iter().filter_map(|effect| if let Effect::Stroke(stroke) = effect { Some(stroke) } else { None }).collect();
         assert!(strokes.iter().any(|stroke| stroke_widths(stroke).1 > 0.0));
         let fields = pass.stroke_fields(true);

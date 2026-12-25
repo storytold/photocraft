@@ -1417,6 +1417,20 @@ pub fn convert_document(doc: &mut Document, dst: &Profile, intent: Intent, bpc: 
     convert_document_from(doc, &untagged, dst, intent, bpc)
 }
 
+/// Whether pixels move between two documents of `mode` as they are: `from` and `to` describe the same colours. A tag
+/// on one side only is no difference when it is the space the untagged side is taken in anyway, so CMYK inks are not
+/// separated again on the way (#8832). Indexed and Duotone pixels need their table or inks and never match.
+pub(crate) fn same_pixels(mode: ColorMode, from: &Profile, to: &Profile) -> bool {
+    matches!(mode, ColorMode::Rgb | ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab) && from.same_colors(to)
+}
+
+/// Whether the ICC profile `icc` describes the colours `mode` has without one (its built-in default), so output that
+/// leaves the tag out looks the same.
+pub(crate) fn is_mode_default(icc: &[u8], mode: ColorMode) -> bool {
+    let default = working_profile(mode);
+    *default.to_bytes() == icc || Profile::parse(icc).is_ok_and(|p| p.same_colors(&default))
+}
+
 /// [`convert_document`] with the profile an untagged document is taken in given explicitly: for a
 /// session that is Color Settings' working space, which the free function cannot know (#14224).
 /// Only that fallback changes: a document with a usable embedded profile converts from it, read
@@ -1762,7 +1776,7 @@ fn is_linear_variant_of(emb: &Profile, working: &Profile) -> bool {
 /// 1.0), named "<description> (Linear RGB Profile)" or "(Linear Grayscale Profile)". A profile that is already linear,
 /// or of another colour space, is kept as it is; an RGB or Gray profile with only lookup tables (no tone curves)
 /// can't be made linear and is refused.
-fn linear_variant(prof: &Profile) -> Result<Arc<Vec<u8>>> {
+pub(crate) fn linear_variant(prof: &Profile) -> Result<Arc<Vec<u8>>> {
     let suffix = match prof.color_space {
         ColorSpace::Rgb => "Linear RGB Profile",
         ColorSpace::Gray => "Linear Grayscale Profile",

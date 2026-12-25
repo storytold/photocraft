@@ -419,10 +419,24 @@ pub fn gradient_overlay_frame_in(layer: &Layer, frame: Rect) -> Rect {
     bounds::half_opaque_bounds(s).filter(|b| !b.is_empty()).unwrap_or(frame)
 }
 
+/// The frame of `layer`'s effect gradients with Align with Layer off: the document's `canvas`.
+/// `None` for an artboard or a layer inside one, where they keep the frame of an aligned gradient,
+/// as a group's gradient stroke does there (the reference is not measured): exporting a board as
+/// its own document changes the canvas, and must not change the picture.
+pub fn unaligned_gradient_frame(doc: Option<&Document>, layer: &Layer, canvas: Rect) -> Option<Rect> {
+    let unaligned = layer.effects.items.iter().any(|e| match e {
+        photocraft_doc::Effect::GradientOverlay { gradient, .. } => !gradient.align,
+        photocraft_doc::Effect::Stroke(st) => matches!(&st.paint, photocraft_doc::FxPaint::Gradient(g) if !g.align),
+        _ => false,
+    });
+    let on_board = unaligned && (layer.artboard().is_some() || doc.is_some_and(|d| d.in_artboard(layer.id)));
+    (!on_board).then_some(canvas)
+}
+
 /// The box one Gradient Overlay spans: `aligned` (the layer's [`gradient_overlay_frame_in`]) with
-/// Align with Layer on, else the `canvas`.
-pub fn gradient_overlay_box(gradient: &photocraft_doc::Gradient, aligned: Rect, canvas: Rect) -> Rect {
-    if gradient.align { aligned } else { canvas }
+/// Align with Layer on, else `unaligned` ([`unaligned_gradient_frame`]) where there is one.
+pub fn gradient_overlay_box(gradient: &photocraft_doc::Gradient, aligned: Rect, unaligned: Option<Rect>) -> Rect {
+    unaligned.filter(|_| !gradient.align).unwrap_or(aligned)
 }
 
 /// The frames a layer's effects are laid out in: its [`effects_frame`] (patterns, strokes,

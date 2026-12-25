@@ -309,3 +309,15 @@ fn fractional_steps_and_enter_apply_the_displayed_width_once() {
     assert_eq!(steps(h.state()), before + 1);
     assert_eq!(last_width(h.state()), Unit::Mm.width(2.46));
 }
+
+/// #28499 review: a width under 1 px is applied as 1 px and recorded so, which an .atn file can hold.
+#[test]
+fn a_width_under_one_pixel_is_recorded_as_the_pixel_it_applies() {
+    let mut app = source();
+    let id = dialog(&mut app);
+    set(&mut app, "unit", json!("mm"));
+    set(&mut app, "width", json!(0.1));
+    testing::confirm(&mut app, id).unwrap();
+    let (command, params) = app.session.journal.last().unwrap();
+    assert_eq!((command.as_str(), &params["width"]), (COMMAND, &json!(1.0)));
+}

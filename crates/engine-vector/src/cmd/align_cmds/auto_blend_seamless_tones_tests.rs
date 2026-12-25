@@ -252,3 +252,65 @@ fn a_failed_fill_takes_the_blend_back() {
     assert!(ids.iter().all(|id| st.doc.layer(*id).unwrap().mask.is_none()), "no mask is left behind");
     assert_eq!(mean(&s, ids[0], 20, 60), left_before);
 }
+
+/// Two overlapping flat layers of `mode` and `depth`, each filled with its colour channels.
+fn flat_pair(mode: &str, depth: u32, colors: [&[f32]; 2]) -> (Session, [LayerId; 2]) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 80, "height": 40, "background": "transparent", "mode": mode, "depth": depth})).unwrap();
+    let ids = colors.map(|color| {
+        s.execute("layer.new.layer", json!({})).unwrap();
+        s.edit("fill", |doc, active| {
+            let mut px = color.to_vec();
+            px.push(1.0);
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 80, 40), &px);
+            Ok(())
+        })
+        .unwrap();
+        s.active().unwrap().active_layer.unwrap()
+    });
+    (s, ids)
+}
+
+fn pixel(s: &Session, id: LayerId, x: i32) -> Vec<f32> {
+    s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().pixel(x, 20).to_vec()
+}
+
+/// #28499 review: the shift works in the document's own channels, so black that is only K stays only K and a Lab colour
+/// outside sRGB keeps its a and b.
+#[test]
+fn seamless_tones_keeps_cmyk_inks_and_lab_colours() {
+    for (mode, a, b, kept) in
+        [("cmyk", &[0.0, 0.0, 0.0, 0.9][..], &[0.0, 0.0, 0.0, 0.5][..], &[0, 1, 2][..]), ("lab", &[0.8, 0.05, 0.95][..], &[0.5, 0.05, 0.95][..], &[1, 2][..])]
+    {
+        let (mut s, ids) = flat_pair(mode, 16, [a, b]);
+        let before = ids.map(|id| pixel(&s, id, 10));
+        select(&mut s, &ids);
+        s.execute("edit.autoBlendLayers", json!({"method": "stack"})).unwrap();
+        let after = ids.map(|id| pixel(&s, id, 10));
+        assert_ne!(after, before, "{mode}: a layer is toned, or the test shows nothing");
+        for (after, before) in after.iter().zip(&before) {
+            for &c in kept {
+                assert!((after[c] - before[c]).abs() < 1e-3, "{mode} channel {c}: {before:?} -> {after:?}");
+            }
+        }
+    }
+}
+
+/// #28499 review: Stack Images holds its merged picture to 0..=1, which is no exposure difference: equal layers with a
+/// highlight above 1 stay as they were.
+#[test]
+fn a_32_bit_focus_stack_is_not_darkened_by_its_highlights() {
+    let (mut s, ids) = flat_pair("rgb", 32, [&[0.2; 3], &[0.2; 3]]);
+    s.edit("highlight", |doc, _| {
+        for id in ids {
+            doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(40, 0, 80, 40), &[3.0, 3.0, 3.0, 1.0]);
+        }
+        Ok(())
+    })
+    .unwrap();
+    select(&mut s, &ids);
+    s.execute("edit.autoBlendLayers", json!({"method": "stack"})).unwrap();
+    for id in ids {
+        assert!((pixel(&s, id, 10)[0] - 0.2).abs() < 0.02, "{:?}", pixel(&s, id, 10));
+    }
+}

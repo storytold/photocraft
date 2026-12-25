@@ -1519,10 +1519,12 @@ fn dll_loads(dll: &std::path::Path) -> bool {
 }
 
 /// Keep CMYK output profiles and page text on the existing PDF composition path. GDI currently
-/// draws RGB/gray and vector marks only; it must never silently omit requested page content.
+/// draws RGB/gray and vector marks only; it must never silently omit requested page content. A page tagged with its
+/// mode's default profile prints like an untagged one, which GDI takes in that space (#8832).
 fn native_rgb_compatible(page: &PrintPage, handling: &str) -> bool {
     matches!(page.image.channels, 1 | 3)
-        && (page.image.icc.is_none() || matches!(handling, "photocraftManages" | "photoshopManages" | "noColorManagement"))
+        && (page.image.icc.as_deref().is_none_or(|icc| crate::color_cmds::is_mode_default(icc, if page.image.channels == 1 { ColorMode::Grayscale } else { ColorMode::Rgb }))
+            || matches!(handling, "photocraftManages" | "photoshopManages" | "noColorManagement"))
         // The GDI route has no filled shape, so a painted background takes the PDF route.
         && page.style.background.is_none()
         && page.description.as_deref().is_none_or(str::is_empty)

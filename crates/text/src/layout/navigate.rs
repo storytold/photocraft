@@ -67,6 +67,7 @@ fn joins_previous(c: char) -> bool {
             | 0x1039 | 0x103A // Myanmar virama, asat
             | 0x1714 // Tagalog virama
             | 0x17D2 // Khmer coeng
+            | 0x200C | 0x200D // zero-width non-joiner and joiner, written inside conjuncts and Persian words
             | 0x1AB0..=0x1AFF | 0x1BAB | 0x1C37 | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F
     )
 }

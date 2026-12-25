@@ -307,7 +307,9 @@ pub(crate) fn nest_script_event(command: &str, map: &mut serde_json::Map<String,
     }
     let (event, script, name) = (map.remove("event"), map.remove("script"), map.remove("name"));
     if script.as_ref().and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()) {
-        map.insert("add".into(), json!({"event": event, "script": script, "name": name}));
+        // Without `enable` the command switches script events on, whatever the Enabled row says.
+        let enable = map.get("enabled").cloned();
+        map.insert("add".into(), json!({"event": event, "script": script, "name": name, "enable": enable}));
     }
 }
 

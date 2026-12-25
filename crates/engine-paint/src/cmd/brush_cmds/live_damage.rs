@@ -30,7 +30,8 @@ fn gradient_stroke_reach(layer: &Layer) -> f32 {
 
 /// The mappings the compositor paints with: a Gradient Overlay in its box
 /// ([`photocraft_compose::gradient_overlay_box`], laid out the overlay way), a Stroke in its frame.
-fn mappings(layer: &Layer, frames: (Rect, Rect), canvas: Rect, layout: Option<&GradientStrokeLayout>) -> Vec<GradientMapping> {
+fn mappings(doc: &Document, layer: &Layer, frames: (Rect, Rect), layout: Option<&GradientStrokeLayout>) -> Vec<GradientMapping> {
+    let unaligned = photocraft_compose::unaligned_gradient_frame(Some(doc), layer, doc.bounds());
     let mut strokes = layout.map(|layout| layout.frames.iter());
     gradients(layer)
         .map(|(gradient, stroke)| {
@@ -38,7 +39,7 @@ fn mappings(layer: &Layer, frames: (Rect, Rect), canvas: Rect, layout: Option<&G
                 let frame = strokes.as_mut().and_then(|strokes| strokes.next()).copied().flatten().unwrap_or(frames.0);
                 GradientMapping::for_effect(gradient, frame)
             } else {
-                GradientMapping::for_overlay(gradient, photocraft_compose::gradient_overlay_box(gradient, frames.1, canvas))
+                GradientMapping::for_overlay(gradient, photocraft_compose::gradient_overlay_box(gradient, frames.1, unaligned))
             }
         })
         .collect()
@@ -85,7 +86,7 @@ impl Tracker {
             }
             let frames = photocraft_compose::effects_frames(layer, doc.bounds());
             let layout = photocraft_compose::gradient_stroke_layout(doc, layer);
-            let mappings = mappings(layer, frames, doc.bounds(), layout.as_ref());
+            let mappings = mappings(doc, layer, frames, layout.as_ref());
             layers.push(Watched {
                 path: path.to_vec(),
                 id: layer.id,
@@ -120,7 +121,7 @@ impl Tracker {
             }
             let frames_changed = watched.layout.as_ref().map(|layout| &layout.frames) != layout.as_ref().map(|layout| &layout.frames);
             if frames != watched.frames || frames_changed {
-                let mappings = mappings(layer, frames, doc.bounds(), layout.as_ref());
+                let mappings = mappings(doc, layer, frames, layout.as_ref());
                 if mappings.len() != watched.mappings.len() || mappings.iter().zip(&watched.mappings).any(|(a, b)| !a.same_mapping(b)) {
                     let changed = watched.bounds.union(&bounds);
                     relayout = relayout.union(&changed);
