@@ -84,14 +84,18 @@ fn on_the_image_the_eyedropper_still_samples_the_pixels() {
     assert_eq!(foreground(&app), RED);
 }
 
-/// Alt (the background) on the pasteboard is not measured: it keeps picking nothing there.
+/// #32951: Alt samples the pasteboard too, the Eyedropper into the background and a painting tool into the foreground.
 #[test]
-fn an_alt_click_on_the_pasteboard_keeps_the_background() {
+fn an_alt_click_on_the_pasteboard_takes_its_colour() {
     let mut app = app();
     custom_pasteboard(&mut app);
     click(&mut app, -40.0, 150.0, Modifiers::ALT);
-    assert_eq!(rgb(app.session.tools.background), [255, 255, 255]);
-    assert_eq!(foreground(&app), BLUE);
+    assert_eq!((foreground(&app), rgb(app.session.tools.background)), (BLUE, CUSTOM), "the Eyedropper sets the background");
+
+    app.run("tools.setColors", json!({"background": "#ffffff"})).unwrap();
+    app.ui.tool = Tool::Brush;
+    click(&mut app, -40.0, 150.0, Modifiers::ALT);
+    assert_eq!((foreground(&app), rgb(app.session.tools.background)), (CUSTOM, [255, 255, 255]), "the Brush sets the foreground");
 }
 
 /// The window's frame as the Eyedropper last grabbed it, one colour all over: the app grabs it from the window during
