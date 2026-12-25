@@ -532,7 +532,8 @@ pub fn opened_without_dialog(app: &mut PhotocraftApp, index: usize, name: &str, 
         return;
     }
     let Some(document) = app.session.documents().get(index).map(|st| st.doc.id) else { return };
-    super::filmstrip::tell_of_mark(app, document, name, path, None);
+    let (file, content) = app.session.take_opened_file(document).map(|opened| (opened.identity, opened.content)).unzip();
+    super::filmstrip::tell_of_mark(app, document, name, path, file.as_ref());
     let method = photocraft_io::raw::developed_demosaic(warnings).unwrap_or_else(|| app.session.prefs().raw_defaults.demosaic.method());
     let mut raw = RawOpen {
         document,
@@ -550,8 +551,8 @@ pub fn opened_without_dialog(app: &mut PhotocraftApp, index: usize, name: &str, 
         sidecar_seen: None,
         sidecar_unread: None,
         unconfirmed: None,
-        file: None,
-        content: None,
+        file,
+        content,
         trash: false,
         original_from_sidecar: false,
     };

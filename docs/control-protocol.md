@@ -784,8 +784,11 @@ Done or Open would move files, an edit of any raw that can't be saved (a DNG wit
 one) refuses it; the refusal names the raws. An Open moves files marked for deletion to the trash only after every
 selected raw has opened, background develops and conversions included; a Done, which opens nothing, once everything is
 saved. A file that is not the one opened when it is checked, just before the move, stays, and nothing is written beside it, whether the raw is marked
-or not. The check and the move are not one step: a file put in its place between them may be moved to the trash, where it
-can be put back. A move that fails does not keep the dialog open: the changes are saved, the raw closes and Done's reply
+or not. The same holds for a file rewritten in place, one that is gone and one that could not be identified when it was
+opened: its changes stay in the dialog. Auto's settings of a raw nobody changed are not saved beside such a file either;
+that raw closes, with a notice. Where the system does not tell a rewrite with the old modification time (Windows), the
+file is read again to compare it. The check and the move, or the write, are not one step, as both go by the file's name:
+a file put in its place between them may be moved to the trash, where it can be put back, or get the sidecar. A move that fails does not keep the dialog open: the changes are saved, the raw closes and Done's reply
 names it in `notTrashed`. A control or MCP request never moves files. A raw's own sidecar goes to the trash with it, as in Camera Raw:
 `IMG.CR2.xmp`, and `IMG.xmp` unless another raw file named `IMG` is in the folder, whose sidecar it may be. A sidecar
 that does not follow its raw is reported. A failed Open clears no delete mark that a dialog still shows or will list,

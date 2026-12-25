@@ -1268,32 +1268,43 @@ fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<
     (moved, kept, errors)
 }
 
-/// Whether the file at `raw`'s path is no longer the one it was opened from. One that could not be identified then is
-/// not known to be another.
+/// Whether the file at `raw`'s path is no longer the one it was opened from, or no longer holds what it held then. One
+/// that could not be identified then is not known to be another. Asked right before the move, which goes by the path:
+/// a file put there after this check would be moved.
 fn file_replaced(raw: &RawOpen) -> bool {
-    raw.file.is_some() && raw.path.as_deref().is_some_and(|path| super::sidecar::file_mark(path) != raw.file)
+    raw.file.is_some() && raw.path.as_deref().is_some_and(|path| super::sidecar::file_mark(path) != raw.file || another_file_there(raw))
 }
 
-/// Whether settings saved beside `raw`'s path would be written beside another photograph than the one it opened, marked
+/// Whether settings saved beside `raw`'s path could be written beside another photograph than the one it opened, marked
 /// for deletion or not. A link counts as the file it leads to. A file that got a second name or other permissions since
-/// is not moved to the trash unchecked, but it is still the photo its settings belong to while it holds the same. So is,
-/// for a photo not marked, a file that is not there now. Where it is not known which file was opened, the one there is
-/// not taken for it.
+/// is not moved to the trash unchecked, but it is still the photo its settings belong to while it holds the same. Only
+/// a file that is known to be that photo is taken for it: not one that can't be read, not a missing one, and none where
+/// it is not known which file was opened.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn another_file_there(raw: &RawOpen) -> bool {
     let Some(path) = raw.path.as_deref().map(std::path::Path::new) else { return false };
     let there = match raw.file.clone().zip(raw.content) {
         Some((identity, content)) => photocraft_io::OpenedFile { identity, content }.is_at(path),
-        None => std::fs::metadata(path).map(|_| false),
+        None => Ok(false),
     };
-    match there {
-        Ok(same) => !same,
-        Err(error) => raw.trash || error.kind() != std::io::ErrorKind::NotFound,
-    }
+    !there.unwrap_or(false)
 }
 
 #[cfg(target_arch = "wasm32")]
 pub(super) fn another_file_there(_: &RawOpen) -> bool {
+    false
+}
+
+/// [`another_file_there`] by the file's identity alone, for right before a write that it was just asked for: a file put
+/// there since is told without reading it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn another_identity_there(raw: &RawOpen) -> bool {
+    let Some((path, opened)) = raw.path.as_deref().map(std::path::Path::new).zip(raw.file.as_ref()) else { return raw.path.is_some() };
+    !photocraft_io::FileIdentity::of_path(path).is_ok_and(|now| now == *opened || opened.only_change_time_differs(&now))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn another_identity_there(_: &RawOpen) -> bool {
     false
 }
 
