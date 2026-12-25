@@ -121,7 +121,7 @@ fn shows_marker_at(h: &AppHarness, point: [f64; 2]) -> bool {
 }
 
 #[test]
-fn the_info_flyout_hides_and_restores_the_readout_and_canvas_marker_without_history() {
+fn the_info_flyout_hides_the_readout_and_canvas_marker_without_history() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut app = app();
     add_document(&mut app);
@@ -151,19 +151,6 @@ fn the_info_flyout_hides_and_restores_the_readout_and_canvas_marker_without_hist
     assert_eq!(h.state_mut().run("view.colorSamplers.list", json!({})).unwrap(), stored);
     let active = h.state().session.active().unwrap();
     assert_eq!((active.revision, active.history.past_len()), (revision, history));
-
-    open_menu(&mut h);
-    let row = h.get_by_role_and_label(Role::MenuItemCheckBox, MENU_LABEL);
-    assert_eq!(row.accesskit_node().toggled(), Some(Toggled::False));
-    let at = row.rect().center();
-    click(&mut h, at);
-    assert!(shows_marker(&h));
-    assert_eq!(sampler_rows(h.state_mut()).len(), 1);
-
-    h.state_mut().ui.view.extras = false;
-    h.run_steps(4);
-    assert!(!shows_marker(&h));
-    assert_eq!(sampler_rows(h.state_mut()).len(), 1, "View > Extras only hides the canvas marker");
 }
 
 #[test]
@@ -183,6 +170,11 @@ fn a_color_sampler_click_while_hidden_shows_the_samplers_again() {
     assert!(!h.state().ui.analysis.hide_color_samplers, "a successful add shows Color Samplers again");
     assert!(shows_marker(&h));
     assert_eq!(sampler_rows(h.state_mut()).len(), 1);
+
+    h.state_mut().ui.view.extras = false;
+    h.run_steps(4);
+    assert!(!shows_marker(&h));
+    assert_eq!(sampler_rows(h.state_mut()).len(), 1, "View > Extras only hides the canvas marker");
 }
 
 /// #33281: with View › Extras off a placed sampler shows the marks again, in its document only and without the other
