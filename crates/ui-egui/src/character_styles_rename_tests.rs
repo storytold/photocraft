@@ -178,6 +178,30 @@ fn an_overridden_style_is_renamed_by_its_plain_name_and_an_empty_or_same_name_ch
 }
 
 #[test]
+fn a_document_switch_closes_the_open_field_and_renames_in_neither_document() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = harness("characterStyles", true);
+    click_row(&mut h, "Quiet", 1);
+    rename(&mut h);
+    h.event(Event::Text("Soft".to_owned()));
+    h.run_steps(2);
+    let id = h.state().session.active().unwrap().doc.text_styles.character[1].id;
+    let app = h.state_mut();
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    for name in ["Wide", "Narrow"] {
+        app.run("type.characterStyle.new", json!({"name": name, "attrs": {}, "fromSelection": false})).unwrap();
+    }
+    assert_eq!(app.session.active().unwrap().doc.text_styles.character[1].id, id, "both documents have a style with the id being renamed");
+    h.run_steps(6);
+    assert_eq!(field(&h), None, "the field closed");
+    h.key_press(Key::Enter);
+    h.run_steps(6);
+    assert_eq!(names(&h), ["Wide", "Narrow"]);
+    h.state_mut().run("document.activate", json!({"document": 0})).unwrap();
+    assert_eq!(names(&h), ["Loud", "Quiet"]);
+}
+
+#[test]
 fn a_double_click_opens_style_options_and_no_name_field() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = harness("characterStyles", true);
