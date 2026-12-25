@@ -128,11 +128,19 @@ fn suppressed_notice_keeps_native_cycles_and_reset_restores_it() {
     h.state_mut().run(photocraft_engine::prefs::RESET_WARNING_DIALOGS, json!({})).unwrap();
     click(&mut h, Modifiers::NONE);
     let id = pending(&h);
-    assert_eq!(
-        h.state().framework.dialogs.get_by_id::<StandardPrompt>(id).unwrap().json_fields().unwrap()["skip"],
-        false,
-        "the Full Screen notice starts unchecked after reset"
-    );
+    let skip = |h: &H, id| h.state().framework.dialogs.get_by_id::<StandardPrompt>(id).unwrap().json_fields().unwrap()["skip"].clone();
+    assert_eq!(skip(&h, id), true, "the reset brings the notice back with its box ticked (#32420)");
+
+    // Unticked and confirmed: the notice stays on and starts unticked from then on.
+    assert_eq!(control(&mut h, "ui.dialog.set", json!({"dialog":id,"field":"skip","value":false}))["ok"], true);
+    assert_eq!(control(&mut h, "ui.dialog.confirm", json!({"dialog":id}))["ok"], true);
+    h.run_steps(6);
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen);
+    h.state_mut().ui.view.screen_mode = ScreenMode::FullScreenWithMenuBar;
+    h.run_steps(4);
+    click(&mut h, Modifiers::NONE);
+    let id = pending(&h);
+    assert_eq!(skip(&h, id), false, "the tick from the reset is used once");
 }
 
 #[test]

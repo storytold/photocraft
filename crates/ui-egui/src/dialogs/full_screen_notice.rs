@@ -131,10 +131,7 @@ pub(crate) fn ask(app: &mut PhotocraftApp) -> Result<DialogId, DialogId> {
             #[cfg(not(target_arch = "wasm32"))]
             waited_reply,
         });
-    // Keep this notice unchecked after Reset All Warning Dialogs as well.
-    let id = alerts::open_prompt(app, prompt)?;
-    let _ = alerts::take_restored(app, PREF);
-    Ok(id)
+    alerts::open_prompt(app, prompt)
 }
 
 pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
