@@ -636,8 +636,9 @@ fn duplicate(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         st.paragraph.insert(pos, ParagraphStyleDef { id: nid, name: name.clone(), ..src });
         (nid, name)
     } else {
-        // Id 0 is "None": its copy is a style that sets nothing.
-        let src = st.char_style(id).cloned().unwrap_or_else(|| CharacterStyleDef { name: ts::NO_CHARACTER_STYLE.into(), ..Default::default() });
+        // Id 0 is "None", whatever a stored style with that id says: its copy is a style that sets nothing.
+        let src = if id == 0 { None } else { st.char_style(id).cloned() };
+        let src = src.unwrap_or_else(|| CharacterStyleDef { name: ts::NO_CHARACTER_STYLE.into(), ..Default::default() });
         let name = character_copy_name(&st, &src.name);
         let nid = st.next_char_id().ok_or_else(|| exhausted_id(false))?;
         st.character.push(CharacterStyleDef { id: nid, name: name.clone(), ..src });

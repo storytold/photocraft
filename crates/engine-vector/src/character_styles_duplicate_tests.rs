@@ -56,6 +56,18 @@ fn none_gives_a_style_that_sets_nothing() {
     }
 }
 
+/// A stored style that claims id 0 (a hand-made file) does not change what "None" duplicates.
+#[test]
+fn a_stored_style_with_id_0_does_not_stand_in_for_none() {
+    let (mut s, _, _) = session();
+    let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
+    let attrs = doc.text_styles.character[0].attrs.clone();
+    doc.text_styles.character.insert(0, CharacterStyleDef { id: 0, name: "Loose".into(), attrs });
+    let copy = duplicate_character(&mut s, 0);
+    assert_eq!(copy.name, "None  Copy 1");
+    assert!(copy.attrs.is_empty(), "{:?}", copy.attrs);
+}
+
 /// Copies of copies, and copies made after one was renamed or deleted, never share a name.
 #[test]
 fn names_stay_unique_after_copies_are_duplicated_renamed_and_deleted() {
