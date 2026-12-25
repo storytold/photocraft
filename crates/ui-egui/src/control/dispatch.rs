@@ -80,6 +80,17 @@ fn engine_commands(app: &mut PhotocraftApp, p: &Value) -> std::result::Result<Va
 
 fn shell_commands(app: &mut PhotocraftApp) -> std::result::Result<Value, String> {
     let mut commands = app.run("command.list", json!({}))?;
+    // Waiting Remove strokes hold commands `engine.execute` refuses, so the list reports them greyed too (#33029).
+    if crate::retouch_ui::bar::strokes_wait(app)
+        && let Some(rows) = commands.as_array_mut()
+    {
+        for row in rows.iter_mut() {
+            if row["id"].as_str().is_some_and(|id| crate::retouch_ui::wait::blocks(app, id)) {
+                row["enabled"] = json!(false);
+                row["disabledReason"] = json!(crate::retouch_ui::wait::ANSWER_FIRST);
+            }
+        }
+    }
     // Free Transform opens an editor session, so its current availability comes from the shell.
     let Some(&(id, label, menu, shortcut)) = crate::menus::UI_COMMANDS.iter().find(|command| command.0 == "edit.freeTransform") else {
         return Ok(commands);
@@ -267,6 +278,10 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
     // result). `ui.menu.invoke` behaves like a menu click, so it may open the dialog.
     if req.method == "engine.execute" && photocraft_engine::commands::find(id).is_some() {
         return run_waiting_command(app, wait, |app| {
+            // Waiting Remove strokes take Undo first, as in the menu: it takes back the last stroke and leaves the history.
+            if id == "edit.undo" && crate::retouch_ui::remove_pending_undo_last(app) {
+                return Ok(json!({"strokes": app.remove_pending.len()}));
+            }
             // These bypass `menus::invoke`: apply a live Type box first unless only its view changes.
             if id != photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND {
                 crate::type_box_preview::end_drag(app);

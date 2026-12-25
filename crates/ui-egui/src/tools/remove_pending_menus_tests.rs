@@ -51,9 +51,72 @@ fn waiting_strokes_hold_the_menus_and_shortcuts_that_would_touch_them() {
     testing::key(&mut app, Key::Z, Modifiers::COMMAND);
     assert_eq!(state(&app), (waiting.0, 1), "Undo takes back the last stroke");
 
+    let journal = app.session.journal.len();
     testing::key(&mut app, Key::Enter, Modifiers::NONE);
-    assert_eq!(state(&app).1, 0, "Enter applies");
+    assert_eq!(state(&app), (waiting.0 + 1, 0), "Enter applies the remaining stroke as one history step");
+    assert_eq!(app.session.journal.len(), journal + 1, "one command ran");
+    let (id, p) = app.session.journal.last().cloned().expect("a journaled removal");
+    assert_eq!(id.as_str(), "paint.remove", "Enter applies and does not cancel");
+    assert_eq!(p["strokes"].as_array().map(Vec::len), Some(1), "carrying the stroke left");
     assert!(held.iter().all(|id| is_enabled(&app, id)), "all run again");
     testing::key(&mut app, Key::V, Modifiers::NONE);
     assert_eq!(app.ui.tool, Tool::Move);
+}
+
+/// Two Remove strokes wait on the active document (a new 64 × 64 one when none is open).
+fn wait_two_strokes(app: &mut PhotocraftApp) {
+    if app.session.active().is_none() {
+        app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    }
+    app.ui.tool = Tool::Remove;
+    app.ui.tool_options.remove_after_each_stroke = false;
+    testing::shown(app);
+    for y in [20.0, 40.0] {
+        tool_event(app, ToolEvent::Down { x: 12.0, y, pressure: 1.0 }, Modifiers::NONE);
+        tool_event(app, ToolEvent::Up { x: 40.0, y }, Modifiers::NONE);
+    }
+    assert_eq!(app.remove_pending.len(), 2, "two strokes wait");
+}
+
+/// The control channel holds the same commands: `engine.commands` reports them greyed, `engine.execute` refuses them, and
+/// its Undo takes back the last stroke instead of the history.
+#[test]
+fn the_control_channel_reports_and_holds_what_the_waiting_strokes_hold() {
+    use crate::control::{ControlRequest, Reply, handle};
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    let ctx = app.ctx().clone();
+    let call = |app: &mut PhotocraftApp, method: &str, params: serde_json::Value| match handle(app, &ctx, &ControlRequest::new(method, params).0) {
+        Reply::Done(v) => v,
+        _ => panic!("{method}: expected an immediate reply"),
+    };
+    wait_two_strokes(&mut app);
+    let steps = state(&app).0;
+    let rows = call(&mut app, "engine.commands", json!({}))["result"].as_array().cloned().expect("a list");
+    let enabled = |id: &str| rows.iter().find(|row| row["id"] == id).map(|row| row["enabled"].as_bool());
+    assert_eq!(enabled("image.adjustments.invert"), Some(Some(false)), "Invert is reported greyed");
+    let undo = rows.iter().find(|row| row["id"] == "edit.undo").expect("Undo is listed");
+    assert_ne!(undo["disabledReason"], crate::retouch_ui::wait::ANSWER_FIRST, "the strokes do not hold Undo");
+    let refused = call(&mut app, "engine.execute", json!({"command": "image.adjustments.invert"}));
+    assert_eq!((refused["ok"].clone(), refused["errorCode"].clone()), (json!(false), json!("command_disabled")), "{refused}");
+    assert_eq!(state(&app), (steps, 2), "nothing changed");
+    let undone = call(&mut app, "engine.execute", json!({"command": "edit.undo"}));
+    assert_eq!(undone["ok"], true, "{undone}");
+    assert_eq!(state(&app), (steps, 1), "Undo takes back the last stroke and leaves the history");
+}
+
+/// The Actions panel's Play and the steps of a playback are held too: Invert in an action does not run under the strokes.
+#[test]
+fn playing_an_action_is_held_while_strokes_wait() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app.run("actions.record", json!({"name": "Flip"})).unwrap();
+    app.run("image.adjustments.invert", json!({})).unwrap();
+    app.run("actions.stop", json!({})).unwrap();
+    wait_two_strokes(&mut app);
+    let steps = state(&app).0;
+    let result = crate::panels::actions::runner::play_targets(&mut app, &[0], 0, 0);
+    assert!(result.is_err(), "Play is refused: {result:?}");
+    assert_eq!(state(&app), (steps, 2), "the image and the strokes stay as they are");
 }

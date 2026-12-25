@@ -87,6 +87,10 @@ pub(crate) fn token_of(app: &PhotocraftApp, dialog: DialogId) -> Option<u64> {
 /// Engine steps keep the headless action semantics (no dialogs or background jobs).
 pub(crate) fn play(app: &mut PhotocraftApp, params: &Value) -> photocraft_engine::Result<Value> {
     actions_cmds::check_playback_params(params)?;
+    // Waiting Remove strokes hold playback, as they hold the menu and shortcut routes to it (#33029).
+    if crate::retouch_ui::wait::blocks(app, "actions.play") {
+        return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: tl!("Apply or reset the Remove strokes first").into() });
+    }
     // A new Play ends a Step by Step or Pause For playback that is waiting for its next step (none
     // waits while a playback runs its steps, so a Play Action step never ends its own).
     playback::stop(app);
@@ -545,6 +549,11 @@ impl ActionRunner for ShellRunner<'_> {
             let (outcome, entry) = stop_step(self.app, action, i, &p);
             self.ending = Some(entry);
             return outcome;
+        }
+        // Strokes that came to wait since the playback began (a paced or resumed one) hold each step that would change the
+        // document under them or drop them (#33029).
+        if crate::retouch_ui::wait::blocks(self.app, id) {
+            return StepOutcome::Failed(tl!("Apply or reset the Remove strokes first").into());
         }
         match pause_menu_item(self.app, &PlayRef::of(action), i + 1, id, &p) {
             Ok(Some(dialog)) => return self.pause(json!({"step": i, "id": id, "dialog": dialog.value()})),
