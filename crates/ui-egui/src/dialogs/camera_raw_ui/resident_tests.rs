@@ -649,3 +649,92 @@ fn an_edited_raw_no_dialog_can_open_on_waits_for_its_file() {
     assert_eq!(shown(&app).contrast, 25.0);
     assert!(pixels(&app, &paths[0]).iter().any(|p| p[0] > 0.0), "developed again from its file");
 }
+
+/// A photograph moved away and back is the one that joined, whatever the move did to its file's identity: the dialog
+/// takes the identity it has now, so its edit is saved beside it.
+#[test]
+fn a_file_moved_away_and_back_is_shown_and_saved_beside() {
+    let (mut app, ctx, folder, paths) = queued("moved-back", 6);
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    show(&mut app, &ctx, &[1, 2, 3]);
+    assert!(released(&app, app.raw_shelf[0].raw.document));
+    let away = folder.0.join("away").to_string_lossy().into_owned();
+    std::fs::rename(&paths[0], &away).unwrap();
+    std::fs::rename(&away, &paths[0]).unwrap();
+    show(&mut app, &ctx, &[0]);
+    assert_eq!(showing(&app), app.raw_shelf[0].raw.document, "{}", app.ui.status);
+    let now = super::sidecar::file_mark(&paths[0]);
+    assert!(now.is_some() && app.raw_shelf[0].raw.file == now);
+    assert_eq!(app.raw.as_ref().and_then(|session| session.raw_open.as_ref()).and_then(|raw| raw.file.clone()), now);
+    ui(&mut app, &ctx, json!({"set": {"contrast": 25.0}})).unwrap();
+    show(&mut app, &ctx, &[1, 2, 3]);
+    let reply = done(&mut app, &ctx).unwrap();
+    assert_eq!(reply["done"], json!(true), "{reply}");
+    assert!(std::path::Path::new(&paths[0]).with_extension("xmp").exists());
+}
+
+/// Another photograph written into the same file, with the size and the modification time put back: on Unix only the
+/// change time tells, as after a move. It is not taken for the one that joined.
+#[cfg(unix)]
+#[test]
+fn a_rewrite_with_its_time_put_back_is_not_a_move() {
+    use std::io::Write;
+    let (mut app, ctx, _folder, paths) = queued("time-back", 6);
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    show(&mut app, &ctx, &[1, 2, 3]);
+    let modified = std::fs::metadata(&paths[0]).unwrap().modified().unwrap();
+    assert_eq!(std::fs::metadata(&paths[0]).unwrap().len(), darker_dng().len() as u64);
+    let mut file = std::fs::File::options().write(true).truncate(true).open(&paths[0]).unwrap();
+    file.write_all(&darker_dng()).unwrap();
+    file.set_modified(modified).unwrap();
+    drop(file);
+    show(&mut app, &ctx, &[0]);
+    assert!(app.ui.status_error && app.ui.status.contains("changed"), "{}", app.ui.status);
+    assert!(released(&app, app.raw_shelf[0].raw.document));
+}
+
+/// Open develops over nothing done to a raw's document while it waited without its pixels, and saves nothing first.
+#[test]
+fn open_refuses_a_raw_whose_document_was_changed_while_it_waited() {
+    let (mut app, ctx, _folder, paths) = queued("changed-waiting", 8);
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    let sixth = app.raw_shelf[6].raw.document;
+    assert!(released(&app, sixth));
+    ui(&mut app, &ctx, json!({"set": {"select": [6]}})).unwrap();
+    app.session.document_mut(sixth).unwrap().revision += 1;
+    assert!(app.session.tracked(sixth).unwrap().is_dirty());
+    let refused = ui(&mut app, &ctx, json!({"commit": true})).unwrap_err();
+    assert!(refused.contains("IMG_0006"), "{refused}");
+    assert!(app.raw.is_some() && app.raw_shelf.len() == 8 && released(&app, sixth), "the review stays, undeveloped");
+    assert!(crate::notices::shown(&app, &ctx).iter().any(|(title, lines, _)| format!("{title} {}", lines.join(" ")).contains("while it waited")));
+    assert!(!std::path::Path::new(&paths[6]).with_extension("xmp").exists());
+}
+
+/// A profile does not say which rendering intent converted to it.
+#[test]
+fn a_raw_converted_with_another_rendering_intent_is_not_developed_again() {
+    let (mut app, ctx, _folder, _paths) = queued_after("intent", 8, |app| {
+        app.run("edit.colorSettings", json!({"policyRgb": "convert", "askOnMismatch": false, "bpc": true})).unwrap();
+    });
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    let first = showing(&app);
+    app.run("edit.colorSettings", json!({"bpc": false})).unwrap();
+    show(&mut app, &ctx, &[6]);
+    assert!(app.ui.status_error && app.ui.status.contains("Color Settings"), "{}", app.ui.status);
+    assert_eq!(showing(&app), first);
+    app.run("edit.colorSettings", json!({"bpc": true})).unwrap();
+    show(&mut app, &ctx, &[6]);
+    assert_eq!(showing(&app), app.raw_shelf[6].raw.document, "{}", app.ui.status);
+}
+
+/// What is at a raw's path is asked before it is opened: a folder (a pipe, on Unix) is not read.
+#[test]
+fn only_a_plain_file_is_opened_as_the_one_that_joined() {
+    let folder = Folder::new("plain");
+    let path = folder.write("IMG_0000.nef", b"the photograph that joined");
+    let joined = super::sidecar::file_mark(&path);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let refused = super::resident::read_joined("IMG_0000.nef", &path, joined.as_ref()).unwrap_err();
+    assert!(refused.contains("changed"), "{refused}");
+}

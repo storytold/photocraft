@@ -157,11 +157,13 @@ fn read_beside(_: &str) -> Result<Option<Vec<u8>>, String> {
 
 /// Whether `raw` may be developed, whether or not anything would be written: no interrupted write of its sidecar is
 /// unresolved, and the sidecar was looked up and read, both when the raw joined and now. Otherwise a notice says why,
-/// with where the recovery files are. Sidecars that are ignored are not looked at.
+/// with where the recovery files are. A control or MCP request settles nothing: a write that is still recorded refuses
+/// it. Sidecars that are ignored are not looked at.
 pub(super) fn may_develop(app: &mut PhotocraftApp, raw: &RawOpen) -> Result<(), String> {
     let Some(path) = raw.path.as_deref().filter(|_| !app.session.prefs().raw_defaults.ignore_xmp_sidecars) else { return Ok(()) };
     let (message, error) = match settle(app, path) {
         Err(error) => (tl!("Could not write {name}: {error}"), error),
+        Ok(()) if left_unsettled(app, raw) => (tl!("Could not read {name}: {error}"), tl!("an earlier save of it is not settled").to_string()),
         Ok(()) => match raw.sidecar_unread.clone().map_or_else(|| read_beside(path).map(drop), Err) {
             Err(error) => (tl!("Could not read {name}: {error}"), error),
             Ok(()) => return Ok(()),
@@ -173,8 +175,8 @@ pub(super) fn may_develop(app: &mut PhotocraftApp, raw: &RawOpen) -> Result<(), 
     Err(message)
 }
 
-/// Whether a write of `raw`'s sidecar is still recorded, so the file may not be a whole version. A control or MCP
-/// request settles nothing, so [`may_develop`] does not see it there. Looks only; unreadable records count.
+/// Whether a write of `raw`'s sidecar is still recorded, so the file may not be a whole version. Looks only; unreadable
+/// records count.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn left_unsettled(app: &PhotocraftApp, raw: &RawOpen) -> bool {
     let (Some(path), Some(backups)) = (raw.path.as_deref(), app.services.sidecar_backups.as_deref()) else { return false };
@@ -468,7 +470,7 @@ fn remember_saved(app: &mut PhotocraftApp, raw: &RawOpen, params: &CameraRaw, se
 }
 
 /// `change` on every copy the dialog holds of the raw that is document `document`.
-fn copies_of(app: &mut PhotocraftApp, document: photocraft_doc::DocId, mut change: impl FnMut(&mut RawOpen)) {
+pub(super) fn copies_of(app: &mut PhotocraftApp, document: photocraft_doc::DocId, mut change: impl FnMut(&mut RawOpen)) {
     let shown = app.raw.as_mut().and_then(|session| session.raw_open.as_mut());
     for kept in app.raw_shelf.iter_mut().map(|held| &mut held.raw).chain(shown) {
         if kept.document == document {

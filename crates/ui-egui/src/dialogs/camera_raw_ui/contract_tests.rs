@@ -2493,3 +2493,14 @@ fn an_open_whose_conversion_failed_moves_nothing() {
         assert_eq!(calls(&asked).is_empty(), fails, "{:?}", calls(&asked));
     }
 }
+
+/// A control request settles nothing, so it does not open a photo whose sidecar may be half a version.
+#[test]
+fn a_control_request_does_not_open_a_photo_with_an_unsettled_sidecar() {
+    let mut shoot = Shoot::new("control-unsettled", "nef", &[Seed::Ours]);
+    let sidecar = sidecar_path(&shoot.raws[0]);
+    interrupt(&mut shoot, &sidecar);
+    shoot.app.automation_input = true;
+    assert!(open_now(&mut shoot).is_err() && shoot.app.raw.is_some() && shoot.app.raw_redevelop.is_empty());
+    assert!(told(&shoot, &["Could not read IMG_0000.xmp", "not settled"]));
+}

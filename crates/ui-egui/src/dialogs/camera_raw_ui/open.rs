@@ -142,6 +142,7 @@ pub fn queue_open_dialog(
         original_from_sidecar: false,
     };
     super::filmstrip::tell_of_mark(app, document, name, path, raw.file.as_ref());
+    super::resident::joined(app, document);
     // The raws that joined before, beyond the few the dialog keeps developed, let their pixels go. This one keeps
     // its own until the next joins or the dialog shows: what its open still does (a script event) finds them.
     super::resident::trim(app);
@@ -188,7 +189,7 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
     app.session.set_active(index);
     attach_decode(&mut raw);
     // A filmstrip raw whose develop was let go is developed again, as its open developed it.
-    super::resident::restore(app, &raw)?;
+    super::resident::restore(app, &mut raw)?;
     let (layer, surf, _) = crate::distort_ui::active_pixels(app)?;
     if let Some((params, original)) = kept {
         return open_raw_pixels(app, ctx, layer, surf, params, RawStart { raw, original: Some(original), auto_tone: false });
@@ -335,6 +336,7 @@ pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: 
     }
     // Its thumbnail and settings are the opened photograph's: another file at its path is not developed with them.
     super::resident::same_file_beside(app, raw)?;
+    super::resident::as_released(app, raw)?;
     // The develop reads it from a handle that is still that file, wherever it runs.
     #[cfg(not(target_arch = "wasm32"))]
     let joined = released.then(|| raw.file.clone());

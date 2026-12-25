@@ -13,7 +13,7 @@ use std::sync::Arc;
 use photocraft_doc::{DocId, Document, LayerContent};
 use photocraft_engine::color_cmds::ColorExt;
 
-use super::filmstrip::{ThumbPixels, auto_settings, thumbnail_pixels};
+use super::filmstrip::{ThumbPixels, auto_settings, document_thumbnail, thumbnail_pixels};
 use super::open::document_index;
 use super::sidecar::FileMark;
 use super::{CameraRaw, PhotocraftApp, RawOpen};
@@ -31,6 +31,9 @@ pub(crate) struct Pixels {
     /// The raws no dialog could open on, which wait at their places with what the user did to them: each with what
     /// was at its path then. One is tried again once that differs.
     stalled: Vec<(DocId, Option<FileMark>)>,
+    /// The rendering intent and black point compensation of the Color Settings each raw joined with. A profile does not
+    /// tell them, and pixels converted with others are not the ones the open made.
+    conversions: Vec<(DocId, (&'static str, bool))>,
 }
 
 /// What a raw keeps of the develop it let go.
@@ -61,6 +64,18 @@ pub(super) fn auto(app: &PhotocraftApp, document: DocId) -> Option<Option<Camera
     app.raw_pixels.of(document).map(|kept| kept.auto.clone())
 }
 
+/// How Color Settings convert a document now.
+fn conversion(app: &PhotocraftApp) -> (&'static str, bool) {
+    let settings = &app.session.color().settings;
+    (settings.intent().id(), settings.bpc)
+}
+
+/// `document`, a raw just opened, joins the dialog.
+pub(super) fn joined(app: &mut PhotocraftApp, document: DocId) {
+    let conversion = conversion(app);
+    app.raw_pixels.conversions.push((document, conversion));
+}
+
 /// The dialog shows `document` now: it is the last one to let its develop go.
 pub(super) fn shown(app: &mut PhotocraftApp, document: DocId) {
     // The dialog is up: every raw is tried again when it is asked for.
@@ -83,6 +98,7 @@ pub(super) fn trim(app: &mut PhotocraftApp) {
     app.raw_pixels.shown.retain(|id| open.contains(id));
     app.raw_pixels.released.retain(|(id, _)| open.contains(id));
     app.raw_pixels.stalled.retain(|(id, _)| open.contains(id));
+    app.raw_pixels.conversions.retain(|(id, _)| open.contains(id));
     let showing = app.raw.as_ref().and_then(|session| session.raw_open.as_ref()).map(|raw| raw.document);
     let mut developed: Vec<(usize, usize, DocId)> = app
         .raw_shelf
@@ -148,16 +164,28 @@ fn replace(app: &mut PhotocraftApp, document: DocId, doc: Document) -> bool {
     true
 }
 
+fn changed(name: &str) -> String {
+    format!("{name}: the file has changed since it was opened")
+}
+
+/// Opens the file at `path`, never a link there, and nothing that is not a file: opening a pipe would wait.
+#[cfg(not(target_arch = "wasm32"))]
+fn open_plain(name: &str, path: &str) -> Result<std::fs::File, String> {
+    if !std::fs::symlink_metadata(path).map_err(|e| format!("{path}: {e}"))?.is_file() {
+        return Err(changed(name));
+    }
+    std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))
+}
+
 /// Opens `raw`'s file at `path` when it is still the one that joined the dialog. The handle is asked, not the path, so
 /// what is read from it is that file's; a link put at the path is not followed. Refused: another file there, the same
 /// one rewritten, or a raw the system could not identify when it joined (nothing tells its file from another).
 #[cfg(not(target_arch = "wasm32"))]
 fn open_joined(name: &str, path: &str, joined: Option<&FileMark>) -> Result<std::fs::File, String> {
     let joined = joined.ok_or_else(|| format!("{name}: it could not be identified when it was opened"))?;
-    let plain = std::fs::symlink_metadata(path).map_err(|e| format!("{path}: {e}"))?.is_file();
-    let file = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
-    if !plain || FileMark::of_handle(&file).ok().as_ref() != Some(joined) {
-        return Err(format!("{name}: the file has changed since it was opened"));
+    let file = open_plain(name, path)?;
+    if FileMark::of_handle(&file).ok().as_ref() != Some(joined) {
+        return Err(changed(name));
     }
     Ok(file)
 }
@@ -166,13 +194,29 @@ fn open_joined(name: &str, path: &str, joined: Option<&FileMark>) -> Result<std:
 /// handle that is that file before the read and still unchanged after it.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn read_joined(name: &str, path: &str, joined: Option<&FileMark>) -> Result<Vec<u8>, String> {
-    let file = open_joined(name, path, joined)?;
-    let bytes = super::open::read_raw_handle(&file).map_err(|e| format!("{path}: {e}"))?;
-    // Rewritten while it was read: what was read may be neither photograph.
-    if FileMark::of_handle(&file).ok().as_ref() != joined {
-        return Err(format!("{name}: the file has changed since it was opened"));
+    read_as(name, path, &open_joined(name, path, joined)?, joined)
+}
+
+/// The bytes of `file`, unless it was rewritten while it was read and is no longer `mark`: what was read may then be
+/// neither photograph.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_as(name: &str, path: &str, file: &std::fs::File, mark: Option<&FileMark>) -> Result<Vec<u8>, String> {
+    let bytes = super::open::read_raw_handle(file).map_err(|e| format!("{path}: {e}"))?;
+    if FileMark::of_handle(file).ok().as_ref() != mark { Err(changed(name)) } else { Ok(bytes) }
+}
+
+/// [`read_joined`], or the bytes of a file that may be the joined one moved away and back, with its identity now. What
+/// they develop to has to be the photograph that joined before anything takes that identity.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_returned(name: &str, path: &str, joined: Option<&FileMark>) -> Result<(Vec<u8>, Option<FileMark>), String> {
+    let file = open_plain(name, path)?;
+    let now = FileMark::of_handle(&file).ok();
+    if let (Some(before), Some(now)) = (joined, now)
+        && before.only_change_time_differs(&now)
+    {
+        return Ok((read_as(name, path, &file, Some(&now))?, Some(now)));
     }
-    Ok(bytes)
+    Ok((read_joined(name, path, joined)?, None))
 }
 
 /// Refuses a raw whose file at `path` is no longer the one that joined the dialog (another file there, or the same one
@@ -181,6 +225,19 @@ pub(super) fn read_joined(name: &str, path: &str, joined: Option<&FileMark>) -> 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn unchanged(raw: &RawOpen, path: &str) -> Result<(), String> {
     open_joined(&raw.name, path, raw.file.as_ref()).map(|_| ())
+}
+
+/// Refuses developing `raw` when it let its develop go and its document was changed while it waited (it is an open
+/// document all the while): the develop would go over what was done to it.
+pub(super) fn as_released(app: &PhotocraftApp, raw: &RawOpen) -> Result<(), String> {
+    if !released(app, raw.document) {
+        return Ok(());
+    }
+    let st = app.session.tracked(raw.document).ok_or("the raw document was closed")?;
+    if st.is_dirty() || st.history.past_len() > 0 || st.history.can_redo() {
+        return Err(format!("{}: its document was changed while it waited; close it and open the file again", raw.name));
+    }
+    Ok(())
 }
 
 /// Refuses writing beside `raw` when it let its develop go and its file is no longer the one that joined the dialog:
@@ -230,20 +287,23 @@ pub(super) fn stall(app: &mut PhotocraftApp, at: usize, seen: Option<FileMark>) 
 /// and developed here, on the caller's thread, and the Color Settings policy the open applied is applied again. A file
 /// that is not the one that joined the dialog is refused, and so is a develop that does not come out as the document
 /// is: another size, or another colour space or depth (the policy changed since), whose pixels would be read wrongly.
-pub(super) fn restore(app: &mut PhotocraftApp, raw: &RawOpen) -> Result<(), String> {
+/// A file that was moved away and back is taken when it develops to the thumbnail that joined; `raw` and the dialog's
+/// other copies then have its new identity.
+pub(super) fn restore(app: &mut PhotocraftApp, raw: &mut RawOpen) -> Result<(), String> {
     if !released(app, raw.document) {
         return Ok(());
     }
-    // Changed while it waited without its pixels (it is an open document all the while): the develop would go over
-    // what was done to it. Asked first: it costs no read.
-    let st = app.session.tracked(raw.document).ok_or("the raw document was closed")?;
-    if st.is_dirty() || st.history.past_len() > 0 || st.history.can_redo() {
-        return Err(format!("{}: its document was changed while it waited; close it and open the file again", raw.name));
-    }
+    // Asked first: it costs no read.
+    as_released(app, raw)?;
+    let mut returned: Option<FileMark> = None;
     let bytes = match (&raw.bytes, &raw.path) {
         (Some(bytes), _) => bytes.clone(),
         #[cfg(not(target_arch = "wasm32"))]
-        (None, Some(path)) => Arc::new(read_joined(&raw.name, path, raw.file.as_ref())?),
+        (None, Some(path)) => {
+            let (bytes, mark) = read_returned(&raw.name, path, raw.file.as_ref())?;
+            returned = mark;
+            Arc::new(bytes)
+        }
         _ => return Err(format!("{}: the raw file is not available to develop again", raw.name)),
     };
     let tuning = photocraft_io::raw::RawTuning { demosaic: raw.developed_with, ..Default::default() };
@@ -255,7 +315,20 @@ pub(super) fn restore(app: &mut PhotocraftApp, raw: &RawOpen) -> Result<(), Stri
     // The open put its develop through the Color Settings policy (`ColorExt::open_document`), which may have converted
     // the pixels to the working space: the document's profile describes pixels that went through it.
     let ignore_exif = app.session.prefs().file_handling.ignore_exif_profile_tag;
-    app.session.color().open_policy(&mut developed.document, ignore_exif);
+    let report = app.session.color().open_policy(&mut developed.document, ignore_exif);
+    let settings_changed = || format!("{}: it can't be developed again as it was opened; Color Settings have changed since", raw.name);
+    let opened_with = app.raw_pixels.conversions.iter().find(|(id, _)| *id == raw.document).map(|(_, conversion)| *conversion);
+    if report["action"] == "converted" && opened_with.is_some_and(|opened_with| opened_with != conversion(app)) {
+        return Err(settings_changed());
+    }
+    if returned.is_some() {
+        let same = document_thumbnail(&developed.document)
+            .zip(app.raw_pixels.of(raw.document).and_then(|kept| kept.thumbnail.as_ref()))
+            .is_some_and(|(now, before)| now == **before);
+        if !same {
+            return Err(changed(&raw.name));
+        }
+    }
     let st = app.session.tracked(raw.document).ok_or("the raw document was closed")?;
     let same_size = developed.document.size == st.doc.size;
     let same_colour =
@@ -269,7 +342,7 @@ pub(super) fn restore(app: &mut PhotocraftApp, raw: &RawOpen) -> Result<(), Stri
         return Err(format!("{}: the file is not the one that was opened", raw.name));
     };
     if !same_colour || held != Some(pixels.format()) {
-        return Err(format!("{}: it can't be developed again as it was opened; Color Settings have changed since", raw.name));
+        return Err(settings_changed());
     }
     let mut full = Document::clone(&st.doc);
     let Some(layer) = full.layers.iter_mut().find_map(|layer| layer.surface_mut()) else {
@@ -278,6 +351,10 @@ pub(super) fn restore(app: &mut PhotocraftApp, raw: &RawOpen) -> Result<(), Stri
     *layer = pixels;
     if replace(app, raw.document, full) {
         app.raw_pixels.released.retain(|(id, _)| *id != raw.document);
+        if let Some(mark) = returned {
+            super::sidecar::copies_of(app, raw.document, |kept| kept.file = Some(mark.clone()));
+            raw.file = Some(mark);
+        }
     }
     Ok(())
 }
