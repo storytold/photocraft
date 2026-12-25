@@ -190,7 +190,7 @@ pub(crate) use targeting::{
 };
 pub use targeting::{invert_region, is_spot_target};
 pub use tone_target::{ToneTarget, resolve_tone_target};
-pub use view::{ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name, display_mode};
+pub use view::{ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name, display_mode, target_layer_mask_on_redo};
 pub(crate) use view::{
     RedoView, activate_colors_after_delete, fix_view, keep_inactive_row_for_undo, keep_step_view, keep_view_for_undo, keep_view_for_undo_and_redo,
     pass_quick_mask_row, restore_view_after_redo, restore_view_after_undo, view_before_step,

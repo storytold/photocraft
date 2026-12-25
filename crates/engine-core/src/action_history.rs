@@ -24,7 +24,7 @@ struct BeforeDocument {
     channel_view: crate::channel_cmds::ChannelView,
     /// The channel views kept for Undo of the states before the action. A step that runs past the history limit drops
     /// those of the states it drops, and both come back when the action becomes one state.
-    undo_channel_views: Vec<(u64, u64, crate::channel_cmds::ChannelView, Vec<crate::channel_cmds::RedoView>)>,
+    undo_channel_views: Vec<(u64, u64, Option<crate::channel_cmds::ChannelView>, Vec<crate::channel_cmds::RedoView>)>,
 }
 
 impl BeforeDocument {
@@ -261,7 +261,7 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             && let Some(from) = from
         {
             let after = crate::channel_cmds::RedoView::Whole(Box::new(st.channel_view.clone()));
-            crate::channel_cmds::keep_step_view(st, from, before.channel_view.clone(), Some(after));
+            crate::channel_cmds::keep_step_view(st, from, Some(before.channel_view.clone()), Some(after));
         }
     }
 }
