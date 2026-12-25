@@ -498,11 +498,11 @@ impl ColorState {
         converter
     }
 
-    /// Whether the working-space file of `mode` is on a server found silent that has not answered since, so that
-    /// [`Self::working`] gives the built-in default for it. Asks nothing; a caller that caches what `working` gave
-    /// takes this into its key to notice when the file answers.
-    pub fn working_space_silent(&self, mode: ColorMode) -> bool {
-        self.working_space_spec(mode).is_some_and(crate::silent_path::is_silent)
+    /// Changes whenever [`Self::working`] may give another profile for the same setting because the file's server
+    /// stopped or started answering. Asks nothing; a caller that caches what `working` gave reads this before calling
+    /// `working` and takes it into its key.
+    pub fn working_space_revision(&self) -> u64 {
+        crate::silent_path::revision()
     }
 
     /// The working profile of a mode from Color Settings (the built-in default when the

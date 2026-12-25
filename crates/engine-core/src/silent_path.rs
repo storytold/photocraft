@@ -8,6 +8,7 @@ pub(crate) const WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
     use std::time::{Duration, Instant};
 
@@ -18,6 +19,9 @@ mod native {
 
     /// Paths asked before: `true` once the file was seen, `false` while its server is silent.
     static ASKED: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
+
+    /// See [`revision`].
+    static REVISION: AtomicU64 = AtomicU64::new(0);
 
     fn asked() -> MutexGuard<'static, BTreeMap<String, bool>> {
         ASKED.lock().unwrap_or_else(PoisonError::into_inner)
@@ -47,12 +51,13 @@ mod native {
             // Told under the lock, so a caller giving up at this moment sees it.
             let mut asked = asked();
             let _ = tell.send(());
-            if ok {
-                asked.insert(key, true);
+            if ok && asked.insert(key, true) == Some(false) {
+                REVISION.fetch_add(1, Ordering::SeqCst);
             }
         });
         if thread.is_err() {
             // Nothing was asked, so nothing is known: stay on the default, and leave the path to a later question.
+            REVISION.fetch_add(1, Ordering::SeqCst);
             return false;
         }
         if told.recv_timeout(wait).is_ok() {
@@ -62,14 +67,16 @@ mod native {
         let answered = told.try_recv().is_ok();
         if !answered {
             asked.insert(path.to_owned(), false);
+            REVISION.fetch_add(1, Ordering::SeqCst);
         }
         answered
     }
 
-    /// Whether `path` was found silent and has not answered since. Asks nothing. A path whose probe could not start is
-    /// not recorded, so it reads as not silent and is asked again by the next caller.
-    pub(crate) fn is_silent(path: &str) -> bool {
-        asked().get(path) == Some(&false)
+    /// Changes when a path is given up on, when a silent one answers and when a question could not be asked. Read it
+    /// before resolving a file and cache the result under it: a default that stood in for the file is then never found
+    /// again once the file might resolve. Asks nothing.
+    pub(crate) fn revision() -> u64 {
+        REVISION.load(Ordering::SeqCst)
     }
 
     #[test]
@@ -78,21 +85,24 @@ mod native {
         let (answer, server) = mpsc::channel();
         let server = Mutex::new(server);
         let found = move || server.lock().unwrap().recv().is_ok_and(|ok| ok);
+        let unasked = revision();
         assert!(!answers_within(path, Duration::from_millis(20), Duration::ZERO, found), "given up");
-        assert!(is_silent(path));
+        let silent = revision();
+        assert_ne!(silent, unasked, "a default cached before the question is not found again");
         // Asking again neither waits nor starts another question.
         assert!(!answers_within(path, Duration::MAX, Duration::ZERO, || false));
         // The system reports the server as gone; the next question finds the file.
         answer.send(false).unwrap();
         answer.send(true).unwrap();
-        while is_silent(path) {
+        while !answers_within(path, Duration::MAX, Duration::ZERO, || false) {
             std::thread::yield_now();
         }
+        assert_ne!(revision(), silent, "a default cached while silent is not found again");
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use native::{answers, is_silent};
+pub(crate) use native::{answers, revision};
 
 /// The web build has no servers to wait for.
 #[cfg(target_arch = "wasm32")]
@@ -101,6 +111,6 @@ pub(crate) fn answers(_: &str) -> bool {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn is_silent(_: &str) -> bool {
-    false
+pub(crate) fn revision() -> u64 {
+    0
 }

@@ -147,22 +147,22 @@ fn byte(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-/// Resolve a custom ICC file only when its working-space setting changes, or when its server starts answering after
-/// the built-in converter stood in for it, not every pointer frame.
+/// Resolve a custom ICC file only when its working-space setting changes, or when its server stops or starts answering
+/// (the built-in converter stands in for it meanwhile), not every pointer frame.
 fn working_cmyk_converter(app: &PhotocraftApp) -> craft::cms::convert::CmykConverter {
     let color = app.session.color();
     let spec = &color.settings.working_cmyk;
     let key = egui::Id::unique("Info working CMYK converter");
-    if let Some((stored, silent, converter)) = app.ctx().data(|data| data.get_temp::<(String, bool, craft::cms::convert::CmykConverter)>(key))
+    // Read before the converter is built, so one built from the stand-in is not kept once the file answers.
+    let revision = color.working_space_revision();
+    if let Some((stored, at, converter)) = app.ctx().data(|data| data.get_temp::<(String, u64, craft::cms::convert::CmykConverter)>(key))
         && stored == *spec
-        && silent == color.working_space_silent(photocraft_doc::ColorMode::Cmyk)
+        && at == revision
     {
         return converter;
     }
     let converter = photocraft_engine::sampler_cmds::working_cmyk(&app.session);
-    // Read after the converter was built: that is when a first question gives up on the file.
-    let silent = color.working_space_silent(photocraft_doc::ColorMode::Cmyk);
-    app.ctx().data_mut(|data| data.insert_temp(key, (spec.clone(), silent, converter.clone())));
+    app.ctx().data_mut(|data| data.insert_temp(key, (spec.clone(), revision, converter.clone())));
     converter
 }
 

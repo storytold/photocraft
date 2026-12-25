@@ -6,7 +6,8 @@
 //! smart object (recorded as a smart filter, re-run on re-render while the plug-in is installed).
 //! Runs respect the selection and are one undo step.
 
-use std::sync::Mutex;
+use std::collections::BTreeSet;
+use std::sync::{Mutex, MutexGuard};
 
 use photocraft_doc::{LayerContent, SmartFilter};
 use photocraft_plugins::{Plugin, registry};
@@ -332,6 +333,8 @@ fn install(_s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, format!("a plug-in with id {:?} is already installed", plugin.id())));
     }
     persist_plugin(plugin.id(), &bytes, [existing.as_ref().and_then(|p| p.source()), plugin.source()])?;
+    let mut load = folder_load();
+    load.keep(plugin.id());
     Ok(describe(&registry::install(plugin)))
 }
 
@@ -345,9 +348,48 @@ fn load_path_bytes(_: &str) -> Result<(Plugin, Vec<u8>)> {
     Err(EngineError::Other("installing from a path is not available on the web; pass the module as base64 `data`".into()))
 }
 
-/// The plug-in folder last loaded from the preferences, what happened, and the number of the load that is
-/// to report it (a later load of any folder, the same one included, takes the next number).
-static FOLDER: Mutex<Option<(String, Value, u64)>> = Mutex::new(None);
+/// The last load of a plug-in folder. Installing and removing hold its lock, so a load that ends late sees them.
+struct FolderLoad {
+    /// Empty before the first load and when the next preference application is to load again.
+    folder: String,
+    /// What happened (`null`: nothing to report).
+    report: Value,
+    /// The number of the load that is to report; every load takes the next one, so an older one finds itself outdated.
+    generation: u64,
+    /// Whether that load still runs.
+    running: bool,
+    /// Plug-ins installed or removed by command while it runs: the later choice, which the load leaves alone.
+    kept: BTreeSet<String>,
+}
+
+static FOLDER: Mutex<FolderLoad> = Mutex::new(FolderLoad { folder: String::new(), report: Value::Null, generation: 0, running: false, kept: BTreeSet::new() });
+
+fn folder_load() -> MutexGuard<'static, FolderLoad> {
+    FOLDER.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl FolderLoad {
+    /// Begins a load of `folder`, outdating one still running, and returns its number.
+    fn begin(&mut self, folder: &str) -> u64 {
+        let generation = self.generation + 1;
+        *self = Self { folder: folder.into(), report: json!({"folder": folder, "loading": true}), generation, running: true, kept: BTreeSet::new() };
+        generation
+    }
+
+    /// Ends the running load with `report`.
+    fn end(&mut self, report: Value) {
+        self.report = report;
+        self.running = false;
+        self.kept.clear();
+    }
+
+    /// Notes that a command installed or removed `id`.
+    fn keep(&mut self, id: &str) {
+        if self.running {
+            self.kept.insert(id.into());
+        }
+    }
+}
 
 /// Loads the Plug-ins preference folder (`*.wasm`) when it is enabled and has changed since the
 /// last load. Called whenever preferences are applied (startup, `prefs.set`). Native only.
@@ -355,16 +397,20 @@ static FOLDER: Mutex<Option<(String, Value, u64)>> = Mutex::new(None);
 pub(crate) fn sync_prefs(s: &Session) {
     let pi = &s.prefs().plug_ins;
     let folder = pi.additional_plugins_folder.trim();
+    let mut load = folder_load();
     if !pi.use_additional_plugins_folder || folder.is_empty() {
+        // A folder still loading is not wanted any more; plug-ins already installed stay.
+        if load.running {
+            load.folder.clear();
+            load.end(Value::Null);
+        }
         return;
     }
-    let mut last = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
-    if last.as_ref().is_some_and(|(f, _, _)| f == folder) {
+    if load.folder == folder {
         return;
     }
-    let generation = last.as_ref().map_or(1, |(_, _, g)| g + 1);
-    *last = Some((folder.to_string(), json!({"folder": folder, "loading": true}), generation));
-    drop(last);
+    let generation = load.begin(folder);
+    drop(load);
     load_folder_briefly(folder.to_string(), generation);
 }
 
@@ -385,9 +431,10 @@ fn load_folder_briefly(folder: String, generation: u64) {
             // No worker will replace the "loading" report. Keep the reason, and file it under no folder (the setting is
             // never empty here), so the next preference application loads the folder again.
             let report = json!({"folder": folder, "error": format!("could not start loading the folder: {e}")});
-            let mut last = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(entry) = last.as_mut().filter(|(f, _, g)| *f == folder && *g == generation) {
-                *entry = (String::new(), report, generation);
+            let mut load = folder_load();
+            if load.running && load.generation == generation {
+                load.folder.clear();
+                load.end(report);
             }
         }
     }
@@ -398,12 +445,13 @@ fn load_folder_briefly(folder: String, generation: u64) {
     finish(&folder, generation, read(&folder));
 }
 
-/// Installs what load number `generation` of `folder` read and keeps its report, unless a later load was
-/// started meanwhile: that one owns the installed plug-ins and the report.
+/// Installs what load number `generation` of `folder` read and keeps its report, unless the folder was given up or a
+/// later load was started meanwhile. Plug-ins a command installed or removed meanwhile are left as they are.
 fn finish(folder: &str, generation: u64, loaded: std::result::Result<Loaded, String>) {
-    let mut last = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, r, _)) = last.as_mut().filter(|(f, _, g)| f == folder && *g == generation) {
-        *r = report_of(folder, loaded);
+    let mut load = folder_load();
+    if load.running && load.generation == generation {
+        let report = report_of(folder, loaded, &load.kept);
+        load.end(report);
     }
 }
 
@@ -416,9 +464,10 @@ fn read(folder: &str) -> std::result::Result<Loaded, String> {
     registry::read_folder(std::path::Path::new(folder)).map_err(|e| e.to_string())
 }
 
-/// Installs `loaded` and describes the result.
+/// Installs `loaded` without the plug-ins in `kept` and describes the result.
 #[cfg(not(target_arch = "wasm32"))]
-fn install_report(folder: &str, loaded: Loaded) -> Value {
+fn install_report(folder: &str, mut loaded: Loaded, kept: &BTreeSet<String>) -> Value {
+    loaded.plugins.retain(|p| !kept.contains(p.id()));
     let r = loaded.install();
     json!({"folder": folder, "loaded": r.loaded, "failed": r.failed.iter().map(|(f, e)| json!({"file": f, "error": e})).collect::<Vec<_>>()})
 }
@@ -432,13 +481,13 @@ fn read(_: &str) -> std::result::Result<Loaded, String> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn install_report(_: &str, loaded: Loaded) -> Value {
+fn install_report(_: &str, loaded: Loaded, _: &BTreeSet<String>) -> Value {
     match loaded {}
 }
 
-fn report_of(folder: &str, loaded: std::result::Result<Loaded, String>) -> Value {
+fn report_of(folder: &str, loaded: std::result::Result<Loaded, String>, kept: &BTreeSet<String>) -> Value {
     match loaded {
-        Ok(loaded) => install_report(folder, loaded),
+        Ok(loaded) => install_report(folder, loaded, kept),
         Err(e) => json!({"folder": folder, "error": e}),
     }
 }
@@ -453,10 +502,10 @@ fn reload(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let loaded = read(&folder).map_err(EngineError::Other)?;
     // Under the lock, and as a new load: one still running for the preference folder must not install over this one.
-    let mut last = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
-    let generation = last.as_ref().map_or(1, |(_, _, g)| g + 1);
-    let report = install_report(&folder, loaded);
-    *last = Some((folder, report.clone(), generation));
+    let mut load = folder_load();
+    load.begin(&folder);
+    let report = install_report(&folder, loaded, &BTreeSet::new());
+    load.end(report.clone());
     Ok(report)
 }
 
@@ -471,7 +520,7 @@ pub fn specs() -> Vec<CommandSpec> {
             params: "{}",
             enabled: always,
             run: |_, _| {
-                let folder = FOLDER.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, r, _)| r.clone());
+                let folder = folder_load().report.clone();
                 Ok(json!({"plugins": registry::list().iter().map(|p| describe(p)).collect::<Vec<_>>(), "folder": folder}))
             },
             journal: false,
@@ -499,6 +548,8 @@ pub fn specs() -> Vec<CommandSpec> {
                     return Err(err(photocraft_plugins::Error::NotFound(id.into())));
                 };
                 unpersist_plugin(id, existing.source())?;
+                let mut load = folder_load();
+                load.keep(id);
                 registry::remove(id);
                 Ok(json!({"removed": id}))
             },
