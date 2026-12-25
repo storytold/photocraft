@@ -173,6 +173,36 @@ fn a_hidden_locked_or_group_layer_does_not_refuse_the_stroke() {
     }
 }
 
+/// #31672: with a hidden adjustment layer of the dropdown's kind active the press is refused with an alert, by a stroke
+/// and by "Choose an object", and its mask and the history stay.
+#[test]
+fn a_hidden_adjustment_layer_of_the_same_kind_refuses_the_press() {
+    let mut app = app();
+    stroke(&mut app, 100.0);
+    let id = active(&app).id.0;
+    app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
+    let before = (layers(&app), steps(&app), mask_at(&app, 100, 30));
+    for choose in [false, true] {
+        app.ui.tool_options.adjustment_brush_choose_object = choose;
+        stroke(&mut app, 30.0);
+        assert_eq!(alerts(&app), ["Could not use the adjustment brush because the target layer is hidden."], "choose {choose}");
+        assert_eq!((layers(&app), steps(&app), mask_at(&app, 100, 30)), before, "choose {choose}");
+        let alert = app.framework.dialogs.open_dialogs().first().map(|d| d.id).unwrap();
+        let ctx = app.ctx().clone();
+        crate::dialogs::confirm(&mut app, &ctx, alert).unwrap();
+    }
+    // The ⌥-click of "Choose an object" only samples a colour.
+    tool_event(&mut app, ToolEvent::Down { x: 100.0, y: 30.0, pressure: 1.0 }, Modifiers::ALT);
+    tool_event(&mut app, ToolEvent::Up { x: 100.0, y: 30.0 }, Modifiers::ALT);
+    assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
+    assert_eq!(steps(&app), before.1);
+
+    app.ui.tool_options.adjustment_brush_choose_object = false;
+    app.run("layer.setProps", json!({"layer": id, "visible": true})).unwrap();
+    stroke(&mut app, 30.0);
+    assert!(mask_at(&app, 100, 30) > 0.98, "shown again, it paints");
+}
+
 #[test]
 fn selecting_an_adjustment_layer_sets_the_dropdown() {
     let mut app = app();

@@ -92,6 +92,28 @@ fn layer_names_count_per_label() {
     assert_eq!(active(&s).name, "Levels 2");
 }
 
+/// #31672: a stroke or an object never changes the mask of a hidden adjustment layer. Another kind still makes its own layer.
+#[test]
+fn a_hidden_adjustment_layers_mask_is_not_painted() {
+    let mut s = doc();
+    s.execute(CMD, dab("levels")).unwrap();
+    s.execute("layer.setProps", json!({"visible": false})).unwrap();
+    let before = (layer_count(&s), past(&s));
+    for target in [json!({"points": [[200, 200]]}), json!({"point": [200, 200]}), json!({"rect": [100, 100, 300, 300]})] {
+        let mut p = target.clone();
+        p["kind"] = json!("levels");
+        let e = s.execute(CMD, p).unwrap_err().to_string();
+        assert!(e.contains("the target layer is hidden"), "{target}: {e}");
+        assert_eq!((layer_count(&s), past(&s)), before, "{target}");
+        assert_eq!(mask_at(&s, 200, 200), 0.0, "{target}");
+    }
+    assert_eq!(s.execute(CMD, dab("curves")).unwrap()["created"], json!(true));
+
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("layer.setProps", json!({"visible": true})).unwrap();
+    assert_eq!(s.execute(CMD, dab("levels")).unwrap()["created"], json!(false), "shown again, it paints");
+}
+
 #[test]
 fn the_selection_becomes_the_mask_and_the_dab_is_not_clipped_to_it() {
     let mut s = doc();
