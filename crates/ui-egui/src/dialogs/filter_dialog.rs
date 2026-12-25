@@ -2181,6 +2181,9 @@ pub(super) fn finish(
     // this run finishes. A recorded step editor must never change it.
     let held_batch_output = (cmd == BATCH_COMMAND).then(|| saved_batch_output(ctx));
     let outcome = crate::actions::run_step_dialog(app, result.id, &cmd, params.clone());
+    if outcome.is_ok() && cmd == "type.warpText" && !crate::type_tool::mask_editing(app) {
+        crate::type_tool::name_edit_history(app);
+    }
     if outcome.is_ok()
         && let Some(before) = held_flatten
     {
