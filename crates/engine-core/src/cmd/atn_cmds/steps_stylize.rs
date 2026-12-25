@@ -185,23 +185,33 @@ pub(super) fn to(id: &str, p: &Value) -> Option<Descriptor> {
     for Field(key, param, kind) in fields {
         // Imports materialize Photoshop's defaults. Native commands retain their own defaults.
         let default = match (id, *param) {
-            ("filter.pixelate.mosaic", "cellSize") => json!(10),
             ("filter.stylize.traceContour", "edge") => json!("lower"),
             _ => kind.default(),
         };
         let mut value = p.get(param).filter(|v| !v.is_null()).unwrap_or(&default).clone();
-        // The native command rounds the tile count, so a fractional dialog value plays as the whole one.
-        if (id, *param) == ("filter.stylize.tiles", "count")
+        // The native commands round the tile count and the size of the dots, so a fraction plays as the whole number.
+        if matches!((id, *param), ("filter.stylize.tiles", "count") | ("filter.pixelate.pointillize", "cellSize"))
             && let Some(n) = value.as_f64().filter(|n| n.is_finite())
         {
             value = json!(n.round());
         }
-        // Extrude runs with the closest allowed size and depth, so the file holds that one. A fraction is still refused.
-        if matches!((id, *param), ("filter.stylize.extrude", "size" | "depth"))
-            && let Kind::Long(_, min, max) = kind
-            && let Some(n) = value.as_f64().filter(|n| n.fract() == 0.0)
+        // These run with the closest allowed values, so the file holds those. A fraction of a whole number is still refused.
+        let range = match kind {
+            Kind::Long(_, min, max) => Some((f64::from(*min), f64::from(*max))),
+            Kind::Pixels(_, min, max) => Some((*min, *max)),
+            _ => None,
+        };
+        let limited = matches!(
+            (id, *param),
+            ("filter.stylize.extrude", "size" | "depth")
+                | ("filter.stylize.tiles", "count" | "maxOffset")
+                | ("filter.pixelate.mosaic" | "filter.pixelate.pointillize", "cellSize")
+        );
+        if limited
+            && let Some((min, max)) = range
+            && let Some(n) = value.as_f64().filter(|n| n.is_finite() && (n.fract() == 0.0 || matches!(kind, Kind::Pixels(..))))
         {
-            value = json!(n.clamp(f64::from(*min), f64::from(*max)));
+            value = json!(n.clamp(min, max));
         }
         d = d.with(key, kind.write(&value)?);
     }

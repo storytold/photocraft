@@ -48,6 +48,9 @@ pub(crate) const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
 pub(crate) const GLOBAL_LIGHT: &str = "layer.layerStyle.globalLight";
 /// The Radius Round Corners' dialog opens at, in px.
 const ROUND_CORNERS_RADIUS: f64 = 10.0;
+const MOSAIC: &str = "filter.pixelate.mosaic";
+/// The Cell Size Mosaic's dialog opens at the first time, in px.
+const MOSAIC_CELL_SIZE: f64 = 10.0;
 const CONVERT_PROFILE: &str = "edit.convertToProfile";
 const CONVERT_DITHER_ENABLED: &str = "__convertDitherEnabled";
 const CONVERT_FLATTEN_ENABLED: &str = "__convertFlattenEnabled";
@@ -56,14 +59,15 @@ pub(crate) const MATCH_COLOR_DESTINATION: &str = "__matchColorDestination";
 /// The key of the document id Lens Blur captures at open (see [`validate_lens_blur_document`]).
 const LENS_BLUR_DOCUMENT: &str = "lensBlurDocument";
 
-/// Round Corners' radius is required by the command (no default), so the dialog opens at 10 px: at the
-/// range's 1 px minimum the first preview would show almost no rounding (#9820).
-fn round_corners_default(command: &str, p: &mut Param) {
-    if command == "shape.roundCorners"
-        && p.key == "radius"
-        && let ParamKind::Range { default, .. } = &mut p.kind
-    {
+/// What a row opens at the first time where the command has no such default. Round Corners' radius is required by the
+/// command, so the dialog opens at 10 px: at the range's 1 px minimum the first preview would show almost no rounding
+/// (#9820). The command of Mosaic runs with 2 px without a size, and its dialog opens at 10 (#31136).
+fn first_value(command: &str, p: &mut Param) {
+    let ParamKind::Range { default, .. } = &mut p.kind else { return };
+    if command == "shape.roundCorners" && p.key == "radius" {
         *default = ROUND_CORNERS_RADIUS;
+    } else if filter_of(command) == MOSAIC && p.key == "cellSize" {
+        *default = MOSAIC_CELL_SIZE;
     }
 }
 
@@ -270,11 +274,16 @@ pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
         let whole: fn(f64) -> f64 = if params.get("preserve").and_then(Value::as_str) == Some("roundness") { f64::floor } else { f64::round };
         return rounded_radius_factor(r, k, whole);
     }
-    // Mosaic rounds its cells to whole pixels: 10 px cells at k = 4 became 3 proxy px = 12 px.
-    // Divide the cell size evenly instead.
+    // Mosaic and Pointillize run with whole pixels: 10 px cells at k = 4 became 3 proxy px = 12 px.
+    // Divide the size they run with evenly instead.
+    let whole: fn(f64) -> f64 = match command {
+        MOSAIC => f64::trunc,
+        "filter.pixelate.pointillize" => f64::round,
+        _ => return k,
+    };
     match params.get("cellSize").and_then(Value::as_f64) {
-        Some(v) if command == "filter.pixelate.mosaic" && v.is_finite() && v >= 1.0 => {
-            let cell = v.round().min(f64::from(u32::MAX)) as u32;
+        Some(v) if v.is_finite() && v >= 1.0 => {
+            let cell = whole(v).min(f64::from(u32::MAX)) as u32;
             (1..=k).rev().find(|d| cell.is_multiple_of(*d)).unwrap_or(1)
         }
         _ => k,
@@ -595,7 +604,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 return scale_effects_row(p);
             }
             p = range_unit(command, p);
-            round_corners_default(command, &mut p);
+            first_value(command, &mut p);
             dust_and_scratches_scale(command, &mut p);
             if let ParamKind::Choice { options, .. } = &mut p.kind {
                 // The profile menus also list the profiles installed in the system, by description.
@@ -1490,6 +1499,10 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
         recorded
     };
     overlay(&params, recorded, &mut opening);
+    // A Mosaic filter recorded without a size renders with the 2 px of the command.
+    if command == MOSAIC && !recorded.contains_key("cellSize") {
+        opening.set("cellSize", 2.0);
+    }
     if command == rows::RADIAL_BLUR
         && let Some(center) = radial_center_percent(recorded)
     {

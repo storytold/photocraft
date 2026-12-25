@@ -27,7 +27,57 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     // A scripted Dust & Scratches past the dialog's range runs with the closest allowed value (#29584).
     ("filter.noise.dustAndScratches", "radius"),
     ("filter.noise.dustAndScratches", "threshold"),
+    // Scripted Smart Sharpen (#32085), Smart Blur (#32002), Shape Blur (#31921), Tiles (#32175), Mosaic (#31135),
+    // Pointillize (#31660) and Radial Blur (#30151), see `use_closest_allowed`.
+    ("filter.sharpen.smartSharpen", "amount"),
+    ("filter.sharpen.smartSharpen", "radius"),
+    ("filter.sharpen.smartSharpen", "reduceNoise"),
+    ("filter.blur.smartBlur", "radius"),
+    ("filter.blur.smartBlur", "threshold"),
+    ("filter.blur.shapeBlur", "radius"),
+    ("filter.stylize.tiles", "count"),
+    ("filter.stylize.tiles", "maxOffset"),
+    ("filter.pixelate.mosaic", "cellSize"),
+    ("filter.pixelate.pointillize", "cellSize"),
+    ("filter.blur.radialBlur", "amount"),
+    ("filter.blur.radialBlur", "centerX"),
+    ("filter.blur.radialBlur", "centerY"),
 ];
+
+/// Puts the closest allowed value in the place of one past its documented range, before the filter runs, so that the
+/// reply and a new smart filter hold the value that was used. Only for the filters that are named here: a Lens Flare
+/// centre, for one, stays off the canvas. Mosaic and the amount of Radial Blur cut a fraction off, Pointillize rounds it.
+pub(crate) fn use_closest_allowed(id: &str, params: &mut Value) {
+    let runs_with_closest = matches!(
+        id,
+        "filter.sharpen.smartSharpen"
+            | "filter.blur.smartBlur"
+            | "filter.blur.shapeBlur"
+            | "filter.blur.radialBlur"
+            | "filter.pixelate.mosaic"
+            | "filter.pixelate.pointillize"
+            | "filter.stylize.tiles"
+    );
+    if !runs_with_closest {
+        return;
+    }
+    let (Some(schema), Some(map)) = (crate::commands::find(id).and_then(crate::param_schema::of), params.as_object_mut()) else { return };
+    for (_, key) in DIALOG_RANGES.iter().filter(|(command, _)| *command == id) {
+        if let (Some(value), Some((min, max))) = (map.get_mut(*key), schema.param(key).and_then(|param| param.range()))
+            && let Some(given) = value.as_f64()
+        {
+            let whole = match (id, *key) {
+                ("filter.pixelate.mosaic", _) | ("filter.blur.radialBlur", "amount") => given.trunc(),
+                ("filter.pixelate.pointillize", _) => given.round(),
+                _ => given,
+            };
+            let used = whole.clamp(min, max);
+            if used != given {
+                *value = Value::from(used);
+            }
+        }
+    }
+}
 
 /// The commands whose values are checked against their schema: the pixel filters (the gallery
 /// filters have their own typed catalogue, checked in `gallery_cmds`) and the adjustments.

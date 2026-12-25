@@ -166,7 +166,7 @@ const PARAMS: &[(&str, Build)] = &[
     ("filter.pixelate.fragment", |_| FilterParams::Fragment),
     ("filter.pixelate.mezzotint", |p| FilterParams::Mezzotint { kind: choice(p, "type", "fineDots", MEZZOTINT_TYPES, MezzotintType::FineDots), seed: seed(p) }),
     ("filter.pixelate.pointillize", |p| FilterParams::Pointillize {
-        cell_size: f(p, "cellSize", 5.0).clamp(3.0, 300.0),
+        cell_size: f(p, "cellSize", 5.0).round().clamp(3.0, 300.0),
         seed: seed(p),
         background: colour(p, "background", WHITE),
     }),

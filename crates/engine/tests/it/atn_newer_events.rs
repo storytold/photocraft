@@ -1012,7 +1012,7 @@ fn radius_only_shape_blur_roundtrips_and_changes_pixels_including_default() {
         let blurred = photocraft_compose::flatten(&s.active().unwrap().doc).into_px();
         assert_ne!(blurred, pixels);
         let mut direct = impulse_fixture();
-        direct.execute("filter.blur.shapeBlur", json!({"radius": radius.unwrap_or(10.0)})).unwrap();
+        direct.execute("filter.blur.shapeBlur", json!({"radius": radius.unwrap_or(5.0)})).unwrap();
         assert_eq!(blurred, photocraft_compose::flatten(&direct.active().unwrap().doc).px);
         assert!(s.undo());
         assert_eq!(s.active().unwrap().doc, before);

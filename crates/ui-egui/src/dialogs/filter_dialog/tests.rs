@@ -1418,6 +1418,9 @@ fn proxy_previews_scale_only_lengths() {
     assert_eq!(preview_factor("filter.pixelate.mosaic", &json!({"cellSize": 40.0}), 4), 4);
     assert_eq!(preview_factor("filter.pixelate.mosaic", &json!({"cellSize": 7.0}), 4), 1);
     assert_eq!(preview_factor("filter.pixelate.mosaic", &json!({"cellSize": "x"}), 4), 4);
+    // It runs a remembered 8.6 as 8 (#31135), and Pointillize runs it as 9 (#31660).
+    assert_eq!(preview_factor("filter.pixelate.mosaic", &json!({"cellSize": 8.6}), 4), 4);
+    assert_eq!(preview_factor("filter.pixelate.pointillize", &json!({"cellSize": 8.6}), 4), 1);
     let (k, diff) = error("filter.pixelate.mosaic", json!({"cellSize": 10.0}));
     assert!(k == 2 && diff < 0.01, "Mosaic: {diff}");
     // Roundness at a fractional radius: at 6.5 px, k = 3 reaches floor(2.17) = 2 proxy px along an
@@ -1631,7 +1634,8 @@ fn smart_object_curves_preview_keeps_its_size_on_a_reduced_proxy() {
 #[test]
 fn proxy_previews_never_clamp_pixel_sized_params() {
     let pointillize = |c: f64| preview_factor("filter.pixelate.pointillize", &json!({"cellSize": c}), 4);
-    assert_eq!((pointillize(5.0), pointillize(7.0), pointillize(12.0), pointillize(300.0)), (1, 2, 4, 4));
+    // Its cells are whole pixels and divide evenly (#31660).
+    assert_eq!((pointillize(5.0), pointillize(8.0), pointillize(12.0), pointillize(300.0)), (1, 2, 4, 4));
     assert_eq!(preview_factor("filter.pixelate.crystallize", &json!({"cellSize": 10.0}), 4), 3);
     assert_eq!(preview_factor("filter.pixelate.colorHalftone", &json!({"maxRadius": 8.0}), 4), 2);
     assert_eq!(preview_factor("filter.blur.gaussianBlur", &json!({"radius": 8.0}), 4), 4, "unclamped filters keep the proxy");
