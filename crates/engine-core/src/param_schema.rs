@@ -39,8 +39,9 @@ pub fn of(spec: &CommandSpec) -> Option<&'static Params> {
         m
     });
     let (doc, parsed) = schemas.get(spec.id)?;
-    // The registered spec (the common case), or another spec with the same id and doc.
-    if *doc != spec.params {
+    // The registered spec (the common case), or another spec with the same id and doc. The live registry decides, so
+    // after a conflicting install no doc is returned, parsed or not.
+    if *doc != spec.params || !crate::commands::find(spec.id).is_some_and(|c| c.params == spec.params) {
         return None;
     }
     parsed.get_or_init(|| Params::parse(doc)).as_ref()
