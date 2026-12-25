@@ -430,7 +430,7 @@ pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
         align: false,
         interpolation: None,
     };
-    // Baked from the colours as given, then converted once to the document's mode (`fill_in_mode`).
+    // Baked from the colours as given (in Grayscale from their tones), then converted once to the document's mode.
     let fill = fill_in_mode(with_default_method(fill), doc.mode);
     let mut l = Layer::new(doc.next_layer_name("Gradient Fill"), LayerContent::Fill(fill));
     l.opacity = opacity;
@@ -723,7 +723,7 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         let d = s.active().ok_or(EngineError::NoDocument)?;
         (d.doc.layer(id).cloned().ok_or(EngineError::NoLayer(id))?, d.doc.bounds())
     };
-    let new = apply_set(&layer, &fill, canvas, p, fg, bg)?;
+    let new = DocTones::of(s).edited(apply_set(&layer, &fill, canvas, p, fg, bg)?, &fill);
     // A midpoint's drag records a state even where it leaves the gradient as it was (#17495), and so does a colour
     // stop's drag that ends back where it was, off the line short of its tear-off (#17498), and an elliptical ratio
     // drag outward past the radius (#18676).
@@ -816,14 +816,10 @@ impl Gesture {
 }
 
 fn replace_fill(s: &mut Session, id: LayerId, label: &str, new: Fill) -> Result<()> {
-    let new = {
+    {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
         check_pixels_unlocked(doc, id)?;
-        match doc.layer(id).map(|l| &l.content) {
-            Some(LayerContent::Fill(old)) => DocTones::of(s).edited(new, old),
-            _ => new,
-        }
-    };
+    }
     s.edit(label, |doc, _| {
         let mode = doc.mode;
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
@@ -998,7 +994,7 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     let gesture = Gesture::of(STOP, p, &[Gesture::ChangeStopColor, Gesture::ChangeOpacityStopOpacity])?;
     let (fill, _) = gradient_of(s, id, STOP)?;
-    let new = apply_stop(&fill, p, s.tools.foreground, s.tools.background)?;
+    let new = DocTones::of(s).edited(apply_stop(&fill, p, s.tools.foreground, s.tools.background)?, &fill);
     if new != fill {
         let label = gesture.map_or_else(|| edit_history_label(&fill, &new, None), Gesture::label);
         replace_fill(s, id, label, new)?;

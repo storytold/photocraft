@@ -76,6 +76,9 @@ fn red_to_blue_has_the_measured_tones() {
                 }
                 let got = level(params);
                 assert!((got[0] - red).abs() <= 1.0 && (got[10] - blue).abs() <= 1.0, "Gray {depth}, {method}: {got:?}, Edit > Fill {red} and {blue}");
+                // Classic blends the two grays, also where it fades.
+                let middle = (red + blue) / 2.0;
+                assert!(method != "classic" || (got[5] - middle).abs() <= 1.5, "Gray {depth}, {fade}: {got:?}, halfway is {middle}");
             }
         }
     }

@@ -132,9 +132,35 @@ fn a_grayscale_document_blends_the_tones_of_the_colours() {
         let read = s.execute(GET, json!({"layer": id.0})).unwrap();
         s.execute(SET, json!({"layer": id.0, "stops": read["stops"]})).unwrap();
         assert_eq!(fill(&s.active().unwrap().doc, id), &before, "Gray {depth}");
+        // So does setting the colours it was made with again, without a History step.
+        let steps = s.active().unwrap().history.entries().len();
+        s.execute(SET, json!({"layer": id.0, "stops": stops})).unwrap();
+        assert_eq!(s.active().unwrap().history.entries().len(), steps, "Gray {depth}: the same colours change nothing");
         // A colour set later takes its tone too.
         s.execute(SET, json!({"layer": id.0, "stops": [[0, "#0000ff"], [1, "#ff0000"]]})).unwrap();
         let swapped = red(&s.active().unwrap().doc, 100);
         assert!((swapped - got[10]).abs() <= 1.0, "Gray {depth}: blue is {swapped} as the first stop, {} as the last", got[10]);
     }
+}
+
+/// #32934: a layer from a file made before keeps its tones when a stop moves; only a new colour gets the new tone.
+#[test]
+fn an_edit_keeps_the_tones_of_the_colours_a_gray_layer_has() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 800, "height": 600, "mode": "gray", "background": "white"})).unwrap();
+    let create = json!({"from": [100, 300], "to": [700, 300], "stops": [[0, "#000000"], [1, "#ffffff"]], "dither": false});
+    let id = LayerId(s.execute(CREATE, create).unwrap()["layer"].as_u64().unwrap());
+    s.edit("As an older file has it", |doc, _| {
+        let layer = doc.layer_mut(id).unwrap();
+        let LayerContent::Fill(Fill::Gradient { stops, interpolation: Some(src), .. }) = &mut layer.content else { panic!("a kept gradient") };
+        src.stops = vec![(0.0, photocraft_color::Color::rgb(1.0, 0.0, 0.0)), (1.0, photocraft_color::Color::rgb(0.0, 0.0, 1.0))];
+        *stops = photocraft_io::gradient_bake::bake_interpolation(src).into_iter().map(|(t, c)| (t, c.in_mode(doc.mode))).collect();
+        Ok(())
+    })
+    .unwrap();
+    let old = red(&s.active().unwrap().doc, 100);
+    s.execute(SET, json!({"layer": id.0, "stops": [[0, "#ff0000"], [0.8, "#0000ff"]]})).unwrap();
+    assert_eq!(red(&s.active().unwrap().doc, 100), old, "a moved blue leaves red alone");
+    s.execute(SET, json!({"layer": id.0, "stops": [[0, "#ff0000"], [0.8, "#00ff00"]]})).unwrap();
+    assert_eq!(red(&s.active().unwrap().doc, 100), old, "a new second colour leaves red alone");
 }

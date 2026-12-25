@@ -4,12 +4,12 @@ use photocraft_color::{Color, ColorMode, SampleType};
 use photocraft_doc::Fill;
 use photocraft_io::gradient_bake;
 
-use super::source_view;
+use super::{fill_in_mode, source_view};
 use crate::Session;
 use crate::color_cmds::SwatchGray;
 
 /// How the active document takes a gradient's colour stops. In an 8- or 16-bit Grayscale document each colour becomes
-/// the gray Edit > Fill paints it with ([`crate::color_cmds::swatch_in_doc`]) before the ramp is blended, so red to blue
+/// the gray, to the nearest 8-bit level, that Edit > Fill paints it with ([`crate::color_cmds::swatch_in_doc`]) before the ramp is blended, so red to blue
 /// runs evenly from one tone to the other, as the reference application's does. A gray stop keeps its level. Other
 /// documents, and 32-bit Grayscale (not measured), keep the stops as they are.
 pub struct DocTones(Option<SwatchGray>);
@@ -35,36 +35,51 @@ impl DocTones {
     }
 
     pub fn stops(&self, stops: Vec<(f32, Color)>) -> Vec<(f32, Color)> {
-        stops.into_iter().map(|(t, c)| (t, self.color(c))).collect()
+        self.stops_except(stops, &[])
+    }
+
+    /// [`Self::stops`], with the colours in `kept` as they are.
+    fn stops_except(&self, stops: Vec<(f32, Color)>, kept: &[Color]) -> Vec<(f32, Color)> {
+        stops.into_iter().map(|(t, c)| (t, if kept.contains(&c) { c } else { self.color(c) })).collect()
     }
 
     /// A gradient fill with its colours converted; one that keeps its own stops ([`source_view`]) has those converted
     /// and is baked again.
-    pub fn fill(&self, mut f: Fill) -> Fill {
+    pub fn fill(&self, f: Fill) -> Fill {
+        self.fill_except(f, &[])
+    }
+
+    fn fill_except(&self, mut f: Fill, kept: &[Color]) -> Fill {
         if self.0.is_none() {
             return f;
         }
         if let Fill::Gradient { stops, opacity_stops, interpolation, .. } = &mut f {
             if let Some(src) = interpolation {
                 let baked = gradient_bake::interpolation_matches(src, stops, opacity_stops);
-                src.stops = self.stops(std::mem::take(&mut src.stops));
+                src.stops = self.stops_except(std::mem::take(&mut src.stops), kept);
                 if baked {
                     *stops = gradient_bake::bake_interpolation(src);
                     return f;
                 }
             }
-            *stops = self.stops(std::mem::take(stops));
+            *stops = self.stops_except(std::mem::take(stops), kept);
         }
         f
     }
 
-    /// [`Self::fill`] for `new`, an edit of `old`. An edit that leaves the colour stops alone (a dragged handle, say)
-    /// keeps the tones the layer has, also in a file whose stops were converted differently.
+    /// [`Self::fill`] for `new`, an edit of `old`. The colours `old` has stay as they are: moving a stop or recolouring
+    /// another one keeps its tone, also in a file whose stops were converted differently. An edit that comes out as
+    /// `old`, such as setting the colours it was made with again, is `old` itself.
     pub fn edited(&self, new: Fill, old: &Fill) -> Fill {
         let colors = |f: &Fill| match source_view(f) {
-            Fill::Gradient { stops, .. } => stops,
+            Fill::Gradient { stops, .. } => stops.into_iter().map(|(_, c)| c).collect(),
             _ => Vec::new(),
         };
-        if self.0.is_none() || colors(&new) == colors(old) { new } else { self.fill(new) }
+        let kept = colors(old);
+        if self.0.is_none() || colors(&new).iter().all(|c| kept.contains(c)) {
+            return new;
+        }
+        let new = self.fill_except(new, &kept);
+        if fill_in_mode(new.clone(), ColorMode::Grayscale) == *old { old.clone() } else { new }
     }
 }
