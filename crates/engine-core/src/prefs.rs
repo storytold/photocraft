@@ -1092,6 +1092,8 @@ pub struct Export {
     /// Export, Save for Web, ...). The next export dialog starts there; empty until the first
     /// export, and ignored while the folder no longer exists (#10192).
     pub last_folder: String,
+    /// Use the compact Export As controls. This changes only that dialog, never Quick Export encoding.
+    pub use_legacy_export_as: bool,
 }
 
 impl Default for Export {
@@ -1107,6 +1109,7 @@ impl Default for Export {
             convert_to_srgb: true,
             png_smaller_file: false,
             last_folder: String::new(),
+            use_legacy_export_as: false,
         }
     }
 }

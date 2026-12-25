@@ -731,6 +731,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         tweak(&mut rules, path, |r| r.keep_on_reset());
     }
 
+    tweak(&mut rules, "export.useLegacyExportAs", |r| {
+        r.group("Options").label("Use legacy “Export As”").help("Use compact export controls. Quick Export settings and files are unchanged.")
+    });
+
     // JPEG, PNG and WebP have independent settings; unrelated format controls stay out of view.
     tweak(&mut rules, "export.pngSmallerFile", |r| r.shown_when("export.quickExportFormat", "png"));
     tweak(&mut rules, "export.jpegQuality", |r| r.shown_when("export.quickExportFormat", "jpg"));
