@@ -1613,6 +1613,7 @@ fn proxy_previews_never_clamp_pixel_sized_params() {
     assert_eq!((pointillize(5.0), pointillize(8.0), pointillize(12.0), pointillize(116.0)), (1, 2, 4, 4));
     // Dots of 120 px and more have no tint, so the proxy's cells stay that large as well (#31650).
     assert_eq!((pointillize(120.0), pointillize(239.0), pointillize(300.0)), (1, 1, 2));
+    assert_eq!((pointillize(119.999_999), pointillize(119.9)), (1, 4), "the filter reads 119.999999 as 120");
     assert_eq!(preview_factor("filter.pixelate.crystallize", &json!({"cellSize": 10.0}), 4), 3);
     assert_eq!(preview_factor("filter.pixelate.colorHalftone", &json!({"maxRadius": 8.0}), 4), 2);
     assert_eq!(preview_factor("filter.blur.gaussianBlur", &json!({"radius": 8.0}), 4), 4, "unclamped filters keep the proxy");

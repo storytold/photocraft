@@ -268,7 +268,8 @@ pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
     // Large Pointillize dots are not tinted, and a divided cell size must not bring the tint back (#31650).
     let plain = f64::from(photocraft_algo::POINTILLIZE_PLAIN_CELL_SIZE);
     let k = match params.get("cellSize").and_then(Value::as_f64) {
-        Some(cell) if command == "filter.pixelate.pointillize" && cell >= plain => k.min((cell / plain) as u32),
+        // The filter reads the size in 32 bits, which rounds up to the limit from just below.
+        Some(cell) if command == "filter.pixelate.pointillize" && f64::from(cell as f32) >= plain => k.min(((cell / plain) as u32).max(1)),
         _ => k,
     };
     // Mosaic rounds its cells to whole pixels: 10 px cells at k = 4 became 3 proxy px = 12 px.

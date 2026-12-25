@@ -4,6 +4,8 @@
 //! Every square of a grid holds one dot, anywhere in it. A pixel belongs to the dot with the nearest centre, so two dots
 //! that meet share a straight border. Only document coordinates decide, so tiles do not show.
 
+use std::collections::HashMap;
+
 use photocraft_raster::Surface;
 
 use super::{Ctx, Image, MAXC, Rect, hash01, native, ncol};
@@ -168,6 +170,8 @@ fn run(result: &mut [f32], n: usize, out: Rect, ctx: &Ctx, dots: &Dots, backgrou
     let mut nearest: Vec<[(i32, u32); 2]> = Vec::new();
     let mut list: Vec<Dot> = Vec::new();
     let mut colors: Vec<Option<[f32; MAXC]>> = Vec::new();
+    // Dots reach into several bands. On a layer with transparency a colour can be the average of a whole dot, so it is kept.
+    let mut averages: HashMap<(i32, i32), [f32; MAXC]> = HashMap::new();
     for (band, pixels) in result.chunks_mut(width * n * BAND as usize).enumerate() {
         if ctx.alpha && pixels.iter().skip(cc).step_by(n).all(|alpha| *alpha <= 0.0) {
             continue;
@@ -208,7 +212,8 @@ fn run(result: &mut [f32], n: usize, out: Rect, ctx: &Ctx, dots: &Dots, backgrou
             let over = slot.map(|(distance, index)| (distance < i32::MAX).then(|| (distance, list[index as usize])));
             dots.paint(&mut pixel[..cc], &bg, over, |which| {
                 let index = slot[which].1 as usize;
-                *colors[index].get_or_insert_with(|| dots.color(list[index], n, ctx, sample))
+                let color = || dots.color(list[index], n, ctx, sample);
+                *colors[index].get_or_insert_with(|| if ctx.alpha { *averages.entry(list[index].square).or_insert_with(color) } else { color() })
             });
         }
     }
