@@ -769,8 +769,6 @@ fn matches_auto_erase_foreground(brush: &BrushSettings, surf: &Surface, p0: &Str
 /// The Pencil's brush: the session brush made aliased (every pixel fully painted or untouched,
 /// dabs on the pixel grid), hard and at full flow, with the options-bar mode.
 fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
-    use photocraft_color::{ColorMode, SampleType, convert::rgb_to_gray};
-
     let mut brush = pencil_shape(with_blend_mode(s, resolve_brush(s, p, "paint.pencil")?, p, true), p)?;
     // Brush Settings shows Transfer as on for the Pencil while Pressure for Opacity is on (#20502), so its
     // jitters and other controls apply with the stored check off too (#23682). The Eraser's Pencil mode and
@@ -801,19 +799,47 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     brush.lab8_levels = colors.is_none() && !brush.erase && !block;
     if colors.is_none() {
         brush.color = pencil_gray_in_doc(s, brush.color);
-    } else if colors.is_some_and(|set| set.len() == 1)
-        && s.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::U8)
+    } else if let Some(set) = colors.filter(|set| set.len() == 1)
         && !brush.erase
         && !block
         && !flag(p, "autoErase", false)
     {
-        // A single RGB8 component takes the Pencil foreground's luma. The existing channel
-        // writeback keeps the other components intact.
-        let [r, g, b, alpha] = brush.color;
-        let gray = rgb_to_gray([r, g, b]);
-        brush.color = [gray, gray, gray, alpha];
+        pencil_one_component(s, &mut brush, set);
     }
     Ok(brush)
+}
+
+/// The Pencil's grey level on one targeted colour component (#17566, #28557); the channel writeback keeps the
+/// other components. RGB and Lab take the RGB formula ([`mask_rgb_gray`], [`mask_rgb_gray_deep`]), which a Lab
+/// component stores as it is (black in `a` is -128). CMYK takes the level in the working gray space, in 8-bit
+/// steps also in 16 bit, stored as ink (1 - level). 32-bit CMYK and Lab and the other modes were not measured and
+/// keep the colour's own component. With Color Dynamics each dab's colour takes its level.
+fn pencil_one_component(s: &Session, brush: &mut BrushSettings, component: crate::color_channels::ColorChannels) {
+    use photocraft_color::{ColorMode, SampleType};
+    let Some(doc) = s.active().map(|st| &st.doc) else { return };
+    let luma = TargetColor::new(if doc.depth == SampleType::U8 { mask_rgb_gray } else { mask_rgb_gray_deep });
+    match doc.mode {
+        ColorMode::Rgb if brush.color_dynamics.enabled => brush.target_color = Some(luma),
+        ColorMode::Rgb => brush.color = luma.apply(brush.color),
+        // The measured 16-bit `a` and `b` count 256 steps per unit from -128 (22360 is -40.7), so 65280 is the top
+        // of the scale the document keeps as 0..1.
+        ColorMode::Lab if doc.depth == SampleType::U16 && !component.contains(0) => {
+            brush.component_level = Some(TargetColor::new(move |c| {
+                let level = (luma.apply(c)[0] * (65535.0 / 65280.0)).min(1.0);
+                [level, level, level, c[3]]
+            }));
+        }
+        ColorMode::Lab if doc.depth != SampleType::F32 => brush.component_level = Some(luma),
+        ColorMode::Cmyk if doc.depth != SampleType::F32 => {
+            brush.component_level = pencil_managed_mask_gray(s, doc).map(|gray| {
+                TargetColor::new(move |c| {
+                    let ink = 1.0 - (gray.apply(c)[0] * 255.0).round() / 255.0;
+                    [ink, ink, ink, c[3]]
+                })
+            });
+        }
+        _ => {}
+    }
 }
 
 /// The Pencil's colour (straight RGB in the RGB working space) as a Grayscale document takes it
@@ -2974,6 +3000,10 @@ mod pencil_mask_level_non_rgb_tests;
 #[cfg(test)]
 #[path = "../pencil_mask_level_rgb_tests.rs"]
 mod pencil_mask_level_rgb_tests;
+
+#[cfg(test)]
+#[path = "../pencil_one_channel_level_modes_tests.rs"]
+mod pencil_one_channel_level_modes_tests;
 
 #[cfg(test)]
 #[path = "../pencil_rim_hardness_tests.rs"]
