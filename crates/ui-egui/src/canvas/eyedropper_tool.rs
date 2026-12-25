@@ -96,6 +96,12 @@ impl EyedropperState {
         self.frame = None;
     }
 
+    /// The canvas on which a held press samples the foreground or background colour, `None` between presses and while
+    /// the press moves a colour sampler. A press that ended without reaching the tool leaves its ring behind.
+    pub(crate) fn sampling_on(&self, ctx: &egui::Context) -> Option<egui::Id> {
+        self.ring.map(|(canvas, _)| canvas).filter(|canvas| ToolHost::in_gesture(ctx, *canvas))
+    }
+
     /// Whether a Shift drag of a colour sampler is running (for the Info panel's hint, #17728).
     pub(crate) fn dragging_sampler(&self) -> bool {
         self.carry.is_some_and(|carry| carry.shift)
@@ -207,7 +213,11 @@ impl<'a> PcEyedropper<'a> {
                 })
                 .map(|c| Srgba::rgb(c[0], c[1], c[2]))
         };
-        // Only this canvas's running gesture keeps the ring: one that ended without reaching the tool leaves none.
+        // Only this canvas's running gesture keeps the ring: one that ended without reaching the tool leaves none, and
+        // is forgotten here so that a later gesture of the canvas (a Space drag of the Hand) cannot take it up again.
+        if state.ring.is_some_and(|(on, _)| !ToolHost::in_gesture(scope.ctx(), on)) {
+            state.ring = None;
+        }
         let canvas = host.canvas_id();
         let ring = state.ring.filter(|(on, _)| *on == canvas && ToolHost::in_gesture(scope.ctx(), canvas)).map(|(_, ring)| ring);
         PcEyedropper {
