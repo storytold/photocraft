@@ -78,12 +78,12 @@ pub(super) fn legacy_brightness_contrast_pivoted(brightness: f32, contrast: f32,
     // Brightness is whole levels: a fractional one (from JSON) rounds, so the threshold and the curve agree.
     let brightness = brightness.round();
     let gain = if threshold { 0.0 } else { legacy_gain(contrast.max(-100.0)) };
-    let offset = brightness / 255.0;
-    // The threshold compares whole levels: the same level on both sides is white, whatever
-    // rounding the division by 255 left on each.
+    // Subtract in whole 8-bit levels. Near contrast 100 the gain would amplify even a
+    // rounding error from adding the normalized brightness to a pixel exactly at the pivot.
     let pivot_level = (pivot * 255.0).round();
     move |v: f32| {
-        if threshold { if (v * 255.0).round() + brightness >= pivot_level { 1.0 } else { 0.0 } } else { ((v + offset - pivot) * gain + pivot).clamp(0.0, 1.0) }
+        let delta = (v * 255.0).round() + brightness - pivot_level;
+        if threshold { if delta >= 0.0 { 1.0 } else { 0.0 } } else { ((delta * gain + pivot_level) / 255.0).clamp(0.0, 1.0) }
     }
 }
 
