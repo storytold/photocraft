@@ -277,7 +277,7 @@ fn escape_keeps_the_pencil_stroke_like_a_release_there() {
     let pencil = || {
         let mut app = app();
         app.ui.tool = Tool::Pencil;
-        app.sync_views();
+        crate::paint_mouse::sync_tool_brush(&mut app);
         app.run("tools.setBrush", json!({"brush": {"size": 9.0, "smoothing": {"amount": 0.0}}})).unwrap();
         press(&mut app, [30.0, 40.0], NONE);
         move_to(&mut app, [90.0, 40.0], NONE);
