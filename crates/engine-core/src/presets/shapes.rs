@@ -262,7 +262,14 @@ pub fn builtin() -> Vec<Group<ShapePreset>> {
                     ),
                 ),
                 ("Sun", sun()),
-                ("Crescent Moon", s("O 45 50 45 ! O 66 40 38")),
+                // The circle `45 50 45` without the circle `66 40 38`, as one outline: a subtracted circle that
+                // reaches past the first would count in the box the shape is fitted by.
+                (
+                    "Crescent Moon",
+                    s(
+                        "M 83.110 73.930 C 74.877 87.042 60.482 95 45 95 C 20.147 95 0 74.853 0 50 C 0 25.147 20.147 5 45 5 C 46.819 5 48.637 5.110 50.443 5.330 C 36.787 11.458 28 25.032 28 40 C 28 60.987 45.013 78 66 78 C 71.943 78 77.803 76.606 83.110 73.930 Z",
+                    ),
+                ),
                 (
                     "Cloud",
                     s("M 25 80 C 10 80 0 70 0 58 C 0 46 10 37 22 37 C 24 20 38 10 54 10 C 70 10 82 20 85 34 C 95 35 100 45 100 57 C 100 70 90 80 78 80 Z"),
