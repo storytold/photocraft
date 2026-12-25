@@ -129,12 +129,14 @@ fn a_bundled_preset_resets_its_tools_brush_alone() {
             crate::tool_memory::select(&mut app, from);
             crate::paint_mouse::sync_tool_brush(&mut app);
             app.ui.tool_options.healing_aligned = true;
+            app.ui.tool_options.adjustment_brush_followed = Some(42);
 
             assert!(select(&mut app, name));
             let mut expected = crate::paint_mouse::fresh_brush(tool, &app.session.tools.brush);
             (expected.size, expected.hardness) = (size, 1.0);
             assert_eq!(*app.session.tools.brush, expected, "{name} from {from:?}");
             assert_eq!(app.ui.tool_options.healing_aligned, tool != Tool::Healing, "{name}: Healing Brush options without any named");
+            assert_eq!(app.ui.tool_options.adjustment_brush_followed, Some(42), "{name}: the Adjustment Brush's followed layer stays");
 
             crate::tool_memory::select(&mut app, Tool::Brush);
             crate::paint_mouse::sync_tool_brush(&mut app);
