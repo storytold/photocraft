@@ -352,13 +352,14 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         }
         _ => return Err(bad(format!("unknown contents `{contents}`"))),
     };
-    // The reference writes a colour's one grey into every ink channel; it is not split into inks.
+    // The reference writes a colour's one grey into every ink channel; it is not split into inks. One ink takes the same grey (#28466).
+    let one_grey = inks || s.active().is_some_and(|st| crate::channel_cmds::is_multichannel_ink(&st.doc, p));
     let remembered = if contents == "color" { remembered_color(s, p, &source) } else { None };
     // A colour filled into the Quick Mask of a Grayscale, CMYK or Lab document becomes its grey through the grey
     // profile, as the reference writes it: (200,30,30) gives 104, not the RGB weights' 81 (#17487); RGB takes 0.30/0.59/0.11 (#17485).
     let source = match source {
-        Source::Color(c) | Source::Cmyk { rgba: c, .. } if inks && matches!(contents, "foreground" | "background" | "color") => {
-            Source::Color(multichannel_grey(s, c))
+        Source::Color(c) | Source::Cmyk { rgba: c, .. } if one_grey && matches!(contents, "foreground" | "background" | "color") => {
+            Source::Color(crate::channel_cmds::multichannel_grey(s, c))
         }
         Source::Color(c) | Source::Cmyk { rgba: c, .. } if matches!(contents, "foreground" | "background" | "color") => match quick_mask_gray(s, p, c) {
             Some(g) => Source::Color(g),
@@ -416,8 +417,13 @@ fn apply(s: &mut Session, id: Option<photocraft_doc::LayerId>, p: &Value, area: 
                 }
                 return Ok(());
             }
+            let spot = crate::channel_cmds::is_spot_target(doc, p);
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             let mask_target = crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels;
+            if spot {
+                let blend = Blend { mode: how.mode, opacity: how.opacity, keep_alpha: false, restore: how.restore, threshold: false, mask_target };
+                return ink_fill(surf, area, source, sel.as_ref(), blend);
+            }
             let pre = how.table.as_ref().map(|_| surf.clone());
             if let Some(paint) = how.alpha_paint {
                 return alpha_paint_into(surf, area, source, sel.as_ref(), paint, how.opacity);
@@ -472,22 +478,6 @@ fn table_color(table: &photocraft_doc::ColorTable, c: [f32; 4]) -> [f32; 4] {
     [r, g, b, c[3]]
 }
 
-/// A fill colour as a Multichannel document takes it (#17479, #19721): its grey in the working Gray space of
-/// Color Settings, the one value the reference writes into every channel (RGB 200,30,30 gives 82 with the default
-/// Dot Gain 20 % and 104 with Gray Gamma 2.2; the Spot working space plays no part). A failed conversion keeps the colour.
-fn multichannel_grey(s: &Session, c: [f32; 4]) -> [f32; 4] {
-    use crate::color_cmds::ColorExt;
-    let dst = s.color().working(ColorMode::Grayscale);
-    let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
-    let Ok(t) = craft_cms::cached(&s.color().working(ColorMode::Rgb), &dst, opts) else { return c };
-    let mut out = [0.0f32; 16];
-    if t.eval(&[c[0], c[1], c[2]], &mut out).is_err() || !out[0].is_finite() {
-        return c;
-    }
-    let g = out[0].clamp(0.0, 1.0);
-    [g, g, g, c[3]]
-}
-
 /// Blends `src` into an ink channel, which stores density, as if over its tone. Normal blends linearly, so the
 /// source is turned into density instead and the channel is filled as it is, solid tiles shared. Other modes turn
 /// the channel into tone and back one tile at a time.
@@ -498,16 +488,25 @@ fn ink_fill(surf: &mut photocraft_raster::Surface, area: Rect, src: &Source, sel
         Source::Pixels(r, px) if blend.mode == BlendMode::Normal => {
             blend_into(surf, area, &Source::Pixels(*r, px.iter().map(|c| density(*c)).collect()), sel, blend)
         }
-        _ => {
-            for tc in area.tiles() {
-                let r = tc.rect().intersect(&area);
-                invert(surf, r)?;
-                blend_into(surf, r, src, sel, blend)?;
-                invert(surf, r)?;
-            }
-            Ok(())
+        // A history state's channel holds density already.
+        Source::Surface(_) if blend.mode == BlendMode::Normal => blend_into(surf, area, src, sel, blend),
+        Source::Surface(ink) => {
+            let tone = crate::channel_cmds::turned_over(ink);
+            fill_tone(surf, area, &Source::Surface(&tone), sel, blend)
         }
+        _ => fill_tone(surf, area, src, sel, blend),
     }
+}
+
+/// Blends `src` over the tone of an ink channel, one tile at a time.
+fn fill_tone(surf: &mut photocraft_raster::Surface, area: Rect, src: &Source, sel: Option<&photocraft_raster::Surface>, blend: Blend) -> Result<()> {
+    for tc in area.tiles() {
+        let r = tc.rect().intersect(&area);
+        invert(surf, r)?;
+        blend_into(surf, r, src, sel, blend)?;
+        invert(surf, r)?;
+    }
+    Ok(())
 }
 
 /// Inverts `area` of a channel (density to tone and back).
