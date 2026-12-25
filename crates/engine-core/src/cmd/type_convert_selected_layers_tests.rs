@@ -154,3 +154,40 @@ fn a_locked_layer_among_the_selected_ones_converts_none() {
         assert_eq!((kinds(&s, &text), steps(&s)), (vec!["point"; 2], before), "{command}");
     }
 }
+
+/// #32899: a layer converted before its first commit takes the name the commit would have given it, in the convert's
+/// own step. A name the user gave stays, also one that reads like the provisional one.
+#[test]
+fn new_text_converted_before_its_first_commit_is_named_after_the_text() {
+    for command in ["type.convertToShape", "type.rasterizeTypeLayer", "layer.rasterize.type"] {
+        for (renamed, expected) in [(None, "Brand new"), (Some("Logo"), "Logo"), (Some("Layer 1"), "Layer 1")] {
+            let (mut s, _, _) = scene();
+            let new = json!({"x": 20, "y": 90, "text": "Brand new", "size": 24, "name": "Layer 1", "provisionalName": true, "coalesce": "k"});
+            let id = LayerId(s.execute("type.create", new).unwrap()["layer"].as_u64().unwrap());
+            if let Some(name) = renamed {
+                s.execute("layer.renameLayer", json!({"layer": id.0, "name": name})).unwrap();
+            }
+            let before = steps(&s);
+            s.execute(command, json!({})).unwrap();
+            assert_ne!(kind(&s, id), "point", "{command}");
+            assert_eq!(s.active().unwrap().doc.layer(id).unwrap().name, expected, "{command}");
+            assert_eq!(steps(&s), before + 1, "{command}");
+        }
+    }
+}
+
+/// A later step that fails takes the rasterize back with the layer's provisional name, so the text still typed into it
+/// doesn't rename it before the commit.
+#[test]
+fn a_rasterize_taken_back_leaves_the_new_text_under_its_provisional_name() {
+    let (mut s, _, _) = scene();
+    let new = json!({"x": 20, "y": 90, "text": "Brand new", "size": 24, "name": "Layer 1", "provisionalName": true, "coalesce": "k"});
+    let id = LayerId(s.execute("type.create", new).unwrap()["layer"].as_u64().unwrap());
+    let failed: crate::Result<()> = crate::analysis_cmds::compound(&mut s, "Failing", |s| {
+        s.execute("layer.rasterize.type", json!({}))?;
+        Err(crate::EngineError::Other("a later step fails".into()))
+    });
+    assert!(failed.is_err());
+    s.execute("type.edit", json!({"layer": id.0, "text": "Brand newer", "coalesce": "k"})).unwrap();
+    assert_eq!(s.active().unwrap().doc.layer(id).unwrap().name, "Layer 1");
+}
