@@ -424,7 +424,9 @@ fn srgb_to_lab(c: vec3<f32>) -> vec3<f32> {
     let fx = lab_f(x);
     let fy = lab_f(y);
     let fz = lab_f(z);
-    return vec3(116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz));
+    let lightness = 116.0 * fy - 16.0;
+    if (c.r == c.g && c.g == c.b) { return vec3(lightness, 0.0, 0.0); }
+    return vec3(lightness, 500.0 * (fx - fy), 200.0 * (fy - fz));
 }
 fn lab_to_srgb(lab: vec3<f32>) -> vec3<f32> {
     let fy = (lab.x + 16.0) / 116.0;

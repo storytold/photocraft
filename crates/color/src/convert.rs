@@ -234,7 +234,13 @@ pub fn srgb_to_lab(rgb: [f32; 3]) -> [f32; 3] {
     let xyz = mat3_mul(&SRGB_TO_XYZ_D50, lin);
     let f = |t: f32| if t > (6.0f32 / 29.0).powi(3) { t.cbrt() } else { t / (3.0 * (6.0f32 / 29.0).powi(2)) + 4.0 / 29.0 };
     let (fx, fy, fz) = (f(xyz[0] / D50[0]), f(xyz[1] / D50[1]), f(xyz[2] / D50[2]));
-    [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
+    let lightness = 116.0 * fy - 16.0;
+    // The rounded matrix rows do not sum exactly to the D50 white point.
+    // Keep equal sRGB channels on the neutral axis at every lightness.
+    if rgb[0] == rgb[1] && rgb[1] == rgb[2] {
+        return [lightness, 0.0, 0.0];
+    }
+    [lightness, 500.0 * (fx - fy), 200.0 * (fy - fz)]
 }
 
 /// Rec.601 luma used by Photoshop's Grayscale conversion default.
@@ -397,6 +403,11 @@ mod tests {
     /// Lab round-trips sRGB and puts white at L 100 and black at L 0.
     #[test]
     fn lab_roundtrip_and_anchors() {
+        // Channel statistics must not mistake tiny conversion errors for chroma.
+        for level in 0..=255 {
+            let [_, a, b] = srgb_to_lab([level as f32 / 255.0; 3]);
+            assert_eq!([a, b], [0.0; 2], "grey level {level}");
+        }
         let white = srgb_to_lab([1.0, 1.0, 1.0]);
         assert!((white[0] - 100.0).abs() < 0.1 && white[1].abs() < 0.5 && white[2].abs() < 0.5, "{white:?}");
         let black = srgb_to_lab([0.0, 0.0, 0.0]);
