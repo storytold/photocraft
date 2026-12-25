@@ -100,16 +100,19 @@ pub fn paints_pixels(app: &PhotocraftApp, tool: Tool) -> bool {
 /// the layer's pixels (not its mask, an alpha channel or the Quick Mask) and the layer is a
 /// type, shape, Smart Object, fill or generative layer that isn't locked.
 pub fn needed(app: &PhotocraftApp) -> Option<(Kind, photocraft_doc::LayerId)> {
+    let (kind, id) = target(app)?;
+    let locks = app.session.active()?.doc.effective_locks(id);
+    (!locks.all && !locks.pixels).then_some((kind, id))
+}
+
+/// [`needed`] for a layer with any locks.
+fn target(app: &PhotocraftApp) -> Option<(Kind, photocraft_doc::LayerId)> {
     if crate::canvas::paint_target(app) != json!("pixels") {
         return None;
     }
     let st = app.session.active()?;
     let id = st.active_layer?;
     let l = st.doc.layer(id)?;
-    let locks = st.doc.effective_locks(id);
-    if locks.all || locks.pixels {
-        return None;
-    }
     use photocraft_doc::LayerContent as C;
     let kind = match &l.content {
         _ if l.generative.is_some() => Kind::Generative,
@@ -137,10 +140,10 @@ pub fn intercept(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64, pressure: 
     if !paints_pixels(app, tool) {
         return false;
     }
-    let Some((kind, layer)) = needed(app) else { return false };
-    if paints_new_layer(app, tool, kind) {
+    if press_paints_new_layer(app, tool) {
         return !brush_on_new_layer(app);
     }
+    let Some((kind, layer)) = needed(app) else { return false };
     match (tool, kind) {
         // The reference's Remove tool ignores a type layer: no prompt and no stroke (#12553).
         (Tool::Remove, Kind::Type) => return true,
@@ -164,15 +167,19 @@ pub fn intercept(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64, pressure: 
     true
 }
 
-/// Whether a press of `tool` on a layer of `kind` paints a new layer above it instead of asking to rasterize:
-/// Preferences › General › Create new layer when brushing (#25924).
-fn paints_new_layer(app: &PhotocraftApp, tool: Tool, kind: Kind) -> bool {
-    tool == Tool::Brush && matches!(kind, Kind::SmartObject | Kind::Type) && app.session.prefs().general.create_new_layer_when_brushing
-}
-
-/// Whether a press of `tool` now would paint a new layer above the active one, so its cursor is not refused (#28282).
+/// Whether a press of `tool` now would paint a new layer above the active Smart Object or type layer instead of asking
+/// to rasterize: Preferences › General › Create new layer when brushing (#25924). Its cursor is then not refused
+/// (#28282). The layer's own locks do not matter, as it stays as it is (#31702); a lock on a group around it does, as
+/// the new layer would be in that group too.
 pub(crate) fn press_paints_new_layer(app: &PhotocraftApp, tool: Tool) -> bool {
-    needed(app).is_some_and(|(kind, _)| paints_new_layer(app, tool, kind))
+    if tool != Tool::Brush || !app.session.prefs().general.create_new_layer_when_brushing {
+        return false;
+    }
+    let Some((Kind::SmartObject | Kind::Type, layer)) = target(app) else { return false };
+    let Some(doc) = app.session.active().map(|st| &st.doc) else { return false };
+    let Some(path) = doc.path_of(layer) else { return false };
+    let around = path.split_last().map_or_else(photocraft_doc::Locks::default, |(_, group)| doc.locks_at(group));
+    !around.all && !around.pixels
 }
 
 /// The coalesce keys of the steps Brush presses open with a new layer (#25924). Each press's key carries the
