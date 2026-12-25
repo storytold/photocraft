@@ -27,19 +27,23 @@ pub(crate) fn deinterlace(src: &Image, out: Rect, ctx: &Ctx, eliminate_even: boo
         }
         let above = (y > b.y0).then_some(y - 1);
         let below = (y + 1 < b.y1).then_some(y + 1);
-        let (rows, cnt) = match (interpolate, above, below) {
-            (true, Some(a), Some(c)) => ([a, c], 2),
-            (_, Some(a), _) => ([a, a], 1),
-            (_, None, Some(c)) => ([c, c], 1),
+        let rows = match (interpolate, above, below) {
+            (true, Some(a), Some(c)) => [a, c],
+            (_, Some(row), _) | (_, None, Some(row)) => {
+                // Duplicating a single line also copies colour under zero alpha.
+                for (c, v) in px.iter_mut().enumerate() {
+                    *v = src.get(x, row, c);
+                }
+                continue;
+            }
             _ => continue,
         };
         acc[..n].fill(0.0);
-        let k = 1.0 / cnt as f32;
-        for &yy in &rows[..cnt] {
+        for yy in rows {
             let a = if ctx.alpha { src.get(x, yy, n - 1) } else { 1.0 };
             for (c, v) in acc.iter_mut().enumerate().take(n) {
                 let s = src.get(x, yy, c);
-                *v += if ctx.alpha && c < n - 1 { s * a } else { s } * k;
+                *v += if ctx.alpha && c < n - 1 { s * a } else { s } * 0.5;
             }
         }
         crate::fxutil::unpremul_px(&mut acc[..n], ctx.alpha);
@@ -243,6 +247,29 @@ mod tests {
                 }
             }
             assert_eq!(src.read_region(b), before);
+        }
+    }
+
+    #[test]
+    fn deinterlace_copies_a_single_kept_line_without_changing_straight_colour() {
+        let b = Rect::new(0, 0, 1, 3);
+        let other = [0.0, 1.0, 0.0, 1.0];
+        for depth in DEPTHS {
+            for alpha in [0.0, 0.3, 1.0] {
+                let kept = [1.0, 0.7, 0.25, alpha];
+                let src = rows(depth, b, &[kept, other, other]);
+                let copied = apply(&src, &FilterParams::DeInterlace { eliminate_even: true, interpolate: false }, b, b, None);
+                assert_eq!(copied.pixel(0, 1), src.pixel(0, 0), "{depth:?}, duplicate");
+
+                // Only the float interpolator copies a single neighbour at both ends here.
+                if depth == SampleType::F32 {
+                    let src = rows(depth, b, &[other, kept, other]);
+                    let edges = apply(&src, &FilterParams::DeInterlace { eliminate_even: false, interpolate: true }, b, b, None);
+                    for y in [0, 2] {
+                        assert_eq!(edges.pixel(0, y), src.pixel(0, 1), "edge {y}");
+                    }
+                }
+            }
         }
     }
 
