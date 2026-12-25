@@ -6,6 +6,8 @@
 use photocraft_geom::Rect;
 
 pub(crate) mod cells;
+#[cfg(test)]
+mod crystallize_edge_cells_tests;
 mod facet;
 #[cfg(test)]
 mod reference;
@@ -117,19 +119,14 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
 }
 
 /// Crystallize: Voronoi cells around jittered points, each filled with the colour at its
-/// point, as Photoshop's are: cells stay solid, so a black-and-white image (a layer mask
+/// point. Cells stay solid, so a black-and-white image (a layer mask
 /// being distressed) keeps hard edges and its weight instead of greying where cells straddle
-/// an edge. A cell whose point falls outside the image takes the (premultiplied) average
-/// colour of its pixels.
+/// an edge. A point outside the image takes the colour of the nearest pixel inside it.
 fn crystallize_direct(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u32) -> Vec<f32> {
     let n = src.ch;
     let cell = cell_size.max(2.0);
     let b = ctx.bounds;
     let origin = (b.x0 as f32, b.y0 as f32);
-    // Cells whose territory can reach `out`, and the window holding all their pixels.
-    let c0 = (((out.x0 - b.x0) as f32 / cell).floor() as i32 - 2, ((out.y0 - b.y0) as f32 / cell).floor() as i32 - 2);
-    let c1 = (((out.x1 - b.x0) as f32 / cell).floor() as i32 + 2, ((out.y1 - b.y0) as f32 / cell).floor() as i32 + 2);
-    let (gw, gh) = ((c1.0 - c0.0 + 1) as usize, (c1.1 - c0.1 + 1) as usize);
     let owner = |x: i32, y: i32| -> (i32, i32) {
         let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
         let (cx, cy) = (((fx - origin.0) / cell).floor() as i32, ((fy - origin.1) / cell).floor() as i32);
@@ -145,62 +142,21 @@ fn crystallize_direct(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u
         }
         best.1
     };
-    let mut acc = vec![0.0f32; gw * gh * (n + 1)];
-    let win = Rect::new(
-        b.x0 + (c0.0 as f32 * cell).floor() as i32,
-        b.y0 + (c0.1 as f32 * cell).floor() as i32,
-        b.x0 + ((c1.0 + 1) as f32 * cell).ceil() as i32,
-        b.y0 + ((c1.1 + 1) as f32 * cell).ceil() as i32,
-    )
-    .intersect(&src.rect)
-    .intersect(&b);
-    let mut owners = vec![(0i32, 0i32); out.width() as usize * out.height() as usize];
-    for y in win.y0..win.y1 {
-        for x in win.x0..win.x1 {
-            let (cx, cy) = owner(x, y);
-            if out.contains(x, y) {
-                owners[((y - out.y0) as usize) * out.width() as usize + (x - out.x0) as usize] = (cx, cy);
-            }
-            if cx < c0.0 || cy < c0.1 || cx > c1.0 || cy > c1.1 {
-                continue;
-            }
-            let k = ((cy - c0.1) as usize * gw + (cx - c0.0) as usize) * (n + 1);
-            let a = if ctx.alpha { src.get(x, y, n - 1) } else { 1.0 };
-            for c in 0..n {
-                let s = src.get(x, y, c);
-                acc[k + c] += if ctx.alpha && c < n - 1 { s * a } else { s };
-            }
-            acc[k + n] += 1.0;
-        }
-    }
-    // Pixels of `out` outside the bounds keep their own value; resolve owners for any missed.
+    // Pixels of `out` outside the bounds keep their own value.
     let mut res = src.crop(out);
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
         if !b.contains(x, y) {
             continue;
         }
-        let (cx, cy) = if win.contains(x, y) { owners[i] } else { owner(x, y) };
+        let (cx, cy) = owner(x, y);
         let (sx, sy) = cell_point(cx, cy, cell, seed, origin);
-        let (sx, sy) = (sx.floor() as i32, sy.floor() as i32);
-        if src.rect.contains(sx, sy) && b.contains(sx, sy) {
+        let (sx, sy) = cells::onto(b, sx.floor() as i32, sy.floor() as i32);
+        if src.rect.contains(sx, sy) {
             for (c, v) in px.iter_mut().enumerate() {
                 *v = src.get(sx, sy, c);
             }
-            continue;
         }
-        if cx < c0.0 || cy < c0.1 || cx > c1.0 || cy > c1.1 {
-            continue;
-        }
-        let k = ((cy - c0.1) as usize * gw + (cx - c0.0) as usize) * (n + 1);
-        let cnt = acc[k + n];
-        if cnt <= 0.0 {
-            continue;
-        }
-        for c in 0..n {
-            px[c] = acc[k + c] / cnt;
-        }
-        crate::fxutil::unpremul_px(px, ctx.alpha);
     }
     res
 }
