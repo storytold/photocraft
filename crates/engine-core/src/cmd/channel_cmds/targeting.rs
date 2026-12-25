@@ -369,6 +369,14 @@ pub(crate) fn routed(id: &str) -> bool {
         )
 }
 
+/// Whether the Remove tool fills the layer's pixels although the layer's mask is the target (#32972). Measured on a
+/// pixel layer with its mask thumbnail selected. A mask shown alone on the canvas and the masks of other layer kinds
+/// were not measured and stay the target, and so does a mask the call names itself (`"target":"mask"`).
+pub fn remove_fills_pixels(s: &Session, params: &Value) -> bool {
+    s.active().is_some_and(|st| crate::mask_view_cmds::current(st).is_none())
+        && addressed_layer(s, params).is_ok_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_)))
+}
+
 /// Fill in `"target"` from the targeted channel (or Quick Mask mode) when the caller gave none.
 pub fn inject_target(s: &Session, id: &str, mut params: Value) -> Value {
     // Every ink targeted: the canvas and the Fill dialog send the first ink's target, as for the brushes
@@ -396,6 +404,7 @@ pub fn inject_target(s: &Session, id: &str, mut params: Value) -> Value {
     let t = match st.channel_view.target {
         ChannelTarget::Alpha(i) if i < st.doc.channels.len() => json!({ "channel": i }),
         ChannelTarget::Composite if st.doc.quick_mask.is_some() => json!("quickMask"),
+        ChannelTarget::LayerMask if id == "paint.remove" && remove_fills_pixels(s, &params) => return params,
         ChannelTarget::LayerMask => json!("mask"),
         ChannelTarget::Color(_) if crate::mask_view_cmds::current(st).is_some_and(|v| v.filter) => {
             if !follows_filter_mask(id) {

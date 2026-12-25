@@ -456,7 +456,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
     alt_finger_painting(tool, mods.alt, &mut p);
     alt_swap(tool, mods.alt, &mut p);
     // The layer mask, an alpha channel or the Quick Mask when targeted, as the Brush paints.
-    p["target"] = crate::canvas::paint_target(app);
+    p["target"] = if tool == Tool::Remove { remove_paint_target(app) } else { crate::canvas::paint_target(app) };
     p["points"] = if p["brush"]["buildUp"].as_bool() == Some(true) && photocraft_engine::retouch_cmds::history_eraser_takes_time(&app.session, &p, cmd) {
         json!(app.stylus.stroke_points(points))
     } else {
@@ -726,6 +726,16 @@ fn remove_params(o: &crate::state::ToolOptions, composite: bool, smart_object: b
     json!({"sampleAllLayers": o.sample_all.remove, "newLayer": (o.remove_new_layer || smart_object) && composite})
 }
 
+/// What a Remove stroke fills: the paint target, except that a pixel layer's selected mask stays as it is and the
+/// layer's pixels are filled (#32972).
+pub(crate) fn remove_paint_target(app: &PhotocraftApp) -> Value {
+    let target = crate::canvas::paint_target(app);
+    if crate::brush_refusal::mask_target(&target) && photocraft_engine::channel_cmds::remove_fills_pixels(&app.session, &json!({})) {
+        return json!("pixels");
+    }
+    target
+}
+
 /// Whether the Remove tool's stroke lands on a Smart Object layer, which keeps its own pixels while
 /// the fill goes to a new layer above it (#12555).
 fn remove_on_smart_object(app: &PhotocraftApp) -> bool {
@@ -870,7 +880,7 @@ pub fn remove_pending_commit(app: &mut PhotocraftApp) -> bool {
     let smart_object = remove_on_smart_object(app);
     let mut p = remove_params(&app.ui.tool_options, crate::canvas::paint_target(app).as_str() == Some("pixels"), smart_object);
     p["strokes"] = json!(strokes);
-    p["target"] = crate::canvas::paint_target(app);
+    p["target"] = remove_paint_target(app);
     app.ui.status.clear();
     match app.run("paint.remove", p) {
         // Inline (the web build, and the tests): the notice. With background jobs on, the run ends
