@@ -492,6 +492,7 @@ pub struct PhotocraftApp {
     full_screen_bars: bool,
     last_pencil_auto_erase: Option<canvas::strokes::PencilAutoEraseEndpoint>,
     /// Position and pen pressure at the last stroke's endpoint: ⇧-click interpolates from them (#178, #2827).
+    /// Its pen tilt is `Stylus::stroke_end_tilt`.
     last_stroke_end: Option<(DocId, [f64; 3])>,
     /// Erase to History as the Block Eraser last had it, with Alt's reversal; `None` for other tools and modes
     /// (`eraser_ui::track_history_option`).
