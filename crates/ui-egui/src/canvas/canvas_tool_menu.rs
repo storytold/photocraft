@@ -123,7 +123,7 @@ pub struct CanvasToolMenu {
     #[serde(default)]
     pub inside_selection: bool,
     /// The active layer is a pixel layer other than the Background (the case measured for the Quick
-    /// Selection menu without a selection, #12935).
+    /// Selection, marquee, lasso and Patch menus without a selection, #12935, #10835).
     #[serde(default)]
     pub pixel_layer: bool,
     /// Opened with the Delete Anchor Point or Convert Point tool, or the Pen (#12771, #12744,
@@ -823,7 +823,9 @@ pub const PCROP_COMMIT: &str = "canvasMenu.perspectiveCrop.crop";
 pub const PCROP_CANCEL: &str = "canvasMenu.perspectiveCrop.cancel";
 pub const PERSPECTIVE_CROP_MENU: &[Row] = &[Some(("Crop", PCROP_COMMIT)), Some(("Cancel", PCROP_CANCEL))];
 
-/// The selection tools' context menu with nothing selected: making a selection.
+/// The selection tools' context menu with nothing selected and no pixel layer active: making a
+/// selection. Over a pixel layer they show [`COUNT_MENU`] (#10835), except the Content-Aware Move
+/// tool, which keeps these rows.
 pub const NO_SELECTION_MENU: &[Row] = &[
     Some(("Select All", "select.all")),
     Some(("Reselect", "select.reselect")),
@@ -895,7 +897,8 @@ fn is_wand(menu: &CanvasToolMenu) -> bool {
 
 /// Photoshop's generic layer menu, in its order for a pixel layer without a selection: the Count
 /// tool's canvas menu on a marker or off one (#11772), the Red Eye and Object Selection (#12866)
-/// tools' without a selection, and the Horizontal Type tool's away from text (#12042). Each row is
+/// tools' without a selection, the Horizontal Type tool's away from text (#12042), and the Quick
+/// Selection, marquee, lasso and Patch tools' over a pixel layer without a selection (#10835). Each row is
 /// enabled as the Layers panel menu enables it for the active layer (`menus::is_enabled`) and runs
 /// like the menu item.
 pub const COUNT_MENU: &[Row] = &[
@@ -1763,14 +1766,9 @@ pub fn is_view_tool(tool: Tool) -> bool {
     matches!(tool, Tool::Zoom | Tool::Hand)
 }
 
-/// The selection tools' rows, with or without an active selection. With one, the marquee and
-/// lasso tools (and the Patch tool outside its selection, which opens the Lasso's menu) show the
-/// measured table: no Distort or Perspective, Delete and Fill Selection after the fills (#19566).
-pub fn selection_rows(tool: Tool, has_selection: bool) -> &'static [Row] {
-    if !has_selection {
-        return NO_SELECTION_MENU;
-    }
-    if matches!(
+/// The marquee and lasso tools, and the Patch tool, which opens the Lasso's menu.
+fn marquee_or_lasso_menu(tool: Tool) -> bool {
+    matches!(
         tool,
         Tool::RectMarquee
             | Tool::EllipseMarquee
@@ -1780,7 +1778,17 @@ pub fn selection_rows(tool: Tool, has_selection: bool) -> &'static [Row] {
             | Tool::PolygonLasso
             | Tool::MagneticLasso
             | Tool::Patch
-    ) {
+    )
+}
+
+/// The selection tools' rows, with or without an active selection. With one, the marquee and
+/// lasso tools (and the Patch tool outside its selection) show the measured table: no Distort or
+/// Perspective, Delete and Fill Selection after the fills (#19566). With none, [`rows`] gives
+/// them the layer menu over a pixel layer.
+pub fn selection_rows(tool: Tool, has_selection: bool) -> &'static [Row] {
+    if !has_selection {
+        NO_SELECTION_MENU
+    } else if marquee_or_lasso_menu(tool) {
         MEASURED_SELECTION_MENU
     } else {
         SELECTION_MENU
@@ -1839,11 +1847,14 @@ pub fn rows(menu: &CanvasToolMenu) -> &'static [Row] {
                 if menu.has_selection { MEASURED_SELECTION_MENU } else { COUNT_MENU }
             } else if matches!(menu.tool, Tool::RedEye | Tool::ObjectSelection | Tool::Type) {
                 if menu.has_selection { MEASURED_SELECTION_MENU } else { COUNT_MENU }
-            } else if menu.tool == Tool::QuickSelection && (menu.has_selection || menu.pixel_layer) {
-                // #12935: the same rows as Object Selection, but without a selection measured over
-                // a pixel layer only; over the Background, type or shape layers it keeps the
-                // selection tools' menu.
-                if menu.has_selection { MEASURED_SELECTION_MENU } else { COUNT_MENU }
+            } else if menu.tool == Tool::QuickSelection && menu.has_selection {
+                // #12935: the same rows as Object Selection.
+                MEASURED_SELECTION_MENU
+            } else if !menu.has_selection && menu.pixel_layer && (menu.tool == Tool::QuickSelection || marquee_or_lasso_menu(menu.tool)) {
+                // Nothing selected: the layer menu, measured over a pixel layer only (#12935,
+                // #10835); over the Background and every other layer kind these tools keep
+                // [`NO_SELECTION_MENU`].
+                COUNT_MENU
             } else if menu.tool == Tool::Eyedropper {
                 EYEDROPPER_MENU
             } else if inside_selection(menu) {
