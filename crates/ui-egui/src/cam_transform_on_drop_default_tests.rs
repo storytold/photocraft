@@ -5,6 +5,7 @@
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::canvas::testing::key;
 use crate::canvas::{ToolEvent, tool_event};
 use crate::state::{Tool, ToolOptions};
 
@@ -83,5 +84,36 @@ fn a_drop_shows_the_box_enter_commits_a_plain_move_and_escape_cancels() {
     assert_eq!(sent["offset"], json!([50, 0]));
     assert!(sent.get("scaleX").is_none() && sent.get("scaleY").is_none() && sent.get("rotate").is_none(), "{sent}");
     assert!(blue(&app, 72, 30) && !blue(&app, 22, 30), "Enter commits the plain move");
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1);
+}
+
+/// Undo takes back the box's own last change; with none left it does nothing, not even to the document (#33337).
+#[test]
+fn undo_steps_the_box_and_leaves_the_document() {
+    let mut app = app();
+    let steps = app.session.active().unwrap().history.past_len();
+    drop_patch(&mut app);
+    let quad = |app: &PhotocraftApp| app.ui.cam_transform.as_ref().expect("the box stays open").session.quad();
+    let dropped = quad(&app);
+    let m = egui::Modifiers::NONE;
+    let corner = dropped[2];
+    tool_event(&mut app, ToolEvent::Down { x: corner.x, y: corner.y, pressure: 1.0 }, m);
+    tool_event(&mut app, ToolEvent::Move { x: corner.x + 4.0, y: corner.y + 4.0, pressure: 1.0 }, m);
+    tool_event(&mut app, ToolEvent::Up { x: corner.x + 8.0, y: corner.y + 8.0 }, m);
+    let scaled = quad(&app);
+    assert_ne!(scaled, dropped, "the corner drag scales the box");
+
+    for _ in 0..2 {
+        key(&mut app, egui::Key::Z, egui::Modifiers::COMMAND);
+        assert_eq!(quad(&app), dropped);
+        let st = app.session.active().unwrap();
+        assert!(st.doc.selection.is_some() && st.history.past_len() == steps, "the document keeps its selection and history");
+    }
+    app.run("edit.redo", json!({})).unwrap();
+    assert_eq!(quad(&app), scaled);
+    app.run("edit.undo", json!({})).unwrap();
+
+    key(&mut app, egui::Key::Enter, m);
+    assert_eq!(app.session.journal.last().map(|(id, p)| (id.as_str(), p["offset"].clone())), Some(("paint.contentAwareMove", json!([50, 0]))));
     assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1);
 }

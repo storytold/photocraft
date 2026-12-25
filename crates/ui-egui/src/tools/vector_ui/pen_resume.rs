@@ -208,11 +208,12 @@ pub(crate) fn pen_history_enabled(app: &PhotocraftApp, id: &str) -> Option<bool>
     if undo { app.ui.pen.as_ref().is_some_and(|pen| !pen.draft.knots.is_empty()).then_some(true) } else { pen_blocks_redo(app).then_some(false) }
 }
 
-/// Do Free Transform's or the Crop tool's own box steps take `id` (Undo/Redo) rather than History
-/// (`transform_tool::intercept`, `crop_ui::intercept`)? An open Free Transform or a drawn crop
+/// Do the own box steps of Free Transform, the Crop tool or a dropped patch take `id` (Undo/Redo) rather than History
+/// (`transform_tool::intercept`, `crop_ui::intercept`, `cam_transform::intercept`)? An open Free Transform or a drawn crop
 /// frame also holds the History panel's steps (`panels::history`, `crop_ui::holds_history`).
 pub(crate) fn box_steps(app: &PhotocraftApp, id: &str) -> bool {
     crate::transform_tool::is_enabled(app, id).is_some()
         || crate::crop_ui::is_enabled(app, id).is_some()
+        || crate::cam_transform::is_enabled(app, id).is_some()
         || (id.starts_with("history.") && (app.ui.transform.is_some() || crate::crop_ui::holds_history(app, id)))
 }

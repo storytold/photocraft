@@ -137,6 +137,32 @@ pub(crate) fn commit(app: &mut PhotocraftApp) {
     }
 }
 
+/// While the box is open Undo and Redo step the box, not the document (#33337), as Free Transform's do. `Some(enabled)`
+/// for those commands, else `None` so the caller falls back to document history.
+pub(crate) fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    let session = &app.ui.cam_transform.as_ref()?.session;
+    match id {
+        "edit.undo" => Some(session.can_undo()),
+        "edit.redo" => Some(session.can_redo()),
+        "edit.toggleLastState" => Some(false),
+        _ => None,
+    }
+}
+
+/// Answers the commands of [`is_enabled`] for every caller (menus, shortcuts, the control channel). Undo on an untouched
+/// box does nothing.
+pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<serde_json::Value, String>> {
+    cancel_stale(app);
+    let session = &mut app.ui.cam_transform.as_mut()?.session;
+    match id {
+        "edit.undo" => session.undo(),
+        "edit.redo" => session.redo(),
+        "edit.toggleLastState" => return Some(Err(tl!("Commit or cancel the transform first").into())),
+        _ => return None,
+    };
+    Some(Ok(serde_json::Value::Null))
+}
+
 /// The selection's outline where the box puts it, and the box, in the canvas body after the document
 /// display. The box takes every press in the body (the canvas is otherwise inert, as during Free
 /// Transform); Enter, a double click or ✓ commit, Escape discards.
