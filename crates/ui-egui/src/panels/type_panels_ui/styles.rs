@@ -41,8 +41,13 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     let kind = if paragraph { TextStyleKind::Paragraph } else { TextStyleKind::Character };
     let label = if paragraph { tl!("Paragraph Styles") } else { tl!("Character Styles") };
 
-    let document = app.session.active().map(|s| s.doc.id);
-    let same_document = paragraph || std::mem::replace(&mut app.ui.type_panels.character_styles_document, document) == document;
+    // A frame can run the panel again and drop what its first pass did, so the whole frame counts as the switch.
+    let (document, frame) = (app.session.active().map(|s| s.doc.id), ui.ctx().cumulative_frame_nr());
+    let shown = &mut app.ui.type_panels.character_styles_document;
+    if !paragraph && shown.0 != document {
+        *shown = (document, frame);
+    }
+    let same_document = shown.1 != frame;
     let mut selection = app.ui.type_panels.style_selection[kind_index].clone();
     let output = TextStylesPanel::new(label, kind, &rows, Bind::bound(&mut selection))
         .current(cur_id, overridden)
