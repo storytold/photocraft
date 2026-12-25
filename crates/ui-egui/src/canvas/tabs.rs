@@ -331,8 +331,10 @@ pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, consolid
 
 /// Photoshop's tab title: "name @ 50% (Layer 1, RGB/8)" at `zoom` percent, with "(Layer 1, Layer Mask/8)" when the
 /// mask is targeted, "(Layer 1, Quick Mask/8)" in Quick Mask mode and "(Layer 1, Red/8)" or "(Layer 1, Alpha 1/8)"
-/// when a single colour or alpha channel is; the Background layer's name is omitted. The tab's modified mark shows
-/// unsaved changes, so the text carries none.
+/// when a single colour or alpha channel is, and "(Layer 1, Filter Mask/8)" on a smart filter mask in an 8- or 16-bit
+/// document (#28512; a 32-bit document keeps the layer's title). The Background layer's name is omitted, and so is
+/// any name while several layers are selected and none of these is the target. The tab's modified mark shows unsaved
+/// changes, so the text carries none.
 pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     use photocraft_engine::channel_cmds::ChannelTarget;
     let zoom = super::tools::display_zoom(app, i).map_or(zoom, |zoom| zoom * 100.0);
@@ -351,7 +353,16 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
         && !quick_mask
         && st.channel_view.target == ChannelTarget::Composite
         && matches!(st.doc.mode, photocraft_doc::ColorMode::Rgb | photocraft_doc::ColorMode::Lab);
-    let layer = if crop_preview { format!("{}, ", tl!("Crop Preview")) } else { active_layer.map(|l| format!("{}, ", l.name)).unwrap_or_default() };
+    // The Crop Preview layer keeps its title over a smart object whose filter mask is the target. The filter mask's
+    // title was measured at 8 and 16 bits (#28512); a 32-bit document keeps the title it had.
+    let filter_mask_target = !crop_preview && app.session.active_index() == Some(i) && app.filter_mask_targeted_for_document(st);
+    let filter_mask = filter_mask_target && matches!(st.doc.depth.bits(), 8 | 16);
+    let several = st.selected_layers().len() > 1 && !mask && !filter_mask_target && !quick_mask && st.channel_view.target == ChannelTarget::Composite;
+    let layer = if crop_preview {
+        format!("{}, ", tl!("Crop Preview"))
+    } else {
+        active_layer.filter(|_| !several).map(|l| format!("{}, ", l.name)).unwrap_or_default()
+    };
     let bits = st.doc.depth.bits();
     let mode = if quick_mask {
         // Indexed Quick Mask omits the bit depth (#19009).
@@ -359,13 +370,15 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
         if st.doc.mode == photocraft_doc::ColorMode::Indexed { name.to_string() } else { format!("{name}/{bits}") }
     } else if mask {
         format!("{}/{bits}", tl!("Layer Mask"))
+    } else if filter_mask {
+        format!("{}/{bits}", tl!("Filter Mask"))
     } else if crop_preview {
         format!("{}/8", mode_label(&st.doc))
     } else {
         st.tab_mode_and_depth()
     };
     // "RGB/8*" while the document's profile isn't the working space (#14240); the Assign Profile preview counts.
-    let mark = if !quick_mask && !mask && profile_mismatch(app, st) { "*" } else { "" };
+    let mark = if !quick_mask && !mask && !filter_mask && profile_mismatch(app, st) { "*" } else { "" };
     // A save in progress: "name @ 100% (Layer 1, RGB/16) - Saving 45%", as Photoshop does (#3389).
     let saving = crate::jobs_ui::save_progress(app, st.doc.id).map(|s| format!(" - {s}")).unwrap_or_default();
     let preview = if app.session.active_index() == Some(i) && crate::filter_dialog::convert_profile_previewing(app) {
@@ -503,6 +516,10 @@ mod tab_indexed_bitmap_label_tests;
 #[cfg(test)]
 #[path = "tabs_perspective_crop_close_tests.rs"]
 mod tabs_perspective_crop_close_tests;
+
+#[cfg(test)]
+#[path = "../tab_title_filter_mask_tests.rs"]
+mod tab_title_filter_mask_tests;
 
 #[cfg(test)]
 #[path = "../tab_title_channel_target_tests.rs"]
