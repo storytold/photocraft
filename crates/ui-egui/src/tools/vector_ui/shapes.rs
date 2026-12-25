@@ -289,6 +289,8 @@ pub fn finish_drag(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeo
 /// at release; `press` holds the modifiers at mouse-down, which can pick the Line, Rectangle, Polygon,
 /// Triangle, Ellipse or Custom Shape path operation.
 pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeometry, mods: Mods, press: Mods) {
+    let shift_alone = press.shift && !press.alt;
+    let press = if kind == ShapeKind::Custom && shift_alone && active_shape_locked_or_hidden(app) { Mods { shift: false, ..press } } else { press };
     let Some(geometry) = snapped(geometry, mods.shift, snaps_to_pixels(app, kind)) else { return };
     let history = tool_history_name(kind)
         .filter(|_| kind != ShapeKind::Polygon || matches!(app.ui.tool_options.shape_mode, super::VectorMode::Shape | super::VectorMode::Path));
@@ -519,6 +521,12 @@ fn custom_press_path_op(press: Mods) -> Option<&'static str> {
         (false, true) => Some("subtract"),
         _ => None,
     }
+}
+
+/// A Custom Shape Shift press joins no shape layer that is hidden or has Lock All: the drag makes a
+/// new layer (#33426). Alt, Shift+Alt and a layer locked or hidden only by its group are not measured.
+fn active_shape_locked_or_hidden(app: &PhotocraftApp) -> bool {
+    super::options::selected_shape(&app.session).and_then(|id| app.session.active()?.doc.layer(id)).is_some_and(|layer| layer.locks.all || !layer.visible)
 }
 
 fn custom_shape_press_target(app: &PhotocraftApp) -> bool {
