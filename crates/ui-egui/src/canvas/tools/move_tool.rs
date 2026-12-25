@@ -535,36 +535,54 @@ fn equal_gaps(app: &PhotocraftApp, units: &Units, moved: kurbo::Rect, mods: Mods
 
 /// The lines a locked drag keeps on the canvas while its alert is open (#19855): those the box at the offset it reached
 /// lines up with exactly, under the drag's Snap, Smart Guides and suspend-key rules, with the [`start_lines`] the drag
-/// showed for its start box `start`.
-fn held_lines(app: &PhotocraftApp, moved: kurbo::Rect, start: [f64; 4], mods: Mods) -> Vec<SnapLine> {
+/// showed for its start box `start`; `zoom` is the zoom of the canvas the drag runs on (see [`start_lines`]).
+fn held_lines(app: &PhotocraftApp, moved: kurbo::Rect, start: [f64; 4], mods: Mods, zoom: f32) -> Vec<SnapLine> {
     let Some(idx) = app.session.active_index() else { return Vec::new() };
     let options = snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
     if !(options.on || options.smart_guides) || craft::ui::canvas::snap_suspended(mods, craft::keymap::Platform::current(), options.suspend, false) {
         return Vec::new();
     }
     let mut lines = snap_ui::move_snap_targets(app, idx, options, false).snap_rect_of(moved, EXACT, SnapKinds::ALL).1;
-    lines.extend(start_lines(app, moved, start, mods, None));
+    // The lines above are those of `moved` itself, so no rounding parts them from the start's.
+    lines.extend(start_lines(app, moved, start, mods, zoom, OtherLines::RoundedBy(kurbo::Vec2::ZERO)));
     lines
+}
+
+/// The other guides a drag draws, beside which [`start_lines`] draws the start's.
+enum OtherLines<'a> {
+    /// These lines only: point type draws just some of those its box lines up with.
+    Drawn(&'a [SnapLine]),
+    /// Every guide the moved box lines up with, except that with Snap on none is drawn across an axis on which rounding to
+    /// whole pixels took the box this far from the one the canvas snap drew its lines for (zoomed in, the moved box can
+    /// land on a target the pointer is out of reach of).
+    RoundedBy(kurbo::Vec2),
 }
 
 /// With Smart Guides on, View › Snap on or off, the smart guides of `moved` (the box at the offset the drag commits) on
 /// the box `start` the drag started from. The start position only marks an exact match and never pulls (#28344), so it holds the
-/// layer against no other target (#27204). Where another target's line is drawn at the same place, it stands alone:
-/// `drawn` holds those of a drag that draws only some of the lines the box lines up with (point type), and `None` means
-/// that every one of them is drawn.
-fn start_lines(app: &PhotocraftApp, moved: kurbo::Rect, start: [f64; 4], mods: Mods, drawn: Option<&[SnapLine]>) -> Vec<SnapLine> {
+/// layer against no other target (#27204). Where another smart guide is drawn at the same place, its line stands alone; a
+/// canvas edge or grid line there is not painted, so the start's line stays. `zoom` is the zoom of the canvas the drag
+/// runs on (not the main view's), in the unit of [`PhotocraftApp::current_zoom`]: 1 is 100 %. `other` tells which other
+/// guides the drag draws.
+fn start_lines(app: &PhotocraftApp, moved: kurbo::Rect, start: [f64; 4], mods: Mods, zoom: f32, other: OtherLines<'_>) -> Vec<SnapLine> {
     let Some(idx) = app.session.active_index() else { return Vec::new() };
     let options = snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
     let suspended = craft::ui::canvas::snap_suspended(mods, craft::keymap::Platform::current(), options.suspend, false);
     if !options.layers || !options.smart_guides || suspended {
         return Vec::new();
     }
-    let Some(marks) = snap_ui::start_marks(app, start, options.on) else { return Vec::new() };
+    let Some(marks) = snap_ui::start_marks(app, start, options.on, zoom) else { return Vec::new() };
     let mut lines = marks.snap_rect_of(moved, EXACT, SnapKinds::ALL).1;
     if !lines.is_empty() {
-        let others =
-            drawn.map_or_else(|| snap_ui::move_snap_targets(app, idx, options, false).snap_rect_of(moved, EXACT, SnapKinds::ALL).1, <[SnapLine]>::to_vec);
-        lines.retain(|line| !others.iter().any(|o| o.along == line.along && (o.position - line.position).abs() < EXACT));
+        let (others, rounded) = match other {
+            OtherLines::Drawn(lines) => (lines.to_vec(), kurbo::Vec2::ZERO),
+            OtherLines::RoundedBy(rounded) => (snap_ui::move_snap_targets(app, idx, options, false).snap_rect_of(moved, EXACT, SnapKinds::ALL).1, rounded),
+        };
+        // With Snap off `exact_lines` draws the others at `moved` itself.
+        let drawn = |along: Axis| !options.on || if along == Axis::Y { rounded.x.abs() < EXACT } else { rounded.y.abs() < EXACT };
+        lines.retain(|line| {
+            !(drawn(line.along) && others.iter().any(|o| o.kind.is_smart() && o.along == line.along && (o.position - line.position).abs() < EXACT))
+        });
     }
     let start = kurbo::Rect::new(start[0], start[1], start[2], start[3]);
     lines.into_iter().map(|line| between_boxes(line, moved, start)).collect()
@@ -748,6 +766,8 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
     let Some(space) = cx.space() else { return };
     let Some(gesture) = run.gesture.as_mut() else { return };
     let zoom = space.view.zoom;
+    // The zoom of this canvas as the app shows it (1 is 100 %), as `current_zoom` does for the main view.
+    let shown_zoom = (zoom * f64::from(space.pixels_per_point)) as f32;
     gesture.follow(space.view.to_doc(pointer.pos), pointer.mods, zoom);
     // Inside its press the move is still a click: nothing snaps or moves.
     if !gesture.left_press() {
@@ -778,13 +798,14 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
     // Point type takes its other lines from `snap_moving_type`; it marks its start position as other layers do.
     if let Some(b) = run.box_rect.filter(|_| run.type_guides.is_some()) {
         let moved = kurbo::Rect::new(b[0], b[1], b[2], b[3]) + kurbo::Vec2::new(run.delta[0], run.delta[1]);
-        cx.add_snapped(start_lines(app, moved, b, pointer.mods, Some(&type_lines)));
+        cx.add_snapped(start_lines(app, moved, b, pointer.mods, shown_zoom, OtherLines::Drawn(&type_lines)));
     }
     if let Some(b) = run.box_rect.filter(|_| run.type_guides.is_none() && !run.unsnapped) {
         let moved = kurbo::Rect::new(b[0], b[1], b[2], b[3]) + kurbo::Vec2::new(run.delta[0], run.delta[1]);
         exact_lines(app, cx, moved, pointer.mods, run.kind == Kind::Pixels);
         if run.kind != Kind::Pixels {
-            cx.add_snapped(start_lines(app, moved, b, pointer.mods, None));
+            let rounded = kurbo::Vec2::new(run.delta[0], run.delta[1]) - delta;
+            cx.add_snapped(start_lines(app, moved, b, pointer.mods, shown_zoom, OtherLines::RoundedBy(rounded)));
         }
         // Measured for layers; a floating selection keeps today's lines alone. The host shows only the pass's last
         // move's marks and keeps them while the drag rests.
@@ -796,7 +817,7 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
             run.boards = if options.on && !suspended { snap_ui::lined_up_boards(app, run.delta) } else { Vec::new() };
         }
         if run.kind == Kind::LockedDrag {
-            run.lines = held_lines(app, moved, b, pointer.mods);
+            run.lines = held_lines(app, moved, b, pointer.mods, shown_zoom);
         }
     }
     if readout {
