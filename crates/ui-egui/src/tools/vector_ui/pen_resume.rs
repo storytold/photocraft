@@ -103,6 +103,7 @@ pub(super) fn rebind_owner(app: &PhotocraftApp, draft: &mut PenPath) {
         Some(owner) if owner.document == st.doc.id => {
             owner.revision = st.revision;
             owner.source = Arc::downgrade(&st.doc);
+            owner.serial = app.session.document_serial(st.doc.id);
         }
         _ => draft.owner = super::capture_pen_owner(app),
     }
