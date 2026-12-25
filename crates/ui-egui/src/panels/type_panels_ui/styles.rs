@@ -155,7 +155,7 @@ fn new_style_applies(app: &PhotocraftApp, paragraph: bool) -> bool {
         }
 }
 
-/// The styles panel of one kind, with the Style Options editor of the open style under it.
+/// The styles panel of one kind. A character style's options open in a dialog, a paragraph style's under the list.
 pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     let prefix = if paragraph { "type.paragraphStyle" } else { "type.characterStyle" };
     let kind_index = usize::from(paragraph);
@@ -259,7 +259,9 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
             if let Some(r) = super::run(app, &format!("{prefix}.new"), p)
                 && let Some(nid) = r["id"].as_u64()
             {
-                app.ui.type_panels.options = Some((paragraph, nid as u32));
+                if paragraph {
+                    app.ui.type_panels.options = Some((paragraph, nid as u32));
+                }
                 // Applied, it is part of the edit's one state, also as its first step.
                 // It is also the picked row, so Delete, Duplicate and Style Options act on it, not on the row
                 // clicked before.
@@ -279,6 +281,11 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
             super::run(app, &format!("{prefix}.delete"), json!({ "id": id }));
             app.ui.type_panels.options = None;
         }
+        Some(TextStyleAction::Options(id)) if !paragraph => {
+            if let Err(error) = u32::try_from(id).map_err(|e| e.to_string()).and_then(|id| super::options_dialog::open(app, id)) {
+                super::options_dialog::show_error(app, error);
+            }
+        }
         Some(TextStyleAction::Options(id)) => app.ui.type_panels.options = Some((paragraph, id as u32)),
         Some(TextStyleAction::DuplicateHighlighted) => {
             // "No character style" (id 0) is never duplicated; the base paragraph style is.
@@ -297,10 +304,11 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     }
 
     if let Some((para, id)) = app.ui.type_panels.options
-        && para == paragraph
+        && paragraph
+        && para
     {
         if let Some(s) = styles.iter().find(|s| s["id"].as_u64() == Some(u64::from(id))) {
-            super::style_options::show(app, ui, paragraph, s);
+            super::style_options::show(app, ui, s);
         } else {
             app.ui.type_panels.options = None;
         }
