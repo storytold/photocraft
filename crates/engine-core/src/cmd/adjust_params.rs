@@ -39,6 +39,9 @@ pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, p: &Value, cmd: &
     };
     let label = format!("New {} Layer", adj.layer_label());
     let default_name = adj.layer_label().to_string();
+    // Several layers selected is not measured (#28269): it keeps entering a collapsed active group.
+    let several = s.active().is_some_and(|st| st.selected_layers().len() > 1);
+    let place = if several { crate::layer_place::Place::Adjustment } else { crate::layer_place::Place::Auto };
     let id = s.edit(&label, |doc, active| {
         let mut l = Layer::new(name.clone().unwrap_or_else(|| doc.next_layer_name(&default_name)), LayerContent::Adjustment(adj));
         // The menu omits Amount. A script can set it and let the new layer choose a seed.
@@ -51,7 +54,7 @@ pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, p: &Value, cmd: &
         l.blend = mode;
         l.label = color;
         mask_new_layer(doc, &mut l, p, cmd, true)?;
-        let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::Adjustment);
+        let id = crate::layer_place::insert_new(doc, *active, l, place);
         crate::clip_group::settle(doc, &[id], &Default::default(), clip);
         *active = Some(id);
         Ok(id)
