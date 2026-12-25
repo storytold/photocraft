@@ -73,12 +73,14 @@ fn every_layer_that_becomes_a_smart_object_loses_its_variables() {
     assert_eq!(names(&s), ["kept"], "a group with a layer inside");
 
     let (mut s, _) = art();
-    s.execute("layer.select", json!({"layer": kept_id(&s).0, "mode": "add"})).unwrap();
+    let kept = kept_id(&s);
+    s.execute("layer.select", json!({"layer": kept.0, "mode": "add"})).unwrap();
     s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     assert_eq!(variables(&s), (vec![], vec![]), "several layers");
 
     let (mut s, id) = art();
-    s.execute("layer.select", json!({"layer": kept_id(&s).0})).unwrap();
+    let kept = kept_id(&s);
+    s.execute("layer.select", json!({"layer": kept.0})).unwrap();
     s.execute("paint.stroke", json!({"points": [[5, 10], [20, 10]], "size": 8, "hardness": 1.0, "color": "#808080"})).unwrap();
     s.execute("layer.select", json!({"layer": id.0, "mode": "add"})).unwrap();
     s.execute("layer.convertToMockup", json!({})).unwrap();

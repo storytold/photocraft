@@ -63,5 +63,5 @@ fn a_new_row_starts_with_a_layer_that_takes_it() {
         h.run_steps(3);
     }
     assert_eq!(h.state().defs.iter().map(|d| d.layer).collect::<Vec<_>>(), [one, two]);
-    app.run("image.variables.define", h.state().defs_params()).unwrap();
+    app.run("image.variables.define", h.state().params()).unwrap();
 }
