@@ -2,9 +2,11 @@
 //! Options. Both become the canvas display LUT (`ColorState::display_lut`).
 //!
 //! * Working Cyan/Magenta/Yellow/Black Plate: the composite is separated into the working CMYK
-//!   (proof profile, its intent and BPC) and only that plate is printed, shown as gray ink (the
-//!   plate's value printed with black ink) like Photoshop's grayscale plate preview. Working CMY
-//!   Plate prints cyan, magenta and yellow with the black plate left out.
+//!   (proof profile, its intent and BPC) and the plate's ink amount is shown as a neutral gray,
+//!   white for no ink to black for full ink, linear in the ink (sRGB-encoded `1 - ink`, then sent
+//!   through the monitor profile like the rest of the canvas). The gray does not depend on the
+//!   profile's black curve; the ink amount still does. Working CMY Plate prints cyan, magenta
+//!   and yellow with the black plate left out.
 //! * Legacy Macintosh RGB: the document's RGB numbers shown on a gamma-1.8 display (numbers
 //!   preserved, sRGB primaries).
 //! * Color Blindness (protanopia / deuteranopia): Viénot, Brettel & Mollon (1999), "Digital
@@ -180,15 +182,18 @@ pub fn display_lut_with(c: &ColorState, doc: &Document, size: usize, include_hdr
             }
             let sep = Transform::new(&src, &setup.profile, setup.intent, setup.bpc).map_err(err)?;
             let print = Transform::new(&setup.profile, &mon, Intent::RelativeColorimetric, true).map_err(err)?;
+            let gray_to_mon = Transform::new(srgb, &mon, Intent::RelativeColorimetric, true).map_err(err)?;
             Box::new(move |v| {
                 let mut ink = [0.0f32; 16];
                 // RGB into a separation: never refused; were it, the plate shows no ink.
                 let _ = sep.eval(&v, &mut ink);
-                let shown = match kind {
-                    ProofKind::Plate(p) => [0.0, 0.0, 0.0, ink[usize::from(p.min(3))]],
-                    _ => [ink[0], ink[1], ink[2], 0.0],
-                };
-                eval3(&print, &shown)
+                match kind {
+                    ProofKind::Plate(p) => {
+                        let g = (1.0 - ink[usize::from(p.min(3))]).clamp(0.0, 1.0);
+                        eval3(&gray_to_mon, &[g, g, g])
+                    }
+                    _ => eval3(&print, &[ink[0], ink[1], ink[2], 0.0]),
+                }
             })
         }
         ProofKind::LegacyMacintoshRgb => {
@@ -414,6 +419,39 @@ mod tests {
         // Back to the plain working CMYK proof via Proof Setup.
         s.execute("view.proofSetup", json!({"profile": "working-cmyk"})).unwrap();
         assert_eq!(s.color().proof(d.id).setup.kind, ProofKind::Profile);
+    }
+
+    /// A plate shows `1 - ink` as a neutral sRGB gray, whatever the profile's black curve is.
+    #[test]
+    fn plate_gray_is_linear_in_ink_and_neutral() {
+        let mut s = session("rgb", 8);
+        s.execute("view.proofSetup.workingMagentaPlate", json!({})).unwrap();
+        let d = s.active().unwrap().doc.clone();
+        let n = 9;
+        let lut = s.color().display_lut(&d, n).unwrap();
+        // Blue (0,0,255) is full magenta ink: black, not the old dark gray (34/255).
+        let blue = sample(&lut, [0, 0, n - 1]);
+        assert!(blue.iter().all(|c| *c < 0.02), "blue {blue:?}");
+        let white = sample(&lut, [n - 1, n - 1, n - 1]);
+        assert!(white.iter().all(|c| *c > 0.99), "white {white:?}");
+        // Every patch: R = G = B and the gray is the sRGB-encoded 1 - magenta ink.
+        let pv = s.color().proof(d.id);
+        let src = s.color().canvas_display_for(&d, None).unwrap().source.clone();
+        let sep = Transform::new(&src, &pv.setup.profile, pv.setup.intent, pv.setup.bpc).unwrap();
+        let mut mid = 0;
+        for (r, g, b) in [(0, 0, n - 1), (n - 1, 0, n - 1), (n - 1, 0, 0), (4, 4, 4), (n - 1, 4, 4), (2, 6, 3), (6, 2, 7)] {
+            let v = [r, g, b].map(|i| i as f32 / (n - 1) as f32);
+            let mut ink = [0.0f32; 16];
+            sep.eval(&v, &mut ink).unwrap();
+            let got = sample(&lut, [r, g, b]);
+            let want = 1.0 - ink[1];
+            assert!((got[0] - got[1]).abs() < 0.005 && (got[1] - got[2]).abs() < 0.005, "neutral {got:?}");
+            assert!((got[0] - want).abs() < 0.01, "patch {v:?}: ink {} shows {got:?}, want {want}", ink[1]);
+            if (0.4..0.6).contains(&ink[1]) {
+                mid += 1;
+            }
+        }
+        assert!(mid > 0, "no patch near 50 % ink");
     }
 
     #[test]
