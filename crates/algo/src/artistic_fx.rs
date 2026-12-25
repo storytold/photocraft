@@ -1307,7 +1307,15 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
                 let hc = |c: u32| hash01(x, y, c, 211) - 0.5;
                 let p = win.c[i];
                 let q = match ty {
-                    "soft" => [p[0] + hc(0) * it * 0.4, p[1] + hc(1) * it * 0.4, p[2] + hc(2) * it * 0.4],
+                    "soft" => {
+                        // Bell-shaped noise (Box-Muller): most pixels stay close, a few move far.
+                        let bell = |c: u32| {
+                            let radius = (-2.0 * (1.0 - hash01(x, y, c, 218)).ln()).sqrt();
+                            radius * (2.0 * PI * hash01(x, y, c, 219)).cos()
+                        };
+                        let sd = it * 0.1875;
+                        [p[0] + bell(0) * sd, p[1] + bell(1) * sd, p[2] + bell(2) * sd]
+                    }
                     "sprinkles" => {
                         if hash01(x, y, 3, 211) < it {
                             bg
@@ -1337,7 +1345,7 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
                             p
                         }
                     }
-                    _ => [p[0] + hc(0) * it * 0.8, p[1] + hc(1) * it * 0.8, p[2] + hc(2) * it * 0.8],
+                    _ => [p[0] + hc(0) * it, p[1] + hc(1) * it, p[2] + hc(2) * it],
                 };
                 win.c[i] = map(q, |v| (v - 0.5) * (0.5 + co) + 0.5);
             }
