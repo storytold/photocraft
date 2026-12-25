@@ -174,6 +174,18 @@ fn a_leading_without_its_mode_takes_the_mode_of_the_normal_sheet() {
     assert_eq!(read(None), json!({"leading_pt": null}), "automatic, as in the normal sheet");
 }
 
+/// "Not automatic" with no value names no leading: it is read as before, as what differs from the normal sheet.
+#[test]
+fn a_manual_leading_without_a_value_is_read_as_before() {
+    let read = attrs_read_from(Some(60.0), |_| {
+        let mut data = E::dict();
+        data.set("AutoLeading", E::Bool(false));
+        data.set("Underline", E::Bool(true));
+        named_sheet(data, Some(0))
+    });
+    assert_eq!(read, json!({"underline": true}));
+}
+
 /// Only the leading's mode comes from the normal sheet: a feature the normal sheet turns on is not
 /// one the style sets.
 #[test]

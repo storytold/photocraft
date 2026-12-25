@@ -162,6 +162,20 @@ fn set_attrs(sheet: &E, base: Option<&E>, fonts: &[String], k: f32) -> Option<St
             attrs_of(key).iter().for_each(|a| take(a));
         }
     }
+    // "Not automatic" with no value names no leading: the leading alone is then read as before, as what differs
+    // from the normal sheet.
+    if data.get("Leading").is_none() && data.get("AutoLeading").and_then(E::as_bool) == Some(false) {
+        let resolved = char_style(&[base], data, fonts, k);
+        let normal = base.and_then(|b| char_style(&[], b, fonts, k).leading_pt);
+        match char_attrs(&resolved).get("leading_pt") {
+            Some(v) if resolved.leading_pt != normal => {
+                set.insert("leading_pt".to_string(), v.clone());
+            }
+            _ => {
+                set.remove("leading_pt");
+            }
+        }
+    }
     Some(set)
 }
 
