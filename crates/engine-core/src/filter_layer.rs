@@ -161,7 +161,9 @@ fn filter_name(command: &str) -> String {
 /// `raw` as parameters of filter `command`: the private keys dropped, checked as the filter
 /// command checks its own.
 fn filter_params(cmd: &str, command: &str, raw: &Value) -> Result<Value> {
-    let params = Value::Object(crate::adjust_params::user_keys(raw));
+    let mut params = Value::Object(crate::adjust_params::user_keys(raw));
+    // As the filter command does (#32301). A layer saved with a fraction keeps it until it is set again.
+    crate::filters::use_whole_numbers(command, &mut params);
     let spec = crate::commands::find(command).ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: format!("unknown filter {command}") })?;
     crate::param_check::check(spec, &params)?;
     crate::filters::validate_params(command, &params)?;

@@ -58,6 +58,20 @@ fn a_fraction_runs_as_the_number_next_to_it() {
 }
 
 #[test]
+fn a_filter_layer_holds_the_whole_number() {
+    let mut s = session();
+    let angle = |s: &Session| {
+        let st = s.active().unwrap();
+        let LayerContent::Filter(filter) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a filter layer") };
+        filter.params["angle"].as_f64()
+    };
+    s.execute("layer.newFilterLayer.distort.twirl", json!({"angle": 12.5})).unwrap();
+    assert_eq!(angle(&s), Some(13.0));
+    s.execute("layer.setFilterLayer", json!({"params": {"angle": -20.4}})).unwrap();
+    assert_eq!(angle(&s), Some(-20.0));
+}
+
+#[test]
 fn a_new_smart_filter_holds_the_whole_number_and_an_old_one_keeps_its_fraction() {
     let mut s = session();
     s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
