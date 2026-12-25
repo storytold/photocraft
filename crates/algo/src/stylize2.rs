@@ -266,60 +266,67 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
     res
 }
 
-/// Tiles: the bounds are cut into square tiles (`count` along the shorter
-/// side), each shifted randomly by up to `max_offset` % of its size; later
-/// tiles overlap earlier ones and gaps get the chosen fill.
+/// How far a tile reaches into its cell, which starts `at` px along a side of `len` px: two pixels less than the cell, and
+/// one pixel less than what is left of a cell that the end of the side cuts off, if that is 5 px or more.
+fn tile_length(at: i32, cell: i32, len: i32) -> i32 {
+    match len - at {
+        left if left >= cell => cell - 2,
+        left if left >= 5 => left - 1,
+        _ => 0,
+    }
+}
+
+/// Tiles: the bounds are cut into square cells, the shorter side over `count` rounded down. Each cell's picture without its
+/// last two columns and rows is a tile, which moves by a random number of whole pixels to the right and down, up to
+/// `max_offset` % of the cell. Later tiles, row by row, cover earlier ones, and the chosen fill takes the rest. With cells of
+/// 5 px or less there is only the first tile (#32164, #32165, #32166).
+/// Every pixel keeps its own alpha, and the background colour shows where a moved tile brings transparent pixels along (#32168).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn tiles(src: &Image, out: Rect, ctx: &Ctx, count: u32, max_offset: f32, fill: TileFill, colours: ([f32; 4], [f32; 4]), seed: u32) -> Vec<f32> {
     let n = src.ch;
     let b = ctx.bounds;
-    let ts = (b.width().min(b.height()) as f32 / count.clamp(1, 99) as f32).max(1.0);
-    let m = max_offset.clamp(0.0, 99.0) / 100.0 * ts;
+    let (width, height) = (b.width() as i32, b.height() as i32);
+    let cell = width.min(height) / count.clamp(1, 99) as i32;
+    let limit = (f64::from(cell) * f64::from(max_offset.clamp(0.0, 99.0)) / 100.0).floor();
+    let shift = |cx: i32, cy: i32, axis: u32| (f64::from(hash01(cx, cy, axis, seed)) * (limit + 1.0)).floor().min(limit) as i32;
+    // Where the tile of the cell (cx, cy) takes the pixel at (x, y) from, if it covers it. Counted from the bounds' corner.
+    let covers = |cx: i32, cy: i32, x: i32, y: i32| {
+        if cx < 0 || cy < 0 || (cell <= 5 && (cx, cy) != (0, 0)) {
+            return None;
+        }
+        let from = (x - shift(cx, cy, 31), y - shift(cx, cy, 32));
+        let (u, v) = (from.0 - cx * cell, from.1 - cy * cell);
+        let inside = u >= 0 && v >= 0 && u < tile_length(cx * cell, cell, width) && v < tile_length(cy * cell, cell, height);
+        inside.then_some(from)
+    };
+    // The last tile drawn over a pixel. None moves as far as a whole cell, nor left or up.
+    let topmost = |x: i32, y: i32| {
+        let (gx, gy) = (x.checked_div(cell)?, y.checked_div(cell)?);
+        [(gx, gy), (gx - 1, gy), (gx, gy - 1), (gx - 1, gy - 1)].into_iter().find_map(|(cx, cy)| covers(cx, cy, x, y))
+    };
     let fg = native(ctx, colours.0);
     let bg = native(ctx, colours.1);
     let cc = ncol(ctx, n);
     let mut res = src.crop(out);
-    let w = out.width() as usize;
-    let offset = |gx: i32, gy: i32| ((hash01(gx, gy, 31, seed) * 2.0 - 1.0) * m, (hash01(gx, gy, 32, seed) * 2.0 - 1.0) * m);
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
-        let (x, y) = (out.x0 + (i % w) as i32, out.y0 + (i / w) as i32);
-        if !b.contains(x, y) {
+        let (x, y) = xy(out, i);
+        if !b.contains(x, y) || (ctx.alpha && px[cc] <= 0.0) {
             continue;
         }
-        let (fx, fy) = (x as f32 + 0.5 - b.x0 as f32, y as f32 + 0.5 - b.y0 as f32);
-        let (gx, gy) = ((fx / ts).floor() as i32, (fy / ts).floor() as i32);
-        // Topmost tile (drawn last = highest row-major index) covering the pixel.
-        let mut hit = None;
-        for dy in -1..=1 {
-            for dx in -1..=1 {
-                let (cx, cy) = (gx + dx, gy + dy);
-                let (ox, oy) = offset(cx, cy);
-                let (u, v) = (fx - ox - cx as f32 * ts, fy - oy - cy as f32 * ts);
-                if u >= 0.0 && v >= 0.0 && u < ts && v < ts && (cx as f32 * ts) < b.width() as f32 && (cy as f32 * ts) < b.height() as f32 && cx >= 0 && cy >= 0
-                {
-                    let order = (cy, cx);
-                    if hit.is_none_or(|(o, _, _)| order > o) {
-                        hit = Some((order, ox, oy));
-                    }
-                }
-            }
-        }
-        match hit {
-            Some((_, ox, oy)) => {
-                let (sx, sy) = ((x as f32 + 0.5 - ox).floor() as i32, (y as f32 + 0.5 - oy).floor() as i32);
-                let (sx, sy) = (sx.clamp(b.x0, b.x1 - 1), sy.clamp(b.y0, b.y1 - 1));
+        let px = &mut px[..cc];
+        match topmost(x - b.x0, y - b.y0).map(|(x, y)| (b.x0 + x, b.y0 + y)) {
+            Some(from) if from == (x, y) => {}
+            Some(from) => {
+                let alpha = if ctx.alpha { src.get(from.0, from.1, cc) } else { 1.0 };
                 for (c, v) in px.iter_mut().enumerate() {
-                    *v = src.get(sx, sy, c);
+                    let tile = src.get(from.0, from.1, c);
+                    *v = if alpha >= 1.0 { tile } else { bg[c] + (tile - bg[c]) * alpha };
                 }
             }
             None => match fill {
-                TileFill::Background => px.copy_from_slice(&bg[..n]),
-                TileFill::Foreground => px.copy_from_slice(&fg[..n]),
-                TileFill::Inverse => {
-                    for v in px.iter_mut().take(cc) {
-                        *v = 1.0 - *v;
-                    }
-                }
+                TileFill::Background => px.copy_from_slice(&bg[..cc]),
+                TileFill::Foreground => px.copy_from_slice(&fg[..cc]),
+                TileFill::Inverse => px.iter_mut().for_each(|v| *v = 1.0 - *v),
                 TileFill::Unaltered => {}
             },
         }

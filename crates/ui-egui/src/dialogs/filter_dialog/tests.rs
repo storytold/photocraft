@@ -1334,6 +1334,7 @@ fn fixed_size_filters_preview_at_the_scale_they_apply() {
         ("filter.distort.ripple", json!({"amount": 300.0, "size": "large"})),
         ("filter.stylize.diffuse", json!({"mode": "normal"})),
         ("filter.stylize.oilPaint", json!({})),
+        ("filter.stylize.tiles", json!({})),
         ("filter.render.flame", json!({})),
         ("filter.render.fibers", json!({})),
         ("filter.pixelate.mezzotint", json!({"type": "mediumDots"})),
@@ -1841,18 +1842,12 @@ fn image_for<'a>(command: &str, rgb: &'a mut PreviewSource, gray: &'a mut Previe
 }
 
 /// Previews that only approximate the result at a proxy although their features have the
-/// right size: dots and cells placed on the proxy's pixel grid (Color Halftone, Pointillize)
-/// and tile edges resampled (Tiles). Two more only differ on a proxy as small as this test's
-/// (64 x 64 px): Picture Frame's minimum line widths, and Shadows/Highlights' 0.01 % black and
-/// white clips, which pick single pixels out of 4096 (its radii are checked in
-/// `proxy_previews_scale_only_lengths`).
-const APPROXIMATE_AT_PROXY: &[&str] = &[
-    "filter.pixelate.colorHalftone",
-    "filter.pixelate.pointillize",
-    "filter.stylize.tiles",
-    "filter.render.pictureFrame",
-    "image.adjustments.shadowsHighlights",
-];
+/// right size: dots and cells placed on the proxy's pixel grid (Color Halftone, Pointillize).
+/// Two more only differ on a proxy as small as this test's (64 x 64 px): Picture Frame's minimum
+/// line widths, and Shadows/Highlights' 0.01 % black and white clips, which pick single pixels
+/// out of 4096 (its radii are checked in `proxy_previews_scale_only_lengths`).
+const APPROXIMATE_AT_PROXY: &[&str] =
+    &["filter.pixelate.colorHalftone", "filter.pixelate.pointillize", "filter.render.pictureFrame", "image.adjustments.shadowsHighlights"];
 
 /// Why a preview doesn't show what OK applies, if it doesn't: a clearly different result or
 /// features at another size on the smooth image, or (on the sharp and noisy images, where a

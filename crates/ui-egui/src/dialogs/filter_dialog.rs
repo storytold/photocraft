@@ -182,6 +182,8 @@ const FULL_RESOLUTION_PREVIEW: &[&str] = &[
     "filter.distort.ripple",
     "filter.stylize.diffuse",
     "filter.stylize.oilPaint",
+    // The lines between the tiles are 2 px wide at every size (#32164).
+    "filter.stylize.tiles",
     "filter.render.flame",
     "filter.render.fibers",
     "filter.pixelate.mezzotint",
