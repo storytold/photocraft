@@ -375,25 +375,20 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
         PathEdit::Convert { knot, by, out, .. } => {
             let mut params = json!({"subpath": knot.subpath, "knot": knot.knot});
             if let Some(out) = out {
-                // Space moved the anchor by `by` during the drag, and `out` includes that move: convert the anchor where
-                // the document has it, then move it with its handles.
-                let out = *out - *by;
-                let out = if lock { shift_lock(app, r, *knot, out, crate::stroke_constraint::handle_step_keep_x).unwrap_or(out) } else { out };
+                // Space moved the anchor by `by` during the drag, and `out` includes that move; the lock is about the
+                // anchor where the document has it.
+                let from = *out - *by;
+                let locked = if lock { shift_lock(app, r, *knot, from, crate::stroke_constraint::handle_step_keep_x) } else { None };
+                let out = locked.map_or(*out, |p| p + *by);
                 params["out"] = json!([out.x, out.y]);
             }
             if convert_tool {
                 params["stepName"] = json!("Change Anchor Point");
             }
-            if !moved(by.x, by.y) {
-                command(app, r, "path.convertPoint", params);
-                return;
+            if moved(by.x, by.y) {
+                params["move"] = json!([by.x, by.y]);
             }
-            // One history step, named by its first command.
-            let key = format!("convert-point-{}", app.ui.alloc_id());
-            params["coalesce"] = json!(key);
-            if command(app, r, "path.convertPoint", params).is_some() {
-                command(app, r, "path.moveAnchors", json!({"anchors": ids(&[*knot]), "move": [by.x, by.y], "coalesce": key}));
-            }
+            command(app, r, "path.convertPoint", params);
         }
         PathEdit::ToggleCurvature { knot, .. } => {
             command(app, r, "path.convertPoint", json!({"subpath": knot.subpath, "knot": knot.knot, "curvature": true}));
