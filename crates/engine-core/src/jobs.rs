@@ -1995,6 +1995,7 @@ impl Session {
                 self.jobs.spawn = false;
                 self.coalesce_request = None;
                 self.color_restrict = None;
+                self.on_each_ink = false;
                 self.filter_mask_layer = None;
                 self.live_commit = None;
                 if let Some(job) = self.jobs.pending.take() {
@@ -2253,7 +2254,9 @@ impl Session {
         if let Some(st) = self.active_mut() {
             st.channel_view.all_inks = false;
         }
+        self.on_each_ink = true;
         let result = self.run_on_inks(id, &params, inks, &key, &mut last);
+        self.on_each_ink = false;
         match result {
             Ok(()) => {
                 if let Some(st) = self.docs.get_mut(index).filter(|d| d.doc.id == checkpoint.doc.id) {

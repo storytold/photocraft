@@ -587,6 +587,10 @@ impl PhotocraftApp {
                 if id == crate::panels::QUICK_MASK && e == quick_mask_refusal {
                     crate::dialogs::alerts::alert(self, tl!("Quick Mask requires channels, and Bitmap documents have none."));
                 }
+                // Fill on a hidden spot channel or ink (#28468), from the dialog, its keys or the task bar.
+                if e == photocraft_engine::hidden_target::FILL_CHANNEL_HIDDEN {
+                    let _ = crate::dialogs::alerts::alert(self, tl!("Could not fill because the target channel is hidden."));
+                }
                 self.ui.status = refusal_status(&e);
                 self.ui.status_error = true;
                 // The reference application refuses a locked type layer (#14499) and a missing
