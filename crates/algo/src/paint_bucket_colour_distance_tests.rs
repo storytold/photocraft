@@ -123,7 +123,7 @@ fn the_per_channel_wand_region_keeps_its_own_rule_on_the_same_cube() {
     for (tolerance, wand_count, bucket_count) in [(1, 27, 3), (10, 9_261, 4_941), (32, 274_625, 140_417)] {
         let region = wand_region(&img, area, (cube_x([100, 100, 100]), 0), tolerance as f32, false, false).expect("the seed is in the image");
         assert_eq!(region.mask.iter().filter(|&&m| m == 255).count(), wand_count, "Tolerance {tolerance}");
-        assert!(bucket_count < wand_count, "Tolerance {tolerance}: the bucket fills less than the wand");
+        assert!(bucket_count < wand_count, "Tolerance {tolerance}: the bucket fills less than the per-channel wand_region");
     }
 }
 

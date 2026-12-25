@@ -318,8 +318,8 @@ pub fn magic_wand(px: &[[f32; 4]], area: Rect, seed: (i32, i32), tolerance: f32,
 /// 249 and 123 gives 110; a straight fade to zero at 216 levels gives all three.
 const FRINGE_LEVELS: f32 = 216.0;
 
-/// Coverage (0–255) of an anti-aliased fringe pixel: a neighbour of the region whose most
-/// different colour channel is `over` levels past the tolerance, and `alpha` (0–255) the lower
+/// Coverage (0–255) of an anti-aliased fringe pixel: a neighbour of the region whose colour
+/// distance is `over` levels past the tolerance, and `alpha` (0–255) the lower
 /// of its and the clicked pixel's opacity. Photoshop keeps the region itself fully selected and
 /// softens only the pixels just outside it, fading with the distance past the tolerance; a
 /// neighbour without colour (transparent, next to a shape on its own layer) gets none.
@@ -1011,7 +1011,7 @@ impl WandMatch<'_> {
 }
 
 /// [`wand_region`] over any [`WandPixels`] with the Tolerance bound chosen: RGBA with
-/// [`WandBound::AtMost`] is [`wand_region`] itself; [`WandBound::Below`] is how the Magic Wand
+/// [`WandBound::AtMost`] and [`ColorDistance::LargestChannel`] is [`wand_region`] itself; [`WandBound::Below`] is how the Magic Wand
 /// measures a document's own colour channels (#11785). `None` when the seed is outside the area
 /// or the picture is not something the wand can compare.
 ///

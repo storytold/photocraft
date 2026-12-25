@@ -1,5 +1,6 @@
-//! #33313: the Magic Wand leaves a colour of another hue. Every expected value is measured in the
-//! reference application, from a click on (100, 100, 100) with Contiguous and Anti-alias off.
+//! #33313: the Magic Wand leaves a colour of another hue. The rule and the opaque 8- and
+//! 16-bit tables are measured in the reference application, from a click on (100, 100, 100) with
+//! Contiguous and Anti-alias off; the partly transparent and one-channel cases follow measured samples.
 
 use photocraft_doc::{ColorMode, Document, Layer, SampleType, Size};
 
@@ -41,6 +42,17 @@ fn opposite_channel_changes_put_a_colour_out_of_reach() {
         let mut s = swatches(depth, alpha, &edge);
         assert_eq!(taken(&mut s, 31, &edge), [[0u8; 3]; 0], "{depth:?}, alpha {alpha}, Tolerance 31");
         assert_eq!(taken(&mut s, 32, &edge), edge[2..], "{depth:?}, alpha {alpha}, Tolerance 32");
+    }
+}
+
+#[test]
+fn a_default_click_gives_another_hue_a_soft_edge_at_most() {
+    // Tolerance 32, Contiguous and Anti-alias on: every channel is within 30 in both neighbours.
+    for (neighbour, whole) in [([130, 70, 100], false), ([130, 130, 130], true)] {
+        let mut s = swatches(SampleType::U8, 255, &[neighbour]);
+        s.execute("select.magicWand", json!({"x": 0, "y": 0})).unwrap();
+        let edge = s.active().unwrap().doc.selection.as_ref().unwrap().sample_channel(1, 0, 0);
+        assert_eq!(edge == 1.0, whole, "{neighbour:?}: {edge}");
     }
 }
 
