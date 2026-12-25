@@ -1,7 +1,8 @@
 //! Smart Guides › measuring to a layer beside the selected one on one axis only (#19835): ⌘ over a layer above the
 //! selected one whose x range lies inside the selected layer's draws only the gap between them, no like-edge
 //! distances across the shared range; the hovered layer's left edge is dotted down to the selected layer's far edge and
-//! its near edge dotted back to the selected layer's left edge.
+//! its near edge dotted back to the selected layer's left edge. A layer above that shares only part of the width, or is
+//! wider or narrower and off centre, gets the one gap too (#28969).
 
 use craft::behavior::CanvasView;
 use craft::behavior::kurbo::Point;
@@ -17,9 +18,14 @@ const COLOR: Color32 = Color32::from_rgb(0x0b, 0xd4, 0x31);
 /// The spec's test document: B (selected) and F above it, F's x range inside B's, on a white 1000 × 800 Background;
 /// the Move tool, Smart Guides on in `COLOR`, at 50 % around the canvas's centre.
 fn harness() -> Harness<'static, Box<PhotocraftApp>> {
+    harness_with([("F", 650, 150, 50, 100), ("B", 600, 400, 150, 120)])
+}
+
+/// The same document and view with these layers (name, x, y, width, height), the last one selected.
+fn harness_with(layers: [(&str, i32, i32, i32, i32); 2]) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 1000, "height": 800, "background": "white"})).unwrap();
-    for (name, x, y, width, height) in [("F", 650, 150, 50, 100), ("B", 600, 400, 150, 120)] {
+    for (name, x, y, width, height) in layers {
         app.run("layer.new.layer", json!({"name": name})).unwrap();
         app.run("select.rect", json!({"x": x, "y": y, "width": width, "height": height})).unwrap();
         app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
@@ -133,4 +139,36 @@ fn command_over_a_narrower_layer_above_measures_only_the_gap() {
     let right_edge = screen(&h, 700.0, 250.0);
     assert!(dotted(&out.dots, true, right_edge.x, right_edge.y + 2.0, b_far.y).is_none(), "F's right edge is not dotted");
     assert_eq!(h.state().session.active().unwrap().doc.layers.len(), 3, "only an overlay");
+}
+
+/// A (100,100 to 300,260) lies above the selected B and shares only part of B's width, or B is narrower or wider and off
+/// centre (#28969): one distance, the 140 px gap, and dotted lines only from A's lower corner on the side of B's centre.
+#[test]
+fn command_over_a_layer_above_that_shares_part_of_the_width_measures_only_the_gap() {
+    // B's x and width, the corner of A the dotted lines leave, and B's edge the sideways one reaches, if any.
+    for (x, width, corner, reach) in [(250, 150, 300.0, Some(400.0)), (150, 50, 100.0, None), (50, 350, 300.0, Some(400.0))] {
+        let mut h = harness_with([("A", 100, 100, 200, 160), ("B", x, 400, width, 120)]);
+        let out = command_hover(&mut h, 144.0, 176.0);
+        let case = format!("B at {x}, {width} wide");
+
+        assert_eq!(out.labels.len(), 1, "{case}: one distance: {:?}", out.labels);
+        let (near, far) = (screen(&h, corner, 260.0), screen(&h, corner, 520.0));
+        assert!(out.labels[0].center().y > near.y && out.labels[0].center().y < screen(&h, 0.0, 400.0).y, "{case}: it is the gap");
+
+        let down = dotted(&out.dots, true, near.x, near.y, far.y).unwrap_or_else(|| panic!("{case}: A's edge is dotted down"));
+        assert!(down.0 <= near.y + 2.0 && down.1 >= far.y - 2.0, "{case}: to B's far edge: {down:?}");
+        let other = screen(&h, 400.0 - corner, 260.0);
+        assert!(dotted(&out.dots, true, other.x, other.y + 2.0, far.y).is_none(), "{case}: A's other edge is not dotted");
+
+        let (left, right) = (screen(&h, 0.0, 260.0), screen(&h, 1000.0, 260.0));
+        let level = dotted(&out.dots, false, near.y, left.x, right.x);
+        match reach {
+            Some(edge) => {
+                let (from, to) = level.unwrap_or_else(|| panic!("{case}: A's bottom edge is dotted sideways"));
+                let end = screen(&h, edge, 260.0).x;
+                assert!((from - near.x).abs() <= 2.0 && (to - end).abs() <= 2.0, "{case}: from A's corner to B's edge: {from} to {to}");
+            }
+            None => assert!(level.is_none(), "{case}: nothing sideways: {level:?}"),
+        }
+    }
 }
