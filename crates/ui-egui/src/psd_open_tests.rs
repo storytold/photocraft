@@ -173,9 +173,15 @@ fn damaged_psd_automation_import_does_not_require_interactive_confirmation() {
 
 /// A `.pcraft` file with one layer, "Sky", whose only tile is damaged beside an intact "Sea".
 fn damaged_pcraft() -> Vec<u8> {
+    damaged_pcraft_with("Sky", None)
+}
+
+/// [`damaged_pcraft`] with this name for the damaged layer and this colour profile.
+fn damaged_pcraft_with(damaged: &str, profile: Option<Vec<u8>>) -> Vec<u8> {
     use photocraft_doc::{ColorMode, Document, Layer, SampleType, Size};
     let mut doc = Document::new("Work", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
-    for (name, red) in [("Sea", 1.0), ("Sky", 0.0)] {
+    doc.icc_profile = profile.map(std::sync::Arc::new);
+    for (name, red) in [("Sea", 1.0), (damaged, 0.0)] {
         let mut layer = Layer::raster(name, doc.pixel_format());
         layer.surface_mut().unwrap().write_pixel(2, 3, &[red, 1.0, 1.0, 1.0]);
         doc.layers.push(layer);
@@ -321,6 +327,32 @@ fn damage_confirmation_precedes_the_profile_question() {
     let profile = only_dialog(&mut app);
     assert_eq!(call(&mut app, "ui.dialog.confirm", json!({"dialog": profile}))["ok"], true);
     assert_eq!(app.session.documents().len(), 1);
+}
+
+/// The damage warning names the layer, whose name can read like the note of a developed raw. The file is no raw: its
+/// profile is asked about, and it keeps its resolution.
+#[test]
+fn a_damaged_layer_named_like_a_raw_note_does_not_make_the_file_a_raw() {
+    let name = format!("NEF: {} (ahd demosaic) into 16-bit ProPhoto RGB", photocraft_io::raw::DEVELOPED_NOTE);
+    let profile = craft::cms::Builtin::from_id("adobe-rgb-compat").unwrap().profile().to_bytes().to_vec();
+    let bytes = damaged_pcraft_with(&name, Some(profile));
+    for background in [false, true] {
+        let mut app = app();
+        app.background_jobs = background;
+        app.run("edit.colorSettings", json!({"askOnMismatch": true, "policyRgb": "preserve"})).unwrap();
+        app.open_bytes("work.pcraft", &bytes).unwrap();
+        while background && app.session.has_jobs() {
+            let ctx = app.ctx().clone();
+            crate::jobs_ui::tick(&mut app, &ctx);
+            std::thread::yield_now();
+        }
+        let id = damage_dialog(&mut app);
+        assert_eq!(call(&mut app, "ui.dialog.confirm", json!({"dialog": id}))["ok"], true);
+        assert!(app.framework.dialogs.is_open::<ProfileMismatchDialog>(), "background={background}: the profile is asked about");
+        let profile = only_dialog(&mut app);
+        assert_eq!(call(&mut app, "ui.dialog.confirm", json!({"dialog": profile}))["ok"], true);
+        assert_eq!(app.session.active().unwrap().doc.resolution_dpi, 72.0, "background={background}");
+    }
 }
 
 /// Verifies background decoding shows only the damage prompt when no profile question exists.
