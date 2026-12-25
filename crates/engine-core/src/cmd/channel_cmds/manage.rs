@@ -137,6 +137,7 @@ pub(super) fn duplicate_channel(s: &mut Session, p: &Value) -> Result<Value> {
         _ => composite_name(edit_mode(&src.doc)).to_string(),
     };
     ch.name = p.get("name").and_then(Value::as_str).map_or_else(|| format!("{base} copy"), str::to_string);
+    ch.id = Default::default();
     if p.get("invert").and_then(Value::as_bool).unwrap_or(false) {
         let v: Vec<f32> = read_plane(&ch.surface, area).into_iter().map(|v| 1.0 - v).collect();
         ch.surface = plane_surface(&v, area, ch.surface.format());

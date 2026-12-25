@@ -39,6 +39,8 @@ pub struct DocState {
     /// revision the session holds the state in, which also moves with view state.
     pub revision: u64,
     pub saved_revision: u64,
+    /// The saved and spot channels in the file, by name: File › Revert reads the same channels again.
+    pub(crate) saved_channels: Vec<(String, photocraft_doc::ChannelId)>,
     /// How much of `revision` came from view-only changes (channel eyes, targeting): pixel caches can ignore those.
     pub view_revision: u64,
     /// Area changed since revision [`DocState::damage_from`] (None = assume everything changed):
@@ -183,6 +185,11 @@ impl std::ops::Deref for DocState {
     }
 }
 
+/// The saved and spot channels of `doc` by name, as its file holds them.
+pub(crate) fn channels_by_name(doc: &Document) -> Vec<(String, photocraft_doc::ChannelId)> {
+    doc.channels.iter().map(|channel| (channel.name.clone(), channel.id.clone())).collect()
+}
+
 impl DocState {
     /// The id layer `id` had as the Background, when Layer > New > Layer from Background gave it its
     /// id (#12621) and no layer holds the old id now.
@@ -238,6 +245,7 @@ impl DocState {
         let mut history = History::default();
         let target = LayerTarget { active: active_layer, selected: active_layer.into_iter().collect() };
         history.set_current_layers(target.clone());
+        let saved_channels = channels_by_name(&doc);
         // Spot channels open visible, printing over the composite; alpha channels open hidden.
         let channel_view = channel_cmds::ChannelView {
             alpha_visible: (0..doc.channels.len()).map(|i| photocraft_compose::multichannel::is_overprint_spot(&doc, i)).collect(),
@@ -262,6 +270,7 @@ impl DocState {
             source_read_only: false,
             revision: 1,
             saved_revision: 1,
+            saved_channels,
             view_revision: 0,
             last_damage: None,
             damage_span: None,

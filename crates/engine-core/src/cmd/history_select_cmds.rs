@@ -8,11 +8,14 @@
 //! states (dimmed in the panel) follow it. Jumping back leaves the skipped states redoable;
 //! jumping forward redoes them. Nothing is discarded until the next edit.
 
+use photocraft_color::ColorMode;
+use photocraft_doc::{Document, LayerId};
 use serde_json::{Value, json};
 
+use crate::channel_cmds::{self, ChannelTarget, ChannelView};
 use crate::commands::{CommandSpec, int};
 use crate::mask_view_cmds::LayerMaskView;
-use crate::{DocState, EngineError, Result, Session, channel_cmds};
+use crate::{DocState, EngineError, Result, Session};
 
 const CMD: &str = "history.selectState";
 
@@ -20,8 +23,8 @@ fn bad(msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: CMD.into(), msg: msg.into() }
 }
 
-/// What of the channel view the picture shows: the eyes of the colour, alpha and spot channels and of the Quick Mask,
-/// and a layer mask shown.
+/// What of the channel view the picture shows: the eyes of the colour, alpha and spot channels and of the Quick Mask, and a
+/// layer mask shown.
 fn eyes_of(st: &DocState) -> (Vec<bool>, Vec<bool>, bool, Option<LayerMaskView>) {
     let v = &st.channel_view;
     let colors = (0..channel_cmds::color_count(&st.doc)).map(|k| v.color_visible(k)).collect();
@@ -29,21 +32,84 @@ fn eyes_of(st: &DocState) -> (Vec<bool>, Vec<bool>, bool, Option<LayerMaskView>)
     (colors, others, v.quick_mask_hidden, v.layer_mask)
 }
 
-/// What this state makes of the thumbnails of the layer mask and of the vector mask: the target (`true`), not the target any
-/// more (`false`), or what they were (`None`). The app decides this where Undo and Redo stop, so the reply tells it for the
-/// states a jump passes. `had_quick_mask`: Quick Mask was on before, so it doesn't take over from the layer mask here.
-fn mask_targets(st: &DocState, had_quick_mask: bool) -> [Option<bool>; 2] {
-    use channel_cmds::ChannelTarget;
-    let Some(layer) = st.active_layer.and_then(|id| st.doc.layer(id)) else { return [Some(false); 2] };
-    let takes_over = st.doc.quick_mask.is_some() && !had_quick_mask && matches!(layer.content, photocraft_doc::LayerContent::Raster(_));
-    let [mask, vector] = match (crate::mask_view_cmds::current(st), st.channel_view.target) {
-        (Some(view), _) => [Some(!view.filter), Some(false)],
-        (None, ChannelTarget::LayerMask) => [Some(true), Some(false)],
-        (None, ChannelTarget::VectorMask) => [Some(false), Some(true)],
-        (None, ChannelTarget::Composite) if takes_over => [Some(false), None],
-        _ => [None; 2],
+/// Whether channel `i` is an ink of a Multichannel document, which has them in place of colour channels (#19850).
+fn is_ink(doc: &Document, i: usize) -> bool {
+    doc.mode == ColorMode::Multichannel && doc.channels.get(i).is_some_and(|c| c.spot.is_some())
+}
+
+/// Whether `doc` has a single ink, which is a target like any other channel and not every ink of several (#28413).
+fn has_one_ink(doc: &Document) -> bool {
+    (0..doc.channels.len()).filter(|i| is_ink(doc, *i)).count() == 1
+}
+
+/// Puts `v`, the channel view a jump began with on `start` while `layer` was active, on the state it reached, which is
+/// current in `st`: the target and the eyes stay with their own channels, and a channel that the jump brings back has its
+/// eye off (#28048). If the target is not there, the composite is, with every colour channel shown. Returns whether the
+/// target stayed.
+fn carry_view(st: &mut DocState, start: &Document, layer: Option<LayerId>, v: ChannelView) -> bool {
+    use ChannelTarget::{Alpha, Color, Composite, LayerMask, VectorMask};
+    let doc = st.doc.clone();
+    // The colour channels of another mode are other channels (#29067), and so are the masks of another layer.
+    let same_colors = start.mode == doc.mode;
+    let same_layer = st.active_layer == layer;
+    let masked = layer.filter(|_| same_layer).and_then(|id| doc.layer(id));
+    // Multichannel has no composite: every ink is the target instead (#19850).
+    let composite = (0..doc.channels.len()).find(|i| is_ink(&doc, *i)).map_or((Composite, false), |i| (Alpha(i), true));
+    // The target, and whether it stands for every ink, in the state reached.
+    let follow = |target: ChannelTarget, every_ink: bool| match target {
+        // A Multichannel document of one channel can have it, too.
+        Composite if same_colors && !channel_cmds::uses_multichannel_shortcuts(&doc) => Some((target, false)),
+        Composite => Some(composite),
+        Alpha(_) if every_ink && !has_one_ink(start) => Some(composite),
+        Alpha(i) => start.channel_in(i, &doc).map(|i| (Alpha(i), false)),
+        Color(_) => same_colors.then_some((target, false)),
+        LayerMask => masked.is_some_and(|l| l.mask.is_some()).then_some((target, false)),
+        VectorMask => masked.is_some_and(|l| l.vector_mask.is_some()).then_some((target, false)),
     };
-    [if layer.mask.is_some() { mask } else { Some(false) }, if layer.vector_mask.is_some() { vector } else { Some(false) }]
+    // While Quick Mask is on, the composite as the target is the Quick Mask.
+    let quick_mask = v.target == Composite && start.quick_mask.is_some();
+    let target = if quick_mask { doc.quick_mask.is_some().then_some((Composite, false)) } else { follow(v.target, v.all_inks) };
+    let stays = target.is_some();
+    let mut target = target.unwrap_or(composite);
+    // What leaving Quick Mask targets again (#19853). In a mode without inks it still counts those of before.
+    let mut saved = v.before_quick_mask.map(|ink| (ink, v.all_inks_before_quick_mask));
+    if doc.mode == ColorMode::Multichannel {
+        saved = match saved {
+            Some((ink, every_ink)) if same_colors => Some(follow(ink, every_ink).unwrap_or(composite)),
+            None if !same_colors => Some(composite),
+            saved => saved,
+        };
+    }
+    if target.1 && doc.quick_mask.is_some() {
+        (target, saved) = ((Composite, false), Some(target));
+    }
+
+    let colors_shown = match start.mode {
+        ColorMode::Multichannel => (0..start.channels.len()).any(|i| is_ink(start, i) && v.alpha_shown(i)),
+        _ => v.visible_colors(channel_cmds::color_count(start)) > 0,
+    };
+    // With every eye off, the picture is the mask of the active layer.
+    let mask_shown = !colors_shown && !v.alpha_visible.contains(&true) && (start.quick_mask.is_none() || v.quick_mask_hidden);
+    let show_all = !stays || mask_shown && !same_layer;
+    // Colour channels and inks that were not there are shown with every other one of them.
+    let every_ink = target.1 || saved.map_or(target.0 == Composite, |ink| ink.1);
+    let show_new = show_all || if same_colors { every_ink } else { colors_shown };
+    let shown = |i: usize| {
+        let was = doc.channel_in(i, start);
+        was.is_some_and(|i| v.alpha_shown(i)) || is_ink(&doc, i) && show_new && (was.is_none() || show_all)
+    };
+    let (alpha_visible, active, one_ink) = ((0..doc.channels.len()).map(shown).collect(), st.active_layer, has_one_ink(&doc));
+    let view = &mut st.channel_view;
+    (view.target, view.all_inks) = (target.0, target.1 && !one_ink);
+    view.color_hidden = if show_all || !same_colors { vec![!show_new; channel_cmds::color_count(&doc)] } else { v.color_hidden };
+    view.alpha_visible = alpha_visible;
+    view.before_quick_mask = saved.map(|ink| ink.0);
+    view.all_inks_before_quick_mask = !one_ink && saved.is_some_and(|ink| ink.1);
+    if !stays {
+        (view.layer_mask, view.adjustment_icon) = (None, active);
+    }
+    channel_cmds::fix_view(st);
+    stays
 }
 
 fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
@@ -69,8 +135,8 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
     // current once: one revision, one damage rect for the canvas.
     let start = st.doc.clone();
     let mut doc = start.clone();
-    let (mut stepped, mut masks) = (false, [None; 2]);
-    let (eyes, channel) = (eyes_of(st), st.channel_view.target);
+    let mut layers = None;
+    let (view, eyes, layer) = (st.channel_view.clone(), eyes_of(st), st.active_layer);
     let mut at = past;
     while at != target {
         // History Options: visibility changes that are not history states stay as they are,
@@ -79,12 +145,8 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
         let undoing = target < at;
         let mut changed = if undoing { st.history.current_visibility().to_vec() } else { Vec::new() };
         let left_samplers = if undoing { st.history.current_color_sampler_change().cloned() } else { None };
-        let (left, had_quick_mask) = (st.history.row_id(st.history.past_len()), doc.quick_mask.is_some());
         let step = if undoing { st.history.undo(doc.clone()) } else { st.history.redo(doc.clone()) };
         let Some((mut d, l)) = step else { break };
-        // Save As changes file identity outside history, as Edit › Undo keeps it. Before the state passed is made
-        // current, which would take the identity to keep from the document it replaces.
-        st.keep_file_identity(&mut d);
         if keep_visibility {
             if !undoing {
                 changed = st.history.current_visibility().to_vec();
@@ -92,7 +154,7 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
             crate::carry_visibility(&doc, &mut d, &changed);
         }
         doc = d;
-        stepped = true;
+        layers = Some(l);
         // Each step passed takes its Color Sampler edit back or makes it again, as Undo / Redo do.
         if let Some(change) = left_samplers {
             st.color_samplers = change.before().to_vec();
@@ -101,29 +163,21 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Each state passed brings back the painting symmetry it keeps, as Undo / Redo do.
         crate::symmetry_cmds::restore_state_symmetry(st);
-        // The layers and the channel view of each state passed, as Undo / Redo do: the document passed is current while
-        // they are set, so the view is checked against it, and a target a passed state can't hold (a layer mask the
-        // layer lacks there) is dropped on the way, as repeated Undo / Redo would.
-        *st.doc_mut() = doc.clone();
-        if undoing {
-            crate::restore_target(st, l);
-            channel_cmds::restore_view_after_undo(st, left);
-        } else {
-            channel_cmds::restore_view_after_redo(st, left);
-            crate::restore_target(st, l);
-        }
-        let [mask, vector] = mask_targets(st, had_quick_mask);
-        masks = [mask.or(masks[0]), vector.or(masks[1])];
         at = if target < at { at - 1 } else { at + 1 };
     }
-    if !stepped {
+    let Some(layers) = layers else {
         return Err(EngineError::Other("the history can't step right now".into()));
-    }
+    };
+    // Save As changes file identity outside history, as Edit › Undo keeps it.
+    st.keep_file_identity(&mut doc);
     let damage = crate::layer_multi_cmds::step_damage(&start, &doc);
     let view_only = std::sync::Arc::ptr_eq(&start, &doc);
     *st.doc_mut() = doc;
     // Stepping only over selection changes keeps a clean document clean (#6865).
     let keep_clean = st.keeps_clean(&start);
+    crate::restore_target(st, layers);
+    let channel = view.target;
+    let kept = carry_view(st, &start, layer, view) && st.active_layer == layer;
     // Other eyes change the picture anywhere, also between two states with the same pixels.
     let other_eyes = eyes_of(st) != eyes;
     st.finish_history_move(view_only, keep_clean, if other_eyes { None } else { damage });
@@ -134,14 +188,14 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let (label, other_channel) = (st.history.entries().pop(), st.channel_view.target != channel);
     if other_channel {
-        // The jump can target or leave the layer mask: the tools paint where the panel shows.
+        // The jump can end the target of the layer mask: the tools paint where the panel shows.
         s.sync_tools_mask_target();
     }
     if at != target {
         // Not reached (the bounds were checked): the document is consistent at the state reached.
         return Err(EngineError::Other(format!("the history stopped at state {at}")));
     }
-    Ok(json!({ "state": target, "changed": true, "current": label, "maskTargets": { "layer": masks[0], "vector": masks[1] } }))
+    Ok(json!({ "state": target, "changed": true, "current": label, "targetKept": kept }))
 }
 
 fn can_select(s: &Session) -> std::result::Result<(), String> {
@@ -155,7 +209,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Select History State",
         menu: &[],
         shortcut: None,
-        params: r##"{"state":index} (History entry as the panel lists them: 0 = oldest, then the current state, then the redo states) → {state,changed,current?,maskTargets?:{layer,vector}}: returns the document to that state in one step; the states after it stay redoable; maskTargets: whether the states passed made the layer mask, or the vector mask, the target (true), ended that (false) or did neither (null)"##,
+        params: r##"{"state":index} (History entry as the panel lists them: 0 = oldest, then the current state, then the redo states) → {state,changed,current?,targetKept?}: returns the document to that state in one step; the states after it stay redoable; targetKept: false if the channel that was the target is not in that state, so that the composite is, or if another layer is active there"##,
         enabled: can_select,
         run: select_state,
         journal: true,

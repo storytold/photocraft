@@ -101,161 +101,135 @@ fn undoing_exit_then_enter_steps_back_through_quick_mask_to_the_mask() -> Result
     Ok(())
 }
 
-/// A click in the History panel goes past Quick Mask in one step, to the target Undo and Redo reach there.
-#[test]
-fn a_jump_past_quick_mask_targets_what_undo_and_redo_do() -> Result<(), String> {
-    let mut app = mask_targeted()?;
-    let masked = history(&app).len() - 1;
-    app.run(toolbar::QUICK_MASK, json!({}))?;
-    app.run(toolbar::QUICK_MASK, json!({}))?;
-    let jump = |app: &mut PhotocraftApp, state: usize| app.run("history.selectState", json!({"state": state}));
-    jump(&mut app, masked)?;
-    assert!(app.layer_mask_targeted(), "before Quick Mask the mask was the target");
-    jump(&mut app, masked + 1)?;
-    assert!(in_quick_mask(&app) && !mask_row_targeted(&app), "the Quick Mask is the target");
-    jump(&mut app, masked)?;
-    assert!(app.layer_mask_targeted());
-    jump(&mut app, masked + 2)?;
-    assert!(!app.layer_mask_targeted() && !mask_row_targeted(&app), "past Quick Mask the pixels are the target");
-    assert_eq!(fill_black_hits(&mut app)?, (false, true), "Fill paints the pixels");
-    // The mask's thumbnail clicked since: on the way back Quick Mask takes over from it again.
-    jump(&mut app, masked)?;
-    app.run("channel.target", json!({"channel": "composite"}))?;
-    app.run(toolbar::QUICK_MASK, json!({}))?;
-    app.run(toolbar::QUICK_MASK, json!({}))?;
-    app.ui.mask_target = true;
-    app.sync_mask_targets();
-    assert!(app.layer_mask_targeted());
-    jump(&mut app, masked)?;
-    assert!(!app.layer_mask_targeted(), "the pixels were the target before Quick Mask");
-    Ok(())
-}
-
-/// Quick Mask takes over by the layer active in its own state, not by the one the jump ends on.
-#[test]
-fn a_jump_past_quick_mask_on_another_layer_targets_what_undo_does() -> Result<(), String> {
-    for on_pixels in [false, true] {
-        let mut ends = Vec::new();
-        for jump in [false, true] {
-            let mut app = mask_targeted()?;
-            let active = |app: &PhotocraftApp| app.session.active().and_then(|st| st.active_layer).map(|id| id.0);
-            let pixels = active(&app);
-            app.run("layer.newAdjustmentLayer.levels", json!({}))?;
-            let (before, during) = if on_pixels { (active(&app), pixels) } else { (pixels, active(&app)) };
-            app.run("layer.select", json!({"layer": before}))?;
-            // The state to return to holds the pixels or the icon as the target, so it doesn't bring a mask back itself.
-            app.run("channel.target", json!({"channel": "composite"}))?;
-            let row = history(&app).len() - 1;
-            app.run(toolbar::QUICK_MASK, json!({}))?;
-            app.run("layer.select", json!({"layer": during}))?;
-            app.run(toolbar::QUICK_MASK, json!({}))?;
-            // As after a click on the thumbnail of the mask.
-            app.ui.mask_target = true;
-            app.sync_mask_targets();
-            if jump {
-                app.run("history.selectState", json!({"state": row}))?;
-            } else {
-                app.run("edit.undo", json!({}))?;
-                assert!(in_quick_mask(&app));
-                app.run("edit.undo", json!({}))?;
-            }
-            assert_eq!((in_quick_mask(&app), active(&app)), (false, before));
-            ends.push(app.ui.mask_target);
-        }
-        assert_eq!(ends, [!on_pixels; 2], "Undo twice, then the jump (Quick Mask on the pixel layer: {on_pixels})");
-    }
-    Ok(())
-}
-
-/// Whether the layer mask's and the vector mask's thumbnails are the target after `steps` and then going `back` that many
-/// states, by Undo and by one jump.
-fn back_by_undo_and_by_a_jump(back: usize, steps: impl Fn(&mut PhotocraftApp) -> Result<(), String>) -> Result<[(bool, bool); 2], String> {
-    let mut ends = [(false, false); 2];
-    for (jump, end) in [false, true].into_iter().zip(&mut ends) {
-        let mut app = mask_targeted()?;
-        steps(&mut app)?;
-        if jump {
-            let state = history(&app).len() - 1 - back;
-            app.run("history.selectState", json!({"state": state}))?;
-        } else {
-            for _ in 0..back {
-                app.run("edit.undo", json!({}))?;
-            }
-        }
-        *end = (app.ui.mask_target, app.ui.vector_mask_target);
-    }
-    Ok(ends)
-}
-
 fn click_mask_thumbnail(app: &mut PhotocraftApp) {
     app.ui.mask_target = true;
     app.sync_mask_targets();
 }
 
-/// Between the two states the layer had no such mask, so the thumbnail of the one added since is not the target.
+fn jump_back(app: &mut PhotocraftApp, states: usize) -> Result<(), String> {
+    let state = history(app).len() - 1 - states;
+    app.run("history.selectState", json!({"state": state})).map(drop)
+}
+
+/// A click in the History panel goes past Quick Mask in one step and keeps the target, whatever the states passed targeted
+/// (#28048).
 #[test]
-fn a_jump_past_a_state_without_the_mask_targets_what_undo_does() -> Result<(), String> {
-    for kind in ["layerMask", "vectorMask"] {
-        let ends = back_by_undo_and_by_a_jump(2, |app| {
+fn a_jump_past_quick_mask_keeps_the_target() -> Result<(), String> {
+    for thumbnail in [false, true] {
+        let mut app = mask_targeted()?;
+        app.run(toolbar::QUICK_MASK, json!({}))?;
+        app.run(toolbar::QUICK_MASK, json!({}))?;
+        assert!(!app.layer_mask_targeted(), "leaving Quick Mask targets the pixels");
+        if thumbnail {
+            click_mask_thumbnail(&mut app);
+        }
+        jump_back(&mut app, 2)?;
+        assert_eq!(app.layer_mask_targeted(), thumbnail);
+        assert_eq!(fill_black_hits(&mut app)?, (thumbnail, !thumbnail), "Fill paints on the target");
+    }
+    Ok(())
+}
+
+/// Quick Mask is the target while it is on, and the composite after a jump out of it. The mask's thumbnail clicked there
+/// stays the target for after it.
+#[test]
+fn a_jump_out_of_quick_mask_targets_the_pixels() -> Result<(), String> {
+    let mut app = mask_targeted()?;
+    app.run(toolbar::QUICK_MASK, json!({}))?;
+    app.run("edit.fill", json!({"color": "#000000"}))?;
+    click_mask_thumbnail(&mut app);
+    jump_back(&mut app, 1)?;
+    assert!(in_quick_mask(&app) && app.ui.mask_target);
+    app.run("history.selectState", json!({"state": history(&app).len() - 3}))?;
+    assert!(!in_quick_mask(&app) && !app.layer_mask_targeted());
+    Ok(())
+}
+
+/// The thumbnail of a mask that is the target stays so while its layer is active and has one. After a channel that was the
+/// target instead, the composite is.
+#[test]
+fn a_jump_keeps_a_mask_the_target_while_it_is_there() -> Result<(), String> {
+    for (kind, thumbnail) in [("layerMask", (true, false)), ("vectorMask", (false, true))] {
+        let [add, delete] = ["revealAll", "delete"].map(|command| format!("layer.{kind}.{command}"));
+        for (steps, kept) in [
+            (["select.all", "select.deselect"], true),
+            (["channel.new", "select.all"], false),
+            ([delete.as_str(), add.as_str()], true),
+            (["layer.new.layer", add.as_str()], false),
+        ] {
+            let mut app = mask_targeted()?;
             app.run("layer.new.layer", json!({}))?;
-            app.run(&format!("layer.{kind}.revealAll"), json!({}))?;
-            app.run("channel.target", json!({"channel": "composite"}))?;
-            app.run(&format!("layer.{kind}.delete"), json!({}))?;
-            app.run(&format!("layer.{kind}.revealAll"), json!({}))?;
-            assert!(app.ui.mask_target || app.ui.vector_mask_target, "{kind}: the new mask is the target");
-            Ok(())
-        })?;
-        assert_eq!(ends, [(false, false); 2], "{kind}");
+            app.run(&add, json!({}))?;
+            let targets = |app: &PhotocraftApp| (app.ui.mask_target, app.ui.vector_mask_target);
+            jump_back(&mut app, 0)?;
+            assert_eq!(targets(&app), thumbnail);
+            for step in steps {
+                app.run(step, json!({}))?;
+            }
+            jump_back(&mut app, 2)?;
+            assert_eq!(targets(&app), if kept { thumbnail } else { (false, false) }, "{kind}, back over {steps:?}");
+        }
     }
     Ok(())
 }
 
-/// The state before "B" has the mask as its target. New Channel "A" before it only brings the colours back.
+/// The mask that is the target is there in the state reached too, but another layer with a mask is active in it. Without the
+/// colours the mask is the picture, too.
 #[test]
-fn a_jump_past_a_state_that_targets_a_mask_targets_what_undo_does() -> Result<(), String> {
-    for (mask, end) in [("mask", (true, false)), ("vectorMask", (false, true))] {
-        let ends = back_by_undo_and_by_a_jump(2, |app| {
-            app.run("layer.vectorMask.revealAll", json!({}))?;
-            app.run("channel.target", json!({"channel": "composite"}))?;
-            app.run("channel.new", json!({"name": "A"}))?;
-            app.run("channel.target", json!({"channel": mask}))?;
-            app.run("channel.new", json!({"name": "B"}))?;
-            app.run("channel.target", json!({"channel": "composite"}))?;
-            Ok(())
-        })?;
-        assert_eq!(ends, [end; 2], "{mask}");
+fn a_jump_that_makes_another_layer_active_targets_its_pixels() -> Result<(), String> {
+    for colors in [true, false] {
+        let mut app = mask_targeted()?;
+        let active = |app: &PhotocraftApp| app.session.active().and_then(|st| st.active_layer).map(|id| id.0);
+        let first = active(&app);
+        app.run("layer.new.layer", json!({}))?;
+        app.run("layer.layerMask.revealAll", json!({}))?;
+        let second = active(&app);
+        app.run("select.all", json!({}))?;
+        app.run("layer.select", json!({"layer": first}))?;
+        click_mask_thumbnail(&mut app);
+        for channel in ["red", "green", "blue"] {
+            app.run("channel.setVisible", json!({"channel": channel, "visible": colors}))?;
+        }
+        assert!(app.layer_mask_targeted());
+        jump_back(&mut app, 1)?;
+        assert_eq!((active(&app), app.layer_mask_targeted()), (second, false), "colours shown: {colors}");
     }
     Ok(())
 }
 
-/// Going back, Quick Mask takes over from the mask first, and the state before Quick Mask targets the mask again.
+/// So does a smart object's filter mask, which can be the target before anything is painted on it, and its view.
 #[test]
-fn a_jump_past_quick_mask_and_a_new_channel_targets_what_undo_does() -> Result<(), String> {
-    let ends = back_by_undo_and_by_a_jump(3, |app| {
-        app.run("channel.target", json!({"channel": "composite"}))?;
-        app.run("channel.new", json!({}))?;
-        app.run("channel.target", json!({"channel": "composite"}))?;
-        click_mask_thumbnail(app);
-        app.run(toolbar::QUICK_MASK, json!({}))?;
-        app.run(toolbar::QUICK_MASK, json!({}))?;
-        click_mask_thumbnail(app);
-        Ok(())
-    })?;
-    assert_eq!(ends, [(true, false); 2]);
-    Ok(())
-}
-
-/// The mask's thumbnail clicked while Quick Mask is on is the target after it, so a jump within Quick Mask leaves it.
-#[test]
-fn a_jump_within_quick_mask_keeps_a_thumbnail_clicked_there() -> Result<(), String> {
-    let ends = back_by_undo_and_by_a_jump(2, |app| {
-        app.run(toolbar::QUICK_MASK, json!({}))?;
-        app.run("edit.fill", json!({"color": "#000000"}))?;
-        app.run("edit.fill", json!({"color": "#ffffff"}))?;
-        click_mask_thumbnail(app);
-        Ok(())
-    })?;
-    assert_eq!(ends, [(true, false); 2]);
+fn a_jump_keeps_the_filter_mask_the_target_unless_a_channel_was() -> Result<(), String> {
+    // The last one shows the mask over a colour channel as the target, which the document before the step does not have.
+    for (step, channel, painted, kept) in [
+        ("select.all", None, false, true),
+        ("select.all", None, true, true),
+        ("channel.new", None, false, false),
+        ("channel.new", None, true, false),
+        ("image.mode.cmyk", Some("cyan"), true, false),
+    ] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 40, "height": 30, "background": "white"}))?;
+        app.run("layer.duplicate", json!({}))?;
+        app.run("layer.smartObjects.convertToSmartObject", json!({}))?;
+        app.run("filter.blur.gaussianBlur", json!({"radius": 2}))?;
+        let layer = app.session.active().and_then(|st| st.active_layer).map(|id| id.0);
+        app.select_filter_mask_target(layer);
+        if painted {
+            app.run("edit.fill", json!({"color": "#000000", "target": "filterMask"}))?;
+            app.run("view.layerMask", json!({"mode": "gray", "mask": "filter"}))?;
+        }
+        let shown = |app: &PhotocraftApp| app.session.active().is_some_and(|st| photocraft_engine::mask_view_cmds::current(st).is_some());
+        assert_eq!((app.filter_mask_targeted(), shown(&app)), (true, painted));
+        app.run(step, json!({}))?;
+        if let Some(channel) = channel {
+            app.run("channel.target", json!({"channel": channel}))?;
+            app.run("view.layerMask", json!({"mode": "gray", "mask": "filter"}))?;
+            assert!(app.filter_mask_targeted(), "{step}: the mask shown over {channel} is the target");
+        }
+        jump_back(&mut app, 1)?;
+        assert_eq!((app.filter_mask_targeted(), shown(&app)), (kept, kept && painted), "{step}, painted: {painted}");
+    }
     Ok(())
 }
 

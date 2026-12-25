@@ -1015,6 +1015,19 @@ impl Guides {
     }
 }
 
+/// Which channel an [`AlphaChannel`] is, whatever becomes of its name, place, kind and pixels: a clone, such as the channel in
+/// a history state, is the same one, and a channel made or loaded is another. Not part of what a channel holds: channels
+/// compare equal whatever it is, and no file keeps it.
+#[derive(Clone, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
+pub struct ChannelId(Arc<()>);
+
+impl ChannelId {
+    /// Whether both are one channel's; `==` can't tell, as it compares what channels hold.
+    pub fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// Which areas an alpha channel's overlay colour marks (Channel Options › Color Indicates).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(rename_all = "camelCase")]
@@ -1042,6 +1055,8 @@ pub struct AlphaChannel {
     /// Overlay opacity (0..1).
     pub opacity: f32,
     pub indicates: ColorIndicates,
+    /// A copy made to be a channel of its own takes a new one.
+    pub id: ChannelId,
 }
 
 impl AlphaChannel {
@@ -1049,7 +1064,15 @@ impl AlphaChannel {
     pub const DEFAULT_COLOR: Color = Color::rgb(1.0, 0.0, 0.0);
 
     pub fn new(name: impl Into<String>, surface: Surface) -> Self {
-        Self { name: name.into(), surface, spot: None, color: Self::DEFAULT_COLOR, opacity: 0.5, indicates: ColorIndicates::MaskedAreas }
+        Self {
+            name: name.into(),
+            surface,
+            spot: None,
+            color: Self::DEFAULT_COLOR,
+            opacity: 0.5,
+            indicates: ColorIndicates::MaskedAreas,
+            id: ChannelId::default(),
+        }
     }
 
     /// Overlay coverage (0..1, before opacity) of the Quick Mask, which stores selection strength:
@@ -1485,6 +1508,12 @@ impl Document {
             }),
             _ => false,
         }
+    }
+
+    /// Where the saved or spot channel at `index` is in `other`, another state of this document, if it is there.
+    pub fn channel_in(&self, index: usize, other: &Document) -> Option<usize> {
+        let id = &self.channels.get(index)?.id;
+        other.channels.iter().position(|channel| channel.id.is(id))
     }
 
     pub fn layer(&self, id: LayerId) -> Option<&Layer> {

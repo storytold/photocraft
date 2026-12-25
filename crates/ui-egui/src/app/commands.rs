@@ -93,9 +93,8 @@ impl PhotocraftApp {
         let adjustment_notice = self.adjustment_warning_label(id, &params);
         let result = self.run_command_typed_with_target(id, params, target);
         // A run from an action, a script or the control channel updates the dialog it skipped (#14209).
-        if let Ok(reply) = &result {
+        if result.is_ok() {
             crate::filter_dialog::remember_runs(self, journal_from);
-            self.pass_mask_targets(id, reply);
         }
         if let (Some(documents), Ok(reply)) = (hint, &result) {
             crate::smart_objects_edit_contents_hint::after(self, documents, reply);
@@ -693,6 +692,7 @@ impl PhotocraftApp {
         // A legacy ⌥⌘ channel key that loaded nothing more than half selected warns (#18436); as a job, `jobs_ui` does.
         if let Ok(result) = result {
             crate::shortcut_dispatch::warn_weak_channel_load(self, id, result);
+            self.end_mask_targets_after_jump(id, result);
         }
         self.select_attached_type_path(id, result);
         if result.is_ok() && id == "select.toWorkPath" {
