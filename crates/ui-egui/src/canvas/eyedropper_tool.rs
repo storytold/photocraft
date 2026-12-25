@@ -87,9 +87,9 @@ pub(crate) struct EyedropperState {
     /// The sampling ring the held button shows, with the canvas it shows on. The tool is built anew each pass, so
     /// the next pass's tool takes it back and a pass with no pointer input still paints it (#17931).
     ring: Option<(egui::Id, EyedropperRing)>,
-    /// The colour the running sampling press replaces, as it was before the press, with the canvas of the press: the
+    /// The swatches as they were before the running sampling press, with the canvas of the press: the one it picks is the
     /// ring's lower half until the button is up, while the picks change the swatch (#27098).
-    previous: Option<(egui::Id, Srgba)>,
+    previous: Option<(egui::Id, Previous)>,
     /// The window's frame grab on its way, while a drag runs outside the image area (#11755).
     frame_slot: Option<ScreenshotSlot>,
     /// The window's last grabbed frame, which a drag outside the image area samples.
@@ -173,6 +173,22 @@ pub(crate) fn stand_in_tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut Eyedrop
 /// the family shape of `CanvasTools`.
 pub(crate) fn drain(_app: &mut PhotocraftApp, _state: &mut EyedropperState, _response: &ToolHostResponse) {}
 
+/// The swatches from before a sampling press.
+#[derive(Debug, Clone, Copy)]
+struct Previous {
+    foreground: Srgba,
+    background: Srgba,
+    /// Whether the newest sample replaces the background.
+    on_background: bool,
+}
+
+impl Previous {
+    /// The colour the newest sample replaces, for the lower half of the ring.
+    fn shown(self) -> Srgba {
+        if self.on_background { self.background } else { self.foreground }
+    }
+}
+
 impl<'a> PcEyedropper<'a> {
     fn new(scope: &'a ToolScope<'a>, state: &'a mut EyedropperState, host: CanvasHost, stand_in: bool) -> Self {
         let (options, foreground, shape_fill) = scope.with_app(|app| {
@@ -219,7 +235,7 @@ impl<'a> PcEyedropper<'a> {
         let canvas = host.canvas_id();
         let held = ToolHost::in_gesture(scope.ctx(), canvas);
         let ring = state.ring.filter(|(on, _)| held && *on == canvas).map(|(_, ring)| ring);
-        let previous = state.previous.filter(|(on, _)| held && *on == canvas).map_or(foreground, |(_, color)| color);
+        let previous = state.previous.filter(|(on, _)| held && *on == canvas).map_or(foreground, |(_, previous)| previous.shown());
         PcEyedropper {
             scope,
             state,
@@ -300,16 +316,23 @@ impl<'a> PcEyedropper<'a> {
         self.state.ring = self.inner.ring().map(|ring| (self.canvas, ring));
     }
 
-    /// Keeps the colour a sampling press with `mods` is about to replace for the lower half of the ring: the foreground,
-    /// or the background for the Eyedropper tool's Alt press (#27098).
+    /// Keeps the colours from before a sampling press with `mods` for the lower half of the ring (#27098).
     fn keep_previous(&mut self, mods: Mods) {
-        let background = !self.stand_in && mods.alt;
-        let [r, g, b, _] = self.scope.with_app(|app| if background { app.session.tools.background } else { app.session.tools.foreground });
-        let previous = Srgba::rgb(r, g, b);
-        self.state.previous = Some((self.canvas, previous));
-        // The tool was built before the press told which swatch it replaces.
+        let (foreground, background) = self.scope.with_app(|app| (app.session.tools.foreground, app.session.tools.background));
+        let rgb = |[r, g, b, _]: [f32; 4]| Srgba::rgb(r, g, b);
+        self.state.previous = Some((self.canvas, Previous { foreground: rgb(foreground), background: rgb(background), on_background: false }));
+        self.show_previous(mods);
+    }
+
+    /// Shows the kept colour of the swatch a sample with `mods` replaces: the foreground, or the background for the
+    /// Eyedropper tool with Alt. Each sample picks its own swatch, so Alt can change it during a drag.
+    fn show_previous(&mut self, mods: Mods) {
+        let Some((_, previous)) = self.state.previous.as_mut() else { return };
+        previous.on_background = !self.stand_in && mods.alt;
+        let shown = previous.shown();
+        // The tool was built before the pointer call told which swatch it replaces.
         let unset = EyedropperTool::new(EyedropperOptions::default(), |_, _, _| None);
-        self.inner = std::mem::replace(&mut self.inner, unset).foreground(previous);
+        self.inner = std::mem::replace(&mut self.inner, unset).foreground(shown);
     }
 
     /// Writes the newest pick to its swatch; as a shape tool's stand-in, also makes the tool's Fill
@@ -544,6 +567,7 @@ impl CanvasTool for PcEyedropper<'_> {
         // off the image.
         let shown = if window { self.window_pixel(pointer, cx) } else { None };
         self.window_color.set(shown);
+        self.show_previous(pointer.mods);
         self.inner.drag(pointer, cx);
         self.window_color.set(None);
         self.keep_ring();

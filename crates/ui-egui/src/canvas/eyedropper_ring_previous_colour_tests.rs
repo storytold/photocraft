@@ -74,6 +74,19 @@ fn an_alt_press_keeps_the_background_from_before_the_press() {
 }
 
 #[test]
+fn the_lower_half_follows_the_swatch_when_alt_changes_during_a_drag() {
+    let mut app = app(Tool::Eyedropper);
+    app.run("tools.setColors", json!({"background": [0.0, 1.0, 1.0, 1.0]})).unwrap();
+    press(&mut app, ON_RED, Modifiers::ALT);
+    drag(&mut app, ON_GREEN, NONE);
+    assert_eq!(app.session.tools.foreground, [0.0, 1.0, 0.0, 1.0], "without Alt the drag picks the foreground");
+    assert_halves(&mut app, ON_GREEN, GREEN, BLUE, "Alt let go");
+    drag(&mut app, ON_RED, Modifiers::ALT);
+    assert_halves(&mut app, ON_RED, RED, CYAN, "Alt held again");
+    release(&mut app, ON_RED, Modifiers::ALT);
+}
+
+#[test]
 fn the_brush_alt_eyedropper_keeps_the_foreground_from_before_the_press() {
     let mut app = app(Tool::Brush);
     press(&mut app, ON_RED, Modifiers::ALT);
