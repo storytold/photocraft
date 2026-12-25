@@ -706,8 +706,11 @@ impl PhotocraftApp {
     /// Where a web-build or window-wide drop at `at` lands (`canvas::window_drop`). Over a
     /// window or dialog it's not the canvas. On the canvas it carries the document point under `at`.
     pub(crate) fn drop_to(&self, ctx: &egui::Context, at: Option<egui::Pos2>) -> DropTo {
+        // The docks that lie over the canvas (Full Screen Mode With Menu Bar, #32065) draw in the canvas's layer, so the
+        // layer check does not see them: a point on one is covered too.
         let uncovered = at.is_some_and(|p| {
             ctx.layer_id_at(p).is_none_or(|l| l.order == egui::Order::Background)
+                && !self.dock_model.covers(p)
                 && (self.ui.document_windows.arrangement != Some(craft::behavior::dock::Arrangement::Tile)
                     || crate::canvas::arranged_cells(self, self.last_canvas_rect).is_none_or(|cells| cells.iter().any(|(_, rect)| rect.contains(p))))
         });

@@ -322,6 +322,36 @@ pub(crate) struct DockModel {
     flyout_requested: bool,
     flyout_focus: Option<(&'static str, DocKey)>,
     toolbar_extra: u16,
+    /// The rects of the dock columns the last real pass laid over the canvas (Full Screen Mode With Menu Bar, #32065);
+    /// empty while the docks take their own room. The canvas rect then reaches under them: a drop or a hit test on the
+    /// canvas skips these points, and the fit commands leave their width bare.
+    over_canvas: Vec<egui::Rect>,
+}
+
+impl DockModel {
+    /// Whether `at` lies on a dock column that covers the canvas.
+    pub(crate) fn covers(&self, at: egui::Pos2) -> bool {
+        self.over_canvas.iter().any(|rect| rect.contains(at))
+    }
+
+    /// How much of `canvas`, from its left and its right edge, the docks over it cover. A dock whose column lies in the
+    /// left half of `canvas` is the left one. Nothing is covered while the docks take their own room.
+    pub(crate) fn covered_widths(&self, canvas: egui::Rect) -> (f32, f32) {
+        let (mut left, mut right) = (0.0_f32, 0.0_f32);
+        for rect in self.over_canvas.iter().map(|rect| rect.intersect(canvas)).filter(|rect| rect.is_positive()) {
+            if rect.center().x < canvas.center().x {
+                left = left.max(rect.right() - canvas.left());
+            } else {
+                right = right.max(canvas.right() - rect.left());
+            }
+        }
+        (left, right)
+    }
+
+    /// Forgets the docks over the canvas: no dock area shows (the Home screen).
+    pub(crate) fn clear_over_canvas(&mut self) {
+        self.over_canvas.clear();
+    }
 }
 
 impl Default for DockModel {
@@ -332,6 +362,7 @@ impl Default for DockModel {
             flyout_requested: false,
             flyout_focus: None,
             toolbar_extra: 0,
+            over_canvas: Vec::new(),
         }
     }
 }
@@ -838,14 +869,17 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
             if matches!(layout.root.as_ref().and_then(|root| node_at(root, path)),
                 Some(Node::Dock { side: DockEdge::Start, columns, .. }) if columns.len() == 2));
     // A dock revealed at a window edge covers the canvas instead of taking room from it (#19876).
+    // In Full Screen Mode With Menu Bar the toolbar and the panels lie over the canvas, which fills the window (#32065).
     // A docked tab's right click opens its short tab menu (#11405); the panel menu button keeps the panel's own menu,
     // which starts with Tab Group, the tabs of the panel's group (#19814).
+    let docks_over = app.ui.view.screen_mode == ScreenMode::FullScreenWithMenuBar;
     let config = DockConfig::default()
         .group_order_items(true)
         .tab_context_menu(true)
         .tab_group_item(true)
         .native_windows(cfg!(not(target_arch = "wasm32")))
-        .overlay_edge_reveals(true);
+        .overlay_edge_reveals(true)
+        .docks_over_canvas(docks_over);
     let output: DockAreaOutput<String> = {
         let mut panels = Panels { app: &mut *app };
         let mut area = DockArea::new(tl!("Panels").to_string(), Bind::given(workspace), &*specs, &mut panels, config);
@@ -876,6 +910,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     {
         probe::record_windows(&ctx, app.ui.docking.layout(), &output.windows);
         probe::record_columns(&ctx, &output.columns);
+    }
+    // A measuring run reports no columns; the pass that shows them keeps the rects of the docks over the canvas.
+    if !craft::ui::runtime::measure::active(&ctx) {
+        app.dock_model.over_canvas = if docks_over { output.columns.iter().map(|(_, rect)| *rect).collect() } else { Vec::new() };
     }
     let DockAreaOutput { mut actions, requested, events, error, edit, window_files, .. } = output;
     if toolbar_extra > 0 {

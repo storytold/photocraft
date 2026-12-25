@@ -435,9 +435,10 @@ pub(crate) fn prepare(app: &mut PhotocraftApp, ctx: &egui::Context) {
 type Target = (ViewKey, usize, Option<[f64; 2]>);
 
 /// Hit-test the main canvas (arranged tiles or the single canvas) at root screen point `p`: the view
-/// there, which need not be its document's front view (#16893).
+/// there, which need not be its document's front view (#16893). A point on a dock that lies over the canvas (Full Screen
+/// Mode With Menu Bar, #32065) is not on the canvas: the picture beneath is out of sight and takes no drop.
 fn main_canvas_target_at(app: &PhotocraftApp, p: egui::Pos2) -> Option<Target> {
-    if crate::jobs_ui::batch_preview_key(app).is_some() || !app.last_canvas_rect.contains(p) {
+    if crate::jobs_ui::batch_preview_key(app).is_some() || !app.last_canvas_rect.contains(p) || app.dock_model.covers(p) {
         return None;
     }
     // The document point under `p` in the view `host` showed last, rulers' inset included.
