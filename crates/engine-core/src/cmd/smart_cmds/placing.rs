@@ -5,7 +5,6 @@ use super::{
     SmartObject, SmartSource, Surface, Value, encode_source, json, layer_param, other, source_box, translate_surface,
 };
 use photocraft_algo::transform::Interp;
-use photocraft_doc::VarKind;
 use std::collections::HashSet;
 
 /// Rounds float noise off a composed transform (scale 0.1 then 10 should be exactly 1), so
@@ -349,6 +348,17 @@ fn subtree_ids(l: &Layer, out: &mut HashSet<LayerId>) {
     l.children().into_iter().flatten().for_each(|c| subtree_ids(c, out));
 }
 
+/// As in the reference application, the variables of layers that become a smart object go, with their data set
+/// values (#26715). So do those of the layers inside a converted group, which move into the contents. Called inside
+/// the conversion's edit while the layers are still in `doc`, so Undo brings the variables back.
+pub(super) fn drop_converted_variables(doc: &mut Document, ids: &[LayerId]) {
+    let mut converted = HashSet::new();
+    for l in ids.iter().filter_map(|id| doc.layer(*id)) {
+        subtree_ids(l, &mut converted);
+    }
+    crate::variables_cmds::drop_variables_of(doc, &converted);
+}
+
 /// Builds the smart-object layer replacing `l` in `doc`: the layer (with its mask, effects and
 /// fill opacity) becomes a nested document cropped to its rendered bounds; visibility, opacity,
 /// blend mode, clipping and label stay on the smart layer. The cache is the exact composite, so
@@ -550,24 +560,14 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
             layers_to_smart(doc, &l.name, children)?
         };
         let new_id = so.id;
-        // The variables of the layers that move into the contents (several converted layers, the layers inside a
-        // converted group) go, with their data set values. One converted layer's Visibility variable follows it to
-        // the smart object; its other types, which a smart object can't have, go too (#26715).
-        let mut converted = HashSet::new();
-        for id in &ids {
-            if let Some(l) = doc.layer(*id) {
-                subtree_ids(l, &mut converted);
-            }
-        }
+        drop_converted_variables(doc, &ids);
         // As with Group Layers, place the result in the top selected root's parent. Insert
         // before removal so paths shifting in other parents cannot discard unselected content.
         doc.insert_above(Some(top), so);
         for id in &ids {
             doc.remove(*id).ok_or(EngineError::NoLayer(*id))?;
         }
-        let only = if let [only] = ids[..] { Some(only) } else { None };
-        crate::variables_cmds::drop_variables_where(doc, |d| converted.contains(&d.layer) && !(only == Some(d.layer) && d.kind == VarKind::Visibility));
-        if let Some(only) = only {
+        if let [only] = ids[..] {
             retarget_layer_refs(doc, only, new_id, source_opacity);
         }
         *active = Some(new_id);
@@ -602,8 +602,8 @@ fn comp_saves_higher_opacity(doc: &Document, layer: LayerId, opacity: f32) -> bo
         .any(|comp| comp.states.iter().any(|st| st.layer == layer && st.appearance.as_ref().is_some_and(|a| a.opacity > opacity + 1e-6)))
 }
 
-/// Points comps, variables and slices at the smart object that replaced layer `from` (Convert to
-/// Smart Object has dropped the variables a smart object can't have already). The
+/// Points comps and slices at the smart object that replaced layer `from`. Its variables don't
+/// follow: the callers drop them with [`drop_converted_variables`]. The
 /// layer's opacity now lives inside the contents (#18463), so a comp's saved opacity is rebased
 /// against it: applying the comp keeps the opacity it recorded (as far as 100 % on the smart
 /// object allows) instead of multiplying it in twice.
@@ -618,9 +618,6 @@ pub(super) fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId
                 appearance.effects = effects.clone();
             }
         }
-    }
-    for def in doc.variables.defs.iter_mut().filter(|def| def.layer == from) {
-        def.layer = to;
     }
     for slice in doc.slices.list.iter_mut().filter(|slice| slice.layer == Some(from)) {
         slice.layer = Some(to);
