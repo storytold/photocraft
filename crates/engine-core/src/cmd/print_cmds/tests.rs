@@ -647,6 +647,25 @@ fn a_vanished_remembered_printer_falls_back_to_the_default() {
     assert_eq!(q, json!({"printer": "", "paper": "a5"}), "the default printer stays the default");
 }
 
+/// Driver settings remembered for one printer do not go to another one a call names, where the job
+/// would be sent with settings its driver never made.
+#[test]
+fn one_copy_on_another_printer_drops_the_remembered_driver_settings() {
+    let remembered = json!({"printer": "Studio", "printerSettings": "0102", "paper": "a4", "labels": true});
+    let settings = |overrides: serde_json::Value| {
+        let (kept, fitted) = super::one_copy(remembered.clone(), &overrides, false);
+        assert_eq!(kept.get("printerSettings"), fitted.get("printerSettings"));
+        assert_eq!((&fitted["paper"], &fitted["labels"]), (&json!("a4"), &json!(true)));
+        fitted.get("printerSettings").cloned()
+    };
+    assert_eq!(settings(json!({"printer": "Office"})), None);
+    assert_eq!(settings(json!({"printer": ""})), None, "the default printer");
+    assert_eq!(settings(json!({"printer": "Office", "printerSettings": "0304"})), Some(json!("0304")));
+    for same in [json!({}), json!({"printer": "studio"}), json!({"paper": "a4"})] {
+        assert_eq!(settings(same), Some(json!("0102")));
+    }
+}
+
 #[test]
 fn print_one_copy_keeps_saved_settings_while_the_spooler_is_busy() {
     // In a child, so no other test's print waits for the lock and adds to the count.
