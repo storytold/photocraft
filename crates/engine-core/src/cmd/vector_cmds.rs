@@ -177,7 +177,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "path.delete",
             "Delete Path",
             [],
-            r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"="work" (with "layer": the layer's vector mask),"layer":id? (with "name":"layer")}"##,
+            r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"="work" (with "layer": the layer's vector mask),"layer":id? (with "name":"layer"),"historyName":"Delete Selection"? (the step Edit > Clear makes; not with "layer")}"##,
             has_doc,
             path_delete
         ),
@@ -453,3 +453,12 @@ mod polygon_history_names_tests;
 
 #[cfg(test)]
 mod round_corners_tests;
+
+#[cfg(test)]
+mod stroke_path_refusal_tests;
+
+#[cfg(test)]
+mod stroke_path_pencil_hard_tests;
+
+#[cfg(test)]
+mod paste_fill_history_name_tests;

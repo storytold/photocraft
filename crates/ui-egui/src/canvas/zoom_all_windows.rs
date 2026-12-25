@@ -10,7 +10,7 @@
 //! The tool host reports the click with its direction (`ToolHostResponse::zoom_step`) only for a
 //! discrete click of the selected Zoom tool: a marquee or scrubby drag, the momentary and held
 //! (temporary) Zoom, the wheel and the view commands do not report one, so they zoom only their own
-//! view. This module only zooms the other views.
+//! view. This module zooms the other views, and has every floating window keep its size for that click's zoom.
 
 use craft::behavior::canvas::{CanvasView, ZoomScheme};
 use craft::behavior::kurbo::Size;
@@ -34,6 +34,7 @@ pub fn follow(app: &mut PhotocraftApp, source: Source, next: CanvasView) {
     if !app.ui.tool_options.zoom_all_windows {
         return;
     }
+    super::document_windows::keep_sizes_for_this_zoom(app);
     let Some(before) = source_key(app, source).and_then(|key| view_of(app, key)) else { return };
     let factor = next.zoom * f64::from(app.ctx().pixels_per_point()) / f64::from(before.zoom);
     let animated_zoom = app.session.prefs().general.animated_zoom;

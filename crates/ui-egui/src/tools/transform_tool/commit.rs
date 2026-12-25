@@ -1,12 +1,13 @@
 use craft::behavior::EditEvent;
 use craft::behavior::geometry::quad::BoxState;
-use craft::behavior::kurbo::Point;
+use craft::behavior::kurbo::{Point, Vec2};
 use craft::draw::ui::transform::{TransformEdit, TransformPreset, TransformRequest};
+use craft::imaging::ui::transform_preview::PreviewTextures;
 
 use super::begin::{fold_made, moves_group, moving_layers, rect_to_quad_affine, take_back_made};
 use super::preview::Preparation;
 use super::{
-    Arc, DocId, FreeTransform, JobEvent, JobId, JobOutcome, LayerContent, LayerId, MadeLayer, OpenPreview, PhotocraftApp, SessionWarp, Several, json,
+    Arc, DocId, FreeTransform, JobEvent, JobId, JobOutcome, LayerContent, LayerId, MadeLayer, OpenPreview, PhotocraftApp, SessionWarp, Several, Warp, json,
     preset_for_command, swap_mode_texels,
 };
 
@@ -23,16 +24,105 @@ fn unwarped_type(app: &PhotocraftApp, layer: u64) -> bool {
     app.session.active().and_then(|st| st.doc.layer(LayerId(layer))).is_some_and(|l| matches!(&l.content, LayerContent::Text(text) if text.warp.is_none()))
 }
 
+/// The user applies the box (Enter, a double-click, the options bar, the Contextual Task Bar, a click that applies
+/// it): as [`commit`], but a box that would turn the one live shape it moves into a regular path asks first
+/// (#25350). What applies the box on its way to something else (another tool, layer or document, a save, a new
+/// layer) needs it settled at once and calls [`commit`]: not measured in the reference, so it does not ask.
+pub fn apply_box(app: &mut PhotocraftApp) {
+    if let Some((layer, session)) = distorted_live_shape(app)
+        && crate::dialogs::live_shape_prompt::ask_transform(app, layer, session)
+    {
+        return;
+    }
+    commit(app);
+}
+
+/// Applies the open warp the options bar was asked to apply in this pass (`warp_apply_waits`). The bar takes Enter before
+/// the canvas reads its keys: applied there, an arrow of the same pass would move the layer after the warp instead of
+/// the warp (#27831). A session that ended meanwhile (Escape) is left alone.
+pub(crate) fn apply_waiting_warp(app: &mut PhotocraftApp) {
+    if let Some(session) = app.warp_apply_waits.take()
+        && app.ui.transform.as_ref().is_some_and(|t| t.id == session)
+    {
+        apply_box(app);
+    }
+}
+
+/// How far, in pixels, the corners may be off a parallelogram and still count as one for the live shape question.
+/// `edit.transform` keeps a shape live only for an exact one, however large the box: this leaves room for the float
+/// noise of turning a box, and any drag of a corner is far above it.
+const PARALLELOGRAM_NOISE: f64 = 1e-6;
+
+/// The layer and session id of an open box that distorts one live shape layer: its corners are no longer a
+/// parallelogram, which the shape's parameters can't describe. A move, scale, rotation or skew is not that, and Warp,
+/// a box over several layers, a mask, a path and a selection were not measured: they apply as before.
+fn distorted_live_shape(app: &PhotocraftApp) -> Option<(u64, u64)> {
+    let t = app.ui.transform.as_ref()?;
+    if !t.layers.is_empty() || t.selection || t.path.is_some() || t.target.is_some() || t.content_aware.is_some() {
+        return None;
+    }
+    let warps = t.session.warp().is_some() || app.transform_preview.as_ref().is_some_and(|pv| pv.held.is_some());
+    if warps || t.untouched() || committing(app).is_some() || transform_document(app) != app.active_doc_id().ok() {
+        return None;
+    }
+    let r = t.session.rect();
+    // The corners as the commit sends them.
+    let quad = t.session.quad().map(|p| [whole_if_noise(p.x), whole_if_noise(p.y)]);
+    let [a, b, c, d] = quad.map(|[x, y]| Point::new(x, y).to_vec2());
+    if (a + c - b - d).hypot() <= PARALLELOGRAM_NOISE {
+        return None;
+    }
+    // A box the engine can't map (three corners in line, a frame without an area) is refused by the commit: asking
+    // first would offer a Yes that can only fail.
+    photocraft_algo::transform::Homography::rect_to_quad([r.x0, r.y0, r.x1, r.y1], quad)?.inverse()?;
+    Some((t.layer, t.id))
+}
+
+/// The live shape question's answer for the box of `session`: Yes applies it, No ends it as Esc does. A box that ended
+/// or was applied meanwhile is left alone. `true` when the transform was applied, or is being applied.
+pub(crate) fn answer_live_shape(app: &mut PhotocraftApp, session: u64, yes: bool) -> bool {
+    if app.ui.transform.as_ref().is_none_or(|t| t.id != session) {
+        return false;
+    }
+    if !yes {
+        cancel(app);
+        return false;
+    }
+    // Another document became active since the last frame, where `commit` would drop the box.
+    let home = transform_document(app);
+    if home != app.active_doc_id().ok() {
+        return commit_in_home(app, home);
+    }
+    commit(app);
+    app.ui.transform.is_none() || committing(app).is_some()
+}
+
+/// Whether the open box has to wait for the prompt that is open: Free Transform Points on a layer's path may have
+/// to ask the live-shape question, which can't open over another one (a file just opened may ask its own). Left by
+/// a switch, the box waits for that answer instead of being refused and dropped (#16902).
+fn waits_for_prompt(app: &PhotocraftApp) -> bool {
+    let path = app.ui.transform.as_ref().and_then(|t| t.path.as_ref());
+    path.is_some_and(|p| crate::vector_ui::free_transform_point_anchors(p).is_some() && layer_path_target(p).is_some())
+        && crate::dialogs::alerts::prompt_open(app)
+}
+
 pub fn commit(app: &mut PhotocraftApp) {
     if committing(app).is_some() {
         return;
     }
     let document = app.transform_preview.as_ref().map(|pv| pv.doc.id);
     if document.is_some_and(|id| app.session.active().is_none_or(|st| st.doc.id != id)) {
+        if waits_for_prompt(app) {
+            app.ui.status = tl!("Answer the open question first.").into();
+            app.ui.status_error = true;
+            return;
+        }
         cancel(app);
         return;
     }
     let Some(mut t) = app.ui.transform.take() else { return };
+    // A box opened later in this frame starts without a Properties click's hold on Enter (#18645).
+    app.properties_transform_holds_enter = false;
     let mut preview = app.transform_preview.take();
     // Read before the session's commit. A smart object's box opens away from its frame's
     // corners, so compare against the opened placement and preserve the identity step (#17911).
@@ -59,7 +149,7 @@ pub fn commit(app: &mut PhotocraftApp) {
     let result = held.or(result);
     // Type without a Warp Text opens at Arc 0 (#12499): left so, Enter adds no step and stores
     // no Warp Text. Type with one still goes to the engine, so it can be warped back to None.
-    let result = result.filter(|r| !r.3.as_ref().is_some_and(|w| w.on_type && w.warp.is_identity() && unwarped_type(app, t.layer)));
+    let result = result.filter(|r| !r.3.as_ref().is_some_and(|w| w.on_type && w.moved == Vec2::ZERO && w.warp.is_identity() && unwarped_type(app, t.layer)));
     if crate::frame_tool::frame_transform(&t) {
         app.frame_preview = None;
         if result.is_some() {
@@ -80,7 +170,15 @@ pub fn commit(app: &mut PhotocraftApp) {
     let rect = [result_rect.x0, result_rect.y0, result_rect.x1, result_rect.y1];
     let quad = state.quad.map(|p| [whole_if_noise(p.x), whole_if_noise(p.y)]);
     let interpolation = interpolation.id();
-    let warp = warp.map(|w| w.warp);
+    // Type keeps its Warp Text and moves; the move of any other warp is in the warp it commits.
+    let type_moved = warp.as_ref().filter(|w| w.on_type && w.moved != Vec2::ZERO).map(|w| w.moved);
+    // A stored warp made flat goes as no warp: its flat grid is upright in the document, which under a rotated placement
+    // is not flat over the source and would be stored as a warp (#27783). One the arrow keys moved is not flat.
+    let warp = warp.map(|w| match (w.on_type, w.applied()) {
+        (true, _) => w.warp,
+        (false, applied) if w.replaces_stored && applied.is_identity() => Warp::none(applied.bounds),
+        (false, applied) => applied,
+    });
     // A smart object's box is over its source: what the commit applies is the change in document
     // space since the box opened, the preview rect's corners through it.
     let (rect, quad) = match (t.placed, map) {
@@ -128,6 +226,19 @@ pub fn commit(app: &mut PhotocraftApp) {
                 }
             },
         }
+        // Free Transform Points on a live shape's path turns it into a regular path: the same
+        // question Direct Selection's drags ask first (#16902). Its Yes runs this transform; its No
+        // changes nothing. The box closes either way. Another question already open means this one
+        // can't be asked: the box stays, so the transform isn't dropped unasked.
+        if crate::vector_ui::free_transform_point_anchors(&p).is_some()
+            && let Some(layer) = layer_path_target(&p)
+            && let Some(asked) = crate::dialogs::live_shape_prompt::ask_edit_dialog(app, crate::direct_select::PathRef::Layer(layer), "path.transform", &p)
+        {
+            if asked.is_err() {
+                keep_open(app, t, preview, tl!("Answer the open question first.").into());
+            }
+            return;
+        }
         if let Err(e) = app.run(if symmetry { "paint.transformSymmetry" } else { "path.transform" }, p) {
             keep_open(app, t, preview, e);
         }
@@ -144,7 +255,15 @@ pub fn commit(app: &mut PhotocraftApp) {
         if t.free_transform_warp && pixels {
             p["stepName"] = json!("Free Transform");
         }
-        app.run("edit.transform.warp", p)
+        // In the warp's own edit, so one Undo takes both back however full the history is.
+        if let Some(by) = type_moved {
+            p["move"] = json!([by.x.round() as i32, by.y.round() as i32]);
+        }
+        // The layer may have been hidden after the box opened on it: the open box still commits (#28115).
+        app.session.committing_warp_box = true;
+        let warped = app.run("edit.transform.warp", p);
+        app.session.committing_warp_box = false;
+        warped
     } else {
         let mut p = json!({"rect": rect, "quad": quad, "interpolation": interpolation});
         if t.layers.is_empty() {
@@ -174,6 +293,49 @@ pub fn commit(app: &mut PhotocraftApp) {
         Ok(_) => finish(app, document, LayerId(t.layer), made, true),
         Err(e) => keep_open(app, t, preview, e),
     }
+}
+
+/// Edit › Transform Points › Rotate or Flip with no box open (#16902): while ⌘T would transform
+/// Direct Selection's selected anchors, the preset turns only them, about the centre of the frame
+/// the box would open over. A straight component's frame isn't widened to the box's one pixel, so its
+/// anchors stay on the line (#20496). A live shape asks the live-shape question first. `None` when
+/// the menu reads Transform (no eligible anchors): the preset then runs on the layer as before.
+pub(crate) fn points_preset(app: &mut PhotocraftApp, id: &str) -> Option<Result<serde_json::Value, String>> {
+    preset_for_command(id)?;
+    if app.ui.transform.is_some() || !crate::vector_ui::free_transform_points(app) {
+        return None;
+    }
+    let (mut p, path) = crate::vector_ui::free_transform_path(app)?;
+    let (x0, y0, x1, y1) = crate::vector_ui::free_transform_point_bounds(&p, &path)?;
+    let (sx, sy) = (x0 + x1, y0 + y1);
+    let (cx, cy) = (sx / 2.0, sy / 2.0);
+    // The engine's Rotate and Flip maps (`transform_preset`), about the anchors' frame.
+    let m: [f64; 6] = match id {
+        "edit.transform.rotate180" => [-1.0, 0.0, 0.0, -1.0, sx, sy],
+        "edit.transform.rotate90Cw" => [0.0, 1.0, -1.0, 0.0, cx + cy, cy - cx],
+        "edit.transform.rotate90Ccw" => [0.0, -1.0, 1.0, 0.0, cx - cy, cx + cy],
+        "edit.transform.flipHorizontal" => [-1.0, 0.0, 0.0, 1.0, sx, 0.0],
+        _ => [1.0, 0.0, 0.0, -1.0, 0.0, sy],
+    };
+    p["matrix"] = json!(m);
+    if let Some(layer) = layer_path_target(&p)
+        && let Some(asked) = crate::dialogs::live_shape_prompt::ask_edit_dialog(app, crate::direct_select::PathRef::Layer(layer), "path.transform", &p)
+    {
+        // The question's id, as the other menu items that open a question reply; another open
+        // question means this one was not asked, and nothing moved.
+        return Some(asked.map(crate::menus::dialog_reply).map_err(|_| tl!("Answer the open question first.").to_owned()));
+    }
+    Some(app.run("path.transform", p))
+}
+
+/// The layer whose own path `path.transform`'s `params` name: a shape layer's path or a vector mask,
+/// not a Type Path. The live-shape question asks only about a live shape layer
+/// (`live_shape_prompt::ask_edit`).
+fn layer_path_target(params: &serde_json::Value) -> Option<u64> {
+    if params.get("name").and_then(serde_json::Value::as_str) != Some("layer") || params.get("typePath").is_some() {
+        return None;
+    }
+    params.get("layer").and_then(serde_json::Value::as_u64)
 }
 
 /// Whether an untouched box of `t` still adds a step when applied: Free Transform's box on one smart object, as the
@@ -227,7 +389,7 @@ pub fn apply_click(app: &mut PhotocraftApp, at: Point) {
     let at = [at.x, at.y];
     let Some(t) = app.ui.transform.as_ref() else { return };
     if on_pasteboard(app, at) || on_other_layer(app, t, at) {
-        commit(app);
+        apply_box(app);
     }
 }
 
@@ -238,7 +400,7 @@ pub fn apply_far_press(app: &mut PhotocraftApp, at: Point) {
     let Some(t) = app.ui.transform.as_ref() else { return };
     let layer_box = !t.selection && t.path.is_none() && t.target.is_none();
     if layer_box && app.session.active().is_some_and(|st| boards_span(&st.doc).is_none()) {
-        commit(app);
+        apply_box(app);
     } else {
         apply_click(app, at);
     }
@@ -324,7 +486,8 @@ fn opens_export_dialog(id: &str) -> bool {
     matches!(id, "file.export.exportAs" | "layer.exportAs")
 }
 
-fn transform_document(app: &PhotocraftApp) -> Option<DocId> {
+/// The document the open box belongs to, `None` without a box.
+pub(crate) fn transform_document(app: &PhotocraftApp) -> Option<DocId> {
     app.ui.transform.as_ref()?;
     app.transform_preview.as_ref().map(|preview| preview.doc.id)
 }
@@ -344,6 +507,11 @@ pub(crate) fn unsaved_transform(app: &PhotocraftApp) -> Option<DocId> {
 /// An interactive Save commits the visible box before reading pixels. An automation
 /// caller can commit explicitly before saving; its authorization covers one command.
 pub(crate) fn commit_for_save(app: &mut PhotocraftApp, from_control: bool) -> Result<Option<JobId>, String> {
+    // The live-shape question holds a transform the file would miss (#16902): Save waits for the answer.
+    let unanswered = |app: &PhotocraftApp| crate::dialogs::live_shape_prompt::open_question(app).map(|_| tl!("Answer the open question first.").to_owned());
+    if let Some(why) = unanswered(app) {
+        return Err(why);
+    }
     if transform_document(app).is_none_or(|doc| app.active_doc_id().ok() != Some(doc)) {
         return Ok(None);
     }
@@ -360,7 +528,8 @@ pub(crate) fn commit_for_save(app: &mut PhotocraftApp, from_control: bool) -> Re
     if app.ui.transform.is_some() {
         return Err(if app.ui.status.is_empty() { tl!("The transform couldn't be applied.").into() } else { app.ui.status.clone() });
     }
-    Ok(None)
+    // The commit asked the question instead of transforming.
+    unanswered(app).map_or(Ok(None), Err)
 }
 
 pub(crate) fn before_save(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) -> Option<Result<serde_json::Value, String>> {
@@ -413,6 +582,8 @@ pub fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) {
         crate::discard_ui::transform_finished(app, &ctx, e.id, false);
         return;
     }
+    // The session ends here; a box opened later in this frame starts without a Properties click's hold (#18645).
+    app.properties_transform_holds_enter = false;
     let document = pv.doc.id;
     let landed = matches!(e.outcome, JobOutcome::Done(_));
     finish(app, Some(document), LayerId(t.layer), t.made, landed);
@@ -450,11 +621,19 @@ fn keep_open(app: &mut PhotocraftApp, t: FreeTransform, preview: Option<OpenPrev
 /// each pointer event, so a press with a tool chosen just before it (`ui.pointer`'s `tool`) goes to
 /// that tool.
 pub fn end_if_left(app: &mut PhotocraftApp) {
+    end_left_box(app);
+    crate::dialogs::live_shape_prompt::close_if_box_ended(app);
+}
+
+fn end_left_box(app: &mut PhotocraftApp) {
     let Some(t) = &app.ui.transform else { return };
     if committing(app).is_some() {
         return;
     }
     let Some(st) = app.session.active() else { return cancel(app) };
+    if waits_for_prompt(app) {
+        return;
+    }
 
     let layer = LayerId(t.layer);
     let made = t.made;
@@ -467,6 +646,7 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
             .is_some_and(|parent_id| app.session.smart_links.iter().any(|link| link.parent == parent_id && link.child == st.doc.id && link.layer == layer));
 
     if editing_placed_smart_object {
+        app.properties_transform_holds_enter = false;
         app.ui.transform = None;
         app.transform_preview = None;
     } else if switched_document {
@@ -488,21 +668,26 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
 /// Another document became active while the box was open (a tab, File › New or Open, a dropped
 /// file): the box applies in its own document, as switching tools does, so a placed file stays
 /// there (#9735). A refused commit, or a box whose document or layers went away, ends as Esc would.
-/// A commit still running in the background ends the session when it lands (`on_job_event`).
-fn commit_in_home(app: &mut PhotocraftApp, home: Option<DocId>) {
-    let Some(t) = &app.ui.transform else { return };
+/// A commit still running in the background ends the session when it lands (`on_job_event`). `true` when the box was
+/// applied, or is being applied.
+fn commit_in_home(app: &mut PhotocraftApp, home: Option<DocId>) -> bool {
+    let Some(t) = &app.ui.transform else { return false };
     let current = app.session.active_index();
     let index = home.and_then(|id| app.session.documents().iter().position(|st| st.doc.id == id));
     let intact = index
         .and_then(|i| app.session.documents().get(i))
         .is_some_and(|st| st.doc.layer(LayerId(t.layer)).is_some() && moving_layers(t).iter().all(|id| st.doc.layer(*id).is_some()));
-    let Some(index) = index.filter(|_| intact) else { return cancel(app) };
+    let Some(index) = index.filter(|_| intact) else {
+        cancel(app);
+        return false;
+    };
     // The commit's view sync sees the box's document become active again. The user did not switch
     // to it, so what a switch resets (Crop's Fill, #10894) stays as the user's document had it.
     let (fill, viewed) = (app.ui.tool_options.crop.fill, app.path_document.clone());
     app.session.set_active(index);
     commit(app);
-    if app.ui.transform.is_some() && committing(app).is_none() {
+    let applied = app.ui.transform.is_none() || committing(app).is_some();
+    if !applied {
         cancel(app);
     }
     if let Some(current) = current {
@@ -510,6 +695,7 @@ fn commit_in_home(app: &mut PhotocraftApp, home: Option<DocId>) {
         app.ui.tool_options.crop.fill = fill;
         app.path_document = viewed;
     }
+    applied
 }
 
 /// Another tool picked, or (outside Transform Selection) another layer selected or the selected
@@ -544,6 +730,9 @@ fn selected_layers_changed(st: &photocraft_engine::DocState, t: &FreeTransform, 
 /// rebuilt from the current one. The moving pixels keep the session's. Called before the canvas
 /// reads the preview, so it never caches a revision with the old preview.
 pub fn follow_edits(app: &mut PhotocraftApp) {
+    if let Err(error) = follow_background_colour(app) {
+        crate::notices::error(app, error);
+    }
     let authorize = super::preview_authorization(app);
     let (Some(t), Some(pv)) = (&app.ui.transform, app.transform_preview.as_mut()) else { return };
     if !pv.ready() {
@@ -573,35 +762,64 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         c.hide_in(&mut pd);
         // A layer composited only for its unlinked mask (#4560) is styled already, but its texels
         // still hold the adjustments over it, which the group's composite now applies itself.
-        if (c.grouped() || crate::transform_fx::blends_with_backdrop(&st.doc, LayerId(t.layer))) && !pv.bare {
+        // So does one that a layer over it now blends with: it is composited in its place (#27067).
+        let moving = LayerId(t.layer);
+        let uncovered = super::has_uncovered_over(&st.doc, moving);
+        let blends = c.grouped() || crate::transform_fx::blends_with_backdrop(&st.doc, moving) || uncovered;
+        if blends && !pv.bare {
             let session = pv.session;
             pv.styled.get_or_insert_with(|| craft::imaging::ui::transform_preview::StyledPreview::new(format!("transform-{session}-styled")));
             pv.bare = true;
             bare = Some(c.frame());
+        } else if pv.bare && !super::preview::bare_texels(&st.doc, moving, Some(c)) {
+            // Nothing composites the layer any more: its texels carry the adjustments over it again.
+            pv.bare = false;
+            bare = Some(c.frame());
+        } else if pv.bare && pv.in_place_texels != uncovered {
+            // Composited already, but a layer over it began (or ceased) to blend with it: the groups around
+            // it are in its texels only where the in-place composite does not put them back.
+            bare = Some(c.frame());
+        }
+        pv.in_place_texels = uncovered;
+    }
+    // The selected pixels of a layer are composited only under a layer that blends with them.
+    let moving = LayerId(t.layer);
+    let lifts = t.layers.is_empty() && pv.clip.is_none() && pv.content_aware.is_none() && !follow.hidden.contains(&moving);
+    if let Some(a) = pv.above.as_ref().filter(|_| lifts)
+        && pv.bare != super::has_uncovered_over(&st.doc, moving)
+    {
+        pv.bare = !pv.bare;
+        if super::preview::adjusts(&st.doc, moving)
+            && let Some(lifted) = super::preview::lifted_pixels(&st.doc, moving)
+        {
+            let [x0, y0, x1, y1] = t.rect_array().map(|v| v.round() as i32);
+            let frame = photocraft_geom::Rect::new(x0, y0, x1, y1);
+            let (image, uv) = super::preview::preview_image(&st.doc, moving, Some(&lifted), frame, a.max_side(), pv.bare, &[]);
+            let pixels = craft::imaging::ui::transform_preview::PreviewPixels::new(image, uv);
+            pv.textures = craft::imaging::ui::transform_preview::PreviewTextures::new(&mut app.texture_serials, format!("transform-{}", pv.session), pixels);
         }
     }
     // A flattened layer's texels (type, shapes, smart objects, groups) hold its opacity and fill,
-    // which the composite now applies: prepare them again without, over the same rectangle.
-    if let Some((b, max_side)) = bare
-        && let Some(moving) = pv.doc.layer(LayerId(t.layer)).filter(|l| !matches!(l.content, LayerContent::Raster(_)))
-    {
-        let mut doc = (*st.doc).clone();
-        if let Some(l) = doc.layer_mut(moving.id) {
-            l.content = moving.content.clone();
-        }
-        // Hidden now, the layer or its groups may be shown again: the visibility hides the preview.
-        super::clip::show_with_ancestors(&mut doc, moving.id);
-        // Letters outside a text box stay in the texels, which keep the area they are drawn over.
-        let (image, uv) = super::preview::preview_image(&doc, moving.id, None, pv.texture_rect.unwrap_or(b), max_side, true);
-        let pixels = craft::imaging::ui::transform_preview::PreviewPixels::new(image, uv);
-        pv.textures = craft::imaging::ui::transform_preview::PreviewTextures::new(&mut app.texture_serials, format!("transform-{}", pv.session), pixels);
+    // which the composite now applies: prepare them again without, over the same rectangle. So do
+    // a pixel layer's, once they are adjusted. And with the adjustments when the composite is gone.
+    if let Some((b, max_side)) = bare {
+        let authorize = pv.source_authorize.or(authorize);
+        reread_texels(&mut app.texture_serials, pv, t.session.warp().is_some(), st, authorize, LayerId(t.layer), (b, max_side));
     }
     // Several layers' opacity, fill, visibility and styles are in their composite: composite them
     // again when an edit changed how they look.
     if let Some(sv) = pv.several.as_mut() {
         let authorize = pv.source_authorize.or(authorize);
-        let now = photocraft_engine::smart_cmds::with_source_context(st.path.as_deref(), authorize, || Several::shown(&st.doc, &sv.ids, &sv.lifted));
-        if now.layers != sv.moving.layers {
+        let now = photocraft_engine::smart_cmds::with_source_context(st.path.as_deref(), authorize, || {
+            Several::shown(&st.doc, &sv.ids, &sv.lifted, &mut sv.unfiltered)
+        });
+        let blended = sv.stack.is_none() && ids.last().is_some_and(|top| super::has_uncovered_over(&st.doc, *top));
+        if blended {
+            sv.stack = Some(Vec::new());
+            let session = pv.session;
+            pv.styled.get_or_insert_with(|| craft::imaging::ui::transform_preview::StyledPreview::new(format!("transform-{session}-styled")));
+        }
+        if blended || now.layers != sv.moving.layers {
             sv.moving = now;
             pv.textures = sv.render(&mut app.texture_serials);
         }
@@ -611,8 +829,144 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
     {
         pv.opacity = if live.visible { live.opacity * live.fill_opacity } else { 0.0 };
     }
-    follow.revision = st.revision;
+    // A group composited in its place in the stack shows the live layers in it: a smart object shown or
+    // edited since the box opened is drawn without its smart filters too.
+    if t.layers.is_empty()
+        && let Some(group) = st.doc.layer(LayerId(t.layer)).filter(|l| super::in_place::blends_through(l, st.doc.mode))
+    {
+        let authorize = pv.source_authorize.or(authorize);
+        photocraft_engine::smart_cmds::with_source_context(st.path.as_deref(), authorize, || {
+            super::preview::render_unfiltered(&st.doc, group, &mut pv.unfiltered);
+        });
+    }
+    if let Some(follow) = pv.follow.as_mut() {
+        follow.revision = st.revision;
+    }
     pv.doc = Arc::new(pd);
+}
+
+/// Reads the moving texels of layer `id` again for an edit that changed how they are read (a composite began or
+/// stopped laying the layer's look on them), over the box's rectangle `b`; in Warp (`in_warp`), or with a warp held,
+/// Warp's texels too, made as Warp made them.
+fn reread_texels(
+    serials: &mut craft::ui::primitives::Serials,
+    pv: &mut super::OpenPreview,
+    in_warp: bool,
+    st: &photocraft_engine::DocState,
+    authorize: Option<crate::services::AutomationAuthorizeFn>,
+    id: LayerId,
+    (b, max_side): (photocraft_geom::Rect, usize),
+) {
+    let Some(moving) = pv.doc.layer(id).map(|l| l.content.clone()) else { return };
+    let mut doc = (*st.doc).clone();
+    if let Some(l) = doc.layer_mut(id) {
+        l.content = moving;
+    }
+    // Hidden now, the layer or its groups may be shown again: the visibility hides the preview.
+    super::clip::show_with_ancestors(&mut doc, id);
+    let (session, bare_now, composited) = (pv.session, pv.bare, pv.styled.is_some());
+    // Letters outside a text box stay in the texels, which keep the area they are drawn over.
+    // Smart objects stay without their smart filters. Those that go back into their place in the stack have
+    // no groups around them in their texels.
+    let flat = super::preview::Flat::box_phase(bare_now, true).in_place(super::has_uncovered_over(&doc, id));
+    // Warp, and a warp held under a box mode, can draw texels of their own, made as Warp made them; the box's are
+    // then kept for leaving it, and the other way around in a box mode.
+    let stored_warp = pv.other_texels.as_ref().is_some_and(|o| o.stored_warp);
+    let mask = doc.layer(id).and_then(|l| super::begin::warp_mask(l, doc.bounds()));
+    let warp_text = matches!(doc.layer(id).map(|l| &l.content), Some(LayerContent::Text(text)) if text.warp.is_some());
+    // Warp Text is paired also after Warp was left: a Redo into it swaps the texels back.
+    let paired = pv.other_texels.is_some() || warp_text || (mask.is_some() && (in_warp || pv.held.is_some()));
+    let box_rect = match &pv.other_texels {
+        Some(o) if in_warp => o.texture_rect,
+        _ => pv.texture_rect,
+    };
+    let ((image, uv), bounds) = super::preview::moving_preview_image(&doc, id, None, box_rect.unwrap_or(b), max_side, flat, &pv.unfiltered);
+    let warp_read = if !(in_warp || paired) {
+        None
+    } else if stored_warp {
+        // The source without the stored warp, over the warp's bounds. One that can't be rendered again keeps
+        // the texels it has.
+        let bounds = doc.layer(id).and_then(photocraft_engine::warp_cmds::smart_warp_doc_space).map(|w| w.bounds);
+        bounds.zip(super::begin::without_smart_warp(&doc, id, st.path.as_deref(), authorize)).and_then(|(r, plain)| {
+            let area = photocraft_geom::Rect::new(r[0].round() as i32, r[1].round() as i32, r[2].round() as i32, r[3].round() as i32);
+            (!area.is_empty()).then(|| super::preview::warp_preview_image(&plain, id, area, max_side, bare_now, composited))
+        })
+    } else if matches!(doc.layer(id).map(|l| &l.content), Some(LayerContent::Text(_))) {
+        // Type without its Warp Text, over the bounds that one bends.
+        let plain = super::begin::without_type_warp(&doc, id);
+        let area = plain.layer(id).map(|l| photocraft_engine::transform_cmds::transform_bounds(&plain, l)).filter(|area| !area.is_empty());
+        area.map(|area| super::preview::warp_preview_image(&plain, id, area, max_side, bare_now, composited))
+    } else {
+        // An ordinary Warp goes on with the box's texels (a stored warp and smart filters as the box shows
+        // them), the unlinked masks in them.
+        let mut image = image.clone();
+        if let Some(mask) = &mask {
+            mask.clip_image(&mut image, uv, bounds);
+        }
+        Some((image, uv))
+    };
+    let mut textures = |name: String, image, uv| PreviewTextures::new(serials, name, craft::imaging::ui::transform_preview::PreviewPixels::new(image, uv));
+    let boxed = textures(format!("transform-{session}"), image, uv);
+    let warped = warp_read.map(|(image, uv)| textures(format!("transform-{session}-warp"), image, uv));
+    // The session's mode takes `textures`, the other mode's are kept.
+    let (shown, kept) = if in_warp { (warped, paired.then_some(boxed)) } else { (Some(boxed), warped) };
+    if stored_warp && !in_warp && kept.is_none() {
+        // The source can't be rendered without its warp any more: Warp's texels stay, the right shape for a Redo into
+        // Warp, but are marked stale, so that picking Warp from the menu reads them anew.
+        if let Some(o) = pv.other_texels.as_mut() {
+            o.stale = true;
+        }
+    }
+    if let Some(kept) = kept {
+        match pv.other_texels.as_mut() {
+            Some(o) => {
+                o.texture = kept;
+                o.stale = false;
+            }
+            None => {
+                // A pair made now: the area past the frame goes with the box's texels.
+                let texture_rect = if in_warp { pv.texture_rect.take() } else { None };
+                pv.other_texels = Some(super::OtherTexels { texture: kept, texture_rect, stored_warp: false, stale: false });
+            }
+        }
+    }
+    if let Some(shown) = shown {
+        pv.textures = shown;
+    }
+}
+
+/// Shows the background colour picked while the box is open where the selected part of the Background was: the
+/// commit fills that area with the colour of its own time. A running commit has its colour already.
+fn follow_background_colour(app: &mut PhotocraftApp) -> Result<(), String> {
+    let Some(pv) = app.transform_preview.as_mut().filter(|pv| pv.ready() && pv.committing.is_none()) else { return Ok(()) };
+    let old_key = pv.key();
+    let Some(part) = pv.vacated.as_mut() else { return Ok(()) };
+    let Some(fill) = photocraft_engine::transform_cmds::Vacated::of(&part.source, part.layer, app.session.tools.background) else { return Ok(()) };
+    if fill == part.fill {
+        part.failed = None;
+        return Ok(());
+    }
+    // A colour that failed isn't read and filled again on every draw: another colour (or the one shown) is.
+    if part.failed == Some(fill) {
+        return Ok(());
+    }
+    let (Some(surf), Some(sel)) = (part.source.layer(part.layer).and_then(|l| l.surface()), &part.source.selection) else { return Ok(()) };
+    let rest = match fill.split(surf, sel) {
+        Ok((_, rest)) => rest,
+        Err(error) => {
+            part.failed = Some(fill);
+            return Err(error.to_string());
+        }
+    };
+    if let Some(shown) = Arc::make_mut(&mut pv.doc).layer_mut(part.layer).and_then(|l| l.surface_mut()) {
+        *shown = rest;
+    }
+    (part.fill, part.failed) = (fill, None);
+    part.changes += 1;
+    if let Some(open) = app.transform_area.as_mut().filter(|open| open.key == old_key) {
+        open.key = pv.key();
+    }
+    Ok(())
 }
 
 pub fn cancel(app: &mut PhotocraftApp) {
@@ -626,6 +980,7 @@ pub fn cancel(app: &mut PhotocraftApp) {
         crate::jobs_ui::cancel(app, job);
         return;
     }
+    app.properties_transform_holds_enter = false;
     let transform = app.ui.transform.take().map(|mut t| {
         let _ = t.session.discard();
         t
@@ -652,6 +1007,24 @@ const COPY_SVG: &str = photocraft_engine::layer_svg_cmds::ID;
 const SHARE_MENU: &str = "file.export.shareJpg";
 const SHARE: &str = "file.export.share";
 
+/// Why [`greys_layer_menu`] greys a command (English; the status bar shows it translated).
+pub(crate) const COMMIT_FIRST: &str = "Commit or cancel the transform first";
+
+/// Whether an open transform box greys `id`: the whole Layer menu, as in the reference application, because its
+/// commands would act on the layers from before the box (#27896). The Merge rows' Alt variants, Stamp Visible and Stamp
+/// Down, have no row of their own and go with them.
+pub(crate) fn greys_layer_menu(app: &PhotocraftApp, id: &str) -> bool {
+    static LAYER_MENU: std::sync::LazyLock<std::collections::HashSet<&str>> = std::sync::LazyLock::new(|| {
+        // Where `menus::base_rows` takes the menu's rows from: the catalogue, the shell's and the engine's commands.
+        let catalog = crate::menu_catalog::CATALOG.iter().map(|&(path, _, _, id)| (path, id));
+        let shell = crate::menus::UI_COMMANDS.iter().map(|&(id, _, path, _)| (path, id));
+        let engine = photocraft_engine::command_specs().iter().map(|c| (c.menu, c.id));
+        let rows = catalog.chain(shell).chain(engine).filter(|(path, _)| path.first() == Some(&"Layer")).map(|(_, id)| id);
+        rows.flat_map(|id| std::iter::once(id).chain(photocraft_engine::stamp_cmds::alt_variant(id))).collect()
+    });
+    app.ui.transform.is_some() && LAYER_MENU.contains(id)
+}
+
 /// While transforming, Undo and Redo apply to the box: `Some(enabled)` for those commands (and
 /// Toggle Last State, which would change the document under the box), `None` for the rest.
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
@@ -672,6 +1045,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
             | "edit.transform.splitWarpHorizontally"
             | "edit.transform.splitWarpVertically"
             | "edit.transform.removeWarpSplit"
+            | "edit.transform.convertWarpAnchorPoint"
     ) && (!t.layers.is_empty() || moves_group(app, t))
     {
         return Some(false);
@@ -806,7 +1180,7 @@ fn step(app: &mut PhotocraftApp, redo: bool) -> serde_json::Value {
     let had_warp = t.session.warp().is_some();
     // The warp a step out of Warp mode leaves: a Redo's may be a hold (a box mode picked in Warp mode, #12493), an
     // Undo's the warp a held one went on as.
-    let leaving = t.session.warp().map(|w| w.warp.clone());
+    let leaving = t.session.warp().map(|w| (w.applied(), w.flat_grid()));
     let was_held = app.transform_preview.as_ref().is_some_and(|pv| pv.held.is_some());
     let moved = if redo { t.session.redo() } else { t.session.undo() };
     if !moved {
@@ -826,11 +1200,11 @@ fn step(app: &mut PhotocraftApp, redo: bool) -> serde_json::Value {
             pv.redo_holds.push(was_held);
         }
         if redo && had_warp && !now_warp && pv.redo_holds.pop() == Some(true) {
-            pv.held = leaving.clone().map(|warp| super::HeldWarp { warp, start });
+            pv.held = leaving.clone().map(|(warp, flat)| super::HeldWarp { warp, flat, start });
         }
         // Warp mode back on a held warp (`enter_warp`): its Undo holds the warp again, its Redo takes it back.
         if !redo && had_warp && !now_warp {
-            pv.held = pv.resumed.iter().rev().find(|(warp, _)| Some(warp) == leaving.as_ref()).map(|(_, held)| held.clone());
+            pv.held = pv.resumed.iter().rev().find(|(warp, _)| leaving.as_ref().is_some_and(|(left, _)| warp == left)).map(|(_, held)| held.clone());
         }
         if redo && !had_warp && now_warp {
             pv.held = None;
@@ -841,6 +1215,10 @@ fn step(app: &mut PhotocraftApp, redo: bool) -> serde_json::Value {
     }
     json!({"transform": app.ui.transform})
 }
+
+#[cfg(test)]
+#[path = "live_shape_question_tests.rs"]
+mod live_shape_question_tests;
 
 #[cfg(test)]
 #[path = "warp_history_name_tests.rs"]

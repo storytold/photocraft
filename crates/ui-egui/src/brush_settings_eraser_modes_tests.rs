@@ -1,6 +1,7 @@
-//! #25421: the Eraser's Pencil mode greys Color Dynamics, Wet Edges and Build-up in the Brush
+//! #25421: the Eraser's Brush mode greys Color Dynamics and Wet Edges (#27445). Its Pencil mode greys Color Dynamics, Wet Edges and Build-up in the Brush
 //! Settings page list and shows Build-up clear; its Block mode greys every page, clear, and the
-//! Brush Tip Shape controls. The stored flags stay, so the Brush mode shows them again.
+//! Brush Tip Shape controls, with the tip's Size and Spacing empty (#26585). The stored flags and
+//! values stay, so the Brush mode shows them again.
 
 use egui::accesskit::{Role, Toggled};
 use egui::vec2;
@@ -19,6 +20,9 @@ const PANES: [&str; 7] = ["Shape Dynamics", "Scattering", "Texture", "Dual Brush
 const SWITCHES: [&str; 5] = ["Noise", "Wet Edges", "Build-up", "Smoothing", "Protect Texture"];
 /// Pages the Eraser greys in Pencil mode (measured in the reference application).
 const PENCIL_GREYED: [&str; 3] = ["Color Dynamics", "Wet Edges", "Build-up"];
+
+/// Pages the Eraser greys in Brush mode (#27445).
+const BRUSH_GREYED: [&str; 2] = ["Color Dynamics", "Wet Edges"];
 
 /// The Brush Settings panel as the dock draws it for the Eraser, with every page's stored flag on.
 fn panel() -> Harness<'static, Box<PhotocraftApp>> {
@@ -83,7 +87,7 @@ fn pencil_mode_greys_three_pages_and_shows_build_up_clear_and_brush_mode_shows_i
     }
     set_mode(&mut h, "brush");
     for page in PANES.into_iter().chain(SWITCHES) {
-        assert_eq!(check_box(&h, page), (false, true), "back in Brush mode: {page} live and ticked");
+        assert_eq!(check_box(&h, page), (BRUSH_GREYED.contains(&page), true), "back in Brush mode: {page} ticked, greyed only when unused");
     }
     assert_eq!(h.state().session.tools.brush, stored, "switching modes keeps the stored brush settings");
 }
@@ -104,20 +108,25 @@ fn block_mode_greys_every_page_clear_and_the_tip_shape_controls() {
     assert_eq!(h.state().session.tools.brush, stored, "switching modes keeps the stored brush settings");
 }
 
-/// CodeRabbit: Color Dynamics selected before the Eraser changes to Pencil keeps its pane, and the pane stays greyed:
-/// Pencil keeps the page's own flag on, which is all the pane checks.
+/// CodeRabbit: Color Dynamics selected with the Brush keeps its pane when the tool changes to the Eraser, and the pane is
+/// greyed: the page's own flag stays on, which is all the pane checks.
 #[test]
-fn a_greyed_page_selected_before_the_mode_changed_takes_no_input() {
+fn a_greyed_page_selected_before_the_tool_changed_takes_no_input() {
     let mut h = panel();
+    h.state_mut().ui.tool = Tool::Brush;
     h.state_mut().ui.brush_section = 5;
     h.run_steps(2);
     let fields =
         |h: &Harness<'static, Box<PhotocraftApp>>| h.query_all_by_label("Hue Jitter").map(|node| node.accesskit_node().is_disabled()).collect::<Vec<_>>();
-    assert!(fields(&h).iter().any(|greyed| !greyed), "Brush mode: Color Dynamics takes input: {:?}", fields(&h));
-    set_mode(&mut h, "pencil");
-    assert!(!fields(&h).is_empty() && fields(&h).iter().all(|greyed| *greyed), "Pencil mode: the retained Color Dynamics pane is greyed: {:?}", fields(&h));
-    set_mode(&mut h, "brush");
-    assert!(fields(&h).iter().any(|greyed| !greyed), "back in Brush mode the pane takes input again");
+    assert!(fields(&h).iter().any(|greyed| !greyed), "the Brush: Color Dynamics takes input: {:?}", fields(&h));
+    h.state_mut().ui.tool = Tool::Eraser;
+    for mode in ["brush", "pencil"] {
+        set_mode(&mut h, mode);
+        assert!(!fields(&h).is_empty() && fields(&h).iter().all(|greyed| *greyed), "{mode} mode: the retained Color Dynamics pane is greyed: {:?}", fields(&h));
+    }
+    h.state_mut().ui.tool = Tool::Brush;
+    h.run_steps(2);
+    assert!(fields(&h).iter().any(|greyed| !greyed), "back on the Brush the pane takes input again");
 }
 
 /// CodeRabbit: the Mixer Brush greys the same rows, but its retained pane keeps taking input, as before this change.
@@ -129,4 +138,38 @@ fn the_mixer_brush_keeps_a_retained_pane_live() {
     h.run_steps(3);
     let greyed: Vec<bool> = h.query_all_by_label("Hue Jitter").map(|node| node.accesskit_node().is_disabled()).collect();
     assert!(greyed.iter().any(|greyed| !greyed), "the Mixer Brush's Color Dynamics pane takes input: {greyed:?}");
+}
+
+/// The number field and the slider of the row `label`: whether each is greyed, and the value it shows.
+fn tip_row(h: &Harness<'static, Box<PhotocraftApp>>, label: &str) -> [(bool, Option<f64>); 2] {
+    [Role::SpinButton, Role::Slider].map(|role| {
+        let node = h
+            .query_all_by_role(role)
+            .find(|node| node.accesskit_node().label().is_some_and(|name| name.starts_with(label)))
+            .unwrap_or_else(|| panic!("the {label} {role:?}"));
+        let node = node.accesskit_node();
+        (node.is_disabled(), node.numeric_value())
+    })
+}
+
+/// #26585: Block mode has no tip, so Size and Spacing show no value on both pages that hold a tip; the other modes
+/// show the stored values.
+#[test]
+fn block_mode_shows_size_and_spacing_empty_and_the_other_modes_show_the_stored_values() {
+    let mut h = panel();
+    let brush = &mut h.state_mut().session.tools.brush;
+    (brush.size, brush.spacing, brush.spacing_enabled) = (40.0, 0.3, true);
+    (brush.dual_brush.size, brush.dual_brush.spacing) = (70.0, 0.6);
+    let stored = h.state().session.tools.brush.clone();
+    for (page, size, spacing) in [(0, 40.0, 30.0), (4, 70.0, 60.0)] {
+        h.state_mut().ui.brush_section = page;
+        for mode in ["brush", "block", "pencil", "block", "brush"] {
+            set_mode(&mut h, mode);
+            for (label, value) in [("Size", size), ("Spacing", spacing)] {
+                let expected = if mode == "block" { (true, None) } else { (false, Some(value)) };
+                assert_eq!(tip_row(&h, label), [expected; 2], "{mode} mode, page {page}: {label}'s field and slider");
+            }
+        }
+    }
+    assert_eq!(h.state().session.tools.brush, stored, "switching modes keeps the stored brush settings");
 }

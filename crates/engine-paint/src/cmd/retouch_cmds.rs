@@ -267,6 +267,10 @@ fn parse_brush_timed(s: &Session, p: &Value, cmd: &str, timed: bool) -> Result<(
     // The Eraser's Erase to History in Pencil or Block mode paints back through that hard tip.
     if flag(p, "eraseToHistory", false) && (flag(p, "pencil", false) || flag(p, "block", false)) {
         brush = crate::brush_cmds::pencil_shape(brush, p)?;
+        // The block isn't smoothed, as in `paint.pencil`: it follows the pointer to the release (#28496).
+        if flag(p, "block", false) {
+            brush.smoothing.enabled = false;
+        }
     }
     let timed = timed || (brush.build_up && history_eraser_takes_time(s, p, cmd));
     let pts: Vec<StrokePoint> = points
@@ -376,6 +380,8 @@ use dab::dab_cmd;
 pub use heal::history_mode as history_brush_mode;
 #[cfg(test)]
 use heal::proximity_source_patch;
+pub(crate) use heal::spot_healing_admit;
+pub use heal::spot_healing_mode_supported;
 pub use heal::{
     HISTORY_BRUSH_CANVAS_SIZE, HISTORY_BRUSH_GROUP, HISTORY_BRUSH_LACKS_LAYER, HISTORY_BRUSH_LOCKED, HISTORY_BRUSH_MISSING_CHANNEL,
     HISTORY_BRUSH_MISSING_LAYER, HISTORY_BRUSH_NO_SOURCE, history_brush_greyed_modes, history_brush_refusal,
@@ -458,7 +464,9 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Spot Healing Brush",
             menu: &[],
             shortcut: None,
-            params: brush_params!(r#","type":"contentAware|createTexture|proximityMatch"="contentAware","sampleAllLayers":bool=false"#),
+            params: brush_params!(
+                r#","type":"contentAware|createTexture|proximityMatch"="contentAware","mode":"normal|replace|multiply|screen|darken|lighten|color|luminosity"="normal","sampleAllLayers":bool=false"#
+            ),
             enabled: has_pixel_layer,
             run: spot_healing,
             journal: true,
@@ -571,7 +579,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: brush_params!(
-                r#","mode":"normal|dissolve|…|behind (paints the source beneath the layer's pixels, only where it is transparent)"="normal","state":row (a History panel row, as history.setSource: 0 = oldest state, then the current one, then the greyed redo states),"snapshot":id (a history.newSnapshot id; default: the History panel's source, else the oldest held state; a source of another canvas size is an error),"eraseToHistory":bool=false (a layer missing from a source state that holds a single layer paints that layer's own pixels, or a shape's solid colour, else white, outside its shape too, as the Eraser's Erase to History does, instead of an error),"pencil":bool=false and "block":bool=false with "zoom" (with eraseToHistory: the hard aliased tip or the square, as paint.pencil's),"brush":{…}? (BrushSettings fields, deep-merged onto the session brush as paint.stroke's: the brush the stroke was pressed with, so a tool picked mid-stroke changes nothing; with eraseToHistory and brush-mode buildUp, points may be [x,y,pressure,0,0,0,timeMs] to build up at stationary RGB/8 layer pixels)"#
+                r#","mode":"normal|dissolve|…|behind (paints the source beneath the layer's pixels, only where it is transparent)"="normal","state":row (a History panel row, as history.setSource: 0 = oldest state, then the current one, then the greyed redo states),"snapshot":id (a history.newSnapshot id; default: the History panel's source, else the oldest held state; a source of another canvas size is an error),"eraseToHistory":bool=false (a layer missing from a source state that holds a single layer paints that layer's own pixels, or a shape's solid colour, else white, outside its shape too, as the Eraser's Erase to History does, instead of an error),"pencil":bool=false and "block":bool=false with "zoom" and "displayScale" (with eraseToHistory: the hard aliased tip or the square, as paint.pencil's),"brush":{…}? (BrushSettings fields, deep-merged onto the session brush as paint.stroke's: the brush the stroke was pressed with, so a tool picked mid-stroke changes nothing; with eraseToHistory and brush-mode buildUp, points may be [x,y,pressure,0,0,0,timeMs] to build up at stationary RGB/8 layer pixels)"#
             ),
             enabled: heal::history_brush_enabled,
             run: history_brush,
@@ -583,7 +591,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: brush_params!(
-                r#","state":row (a History panel row, as history.setSource),"snapshot":id (a history.newSnapshot id; default: the History panel's source, as paint.historyBrush; a source of another canvas size or colour mode is an error),"style":"tightShort|tightMedium|tightLong|looseMedium|looseLong|dab|tightCurl|looseCurl"="tightShort","area":0..500=50,"tolerance":0..100=0,"opacity":0..100=100 (overrides the common 1..100: how strongly the history state is painted; 0 changes nothing; no flow, mode is Normal),"pressureOpacity":bool=false (hard RGB/8 pixel strokes: multiply opacity by point pressure, or by 1 for mouse input),"pressureSize":bool=false (RGB/8 pixel strokes: multiply each dab's diameter by its point's pressure)"#
+                r#","state":row (a History panel row, as history.setSource),"snapshot":id (a history.newSnapshot id; default: the History panel's source, as paint.historyBrush; a source of another canvas size or colour mode is an error),"style":"tightShort|tightMedium|tightLong|looseMedium|looseLong|dab|tightCurl|looseCurl"="tightShort","area":0..500=50,"tolerance":0..100=0,"opacity":0..100=100 (overrides the common 1..100: how strongly the history state is painted; 0 changes nothing; no flow, mode is Normal),"pressureOpacity":bool=false (hard RGB/8 pixel strokes: multiply opacity by point pressure, or by 1 for mouse input),"pressureSize":bool=false (RGB/8 pixel strokes: multiply each dab's diameter, and the length of each generated stroke, by its point's pressure)"#
             ),
             enabled: art_history::enabled,
             run: art_history::run,
@@ -594,6 +602,9 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod spot_healing_mode_tests;
 
 #[cfg(test)]
 mod heal_ignore_adjustments_tests;
@@ -624,3 +635,7 @@ mod dodge_airbrush_tests;
 
 #[cfg(test)]
 mod burn_airbrush_tests;
+
+#[cfg(test)]
+#[path = "../eraser_block_history_smoothing_tests.rs"]
+mod eraser_block_history_smoothing_tests;

@@ -256,9 +256,9 @@ pub(crate) fn blends_with_backdrop(doc: &Document, id: LayerId) -> bool {
 /// Pass Through one the compositor renders apart, below 100% Fill say, or mixes back with the
 /// layers under it, below 100% Opacity or through a mask), and for layers whose pixels the canvas
 /// can't give the mode's result over: under an adjustment layer (the preview document holds it, so
-/// its render is adjusted already and the moving pixels blended over it would not be) and under a
-/// layer of the document that is not drawn over the box (a blend mode, say), which the commit
-/// applies over the blended result, not under it. Those keep the bare pixels.
+/// its render is adjusted already and the moving pixels blended over it would not be), which keep
+/// the bare pixels, and under a layer that blends with them, where the box composites the whole
+/// stack with the layer in its place instead (`transform_tool::in_place`, #27067).
 fn blend_scope(doc: &Document, id: LayerId) -> Option<Option<LayerId>> {
     let blends_alone = |l: &Layer| {
         !matches!(l.blend, BlendMode::Normal | BlendMode::PassThrough | BlendMode::Dissolve)
@@ -313,7 +313,7 @@ fn special_fill(l: &Layer) -> bool {
 /// group's layers and the canvas under them (`over` is associative), and a Pass Through group's
 /// layers composite straight onto the canvas (`photocraft_compose::composite` renders one with any
 /// of those apart, or mixes it back with the layers under it).
-fn joins_plainly(doc: &Document, g: &Layer) -> bool {
+pub(crate) fn joins_plainly(doc: &Document, g: &Layer) -> bool {
     matches!(g.blend, BlendMode::Normal | BlendMode::PassThrough)
         && g.visible
         && !g.clipped
@@ -358,9 +358,7 @@ impl Backdrop {
         // Half the box's width and height again on every side, so small moves of the box reuse it.
         let (dx, dy) = ((shown.x1 - shown.x0) / 2, (shown.y1 - shown.y0) / 2);
         let wide = Rect::new(shown.x0.saturating_sub(dx), shown.y0.saturating_sub(dy), shown.x1.saturating_add(dx), shown.y1.saturating_add(dy));
-        let bounds = under.doc.bounds();
-        let work = |v: i32| (f64::from(v) * scale).floor() as i32;
-        let in_doc = Rect::new(work(bounds.x0), work(bounds.y0), (f64::from(bounds.x1) * scale).ceil() as i32, (f64::from(bounds.y1) * scale).ceil() as i32);
+        let in_doc = scaled_rect(under.doc.bounds(), scale);
         let wide = wide.intersect(&in_doc).union(&shown);
         let source = |v: i32| ((f64::from(v) + 0.5) / scale).floor() as i32;
         let needed = Rect::new(source(wide.x0), source(wide.y0), source(wide.x1 - 1) + 1, source(wide.y1 - 1) + 1);
@@ -502,6 +500,13 @@ fn rect(r: PixelRect) -> Rect {
     Rect::new(r.x0, r.y0, r.x1, r.y1)
 }
 
+/// Document edges in work pixels, rounded out to cover the same area.
+pub(crate) fn scaled_rect(r: Rect, scale: f64) -> Rect {
+    let low = |v: i32| (f64::from(v) * scale).floor() as i32;
+    let high = |v: i32| (f64::from(v) * scale).ceil() as i32;
+    Rect::new(low(r.x0), low(r.y0), high(r.x1), high(r.y1))
+}
+
 /// Composite the resampled `content` (taken, not copied) with `work`'s style over `plan.shown`, on
 /// transparency.
 /// `work` is [`work_layer`] at `plan.scale`; `doc` gives the global light and the patterns. `None`
@@ -521,7 +526,17 @@ fn compose_over(doc: &Document, work: &Layer, plan: &StylePlan, content: StyledC
     let bounds = rect(plan.bounds);
     let shape: Vec<f32> = content.px.iter().map(|p| p[3]).collect();
     let anchor = work.effects.reference.unwrap_or((f64::from(bounds.x0), f64::from(bounds.y0)));
-    let maps = effects::build_maps(work, shape, content_rect, &doc.global_light, &TextureCtx { rect: content_rect, patterns: &doc.patterns, anchor });
+    // The raster work layer represents the original group's resampled pixels, but the original
+    // document still decides its gradient stroke frame.
+    let stroke_frame = doc.layer(work.id).and_then(|layer| photocraft_compose::group_gradient_stroke_frame(doc, layer)).map(|r| scaled_rect(r, plan.scale));
+    let maps = effects::build_maps_with_stroke_frame(
+        work,
+        shape,
+        content_rect,
+        &doc.global_light,
+        &TextureCtx { rect: content_rect, patterns: &doc.patterns, anchor },
+        stroke_frame,
+    );
     // The maps hold what every pixel needs of its surroundings, so the style is laid over the
     // content band by band, in parallel, as the compositor does tile by tile.
     let shown = rect(plan.shown);
