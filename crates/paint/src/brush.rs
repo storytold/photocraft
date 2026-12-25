@@ -691,6 +691,12 @@ pub struct BrushSettings {
     /// ([`crate::grid_square`]), whatever its angle or roundness. The Eraser's Block mode.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub square: bool,
+    /// Transient: this brush is the Eraser's Block, set only where that brush is built. Only the Block may keep a
+    /// square smaller than a pixel; any other tip, a square one too, is raised to the minimums (#28498).
+    /// Never persisted in a brush preset or exposed as a user setting.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub block: bool,
     /// Opacity works as a 50 % switch: a pixel whose coverage × opacity × selection is below
     /// 0.5 is left alone, from 0.5 up it takes the whole brush colour. Set for the Pencil and
     /// the Brush in Indexed Color and Bitmap documents (#17557, #19259).
@@ -763,6 +769,7 @@ impl Default for BrushSettings {
             flip_y: false,
             aliased: false,
             square: false,
+            block: false,
             threshold_opacity: false,
             threshold_selection: None,
             lab8_levels: false,
@@ -844,6 +851,13 @@ impl BrushSettings {
         self.size = new_size;
     }
 
+    /// Whether this is the Eraser's Block (marked by `block`, not guessed from its shape) above 1600 % zoom: a square
+    /// smaller than a document pixel, which keeps its size where every other tip, a square one too, is at least a
+    /// pixel wide (#28498).
+    pub(crate) fn block_below_a_pixel(&self) -> bool {
+        self.block && self.aliased && self.square && self.size < 1.0
+    }
+
     /// Copy the settings with the primary and dual diameters and Scatter amounts constrained for
     /// rasterization.
     ///
@@ -857,7 +871,7 @@ impl BrushSettings {
         // NaN scatters nothing (as before: it never passed the `> 0` check); infinity is the maximum.
         let safe_scatter = |amount: f32| if amount.is_nan() { 0.0 } else { amount.clamp(0.0, MAX_SCATTER) };
         let mut brush = self.clone();
-        brush.size = safe_size(brush.size);
+        brush.size = if self.block_below_a_pixel() { self.size.max(crate::render::MIN_BLOCK_EDGE) } else { safe_size(brush.size) };
         brush.dual_brush.size = safe_size(brush.dual_brush.size);
         brush.scattering.scatter.jitter = safe_scatter(brush.scattering.scatter.jitter);
         brush.dual_brush.scatter = safe_scatter(brush.dual_brush.scatter);
