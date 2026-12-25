@@ -1,5 +1,5 @@
 //! Edit › Fill with 50% Gray into the Quick Mask of an RGB document writes exactly half at 16 and 32 bits, not
-//! 128/255; 8 bit, a Color of grey 128 and every other target keep 128/255 (#28267).
+//! 128/255; 8 bit, a Color of grey 128 and every other target keep their level (#28267).
 
 use serde_json::{Value, json};
 
@@ -49,9 +49,10 @@ fn leaving_quick_mask_selects_level_128() {
 
 #[test]
 fn a_color_of_grey_128_keeps_its_level() {
-    for depth in [8, 16, 32] {
+    // 16 bit weighs the colour on the 0..=32768 grid, so it holds the measured 127.996/255, one step below 128/255 (#28220).
+    for (depth, want) in [(8, LEVEL_128), (16, 32895.0 / 65535.0), (32, LEVEL_128)] {
         let got = masked_fill("rgb", depth, json!({"contents": "color", "color": "#808080"}));
-        assert!((got - LEVEL_128).abs() <= STEP_16, "RGB/{depth}: {got}");
+        assert!((got - want).abs() <= 0.5 * STEP_16, "RGB/{depth}: {got}, reference {want}");
     }
 }
 
