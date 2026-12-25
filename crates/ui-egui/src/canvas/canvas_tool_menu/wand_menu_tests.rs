@@ -134,7 +134,7 @@ fn grow_and_similar_use_the_wands_tolerance() {
             app.run("edit.fill", json!({"contents": "color", "color": format!("#{g:02x}{g:02x}{g:02x}")})).unwrap();
         }
         app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 48})).unwrap();
-        app.ui.tool_options.tolerance = tolerance;
+        app.ui.tool_options.magic_wand_tolerance = tolerance;
         open_wand(&mut app);
         pick(&mut app, command);
         let st = app.session.active().unwrap();
@@ -163,7 +163,7 @@ fn grow_and_similar_follow_the_wands_sample_all_layers() {
             }
             app.run("layer.new.layer", json!({})).unwrap();
             app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 48})).unwrap();
-            app.ui.tool_options.tolerance = 12.0;
+            app.ui.tool_options.magic_wand_tolerance = 12.0;
             app.ui.tool_options.sample_all.magic_wand = sample_all;
             open_wand(&mut app);
             pick(&mut app, command);
@@ -185,7 +185,7 @@ fn the_other_selection_tools_keep_their_menus() {
             app.ui.tool = tool;
             assert!(open_here(&mut app, tool, [10.0, 10.0]), "{tool:?}");
             let menu = app.ui.canvas_tool_menu.as_ref().unwrap();
-            assert_eq!(rows(menu), selection_rows(selected), "{tool:?} (selection: {selected})");
+            assert_eq!(rows(menu), selection_rows(tool, selected), "{tool:?} (selection: {selected})");
         }
     }
 }

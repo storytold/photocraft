@@ -1,6 +1,6 @@
 //! #12888: OK on the type-layer prompt a painting tool raises adds one history state named
-//! "Rasterize Layer", as the reference application does; Layer › Rasterize › Type, the filter
-//! prompt and the shape, Smart Object and fill prompts keep their step names.
+//! "Rasterize Layer"; Layer › Rasterize › Type and the filter prompt keep their step names. The
+//! Smart Object, fill (#17562) and shape (#27756) prompts use the same name.
 
 use serde_json::{Value, json};
 
@@ -36,8 +36,9 @@ fn answered(kind: Kind, tool: Option<Tool>) -> (Box<PhotocraftApp>, usize) {
     (app, before)
 }
 
-/// Each trigger's step name: a painting tool on a type layer is "Rasterize Layer", the filter prompt
-/// keeps "Rasterize Type" (#4303, not measured), and the other kinds keep their command's own step.
+/// Each trigger's step name: a painting tool on a type, Smart Object, fill or shape layer is
+/// "Rasterize Layer" (#12888, #17562, #27756), and the filter prompt keeps "Rasterize Type" (#4303,
+/// not measured).
 #[test]
 fn ok_adds_one_rasterize_state_named_for_its_trigger() {
     for tool in [Tool::PatternStamp, Tool::Brush, Tool::HistoryBrush] {
@@ -54,13 +55,10 @@ fn ok_adds_one_rasterize_state_named_for_its_trigger() {
         app.run("edit.undo", json!({})).unwrap();
         assert_eq!(app.session.active().unwrap().history.redo_labels().next(), Some("Rasterize Layer"), "{tool:?}");
     }
-    for kind in [Kind::Shape, Kind::SmartObject, Kind::Fill] {
-        let mut direct = app_with(kind);
-        direct.run(kind.command(), json!({})).unwrap();
+    for kind in [Kind::SmartObject, Kind::Fill, Kind::Shape] {
         let (app, before) = answered(kind, Some(Tool::Brush));
         assert_eq!(past(&app), before + 1, "{kind:?}");
-        assert_eq!(step_name(&app), step_name(&direct), "{kind:?}");
-        assert_ne!(step_name(&app).as_deref(), Some("Rasterize Layer"), "{kind:?}");
+        assert_eq!(step_name(&app).as_deref(), Some("Rasterize Layer"), "{kind:?}");
     }
     let (app, before) = answered(Kind::Type, None);
     assert_eq!(past(&app), before + 1, "the filter prompt's Rasterize");

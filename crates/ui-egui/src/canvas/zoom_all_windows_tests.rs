@@ -9,7 +9,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use crate::canvas::document_display::CanvasHost;
-use crate::state::{Tool, ToolOptions};
+use crate::state::{Tool, ToolOptions, ViewKey};
 use crate::{PhotocraftApp, Services};
 
 type Window = Harness<'static, Box<PhotocraftApp>>;
@@ -82,7 +82,6 @@ fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 1e-4
 }
 
-const OTHER: [f64; 2] = [3000.0, 2000.0];
 const CLICKED: [f64; 2] = [2000.0, 1500.0];
 
 #[test]
@@ -98,9 +97,9 @@ fn checkbox_is_saved_without_history_and_a_click_steps_every_shown_view() {
     click_active(&mut window, Modifiers::NONE);
     let after = cameras(&window);
     assert!(near(after[1].0, stop(before[1].0, 1, CLICKED)), "the clicked view steps in one stop: {:?} -> {:?}", before[1], after[1]);
-    assert!(near(after[0].0, stop(before[0].0, 1, OTHER)), "the other view steps in one stop: {:?} -> {:?}", before[0], after[0]);
+    assert!(near(after[0].0, before[0].0 * after[1].0 / before[1].0), "the other view zooms in by the same factor: {:?} -> {:?}", before[0], after[0]);
     assert!(after[0].0 > before[0].0 && after[1].0 > before[1].0, "both views zoom in");
-    assert!((after[0].0 - 0.5).abs() < 1e-3 && (after[1].0 - 2.0 / 3.0).abs() < 1e-3, "33.33 % -> 50 % and 50 % -> 66.67 %: {after:?}");
+    assert!((after[0].0 - 4.0 / 9.0).abs() < 1e-3 && (after[1].0 - 2.0 / 3.0).abs() < 1e-3, "33.33 % -> 44.44 % and 50 % -> 66.67 %: {after:?}");
     assert_eq!(after[0].1, before[0].1, "the other view keeps its own centre");
     assert_eq!(history_lengths(&window), history, "zooming adds no history state");
 }
@@ -113,7 +112,10 @@ fn alt_click_with_zoom_all_windows_steps_every_view_out() {
     click_active(&mut window, Modifiers::ALT);
     let after = cameras(&window);
     assert!(near(after[1].0, stop(before[1].0, -1, CLICKED)) && after[1].0 < before[1].0, "the clicked view steps out: {before:?} -> {after:?}");
-    assert!(near(after[0].0, stop(before[0].0, -1, OTHER)) && after[0].0 < before[0].0, "the other view steps out: {before:?} -> {after:?}");
+    assert!(
+        near(after[0].0, before[0].0 * after[1].0 / before[1].0) && after[0].0 < before[0].0,
+        "the other view zooms out by the same factor: {before:?} -> {after:?}"
+    );
     assert_eq!(after[0].1, before[0].1, "the other view keeps its own centre");
 }
 
@@ -159,19 +161,21 @@ fn floating_app(floating: &[(u64, usize, bool)]) -> Box<PhotocraftApp> {
         view.clear_pending();
     }
     let ids: Vec<_> = app.session.documents().iter().map(|state| state.doc.id).collect();
-    let group = |id: u64, doc: usize| {
-        let mut g = DocumentGroup::new(id, vec![ids[doc]]);
-        g.shown = Some(ids[doc]);
+    // A window with a view of its own shows the document's view numbered after the window.
+    let key = |id: u64, doc: usize, own: bool| if own { ViewKey { doc: ids[doc], view: id as u32 } } else { ViewKey::first(ids[doc]) };
+    let group = |id: u64, key: ViewKey| {
+        let mut g = DocumentGroup::new(id, vec![key]);
+        g.shown = Some(key);
         g
     };
     let area = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 200.0));
-    app.ui.document_windows.docked = floating.iter().all(|(_, doc, own)| *doc != 0 || *own).then(|| group(0, 0)).into_iter().collect();
-    app.ui.document_windows.floating = floating.iter().map(|(id, doc, _)| (group(*id, *doc), area)).collect();
+    app.ui.document_windows.docked = floating.iter().all(|(_, doc, own)| *doc != 0 || *own).then(|| group(0, key(0, 0, false))).into_iter().collect();
+    app.ui.document_windows.floating = floating.iter().map(|(id, doc, own)| (group(*id, key(*id, *doc, *own)), area)).collect();
     for (id, doc, own) in floating {
         if *own {
             let mut view = app.ui.views[*doc].clone();
             view.center = [1.0, 1.0];
-            app.ui.window_views.insert(*id, view);
+            app.ui.extra_views.insert(key(*id, *doc, true), view);
         }
     }
     app.session.set_active(1);
@@ -186,9 +190,10 @@ fn the_other_views_follow_from_the_new_window_the_tool_ran_in() {
     let mut response = craft::ui::canvas::ToolHostResponse::default();
     response.pan = Some(craft::ui::canvas::ViewPan::new(craft::behavior::kurbo::Vec2::new(10.0, 5.0), true));
     let mut tools = std::mem::take(&mut app.canvas_tools);
-    crate::canvas::tools::after_run(&mut app, &mut tools, CanvasHost { idx: 1, window: Some(3) }, &response);
+    crate::canvas::tools::after_run(&mut app, &mut tools, CanvasHost { idx: 1, window: Some(3), view: 3 }, &response);
     app.canvas_tools = tools;
-    assert_eq!(app.ui.window_views[&3].center, [1.0, 1.0], "the window the tool ran in is not moved again");
+    let own = ViewKey { doc: app.session.documents()[1].doc.id, view: 3 };
+    assert_eq!(app.ui.extra_views.get(own).map(|v| v.center), Some([1.0, 1.0]), "the window the tool ran in is not moved again");
     assert_eq!(app.ui.views[0].center, [210.0, 155.0], "the docked document follows");
 }
 
@@ -197,11 +202,9 @@ fn full_screen_leaves_the_put_away_floating_windows() {
     // Every document floats; full screen shows the active one in the main area and puts the windows away.
     let mut app = floating_app(&[(5, 0, false), (6, 1, false)]);
     app.ui.view.screen_mode = craft::ui::shell::ScreenMode::FullScreen;
-    let mut visited = Vec::new();
-    super::each_other_view(&mut app, super::Source::Main(1), |doc, _| visited.push(doc));
-    assert!(!visited.contains(&Some(0)), "the hidden window's document keeps its view: {visited:?}");
+    let first = ViewKey::first(app.session.documents()[0].doc.id);
+    let others = super::other_views(&mut app, super::Source::Main { idx: 1, view: 0 });
+    assert!(!others.contains(&first), "the hidden window's document keeps its view: {others:?}");
     app.ui.view.screen_mode = craft::ui::shell::ScreenMode::Standard;
-    let mut visited = Vec::new();
-    super::each_other_view(&mut app, super::Source::Window(6), |doc, _| visited.push(doc));
-    assert_eq!(visited, [Some(0)], "in Standard Screen Mode the other floating window follows");
+    assert_eq!(super::other_views(&mut app, super::Source::Window(6)), [first], "in Standard Screen Mode the other floating window follows");
 }

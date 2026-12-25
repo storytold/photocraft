@@ -427,9 +427,94 @@ fn distant_sparse_pixels_cannot_trigger_an_unbounded_proxy_scan() {
     let layer = app.session.active().unwrap().active_layer.unwrap();
     let mut source = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
     source.write_region(Rect::new(30_000, 30_000, 30_001, 30_001), &[0.5, 0.5, 0.5, 1.0]);
-    let result = open_pixels(&mut app, &ctx, layer, source, CameraRaw::default(), Coverage::None, Target::NewFilter);
+    let result = open_pixels(&mut app, &ctx, layer, source, CameraRaw::default(), Coverage::None, Target::NewFilter(json!("pixels")));
     assert!(result.unwrap_err().contains("bounds are too large"));
     assert!(app.raw.is_none());
+}
+
+#[test]
+fn raw_filter_previews_and_develops_the_targeted_plane() {
+    use crate::distort_ui::component_tests::{gray_target, plane};
+
+    for case in ["mask", "adjustment", "alpha", "quickMask"] {
+        let (mut app, params) = gray_target(case);
+        let ctx = app.ctx().clone();
+        let before = plane(&app, &params).clone();
+        develop(&mut app, &ctx, json!({}));
+        let source = processed(&app);
+        assert_eq!(source[0], before.rgba(0, 0), "{case}: dark half");
+        assert_eq!(source[119], before.rgba(119, 0), "{case}: light half");
+        // Even a colour adjustment must preview the single gray channel the engine writes.
+        develop(&mut app, &ctx, json!({"ui":{"set":{"exposure":1.0, "temperature":30}}}));
+        let preview = processed(&app)[0];
+        assert!(preview[0] > source[0][0] && preview[0] == preview[1] && preview[1] == preview[2], "{case}: {preview:?}");
+        assert!(plane(&app, &params) == &before, "{case}: preview leaves the document alone");
+        if case == "alpha" {
+            app.run("channel.target", json!({"channel":"composite"})).unwrap();
+        }
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui":{"commit":true}})).unwrap().unwrap();
+        assert!(app.raw.is_none());
+        let after = plane(&app, &params).sample_channel(0, 0, 0);
+        assert!((after - preview[0]).abs() <= 1.0 / 255.0, "{case}: {after} vs {preview:?}");
+    }
+}
+
+/// A Grayscale document's layer stores one gray channel, so a colour adjustment previews gray there too.
+#[test]
+fn a_grayscale_layer_previews_gray() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width":32, "height":32, "mode":"grayscale"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color":"#808080"})).unwrap();
+    develop(&mut app, &ctx, json!({"ui":{"set":{"temperature":60}}}));
+    let [r, g, b, _] = processed(&app)[0];
+    assert!(r == g && g == b, "{r} {g} {b}");
+}
+
+/// Colour rows left selected under a shown mask don't stop RAW Develop: it edits the mask.
+#[test]
+fn a_shown_mask_opens_raw_develop_with_several_colour_rows_selected() {
+    use crate::distort_ui::component_tests::{gray_target, plane};
+
+    let (mut app, params) = gray_target("adjustment");
+    let ctx = app.ctx().clone();
+    app.run("channel.target", json!({"colors":[0,2]})).unwrap();
+    assert!(menu(&mut app, &ctx, "filter.cameraRaw", &json!({})).unwrap().is_err(), "an adjustment layer has no colour rows to develop");
+    app.run("view.layerMask", json!({"mode":"gray"})).unwrap();
+    let before = plane(&app, &params).clone();
+    develop(&mut app, &ctx, json!({}));
+    assert_eq!(processed(&app)[0], before.rgba(0, 0), "the mask is previewed");
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui":{"set":{"exposure":1.0}, "commit":true}})).unwrap().unwrap();
+    assert!(plane(&app, &params).sample_channel(0, 0, 0) > before.sample_channel(0, 0, 0), "OK edits the mask");
+}
+
+/// Another document can become active under the open workspace, as when a file finishes opening in the background.
+#[test]
+fn raw_filter_ok_never_edits_another_document() {
+    use crate::distort_ui::component_tests::{gray_target, plane};
+
+    let (mut app, params) = gray_target("mask");
+    let ctx = app.ctx().clone();
+    let first = app.session.active_index().unwrap();
+    let layer = app.session.active().unwrap().active_layer;
+    let before = plane(&app, &params).clone();
+    develop(&mut app, &ctx, json!({"ui":{"set":{"exposure":1.0}}}));
+
+    // The copy keeps the layer ids and the mask, so the command itself would run there.
+    let mut copy = (*app.session.active().unwrap().doc).clone();
+    copy.id = photocraft_doc::DocId::fresh();
+    app.session.add_document(copy, None);
+    assert_ne!(app.session.active_index(), Some(first));
+    assert_eq!(app.session.active().unwrap().active_layer, layer);
+    let other = app.session.active().unwrap().doc.clone();
+    assert!(menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui":{"commit":true}})).unwrap().is_err());
+    assert!(Arc::ptr_eq(&other, &app.session.active().unwrap().doc), "the other document is untouched");
+    assert!(app.raw.is_some(), "the workspace stays open with its settings");
+
+    assert!(app.session.set_active(first));
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui":{"commit":true}})).unwrap().unwrap();
+    assert!(plane(&app, &params).sample_channel(0, 0, 0) > before.sample_channel(0, 0, 0), "OK lands on the previewed mask");
 }
 
 #[test]
@@ -471,8 +556,9 @@ pub(super) fn raw_app() -> (Box<PhotocraftApp>, Vec<u8>) {
     raw_app_with_files(None)
 }
 
-fn raw_app_with_files(files: Option<Arc<dyn craft::host::Files>>) -> (Box<PhotocraftApp>, Vec<u8>) {
-    use photocraft_raw::testgen::{DngSpec, mosaic, scene};
+/// Takes the raw-open turn for the rest of this test's thread: raw opens of tests running side by side share the
+/// decode cache, so each test that opens raws holds the one turn every such fixture takes.
+pub(super) fn hold_raw_open_turn() {
     static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
     RAW_OPEN_TURN.with(|held| {
         let mut held = held.borrow_mut();
@@ -480,6 +566,11 @@ fn raw_app_with_files(files: Option<Arc<dyn craft::host::Files>>) -> (Box<Photoc
             *held = Some(TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         }
     });
+}
+
+fn raw_app_with_files(files: Option<Arc<dyn craft::host::Files>>) -> (Box<PhotocraftApp>, Vec<u8>) {
+    use photocraft_raw::testgen::{DngSpec, mosaic, scene};
+    hold_raw_open_turn();
     let services = crate::Services {
         import: Some(Box::new(|name: &str, b: &[u8], opts: &photocraft_io::ImportOptions| {
             photocraft_io::import_with_options(name, b, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
@@ -749,6 +840,31 @@ fn several_raws_share_the_dialog_and_keep_their_own_settings() {
     assert_eq!(app.session.documents().len(), 3);
 }
 
+/// #23540: with background jobs on, raws opened together land one at a time. The dialog waits for a raw still
+/// opening, so its filmstrip holds every one of them.
+#[test]
+fn raws_still_opening_in_the_background_join_the_filmstrip() {
+    let (mut app, dng) = raw_app();
+    let ctx = app.ctx().clone();
+    app.background_jobs = true;
+    let land = |app: &mut PhotocraftApp| {
+        for id in app.session.jobs().iter().map(|j| j.id).collect::<Vec<_>>() {
+            app.session.wait_job(id).unwrap();
+        }
+        crate::jobs_ui::tick(app, &ctx);
+    };
+    app.open_bytes("one.dng", &dng).unwrap();
+    land(&mut app);
+    assert_eq!(app.raw_shelf.len(), 1, "the first raw is queued");
+    app.open_bytes("two.dng", &dng).unwrap();
+    take(&mut app, &ctx);
+    assert!(app.raw.is_none(), "the dialog waits while the second raw opens");
+    land(&mut app);
+    take(&mut app, &ctx);
+    let tiles = app.framework.dialogs.get::<HostedWorkspace<RawDevelopWorkspace>>().expect("RAW Develop is open").workspace().items().len();
+    assert_eq!(tiles, app.session.documents().len(), "one tile per raw opened");
+}
+
 /// A raw whose Open fails stays in the filmstrip with its settings, and the dialog comes back
 /// for it; the raws that opened leave it.
 #[test]
@@ -810,6 +926,29 @@ fn a_raw_that_cannot_be_shown_keeps_the_dialog_and_the_filmstrip() {
     assert_eq!(app.raw_shelf[1].kept.as_ref().map(|(p, _)| p), Some(&kept));
 }
 
+/// Showing a filmstrip raw, for the first time or again, decodes nothing on the UI thread, also with more raws than
+/// decodes are kept for, and each previews with the camera tone curve of its own file.
+#[test]
+fn switching_filmstrip_raws_decodes_no_file_and_keeps_each_curve() {
+    let (mut app, dng) = raw_app();
+    let ctx = app.ctx().clone();
+    // Kept decodes and curves are found by file contents: three different files, unlike other tests'.
+    let files: Vec<Vec<u8>> = (0..3).map(|i| [dng.as_slice(), format!("switching_filmstrip_raws {i}").as_bytes()].concat()).collect();
+    for (i, file) in files.iter().enumerate() {
+        app.open_bytes(&format!("{i}.dng"), file).unwrap();
+    }
+    let before = photocraft_io::raw::decodes_on_this_thread();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    for i in [1, 2, 0, 1] {
+        filmstrip::show_raw(&mut app, &ctx, i).unwrap();
+        assert!(knows_raw_curve(&app), "raw {i} previews with its curve");
+    }
+    assert_eq!(photocraft_io::raw::decodes_on_this_thread(), before, "no switch decodes a file");
+    for (held, file) in app.raw_shelf.iter().zip(&files) {
+        assert_eq!(held.raw.curve.as_deref(), Some(&photocraft_io::raw::tone_curve(file)));
+    }
+}
+
 /// Leaving a raw before its preview has caught up: its thumbnail shows the settings it keeps, not
 /// the frame before them. The thumbnail is the app's `raw_shelf[..].thumb`; `set_item_picture`
 /// only forwards it to the workspace's tile.
@@ -840,6 +979,8 @@ fn a_raw_whose_background_develop_fails_comes_back_to_the_filmstrip() {
     let ids: Vec<_> = app.raw_shelf.iter().map(|h| h.raw.document).collect();
     let (kept, from) = (cr!(exposure: 0.5, contrast: 20.0), cr!(contrast: 5.0));
     app.raw_shelf[1].raw.bytes = Some(std::sync::Arc::new(b"not a raw file".to_vec()));
+    let initial_auto = cr!(contrast: 8.0);
+    app.raw_shelf[1].raw.initial_auto = Some(std::sync::Arc::new(initial_auto.clone()));
     app.raw_shelf[1].kept = Some((kept.clone(), from.clone()));
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": 1.0}}})).unwrap().unwrap();
@@ -858,6 +999,7 @@ fn a_raw_whose_background_develop_fails_comes_back_to_the_filmstrip() {
     let left: Vec<_> = app.raw_shelf.iter().map(|h| h.raw.document).collect();
     assert_eq!(left, vec![ids[1]], "only the failed raw comes back");
     assert_eq!(app.raw_shelf[0].kept, Some((kept, from)), "with its settings");
+    assert_eq!(app.raw_shelf[0].raw.initial_auto.as_deref(), Some(&initial_auto));
     app.background_jobs = false;
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     assert_eq!(shown(&app).contrast, 20.0);
@@ -887,9 +1029,24 @@ fn auto_tone_of_a_never_shown_raw_matches_the_dialogs() {
         }
     }
     let method = photocraft_io::raw::Demosaic::Ahd;
-    let mut raw =
-        RawOpen { document, name: "pattern.dng".into(), path: None, bytes: None, decoded: None, developed_with: method, demosaic: method, crop: None };
+    let mut raw = RawOpen {
+        document,
+        name: "pattern.dng".into(),
+        path: None,
+        bytes: None,
+        decoded: None,
+        curve: None,
+        developed_with: method,
+        demosaic: method,
+        crop: None,
+        initial_auto: None,
+        marks: Default::default(),
+        read_marks: Default::default(),
+        trash: false,
+        original_from_sidecar: false,
+    };
     let (unshown, _) = filmstrip::first_settings(&app, &mut raw);
+    assert_eq!(raw.initial_auto.as_deref(), Some(&unshown));
     open_raw(&mut app, &ctx, raw).unwrap();
     let current = shown(&app);
     let tone = |p: &CameraRaw| [p.exposure, p.contrast, p.highlights, p.shadows, p.whites, p.blacks];
@@ -930,7 +1087,13 @@ fn cancel_closes_the_raw_and_the_preference_skips_the_dialog() {
                 developed_with: Default::default(),
                 demosaic: Default::default(),
                 decoded: None,
-                crop: None
+                curve: None,
+                crop: None,
+                initial_auto: None,
+                marks: Default::default(),
+                read_marks: Default::default(),
+                trash: false,
+                original_from_sidecar: false,
             }
         )
         .is_err()
@@ -1103,7 +1266,7 @@ const LIGHTROOM_SIDECAR: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="
 /// `raw_app` whose `write` service records what it is asked to write, and a raw file in a fresh
 /// folder with `sidecar` beside it when given. Returns the app, the raw's bytes, the folder,
 /// the raw's path and the recorded writes.
-fn raw_with_sidecar(tag: &str, sidecar: Option<&str>) -> (Box<PhotocraftApp>, Vec<u8>, std::path::PathBuf, String, Written) {
+pub(super) fn raw_with_sidecar(tag: &str, sidecar: Option<&str>) -> (Box<PhotocraftApp>, Vec<u8>, std::path::PathBuf, String, Written) {
     raw_with_sidecar_and_files(tag, sidecar, None)
 }
 
@@ -1508,6 +1671,38 @@ fn done_saves_the_sidecar_and_opens_nothing() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn done_keeps_an_edited_raw_when_its_sidecar_is_skipped_after_another_write() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("done-mixed-skip", None);
+    let foreign = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+    let foreign_sidecar = sidecar_path(&foreign);
+    std::fs::write(&foreign, &dng).unwrap();
+    std::fs::write(&foreign_sidecar, LIGHTROOM_SIDECAR).unwrap();
+    let ctx = app.ctx().clone();
+    app.open_file(&raw_path, &dng).unwrap();
+    app.open_file(&foreign, &dng).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20}}})).unwrap().unwrap();
+    filmstrip::show_raw(&mut app, &ctx, 1).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 35}}})).unwrap().unwrap();
+    filmstrip::show_raw(&mut app, &ctx, 0).unwrap();
+    let docs = app.session.documents().len();
+
+    assert!(done(&mut app, &ctx).is_err());
+    assert_eq!(app.session.documents().len(), docs);
+    assert_eq!(shown(&app).contrast, 20.0);
+    let held = app.raw_shelf.iter().find(|held| held.raw.path.as_deref() == Some(foreign.as_str())).expect("edited raw stays in the filmstrip");
+    assert_eq!(held.kept.as_ref().map(|(settings, _)| settings.contrast), Some(35.0));
+    assert_eq!(std::fs::read_to_string(&foreign_sidecar).unwrap(), LIGHTROOM_SIDECAR);
+    let writes = written.lock().unwrap();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].0, sidecar_path(&raw_path));
+    let mut saved = CameraRaw::default();
+    photocraft_io::camera_raw_xmp::load(&mut saved, &writes[0].1).unwrap();
+    assert_eq!(saved.contrast, 20.0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A sidecar that can't be written keeps the dialog and the raw open with their settings;
 /// default settings are nothing to save, not an error.
 #[test]
@@ -1738,3 +1933,6 @@ fn a_pathless_png_keeps_no_bytes() {
 
 #[path = "sidecar_choice_tests.rs"]
 mod sidecar_choice_tests;
+
+#[path = "raw_ratings_tests.rs"]
+mod raw_ratings_tests;

@@ -3,6 +3,7 @@
 pub mod align_cmds;
 pub mod comps_cmds;
 pub mod layer_css_cmds;
+pub mod layer_svg_cmds;
 pub mod layer_xmp_cmds;
 pub mod notes_cmds;
 #[cfg(test)]
@@ -16,3 +17,6 @@ pub mod type_area_cmds;
 pub mod type_caret_cmds;
 pub mod type_mask_cmds;
 pub mod type_styles_cmds;
+
+#[cfg(test)]
+mod rasterize_style_selection_tests;

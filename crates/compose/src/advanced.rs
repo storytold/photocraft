@@ -14,7 +14,8 @@
 //! - **Transparency Shapes Layer off.** The layer's effects and knockout cover the whole layer
 //!   (its masks still apply) instead of following its transparency. In the special eight
 //!   ([`crate::psblend::fill_is_special`]) the layer's own transparency then blends as Fill does
-//!   (`blend_layer_into` in `composite.rs`; measured in Photoshop, #5692).
+//!   (`blend_layer_into` in `composite.rs`; measured in Photoshop, #5692). A clipped layer blends
+//!   onto its base the same way (`composite_atop_any`, #12412).
 //! - **Layer / Vector Mask Hides Effects.** The effects are built from the layer without that
 //!   mask, and the mask is applied to the finished layer and effects.
 //!
@@ -266,13 +267,17 @@ pub(crate) fn composite_clipped_individually_with<A: BufferAlloc>(
     if clip.len() != n {
         return Ok(());
     }
+    // A fully covered result never mixes with the previous backdrop.
+    let needs_mix = clip.iter().any(|&k| k < 1.0);
     for c in clipped.iter().filter(|c| c.visible) {
-        let before = alloc.clone(backdrop)?;
+        let before = needs_mix.then(|| alloc.clone(backdrop)).transpose()?;
         let t = knockout_target_with(c, floor.as_ref(), rect, cx, Scope { root: false, ..scope }, alloc)?;
         crate::composite::composite_layer_with(c, &[], backdrop, cx, t.as_deref(), scope, alloc)?;
-        for ((p, b), k) in backdrop.px.iter_mut().zip(&before.px).zip(&clip) {
-            if *k < 1.0 {
-                *p = mix(*b, *p, k.max(0.0));
+        if let Some(before) = before {
+            for ((p, b), k) in backdrop.px.iter_mut().zip(&before.px).zip(&clip) {
+                if *k < 1.0 {
+                    *p = mix(*b, *p, k.max(0.0));
+                }
             }
         }
     }

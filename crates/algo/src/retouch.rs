@@ -83,6 +83,32 @@ pub fn dodge_burn(c: [f32; 3], e: f32, range: ToneRange, burn: bool, protect_ton
     }
 }
 
+/// The per-channel curve of a Dodge (`burn = false`) or Burn stroke that ⌥ swapped from the other tool,
+/// with Protect Tones off, for one value `v` (0..1) at exposure `e` (0..1). The reference tones such a
+/// stroke much more strongly than the tool's own click (#12676); these curves are our own fits to its
+/// 8-bit RGB results, each within 1 level of the measured greys and colour channels:
+///
+/// - Dodge Shadows: `v + e/2·(1 − v)` (measured at 50 % and 100 %);
+/// - Dodge Midtones: `v + 0.298·v^0.4·(1 − v)^1.09` (50 %);
+/// - Dodge Highlights: `v / (1 − e/2)`, clipped at white (50 %);
+/// - Burn Midtones: `v − e·v·(1 − v)` (50 %);
+/// - Burn Shadows: `1 − (1 − v) / (1 − e/2)`, clipped at black (50 %).
+///
+/// `None` for the ranges and exposures that weren't measured, which keep [`tone_curve`].
+pub fn alt_swap_tone_curve(v: f32, e: f32, range: ToneRange, burn: bool) -> Option<f32> {
+    let at = |m: f32| (e - m).abs() < 1e-4;
+    let v = v.clamp(0.0, 1.0);
+    let out = match (range, burn) {
+        (ToneRange::Shadows, false) if at(0.5) || at(1.0) => v + e / 2.0 * (1.0 - v),
+        (ToneRange::Midtones, false) if at(0.5) => v + 0.298 * v.powf(0.4) * (1.0 - v).powf(1.09),
+        (ToneRange::Highlights, false) if at(0.5) => v / (1.0 - e / 2.0),
+        (ToneRange::Midtones, true) if at(0.5) => v - e * v * (1.0 - v),
+        (ToneRange::Shadows, true) if at(0.5) => 1.0 - (1.0 - v) / (1.0 - e / 2.0),
+        _ => return None,
+    };
+    Some(out.clamp(0.0, 1.0))
+}
+
 /// The default Midtones Dodge (`burn = false`) or Burn of one grey value `v` (0..1) in a Grayscale
 /// document or on a layer mask, at Exposure 50 % with Protect Tones on: `v + 0.094·v^0.2·(1 − v)`
 /// for Dodge and `v − 0.236·v·(1 − v)^1.15` for Burn. Both are fitted to the reference's 8-bit
@@ -434,6 +460,27 @@ pub fn local_blur3x3(
     let mut out = vec![0.0f32; stride * oh];
     let row = |(oy, dst): (usize, &mut [f32])| {
         let y = y0 + oy;
+        // Colour with alpha last, all neighbours inside `bounds`: the loop below in the same order
+        // of operations, without its clamps and checks per sample.
+        if ch == 4 && alpha == Some(3) && y > by0 && y + 1 < by1 && x0 > bx0 && x1 < bx1 {
+            let line = |y: usize| data[(y * w + x0 - 1) * 4..(y * w + x1 + 1) * 4].as_chunks::<4>().0;
+            let rows = [line(y - 1), line(y), line(y + 1)];
+            for (ox, px) in dst.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let mut sum = [0.0f32; 4];
+                for (src, wy) in rows.iter().zip(WEIGHTS) {
+                    for (s, wx) in src[ox..ox + 3].iter().zip(WEIGHTS) {
+                        let k = wy * wx * s[3];
+                        for (d, v) in sum.iter_mut().zip([k * s[0], k * s[1], k * s[2], k]) {
+                            *d += v;
+                        }
+                    }
+                }
+                let [r, g, b, a] = sum;
+                let own = rows[1][ox + 1];
+                *px = if a > 1e-6 { [r / a, g / a, b / a, a] } else { [own[0], own[1], own[2], a] };
+            }
+            return;
+        }
         for (ox, px) in dst.chunks_exact_mut(ch).enumerate() {
             let x = x0 + ox;
             for (dy, wy) in WEIGHTS.iter().enumerate() {

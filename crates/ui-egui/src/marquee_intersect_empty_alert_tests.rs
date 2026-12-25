@@ -17,6 +17,8 @@ fn app(depth: u32) -> Box<PhotocraftApp> {
     app.run("file.new", json!({"width": 64, "height": 64, "depth": depth})).unwrap();
     app.sync_views();
     app.ui.tool = Tool::RectMarquee;
+    // The selection's contextual task bar (#16752) hangs under the selection and would take the presses below.
+    app.ui.panels.context_task_bar = false;
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
     app.ui.views[0].zoom = 1.0;
@@ -62,7 +64,7 @@ fn an_intersect_drag_that_misses_the_selection_warns_once_and_removes_it() {
     for depth in [8, 16] {
         for feather in [0.0, 3.0] {
             let mut app = app(depth);
-            app.ui.tool_options.feather = feather;
+            app.ui.tool_options.set_feather(Tool::RectMarquee, feather);
             select_corner(&mut app);
             let before = history(&app).0;
             assert_eq!(drag(&mut app, 30.1, 50.1, INTERSECT), "intersect", "Shift+Alt intersects");
