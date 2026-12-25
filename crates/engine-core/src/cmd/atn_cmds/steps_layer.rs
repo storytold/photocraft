@@ -391,6 +391,12 @@ pub(super) fn duplicate_from(d: &Descriptor) -> Mapped {
     }
 }
 
+/// Whether the step `id` with `p` is a Duplicate Layer that puts the copy into an artboard of the same document (#27140).
+/// An Actions file can't hold that artboard, so the step has no Photoshop equivalent.
+pub fn duplicate_targets_artboard(id: &str, p: &Value) -> bool {
+    id == "layer.duplicate" && ["artboard", "artboardId"].iter().any(|key| p.get(key).is_some_and(|v| !v.is_null()))
+}
+
 pub(super) fn duplicate_to(id: &str, p: &Value) -> Option<Descriptor> {
     // Duplicate into a new document is a `Mk` (handled above); let it fall through.
     if id == "layer.duplicate" && jstr(p, "document") == Some("new") {
@@ -399,6 +405,10 @@ pub(super) fn duplicate_to(id: &str, p: &Value) -> Option<Descriptor> {
     // Photoshop's Duplicate has no in-place flag: a plain one would place the artboard copy beside
     // the original on playback.
     if id == "layer.duplicate" && jbool(p, "inPlace") == Some(true) {
+        return None;
+    }
+    // Nor can a step hold the artboard a copy goes into yet: a plain one would leave the copy beside the original.
+    if duplicate_targets_artboard(id, p) {
         return None;
     }
     let mut d = match id {
