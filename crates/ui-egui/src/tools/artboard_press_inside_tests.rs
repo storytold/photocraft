@@ -6,6 +6,7 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::canvas::testing::{self, ToolEvent, tool_event};
+use crate::canvas::tools::move_tool::drag_handed_over;
 use crate::state::Tool;
 
 /// The issue's document: "Artboard 1" at 100,100-400,400 holding a filled square at 150,150-210,210, with the Artboard
@@ -114,6 +115,32 @@ fn a_drag_on_a_layer_in_a_board_moves_that_layer_with_the_move_tool() {
     assert_eq!(square_at(&app, square), [at[0] + 20.0, at[1] + 10.0], "the layer follows the pointer");
     assert_eq!(rect(&app, board), before, "the board stays");
     assert_eq!(steps(&app), s0 + 1);
+}
+
+/// #33046: a press the host ended in the pass that handed it over, released away from where it went down (a fast flick,
+/// or a slow frame that batched the input), is the drag the Move tool never saw: it moves the layer as a held drag does.
+#[test]
+fn a_handed_over_press_released_away_in_the_same_pass_moves_the_layer() {
+    let (mut app, ab) = board();
+    let layer = square(&app, ab);
+    let (before, at, s0) = (rect(&app, ab), square_at(&app, layer), steps(&app));
+    crate::tool_memory::select(&mut app, Tool::Move);
+    let zoom = testing::view(&app).expect("the canvas was shown").zoom;
+    drag_handed_over(&mut app, [180.0, 180.0], [200.0, 190.0], craft::keymap::Mods::NONE, zoom, 4.0);
+    assert_eq!(app.ui.tool, Tool::Move);
+    assert_eq!(app.session.active().unwrap().selected_layers(), [layer]);
+    assert_eq!(square_at(&app, layer), [at[0] + 20.0, at[1] + 10.0], "the layer follows the pointer");
+    assert_eq!(rect(&app, ab), before, "the board stays");
+    assert_eq!(steps(&app), s0 + 1, "one Move step");
+    // A release less than half a pixel away is still a click: the pick, and no step.
+    let (mut app, other) = board();
+    let layer = square(&app, other);
+    let (at, s0) = (square_at(&app, layer), steps(&app));
+    crate::tool_memory::select(&mut app, Tool::Move);
+    drag_handed_over(&mut app, [180.0, 180.0], [180.3, 180.0], craft::keymap::Mods::NONE, zoom, 4.0);
+    assert_eq!(app.session.active().unwrap().selected_layers(), [layer]);
+    assert_eq!(square_at(&app, layer), at, "a move under half a pixel moves nothing");
+    assert_eq!(steps(&app), s0);
 }
 
 /// #33046: a click held over several frames, and one that starts and ends in the same frame.

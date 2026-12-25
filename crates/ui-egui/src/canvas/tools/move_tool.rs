@@ -346,6 +346,69 @@ pub(crate) fn click_handed_over(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods
     }
 }
 
+/// A press the Artboard tool handed over at `press` that the host ended, in the pass that handed it over, at `to`
+/// away from it: the drag and the release the Move tool never saw. The press starts the Move tool's own press, and
+/// the drag to `to` ends as the release of a held one does (`MoveRun::release`): one Move step by the offset, a marquee,
+/// or the lock's message. `zoom` is the view's and `slop` the pointer's. Nothing snaps: the snap reach and the guides
+/// belong to the host's pass, which this drag no longer has.
+pub(crate) fn drag_handed_over(app: &mut PhotocraftApp, press: [f64; 2], to: [f64; 2], mods: Mods, zoom: f64, slop: f64) {
+    let style = ConstrainStyle::new(slop, slop);
+    let (_, run) = press_at(app, press, mods, style);
+    let Some(mut run) = run else { return };
+    let (left_press, delta) = match run.gesture.as_mut() {
+        Some(gesture) => {
+            gesture.follow(Point::new(to[0], to[1]), mods, zoom);
+            (gesture.left_press(), gesture.value().delta)
+        }
+        None => (false, kurbo::Vec2::ZERO),
+    };
+    match run.kind {
+        Kind::Marquee => {
+            crate::move_box::drag_to(app, to);
+            crate::move_box::release(app, to);
+        }
+        Kind::Refused => {
+            crate::move_lock::prompt(app);
+        }
+        // A locked drag with no guides moves nothing and shows its message once the pointer has left the press.
+        Kind::LockedDrag => {
+            if left_press || run.gesture.is_none() {
+                crate::move_lock::prompt(app);
+            }
+        }
+        Kind::Background(target) => {
+            if left_press && crate::move_lock::background_target(app) == Some(target) {
+                crate::dialogs::move_background_prompt::open(app, target);
+            }
+        }
+        Kind::Layers | Kind::Pixels => {
+            let whole = |v: f64| v.round().clamp(-1e7, 1e7) as i32;
+            let (dx, dy) = if left_press { (whole(delta.x), whole(delta.y)) } else { (0, 0) };
+            if left_press && run.kind == Kind::Layers {
+                crate::move_mods::moved(app, delta.hypot() * zoom);
+            }
+            if run.kind == Kind::Layers {
+                if left_press {
+                    crate::move_ui::finish(app, f64::from(dx), f64::from(dy));
+                } else {
+                    app.move_preview = None;
+                }
+            } else if !left_press {
+                let _ = app.run("select.drop", json!({}));
+            } else if (dx, dy) != (0, 0)
+                && let Err(e) = app.run("select.float", json!({"dx": dx, "dy": dy}))
+            {
+                app.ui.status = e;
+                app.ui.status_error = true;
+            }
+            if run.kind == Kind::Pixels {
+                app.move_preview = None;
+            }
+            crate::move_mods::finish(app);
+        }
+    }
+}
+
 /// The press: Auto-Select's pick, the refusals, then the kind of drag it starts.
 fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainStyle) -> (ToolAction, Option<Run>) {
     // The Cmd stand-in for a painting tool, or the Move tool itself.
