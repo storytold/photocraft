@@ -242,12 +242,13 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
         if let Some(show) = show_reference_point {
             crate::transform_tool::set_reference_point(app, show);
         }
+        // As the options bar does: a crop preset's ratio (or W x H) fits the frame at once. Only once the options
+        // took it: a rejected preset leaves them, and so the frame, as they were.
+        crate::crop_ui::refit(app, &crop_before, false);
     }
     if let Some(on) = zoom_resizes {
         app.session.prefs.edit(|p| p.general.zoom_resizes_windows = on);
     }
-    // As the options bar does: a crop preset's ratio (or W x H) fits the frame at once.
-    crate::crop_ui::refit(app, &crop_before, false);
 }
 
 /// The `tool.presets.new` params for the + button: `tool`'s own options only, so choosing the
@@ -417,6 +418,24 @@ mod tests {
         select(&mut app, "Square");
         let (width, height) = size(&app).unwrap();
         assert!(crate::crop_ui::pending(&app) && (width - height).abs() < 1e-6, "{width} x {height}");
+    }
+
+    #[test]
+    fn a_rejected_crop_tool_preset_leaves_the_selections_frame() {
+        let mut app = app();
+        app.run("select.rect", json!({"x": 8, "y": 8, "width": 40, "height": 20})).unwrap();
+        app.run("tool.presets.new", json!({"name": "Square", "tool": "crop", "options": {"toolOptions": {"crop_ratio": "1:1"}}})).unwrap();
+        // A ratio that is no ratio: the options cannot read the merged preset.
+        app.run("tool.presets.new", json!({"name": "Broken", "tool": "crop", "options": {"toolOptions": {"crop": {"ratio": 5}}}})).unwrap();
+        select(&mut app, "Square");
+        app.ui.tool = Tool::Crop;
+        crate::canvas::testing::frame(&mut app);
+        let size = |app: &PhotocraftApp| crate::crop_ui::frame(app).and_then(|frame| frame.crop_size());
+        let stored = app.ui.tool_options.crop.clone();
+        select(&mut app, "Broken");
+        assert_eq!(app.ui.tool_options.crop, stored, "the rejected preset changes no option");
+        assert!(!crate::crop_ui::pending(&app), "a rejected preset leaves the selection's frame");
+        assert_eq!(size(&app), Some((40.0, 20.0)));
     }
 
     /// Every bool of `value` turned over, so a test sees which options a preset left alone.
