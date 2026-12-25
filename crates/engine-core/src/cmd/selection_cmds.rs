@@ -763,7 +763,21 @@ fn try_push(stack: &mut Vec<usize>, i: usize) -> Result<()> {
 
 /// Grow (contiguous) / Similar (anywhere): pixels whose colour lies within
 /// tolerance of any selected pixel (indexed via ColorMatcher BVH).
+/// The active layer is a group, which has no pixels of its own to read. An artboard was not measured.
+fn group_active(s: &Session) -> bool {
+    let layer = s.active().and_then(|st| st.active_layer.and_then(|id| st.doc.layer(id)));
+    layer.is_some_and(|layer| layer.is_group() && layer.artboard().is_none())
+}
+
 fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
+    // Grow with a group active selects the whole canvas, wherever it starts (#31857).
+    if contiguous && !b(p, "sampleAllLayers", false) && group_active(s) {
+        let (area, mask) = current_mask(&s.active().ok_or(EngineError::NoDocument)?.doc);
+        if mask.iter().any(|v| *v >= 0.5) {
+            let whole = crate::allocation::filled(mask.len(), 1.0f32, "growing a selection")?;
+            return set_selection(s, "Grow", area, whole, SelectionMode::Replace);
+        }
+    }
     let tol = f(p, "tolerance", 32.0) / 255.0;
     let (area, px) = sample_pixels(s, b(p, "sampleAllLayers", false), None)?;
     let (_, m) = current_mask(&s.active().ok_or(EngineError::NoDocument)?.doc);
