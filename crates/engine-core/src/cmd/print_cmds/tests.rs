@@ -369,6 +369,15 @@ fn native_rgb_route_preserves_pdf_only_color_and_page_content() {
     assert!(native_rgb_compatible(&page, "printerManages"));
     page.image.icc = Some(vec![1, 2, 3]);
     assert!(!native_rgb_compatible(&page, "printerManages"), "preserve embedded source ICC in the PDF route");
+    // A new document's tag, its mode's default profile, prints directly like an untagged page; another space does not.
+    page.image.icc = Some(crate::color_cmds::working_profile(ColorMode::Rgb).to_bytes().to_vec());
+    assert!(native_rgb_compatible(&page, "printerManages"));
+    page.image.icc = Some(craft_cms::Builtin::DisplayP3.profile().to_bytes().to_vec());
+    assert!(!native_rgb_compatible(&page, "printerManages"));
+    let mut gray = page_of(1, vec![0; 2], false);
+    gray.image.icc = Some(crate::color_cmds::working_profile(ColorMode::Grayscale).to_bytes().to_vec());
+    assert!(native_rgb_compatible(&gray, "printerManages"));
+    page.image.icc = Some(vec![1, 2, 3]);
     assert!(native_rgb_compatible(&page, "photocraftManages"));
     assert!(native_rgb_compatible(&page, "photoshopManages"));
     assert!(!native_rgb_compatible(&page_of(4, vec![0; 8], false), "photocraftManages"));

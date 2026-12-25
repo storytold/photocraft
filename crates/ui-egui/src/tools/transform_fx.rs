@@ -585,8 +585,7 @@ fn compose_over(doc: &Document, work: &Layer, plan: &StylePlan, content: StyledC
                     &maps,
                     (bounds, unaligned_frame(doc, work, plan.scale)),
                     &doc.patterns,
-                    quantum,
-                    doc.mode,
+                    (quantum, doc.mode),
                 );
             }
         };
@@ -906,8 +905,7 @@ mod tests {
             &maps,
             (bounds, unaligned_frame(&doc, &work, plan.scale)),
             &doc.patterns,
-            photocraft_compose::adjustment_quantum(doc.depth),
-            doc.mode,
+            (photocraft_compose::adjustment_quantum(doc.depth), doc.mode),
         );
         assert!(banded.pixels == image(&whole).pixels, "banded and whole composites differ");
         assert!(banded.pixels.iter().any(|p| is(*p, RED)) && banded.pixels.iter().any(|p| is(*p, GREEN)) && banded.pixels.iter().any(|p| is(*p, FILL)));

@@ -242,8 +242,7 @@ fn composite_with_effects_lays_the_overlay_out_like_the_document() {
         &maps,
         (Rect::new(20, 40, 220, 80), Some(rect)),
         &[],
-        crate::adjustment_quantum(SampleType::U8),
-        photocraft_color::ColorMode::Rgb,
+        (crate::adjustment_quantum(SampleType::U8), photocraft_color::ColorMode::Rgb),
     );
     let red = |x: usize| out.px.get(60 * w + x).map_or(0, |p| (p[0] * 255.0).round().clamp(0.0, 255.0) as u8);
     assert_close("composite_with_effects", [red(20), red(40), red(59)], [0, 128, 249]);

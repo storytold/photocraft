@@ -3085,6 +3085,9 @@ fn word_and_line_navigation() {
     assert_eq!(word_boundary("กี่ปี น้ำ", 0, true), 5);
     assert_eq!(word_boundary("กี่ปี น้ำ", 9, false), 6);
     assert_eq!(word_boundary("กี่ปี น้ำ", 5, false), 0);
+    // An Indic conjunct stays whole, also when it is written with a joiner after the virama (Sinhala ශ්‍රී is five characters).
+    assert_eq!(word_boundary("ශ්‍රී ශ්‍රී", 0, true), 5);
+    assert_eq!(word_boundary("ශ්‍රී ශ්‍රී", 11, false), 6);
     assert_eq!(word_boundary("hello", 5, true), 5);
     assert_eq!(word_boundary("", 4, true), 0);
     assert_eq!(word_boundary("ab", 100, true), 2);

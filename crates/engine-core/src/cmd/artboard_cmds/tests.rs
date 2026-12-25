@@ -1607,3 +1607,36 @@ fn an_unaligned_gradient_on_a_board_exports_as_the_canvas_shows_it() {
     let baked = photocraft_compose::render(doc(&s), Rect::new(200, 0, 250, 50));
     assert!(baked.px.iter().zip(&canvas.px).all(|(a, b)| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01)), "the bake matches the canvas");
 }
+
+/// #28499 review: a board's file that includes the boards above it shows their unaligned gradients as the canvas does.
+#[test]
+fn an_overlapping_boards_unaligned_gradient_exports_as_the_canvas_shows_it() {
+    use photocraft_doc::{Effect, FxCommon, Gradient};
+    let mut s = session(8);
+    s.execute("layer.new.artboard", json!({"x": 0, "y": 0, "width": 60, "height": 50, "name": "Below"})).unwrap();
+    let below = doc(&s).artboards().into_iter().find(|b| b.1 == "Below").unwrap().0;
+    s.execute("layer.new.artboard", json!({"x": 40, "y": 0, "width": 60, "height": 50, "name": "Above"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("style", |d, active| {
+        let id = active.unwrap();
+        let gradient = Gradient { stops: vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], angle: 0.0, align: false, ..Gradient::default() };
+        let layer = d.layer_mut(id).unwrap();
+        layer.surface_mut().unwrap().fill_rect(Rect::new(40, 0, 100, 50), &[1.0, 0.0, 0.0, 1.0]);
+        layer.effects.items =
+            vec![Effect::GradientOverlay { common: FxCommon::new(photocraft_color::BlendMode::Normal, 1.0), gradient, dither: false, interpolation: None }];
+        layer.effects.enabled = true;
+        assert!(d.in_artboard(id), "the layer is on the upper board");
+        Ok(())
+    })
+    .unwrap();
+    let files = chosen_documents(doc(&s), &json!({"artboards": [below.0]}), true).unwrap();
+    let one = photocraft_compose::flatten(&files[0]);
+    let canvas = photocraft_compose::render(doc(&s), Rect::new(0, 0, 60, 50));
+    // The overlap: columns 40..60 of the board.
+    for y in [10, 25, 40] {
+        for x in 42..58 {
+            let (a, b) = (one.px[y * 60 + x], canvas.px[y * 60 + x]);
+            assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-3), "({x}, {y}): {a:?} against {b:?}");
+        }
+    }
+}

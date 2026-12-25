@@ -1224,6 +1224,8 @@ fn chosen_board_documents(doc: &Document, p: &Value, overlapping: bool) -> Resul
             for mut group in overlapping_boards(doc, id, r) {
                 crate::commands::translate_layer(doc, &mut group, dx, dy);
                 crate::vector_cmds::translate_vectors(doc, &mut group, f64::from(dx), f64::from(dy));
+                // Taken out of its board, its layers still frame their effects as on the board.
+                one.from_artboard.push(group.id);
                 one.layers.push(group);
             }
         }

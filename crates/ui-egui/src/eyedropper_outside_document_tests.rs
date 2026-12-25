@@ -167,6 +167,32 @@ fn an_alt_drag_outside_the_image_area_reads_no_window_colour() {
     }
 }
 
+/// The painting tools' Alt stand-in picks nothing outside the image area either: with Pattern Preview on, a drag from
+/// the image onto the scroll bar keeps the last pick, not a pixel of a copy the bar does not show.
+#[test]
+fn a_stand_in_drag_outside_the_image_area_keeps_the_last_pick() {
+    for pattern_preview in [false, true] {
+        let mut app = app();
+        app.ui.tool = Tool::Brush;
+        app.ui.view.pattern_preview = pattern_preview;
+        app.session
+            .edit("green sides", |doc, active| {
+                let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+                for (x0, x1) in [(0, 199), (202, 400)] {
+                    surface.fill_rect(photocraft_geom::Rect::new(x0, 0, x1, 300), &[0.0, 1.0, 0.0, 1.0]);
+                }
+                Ok(())
+            })
+            .unwrap();
+        let alt = Modifiers::ALT;
+        let bar = drag_to_the_scroll_bar(&mut app, alt);
+        assert_eq!(foreground(&app), RED, "the press picks the image, Pattern Preview {pattern_preview}");
+        move_screen(&mut app, bar, alt);
+        release_screen(&mut app, bar, alt);
+        assert_eq!(foreground(&app), RED, "nothing after it, Pattern Preview {pattern_preview}");
+    }
+}
+
 /// A drag that leaves the image area with the image still under the pointer scrolls a step first, which takes the
 /// pointer off the image: that point decides, so the foreground takes the window's colour there.
 #[test]

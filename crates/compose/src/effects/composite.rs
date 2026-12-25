@@ -395,11 +395,10 @@ const OPAQUE_EPS: f32 = 1.0e-6;
 type DepthMode = (Option<f32>, photocraft_color::ColorMode);
 
 /// Composites `content` (the layer's own pixels over `big`, alpha already
-/// masked, clipped layers applied) plus its effects into `backdrop`. `quantum` is the document
-/// depth's [`crate::adjustment_quantum`], which a dithered Gradient Overlay is rounded to as in the
-/// committed render. `doc_mode` is the document's colour mode, which the Overprint rule reads;
+/// masked, clipped layers applied) plus its effects into `backdrop`. `depth_mode` is the document's
+/// [`crate::adjustment_quantum`], which a dithered Gradient Overlay is rounded to as in the committed
+/// render, and its colour mode, which the Overprint rule reads;
 /// `unaligned` is the frame of gradients not aligned with the layer ([`crate::unaligned_gradient_frame`]).
-#[allow(clippy::too_many_arguments)]
 pub fn composite_with_effects(
     layer: &Layer,
     content: &Buffer,
@@ -407,13 +406,12 @@ pub fn composite_with_effects(
     maps: &FxMaps,
     (layer_bounds, unaligned): (Rect, Option<Rect>),
     patterns: &[Pattern],
-    quantum: Option<f32>,
-    doc_mode: photocraft_color::ColorMode,
+    depth_mode: DepthMode,
 ) {
     let prepared = PreparedPatterns::new(patterns, PREPARED_PATTERN_BYTES);
     // The same frames a document render uses ([`crate::effects_frames`]).
     let frames = ((layer_bounds, crate::gradient_overlay_frame_in(layer, layer_bounds)), unaligned);
-    composite_with_effects_prepared(layer, content, backdrop, maps, frames, &prepared, (None, (quantum, doc_mode)));
+    composite_with_effects_prepared(layer, content, backdrop, maps, frames, &prepared, (None, depth_mode));
 }
 
 pub(crate) fn composite_with_effects_prepared(
