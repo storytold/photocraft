@@ -78,27 +78,53 @@ pub(super) fn same_physical(a: &FileMark, b: &FileMark) -> Option<bool> {
     }
 }
 
+/// A sidecar that goes to the trash with its raw, as it was before anything moved.
+pub(super) struct OwnSidecar {
+    pub(super) path: String,
+    /// Which file it was and what it held; `None` when it is not a plain file that the system can tell from another.
+    was: Option<photocraft_io::OpenedFile>,
+    /// The files beside the raw whose names differ from its own in letter case only.
+    twins: std::sync::Arc<Vec<String>>,
+}
+
 /// The sidecars that are `path`'s alone and go to the trash with it, as Camera Raw moves them: `IMG.CR2.xmp`, and
-/// `IMG.xmp` unless another raw file of that name is in the folder, whose sidecar it may be.
+/// `IMG.xmp` unless another raw file of that name is in the folder, whose sidecar it may be. Each with the file it is
+/// and what it holds now, what the dialog has just saved included.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn own_sidecars(path: &str) -> Result<Vec<String>, String> {
-    photocraft_io::xmp_sidecar::owned(path).map_err(|e| e.to_string())
+pub(super) fn own_sidecars(path: &str) -> Result<Vec<OwnSidecar>, String> {
+    let owned = photocraft_io::xmp_sidecar::owned(path).map_err(|e| e.to_string())?;
+    let twins = std::sync::Arc::new(photocraft_io::xmp_sidecar::twins(path).map_err(|e| e.to_string())?);
+    let seen = |path: String| {
+        let was = file_mark(&path).and_then(|mark| photocraft_io::OpenedFile::at(std::path::Path::new(&path)).filter(|was| was.identity == mark));
+        OwnSidecar { path, was, twins: twins.clone() }
+    };
+    Ok(owned.into_iter().map(seen).collect())
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn own_sidecars(_: &str) -> Result<Vec<String>, String> {
+pub(super) fn own_sidecars(_: &str) -> Result<Vec<OwnSidecar>, String> {
     Ok(Vec::new())
 }
 
-/// Whether `path` is a regular file; a link is not followed.
+/// Whether `sidecar` can follow the raw that was just moved from `path`: it is the same plain file with the same content
+/// as before, no file has the raw's name again, and no other raw file has come whose sidecar it may be. `Err` says why
+/// not. Asked right before the move, which goes by the name: a sidecar replaced after this check would be moved.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn is_plain_file(path: &str) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+pub(super) fn follows(path: &str, sidecar: &OwnSidecar) -> Result<(), String> {
+    let Some(was) = &sidecar.was else { return Err(tl!("it is not a plain file").to_string()) };
+    let left = photocraft_io::xmp_sidecar::left_behind(path, &sidecar.twins).map_err(|e| e.to_string())?;
+    if !left.contains(&sidecar.path) {
+        return Err(tl!("it may be another photo's now").to_string());
+    }
+    if file_mark(&sidecar.path).is_none() || !was.is_at(std::path::Path::new(&sidecar.path)).unwrap_or(false) {
+        return Err(tl!("it changed while the photo was moved").to_string());
+    }
+    Ok(())
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn is_plain_file(_: &str) -> bool {
-    false
+pub(super) fn follows(_: &str, sidecar: &OwnSidecar) -> Result<(), String> {
+    Err(if sidecar.was.is_none() { "it is not a plain file" } else { "it can't be checked here" }.to_string())
 }
 
 /// A write that was started and could not be verified: what the file would hold, and what would then have been saved.
@@ -361,9 +387,11 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
         crate::notices::error(app, crate::i18n::fmt(tl!("Could not write {name}: {error}"), &[("name", name), ("error", error)]));
         Stored::Failed
     };
-    // A photo whose file is another one now keeps its changes in the dialog: nothing of it is written beside that one.
+    // A photo whose file is another one now keeps its changes in the dialog: nothing of it is written beside that one,
+    // nor the settings a new sidecar gets from a photo nobody changed (Auto's).
     let writes = opened != Some(params) || changed_marks(raw) != (None, None) || raw.sidecar_saved.as_deref().is_some_and(|saved| saved != params);
-    if (raw.trash || raw.unconfirmed.is_some() || writes) && super::filmstrip::another_file_there(raw) {
+    let creates = || raw.sidecar_seen.is_none() && !is_dng(path) && !nothing_to_keep(raw, params) && matches!(find_sidecar(path), Ok(None));
+    if (raw.trash || raw.unconfirmed.is_some() || writes || creates()) && super::filmstrip::another_file_there(raw) {
         let _ = failed(app, &crate::file_open::display_name(&sidecar_path(path)), tl!("the file has changed since it was opened"));
         return Stored::Skipped;
     }
@@ -430,13 +458,17 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
             failed(app, &name, tl!("the sidecar was removed after the photo was opened"))
         }
         Ok(None) if is_dng(path) => Stored::Skipped,
-        // Where Auto is the start, the plain defaults are the user's choice and are kept: without a sidecar the photo
-        // would open with Auto again.
-        Ok(None) if params.is_identity() && raw.marks.is_empty() && raw.initial_auto.as_deref().is_none_or(|auto| auto == params) => Stored::Defaults,
+        Ok(None) if nothing_to_keep(raw, params) => Stored::Defaults,
         Ok(None) => {
             let sidecar = sidecar_path(path);
             let name = crate::file_open::display_name(&sidecar);
             let bytes = photocraft_io::camera_raw_xmp::save_sidecar(params, raw.crop, &raw.marks).into_bytes();
+            // Asked again: the content was compared above, and this costs no read. A file put there after it still gets
+            // the sidecar, as the write goes by the name.
+            if super::filmstrip::another_identity_there(raw) {
+                let _ = failed(app, &name, tl!("the file has changed since it was opened"));
+                return Stored::Skipped;
+            }
             // Without replacing: a sidecar that has appeared meanwhile stays as it is.
             let Some(write) = app.services.write_new.as_mut() else { return Stored::Skipped };
             match write(&sidecar, &bytes) {
@@ -458,6 +490,12 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
             }
         }
     }
+}
+
+/// Whether a new sidecar would hold nothing: the plain defaults with no rating or label. Where Auto is the start, the
+/// plain defaults are the user's choice and are kept: without a sidecar the photo would open with Auto again.
+fn nothing_to_keep(raw: &RawOpen, params: &CameraRaw) -> bool {
+    params.is_identity() && raw.marks.is_empty() && raw.initial_auto.as_deref().is_none_or(|auto| auto == params)
 }
 
 /// The raw may stay in the dialog (another one failed): changes are now measured from this write.
@@ -550,6 +588,10 @@ fn update_sidecar(app: &PhotocraftApp, sidecar: &str, raw: &RawOpen, params: &Ca
         return Ok(Updated::Held(seen));
     }
     let backups = app.services.sidecar_backups.as_deref().ok_or(tl!("there is no private folder for its backup"))?;
+    // As for a new sidecar ([`store_sidecar`]): asked again right before the write.
+    if super::filmstrip::another_identity_there(raw) {
+        return Err(tl!("the file has changed since it was opened").to_string());
+    }
     let outcome = photocraft_io::xmp_sidecar::update(std::path::Path::new(sidecar), &old, &new, backups);
     match outcome {
         Ok(()) => Ok(Updated::Written(seen)),
