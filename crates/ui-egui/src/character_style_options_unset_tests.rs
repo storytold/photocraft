@@ -8,7 +8,6 @@ use serde_json::{Value, json};
 
 use crate::character_style_options_basic_tests::{Window, choose, click, control, opened, pending, stored, text_style};
 use crate::panels::type_panels_ui::color_picker::{self, Kind};
-use crate::panels::type_panels_ui::options_dialog;
 
 const SWITCHES: [(&str, &str); 4] =
     [("Strikethrough", "strikethrough"), ("Underline", "underline"), ("Faux Bold", "faux_bold"), ("Faux Italic", "faux_italic")];
@@ -136,7 +135,7 @@ fn the_switches_store_off_once_touched_and_show_what_is_stored() {
 #[test]
 fn the_picker_of_an_unset_colour_starts_at_white_and_cancel_leaves_it_unset() {
     let (mut h, layers) = opened(json!({}));
-    let id = options_dialog::current(h.state()).unwrap().style();
+    let id = h.state().session.active().unwrap().doc.text_styles.character[0].id;
     let color = |h: &Window| {
         let open = h.state().framework.dialogs.open_dialogs().into_iter().rev().find_map(|open| open.fields.and_then(|f| f.get("color").cloned()));
         open.expect("the picker is open").as_str().unwrap_or_default().trim_start_matches('#').to_ascii_lowercase()
