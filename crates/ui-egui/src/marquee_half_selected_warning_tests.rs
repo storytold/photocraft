@@ -78,6 +78,29 @@ fn soft_nonempty_ellipse_drags_warn_and_keep_one_history_state() {
     }
 }
 
+/// #33069: a feathered line is as faint as a small feathered ellipse; a hard line is not. `select.rect` only reports it.
+#[test]
+fn a_feathered_single_line_click_warns_and_keeps_its_selection() {
+    for (tool, step) in [(Tool::SingleRowMarquee, "Single Row Marquee"), (Tool::SingleColumnMarquee, "Single Column Marquee")] {
+        for (feather, warns) in [(2.0, true), (0.0, false)] {
+            let mut app = app(8);
+            app.ui.tool = tool;
+            app.ui.tool_options.set_feather(tool, feather);
+            let before = steps(&app);
+            tool_event(&mut app, ToolEvent::Down { x: 20.5, y: 20.5, pressure: 1.0 }, Modifiers::NONE);
+            tool_event(&mut app, ToolEvent::Up { x: 20.5, y: 20.5 }, Modifiers::NONE);
+            assert_eq!(crate::dialogs::alerts::alerts(&app).len(), usize::from(warns), "{step}, feather {feather}");
+            assert_eq!((1..128).contains(&max_level(&app)), warns, "{step}, feather {feather}: the selection stays");
+            assert_eq!(steps(&app), before + 1);
+            assert_eq!(app.session.active().unwrap().history.undo_label(), Some(step));
+        }
+    }
+    let mut app = app(8);
+    let reply = app.run("select.rect", json!({"x": 20, "y": 0, "width": 1, "height": 64, "line": "column", "feather": 2})).unwrap();
+    assert_eq!(reply["noPixelsAbove50Percent"], json!(true));
+    assert!(crate::dialogs::alerts::alerts(&app).is_empty(), "automation is non-modal");
+}
+
 /// #34064: a small outline with a wide feather is too weak to show its edges; a large one is not.
 /// `select.lasso` itself only reports it.
 #[test]
