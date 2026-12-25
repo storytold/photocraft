@@ -45,11 +45,14 @@ impl Default for Runtime {
         let install_missed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         #[cfg(not(target_arch = "wasm32"))]
         let missed = install_missed.clone();
+        // When this launch started: an install recorded after it still awaits a restart.
+        #[cfg(not(target_arch = "wasm32"))]
+        let started = craft::update::now();
         Self {
             #[cfg(not(target_arch = "wasm32"))]
             updater: stable_updater(crate::os_window::selected_identity(), || {
                 craft::update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION)
-                    .with_source(std::sync::Arc::new(move || check_skipping_a_failed_install(&missed)))
+                    .with_source(std::sync::Arc::new(move || check_skipping_a_failed_install(started, &missed)))
             }),
             #[cfg(not(target_arch = "wasm32"))]
             result_dialog: None,
@@ -62,29 +65,61 @@ impl Default for Runtime {
 }
 
 /// The `Updater`'s own check, except for a release this copy installed itself a moment ago and
-/// still is not: the install did not take effect here, so offering it again would only loop
-/// (update, restart, the same prompt). The check says why instead (#10477), and sets `missed`,
-/// since the updater keeps the error of the check at start to itself.
+/// still is not ([`recorded_install`]), so that offering it again would only loop (update, restart,
+/// the same prompt). The check says why instead (#10477): a restart finishes an install recorded
+/// since this process `started`; after one recorded before, the install did not take effect here,
+/// and the check also sets `missed`, since the updater keeps the error of the check at start to
+/// itself.
 #[cfg(not(target_arch = "wasm32"))]
-fn check_skipping_a_failed_install(missed: &std::sync::atomic::AtomicBool) -> Result<Option<craft::update::Release>, craft::update::CheckError> {
+fn check_skipping_a_failed_install(started: i64, missed: &std::sync::atomic::AtomicBool) -> Result<Option<craft::update::Release>, craft::update::CheckError> {
     let app = &crate::UPDATE_APP;
     let running = photocraft_engine::build_info::VERSION;
     let http = craft::update::Http::new(&format!("{}/Update", app.name))?;
-    let found = craft::update::check_for_update(app, &http, running)?;
-    match found {
-        Some(release) if craft::update::Paths::for_app(app).is_ok_and(|paths| installed_in(&paths, &release.tag)) => {
-            let version = release.tag.trim_start_matches(['v', 'V']);
+    let Some(release) = craft::update::check_for_update(app, &http, running)? else { return Ok(None) };
+    let Some(record) = craft::update::Paths::for_app(app).ok().and_then(|paths| recorded_install(&paths, &release.tag, started)) else {
+        return Ok(Some(release));
+    };
+    let version = release.tag.trim_start_matches(['v', 'V']);
+    Err(match record {
+        RecordedInstall::AwaitsRestart => crate::i18n::fmt(
+            crate::i18n::t("PhotoCraft {version} is installed. Restart PhotoCraft to finish the update."),
+            &[("version", version)],
+        ),
+        RecordedInstall::DidNotTake => {
             missed.store(true, std::sync::atomic::Ordering::SeqCst);
-            Err(crate::i18n::fmt(
+            crate::i18n::fmt(
                 crate::i18n::t(
                     "PhotoCraft {version} was installed a moment ago, but the copy that is running still reports {running}, so the installer did not replace it.",
                 ),
                 &[("version", version), ("running", running)],
             )
-            .into())
         }
-        found => Ok(found),
     }
+    .into())
+}
+
+/// What became of an install this copy recorded, as seen by the running process.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, PartialEq)]
+enum RecordedInstall {
+    /// Recorded since this process started: it has not been restarted yet.
+    AwaitsRestart,
+    /// Recorded before this process started, which still runs the old version.
+    DidNotTake,
+}
+
+/// The record of installing the release tagged `tag` ([`installed_in`]), against the time this
+/// process `started`. macOS and Linux write it before the files are swapped, so it can be there
+/// while the old copy still runs.
+#[cfg(not(target_arch = "wasm32"))]
+fn recorded_install(paths: &craft::update::Paths, tag: &str, started: i64) -> Option<RecordedInstall> {
+    if !installed_in(paths, tag) {
+        return None;
+    }
+    // The second line of craft-update's record is when it was written.
+    let text = std::fs::read_to_string(paths.data.join("self-update.txt")).ok()?;
+    let at: i64 = text.lines().nth(1)?.parse().ok()?;
+    Some(if at > started { RecordedInstall::AwaitsRestart } else { RecordedInstall::DidNotTake })
 }
 
 /// Whether the release tagged `tag` is the one this copy installed itself within the last day. The
@@ -591,6 +626,11 @@ mod tests {
         .unwrap();
         assert!(installed_in(&paths, "v0.18.0"));
         assert!(!installed_in(&paths, "v0.19.0"), "another release is still on offer");
+        // Recorded since this process started, it only awaits a restart; recorded before, it did not take.
+        assert_eq!(recorded_install(&paths, "v0.18.0", now - 60), Some(RecordedInstall::AwaitsRestart));
+        assert_eq!(recorded_install(&paths, "v0.18.0", now), Some(RecordedInstall::DidNotTake), "restarted within the second");
+        assert_eq!(recorded_install(&paths, "v0.18.0", now + 60), Some(RecordedInstall::DidNotTake));
+        assert_eq!(recorded_install(&paths, "v0.19.0", now - 60), None, "another release is still on offer");
         std::fs::write(
             &marker,
             format!(
