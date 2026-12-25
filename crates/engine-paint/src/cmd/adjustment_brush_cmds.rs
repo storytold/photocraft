@@ -159,7 +159,11 @@ pub fn starting_params(kind: &str) -> Option<Value> {
         "invert" => json!({}),
         "posterize" => json!({"levels": 4}),
         "threshold" => json!({"level": 128}),
-        "gradientMap" => json!({"stops": [[0, "#000000"], [1, "#ffffff"]], "reverse": false, "dither": false}),
+        "gradientMap" => json!({
+            "source": {"stops": [[0, "#000000"], [1, "#ffffff"]], "midpoints": [0.5], "smoothness": 1.0, "method": "smooth"},
+            "reverse": false,
+            "dither": false,
+        }),
         _ => return None,
     })
 }
