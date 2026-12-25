@@ -58,12 +58,21 @@ type Place = (&'static str, fn(&mut Session));
 
 #[test]
 fn elsewhere_the_step_keeps_the_name_of_the_filter() {
-    let places: [Place; 2] = [
+    let places: [Place; 4] = [
         ("a smart object", |s| {
             s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
         }),
         ("an alpha channel", |s| {
             s.execute("channel.new", json!({"fill": "white"})).unwrap();
+        }),
+        ("a layer mask", |s| {
+            s.execute("select.rect", json!({"x": 5, "y": 5, "width": 20, "height": 10})).unwrap();
+            s.execute("layer.layerMask.revealSelection", json!({})).unwrap();
+            s.tools.mask_targeted = true;
+        }),
+        ("the Quick Mask", |s| {
+            s.execute("select.rect", json!({"x": 5, "y": 5, "width": 20, "height": 10})).unwrap();
+            s.execute("select.editInQuickMaskMode", json!({})).unwrap();
         }),
     ];
     for (place, prepare) in places {

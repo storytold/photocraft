@@ -623,7 +623,7 @@ impl LayerTree for PhotoLayers {
                     .iter()
                     .rev()
                     .map(|f| {
-                        let mut row = SubRow::new(crate::smart_ui::filter_label(f));
+                        let mut row = SubRow::new(crate::smart_ui::row_label(f));
                         row.on = f.visible;
                         row.options = true;
                         row
