@@ -221,6 +221,52 @@ fn retyping_the_rounded_readout_is_an_intentional_position_edit() {
     assert_eq!(guides(h.state()).1, vec![12.5]);
 }
 
+/// #26787: an edit that moves a guide onto or off a board shows its new kind, so the guide stays selected.
+#[test]
+fn an_edit_onto_or_off_a_board_keeps_the_guide_shown() {
+    for (from, to, hidden) in [(100.0, 300.0, "view.show.canvasGuides"), (300.0, 100.0, "view.show.artboardGuides")] {
+        let mut h = harness("pixels");
+        h.state_mut().run("layer.new.artboard", json!({"rect": [50, 50, 100, 100]})).unwrap();
+        h.state_mut().run("view.newGuide", json!({"orientation": "vertical", "position": from})).unwrap();
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, hidden, json!({"on": false})).unwrap();
+        crate::guide_select::select(h.state_mut(), true, 0);
+        let id = open_edit_dialog(&mut h);
+        set_guide(&mut h, id, "vertical", to);
+        assert!(confirm(&mut h, id));
+        assert_eq!(guides(h.state()).1, vec![to]);
+        assert_eq!(crate::guide_select::selected(h.state()), Some((true, 0)), "the guide moved from {from} to {to} is shown");
+    }
+}
+
+/// #26787: a new guide shows even when only its kind was hidden, also over a hidden one at the same place; with every
+/// guide hidden it stays hidden.
+#[test]
+fn a_new_guide_shows_its_kind_unless_every_guide_is_hidden() {
+    let (canvas, artboard) = ("view.show.canvasGuides", "view.show.artboardGuides");
+    for (position, hidden, shown) in
+        [(100.0, &[artboard][..], true), (300.0, &[canvas][..], true), (100.0, &[canvas, artboard][..], false), (300.0, &[canvas, artboard][..], false)]
+    {
+        for already_there in [false, true] {
+            let mut h = harness("pixels");
+            h.state_mut().run("layer.new.artboard", json!({"rect": [50, 50, 100, 100]})).unwrap();
+            if already_there {
+                h.state_mut().run("view.newGuide", json!({"orientation": "vertical", "position": position})).unwrap();
+            }
+            let ctx = h.ctx.clone();
+            for id in hidden {
+                crate::menus::invoke(h.state_mut(), &ctx, id, json!({"on": false})).unwrap();
+            }
+            let id = open_new(&mut h);
+            set_guide(&mut h, id, "vertical", position);
+            assert!(confirm(&mut h, id));
+            crate::guide_select::select(h.state_mut(), true, 0);
+            let selected = crate::guide_select::selected(h.state()).is_some();
+            assert_eq!(selected, shown, "a guide at {position} with {hidden:?} hidden, one already there: {already_there}");
+        }
+    }
+}
+
 /// Two guides at 10 and 20 px, the first being edited and proposed to move to 30 px.
 fn edit_fixture() -> (H, DialogId) {
     let mut h = harness("pixels");

@@ -1,6 +1,5 @@
-//! #24857: Image ▸ Calculations' Source 2 section ends after its own Invert row. Blending, Opacity,
-//! Scale and Offset, the Mask group and Result stand after it, outside its group, as the Source 1
-//! group holds only its own Channel and Invert rows. The row order is unchanged.
+//! #24857: Calculations' Source 2 section ends after its own Invert row. Blending, Opacity,
+//! Scale and Offset, the Mask group and Result stay outside both source groups.
 
 use egui::accesskit::Role;
 use egui::vec2;
@@ -42,9 +41,13 @@ fn inside(h: &Harness<'_, Box<PhotocraftApp>>, group: &str, label: &str) -> usiz
 }
 
 #[test]
-fn the_source_2_group_holds_only_its_channel_and_invert_rows() {
+fn each_source_group_holds_its_own_selectors_and_invert_row() {
     let h = calculations(&[]);
     for group in ["Source 1", "Source 2"] {
+        let section = h.get_by_role_and_label(Role::Group, group);
+        assert_eq!(section.query_all_by_role_and_label(Role::ComboBox, group).count(), 1, "{group} holds its document selector");
+        let layer = format!("{group} Layer");
+        assert_eq!(section.query_all_by_role_and_label(Role::ComboBox, &layer).count(), 1, "{group} holds its layer selector");
         assert_eq!(inside(&h, group, "Channel"), 1, "{group} holds its Channel row");
         assert_eq!(inside(&h, group, "Invert"), 1, "{group} holds its Invert row");
     }
