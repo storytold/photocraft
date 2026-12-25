@@ -215,7 +215,7 @@ impl Checkpoint {
             anchor: st.layer_anchor,
             channel_view: st.channel_view.clone(),
             coalesce: st.coalesce.clone(),
-            was_clean: !st.is_dirty(),
+            was_clean: st.at_saved_revision(),
             journal: s.journal.len(),
             // Color Sampler points are view state a step may move (crop, rotation): roll them back
             // too, so a failed second step can't leave them pinned to pixels the restored document

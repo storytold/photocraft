@@ -253,7 +253,7 @@ pub(crate) fn fix_view(st: &mut DocState) {
 /// Bump the revision for a view-only change without dirtying a clean document. The channels
 /// shown change the picture, so the whole canvas is drawn again.
 pub(super) fn touch(st: &mut DocState) {
-    st.bump_view_revision(!st.is_dirty());
+    st.bump_view_revision(st.at_saved_revision());
     st.last_damage = None;
     st.record_damage();
 }

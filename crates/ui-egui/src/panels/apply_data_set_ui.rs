@@ -212,7 +212,7 @@ fn sync(app: &mut PhotocraftApp, wanted: Option<usize>) {
         return;
     };
     let Some(st) = app.session.active_mut() else { return };
-    let was_clean = !st.is_dirty();
+    let was_clean = st.at_saved_revision();
     let original = std::mem::replace(st.doc_mut(), Arc::new(previewed));
     shown(st, was_clean);
     app.data_set_preview.shown = Some(Preview { doc: original.id, index, original, revision: st.revision, was_clean });

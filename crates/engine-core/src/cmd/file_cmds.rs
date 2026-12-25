@@ -113,6 +113,9 @@ fn can_revert(s: &Session) -> std::result::Result<(), String> {
     native(s)?;
     let d = s.active().ok_or("no document open")?;
     let path = d.path.as_deref().ok_or("the document has never been saved")?;
+    if d.file_in_question {
+        return Err("another document may just have been saved over this document's file; try again in a moment".into());
+    }
     if !is_file(path) {
         return Err(format!("{path} is not a file on disk"));
     }
@@ -161,6 +164,7 @@ impl crate::DocState {
         self.path = Some(path);
         self.source_filename = None;
         self.saved_revision = self.revision;
+        self.file_in_question = false;
         renamed
     }
 

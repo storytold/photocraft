@@ -65,6 +65,8 @@ impl PhotocraftApp {
             self.automation_pass_dialogs = Some(crate::automation_preview::snapshot(self));
         }
         i18n::set_current(i18n::Lang::from_pref(&self.session.prefs().interface.language));
+        // Before this pass's shortcuts and requests act on a document a save is still asking about.
+        self.poll_other_files();
         // Caps Lock once per frame: the state injected input holds (`ui.capsLock`), else the OS's
         // (`Services::caps_lock`); the canvas cursor block needs it before the frame renders.
         // `None` (Wayland/web) keeps `false`.

@@ -113,14 +113,32 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
         return;
     }
-    ctx.request_repaint();
     if let Some(doc) = app.save_all.as_mut().and_then(|run| run.current.take()) {
         judge(app, doc);
     }
-    let next = app.save_all.as_mut().and_then(|run| (!run.queue.is_empty()).then(|| run.queue.remove(0)));
-    match next {
-        Some(doc) => save(app, ctx, doc),
-        None => finish(app),
+    // A document held until an earlier save hears whether it lives in the file written is saved once that is known, after
+    // the others; and only then is the report right.
+    let Some(run) = app.save_all.as_mut() else { return };
+    match run.queue.iter().position(|&doc| !app.other_files.holds(doc)) {
+        Some(next) => {
+            let doc = run.queue.remove(next);
+            ctx.request_repaint();
+            save(app, ctx, doc);
+        }
+        None => {
+            // Before the wait, in which the user may turn to another tab.
+            let active = if run.queue.is_empty() { run.active.take() } else { None };
+            if let Some(i) = active.and_then(|doc| index_of(app, doc)) {
+                app.session.set_active(i);
+            }
+            match app.other_files.any_held() {
+                Some(held) => app.wait_for_held(held),
+                None => {
+                    ctx.request_repaint();
+                    finish(app);
+                }
+            }
+        }
     }
 }
 
@@ -135,7 +153,7 @@ fn judge(app: &mut PhotocraftApp, doc: DocId) {
     let st = &app.session.documents()[i];
     // The revision the save wrote, not the current one: "Save Document" script events run after
     // the write and may have edited the document since.
-    let (name, clean) = (st.doc.name.clone(), !st.is_dirty());
+    let (name, clean) = (st.doc.name.clone(), st.at_saved_revision());
     let unconfirmed = app.services.write_unconfirmed;
     let Some(run) = app.save_all.as_mut() else { return };
     if clean {
@@ -250,7 +268,7 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) {
     }
 }
 
-/// Ends the run: shows the tab that was active before it, and says what was saved and what not.
+/// Ends the run: says what was saved and what not.
 /// The report is of the documents open now: any that has unsaved changes again is named, whether
 /// a later save took its file (#6597, also from a document that had nothing to save) or it was
 /// edited meanwhile; one saved since its own save in the run failed, and a closed one, are left
@@ -258,9 +276,6 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) {
 /// revision it wrote.
 fn finish(app: &mut PhotocraftApp) {
     let Some(mut run) = app.save_all.take() else { return };
-    if let Some(i) = run.active.and_then(|doc| index_of(app, doc)) {
-        app.session.set_active(i);
-    }
     // A document closed since its save was written, so it counts.
     let kept = |app: &PhotocraftApp, (doc, revision): (DocId, Option<u64>)| {
         index_of(app, doc).map(|i| &app.session.documents()[i]).is_none_or(|st| revision.map_or(!st.is_dirty(), |r| st.revision == r))
