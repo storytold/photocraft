@@ -723,7 +723,8 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         "contract" => "Contract Selection",
         "border" => "Border Selection",
         "smooth" => "Smooth Selection",
-        _ => "Feather Selection",
+        // The reference names Feather's step "Feather"; "Feather Selection" is its dialog's title only (#29826).
+        _ => "Feather",
     };
     set_selection(s, label, area, out, SelectionMode::Replace)
 }
@@ -1104,3 +1105,6 @@ mod wand_rgb_channel_tests;
 #[cfg(test)]
 #[path = "polygon_lasso_off_canvas_selection_tests.rs"]
 mod polygon_lasso_off_canvas_selection_tests;
+
+#[cfg(test)]
+mod feather_history_name_tests;
