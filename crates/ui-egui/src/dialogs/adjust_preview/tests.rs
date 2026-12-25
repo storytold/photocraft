@@ -551,6 +551,41 @@ fn dialog_previews_through_the_layer() {
     }
 }
 
+/// On the desktop OK's command is a background job: the canvas keeps the preview, not the picture without the
+/// adjustment, until the job lands, and shows the document again when it is cancelled.
+#[test]
+fn the_preview_stays_while_the_confirmed_command_runs() {
+    use egui_kittest::Harness;
+    for cancel in [false, true] {
+        let (doc, target) = document(ColorMode::Rgb, SampleType::U8, false);
+        let mut app = app_with(doc, target);
+        app.background_jobs = true;
+        let mut harness =
+            Harness::builder().with_size(egui::vec2(1200.0, 900.0)).with_context(app.ctx().clone()).build_ui_state(|ui, app| crate::dialogs::run(app, ui), app);
+        let id = crate::adjust_dialog::open(harness.state_mut(), "image.adjustments.levels").unwrap();
+        harness.run_steps(2);
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        edit(app, id, &json!({"gamma": 1.6}));
+        let (_, previewed) = display_doc(app, 0).unwrap();
+        crate::dialogs::confirm(app, &ctx, id).unwrap();
+        // Jobs land in `jobs_ui::tick`, which this harness does not run.
+        let job = app.session.active_job().expect("OK runs a background job").id;
+        assert_eq!(display_doc(app, 0).map(|(_, key)| key), Some(previewed), "the preview stands in for the result");
+        if cancel {
+            assert!(app.session.cancel_job(job));
+        }
+        let started = std::time::Instant::now();
+        while app.adjust_preview.as_ref().is_some_and(|p| p.committing.is_some()) {
+            assert!(started.elapsed().as_secs() < 60, "the job ends");
+            crate::jobs_ui::tick(app, &ctx);
+        }
+        assert!(app.session.job(job).is_none());
+        assert_eq!(shown_key(app), None, "the document shows again");
+        assert!(display_doc(app, 0).is_none());
+    }
+}
+
 /// A clipped target still previews through the layer: the session keys, damage region and
 /// settings swap work on its isolating group, and closing the dialog drops the preview.
 #[test]

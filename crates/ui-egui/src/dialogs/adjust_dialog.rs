@@ -1375,7 +1375,8 @@ fn run_confirmed(app: &mut PhotocraftApp, ctx: &egui::Context, open: &OpenAdjust
     if crate::actions::record_again::owns_dialog(app, open.id) {
         crate::actions::record_again::confirm(app, open.id, &command, run_params)?;
     } else {
-        crate::actions::run_step_dialog(app, open.id, &command, run_params)?;
+        let reply = crate::actions::run_step_dialog(app, open.id, &command, run_params)?;
+        crate::adjust_preview::hold_for_job(app, open.id, &reply);
     }
     remember(app, ctx, open, &value.cx, &params);
     if open.remember_choices

@@ -750,9 +750,17 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     app.sync_document_show();
     // A background job is journaled as it ends, after `run` returned: remember its values here (#29517).
     let journal_from = app.session.journal.len();
+    let revealed = crate::layer_reveal::mark(app);
+    let history = crate::panels::history::mark(app);
     let events = app.session.poll_jobs();
+    let any_ended = !events.is_empty();
     crate::filter_dialog::remember_runs(app, journal_from);
     on_events(app, ctx, events);
+    // Only then: filing a layer reveal also uses up a pending Move tool pick.
+    if any_ended {
+        crate::layer_reveal::file(app, revealed);
+        crate::panels::history::file(app, history);
+    }
     // Jobs that just ended freed slots: queued batch opens start now (#23908).
     app.drain_pending_opens();
     app.poll_os_clipboard_export(ctx);
@@ -865,6 +873,12 @@ pub fn try_cancel(app: &mut PhotocraftApp, id: JobId) -> Result<(), CancelRefuse
 /// the UI thread before and stayed silent, so Beep When Done doesn't beep for them.
 const QUIET_JOBS: &[&str] = &["edit.copy", "edit.copyMerged", "select.loadSelection", "select.loadLuminosity"];
 
+/// The same for the commands on every pixel of a layer or the picture: Image › Adjustments, Flatten Image, Merge
+/// Visible and Stamp Visible.
+fn quiet_layer_or_adjustment(command: &str) -> bool {
+    command.starts_with("image.adjustments.") || matches!(command, "layer.flattenImage" | "layer.mergeVisible" | "layer.stampVisible")
+}
+
 /// Whether `e` is a job that reports what it finished when stopped (Batch, RAW Develop's Save Images) ending with that
 /// report after a cancel: a stop the user asked for, not a finished operation.
 fn stopped_with_report(e: &JobEvent) -> bool {
@@ -891,6 +905,7 @@ pub(crate) fn on_events(app: &mut PhotocraftApp, ctx: &egui::Context, events: Ve
 /// Handles one finished job: optional completion beep, waiting control replies, and the
 /// command-specific open, save, transform and recovery paths.
 fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
+    crate::adjust_preview::job_ended(app, e.id);
     let cancelled_batch = stopped_with_report(&e);
     if let Some(index) = app.jobs.batch_folder_jobs.iter().position(|(id, _)| *id == e.id) {
         let (_, output) = app.jobs.batch_folder_jobs.remove(index);
@@ -905,6 +920,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     if matches!(e.outcome, JobOutcome::Done(_))
         && !cancelled_batch
         && !QUIET_JOBS.contains(&e.command.as_str())
+        && !quiet_layer_or_adjustment(&e.command)
         && !e.command.starts_with("channel.load.slot")
         && app.session.prefs().general.beep_when_done
         && let Some(beep) = app.services.beep

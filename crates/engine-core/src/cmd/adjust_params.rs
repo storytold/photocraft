@@ -1,4 +1,4 @@
-use photocraft_doc::{BlendMode, LabelColor};
+use photocraft_doc::{BlendMode, Document, LabelColor, LayerId};
 
 use super::enabled::{check_all_unlocked, is_mask_target, paint_surface};
 use super::layer_params::{layer_param, mask_new_layer};
@@ -60,49 +60,40 @@ pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, p: &Value, cmd: &
 }
 
 /// Apply `adj` in place to the targeted layer mask, the targeted alpha channel or Quick Mask, or else the active layer's pixels, as one history step named `label`.
-pub(super) fn destructive_adjust(s: &mut Session, label: &str, adj: Adjustment, p: &Value) -> Result<Value> {
-    if let Some(colors) = crate::color_channels::target(s, p)? {
-        let id = layer_param(s, p)?;
-        return s.edit(label, |doc, _| {
-            let bounds = doc.bounds();
-            let selection = doc.selection.clone();
-            let surf = paint_surface(doc, id, p)?;
-            let extent = bounds.union(&surf.content_bounds());
-            crate::color_channels::adjust(surf, colors, &adj, selection.as_ref(), extent)?;
-            Ok(Value::Null)
-        });
-    }
-
-    if is_mask_target(p) {
-        // The targeted layer mask (#780): ⌘I inverts it, as in Photoshop.
-        let id = layer_param(s, p)?;
-        return s.edit(label, |doc, _| {
-            check_all_unlocked(doc, id)?;
-            let sel = doc.selection.clone();
-            pixels::adjust_mask(paint_surface(doc, id, p)?, &adj, sel.as_ref()).map_err(EngineError::Other)?;
-            Ok(Value::Null)
-        });
-    }
-    if crate::channel_cmds::is_channel_target(p) {
-        // Alpha channel / Quick Mask target: the adjustment runs on the grayscale channel as on
-        // a layer mask, its unstored black included, so ⌘I in Quick Mask inverts it all (#6095).
-        return s.edit(label, |doc, _| {
-            let sel = doc.selection.clone();
-            if let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, None, p)? {
+/// A background job from the desktop app; `warnings` go into the result either way.
+pub(super) fn destructive_adjust(s: &mut Session, label: &str, adj: Adjustment, p: &Value, warnings: Vec<String>) -> Result<Value> {
+    let colors = crate::color_channels::target(s, p)?;
+    let mask = is_mask_target(p);
+    // An alpha channel and the Quick Mask belong to no layer.
+    let channel = colors.is_none() && !mask && crate::channel_cmds::is_channel_target(p);
+    let id = if channel { None } else { Some(layer_param(s, p)?) };
+    let p = p.clone();
+    let edit = move |doc: &mut Document, _: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
+        let sel = doc.selection.clone();
+        let Some(id) = id else {
+            // Alpha channel / Quick Mask target: the adjustment runs on the grayscale channel as on
+            // a layer mask, its unstored black included, so ⌘I in Quick Mask inverts it all (#6095).
+            if let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, None, &p)? {
                 pixels::adjust_mask(surf, &adj, sel.as_ref()).map_err(EngineError::Other)?;
             }
-            Ok(Value::Null)
-        });
-    }
-    let id = layer_param(s, p)?;
-    s.edit(label, |doc, _| {
-        let sel = doc.selection.clone();
-        let mode = doc.mode;
-        let surf = paint_surface(doc, id, p)?;
-        pixels::adjust_surface(surf, &adj, sel.as_ref(), mode).map_err(EngineError::Other)?;
+            return Ok(());
+        };
+        if let Some(colors) = colors {
+            let bounds = doc.bounds();
+            let surf = paint_surface(doc, id, &p)?;
+            let extent = bounds.union(&surf.content_bounds());
+            crate::color_channels::adjust(surf, colors, &adj, sel.as_ref(), extent)?;
+        } else if mask {
+            // The targeted layer mask (#780): ⌘I inverts it, as in Photoshop.
+            check_all_unlocked(doc, id)?;
+            pixels::adjust_mask(paint_surface(doc, id, &p)?, &adj, sel.as_ref()).map_err(EngineError::Other)?;
+        } else {
+            let mode = doc.mode;
+            pixels::adjust_surface(paint_surface(doc, id, &p)?, &adj, sel.as_ref(), mode).map_err(EngineError::Other)?;
+        }
         Ok(())
-    })?;
-    Ok(Value::Null)
+    };
+    crate::jobs::edit_job(s, label, edit, move |()| crate::adjust_params::with_warnings(Value::Null, warnings))
 }
 
 /// Lenient adjustment from params for previews: bad params fall back to the kind's defaults.

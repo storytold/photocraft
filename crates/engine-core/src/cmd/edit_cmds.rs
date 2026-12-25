@@ -1012,7 +1012,7 @@ fn layer_via(s: &mut Session, cut: bool) -> Result<Value> {
 }
 
 fn merge_visible(s: &mut Session) -> Result<Value> {
-    s.edit("Merge Visible", |doc, active| {
+    let edit = |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
         let visible: Vec<usize> = doc.layers.iter().enumerate().filter(|(_, l)| l.visible).map(|(i, _)| i).collect();
         if visible.len() < 2 && !visible.iter().any(|i| doc.layers[*i].is_group()) {
             return Err(EngineError::Other("there are not enough visible layers to merge".into()));
@@ -1044,8 +1044,8 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         doc.layers = out.into();
         *active = Some(mid);
         Ok(())
-    })?;
-    Ok(Value::Null)
+    };
+    crate::jobs::edit_job(s, "Merge Visible", edit, |()| Value::Null)
 }
 
 /// Histogram of a pixel layer (8-bit bins per channel: R, G, B) inside the selection.

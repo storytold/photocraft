@@ -47,8 +47,10 @@ use std::sync::Arc;
 
 use craft::imaging::ui::live_preview::{LivePreview, PreviewKey, PreviewLane, PreviewSession, ProxyPlan, settings_hash};
 use craft::ui::canvas::PixelRect;
+use craft::ui::dialog::DialogId;
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{Adjustment, DocId, Document, Group, Layer, LayerContent, LayerId, LayerMask};
+use photocraft_engine::jobs::JobId;
 use photocraft_geom::Rect;
 use serde_json::Value;
 
@@ -226,6 +228,8 @@ pub struct AdjustPreview {
     settings: (String, Value),
     /// Reduced-resolution copy for zoomed-out views (see [`gpu_proxy`]).
     proxy: Option<GpuProxy>,
+    /// OK's background job, while it runs: the preview stands in for its result ([`hold_for_job`]).
+    committing: Option<JobId>,
 }
 
 /// A [`base_document`] scaled down by `k` for zoomed-out GPU previews, with its own document and
@@ -283,7 +287,11 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
     }
     let Some((kind, params, preview)) = dialog(app) else {
         // Keep a closed dialog's session for the canvas's switch back (see `switch_region`) but
-        // never show it.
+        // never show it, except while OK's job runs.
+        let doc = app.session.documents().get(idx)?.doc.id;
+        if app.adjust_preview.as_ref().is_some_and(|p| p.committing.is_some() && p.doc == doc) {
+            return app.adjust_preview.as_ref();
+        }
         if let Some(p) = app.adjust_preview.as_mut() {
             (p.hash, p.layer_path, p.shown) = (0, false, None);
         }
@@ -330,6 +338,7 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
             shown: None,
             settings: (String::new(), Value::Null),
             proxy: None,
+            committing: None,
         });
     }
     let now = now_s(app);
@@ -348,7 +357,28 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
     p.shown = built.filter(|_| preview).map(|d| (Arc::new(d), key));
     p.hash = h;
     p.settings = (kind, params);
+    p.committing = None;
     app.adjust_preview.as_ref()
+}
+
+/// OK in `dialog` ran the command, with this `reply`: while it runs as a background job its preview stays on screen
+/// instead of the picture without the adjustment, until [`job_ended`].
+pub(crate) fn hold_for_job(app: &mut PhotocraftApp, dialog: DialogId, reply: &Value) {
+    let Some(job) = crate::jobs_ui::pending_job(reply) else { return };
+    if let Some(p) = app.adjust_preview.as_mut() {
+        p.committing = Some(job);
+    }
+    // The CPU proxy preview of a target the layer path can't show.
+    if let Some(p) = app.filter_preview.as_mut().filter(|p| p.key.dialog == dialog) {
+        p.committing = true;
+    }
+}
+
+/// Background job `id` landed, failed or was cancelled: the document shows again.
+pub(crate) fn job_ended(app: &mut PhotocraftApp, id: JobId) {
+    if let Some(p) = app.adjust_preview.as_mut().filter(|p| p.committing == Some(id)) {
+        (p.hash, p.layer_path, p.shown, p.committing) = (0, false, None, None);
+    }
 }
 
 /// The document the canvas shows for document `idx` while an adjustment dialog previews through
