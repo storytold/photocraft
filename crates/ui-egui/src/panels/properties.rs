@@ -11,6 +11,7 @@ use craft::ui::runtime::env::Label;
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 use std::borrow::Cow;
 
+use photocraft_algo::transform::Homography;
 use photocraft_doc::{Layer, LayerContent, LayerId};
 #[cfg(test)]
 use serde_json::json;
@@ -248,10 +249,46 @@ fn document_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, selected: usize) {
     crate::doc_props_ui::properties(app, ui);
 }
 
+/// The upright box around `corners`; `None` without any, or when one is not finite.
+fn corners_box(corners: impl IntoIterator<Item = (f64, f64)>) -> Option<[f64; 4]> {
+    // `f64::min` and `f64::max` skip a NaN, so each corner is checked before it joins the box: a mapping that does
+    // not hold (a collapsed box) shows the box's own bounds, not the zero-size remainder of the corners that did.
+    corners
+        .into_iter()
+        .map(|(x, y)| (x.is_finite() && y.is_finite()).then_some([x, y, x, y]))
+        .try_fold(None, |acc: Option<[f64; 4]>, c| {
+            let c = c?;
+            Some(Some(acc.map_or(c, |a| [a[0].min(c[0]), a[1].min(c[1]), a[2].max(c[2]), a[3].max(c[3])])))
+        })
+        .flatten()
+}
+
+/// The frames of what a transform of `layer` moves: its own, or those of the layers in a group, whose joined frame may
+/// have corners that hold no layer, as [x0, y0, x1, y1]. A pixel selection limits only a layer moved by itself: a group
+/// moves whole. A layer moved by itself has the frame its own Transform section shows (a shape's path, without the
+/// pixels its stroke adds), so opening the box changes no value before a drag; the layers in a group keep their pixels'
+/// bounds, as the closed readout of a group does.
+fn leaf_frames(doc: &photocraft_doc::Document, layer: &Layer, in_group: bool, out: &mut Vec<[f64; 4]>) {
+    use photocraft_engine::transform_cmds as tc;
+    match layer.children().filter(|_| layer.frame.is_none()) {
+        Some(children) => children.iter().for_each(|child| leaf_frames(doc, child, true, out)),
+        None if in_group => {
+            let b = tc::whole_layer_bounds(doc, layer);
+            out.extend((!b.is_empty()).then(|| [b.x0, b.y0, b.x1, b.y1].map(f64::from)));
+        }
+        None => {
+            let b = tc::transform_bounds(doc, layer);
+            let f = if layer.surface().is_some() { crate::layer_props_ui::frame(layer, b) } else { [b.x0, b.y0, b.x1, b.y1].map(f64::from) };
+            out.extend(Some(f).filter(|f| f[2] > f[0] && f[3] > f[1]));
+        }
+    }
+}
+
 /// The box the Transform section shows while several layers are selected (#17862), [x0, y0, x1, y1]: with a transform
-/// box open over them, the bounds of the box as it is now, so the values follow a drag; otherwise the frames of the
-/// layers one box would move joined, the box Free Transform opens on them. `None` with one layer selected, which shows
-/// its own frame as before, and when the layers have nothing to frame.
+/// box open over them, the whole-pixel bounds of the layers as the box places them now, so the values follow a drag
+/// and leave out corners of the box that hold no layer (#19064); this maps their frames and resamples nothing. Otherwise
+/// the frames of the layers one box would move joined, the box Free Transform opens on them. `None` with one layer
+/// selected, which shows its own frame as before, and when the layers have nothing to frame.
 fn several_layers_box(app: &mut PhotocraftApp) -> Option<[f64; 4]> {
     use photocraft_engine::transform_cmds as tc;
     let st = app.session.active()?;
@@ -264,12 +301,19 @@ fn several_layers_box(app: &mut PhotocraftApp) -> Option<[f64; 4]> {
         && t.target.is_none()
         && t.path.is_none()
     {
-        let q = t.session.quad();
-        let (xs, ys) = (q.map(|p| p.x), q.map(|p| p.y));
-        let lo = |v: [f64; 4]| v.into_iter().fold(f64::INFINITY, f64::min);
-        let hi = |v: [f64; 4]| v.into_iter().fold(f64::NEG_INFINITY, f64::max);
-        let bb = [lo(xs), lo(ys), hi(xs), hi(ys)];
-        return bb.iter().all(|v| v.is_finite()).then_some(bb);
+        let quad = t.quad_array();
+        let content = Homography::rect_to_quad(t.rect_array(), quad).and_then(|h| {
+            let mut frames = Vec::new();
+            t.layers.iter().filter_map(|&id| st.doc.layer(LayerId(id))).for_each(|l| leaf_frames(&st.doc, l, false, &mut frames));
+            let corners: Vec<_> = frames.iter().flat_map(|&[x0, y0, x1, y1]| [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]).collect();
+            // A corner behind the horizon of a box dragged inside out maps far off or mirrored: the box's bounds show then.
+            let side = h.front_side(t.rect_array());
+            if corners.iter().any(|&(x, y)| h.w(x, y) * side <= 0.0) {
+                return None;
+            }
+            corners_box(corners.into_iter().map(|(x, y)| h.apply(x, y)))
+        });
+        return content.or_else(|| corners_box(quad.into_iter().map(|[x, y]| (x, y)))).map(|b| b.map(f64::round));
     }
     let doc = st.doc.clone();
     let ids = tc::box_targets(&doc, &tc::selection_targets(st));

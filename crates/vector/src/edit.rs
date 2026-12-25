@@ -502,6 +502,75 @@ pub fn hit(path: &Path, p: Point, tol: f64, handles: &[([usize; 2], Handle)]) ->
     nearest(&mut segs)
 }
 
+/// Where Add Anchor Point splits the path for a click at `p` that landed on the anchor `knot`: the
+/// neighbouring segment nearest `p` (the one arriving at the anchor when both are equally near) as
+/// the knot it leaves, and the curve parameter of its point nearest `p`, at least `gap` away from
+/// the anchor so that the new anchor never sits on it. `None` when the anchor has no segment that
+/// reaches that far.
+pub fn split_beside_anchor(path: &Path, knot: [usize; 2], p: Point, gap: f64) -> Option<([usize; 2], f64)> {
+    let [s, k] = knot;
+    let sp = path.subpaths.get(s)?;
+    let anchor = sp.knots.get(k)?.anchor;
+    let before = k.checked_sub(1).or_else(|| if sp.closed { sp.knots.len().checked_sub(1) } else { None });
+    let beside = |from: usize, arriving: bool| {
+        let end = segment_end(path, [s, from]).ok()?;
+        let (a, b) = (sp.knots.get(from)?, sp.knots.get(end[1])?);
+        let seg = [a.anchor, a.out_ctrl, b.in_ctrl, b.anchor];
+        // The parameter `u` away from this anchor along the segment.
+        let t_at = |u: f64| if arriving { 1.0 - u } else { u };
+        let clear = |u: f64| dist(eval(&seg, t_at(u)), anchor) >= gap;
+        let mut u = t_at(nearest_t(&seg, p));
+        let near = dist(eval(&seg, t_at(u)), p);
+        // A segment with a coordinate that is no number has no nearest point.
+        if !near.is_finite() {
+            return None;
+        }
+        if !clear(u) {
+            // Walk away from the anchor to the first point `gap` off it.
+            let first = (1..=SAMPLES).find(|&i| clear(i as f64 / SAMPLES as f64))?;
+            let (mut inside, mut outside) = ((first - 1) as f64 / SAMPLES as f64, first as f64 / SAMPLES as f64);
+            for _ in 0..REFINE {
+                let mid = (inside + outside) / 2.0;
+                if clear(mid) { outside = mid } else { inside = mid }
+            }
+            u = outside;
+        }
+        let t = t_at(u);
+        (t > 0.0 && t < 1.0).then_some((near, [s, from], t))
+    };
+    let (arriving, leaving) = (before.and_then(|from| beside(from, true)), beside(k, false));
+    let chosen = match (arriving, leaving) {
+        // Equally near up to rounding: the arriving segment.
+        (Some(a), Some(l)) => {
+            if l.0 + gap * 1e-3 < a.0 {
+                l
+            } else {
+                a
+            }
+        }
+        (a, l) => a.or(l)?,
+    };
+    Some((chosen.1, chosen.2))
+}
+
+const SAMPLES: usize = 64;
+const REFINE: usize = 40;
+
+/// The parameter of the point of `seg` nearest `p`: the nearest of [`SAMPLES`] steps, narrowed
+/// between its neighbours. The work is bounded whatever the coordinates are.
+fn nearest_t(seg: &[Point; 4], p: Point) -> f64 {
+    let off = |t: f64| dist(eval(seg, t), p);
+    let step = 1.0 / SAMPLES as f64;
+    let best = (0..=SAMPLES).map(|i| i as f64 * step).min_by(|&a, &b| off(a).total_cmp(&off(b))).unwrap_or(0.5);
+    let (mut lo, mut hi) = ((best - step).max(0.0), (best + step).min(1.0));
+    for _ in 0..REFINE {
+        let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+        if off(a) <= off(b) { hi = b } else { lo = a }
+    }
+    let t = (lo + hi) / 2.0;
+    if off(best) <= off(t) { best } else { t }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1008,3 +1077,7 @@ mod edit_delete_last_anchor_tests;
 #[cfg(test)]
 #[path = "edit_add_anchor_straight_tests.rs"]
 mod edit_add_anchor_straight_tests;
+
+#[cfg(test)]
+#[path = "edit_split_beside_anchor_tests.rs"]
+mod edit_split_beside_anchor_tests;

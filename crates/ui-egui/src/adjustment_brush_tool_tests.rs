@@ -210,7 +210,7 @@ fn a_brightness_contrast_layer_sets_the_dropdown_to_light() {
 }
 
 /// A Brightness/Contrast layer without a mask can't be painted in 8 bit RGB, and Light can't make a layer
-/// there, so selecting it leaves the chosen adjustment alone, as a Grain layer does.
+/// there, so selecting it leaves the chosen adjustment alone.
 #[test]
 fn selecting_a_maskless_brightness_contrast_layer_keeps_the_chosen_adjustment() {
     let mut app = app();
@@ -222,14 +222,14 @@ fn selecting_a_maskless_brightness_contrast_layer_keeps_the_chosen_adjustment() 
     assert_eq!(crate::adjustment_brush::kind(&app), "curves");
 }
 
-/// The brush can't paint Grain, so selecting a Grain layer leaves the chosen adjustment alone.
+/// The brush paints Grain (#25442), so selecting a Grain layer picks it.
 #[test]
-fn selecting_a_grain_layer_keeps_the_chosen_adjustment() {
+fn selecting_a_grain_layer_sets_the_dropdown() {
     let mut app = app();
     app.ui.tool_options.adjustment_brush_kind = "curves".into();
     app.run("layer.newAdjustmentLayer.grain", json!({"amount": 40})).unwrap();
     crate::adjustment_brush::follow_active_layer(&mut app);
-    assert_eq!(crate::adjustment_brush::kind(&app), "curves");
+    assert_eq!(crate::adjustment_brush::kind(&app), "grain");
 }
 
 #[test]

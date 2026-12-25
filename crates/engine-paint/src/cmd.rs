@@ -8,6 +8,8 @@ macro_rules! cmd {
 mod adjustment_brush_choose_object_tests;
 #[cfg(test)]
 mod adjustment_brush_choose_rect_tests;
+#[cfg(test)]
+mod adjustment_brush_clarity_grain_entries_tests;
 pub mod adjustment_brush_cmds;
 #[cfg(test)]
 mod adjustment_brush_cmds_tests;
