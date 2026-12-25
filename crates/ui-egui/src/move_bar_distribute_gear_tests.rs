@@ -78,14 +78,14 @@ fn distribute_buttons_are_greyed_with_too_few_layers_like_the_menu() {
     let (mut app, [a, b, c]) = app();
     select_all(&mut app, &[a, b]);
     let mut h = harness(app);
-    for label in ["Distribute Vertically", "Distribute Horizontally"] {
+    for label in ["Distribute vertically", "Distribute horizontally"] {
         assert!(h.get_by_label(label).accesskit_node().is_disabled(), "{label} with two layers");
     }
     // Align still works with two layers.
-    assert!(!h.get_by_label("Align Left Edges").accesskit_node().is_disabled());
+    assert!(!h.get_by_label("Align left edges").accesskit_node().is_disabled());
     select_all(h.state_mut(), &[a, b, c]);
     steps(&mut h, 2);
-    assert!(!h.get_by_label("Distribute Vertically").accesskit_node().is_disabled());
+    assert!(!h.get_by_label("Distribute vertically").accesskit_node().is_disabled());
 }
 
 #[test]
