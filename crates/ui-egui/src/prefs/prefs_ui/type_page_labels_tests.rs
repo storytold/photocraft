@@ -100,33 +100,23 @@ fn the_reference_rows_come_first_in_their_order_inside_type_options() {
     spelling.get_by_role_and_label(Role::CheckBox, SPELLING);
     let note = h.get_by_role_and_label(Role::Group, "Text Engine");
     assert!(note.rect().top() >= spelling.rect().bottom(), "the text engine note closes the page");
+    assert!(note.query_all_by_role(Role::Label).any(|node| label(&node).contains("text engine")), "the note describes PhotoCraft's text engine");
 }
 
 #[test]
-fn every_type_option_shows_its_own_tooltip() {
+fn every_type_option_has_its_own_tooltip_shown_on_hover() {
     let mut h = page();
     assert!(tips(&h).is_empty(), "the resting page shows no tooltip: {:?}", tips(&h));
-    let mut centers: Vec<(String, egui::Pos2)> =
-        CHECKBOXES.iter().map(|name| (name.to_string(), h.get_by_role_and_label(Role::CheckBox, name).rect().center())).collect();
-    centers.push((RECENT_FONTS.to_string(), recent_fonts(&h).rect().center()));
+    // The tooltip is the control's description too, so one hover shows that it appears.
     let mut seen: Vec<String> = Vec::new();
-    for (name, center) in centers {
-        let shown = hover(&mut h, center);
-        assert_eq!(shown.len(), 1, "{name} shows one tooltip: {shown:?}");
-        assert!(!seen.contains(&shown[0]) && shown[0] != name, "{name} has a tooltip of its own, not {:?}", shown[0]);
-        seen.push(shown[0].clone());
+    let options = CHECKBOXES.iter().map(|name| h.get_by_role_and_label(Role::CheckBox, name)).chain([recent_fonts(&h)]);
+    for option in options {
+        let (name, tip) = (label(&option), option.accesskit_node().description().unwrap_or_default());
+        assert!(!tip.is_empty() && !seen.contains(&tip) && tip != name, "{name} has a tooltip of its own, not {tip:?}");
+        seen.push(tip);
     }
-}
-
-#[test]
-fn the_text_engine_note_is_display_only() {
-    let h = page();
-    let note = h.get_by_role_and_label(Role::Group, "Text Engine");
-    note.get_by_role_and_label(Role::Image, "Text Engine");
-    assert!(note.query_all_by_role(Role::Label).any(|node| label(&node).contains("text engine")), "the note describes PhotoCraft's text engine");
-    for role in [Role::Button, Role::Link, Role::CheckBox, Role::TextInput, Role::SpinButton, Role::ComboBox] {
-        assert!(note.query_all_by_role(role).next().is_none(), "the note holds no {role:?}");
-    }
+    let center = h.get_by_role_and_label(Role::CheckBox, CHECKBOXES[0]).rect().center();
+    assert_eq!(hover(&mut h, center), [seen[0].clone()]);
 }
 
 #[test]

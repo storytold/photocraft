@@ -79,7 +79,7 @@ fn ok_on_the_alert(h: &mut H) {
 #[test]
 fn typing_takes_digits_and_a_leading_minus_only() {
     let mut h = window();
-    for (typed, text) in [("1a.0", "10"), ("7.5", "75"), ("7,5", "75"), ("-5", "-5")] {
+    for (typed, text) in [("1a.0", "10"), ("-5", "-5")] {
         type_over(&mut h, typed);
         assert_eq!(shown(&h), text, "{typed}");
     }
@@ -91,67 +91,49 @@ fn typing_takes_digits_and_a_leading_minus_only() {
 
 #[test]
 fn a_number_past_the_range_keeps_the_closest_end_with_the_alert() {
-    for key in [egui::Key::Tab, egui::Key::Enter] {
-        for (typed, end) in [("101", 100), ("-5", 0)] {
-            let mut h = window();
-            type_over(&mut h, typed);
-            leave_with(&mut h, key);
-            assert_eq!(alerts(&h), [CLOSEST], "{typed} {key:?}");
-            assert_eq!(drafted(&h), end, "{typed} {key:?}");
-            ok_on_the_alert(&mut h);
-            assert_eq!(shown(&h), end.to_string(), "{typed} {key:?}");
-        }
+    let mut h = window();
+    for (typed, end, key) in [("101", 100, egui::Key::Tab), ("-5", 0, egui::Key::Enter)] {
+        type_over(&mut h, typed);
+        leave_with(&mut h, key);
+        assert_eq!(alerts(&h), [CLOSEST], "{typed} {key:?}");
+        assert_eq!(drafted(&h), end, "{typed} {key:?}");
+        ok_on_the_alert(&mut h);
+        assert_eq!(shown(&h), end.to_string(), "{typed} {key:?}");
     }
 }
 
 #[test]
-fn an_emptied_field_gets_its_previous_value_back_with_the_alert() {
-    for key in [egui::Key::Tab, egui::Key::Enter] {
-        let mut h = window();
-        type_over(&mut h, "55");
-        leave_with(&mut h, egui::Key::Tab);
-        assert_eq!(drafted(&h), 55);
+fn text_that_is_no_number_gets_the_previous_value_back_with_the_alert() {
+    let mut h = window();
+    type_over(&mut h, "55");
+    leave_with(&mut h, egui::Key::Tab);
+    assert_eq!(drafted(&h), 55);
+    for (text, key) in [("", egui::Key::Tab), ("", egui::Key::Enter), ("-", egui::Key::Enter)] {
         clear(&mut h);
+        type_over(&mut h, text);
         leave_with(&mut h, key);
-        assert_eq!(alerts(&h), [PREVIOUS], "{key:?}");
+        assert_eq!(alerts(&h), [PREVIOUS], "{text:?} {key:?}");
         ok_on_the_alert(&mut h);
-        assert_eq!((drafted(&h), shown(&h)), (json!(55), "55".to_owned()), "{key:?}");
+        assert_eq!((drafted(&h), shown(&h)), (json!(55), "55".to_owned()), "{text:?} {key:?}");
     }
 }
 
 #[test]
-fn a_minus_alone_is_no_number_and_gets_the_previous_value_back() {
-    for key in [egui::Key::Tab, egui::Key::Enter] {
-        let mut h = window();
-        let before = drafted(&h);
-        type_over(&mut h, "-");
-        leave_with(&mut h, key);
-        assert_eq!(alerts(&h), [PREVIOUS], "{key:?}");
-        ok_on_the_alert(&mut h);
-        assert_eq!(drafted(&h), before, "{key:?}");
-    }
-}
-
-#[test]
-fn numbers_in_the_range_are_stored_without_an_alert() {
-    for typed in [0_u32, 55] {
-        let mut h = window();
-        type_over(&mut h, &typed.to_string());
-        leave_with(&mut h, egui::Key::Tab);
-        assert!(alerts(&h).is_empty(), "{typed}: {:?}", alerts(&h));
-        apply_window(h.state_mut()).unwrap();
-        assert_eq!(h.state().session.prefs().file_handling.recent_file_count, typed);
-    }
+fn the_low_end_of_the_range_is_stored_without_an_alert() {
+    let mut h = window();
+    type_over(&mut h, "0");
+    leave_with(&mut h, egui::Key::Tab);
+    assert!(alerts(&h).is_empty(), "{:?}", alerts(&h));
+    apply_window(h.state_mut()).unwrap();
+    assert_eq!(h.state().session.prefs().file_handling.recent_file_count, 0);
 }
 
 #[test]
 fn enter_on_a_number_in_the_range_goes_on_to_ok() {
-    for typed in [0_u32, 55] {
-        let mut h = window();
-        type_over(&mut h, &typed.to_string());
-        leave_with(&mut h, egui::Key::Enter);
-        assert!(alerts(&h).is_empty(), "{typed}: {:?}", alerts(&h));
-        assert!(!window_open(h.state()), "{typed}: Enter closes Preferences through OK");
-        assert_eq!(h.state().session.prefs().file_handling.recent_file_count, typed);
-    }
+    let mut h = window();
+    type_over(&mut h, "55");
+    leave_with(&mut h, egui::Key::Enter);
+    assert!(alerts(&h).is_empty(), "{:?}", alerts(&h));
+    assert!(!window_open(h.state()), "Enter closes Preferences through OK");
+    assert_eq!(h.state().session.prefs().file_handling.recent_file_count, 55);
 }

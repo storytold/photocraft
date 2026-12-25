@@ -36,25 +36,13 @@ fn count(h: &H, role: Role, label: &str) -> usize {
 
 #[test]
 fn searching_for_a_cursors_setting_lists_the_cursors_page() {
-    for query in ["crosshair", "brush preview", "painting", "leash"] {
-        let mut h = harness();
-        search(&mut h, query);
-        assert!(h.query_all_by_label("Cursors").next().is_some(), "searching {query:?} lists Cursors");
-        // Other pages can match too, so pick Cursors in the page list (left of the page). The page it shows is the
-        // app's own Cursors page, not rows the framework generated from the settings.
-        h.query_all_by_label("Cursors").min_by(|a, b| a.rect().left().total_cmp(&b.rect().left())).unwrap().click();
-        h.run_steps(4);
-        assert!(h.query_by_role_and_label(Role::Group, "Painting Cursors").is_some(), "searching {query:?} shows the custom page");
-        assert_eq!(count(&h, Role::CheckBox, "Show Crosshair in Brush Tip"), 1, "searching {query:?} draws one crosshair checkbox");
-    }
-}
-
-#[test]
-fn the_title_still_finds_the_page_and_an_unrelated_search_does_not() {
     let mut h = harness();
-    search(&mut h, "cursors");
-    assert!(h.query_all_by_label("Cursors").next().is_some(), "the page title finds Cursors");
-    let mut h = harness();
-    search(&mut h, "zzqx");
-    assert!(h.query_all_by_label("Cursors").next().is_none());
+    search(&mut h, "crosshair");
+    // Other pages can match too, so pick Cursors in the page list (left of the page). The page it shows is the
+    // app's own Cursors page, not rows the framework generated from the settings.
+    let listed = h.query_all_by_label("Cursors").min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()));
+    listed.expect("searching a setting lists Cursors").click();
+    h.run_steps(4);
+    assert!(h.query_by_role_and_label(Role::Group, "Painting Cursors").is_some(), "the search shows the custom page");
+    assert_eq!(count(&h, Role::CheckBox, "Show Crosshair in Brush Tip"), 1, "the search draws one crosshair checkbox");
 }

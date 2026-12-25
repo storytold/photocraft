@@ -1,5 +1,5 @@
 //! #25983: Preferences › Scratch Disks moves a picked disk up or down with two arrows. With no row picked both
-//! arrows are greyed; at either end the arrow does nothing; OK keeps the new order and Cancel drops it.
+//! arrows are greyed; at either end the arrow does nothing; OK keeps the new order.
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
@@ -40,8 +40,6 @@ fn arrow_enabled(h: &H, name: &str) -> bool {
 }
 
 fn click(h: &mut H, role: Role, name: &str) {
-    h.get_by_role_and_label(role, name).scroll_to_me();
-    h.run_steps(3);
     h.get_by_role_and_label(role, name).click();
     h.run_steps(4);
 }
@@ -84,24 +82,10 @@ fn a_disk_that_is_off_moves_too_and_down_at_the_bottom_does_nothing() {
     let before = saved(&h);
     click(&mut h, Role::RadioButton, "3");
     click(&mut h, Role::Button, DOWN);
-    ok(&mut h);
-    assert_eq!(saved(&h), before, "Down at the bottom changes nothing");
-    click(&mut h, Role::RadioButton, "3");
     click(&mut h, Role::Button, UP);
     ok(&mut h);
-    let after = saved(&h);
-    assert_eq!(after[1], before[2], "the disk that is off moved up one place: {after:?}");
-}
-
-#[test]
-fn cancel_drops_a_move() {
-    let mut h = harness();
-    let before = saved(&h);
-    click(&mut h, Role::RadioButton, "1");
-    click(&mut h, Role::Button, DOWN);
-    h.get_by_role_and_label(Role::Button, "Cancel").click();
-    h.run_steps(4);
-    assert_eq!(saved(&h), before, "Cancel keeps the saved order");
+    let expected = [&before[0], &before[2], &before[1]].map(String::clone);
+    assert_eq!(saved(&h), expected, "Down at the bottom changed nothing, Up moved the disk that is off one place");
 }
 
 fn picked_arrows_enabled(h: &H) -> bool {

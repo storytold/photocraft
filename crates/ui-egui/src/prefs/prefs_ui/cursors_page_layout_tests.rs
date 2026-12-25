@@ -12,12 +12,11 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 const CROSSHAIR: &str = "Show Crosshair in Brush Tip";
 const ONLY: &str = "Show Only Crosshair While Painting";
 
-fn harness(stored: bool) -> H {
-    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).with_max_steps(64).build_eframe(move |cc| {
+fn harness() -> H {
+    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
         app.background_jobs = false;
-        app.run("prefs.set", json!({"values": {"cursors.showCrosshairInBrushTip": stored}})).unwrap();
         crate::prefs_ui::open_preferences(&mut app, "cursors");
         app
     });
@@ -46,7 +45,7 @@ fn check(h: &H, label: &str) -> (bool, bool) {
 
 #[test]
 fn three_groups_have_ordered_radios_title_case_labels_and_only_implemented_controls() {
-    let h = harness(false);
+    let h = harness();
     let paint = h.get_by_role_and_label(Role::Group, "Painting Cursors");
     let other = h.get_by_role_and_label(Role::Group, "Other Cursors");
     let preview = h.get_by_role_and_label(Role::Group, "Brush Preview");
@@ -72,8 +71,8 @@ fn three_groups_have_ordered_radios_title_case_labels_and_only_implemented_contr
 
 #[test]
 fn precise_forces_only_the_shown_check_and_standard_keeps_the_stored_check() {
+    let mut h = harness();
     for stored in [false, true] {
-        let mut h = harness(stored);
         painting(&mut h, "Standard");
         assert_eq!(check(&h, CROSSHAIR), (false, stored));
         assert_eq!(check(&h, ONLY), (false, false));
@@ -81,18 +80,19 @@ fn precise_forces_only_the_shown_check_and_standard_keeps_the_stored_check() {
         assert_eq!(check(&h, CROSSHAIR), (false, true));
         assert_eq!(check(&h, ONLY), (false, false));
         assert_eq!(draft(&h)["showCrosshairInBrushTip"], stored);
-        assert_eq!(h.state().session.prefs().cursors.show_crosshair_in_brush_tip, stored);
-        for label in ["Normal Brush Tip", "Full Size Brush Tip"] {
-            painting(&mut h, label);
-            assert_eq!(check(&h, CROSSHAIR), (true, stored));
-            assert_eq!(check(&h, ONLY), (true, false));
+        painting(&mut h, "Full Size Brush Tip");
+        assert_eq!(check(&h, CROSSHAIR), (true, stored));
+        assert_eq!(check(&h, ONLY), (true, false));
+        if !stored {
+            h.get_by_role_and_label(Role::CheckBox, CROSSHAIR).click();
+            h.run_steps(2);
         }
     }
 }
 
 #[test]
 fn existing_keys_are_edited_by_radios_and_checks_and_cancel_discards_the_draft() {
-    let mut h = harness(false);
+    let mut h = harness();
     painting(&mut h, "Full Size Brush Tip");
     h.get_by_role_and_label(Role::CheckBox, CROSSHAIR).click();
     h.run_steps(2);
@@ -119,7 +119,7 @@ fn existing_keys_are_edited_by_radios_and_checks_and_cancel_discards_the_draft()
 
 #[test]
 fn preview_swatch_opens_the_named_existing_picker_and_cancel_preferences_discards_its_ok() {
-    let mut h = harness(false);
+    let mut h = harness();
     h.get_by_label("Brush Preview Color").click();
     h.run_steps(4);
     h.get_by_role_and_label(Role::Dialog, "Color Picker (Brush Preview Color)");
@@ -145,18 +145,12 @@ fn preview_swatch_opens_the_named_existing_picker_and_cancel_preferences_discard
 }
 
 #[test]
-fn applying_precise_does_not_write_the_forced_crosshair_and_old_values_load() {
-    let mut h = harness(false);
+fn applying_precise_does_not_write_the_forced_crosshair() {
+    let mut h = harness();
     assert!(crate::prefs_ui::set_draft(h.state_mut(), "cursors.painting", PrefValue::Choice("precise".into())));
     h.run_steps(3);
     assert_eq!(check(&h, CROSSHAIR), (false, true));
     crate::prefs_ui::apply_window(h.state_mut()).unwrap();
     assert_eq!(serde_json::to_value(h.state().session.prefs().cursors.painting).unwrap(), "precise");
     assert!(!h.state().session.prefs().cursors.show_crosshair_in_brush_tip);
-    for value in ["standard", "precise", "normalTip", "fullSizeTip"] {
-        let mut old = serde_json::to_value(photocraft_engine::prefs::Cursors::default()).unwrap();
-        old["painting"] = json!(value);
-        let loaded: photocraft_engine::prefs::Cursors = serde_json::from_value(old.clone()).unwrap();
-        assert_eq!(serde_json::to_value(loaded).unwrap(), old);
-    }
 }

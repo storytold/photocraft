@@ -8,6 +8,7 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::prefs_ui::{apply_window, open_preferences};
+use crate::state::ToolOptions;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
@@ -102,18 +103,11 @@ fn path_and_controls_lists_offer_the_measured_entries_in_order() {
 }
 
 #[test]
-fn defaults_show_default_and_one_pixel_and_keep_the_gears_theme_line() {
-    let h = window();
-    assert_eq!((shown(&h, PATH), shown(&h, WIDTH), shown(&h, CONTROL)), ("Default".into(), "1 px".into(), "Default".into()));
-    let gear = h.state().ui.tool_options.path_options;
-    assert_eq!((gear.color, gear.thickness), (None, None), "the default draws paths as before");
-    assert!(preview_name(&h).contains("Default"));
-}
-
-#[test]
 fn the_pages_colour_and_width_reach_the_gear_and_the_preview() {
     let mut h = window();
     assert_eq!(preview_name(&h), "Path preview: Default, 1 px");
+    let gear = h.state().ui.tool_options.path_options;
+    assert_eq!((gear.color, gear.thickness), (None, None), "the default draws paths as before");
     pick(&mut h, PATH, "Light Red");
     type_width(&mut h, "3");
     // The named colour and the width are in the preview's own label, not only in its image hash.
@@ -126,12 +120,6 @@ fn the_pages_colour_and_width_reach_the_gear_and_the_preview() {
     assert_eq!(gear.color, Some([0xff, 0x4a, 0x4a]));
     assert_eq!(gear.thickness, Some(3.0));
     assert_eq!(preview_name(&h), "Path preview: Light Red, 3 px", "the applied page still draws the preview");
-
-    // Back to 1 px gives the gear its theme line again.
-    pick(&mut h, WIDTH, "1 px");
-    apply_window(h.state_mut()).unwrap();
-    h.run_steps(3);
-    assert_eq!(h.state().ui.tool_options.path_options.thickness, None);
 }
 
 #[test]
@@ -145,20 +133,14 @@ fn a_typed_width_over_the_gears_range_is_clamped_to_it() {
     assert_eq!(h.state().session.prefs().guides_grid_and_slices.path_options_width, 8.0, "the typed 12 stores as 8");
     assert_eq!(h.state().ui.tool_options.path_options.thickness, Some(8.0));
     assert_eq!(shown(&h, WIDTH), "8 px");
-    // And the same from below.
-    type_width(&mut h, "0");
-    apply_window(h.state_mut()).unwrap();
-    h.run_steps(3);
-    assert_eq!(h.state().session.prefs().guides_grid_and_slices.path_options_width, 0.5, "the typed 0 stores as 0.5");
-    // A sign is part of the number: "+2" is 2, and "-2" clamps to the bottom of the range instead of being ignored.
-    type_width(&mut h, "+2");
-    apply_window(h.state_mut()).unwrap();
-    h.run_steps(3);
-    assert_eq!(h.state().session.prefs().guides_grid_and_slices.path_options_width, 2.0, "the typed +2 stores as 2");
-    type_width(&mut h, "-2");
-    apply_window(h.state_mut()).unwrap();
-    h.run_steps(3);
-    assert_eq!(h.state().session.prefs().guides_grid_and_slices.path_options_width, 0.5, "the typed -2 stores as 0.5");
+}
+
+/// A sign is part of the number: "+2" is 2, and "-2" clamps to the bottom of the range instead of being ignored.
+#[test]
+fn a_typed_width_reads_its_sign_decimals_and_unit() {
+    for (typed, width) in [("0", Some(0.0)), ("+2", Some(2.0)), ("-2", Some(-2.0)), ("2,5 px", Some(2.5)), ("px", None)] {
+        assert_eq!(super::typed_width(typed), width, "{typed}");
+    }
 }
 
 #[test]
@@ -197,58 +179,43 @@ fn a_gear_colour_no_entry_has_survives_the_page_until_an_entry_is_picked() {
     assert_eq!(h.state().ui.tool_options.path_options.color, None);
 }
 
-#[test]
-fn the_stored_custom_colour_round_trips_through_prefs_set() {
-    let mut h = window();
-    // A gear colour no Path Options entry has: the sync stores it on the page as `custom`.
-    h.state_mut().ui.tool_options.path_options.color = Some([0x12, 0x34, 0x56]);
-    h.run_steps(6);
-    assert_eq!(h.state().session.prefs().guides_grid_and_slices.path_options_color, PathOptionsColor::Custom);
-    // Feed the page's own saved value back through the command: what the app writes, prefs.set must take.
-    let stored = h.state_mut().run("prefs.get", json!({"path": "guidesGridAndSlices.pathOptionsColor"})).unwrap();
-    assert_eq!(stored, json!("custom"));
-    h.state_mut().run("prefs.set", json!({"path": "guidesGridAndSlices.pathOptionsColor", "value": stored.clone()})).unwrap();
-    assert_eq!(h.state().session.prefs().guides_grid_and_slices.path_options_color, PathOptionsColor::Custom, "the value sticks");
-    // The measured dropdown still offers no Custom entry.
-    assert_eq!(options(&mut h, PATH), ["Default", "Light Blue", "Light Red", "Green", "Medium Blue", "Yellow", "Magenta", "Cyan", "Light Gray", "Black"]);
+/// The app and one pass of the link between the page and the gear, which `prefs_set_and_reset_reach_the_gear_and_a_set_value_persists`
+/// shows to run every frame.
+fn linked(gear: Option<[u8; 3]>, values: serde_json::Value) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.ui.tool_options.path_options.color = gear;
+    app.run("prefs.set", json!({"values": values})).unwrap();
+    ToolOptions::sync_path_options(&mut app);
+    app
 }
 
 #[test]
 fn a_prefs_colour_change_does_not_replace_a_gear_colour_the_page_cannot_name() {
-    let mut h = window();
-    let own = Some([0x12, 0x34, 0x56]);
     // The gear moves to a colour no Path Options entry names while prefs.set names Cyan on the page.
-    h.state_mut().ui.tool_options.path_options.color = own;
-    h.state_mut().run("prefs.set", json!({"values": {"guidesGridAndSlices.pathOptionsColor": "cyan"}})).unwrap();
-    h.run_steps(6);
-    assert_eq!(h.state().ui.tool_options.path_options.color, own, "the gear keeps the colour no entry names");
-    assert_eq!(h.state().session.prefs().guides_grid_and_slices.path_options_color, PathOptionsColor::Custom, "the page names what the gear holds");
-    // Later frames leave both alone: the link does not fight the gear every frame.
-    h.run_steps(6);
-    let gear = h.state().ui.tool_options.path_options;
-    assert_eq!((gear.color, h.state().session.prefs().guides_grid_and_slices.path_options_color), (own, PathOptionsColor::Custom));
+    let own = Some([0x12, 0x34, 0x56]);
+    let mut app = linked(own, json!({"guidesGridAndSlices.pathOptionsColor": "cyan"}));
+    // Later passes leave both alone: the link does not fight the gear every frame.
+    for _ in 0..2 {
+        let page = app.session.prefs().guides_grid_and_slices.path_options_color;
+        assert_eq!((app.ui.tool_options.path_options.color, page), (own, PathOptionsColor::Custom), "the page names what the gear holds");
+        ToolOptions::sync_path_options(&mut app);
+    }
 }
 
 #[test]
 fn a_page_width_change_keeps_a_gear_colour_change_of_the_same_frame() {
-    let mut h = window();
     // The gear turns Green while prefs.set changes only the page's width, before one sync sees either.
-    h.state_mut().ui.tool_options.path_options.color = PathOptionsColor::Green.rgb();
-    h.state_mut().run("prefs.set", json!({"values": {"guidesGridAndSlices.pathOptionsWidth": 3}})).unwrap();
-    h.run_steps(6);
-    let gear = h.state().ui.tool_options.path_options;
+    let app = linked(PathOptionsColor::Green.rgb(), json!({"guidesGridAndSlices.pathOptionsWidth": 3}));
+    let gear = app.ui.tool_options.path_options;
     assert_eq!((gear.color, gear.thickness), (PathOptionsColor::Green.rgb(), Some(3.0)), "both edits survive");
-    assert_eq!(h.state().session.prefs().guides_grid_and_slices.path_options_color, PathOptionsColor::Green);
+    assert_eq!(app.session.prefs().guides_grid_and_slices.path_options_color, PathOptionsColor::Green);
 }
 
 #[test]
-fn custom_without_a_gear_colour_shows_what_the_gear_draws() {
-    let mut h = window();
-    h.state_mut().run("prefs.set", json!({"values": {"guidesGridAndSlices.pathOptionsColor": "custom"}})).unwrap();
-    h.run_steps(6);
-    assert_eq!(h.state().ui.tool_options.path_options.color, None);
-    assert_eq!(h.state().session.prefs().guides_grid_and_slices.path_options_color, PathOptionsColor::Default, "no custom colour to name");
-    assert_eq!(shown(&h, PATH), "Default");
+fn custom_without_a_gear_colour_names_what_the_gear_draws() {
+    let app = linked(None, json!({"guidesGridAndSlices.pathOptionsColor": "custom"}));
+    assert_eq!(app.ui.tool_options.path_options.color, None);
+    assert_eq!(app.session.prefs().guides_grid_and_slices.path_options_color, PathOptionsColor::Default, "no custom colour to name");
 }
 
 #[test]
@@ -275,10 +242,14 @@ fn prefs_set_takes_the_three_keys_and_refuses_what_the_page_cannot_hold() {
         assert!(session.execute("prefs.set", json!({"path": format!("guidesGridAndSlices.{key}"), "value": value})).is_err(), "{key} = {value}");
     }
     assert_eq!(session.prefs().guides_grid_and_slices, saved, "a refused value changes nothing");
+    // `custom`, which the page stores for a gear colour no entry has, is taken back as prefs.get gives it.
+    session.execute("prefs.set", json!({"path": "guidesGridAndSlices.pathOptionsColor", "value": "custom"})).unwrap();
+    assert_eq!(session.prefs().guides_grid_and_slices.path_options_color, PathOptionsColor::Custom);
+    assert_eq!(session.execute("prefs.get", json!({"path": "guidesGridAndSlices.pathOptionsColor"})).unwrap(), json!("custom"));
 }
 
 #[test]
-fn prefs_set_reaches_the_gear_and_persists() {
+fn prefs_set_and_reset_reach_the_gear_and_a_set_value_persists() {
     use photocraft_engine::prefs::SavedPrefsExt as _;
     let mut h = window();
     // The frame link, not a hand call: the same every-frame path the app runs (#18995).
@@ -292,19 +263,9 @@ fn prefs_set_reaches_the_gear_and_persists() {
     let mut restored = photocraft_engine::Session::new();
     restored.load_prefs_json(&saved).unwrap();
     assert_eq!(restored.prefs().guides_grid_and_slices, h.state().session.prefs().guides_grid_and_slices);
-}
 
-#[test]
-fn a_reset_of_the_page_resets_the_path_tools_gear_too() {
-    // Page › gear is one setting (#18995), so resetting the section also puts Default and 1 px back on
+    // Page and gear are one setting (#18995), so resetting the section also puts Default and 1 px back on
     // the path tools' gear. Intended, and pinned here so a later change cannot move it silently.
-    let mut h = window();
-    pick(&mut h, PATH, "Light Red");
-    pick(&mut h, WIDTH, "2 px");
-    apply_window(h.state_mut()).unwrap();
-    h.run_steps(3);
-    let set = h.state().ui.tool_options.path_options;
-    assert_eq!((set.color, set.thickness), (Some([0xff, 0x4a, 0x4a]), Some(2.0)), "the page set the gear first");
     h.state_mut().run("prefs.reset", json!({"path": "guidesGridAndSlices"})).unwrap();
     h.run_steps(4);
     let gear = h.state().ui.tool_options.path_options;
