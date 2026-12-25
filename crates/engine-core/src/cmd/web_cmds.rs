@@ -131,6 +131,10 @@ pub fn specs() -> Vec<CommandSpec> {
 mod tests;
 
 #[cfg(test)]
+#[path = "web_cmds/html_line_ending_tests.rs"]
+mod html_line_ending_tests;
+
+#[cfg(test)]
 #[path = "web_cmds/slice_file_name_tests.rs"]
 mod slice_file_name_tests;
 
