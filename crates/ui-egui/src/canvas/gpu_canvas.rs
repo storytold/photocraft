@@ -466,7 +466,6 @@ impl GpuCanvas {
     }
 
     /// This canvas's threshold for a deferred refresh: [`DEFER_PX`] for every real canvas.
-    #[cfg(test)]
     pub(crate) fn defer_px(&self) -> u64 {
         self.defer_px.load(Ordering::Relaxed)
     }
