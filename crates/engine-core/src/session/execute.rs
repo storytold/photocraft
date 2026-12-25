@@ -548,7 +548,7 @@ impl Session {
             && let (Some(view), Some(from)) = (view_before_mode, from)
         {
             let redo = channel_cmds::RedoView::ChangeMode { before: channel_cmds::color_count(&before), after: channel_cmds::color_count(&st.doc) };
-            channel_cmds::keep_step_view(st, from, view, Some(redo));
+            channel_cmds::keep_step_view(st, from, Some(view), Some(redo));
         }
         st.note_moved_samplers(&samplers_before);
         // The state the edit made keeps the symmetry in force, so Undo puts back one it moved and

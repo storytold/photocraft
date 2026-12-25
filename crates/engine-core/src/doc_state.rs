@@ -71,7 +71,8 @@ pub struct DocState {
     pub channel_view: channel_cmds::ChannelView,
     /// The channel views undo brings back, by the step they belong to: the ids of the history
     /// states New Channel or Calculations started from and made (#14683), and the changes to the view redo makes again, in order. View state, not history.
-    pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView, Vec<channel_cmds::RedoView>)>,
+    /// Without a view (Add Layer Mask, #31478), undo leaves the view alone.
+    pub(crate) undo_channel_views: Vec<(u64, u64, Option<channel_cmds::ChannelView>, Vec<channel_cmds::RedoView>)>,
     /// The painting symmetry of the history states a step that changed it started from or made:
     /// Delete Path of the symmetry's source (#17384), New Symmetry Path and Transform Path of the
     /// symmetry (#17381), a canvas or artboard edit that moved it, and an action's single state.
