@@ -62,16 +62,10 @@ pub(crate) fn put_tiles(device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mu
 
 /// Stage one bounded conversion batch, then copy each distinct tile to its coordinates. A single
 /// `Queue::write_texture` per tile made the CPU spend most of a large first composite preparing
-/// thousands of tiny uploads; one buffer write per conversion batch keeps the same texels and
+/// thousands of tiny uploads; one upload buffer per conversion batch keeps the same texels and
 /// preserves copy order inside the cell encoder. Narrow mask formats get zero-padded rows to meet
 /// the buffer-to-texture copy alignment requirement.
-pub(crate) fn put_tile_batch(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    encoder: &mut wgpu::CommandEncoder,
-    r: &Resident,
-    groups: &[(&[TileCoord], &[u8])],
-) -> u64 {
+pub(crate) fn put_tile_batch(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, r: &Resident, groups: &[(&[TileCoord], &[u8])]) -> u64 {
     let tile_size = TILE_SIZE as usize;
     let bpp = r.kind.bytes_per_pixel();
     let row = tile_size * bpp;
@@ -82,25 +76,28 @@ pub(crate) fn put_tile_batch(
     if staged == 0 {
         return 0;
     }
-    let mut data = Vec::with_capacity(staged);
-    for (_, bytes) in groups {
-        debug_assert_eq!(bytes.len(), row * tile_size);
-        if bytes_per_row == row {
-            data.extend_from_slice(bytes);
-        } else {
-            for source_row in bytes.chunks_exact(row) {
-                data.extend_from_slice(source_row);
-                data.resize(data.len() + bytes_per_row - row, 0);
-            }
-        }
-    }
+    // Mapped from the start and filled on all cores: gathering the tiles in a `Vec` for
+    // `Queue::write_buffer` copied them twice more on this thread and held a second upload buffer.
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("pc_tile_upload_batch"),
         size: staged as u64,
-        usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
+        usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::MAP_WRITE,
+        mapped_at_creation: true,
     });
-    queue.write_buffer(&buffer, 0, &data);
+    let jobs: Vec<_> = (0u64..).step_by(tile_stride).zip(groups).collect();
+    fx::par_map(jobs, |(start, (_, bytes))| {
+        debug_assert_eq!(bytes.len(), row * tile_size);
+        // Fails only once the device is lost; its owner notices that.
+        let Ok(mut view) = buffer.slice(start..start + tile_stride as u64).get_mapped_range_mut() else { return };
+        if bytes_per_row == row {
+            view.copy_from_slice(bytes);
+        } else {
+            for (start, source_row) in (0..).step_by(bytes_per_row).zip(bytes.chunks_exact(row)) {
+                view.slice(start..start + row).copy_from_slice(source_row);
+            }
+        }
+    });
+    buffer.unmap();
     let extent = wgpu::Extent3d { width: TILE_SIZE as u32, height: TILE_SIZE as u32, depth_or_array_layers: 1 };
     let mut offset = 0;
     for (coords, _) in groups {

@@ -1,11 +1,11 @@
 pub(super) const CANVAS_WGSL: &str = r#"
 struct View {
-    a: vec4<f32>, // screen_w, screen_h, scale (device px per doc px), pixels_per_point
+    a: vec4<f32>, // screen_w, screen_h, scale (device px per doc px), checkerboard cell side (device px; 0 = none)
     b: vec4<f32>, // doc origin x, y (device px), doc w, h (doc px)
     c: vec4<f32>, // filter mode (0 trilinear, 1 bilinear, 2 sharp, 3 nearest), lod, exact doc origin - snapped origin x, y (device px)
-    d: vec4<f32>, // unused, unused, display (0 none, 1 LUT, 2 LUT + gamut, 3 matrix/shaper), output linear
-    e: vec4<f32>, // unused rgb, gamut warning opacity
-    f: vec4<f32>, // unused rgb, 32-bit preview gain (2^exposure; 0 = off)
+    d: vec4<f32>, // checkerboard origin x, y (device px), display (0 none, 1 LUT, 2 LUT + gamut, 3 matrix/shaper), output linear
+    e: vec4<f32>, // light checkerboard cell rgb, gamut warning opacity
+    f: vec4<f32>, // dark checkerboard cell rgb, 32-bit preview gain (2^exposure; 0 = off)
     g: vec4<f32>, // gamut warning rgb, 32-bit preview 1 / gamma
     h: vec4<f32>, // cos, sin, center_doc_x, center_doc_y
 };
@@ -133,6 +133,13 @@ fn area_average(c: vec2<f32>, lod: f32) -> vec4<f32> {
     return sum;
 }
 
+// The transparency checkerboard's colour at screen pixel `p`: a light cell has its corner at the origin.
+fn checker_cell(p: vec2<f32>) -> vec3<f32> {
+    let k = floor((p - view.d.xy) / view.a.w);
+    let sum = k.x + k.y;
+    return select(view.e.rgb, view.f.rgb, sum - 2.0 * floor(sum * 0.5) > 0.5);
+}
+
 @vertex
 fn vs_tile(@builtin(vertex_index) vi: u32) -> VOut {
     // The texels are drawn from the snapped origin (crisp at 100 %), but the document's outer edge sits where the
@@ -206,7 +213,21 @@ fn fs_tile(in: VOut) -> @location(0) vec4<f32> {
         }
         col = vec4(shown * col.a, col.a);
     }
-    // Document pixels only, premultiplied: the canvas draws the checkerboard under them and the pixel grid over them.
+    if (view.a.w > 0.0) {
+        // Over the checkerboard: mixed here, in linear light, and drawn opaque. The blend state would mix the
+        // display-encoded values. Transparent pixels show their cell too, so the cells meet without a seam.
+        let under = checker_cell(p);
+        var shown = under;
+        if (col.a >= 1.0) {
+            shown = col.rgb;
+        } else if (col.a > 0.0) {
+            let over = srgb_to_linear(clamp(col.rgb / col.a, vec3(0.0), vec3(1.0)));
+            shown = linear_to_srgb(mix(srgb_to_linear(under), over, col.a));
+        }
+        if (view.d.w > 0.5) { shown = srgb_to_linear(shown); }
+        return vec4(shown, 1.0);
+    }
+    // Document pixels only, premultiplied: what is under them shows through, and the pixel grid is drawn over them.
     if (col.a <= 0.0) { discard; }
     var rgb = col.rgb;
     if (view.d.w > 0.5) {

@@ -534,6 +534,25 @@ fn reset_to_a_gradient_default_resets_the_rows_it_leaves_out() {
     assert_eq!([first[0], first[1], first[2]], [255u8, 0, 0], "the saved stops still apply");
 }
 
+/// Reset to Default on a loaded Classic gradient stroke with Smoothness 0, with a saved gradient default that leaves
+/// Smoothness out: the stroke gets the default Smoothness, as a new stroke from the same default does (#28183).
+#[test]
+fn reset_to_a_gradient_default_resets_a_loaded_smoothness() {
+    let mut app = app_with_rect();
+    app.run("layer.layerStyle.stroke", json!({"size": 4, "fillType": "gradient", "method": "classic", "smoothness": 0})).unwrap();
+    let smoothness = |app: &PhotocraftApp| the_stroke(app).fill.interpolation.map(|source| source.smoothness);
+    assert_eq!(smoothness(&app), Some(0.0));
+
+    let saved = json!({"size": 6, "fillType": "gradient", "method": "classic", "stops": [[0, "#ff0000"], [1, "#0000ff"]]});
+    app.run("layer.layerStyle.makeDefault", json!({"kind": "stroke", "params": saved})).unwrap();
+    let id = open(&mut app, Some(EffectKind::Stroke.key())).unwrap();
+    let stroke = first_of(&app, id, EffectKind::Stroke);
+    super::reset_to_default(&mut app, id, stroke);
+    ok(&mut app, id);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert_eq!(smoothness(&app), Some(photocraft_engine::layer_style::DEFAULT_SMOOTHNESS));
+}
+
 /// A stroke default naming the Gradient Fill Type with the Custom method, stops and a From that only repeats the
 /// factory gradient's first colour: the page shows the first stop the command paints from the same default, not
 /// the From the command leaves out (#24408 review).

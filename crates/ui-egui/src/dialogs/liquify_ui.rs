@@ -310,6 +310,15 @@ struct Engine {
     mask_revision: u64,
 }
 
+// FullWindowCanvas retains tiles across workspace closes. Give each opening a
+// separate revision range so its first read cannot reuse another layer's pixels.
+// Within the range the damage ring still permits partial uploads during a stroke.
+fn opening_revision() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed) << 32
+}
+
 impl Engine {
     /// Marks the proxy pixels under `doc_rect` stale and records the change for `damage`.
     fn mark(&mut self, doc_rect: Rect, mask: bool) {
@@ -501,7 +510,7 @@ impl Engine {
 
     /// The part of the picture that changed after revision `since`; `None` when it cannot tell.
     fn damage(&self, since: u64) -> Option<PixelRect> {
-        if since < self.floor {
+        if since < self.floor || since > self.revision {
             return None;
         }
         Some(self.ring.iter().filter(|(r, _)| *r > since).fold(PixelRect::default(), |acc, (_, r)| acc.union(r)))
@@ -889,19 +898,9 @@ impl LiquifyApp {
 
 /// Opens the workspace on the active layer.
 pub fn open(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<DialogId, String> {
-    crate::distort_ui::dialog_can_open(app, photocraft_engine::distort_cmds::LIQUIFY)?;
-    let (layer, mut surf, _) = crate::distort_ui::active_filter_target(app)?;
-    let doc = &app.session.active().ok_or("no document")?.doc;
-    let canvas = doc.bounds();
-    // A smart object's pixels are its filters mixed through its filter mask; OK adds the Liquify
-    // above the filters themselves, so that is what it edits.
-    if let Some(photocraft_doc::LayerContent::Smart(sm)) = doc.layer(layer).map(|l| &l.content)
-        && sm.filter_mask.is_some()
-        && let Ok(Some(filtered)) = photocraft_engine::smart_cmds::render_below_filter(doc, sm, sm.smart_filters.len())
-    {
-        surf = filtered;
-    }
-    open_on(app, layer, surf, Vec::new(), auto_cell(canvas), None)
+    let (layer, surf, target) = crate::distort_ui::dialog_source(app, photocraft_engine::distort_cmds::LIQUIFY)?;
+    let canvas = app.session.active().ok_or("no document")?.doc.bounds();
+    open_on(app, layer, surf.clone(), target, Vec::new(), auto_cell(canvas), None)
 }
 
 /// Re-opens Liquify smart filter `index` of smart object `layer` with its recorded strokes and
@@ -921,13 +920,14 @@ pub fn open_smart_filter(app: &mut PhotocraftApp, _ctx: &egui::Context, layer: L
     let surf = photocraft_engine::smart_cmds::render_below_filter(&st.doc, sm, index)
         .map_err(|e| e.to_string())?
         .ok_or("the smart object's contents are unavailable (missing linked file?)")?;
-    open_on(app, layer, surf, strokes, cell, Some(index))
+    open_on(app, layer, surf, json!("pixels"), strokes, cell, Some(index))
 }
 
 fn open_on(
     app: &mut PhotocraftApp,
     layer: LayerId,
-    surf: Surface,
+    mut surf: Surface,
+    target: Value,
     strokes: Vec<LiquifyStroke>,
     cell: f64,
     smart_filter: Option<usize>,
@@ -935,26 +935,27 @@ fn open_on(
     let st = app.session.active().ok_or("no document")?;
     let canvas = st.doc.bounds();
     let name = st.doc.layer(layer).map(|l| l.name.clone()).unwrap_or_default();
+    let params = json!({"target":target});
+    let channel = photocraft_engine::channel_cmds::gray_target(&params).is_some();
+    // Only a new smart filter edits the filtered pixels below the filter mask. A targeted
+    // layer mask or channel is edited directly, even on a smart object.
+    if !channel
+        && smart_filter.is_none()
+        && let Some(photocraft_doc::LayerContent::Smart(sm)) = st.doc.layer(layer).map(|l| &l.content)
+        && sm.filter_mask.is_some()
+        && let Ok(Some(filtered)) = photocraft_engine::smart_cmds::render_below_filter(&st.doc, sm, sm.smart_filters.len())
+    {
+        surf = filtered;
+    }
     let proxy = ProxyImage::new(&surf, canvas, PROXY_SIDE);
-    let target = if smart_filter.is_some() { json!("pixels") } else { crate::distort_ui::colour_set_target(app) };
-    // Freeze the same routing an immediate apply would use. The active layer, mask thumbnail,
-    // or selected channel can change before the held OK is processed.
-    let commit_params = crate::distort_ui::with_filter_target(json!({}), &target);
-    let commit_params = app.with_mask_target("filter.liquify", commit_params);
-    let commit_params = photocraft_engine::channel_cmds::inject_target(&app.session, "filter.liquify", commit_params);
-    let commit_target = commit_params
-        .get("target")
-        .cloned()
-        .or_else(|| photocraft_engine::color_channels::selected(&app.session).map(|colors| colors.params()))
-        .unwrap_or_else(|| json!("pixels"));
-    let colors = photocraft_engine::color_channels::explicit(&json!({"target":target}), surf.format().mode.color_channels()).map_err(|e| e.to_string())?;
+    let colors = photocraft_engine::color_channels::explicit(&params, surf.format().mode.color_channels()).map_err(|e| e.to_string())?;
     let native_proxy = colors.map(|_| crate::gallery_ui::reduce(&surf, canvas, proxy.scale as u32));
     let out = vec![[0u8; 4]; proxy.w * proxy.h];
     // A smart object's filter mask shows every filter through it, a new Liquify too, whatever is
     // selected (`smart_cmds::add_smart_filter`), over the placed pixels without any filter.
     // Otherwise a new Liquify goes through the selection; a smart filter being edited has none.
     let selection = match st.doc.layer(layer).map(|l| &l.content) {
-        Some(photocraft_doc::LayerContent::Smart(sm)) if sm.filter_mask.is_some() => sm.filter_mask.clone().map(|mask| {
+        Some(photocraft_doc::LayerContent::Smart(sm)) if !channel && sm.filter_mask.is_some() => sm.filter_mask.clone().map(|mask| {
             let placed = photocraft_engine::smart_cmds::render_below_filter(&st.doc, sm, 0).ok().flatten();
             PreviewSelection::new(mask, &proxy, placed)
         }),
@@ -981,13 +982,14 @@ fn open_on(
     let steps: Vec<LiquifyStep> = strokes.iter().filter_map(step_of).collect();
     let size = [canvas.width(), canvas.height()];
     let field = LiquifyField::from_strokes(canvas, cell, &strokes);
+    let initial = opening_revision();
     let mut engine = Engine {
         canvas,
         cell,
         field,
         proxy,
         source: surf,
-        target,
+        target: target.clone(),
         native_proxy,
         display,
         out,
@@ -996,10 +998,10 @@ fn open_on(
         preview: true,
         selection,
         running: None,
-        revision: 0,
-        floor: 0,
+        revision: initial,
+        floor: initial,
         ring: Vec::new(),
-        mask_revision: 0,
+        mask_revision: initial,
     };
     engine.upload();
     let open = LiquifyOpen::new(size, name)
@@ -1011,9 +1013,9 @@ fn open_on(
         layer,
         id: DialogId::NULL,
         smart_filter,
-        commit_target,
+        commit_target: target,
         engine: Arc::new(Mutex::new(engine)),
-        backdrop: Arc::new(Mutex::new(Backdrop { image: None, of: None, canvas, revision: 0 })),
+        backdrop: Arc::new(Mutex::new(Backdrop { image: None, of: None, canvas, revision: initial })),
         layers,
         applying: None,
         _profile_conversion: app.session.hold_profile_conversion(document),

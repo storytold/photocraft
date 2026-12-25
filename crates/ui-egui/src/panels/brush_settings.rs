@@ -8,7 +8,7 @@ use craft::ui::primitives::Revision;
 use photocraft_engine::BrushSettings;
 
 use super::brush_panel::brushes::{BrushKey, preset_params};
-use super::brush_panel::{CHECKBOX_ONLY_START, SECTIONS, section_cleared, section_flag, section_lock, section_usable};
+use super::brush_panel::{CHECKBOX_ONLY_START, SECTIONS, bitmap_document, no_brush_settings, section_cleared, section_flag, section_lock, section_usable};
 use super::brush_sections::SectionOut;
 use super::brush_settings_events::{apply_action, apply_section_events};
 use super::{brush_preview, brush_sections};
@@ -20,10 +20,10 @@ const SHAPE_DYNAMICS: usize = 1;
 const TRANSFER: usize = 6;
 
 /// The section rows for `brush`: switches from [`CHECKBOX_ONLY_START`], an enable box and a lock
-/// on every section but Brush Tip Shape. A section `tool` (with `eraser_mode`, the Eraser's Mode)
-/// does not use shows greyed and takes no input, and some show their box clear; the stored flag
+/// on every section but Brush Tip Shape. A section `tool` (with `eraser_mode`, the Eraser's Mode,
+/// and `bitmap`, a Bitmap document) does not use shows greyed and takes no input, and some show their box clear; the stored flag
 /// and lock stay ([`section_usable`], [`section_cleared`]).
-fn sections(brush: &mut BrushSettings, pressure_size: bool, pressure_opacity: bool, tool: Tool, eraser_mode: &str) -> Vec<BrushSection<usize>> {
+fn sections(brush: &mut BrushSettings, pressure_size: bool, pressure_opacity: bool, tool: Tool, eraser_mode: &str, bitmap: bool) -> Vec<BrushSection<usize>> {
     (0..SECTIONS.len())
         .map(|i| {
             let name = tl!(SECTIONS[i].0);
@@ -34,7 +34,7 @@ fn sections(brush: &mut BrushSettings, pressure_size: bool, pressure_opacity: bo
                 (false, Some(on)) => BrushSection::pane(i, name).enabled(on),
                 (false, None) => BrushSection::pane(i, name),
             }
-            .available(section_usable(tool, eraser_mode, i));
+            .available(section_usable(tool, eraser_mode, bitmap, i));
             match section_lock(brush, i) {
                 Some(lock) => row.locked(*lock),
                 None => row,
@@ -57,10 +57,10 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let pressure_size = brush_sections::pressure_toggles_shown(tool) && brush.pressure_size;
     let pressure_opacity = brush_sections::pressure_toggles_shown(tool) && brush.pressure_opacity;
     let eraser_mode = app.ui.tool_options.eraser_mode.clone();
-    let rows = sections(&mut brush, pressure_size, pressure_opacity, tool, &eraser_mode);
-    // The Eraser's Block mode erases a fixed square, so no page applies: Brush Tip Shape, which has no box to
-    // clear, shows its controls greyed too (#25421).
-    let block = !section_usable(tool, &eraser_mode, 0);
+    let bitmap = bitmap_document(app);
+    let rows = sections(&mut brush, pressure_size, pressure_opacity, tool, &eraser_mode, bitmap);
+    // A tool that uses none of the settings has no stroke to preview.
+    let no_stroke = no_brush_settings(tool);
     let can_update =
         app.session.tools.current_preset.as_deref().is_some_and(|name| app.session.tools.presets.iter().any(|p| p.name.eq_ignore_ascii_case(name)));
     // The section is bound through a copy so the pane closure can borrow the whole app.
@@ -68,27 +68,40 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // A frame can run the pane twice and egui gives a frame's input events to the first pass only: the reports of
     // every pass add up. The framework panel greys out the pane of a section that is off.
     let mut reported = SectionOut::default();
+    let pencil = tool == Tool::Pencil;
     // The stack's body can run twice in a pass, so each run builds its own panel. It fills its group's room, so the
     // pane scrolls and the strip with its buttons stays in view in a short group.
+    let shown = brush_preview::strip_brush(&before, app.stylus.pen_seen());
     let out = Stack::new().fill().show(ui, |ui, _| {
         let strip = BrushStrokeStrip::new(
             tl!("Stroke preview"),
-            Revision::of(&(brush_preview::preview_sig(&before), text)),
-            StripImage::new(|size| brush_preview::stroke_image(&before, size, text)),
+            Revision::of(&(brush_preview::preview_sig(&shown), text, no_stroke, pencil)),
+            StripImage::new(|size| {
+                if no_stroke {
+                    egui::ColorImage::filled(size, egui::Color32::TRANSPARENT)
+                } else if pencil {
+                    brush_preview::stroke_image(&brush_preview::pencil_brush(&shown), size, text)
+                } else {
+                    brush_preview::stroke_image(&shown, size, text)
+                }
+            }),
         );
         let panel = BrushSettingsPanel::new(tl!("Brush Settings"), &rows, Bind::bound(&mut section)).link_row().strip(strip);
         let panel = if can_update { panel.can_update() } else { panel };
         panel.show(ui, |ui, _, section| {
-            // The Eraser's page the mode does not use stays greyed even when it was selected before the mode changed
-            // (the pane only greys itself while its own flag is off, and Pencil keeps the flag). The Mixer Brush's
-            // retained panes keep taking input, as before.
-            if block || (tool == Tool::Eraser && !section_usable(tool, &eraser_mode, *section)) {
+            // A page the tool or mode does not use stays greyed even when it was selected before the tool or mode
+            // changed (the pane only greys itself while its own box is clear, and Brush Tip Shape has no box). The
+            // Mixer Brush's retained panes keep taking input, as before.
+            if tool != Tool::MixerBrush && !section_usable(tool, &eraser_mode, bitmap, *section) {
                 ui.disable();
             }
             reported.merge(brush_sections::section_body(app, ui, &mut brush, *section, tool));
         })
     });
     app.ui.brush_section = section;
+    if let Some(alert) = &reported.out_of_range {
+        crate::tools::option_cells::range_alert(app, ui, alert);
+    }
     if let Some((name, nth)) = reported.picked.as_ref().and_then(BrushKey::preset_name) {
         super::brush_panel::run_or_status(app, "brush.presets.setCurrent", preset_params(name, nth));
     }
@@ -110,3 +123,15 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     super::brush_panel::commit_keyed(app, &before, &brush, reported.key);
 }
+
+#[cfg(test)]
+#[path = "brush_settings_rows_per_tool_tests.rs"]
+mod brush_settings_rows_per_tool_tests;
+
+#[cfg(test)]
+#[path = "brush_settings_invalid_entry_alert_tests.rs"]
+mod brush_settings_invalid_entry_alert_tests;
+
+#[cfg(test)]
+#[path = "brush_settings_pencil_preview_tests.rs"]
+mod brush_settings_pencil_preview_tests;
