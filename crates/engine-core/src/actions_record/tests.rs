@@ -359,14 +359,18 @@ fn recorded_edit_targets_a_named_nonactive_type_layer_on_another_document() {
 }
 
 #[test]
-fn liquify_on_pixels_records_no_target() {
+fn workspace_filters_on_pixels_record_no_target() {
     let s = session();
     let before = super::Before::capture(&s);
-    let strokes = json!([{"tool": "forwardWarp"}]);
-    let recorded = super::portable(&s, "filter.liquify", json!({"strokes": strokes, "target": "pixels"}), &before);
-    assert_eq!(recorded, json!({"strokes": strokes}), "a step on plain pixels follows the panel target at replay");
-    let mask = json!({"strokes": strokes, "target": "mask"});
-    assert_eq!(super::portable(&s, "filter.liquify", mask.clone(), &before), mask, "a mask target stays");
+    for (id, params) in [("filter.liquify", json!({"strokes": [{"tool": "forwardWarp"}]})), ("filter.cameraRaw", json!({"exposure": 1.0}))] {
+        let on = |target: &str| {
+            let mut p = params.clone();
+            p["target"] = json!(target);
+            p
+        };
+        assert_eq!(super::portable(&s, id, on("pixels"), &before), params, "{id}: a step on plain pixels follows the panel target at replay");
+        assert_eq!(super::portable(&s, id, on("mask"), &before), on("mask"), "{id}: a mask target stays");
+    }
     let other = json!({"target": "pixels"});
     assert_eq!(super::portable(&s, "edit.fill", other.clone(), &before), other, "other commands keep theirs");
 }
