@@ -69,6 +69,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         REPLACE_COLOR => replace_color(app, params),
         RADIAL_BLUR => radial_blur(params),
         HDR_TONING => hdr_toning(params),
+        "filter.stylize.wind" => wind(params),
         _ if crate::blur_pins::handles(command) => {
             if let Some((kind, bounds, start)) = crate::blur_pins::initial(app, command) {
                 let canvas = crate::blur_pins::canvas_bounds(app).unwrap_or(bounds);
@@ -81,6 +82,22 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
     // the user sets.
     if photocraft_engine::smart_cmds::is_blur_gallery(command) {
         params.retain(|p| p.key != photocraft_engine::smart_cmds::PIN_SPACE);
+    }
+}
+
+/// Wind's Method and Direction show all choices at once.
+fn wind(params: &mut [Param]) {
+    for (key, choices) in [
+        ("method", vec![("wind", tl!("Wind")), ("blast", tl!("Blast")), ("stagger", tl!("Stagger"))]),
+        ("direction", vec![("fromRight", tl!("From the Right")), ("fromLeft", tl!("From the Left"))]),
+    ] {
+        retype(params, key, |old| {
+            let default = match old {
+                ParamKind::Choice { default, .. } => default.clone(),
+                _ => None,
+            };
+            ParamKind::radio(choices.into_iter().map(|(id, label)| (id.to_owned(), Label::from(label))).collect(), default)
+        });
     }
 }
 

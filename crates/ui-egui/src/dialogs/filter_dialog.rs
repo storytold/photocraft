@@ -1032,6 +1032,10 @@ fn fade_reset(reset: &DialogFields, fields: &mut DialogFields, opening: &FadeKey
 #[path = "fade_reset_tests.rs"]
 mod fade_reset_tests;
 
+#[cfg(test)]
+#[path = "wind_radio_tests.rs"]
+mod wind_radio_tests;
+
 /// The dialog's title: the command's label without its ellipsis.
 pub(crate) fn title_of(label: &str) -> Label {
     Label::from(crate::i18n::t(label).trim_end_matches('…').to_string())
