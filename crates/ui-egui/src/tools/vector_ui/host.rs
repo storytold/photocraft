@@ -621,8 +621,14 @@ fn edit_draft(app: &mut PhotocraftApp, edit: EditEvent<EditSubpath>) -> bool {
                 // The anchors a save put into the document go too (#33131).
                 while app.ui.pen.as_ref().is_some_and(|p| p.saved) {
                     drop_draft(app);
-                    if pen_resume_on_undo(app) != Ok(true) {
-                        break;
+                    match pen_resume_on_undo(app) {
+                        Ok(true) => {}
+                        Ok(false) => break,
+                        Err(e) => {
+                            app.ui.status = e;
+                            app.ui.status_error = true;
+                            break;
+                        }
                     }
                 }
                 drop_draft(app);

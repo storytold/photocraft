@@ -132,7 +132,9 @@ fn a_refused_path_stops_the_save_and_stays_with_the_pen() {
     let (mut app, file) = app(craft::draw::ui::VectorMode::Path);
     three_anchors(&mut app);
     app.ui.pen.as_mut().unwrap().draft.knots[1].anchor.x = 1e40;
+    let steps = app.session.active().unwrap().history.past_len();
     assert!(app.save_automation(Some("x.psd".into())).is_err());
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps);
     assert!(file.borrow().is_empty());
     assert_eq!(app.ui.pen.as_ref().map(|p| p.draft.knots.len()), Some(3));
 }
@@ -144,7 +146,9 @@ fn a_shape_being_drawn_stays_one_layer_across_a_save() {
     let layers = app.session.active().unwrap().doc.layers.len();
     three_anchors(&mut app);
     app.save_automation(Some("x.psd".into())).unwrap();
-    assert_eq!(photocraft_io::import("x.psd", &file.borrow()).unwrap().document.layers.len(), layers + 1, "the file has the shape layer");
+    let saved = photocraft_io::import("x.psd", &file.borrow()).unwrap().document;
+    let anchors = saved.layers.iter().find_map(|l| if let photocraft_doc::LayerContent::Shape(s) = &l.content { Some(counts(&s.path.subpaths)) } else { None });
+    assert_eq!((saved.layers.len(), anchors), (layers + 1, Some(vec![3])), "the file has the shape layer");
     click(&mut app, 10.0, 30.0);
     let st = app.session.active().unwrap();
     assert!(app.ui.pen.is_none(), "the click on the first anchor closed the path");

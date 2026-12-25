@@ -621,7 +621,9 @@ impl ActionRunner for ShellRunner<'_> {
             "select.findLayers" | "select.isolateLayers" | "select.allLayers" => app.run_typed(id, p.clone()),
             // The Mixer Brush's switches need the Mixer Brush selected, as their keys do (#13056).
             _ if crate::paint_mouse::is_mixer_toggle(id) => crate::paint_mouse::run_mixer_toggle(app, id, p.clone()),
-            _ if actions_cmds::saves_smart_contents(&app.session, id) => app.session.execute(actions_cmds::SAVE_CONTENTS, json!({})),
+            _ if actions_cmds::saves_smart_contents(&app.session, id) => {
+                crate::vector_ui::save_draft(app).map_err(EngineError::Other).and_then(|()| app.session.execute(actions_cmds::SAVE_CONTENTS, json!({})))
+            }
             _ if actions_cmds::shell_save_command(id) => {
                 // Write synchronously, so the next step doesn't meet a document locked by a
                 // background save.
