@@ -15,7 +15,7 @@
 use craft_psd::descriptor::{Descriptor, Id, UnicodeString, Value, VersionedDescriptor};
 use std::sync::Arc;
 
-use photocraft_doc::{Document, NamedPath, Path, PathSymmetry, PsdGlobalBlock};
+use photocraft_doc::{ClippingPath, Document, NamedPath, Path, PathSymmetry, PsdGlobalBlock};
 
 /// The global block's key.
 const PTHS: [u8; 4] = *b"pths";
@@ -116,11 +116,24 @@ fn symmetry_of(sym: &Descriptor, path: &Path, active: bool) -> PathSymmetry {
     PathSymmetry { preset: preset.map(str::to_owned), stored_count, active }
 }
 
+/// Resource 2999 and the saved path resources use the same legacy Pascal names.
+pub(crate) fn clipping_name_matches(name: &str, legacy: &[u8]) -> bool {
+    name == String::from_utf8_lossy(legacy) || craft_psd::resources::encode_legacy_name(name) == legacy
+}
+
+fn unique_path(paths: &[NamedPath], matches: impl Fn(&str) -> bool) -> Option<usize> {
+    let mut found = paths.iter().enumerate().filter(|(_, p)| matches(&p.name));
+    let (index, _) = found.next()?;
+    found.next().is_none().then_some(index)
+}
+
 /// Applies the opened file's `pths` block to the saved paths: their Unicode names and which of
 /// them are symmetry paths, and the active one. `ordinals[i]` is the position among the file's
 /// saved path resources of `paths[i]` (a resource that did not decode has no path).
-pub(crate) fn apply(blocks: &[PsdGlobalBlock], ordinals: &[usize], paths: &mut [NamedPath]) {
+pub(crate) fn apply(blocks: &[PsdGlobalBlock], ordinals: &[usize], paths: &mut [NamedPath], clipping: Option<&mut ClippingPath>) {
     let Some(d) = kept(blocks) else { return };
+    // Identify the clipping path before the Unicode names replace the resource names.
+    let clipped = clipping.as_ref().and_then(|c| unique_path(paths, |name| name == c.name));
     let entries = list(&d);
     let selected = match d.get(SELECTED) {
         Some(Value::Integer(i)) => usize::try_from(*i).ok(),
@@ -134,6 +147,15 @@ pub(crate) fn apply(blocks: &[PsdGlobalBlock], ordinals: &[usize], paths: &mut [
         if let Some(sym) = entry.get(SYMMETRY).and_then(object) {
             path.symmetry = Some(symmetry_of(sym, &path.path, selected == Some(ordinal)));
         }
+    }
+    // A name such as "?rta" may represent more than one path. Only relink when the
+    // same path uniquely matches the Pascal name on both sides of the rename.
+    if let (Some(c), Some(i)) = (clipping, clipped)
+        && let Some(path) = paths.get(i)
+        && path.name != c.name
+        && unique_path(paths, |name| clipping_name_matches(name, c.name.as_bytes())) == Some(i)
+    {
+        c.name.clone_from(&path.name);
     }
 }
 
@@ -228,6 +250,23 @@ pub(crate) fn with_block(doc: &Document, blocks: Vec<PsdGlobalBlock>, add_plain:
         out.push((*b"8BIM", PTHS, Arc::new(data)));
     }
     out
+}
+
+#[test]
+fn the_clipping_path_follows_only_a_unique_legacy_name() {
+    let restore = |legacy: [&str; 2], unicode: [&str; 2]| {
+        let named = |name: &str| NamedPath { name: name.into(), ..Default::default() };
+        let data = export(&[], &unicode.map(named), true).unwrap();
+        let mut paths = legacy.map(named);
+        let mut clip = ClippingPath { name: "?rta".into(), flatness: 1.5 };
+        apply(&[(*b"8BIM", PTHS, Arc::new(data))], &[0, 1], &mut paths, Some(&mut clip));
+        assert_eq!(paths.each_ref().map(|p| p.name.as_str()), unicode);
+        clip.name
+    };
+    assert_eq!(restore(["Other", "?rta"], ["Other", "Črta"]), "Črta");
+    assert_eq!(restore(["?rta", "?rta"], ["Črta", "Šrta"]), "?rta");
+    assert_eq!(restore(["Other", "?rta"], ["Šrta", "Črta"]), "?rta");
+    assert_eq!(restore(["Other", "?rta"], ["Črta", "Unrelated"]), "?rta");
 }
 
 #[cfg(test)]

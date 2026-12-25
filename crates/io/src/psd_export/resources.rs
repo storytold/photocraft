@@ -1,4 +1,5 @@
 use super::{Document, GlobalLayerMask, ImageResource, TaggedBlock};
+use crate::path_symmetry_map::clipping_name_matches;
 
 pub(crate) fn legacy_name(s: &str) -> Vec<u8> {
     craft_psd::resources::encode_legacy_name(s)
@@ -63,9 +64,9 @@ pub(crate) fn path_resources(doc: &Document, warnings: &mut Vec<String>) -> Vec<
         out.push(ImageResource::new(WORK_PATH, path_to_records(wp, w, h).to_bytes()));
     }
     let raw_clip = doc.metadata.psd_resources.iter().find(|(id, _, _)| *id == CLIPPING_PATH);
-    let raw_name = raw_clip.map(|(_, _, d)| String::from_utf8_lossy(craft_psd::path::clipping_path_name(d).unwrap_or_default()).into_owned());
+    let raw_name = raw_clip.map(|(_, _, d)| craft_psd::path::clipping_path_name(d).unwrap_or_default());
     if let Some(c) = &doc.clipping_path
-        && raw_name.as_deref() != Some(c.name.as_str())
+        && raw_name.is_none_or(|name| !clipping_name_matches(&c.name, name))
     {
         // Pascal name, then flatness as 16.16 fixed (best effort; see vector_map docs).
         out.push(ImageResource::new(CLIPPING_PATH, craft_psd::path::clipping_path_resource(&c.name, c.flatness)));
@@ -85,8 +86,8 @@ pub(crate) fn keep_imported_resource(doc: &Document, id: u16, data: &[u8]) -> bo
     }
     // A preserved clipping-path resource is only valid while it names the current one.
     if id == crate::vector_map::CLIPPING_PATH {
-        let raw_name = String::from_utf8_lossy(craft_psd::path::clipping_path_name(data).unwrap_or_default());
-        return doc.clipping_path.as_ref().is_some_and(|c| c.name == raw_name);
+        let raw_name = craft_psd::path::clipping_path_name(data).unwrap_or_default();
+        return doc.clipping_path.as_ref().is_some_and(|c| clipping_name_matches(&c.name, raw_name));
     }
     true
 }
@@ -97,7 +98,7 @@ pub(crate) fn keep_imported_resource(doc: &Document, id: u16, data: &[u8]) -> bo
 pub(crate) fn imported_clipping_flatness_edit(doc: &Document) -> Option<f32> {
     let c = doc.clipping_path.as_ref()?;
     let (_, _, data) = doc.metadata.psd_resources.iter().rfind(|(id, _, data)| {
-        *id == crate::vector_map::CLIPPING_PATH && craft_psd::path::clipping_path_name(data).is_some_and(|name| c.name == String::from_utf8_lossy(name))
+        *id == crate::vector_map::CLIPPING_PATH && craft_psd::path::clipping_path_name(data).is_some_and(|name| clipping_name_matches(&c.name, name))
     })?;
     (c.flatness != crate::vector_map::clipping_flatness(data)).then_some(c.flatness)
 }
@@ -133,4 +134,20 @@ pub(crate) fn global_block(signature: [u8; 4], key: [u8; 4], data: &[u8]) -> Tag
     tb.signature = signature;
     tb.padding = Some(vec![0; (4 - data.len() % 4) % 4]);
     tb
+}
+
+#[test]
+fn a_unicode_clipping_path_keeps_the_pascal_name_and_fill_rule() {
+    use photocraft_doc::{ClippingPath, ColorMode, NamedPath, SampleType, Size};
+    let id = crate::vector_map::CLIPPING_PATH;
+    let mut d = Document::new("paths", Size::new(10, 10), ColorMode::Rgb, SampleType::U8);
+    d.paths.push(NamedPath { name: "Črta".into(), ..Default::default() });
+    d.clipping_path = Some(ClippingPath { name: "Črta".into(), flatness: 1.0 });
+    let data = b"\x04?rta\x00\x01\x00\x00\x00\x00\x00\x01";
+    d.metadata.psd_resources.push((id, String::new(), std::sync::Arc::new(data.to_vec())));
+    assert!(keep_imported_resource(&d, id, data));
+    assert!(!path_resources(&d, &mut Vec::new()).iter().any(|r| r.id == id));
+    assert_eq!(imported_clipping_flatness_edit(&d), None);
+    d.clipping_path.as_mut().unwrap().flatness = 2.5;
+    assert_eq!(imported_resource_data(id, data, imported_clipping_flatness_edit(&d)), b"\x04?rta\x00\x02\x80\x00\x00\x00\x00\x01");
 }
