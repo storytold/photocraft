@@ -1380,7 +1380,7 @@ fn toggle_japanese_feature(s: &mut Session, p: &Value, tag: &'static str) -> Res
     let on = p.get("on").and_then(Value::as_bool).unwrap_or_else(|| !cur.unwrap_or(false));
     with_text_targets(s, p, "Change OpenType Feature", |t, (a, b)| {
         style_range(t, a.min(b), a.max(b), &|style| {
-            if language_is_japanese(style.language.as_deref()) {
+            if language_is_japanese(style.language.as_deref()) && face_has_feature(style, tag) {
                 set_feature(style, tag, on);
             }
         });
