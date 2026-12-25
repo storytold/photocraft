@@ -654,8 +654,9 @@ fn reopen_without(app: &mut PhotocraftApp, shown: &RawOpen, settings: &CameraRaw
         app.raw_shelf.push(held);
     }
     close_raws(app, gone);
-    // The next raw shown takes the status line for its sidecar.
+    // The next raw shown takes the status line for its sidecar: `open_raw_with` gives it back.
     let status = app.ui.status.clone();
+    app.raw_done_status = Some(status.clone());
     crate::notices::error(app, status);
     let ctx = app.ctx().clone();
     super::dismiss(app, &ctx);
