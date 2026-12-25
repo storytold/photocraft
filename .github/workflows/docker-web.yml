@@ -26,7 +26,7 @@ jobs:
     # Pull requests from forks get no secrets, so they cannot pull the base images.
     if: >-
       github.repository == 'storytold/photocraft' &&
-      (github.event_name != 'pull_request' || github.event.label.name == 'run-ci' || ((github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (contains(github.event.pull_request.labels.*.name, 'full-ci') || (startsWith(github.head_ref, 'integration-') && github.event.pull_request.head.repo.full_name == github.repository)))) &&
+      (github.event_name != 'pull_request' || github.event.label.name == 'run-ci' || ((github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (contains(github.event.pull_request.labels.*.name, 'full-ci') || ((startsWith(github.head_ref, 'autocraft-train/') || startsWith(github.head_ref, 'integration-')) && github.event.pull_request.head.repo.full_name == github.repository)))) &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 120

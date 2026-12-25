@@ -100,6 +100,8 @@ def lint_command():
 
 
 CI_JOBS = ('git-sources', 'platforms', 'gate', 'windows', 'test-without-heif', 'web')
+# These skip on main when the pull request already tested the pushed files.
+TESTS = ('gate', 'windows', 'test-without-heif', 'web')
 # Only `full-ci` starts these.
 LABEL_ONLY = ('nightly-macos.yml',)
 REPO = 'storytold/photocraft'
@@ -124,7 +126,8 @@ def condition_of(job):
     return scalar(['>-', *('  ' + line.strip() for line in job['if'][1:])]) if job['if'][0].startswith('>-') else scalar(job['if'])
 
 
-def runs(condition, event='pull_request', branch='fix', repo=REPO, labels=(), action='synchronize', label=None):
+def runs(condition, event='pull_request', branch='fix', repo=REPO, labels=(), action='synchronize', label=None, base='main',
+         reused='', attempt=1):
     """Whether a job's `if:` holds for this event, with every job it needs successful and selected."""
     text = condition.removeprefix('${{').removesuffix('}}').strip()
     pr = event == 'pull_request'
@@ -134,13 +137,16 @@ def runs(condition, event='pull_request', branch='fix', repo=REPO, labels=(), ac
         'github.event.label.name': label or '',
         'github.event.action': action if pr else '',
         'github.event_name': event,
+        'github.base_ref': base if pr else '',
+        'github.run_attempt': attempt,
+        'needs.reuse.outputs.run': reused,
         'github.repository': REPO,
         'github.ref': 'refs/heads/main' if event == 'push' else 'refs/pull/1/merge',
         'github.head_ref': branch if pr else '',
     }
-    text = re.sub(r"needs\.[\w-]+\.(?:outputs\.\w+|result)", "'true'", text)
     for name, value in values.items():
         text = re.sub(re.escape(name) + r'(?![\w.])', lambda _: repr(value), text)
+    text = re.sub(r"needs\.[\w-]+\.(?:outputs\.\w+|result)", "'true'", text)
     text = re.sub(r"(?<!')\btrue\b(?!')", 'True', text)
     text = re.sub(r'\binputs\.\w+', 'False', text)
     text = text.replace('&&', ' and ').replace('||', ' or ')
@@ -186,8 +192,22 @@ class FullCiOnRequest(unittest.TestCase):
 
     def test_a_merge_batch_of_this_repository_runs_without_the_label(self):
         labelled = {job for job in self.started(labels=('full-ci',)) if job[0] not in LABEL_ONLY}
-        self.assertEqual(self.started(branch='integration-photocraft-1'), labelled)
-        self.assertEqual(self.started(branch='integration-photocraft-1', repo='someone/photocraft'), set())
+        for branch in ('autocraft-train/0123abcd', 'integration-photocraft-1'):
+            with self.subTest(branch=branch):
+                self.assertEqual(self.started(branch=branch), labelled)
+                self.assertEqual(self.started(branch=branch, repo='someone/photocraft'), set())
+
+    def test_only_a_run_against_main_reports_the_required_check(self):
+        self.assertTrue(runs(job_if('tested'), labels=('full-ci',)))
+        self.assertFalse(runs(job_if('tested'), labels=('full-ci',), base='release'))
+
+    def test_main_skips_its_tests_only_when_the_pull_request_ran_them(self):
+        for job in TESTS:
+            with self.subTest(job=job):
+                self.assertFalse(runs(job_if(job), event='push', reused='https://github.com/run'))
+                self.assertTrue(runs(job_if(job), event='push'))
+        self.assertTrue(runs(job_if('reuse'), event='push'))
+        self.assertFalse(runs(job_if('reuse'), event='push', attempt=2), 'a second attempt tests everything')
 
     def test_main_manual_and_nightly_runs_are_complete(self):
         for event in ('push', 'workflow_dispatch'):
