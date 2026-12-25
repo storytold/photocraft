@@ -451,6 +451,7 @@ pub struct PhotocraftApp {
     last_stroke_history: Option<canvas::strokes::StrokeHistory>,
     last_pencil_auto_erase: Option<canvas::strokes::PencilAutoEraseEndpoint>,
     /// Position and pen pressure at the last stroke's endpoint: ⇧-click interpolates from them (#178, #2827).
+    /// Its pen tilt is `Stylus::stroke_end_tilt`.
     last_stroke_end: Option<(DocId, [f64; 3])>,
     pencil_auto_erase_chain: Option<canvas::strokes::PencilAutoEraseChain>,
     /// Control+Alt-drag brush resize in progress (`brush_resize`, #231).

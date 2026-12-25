@@ -448,8 +448,8 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     // A 1 px pencil line depends on the pixels, not where inside the pixel the click landed
     // (#4071). Snap both ends of the stroke to the aliased tip's grid.
     let (x, y) = snap_aliased_tip(app, tool, at[0], at[1]);
-    // ⇧-click connects to the last endpoint, including its pen pressure (#2827), so the renderer
-    // interpolates size and opacity across the segment. A "Choose an object" press is no stroke: it
+    // ⇧-click connects to the last endpoint, including its pen pressure (#2827) and tilt (#28524), so the
+    // renderer interpolates size and opacity across the segment. A "Choose an object" press is no stroke: it
     // takes no anchor, so a ⇧-click stays the click and never becomes a rectangle (#17620).
     let connects = crate::stroke_constraint::connects(tool) && !crate::adjustment_brush::choosing(app, tool);
     let from = if mods.shift && connects {
@@ -506,7 +506,7 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     crate::selection_brush_preview::clear(app);
     app.stylus.begin_stroke();
     if from.is_some() {
-        app.stylus.record_point();
+        app.stylus.connect_line();
     }
     crate::panels::region_versions::stroke_begins(app);
     app.live_stroke = if strokes_live(tool) { begin_live_stroke(app, &stroke) } else { None };
