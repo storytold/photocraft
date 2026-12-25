@@ -47,6 +47,29 @@ fn keypad_enter_as_commit(ctx: &egui::Context, raw: &mut egui::RawInput) {
     }
 }
 
+/// Takes the presses of Ctrl+Shift+Backspace and Ctrl+Shift+Delete out of `raw`, off the Mac: while text is edited they
+/// change nothing in the reference application (#28596). Left in, one press both deletes in the editor and runs the
+/// fill shortcut on the whole layer. On Windows egui-winit reports the Delete chord as a Cut, which it sends with Shift
+/// held for no other key.
+pub(crate) fn drop_ctrl_shift_deletes(ctx: &egui::Context, raw: &mut egui::RawInput) {
+    if craft::keymap::egui::platform(ctx).is_mac() {
+        return;
+    }
+    let ctrl_shift = |m: egui::Modifiers| m.command && m.shift && !m.alt;
+    // The modifiers held at each event: last frame's, updated as the events report changes.
+    let mut held = ctx.input_for(raw.viewport_id, |i| i.modifiers);
+    raw.events.retain(|event| {
+        if let egui::Event::ModifiersChanged(m) | egui::Event::Key { modifiers: m, .. } = event {
+            held = *m;
+        }
+        !match event {
+            egui::Event::Key { key: egui::Key::Backspace | egui::Key::Delete, pressed: true, .. } => ctrl_shift(held),
+            egui::Event::Cut => cfg!(target_os = "windows") && ctrl_shift(held),
+            _ => false,
+        }
+    });
+}
+
 fn editor_keyboard_key() -> egui::Id {
     egui::Id::unique("photocraft.type-editor-keyboard")
 }
@@ -72,7 +95,7 @@ pub(crate) fn clear_editor_keyboard(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove_temp::<egui::ViewportId>(editor_keyboard_key()));
 }
 
-/// [`keypad_enter_commits`] for the document windows: the app's `raw_input_hook` runs for the main window only (#16897).
+/// [`keypad_enter_commits`] and [`drop_ctrl_shift_deletes`] for the document windows: the app's `raw_input_hook` runs for the main window only (#16897).
 /// It must be added ahead of the runtime's plugin (`app::framework::install`), whose input hook routes the keys.
 pub(crate) struct WindowKeypadEnter;
 
@@ -85,6 +108,7 @@ impl egui::Plugin for WindowKeypadEnter {
         let viewport = input.viewport_id;
         if viewport != egui::ViewportId::ROOT && ctx.data(|d| d.get_temp::<egui::ViewportId>(editor_keyboard_key())) == Some(viewport) {
             keypad_enter_as_commit(ctx, input);
+            drop_ctrl_shift_deletes(ctx, input);
         }
     }
 }
