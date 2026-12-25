@@ -133,6 +133,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     // A dialog automation drove previews only what the policy lets it confirm: the preview reads
     // the same files (a Displace map, a Color Lookup file) and the client can screenshot it.
     let refused = crate::automation_preview::refusal(app, id, &cmd, &params);
+    let gate = crate::automation_preview::gate(app, id);
     let st = app.session.documents().get(idx)?;
     let bounds = st.doc.bounds();
     // Fade previews at full size: it blends one area, like OK does, and has no proxy (#8230).
@@ -210,19 +211,21 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
                 let t0 = crate::gpu_canvas::now_ms();
                 let result = match fade {
                     Some(fade) => fade.and_then(|f| f.render().ok()),
-                    None => crate::filter_dialog::preview_document_for_target(
-                        &doc,
-                        task.path.as_deref(),
-                        task.active,
-                        &task.command,
-                        &task.params,
-                        task.k,
-                        Some(cancel),
-                        task.target,
-                        &documents,
-                        &color,
-                        Some(task.tool_colors),
-                    ),
+                    None => photocraft_engine::smart_cmds::with_source_context(task.path.as_deref(), gate, || {
+                        crate::filter_dialog::preview_document_for_target(
+                            &doc,
+                            task.path.as_deref(),
+                            task.active,
+                            &task.command,
+                            &task.params,
+                            task.k,
+                            Some(cancel),
+                            task.target,
+                            &documents,
+                            &color,
+                            Some(task.tool_colors),
+                        )
+                    }),
                 }
                 .filter(|_| !cancel.cancelled())
                 .map(|doc| {
@@ -258,19 +261,21 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         let t0 = crate::gpu_canvas::now_ms();
         let computed = match fade_job(app, &request) {
             Some(fade) => fade.and_then(|f| f.render().ok()),
-            None => crate::filter_dialog::preview_document_for_target(
-                &doc,
-                request.path.as_deref(),
-                request.active,
-                &request.command,
-                &request.params,
-                request.k,
-                None,
-                request.target,
-                &documents,
-                &app.session.color().settings,
-                Some(request.tool_colors),
-            ),
+            None => photocraft_engine::smart_cmds::with_source_context(request.path.as_deref(), gate, || {
+                crate::filter_dialog::preview_document_for_target(
+                    &doc,
+                    request.path.as_deref(),
+                    request.active,
+                    &request.command,
+                    &request.params,
+                    request.k,
+                    None,
+                    request.target,
+                    &documents,
+                    &app.session.color().settings,
+                    Some(request.tool_colors),
+                )
+            }),
         }
         .map(|doc| {
             let buffer = photocraft_compose::flatten(&doc);
@@ -320,14 +325,14 @@ fn can_preview_fast(app: &PhotocraftApp, request: &crate::filter_dialog::FilterP
 
 const FADE: &str = "edit.fade";
 
-/// The preview session of `key`: everything that makes two requests the same target at any scale (document,
-/// revision, active layer, dialog and its open, the channel target, the addressed document, layer and mask or
+/// The preview session of `key`: everything that makes two requests the same target at any scale (document, its
+/// file, revision, active layer, dialog and its open, the channel target, the addressed document, layer and mask or
 /// filter mask of the parameters, sources, command, tool colours and Match Color's source layer), not the other
 /// parameters and not `k`. A frame of another session is foreign to the dialog's preview.
 pub(crate) fn session_of(key: &crate::filter_dialog::FilterPreviewKey) -> PreviewSession {
     let layer = key.active.map_or(0, |l| l.0 + 1);
     let addressed = ["document", "layer", "target", "sourceLayer"].map(|name| key.params.get(name));
-    let target = format!("{:?}|{:?}|{}|{:?}|{:?}", key.target, key.sources, key.command, key.tool_colors, addressed);
+    let target = format!("{:?}|{:?}|{:?}|{}|{:?}|{:?}", key.path, key.target, key.sources, key.command, key.tool_colors, addressed);
     PreviewSession::new(key.doc.0, key.revision, layer).and(key.dialog.value()).and(key.open).and(settings_hash(&[target.as_bytes()]))
 }
 
