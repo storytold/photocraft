@@ -198,6 +198,40 @@ fn filter_mask_target_keeps_the_image_based_sample() {
     assert_eq!(app.session.tools.foreground, want);
 }
 
+/// One selected colour channel gives its own value in every Sample mode, in an inactive document too, and the composite
+/// gives the colour again (#32967).
+#[test]
+fn a_selected_colour_channel_supplies_its_value() {
+    let level = |v: f32| (v * 255.0).round();
+    let mut app = app_with_mask(false);
+    app.run("channel.target.composite", json!({})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#dc1e1e"})).unwrap();
+    let key = crate::state::ViewKey::first(app.session.documents()[0].doc.id);
+    for (channel, want) in [("Red", [220.0; 3]), ("Blue", [30.0; 3]), ("composite", [220.0, 30.0, 30.0])] {
+        app.run("channel.target", json!({ "channel": channel })).unwrap();
+        for mode in ["all", "current", "currentAndBelow"] {
+            set_source(&mut app, mode);
+            app.run("tools.setColors", json!({"foreground": "#222222"})).unwrap();
+            click(&mut app, 4.5, 4.5, Modifiers::NONE);
+            let [r, g, b, _] = app.session.tools.foreground;
+            assert_eq!([r, g, b].map(level), want, "{channel} {mode}");
+            let (rgb, _) = super::inactive_pick(&app, key, [4.5, 4.5]).unwrap();
+            assert_eq!(rgb.map(level), want, "inactive {channel} {mode}");
+        }
+    }
+    // A new adjustment layer with a mask targets that mask, yet the selected Red row still shows its channel.
+    app.run("channel.target", json!({ "channel": "Red" })).unwrap();
+    app.run("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+    assert!(app.ui.mask_target);
+    set_source(&mut app, "all");
+    app.run("tools.setColors", json!({"foreground": "#222222"})).unwrap();
+    click(&mut app, 4.5, 4.5, Modifiers::NONE);
+    let [r, g, b, _] = app.session.tools.foreground;
+    assert_eq!([r, g, b].map(level), [220.0; 3], "Red with an adjustment layer's mask targeted");
+    let (rgb, _) = super::inactive_pick(&app, key, [4.5, 4.5]).unwrap();
+    assert_eq!(rgb.map(level), [220.0; 3], "inactive Red with an adjustment layer");
+}
+
 /// Out-of-canvas and non-finite points leave both swatches intact.
 #[test]
 fn invalid_mask_samples_leave_both_swatches_unchanged() {
