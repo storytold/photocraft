@@ -212,7 +212,7 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// the active document's `Tracked` revision, #15709), a pending crop's rows and the background colour they show, the Smart Filter row picked on its own and what it is asked to do in its next
 /// pass (open a row for renaming, end the open rename, focus its Name filter, reveal a layer, follow the Move tool's pick) and whether Remove
 /// strokes wait, which shuts the panel (#12545), the Info panel the pointer's document pixel, the zoom and the Eyedropper's Sample
-/// Size it samples at, the Crop tool's frame size, Gradient drag readings, the Zoom hint inputs and whether the Type tool has a text edit open;
+/// Size it samples at, the Crop tool's frame size, Gradient drag readings, the Zoom and Hand hint inputs and whether the Type tool has a text edit open;
 /// the Clone Source panel the pairing at the last hover point, the
 /// Modifier Keys panel the latched keys, which their use releases, the Properties panel the colour its well's open
 /// Color Picker previews, the answer that picker left and whether a job holds the active document, the Histogram the adjustment preview it counts and the
@@ -275,7 +275,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             let gradient = (app.ui.tool == Tool::Gradient && drag.started).then(|| {
                 (drag.from.map(|from| from.map(f32::to_bits)), drag.to.map(f32::to_bits), drag.redraw.is_some(), app.ui.tool_options.gradient_classic)
             });
-            // The Zoom tool's hint reads the options bar's direction and a drag's end (#17963); the Type tool's
+            // The Zoom and Hand tools' hints read the options bar's direction and a drag's end (#17963), and the Hand's
+            // whether the canvas has turned it off and whether a button is pressed in this frame; the Type tool's
             // whether a text edit is open (#17908). Only the Type tool's hint shows the edit, so the key is
             // Type-tool scoped: a text edit opened by another tool (Vertical Type, a Type Mask session, the Move
             // tool's double-click, the paragraph dialog) leaves the Info body alone.
