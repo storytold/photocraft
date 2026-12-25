@@ -100,12 +100,6 @@ pub(super) fn pass_with(app: &mut PhotocraftApp, ctx: &Context, windows: &Window
     if !events.is_empty() {
         FLOATING_FOCUSED.set(false);
     }
-    // The window system has moved the windows by now; the app keeps their places as `follow_os_window` does.
-    for (_, rect) in &mut app.ui.document_windows.floating {
-        if let Some(moved) = windows.borrow().values().next() {
-            *rect = *moved;
-        }
-    }
     let scale = ctx.zoom_factor();
     let local = Rect::from_min_size(Pos2::ZERO, APP_SIZE / scale);
     let root = local.translate(APP_ORIGIN.to_vec2() / scale);
@@ -155,7 +149,7 @@ pub(super) fn floating(resizes: bool) -> (Box<PhotocraftApp>, Context, Windows) 
 
 /// [`floating`] with the Interface UI Scale's zoom factor `zoom` on the context: egui points are then `zoom` times
 /// smaller than the desktop's own points the window and the screen are measured in.
-fn floating_at_scale(resizes: bool, zoom: f32) -> (Box<PhotocraftApp>, Context, Windows) {
+pub(super) fn floating_at_scale(resizes: bool, zoom: f32) -> (Box<PhotocraftApp>, Context, Windows) {
     // A fresh window system: the main window has the keyboard and no keys are queued, whatever an earlier setup on
     // this thread sent to its floating window.
     FLOATING_FOCUSED.set(false);
