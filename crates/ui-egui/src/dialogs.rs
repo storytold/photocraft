@@ -1159,9 +1159,9 @@ pub(crate) mod match_font_ui;
 pub mod merge_channels_ui;
 pub(crate) mod mode_change_vibrance;
 pub(crate) mod move_background_prompt;
-#[cfg(test)]
-mod new_doc_pref_resolution_units_tests;
 pub mod new_doc_ui;
+#[cfg(test)]
+mod new_document_resolution_units_tests;
 pub mod new_group_ui;
 pub mod new_guide_ui;
 pub mod new_layer_ui;
