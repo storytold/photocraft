@@ -6,9 +6,10 @@
 
 use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::{MemoryStage, SaveKey, saved_value, set_saved_value};
+use craft::ui::runtime::requests::ColorRequest;
 use photocraft_color::BlendMode;
 use photocraft_engine::fill_cmds::REMEMBERED_COLOR;
 use serde_json::{Value, json};
@@ -126,18 +127,16 @@ fn has_transparency(app: &PhotocraftApp, target: &Value) -> bool {
     photocraft_engine::channel_cmds::read_target_surface(&st.doc, st.active_layer, &json!({ "target": target })).is_ok_and(|s| s.format().alpha)
 }
 
-/// The dialog's rows, with the Preserve Transparency the target forces; `surroundings` is [`surroundings_available`].
-fn rows(app: &PhotocraftApp, first_pattern: Option<String>, preserve: Option<bool>, surroundings: bool) -> Vec<Param> {
-    let quick_mask = quick_mask(app);
-    let contents = CONTENTS.iter().map(|(k, l)| (k.to_string(), Label::from(tl!(l)))).collect();
-    // Three groups, as in the reference: the colours, then Content-Aware, Pattern and History, then Black, 50% Gray and
-    // White, each below a separator (#14643). The indexes are positions in `CONTENTS`.
-    let mut contents =
-        Param::new("contents", tl!("Contents:"), ParamKind::choice(contents, Some(opening_contents(surroundings).into()))).separated_at(3).separated_at(6);
-    // Content-Aware is listed greyed where it can't fill, as in the reference without a selection (#17462).
-    // History is greyed whenever `edit.fill` would refuse its source, by the engine's own check (#17464). On the Quick
-    // Mask channel the fill from surroundings and History are greyed too (#17488). Indexed Color and Bitmap documents
-    // also grey the entries `edit.fill` refuses there (#17476).
+/// The Contents entries Fill greys now: the dialog's list and the selection bar's fill menu (#29038).
+pub(crate) fn greyed_contents(app: &PhotocraftApp) -> Vec<&'static str> {
+    greyed_on(app, quick_mask(app), surroundings_available(app, &fill_target(app)))
+}
+
+/// Content-Aware is listed greyed where it can't fill, as in the reference without a selection (#17462).
+/// History is greyed whenever `edit.fill` would refuse its source, by the engine's own check (#17464). On the Quick
+/// Mask channel the fill from surroundings and History are greyed too (#17488). Indexed Color and Bitmap documents
+/// also grey the entries `edit.fill` refuses there (#17476).
+fn greyed_on(app: &PhotocraftApp, quick_mask: bool, surroundings: bool) -> Vec<&'static str> {
     let st = app.session.active();
     let mut greyed = st.map_or(&[][..], |st| photocraft_engine::fill_cmds::greyed_contents(st.doc.mode)).to_vec();
     if !surroundings {
@@ -148,6 +147,24 @@ fn rows(app: &PhotocraftApp, first_pattern: Option<String>, preserve: Option<boo
     }
     greyed.sort_unstable();
     greyed.dedup();
+    greyed
+}
+
+/// The Preserve Transparency `target` forces, `None` where the user sets it. It has no meaning on a mask or a channel:
+/// greyed off there (#17488, #27910).
+fn forced_preserve(app: &PhotocraftApp, target: &Value) -> Option<bool> {
+    if single_channel(target) { Some(false) } else { forced_preserve_transparency(app, target) }
+}
+
+/// The dialog's rows, with the Preserve Transparency the target forces; `surroundings` is [`surroundings_available`].
+fn rows(app: &PhotocraftApp, first_pattern: Option<String>, preserve: Option<bool>, surroundings: bool) -> Vec<Param> {
+    let quick_mask = quick_mask(app);
+    let contents = CONTENTS.iter().map(|(k, l)| (k.to_string(), Label::from(tl!(l)))).collect();
+    // Three groups, as in the reference: the colours, then Content-Aware, Pattern and History, then Black, 50% Gray and
+    // White, each below a separator (#14643). The indexes are positions in `CONTENTS`.
+    let mut contents =
+        Param::new("contents", tl!("Contents:"), ParamKind::choice(contents, Some(opening_contents(surroundings).into()))).separated_at(3).separated_at(6);
+    let greyed = greyed_on(app, quick_mask, surroundings);
     if !greyed.is_empty() {
         contents = contents.disabled_options(greyed);
     }
@@ -207,8 +224,7 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
     let target = fill_target(app);
     // Alpha and Quick Mask belong to the document, independently of its active layer.
     let layer_bound = target.as_str() != Some("quickMask") && target.get("channel").is_none();
-    // Preserve Transparency has no meaning on a mask or a channel: greyed off there (#17488, #27910).
-    let preserve = if single_channel(&target) { Some(false) } else { forced_preserve_transparency(app, &target) };
+    let preserve = forced_preserve(app, &target);
     let surroundings = surroundings_available(app, &target);
     let mut held = json!({ "target": target });
     if let Some(st) = app.session.active() {
@@ -254,6 +270,32 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
             .reset_to(reset.clone())
             .patterns(crate::panels::preset_browser::pattern_source(patterns.clone()))
     })
+}
+
+/// Opens Fill on `contents`, a [`CONTENTS`] key, for the selection bar's fill menu (#29038): Color Adaptation on, Script
+/// off, Normal, 100 % and Preserve Transparency off (on where a transparency lock forces it), whatever an earlier Fill
+/// remembered. The colour and the pattern stay the last used ones, and OK remembers the choices as for Edit › Fill.
+/// `color` also opens the Color Picker over the dialog, as choosing Color… in its list does; its Cancel leaves Fill open.
+pub(crate) fn open_on(app: &mut PhotocraftApp, contents: &'static str) -> DialogId {
+    let preserve = forced_preserve(app, &fill_target(app)).unwrap_or(false);
+    let id = open(app);
+    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return id };
+    dialog.set_field("contents", contents.into());
+    dialog.set_field("colorAdaptation", true.into());
+    dialog.set_field("script", false.into());
+    dialog.set_field("mode", BlendMode::Normal.key().to_string().into());
+    dialog.set_field("opacity", 100.0.into());
+    dialog.set_field("preserveTransparency", preserve.into());
+    if contents == "color" {
+        let color = dialog.fields().color("color").map(craft::theme::Srgba::from_rgb_array);
+        crate::color_picker_ui::open_for_request(app, id, ColorRequest::new("color", color).title(tl!("Fill Color")));
+    }
+    id
+}
+
+/// The `edit.fill` params that fill what the dialog would fill, with `contents` and no dialog.
+pub(crate) fn params_for(app: &PhotocraftApp, contents: &str) -> Value {
+    json!({ "contents": contents, "target": fill_target(app) })
 }
 
 /// The colour of the last successful Color fill, from the dialog or a script ([`REMEMBERED_COLOR`]): Color starts on it,
