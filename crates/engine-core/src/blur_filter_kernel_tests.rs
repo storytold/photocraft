@@ -180,7 +180,12 @@ fn blur_keeps_large_32_bit_values_finite() {
         s.execute("filter.blur.blur", json!({})).unwrap();
         let active = s.active().unwrap();
         let LayerContent::Raster(surf) = &active.doc.layer(active.active_layer.unwrap()).unwrap().content else { panic!("expected raster layer") };
-        assert!(surf.pixel(2, 2).iter().all(|v| v.is_finite()), "{level} at alpha {alpha}: {:?}", surf.pixel(2, 2));
+        // A flat area stays flat: colour and alpha keep their values (within f32 rounding).
+        let px = surf.pixel(2, 2);
+        assert!(px.iter().all(|v| v.is_finite()), "{level} at alpha {alpha}: {px:?}");
+        for (v, want) in px.iter().zip([level, level, level, alpha]) {
+            assert!((v - want).abs() <= want * 1e-6, "{level} at alpha {alpha}: {px:?}");
+        }
     }
 }
 
