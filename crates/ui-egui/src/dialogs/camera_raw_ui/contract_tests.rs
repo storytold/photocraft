@@ -2331,6 +2331,17 @@ fn an_unmarked_demosaic_choice_is_not_lost() {
     }
 }
 
+/// Under "ignore sidecars" Open takes a demosaic choice, which no sidecar keeps, so Done advises it.
+#[test]
+fn done_advises_open_for_a_demosaic_choice_with_sidecars_ignored() {
+    let mut shoot = Shoot::new("demosaic-ignored", "nef", &[Seed::Nothing]);
+    shoot.app.run("prefs.set", json!({"values": {"rawDefaults.ignoreXmpSidecars": true}})).unwrap();
+    menu(&mut shoot.app, &shoot.ctx, "filter.cameraRaw", &json!({"ui": {"demosaic": "bilinear"}})).unwrap().unwrap();
+    let refused = shoot.done().unwrap_err();
+    assert!(refused.contains("Choose Open"), "{refused}");
+    assert!(open_now(&mut shoot).is_ok() && shoot.app.raw.is_none());
+}
+
 /// The demosaic choice of a raw that opens needs no sidecar: its document is developed with it.
 #[test]
 fn a_demosaic_choice_of_a_dng_opens() {

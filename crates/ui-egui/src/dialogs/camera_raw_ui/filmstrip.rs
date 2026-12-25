@@ -1036,11 +1036,14 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
     let ignore = app.session.prefs().raw_defaults.ignore_xmp_sidecars;
     if ignore && (shown_edited || others.clone().any(held_edited)) {
         // Open is only advised when it can accept these edits: none of a raw file (its change could not be saved) or of a
-        // raw not selected, no changed rating or label, and nothing it would move.
+        // raw not selected, no changed rating or label, and nothing it would move. A demosaic choice needs no sidecar.
         let automation = app.automation_input || app.session.authorize.is_some();
-        let blocks = |raw: &RawOpen, edited: bool| raw.trash || marks_changed(raw) || (edited && !automation && raw.path.is_some());
+        let blocks = |raw: &RawOpen, settings: Option<(&CameraRaw, &CameraRaw)>| {
+            raw.trash || marks_changed(raw) || (settings_edited(raw, settings) && !automation && raw.path.is_some())
+        };
+        let held_blocks = |held: &HeldRaw| blocks(&held.raw, held.kept.as_ref().map(|(current, original)| (current, original)));
         let left_out = app.raw_shelf.iter().take(tiles).enumerate().any(|(at, h)| h.raw.document != raw.document && !selected.contains(&at) && held_edited(h));
-        let refused = !carried(app).is_empty() || blocks(raw, shown_edited) || others.clone().any(|h| blocks(&h.raw, held_edited(h)));
+        let refused = !carried(app).is_empty() || blocks(raw, Some((settings, original))) || others.clone().any(held_blocks);
         app.ui.status = if refused {
             tl!("RAW Defaults is set to ignore sidecars, so these edits can't be saved. Undo them or choose Cancel.")
         } else if left_out {
