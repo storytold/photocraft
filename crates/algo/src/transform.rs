@@ -4,8 +4,9 @@
 //! rotate, skew and flips are affine special cases; Distort and Perspective use the full
 //! homography. Warping is an inverse mapping with premultiplied-alpha sampling (nearest, bilinear
 //! or Photoshop's Keys bicubic), processed per destination tile (in parallel on native) so memory stays
-//! bounded by the tile working set. Large reductions are pre-filtered with a proper resize first,
-//! so shrinking a layer doesn't alias.
+//! bounded by the tile working set. Reductions are pre-filtered with a proper resize first, each
+//! source axis by its own scale, so shrinking a layer neither aliases nor blurs the axis that keeps
+//! its size; a perspective map with Bicubic filters each pixel for its own scale (`per_pixel`).
 
 use photocraft_color::PixelFormat;
 pub use photocraft_geom::Interpolation as Interp;
@@ -13,6 +14,8 @@ use photocraft_geom::Rect;
 use photocraft_raster::{Interrupt, Surface};
 
 use crate::resample::{CropKeys, Resample};
+
+mod per_pixel;
 
 /// 3×3 projective matrix, row-major: `[x', y', w'] = H · [x, y, 1]`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,6 +51,12 @@ impl Homography {
     pub fn w(&self, x: f64, y: f64) -> f64 {
         let m = &self.0;
         m[6] * x + m[7] * y + m[8]
+    }
+
+    /// The Jacobian at `(x, y)`, row-major: how far the image moves per step along x and y.
+    fn jacobian(&self, x: f64, y: f64) -> [f64; 4] {
+        let (m, w, (u, v)) = (&self.0, self.w(x, y), self.apply(x, y));
+        [(m[0] - m[6] * u) / w, (m[1] - m[7] * u) / w, (m[3] - m[6] * v) / w, (m[4] - m[7] * v) / w]
     }
 
     /// The side of the horizon (+1 or −1) that most corners of `r` (`[x0, y0, x1, y1]`) map to,
@@ -172,6 +181,63 @@ pub fn warp_interpolation(h: &Homography, source: Rect, requested: Interp) -> In
     }
 }
 
+/// Whether Free Transform's Bicubic sampler can read the original texels with a plain cubic
+/// kernel. Minification and perspective use extra filtering that a direct sampler cannot match.
+pub fn uses_plain_bicubic(h: &Homography, r: Rect) -> bool {
+    let cx = (f64::from(r.x0) + f64::from(r.x1)) * 0.5;
+    let cy = (f64::from(r.y0) + f64::from(r.y1)) * 0.5;
+    free_transform_scales(h, r, axis_scales(h, r), h.local_scale(cx, cy)).is_some_and(|(x, y)| x >= 0.999 && y >= 0.999)
+}
+
+fn free_transform_scales(h: &Homography, r: Rect, axes: Option<(f64, f64)>, scale: f64) -> Option<(f64, f64)> {
+    axes.or_else(|| affine_scales(h, r, scale))
+}
+
+/// The scale to reduce the source's x and y axes by before an affine `h` samples it, 1 for one that
+/// doesn't shrink; `None` for a perspective map, whose scale changes over `r`. `one` is `h`'s
+/// single scale √|det J|, which a uniform scale, turned or not, keeps for both axes.
+fn affine_scales(h: &Homography, r: Rect, one: f64) -> Option<(f64, f64)> {
+    // A quad can leave the projective terms at rounding level: compare what they do to w over `r`.
+    let corners = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(|(x, y)| (f64::from(x), f64::from(y)));
+    let [w, ..] = corners.map(|(x, y)| h.w(x, y));
+    if !w.is_finite() || w == 0.0 || corners.iter().any(|&(x, y)| (h.w(x, y) - w).abs() > 1e-9 * w.abs()) {
+        return None;
+    }
+    let j = h.jacobian(corners[0].0, corners[0].1);
+    let off = |a: f64, b: f64| (a.hypot(b) - one).abs() > 1e-6 * one;
+    if !off(j[0], j[2]) && !off(j[1], j[3]) {
+        return Some((one, one));
+    }
+    Some(axis_factors(j, |f| if f > 0.0 && f < 0.999 { f.max(1.0 / 64.0) } else { 1.0 }))
+}
+
+/// The reduction of each source axis under a map with the Jacobian `j`, kept in range by `keep`: the
+/// length of the axis's image. A map that squashes along a slant (a turned squash, a skew that also
+/// flattens) shrinks a direction between the axes more than either; there both axes come down
+/// together until no direction is left to shrink below √(σmin / σmax), what a single factor
+/// √|det J| leaves, or below 50 %, where a plain cubic starts to alias, whichever is lower.
+fn axis_factors(j: [f64; 4], keep: impl Fn(f64) -> f64) -> (f64, f64) {
+    let (fx, fy) = (keep(j[0].hypot(j[2])), keep(j[1].hypot(j[3])));
+    let (most, least) = stretches(j);
+    let (_, left) = stretches([j[0] / fx, j[1] / fy, j[2] / fx, j[3] / fy]);
+    let target = if most > 0.0 { (least / most).sqrt().min(0.5) } else { 0.0 };
+    if left < target { (keep(fx * left / target), keep(fy * left / target)) } else { (fx, fy) }
+}
+
+/// How far the 2×2 matrix `j` stretches a unit step at most and at least (its singular values);
+/// zeros for one that isn't finite.
+fn stretches(j: [f64; 4]) -> (f64, f64) {
+    // Scaled by the largest entry, so the squares can't overflow.
+    let m = j.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    if !(m > 0.0 && j.iter().all(|v| v.is_finite())) {
+        return (0.0, 0.0);
+    }
+    let [a, b, c, d] = j.map(|v| v / m);
+    let (f, det) = (a * a + b * b + c * c + d * d, (a * d - b * c).abs());
+    let most = ((f + (f * f - 4.0 * det * det).max(0.0).sqrt()) / 2.0).sqrt();
+    (most * m, det / most * m)
+}
+
 /// `h` scaled so its last entry is 1 (the same map), or `None` when that entry is zero or not finite.
 fn normalized(h: &Homography) -> Option<Homography> {
     let w = h.0[8];
@@ -230,6 +296,49 @@ pub(crate) fn bicubic(t: f64) -> [f64; 4] {
     [far(1.0 + t), near(t), near(1.0 - t), far(2.0 - t)]
 }
 
+/// The weighted sum of the 4 × 4 pixels of `N` channels that start at `px[0]`, in rows of `width`
+/// pixels. It adds in the order of the clamped loop in [`sample_bicubic`], so both give the same bits.
+#[inline(always)]
+fn bicubic_rows<const N: usize>(px: &[f32], width: usize, wx: &[f64; 4], wy: &[f64; 4]) -> [f64; N] {
+    let mut sum = [0.0f64; N];
+    for (row, wyj) in px.chunks(width * N).zip(wy) {
+        for (p, wxi) in row[..4 * N].as_chunks::<N>().0.iter().zip(wx) {
+            let k = wxi * wyj;
+            for (s, v) in sum.iter_mut().zip(p) {
+                *s += f64::from(*v) * k;
+            }
+        }
+    }
+    sum
+}
+
+/// The [`bicubic`] sum of the source pixels around `(u, v)`. `px` holds the pixels of `foot`; where all
+/// 16 are inside, whole rows are read with one check each instead of clamping every pixel.
+#[inline]
+fn sample_bicubic([u, v]: [f64; 2], px: &[f32], foot: Rect, clamped: &impl Fn(i32, i32, usize) -> f64, acc: &mut [f64]) {
+    let n = acc.len();
+    let (ix, iy) = (u.floor() as i32, v.floor() as i32);
+    let (wx, wy) = (bicubic(u - ix as f64), bicubic(v - iy as f64));
+    if ix > foot.x0 && iy > foot.y0 && ix < foot.x1.saturating_sub(2) && iy < foot.y1.saturating_sub(2) {
+        let width = foot.width() as usize;
+        let rows = &px[((iy - 1 - foot.y0) as usize * width + (ix - 1 - foot.x0) as usize) * n..];
+        match n {
+            2 => return acc.copy_from_slice(&bicubic_rows::<2>(rows, width, &wx, &wy)),
+            4 => return acc.copy_from_slice(&bicubic_rows::<4>(rows, width, &wx, &wy)),
+            5 => return acc.copy_from_slice(&bicubic_rows::<5>(rows, width, &wx, &wy)),
+            _ => {}
+        }
+    }
+    for (j, wyj) in wy.iter().enumerate() {
+        for (i, wxi) in wx.iter().enumerate() {
+            let k = wxi * wyj;
+            for (c, s) in acc.iter_mut().enumerate() {
+                *s += clamped(ix - 1 + i as i32, iy - 1 + j as i32, c) * k;
+            }
+        }
+    }
+}
+
 /// Warp `src` (its content inside `src_rect`) by `h` (source → destination document space).
 /// The result has the same format as `src`, with alpha added if `src` had none; pixels outside
 /// the warped quad are transparent.
@@ -240,6 +349,8 @@ pub fn warp_surface(src: &Surface, src_rect: Rect, h: &Homography, interp: Inter
 /// [`warp_surface`] for content whose canvas is `canvas` (a smart object's source): a bicubic
 /// downscale's pre-reduction repeats the canvas edge instead of fading into transparency, so an
 /// opaque edge stays opaque where the placed edge falls on a pixel boundary (#16932).
+/// Bicubic by a perspective map repeats the content's own edge instead and draws the outline by
+/// coverage alone, which keeps that edge opaque too.
 pub fn warp_surface_in_canvas(
     src: &Surface,
     src_rect: Rect,
@@ -933,6 +1044,45 @@ fn crop_keys_overlap(keys: CropKeys, position: [f64; 2], scale: [f64; 2], conten
     u + rx >= f64::from(content.x0) && v + ry >= f64::from(content.y0) && u - rx < f64::from(content.x1) && v - ry < f64::from(content.y1)
 }
 
+/// The source footprint of destination tile `t`: its corners mapped back (of the part in front of
+/// the inverse horizon, when the forward w keeps one sign `side`), padded by `halo` for the filter,
+/// within `src_rect`; all of `src_rect` for a tile straddling the horizon. Empty when no part of
+/// the tile samples the source.
+fn footprint(t: &Rect, inv: &Homography, side: Option<f64>, w_lo: f64, src_rect: Rect, halo: i32) -> Rect {
+    let tc = [(t.x0, t.y0), (t.x1, t.y0), (t.x1, t.y1), (t.x0, t.y1)].map(|(x, y)| (x as f64, y as f64));
+    let wc = tc.map(|(x, y)| inv.0[6] * x + inv.0[7] * y + inv.0[8]);
+    let poly = match side {
+        // Sutherland-Hodgman against `s * w >= w_lo`.
+        Some(s) => {
+            let d = wc.map(|w| s * w - w_lo);
+            let mut poly = Vec::with_capacity(5);
+            for (i, (&p, &dp)) in tc.iter().zip(&d).enumerate() {
+                let (q, dq) = (tc[(i + 1) % 4], d[(i + 1) % 4]);
+                if dp >= 0.0 {
+                    poly.push(p);
+                }
+                if (dp >= 0.0) != (dq >= 0.0) {
+                    let k = dp / (dp - dq);
+                    poly.push((p.0 + (q.0 - p.0) * k, p.1 + (q.1 - p.1) * k));
+                }
+            }
+            poly
+        }
+        None => tc.to_vec(),
+    };
+    if poly.is_empty() {
+        return Rect::EMPTY;
+    }
+    let fp: Vec<(f64, f64)> = poly.iter().map(|&(x, y)| inv.apply(x, y)).collect();
+    let fx0 = (fp.iter().map(|c| c.0).fold(f64::MAX, f64::min).floor() as i32).saturating_sub(halo);
+    let fy0 = (fp.iter().map(|c| c.1).fold(f64::MAX, f64::min).floor() as i32).saturating_sub(halo);
+    let fx1 = (fp.iter().map(|c| c.0).fold(f64::MIN, f64::max).ceil() as i32).saturating_add(halo);
+    let fy1 = (fp.iter().map(|c| c.1).fold(f64::MIN, f64::max).ceil() as i32).saturating_add(halo);
+    // Without a one-signed forward w, a tile straddling the inverse horizon has no bounded footprint.
+    let straddles = side.is_none() && wc.iter().any(|w| *w <= 0.0) && wc.iter().any(|w| *w >= 0.0);
+    if straddles { src_rect } else { Rect::new(fx0, fy0, fx1, fy1).intersect(&src_rect) }
+}
+
 /// A cancelled `ctl` skips the remaining tiles; the caller discards the result.
 fn warp(
     src: &Surface,
@@ -1014,7 +1164,7 @@ fn warp(
     let scale = h.local_scale(cx, cy);
     let reduced;
     // Photoshop reduces with its Bicubic widened by 1 / scale (as Image Size does), so the source is
-    // brought down by the whole local scale first and the warp samples it at about 1:1; a plain
+    // brought down by its scale first and the warp samples it at about 1:1; a plain
     // 4×4 kernel at 50 % aliased (Photoshop 27.11 Free Transform, 50 % of an impulse image).
     // Free Transform's Bilinear samples directly (exact at 50 % without a prefilter).
     // Perspective Crop's Bilinear reduction is averaged per output pixel below.
@@ -1027,20 +1177,24 @@ fn warp(
         Interp::BicubicAutomatic => Resample::Bicubic,
         m => reducer(m).unwrap_or(Resample::Bicubic),
     };
-    let (kx, ky) = axes.unwrap_or((scale, scale));
+    // Each axis has its own scale: one factor for both blurs the axis that shrinks less (#27069).
+    // Perspective Crop keeps what it had: the one factor for Bicubic, and the axis scales of a map
+    // that keeps the axes (else the one factor) for the other bicubics. So does a perspective map
+    // with Smoother or Sharper; with Bicubic it is filtered per pixel below, with no reduction here.
+    let scales = match crop_method {
+        Some(_) if interp == Interp::Bicubic => None,
+        Some(_) => axes,
+        None => free_transform_scales(&h, src_rect, axes, scale),
+    };
+    let per_pixel = interp == Interp::Bicubic && crop_method.is_none() && scales.is_none();
+    let (kx, ky) = if per_pixel { (1.0, 1.0) } else { scales.unwrap_or((scale, scale)) };
     let (method_x, method_y) = (per_axis(kx, interp), per_axis(ky, interp));
-    if crop_keys.is_none() && interp == Interp::Bicubic && scale < 0.999 && scale > 0.0 {
-        let f = scale.max(1.0 / 64.0);
-        // With the document's canvas, or an axis-aligned scale with hard edges (#25183), the
-        // pre-reduction repeats the edge instead of mixing in the default pixel, so an opaque edge
-        // keeps its colour and opacity (#18072); other warps keep transparent outside as before.
-        reduced = crate::resample::resize_until(src, f, f, Resample::Bicubic, canvas.or_else(|| hard_scale_edges.then_some(src_rect)), ctl);
-        src = &reduced;
-        h = h.mul(&Homography([1.0 / f, 0.0, 0.0, 0.0, 1.0 / f, 0.0, 0.0, 0.0, 1.0]));
-        src_rect = crate::resample::scaled_rect(src_rect, f, f);
-    } else if reducer(interp).is_some() && interp != Interp::Bicubic {
+    if crop_keys.is_none() && reducer(interp).is_some() {
         // Each shrinking axis is first reduced with its filter, as Image Size reduces it; the
         // sampling below then reads the reduced image at about 1:1.
+        // With the document's canvas, or an axis-aligned scale with hard edges (#25183), the
+        // reduction repeats the edge instead of mixing in the default pixel, so an opaque edge
+        // keeps its colour and opacity (#18072); other warps keep transparent outside.
         let (fx, fy) = ((kx < 0.999 && kx > 0.0).then(|| kx.max(1.0 / 64.0)), (ky < 0.999 && ky > 0.0).then(|| ky.max(1.0 / 64.0)));
         if fx.is_some() || fy.is_some() {
             let (fx, fy) = (fx.unwrap_or(1.0), fy.unwrap_or(1.0));
@@ -1131,6 +1285,15 @@ fn warp(
     tiles.try_reserve_exact(tile_count).map_err(|_| photocraft_raster::AllocationError::NotEnoughMemory { bytes: tile_bytes })?;
     tiles.extend(dst.tiles().map(|tc| tc.rect().intersect(&dst)).filter(|r| !r.is_empty()));
     let src_ref: &Surface = src;
+    if per_pixel {
+        let tiles: Vec<(Rect, Rect)> = tiles
+            .into_iter()
+            .map(|t| (keep.map_or(t, |k| t.intersect(&k)), footprint(&t, &inv, side, w_lo, src_rect, 3)))
+            .filter(|(t, foot)| !t.is_empty() && !foot.is_empty())
+            .collect();
+        let out = per_pixel::warp(src_ref, &per_pixel::Map { h: &h, inv: &inv, src_rect, front: side.or(front), side, w_lo }, &tiles, ctl)?;
+        return Ok(if ctl.cancelled() { Surface::new(fmt) } else { out });
+    }
     // Tiles finished so far, for progress reported per tile (from any worker thread).
     let finished = std::sync::atomic::AtomicUsize::new(0);
     let total = tiles.len().max(1);
@@ -1145,40 +1308,8 @@ fn warp(
         let k = finished.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         // Short of 100 %: the result is still pruned and handed back after the last tile.
         ctl.progress(0.98 * k as f32 / total as f32);
-        // Source footprint of this tile (inverse-mapped corners of its sampled part), padded for the filter.
-        let tc = [(t.x0, t.y0), (t.x1, t.y0), (t.x1, t.y1), (t.x0, t.y1)].map(|(x, y)| (x as f64, y as f64));
-        let wc = tc.map(|(x, y)| inv.0[6] * x + inv.0[7] * y + inv.0[8]);
-        let poly = match side {
-            // Sutherland-Hodgman against `s * w >= w_lo`.
-            Some(s) => {
-                let d = wc.map(|w| s * w - w_lo);
-                let mut poly = Vec::with_capacity(5);
-                for (i, (&p, &dp)) in tc.iter().zip(&d).enumerate() {
-                    let (q, dq) = (tc[(i + 1) % 4], d[(i + 1) % 4]);
-                    if dp >= 0.0 {
-                        poly.push(p);
-                    }
-                    if (dp >= 0.0) != (dq >= 0.0) {
-                        let k = dp / (dp - dq);
-                        poly.push((p.0 + (q.0 - p.0) * k, p.1 + (q.1 - p.1) * k));
-                    }
-                }
-                poly
-            }
-            None => tc.to_vec(),
-        };
-        if poly.is_empty() {
-            return Ok(None);
-        }
-        let fp: Vec<(f64, f64)> = poly.iter().map(|&(x, y)| inv.apply(x, y)).collect();
         let halo = crop_keys.map_or(3, |k| k.reach(sx).max(k.reach(sy)).ceil().min(f64::from(i32::MAX)) as i32);
-        let fx0 = (fp.iter().map(|c| c.0).fold(f64::MAX, f64::min).floor() as i32).saturating_sub(halo);
-        let fy0 = (fp.iter().map(|c| c.1).fold(f64::MAX, f64::min).floor() as i32).saturating_sub(halo);
-        let fx1 = (fp.iter().map(|c| c.0).fold(f64::MIN, f64::max).ceil() as i32).saturating_add(halo);
-        let fy1 = (fp.iter().map(|c| c.1).fold(f64::MIN, f64::max).ceil() as i32).saturating_add(halo);
-        // Without a one-signed forward w, a tile straddling the inverse horizon has no bounded footprint.
-        let straddles = side.is_none() && wc.iter().any(|w| *w <= 0.0) && wc.iter().any(|w| *w >= 0.0);
-        let foot = if straddles { src_rect } else { Rect::new(fx0, fy0, fx1, fy1).intersect(&src_rect) };
+        let foot = footprint(t, &inv, side, w_lo, src_rect, halo);
         if foot.is_empty() || !src_ref.has_tiles_in(foot) {
             return Ok(None);
         }
@@ -1289,16 +1420,7 @@ fn warp(
                         if let Some(keys) = crop_keys {
                             sample_cached_crop_keys(keys, [u, v], [sx, sy], keys_rect, &keys_at, &mut acc[..n], &mut crop_boxes)?;
                         } else {
-                            let (ix, iy) = (u.floor() as i32, v.floor() as i32);
-                            let (wx, wy) = (bicubic(u - ix as f64), bicubic(v - iy as f64));
-                            for (j, wyj) in wy.iter().enumerate() {
-                                for (i, wxi) in wx.iter().enumerate() {
-                                    let k = wxi * wyj;
-                                    for (c, s) in acc.iter_mut().enumerate().take(n) {
-                                        *s += clamped(ix - 1 + i as i32, iy - 1 + j as i32, c) * k;
-                                    }
-                                }
-                            }
+                            sample_bicubic([u, v], &px, foot, &clamped, &mut acc[..n]);
                         }
                     }
                 }
@@ -1365,6 +1487,9 @@ mod perspective_free_size_fallback_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod per_direction_tests;
 
 #[cfg(test)]
 mod perspective_bilinear_reduction_tests;

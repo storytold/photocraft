@@ -1,3 +1,4 @@
+use super::limit::admit_channel;
 use super::planes::{channel_format, color_count, edit_mode, next_alpha_name, plane_surface, read_plane};
 use super::refs::{ChanRef, alpha_index, bad, doc_index, gray_plane, parse_ref};
 use super::selection::{uniform, unselected_surface};
@@ -159,6 +160,7 @@ pub(super) fn duplicate_channel(s: &mut Session, p: &Value) -> Result<Value> {
             let prev = s.active_index();
             s.set_active(di);
             let r = s.edit("Duplicate Channel", |doc, _| {
+                admit_channel(doc)?;
                 let fmt = channel_format(doc);
                 if ch.surface.format() != fmt {
                     ch.surface = ch.surface.convert(fmt);
@@ -223,15 +225,15 @@ pub(super) fn delete_channel(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // `edit` validates the view against the shorter channel list before we can remap it.
     // Keep the original indices and eyes so a surviving final channel is not discarded.
-    let view = s.active().ok_or(EngineError::NoDocument)?.channel_view.clone();
+    let mut view = s.active().ok_or(EngineError::NoDocument)?.channel_view.clone();
     let before = view_before_step(s);
     s.edit("Delete Channel", |doc, _| {
         doc.channels.remove(i);
         Ok(())
     })?;
     if let Some(st) = s.active_mut() {
+        view.remove_alpha(i, &st.doc);
         st.channel_view = view;
-        st.channel_view.remove_alpha(i);
     }
     fix_view_now(s);
     keep_view_for_undo_and_redo(s, before, RedoView::DeleteAlpha(i));
@@ -304,6 +306,10 @@ pub(super) fn set_visible(s: &mut Session, p: &Value) -> Result<Value> {
     let r = p.get("channel").and_then(|v| parse_ref(v, doc)).ok_or_else(|| bad(cmd, "missing or unknown `channel`"))?;
     let colors = color_count(doc);
     let n = doc.channels.len();
+    // Keep a Multichannel document's only channel showing in normal use (#28414).
+    // Quick Mask and an open transform let the user turn its eye off.
+    let only_channel = doc.mode == ColorMode::Multichannel && n == 1 && doc.quick_mask.is_none();
+    let transform_locked = crate::channel_transform::locked(s);
     match r {
         ChanRef::Composite => {}
         ChanRef::QuickMask if doc.quick_mask.is_some() => {}
@@ -341,7 +347,7 @@ pub(super) fn set_visible(s: &mut Session, p: &Value) -> Result<Value> {
             v.set_color_visible(k, showing);
         }
         ChanRef::Alpha(i) if i < n => {
-            v.set_alpha_visible(i, showing);
+            v.set_alpha_visible(i, showing || (only_channel && !transform_locked));
         }
         ChanRef::QuickMask => v.quick_mask_hidden = !showing,
         _ => return Err(bad(cmd, "that channel has no visibility")),

@@ -756,7 +756,8 @@ or an `egui_kittest` harness): those embed
 viewports, so the dialog is drawn over the main window and appears in the image.
 
 `ui.menu.invoke {"id":"filter.cameraRaw","params":{}}` opens Camera Raw on the active
-RGB/Grayscale layer. `params: {"smartFilter": {"layer": id, "index": i}}` opens it on an existing
+RGB/Grayscale layer, or in gray on the targeted layer mask, alpha channel or Quick Mask, which OK then
+edits. `params: {"smartFilter": {"layer": id, "index": i}}` opens it on an existing
 Camera Raw smart filter instead (as double-clicking the filter in the Layers panel does): the
 stored settings over the pixels below that filter, previewed through the filter mask; commit
 then runs `layer.smartFilter.setParams` with every setting. `params.ui` accepts `set` (filter settings), `before`, `scope`, `view`, `auto` (true: the Light

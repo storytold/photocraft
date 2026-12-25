@@ -21,6 +21,7 @@ use super::begin::{apply_edit, depth_unavailable_interpolations, enter_warp, war
 use super::commit::{apply_box, cancel};
 use super::warp::{change_grid, grid_refusal, set_reset_warp, set_warp};
 use super::{BezierMesh, PhotocraftApp, Warp, WarpStyle, json};
+use crate::dialogs::filter_dialog::warp_text_styles;
 use crate::option_cells::number;
 use crate::state::{SessionWarp, WarpGuideColor, WarpGuideOptions, WarpGuideShow};
 
@@ -378,6 +379,8 @@ fn ruler_texts(app: &PhotocraftApp) -> (RulerText, RulerText) {
 /// and a cylinder has no splits or grid (its handles are its own).
 pub(super) fn style_entries() -> Vec<WarpStyleEntry> {
     let entry = |s: WarpStyle| WarpStyleEntry::new(s.id(), s.label()).preset(s.is_preset());
+    // The icons and groups of the reference's menu, shared with Warp Text (#29007).
+    let entry = |s: WarpStyle| entry(s).icon(warp_text_styles::style_icon(s)).starts_group(warp_text_styles::starts_transform_group(s));
     WarpStyle::all()
         .filter(|s| *s != WarpStyle::None)
         .map(|s| match s {
@@ -434,7 +437,7 @@ fn warp_edit(app: &mut PhotocraftApp, edit: WarpFieldsEdit) {
             let Some(style) = WarpStyle::parse(&key) else { return };
             let on_type = warps_type(app);
             match style {
-                WarpStyle::Custom => Warp::custom(w.to_mesh(1, 1), b),
+                WarpStyle::Custom => Warp::custom(w.to_mesh(1, 1), b).with_corners(&w.corners),
                 WarpStyle::None if on_type => Warp::none(b),
                 WarpStyle::None => Warp::custom(BezierMesh::identity(b, 1, 1), b),
                 // A box too thin for a cylinder keeps its shape.
@@ -532,6 +535,10 @@ pub(crate) fn run_custom_grid(app: &mut PhotocraftApp, _ctx: &egui::Context, res
         crate::dialogs::alerts::report_error(app, error);
     }
 }
+
+#[cfg(test)]
+#[path = "warp_bend_decimal_tests.rs"]
+mod warp_bend_decimal_tests;
 
 #[cfg(test)]
 #[path = "warp_custom_grid_dialog_tests.rs"]

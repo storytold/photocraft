@@ -482,7 +482,7 @@ impl Preview {
         if t.warp.is_none() && crosses_horizon(&h, [checked.x0, checked.y0, checked.x1, checked.y1].map(f64::from)) {
             return None;
         }
-        use photocraft_algo::transform::{Interp, warp_interpolation};
+        use photocraft_algo::transform::{Interp, uses_plain_bicubic, warp_interpolation};
         let requested = Interp::parse_all(&t.interpolation);
         let method = if t.warp.is_some() { requested.without_variants() } else { warp_interpolation(&h, source_bounds, requested) };
         let mut interp = match method {
@@ -495,7 +495,7 @@ impl Preview {
         };
         // Affine/projective Bicubic now prefilters even mild reductions on the CPU. Warp has
         // its own per-triangle footprint filter below; Bilinear samples the source directly.
-        if t.warp.is_none() && interp == 2.0 && h.local_scale((source_rect[0] + source_rect[2]) * 0.5, (source_rect[1] + source_rect[3]) * 0.5) < 0.999 {
+        if t.warp.is_none() && interp == 2.0 && !uses_plain_bicubic(&h, source_bounds) {
             return None;
         }
         let m = h.0;

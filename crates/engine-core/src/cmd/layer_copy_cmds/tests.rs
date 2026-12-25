@@ -515,6 +515,55 @@ fn a_copy_job_renders_a_pattern_shape_with_its_pattern_for_a_resized_destination
     assert!(!painted.is_empty() && painted.x0 >= 20 && painted.x1 <= 40, "the shape shows its pattern where it is: {painted:?}");
 }
 
+/// Review of #29139: a copy brings the patterns the copied layers refer to and no others, so a flat image dragged onto
+/// another document leaves the destination's pattern list alone, while a pattern shape, a group holding one and a layer
+/// style that uses one still bring theirs.
+#[test]
+fn a_copy_brings_only_the_patterns_its_layers_use() {
+    let pattern = |id: &str| {
+        let mut tile = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+        tile.fill_rect(Rect::new(0, 0, 4, 4), &[0.0, 0.0, 1.0, 1.0]);
+        let mut pattern = photocraft_doc::Pattern::new(id, tile, 4, 4);
+        pattern.id = id.into();
+        pattern
+    };
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 120, "height": 50})).unwrap();
+    let pixels = LayerId(s.execute("layer.new.layer", json!({"name": "pixels"})).unwrap()["layer"].as_u64().unwrap());
+    let shape = LayerId(s.execute("shape.create", json!({"kind": "rect", "rect": [20, 10, 20, 20], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap());
+    let styled = LayerId(s.execute("layer.new.layer", json!({"name": "styled"})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("Patterns", |doc, _| {
+        doc.patterns.extend(["unused", "fill", "overlay"].map(pattern));
+        if let Some(LayerContent::Shape(sh)) = doc.layer_mut(shape).map(|l| &mut l.content) {
+            sh.fill = Some(photocraft_doc::Fill::Pattern { name: "fill".into(), id: "fill".into(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) });
+        }
+        if let Some(l) = doc.layer_mut(styled) {
+            l.effects.items.push(photocraft_doc::Effect::PatternOverlay {
+                common: photocraft_doc::FxCommon::new(photocraft_doc::BlendMode::Normal, 1.0),
+                name: "overlay".into(),
+                id: "overlay".into(),
+                scale: 1.0,
+                angle: 0.0,
+                link: true,
+                phase: (0.0, 0.0),
+            });
+        }
+        Ok(())
+    })
+    .unwrap();
+    let held = |s: &crate::Session, n: usize| doc(s, n).patterns.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+    let cases = [(vec![pixels], vec![]), (vec![shape], vec!["fill"]), (vec![styled], vec!["overlay"]), (vec![pixels, shape, styled], vec!["fill", "overlay"])];
+    for (n, (layers, want)) in cases.into_iter().enumerate() {
+        let dest = n + 1;
+        s.execute("file.new", json!({"width": 60, "height": 50})).unwrap();
+        s.set_active(0);
+        let ids: Vec<u64> = layers.iter().map(|l| l.0).collect();
+        s.execute("layer.copyToDocument", json!({"source": 0, "document": dest, "layers": ids})).unwrap();
+        assert_eq!(held(&s, dest), want, "{layers:?}");
+        s.set_active(0);
+    }
+}
+
 /// Review of #25214: a pattern id the destination takes while a copy job runs (no resize) is its own once the copies
 /// land, so a copied shape painted with that id renders with the destination's pattern, which it keeps.
 #[test]

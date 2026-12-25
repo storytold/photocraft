@@ -139,11 +139,41 @@ fn whole_layer_presets_refuse_a_background_selected_with_other_layers() {
     s.execute("layer.select", json!({"layer":bg.0,"mode":"add"})).unwrap();
     let st = s.active().unwrap();
     let (before, revision, steps) = (st.doc.clone(), st.revision, st.history.past_len());
-    for command in ["edit.transform.flipHorizontal", "edit.transform.rotate90Cw"] {
+    for (command, message) in
+        [("edit.transform.flipHorizontal", crate::extra_cmds::FLIP_LOCKED), ("edit.transform.rotate90Cw", crate::extra_cmds::ROTATE_LOCKED)]
+    {
         let error = s.execute(command, json!({})).unwrap_err().to_string();
-        assert!(error.contains("\"Background\" is locked"), "{command}: {error}");
+        assert_eq!(error, message, "{command}");
         let st = s.active().unwrap();
         assert!(st.doc == before && st.revision == revision && st.history.past_len() == steps);
+    }
+}
+
+#[test]
+fn a_colour_preset_ignores_the_other_selected_layers_and_background() {
+    let (mut s, ids) = preset_layers(SampleType::U16);
+    let before = s.active().unwrap().doc.clone();
+    let bg = before.layers[0].id;
+    s.execute("layer.select", json!({"layer":bg.0,"mode":"add"})).unwrap();
+    s.execute("layer.select", json!({"layer":ids[0].0,"mode":"add"})).unwrap();
+    s.execute("channel.target", json!({"channel":"blue"})).unwrap();
+    let st = s.active().unwrap();
+    assert_eq!(st.active_layer, Some(ids[0]));
+    assert!(st.selected_layers().contains(&bg));
+
+    s.execute("edit.transform.flipHorizontal", json!({})).unwrap();
+    let after = &s.active().unwrap().doc;
+    assert!(after.layer(bg) == before.layer(bg));
+    assert!(after.layer(ids[1]) == before.layer(ids[1]));
+    let original = before.layer(ids[0]).unwrap().surface().unwrap();
+    let moved = after.layer(ids[0]).unwrap().surface().unwrap();
+    // Without a selection the channel's frame spans the canvas, including transparent pixels.
+    let reflected = before.bounds().x1 - 1 - 2;
+    for (x, blue) in [(2, 0.0), (reflected, 1.0)] {
+        assert_eq!(moved.sample_channel(x, 4, 2), blue, "blue at x={x}");
+        for plane in [0, 1, 3] {
+            assert_eq!(moved.sample_channel(x, 4, plane), original.sample_channel(x, 4, plane), "plane {plane} at x={x}");
+        }
     }
 }
 

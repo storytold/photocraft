@@ -15,6 +15,7 @@ use craft::ui::contract::{CommandSet, SweepStep};
 use craft::ui::menu::PanelRow;
 use craft::ui::primitives::textures::{ThumbnailOptions, Thumbnails};
 use craft::ui::runtime::commands::{CommandRef, CommandState};
+use craft::ui::runtime::env::Env;
 
 use crate::PhotocraftApp;
 use crate::app::thumbs::ChannelThumbs;
@@ -194,8 +195,7 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<ChannelRow<Row>> {
 }
 
 /// With Use Legacy Channel Shortcuts on, the key column shows the legacy keys (#18436): RGB `Ctrl+~`, Red `Ctrl+1` …,
-/// Alpha 1 `Ctrl+4`; Grayscale Gray `Ctrl+1`, Alpha 1 `Ctrl+2`. `None` while the default keys apply, which the panel
-/// numbers itself.
+/// Alpha 1 `Ctrl+4`; Grayscale Gray `Ctrl+1`, Alpha 1 `Ctrl+2`. `None` while the default keys apply.
 pub(crate) fn legacy_shortcut_labels(app: &PhotocraftApp, rows: &[ChannelRow<Row>]) -> Option<Vec<Option<String>>> {
     let layout = crate::shortcut_dispatch::legacy_channel_layout(app)?;
     let colors = rows.iter().filter(|row| matches!(row.key, Row::Color(_))).count();
@@ -211,17 +211,34 @@ pub(crate) fn legacy_shortcut_labels(app: &PhotocraftApp, rows: &[ChannelRow<Row
     Some(rows.iter().map(label).collect())
 }
 
-/// In Multichannel there is no composite row. Number inks, saved channels and Quick Mask
-/// from slot 3, skipping a layer mask and stopping at the last bound digit.
+/// The key column: each channel row's key, and on the layer mask's row the key that shows the mask as an
+/// overlay (`\` unless the user changed it). The mask row takes no number, so the rows after it keep theirs.
 fn shortcut_labels(app: &PhotocraftApp, rows: &[ChannelRow<Row>]) -> Option<Vec<Option<String>>> {
-    let st = app.session.active()?;
-    if !channel_cmds::uses_multichannel_shortcuts(&st.doc) {
-        return legacy_shortcut_labels(app, rows);
+    let mut labels = channel_key_labels(app, rows)?;
+    for (row, label) in rows.iter().zip(&mut labels) {
+        if row.key == Row::LayerMask {
+            *label = crate::shortcuts::shortcut_label(app, photocraft_engine::mask_view_cmds::OVERLAY_ID);
+        }
     }
-    let mut slots = 3..=9;
-    let label = |row: &ChannelRow<Row>| match row.key {
-        Row::Alpha(_) | Row::QuickMask => channel_chord_text(&slots.next()?.to_string()),
-        _ => None,
+    Some(labels)
+}
+
+/// The channel keys of `rows`: the legacy keys when they apply, else numbers in row order up to the last bound
+/// digit. The composite is 2; Multichannel has no composite row, so its inks start at 3.
+fn channel_key_labels(app: &PhotocraftApp, rows: &[ChannelRow<Row>]) -> Option<Vec<Option<String>>> {
+    let multichannel = channel_cmds::uses_multichannel_shortcuts(&app.session.active()?.doc);
+    if !multichannel && let Some(labels) = legacy_shortcut_labels(app, rows) {
+        return Some(labels);
+    }
+    let mut slots = if multichannel { 3..=9 } else { 2..=9 };
+    let label = |row: &ChannelRow<Row>| {
+        let number = match row.key {
+            Row::LayerMask => None,
+            // Outside Multichannel the row itself says whether Quick Mask has a number.
+            Row::QuickMask if !multichannel => row.shortcut_number,
+            Row::Composite | Row::Color(_) | Row::Alpha(_) | Row::QuickMask => slots.next(),
+        };
+        channel_chord_text(&number?.to_string())
     };
     Some(rows.iter().map(label).collect())
 }
@@ -511,6 +528,19 @@ pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
     channels::panel_rows()
 }
 
+/// [`panel_rows`] as the open menu shows them: with the Quick Mask row targeted, Channel Options… reads Quick Mask
+/// Options…, the dialog it opens there (#28366). The panel publishes its own command states, so the row carries the label.
+pub(super) fn shown_panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    let mut rows = panel_rows(app);
+    let quick_mask = channels::targeted_row(&self::rows(app)).is_some_and(|row| matches!(row.kind, ChannelKind::QuickMask(_)));
+    let options = CommandRef::from(ChannelsCommands::ChannelOptions);
+    if quick_mask && let Some(row) = rows.iter_mut().find(|row| matches!(row, PanelRow::Command(command) if *command == options)) {
+        let label = Env::of_root(app.ctx()).words::<channels::ChannelsWords>().quick_mask_options.clone();
+        *row = PanelRow::Labelled(label, options);
+    }
+    rows
+}
+
 /// The state of each command of the set: the framework's rule over the rows, with engine
 /// preconditions for New Channel… and Merge Channels….
 pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
@@ -590,9 +620,17 @@ mod channels_multichannel_thumbnail_tests;
 mod channels_quick_mask_footer_tests;
 
 #[cfg(test)]
+#[path = "channels_quick_mask_options_label_tests.rs"]
+mod channels_quick_mask_options_label_tests;
+
+#[cfg(test)]
 #[path = "channels_quick_mask_shortcut_tests.rs"]
 mod channels_quick_mask_shortcut_tests;
 
 #[cfg(test)]
 #[path = "channels_multichannel_shortcuts_tests.rs"]
 mod channels_multichannel_shortcuts_tests;
+
+#[cfg(test)]
+#[path = "channels_mask_row_shortcut_tests.rs"]
+mod channels_mask_row_shortcut_tests;

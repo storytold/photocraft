@@ -25,12 +25,17 @@ use craft::ui::runtime::windows::WindowHost;
 use craft::ui::style::{DataColor, StyleCx};
 use egui::{Color32, Pos2, Rect};
 
+use super::display::BakedChecker;
 use super::gpu_picture::{GpuPicture, GpuRequest, gpu_picture};
 use super::raster_source::{CompositePrep, OverlayPrep};
 use super::{Document, PhotocraftApp, View, tools};
+use crate::gpu_canvas::CheckerUnder;
 use photocraft_doc::LayerId;
 use photocraft_geom::Rect as DRect;
 
+#[cfg(test)]
+#[path = "checker_alpha_linear_gpu_tests.rs"]
+mod checker_alpha_linear_gpu_tests;
 #[cfg(test)]
 #[path = "checkerboard_screen_pixels_tests.rs"]
 mod checkerboard_screen_pixels_tests;
@@ -43,6 +48,10 @@ mod image_scroll_bounds_tests;
 #[cfg(test)]
 #[path = "layer_edges_drawing_tests.rs"]
 mod layer_edges_drawing_tests;
+
+#[cfg(test)]
+#[path = "line_border_color_tests.rs"]
+mod line_border_color_tests;
 
 #[cfg(test)]
 #[path = "zoom_fit_margin_tests.rs"]
@@ -253,13 +262,17 @@ pub(crate) fn navigation(app: &PhotocraftApp) -> NavigationOptions {
 
 /// The transparency checkerboard of Preferences › Transparency & Gamut, `None` when it is off.
 pub(crate) fn checkerboard(app: &PhotocraftApp) -> Option<Checker> {
-    let preview = crate::prefs_ui::transparency_grid_preview(app);
-    let grid = preview.as_ref().unwrap_or(&app.session.prefs().transparency_and_gamut);
-    grid.square().map(|square| {
-        let [light, dark] = grid.colors();
+    checker_cells(app).map(|(square, [light, dark])| {
         let color = |c: [u8; 3]| DataColor::new(Color32::from_rgb(c[0], c[1], c[2]));
         Checker::new().size(square).colors(color(light), color(dark))
     })
+}
+
+/// The [`checkerboard`]'s cell side in screen pixels, and its light and dark colours.
+fn checker_cells(app: &PhotocraftApp) -> Option<(f32, [[u8; 3]; 2])> {
+    let preview = crate::prefs_ui::transparency_grid_preview(app);
+    let grid = preview.as_ref().unwrap_or(&app.session.prefs().transparency_and_gamut);
+    grid.square().map(|square| (square, grid.colors()))
 }
 
 /// The room Fit on Screen leaves around the document on each side, in screen pixels: 11, and 10 in a Bitmap document,
@@ -395,6 +408,9 @@ fn record_picture(ctx: &egui::Context, total: &mut Option<f64>, started: f64, cp
 }
 
 fn isolated_preview_texture(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, output: Option<u32>) -> Option<egui::TextureId> {
+    if crate::transform_tool::uses_live_mask(app) {
+        return None;
+    }
     let texture = super::channel_transform_preview::texture(app, ctx, idx, output).or_else(|| super::move_ui::channel_texture(app, idx, output));
     // Texture preparation can start validation on an otherwise idle canvas.
     if app.gpu.as_ref().is_some_and(super::channel_transform_gpu::poll_validation) {
@@ -408,6 +424,17 @@ fn update_navigator_picture(app: &mut PhotocraftApp, doc: photocraft_doc::DocId,
         app.navigator_gpu.insert(doc, picture.params(view));
     } else {
         app.navigator_gpu.remove(&doc);
+    }
+}
+
+/// A view that mixes no cells into its texels (`prepared` keeps none) lets the composite kept for document `doc` on
+/// `output` go, unless another view still reads it.
+fn release_unmixed(app: &mut PhotocraftApp, ctx: &egui::Context, (doc, output): (photocraft_doc::DocId, Option<u32>), prepared: Option<&Prepared>) {
+    if matches!(prepared, Some(Prepared::Cpu(prep)) if prep.keeps_unmixed()) {
+        return;
+    }
+    if let Some(logs) = app.raster_logs.get_mut(&super::display::cache_key(doc, output)) {
+        logs.release_unmixed(ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT));
     }
 }
 
@@ -667,16 +694,24 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             })
             .flatten();
         update_navigator_picture(app, doc.id, picture.as_ref(), &given);
+        // 32-bit documents show other values in the reference application, not measured in full: they keep the blended mix.
+        let cells = checker_cells(app).filter(|_| doc.depth != photocraft_doc::SampleType::F32);
+        // Copies of the picture continue one checkerboard, whose cells the document's own pixels do not repeat.
+        let baked = cells.filter(|_| !pattern).and_then(|(cell, colors)| BakedChecker::of(&space.view, ppp, cell, colors));
         let prepared = match picture {
             Some(picture) => Some(Prepared::Gpu(picture)),
-            None if isolated_texture.is_none() => CompositePrep::new(app, ctx, idx, output, live.as_ref()).map(Prepared::Cpu),
+            None if isolated_texture.is_none() => CompositePrep::over_checker(app, ctx, idx, output, live.as_ref(), baked, cells.is_some()).map(Prepared::Cpu),
             None => None,
         };
+        release_unmixed(app, ctx, (doc.id, output), prepared.as_ref());
         record_picture(ctx, &mut picture_ms, picture_started, cpu_key, prepared.as_ref(), isolated_texture.is_some());
-        // The grid reads the committed composite; with the GPU picture on there is no CPU one yet.
-        let grid_prep = (app.ui.view.shows(app.ui.view.show.pixel_grid) && matches!(prepared, Some(Prepared::Gpu(_))))
-            .then(|| CompositePrep::new(app, ctx, idx, output, None))
-            .flatten();
+        // The grid reads the committed composite: with the GPU picture on there is no CPU one yet, and one with the
+        // checkerboard mixed in has the cells' colours, which matters only at the zooms the grid draws at.
+        let baked_grid = baked.is_some() && craft::ui::canvas_controls::PixelGrid::shows_at(space.zoom_device());
+        let grid_prep =
+            (isolated_texture.is_none() && app.ui.view.shows(app.ui.view.show.pixel_grid) && (baked_grid || matches!(prepared, Some(Prepared::Gpu(_)))))
+                .then(|| CompositePrep::new(app, ctx, idx, output, live.as_ref().filter(|_| matches!(prepared, Some(Prepared::Cpu(_))))))
+                .flatten();
         // A channel view or mask tint composites the drawn value again on the CPU, whatever draws the picture.
         let overlay_started = crate::gpu_canvas::now_ms();
         let overlay = isolated_texture.is_none().then(|| OverlayPrep::new(app, ctx, idx, output, live.as_ref())).flatten();
@@ -712,7 +747,14 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             let paint = super::channel_transform_preview::paint(texture, [doc.size.width, doc.size.height]);
             frame.apply(RasterDisplay::painted(label.clone(), size, paint)).picture().show_at(ui, body.rect);
         } else if let Some(picture) = &gpu {
-            frame.apply(RasterDisplay::painted(label.clone(), size, picture.clone().into_paint())).picture().show_at(ui, body.rect);
+            let under = cells.map(|(cell, [light, dark])| CheckerUnder {
+                // As the raster display places it: a light cell at the picture's top-left corner.
+                origin: space.view.to_screen(Point::new(f64::from(bounds.x0), f64::from(bounds.y0))),
+                cell,
+                light,
+                dark,
+            });
+            frame.apply(RasterDisplay::painted(label.clone(), size, picture.clone().into_paint(under))).picture().show_at(ui, body.rect);
         } else if let Some(composite) = &composite {
             let started = crate::gpu_canvas::now_ms();
             // View › Pixel Art Preview: one document pixel per screen pixel zoomed out, never an average (#9831).
@@ -736,7 +778,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         // A channel texture already includes the transformed pixels. In
         // particular the RGB layer must not cover a moving grayscale mask.
         if isolated_texture.is_none() && super::channel_transform_preview::linked_mask_layer(app, idx).is_none() {
-            space.paint_picture(ctx, transform_picture);
+            if !crate::transform_tool::live_mask_drawn(app) {
+                space.paint_picture(ctx, transform_picture);
+            }
             space.paint_picture(ctx, clipping);
         }
         // Layer Edges is above the picture and below the guides and selection controls.
@@ -746,7 +790,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         // The grid is drawn over the picture.
         if app.ui.view.shows(app.ui.view.show.pixel_grid) {
             let own = grid_prep.map(|prep| prep.source(app));
-            let source: Option<&dyn RasterSource> = composite.as_ref().map(|c| c as &dyn RasterSource).or(own.as_ref().map(|c| c as &dyn RasterSource));
+            let source: Option<&dyn RasterSource> = own.as_ref().or(composite.as_ref()).map(|c| c as &dyn RasterSource);
             if let Some(source) = source {
                 // The grid reads the drawn value's pixels again, so its time is part of what a drag step costs.
                 let started = crate::gpu_canvas::now_ms();
@@ -1154,6 +1198,10 @@ fn contextual_task_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, bar_area: Rec
 #[path = "../tools/perspective_crop_tiled_panes_tests.rs"]
 mod perspective_crop_tiled_panes_tests;
 
+/// The colour of the canvas border under Preferences › Interface › Border: Line, in every theme: black, as measured in
+/// the reference application.
+const LINE_BORDER_COLOR: Color32 = Color32::BLACK;
+
 /// How the document's picture sits on the canvas: the transparency checkerboard under it, its edge, where a reduced or
 /// size-changing picture lies, the pixels past it Crop previews, and View › Pattern Preview's copies around it.
 struct Frame<'c> {
@@ -1172,7 +1220,7 @@ impl Frame<'_> {
             Some(checker) => display.checkerboard(*checker),
             None => display,
         };
-        let display = if self.edge { display.outlined() } else { display };
+        let display = if self.edge { display.outlined().outline_color(LINE_BORDER_COLOR) } else { display };
         let display = match self.mapping {
             Some(frame) => display.mapped(frame, 1),
             None => display,

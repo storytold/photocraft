@@ -264,6 +264,9 @@ mod tab_profile_mismatch_mark_tests;
 mod tabs_tests;
 
 #[cfg(test)]
+mod document_tab_consolidate_here_tests;
+
+#[cfg(test)]
 mod document_tab_cycle_order_tests;
 
 #[cfg(test)]

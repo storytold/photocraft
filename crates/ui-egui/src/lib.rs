@@ -372,6 +372,8 @@ pub struct PhotocraftApp {
     pub(crate) canvas_tools: canvas::tools::CanvasTools,
     /// Brush/Eraser stroke being drawn, rendered by the engine (see `canvas::LiveStroke`).
     live_stroke: Option<canvas::LiveStroke>,
+    /// The edit of the last strokes while the panels wait to show it (`panels::region_versions::finish_stroke`).
+    pub(crate) waiting_edit: Option<panels::region_versions::WaitingEdit>,
     /// A live stroke just committed with its own pixels: the canvas caches that showed it
     /// refresh only what it drew after the step they showed (`canvas::damage_since`).
     committed_stroke: Option<canvas::CommittedStroke>,
@@ -450,6 +452,8 @@ pub struct PhotocraftApp {
     /// Whether the main window was maximized when it was last seen in Standard Screen Mode: a launch after a quit in a
     /// full-screen mode opens the window as it was before that mode (`services.save_window`, #19901).
     standard_maximized: bool,
+    /// History as the last stroke left it, which ends a Block Eraser's ⇧-click line once it moves (#28495).
+    last_stroke_history: Option<canvas::strokes::StrokeHistory>,
     last_pencil_auto_erase: Option<canvas::strokes::PencilAutoEraseEndpoint>,
     /// Position and pen pressure at the last stroke's endpoint: ⇧-click interpolates from them (#178, #2827).
     last_stroke_end: Option<(DocId, [f64; 3])>,
@@ -943,6 +947,8 @@ mod burn_bar_angle_pressure_tests;
 #[cfg(test)]
 mod cam_no_pixels_alert_tests;
 #[cfg(test)]
+mod custom_pixel_aspect_layout_tests;
+#[cfg(test)]
 mod custom_pixel_aspect_name_tests;
 #[cfg(test)]
 mod define_custom_shape_menu_state_tests;
@@ -1190,6 +1196,8 @@ mod color_picker_position_memory_tests;
 mod color_swatch_tests;
 #[cfg(test)]
 mod dialog_title_ellipsis_tests;
+#[cfg(test)]
+mod displace_scripted_values_tests;
 
 #[cfg(test)]
 mod profile_open_tests;
@@ -1213,6 +1221,8 @@ mod pen_variants_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod adjustment_icon_define_tests;
+#[cfg(test)]
+mod character_styles_delete_confirm_tests;
 #[cfg(test)]
 mod color_replacement_digit_keys_tests;
 #[cfg(test)]
@@ -1265,6 +1275,8 @@ mod toolbar_group_order_tests;
 #[cfg(test)]
 mod pixel_aspect_tests;
 
+#[cfg(test)]
+mod edit_clear_targeted_path_tests;
 #[cfg(test)]
 mod edit_paste_no_document_tests;
 #[cfg(test)]
@@ -1355,6 +1367,8 @@ mod move_history_names_tests;
 #[cfg(test)]
 mod move_shift_diagonal_tests;
 
+#[cfg(test)]
+mod layer_content_options_lock_all_tests;
 #[cfg(test)]
 mod layer_reveal_automation_tests;
 #[cfg(test)]
@@ -1534,6 +1548,9 @@ mod single_line_marquee_move_tests;
 mod guide_cursor_tests;
 
 #[cfg(test)]
+mod guide_lock_deselect_tests;
+
+#[cfg(test)]
 mod canvas_menu_tests;
 
 #[cfg(test)]
@@ -1541,6 +1558,9 @@ mod nudge_bundle_tests;
 
 #[cfg(test)]
 mod caps_lock_tests;
+
+#[cfg(test)]
+mod clone_source_angle_range_tests;
 
 #[cfg(test)]
 mod view_sync_tests;

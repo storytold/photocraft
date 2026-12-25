@@ -2013,6 +2013,9 @@ impl Session {
         // A refused Exact conversion or Fill must also undo its automatic floating-selection drop:
         // their refusals (a palette that doesn't fit, a pattern too large to render, memory) say the
         // document was not changed. The fill keys run Fill, so its refusals are theirs too (#27910).
+        // Crystallize too, for its empty-layer refusal (#27719): `admit` judges the layer before the
+        // drop, and a drop that could not allocate a tile can leave it empty.
+        let crystallize = id == "filter.pixelate.crystallize";
         // View edits and geometry commands also validate arguments (such
         // as a Warp mesh) after admission, when a float has already dropped.
         let checkpoint = if crate::float_cmds::view_edits_document(id)
@@ -2021,6 +2024,7 @@ impl Session {
             || (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
             || id == "edit.fill"
             || crate::channel_cmds::FILL_KEY_IDS.contains(&id)
+            || crystallize
         {
             self.active.and_then(|index| {
                 self.docs
@@ -2056,7 +2060,8 @@ impl Session {
             // A worker can still refuse geometry after dispatch. It keeps
             // the placed source, but must validate against the live, pre-drop
             // document when it lands. Never roll back later edits or views.
-            let mut restore = result.is_err();
+            let mut restore =
+                result.as_ref().is_err_and(|error| !crystallize || matches!(error, EngineError::Other(why) if why == crate::filters::SELECTED_AREA_EMPTY));
             if let Ok(Started::Job(jid)) = &result
                 && crate::channel_transform::resolves_geometry(id)
                 && let Some(f) = crate::float_cmds::floating(&state)

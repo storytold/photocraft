@@ -1964,21 +1964,24 @@ mod tests {
                                 t.quad[2][0] += 0.75;
                                 t.quad[2][1] += 2.0;
                             }
-                            assert!(
-                                crate::channel_transform_gpu::test_wait(&rs, || fast.texture(&t, &st.channel_view, false, false, 1)).is_some(),
-                                "stretch stays on the cached GPU path"
-                            );
-                            let actual = fast.readback();
+                            let texture = crate::channel_transform_gpu::test_wait(&rs, || fast.texture(&t, &st.channel_view, false, false, 1));
                             let mut oracle = Preview::new(doc, st.active_layer, [1.0; 4], false).unwrap();
                             oracle.update(&t).unwrap();
-                            let expected = oracle.image(&st.channel_view, crate::channel_view::Look::default(), None, &crate::channel_view::Screen::default());
-                            let max = actual
-                                .iter()
-                                .zip(&expected.pixels)
-                                .flat_map(|(a, b)| a.to_array().into_iter().zip(b.to_array()).map(|(a, b)| a.abs_diff(b)))
-                                .max()
-                                .unwrap();
-                            assert!(max <= 2, "{depth:?} selected={selected} {interpolation} perspective={perspective}: {max}");
+                            if perspective && interpolation == "bicubic" {
+                                assert!(texture.is_none(), "perspective Bicubic uses the native footprint filter");
+                            } else {
+                                assert!(texture.is_some(), "stretch stays on the cached GPU path");
+                                let actual = fast.readback();
+                                let expected =
+                                    oracle.image(&st.channel_view, crate::channel_view::Look::default(), None, &crate::channel_view::Screen::default());
+                                let max = actual
+                                    .iter()
+                                    .zip(&expected.pixels)
+                                    .flat_map(|(a, b)| a.to_array().into_iter().zip(b.to_array()).map(|(a, b)| a.abs_diff(b)))
+                                    .max()
+                                    .unwrap();
+                                assert!(max <= 2, "{depth:?} selected={selected} {interpolation} perspective={perspective}: {max}");
+                            }
                             let before = doc.layers[0].surface().unwrap();
                             let after = oracle.shown.layers[0].surface().unwrap();
                             for y in 0..24 {
@@ -2231,6 +2234,20 @@ mod tests {
             }
         }
 
+        fn assert_bicubic_anisotropic_downscale_uses_cpu(
+            rs: &eframe::egui_wgpu::RenderState,
+            fast: &mut crate::channel_transform_gpu::Preview,
+            initial: &Geometry,
+            view: &photocraft_engine::channel_cmds::ChannelView,
+            encode: bool,
+        ) {
+            let mut t = initial.clone();
+            t.interpolation = "bicubic".into();
+            // The area grows, but the shorter axis still needs to be prefiltered.
+            t.quad = initial.quad.map(|[x, y]| [x * 0.75, y * 1.5]);
+            assert!(crate::channel_transform_gpu::test_wait(rs, || fast.texture(&t, view, false, encode, 1)).is_none());
+        }
+
         #[test]
         fn gpu_colour_preview_matches_cpu_for_depth_selection_geometry_and_eyes() {
             let _gpu_test = photocraft_testkit::gpu_lock();
@@ -2265,6 +2282,7 @@ mod tests {
                         .expect("GPU colour fast path");
                     let initial = crate::channel_transform_preview::Geometry::of(a.ui.transform.as_ref().unwrap());
                     assert_bicubic_variant_gpu_routing(&rs, &mut fast, &initial, &st.channel_view, encode);
+                    assert_bicubic_anisotropic_downscale_uses_cpu(&rs, &mut fast, &initial, &st.channel_view, encode);
                     for (geometry, interpolation) in (0..9).flat_map(|g| ["nearest", "bilinear", "bicubic"].map(|i| (g, i))) {
                         for component in 1u32..8 {
                             let mut t = initial.clone();
@@ -2317,12 +2335,12 @@ mod tests {
                                 for in_color in [false, true] {
                                     let texture = crate::channel_transform_gpu::test_wait(&rs, || fast.texture(&t, &view, in_color, encode, 1));
                                     if (interpolation == "nearest" && geometry > 1)
-                                        || (interpolation == "bicubic" && matches!(geometry, 2 | 4))
+                                        || (interpolation == "bicubic" && matches!(geometry, 2 | 6))
                                         || (geometry == 7 && selection != 1)
                                     {
                                         assert!(
                                             texture.is_none(),
-                                            "fractional nearest ties, Bicubic reductions and ambiguous curved outlines use the CPU oracle"
+                                            "fractional nearest ties, Bicubic reductions or perspective, and ambiguous curved outlines use the CPU oracle"
                                         );
                                         continue;
                                     }

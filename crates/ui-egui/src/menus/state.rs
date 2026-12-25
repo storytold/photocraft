@@ -255,11 +255,15 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
     // Split edits the open channel's inline mesh. Checking the underlying layer or asking
     // the engine without a mesh would instead test a change to the stored document warp.
     if let Some(t) = app.ui.transform.as_ref().filter(|t| t.target.is_some())
-        && (crate::transform_tool::split_for_command(id).is_some() || id == "edit.transform.removeWarpSplit")
+        && (crate::transform_tool::split_for_command(id).is_some() || matches!(id, "edit.transform.removeWarpSplit" | "edit.transform.convertWarpAnchorPoint"))
     {
         return t.session.warp().is_some()
             && crate::transform_tool::committing(app).is_none()
-            && (id != "edit.transform.removeWarpSplit" || crate::transform_tool::picked_inner_anchor(app));
+            && match id {
+                "edit.transform.removeWarpSplit" => crate::transform_tool::picked_inner_anchor(app),
+                "edit.transform.convertWarpAnchorPoint" => crate::transform_tool::picked_split_point(app),
+                _ => true,
+            };
     }
     // Photoshop greys these for the Background layer, other layer kinds or single-layer documents.
     if crate::enable_rules::disabled(app, id) {
@@ -282,9 +286,8 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
     if crate::view_cmds::needs_document(id) {
         return app.session.active().is_some();
     }
-    // Liquify and Camera Raw take an adjustment layer's mask in the engine, but their dialogs
-    // preview the layer's pixels and can't open there yet (#10457).
-    if matches!(id, photocraft_engine::distort_cmds::LIQUIFY | photocraft_engine::lens_cmds::RAW) && crate::distort_ui::dialog_can_open(app, id).is_err() {
+    // The full-window preview needs a readable source, which can be a mask on a layer without pixels.
+    if matches!(id, photocraft_engine::distort_cmds::LIQUIFY | photocraft_engine::lens_cmds::RAW) && crate::distort_ui::dialog_source(app, id).is_err() {
         return false;
     }
     // Grid, Guides and Show Extras Options… are not `view_cmds::handles` ids (#18528).

@@ -77,6 +77,8 @@ mod layers_opacity_typing_commit_tests;
 pub mod layers_panel_ui;
 #[cfg(test)]
 mod layers_pixels_after_mask_tests;
+#[cfg(test)]
+mod layers_row_click_channel_tests;
 pub(crate) mod layers_tree;
 pub(super) mod mask_props_ui;
 pub mod mask_thumbs_ui;
@@ -171,6 +173,8 @@ mod unsupported_marker_tests;
 mod adjustment_row_glyph_tests;
 #[cfg(test)]
 mod layers_footer_new_layer_tests;
+#[cfg(test)]
+mod layers_footer_refused_tests;
 
 #[cfg(test)]
 mod swatch_type_tests {

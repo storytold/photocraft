@@ -106,21 +106,35 @@ impl ChannelView {
             && self.shown_layer_mask(doc).is_none()
     }
     /// Delete Channel removed alpha channel `i`: drop its eye and shift the later indices. A
-    /// deleted target leaves the composite with every colour channel shown.
-    pub(crate) fn remove_alpha(&mut self, i: usize) {
-        if i < self.alpha_visible.len() {
-            self.alpha_visible.remove(i);
+    /// deleted target leaves the composite with every colour channel shown, or, in a Multichannel
+    /// document, which has no composite, a channel that is left in `doc`, the document after the
+    /// deletion ([`channel_after_delete`]), shown if the deleted one was (#28413).
+    pub(crate) fn remove_alpha(&mut self, i: usize, doc: &Document) {
+        let shown = i < self.alpha_visible.len() && self.alpha_visible.remove(i);
+        let next = channel_after_delete(doc, i);
+        if let Some(n) = next
+            && shown
+            && [Some(self.target), self.before_quick_mask].contains(&Some(ChannelTarget::Alpha(i)))
+        {
+            self.set_alpha_visible(n, true);
         }
-        self.target = match self.target {
-            ChannelTarget::Alpha(t) if t == i => {
+        if doc.mode == ColorMode::Multichannel && doc.channels.iter().filter(|c| c.spot.is_some()).count() <= 1 {
+            // One ink is a single target, not every ink of several; alpha channels don't count.
+            self.all_inks = false;
+            self.all_inks_before_quick_mask = false;
+        }
+        self.target = match (self.target, next) {
+            // In Quick Mask the composite is the Quick Mask, which stays the target.
+            (ChannelTarget::Alpha(t), Some(n)) if t == i && doc.quick_mask.is_none() => ChannelTarget::Alpha(n),
+            (ChannelTarget::Alpha(t), _) if t == i => {
                 self.color_hidden.clear();
                 ChannelTarget::Composite
             }
-            ChannelTarget::Alpha(t) if t > i => ChannelTarget::Alpha(t - 1),
-            t => t,
+            (ChannelTarget::Alpha(t), _) if t > i => ChannelTarget::Alpha(t - 1),
+            (t, _) => t,
         };
         self.before_quick_mask = match self.before_quick_mask {
-            Some(ChannelTarget::Alpha(t)) if t == i => None,
+            Some(ChannelTarget::Alpha(t)) if t == i => next.map(ChannelTarget::Alpha),
             Some(ChannelTarget::Alpha(t)) if t > i => Some(ChannelTarget::Alpha(t - 1)),
             t => t,
         };
@@ -180,6 +194,17 @@ impl ChannelView {
         }
         doc.layer(active?)?.mask.as_ref()
     }
+}
+
+/// The channel targeted after the targeted channel `i` was deleted from a Multichannel document,
+/// leaving `doc`: the ink that took its place, or the last ink, or with no ink left another
+/// channel. `None` in the other modes, which go back to their composite, and with nothing left.
+fn channel_after_delete(doc: &Document, i: usize) -> Option<usize> {
+    if doc.mode != ColorMode::Multichannel {
+        return None;
+    }
+    let inks = || (0..doc.channels.len()).filter(|c| doc.channels[*c].spot.is_some());
+    inks().find(|c| *c >= i).or_else(|| inks().next_back()).or_else(|| doc.channels.len().checked_sub(1).map(|last| i.min(last)))
 }
 
 pub use crate::state::QuickMaskOptions;
@@ -322,7 +347,7 @@ pub(crate) enum RedoView {
 impl RedoView {
     fn apply(&self, v: &mut ChannelView, doc: &Document) {
         match *self {
-            Self::DeleteAlpha(i) => v.remove_alpha(i),
+            Self::DeleteAlpha(i) => v.remove_alpha(i, doc),
             Self::MoveAlpha { from, to, n } => v.move_alpha(from, to, n),
             Self::EnterQuickMask => {
                 let ink = doc.mode == ColorMode::Multichannel && matches!(v.target, ChannelTarget::Alpha(_));
