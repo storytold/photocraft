@@ -438,8 +438,12 @@ impl Pane<'_> {
     fn tip_shape(&mut self, ui: &mut Ui, b: &mut BrushSettings, d: &BrushSettings) {
         let selected = current_key(&self.app.session.tools);
         if let Some(key) = self.tip_grid(ui, "brush-tip-grid", selected, false)
-            && let Some((tip, size, hardness, angle, roundness, spacing)) = self.preset_tip(&key)
+            && let Some((mut tip, size, hardness, angle, roundness, spacing)) = self.preset_tip(&key)
         {
+            // A picked tip is a new one, however worn the preset was saved.
+            if let TipShape::Erodible(e) = &mut tip {
+                *e = e.sharpened();
+            }
             let tip_name = key.preset_in(&self.app.session.tools.presets).and_then(|p| p.brush.tip_name.clone());
             (b.tip, b.tip_name, b.size, b.hardness, b.angle, b.roundness, b.spacing) = (tip.into(), tip_name, size, hardness, angle, roundness, spacing);
             self.out.picked = Some(key);

@@ -1090,7 +1090,7 @@ pub struct DabBuilder {
     eraser: bool,
     /// An erodible tip as worn at this point of the stroke.
     erodible: Option<ErodibleTip>,
-    /// The last step's position, from which the tip wears on.
+    /// How far along the path the tip has worn.
     worn_to: Option<Point>,
 }
 
@@ -1116,7 +1116,7 @@ impl DabBuilder {
         self.build_step(*s, out);
     }
 
-    /// Wear an erodible tip by the way from the last step to `at`.
+    /// Wear an erodible tip by the way to `at`: a step, or a point of the path that spacing left between two steps.
     fn wear_to(&mut self, at: Point) {
         if let Some(tip) = &mut self.erodible {
             let last = self.worn_to.replace(at).unwrap_or(at);
@@ -1666,6 +1666,11 @@ impl BackgroundEraserSpacing {
 }
 
 impl DabGenerator {
+    /// The brush's erodible tip as the stroke left it so far, once the points went in.
+    pub(crate) fn worn_tip(&self) -> Option<ErodibleTip> {
+        self.builder.erodible
+    }
+
     pub(crate) fn with_brush_clear(mut self, clear: bool) -> Self {
         self.builder.eraser = self.builder.brush.erase && !clear;
         self
@@ -1821,6 +1826,8 @@ impl DabGenerator {
             } else {
                 self.walker.push_indexed(p, &|q, step| step_len_for(brush, q, step), &mut |s| builder.build_step(s, dabs));
             }
+            // A turn between two steps wears the tip by the way it took, not by the shortcut.
+            self.builder.wear_to(Point::new(p.x, p.y));
             if let (Some(w), Some(db)) = (self.dual_walker.as_mut(), self.dual.as_mut()) {
                 let step = db.step_len(&p);
                 w.push(p, &|_| step, &mut |s| db.build(&s, dual));

@@ -2367,8 +2367,9 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
     }
     b = merge_brush(&b, &patch, cmd)?;
     validate_brush(&b, cmd)?;
-    if b.size > b.max_size() {
-        b.resize_with_dual_brush(b.max_size());
+    let size = b.fit_size(b.size);
+    if b.size != size {
+        b.resize_with_dual_brush(size);
     }
     // The painting tools' Opacity takes 1-100 %, as in Photoshop: a 0 % brush paints nothing (#11812).
     // The on-canvas HUD opacity drag is allowed to reach 0 % (#17618).
@@ -2447,17 +2448,41 @@ fn set_worn_tip(s: &mut Session, tip: photocraft_paint::ErodibleTip) {
     }
 }
 
+/// Whether `cmd` paints with the brush tip along `points`, and if so whether it is a retouching tool, whose strokes
+/// parse their brush on their own. The other `paint.` commands with points (Red Eye, Patch, Art History Brush) use no tip.
+fn tip_command(cmd: &str) -> Option<bool> {
+    match cmd {
+        "paint.stroke" | "paint.pencil" | "paint.mixerBrush" | "paint.colorReplacement" | "paint.backgroundEraser" | "paint.adjustmentBrush" => Some(false),
+        "paint.cloneStamp" | "paint.patternStamp" | "paint.healingBrush" | "paint.spotHealing" | "paint.remove" | "paint.dodge" | "paint.burn"
+        | "paint.sponge" | "paint.blur" | "paint.sharpen" | "paint.smudge" | "paint.historyBrush" => Some(true),
+        _ => None,
+    }
+}
+
 /// After a stroke with the tool's own erodible tip, the tip is as worn as the stroke left it. The tip is
-/// tool state, so Undo of the stroke keeps the wear. A stroke that brings a tip of its own wears nothing.
+/// tool state, so Undo of the stroke keeps the wear. A stroke that brings another tip wears nothing; the
+/// History Brush brings the tool's own.
 pub(crate) fn wear_tip(s: &mut Session, id: &str, p: &Value) {
     let Some(tip) = s.tools.brush.tip.erodible().copied() else { return };
-    let own_tip = p.get("preset").is_some_and(|v| !v.is_null()) || p.pointer("/brush/tip").is_some();
-    if !id.starts_with("paint.") || own_tip || flag(p, "fill", false) || flag(p, "block", false) {
+    let Some(retouch) = tip_command(id) else { return };
+    let another_tip = p.pointer("/brush/tip").is_some_and(|t| serde_json::from_value::<TipShape>(t.clone()).ok().as_ref() != Some(&*s.tools.brush.tip));
+    if another_tip || p.get("preset").is_some_and(|v| !v.is_null()) || flag(p, "fill", false) || flag(p, "block", false) {
         return;
     }
-    let Some(pts) = p.get("points").and_then(|_| parse_points(p, id).ok()) else { return };
-    let distance = pts.windows(2).map(|w| (w[1].x - w[0].x).hypot(w[1].y - w[0].y)).sum();
-    set_worn_tip(s, tip.worn(distance));
+    let Some(mut points) = p.get("points").and_then(|_| parse_points(p, id).ok()) else { return };
+    let (mut brush, zoom) = if retouch {
+        // Laid by distance alone (`parse_brush_timed`).
+        points.iter_mut().for_each(|q| q.time = 0.0);
+        (crate::retouch_cmds::stroke_brush(&s.tools.brush, p), 1.0)
+    } else {
+        let Ok(brush) = resolve_brush(s, p, id) else { return };
+        (brush, num(p, "zoom").unwrap_or(1.0))
+    };
+    brush.smoothing.enabled &= has_smoothing(id);
+    brush.tip = TipShape::Erodible(tip).into();
+    if let Some(worn) = photocraft_paint::worn_tip(&photocraft_paint::Stroke { brush, points }, zoom) {
+        set_worn_tip(s, worn);
+    }
 }
 
 /// Remember the current brush in `Preferences::last_brush` (see [`remembered_brush`]). Called

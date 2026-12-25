@@ -348,6 +348,21 @@ fn a_group_file_with_an_overlong_group_name_is_skipped() {
     assert!(o.warnings.iter().any(|w| w.contains("group name")), "{:?}", o.warnings);
 }
 
+/// #28360: an erodible tip has no bitmap file, so the group file itself keeps its shape and softness.
+#[test]
+fn an_erodible_tip_survives_a_restart() {
+    let dir = TempDir::new("erodible");
+    let (mut s, _) = session(&dir);
+    let tip = photocraft_paint::ErodibleTip { shape: photocraft_paint::ErodibleShape::Square, softness: 0.7, ..Default::default() };
+    let mut preset = sampled("Worn", "G", tip8(2, 2, 1));
+    preset.brush.tip = TipShape::Erodible(tip).into();
+    Arc::make_mut(&mut *s.tools.presets).push(preset);
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    let (t, _) = session(&dir);
+    assert_eq!(user(&t)[0].brush.tip.erodible(), Some(&tip));
+}
+
 #[test]
 fn a_group_name_over_the_limit_is_not_written() {
     let dir = TempDir::new("long-group");

@@ -258,6 +258,17 @@ pub fn dabs(stroke: &Stroke) -> Vec<Dab> {
     dabs_with(stroke, dynamics::DabGenerator::new(&stroke.brush, 1.0))
 }
 
+/// The erodible tip of the stroke's brush as worn after the stroke, `None` for another tip. The tip wears by the way
+/// the brush went, which Smoothing makes another one than the pointer's.
+pub fn worn_tip(stroke: &Stroke, zoom: f32) -> Option<ErodibleTip> {
+    stroke.brush.tip.erodible()?;
+    let mut g = dynamics::DabGenerator::new(&stroke.brush, zoom);
+    let (mut out, mut dual) = (Vec::new(), Vec::new());
+    g.push(&stroke.points, &mut out, &mut dual);
+    g.finish(&mut out, &mut dual);
+    g.worn_tip()
+}
+
 fn dabs_with(stroke: &Stroke, mut g: dynamics::DabGenerator) -> Vec<Dab> {
     let (mut out, mut dual) = (Vec::new(), Vec::new());
     g.push(&stroke.points, &mut out, &mut dual);

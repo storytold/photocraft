@@ -117,8 +117,9 @@ impl ErodibleTip {
 
     /// The print of a tip `size` pixels across under `p`'s pressure and tilt.
     pub(crate) fn print(&self, size: f32, p: &StrokePoint) -> Print {
-        let tilt = p.tilt_x.hypot(p.tilt_y).clamp(0.0, 90.0);
-        let (sin, cos) = if tilt.is_finite() { tilt.to_radians().sin_cos() } else { (0.0, 1.0) };
+        // Both axes at 90 degrees lean further than flat: the direction takes the whole length, the angle stops at flat.
+        let lean = Some(p.tilt_x.hypot(p.tilt_y)).filter(|l| l.is_finite()).unwrap_or(0.0);
+        let (sin, cos) = lean.min(90.0).to_radians().sin_cos();
         let wear = if self.wear.is_finite() { self.wear.max(0.0) } else { 0.0 };
         let diameter = match self.shape {
             ErodibleShape::Point => {
@@ -132,7 +133,8 @@ impl ErodibleTip {
             }
             ErodibleShape::Flat | ErodibleShape::Square | ErodibleShape::Triangle => size,
         };
-        let shift = if tilt > 0.0 { f64::from(size * TILT_SHIFT * sin / tilt) } else { 0.0 };
-        Print { diameter: diameter.min(size), tilt_scale: (cos * cos).max(MIN_TILT_SCALE), offset: (shift * f64::from(p.tilt_x), shift * f64::from(p.tilt_y)) }
+        let shift = if lean > 0.0 { size * TILT_SHIFT * sin / lean } else { 0.0 };
+        let offset = if lean > 0.0 { (f64::from(shift * p.tilt_x), f64::from(shift * p.tilt_y)) } else { (0.0, 0.0) };
+        Print { diameter: diameter.min(size), tilt_scale: (cos * cos).max(MIN_TILT_SCALE), offset }
     }
 }

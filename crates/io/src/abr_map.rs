@@ -490,7 +490,8 @@ impl Mapper<'_> {
             let (tip, sampled_size) = self.tip_shape(t)?;
             b.tip_name = sampled_tip_name(t, &tip);
             b.tip = tip.into();
-            b.size = num(t, "Dmtr").map(|v| v as f32).or(sampled_size).unwrap_or(b.size).clamp(0.5, b.max_size());
+            b.size = num(t, "Dmtr").map(|v| v as f32).or(sampled_size).unwrap_or(b.size).clamp(0.5, 5000.0);
+            b.size = b.fit_size(b.size);
             if let Some(v) = pct(t, "Hrdn") {
                 b.hardness = v.clamp(0.0, 1.0);
             }

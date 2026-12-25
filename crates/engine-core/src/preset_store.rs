@@ -516,7 +516,7 @@ fn bitmaps(b: &BrushSettings) -> [Option<Bitmap<'_>>; 3] {
     [tip(&b.tip), tip(&b.dual_brush.tip), texture]
 }
 
-/// A copy of `b` without its bitmaps (stored as tip files): no bitmap is cloned.
+/// A copy of `b` without its bitmaps (stored as tip files): no bitmap is cloned. An erodible tip is all settings and stays.
 fn settings_only(b: &mut BrushSettings) -> BrushSettings {
     let tip = std::mem::take(&mut b.tip);
     let dual = std::mem::take(&mut b.dual_brush.tip);
@@ -524,7 +524,10 @@ fn settings_only(b: &mut BrushSettings) -> BrushSettings {
         Pattern::Procedural { .. } => None,
         _ => Some(std::mem::take(&mut b.texture.pattern)),
     };
-    let out = b.clone();
+    let mut out = b.clone();
+    if let Some(erodible) = tip.erodible() {
+        out.tip = TipShape::Erodible(*erodible).into();
+    }
     b.tip = tip;
     b.dual_brush.tip = dual;
     if let Some(t) = texture {

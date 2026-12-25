@@ -1,6 +1,6 @@
 //! Brush tips that wear down while they paint (#28360).
 
-use crate::{BrushSettings, Dab, ErodibleShape, ErodibleTip, Smoothing, Stroke, StrokePoint, TipShape, dabs};
+use crate::{BrushSettings, Dab, ErodibleShape, ErodibleTip, Smoothing, Stroke, StrokePoint, TipShape, dabs, worn_tip};
 
 fn paint(shape: ErodibleShape, softness: f32, points: Vec<StrokePoint>) -> Vec<Dab> {
     let brush = BrushSettings {
@@ -46,4 +46,25 @@ fn pressure_tilt_and_rotation_shape_the_print() {
     assert!(click(point, pen(1.0, 60.0, 0.0)).radius > click(point, pen(1.0, 0.0, 0.0)).radius, "a tilted cone paints with its side");
     let turned = click(square, pen(1.0, 0.0, 45.0));
     assert!(((turned.angle - upright.angle).abs().to_degrees() - 45.0).abs() < 0.1, "{}", turned.angle);
+}
+
+/// The tip wears by the way the brush goes: also back and forth between two dabs, and not while a slack string holds it.
+#[test]
+fn a_tip_wears_by_the_way_of_the_brush() {
+    let brush = |smoothing| BrushSettings {
+        size: 60.0,
+        spacing: 1.0,
+        tip: TipShape::Erodible(ErodibleTip { softness: 1.0, ..Default::default() }).into(),
+        smoothing,
+        ..Default::default()
+    };
+    let wear = |smoothing, xs: &[f64]| {
+        let points = xs.iter().map(|x| StrokePoint::without_pressure(*x, 0.0)).collect();
+        worn_tip(&Stroke { brush: brush(smoothing), points }, 1.0).unwrap().wear
+    };
+    let off = Smoothing { enabled: false, ..Default::default() };
+    let there = wear(off.clone(), &[0.0, 60.0]);
+    assert!(there > 0.0 && (wear(off, &[0.0, 30.0, 0.0]) - there).abs() < 1e-4);
+    let string = Smoothing { enabled: true, amount: 1.0, pulled_string: true, ..Default::default() };
+    assert_eq!(wear(string, &[0.0, 10.0]), 0.0);
 }

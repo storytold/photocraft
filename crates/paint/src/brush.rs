@@ -829,6 +829,11 @@ impl BrushSettings {
         if self.tip.erodible().is_some() { MAX_ERODIBLE_SIZE } else { MAX_BRUSH_SIZE }
     }
 
+    /// `size` within what the brush's tip can have: an erodible tip is at least 1 px across.
+    pub fn fit_size(&self, size: f32) -> f32 {
+        if self.tip.erodible().is_some() { size.clamp(1.0, MAX_ERODIBLE_SIZE) } else { size.min(MAX_BRUSH_SIZE) }
+    }
+
     /// Resize the primary tip and keep an enabled Dual Brush tip at the same relative size.
     /// An explicit Dual Brush size edit should bypass this and retain the requested diameter.
     ///
@@ -1020,7 +1025,11 @@ impl BrushPreset {
         let mut b = self.brush.clone();
         // An erodible tip takes the tool's size too, up to its own maximum (#28360).
         if !self.captures.size || b.tip.erodible().is_some() {
-            b.resize_with_dual_brush(current.size.min(b.max_size()));
+            b.resize_with_dual_brush(b.fit_size(current.size));
+        }
+        // Picking a tip brings a new one, however worn it was saved.
+        if let Some(tip) = b.tip.erodible().map(|t| t.sharpened()) {
+            b.tip = TipShape::Erodible(tip).into();
         }
         // Copy the locked Dual Brush after scaling the preset's own tip.
         let mut b = b.picked_over(current);
