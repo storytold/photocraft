@@ -86,7 +86,8 @@ pub(crate) fn tool_before(app: &PhotocraftApp) -> Option<Tool> {
 }
 
 /// Whether View › Compare with Original can start: a document without artboards, and no edit or dialog open whose
-/// own tool the mode would take away. Clicked corners of an unfinished Perspective Crop leave every menu alone.
+/// own tool the mode would take away, nor a background job that could still change the document. Clicked corners of an
+/// unfinished Perspective Crop leave every menu alone.
 pub(crate) fn available(app: &PhotocraftApp) -> bool {
     startable(app) && !super::tools::in_gesture(app)
 }
@@ -107,6 +108,7 @@ fn startable(app: &PhotocraftApp) -> bool {
         && !app.distort.active()
         && !crate::cam_transform::active(app)
         && !crate::actions::playback::pending(app)
+        && app.session.active_job().is_none()
         && !app.dialog_open()
         && !crate::crop_ui::pending(app)
         && crate::perspective_crop_ui::quad(app).is_none()
@@ -155,14 +157,15 @@ fn start(app: &mut PhotocraftApp) -> Result<(), String> {
     let document = app.session.active().and_then(|st| Some((crate::view_cmds::doc_instance(app, st.doc.id)?, st.doc.size)));
     let Some((document, size)) = document else { return Err("no document open".into()) };
     if !available(app) {
-        return Err("Compare with Original is not available for a document with artboards or while an edit is open".into());
+        return Err("Compare with Original is not available for a document with artboards, while an edit is open or while a task runs on it".into());
     }
     // A left-over of a mode another tool or document ended goes first.
     settle(app);
     let tool_before = crate::tool_memory::selected(app);
-    crate::tool_memory::select(app, Tool::Hand);
     let position = super::document_display::active_view(app).map(|view| image_centre(&view, size));
+    // Before the switch, which would else take the Hand for a new choice and drop the tool preset's highlight.
     app.ui.compare_split = Some(CompareSplit { document, tool_before, position });
+    crate::tool_memory::select(app, Tool::Hand);
     changed(app, tl!("Comparing with the original image."));
     Ok(())
 }
