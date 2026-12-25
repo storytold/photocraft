@@ -345,8 +345,9 @@ fn load_path_bytes(_: &str) -> Result<(Plugin, Vec<u8>)> {
     Err(EngineError::Other("installing from a path is not available on the web; pass the module as base64 `data`".into()))
 }
 
-/// The plug-in folder last loaded from the preferences, and what happened.
-static FOLDER: Mutex<Option<(String, Value)>> = Mutex::new(None);
+/// The plug-in folder last loaded from the preferences, what happened, and the number of the load that is
+/// to report it (a later load of any folder, the same one included, takes the next number).
+static FOLDER: Mutex<Option<(String, Value, u64)>> = Mutex::new(None);
 
 /// Loads the Plug-ins preference folder (`*.wasm`) when it is enabled and has changed since the
 /// last load. Called whenever preferences are applied (startup, `prefs.set`). Native only.
@@ -358,51 +359,88 @@ pub(crate) fn sync_prefs(s: &Session) {
         return;
     }
     let mut last = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
-    if last.as_ref().is_some_and(|(f, _)| f == folder) {
+    if last.as_ref().is_some_and(|(f, _, _)| f == folder) {
         return;
     }
-    *last = Some((folder.to_string(), json!({"folder": folder, "loading": true})));
+    let generation = last.as_ref().map_or(1, |(_, _, g)| g + 1);
+    *last = Some((folder.to_string(), json!({"folder": folder, "loading": true}), generation));
     drop(last);
-    load_folder_briefly(folder.to_string());
+    load_folder_briefly(folder.to_string(), generation);
 }
 
 /// Loads `folder` on a thread of its own and waits for it at most [`crate::silent_path::WAIT`].
 #[cfg(not(target_arch = "wasm32"))]
-fn load_folder_briefly(folder: String) {
+fn load_folder_briefly(folder: String, generation: u64) {
     let (done, loaded) = std::sync::mpsc::channel::<()>();
+    let worker_folder = folder.clone();
     let thread = std::thread::Builder::new().name("pc-plugin-folder".into()).spawn(move || {
         let _done = done;
-        store_report(&folder, load_folder(&folder));
+        finish(&worker_folder, generation, read(&worker_folder));
     });
-    if thread.is_ok() {
-        let _ = loaded.recv_timeout(crate::silent_path::WAIT);
+    match thread {
+        Ok(_) => {
+            let _ = loaded.recv_timeout(crate::silent_path::WAIT);
+        }
+        Err(e) => {
+            // No worker will replace the "loading" report. Keep the reason, and file it under no folder (the setting is
+            // never empty here), so the next preference application loads the folder again.
+            let report = json!({"folder": folder, "error": format!("could not start loading the folder: {e}")});
+            let mut last = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = last.as_mut().filter(|(f, _, g)| *f == folder && *g == generation) {
+                *entry = (String::new(), report, generation);
+            }
+        }
     }
 }
 
 #[cfg(target_arch = "wasm32")]
-fn load_folder_briefly(folder: String) {
-    store_report(&folder, load_folder(&folder));
+fn load_folder_briefly(folder: String, generation: u64) {
+    finish(&folder, generation, read(&folder));
 }
 
-/// Keeps `report` unless another folder was chosen meanwhile.
-fn store_report(folder: &str, report: Value) {
+/// Installs what load number `generation` of `folder` read and keeps its report, unless a later load was
+/// started meanwhile: that one owns the installed plug-ins and the report.
+fn finish(folder: &str, generation: u64, loaded: std::result::Result<Loaded, String>) {
     let mut last = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, r)) = last.as_mut().filter(|(f, _)| f == folder) {
-        *r = report;
+    if let Some((_, r, _)) = last.as_mut().filter(|(f, _, g)| f == folder && *g == generation) {
+        *r = report_of(folder, loaded);
     }
 }
+
+/// What reading a folder gave, not yet installed.
+#[cfg(not(target_arch = "wasm32"))]
+type Loaded = registry::FolderModules;
 
 #[cfg(not(target_arch = "wasm32"))]
-fn load_folder(folder: &str) -> Value {
-    match registry::load_folder(std::path::Path::new(folder)) {
-        Ok(r) => json!({"folder": folder, "loaded": r.loaded, "failed": r.failed.iter().map(|(f, e)| json!({"file": f, "error": e})).collect::<Vec<_>>()}),
-        Err(e) => json!({"folder": folder, "error": e.to_string()}),
-    }
+fn read(folder: &str) -> std::result::Result<Loaded, String> {
+    registry::read_folder(std::path::Path::new(folder)).map_err(|e| e.to_string())
+}
+
+/// Installs `loaded` and describes the result.
+#[cfg(not(target_arch = "wasm32"))]
+fn install_report(folder: &str, loaded: Loaded) -> Value {
+    let r = loaded.install();
+    json!({"folder": folder, "loaded": r.loaded, "failed": r.failed.iter().map(|(f, e)| json!({"file": f, "error": e})).collect::<Vec<_>>()})
 }
 
 #[cfg(target_arch = "wasm32")]
-fn load_folder(folder: &str) -> Value {
-    json!({"folder": folder, "error": "plug-in folders are not available on the web"})
+type Loaded = std::convert::Infallible;
+
+#[cfg(target_arch = "wasm32")]
+fn read(_: &str) -> std::result::Result<Loaded, String> {
+    Err("plug-in folders are not available on the web".into())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn install_report(_: &str, loaded: Loaded) -> Value {
+    match loaded {}
+}
+
+fn report_of(folder: &str, loaded: std::result::Result<Loaded, String>) -> Value {
+    match loaded {
+        Ok(loaded) => install_report(folder, loaded),
+        Err(e) => json!({"folder": folder, "error": e}),
+    }
 }
 
 fn reload(s: &mut Session, p: &Value) -> Result<Value> {
@@ -413,11 +451,12 @@ fn reload(s: &mut Session, p: &Value) -> Result<Value> {
     if folder.is_empty() {
         return Err(bad("plugin.reload", "no folder: pass `path` or set Preferences › Plug-ins › Additional Plug-ins Folder"));
     }
-    let report = load_folder(&folder);
-    if let Some(e) = report.get("error").and_then(Value::as_str) {
-        return Err(EngineError::Other(e.to_string()));
-    }
-    *FOLDER.lock().unwrap_or_else(|e| e.into_inner()) = Some((folder, report.clone()));
+    let loaded = read(&folder).map_err(EngineError::Other)?;
+    // Under the lock, and as a new load: one still running for the preference folder must not install over this one.
+    let mut last = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
+    let generation = last.as_ref().map_or(1, |(_, _, g)| g + 1);
+    let report = install_report(&folder, loaded);
+    *last = Some((folder, report.clone(), generation));
     Ok(report)
 }
 
@@ -432,7 +471,7 @@ pub fn specs() -> Vec<CommandSpec> {
             params: "{}",
             enabled: always,
             run: |_, _| {
-                let folder = FOLDER.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, r)| r.clone());
+                let folder = FOLDER.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, r, _)| r.clone());
                 Ok(json!({"plugins": registry::list().iter().map(|p| describe(p)).collect::<Vec<_>>(), "folder": folder}))
             },
             journal: false,

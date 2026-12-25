@@ -51,7 +51,11 @@ mod native {
                 asked.insert(key, true);
             }
         });
-        if thread.is_err() || told.recv_timeout(wait).is_ok() {
+        if thread.is_err() {
+            // Nothing was asked, so nothing is known: stay on the default, and leave the path to a later question.
+            return false;
+        }
+        if told.recv_timeout(wait).is_ok() {
             return true;
         }
         let mut asked = asked();
@@ -62,7 +66,8 @@ mod native {
         answered
     }
 
-    /// Whether `path` was found silent and has not answered since. Asks nothing.
+    /// Whether `path` was found silent and has not answered since. Asks nothing. A path whose probe could not start is
+    /// not recorded, so it reads as not silent and is asked again by the next caller.
     pub(crate) fn is_silent(path: &str) -> bool {
         asked().get(path) == Some(&false)
     }

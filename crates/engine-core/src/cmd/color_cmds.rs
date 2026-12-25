@@ -498,6 +498,13 @@ impl ColorState {
         converter
     }
 
+    /// Whether the working-space file of `mode` is on a server found silent that has not answered since, so that
+    /// [`Self::working`] gives the built-in default for it. Asks nothing; a caller that caches what `working` gave
+    /// takes this into its key to notice when the file answers.
+    pub fn working_space_silent(&self, mode: ColorMode) -> bool {
+        self.working_space_spec(mode).is_some_and(crate::silent_path::is_silent)
+    }
+
     /// The working profile of a mode from Color Settings (the built-in default when the
     /// setting does not resolve or cannot be both an RGB source and editing destination).
     pub fn working(&self, mode: ColorMode) -> Arc<Profile> {

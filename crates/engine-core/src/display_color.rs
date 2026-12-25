@@ -514,21 +514,25 @@ impl ColorState {
         // resolves to, because this runs on every frame and `working` would clone the profile's
         // tables (or read its `.icc` file) each time. Every other mode keeps the built-in default
         // and stays keyed 0.
-        let working = if embedded.is_none() && matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale) {
-            // A profile file on a silent server is replaced by the default until it answers.
-            let spec = self.working_space_spec(doc.mode);
-            Some(hash_of((spec, spec.is_some_and(crate::silent_path::is_silent), self.settings.intent().id())))
-        } else {
-            None
+        let untagged = embedded.is_none() && matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale);
+        // A profile file on a silent server is replaced by the default until it answers, so whether it is silent joins
+        // the key. It is read again after the profile was resolved: that is when a first question gives up on the
+        // file, and the display built from the default must be stored under the key of a silent file.
+        let working = |this: &Self| {
+            untagged.then(|| {
+                let spec = this.working_space_spec(doc.mode);
+                hash_of((spec, spec.is_some_and(crate::silent_path::is_silent), this.settings.intent().id()))
+            })
         };
         let doc_hash = embedded.map_or(0, |p| p.content_hash());
         let monitor = self.monitor_for(display);
         let desaturate = self.settings.monitor_desaturation();
-        let key: CanvasKey = (space, doc_hash, monitor.content_hash(), working, desaturate.to_bits());
+        let key: CanvasKey = (space, doc_hash, monitor.content_hash(), working(self), desaturate.to_bits());
         if let Some(d) = self.display.canvas.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
             return Ok(d.clone());
         }
         let composite = self.composite_profile(doc);
+        let key: CanvasKey = (space, doc_hash, monitor.content_hash(), working(self), desaturate.to_bits());
         let encode_srgb = is_linear_rgb(&composite);
         let source = if encode_srgb { Arc::new(srgb_curve_twin(&composite)) } else { composite };
         let transform = if source.content_hash() == monitor.content_hash() {
