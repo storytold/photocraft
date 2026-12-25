@@ -97,6 +97,37 @@ fn count_groups_round_trip_through_psd() {
     }
 }
 
+/// #33354: a flat TIFF keeps the groups beside the scale, through both flat readers (with and
+/// without extra channels), and gets no resource once they are deleted.
+#[test]
+fn count_groups_round_trip_through_a_flat_tiff() {
+    let resources = |bytes: &[u8]| {
+        let tag = photocraft_codecs::tiff_photoshop_tags(bytes).0;
+        tag.map(|r| craft_psd::tiff::resources_from_bytes(&r).unwrap().0).unwrap_or_default()
+    };
+    let export = |doc: &Document| crate::export(doc, "counts.tif", &crate::ExportOptions::default()).unwrap();
+    for extras in [false, true] {
+        let mut doc = Document::with_background("Counts", Size::new(16, 16), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+        doc.measurement.scale.pixel_length = 100.0;
+        doc.measurement.count_groups = groups();
+        if extras {
+            let format = photocraft_color::PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false);
+            doc.channels.push(photocraft_doc::AlphaChannel::new("Mask", photocraft_raster::Surface::new(format)));
+        }
+        let saved = export(&doc);
+        assert!(saved.warnings.is_empty(), "{:?}", saved.warnings);
+        let written = resources(&saved.bytes);
+        let counts: Vec<_> = written.iter().filter(|r| r.id == COUNT_INFO).collect();
+        assert_eq!(counts.len(), 1);
+        assert_eq!(counts[0].data, measured_resource(2.75));
+        let mut back = crate::import("counts.tif", &saved.bytes).unwrap().document;
+        assert_eq!(back.measurement, doc.measurement);
+        assert_eq!(back.channels.len(), usize::from(extras));
+        back.measurement.count_groups.clear();
+        assert!(!resources(&export(&back).bytes).iter().any(|r| r.id == COUNT_INFO));
+    }
+}
+
 /// Both export routes report clamped sizes and preserve the original Count groups.
 #[test]
 fn count_size_clamps_warn_without_changing_source_groups() {
