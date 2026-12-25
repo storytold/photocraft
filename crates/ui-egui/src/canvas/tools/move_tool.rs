@@ -132,8 +132,8 @@ pub(crate) struct MoveLayerDrag {
 #[derive(Default)]
 pub(crate) struct MoveTool {
     run: Option<Run>,
-    /// A press handed over and waiting for its drag: Rotate View's drags, and the Artboard tool's press on an empty
-    /// part of a board.
+    /// A press handed over and waiting for its drag: Rotate View's drags, and the Artboard tool's press inside a
+    /// board.
     pending_drag: Option<PendingDrag>,
     /// A locked drag's guides on the canvas it ran on (its document and window, which a tab opened before it does not
     /// change), shown there until its alert closes (#19855).
@@ -166,8 +166,9 @@ impl MoveTool {
         self.run.is_some()
     }
 
-    /// Takes over a press another tool handed over at `at` with `mods` held (the Artboard tool's press on an empty part
-    /// of a board, #19827): its drag starts the Move tool's press there, and a release with no drag does nothing.
+    /// Takes over a press another tool handed over at `at` with `mods` held (the Artboard tool's press inside a
+    /// board, #19827): its drag starts the Move tool's press there, and a release with no drag is a click
+    /// ([`click_handed_over`]).
     pub(crate) fn take_over(&mut self, at: [f64; 2], mods: Mods) {
         self.run = None;
         self.pending_drag = Some(PendingDrag { at, mods, resets_rotation: false });
@@ -315,6 +316,36 @@ fn moving_type_guides(app: &PhotocraftApp) -> Option<PointTypeGuides> {
     point_type_guides(&st.doc, st.doc.layer(*id)?)
 }
 
+/// Picks the layer under `p` as Auto-Select does, and says whether another layer became the active one.
+fn pick_under(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, mode: &str, auto: bool) -> bool {
+    let target = app.ui.tool_options.move_target.clone();
+    let active_before = app.session.active().and_then(|st| st.active_layer);
+    let revealed = crate::layer_reveal::mark(app);
+    // After Show Previous / Next Layer Boundary a plain Auto-Select click picks the layer the outline shows (#18432).
+    let plain_auto = app.ui.tool_options.move_auto_select && !mods.cmd && mode == "replace" && target == "layer";
+    let _ = match plain_auto.then(|| crate::move_hover::cycled_layer(app, p)).flatten() {
+        Some(layer) => app.run("layer.select", json!({"layer": layer.0, "mode": "replace"})),
+        None => app.run("layer.pickAt", json!({"x": p[0], "y": p[1], "target": target, "mode": mode, "moveAutoSelect": auto})),
+    };
+    let picked = app.session.active().and_then(|st| st.active_layer) != active_before;
+    note_move_pick(app, active_before);
+    crate::layer_reveal::file(app, revealed);
+    picked
+}
+
+/// A press the Artboard tool handed over at `p` and that ended without a drag: Auto-Select picks the layer there, as a
+/// click of the Move tool does (#33046). An empty part of the board picks nothing and keeps the layer selection.
+pub(crate) fn click_handed_over(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods) {
+    if app.ui.tool_options.move_auto_select == mods.cmd || crate::move_ui::moves_selected_pixels_with(app, Tool::Move) {
+        return;
+    }
+    let target = app.ui.tool_options.move_target.clone();
+    let probe = app.run("layer.pickAt", json!({"x": p[0], "y": p[1], "target": target, "select": false, "moveAutoSelect": true}));
+    if probe.is_ok_and(|v| !v["layer"].is_null()) {
+        pick_under(app, p, mods, if mods.shift { "toggle" } else { "replace" }, true);
+    }
+}
+
 /// The press: Auto-Select's pick, the refusals, then the kind of drag it starts.
 fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainStyle) -> (ToolAction, Option<Run>) {
     // The Cmd stand-in for a painting tool, or the Move tool itself.
@@ -388,17 +419,7 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
                         locks.position || locks.all || st.doc.is_background(id)
                     })
                 });
-            let active_before = app.session.active().and_then(|st| st.active_layer);
-            let revealed = crate::layer_reveal::mark(app);
-            // After Show Previous / Next Layer Boundary a plain Auto-Select click picks the layer the outline shows (#18432).
-            let plain_auto = app.ui.tool_options.move_auto_select && !mods.cmd && mode == "replace" && target == "layer";
-            let _ = match plain_auto.then(|| crate::move_hover::cycled_layer(app, p)).flatten() {
-                Some(layer) => app.run("layer.select", json!({"layer": layer.0, "mode": "replace"})),
-                None => app.run("layer.pickAt", json!({"x": p[0], "y": p[1], "target": target, "mode": mode, "moveAutoSelect": auto})),
-            };
-            picked = app.session.active().and_then(|st| st.active_layer) != active_before;
-            note_move_pick(app, active_before);
-            crate::layer_reveal::file(app, revealed);
+            picked = pick_under(app, p, mods, mode, auto);
             if locked_hit {
                 return marquee(app, mods.shift, false, false);
             }
@@ -798,6 +819,9 @@ impl CanvasTool for MoveRun<'_> {
                 let mut view = space.view;
                 view.rotation = 0.0;
                 cx.set_view(view);
+            }
+            if !pending.resets_rotation {
+                self.scope.with_app(|app| click_handed_over(app, pending.at, pending.mods));
             }
             return;
         }
