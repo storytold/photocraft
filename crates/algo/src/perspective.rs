@@ -127,26 +127,65 @@ impl Straighten {
 pub fn straighten(planes: &mut [Plane], mode: Straighten) {
     unify(planes);
     let groups = linked_corners(planes);
-    let group_of = |p: usize, c: usize| groups.iter().position(|g| g.contains(&(p, c))).unwrap_or(0);
-    let mut pos: Vec<[f64; 2]> = groups.iter().map(|g| planes[g[0].0].dst[g[0].1]).collect();
-    let edges: Vec<(usize, usize)> =
-        (0..planes.len()).flat_map(|p| (0..4).map(move |k| (p, k))).map(|(p, k)| (group_of(p, k), group_of(p, (k + 1) % 4))).collect();
-    for (a, b) in edges {
-        let (pa, pb) = (pos[a], pos[b]);
-        let (dx, dy) = ((pb[0] - pa[0]).abs(), (pb[1] - pa[1]).abs());
-        if dy <= dx && matches!(mode, Straighten::Horizontal | Straighten::Auto) {
-            let y = (pa[1] + pb[1]) / 2.0;
-            pos[a][1] = y;
-            pos[b][1] = y;
-        } else if dx < dy && matches!(mode, Straighten::Vertical | Straighten::Auto) {
-            let x = (pa[0] + pb[0]) / 2.0;
-            pos[a][0] = x;
-            pos[b][0] = x;
+    let mut group_of = vec![[0; 4]; planes.len()];
+    for (i, group) in groups.iter().enumerate() {
+        for &(p, c) in group {
+            group_of[p][c] = i;
         }
     }
+    let mut pos: Vec<[f64; 2]> = groups.iter().map(|g| planes[g[0].0].dst[g[0].1]).collect();
+    // Classify every edge before moving any corner: levelling one can change its neighbour's slope.
+    let mut rows = vec![Vec::new(); groups.len()];
+    let mut columns = vec![Vec::new(); groups.len()];
+    for quad in group_of {
+        for k in 0..4 {
+            let (a, b) = (quad[k], quad[(k + 1) % 4]);
+            let (dx, dy) = ((pos[b][0] - pos[a][0]).abs(), (pos[b][1] - pos[a][1]).abs());
+            let links = if dy <= dx && mode != Straighten::Vertical {
+                &mut rows
+            } else if dx < dy && mode != Straighten::Horizontal {
+                &mut columns
+            } else {
+                continue;
+            };
+            links[a].push(b);
+            links[b].push(a);
+        }
+    }
+    align_connected(&mut pos, &rows, 1);
+    align_connected(&mut pos, &columns, 0);
     for (g, p) in groups.iter().zip(pos) {
         for &(pi, ci) in g {
             planes[pi].dst[ci] = p;
+        }
+    }
+}
+
+/// Give a whole chain of edges a common coordinate, counting each linked corner once.
+fn align_connected(pos: &mut [[f64; 2]], links: &[Vec<usize>], axis: usize) {
+    let mut seen = vec![false; pos.len()];
+    let mut chain = Vec::new();
+    for (start, neighbours) in links.iter().enumerate() {
+        if seen[start] || neighbours.is_empty() {
+            continue;
+        }
+        seen[start] = true;
+        chain.clear();
+        chain.push(start);
+        let mut i = 0;
+        while let Some(&corner) = chain.get(i) {
+            for &next in &links[corner] {
+                if !seen[next] {
+                    seen[next] = true;
+                    chain.push(next);
+                }
+            }
+            i += 1;
+        }
+        let n = chain.len() as f64;
+        let mean = chain.iter().map(|&c| pos[c][axis] / n).sum::<f64>();
+        for &c in &chain {
+            pos[c][axis] = mean;
         }
     }
 }
@@ -305,6 +344,34 @@ mod tests {
             assert!(close(l, r, 1e-4), "t={t}: {l:?} vs {r:?}");
         }
         assert_eq!(linked_corners(&[Plane::identity([[0.0; 2]; 4])]).len(), 1);
+    }
+
+    #[test]
+    fn straighten_levels_linked_planes_in_either_order() {
+        let left = Plane::identity([[0.0, 0.0], [100.0, 4.0], [100.0, 104.0], [0.0, 100.0]]);
+        let right = Plane::identity([[100.0, 4.0], [200.0, 8.0], [200.0, 108.0], [100.0, 104.0]]);
+        let mut planes = [left, right];
+        let mut reversed = planes.clone();
+        reversed.reverse();
+        straighten(&mut planes, Straighten::Horizontal);
+        straighten(&mut reversed, Straighten::Horizontal);
+        reversed.reverse();
+        assert_eq!(planes, reversed);
+        for plane in &planes {
+            assert_eq!(plane.dst.map(|[x, _]| x), plane.src.map(|[x, _]| x));
+            assert_eq!(plane.dst.map(|[_, y]| y), [4.0, 4.0, 104.0, 104.0]);
+        }
+    }
+
+    #[test]
+    fn auto_straighten_uses_the_original_edge_directions() {
+        // Levelling the top first would make the right edge look horizontal.
+        let mut planes = [Plane::identity([[0.0, 20.0], [100.0, 0.0], [119.0, 20.0], [19.0, 40.0]])];
+        straighten(&mut planes, Straighten::Auto);
+        let [a, b, c, d] = planes[0].dst;
+        assert_eq!((a[1], c[1]), (b[1], d[1]));
+        assert_eq!((a[0], b[0]), (d[0], c[0]));
+        assert!(PerspectiveMap::new(&planes).is_some());
     }
 
     #[test]
