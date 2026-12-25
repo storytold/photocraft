@@ -26,7 +26,6 @@ use craft::ui::form::Field;
 use craft::ui::menu::Menu;
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::{Env, UnitKind};
-use craft::ui::text::NumberField;
 use egui::{ColorImage, Ui};
 use photocraft_engine::edit_menu_cmds::ContentAwareScalePreview;
 use photocraft_engine::jobs::JobCtx;
@@ -34,6 +33,7 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::state::{ContentAwareOptions, FreeTransform};
+use crate::tools::option_cells;
 
 pub const COMMAND: &str = "edit.contentAwareScale";
 
@@ -328,12 +328,17 @@ pub fn fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, t: &FreeTransform) {
     let mut next = o.clone();
     let caption = FieldLayout::Beside;
     Divider::vertical().show(ui);
-    Field::new(tl!("Amount")).layout(caption).sizing(Sizing::Content).show(ui, |ui, _| {
-        let out = NumberField::new(tl!("Amount"), Bind::given(Some(f64::from(o.amount)))).range(0.0..=100.0).unit_kind(UnitKind::Percent).show(ui);
-        if let Some(Some(amount)) = out.edit.events.landed() {
-            next.amount = (*amount as f32).clamp(0.0, 100.0);
-        }
-    });
+    let mut amount = o.amount;
+    // Whole percents 0-100 (#30926): a fraction rounds, a value past the range takes the closest one and says so.
+    // The cell draws its own caption.
+    let shown = option_cells::number(tl!("Amount"), Bind::bound(&mut amount), 0.0..=100.0).unit_kind(UnitKind::Percent).whole_alerting_fractions().show(ui);
+    let alert = shown.out_of_range;
+    if amount != o.amount {
+        next.amount = amount;
+    }
+    if let Some(alert) = alert {
+        option_cells::range_alert(app, ui, &alert);
+    }
     Divider::vertical().show(ui);
     Field::new(tl!("Protect")).layout(caption).sizing(Sizing::Content).show(ui, |ui, _| {
         let channels: Vec<String> = app.session.active().map(|st| st.doc.channels.iter().map(|c| c.name.clone()).collect()).unwrap_or_default();
@@ -354,6 +359,10 @@ pub fn fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, t: &FreeTransform) {
         s.content_aware = Some(next);
     }
 }
+
+#[cfg(test)]
+#[path = "cas_amount_field_tests.rs"]
+mod cas_amount_field_tests;
 
 #[cfg(test)]
 #[path = "cas_context_menu_tests.rs"]
