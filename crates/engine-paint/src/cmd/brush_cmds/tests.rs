@@ -2321,3 +2321,27 @@ fn an_erodible_tip_wears_until_it_is_sharpened_or_picked_again() {
     s.execute("tools.setBrush", json!({"preset": "Hard Round"})).unwrap();
     assert!(s.execute("brush.sharpenTip", json!({})).is_err());
 }
+
+/// #28360: the wear follows the stroke as the command painted it, not as the tool's brush would have.
+#[test]
+fn an_erodible_tip_wears_by_the_painted_strokes() {
+    let mut s = session(400, 60);
+    let smoothing = json!({"enabled": true, "amount": 1.0, "pulledString": true});
+    s.execute("tools.setBrush", json!({"brush": {"size": 20, "tip": {"erodible": {"shape": "point", "softness": 1.0}}, "smoothing": smoothing}})).unwrap();
+    let wear = |s: &Session| s.tools.brush.tip.erodible().unwrap().wear;
+    let points = json!([[20, 30], [60, 30]]);
+    s.execute("paint.stroke", json!({"points": points})).unwrap();
+    // A History Brush stroke that brings Smoothing off: the string held the brush only without it.
+    let held = wear(&s);
+    s.execute("paint.historyBrush", json!({"points": points, "brush": {"smoothing": {"enabled": false}}})).unwrap();
+    let one = wear(&s) - held;
+    assert!(one > 0.0, "{held}");
+    // Remove's waiting strokes come in `strokes`, each painted with the tool's tip.
+    s.execute("tools.setBrush", json!({"brush": {"smoothing": {"enabled": false}}})).unwrap();
+    s.execute("brush.sharpenTip", json!({})).unwrap();
+    s.execute("paint.remove", json!({"strokes": [points]})).unwrap();
+    let single = wear(&s);
+    s.execute("brush.sharpenTip", json!({})).unwrap();
+    s.execute("paint.remove", json!({"strokes": [points, {"points": points, "subtract": true}]})).unwrap();
+    assert!(single > 0.0 && wear(&s) > single, "{single} {}", wear(&s));
+}

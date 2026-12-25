@@ -412,7 +412,9 @@ names and folder paths (with the folders below them) and keeps the folders in th
 the bytes come back as base64 in `data`; under an automation workspace `path` is refused, so use
 `data` there. A reply holds at most 8 MiB (see [Transport limits](#transport-limits)), so a file over
 about 6 MB fails: export fewer brushes at a time. `warnings` names each setting the format can't hold (response curves, the brush colour and
-a few more) and the brushes it was dropped from.
+a few more) and the brushes it was dropped from. A brush with an erodible tip can't be saved yet:
+a group or folder export leaves it out and names it in `warnings`; asking for it by name or as the
+current preset, or a selection with nothing else, is an error.
 
 `brush.presets.importAbr` and `gradient.presets.importGrd` never overwrite a group by default: a
 file whose group name is already taken imports beside it as `<group> 2`, `<group> 3`… (gradients:

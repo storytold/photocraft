@@ -235,6 +235,17 @@ pub fn queued_remove_brush(base: &BrushSettings, entry: &Value) -> BrushSettings
     brush
 }
 
+/// The strokes a retouching `cmd` painted with `p`, parsed as the command parses them: `paint.remove`
+/// can bring several (`strokes`, those that subtract included).
+pub(crate) fn painted_strokes(s: &Session, p: &Value, cmd: &str) -> Result<Vec<Stroke>> {
+    if cmd == "paint.remove" {
+        let (mut strokes, subtracts, _) = remove::parse_strokes(s, p)?;
+        strokes.extend(subtracts);
+        return Ok(strokes);
+    }
+    Ok(vec![parse_brush_timed(s, p, cmd, dab::timed_points(cmd, &s.tools.brush))?.0])
+}
+
 /// Parse the shared brush params into a stroke on a layer (`None` when an alpha channel or the
 /// Quick Mask is targeted).
 fn parse_brush(s: &Session, p: &Value, cmd: &str) -> Result<(Stroke, Option<LayerId>)> {

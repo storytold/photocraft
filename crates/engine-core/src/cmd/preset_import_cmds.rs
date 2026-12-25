@@ -242,7 +242,8 @@ const EXPORT_ABR: &str = "brush.presets.exportAbr";
 
 /// Writes the brushes named in `presets` and those in `groups` (a folder includes the folders
 /// below it), in library order, each inside its group's folder of the file. With neither, it writes
-/// the current preset.
+/// the current preset. The format can't hold an erodible tip yet: such a brush chosen only through
+/// its group or folder is left out with a warning, and one named or current refuses the export.
 fn export_abr(s: &mut Session, p: &Value) -> Result<Value> {
     let path = export_path(p, EXPORT_ABR)?;
     let groups = selected_groups(p, EXPORT_ABR)?;
@@ -253,7 +254,8 @@ fn export_abr(s: &mut Session, p: &Value) -> Result<Value> {
     let mut picked = Vec::new();
     for (i, preset) in s.tools.presets.iter().enumerate() {
         let folder: Vec<&str> = std::iter::once(preset.group.as_str()).filter(|g| !g.is_empty()).chain(preset.folder.iter().map(String::as_str)).collect();
-        let mut chosen = current == Some(i) || names.contains(preset.name.as_str());
+        let asked = current == Some(i) || names.contains(preset.name.as_str());
+        let mut chosen = asked;
         missing_names.remove(preset.name.as_str());
         // An ungrouped brush's folders are no group's, so `groups` can't name them.
         if !preset.group.is_empty() {
@@ -263,7 +265,7 @@ fn export_abr(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         if chosen {
-            picked.push((i, folder.into_iter().map(str::to_owned).collect::<Vec<_>>()));
+            picked.push((i, asked, folder.into_iter().map(str::to_owned).collect::<Vec<_>>()));
         }
     }
     if let Some(path) = missing_groups.first() {
@@ -276,11 +278,21 @@ fn export_abr(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(EXPORT_ABR, "select at least one brush"));
     }
     let mut writer = photocraft_io::abr_map::export::AbrWriter::default();
-    for (i, folder) in picked {
+    let (mut written, mut left_out) = (false, false);
+    for (i, asked, folder) in picked {
         let Some(mut preset) = s.tools.presets.get(i).cloned() else { continue };
+        if !asked && preset.brush.tip.erodible().is_some() {
+            writer.leave_out_erodible(&preset);
+            left_out = true;
+            continue;
+        }
         // The library keeps previews of stored tips (#1843): the file needs the real ones.
         s.load_brush_tips(&mut preset.brush).map_err(|e| bad(EXPORT_ABR, format!("brush preset {:?}: {e}", preset.name)))?;
         writer.add(&preset, folder).map_err(|e| bad(EXPORT_ABR, e))?;
+        written = true;
+    }
+    if left_out && !written {
+        return Err(bad(EXPORT_ABR, "brushes with an erodible tip can't be saved in an .abr file yet, and no other brush is selected"));
     }
     let file = writer.finish().map_err(|e| bad(EXPORT_ABR, e))?;
     // Never write a file the import refuses.
@@ -421,7 +433,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Export Selected Brushes…",
             menu: &[],
             shortcut: None,
-            params: r##"{"path":".abr file"?, "presets":[string]? (exact brush names), "groups":[string | [string]]? (exact group names or full folder paths, with the folders below them)} → {count, bytes, warnings (settings the format can't hold), path? or data (base64 with no path)}"##,
+            params: r##"{"path":".abr file"?, "presets":[string]? (exact brush names), "groups":[string | [string]]? (exact group names or full folder paths, with the folders below them)} → {count, bytes, warnings (settings the format can't hold, and erodible-tip brushes left out of a group or folder), path? or data (base64 with no path)}"##,
             enabled: always,
             run: export_abr,
             journal: false,

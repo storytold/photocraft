@@ -907,7 +907,7 @@ fn airbrush_build_up(cmd: &str, brush: &BrushSettings) -> bool {
 /// Does a stroke of `cmd` with this brush consume point timestamps? Dodge or Burn Airbrush build-up
 /// (#12682, #12665) and Smudge with Brush Settings › Spacing unchecked (#23527, speed-paced dabs like
 /// Brush). Other retouching commands and `LiveDab` callers keep untimed distance spacing.
-fn timed_points(cmd: &str, brush: &BrushSettings) -> bool {
+pub(super) fn timed_points(cmd: &str, brush: &BrushSettings) -> bool {
     airbrush_build_up(cmd, brush) || (cmd == "paint.smudge" && !brush.spacing_enabled)
 }
 

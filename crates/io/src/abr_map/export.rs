@@ -80,6 +80,12 @@ impl AbrWriter {
         Ok(())
     }
 
+    /// Records that the caller left `preset` out of the file for its erodible tip, which [`AbrWriter::add`]
+    /// refuses: [`AbrExport::warnings`] names it.
+    pub fn leave_out_erodible(&mut self, preset: &BrushPreset) {
+        self.dropped.entry("Brushes with an erodible tip").or_default().push(preset.name.clone());
+    }
+
     /// Removes the bitmaps added since `mark`, and their bytes from the budget.
     fn roll_back(&mut self, (samples, patterns, decoded): (usize, usize, usize)) {
         for sample in self.samples.drain(samples..) {

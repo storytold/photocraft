@@ -102,7 +102,7 @@ fn stroke_bounds(stroke: &Stroke) -> Rect {
 /// The strokes of the request: `strokes` (several, each a list of points, sharing the brush
 /// and the target) or the one in `points`. An entry may carry `"subtract": true`; its stroke goes
 /// in the second list, whose footprints come out of the hole again (#12543).
-fn parse_strokes(s: &Session, p: &Value) -> Result<(Vec<Stroke>, Vec<Stroke>, Option<LayerId>)> {
+pub(super) fn parse_strokes(s: &Session, p: &Value) -> Result<(Vec<Stroke>, Vec<Stroke>, Option<LayerId>)> {
     let Some(list) = p.get("strokes") else {
         let (stroke, id) = parse_brush(s, p, CMD)?;
         reject_huge_stroke(CMD, &stroke)?;

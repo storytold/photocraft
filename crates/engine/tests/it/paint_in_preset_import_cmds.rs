@@ -178,6 +178,28 @@ fn exporting_without_a_choice_writes_the_current_preset_among_namesakes() {
     }
 }
 
+/// #28360: a group export leaves out the brushes the format can't hold and says so; asking for one of
+/// them alone is refused.
+#[test]
+fn a_group_export_leaves_out_erodible_brushes_with_a_warning() {
+    let mut s = Session::new();
+    let group = "Dry Media Brushes";
+    let others: Vec<String> = s.tools.presets.iter().filter(|p| p.group == group && p.brush.tip.erodible().is_none()).map(|p| p.name.clone()).collect();
+    let out = s.execute("brush.presets.exportAbr", json!({"groups": [group]})).unwrap();
+    let warnings = out["warnings"].as_array().unwrap();
+    assert!(warnings.iter().any(|w| w.as_str().unwrap().contains("Wearing Pencil")), "{warnings:?}");
+    let back = Session::new().execute("brush.presets.importAbr", json!({"data": out["data"], "group": "g"})).unwrap();
+    // The importing library has the built-ins of the same names, so each comes in numbered.
+    assert_eq!(back["imported"], json!(others.iter().map(|n| format!("{n} 2")).collect::<Vec<_>>()));
+    for params in [json!({"presets": ["Wearing Pencil"]}), json!({"groups": [group], "presets": ["Wearing Pencil"]})] {
+        assert!(s.execute("brush.presets.exportAbr", params.clone()).is_err(), "{params}");
+    }
+    s.execute("tools.setBrush", json!({"preset": "Wearing Pencil"})).unwrap();
+    s.execute("brush.presets.save", json!({"name": "Worn"})).unwrap();
+    s.execute("brush.presets.move", json!({"name": "Worn", "group": "Kit"})).unwrap();
+    assert!(s.execute("brush.presets.exportAbr", json!({"groups": ["Kit"]})).is_err(), "nothing left to write");
+}
+
 /// An unknown or empty choice is an error, not a file that silently misses brushes.
 #[test]
 fn exporting_brushes_that_do_not_exist_is_refused() {
