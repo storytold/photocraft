@@ -344,6 +344,10 @@ pub(super) const RESET_WARNING_DIALOGS_ROW: &str = "general.resetWarningDialogs"
 /// Performance › Optimize Cache Levels and Tile Size for: (#25958), a row of buttons outside the settings struct, so
 /// nothing is saved for it.
 pub(super) const OPTIMIZE_CACHE: &str = "performance.optimizeCache";
+/// Performance › Graphics Processor Settings (#25956), a box over `renderingMode`, `gpuBackend` and `gpuAdapter`.
+pub(super) const GRAPHICS_PROCESSOR: &str = "performance.graphicsProcessor";
+/// Performance › the line under Cache Tile Size (#25956); no setting behind it.
+pub(super) const CACHE_LEVELS_NOTE: &str = "performance.cacheLevelsNote";
 /// Preferences › Performance: the hover tip of each row the window draws from its rule (#25968). The rows PhotoCraft
 /// draws itself carry theirs in `custom_rows.rs`.
 const PERFORMANCE_HELP: [(&str, &str); 6] = [
@@ -574,8 +578,8 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, path_rows::CONTROL_COLOR, |r| r.group("Controls").custom_rows());
 
     // Drawn elsewhere or not at all: the theme and size keys follow the Appearance row, the pasteboard menu sets the
-    // canvas colours of the other screen modes and of artboards, View › Rulers sets showRulers, and the Graphics block
-    // (the backend's row) draws the adapter on Linux, and the recent files' open times show on Home.
+    // canvas colours of the other screen modes and of artboards, View › Rulers sets showRulers, and the recent
+    // files' open times show on Home.
     // Canvas Color draws its own dropdown, whose Select Custom Color… sets the custom colour (#25946).
     tweak(&mut rules, "interface.canvasColor", |r| r.custom());
     for path in [
@@ -592,8 +596,6 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         "interface.favoriteThemes",
         "interface.density",
         "unitsAndRulers.showRulers",
-        "performance.useGpu",
-        "performance.gpuAdapter",
         "rawDefaults.ignoreXmpSidecars",
         // #17388: Tooltips is one row on the Notifications page; these two settings stay in the file for
         // the shell's readers and for files written before the move.
@@ -615,7 +617,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         tweak(&mut rules, "performance.lowLatencyDrawing", |r| r.hidden());
     }
     tweak(&mut rules, "performance.foregroundCompositeCaching", |r| {
-        r.label("Foreground composite caching").help("Reuse rendered layers above the edited layer to speed up GPU compositing. Applies at once.")
+        r.label("Foreground Composite Caching").help("Reuse rendered layers above the edited layer to speed up GPU compositing. Applies at once.")
     });
     tweak(&mut rules, "tools.eraseWithBrushTipOnStylusEraser", |r| {
         r.label("Use Paintbrush Tip to Erase While Using a Stylus Eraser")
@@ -674,18 +676,8 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, "rawDefaults.sharpenFor", |r| r.custom_rows());
     tweak(&mut rules, "rawDefaults.sharpenAmount", |r| r.label("Amount").custom_rows());
     // Rows that draw their own label or heading, so the window adds none: the Appearance page (Appearance Mode, the
-    // themes), Rendering Mode's select, the Graphics block, the Memory Usage block and its labelled percent checkbox.
-    // The Graphics block hangs on the backend, which every system has, not on the Linux-only adapter.
-    for path in
-        ["interface.appearanceMode", "performance.renderingMode", "performance.gpuBackend", "performance.memoryUsageMb", "performance.memoryUsagePercent"]
-    {
-        tweak(&mut rules, path, |r| r.custom_rows());
-    }
-    // The web build picks its backends from the page's query string and never reads the backend preference, so it has no
-    // Graphics block to show.
-    if cfg!(target_arch = "wasm32") {
-        tweak(&mut rules, "performance.gpuBackend", |r| r.hidden());
-    }
+    // themes).
+    tweak(&mut rules, "interface.appearanceMode", |r| r.custom_rows());
     tweak(&mut rules, "rawDefaults.writeXmpSidecars", |r| r.custom_rows());
     // RAW Defaults › Preset draws its select and the New Workflow Preset prompt; the saved presets have no row of their
     // own, and are the user's library rather than a setting, so a reset keeps them.
@@ -731,9 +723,8 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, super::custom_rows::SPRING_TIMING, |r| r.label("Timing Sensitivity").custom_rows().shown_when("tools.springLoadedToolShortcuts", "true"));
 
     tweak(&mut rules, RESET_WARNING_DIALOGS_ROW, |r| r.label(reset_row_label()).custom_rows());
-    performance_help(&mut rules);
+    performance_page(&mut rules);
     general_page(&mut rules);
-    tweak(&mut rules, OPTIMIZE_CACHE, |r| r.label("Optimize Cache Levels and Tile Size for:").custom_rows());
     // Preferences › Notifications (#17388): the page's one switch, and the two lines that stand beside it.
     // The intro and the System alerts row have no setting behind them, so the window draws their label and
     // description and no control.
@@ -939,8 +930,41 @@ const TOOLS_OPTIONS: [(&str, &str); 15] = [
     ("zoomClickedPointToCenter", "Zoom Clicked Point to Center"),
 ];
 
-/// Gives each rule-drawn Performance row its [`PERFORMANCE_HELP`] tip.
-fn performance_help(rules: &mut BTreeMap<String, SettingRule>) {
+/// Preferences › Performance (#25956): the Memory Usage and Graphics Processor Settings boxes side by side, the History &
+/// Cache box with the Optimize buttons at its left and the fields at its right, then the other rows without a box.
+fn performance_page(rules: &mut BTreeMap<String, SettingRule>) {
+    // Each of the two boxes is one row the app draws whole. Its label is what the search reads, so it names every
+    // setting in the box, and those settings have no row of their own.
+    const TOP: &str = "memory and graphics";
+    const HISTORY: &str = "History & Cache";
+    const OTHERS: &str = "more performance settings";
+    tweak(rules, "performance.memoryUsageMb", |r| r.label("Memory Usage: Let PhotoCraft Use, Available RAM and Ideal Range").untitled_group(TOP).custom_rows());
+    let graphics = if cfg!(target_arch = "wasm32") {
+        "Graphics Processor Settings: Use Graphics Processor"
+    } else if prefs::is_hidden("performance.gpuAdapter") {
+        "Graphics Processor Settings: Use Graphics Processor and GPU Backend"
+    } else {
+        "Graphics Processor Settings: Use Graphics Processor, GPU Backend and GPU Adapter"
+    };
+    tweak(rules, GRAPHICS_PROCESSOR, |r| r.label(graphics).untitled_group(TOP).second_column().custom_rows());
+    for key in ["memoryUsagePercent", "useGpu", "renderingMode", "gpuBackend", "gpuAdapter"] {
+        tweak(rules, &format!("performance.{key}"), |r| r.hidden());
+    }
+    tweak(rules, OPTIMIZE_CACHE, |r| r.label("Optimize Cache Levels and Tile Size for:").group(HISTORY).custom_rows());
+    for (key, label) in [("historyStates", "History States:"), ("cacheLevels", "Cache Levels:"), ("cacheTileSize", "Cache Tile Size:")] {
+        tweak(rules, &format!("performance.{key}"), |r| r.label(label).group(HISTORY).second_column());
+    }
+    // No label: the line is not a setting, so the search's suggestions leave it out.
+    tweak(rules, CACHE_LEVELS_NOTE, |r| r.label("").group(HISTORY).second_column().custom_rows());
+    for (key, label) in
+        [("lowResolutionPreviews", "Low Resolution Previews"), ("effectCacheMb", "Effect Cache (MB)"), ("linuxDisplayServer", "Linux Display Server")]
+    {
+        tweak(rules, &format!("performance.{key}"), |r| r.label(label));
+    }
+    for key in ["lowResolutionPreviews", "lowLatencyDrawing", "linuxDisplayServer", "gpuMemoryMb", "effectCacheMb", "foregroundCompositeCaching"] {
+        tweak(rules, &format!("performance.{key}"), |r| r.untitled_group(OTHERS));
+    }
+    // Each row the window draws from its rule gets its [`PERFORMANCE_HELP`] tip.
     for (key, text) in PERFORMANCE_HELP {
         tweak(rules, &format!("performance.{key}"), |r| r.help(text));
     }
@@ -1140,8 +1164,6 @@ fn label_override(key: &str) -> Option<&'static str> {
         "lowLatencyDrawing" => "Low-Latency Drawing (vsync off, applies at next launch)",
         "sizeLimitMb" => "Scratch Size Limit (MB, 0 = No Limit)",
         "gpuMemoryMb" => "GPU Memory (MB, 0 = Automatic)",
-        // The Graphics block draws its own heading, the backend and the adapter; the label is what the search reads.
-        "gpuBackend" => "Graphics: GPU Backend and GPU Adapter",
         "openInCameraRaw" => "Open in RAW Develop",
         "openAsSmartObject" => "Open as Smart Object",
         "writeXmpSidecars" => "Sidecars",

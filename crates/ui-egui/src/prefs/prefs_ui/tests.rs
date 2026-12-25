@@ -2608,17 +2608,17 @@ fn the_interface_page_lists_appearance_presentation_then_options_on_one_label_co
 }
 
 /// The rows of Preferences › Performance that draw their own label or heading show it once: the window adds no second
-/// "Rendering mode" beside the select's own, and no "Memory usage (MB)" beside the Memory Usage heading. Memory Usage
-/// Percent's check box supplies its label, so the window adds none.
+/// "Graphics Processor Settings" beside the box's title, and no "Memory usage (MB)" beside the Memory Usage title. The one
+/// memory amount has its label once, although a field and a bar change it.
 #[test]
 fn self_labelled_performance_rows_show_their_label_once() {
     let (_, files) = app_with_store();
     let h = prefs_harness(&files, "performance", vec2(1280.0, 800.0), |_| {});
     let texts: Vec<String> = painted_texts(&h).into_iter().map(|(text, _)| text.to_lowercase()).collect();
     let count = |wanted: &dyn Fn(&str) -> bool| texts.iter().filter(|text| wanted(text)).count();
-    assert_eq!(count(&|t| t == "rendering mode"), 1, "Rendering Mode is labelled once: {texts:?}");
-    assert_eq!(count(&|t| t.starts_with("memory usage") && t != "memory usage percent"), 1, "Memory Usage is labelled once: {texts:?}");
-    assert_eq!(count(&|t| t == "memory usage percent"), 1, "Memory Usage Percent is labelled once: {texts:?}");
+    assert_eq!(count(&|t| t.starts_with("graphics processor settings")), 1, "Graphics Processor Settings is labelled once: {texts:?}");
+    assert_eq!(count(&|t| t.starts_with("memory usage")), 1, "Memory Usage is labelled once: {texts:?}");
+    assert_eq!(count(&|t| t == "let photocraft use"), 1, "Let PhotoCraft Use is labelled once: {texts:?}");
 }
 
 #[test]
@@ -2628,7 +2628,7 @@ fn foreground_composite_caching_checkbox_persists_its_choice() {
 
     let (_, files) = app_with_store();
     let mut h = prefs_harness(&files, "performance", vec2(1400.0, 1000.0), |_| {});
-    let label = "Foreground composite caching";
+    let label = "Foreground Composite Caching";
     let checkbox = h.get_by_role_and_label(Role::CheckBox, label);
     assert_eq!(checkbox.accesskit_node().toggled(), Some(Toggled::True));
     checkbox.scroll_to_me();
@@ -2642,7 +2642,7 @@ fn foreground_composite_caching_checkbox_persists_its_choice() {
     assert!(!app_on(&files).session.prefs().performance.foreground_composite_caching);
 }
 
-/// #18831: Performance shows the Graphics block, and its Advanced section the GPU Backend choice, on every system, not
+/// #18831: Performance shows the graphics settings, and their advanced dialog the GPU Backend choice, on every system, not
 /// only on Linux where the adapter choice lives. The choice lists the backends the system can use; choosing one and
 /// pressing OK saves it.
 #[test]
@@ -2659,14 +2659,15 @@ fn the_gpu_backend_choice_shows_on_every_system() {
     };
     let (_, files) = app_with_store();
     let mut h = prefs_harness(&files, "performance", vec2(1280.0, 800.0), |_| {});
-    assert!(painted_texts(&h).iter().any(|(text, _)| text == "Graphics"), "the Graphics block is shown");
-    h.get_by_role_and_label(Role::Button, "Advanced").click();
+    h.get_by_role_and_label(Role::Button, "Advanced Settings…").click();
     h.run_steps(3);
     h.get_by_role_and_label(Role::ComboBox, "GPU Backend").click();
     h.run_steps(3);
     assert!(h.query_by_label(unlisted).is_none(), "{unlisted} is not offered on this system");
     h.get_by_label(label).click();
     h.run_steps(3);
+    h.get_by_role_and_label(Role::Dialog, "Advanced Graphics Processor Settings").get_by_label("OK").click();
+    h.run_steps(4);
     h.get_by_label("OK").click();
     h.run_steps(4);
     assert_eq!(h.state().session.prefs().performance.gpu_backend, backend, "the chosen backend is saved");
@@ -2696,7 +2697,7 @@ fn preferences_buttons_stand_in_a_column_beside_the_page() {
     }
     // The page is the body labelled with its title that holds its rows; a row's text alone can end well short of the
     // page's right edge.
-    let row = painted_texts(&h).into_iter().find(|(text, _)| text == "History states").map(|(_, rect)| rect).expect("the page is shown");
+    let row = painted_texts(&h).into_iter().find(|(text, _)| text == "History States").map(|(_, rect)| rect).expect("the page is shown");
     let page = h
         .query_all_by_label("Performance")
         .map(|node| node.rect())
@@ -2750,11 +2751,11 @@ fn null_tool_options_still_restores_colors_and_per_tool_brushes() {
     );
 }
 
-/// #18833: Memory Usage Percent keeps its label whole, on one line, after the Preferences window is made wider. The
-/// check box went into the control column of the label column without room for its label, which then broke one
+/// #18833: Performance's memory setting keeps its label whole, on one line, after the Preferences window is made wider. Its
+/// former check box went into the control column of the label column without room for its label, which then broke one
 /// letter per line and was clipped to the row: only "M" showed.
 #[test]
-fn memory_usage_percent_keeps_its_label_whole_in_a_wider_window() {
+fn the_memory_setting_keeps_its_label_whole_in_a_wider_window() {
     use egui_kittest::kittest::Queryable;
     let (_, files) = app_with_store();
     let size = vec2(1280.0, 800.0);
@@ -2776,9 +2777,9 @@ fn memory_usage_percent_keeps_its_label_whole_in_a_wider_window() {
     h.run_steps(4);
     let texts = painted_texts(&h);
     let rect = |name: &str| texts.iter().find(|(text, _)| text == name).map(|(_, rect)| *rect).unwrap_or_else(|| panic!("{name:?} is painted"));
-    let line = rect("History states").height();
-    let label = rect("Memory Usage Percent");
-    assert!(label.height() < line * 1.5, "Memory Usage Percent stays on one line: {label:?}, a line is {line}");
+    let line = rect("History States").height();
+    let label = rect("Let PhotoCraft Use");
+    assert!(label.height() < line * 1.5, "Let PhotoCraft Use: stays on one line: {label:?}, a line is {line}");
 }
 
 /// #21967: Preferences › General shows the Color picker choice only on Windows, where the system Color Picker is.

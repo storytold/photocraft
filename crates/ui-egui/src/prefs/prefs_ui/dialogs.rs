@@ -246,12 +246,12 @@ impl PrefsDialog {
         }
     }
 
-    /// Applies the draft as the Apply button does. `Err` when a colour picker the window opened is still open or the
+    /// Applies the draft as the Apply button does. `Err` when a dialog the window opened is still open or the
     /// draft doesn't fit the settings; the message also shows in the window's footer.
     fn apply(&mut self) -> Result<(), String> {
         let Some(doc) = self.doc.take() else { return Err("Preferences is not open".into()) };
         let mut with_custom = doc.custom(self.custom.clone());
-        let applied = if with_custom.nested_open() { Err(tl!("Close the Color Picker first.").to_string()) } else { with_custom.apply() };
+        let applied = if let Some(refusal) = self.custom.nested_refusal() { Err(refusal.to_string()) } else { with_custom.apply() };
         self.doc = Some(with_custom.custom(()));
         self.file_edits();
         self.state.error = applied.as_ref().err().cloned();
@@ -441,6 +441,8 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
     }
     super::fields::raw_workflow_presets::forget_prompt(app.ctx());
     super::custom_rows::forget_scratch_disk_selection(app.ctx());
+    super::custom_rows::forget_advanced_gpu(app.ctx());
+    super::custom_rows::forget_memory_amount(app.ctx());
     let doc = match SettingsDocument::new(PrefPages::of(app.session.prefs())) {
         Ok(doc) => doc,
         Err(error) => {

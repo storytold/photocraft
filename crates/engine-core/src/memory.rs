@@ -13,6 +13,13 @@ pub fn physical_memory() -> Option<u64> {
     })
 }
 
+/// The memory this process can reach, in bytes: [`physical_memory`], or the limit of its memory
+/// cgroup where that is lower ([`photocraft_raster::memory::reachable_memory`]). `None` where the
+/// physical memory is unknown. Memory Usage is a percent of it.
+pub fn reachable_memory() -> Option<u64> {
+    physical_memory().filter(|&installed| installed > 0).map(photocraft_raster::memory::reachable_memory)
+}
+
 /// Physical memory as the operating system reports it, ignoring `PHOTOCRAFT_RAM_MB` and not
 /// cached. `None` where nothing reports it (the web build, other platforms).
 pub fn detect_physical_memory() -> Option<u64> {
